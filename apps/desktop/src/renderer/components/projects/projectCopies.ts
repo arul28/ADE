@@ -211,6 +211,17 @@ export function existingCopiesForRepo(
 }
 
 /**
+ * A machine that is genuinely "not connected" rather than offline: known only
+ * from the account list (no saved connection), manually disconnected by the
+ * person, or waiting for a DAEX Web connection slot.
+ */
+export function isNotConnectedMachine(machine: CopyMachine): boolean {
+  return (machine.targetId == null && !machine.isLocal)
+    || Boolean(machine.userDisconnected)
+    || Boolean(machine.waitingForSlot);
+}
+
+/**
  * Splits a list of machines for a long list: the rows that always show (this
  * computer, connected machines, and any row `keepVisible` names, such as a
  * machine with a copy), in their order, and the machines not connected here,

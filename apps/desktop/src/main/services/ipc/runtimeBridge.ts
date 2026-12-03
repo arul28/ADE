@@ -19,6 +19,7 @@ import type {
   ProjectRemovalRequest,
   RemoteProjectRemovalInspection,
 } from "../../../shared/projectRemoval";
+import type { RemoteProjectCopySize } from "../../../shared/types/storage";
 import { describeReportForMachine, type HostReachabilityReport } from "../../../shared/connectionDiagnosis";
 import { remoteProjectBindingKey } from "../../../shared/projectIdentity";
 import { THIS_MACHINE_ID } from "../../../shared/machineIdentity";
@@ -1730,6 +1731,16 @@ export function registerRuntimeBridge({
   );
 
   handle(
+    IPC.remoteRuntimeGetProjectCopySize,
+    async (_event, arg: { id: string; projectId: string }): Promise<RemoteProjectCopySize> => {
+      const id = typeof arg?.id === "string" ? arg.id.trim() : "";
+      const projectId = typeof arg?.projectId === "string" ? arg.projectId.trim() : "";
+      if (!projectId) throw new Error("Remote project id is required.");
+      return await remoteConnectionService.getProjectCopySize(id, projectId);
+    },
+  );
+
+  handle(
     IPC.remoteRuntimeRemoveProjectCopy,
     async (
       _event,
@@ -1916,11 +1927,12 @@ export function registerRuntimeBridge({
         { ...request!, domain, action },
         event.sender.id,
       );
+      // A window's call: a wake it causes is the person's own start.
       const result = await remoteConnectionService.callAction(
         target.id,
         projectId,
         actionRequest,
-        { projectRootPath },
+        { projectRootPath, wakeCause: "user" },
       );
       trackPageFileWatch(event.sender, remoteFileWatchRuntimeKey(target.id, projectId), actionRequest, (fileRequest) =>
         remoteConnectionService.callAction(target.id, projectId, fileRequest, { projectRootPath }));

@@ -183,6 +183,38 @@ describe("buildLanePrsByLaneId", () => {
   });
 });
 
+describe("buildLanePrsByLaneId structural sharing", () => {
+  const laneA = lane();
+  const laneB = lane({ id: "lane-2", branchRef: "feature/other", worktreePath: "/repo/.ade/worktrees/other" });
+  const prsRead = (checksOn92: PrSummary["checksStatus"]) => [
+    mappedPr(),
+    mappedPr({ id: "pr-92", laneId: "lane-2", githubPrNumber: 92, headBranch: "feature/other", checksStatus: checksOn92 }),
+  ];
+
+  it("keeps unchanged PR objects and lane arrays when one PR updates", () => {
+    // Every read brings fresh objects, as a `prs-updated` push does.
+    const first = buildLanePrsByLaneId({ lanes: [laneA, laneB], prs: prsRead("pending"), githubPrs: [] });
+    const second = buildLanePrsByLaneId({ lanes: [laneA, laneB], prs: prsRead("failing"), githubPrs: [] }, first);
+
+    expect(second).not.toBe(first);
+    expect(second.get("lane-1")).toBe(first.get("lane-1"));
+    expect(second.get("lane-2")).not.toBe(first.get("lane-2"));
+    expect(second.get("lane-2")?.[0]).toEqual(expect.objectContaining({ id: "pr-92", checksStatus: "failing" }));
+
+    const third = buildLanePrsByLaneId({ lanes: [laneA, laneB], prs: prsRead("failing"), githubPrs: [] }, second);
+    expect(third).toBe(second);
+  });
+
+  it("drops a lane whose PRs went away instead of keeping the old map", () => {
+    const first = buildLanePrsByLaneId({ lanes: [laneA, laneB], prs: prsRead("pending"), githubPrs: [] });
+    const second = buildLanePrsByLaneId({ lanes: [laneA, laneB], prs: [mappedPr()], githubPrs: [] }, first);
+
+    expect(second).not.toBe(first);
+    expect(second.has("lane-2")).toBe(false);
+    expect(second.get("lane-1")).toBe(first.get("lane-1"));
+  });
+});
+
 /*
  * Key discipline. These pin the invariant that made a remote machine's PRs
  * invisible: a lookup has to name the machine, because a lane id does not.

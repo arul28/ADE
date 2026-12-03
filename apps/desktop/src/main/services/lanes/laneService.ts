@@ -55,7 +55,7 @@ import { fetchRemoteTrackingBranch } from "../shared/remoteTrackingBranch";
 import { isPathInside, pathKey, pathsEqual } from "../shared/pathCompare";
 import { nonAsarFs } from "../shared/nonAsarFs";
 import { sameFolder } from "../shared/sameFolder";
-import { deletingTrashName, isInUseError } from "../shared/deletingTrash";
+import { isInUseError } from "../shared/deletingTrash";
 import {
   gitAdminDirStillExists,
   LaneFolderBusyError,
@@ -70,6 +70,8 @@ import {
 // Imported from here by the Windows lock-retry regression test.
 export { removeWorktreeDirectoryWithRecovery };
 import { gitLongPathArgs } from "../git/gitLongPaths";
+import { removeCopilotGuidance, removeCursorMcpPlugin } from "../mcp/cursorMcpPluginDir";
+import { forgetLaneMcpFiles } from "../mcp/laneMcpConfigFile";
 import { removeTreeOffProcess } from "../shared/removeTreeOffProcess";
 import { detectConflictKind } from "../git/gitConflictState";
 import { invalidateProjectPathInspectionCache } from "../projects/projectPathInspector";
@@ -144,6 +146,7 @@ import type {
   CancelLaneGitWriteResult,
   LaneBranchSwitchPreview,
   LaneBranchSwitchResult,
+  LaneCreator,
   LaneGitHubIssue,
   LaneGitHubIssueLink,
   LaneJiraIssueLink,
@@ -177,9 +180,13 @@ import type {
   UpdateLaneAppearanceArgs,
   LaneCreatedOrigin,
 } from "../../../shared/types";
+import { normalizeLaneCreator, parseLaneCreatorJson } from "../../../shared/laneCreator";
 import { legacyLaneEmojiIcon, legacyLaneIconEmoji, normalizeLaneEmoji } from "../../../shared/laneEmoji";
 import { resolveAdeLayout } from "../../../shared/adeLayout";
-import { readLaneChatRecords, recordChatsDeletedWithLane } from "../chat/deletedChats";
+import { pruneKeptDeletedChatFiles, readLaneChatRecords, recordChatsDeletedWithLane } from "../chat/deletedChats";
+import { chatOwnFilePaths, keepDeletedChatFiles } from "../chat/deletedChatFiles";
+import { retireCursorSdkWorkspace } from "../chat/cursorSdkPool";
+import { releaseOpenCodeDirectory } from "../opencode/openCodeServer";
 import { requireNormalizedUuid } from "../../../shared/uuid";
 import {
   classifyMissingLaneBranchDriftKind,
@@ -193,7 +200,7 @@ import { DEFAULT_NEW_LANE_DEFAULTS, normalizeLaneStart, plainLaneStartBranch, ty
 import { createLaneBranchNaming } from "./laneBranchNaming";
 
 import { appleLaneDerivedDataPath, endLaneDeviceOnDisk, releaseLaneAppleDevice } from "../ios/laneDeviceRelease";
-import { sessionActiveKind } from "../../../shared/sessionSpawnNesting";
+import { isChatToolType, sessionActiveKind } from "../../../shared/sessionSpawnNesting";
 import { anotherLaneHoldsUdid, readLaneAppleDeviceRecord } from "../ios/laneDeviceRows";
 import { bareSimulatorPowerOff } from "../ios/simulatorPower";
 import {
@@ -203,6 +210,8 @@ import {
   sqlAndroidLaneDeviceRepo,
 } from "../android/androidLaneRelease";
 import { BRAND } from "../../../shared/brand";
+import { ensureCliFolderTrustForNewLane } from "../pty/cliFolderTrust";
+import { forgetCliReopenState } from "../pty/cliReopenAfterRestart";
 import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 /** `simctl` for the Apple-device half of a lane delete. Nothing else shells out here. */
@@ -225,6 +234,8 @@ type LaneRow = {
   created_at: string;
   archived_at: string | null;
   status: string;
+  /** `LaneCreator` JSON; absent on a database opened before the column existed. */
+  created_by_json?: string | null;
 };
 
 type LaneStateSnapshotRow = {
@@ -851,6 +862,12 @@ function mergePrimaryLinearIssueLink(
   return [makePrimaryLinearIssueLink(laneId, primaryIssue, timestamp), ...cloned];
 }
 
+/** A caller's creator as the row stores it: checked JSON, or null for unknown. */
+function laneCreatorJson(value: unknown): string | null {
+  const creator = normalizeLaneCreator(value);
+  return creator ? JSON.stringify(creator) : null;
+}
+
 function toLaneSummary(args: {
   row: LaneRow;
   status: LaneStatus;
@@ -886,6 +903,7 @@ function toLaneSummary(args: {
     tags: parseLaneTags(row.tags_json),
     folder: row.folder,
     createdAt: row.created_at,
+    createdBy: parseLaneCreatorJson(row.created_by_json),
     archivedAt: row.archived_at,
     lastCommitAt: status.lastCommitAt ?? null,
     trackedFileCount: status.trackedFileCount ?? null,
@@ -1482,6 +1500,8 @@ async function resolveImportBranchTarget(args: {
 }
 
 const LANE_DELETE_PROGRESS_HISTORY_TTL_MS = 60_000;
+/** How long a Windows lane delete waits for its stopped processes to let go of the folder. */
+const LANE_DELETE_FOLDER_RELEASE_WAIT_MS = 15_000;
 const STORAGE_LIFECYCLE_LOCK_LEASE_MS = 15 * 60_000;
 const STORAGE_LIFECYCLE_LOCK_HEARTBEAT_MS = 60_000;
 
@@ -1588,7 +1608,15 @@ export type LaneDeleteTeardownDeps = {
   agentChatService?: {
     countActiveForLane: (laneId: string) => number;
     listArchivedWorkingChats?: (laneId: string) => TerminalSessionSummary[];
-    disposeForLane: (laneId: string) => Promise<number>;
+    /** Writes the lane's live chats to their record files (each one's own agent session) before a stop. */
+    persistChatRecordsForLane?: (laneId: string) => number;
+    /** `deleting`: the lane is going, so each closed chat writes nothing after its close. */
+    disposeForLane: (laneId: string, options?: { deleting?: boolean }) => Promise<number>;
+    /**
+     * The delete ended (done, failed or stopped): drops the closed chats
+     * `disposeForLane` kept tombstoned, so a kept lane's chats reopen from disk.
+     */
+    releaseDeletingChats?: (laneId: string) => number;
     /** The lane's chats' work on other machines is removed there (not awaited). */
     releaseRemoteWorkForLane?: (laneId: string, ended: "archived" | "deleted") => void;
   };
@@ -3281,6 +3309,7 @@ export function createLaneService({
   ): Promise<number> => {
     const candidates = await listUnregisteredWorktreeCandidates(prefetchedWorktrees);
     let recoveredCount = 0;
+    const adoptedLaneIds: string[] = [];
 
     for (const candidate of candidates) {
       const worktreePath = normAbs(candidate.path);
@@ -3344,6 +3373,7 @@ export function createLaneService({
         });
       }
       recoveredCount += 1;
+      adoptedLaneIds.push(laneId);
     }
 
     if (recoveredCount > 0) {
@@ -3352,6 +3382,11 @@ export function createLaneService({
         projectRoot,
         count: recoveredCount,
       });
+      // The Lanes page and the Work list re-read only on a lane event, and an
+      // adoption used to send none (live pass 15: a CLI-made lane, adopted
+      // here mid-create, was missing for 10 minutes). No toast: an adopted
+      // row can be a raced copy that its create folds away a moment later.
+      announceLaneSetChanged(adoptedLaneIds);
     }
     return recoveredCount;
   };
@@ -3425,6 +3460,7 @@ export function createLaneService({
         // rollback cannot leave files deleted out from under surviving rows.
         // Without this the reap orphans every proof artifact the lane wrote.
         const laneArtifactFiles = collectLaneArtifactFilePaths(row.id);
+        const laneSessionFiles = collectLaneSessionFiles(row.id);
         db.run("begin immediate");
         try {
           cleanupLaneDatabaseRows(row.id);
@@ -3439,6 +3475,7 @@ export function createLaneService({
         }
         removed.push({ id: row.id, name: row.name, color: row.color });
         removeLaneArtifactFiles(row.id, laneArtifactFiles);
+        removeLaneSessionFiles(row.id, laneSessionFiles);
       }
     } finally {
       // Row deletions commit one at a time, so a mid-loop failure leaves earlier
@@ -3664,6 +3701,7 @@ export function createLaneService({
     }
 
     let removedCount = 0;
+    const mergedLaneIds: string[] = [];
     for (const [pathKey, group] of groups) {
       if (group.length < 2) continue;
       // Never dedupe under an in-flight create; the row set is still settling.
@@ -3683,6 +3721,7 @@ export function createLaneService({
           mergeDuplicateLaneInto(keeper.id, duplicate.id);
           db.run("commit");
           removedCount += 1;
+          mergedLaneIds.push(duplicate.id, keeper.id);
         } catch (error) {
           try {
             db.run("rollback");
@@ -3700,8 +3739,20 @@ export function createLaneService({
         projectRoot,
         count: removedCount,
       });
+      announceLaneSetChanged(mergedLaneIds);
     }
   };
+
+  /**
+   * A lane row came or went without a person doing it (an adoption, a raced
+   * copy folded into its keeper): every lane list re-reads. `lanes-invalidated`
+   * names no transition, so no toast claims one.
+   */
+  function announceLaneSetChanged(laneIds: readonly string[]): void {
+    for (const laneId of new Set(laneIds)) {
+      broadcastLifecycleEvent({ type: "lanes-invalidated", laneId, laneName: "" });
+    }
+  }
 
   /** Look up the active (non-archived) primary lane. */
   const getActivePrimaryLane = (): { id: string; branch_ref: string } | undefined => {
@@ -4395,8 +4446,10 @@ export function createLaneService({
     linearIssue?: LaneLinearIssue | null;
     githubIssue?: LaneGitHubIssue | null;
     jiraIssue?: LaneJiraIssue | null;
+    createdBy?: LaneCreator | null;
   }, runtimeOptions: LaneCreateRuntimeOptions = {}): Promise<LaneSummary> => {
     const laneId = resolvePresetLaneId(runtimeOptions.laneId);
+    const createdByJson = laneCreatorJson(args.createdBy);
     const now = new Date().toISOString();
     const { branchRef, temporary: temporaryBranch } = await resolveCreateBranchRef({
       name: args.name,
@@ -4481,6 +4534,7 @@ export function createLaneService({
         const laneColor = allocateLaneColorForProject(laneId);
         db.run("begin immediate");
         let absorbedRowsInTransaction = 0;
+        const absorbedLaneIds: string[] = [];
         let cloudLaneClaimed = false;
         try {
           // Checked again under the write lock: a create that raced this one
@@ -4495,9 +4549,10 @@ export function createLaneService({
             `
               insert into lanes(
                 id, project_id, name, description, lane_type, base_ref, branch_ref, worktree_path,
-                attached_root_path, is_edit_protected, color, icon, tags_json, folder, status, created_at, archived_at
+                attached_root_path, is_edit_protected, color, icon, tags_json, folder, status, created_at, archived_at,
+                created_by_json
               )
-              values(?, ?, ?, ?, 'worktree', ?, ?, ?, null, 0, ?, null, null, ?, 'active', ?, null)
+              values(?, ?, ?, ?, 'worktree', ?, ?, ?, null, 0, ?, null, null, ?, 'active', ?, null, ?)
             `,
             [
               laneId,
@@ -4509,7 +4564,8 @@ export function createLaneService({
               worktreePath,
               laneColor,
               args.folder ?? null,
-              now
+              now,
+              createdByJson,
             ]
           );
 
@@ -4529,12 +4585,17 @@ export function createLaneService({
             logger.info("laneService.absorbed_raced_adoption_row", { laneId, racedLaneId: raced.id });
             mergeDuplicateLaneInto(laneId, raced.id);
             absorbedRowsInTransaction += 1;
+            absorbedLaneIds.push(raced.id);
           }
 
           db.run("commit");
           absorbedRacedAdoptionRows = absorbedRowsInTransaction;
           // The row counts now; the claim only covered the insert.
           releaseCloudLaneClaim(cloudLaneClaimed, laneId);
+          // The raced copy was in every list that read it; they re-read now
+          // rather than at this create's own `lane-created`, which waits on
+          // the upstream push.
+          if (absorbedLaneIds.length) announceLaneSetChanged([...absorbedLaneIds, laneId]);
         } catch (txError) {
           try {
             db.run("rollback");
@@ -4565,6 +4626,12 @@ export function createLaneService({
     } finally {
       releasePendingWorktreeCreation();
     }
+
+    // A lane the person made is trusted for every CLI (cliFolderTrust.ts), in
+    // each config home on this machine, the lane's own. Off the creation
+    // path: file reads and add-only writes, no processes, never throws. A
+    // CLI's spawn ensures it again for its own home.
+    setImmediate(() => ensureCliFolderTrustForNewLane({ laneRoot: worktreePath, projectRoot, logger }));
 
     // Automatic lanes must remain local and renameable until their background
     // identity generation completes. Ordinary lane creation keeps the existing
@@ -5036,6 +5103,127 @@ export function createLaneService({
       }
     }
     return removed;
+  };
+
+  /**
+   * DAEX's own files for a deleted lane's chats and terminals, read before
+   * `cleanupLaneDatabaseRows` removes the rows that name them, and handled
+   * only after it commits (`removeLaneSessionFiles`).
+   *
+   * A chat the lane delete put in Recently deleted (`recordChatsDeletedWithLane`)
+   * keeps its record and DAEX transcript: they are the chat's only full
+   * history, and a reopen or a restore of the lane (`refs/ade/deleted-lanes`)
+   * puts it back. They move to the kept folder (`deletedChatFiles.ts`) until
+   * the chat leaves Recently deleted or the keep window ends. The rest go: the
+   * files of chats nothing can reopen (subagents, side chats, chats that never
+   * reached their agent), a terminal's log and snapshot (a lane's CLIs and
+   * shells are not offered in Recently deleted), and every reopen claim. The
+   * agents' own copies stay, as does a CLI deleted on its own before the lane:
+   * its row is gone, so it is not listed here, and Recently deleted previews
+   * its log.
+   *
+   * Only paths inside this project's `.ade` folder are returned.
+   */
+  type LaneSessionFiles = {
+    sessionIds: string[];
+    /** Each chat's own files, kept or removed as one. */
+    chats: Array<{ id: string; files: string[] }>;
+    /** Terminal files, always removed. */
+    files: string[];
+  };
+  const collectLaneSessionFiles = (laneId: string): LaneSessionFiles => {
+    const layout = resolveAdeLayout(projectRoot);
+    let rows: Array<{ id: string; toolType: string | null; transcriptPath: string | null }>;
+    try {
+      rows = db.all<{ id: string; toolType: string | null; transcriptPath: string | null }>(
+        "select id, tool_type as toolType, transcript_path as transcriptPath from terminal_sessions where lane_id = ?",
+        [laneId],
+      );
+    } catch (error) {
+      logger.warn("lane.delete.session_files_query_failed", { laneId, error: error instanceof Error ? error.message : String(error) });
+      return { sessionIds: [], chats: [], files: [] };
+    }
+    const adeRoot = path.resolve(layout.adeDir);
+    const inAde = (candidate: string | null | undefined): string | null => {
+      const value = candidate?.trim();
+      if (!value) return null;
+      const resolved = path.resolve(path.isAbsolute(value) ? value : path.join(projectRoot, value));
+      // Inside the folder, never the folder itself.
+      return isPathInside(resolved, adeRoot) && !pathsEqual(resolved, adeRoot) ? resolved : null;
+    };
+    const safeName = (id: string) => id.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const terminalFiles = new Set<string>();
+    const chats: LaneSessionFiles["chats"] = [];
+    for (const row of rows) {
+      const isChat = isChatToolType(row.toolType);
+      const own = new Set<string>();
+      const add = (candidate: string | null | undefined): void => {
+        const resolved = inAde(candidate);
+        if (resolved) (isChat ? own : terminalFiles).add(resolved);
+      };
+      if (isChat) {
+        for (const file of chatOwnFilePaths(layout, row.id)) add(file);
+      } else {
+        add(path.join(layout.cacheDir, "terminal-snapshots", `${safeName(row.id)}.json`));
+      }
+      const transcript = row.transcriptPath?.trim();
+      if (transcript) {
+        for (const suffix of ["", ".gz", ".rollover.json", ".rollover.pending.json", ".rollover.previous"]) add(`${transcript}${suffix}`);
+      }
+      if (isChat) chats.push({ id: row.id, files: [...own] });
+    }
+    return { sessionIds: rows.map((row) => row.id), chats, files: [...terminalFiles] };
+  };
+
+  /**
+   * After the rows are gone: keeps the files of the lane's chats Recently
+   * deleted lists, removes the rest of what `collectLaneSessionFiles` listed.
+   * A chat whose files could not be kept is left exactly as it was, never
+   * removed. Never throws.
+   */
+  const removeLaneSessionFiles = (laneId: string, collected: LaneSessionFiles): number => {
+    const layout = resolveAdeLayout(projectRoot);
+    let failed = 0;
+    const remove = (filePath: string): void => {
+      try {
+        fs.rmSync(filePath, { force: true });
+      } catch (error) {
+        failed += 1;
+        logger.warn("lane.delete.session_file_remove_failed", { laneId, filePath, error: error instanceof Error ? error.message : String(error) });
+      }
+    };
+    let listed: Set<string>;
+    try {
+      const ids = collected.chats.map((chat) => chat.id);
+      listed = new Set(ids.length
+        ? db.all<{ id: string }>(
+            `select id from deleted_chats where hidden_at is null and id in (${ids.map(() => "?").join(", ")})`,
+            ids,
+          ).map((row) => row.id)
+        : []);
+    } catch (error) {
+      // Unknown which chats Recently deleted holds: keep every chat's files.
+      logger.warn("lane.delete.deleted_chats_read_failed", { laneId, error: error instanceof Error ? error.message : String(error) });
+      listed = new Set(collected.chats.map((chat) => chat.id));
+    }
+    for (const chat of collected.chats) {
+      if (listed.has(chat.id)) {
+        try {
+          keepDeletedChatFiles(layout, chat.id);
+        } catch (error) {
+          // Left where it was rather than lost; Settings › Disk space offers it.
+          logger.warn("lane.delete.chat_files_keep_failed", { laneId, sessionId: chat.id, error: error instanceof Error ? error.message : String(error) });
+          continue;
+        }
+      }
+      // What the keep moved is gone from here; what is left is a duplicate
+      // (a legacy copy) or a chat nothing can reopen.
+      for (const filePath of chat.files) remove(filePath);
+    }
+    for (const filePath of collected.files) remove(filePath);
+    failed += forgetCliReopenState(projectRoot, collected.sessionIds);
+    if (failed > 0) logger.warn("lane.delete.session_files_left", { laneId, failed });
+    return failed;
   };
 
   /**
@@ -5630,6 +5818,18 @@ export function createLaneService({
     });
   };
 
+  /** Best-effort: every OpenCode server lets go of a lane folder that is about to move or go. */
+  const releaseOpenCodeLaneFolder = async (laneId: string, folder: string): Promise<void> => {
+    try {
+      await releaseOpenCodeDirectory(folder, logger);
+    } catch (error) {
+      logger.warn("lane.release_opencode_folder_failed", {
+        laneId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
   /**
    * Stop everything a lane is still running: chat sessions, PTY sessions, file
    * watchers, and the rebase machinery watching it.
@@ -5972,6 +6172,8 @@ export function createLaneService({
       broadcastDeleteEvent(progress);
     };
 
+    let endCursorWorkspaceRetire: ((outcome: "deleted" | "kept") => void) | null = null;
+    let laneDeleted = false;
     try {
       if (deleteBranch && row.branch_ref) {
         branchesBeingDeleted.set(laneId, branchNameForDelete(row.branch_ref, remoteName.trim() || "origin"));
@@ -6006,7 +6208,15 @@ export function createLaneService({
 
       // Stopping a chat drops its agent's id from the chat's record, and
       // Recently deleted needs that id to bring the chat back with the lane.
+      // The live chats are written first: a file can trail its chat, and a
+      // reopened copy whose own session is missing would be saved under the
+      // session it was copied from, losing every turn since.
       let chatRecordsBeforeStop: Map<string, Record<string, unknown>> | undefined;
+      try {
+        teardownDeps?.agentChatService?.persistChatRecordsForLane?.(laneId);
+      } catch (error) {
+        logger.warn("lane.delete.chat_records_persist_failed", { laneId, error: error instanceof Error ? error.message : String(error) });
+      }
       try {
         chatRecordsBeforeStop = readLaneChatRecords(db, {
           laneId,
@@ -6014,6 +6224,19 @@ export function createLaneService({
         });
       } catch (error) {
         logger.warn("lane.delete.chat_records_read_failed", { laneId, error: error instanceof Error ? error.message : String(error) });
+      }
+
+      // No Cursor SDK worker may run in the folder or start in it again: a
+      // title or summary job one second after the delete rebuilt
+      // `<lane>/.ade/cache/cursor-sdk/…/state/index.db` and kept its worker
+      // alive. Pi, Droid and Copilot workers end with their chats (the pools
+      // dispose on the last release); only Cursor keeps warm workers.
+      if (hasWorktree && row.worktree_path) {
+        try {
+          endCursorWorkspaceRetire = await retireCursorSdkWorkspace(row.worktree_path);
+        } catch (error) {
+          logger.warn("lane.delete.cursor_workers_stop_failed", { laneId, error: error instanceof Error ? error.message : String(error) });
+        }
       }
 
       await runStep("stop_chats", async () => {
@@ -6029,7 +6252,7 @@ export function createLaneService({
         }
         const before = svc.countActiveForLane(laneId);
         if (before === 0) return { detail: "none active" };
-        const disposed = await svc.disposeForLane(laneId);
+        const disposed = await svc.disposeForLane(laneId, { deleting: true });
         return { detail: `closed ${disposed} ${disposed === 1 ? "chat" : "chats"}` };
       }, { fatal: false });
 
@@ -6101,6 +6324,11 @@ export function createLaneService({
           return { detail: `warning: ${err instanceof Error ? err.message : String(err)}` };
         }
       });
+
+      // Not a named step either (the dialog's step list is shared). OpenCode
+      // servers outlive the lane's chats and keep watchers in its folder;
+      // Windows then refuses the rename below for as long as they run.
+      if (hasWorktree && row.worktree_path) await releaseOpenCodeLaneFolder(laneId, row.worktree_path);
 
       // Brief grace period so kernel-level handle releases settle on macOS before
       // git tries to unlink the worktree directory.
@@ -6305,10 +6533,14 @@ export function createLaneService({
               // folder is back and `git worktree remove` decides.
               const { trashPath } = await moveWorktreeAsideAndPrune(target, {
                 moveAside: async (folder) => {
-                  const aside = path.join(path.dirname(folder), deletingTrashName(path.basename(folder)));
                   try {
-                    await fs.promises.rename(folder, aside);
-                    return aside;
+                    // The lane's chats, terminals and agent CLIs were just
+                    // stopped, and Windows keeps their processes' handles
+                    // (a shell's cwd, an MCP child, a worker) for a few
+                    // seconds after: the rename waits for them to let go,
+                    // as Archive & Reclaim's does, instead of falling back
+                    // at once to a removal that stops at the first held file.
+                    return await moveLaneFolderAsideWhenReleased(folder, { waitMs: LANE_DELETE_FOLDER_RELEASE_WAIT_MS });
                   } catch (error) {
                     // A handle still open inside the tree blocks the rename;
                     // `git worktree remove` gets its usual chance below.
@@ -6520,6 +6752,21 @@ export function createLaneService({
 
       if (remoteBranchStep && !remoteBranchAfterLocal) await runRemoteBranchStep();
 
+      // The MCP files DAEX wrote into the lane folder went with it; their
+      // ownership records and Git exclude rules live outside it, and so do
+      // its Cursor terminals' plugin folders.
+      if (row.worktree_path) await forgetLaneMcpFiles(row.worktree_path, projectRoot);
+      try {
+        for (const { id } of db.all<{ id: string }>("select id from terminal_sessions where lane_id = ?", [laneId])) {
+          removeCursorMcpPlugin(id);
+          // A lane's CLIs are not offered in Recently deleted, so their
+          // Copilot guidance has nothing left to resume.
+          removeCopilotGuidance(id);
+        }
+      } catch (error) {
+        logger.warn("lane.delete.cursor_plugin_cleanup_failed", { laneId, error: error instanceof Error ? error.message : String(error) });
+      }
+
       await runStep("pack_dir_remove", async () => {
         if (await hasSymlinkInManagedPath(packAdeDir, lanePackDir)) {
           throw new Error(`${BRAND.NAME} will not delete generated lane data through a symbolic link.`);
@@ -6543,6 +6790,7 @@ export function createLaneService({
         // after the transaction commits: a rollback must not leave files
         // deleted out from under rows that survived.
         const laneArtifactFiles = collectLaneArtifactFilePaths(laneId);
+        const laneSessionFiles = collectLaneSessionFiles(laneId);
         db.run("begin immediate");
         try {
           cleanupLaneDatabaseRows(laneId, { chatRecordsBeforeStop });
@@ -6556,6 +6804,9 @@ export function createLaneService({
           throw error;
         }
         const removedProofFiles = removeLaneArtifactFiles(laneId, laneArtifactFiles);
+        // The chats are in Recently deleted by now: their DAEX history is kept
+        // for a reopen or a restore; the lane's terminal files go.
+        removeLaneSessionFiles(laneId, laneSessionFiles);
         // The lane's Apple device, build cache and recordings go with it.
         // Not awaited: `simctl delete` can take tens of seconds on a large
         // device set and the lane row is already gone, so blocking the delete
@@ -6594,6 +6845,7 @@ export function createLaneService({
       } catch (error) {
         logger.warn("lane.delete.on_deleted_failed", { laneId, error: error instanceof Error ? error.message : String(error) });
       }
+      laneDeleted = true;
       finishDeleteOperation("succeeded", {
         overallStatus: progress.overallStatus,
         ...(progress.savedWork ? { savedWorkId: progress.savedWork.id, savedUncommitted: progress.savedWork.uncommitted } : {}),
@@ -6623,8 +6875,16 @@ export function createLaneService({
       throw error;
     } finally {
       branchesBeingDeleted.delete(laneId);
+      // After the chat files moved (or stayed, for a failed or stopped delete).
+      try {
+        teardownDeps?.agentChatService?.releaseDeletingChats?.(laneId);
+      } catch (error) {
+        logger.warn("lane.delete.release_deleting_chats_failed", { laneId, error: error instanceof Error ? error.message : String(error) });
+      }
       deleteGitWrite.end();
       storageLock.release();
+      // A deleted folder keeps refusing workers while it stays gone.
+      endCursorWorkspaceRetire?.(laneDeleted ? "deleted" : "kept");
     }
   };
 
@@ -7323,6 +7583,7 @@ export function createLaneService({
         githubIssue,
         jiraIssue,
         operationId,
+        createdBy,
       }: CreateLaneArgs,
       runtimeOptions: LaneCreateRuntimeOptions = {},
     ): Promise<LaneSummary> {
@@ -7331,7 +7592,7 @@ export function createLaneService({
       const gitWrite = beginLaneGitWrite(operationId, runtimeOptions.signal);
       runtimeOptions = { ...runtimeOptions, signal: gitWrite.signal };
       try {
-        const issues = { linearIssue, githubIssue, jiraIssue };
+        const issuesAndCreator = { linearIssue, githubIssue, jiraIssue, createdBy };
         const requestedStartPoint = startPoint?.trim() ?? "";
         if (requestedStartPoint) {
           // An exact commit (History's "create a lane here"): no start resolution.
@@ -7345,7 +7606,7 @@ export function createLaneService({
             startPoint: resolvedHead,
             branchName,
             autoNamedBranch,
-            ...issues,
+            ...issuesAndCreator,
           }, runtimeOptions);
           if (!runtimeOptions.origin) markFeatureFound("lanes");
           return {
@@ -7410,7 +7671,7 @@ export function createLaneService({
           startPoint: resolved.startSha,
           branchName,
           autoNamedBranch,
-          ...issues,
+          ...issuesAndCreator,
         }, runtimeOptions);
 
         const notes = [...fallbackNotes, ...resolved.notes];
@@ -7472,6 +7733,8 @@ export function createLaneService({
          * `.husky/_`) runs, and no submodule is checked out.
          */
         disableGitHooks?: boolean;
+        /** Who is making the lane; omitted is unknown. */
+        createdBy?: LaneCreator | null;
       },
       runtimeOptions: Pick<LaneCreateRuntimeOptions, "laneId" | "origin"> = {},
     ): Promise<LaneSummary> {
@@ -7597,11 +7860,23 @@ export function createLaneService({
             `
               insert into lanes(
                 id, project_id, name, description, lane_type, base_ref, branch_ref, worktree_path,
-                attached_root_path, is_edit_protected, color, icon, tags_json, status, created_at, archived_at
+                attached_root_path, is_edit_protected, color, icon, tags_json, status, created_at, archived_at,
+                created_by_json
               )
-              values(?, ?, ?, ?, 'worktree', ?, ?, ?, null, 0, ?, null, null, 'active', ?, null)
+              values(?, ?, ?, ?, 'worktree', ?, ?, ?, null, 0, ?, null, null, 'active', ?, null, ?)
             `,
-            [laneId, projectId, displayName, args.description ?? null, baseRef, branchRef, worktreePath, laneColor, now]
+            [
+              laneId,
+              projectId,
+              displayName,
+              args.description ?? null,
+              baseRef,
+              branchRef,
+              worktreePath,
+              laneColor,
+              now,
+              laneCreatorJson(args.createdBy),
+            ]
           );
 
           const racedAdoptionRows = db.all<{ id: string }>(
@@ -7623,6 +7898,7 @@ export function createLaneService({
 
           db.run("commit");
           laneInserted = true;
+          if (racedAdoptionRows.length) announceLaneSetChanged([...racedAdoptionRows.map((row) => row.id), laneId]);
           // The row counts now; the claim only covered the insert.
           releaseCloudLaneClaim(cloudLaneClaimed, laneId);
         } catch (txError) {
@@ -8918,6 +9194,7 @@ export function createLaneService({
             warnings.push(`Environment cleanup did not finish: ${error instanceof Error ? error.message : String(error)}`);
           }
         }
+        await releaseOpenCodeLaneFolder(args.laneId, normalizedWorktree);
 
         let worktreeRemoved = !fs.existsSync(normalizedWorktree);
         if (!worktreeRemoved) {
@@ -9450,12 +9727,22 @@ export function createLaneService({
       return (await listDeletedLaneSnapshots(projectRoot)).filter((snapshot) => Date.parse(snapshot.expiresAt) > now);
     },
 
-    /** Drops saves past their keep window. Called after a save and by the lifecycle scan. */
+    /**
+     * Drops saves past their keep window, and the kept history of deleted
+     * chats that left Recently deleted or outlived the same window. Called
+     * after a save and by the lifecycle scan.
+     */
     async pruneDeletedLanes(): Promise<void> {
       try {
         await pruneDeletedLaneSnapshots(projectRoot);
       } catch (error) {
         logger.warn("lane.deleted_snapshot.prune_failed", { error: error instanceof Error ? error.message : String(error) });
+      }
+      try {
+        const removed = pruneKeptDeletedChatFiles(db, resolveAdeLayout(projectRoot), logger);
+        if (removed > 0) logger.info("lane.deleted_chat_files.pruned", { removed });
+      } catch (error) {
+        logger.warn("lane.deleted_chat_files.prune_failed", { error: error instanceof Error ? error.message : String(error) });
       }
     },
 

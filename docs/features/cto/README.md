@@ -25,7 +25,7 @@ five sections: Look, Brain, Memory, Routines, Instructions.
 | `.../cto/ctoPromptContent.ts`, `ctoLivePullRequests.ts` | The capability manifest and opening turn; open PRs for the live state. |
 | `.../cto/linear*.ts`, `issueTracker.ts` | Linear plumbing the CTO tools call ([Linear integration](../linear-integration/README.md)). |
 | `apps/desktop/src/main/services/chat/agentChatService.ts` | The session (`ensureIdentitySession`), `refreshCtoProviderThread()`, `onCtoTurnSettled()`, quick replies, quiet ends, `getCtoAttention()`, `readCtoHistory()`. |
-| `.../chat/ctoThreadFallback.ts` | Refresh triggers (`CTO_REFRESH_OCCUPANCY_PCT` = 55) and the backup-model switch. |
+| `.../chat/ctoThreadSettle.ts` | Refresh triggers (`CTO_REFRESH_OCCUPANCY_PCT` = 55), the overflow resend and the account choice. Backups are the fallback chain. |
 | `.../chat/ctoQuietTurn.ts`, `ctoTurnContext.ts`, `providerThreadContinuity.ts`, `sessionTurnHealth.ts` | Quiet-turn state, small pure helpers, which provider thread the next send lands on, turn health. |
 | `.../chat/chatScheduledWorkScheduler.ts`, `scheduledWorkCheck.ts` | Routines (scheduled work), pause / run now, routine checks. |
 | `apps/desktop/src/main/services/ai/tools/ctoOperatorTools.ts`, `ctoToolPacks.ts`, `ctoExecutionLane.ts`, `ctoCrossMachine*.ts`, `universalTools.ts` | The CTO's tools, the pack list, where `spawnChat` runs, cross-machine tools, `recordDiscovery`. |
@@ -59,13 +59,16 @@ five sections: Look, Brain, Memory, Routines, Instructions.
   candidates.
 - **`<ADE home>/cto/USER.md` is machine-wide.** A project fact there leaks.
 - **`readHistory` reads ended sessions too.** Don't scope it to the current one.
-- **Fallback is bounded per message**: each model once; only a completed turn
-  clears the set. Overflow is not a fallback (it gets a fresh thread).
+- **Backups are the CTO chat's fallback chain** (`chatFallbackChainEngine.ts`),
+  one engine and one editor with every chat. Don't add a CTO-only backup path.
+  Overflow is not a fallback (it gets a fresh thread).
 - **The mid-task wrapper is for the person only** (`sentByUser`), never inferred
   from metadata.
-- **Avatar, personality and fallback models live in `.ade/cto/preferences.json`**
-  because older builds rewrite `identity.yaml` from known keys and dropped them.
-  Put any new field an older build would strip there too.
+- **Avatar and personality live in `.ade/cto/preferences.json`** because older
+  builds rewrite `identity.yaml` from known keys and dropped them. Put any new
+  field an older build would strip there too. `writePreferences` keeps keys a
+  call does not name, so an identity change never drops a chain still waiting
+  for the CTO chat.
 - **The avatar must stay compositor-cheap**: transform and opacity only, step
   timing for idle loops, paused off screen, still at ≤ 24 px, respects reduced
   motion.
@@ -214,10 +217,11 @@ paged newest first, or every-word search with neighbouring messages. Limit 20
 
 `.ade/cto/identity.yaml` plus the synced `cto_identity_state` row (newer
 `updatedAt` wins, ties to the file): name, persona, standing instructions,
-`modelPreferences`, onboarding, cross-machine switch. `avatar`, `personality` and
-`fallbackModels` live in the per-machine sidecar `.ade/cto/preferences.json`;
-`getIdentity()` lays it over the record. `normalizeIdentity` keeps unknown keys;
-`updateIdentity` accepts only known ones.
+`modelPreferences`, onboarding, cross-machine switch. `avatar` and `personality`
+live in the per-machine sidecar `.ade/cto/preferences.json`; `getIdentity()` lays
+it over the record. `normalizeIdentity` keeps unknown keys; `updateIdentity`
+accepts only known ones, and refuses `fallbackModels` (an older phone's backup
+list) with a sentence pointing at the Fallback chain.
 
 ### Personality and voice
 
@@ -232,15 +236,52 @@ sentences, answer first, no headings, no narration or closing offers.
 thinking, waiting, asleep, happy, error (`deriveCtoAvatarState()`; happy and error
 are 1.4 s blips), and motion modes `static`, `lazy` (default), `live`.
 
-### Fallback models
+### Fallback chain
 
-Up to three backups (`identity.fallbackModels`). When a turn fails for a reason
-another model would not hit (limits, budget, permission, plan, unavailable,
-overloaded, missing CLI), DAEX switches to the next untried backup, posts a quiet
-notice, refreshes the thread and resends the message. When all fail, one notice
-says so. `ctoFallbackRetryAt` (the main model's reset, else 30 minutes) brings the
-next turn back to the main model. Smart Balance owns usage-limit failures first,
-but never hands the CTO off as a new chat (`handOffUsageLimitChat` refuses `cto`).
+The CTO's backups are its chat's fallback chain, the same engine and editor as
+any chat (`docs/features/chat/README.md`, Fallback chain). CTO settings › Brain ›
+Fallback chain opens `FallbackChainEditor` on the CTO chat with the home's pin;
+the CTO chat shows `FallbackChainMark` beside the composer (the pane hides model
+controls but not the mark). At a usage limit Smart Balance moves accounts first;
+when it can't, the chain moves down (`runPendingUsageLimitMove`, and the pill's
+Continue on <account>). The CTO is never handed off as a new chat
+(`handOffUsageLimitChat` refuses `cto`); with no chain it waits for the reset.
+
+- **Steps** must be on `CTO_LIVE_REDIRECT_PROVIDERS`: refused on save
+  (`fallbackStepProviderRefusal`), skipped at run time, filtered in the editor
+  (`allowedStepProviders` on the chain view).
+- **Main model:** `identity.modelPreferences` stays the main pick. The chain's own
+  moves and returns never write it (`persistCtoModelPreference` skips
+  `keepsChain` updates and a thread on a step); the ensure reconcile leaves a
+  thread on a step where it is. A new main model in settings is a model change
+  and removes the chain, as on any chat (settings asks first); a thinking-level
+  change keeps it, and on a step it is saved for the return.
+- **Migration** (`adoptCtoFallbackChain`, on every CTO ensure and before each
+  CTO send): a chain waiting in the sidecar becomes the CTO chat's chain once,
+  then leaves the sidecar (`clearPendingFallbackChain`), so a second load does
+  nothing. Sources: `fallbackModels` (an older build's list: same order, effort
+  and account, `end: "wait"`, `returnWhenReset: true` and every trigger on,
+  which is what the backups did) and `pendingFallbackChain` (a home move's,
+  with its own `triggers`). Unknown models, a
+  provider the CTO can't run on, and repeats are dropped with a
+  `agent_chat.cto_fallback_step_dropped` log line; a named account this machine
+  lacks is dropped from its step (`cto_fallback_account_dropped`), which then
+  runs on the default account. An older build's "on a backup now"
+  (`PersistedChatState.ctoFallback`) becomes the chain's place with its planned
+  return. Only a chat owned by another runtime keeps the list waiting.
+- **Home moves:** the account copy carries the chain (`CtoAccountCopy.fallbackChain`,
+  named accounts by email, most room as `auto`; no steps clears the new home's).
+  The new home stores it as `pendingFallbackChain` and the CTO chat adopts it.
+  A copy from an older build carries `identity.fallbackModels`, which goes the
+  same way.
+- **What changed from the old backups:** the failures it moves on are the
+  chain's `triggers`, chosen in the editor's "Move on when…" (usage limit
+  always; overloaded, model unavailable, out of credits, no access and CLI
+  missing are options, all on for a migrated list), read by the same
+  classifier the old list used (`fallbackTriggerOfFailure`); it sends the
+  chain's continue prompt rather than re-sending the person's message; the
+  main model and the chain's end and return are set in the chain editor (up
+  to six steps).
 
 ### Providers that can be the CTO
 
@@ -492,10 +533,27 @@ then gets one visible opening turn (`CTO_INTRO_PROMPT`).
 ## Settings
 
 Look (live preview, name, shape, colour, eyes, energy, personality; autosaved via
-`cto.updateIdentity` with the pin), Brain (main model, effort, Fast, backups,
-Refresh context, home machine, cross-machine switch), Memory (rules, skills,
-notes with byte meters, about you, open work, archive), Routines, Instructions
-(standing instructions and the folded assembled prompt).
+`cto.updateIdentity` with the pin), Brain (main model, effort, Fast, context
+window, Fusion profile, backups, Refresh context, home machine, cross-machine switch), Memory
+(rules, skills, notes with byte meters, about you, open work, archive),
+Routines, Instructions (standing instructions and the folded assembled prompt).
+
+The context window choice exists only on Copilot, for a model whose catalog on
+the home machine offers a long tier (read by the pin). It is stored as
+`modelPreferences.copilotContextTier`, applied to a new thread, reconciled on
+`ensureIdentitySession`, and restored when the thread returns from a backup (a
+backup runs on its own window; the chain itself doesn't know Copilot's windows,
+so `applySessionUpdate` sets it on the CTO's chain moves). Every other CTO
+provider's model has one fixed window, so there is nothing to choose.
+
+The Fusion profile row shows when the main model is Copilot's Auto. It offers
+the tiers the home machine's Copilot account may pick (the catalog's Auto row,
+`copilotAutoTiers`; Standard and Intelligence when the machine reported none),
+leaves out tiers the plan refuses, and warns that High and Max run several
+billed passes per message. It is stored as `modelPreferences.copilotAutoTier`,
+applied to a new thread, reconciled on `ensureIdentitySession`, and sent with
+"Switch back". A change from anywhere is written back as the thread runs it,
+so a tier Copilot refused is not saved.
 
 ### Routine checks
 

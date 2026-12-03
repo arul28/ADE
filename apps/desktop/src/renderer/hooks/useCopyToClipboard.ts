@@ -33,6 +33,12 @@ export type UseCopyToClipboardOptions = {
 export type UseCopyToClipboardResult = {
   /** Writes `text`, then flashes state. `key` scopes the flash to one row. */
   copy: (text: string, key?: string) => Promise<boolean>;
+  /**
+   * Runs a write of the caller's own (several clipboard flavors, an image),
+   * then flashes `key` the same way. A rejected write is a failed copy and
+   * rejects to the caller, who reports it.
+   */
+  run: (key: string, write: () => Promise<boolean>) => Promise<boolean>;
   /** Clears any pending flash immediately (e.g. the row was deleted). */
   reset: () => void;
   copied: boolean;
@@ -119,6 +125,20 @@ export function useCopyToClipboard(
     };
   }, [clearTimer]);
 
+  /** Shows a finished copy's outcome, unless a newer copy started or the owner unmounted. */
+  const settle = useCallback((id: number, ok: boolean, key: string | undefined) => {
+    if (!mountedRef.current || id !== runIdRef.current) return;
+    clearTimer();
+    setStatus(ok ? "copied" : "error");
+    setCopiedKey(ok ? key ?? null : null);
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      if (!mountedRef.current || id !== runIdRef.current) return;
+      setStatus("idle");
+      setCopiedKey(null);
+    }, timeout);
+  }, [clearTimer, timeout]);
+
   const copy = useCallback(async (text: string, key?: string): Promise<boolean> => {
     if (!text) return false;
 
@@ -149,25 +169,23 @@ export function useCopyToClipboard(
       }
     }
 
-    // A newer copy started while this one was in flight, or we unmounted:
-    // report the result to the caller but never touch state.
-    if (!mountedRef.current || id !== runIdRef.current) return ok;
-
-    if (ok) onCopyRef.current?.(text);
-
-    clearTimer();
-    setStatus(ok ? "copied" : "error");
-    setCopiedKey(ok ? key ?? null : null);
-
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null;
-      if (!mountedRef.current || id !== runIdRef.current) return;
-      setStatus("idle");
-      setCopiedKey(null);
-    }, timeout);
-
+    if (ok && mountedRef.current && id === runIdRef.current) onCopyRef.current?.(text);
+    settle(id, ok, key);
     return ok;
-  }, [clearTimer, timeout]);
+  }, [settle]);
+
+  const run = useCallback(async (key: string, write: () => Promise<boolean>): Promise<boolean> => {
+    const id = ++runIdRef.current;
+    let ok: boolean;
+    try {
+      ok = await write();
+    } catch (error) {
+      settle(id, false, key);
+      throw error;
+    }
+    settle(id, ok, key);
+    return ok;
+  }, [settle]);
 
   const isCopied = useCallback(
     (key: string) => status === "copied" && copiedKey === key,
@@ -176,6 +194,7 @@ export function useCopyToClipboard(
 
   return {
     copy,
+    run,
     reset,
     copied: status === "copied",
     copiedKey,

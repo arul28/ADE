@@ -753,12 +753,17 @@ enum WorkModelMentionDetector {
         PermissionOption("allowAll", "Full access", short: "Full", full, .red, "Runs every tool call without asking."),
       ]
     default:
-      return [
+      let generic = [
         PermissionOption("plan", "Plan", plan, .purple, "Read-only plan agent."),
         PermissionOption("edit", "Edit", edit, .amber, "Allows edits; asks for the rest."),
         PermissionOption("full-auto", "Full auto", short: "Full", full, .red, "Allows every configured tool."),
-        PermissionOption("config-toml", "Config", config, .slate, "Uses the config files on the machine."),
       ]
+      // "Config" only where the provider has a config-files mode (OpenCode),
+      // or for a provider this build does not know (desktop
+      // `modelPermissionOptions`, `PROVIDER_CONFIG_FILE_PERMISSIONS`).
+      let withoutConfig: Set<String> = ["pi", "qwen", "kimi", "grok", "copilot", "devin", "antigravity"]
+      if withoutConfig.contains((provider ?? "").lowercased()) { return generic }
+      return generic + [PermissionOption("config-toml", "Config", config, .slate, "Uses the config files on the machine.")]
     }
   }
 
@@ -3290,10 +3295,12 @@ final class WorkComposerPillEngine {
   private var lastAttachmentSignature = ""
   private var knownAttachmentPillIds: Set<UUID> = []
   private var chipifyAfterPaste = false
-  private var thumbnails: [UUID: UIImage] = [:]
+  /// Keyed by id, tagged with the cache token it was drawn from: an annotation
+  /// or restore replaces the bytes under the same id, and its pill must show the new ones.
+  private var thumbnails: [UUID: (cacheToken: UUID, image: UIImage)] = [:]
   private var pastedLineCounts: [UUID: Int] = [:]
 
-  var font: UIFont { UIFont.preferredFont(forTextStyle: .body) }
+  var font: UIFont { workComposerBodyFont() }
 
   var baseAttributes: [NSAttributedString.Key: Any] {
     [
@@ -3348,7 +3355,7 @@ final class WorkComposerPillEngine {
       case .failed: state = "f"
       case .uploadFailed: state = "u"
       }
-      return "\(attachment.id.uuidString):\(state):\(attachment.image == nil ? 0 : 1):\(attachment.filename)"
+      return "\(attachment.id.uuidString):\(state):\(attachment.image == nil ? 0 : 1):\(attachment.cacheToken.uuidString):\(attachment.filename)"
     }.joined(separator: ",")
   }
 
@@ -3524,10 +3531,10 @@ final class WorkComposerPillEngine {
   }
 
   private func thumbnail(for attachment: WorkChatInputAttachment) -> UIImage? {
-    if let cached = thumbnails[attachment.id] { return cached }
+    if let cached = thumbnails[attachment.id], cached.cacheToken == attachment.cacheToken { return cached.image }
     guard let image = attachment.image else { return nil }
     let thumbnail = WorkComposerPillRenderer.thumbnail(image)
-    thumbnails[attachment.id] = thumbnail
+    thumbnails[attachment.id] = (attachment.cacheToken, thumbnail)
     return thumbnail
   }
 
@@ -3975,6 +3982,8 @@ final class WorkComposerPastingTextView: UITextView {
   /// Pills are rasterized with resolved colors; a light/dark or text-size
   /// change re-renders them.
   var onTraitsChange: (() -> Void)?
+  /// The field's placeholder, sized with the text on a text size change.
+  weak var placeholderLabel: UILabel?
   private var traitRegistration: (any UITraitChangeRegistration)?
 
   private var pastedImages: [UIImage] {
@@ -3990,6 +3999,10 @@ final class WorkComposerPastingTextView: UITextView {
     traitRegistration = registerForTraitChanges(
       [UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]
     ) { (textView: WorkComposerPastingTextView, _: UITraitCollection) in
+      // The font is capped (`workComposerBodyFont`), so UIKit does not resize it.
+      let font = workComposerBodyFont()
+      textView.font = font
+      textView.placeholderLabel?.font = font
       textView.onTraitsChange?()
     }
   }
@@ -4200,7 +4213,7 @@ struct WorkPlainComposerTextView: UIViewRepresentable {
   var onOpenAttachment: ((UUID) -> Void)? = nil
 
   private var maxHeight: CGFloat {
-    ceil(UIFont.preferredFont(forTextStyle: .body).lineHeight * 6) + 8
+    ceil(workComposerBodyFont().lineHeight * 6) + 8
   }
 
   func makeCoordinator() -> Coordinator {
@@ -4216,8 +4229,9 @@ struct WorkPlainComposerTextView: UIViewRepresentable {
     textView.textContainerInset = .zero
     textView.textContainer.lineFragmentPadding = 0
     textView.isScrollEnabled = false
-    textView.font = UIFont.preferredFont(forTextStyle: .body)
-    textView.adjustsFontForContentSizeCategory = true
+    // Sized by `workComposerBodyFont`, capped; a text size change sets it again.
+    textView.font = workComposerBodyFont()
+    textView.adjustsFontForContentSizeCategory = false
     textView.textColor = UIColor(ADEColor.textPrimary)
     textView.tintColor = UIColor(ADEColor.accent)
     textView.autocorrectionType = .yes
@@ -4335,15 +4349,19 @@ struct WorkPlainComposerTextView: UIViewRepresentable {
       guard let textView else { return }
       if placeholderLabel == nil {
         let label = UILabel()
-        label.numberOfLines = 0
-        label.font = UIFont.preferredFont(forTextStyle: .body)
-        label.adjustsFontForContentSizeCategory = true
+        // One line with an ellipsis, inside the field: a scroll view's own
+        // leading/trailing anchors do not bound the label's width.
+        label.numberOfLines = 1
+        label.lineBreakMode = .byTruncatingTail
+        label.font = workComposerBodyFont()
+        label.adjustsFontForContentSizeCategory = false
+        (textView as? WorkComposerPastingTextView)?.placeholderLabel = label
         label.textColor = UIColor(ADEColor.textMuted)
         label.translatesAutoresizingMaskIntoConstraints = false
         textView.addSubview(label)
         NSLayoutConstraint.activate([
           label.leadingAnchor.constraint(equalTo: textView.leadingAnchor),
-          label.trailingAnchor.constraint(lessThanOrEqualTo: textView.trailingAnchor),
+          label.widthAnchor.constraint(lessThanOrEqualTo: textView.frameLayoutGuide.widthAnchor),
           label.topAnchor.constraint(equalTo: textView.topAnchor),
         ])
         placeholderLabel = label
@@ -4409,7 +4427,7 @@ struct WorkComposerTextView: UIViewRepresentable {
   var onFoldSwipeDown: (() -> Void)? = nil
 
   private var maxHeight: CGFloat {
-    ceil(UIFont.preferredFont(forTextStyle: .body).lineHeight * CGFloat(max(1, maxLines))) + 8
+    ceil(workComposerBodyFont().lineHeight * CGFloat(max(1, maxLines))) + 8
   }
 
   func makeCoordinator() -> Coordinator {
@@ -4438,7 +4456,8 @@ struct WorkComposerTextView: UIViewRepresentable {
     textView.smartQuotesType = .no
     textView.smartDashesType = .no
     textView.tintColor = UIColor(ADEColor.accent)
-    textView.adjustsFontForContentSizeCategory = true
+    // Sized by the engine's capped font; a text size change sets it again.
+    textView.adjustsFontForContentSizeCategory = false
     textView.typingAttributes = context.coordinator.engine.baseAttributes
     textView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     textView.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -4845,8 +4864,9 @@ struct WorkComposerTextView: UIViewRepresentable {
       if placeholderLabel == nil {
         let label = UILabel()
         label.numberOfLines = 0
-        label.font = UIFont.preferredFont(forTextStyle: .body)
-        label.adjustsFontForContentSizeCategory = true
+        label.font = workComposerBodyFont()
+        label.adjustsFontForContentSizeCategory = false
+        (textView as? WorkComposerPastingTextView)?.placeholderLabel = label
         label.textColor = UIColor(ADEColor.textMuted)
         label.translatesAutoresizingMaskIntoConstraints = false
         textView.addSubview(label)

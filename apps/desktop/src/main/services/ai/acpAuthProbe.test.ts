@@ -1,3 +1,5 @@
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { AcpRpcError } from "../chat/acpHost/acpConnection";
 import { createMockAcpAgent } from "../chat/acpHost/mockAcpAgent";
@@ -83,6 +85,8 @@ describe("probeAcpProviderAuth", () => {
 
 describe("acpProbeConfigHome", () => {
   it("uses Grok's vendor-supported GROK_HOME override", () => {
-    expect(acpProbeConfigHome("grok", { GROK_HOME: "/tmp/grok-home" })).toBe("/tmp/grok-home");
+    // An absolute path on this OS: the home is resolved, so `/tmp/…` reads `C:\tmp\…` on Windows.
+    const grokHome = path.join(os.tmpdir(), "grok-home");
+    expect(acpProbeConfigHome("grok", { GROK_HOME: grokHome })).toBe(grokHome);
   });
 });

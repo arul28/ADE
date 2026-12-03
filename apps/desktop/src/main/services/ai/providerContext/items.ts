@@ -33,6 +33,7 @@ import {
   type Ctx,
 } from "./fsScan";
 import { BRAND } from "../../../../shared/brand";
+import { bundledAgentSkillNamed, canonicalBundledAgentSkillName } from "../../../../shared/agentSkillRoots";
 
 const MAX_RULE_FILES = 200;
 const MAX_RULE_DEPTH = 4;
@@ -234,10 +235,16 @@ export async function skillItems(ctx: Ctx, roots: ReadonlyArray<{ dir: string; l
   seen?: Set<string>;
   timing?: ProviderContextTiming;
   detail?: string;
+  /**
+   * DAEX's own roots: one bundled skill under its DAEX and its old name
+   * (`daex-browser`, and `ade-browser` from a root an older build left) is
+   * one skill, listed under the DAEX name when any root has it.
+   */
+  bundledSkillRoots?: boolean;
 } = {}): Promise<ProviderContextItem[]> {
   const seen = options.seen ?? new Set<string>();
   const seenDirs = new Set<string>();
-  const items: ProviderContextItem[] = [];
+  const scanned: Array<{ root: (typeof roots)[number]; resolved: string; skills: SkillInfo[] }> = [];
   for (const root of roots) {
     const resolved = path.resolve(root.dir);
     let real = resolved;
@@ -248,11 +255,20 @@ export async function skillItems(ctx: Ctx, roots: ReadonlyArray<{ dir: string; l
     }
     if (seenDirs.has(real)) continue;
     seenDirs.add(real);
-    const skills = (await scanSkillRoot(ctx, resolved)).filter((skill) => skill.modelInvocable);
+    scanned.push({ root, resolved, skills: (await scanSkillRoot(ctx, resolved)).filter((skill) => skill.modelInvocable) });
+  }
+  const keyOf = (name: string): string => (options.bundledSkillRoots ? canonicalBundledAgentSkillName(name) : name.toLowerCase());
+  // Bundled skills some root lists under the DAEX name; their old spellings are skipped.
+  const listedUnderOwnName = new Set(options.bundledSkillRoots
+    ? scanned.flatMap(({ skills }) => skills.map((skill) => skill.name.toLowerCase()).filter((name) => bundledAgentSkillNamed(name) === name))
+    : []);
+  const items: ProviderContextItem[] = [];
+  for (const { root, resolved, skills } of scanned) {
     const children: ProviderContextItem[] = [];
     for (const skill of skills) {
-      const key = skill.name.toLowerCase();
+      const key = keyOf(skill.name);
       if (seen.has(key)) continue;
+      if (listedUnderOwnName.has(key) && skill.name.toLowerCase() !== key) continue;
       seen.add(key);
       children.push(item(ctx, {
         owner: root.owner ?? ownerFor(ctx, skill.file),

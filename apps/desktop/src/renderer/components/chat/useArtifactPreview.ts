@@ -444,8 +444,8 @@ export function useArtifactPreview<E extends HTMLElement = HTMLDivElement>(
     mac: machine.mac,
   }), [artifact, failure, machine.error, machine.mac, offlineReason, scope.machineName]);
   const { wakeThen } = machine;
-  // The person's click wakes the computer; once it is connected, load again.
-  const wakeThenRetry = useCallback(() => void wakeThen(retry), [retry, wakeThen]);
+  // The person's click on Wake wakes the computer (a press: it counts as use); once it is connected, load again.
+  const wakeThenRetry = useCallback(() => void wakeThen(retry, { pressed: true }), [retry, wakeThen]);
 
   // Retry only where another try can differ: a paired machine that was
   // slow, away or did not send, a read that threw, or a player that refused

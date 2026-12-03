@@ -352,6 +352,10 @@ function useProviderSignInFlow(args: {
         const next = await begin({
           provider: provider as Parameters<typeof begin>[0]["provider"],
           ...(provider === "kimi" ? { kimiRegion: options?.kimiRegion ?? "global" } : {}),
+          // The card shows because the machine reads this provider as signed
+          // out: a login still on disk is one the provider refused, so the
+          // machine must not end the sign-in "signed in" on it (Droid).
+          savedLoginRejected: true,
         }, p);
         applyHost(seq, next, false);
         return;
@@ -534,26 +538,40 @@ export function ProviderSignInComposer({
 
   // Signed in: the machine read the login back. Run the provider's own check
   // there once (it also drops the model caches), then hand the composer back
-  // after a beat, unless the account is not the one the chat runs as.
+  // after a beat, unless the account is not the one the chat runs as, or the
+  // check says the provider still refuses the login: handing back then would
+  // re-send, fail on that login, and bring this card back, round and round.
   const pinRef = useRef(pin);
   pinRef.current = pin;
+  /** The check after "signed in": null while it runs, else whether the composer may come back. */
+  const [readBack, setReadBack] = useState<{ ok: true } | { ok: false; message: string } | null>(null);
   useEffect(() => {
-    if (flow.phase !== "done") return;
-    void checkProviderSignIn(need.provider, pinRef.current);
-  }, [flow.phase, need.provider]);
+    if (flow.phase !== "done") return undefined;
+    let alive = true;
+    setReadBack(null);
+    void checkProviderSignIn(need.provider, pinRef.current).then((check) => {
+      if (!alive) return;
+      setReadBack(check.state === "signed-out"
+        ? { ok: false, message: check.reason?.trim() || `${spec.label} still refuses this sign-in on ${where}.` }
+        : { ok: true });
+    });
+    return () => { alive = false; };
+  }, [flow.phase, need.provider, spec.label, where]);
+  const readBackRefused = flow.phase === "done" && readBack?.ok === false ? readBack.message : null;
   const onSignedInRef = useRef(onSignedIn);
   onSignedInRef.current = onSignedIn;
   useEffect(() => {
-    if (flow.phase !== "done" || wrongAccount) return undefined;
+    if (flow.phase !== "done" || wrongAccount || readBack?.ok !== true) return undefined;
     const timer = window.setTimeout(() => onSignedInRef.current(), SUCCESS_HOLD_MS);
     return () => window.clearTimeout(timer);
-  }, [flow.phase, wrongAccount]);
+  }, [flow.phase, readBack, wrongAccount]);
 
   const begin = useCallback(() => {
     if (spec.kind === "settings") {
       onOpenSettings();
       return;
     }
+    setReadBack(null);
     setCode("");
     start(need.provider === "kimi" ? { kimiRegion: region } : undefined);
   }, [need.provider, onOpenSettings, region, spec.kind, start]);
@@ -588,12 +606,12 @@ export function ProviderSignInComposer({
   const stage: SignInStage = flow.phase === "idle"
     ? "form"
     : flow.phase === "done"
-      ? wrongAccount ? "mismatch" : "done"
+      ? readBackRefused ? "failed" : wrongAccount ? "mismatch" : "done"
       : flow.phase === "starting" || (flow.phase === "waiting" && !flow.url && !flow.deviceCode && !flow.awaitingCode)
         ? "starting"
         : flow.phase;
-  const failureTitle = flow.message ? "Sign-in did not complete." : "The sign-in was stopped.";
-  const failureDetail = flow.message ? `${flow.message}${codexDeviceHint}` : null;
+  const failureTitle = flow.message || readBackRefused ? "Sign-in did not complete." : "The sign-in was stopped.";
+  const failureDetail = readBackRefused ?? (flow.message ? `${flow.message}${codexDeviceHint}` : null);
   const report = useMemo(() => (flow.phase === "failed" && flow.message
     ? formatSignInFailureReport({
         provider: need.provider,
@@ -681,7 +699,7 @@ export function ProviderSignInComposer({
           />
         ) : null}
         {stage === "failed" ? (
-          <SignInFailure title={failureTitle} detail={failureDetail} report={report} tone={flow.message ? "crit" : "neutral"} />
+          <SignInFailure title={failureTitle} detail={failureDetail} report={report} tone={failureDetail ? "crit" : "neutral"} />
         ) : null}
 
         {stage === "form" || stage === "failed" ? (

@@ -2391,7 +2391,12 @@ describe("createAgentChatService", () => {
         fs.writeFileSync(String(sessionService.get(id)?.transcriptPath), "{}\n", "utf8");
       }
       vi.mocked(parseAgentChatTranscript).mockReturnValue(envelopes);
-      vi.mocked(runGit).mockImplementation(async () => ({ stdout: "", stderr: "", exitCode: 0 }));
+      // The turn's change is still on disk: Git measures it against before-sha.
+      vi.mocked(runGit).mockImplementation(async (args) => ({
+        stdout: args[0] === "diff" && args.includes("--numstat") ? "1\t0\tsrc/a.ts\0" : "",
+        stderr: "",
+        exitCode: 0,
+      }));
 
       const preview = await service.rewindFiles({ sessionId: source.id, userMessageId: "user-1", dryRun: true });
       expect(preview.filesChanged).toEqual(restored);
@@ -2801,6 +2806,37 @@ describe("createAgentChatService", () => {
         event: expect.objectContaining({ type: "session_meta_updated", instanceId: personal.id }),
       }));
       expect(onAccountSwitched).toHaveBeenCalledTimes(1);
+    });
+
+    // 2026-12-01: a chat on a removed account resolved to the default, whose
+    // home held a days-old copy of its thread, and the switch copied that one.
+    it.each([
+      { name: "recorded at its removal", keepRecord: true },
+      { name: "removed before removals were recorded", keepRecord: false },
+    ])("copies the newest copy from a removed account's home ($name), never the default's stale one", async ({ keepRecord }) => {
+      process.env.CODEX_HOME = path.join(tmpHomeRoot, "codex-default-home");
+      const { service, chat, work, personal, rollout } = await codexChatOnWorkAccount();
+      await signIn("codex", personal.configHome, "personal@example.com");
+      const store = getMachineProviderInstanceStore();
+      fs.writeFileSync(path.join(work.configHome, rollout), "the real conversation\n", "utf8");
+      const staleCopy = path.join(store.getDefault("codex").configHome, rollout);
+      fs.mkdirSync(path.dirname(staleCopy), { recursive: true });
+      fs.writeFileSync(staleCopy, "a copy from days earlier\n", "utf8");
+      const daysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+      fs.utimesSync(staleCopy, daysAgo, daysAgo);
+      store.remove(work.id);
+      if (!keepRecord) {
+        const registry = JSON.parse(fs.readFileSync(store.registryPath, "utf8"));
+        delete registry.removed;
+        fs.writeFileSync(store.registryPath, JSON.stringify(registry), "utf8");
+      }
+
+      const result = await service.switchAccount({ sessionId: chat.id, instanceId: personal.id });
+
+      expect(result).toEqual({ ok: true, instanceId: personal.id });
+      expect(fs.readFileSync(path.join(personal.configHome, rollout), "utf8")).toBe("the real conversation\n");
+      // The switch keeps the thread pointer, so the next turn resumes that copy.
+      expect(readPersistedChatState(chat.id).threadId).toBe("thread-to-switch");
     });
 
     it.each([

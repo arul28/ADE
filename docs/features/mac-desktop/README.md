@@ -427,16 +427,17 @@ dropped); keys go by `postToPid` to the lane's frontmost process. "Full screen"
 inside the Work sidebar is the pane's own maximise (`workToolsMaximize`), so
 nothing remounts.
 
-### Floating player and lane mark
+### Floating player and session mark
 
 `MacDesktopMiniPlayer` floats on the shared `FloatingPlayer` shell (drag, resize,
 status dot, hover bar with Open in pane, picture in picture, Close). It shows
 for the chat in front when that chat may see the desktop and the pane is not
 showing it (`macDesktopFloatState`). The hover bar names who drives. Picture in
 picture uses `enterCanvasPictureInPicture` while the player holds the decoder.
-The Work list shows a `Monitor` mark beside lanes with a display
-(`useLaneMacDesktops`: one `getStatus({})`, then events; no timer). The web
-read-only view shows Recording and owner badges.
+A chat or CLI that drives the desktop shows a screen mark on its Work row and
+header ([tool-use marks](../terminals-and-sessions/ui-surfaces.md#tool-use-marks)),
+held while it has the input lease. The web read-only view shows Recording and
+owner badges.
 
 ## Proof
 

@@ -11,7 +11,8 @@ import {
   GitCommit,
   NotePencil,
 } from "@phosphor-icons/react";
-import type { GitUpstreamSyncStatus, LaneSummary, OpenProjectBinding } from "../../../../shared/types";
+import type { GitUpstreamSyncStatus, LaneCreator, LaneSummary, OpenProjectBinding } from "../../../../shared/types";
+import { BRAND } from "../../../../shared/brand";
 import { plainLaneStartBranch } from "../../../../shared/laneStart";
 import { relativeWhen } from "../../../lib/format";
 import { revealLabel } from "../../../lib/platform";
@@ -69,6 +70,44 @@ function StatusGlyph({ item }: { item: LaneStatusItem }) {
   return <span aria-hidden className="inline-block h-[7px] w-[7px] rounded-full" style={{ background: color }} />;
 }
 
+/**
+ * "by …" after "created …": who the lane's own record says made it
+ * (`LaneSummary.createdBy`). Nothing for a lane with no record: one adopted
+ * from a worktree made outside DAEX, one made before creators were recorded,
+ * or one listed by an older host.
+ */
+function LaneCreatorMark({ creator }: { creator: LaneCreator | null | undefined }) {
+  if (!creator) return null;
+  if (creator.kind === "agent") {
+    const title = creator.label ? `Made by the chat “${creator.label}”` : "Made by an agent";
+    return (
+      <span className="inline-flex items-center gap-1" title={title} data-testid="lane-created-by">
+        {" "}by {creator.provider ? <ProviderLogo family={creator.provider} size={12} /> : null}
+        <span className="text-fg/80">{creator.provider ? providerDisplayName(creator.provider) : "an agent"}</span>
+      </span>
+    );
+  }
+  if (creator.kind === "automation") {
+    return (
+      <span className="inline-flex items-center gap-1" title="Made by an automation" data-testid="lane-created-by">
+        {" "}by <span className="text-fg/80">{creator.label ?? "an automation"}</span>
+      </span>
+    );
+  }
+  if (creator.kind === "cli") {
+    return (
+      <span className="inline-flex items-center gap-1" title={`Made with ${BRAND.CLI} in a terminal`} data-testid="lane-created-by">
+        {" "}with <span className="text-fg/80">{BRAND.CLI}</span>
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1" data-testid="lane-created-by">
+      {" "}by <span className="text-fg/80">you</span>
+    </span>
+  );
+}
+
 /** The small "Catch up" button after the status line's behind fact, with its menu. */
 function CatchUpAction({
   lane,
@@ -107,7 +146,6 @@ export function LaneIdentity({
   rebaseLine,
   hasPr = false,
   upstream,
-  createdBy,
   active,
   pin,
   machineId = null,
@@ -129,8 +167,6 @@ export function LaneIdentity({
   /** The lane has a pull request, so its branch is pushed (no "Rebase now"). */
   hasPr?: boolean;
   upstream: GitUpstreamSyncStatus | null;
-  /** The chat that started with the lane, when known. */
-  createdBy: { provider: string | null; title: string | null } | null;
   active: boolean;
   /** The lane's machine; the branch picker and Catch up act there. */
   pin: OpenProjectBinding;
@@ -253,12 +289,7 @@ export function LaneIdentity({
               <Sep />
               <span className="inline-flex shrink-0 items-center gap-1" title={new Date(lane.createdAt).toLocaleString()}>
                 created {relativeWhen(lane.createdAt)}
-                {createdBy?.provider ? (
-                  <span className="inline-flex items-center gap-1" title={createdBy.title ?? undefined}>
-                    {" "}by <ProviderLogo family={createdBy.provider} size={12} />
-                    <span className="text-fg/80">{providerDisplayName(createdBy.provider)}</span>
-                  </span>
-                ) : null}
+                <LaneCreatorMark creator={lane.createdBy} />
               </span>
             </>
           ) : null}

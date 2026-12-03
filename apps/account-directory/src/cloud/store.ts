@@ -279,6 +279,11 @@ export type ComputerRow = {
   mac_hard_deadline_at?: number | null;
   mac_drive_used_bytes?: number | null;
   mac_drive_saved_at?: number | null;
+  /** The drive as a run's brain last reported it (migration 0091), and the session it came from. */
+  mac_drive_live_used_bytes?: number | null;
+  mac_drive_live_total_bytes?: number | null;
+  mac_drive_live_at?: number | null;
+  mac_drive_live_session?: string | null;
   mac_last_session_at?: number | null;
   mac_metadata_json?: string | null;
   mac_boot_env_json?: string | null;
@@ -286,9 +291,11 @@ export type ComputerRow = {
   mac_start_token?: string | null;
   mac_boot_job_id?: string | null;
   mac_boot_failures?: number | null;
-  /** A launch's delete that waits on the drive's save (`deleteLaunchComputer`): when it was asked, and its `{ who, reason }`. */
+  /** A delete that waits on NoMac (`markMacDeleteAfterSave`): when it was asked, and its `MacDeleteAfterSave`. */
   mac_delete_after_save_at?: number | null;
   mac_delete_after_save_json?: string | null;
+  /** The session DAEX itself last asked to stop (migration 0092): its end is no failed start. */
+  mac_stopped_session_id?: string | null;
 };
 
 export type AccountRow = {
@@ -411,12 +418,16 @@ const REQUESTS_PER_MINUTE = {
   uploads: 1_200,
   /** Agent limits, event-wake topics, the account lane index and model favorites changes. */
   settings: 120,
+  /** The spend cap (`spendCap/`): a machine's turn reports (one per finished pay-per-use turn, batched) and totals reads. */
+  spend: 120,
   /** Sponsored cards and the Index (`gravity.ts`): a few per finished reply and open chat; this stops a loop. */
   sponsored: 30,
   /** A brain's report of which chat drove a phone (`POST /cloud/phone/chat`): once per pair, so this only stops a loop. */
   phone_chat: 60,
   /** Pricing v3's message proofs (`/cloud/sponsored/sent`, `adProof.ts`): one per message a person sends, on every device. */
   sponsored_sent: 60,
+  /** Pricing v3's start proofs (`/cloud/sponsored/started`, `adProof.ts`): one per Start, Wake or Try again a person presses. */
+  sponsored_started: 20,
   /**
    * ADE Free Models' model calls (`freeModels.ts`), per account: under
    * the partner's limit for one person, with room for a tool loop.

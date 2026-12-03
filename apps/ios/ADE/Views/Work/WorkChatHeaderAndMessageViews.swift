@@ -717,7 +717,7 @@ struct WorkChatMessageBubble: View, Equatable {
         // The CTO answers mid-task input on its own, so its thread shows no
         // delivery receipts; only a send that actually failed is worth a word.
         if isLastPiece, let deliveryBadge,
-           accentHexOverride == nil || deliveryBadge == .sendFailed || deliveryBadge == .steerFailed {
+           accentHexOverride == nil || deliveryBadge == .sendFailed || deliveryBadge == .steerFailed || deliveryBadge == .stoppedUnread {
           WorkDeliveryBadge(state: deliveryBadge)
             .frame(maxWidth: maxBubbleWidth, alignment: .trailing)
         }
@@ -884,35 +884,59 @@ func workChipNavigationURL(_ chip: WorkChip) -> URL? {
   }
 }
 
-/// Glyph + label, the compact form the desktop's `ChipText` draws.
-func workChipInlineLabel(_ chip: WorkChip) -> String {
-  "\(chip.glyph) \(chip.label)"
+/// Glyph + label, the compact form the desktop's `ChipText` draws. A skill
+/// (`/quality`) and a commit hash are their own mark, so they take no glyph.
+func workChipInlineLabel(_ chip: WorkChip, label: String? = nil) -> String {
+  let text = label ?? chip.label
+  switch chip.kind {
+  case .skill, .commit: return text
+  default: return "\(chip.glyph) \(text)"
+  }
 }
 
-/// One chip as a styled, tappable run: glyph + label. A lane or chat this
-/// device knows shows its real name (not "Lane b7ffb312"), a lane takes its own
-/// colour, and a running or waiting chat carries a live dot. The desktop's dot
-/// pulses; a `Text` run cannot animate, so this one is steady.
+/// The colour a chip's text takes in a reply: its kind's hue (the desktop's
+/// `--chip-hue` in `chipStyles.css`), or a lane's own colour, blended toward
+/// the text colour in light and dark alike. Kinds with no hue read as text.
+func workChipInk(_ chip: WorkChip, facts: WorkThreadEntityFacts?) -> Color {
+  let hue: UIColor
+  if let lane = LaneColorPalette.color(forHex: facts?.colorHex) {
+    hue = UIColor(lane)
+  } else {
+    switch chip.kind {
+    case .skill: hue = UIColor(red: 0xA7 / 255, green: 0x8B / 255, blue: 0xFA / 255, alpha: 1)
+    case .pullRequest, .issue, .repository, .actionsRun: hue = UIColor(red: 0x58 / 255, green: 0xA6 / 255, blue: 0xFF / 255, alpha: 1)
+    case .webPage, .browserTab: hue = UIColor(red: 0x38 / 255, green: 0xBD / 255, blue: 0xF8 / 255, alpha: 1)
+    case .linearIssue: hue = UIColor(red: 0x7C / 255, green: 0x85 / 255, blue: 0xF2 / 255, alpha: 1)
+    case .chat, .machine, .mcp: hue = UIColor(red: 0x2D / 255, green: 0xD4 / 255, blue: 0xBF / 255, alpha: 1)
+    default: return ADEColor.textPrimary
+    }
+  }
+  let text = UIColor(ADEColor.textPrimary)
+  // Re-blended per trait, so light mode darkens the hue as dark mode lightens it.
+  return Color(UIColor { traits in
+    workBlendColors(hue.resolvedColor(with: traits), text.resolvedColor(with: traits), 0.42)
+  })
+}
+
+/// One chip as a styled, tappable run: glyph + label, no fill (the desktop's
+/// quiet look). A lane or chat this device knows shows its real name (not
+/// "Lane b7ffb312"), and a running or waiting chat carries a live dot. The
+/// desktop's dot pulses; a `Text` run cannot animate, so this one is steady.
+/// `foreground` nil leaves the run to the surrounding text colour.
 func workChipPill(
   _ chip: WorkChip,
   facts: WorkThreadEntityFacts?,
-  foreground: Color,
-  background: Color,
+  foreground: Color?,
   font: Font? = nil,
   emphasized: Bool = false
 ) -> AttributedString {
   let factLabel = facts?.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
   let label = factLabel.isEmpty ? chip.label : factLabel
-  let laneColor = LaneColorPalette.color(forHex: facts?.colorHex)
-  let fill = laneColor.map { $0.opacity(0.2) } ?? background
-
-  var pill = AttributedString("\(chip.glyph) \(label)")
-  pill.foregroundColor = laneColor.map { workMixColors($0, Color.white, 0.38) } ?? foreground
-  pill.backgroundColor = fill
+  var pill = AttributedString(workChipInlineLabel(chip, label: label))
+  if let foreground { pill.foregroundColor = foreground }
   if let live = facts?.live {
     var dot = AttributedString(" ●")
     dot.foregroundColor = live == .running ? ADEColor.success : ADEColor.warning
-    dot.backgroundColor = fill
     pill.append(dot)
   }
   if let font { pill.font = font }
@@ -951,7 +975,6 @@ func workOpenChipURL(_ url: URL) -> OpenURLAction.Result {
 func workChipAttributedMessage(
   _ text: String,
   chipForeground: Color,
-  chipBackground: Color,
   lookup: WorkThreadEntityLookup = .empty,
   limit: Int = WorkChipDetector.defaultLimit,
   attachments: [AgentChatFileRef]? = nil
@@ -967,8 +990,8 @@ func workChipAttributedMessage(
           chip,
           facts: lookup.facts(for: chip),
           foreground: chipForeground,
-          background: chipBackground,
-          font: WorkChatTypography.chip
+          // Semibold: on the bubble a chip is set apart by weight, not a fill.
+          font: .footnote.weight(.semibold)
         )
       )
     }
@@ -1076,7 +1099,6 @@ struct WorkChipMessageText: View {
   /// against these; with none, every such token stays text.
   var attachments: [AgentChatFileRef] = []
   var foreground: Color = .white
-  var chipBackground: Color = Color.white.opacity(0.22)
   /// Lane names, colours and chat titles for the chips. Republishes only when
   /// one of those changes.
   @ObservedObject private var entities = WorkThreadEntityDirectory.shared
@@ -1100,8 +1122,7 @@ struct WorkChipMessageText: View {
         WorkChipMessageThumbnailText(
           text: text,
           attachments: attachments,
-          foreground: foreground,
-          chipBackground: chipBackground
+          foreground: foreground
         )
         .environment(\.openURL, chipOpenURLAction)
       } else if mayContainChip {
@@ -1109,7 +1130,6 @@ struct WorkChipMessageText: View {
           workChipAttributedMessage(
             text,
             chipForeground: foreground,
-            chipBackground: chipBackground,
             lookup: entities.lookup,
             attachments: attachments.isEmpty ? nil : attachments
           )
@@ -1155,6 +1175,7 @@ private struct WorkMachineChipFactsSheet: View {
   let machine: AccountMachine
 
   private var status: String {
+    if let updating = machine.directoryUpdatingVerdict() { return updating.statusLine }
     let lastSeenAt = machineLastSeenDate(epochMilliseconds: machine.lastSeenAt)
     let presence = syncMachinePresence(
       connected: false,
@@ -1230,7 +1251,6 @@ private struct WorkChipMessageThumbnailText: View {
   let text: String
   let attachments: [AgentChatFileRef]
   let foreground: Color
-  let chipBackground: Color
   @ObservedObject private var thumbnails = WorkChatAttachmentThumbnailStore.shared
 
   var body: some View {
@@ -1244,13 +1264,11 @@ private struct WorkChipMessageThumbnailText: View {
            let thumbnail = thumbnails.inlineThumbnail(forPath: ref.path) {
           var label = AttributedString(" \(chip.label)")
           label.foregroundColor = foreground
-          label.backgroundColor = chipBackground
           label.font = .body.weight(.semibold)
           composed = Text("\(composed)\(Text(Image(uiImage: thumbnail)).baselineOffset(-2))\(Text(label))")
         } else {
           var pill = AttributedString(workChipInlineLabel(chip))
           pill.foregroundColor = foreground
-          pill.backgroundColor = chipBackground
           pill.font = .body.weight(.semibold)
           if let url = workChipNavigationURL(chip) {
             pill.link = url
@@ -1286,18 +1304,21 @@ struct WorkAssistantMonospacedPreview: View {
 /// colors against the dark trait so the violet base stays consistent.
 func workMixColors(_ base: Color, _ other: Color, _ fraction: Double) -> Color {
   let traits = UITraitCollection(userInterfaceStyle: .dark)
-  let a = UIColor(base).resolvedColor(with: traits)
-  let b = UIColor(other).resolvedColor(with: traits)
+  return Color(workBlendColors(
+    UIColor(base).resolvedColor(with: traits),
+    UIColor(other).resolvedColor(with: traits),
+    fraction
+  ))
+}
+
+/// `workMixColors` on two resolved colours; `fraction` is the weight of `other`.
+func workBlendColors(_ a: UIColor, _ b: UIColor, _ fraction: Double) -> UIColor {
   var (ar, ag, ab, aa): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
   var (br, bg, bb, ba): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
   a.getRed(&ar, green: &ag, blue: &ab, alpha: &aa)
   b.getRed(&br, green: &bg, blue: &bb, alpha: &ba)
   let t = CGFloat(max(0, min(1, fraction)))
-  return Color(
-    red: Double(ar + (br - ar) * t),
-    green: Double(ag + (bg - ag) * t),
-    blue: Double(ab + (bb - ab) * t)
-  )
+  return UIColor(red: ar + (br - ar) * t, green: ag + (bg - ag) * t, blue: ab + (bb - ab) * t, alpha: 1)
 }
 
 /// Ceiling on the text an accessibility label carries for one message.
@@ -1518,17 +1539,30 @@ struct WorkModelHandoffDivider: View {
 ///
 /// Desktop parity with `ResetCreditNoticeRow` in `AgentChatMessageList.tsx`:
 /// the credit is the one usage notice with something to DO, so the action rides
-/// the notice instead of living only in the Limits module a tab away. The
-/// outcome REPLACES the button rather than sitting beside it — the credit is
-/// gone either way, and a live button invites a second spend.
+/// the notice instead of living only in the Limits module a tab away. A reset
+/// is scarce and spending it is final, so the button asks first, like the
+/// Limits module. The outcome REPLACES the button rather than sitting beside
+/// it — the credit is gone either way, and a live button invites a second spend.
 struct WorkResetCreditNoticeView: View {
   let card: WorkEventCardModel
 
   /// Not `@EnvironmentObject`: renders inside a transcript cell (see
   /// `WorkSyncServiceReference`).
   @Environment(\.workSyncService) private var syncReference
+  #if DEBUG
+  /// Previews only: skips the live capability check. Not in Release builds.
+  @Environment(\.adeResetCreditPreviewCanSpend) private var canSpendOverride
+  #endif
   @State private var spending = false
+  @State private var confirming = false
   @State private var outcome: String?
+
+  private var canSpend: Bool {
+    #if DEBUG
+    if let canSpendOverride { return canSpendOverride }
+    #endif
+    return syncReference.service?.canInvokeRemoteAction("usage.consumeResetCredit") == true
+  }
 
   /// Absent when the host omitted `detail.accountId`. The sentence is still
   /// worth reading; there is simply no account to spend against.
@@ -1549,9 +1583,9 @@ struct WorkResetCreditNoticeView: View {
           .font(.caption)
           .foregroundStyle(ADEColor.textMuted)
           .fixedSize(horizontal: false, vertical: true)
-      } else if let accountId, syncReference.service?.canInvokeRemoteAction("usage.consumeResetCredit") == true {
+      } else if let accountId, canSpend {
         Button("Use reset") {
-          Task { await spend(accountId: accountId) }
+          confirming = true
         }
         .buttonStyle(.plain)
         .font(.caption.weight(.semibold))
@@ -1559,7 +1593,16 @@ struct WorkResetCreditNoticeView: View {
         .disabled(spending)
         .frame(minHeight: 44)
         .contentShape(Rectangle())
-        .accessibilityHint("Clears this account's limit windows now.")
+        .accessibilityHint("Asks before it uses a reset.")
+        // The Codex notice is about a full reset (`parseCodexResetCredits`).
+        .alert(ResetCreditKindText.confirmTitle(.full), isPresented: $confirming) {
+          Button("Use now") {
+            Task { await spend(accountId: accountId) }
+          }
+          Button("Save for later", role: .cancel) {}
+        } message: {
+          Text(ResetCreditKindText.effect(.full))
+        }
       }
     }
     .padding(.horizontal, 12)
@@ -1581,7 +1624,8 @@ struct WorkResetCreditNoticeView: View {
     defer { spending = false }
     do {
       outcome = workResetCreditOutcomeText(
-        try await syncService.consumeUsageResetCredit(accountId: accountId)
+        try await syncService.consumeUsageResetCredit(accountId: accountId),
+        kind: .full
       )
     } catch {
       ADEHaptics.error()
@@ -1905,10 +1949,7 @@ struct WorkTurnEndMarkerView: View {
   @ViewBuilder
   private var runtimeGlyph: some View {
     if let asset = providerAssetName(marker.provider) {
-      Image(asset)
-        .resizable()
-        .scaledToFit()
-        .frame(width: 11, height: 11)
+      ADEProviderMark(assetName: asset, size: 11)
         .opacity(0.9)
     } else {
       Circle()
@@ -1918,21 +1959,79 @@ struct WorkTurnEndMarkerView: View {
   }
 }
 
-/// The chat's goal as the composer chip (desktop `GoalChip`): Codex
-/// `thread/goal` or Claude's native `/goal`. Codex goals that finished drop it.
+/// What the goal card offers on a provider whose profile has goals: hand
+/// mirror of desktop `GoalControls` (the `goals` rows of
+/// `shared/providerCapabilities.ts`). Used for the shared goal record
+/// (`ChatGoal`); Codex and Claude keep their own paths.
+struct WorkChatGoalControls: Equatable {
+  var edit: Bool
+  var pauseResume: Bool
+  var clear: Bool
+  /// Changes wait for the running turn to end (the engine is a `/goal` message).
+  var betweenTurns: Bool
+  /// Pause, resume and clear still work during a turn (Qwen's `goal/control`).
+  var controlsDuringTurn: Bool = false
+  /// False when the provider reports no goal status back (`status: "sent"`).
+  var reportsStatus: Bool = true
+
+  /// The row for `provider`, or nil when its chats have no goals.
+  static func forProvider(_ provider: String) -> WorkChatGoalControls? {
+    switch providerFamilyKey(provider) {
+    case "claude", "copilot", "devin":
+      return WorkChatGoalControls(edit: true, pauseResume: false, clear: true, betweenTurns: true)
+    case "codex", "muse", "opencode":
+      return WorkChatGoalControls(edit: true, pauseResume: true, clear: true, betweenTurns: false)
+    case "cursor":
+      return WorkChatGoalControls(edit: true, pauseResume: true, clear: true, betweenTurns: true)
+    case "qwen":
+      return WorkChatGoalControls(edit: true, pauseResume: true, clear: true, betweenTurns: true, controlsDuringTurn: true)
+    case "grok":
+      return WorkChatGoalControls(edit: true, pauseResume: true, clear: true, betweenTurns: true, reportsStatus: false)
+    case "antigravity":
+      return WorkChatGoalControls(edit: true, pauseResume: false, clear: true, betweenTurns: true, reportsStatus: false)
+    default:
+      // Droid, Pi and Kimi chats have no goal mechanism DAEX drives.
+      return nil
+    }
+  }
+}
+
+/// The chat's goal as the composer chip (desktop `GoalChip` / `GoalCard`):
+/// Codex `thread/goal`, Claude's native `/goal`, or the shared goal record
+/// every other provider with goals sends. Goals that finished drop it.
 struct WorkChatGoalModel: Equatable {
-  enum Provider: Equatable { case claude, codex }
+  enum Provider: Equatable { case claude, codex, chat }
   let provider: Provider
   let objective: String
-  /// Codex goal status; Claude goals are `active` while they exist.
+  /// Codex goal status, the shared record's status, or `active` for Claude.
   let status: String
   let iterations: Int?
   let tokensUsed: Double?
   let lastReason: String?
+  var statusReported: Bool = true
+  var percentComplete: Double? = nil
+  var timeUsedSeconds: Double? = nil
+  var currentWork: String? = nil
+  var providerStatus: String? = nil
+  /// `.chat` goals only: what the provider lets the person change.
+  var controls: WorkChatGoalControls? = nil
+  /// "Grok", "OpenCode": named in the lock and status-not-reported lines.
+  var providerLabel: String = ""
 
-  var paused: Bool { provider == .codex && status == "paused" }
+  var paused: Bool { provider != .claude && status == "paused" }
 
   var statusLabel: String {
+    if provider == .chat {
+      // Desktop `GoalCard` `statusTag`.
+      switch status {
+      case "reached": return "reached"
+      case "blocked": return "blocked"
+      case "paused":
+        let word = providerStatus?.replacingOccurrences(of: "_", with: " ") ?? ""
+        return word.localizedCaseInsensitiveContains("limit") ? word : "paused"
+      default: return statusReported ? "active" : "sent"
+      }
+    }
     switch status {
     case "usage_limited": return "waiting on usage limit"
     case "budget_limited": return "budget reached"
@@ -1942,20 +2041,39 @@ struct WorkChatGoalModel: Equatable {
   }
 
   var progressLabel: String? {
-    if let iterations, iterations > 0 { return "iteration \(iterations)" }
-    guard let tokensUsed, tokensUsed.isFinite, tokensUsed > 0 else { return nil }
-    if tokensUsed >= 1_000_000 { return String(format: "%.1fM tokens", tokensUsed / 1_000_000) }
-    if tokensUsed >= 1_000 { return "\(Int((tokensUsed / 1_000).rounded()))k tokens" }
-    return "\(Int(tokensUsed)) tokens"
+    if let iterations, iterations > 0 {
+      return provider == .chat ? (iterations == 1 ? "1 check" : "\(iterations) checks") : "iteration \(iterations)"
+    }
+    var facts: [String] = []
+    if let percentComplete, percentComplete > 0 { facts.append("\(Int(percentComplete.rounded()))% done") }
+    if let tokensUsed, tokensUsed.isFinite, tokensUsed > 0 {
+      if tokensUsed >= 1_000_000 { facts.append(String(format: "%.1fM tokens", tokensUsed / 1_000_000)) }
+      else if tokensUsed >= 1_000 { facts.append("\(Int((tokensUsed / 1_000).rounded()))k tokens") }
+      else { facts.append("\(Int(tokensUsed)) tokens") }
+    }
+    if let timeUsedSeconds, timeUsedSeconds >= 60 { facts.append("\(Int(timeUsedSeconds / 60))m") }
+    return facts.isEmpty ? nil : facts.joined(separator: " · ")
+  }
+
+  /// The card's line when the status is what DAEX sent, not what the provider said.
+  var notReportedNote: String? {
+    guard provider == .chat, !statusReported else { return nil }
+    let name = providerLabel.isEmpty ? "The agent" : providerLabel
+    return controls?.reportsStatus == false
+      ? "\(name) doesn't report goal status; this is what \(Brand.name) sent."
+      : "\(name) hasn't confirmed this goal yet; this is what \(Brand.name) sent."
   }
 }
 
 /// Desktop's pick, in its order: a live Codex goal on a Codex chat, else a
-/// Claude `/goal` condition.
+/// Claude `/goal` condition, else the shared goal record (desktop
+/// `chatGoalFromSnapshot` and the latest `goal_updated` event). A reached goal
+/// drops the chip, as it drops the Work row's goal.
 func workChatGoalModel(
   provider: String,
   claudeGoal: AgentChatClaudeGoal?,
-  codexGoal: AgentChatCodexGoal?
+  codexGoal: AgentChatCodexGoal?,
+  chatGoal: ChatGoal? = nil
 ) -> WorkChatGoalModel? {
   let family = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
   if family == "codex", let codexGoal, codexGoal.isLive {
@@ -1980,7 +2098,40 @@ func workChatGoalModel(
       lastReason: claudeGoal.lastReason?.trimmingCharacters(in: .whitespacesAndNewlines)
     )
   }
+  if let chatGoal, chatGoal.isLive, chatGoal.status != "reached" {
+    return WorkChatGoalModel(
+      provider: .chat,
+      objective: chatGoal.objective,
+      status: chatGoal.status,
+      iterations: chatGoal.checks,
+      tokensUsed: chatGoal.tokensUsed,
+      lastReason: chatGoal.lastReason,
+      statusReported: chatGoal.statusReported,
+      percentComplete: chatGoal.percentComplete,
+      timeUsedSeconds: chatGoal.timeUsedSeconds,
+      currentWork: chatGoal.currentWork,
+      providerStatus: chatGoal.providerStatus,
+      controls: WorkChatGoalControls.forProvider(provider),
+      providerLabel: workChatGoalProviderLabel(provider)
+    )
+  }
   return nil
+}
+
+private func workChatGoalProviderLabel(_ provider: String) -> String {
+  switch providerFamilyKey(provider) {
+  case "claude": return "Claude"
+  case "codex": return "Codex"
+  case "cursor": return "Cursor"
+  case "opencode": return "OpenCode"
+  case "muse": return "Muse"
+  case "qwen": return "Qwen"
+  case "grok": return "Grok"
+  case "copilot": return "GitHub Copilot"
+  case "devin": return "Devin"
+  case "antigravity": return "Antigravity"
+  default: return "The agent"
+  }
 }
 
 /// One-line goal chip above the composer. Tap opens a sheet with the full
@@ -1994,9 +2145,23 @@ struct WorkChatGoalChip: View {
   var onEdit: ((String) -> Void)? = nil
   var onClear: (() -> Void)? = nil
   var onSetPaused: ((Bool) -> Void)? = nil
+  /// Codex only: mark the goal `complete` (reached) or `blocked` by hand.
+  var onMarkOutcome: ((String) -> Void)? = nil
 
   @State private var sheetPresented = false
   @State private var pulse = false
+
+  /// Tall enough to open on every control the sheet offers (and the goal's
+  /// last-check line), so Clear is never below the fold.
+  private var sheetHeight: CGFloat {
+    var rows = 0
+    if onEdit != nil { rows += 1 }
+    if onSetPaused != nil, goal.provider != .claude { rows += 1 }
+    if onMarkOutcome != nil { rows += goal.status == "blocked" ? 1 : 2 }
+    if onClear != nil { rows += 1 }
+    let hasDetail = goal.currentWork?.isEmpty == false || goal.lastReason?.isEmpty == false || goal.notReportedNote != nil
+    return 240 + (hasDetail ? 56 : 0) + CGFloat(rows) * 58
+  }
 
   /// Amber while working toward the goal, grey when paused.
   private var dotColor: Color { goal.paused ? ADEColor.textMuted : ADEColor.warning }
@@ -2031,15 +2196,24 @@ struct WorkChatGoalChip: View {
     .accessibilityLabel("Goal, \(goal.statusLabel): \(goal.objective)")
     .accessibilityHint("Opens goal controls")
     .accessibilityIdentifier("Work.Chat.GoalChip")
+    #if DEBUG
+    // `-adePreviewScreen chat-goal -adePreviewOpenGoal`: open the sheet for a screenshot.
+    .onAppear {
+      if ProcessInfo.processInfo.arguments.contains("-adePreviewOpenGoal") {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { sheetPresented = true }
+      }
+    }
+    #endif
     .sheet(isPresented: $sheetPresented) {
       WorkChatGoalSheet(
         goal: goal,
         turnActive: turnActive,
         onEdit: onEdit,
         onClear: onClear,
-        onSetPaused: onSetPaused
+        onSetPaused: onSetPaused,
+        onMarkOutcome: onMarkOutcome
       )
-      .presentationDetents([.height(340), .medium])
+      .presentationDetents([.height(sheetHeight), .large])
       .presentationDragIndicator(.visible)
     }
   }
@@ -2051,12 +2225,44 @@ private struct WorkChatGoalSheet: View {
   let onEdit: ((String) -> Void)?
   let onClear: (() -> Void)?
   let onSetPaused: ((Bool) -> Void)?
+  let onMarkOutcome: ((String) -> Void)?
 
   @Environment(\.dismiss) private var dismiss
   @State private var editing = false
   @State private var draft = ""
 
-  private var claudeLocked: Bool { goal.provider == .claude && turnActive }
+  /// Setting or editing the objective waits for the turn to end: Claude's
+  /// `/goal`, and every shared-record provider whose row says `betweenTurns`.
+  private var editLocked: Bool {
+    guard turnActive else { return false }
+    switch goal.provider {
+    case .claude: return true
+    case .codex: return false
+    case .chat: return goal.controls?.betweenTurns == true
+    }
+  }
+
+  /// Pause, resume and clear: as `editLocked`, except where the provider
+  /// takes them during a turn (Qwen's `goal/control`).
+  private var controlsLocked: Bool {
+    editLocked && !(goal.provider == .chat && goal.controls?.controlsDuringTurn == true)
+  }
+
+  private var lockedProviderLabel: String {
+    goal.provider == .claude ? "Claude" : (goal.providerLabel.isEmpty ? "The agent" : goal.providerLabel)
+  }
+
+  /// Pause/resume, where the provider has it: Codex, and a shared-record
+  /// goal whose row offers it. Resume also restarts a blocked goal.
+  private var pauseResumeOffered: Bool {
+    switch goal.provider {
+    case .claude: return false
+    case .codex: return true
+    case .chat:
+      guard goal.controls?.pauseResume == true else { return false }
+      return goal.status == "active" || goal.status == "paused" || goal.status == "blocked"
+    }
+  }
 
   var body: some View {
     NavigationStack {
@@ -2065,16 +2271,25 @@ private struct WorkChatGoalSheet: View {
           Text(goal.objective)
             .font(.body)
             .textSelection(.enabled)
-          if let lastReason = goal.lastReason, !lastReason.isEmpty {
+          if let currentWork = goal.currentWork, !currentWork.isEmpty {
+            Text(currentWork)
+              .font(.footnote)
+              .foregroundStyle(ADEColor.textMuted)
+          } else if let lastReason = goal.lastReason, !lastReason.isEmpty {
             Text("Last check: \(lastReason)")
+              .font(.footnote)
+              .foregroundStyle(ADEColor.textMuted)
+          }
+          if let note = goal.notReportedNote {
+            Text(note)
               .font(.footnote)
               .foregroundStyle(ADEColor.textMuted)
           }
         } header: {
           Text(["Goal · \(goal.statusLabel)", goal.progressLabel].compactMap { $0 }.joined(separator: " · "))
         } footer: {
-          if claudeLocked {
-            Text("Claude takes goal changes between turns.")
+          if editLocked {
+            Text("\(lockedProviderLabel) takes goal changes between turns.")
           }
         }
 
@@ -2090,7 +2305,7 @@ private struct WorkChatGoalSheet: View {
               onEdit(normalizedDraft)
               dismiss()
             }
-            .disabled(claudeLocked || normalizedDraft.isEmpty || normalizedDraft == goal.objective)
+            .disabled(editLocked || normalizedDraft.isEmpty || normalizedDraft == goal.objective)
           }
         } else {
           Section {
@@ -2101,15 +2316,37 @@ private struct WorkChatGoalSheet: View {
               } label: {
                 Label("Edit", systemImage: "pencil")
               }
-              .disabled(claudeLocked)
+              .disabled(editLocked)
             }
-            if goal.provider == .codex, let onSetPaused {
+            if pauseResumeOffered, let onSetPaused {
+              // A blocked goal resumes too (desktop `GoalCard`).
+              let resumes = goal.paused || goal.status == "blocked"
               Button {
-                onSetPaused(!goal.paused)
+                onSetPaused(!resumes)
                 dismiss()
               } label: {
-                Label(goal.paused ? "Resume" : "Pause", systemImage: goal.paused ? "play.fill" : "pause.fill")
+                Label(resumes ? "Resume" : "Pause", systemImage: resumes ? "play.fill" : "pause.fill")
               }
+              .disabled(controlsLocked)
+            }
+            // Desktop `GoalCard`: blocked or reached by hand, until it is reached.
+            if let onMarkOutcome, goal.status != "complete", goal.status != "reached" {
+              if goal.status != "blocked" {
+                Button {
+                  onMarkOutcome("blocked")
+                  dismiss()
+                } label: {
+                  Label("Mark blocked", systemImage: "exclamationmark.circle")
+                }
+                .disabled(editLocked)
+              }
+              Button {
+                onMarkOutcome("complete")
+                dismiss()
+              } label: {
+                Label("Mark reached", systemImage: "checkmark.circle")
+              }
+              .disabled(editLocked)
             }
             if let onClear {
               Button(role: .destructive) {
@@ -2118,7 +2355,7 @@ private struct WorkChatGoalSheet: View {
               } label: {
                 Label("Clear", systemImage: "xmark")
               }
-              .disabled(claudeLocked)
+              .disabled(controlsLocked)
             }
           }
         }
@@ -2212,7 +2449,7 @@ private struct WorkChatAccentHexOverrideKey: EnvironmentKey {
 
 struct WorkDeliveryBadge: View {
   enum State: Equatable {
-    case sending, steering, steered, sentAfterTurn, notSteered, steerFailed, sendFailed
+    case sending, steering, steered, sentAfterTurn, notSteered, stoppedUnread, steerFailed, sendFailed
 
     var label: String {
       switch self {
@@ -2221,6 +2458,7 @@ struct WorkDeliveryBadge: View {
       case .steered: return "Steered"
       case .sentAfterTurn: return "Sent after turn"
       case .notSteered: return "Not steered — turn ended first"
+      case .stoppedUnread: return "Stopped before the agent read it"
       case .steerFailed: return "Steer failed"
       case .sendFailed: return "Couldn't send"
       }
@@ -2231,7 +2469,7 @@ struct WorkDeliveryBadge: View {
       case .sending: return "arrow.up.circle"
       case .steering, .steered, .notSteered, .steerFailed: return "steeringwheel"
       case .sentAfterTurn: return "clock"
-      case .sendFailed: return "exclamationmark.triangle"
+      case .stoppedUnread, .sendFailed: return "exclamationmark.triangle"
       }
     }
 
@@ -2241,7 +2479,7 @@ struct WorkDeliveryBadge: View {
       case .steering: return ADEColor.accent
       case .steered: return ADEColor.textMuted
       case .sentAfterTurn: return ADEColor.textMuted
-      case .notSteered: return ADEColor.warning
+      case .notSteered, .stoppedUnread: return ADEColor.warning
       case .steerFailed, .sendFailed: return ADEColor.warning
       }
     }
@@ -2404,7 +2642,8 @@ func workDeliveryBadgeState(
   case "queued": return nil
   case "accepted": return .steering
   case "processed": return .steered
-  case "unprocessed": return .notSteered
+  case "unprocessed":
+    return steerId?.isEmpty == false ? .notSteered : .stoppedUnread
   case "delivered":
     return steerId?.isEmpty == false ? .sentAfterTurn : nil
   case "inline":
@@ -2435,7 +2674,10 @@ extension View {
     reaction: WorkAssistantReactionInfo? = nil,
     onReact: (@MainActor (String) -> Void)? = nil
   ) -> some View {
-    adeContextMenu {
+    // A table block's copy items join this menu (`WorkMessageTextMenuItems`),
+    // so the table puts no second menu over the reply's.
+    environment(\.workMarkdownTableCopyInHostMenu, block.map(workMarkdownBlockIsTable) ?? false)
+    .adeContextMenu {
       // The CTO thread: the long press that copies also reacts.
       if let onReact {
         WorkAssistantReactionPicker(current: reaction?.emoji, onPick: onReact)

@@ -334,6 +334,43 @@ describe("RemoteConnectionPool", () => {
     await pool.disconnect(pairedTarget.id);
   });
 
+  it("reports a paired machine's update install live, ignoring pushes that do not carry it", async () => {
+    let deliver: (envelope: { type: string; payload: unknown }) => void = () => {};
+    bootstrapPairedRuntimeMock.mockResolvedValueOnce({
+      client: createClient(),
+      transport: {
+        connection: {
+          endpoint: "ws://studio.local:8787/",
+          onEnvelope: (listener: typeof deliver) => {
+            deliver = listener;
+            return () => {};
+          },
+        },
+      },
+      portForwardClient: { ensureForward: vi.fn(), dispose: vi.fn() },
+      result: { ...connectResult("1.0.0"), target: pairedTarget },
+    });
+    const pool = new RemoteConnectionPool({} as RemoteTargetRegistry, "1.0.0");
+    const heard: Array<{ targetVersion: string | null; platform?: string | null } | null> = [];
+    pool.onHostUpdatingChange((_targetId, updating) => heard.push(updating));
+    await pool.connect(pairedTarget, { initiatedBy: "user" });
+
+    const updating = { targetVersion: "2.0.0", startedAgoMs: 10, platform: "win32" };
+    deliver({ type: "host_health", payload: { storageWait: null, updating } });
+    // The same install again is not news.
+    deliver({ type: "host_health", payload: { storageWait: null, updating: { ...updating, startedAgoMs: 900 } } });
+    // An older host's push says nothing about updates: it must not end one.
+    deliver({ type: "host_health", payload: { storageWait: null } });
+    // The install was called off.
+    deliver({ type: "host_health", payload: { storageWait: null, updating: null } });
+
+    expect(heard).toEqual([
+      expect.objectContaining({ targetVersion: "2.0.0", platform: "win32" }),
+      null,
+    ]);
+    await pool.disconnect(pairedTarget.id);
+  });
+
   it("forwards a loopback stream port through a paired relay connection", async () => {
     // Mac Desktop's live view hands back an `http://127.0.0.1:<port>` URL on
     // the machine that owns the display. A paired target reached over the
@@ -1373,6 +1410,33 @@ describe("RemoteConnectionPool", () => {
       pool.connect(target, { bypassFailureBackoff: true, initiatedBy: "user" }),
     ).resolves.toMatchObject({ version: "1.0.1" });
     expect(bootstrapRemoteRuntimeMock).toHaveBeenCalledTimes(2);
+  });
+
+  // A cloud computer dialed while it slept: the wake must not wait out that dial's backoff.
+  it("ends a timed dial backoff when the machine wakes, but keeps a stop only the person can fix", async () => {
+    bootstrapRemoteRuntimeMock.mockRejectedValueOnce(
+      new Error("kex_exchange_identification: read: Connection reset by peer"),
+    );
+    const pool = new RemoteConnectionPool({} as RemoteTargetRegistry, "1.0.0");
+    await expect(pool.connect(target, { initiatedBy: "background" })).rejects.toThrow(/kex_exchange_identification/i);
+    await expect(pool.connect(target, { initiatedBy: "background" })).rejects.toThrow(/Retrying in \d+s/i);
+    pool.clearRetryConnectFailure(target.id);
+    bootstrapRemoteRuntimeMock.mockResolvedValueOnce({
+      client: createClient(),
+      ssh: createSsh(),
+      result: connectResult("1.0.1"),
+    });
+    await expect(pool.connect(target, { initiatedBy: "background" })).resolves.toMatchObject({ version: "1.0.1" });
+
+    bootstrapRemoteRuntimeMock.mockRejectedValueOnce(
+      new RemoteRuntimeConnectError({ kind: "ssh_auth", message: "refused (ssh_auth)" }),
+    );
+    const stopped = new RemoteConnectionPool({} as RemoteTargetRegistry, "1.0.0");
+    await expect(stopped.connect(target, { initiatedBy: "background" })).rejects.toThrow(/refused \(ssh_auth\)/);
+    stopped.clearRetryConnectFailure(target.id);
+    expect(stopped.needsUserAction(target.id)).toBe(true);
+    await expect(stopped.connect(target, { initiatedBy: "background" })).rejects.toThrow(/failed recently/);
+    expect(bootstrapRemoteRuntimeMock).toHaveBeenCalledTimes(3);
   });
 
   it.each(["ssh_auth", "host_key"] as const)(

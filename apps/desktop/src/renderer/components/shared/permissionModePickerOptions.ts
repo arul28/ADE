@@ -17,7 +17,8 @@ import {
   MUSE_PERMISSION_OPTIONS as BASE_MUSE_PERMISSION_OPTIONS,
 } from "../../lib/nativeLaunchControls";
 import type { PermissionOption, SafetyLevel } from "./permissionOptions";
-import { modelPermissionOptions } from "../../../shared/modelPermissions";
+import { modelPermissionOptions, PI_PERMISSION_MODE_LABELS, type PiPermissionMode } from "../../../shared/modelPermissions";
+import { offersConfigFilePermissionMode } from "../../../shared/providerCapabilities";
 import type {
   PermissionModeIconKind,
   PermissionModePickerOption,
@@ -40,7 +41,7 @@ export const CLAUDE_MODE_OPTIONS: Array<PermissionModePickerOption<AgentChatClau
   { value: "auto", label: "Auto", detail: "A safety model approves each tool call.", tone: "amber", icon: "auto" },
   { value: "acceptEdits", label: "Accept edits", triggerLabel: "Edits", detail: "Edits auto-approved; risky actions still ask.", tone: "amber", icon: "edit" },
   { value: "plan", label: "Plan mode", triggerLabel: "Plan", detail: "Read-only: analyze and plan.", tone: "purple", icon: "plan" },
-  { value: "bypassPermissions", label: "Bypass", detail: "Never asks for permission in this chat.", tone: "red", icon: "full" },
+  { value: "bypassPermissions", label: "Bypass", detail: "Full access: no sandbox, no prompts, no limits.", tone: "red", icon: "full" },
 ];
 
 export type CodexPermissionPreset = "default" | "edit" | "plan" | "full-auto" | "config-toml" | "custom";
@@ -74,7 +75,7 @@ export function cursorPermissionPickerOption(value: string, label: string): Perm
     return { value, label, triggerLabel: label, detail: "Read-only Q&A mode.", tone: "green", icon: "manual" };
   }
   if (normalized === "full-auto" || normalized === "force" || normalized === "yolo") {
-    return { value, label, triggerLabel: label, detail: "Highest access mode for Cursor Agent.", tone: "red", icon: "full" };
+    return { value, label, triggerLabel: label, detail: "Full access: no sandbox, no prompts, no limits.", tone: "red", icon: "full" };
   }
   return { value, label, triggerLabel: label, detail: "Cursor Agent's normal approval flow.", tone: "green", icon: "agent" };
 }
@@ -84,15 +85,46 @@ export const COPILOT_PERMISSION_OPTIONS: Array<PermissionModePickerOption<AgentC
   { value: "ask", label: "Ask", detail: "Ask before each action.", tone: "slate", icon: "manual" },
   { value: "assisted", label: "Assisted", detail: "Approves safe calls; asks you for the rest.", tone: "purple", icon: "agent" },
   { value: "auto-edit", label: "Auto-edit", detail: "Approves file changes in the workspace.", tone: "amber", icon: "edit" },
-  { value: "full-auto", label: "Full-auto", detail: "Allow all actions for this session.", tone: "red", icon: "full" },
+  { value: "full-auto", label: "Full-auto", detail: "Full access: no sandbox, no prompts, no limits.", tone: "red", icon: "full" },
 ];
 
 export const OPENCODE_PERMISSION_OPTIONS: Array<PermissionModePickerOption<AgentChatOpenCodePermissionMode>> = [
   { value: "plan", label: "Plan", detail: "Read-only plan agent.", tone: "purple", icon: "plan" },
   { value: "edit", label: "Edit", detail: "Allow edits; ask for the rest.", tone: "amber", icon: "edit" },
-  { value: "full-auto", label: "Full auto", detail: "Allow configured OpenCode tools.", tone: "red", icon: "full" },
+  { value: "full-auto", label: "Full auto", detail: "Full access: no sandbox, no prompts, no limits.", tone: "red", icon: "full" },
   { value: "config-toml", label: "Config", detail: "Use OpenCode config files.", tone: "slate", icon: "config" },
 ];
+
+/**
+ * The OpenCode-words picker as `provider` offers it (OpenCode and the ACP
+ * agents share it; Pi has its own tiers, `PI_PERMISSION_OPTIONS`): "Config"
+ * only where the profile records a config-files mode
+ * (`PROVIDER_CONFIG_FILE_PERMISSIONS`).
+ */
+export function openCodePermissionOptionsFor(
+  provider: string | null | undefined,
+): Array<PermissionModePickerOption<AgentChatOpenCodePermissionMode>> {
+  return offersConfigFilePermissionMode(provider)
+    ? OPENCODE_PERMISSION_OPTIONS
+    : OPENCODE_PERMISSION_OPTIONS.filter((option) => option.value !== "config-toml");
+}
+
+/**
+ * Pi's four tiers, the generic words its backend reads from `permissionMode`.
+ * The iPhone shows the same four, in this order, under these labels.
+ */
+export const PI_PERMISSION_OPTIONS: Array<PermissionModePickerOption<PiPermissionMode>> = [
+  { value: "plan", label: PI_PERMISSION_MODE_LABELS.plan, detail: "Read-only.", tone: "purple", icon: "plan" },
+  { value: "default", label: PI_PERMISSION_MODE_LABELS.default, detail: "Asks before each change.", tone: "green", icon: "manual" },
+  { value: "edit", label: PI_PERMISSION_MODE_LABELS.edit, detail: "Edits without asking; asks for the rest.", tone: "amber", icon: "edit" },
+  { value: "full-auto", label: PI_PERMISSION_MODE_LABELS["full-auto"], detail: "Allows every action.", tone: "red", icon: "full" },
+];
+
+/**
+ * A Pi CLI has no approval prompt: its "default" tier runs read-only
+ * (`piToolsForPermissionMode`), so a terminal offers no "Ask first".
+ */
+export const PI_CLI_PERMISSION_OPTIONS = PI_PERMISSION_OPTIONS.filter((option) => option.value !== "default");
 
 const DROID_PERMISSION_OPTION_PRESENTATION: Record<AgentChatDroidPermissionMode, Pick<PermissionModePickerOption<AgentChatDroidPermissionMode>, "triggerLabel" | "tone" | "icon">> = {
   "read-only": { tone: "green", icon: "manual" },
@@ -185,6 +217,7 @@ export function permissionModePresentation(
   if (p === "droid" || p === "factory") return presentationIn(DROID_PERMISSION_OPTIONS, value) ?? FALLBACK_PRESENTATION;
   if (p === "muse") return presentationIn(MUSE_PERMISSION_OPTIONS, value) ?? FALLBACK_PRESENTATION;
   if (p === "devin") return presentationIn(DEVIN_CLI_PERMISSION_OPTIONS, value) ?? FALLBACK_PRESENTATION;
+  if (p === "pi") return presentationIn(PI_PERMISSION_OPTIONS, value) ?? FALLBACK_PRESENTATION;
   return presentationIn(OPENCODE_PERMISSION_OPTIONS, value) ?? FALLBACK_PRESENTATION;
 }
 

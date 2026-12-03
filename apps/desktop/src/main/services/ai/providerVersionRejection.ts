@@ -277,7 +277,18 @@ const CODEX_FLOOR_ERROR_KINDS = new Set(["badrequest", "other", "modelnotfound"]
 
 export function codexErrorKind(errorInfo: unknown): string | null {
   if (errorInfo == null) return null;
-  if (typeof errorInfo === "string") return errorInfo.replace(/[_\s-]/g, "").toLowerCase();
+  if (typeof errorInfo === "string") {
+    // The chat keeps an object variant as its JSON (`formatCodexErrorInfo`).
+    const text = errorInfo.trim();
+    if (text.startsWith("{")) {
+      try {
+        return codexErrorKind(JSON.parse(text) as unknown);
+      } catch {
+        // Not JSON: read it as the bare variant name.
+      }
+    }
+    return text.replace(/[_\s-]/g, "").toLowerCase();
+  }
   const record = asRecord(errorInfo);
   const keys = record ? Object.keys(record) : [];
   return keys.length === 1 ? keys[0]!.replace(/[_\s-]/g, "").toLowerCase() : "unknown";

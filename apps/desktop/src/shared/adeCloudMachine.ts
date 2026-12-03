@@ -78,3 +78,38 @@ export type CloudChatSendAnswer =
 
 /** The send id pattern the server takes. */
 export const CLOUD_CHAT_MESSAGE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** A queued send's code when its access level didn't go with it and the message couldn't be taken back. */
+export const CLOUD_CHAT_CONTROLS_NOT_KEPT_CODE = "controls_not_kept";
+
+/**
+ * A queued send whose required controls (`settings.controlsRequired`: they
+ * change the chat's access level) the server did not keep: an older server
+ * drops them and names no `controlsKept`. The message is taken back while it
+ * is still queued (its computer is asleep, so it almost always is), so it
+ * never runs at the access level the person changed, and the answer is
+ * `unsupported`: the app wakes the computer and sends it itself. When it
+ * can't be taken back (the computer claimed it first), it may still run
+ * without the pick: `refused` says so, and nothing is sent again by itself.
+ * Null when nothing was dropped: the send stands.
+ */
+export async function droppedControlsAnswer(
+  api: { cancelChatMessage: (machineKey: string, chatId: string, messageId: string) => Promise<unknown> },
+  sent: { machineKey: string; chatId: string; messageId: string; settings: { controlsRequired?: boolean } | null },
+  answer: { controlsKept?: boolean },
+  warn: (event: string, meta: Record<string, unknown>) => void,
+): Promise<CloudChatSendAnswer | null> {
+  if (sent.settings?.controlsRequired !== true || answer.controlsKept === true) return null;
+  try {
+    await api.cancelChatMessage(sent.machineKey, sent.chatId, sent.messageId);
+    warn("cloud.chat_message_controls_dropped", { takenBack: true });
+    return { state: "unsupported" };
+  } catch (error) {
+    warn("cloud.chat_message_controls_dropped", { takenBack: false, error: error instanceof Error ? error.name : "unknown" });
+    return {
+      state: "refused",
+      code: CLOUD_CHAT_CONTROLS_NOT_KEPT_CODE,
+      message: `${BRAND.CLOUD_NAME} kept this message but not the access level you picked, and couldn't take it back. It may still run at the chat's current level: check the chat before you send it again.`,
+    };
+  }
+}

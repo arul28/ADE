@@ -111,7 +111,8 @@ const rule = (action: OpenCodePermissionAction, effect: PermissionEffect, resour
 });
 
 /**
- * Rules that keep a chat inside the lane ADE gave it, in every mode.
+ * Rules that keep a chat inside the lane ADE gave it, in every mode but Full
+ * access (owner's rule: Full access has no DAEX limits).
  *
  * OpenCode 2.0.27 added Code Mode tools that create, list and remove git
  * worktrees and move a session to another directory. ADE owns worktrees (they
@@ -139,8 +140,11 @@ export const OPENCODE_LANE_GUARD_RULES: readonly OpenCodePermissionRule[] = [
  * `* allow` cannot re-open it). OpenCode evaluates the last match, after its own
  * base policy (`* allow`, then asks for external directories and `.env` reads)
  * and its managed-directory allows, so these rules only state what ADE changes.
+ * Full access is `* allow` alone: no lane guard, so worktree and session-move
+ * tools work there as they do in the user's own OpenCode.
  */
 export function buildOpenCodePermissions(mode: PermissionMode | "helper"): OpenCodePermissionRule[] {
+  if (mode === "full-auto") return buildOpenCodeModeRules(mode);
   return [...buildOpenCodeModeRules(mode), ...OPENCODE_LANE_GUARD_RULES];
 }
 
@@ -164,18 +168,12 @@ function buildOpenCodeModeRules(mode: PermissionMode | "helper"): OpenCodePermis
     ];
   }
   if (mode === "helper") {
-    // One-shot helper: no UI to answer an ask, so everything with side effects
-    // is denied outright.
-    return [
-      rule("edit", "deny"),
-      rule("shell", "deny"),
-      rule("webfetch", "deny"),
-      rule("websearch", "deny"),
-      rule("doom_loop", "deny"),
-      rule("question", "deny"),
-      rule("subagent", "deny"),
-      rule("external_directory", "deny"),
-    ];
+    // One-shot helper (titles, names, summaries): it answers in words and
+    // nothing else. Every tool is denied outright, which leaves it out of the
+    // model's catalog: a free model that still reached for a read or a skill
+    // spent its only step on it and answered "Maximum steps for this agent
+    // have been reached" (live pass 16).
+    return [rule("*", "deny")];
   }
   return [
     rule("edit", "ask"),
@@ -445,7 +443,10 @@ export function buildOpenCodeConfig(args: BuildOpenCodeConfigArgs): OpenCodeServ
       "ade-plan": agent("plan"),
       "ade-edit": agent("edit"),
       "ade-full-auto": agent("full-auto"),
-      "ade-helper": agent("helper", { steps: 1 }),
+      // With `steps: 1` the first step was also the last, so OpenCode sent its
+      // "maximum steps reached" prompt with the request itself. A helper has
+      // no tools, so it answers in one step; the bound is only a backstop.
+      "ade-helper": agent("helper", { steps: 4 }),
     },
     // ADE has no share UI, and pins the binary itself.
     ...(args.projectConfig.ai?.compaction?.opencode ? { compaction: {

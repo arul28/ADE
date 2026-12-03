@@ -2069,6 +2069,38 @@ describe("createSyncRemoteCommandService", () => {
     expect(list[0]).toMatchObject({ status: "running", runtimeState: "idle", lastTurnFailedAt: failedAt });
   });
 
+  it.each([
+    { read: "succeeds", readFails: false },
+    { read: "fails", readFails: true },
+  ])("keeps the CTO thread and side chats out of work.listSessions when the chat read $read", async ({ readFails }) => {
+    const row = (id: string, toolType = "claude-chat") => ({ id, laneId: "lane-1", status: "completed", runtimeState: "idle", toolType });
+    const rows = [row("work-chat"), row("cto-thread"), row("side-chat"), row("unknown-chat"), row("shell", "shell")];
+    const listSessions = readFails
+      ? vi.fn().mockRejectedValue(new Error("chat folder unreadable"))
+      : vi.fn().mockResolvedValue([
+        { sessionId: "work-chat", laneId: "lane-1" },
+        { sessionId: "cto-thread", laneId: "lane-1", identityKey: "cto" },
+        { sessionId: "side-chat", laneId: "lane-1", sideChatParentSessionId: "work-chat" },
+      ]);
+    const getSessionIdentityKey = vi.fn(async (id: string) => {
+      if (id === "unknown-chat") throw new Error("state unreadable");
+      return id === "cto-thread" ? "cto" : null;
+    });
+    const getSessionSideChatParentId = vi.fn(async (id: string) => (id === "side-chat" ? "work-chat" : null));
+    const { service, logger } = createService({
+      sessionService: { list: vi.fn().mockReturnValue(rows) },
+      agentChatService: { listSessions, getSessionIdentityKey, getSessionSideChatParentId },
+    });
+
+    const list = await service.execute(makePayload("work.listSessions", {})) as Array<Record<string, unknown>>;
+
+    expect(list.map((session) => session.id)).toEqual(["work-chat", "unknown-chat", "shell"]);
+    expect(listSessions).toHaveBeenCalledWith(undefined, { includeIdentity: true, includeSideChats: true });
+    const warned = logger.warn.mock.calls.map(([event]) => event);
+    expect(warned).toEqual(readFails ? ["sessions.chat_projection_failed", "sessions.chat_visibility_check_failed"] : []);
+    expect(getSessionIdentityKey).toHaveBeenCalledTimes(readFails ? 4 : 0);
+  });
+
   it("refuses work.updateSessionMeta title writes when Cursor owns the chat name", async () => {
     const updateMeta = vi.fn();
     const getSessionSummary = vi.fn().mockResolvedValue({
@@ -3147,6 +3179,42 @@ describe("mobile lifecycle command contract", () => {
   });
 });
 
+describe("machine_stats remote commands", () => {
+  // ADE Web and the phone read a machine's memory stress and close an app on
+  // it over sync. Reads are any paired device's; a Close is the person's own
+  // act, so only their phone or browser may send it, and it is never queued.
+  it("serves the reads to any paired device and a Close only to the person's phone or browser", async () => {
+    const { service } = createService();
+    const browser = { pairingRecord: { peerDeviceType: "browser" } as never };
+    const iphone = { pairingRecord: { peerPlatform: "iOS", peerDeviceType: "phone" } as never };
+    const desktop = { pairingRecord: { peerDeviceType: "desktop" } as never };
+    const gate = (action: string, peer: { pairingRecord: never }, hostProjectId: string | null) => evaluateRemoteCommandPolicy({
+      action,
+      descriptor: service.getDescriptor(action),
+      peer,
+      requestedProjectId: null,
+      hostProjectId,
+    });
+    for (const action of ["machine_stats.get", "machine_stats.getMemoryPressure", "machine_stats.listMemoryHogs"]) {
+      expect(service.getDescriptor(action)?.scope, action).toBe("runtime");
+      for (const peer of [browser, iphone, desktop]) expect(gate(action, peer, "project-1"), action).toBeNull();
+    }
+    expect(service.getDescriptor("machine_stats.stopProcessGroup")).toEqual({
+      action: "machine_stats.stopProcessGroup",
+      scope: "runtime",
+      policy: { viewerAllowed: false, controllerAllowed: true, queueable: false },
+    });
+    // Machine-level: no project needs to be named, whatever the host has open.
+    expect(gate("machine_stats.stopProcessGroup", browser, "project-1")).toBeNull();
+    expect(gate("machine_stats.stopProcessGroup", iphone, null)).toBeNull();
+    expect(gate("machine_stats.stopProcessGroup", desktop, "project-1")?.code).toBe("forbidden_command");
+    // The brain checks the arguments before it lists or signals anything.
+    await expect(service.execute(makePayload("machine_stats.stopProcessGroup", {}))).rejects.toThrow(/groupKey/);
+    await expect(service.execute(makePayload("machine_stats.stopProcessGroup", { groupKey: "user_app:chrome", force: "yes" })))
+      .rejects.toThrow(/force/);
+  });
+});
+
 describe("lane share guest command policy", () => {
   // Default refuse: a guest may run only the listed reads, whatever a
   // command's descriptor allows a paired device, and every listed read must
@@ -3442,6 +3510,39 @@ describe("lanes.unarchive", () => {
     const overrides = { portRange: { start: 4100, end: 4199 } };
     expect(resolveEnvInitConfig).toHaveBeenCalledWith(null, overrides);
     expect(initLaneEnvironment).toHaveBeenCalledWith(lane, envInitConfig, overrides);
+  });
+});
+
+describe("lanes.deleteIfUnused", () => {
+  // A discarded phone start removes the lane it made with this. The check and
+  // the delete are one step on the machine, and it is never queued: a delete
+  // sent later must not remove a lane someone started a session in.
+  const lane = { baseRef: "main", branchRef: "ade/fix", worktreePath: "/repo/.ade/worktrees/fix", laneType: "worktree", linearIssue: null };
+  it.each([
+    { name: "an empty lane goes", found: lane, sessions: [], deleted: true },
+    { name: "a lane with a session (open, ended or archived) stays", found: lane, sessions: [{ id: "s1", laneId: "lane-1" }], deleted: false },
+    { name: "a lane already gone is not an error", found: null, sessions: [], deleted: false },
+    { name: "the main checkout stays", found: { ...lane, laneType: "primary" }, sessions: [], deleted: false },
+  ])("$name", async ({ found, sessions, deleted }) => {
+    const remove = vi.fn().mockResolvedValue({ savedWork: null });
+    const getLaneBaseAndBranch = vi.fn(() => {
+      if (!found) throw new Error("Lane not found: lane-1");
+      return found;
+    });
+    const list = vi.fn().mockReturnValue(sessions);
+    const { service } = createService({
+      laneService: { delete: remove, getLaneBaseAndBranch, list: vi.fn().mockResolvedValue([]) },
+      sessionService: { list },
+    });
+
+    expect(service.getDescriptor("lanes.deleteIfUnused")?.policy.queueable).toBeFalsy();
+    await expect(service.execute(makePayload("lanes.deleteIfUnused", { laneId: "lane-1" }))).resolves.toEqual({ deleted });
+    if (deleted) {
+      expect(remove).toHaveBeenCalledWith({ laneId: "lane-1" }, expect.anything());
+      expect(list.mock.invocationCallOrder.at(-1)!).toBeLessThan(remove.mock.invocationCallOrder[0]!);
+    } else {
+      expect(remove).not.toHaveBeenCalled();
+    }
   });
 });
 

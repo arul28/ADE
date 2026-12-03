@@ -16,6 +16,8 @@ struct DuoChatRailModel {
   var isChat: Bool
   /// The chat's PR, for the header label when the chat has the room.
   var prBadge: WorkChatPrBadgeModel? = nil
+  /// The chat's lane is shared: its share mark (nil while it is not).
+  var laneShare: LaneShareHeaderState? = nil
 }
 
 /// What the wide chat's buttons fire.
@@ -281,6 +283,10 @@ struct DuoChatRail: ViewModifier {
 
   @ViewBuilder
   private var workChatButtons: some View {
+    // The lane is shared: who has access, filled while a guest is here now.
+    if !paneBesideChat, let laneShare = model.laneShare {
+      LaneShareHeaderButton(state: laneShare, inToolbar: true)
+    }
     // Chat Info stays in its slot while it is the pane (tinted, a second tap
     // puts it away), so the group keeps one shape whatever the pane shows.
     chatInfoButton

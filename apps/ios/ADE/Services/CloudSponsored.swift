@@ -480,6 +480,8 @@ extension CloudServerClient {
   /// `termsVersion` nil is left out: no sheet was shown with the answer.
   private struct FreeConsentBody: Encodable { let consent: String; let termsVersion: Int? }
   private struct FreeSeenBody: Encodable { let chatId: String; let device: CloudSponsoredDevice }
+  /// `POST /cloud/sponsored/started` (`CloudAdStartedRequest`).
+  private struct StartedBody: Encodable { let instanceId: String; let startId: String }
   /// `POST /cloud/sponsored/sent` (`CloudAdSentRequest`); `instanceId` an explicit null for a chat on the person's own computer.
   private struct SentBody: Encodable {
     let instanceId: String?
@@ -564,6 +566,14 @@ extension CloudServerClient {
   func sponsoredSent(instanceId: String?, phoneId: String?, chatId: String, messageId: String) async throws {
     let body = try JSONEncoder().encode(SentBody(instanceId: instanceId, phoneId: phoneId, chatId: chatId, messageId: messageId))
     _ = try await send("POST", "cloud/sponsored/sent", body: body)
+  }
+
+  /// `POST /cloud/sponsored/started`: a person pressed Start, Wake or Try
+  /// again on one of the account's cloud computers (Pricing v3's proof, sent
+  /// before the start). 404 while Pricing v3 doesn't reach the account.
+  func sponsoredStarted(instanceId: String, startId: String) async throws {
+    let body = try JSONEncoder().encode(StartedBody(instanceId: instanceId, startId: startId))
+    _ = try await send("POST", "cloud/sponsored/started", body: body)
   }
 
   /// `PUT /cloud/free-models/consent`: the account's answer to the ADE Free

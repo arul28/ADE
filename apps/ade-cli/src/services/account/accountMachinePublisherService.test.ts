@@ -2647,6 +2647,97 @@ describe("createEpisodeAnalytics", () => {
   });
 });
 
+describe("machine update publishing", () => {
+  it("says installing only while an install is announced, and clears it on the next write", async () => {
+    let announcement: { targetVersion: string | null } | null = null;
+    const bodies: Array<Record<string, unknown>> = [];
+    const service = createAccountMachinePublisherService({
+      getAccessToken: async () => "account-token",
+      getAccountStatus: () => ({ signedIn: true, sessionReadState: "available" as const }),
+      getSnapshot: async () => snapshot(),
+      getMachineKey: () => "machine-studio",
+      directoryBaseUrl: () => "https://directory.example",
+      readUpdateAnnouncement: () => announcement,
+      fetchImpl: vi.fn(async (_input, init) => {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return new Response(null, { status: 204 });
+      }),
+    });
+    service.start();
+    await service.publishNow();
+    // An ordinary heartbeat never says installing, which is what clears a
+    // flag the brain before this one left behind.
+    expect(bodies.at(-1)).not.toHaveProperty("updateState");
+
+    announcement = { targetVersion: "2.0.0" };
+    const beatsBefore = bodies.length;
+    await service.publishUpdateTransition(2_000);
+    expect(bodies.length).toBe(beatsBefore + 1);
+    expect(bodies.at(-1)).toEqual(expect.objectContaining({
+      updateState: "installing",
+      updateTargetVersion: "2.0.0",
+    }));
+
+    announcement = null;
+    await service.publishUpdateTransition(1_500);
+    service.dispose();
+    expect(bodies.at(-1)).not.toHaveProperty("updateState");
+    expect(bodies.at(-1)).not.toHaveProperty("updateTargetVersion");
+  });
+
+  it("returns within its budget behind a stale heartbeat, then still sends the install beat", async () => {
+    vi.useFakeTimers();
+    try {
+      let announcement: { targetVersion: string | null } | null = null;
+      const bodies: Array<Record<string, unknown>> = [];
+      let answerStale: (() => void) | null = null;
+      const service = createAccountMachinePublisherService({
+        getAccessToken: async () => "account-token",
+        getAccountStatus: () => ({ signedIn: true, sessionReadState: "available" as const }),
+        getSnapshot: async () => snapshot(),
+        getMachineKey: () => "machine-studio",
+        directoryBaseUrl: () => "https://directory.example",
+        readUpdateAnnouncement: () => announcement,
+        requestTimeoutMs: 60_000,
+        fetchImpl: vi.fn(async (_input, init) => {
+          bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+          // The first heartbeat stalls until the test answers it; later ones answer at once.
+          if (bodies.length === 1) await new Promise<void>((resolve) => { answerStale = resolve; });
+          return new Response(null, { status: 204 });
+        }),
+      });
+      service.start();
+      void service.publishNow();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).not.toHaveProperty("updateState");
+
+      // The install begins while that heartbeat (built before it) is still out.
+      announcement = { targetVersion: "2.0.0" };
+      let settled = false;
+      void service.publishUpdateTransition(2_000).then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(2_100);
+      // The caller is never held past its budget...
+      expect(settled).toBe(true);
+      expect(bodies).toHaveLength(1);
+
+      // ...and the news the stale beat lacked still reaches the directory once it ends.
+      answerStale!();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(bodies).toHaveLength(2);
+      expect(bodies[1]).toEqual(expect.objectContaining({
+        updateState: "installing",
+        updateTargetVersion: "2.0.0",
+      }));
+      service.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("machine power publishing", () => {
   /** A power source the test drives by hand, standing in for a real monitor. */
   function powerSourceStub(overrides: Partial<MachinePowerSource> = {}) {

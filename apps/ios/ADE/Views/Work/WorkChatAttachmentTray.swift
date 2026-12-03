@@ -10,7 +10,7 @@ private let workChatAttachmentPreviewMinimumPixels: CGFloat = 96
 // apps/desktop/src/shared/chatAttachmentLimits.ts: the phone always stages
 // attachments as base64 over sync, which is the leg that cap governs. Change
 // both together.
-private let workChatInputAttachmentMaxBytes = 10 * 1024 * 1024
+let workChatInputAttachmentMaxBytes = 10 * 1024 * 1024
 private let workChatInputAttachmentInitialMaxDimension: CGFloat = 2400
 private let workChatInputAttachmentMinimumMaxDimension: CGFloat = 960
 let workChatInputAttachmentLimit = 10
@@ -107,6 +107,21 @@ final class WorkPendingUploadPreviewStore {
     }
   }
 
+  /// Re-keys each image from one set of refs onto the next (the phone's
+  /// copy, then the machine's path; a new lane's path after a Retry).
+  /// Positional: a count mismatch releases the old ones instead.
+  func move(_ refs: [AgentChatFileRef], to saved: [AgentChatFileRef]) {
+    guard refs.count == saved.count else {
+      release(refs)
+      return
+    }
+    for (ref, savedRef) in zip(refs, saved) where ref.path != savedRef.path {
+      guard let image = imagesByPath[ref.path] else { continue }
+      removeEntry(forPath: ref.path)
+      store(image, forPath: savedRef.path)
+    }
+  }
+
   func image(forPath path: String) -> UIImage? {
     imagesByPath[path]
   }
@@ -131,6 +146,20 @@ final class WorkPendingUploadPreviewStore {
   private func removeEntry(forPath path: String) {
     guard imagesByPath.removeValue(forKey: path) != nil else { return }
     insertionOrder.removeAll { $0 == path }
+  }
+}
+
+/// The refs a DAEX Cloud launch's first message shows its files with, from
+/// the phone's own attachments at Send: an image under a phone-only path
+/// whose thumbnail the pending-upload store holds (no machine has it yet),
+/// any other file by its name.
+@MainActor
+func workCloudLaunchShownFiles(_ attachments: [WorkChatInputAttachment]) -> [AgentChatFileRef] {
+  attachments.map { attachment in
+    if attachment.kind == .image, attachment.image != nil {
+      return WorkPendingUploadPreviewStore.shared.register([attachment])[0]
+    }
+    return AgentChatFileRef(path: attachment.filename, type: "file")
   }
 }
 
@@ -263,6 +292,18 @@ struct WorkChatInputAttachment: Identifiable {
   /// lets a ref-restored attachment be sendable with no local bytes at all.
   var hostRef: AgentChatFileRef?
   var state: WorkChatInputAttachmentState
+  /// Bumped whenever the bytes are replaced under the same id (an annotation,
+  /// or reverting one). Part of the persistence signature, so the composer
+  /// re-uploads and re-persists; the id — and with it the tile's place and
+  /// its `[Image #k]` — never changes.
+  var revision: Int
+  /// Names these exact bytes in the on-disk draft cache. A new value is minted
+  /// whenever the bytes change (every init, an annotation, a revert), and a
+  /// copy that keeps its bytes keeps it, so a re-persist of unchanged bytes
+  /// finds its file by name without reading or hashing them. Unlike
+  /// `revision`, it never repeats: a restore starts `revision` over at 0, so
+  /// an edit after one could land on a stale file left by an earlier edit.
+  var cacheToken: UUID
 
   init(
     id: UUID = UUID(),
@@ -272,7 +313,9 @@ struct WorkChatInputAttachment: Identifiable {
     mimeType: String = "image/jpeg",
     kind: WorkChatInputAttachmentKind = .image,
     hostRef: AgentChatFileRef? = nil,
-    state: WorkChatInputAttachmentState
+    state: WorkChatInputAttachmentState,
+    revision: Int = 0,
+    cacheToken: UUID = UUID()
   ) {
     self.id = id
     self.image = image
@@ -282,6 +325,8 @@ struct WorkChatInputAttachment: Identifiable {
     self.kind = kind
     self.hostRef = hostRef
     self.state = state
+    self.revision = revision
+    self.cacheToken = cacheToken
   }
 
   var isReady: Bool {
@@ -544,6 +589,9 @@ func workChatSaveInputAttachments(
   return refs
 }
 
+/// All-or-nothing restore of a ref list (a claimed shared draft wants exactly
+/// that). The composer's own draft restores slot by slot instead
+/// (`workChatRestoreDraftAttachments`), so one lost ref costs one tile.
 @MainActor
 func workChatInputAttachments(
   from refs: [AgentChatFileRef],
@@ -554,65 +602,107 @@ func workChatInputAttachments(
 ) async throws -> [WorkChatInputAttachment] {
   var restored: [WorkChatInputAttachment] = []
   for ref in refs {
-    if ref.type == "image-url", let urlString = ref.url ?? Optional(ref.path),
-       let url = URL(string: urlString),
-       let scheme = url.scheme?.lowercased(),
-       scheme == "http" || scheme == "https" {
-      let data = try await workChatRemoteImageData(from: url)
-      guard let image = WorkChatAttachmentImagePreview.downsampledImage(
-              data: data,
-              maxPixelSize: 2400
-            ),
-            let attachment = workChatInputAttachment(
-              from: image,
-              filename: workChatAttachmentDisplayName(ref)
-            ) else {
-        throw workChatDraftImageRestoreError
-      }
-      restored.append(attachment)
-      continue
-    }
-    guard ref.type == "image" else {
-      // A document or a video: the host already holds it, so the composer only
-      // needs a chip. Preview pulls the bytes on demand
-      // (`WorkChatAttachmentPreviewSheet`) rather than eagerly downloading a
-      // 40 MB video into a draft restore.
-      restored.append(WorkChatInputAttachment(
-        filename: workChatAttachmentDisplayName(ref),
-        mimeType: "application/octet-stream",
-        kind: workChatAttachmentRefKind(ref),
-        hostRef: ref,
-        state: .ready
-      ))
-      continue
-    }
-    let dataUrl: String
-    if let chatSessionId, !chatSessionId.isEmpty {
-      dataUrl = try await syncService.chatImageDataUrlForChat(sessionId: chatSessionId, path: ref.path)
-    } else if syncService.canInvokeRemoteAction("chat.getImageDataUrl") {
-      dataUrl = try await syncService.chatImageDataUrl(
-        path: ref.path,
-        targetProjectId: projectId,
-        targetProjectRootPath: projectRootPath
-      )
-    } else {
-      throw workChatDraftImageRestoreError
-    }
-    guard let image = WorkChatAttachmentImagePreview.image(
-            fromDataUrl: dataUrl,
-            maxPixelSize: 2400,
-            maxBytes: workChatInputAttachmentMaxBytes
+    restored.append(try await workChatInputAttachment(
+      fromRef: ref,
+      id: UUID(),
+      syncService: syncService,
+      chatSessionId: chatSessionId,
+      projectId: projectId,
+      projectRootPath: projectRootPath
+    ))
+  }
+  return restored
+}
+
+/// One host ref back as a composer tile, under the id it is given, so a
+/// restored slot keeps its place, its `[Image #k]` and its upload identity.
+@MainActor
+func workChatInputAttachment(
+  fromRef ref: AgentChatFileRef,
+  id: UUID,
+  syncService: SyncService,
+  chatSessionId: String?,
+  projectId: String?,
+  projectRootPath: String?
+) async throws -> WorkChatInputAttachment {
+  if ref.type == "image-url", let urlString = ref.url ?? Optional(ref.path),
+     let url = URL(string: urlString),
+     let scheme = url.scheme?.lowercased(),
+     scheme == "http" || scheme == "https" {
+    let data = try await workChatRemoteImageData(from: url)
+    guard let image = WorkChatAttachmentImagePreview.downsampledImage(
+            data: data,
+            maxPixelSize: 2400
           ),
-          var attachment = workChatInputAttachment(
+          let attachment = workChatInputAttachment(
             from: image,
-            filename: workChatAttachmentDisplayName(ref)
+            filename: workChatAttachmentDisplayName(ref),
+            id: id
           ) else {
       throw workChatDraftImageRestoreError
     }
-    attachment.hostRef = ref
-    restored.append(attachment)
+    return attachment
   }
-  return restored
+  guard ref.type == "image" else {
+    // A document or a video: the host already holds it, so the composer only
+    // needs a chip. Preview pulls the bytes on demand
+    // (`WorkChatAttachmentPreviewSheet`) rather than eagerly downloading a
+    // 40 MB video into a draft restore.
+    return WorkChatInputAttachment(
+      id: id,
+      filename: workChatAttachmentDisplayName(ref),
+      mimeType: "application/octet-stream",
+      kind: workChatAttachmentRefKind(ref),
+      hostRef: ref,
+      state: .ready
+    )
+  }
+  let dataUrl: String
+  if let chatSessionId, !chatSessionId.isEmpty {
+    dataUrl = try await syncService.chatImageDataUrlForChat(sessionId: chatSessionId, path: ref.path)
+  } else if syncService.canInvokeRemoteAction("chat.getImageDataUrl") {
+    dataUrl = try await syncService.chatImageDataUrl(
+      path: ref.path,
+      targetProjectId: projectId,
+      targetProjectRootPath: projectRootPath
+    )
+  } else {
+    throw workChatDraftImageRestoreError
+  }
+  guard let source = WorkChatAttachmentImagePreview.decodedDataUrl(
+          dataUrl,
+          maxBytes: workChatInputAttachmentMaxBytes
+        ),
+        let display = WorkChatAttachmentImagePreview.downsampledImage(
+          data: source.data,
+          maxPixelSize: 2400
+        ) else {
+    throw workChatDraftImageRestoreError
+  }
+  // Keep the host's own bytes (a PNG stays a PNG) as the upload and cache
+  // copy; only the tile's picture is downsampled. A payload that does not
+  // name an image type is re-encoded, as before.
+  if source.mimeType.hasPrefix("image/") {
+    return WorkChatInputAttachment(
+      id: id,
+      image: display,
+      uploadData: source.data,
+      filename: workChatAttachmentDisplayName(ref),
+      mimeType: source.mimeType,
+      kind: .image,
+      hostRef: ref,
+      state: .ready
+    )
+  }
+  guard var attachment = workChatInputAttachment(
+    from: display,
+    filename: workChatAttachmentDisplayName(ref),
+    id: id
+  ) else {
+    throw workChatDraftImageRestoreError
+  }
+  attachment.hostRef = ref
+  return attachment
 }
 
 private let workChatDraftImageRestoreError = NSError(
@@ -810,6 +900,9 @@ struct WorkChatInputAttachmentTray: View {
   /// Set by the composer when an image or file pill is tapped. The tray opens
   /// that attachment's preview and clears the request.
   var openRequest: Binding<UUID?>? = nil
+  /// The composer's draft key. An annotation's original is recorded under it,
+  /// so only this composer's persist prunes it. Nil on the keyless composers.
+  var draftKey: String? = nil
   /// ONE presentation state, not two. Two `.sheet(item:)` modifiers on the same
   /// view are not a supported SwiftUI arrangement — whichever one loses can
   /// silently never present — and the two states are mutually exclusive anyway:
@@ -860,11 +953,32 @@ struct WorkChatInputAttachmentTray: View {
       .sheet(item: $preview) { item in
         switch item {
         case let .image(attachment):
+          // The live tile, so a saved annotation shows here at once.
           WorkChatInputAttachmentPreview(
-            attachment: attachment,
+            attachment: attachments.first(where: { $0.id == attachment.id }) ?? attachment,
+            canRevertAnnotation: WorkImageAnnotationOriginals.shared.hasOriginal(for: attachment.id),
             onRemove: {
               attachments.removeAll { $0.id == attachment.id }
               preview = nil
+            },
+            onAnnotate: { annotated in
+              guard attachments.contains(where: { $0.id == attachment.id }) else {
+                return "This image is no longer attached to the message."
+              }
+              guard let updated = WorkImageAnnotationEdit.applying(
+                annotated,
+                to: attachment.id,
+                in: attachments,
+                ownerKey: draftKey
+              ) else {
+                return "The marked-up image could not be prepared. Try again."
+              }
+              attachments = updated
+              return nil
+            },
+            onRevertAnnotation: {
+              guard let updated = WorkImageAnnotationEdit.reverting(attachment.id, in: attachments) else { return }
+              attachments = updated
             }
           )
         case let .file(request):
@@ -1133,11 +1247,24 @@ private struct WorkChatInputAttachmentThumb: View {
   }
 }
 
+/// A STAGED image's preview: the one place a picture can still be marked up.
+/// Sent pictures open in the transcript's read-only viewer instead.
 private struct WorkChatInputAttachmentPreview: View {
   let attachment: WorkChatInputAttachment
+  /// An earlier annotation's original is kept for this attachment.
+  let canRevertAnnotation: Bool
   let onRemove: () -> Void
+  /// The flattened picture, to replace this attachment's bytes in place. Nil
+  /// on success; otherwise what went wrong, and the editor stays open.
+  let onAnnotate: (UIImage) -> String?
+  let onRevertAnnotation: () -> Void
 
   @Environment(\.dismiss) private var dismiss
+  @State private var annotating = false
+
+  private var canAnnotate: Bool {
+    attachment.kind == .image && attachment.image != nil && !attachment.isLoading
+  }
 
   var body: some View {
     NavigationStack {
@@ -1175,6 +1302,13 @@ private struct WorkChatInputAttachmentPreview: View {
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
           Button {
+            annotating = true
+          } label: {
+            Label("Annotate", systemImage: "pencil.tip.crop.circle")
+          }
+          .disabled(!canAnnotate)
+
+          Button {
             if let image = attachment.image {
               UIPasteboard.general.image = image
               ADEHaptics.success()
@@ -1190,6 +1324,16 @@ private struct WorkChatInputAttachmentPreview: View {
             Label("Remove", systemImage: "trash")
           }
         }
+      }
+    }
+    .fullScreenCover(isPresented: $annotating) {
+      if let image = attachment.image {
+        WorkImageAnnotatorSheet(
+          image: image,
+          canRevert: canRevertAnnotation,
+          onDone: onAnnotate,
+          onRevert: onRevertAnnotation
+        )
       }
     }
   }
@@ -1615,6 +1759,20 @@ enum WorkChatAttachmentImagePreview {
     ] as CFDictionary
     guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions) else { return nil }
     return UIImage(cgImage: cgImage)
+  }
+
+  /// The bytes and MIME type of a `data:<mime>;base64,<payload>` URL, or nil
+  /// when it is malformed or decodes past `maxBytes` (checked before the bytes
+  /// are allocated). A URL with no type reads as `application/octet-stream`.
+  static func decodedDataUrl(_ dataUrl: String, maxBytes: Int) -> (data: Data, mimeType: String)? {
+    guard dataUrl.hasPrefix("data:"), let commaIndex = dataUrl.firstIndex(of: ",") else { return nil }
+    let header = dataUrl[dataUrl.index(dataUrl.startIndex, offsetBy: 5)..<commaIndex]
+    let parameters = header.split(separator: ";", omittingEmptySubsequences: false)
+    guard parameters.dropFirst().contains(where: { $0.lowercased() == "base64" }) else { return nil }
+    let declared = parameters.first.map { $0.trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
+    let base64 = String(dataUrl[dataUrl.index(after: commaIndex)...])
+    guard let data = base64DecodedImageData(base64, maxBytes: maxBytes) else { return nil }
+    return (data, declared.isEmpty ? "application/octet-stream" : declared)
   }
 
   static func image(

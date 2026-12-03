@@ -778,7 +778,7 @@ describe("Project → Lanes, Location, and Computer → ADE service", () => {
 
   it("reads the project's machine through its pin and keeps this computer's service numbers off another machine's page", async () => {
     const { getReport, getResourceUsage, getRuntimeHealth } = installAdeMock({ withExtras: true });
-    const binding = { key: "remote:studio" } as unknown as OpenProjectBinding;
+    const binding = { kind: "remote", targetId: "studio", key: "remote:studio" } as unknown as OpenProjectBinding;
     const studio: ScopeInput = {
       machineId: "studio",
       machineName: "Mac Studio",
@@ -792,8 +792,17 @@ describe("Project → Lanes, Location, and Computer → ADE service", () => {
     expect(getReport).toHaveBeenCalledWith({ forceRefresh: undefined }, binding);
     cleanup();
 
+    // Memory is a runtime action: it shows for the other machine, read through its pin.
+    const getMemoryPressure = vi.fn(async () => ({
+      at: 1, platform: "win32", level: "warn", reasons: ["commit"], totalBytes: 128 * 1024 ** 3, availableBytes: 4 * 1024 ** 3,
+      commitUsedBytes: 120 * 1024 ** 3, commitLimitBytes: 128 * 1024 ** 3, swapUsedBytes: null, swapTotalBytes: null, osPressure: null,
+    }));
+    const listMemoryHogs = vi.fn(async () => ({ at: 1, platform: "win32", groups: [] }));
+    (window.ade as unknown as { machineStats: unknown }).machineStats = { get: vi.fn(), getMemoryPressure, listMemoryHogs, stopProcessGroup: vi.fn() };
     renderPage(<ServiceStatusSection />, "/settings?tab=service&machine=studio", { ...studio, isActiveBinding: false });
     expect(await screen.findByText(/Only on this computer/)).toBeTruthy();
+    await waitFor(() => expect(listMemoryHogs).toHaveBeenCalledWith({ limit: 6 }, binding));
+    expect(getMemoryPressure).toHaveBeenCalledWith(binding);
     expect(getResourceUsage).not.toHaveBeenCalled();
     expect(getRuntimeHealth).not.toHaveBeenCalled();
   });

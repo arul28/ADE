@@ -253,6 +253,7 @@ export const IPC = {
   projectForgetRecent: "ade.project.forgetRecent",
   projectRetryOpen: "ade.project.retryOpen",
   projectInspectRemoval: "ade.project.inspectRemoval",
+  projectGetCopySize: "ade.project.getCopySize",
   projectRemoveCopy: "ade.project.removeCopy",
   projectReorderRecent: "ade.project.reorderRecent",
   projectSetRecentPinned: "ade.project.setRecentPinned",
@@ -287,6 +288,7 @@ export const IPC = {
   remoteRuntimeChooseProjectIcon: "ade.remoteRuntime.chooseProjectIcon",
   remoteRuntimeRemoveProjectIcon: "ade.remoteRuntime.removeProjectIcon",
   remoteRuntimeInspectProjectRemoval: "ade.remoteRuntime.inspectProjectRemoval",
+  remoteRuntimeGetProjectCopySize: "ade.remoteRuntime.getProjectCopySize",
   remoteRuntimeRemoveProjectCopy: "ade.remoteRuntime.removeProjectCopy",
   remoteRuntimeGetDefaultParentDir: "ade.remoteRuntime.getDefaultParentDir",
   remoteRuntimeGetHandoffStoragePreflight: "ade.remoteRuntime.getHandoffStoragePreflight",
@@ -469,6 +471,8 @@ export const IPC = {
   agentChatTypeIntoCli: "ade.agentChat.typeIntoCli",
   agentChatClaudePluginUiGet: "ade.agentChat.claudePluginUi.get",
   agentChatClaudePluginUiAct: "ade.agentChat.claudePluginUi.act",
+  agentChatCopilotShellAuthGet: "ade.agentChat.copilotShellAuth.get",
+  agentChatCopilotShellAuthAnswer: "ade.agentChat.copilotShellAuth.answer",
   agentChatThreadCommentsList: "ade.agentChat.threadComments.list",
   agentChatThreadCommentsCreate: "ade.agentChat.threadComments.create",
   agentChatThreadCommentsUpdate: "ade.agentChat.threadComments.update",
@@ -552,6 +556,7 @@ export const IPC = {
   agentChatSlashCommands: "ade.agentChat.slashCommands",
   agentChatListClaudePlugins: "ade.agentChat.claudePlugins.list",
   agentChatListCodexPlugins: "ade.agentChat.codexPlugins.list",
+  agentChatListCodexHooks: "ade.agentChat.codexHooks.list",
   agentChatReloadClaudePlugins: "ade.agentChat.claudePlugins.reload",
   agentChatListClaudeOutputStyles: "ade.agentChat.claudeOutputStyles.list",
   agentChatSetClaudeOutputStyle: "ade.agentChat.claudeOutputStyles.set",
@@ -575,9 +580,9 @@ export const IPC = {
   agentChatGetEventHistoryPage: "ade.agentChat.getEventHistoryPage",
   agentChatReadTranscript: "ade.agentChat.readTranscript",
   agentChatCodexGetGoal: "ade.agentChat.codex.goal.get",
-  agentChatCodexSetGoal: "ade.agentChat.codex.goal.set",
   agentChatCodexSetGoalStatus: "ade.agentChat.codex.goal.setStatus",
-  agentChatCodexClearGoal: "ade.agentChat.codex.goal.clear",
+  /** `{ op, args }`: the local fallback of `chat.setGoal` ... `chat.clearGoal`. */
+  agentChatGoalControl: "ade.agentChat.goal.control",
   agentChatCodexRealtimeStart: "ade.agentChat.codex.realtime.start",
   agentChatCodexRealtimeStop: "ade.agentChat.codex.realtime.stop",
   agentChatCodexRealtimeState: "ade.agentChat.codex.realtime.state",
@@ -887,6 +892,7 @@ export const IPC = {
   ptyDispose: "ade.pty.dispose",
   ptyShellSettingsGet: "ade.pty.shellSettings.get",
   ptySetDefaultShell: "ade.pty.setDefaultShell",
+  ptyReleaseSignInHold: "ade.pty.releaseSignInHold",
   ptyDataSubscriptions: "ade.pty.dataSubscriptions",
   ptyData: "ade.pty.data",
   ptyExit: "ade.pty.exit",
@@ -1071,6 +1077,8 @@ export const IPC = {
   aiUpdateConfig: "ade.ai.updateConfig",
   aiGetContinueAfterRestart: "ade.ai.getContinueAfterRestart",
   aiSetContinueAfterRestart: "ade.ai.setContinueAfterRestart",
+  aiGetProviderMachineSettings: "ade.ai.getProviderMachineSettings",
+  aiSetProviderMachineSettings: "ade.ai.setProviderMachineSettings",
   aiGetMachineUpdateTrack: "ade.ai.getMachineUpdateTrack",
   /**
    * Binary path, config home, version, last auth verdict, and optionally the
@@ -1284,6 +1292,8 @@ export const IPC = {
   cloudSponsoredHide: "ade.cloud.sponsoredHide",
   cloudSponsoredAd: "ade.cloud.sponsoredAd",
   cloudSponsoredSent: "ade.cloud.sponsoredSent",
+  /** A person pressed Start, Wake or Try again on a cloud computer (renderer only: no runtime action, CLI verb or MCP tool reaches it). */
+  cloudSponsoredStarted: "ade.cloud.sponsoredStarted",
   /** Reports a card's view to Gravity once half of it was on screen (the page itself may not reach outside hosts). */
   cloudSponsoredViewed: "ade.cloud.sponsoredViewed",
   /** ADE Free Models (account level, no pin): the answer to the one-time sheet, and a person's look at a chat that uses them. */

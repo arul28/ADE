@@ -211,6 +211,7 @@ import {
   STALE_RUNNING_SESSION_RESCAN_DELAY_MS,
 } from "./services/sessions/sessionService";
 import { createLateBoundSettle, createSettleWiring } from "./services/sessions/settleWiring";
+import { configureAppChromeUserAgentFallback } from "./services/builtInBrowser/builtInBrowserChromeIdentity";
 import { createSessionDeltaService } from "./services/sessions/sessionDeltaService";
 import { terminalShellPreferenceStoreFor } from "./services/pty/terminalShells";
 import { createSupervisedPtyLoader } from "./services/pty/supervisedPtyHost";
@@ -242,6 +243,7 @@ import { recoverOrphanedAdeAgentProcesses } from "./services/processes/orphanedA
 import { createTestService } from "./services/tests/testService";
 import { createOperationService } from "./services/history/operationService";
 import { createGitOperationsService } from "./services/git/gitOperationsService";
+import { readHeadShaViaFs } from "./services/git/gitHeadFs";
 import { createProjectSearchService } from "./services/search/searchServiceWiring";
 import type { SearchService } from "./services/search/searchService";
 import { createExternalSessionsService } from "./services/externalSessions/externalSessionsService";
@@ -266,11 +268,15 @@ import {
   mergePathEntries,
   onShellPathRefreshed,
   primeShellPathCache,
+  applyShellConfigEnv,
+  readCachedShellConfigEnv,
   readSavedShellPaths,
   saveShellPaths,
   setPathEnvValue,
   SHELL_PATH_CACHE_FILE,
+  type ShellConfigEnv,
 } from "./services/ai/cliExecutableResolver";
+import { applyOsSpellCheckerLanguages } from "./services/window/spellCheckerLanguages";
 import { disposeAllCursorSdkConnections } from "./services/chat/cursorSdkPool";
 import { recoverCursorSdkWorkerOrphans } from "./services/chat/cursorSdkWorkerOrphans";
 import { createChatRuntimeBudget } from "./services/chat/chatRuntimeBudget";
@@ -866,6 +872,7 @@ function fixElectronShellPath(): void {
   const cacheFile = path.join(app.getPath("userData"), SHELL_PATH_CACHE_FILE);
   primeShellPathCache(readSavedShellPaths(cacheFile));
   const launchEnv = { ...process.env };
+  const appliedShellConfigEnv: ShellConfigEnv = {};
   const apply = (): void => {
     const nextPath = augmentProcessPathWithShellAndKnownCliDirs({
       env: launchEnv,
@@ -878,6 +885,14 @@ function fixElectronShellPath(): void {
       // stale `Path` behind that later readers pick up instead).
       setPathEnvValue(process.env, nextPath);
     }
+    // GH_CONFIG_DIR and friends from the same shell answers (no extra spawn).
+    // A value the launch env set always wins.
+    applyShellConfigEnv({
+      target: process.env,
+      launchEnv,
+      shellEnv: readCachedShellConfigEnv({ env: launchEnv }),
+      applied: appliedShellConfigEnv,
+    });
   };
   apply();
   saveShellPaths(cacheFile);
@@ -1153,6 +1168,9 @@ function buildDesktopPrimaryCredentialStore(
         secretsDir,
         safeStorage,
         legacyStore,
+        // A dev build or a custom userData folder has its own safeStorage key,
+        // so it cannot open the installed app's store. Never replace that store.
+        allowKeyLossRecovery: app.isPackaged && !process.env.ADE_DESKTOP_USER_DATA_PATH?.trim(),
       });
       // Credentials the ADE brain and the CLI co-own live in the shared machine
       // file, so the desktop app must READ them there too — the Electron-only
@@ -2040,6 +2058,18 @@ app.whenReady().then(async () => {
   // that need the key wait for the answer.
   startSecureStorageCheck(safeStorage);
   markMainBoot("appReadyMs");
+  // Off macOS, spellcheck in the OS languages instead of Electron's en-US default.
+  applyOsSpellCheckerLanguages(session.defaultSession);
+  // Web workers read only the app-wide fallback UA, so browser tabs' workers
+  // need Chrome's identity there; the app window's session keeps its native UA.
+  // Before any window or browser session exists. See builtInBrowserChromeIdentity.ts.
+  try {
+    configureAppChromeUserAgentFallback(app, session.defaultSession);
+  } catch (error) {
+    logMachineEvent("warn", "built_in_browser.chrome_ua_fallback_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
   // Perf run init — must come first so subsequent IPC + sampler hooks can see the active run.
   const perfRun = initPerfRunFromEnv();
   if (perfRun) {
@@ -3887,6 +3917,54 @@ app.whenReady().then(async () => {
   });
   let runtimeServiceUninstalledForUpdate = false;
   let autoUpdateInstallRollbackReason: string | null = null;
+  /** The local brain was told it is stopping to install; an abort must take it back. */
+  let updateInstallAnnouncedToBrain = false;
+  /**
+   * Tells the local brain an install is about to stop it (or that one was
+   * called off), so every device and the account directory say "Updating"
+   * instead of "Disconnected". Bounded and best effort: it never throws and
+   * never holds the install past `budgetMs`.
+   */
+  const reportUpdateTransitionToBrain = async (input: {
+    kind: "installing" | "cleared";
+    targetVersion?: string | null;
+    budgetMs: number;
+  }): Promise<void> => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        localRuntimePool.callSync(
+          "machine.reportUpdateTransition",
+          {
+            kind: input.kind,
+            ...(input.kind === "installing" ? { targetVersion: input.targetVersion ?? null } : {}),
+            budgetMs: input.budgetMs,
+          },
+          { timeoutMs: input.budgetMs },
+        ),
+        // The connect before the call has no timeout of its own.
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`No answer in ${input.budgetMs} ms.`)),
+            input.budgetMs + 250,
+          );
+          timer.unref?.();
+        }),
+      ]);
+    } catch (error) {
+      updateLogger.warn("autoUpdate.update_transition_report_failed", {
+        kind: input.kind,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+  const clearUpdateAnnouncement = async (): Promise<void> => {
+    if (!updateInstallAnnouncedToBrain) return;
+    updateInstallAnnouncedToBrain = false;
+    await reportUpdateTransitionToBrain({ kind: "cleared", budgetMs: 1_500 });
+  };
   // The launch half of an install holds the pool in an update window until it
   // finishes, and nothing connects while that window is open. Launch work that
   // has to reach a runtime waits on this. Null on every launch that is not
@@ -3896,7 +3974,11 @@ app.whenReady().then(async () => {
     // The install is off. Normal recovery owns the service again from here,
     // whether or not this abort has anything to reinstall.
     localRuntimePool.endUpdateWindow(`install_aborted:${reason}`);
-    if (!runtimeServiceUninstalledForUpdate) return;
+    if (!runtimeServiceUninstalledForUpdate) {
+      // The brain never stopped: it is still here and not updating.
+      await clearUpdateAnnouncement();
+      return;
+    }
     // From an AppImage, the plain install would point the service into this
     // launch's temporary mount, so it goes through the durable standalone copy.
     const result = runningAppImagePath()
@@ -3916,6 +3998,9 @@ app.whenReady().then(async () => {
     }
     runtimeServiceUninstalledForUpdate = false;
     updateLogger.info("autoUpdate.runtime_service_reinstalled_after_abort", payload);
+    // The reinstalled brain starts clean; this also clears the account
+    // directory at once if it is already listening.
+    await clearUpdateAnnouncement();
   };
   const prepareAutoUpdateInstall = async (
     resumeRequested: boolean,
@@ -3935,6 +4020,7 @@ app.whenReady().then(async () => {
     localRuntimePool.beginUpdateWindow("prepare_quit_and_install");
     runtimeServiceUninstalledForUpdate = false;
     autoUpdateInstallRollbackReason = null;
+    updateInstallAnnouncedToBrain = false;
     // Read the interrupted chats while the runtime is definitely reachable;
     // the service uninstall below can take the brain down. Nothing is armed
     // here — the list is persisted with the pending install and only becomes a
@@ -3960,9 +4046,18 @@ app.whenReady().then(async () => {
     // next start, with the continue cap starting again: the update was accepted.
     const brainIntentTarget = { runtimeDir: machineAdeLayout.runtimeDir, socketPath: machineAdeLayout.socketPath };
     noteBrainStopIntent("accepted_update", brainIntentTarget);
+    // Before the brain stops: every device and the account directory learn
+    // this is an update, not a lost machine. Same on Windows, before NSIS.
+    updateInstallAnnouncedToBrain = true;
+    await reportUpdateTransitionToBrain({
+      kind: "installing",
+      targetVersion: autoUpdateService.getSnapshot().version ?? null,
+      budgetMs: 2_000,
+    });
     const result = await uninstallRuntimeService();
     if (!result.ok) {
       clearBrainStopIntent(brainIntentTarget);
+      await clearUpdateAnnouncement();
       // Nothing was removed and the install will not proceed, so recovery must
       // get its normal freedom back immediately.
       localRuntimePool.endUpdateWindow("uninstall_before_install_failed");
@@ -5891,7 +5986,9 @@ app.whenReady().then(async () => {
     laneTeardownDeps.agentChatService = {
       countActiveForLane: (laneId) => agentChatService.countActiveForLane(laneId),
       listArchivedWorkingChats: agentChatService.listArchivedWorkingChats,
-      disposeForLane: (laneId) => agentChatService.disposeForLane(laneId),
+      persistChatRecordsForLane: (laneId) => agentChatService.persistChatRecordsForLane(laneId),
+      disposeForLane: (laneId, options) => agentChatService.disposeForLane(laneId, options),
+      releaseDeletingChats: (laneId) => agentChatService.releaseDeletingChats(laneId),
     };
     lateSettle.bind(createSettleWiring({
       agentChatService,
@@ -7070,12 +7167,19 @@ app.whenReady().then(async () => {
           lanesChecked += 1;
           active.add(laneId);
 
-          const head = await runGit(["rev-parse", "HEAD"], {
-            cwd: worktreePath,
-            timeoutMs: 8_000,
-          });
-          if (head.exitCode !== 0) continue;
-          const sha = head.stdout.trim();
+          // Read HEAD from .git files; spawn git only for layouts the reader does not know.
+          const fsHead = await readHeadShaViaFs(worktreePath);
+          let sha = "";
+          if (fsHead.status === "ok") {
+            sha = fsHead.sha;
+          } else if (fsHead.status === "fallback") {
+            const head = await runGit(["rev-parse", "HEAD"], {
+              cwd: worktreePath,
+              timeoutMs: 8_000,
+            });
+            if (head.exitCode !== 0) continue;
+            sha = head.stdout.trim();
+          }
           if (!sha) continue;
 
           const prev = lastHeadByLaneId.get(laneId);
@@ -10251,9 +10355,15 @@ app.whenReady().then(async () => {
     ownerWindow: BrowserWindow | null | undefined,
     reason: "before_quit" | "window_close" | "relaunch",
   ): Promise<boolean> => {
-    // A repair started from the prompt holds the quit: quitting mid-repair
-    // would stop the agents it is handing over.
-    if (shutdownRequested || quitConfirmationInFlight || quitPrompt.isRepairing()) return Promise.resolve(false);
+    // A repair started from the prompt or an active Linux .deb background
+    // install holds the quit: quitting mid-repair would stop the agents it is
+    // handing over, and quitting mid-dpkg could leave the package half-installed.
+    if (
+      shutdownRequested
+      || quitConfirmationInFlight
+      || quitPrompt.isRepairing()
+      || autoUpdateService.isBackgroundInstallInProgress()
+    ) return Promise.resolve(false);
     quitConfirmationInFlight = true;
     // Resolves whether the person agreed, so "Restart ADE" can tell a restart
     // that is happening from one they cancelled.
@@ -10266,6 +10376,7 @@ app.whenReady().then(async () => {
         // cannot turn a later plain quit into a relaunch. app.exit honors it.
         if (reason === "relaunch") app.relaunch();
         else if (await installOnQuit.install(plannedInstall)) return true;
+        if (autoUpdateService.isBackgroundInstallInProgress()) return false;
         requestAppShutdown({ reason, exitCode: 0 });
         return true;
       } finally {
@@ -11793,7 +11904,13 @@ app.whenReady().then(async () => {
   });
   // `gh` and `git` in this window's agent shells and chats ask for the current
   // account token on every run (githubShellShim.ts); off, they get a frozen one.
-  configureGithubShellShim({ env: process.env, logger: getMachineMainLogger() });
+  // A dev app's `process.resourcesPath` is Electron's own; the launcher it
+  // copies as `gh.exe` is in the app's `resources/native`.
+  configureGithubShellShim({
+    env: process.env,
+    logger: getMachineMainLogger(),
+    resourcesPath: app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), "resources"),
+  });
   // Direct GitHub reads with that sign-in (no machine). Account-scoped: no pin.
   registerGithubDirectIpc({
     tokenClient: accountGithubAppClient,

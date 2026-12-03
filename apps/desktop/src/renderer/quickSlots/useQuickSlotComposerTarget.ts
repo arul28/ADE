@@ -19,9 +19,11 @@ import {
   DROID_PERMISSION_OPTIONS,
   MUSE_PERMISSION_OPTIONS,
   OPENCODE_PERMISSION_OPTIONS,
+  PI_PERMISSION_OPTIONS,
   type CodexPermissionPreset,
   type MusePermissionPickerValue,
 } from "../components/shared/permissionModePickerOptions";
+import { openCodePermissionModeForPi, piPermissionModeFromControls } from "../lib/nativeLaunchControls";
 import { registerQuickSlotComposer, unregisterQuickSlotComposer, type QuickSlotComposerSnapshot } from "./composerTarget";
 
 type CopilotPermissionMode = "plan" | "ask" | "assisted" | "auto-edit" | "full-auto";
@@ -85,6 +87,7 @@ export type QuickSlotComposerDom = {
 // for Claude, and Muse's plan runs on `denyUnmatched`, so neither is a rung.
 const CLAUDE_CYCLE = CLAUDE_MODE_OPTIONS.map((option) => option.value).filter((value) => value !== "plan");
 const OPENCODE_CYCLE = OPENCODE_PERMISSION_OPTIONS.map((option) => option.value);
+const PI_CYCLE = PI_PERMISSION_OPTIONS.map((option) => option.value);
 const DROID_CYCLE = DROID_PERMISSION_OPTIONS.map((option) => option.value);
 const COPILOT_CYCLE = COPILOT_PERMISSION_OPTIONS.map((option) => option.value);
 const MUSE_CYCLE = MUSE_PERMISSION_OPTIONS.map((option) => option.value).filter((value) => value !== "denyUnmatched");
@@ -109,6 +112,7 @@ function currentPermission(state: QuickSlotComposerState): string | null {
     case "muse": return state.interactionMode === "plan" ? "plan" : state.musePermissionMode ?? "onRequest";
     case "cursor": return state.cursorModeSnapshot?.currentModeId ?? null;
     case "devin": return state.devinPermissionMode;
+    case "pi": return piPermissionModeFromControls({ opencodePermissionMode: state.opencodePermissionMode ?? "edit" });
     default: return state.opencodePermissionMode ?? "edit";
   }
 }
@@ -125,6 +129,13 @@ function cyclePermission(state: QuickSlotComposerState): { from: string; to: str
       const from = state.opencodePermissionMode ?? "edit";
       const to = clampNext(OPENCODE_CYCLE, from);
       if (to !== from) state.applyOpenCodeMode(to);
+      return { from, to };
+    }
+    case "pi": {
+      // Pi's tier rides in the OpenCode word, so the picker's applier takes it.
+      const from = piPermissionModeFromControls({ opencodePermissionMode: state.opencodePermissionMode ?? "edit" });
+      const to = clampNext(PI_CYCLE, from);
+      if (to !== from) state.applyOpenCodeMode(openCodePermissionModeForPi(to));
       return { from, to };
     }
     case "droid": {

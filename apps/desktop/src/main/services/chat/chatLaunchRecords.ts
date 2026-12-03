@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { ChatLaunchChatArgs, ChatLaunchLaneConfig, ChatLaunchSnapshot } from "../../../shared/types";
+import type { ChatLaunchChatArgs, ChatLaunchLaneConfig, ChatLaunchSnapshot, LaneCreator } from "../../../shared/types";
+import { normalizeLaneCreator } from "../../../shared/laneCreator";
 import { normalizeLaneStart, type LaneStart } from "../../../shared/laneStart";
 import { isChatLaunchTerminal } from "../../../shared/chatLaunch";
 import { normalizeChatLaunchLaneMode } from "./chatLaunchArgs";
@@ -25,6 +26,8 @@ export type ChatLaunchRecord = {
   /** Explicit lane recipe (start/existing branch/template/color), or null for the project's defaults. */
   laneConfig: ChatLaunchLaneConfig | null;
   provider: string | null;
+  /** Who started the launch, recorded on its lane (`ChatLaunchArgs.createdBy`); absent in older records. */
+  createdBy?: LaneCreator | null;
   templateId: string | null;
   messageSent: boolean;
   startNowRequested: boolean;
@@ -142,6 +145,7 @@ function reviveChatLaunchRecord(record: ChatLaunchRecord, nowIso: string): ChatL
     record.laneConfig = { ...record.laneConfig, mode: normalizeChatLaunchLaneMode(record.laneConfig.mode) ?? "new" };
   }
   record.start = record.laneConfig?.mode === "existing" ? null : normalizeLaneStart(record.start);
+  record.createdBy = normalizeLaneCreator(record.createdBy);
   return record;
 }
 

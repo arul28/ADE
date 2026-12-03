@@ -24,6 +24,7 @@
 import type {
   AcpAvailableCommand,
   AcpContentBlock,
+  AcpInitializeResponse,
   AcpMcpServer,
   AcpPromptResponse,
   AcpPromptUsage,
@@ -33,7 +34,8 @@ import type {
   AcpUsageUpdate,
 } from "./acpProtocolTypes";
 import type { AcpProviderId } from "../../../../shared/acpProviderMetadata";
-import type { AgentChatPlanUsage, AgentChatUsageAccount } from "../../../../shared/types";
+import type { AgentChatPlanUsage, AgentChatSubagentTranscriptMessage, AgentChatUsageAccount } from "../../../../shared/types";
+import type { SkillDeliveryMechanism } from "../../skills/skillDelivery";
 export { ACP_PROVIDER_IDS, type AcpProviderId } from "../../../../shared/acpProviderMetadata";
 
 /** Settings shows a preview label. Pickers show every provider the same way. */
@@ -284,6 +286,22 @@ export type AcpTelemetrySignal =
       summary?: string;
       model?: string;
       usage: AcpSubagentUsage;
+    }
+  /**
+   * A command the agent moved to the background (Grok's `task_backgrounded`).
+   * `taskId` is the agent's own id, the one `backgroundTaskStop` takes.
+   */
+  | {
+      kind: "background_task_started";
+      taskId: string;
+      toolCallId?: string;
+      command?: string;
+    }
+  | {
+      kind: "background_task_finished";
+      taskId: string;
+      status: "completed" | "failed" | "stopped";
+      summary?: string;
     }
   | {
       kind: "compaction";
@@ -550,6 +568,218 @@ export type AcpAuthProbe = {
   apiKeyEnvVars: readonly string[];
 };
 
+/**
+ * How an agent takes a message into its running turn.
+ *
+ * - `prompt`: a second `session/prompt` sent while the first runs joins that
+ *   turn (Devin, when `initialize` advertises
+ *   `_meta["cognition.ai/midTurnPrompts"]`; Devin's SDK `postMessage`). Its
+ *   response arrives with the running turn's, so it is not awaited; a later
+ *   error is reported through `onLateRefusal`.
+ * - `ext`: an extension request the agent answers at once, text only (Grok's
+ *   undocumented `_x.ai/interject { sessionId, text }`). Any error is a
+ *   refusal, and "method not found" stops further tries on this session.
+ * - `drain`: the agent asks the client for waiting messages with a reverse
+ *   request at each safe point of the turn (Qwen's `craft/drainMidTurnQueue`
+ *   between tool calls). DAEX holds the message until the agent asks; one the
+ *   turn ends without taking is reported through `onLateRefusal`.
+ *
+ * `advertised` reads the agent's `initialize` answer; false means the agent
+ * build does not offer it and nothing is sent.
+ */
+export type AcpMidTurnMessage =
+  | {
+    readonly style: "prompt";
+    readonly advertised: (initialize: AcpInitializeResponse | null) => boolean;
+  }
+  | {
+    readonly style: "ext";
+    readonly method: string;
+    readonly params: (args: { sessionId: AcpSessionId; text: string }) => Record<string, unknown>;
+    readonly advertised: (initialize: AcpInitializeResponse | null) => boolean;
+  }
+  | {
+    readonly style: "drain";
+    /** The reverse request the agent sends; its params carry `sessionId`. */
+    readonly method: string;
+    /** The answer that hands the agent these messages (an empty list when none wait). */
+    readonly answer: (messages: ReadonlyArray<{ text: string; blocks: AcpContentBlock[] }>) => Record<string, unknown>;
+    /**
+     * A request (`{ sessionId }`) asking the agent to drain now rather than at
+     * its next safe point (Qwen's `craft/midTurnSendNow`). Advisory: an agent
+     * without it still drains at the next safe point.
+     */
+    readonly sendNowMethod?: string;
+    readonly advertised: (initialize: AcpInitializeResponse | null) => boolean;
+  };
+
+/**
+ * An extension request that stops one subagent by the id its spawn update
+ * carried. `refusal` reads the answer: null when it stopped, else why not.
+ * `lookup` is for an agent whose stop takes its own task id rather than the
+ * row's (Qwen's task list, found by the spawning tool call's id): its answer
+ * is read by `find`, and what it found reaches `params` as `found`.
+ */
+export type AcpSubagentStop = {
+  readonly method: string;
+  readonly params: (args: {
+    sessionId: AcpSessionId;
+    subagentId: string;
+    found: Readonly<Record<string, unknown>> | null;
+  }) => Record<string, unknown>;
+  readonly refusal: (result: unknown) => string | null;
+  readonly lookup?: {
+    readonly method: string;
+    readonly params: (args: { sessionId: AcpSessionId }) => Record<string, unknown>;
+    readonly find: (result: unknown, subagentId: string) => Readonly<Record<string, unknown>> | null;
+    /** Why there is nothing to stop when `find` finds nothing. */
+    readonly notFound: string;
+  };
+};
+
+/**
+ * Stop all the background work the agent runs for one session, for the Stop
+ * choices that end it (the profile's `stop.background`). `trackedTaskIds` are
+ * the background tasks this chat saw start and not finish
+ * (`background_task_started`); `request` is a time-bounded extension request on
+ * the chat's connection. One task that will not stop is reported in `failed`,
+ * never thrown; a failed list call may throw, and the caller logs it.
+ */
+export type AcpStopAllBackground = (args: {
+  sessionId: AcpSessionId;
+  trackedTaskIds: readonly string[];
+  request: (method: string, params: Record<string, unknown>) => Promise<unknown>;
+  /** Called with the agent's own task ids before their stop calls go out. */
+  stopping?: (taskIds: readonly string[]) => void;
+}) => Promise<{ stopped: string[]; failed: Array<{ taskId: string; reason: string }> }>;
+
+/** See `AcpDialect.backgroundReportTurn`. */
+export type AcpBackgroundReportTurn = {
+  readonly methods: readonly string[];
+  readonly read: (method: string, params: unknown) => string | null;
+};
+
+/**
+ * Subagent rows read from the agent's own tool calls, for an agent that runs
+ * a subagent as a tool and sends no subagent notification (Qwen's `agent`
+ * tool). One tracker per session: it sees every normalized `session/update`
+ * and returns the start and finish signals of the subagents it names.
+ */
+export type AcpSubagentTracker = (update: AcpSessionUpdate) => AcpTelemetrySignal[];
+
+/**
+ * Read one subagent's own transcript from the agent, for the Subagents
+ * panel's transcript view (`chat.getSubagentTranscript`). `subagentId` is the
+ * row's id, as the start signal carried it. `request` is a time-bounded
+ * extension request on this chat's connection. Called on demand only (the
+ * user opens the row), never on a timer; an answer the dialect cannot read is
+ * `[]`.
+ */
+export type AcpSubagentTranscript = (args: {
+  sessionId: AcpSessionId;
+  subagentId: string;
+  request: (method: string, params: Record<string, unknown>) => Promise<unknown>;
+  signal?: AbortSignal;
+}) => Promise<AgentChatSubagentTranscriptMessage[]>;
+
+/**
+ * A subagent's own transcript read from what the agent stores on the chat's
+ * machine (Antigravity's conversation logs), with no session to ask. It reads
+ * the same while the subagent runs, after it finished, and with the chat's
+ * agent process closed. `subagentId` is the row's agent or task id; `[]` when
+ * it names nothing this reader serves.
+ */
+export type AcpStoredSubagentTranscript = (args: {
+  subagentId: string;
+  signal?: AbortSignal;
+}) => Promise<AgentChatSubagentTranscriptMessage[]>;
+
+/** The session's goal as the agent reads it back; `null`: no goal is set. */
+export type AcpGoalReading = {
+  objective: string;
+  /** The agent's own status word (`chatGoalStatusFromProvider` maps it). */
+  status: string;
+  updatedAtMs: number | null;
+  lastReason: string | null;
+} | null;
+
+/**
+ * Read the session's goal back from the agent, for an agent whose `/goal`
+ * command keeps a status it can be asked for. DAEX reads it when
+ * `changedNotification` arrives and after each turn: an event and a turn end,
+ * never a timer. `read` returns `undefined` for an answer it cannot read,
+ * which leaves the goal DAEX recorded from its own `/goal` as it is.
+ */
+export type AcpGoalStatus = {
+  readonly method: string;
+  readonly params: (args: { sessionId: AcpSessionId }) => Record<string, unknown>;
+  readonly read: (result: unknown) => AcpGoalReading | undefined;
+  /** The agent's "goal changed" notification (exact wire name), or null when it sends none. */
+  readonly changedNotification: string | null;
+};
+
+/**
+ * Pause, resume or clear the agent's goal with its own control call, which
+ * works while a turn runs (Qwen's `qwen/control/session/goal/control` and
+ * `goal/clear`), instead of a `/goal …` message that waits for the turn.
+ * Throws the agent's refusal.
+ */
+export type AcpGoalControl = (args: {
+  sessionId: AcpSessionId;
+  op: "pause" | "resume" | "clear";
+  request: (method: string, params: Record<string, unknown>) => Promise<unknown>;
+}) => Promise<void>;
+
+/** One point an agent can roll its session back to: the start of one prompt. */
+export type AcpRewindPoint = {
+  /** The fields `executeParams` sends back to name this point. */
+  readonly ref: Readonly<Record<string, unknown>>;
+  /** When that prompt started (epoch ms), when the agent says. */
+  readonly startedAtMs: number | null;
+  /** The prompt's place in the agent's session, 0-based, when the agent says. */
+  readonly promptIndex: number | null;
+  readonly filesChanged: number | null;
+  readonly insertions: number | null;
+  readonly deletions: number | null;
+};
+
+/**
+ * Roll the session, and (unless `restoresFiles` is false) the files its
+ * prompts changed, back to the start of one prompt through the agent's own
+ * checkpoints. One contract for every ACP
+ * agent that has them (Qwen's rewind snapshots, Grok's rewind points); DAEX
+ * reaches it through `chat.rewindFiles`, the same action and confirm dialog
+ * other providers use. Called between turns only.
+ */
+export type AcpRewind = {
+  /**
+   * False when the agent's rewind cuts only the conversation and leaves the
+   * files its later prompts changed as they are (Grok 1.0.92). DAEX then
+   * restores those files from Git itself after the rewind (`planGitFileRewind`).
+   * Default true.
+   */
+  readonly restoresFiles?: boolean;
+  readonly listMethod: string;
+  readonly listParams: (args: { sessionId: AcpSessionId }) => Record<string, unknown>;
+  /** The points, any order; an unreadable answer is `[]`. */
+  readonly readPoints: (result: unknown) => AcpRewindPoint[];
+  /**
+   * The agent's own preview of one point, for an agent whose list carries no
+   * file counts (Devin's `_cognition.ai/revert/preview`): the files it would
+   * put back and their line counts. Read for the confirm dialog only; an
+   * answer it cannot read is `null`, and the dialog shows the list's counts.
+   */
+  readonly preview?: {
+    readonly method: string;
+    readonly params: (args: { sessionId: AcpSessionId; point: AcpRewindPoint }) => Record<string, unknown>;
+    readonly read: (result: unknown) => { files: string[]; insertions: number; deletions: number } | null;
+  };
+  readonly executeMethod: string;
+  readonly executeParams: (args: { sessionId: AcpSessionId; point: AcpRewindPoint }) => Record<string, unknown>;
+  /** The files restored and the ones that failed; `error` when the agent did not rewind. */
+  readonly readResult: (result: unknown) => { restored: string[]; failed: string[]; error: string | null };
+};
+
 // ── The descriptor ───────────────────────────────────────────────────────────
 
 export type AcpDialectBase = {
@@ -591,12 +821,30 @@ export type AcpDialectBase = {
   readonly systemPromptMeta?: (append: string) => Record<string, unknown>;
 
   /**
+   * How this agent loads extra skill folders for one session, for DAEX's
+   * bundled skills (`nativeSkillDirs` on the session). `meta` rides every
+   * entry call's `_meta` (merged with `systemPromptMeta`); `params` are
+   * top-level fields of `session/new` only, for an agent that keeps a
+   * session's folders across `session/load` and `session/resume`. Absent: the
+   * agent has no such channel, and DAEX's prose fallback applies.
+   */
+  readonly nativeSkillDirs?: {
+    readonly mechanism: SkillDeliveryMechanism;
+    readonly meta?: (dirs: readonly string[]) => Record<string, unknown>;
+    readonly params?: (dirs: readonly string[]) => Record<string, unknown>;
+  };
+
+  /**
    * For an agent that reports an upstream failure (a quota, an API error) as
    * a normal `end_turn`: taken before each prompt, it returns the check that
    * reads the turn's real outcome once the prompt answers. `null` when the
    * agent's evidence cannot be read; the turn is then judged as usual.
    */
-  readonly turnOutcome?: (args: { sessionId: string }) => Promise<AcpTurnOutcomeCheck | null>;
+  readonly turnOutcome?: (args: {
+    sessionId: string;
+    /** The spawn env, for an agent whose log lives under a configurable home (`KIMI_CODE_HOME`). */
+    env?: NodeJS.ProcessEnv;
+  }) => Promise<AcpTurnOutcomeCheck | null>;
 
   /**
    * Correct an agent's known protocol quirks in one `session/update` before
@@ -623,6 +871,94 @@ export type AcpDialectBase = {
   /** The agent's read tool opens binary files (PDF, video) from a path. */
   readonly readsBinaryAttachments?: boolean;
 
+  /**
+   * A message sent while a turn runs that joins the running turn, when this
+   * agent has a way to take one (`AcpSession.sendMidTurn`). Absent: a
+   * message waits for the next turn on DAEX's queue. The provider profile's
+   * `steer.inline` row states the same decision for the UI.
+   */
+  readonly midTurnMessage?: AcpMidTurnMessage;
+
+  /**
+   * The agent's own name for DAEX's `/compact`, when it is not `compact`
+   * (Qwen's `compress`). The host lists that command as `compact`, so the
+   * Compact control and the menu read one name, and sends a `/compact …`
+   * prompt under the agent's name.
+   */
+  readonly compactCommand?: string;
+
+  /**
+   * Stop one subagent the agent reported (`chat.stopTask` on a helper row),
+   * when the agent has a call for it. Absent: no per-subagent stop.
+   */
+  readonly subagentStop?: AcpSubagentStop;
+
+  /**
+   * Stop one background task the agent reported (`background_task_started`),
+   * when its stop call is not the subagent one (Grok's `_x.ai/task/kill`).
+   * `subagentId` carries the task id. Absent: such a row has no Stop.
+   */
+  readonly backgroundTaskStop?: AcpSubagentStop;
+
+  /**
+   * Stop all the agent's background work for a Stop that ends it
+   * (`AcpStopAllBackground`). Absent: the Stop menu's background choices stay
+   * off. The profile's `stop.background` row states the same decision.
+   */
+  readonly stopAllBackground?: AcpStopAllBackground;
+
+  /**
+   * How the agent announces a turn it starts on its own to report that a
+   * background task ended (Grok's auto-wake, Qwen's notification drain). Both
+   * also start one for a task the user stopped, and the model then answers
+   * its own kill notice. DAEX cancels such a turn when it reports a task DAEX
+   * just stopped (`AcpSession.dropReportTurnsFor`), and never any other turn.
+   * `methods` are the notifications to read (`session/update` reads the
+   * update payload); `read` returns the task id the turn reports, or null.
+   * Absent: the agent never starts a turn of its own for a stopped task, or
+   * DAEX cannot tell it apart.
+   */
+  readonly backgroundReportTurn?: AcpBackgroundReportTurn;
+
+  /** A fresh `AcpSubagentTracker` for each session, when subagents ride the agent's tool calls or their `_meta`. */
+  readonly subagentTracker?: () => AcpSubagentTracker;
+
+  /**
+   * A subagent's own transcript (`AcpSubagentTranscript`). Absent: the row
+   * shows what its start and end signals carried. The profile's
+   * `subagents.canViewFullTranscript` states the same decision for the UI.
+   */
+  readonly subagentTranscript?: AcpSubagentTranscript;
+
+  /**
+   * A subagent's own transcript read from the agent's stored files, not a
+   * session (`AcpStoredSubagentTranscript`). Asked before `subagentTranscript`
+   * and with no live runtime too. The profile's
+   * `subagents.canViewFullTranscript` states the same decision for the UI.
+   */
+  readonly storedSubagentTranscript?: AcpStoredSubagentTranscript;
+
+  /**
+   * Rewind to an earlier prompt through the agent's own checkpoints
+   * (`chat.rewindFiles`). Absent: the agent has none. The profile's
+   * `rewind` row states the same decision for the UI.
+   */
+  readonly rewind?: AcpRewind;
+
+  /**
+   * Read the goal's status back from the agent (`AcpGoalStatus`). Absent: the
+   * goal card shows what DAEX sent. The profile's `goals.status` row says
+   * `reported` exactly when this is present.
+   */
+  readonly goalStatus?: AcpGoalStatus;
+
+  /**
+   * Pause, resume and clear the goal at once, during a turn too
+   * (`AcpGoalControl`). Absent: those go as `/goal …` between turns. The
+   * profile's `goals.controlsDuringTurn` row says the same.
+   */
+  readonly goalControl?: AcpGoalControl;
+
   readonly cancelStyle: AcpCancelStyle;
 
   /**
@@ -639,6 +975,13 @@ export type AcpDialectBase = {
   readonly oneProcessPerSession: boolean;
 
   /**
+   * For an agent with no `session/close` whose process ends with the chat: the
+   * request that closes the session first, so the agent saves it before the
+   * kill (Qwen's `qwen/control/session/close`). Bounded; a failure still kills.
+   */
+  readonly closeBeforeKill?: (args: { sessionId: AcpSessionId }) => { method: string; params: Record<string, unknown> };
+
+  /**
    * Never advertise `fs` unless this is true. Grok proxies binary reads through
    * the text file system and corrupts assets, so it stays false there. It is
    * false for every dialect today; the flag exists so a future dialect can opt
@@ -651,6 +994,13 @@ export type AcpDialectBase = {
 
   /** Extra `_meta` to stamp on the `initialize` request. */
   readonly initializeMeta: Readonly<Record<string, unknown>> | null;
+
+  /**
+   * Client capabilities an agent turns on only when the client opts in, sent
+   * as `clientCapabilities._meta` at `initialize` (Devin's
+   * `cognition.ai/revert`). Absent: no `_meta`.
+   */
+  readonly clientCapabilityMeta?: Readonly<Record<string, unknown>>;
 
   /** Identity ADE reports as the client. */
   readonly clientInfo: { name: string; title: string; version: string };
@@ -728,6 +1078,16 @@ export type AcpDialectBase = {
    */
   readonly echoRemoteUserMessages?: boolean;
 
+  /**
+   * True when a stored session the agent cannot rejoin is safe to give up for
+   * a new one: its `session/load` failed inside the agent (-32603), or its
+   * process exited during the rejoin. Off by default, because the stored
+   * session may still be good (a Devin Cloud session is paid, remote work), so
+   * the error is the open's error and the id is kept. A session the agent says
+   * it has not got (-32002) opens a new one for every dialect.
+   */
+  readonly loadFailureOpensNewSession?: boolean;
+
   /** Absent when the agent takes no reasoning effort through a config option. */
   readonly reasoningEffortOption?: AcpReasoningEffortOption;
 
@@ -749,6 +1109,12 @@ export type AcpDialectBase = {
    * read at each send, so a switch onto that model shows it then.
    */
   readonly degradationNoteForModel?: (modelToken: string | null) => string | null;
+
+  /**
+   * Optional note for a send that carries an audio file the agent cannot
+   * take, shown only on such a send (never as a first-use note).
+   */
+  readonly audioAttachmentNote?: string;
 
   /** Optional capabilities. Present ones carry their behavior. */
   readonly sessionConfig: AcpCapability<AcpSessionConfigBehavior>;

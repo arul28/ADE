@@ -11,8 +11,9 @@
  * One server per process, on 127.0.0.1 and a random port: started at the
  * first registration, closed when the last one is released. No retries,
  * except one with a refreshed token when the account server refuses the
- * token (nothing reached Gravity then), and no answer under a status
- * OpenCode would retry on its own.
+ * token (nothing reached Gravity then) and one when a request never
+ * connected (nothing reached the account server, so nothing was counted),
+ * and no answer under a status OpenCode would retry on its own.
  */
 import { BRAND } from "../../../shared/brand";
 import { cloudClientHeaders } from "../../../shared/cloudClientHeaders";
@@ -33,6 +34,14 @@ import { ADE_FREE_MODELS_SIGN_IN_MESSAGE } from "./adeFreeModelsLaunch";
 const MAX_REQUEST_BYTES = 16 * 1024 * 1024;
 /** A reasoning model can stay silent for minutes; a socket quiet this long is dead. */
 const UPSTREAM_IDLE_MS = 10 * 60_000;
+/**
+ * How long a new connection may take: the name lookup, TCP and TLS. glibc's
+ * resolver waits 5 s for a lost answer and tries each server twice (up to
+ * 20 s); a DAEX Cloud computer loses about one lookup in 250.
+ */
+const UPSTREAM_CONNECT_MS = 30_000;
+/** The pause before the one new try of a request that never connected (a lost lookup answer, a refused connect). */
+const CONNECT_RETRY_DELAY_MS = 1_000;
 /** Response headers that belong to one connection, never passed on. */
 const HOP_BY_HOP = new Set([
   "connection",
@@ -137,6 +146,18 @@ export function processFreeModelsRelay(deps: () => FreeModelsRelayDeps): FreeMod
 
 const sha256 = (value: string): Buffer => createHash("sha256").update(value).digest();
 
+/** A request to the account server that failed: before it connected, or while it waited for or read the answer. */
+class UpstreamFailure extends Error {
+  constructor(
+    readonly stage: "connect" | "answer",
+    message: string,
+    readonly elapsedMs: number,
+    readonly code?: string,
+  ) {
+    super(message);
+  }
+}
+
 function sendError(res: http.ServerResponse, status: number, code: string, message: string): void {
   if (res.headersSent) {
     res.destroy();
@@ -178,7 +199,10 @@ export function createFreeModelsRelay(deps: FreeModelsRelayDeps): FreeModelsRela
     return found;
   };
 
-  /** One request to the account server; resolves with its response once the headers arrive. */
+  /**
+   * One request to the account server; resolves with its response once the
+   * headers arrive, or rejects with an `UpstreamFailure` naming the stage.
+   */
   const sendUpstream = (
     url: URL,
     method: string,
@@ -186,17 +210,44 @@ export function createFreeModelsRelay(deps: FreeModelsRelayDeps): FreeModelsRela
     body: Buffer | null,
     track: (abort: () => void) => () => void,
   ): Promise<http.IncomingMessage> => new Promise((resolve, reject) => {
-    const transport = url.protocol === "https:" ? https : http;
-    const request = transport.request(url, { method, headers });
+    const secure = url.protocol === "https:";
+    const transport = secure ? https : http;
+    const startedAt = Date.now();
+    let connected = false;
+    // `timeout` replaces the keep-alive agent's 5 s socket timeout from the
+    // moment the socket is handed over, before the name lookup. Set only
+    // after connecting (`request.setTimeout`), that 5 s timer ran during a
+    // slow lookup and ended the turn as "stopped answering".
+    const request = transport.request(url, { method, headers, timeout: UPSTREAM_IDLE_MS });
+    const fail = (stage: UpstreamFailure["stage"], message: string) =>
+      request.destroy(new UpstreamFailure(stage, message, Date.now() - startedAt));
+    const connectTimer = setTimeout(
+      () => fail("connect", `No connection to the account server in ${UPSTREAM_CONNECT_MS / 1000} s.`),
+      UPSTREAM_CONNECT_MS,
+    );
+    connectTimer.unref?.();
+    const markConnected = () => {
+      connected = true;
+      clearTimeout(connectTimer);
+    };
+    request.once("socket", (socket) => {
+      // A pooled socket is open already; a new one is ready after TCP, and TLS for https.
+      if (request.reusedSocket || !socket.connecting) markConnected();
+      else socket.once(secure ? "secureConnect" : "connect", markConnected);
+    });
+    request.once("close", () => clearTimeout(connectTimer));
     const untrack = track(() => request.destroy(new Error("aborted")));
-    request.setTimeout(UPSTREAM_IDLE_MS, () => request.destroy(new Error("The account server stopped answering.")));
+    request.once("timeout", () => fail(connected ? "answer" : "connect", "The account server stopped answering."));
     request.once("response", (response) => {
+      markConnected();
       response.once("close", untrack);
       resolve(response);
     });
     request.once("error", (error) => {
       untrack();
-      reject(error);
+      reject(error instanceof UpstreamFailure
+        ? error
+        : new UpstreamFailure(connected ? "answer" : "connect", error.message, Date.now() - startedAt, (error as NodeJS.ErrnoException).code));
     });
     request.end(body ?? undefined);
   });
@@ -282,6 +333,40 @@ export function createFreeModelsRelay(deps: FreeModelsRelayDeps): FreeModelsRela
         : {}),
     });
 
+    /** Waits, or ends early when OpenCode hangs up or the chat is released. */
+    const pause = (ms: number) => new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        untrack();
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      const untrack = track(done);
+    });
+
+    /**
+     * One send, and one more only when it never connected: no byte of the
+     * request left this machine then, so the account server counted nothing
+     * and Gravity was never asked. A failure after connecting is final (the
+     * server may have counted the call). Null: the chat hung up meanwhile.
+     */
+    const send = async (token: string): Promise<http.IncomingMessage | null> => {
+      try {
+        return await sendUpstream(url, route.method, headersFor(token), body, track);
+      } catch (error) {
+        if (!(error instanceof UpstreamFailure) || error.stage !== "connect" || res.destroyed || registration.released) throw error;
+        deps.logger?.info("free_models_relay.connect_retry", {
+          chatId: registration.chatId,
+          code: error.code ?? null,
+          elapsedMs: error.elapsedMs,
+          error: error.message,
+        });
+        await pause(CONNECT_RETRY_DELAY_MS);
+        if (res.destroyed || registration.released) return null;
+        return await sendUpstream(url, route.method, headersFor(token), body, track);
+      }
+    };
+
     try {
       let token = await deps.accessToken().catch(() => null);
       // OpenCode hung up, or the chat was released, while the token was read: nothing goes out.
@@ -290,7 +375,8 @@ export function createFreeModelsRelay(deps: FreeModelsRelayDeps): FreeModelsRela
         sendError(res, 401, "ade_sign_in_required", ADE_FREE_MODELS_SIGN_IN_MESSAGE);
         return;
       }
-      let upstream = await sendUpstream(url, route.method, headersFor(token), body, track);
+      let upstream = await send(token);
+      if (!upstream) return;
       if (upstream.statusCode === 401) {
         // The account server refused the token before anything reached
         // Gravity: refresh it once and send again, never more.
@@ -301,7 +387,8 @@ export function createFreeModelsRelay(deps: FreeModelsRelayDeps): FreeModelsRela
           return;
         }
         if (res.destroyed || registration.released) return;
-        upstream = await sendUpstream(url, route.method, headersFor(token), body, track);
+        upstream = await send(token);
+        if (!upstream) return;
       }
       const responseHeaders: http.OutgoingHttpHeaders = {};
       for (const [name, value] of Object.entries(upstream.headers)) {
@@ -317,11 +404,18 @@ export function createFreeModelsRelay(deps: FreeModelsRelayDeps): FreeModelsRela
       upstream.pipe(res);
     } catch (error) {
       if (res.destroyed) return;
+      const failure = error instanceof UpstreamFailure ? error : null;
       deps.logger?.warn("free_models_relay.upstream_failed", {
         chatId: registration.chatId,
+        stage: failure?.stage ?? "unknown",
+        code: failure?.code ?? null,
+        elapsedMs: failure?.elapsedMs ?? null,
         error: error instanceof Error ? error.message : String(error),
       });
-      sendError(res, NO_RETRY_STATUS, "free_models_unreachable", `${BRAND.NAME} couldn't reach its account server. Check your connection and try again.`);
+      // The machine running the chat may not be the person's (a DAEX Cloud lane): no "check your connection".
+      sendError(res, NO_RETRY_STATUS, "free_models_unreachable", failure?.stage === "answer"
+        ? `The connection to ${BRAND.NAME}'s account server dropped. Retry to continue.`
+        : `${BRAND.NAME} couldn't connect to its account server from the computer running this chat. Retry to continue.`);
     }
   };
 

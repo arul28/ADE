@@ -1066,412 +1066,6 @@ func workChatStatusIcon(_ status: String) -> String {
   }
 }
 
-/// Shared menu options for the access-mode pill in both the in-session composer and the
-/// New Chat composer. Matches the desktop composer's per-provider set.
-struct WorkRuntimeModeOption: Identifiable, Hashable {
-  let id: String
-  let title: String
-}
-
-func workRuntimeModeOptions(provider: String) -> [WorkRuntimeModeOption] {
-  switch provider.lowercased() {
-  case "claude":
-    return [
-      WorkRuntimeModeOption(id: "default", title: "Default"),
-      WorkRuntimeModeOption(id: "auto", title: "Auto"),
-      WorkRuntimeModeOption(id: "edit", title: "Accept Edits"),
-      WorkRuntimeModeOption(id: "plan", title: "Plan"),
-      WorkRuntimeModeOption(id: "full-auto", title: "Bypass"),
-    ]
-  case "codex":
-    return [
-      WorkRuntimeModeOption(id: "default", title: "Default permissions"),
-      WorkRuntimeModeOption(id: "edit", title: "Edit mode"),
-      WorkRuntimeModeOption(id: "plan", title: "Plan mode"),
-      WorkRuntimeModeOption(id: "full-auto", title: "Full access"),
-      WorkRuntimeModeOption(id: "config-toml", title: "Custom (config.toml)"),
-    ]
-  case "opencode":
-    return [
-      WorkRuntimeModeOption(id: "plan", title: "Plan"),
-      WorkRuntimeModeOption(id: "edit", title: "Edit"),
-      WorkRuntimeModeOption(id: "full-auto", title: "Allow"),
-      WorkRuntimeModeOption(id: "config-toml", title: "Config"),
-    ]
-  case "cursor":
-    return [
-      WorkRuntimeModeOption(id: "default", title: "Agent"),
-      WorkRuntimeModeOption(id: "plan", title: "Plan"),
-      WorkRuntimeModeOption(id: "edit", title: "Ask"),
-      WorkRuntimeModeOption(id: "full-auto", title: "Full auto"),
-    ]
-  case "droid", "factory":
-    return [
-      WorkRuntimeModeOption(id: "read-only", title: "Plan"),
-      WorkRuntimeModeOption(id: "auto-low", title: "Auto low"),
-      WorkRuntimeModeOption(id: "auto-medium", title: "Auto medium"),
-      WorkRuntimeModeOption(id: "auto-high", title: "Auto high"),
-      WorkRuntimeModeOption(id: "agi", title: "AGI"),
-    ]
-  // Copilot runs on ADE's permission ladder (`PERMISSION_LEVELS` in the desktop
-  // shared permissionLadder). Auto edit approves reads and writes in the lane
-  // worktree and asks for the rest; Full access approves without asking unless
-  // managed policy requires a decision.
-  case "copilot":
-    return [
-      WorkRuntimeModeOption(id: "plan", title: "Plan"),
-      WorkRuntimeModeOption(id: "ask", title: "Ask"),
-      WorkRuntimeModeOption(id: "assisted", title: "Assisted"),
-      WorkRuntimeModeOption(id: "auto-edit", title: "Auto-edit"),
-      WorkRuntimeModeOption(id: "full-auto", title: "Full-auto"),
-    ]
-  // Muse's own approval modes (`AGENT_CHAT_MUSE_PERMISSION_MODE_DETAILS`), plus
-  // ADE's plan mode, which runs on `denyUnmatched` with plan guidance.
-  case "muse":
-    return [
-      WorkRuntimeModeOption(id: "plan", title: "Plan"),
-      WorkRuntimeModeOption(id: "denyUnmatched", title: "Read-only"),
-      WorkRuntimeModeOption(id: "promptUnmatched", title: "Ask"),
-      WorkRuntimeModeOption(id: "onRequest", title: "Auto"),
-      WorkRuntimeModeOption(id: "allowAll", title: "Full access"),
-    ]
-  // Pi chats gate bash/edit/write behind an approval card, so `default` is the
-  // ask-first tier and `plan` is the read-only one — the same split desktop's
-  // `piSdkToolPolicyForPermissionMode` applies. A Pi CLI terminal launched with
-  // either mode stays read-only (`piToolsForPermissionMode` has no gate to
-  // offer), so the labels never promise a CLI session more than it can do.
-  case "pi":
-    return [
-      WorkRuntimeModeOption(id: "plan", title: "Read-only"),
-      WorkRuntimeModeOption(id: "default", title: "Ask first"),
-      WorkRuntimeModeOption(id: "edit", title: "Edit access"),
-      WorkRuntimeModeOption(id: "full-auto", title: "Full access"),
-    ]
-  default:
-    return []
-  }
-}
-
-func workRuntimeModeLabel(provider: String, mode: String) -> String {
-  switch provider.lowercased() {
-  case "claude":
-    switch mode {
-    case "auto": return "Auto"
-    case "plan": return "Plan"
-    case "edit": return "Accept Edits"
-    case "full-auto": return "Bypass"
-    default: return "Default"
-    }
-  case "codex":
-    switch mode {
-    case "edit": return "Edit mode"
-    case "plan": return "Plan mode"
-    case "full-auto": return "Full access"
-    case "config-toml": return "Custom"
-    default: return "Default permissions"
-    }
-  case "opencode":
-    switch mode {
-    case "plan": return "Plan"
-    case "edit": return "Edit"
-    case "full-auto": return "Allow"
-    case "config-toml": return "Config"
-    default: return "Edit"
-    }
-  case "cursor":
-    switch mode {
-    case "plan": return "Plan"
-    case "edit", "ask": return "Ask"
-    case "full-auto": return "Full auto"
-    default: return "Agent"
-    }
-  case "droid", "factory":
-    switch mode {
-    case "plan", "read-only": return "Plan"
-    case "edit", "auto-low": return "Auto low"
-    case "default", "auto-medium": return "Auto medium"
-    case "full-auto", "auto-high": return "Auto high"
-    case "agi": return "AGI"
-    default: return "Auto low"
-    }
-  case "muse":
-    switch mode {
-    case "plan": return "Plan"
-    case "denyUnmatched", "read-only": return "Read-only"
-    case "promptUnmatched", "edit": return "Ask"
-    case "allowAll", "full-auto": return "Full access"
-    default: return "Auto"
-    }
-  case "copilot":
-    switch mode {
-    case "plan": return "Plan"
-    case "assisted": return "Assisted"
-    case "auto-edit": return "Auto-edit"
-    case "full-auto": return "Full-auto"
-    default: return "Ask"
-    }
-  case "pi":
-    switch mode {
-    case "edit": return "Edit access"
-    case "full-auto": return "Full access"
-    case "plan", "read-only": return "Read-only"
-    default: return "Ask first"
-    }
-  default:
-    return mode.isEmpty ? "Access" : mode.capitalized
-  }
-}
-
-func workRuntimeModeTint(provider: String, mode: String) -> Color {
-  switch provider.lowercased() {
-  case "claude":
-    switch mode {
-    case "plan": return ADEColor.purpleAccent
-    case "full-auto": return ADEColor.danger
-    case "auto", "edit": return ADEColor.warning
-    default: return ADEColor.success
-    }
-  case "codex":
-    switch mode {
-    case "plan": return ADEColor.purpleAccent
-    case "full-auto": return ADEColor.danger
-    case "edit": return ADEColor.warning
-    case "config-toml": return ADEColor.textSecondary
-    default: return ADEColor.success
-    }
-  case "opencode":
-    switch mode {
-    case "plan": return ADEColor.purpleAccent
-    case "full-auto": return ADEColor.danger
-    case "config-toml": return ADEColor.textSecondary
-    default: return ADEColor.warning
-    }
-  case "cursor":
-    switch mode {
-    case "plan": return ADEColor.purpleAccent
-    case "full-auto": return ADEColor.danger
-    default: return ADEColor.success
-    }
-  case "droid", "factory":
-    switch mode {
-    case "auto-high", "full-auto": return ADEColor.danger
-    case "auto-medium", "default": return ADEColor.warning
-    case "agi": return ADEColor.purpleAccent
-    default: return ADEColor.success
-    }
-  case "muse":
-    switch mode {
-    case "plan": return ADEColor.purpleAccent
-    case "allowAll", "full-auto": return ADEColor.danger
-    case "onRequest", "default": return ADEColor.warning
-    default: return ADEColor.success
-    }
-  case "copilot":
-    switch mode {
-    case "plan": return ADEColor.purpleAccent
-    case "full-auto": return ADEColor.danger
-    case "auto-edit", "assisted": return ADEColor.warning
-    default: return ADEColor.success
-    }
-  case "pi":
-    switch mode {
-    case "full-auto": return ADEColor.danger
-    case "edit": return ADEColor.warning
-    case "plan", "read-only": return ADEColor.purpleAccent
-    default: return ADEColor.success
-    }
-  default:
-    return workRuntimeModeTint(mode)
-  }
-}
-
-func workRuntimeModeTint(_ mode: String) -> Color {
-  switch mode {
-  case "full-auto", "auto-high": return ADEColor.danger
-  case "edit", "auto", "ask", "auto-low", "auto-medium", "default": return ADEColor.success
-  case "agi": return ADEColor.purpleAccent
-  case "plan": return ADEColor.purpleAccent
-  case "read-only": return ADEColor.success
-  default: return ADEColor.textSecondary
-  }
-}
-
-/// Default runtime mode for a fresh chat given the provider. Mirrors the
-/// desktop defaults: Default for Claude/Codex, Edit for OpenCode, Agent
-/// for Cursor, and Auto low for Droid.
-/// What a new chat starts on: each provider's most permissive mode, the same
-/// default the desktop composer uses (`defaultNativeControls`). The picker
-/// still offers every narrower mode, and a saved choice wins over this.
-func workDefaultRuntimeMode(provider: String) -> String {
-  switch provider.lowercased() {
-  case "claude", "codex", "pi", "opencode", "cursor", "copilot": return "full-auto"
-  case "droid", "factory": return "auto-high"
-  case "muse": return "allowAll"
-  default: return ""
-  }
-}
-
-/// Fields for a new `createChatSession` call derived from the user-picked runtime mode.
-struct WorkRuntimeWireFields {
-  var permissionMode: String?
-  var interactionMode: String?
-  var claudePermissionMode: String?
-  var codexApprovalPolicy: String?
-  var codexSandbox: String?
-  var codexConfigSource: String?
-  var opencodePermissionMode: String?
-  var droidPermissionMode: String?
-  var musePermissionMode: String?
-  var copilotPermissionMode: String?
-  var copilotContextTier: String?
-  var copilotAutoTier: String?
-  var cursorModeId: String?
-}
-
-func workRuntimeWireFields(provider: String, mode: String) -> WorkRuntimeWireFields {
-  var fields = WorkRuntimeWireFields()
-  switch provider.lowercased() {
-  case "claude":
-    switch mode {
-    case "auto":
-      fields.interactionMode = "default"
-      fields.claudePermissionMode = "auto"
-      fields.permissionMode = "auto"
-    case "plan":
-      fields.interactionMode = "plan"
-      fields.claudePermissionMode = "default"
-      fields.permissionMode = "plan"
-    case "edit":
-      fields.interactionMode = "default"
-      fields.claudePermissionMode = "acceptEdits"
-      fields.permissionMode = "edit"
-    case "full-auto":
-      fields.interactionMode = "default"
-      fields.claudePermissionMode = "bypassPermissions"
-      fields.permissionMode = "full-auto"
-    default:
-      fields.interactionMode = "default"
-      fields.claudePermissionMode = "default"
-      fields.permissionMode = "default"
-    }
-  case "codex":
-    switch mode {
-    case "edit":
-      fields.codexConfigSource = "flags"
-      fields.codexApprovalPolicy = "untrusted"
-      fields.codexSandbox = "workspace-write"
-      fields.permissionMode = "edit"
-    case "plan":
-      fields.codexConfigSource = "flags"
-      fields.codexApprovalPolicy = "on-request"
-      fields.codexSandbox = "read-only"
-      fields.permissionMode = "plan"
-    case "full-auto":
-      fields.codexConfigSource = "flags"
-      fields.codexApprovalPolicy = "never"
-      fields.codexSandbox = "danger-full-access"
-      fields.permissionMode = "full-auto"
-    case "config-toml":
-      fields.codexConfigSource = "config-toml"
-      fields.permissionMode = "config-toml"
-    default:
-      fields.codexConfigSource = "flags"
-      fields.codexApprovalPolicy = "on-request"
-      fields.codexSandbox = "workspace-write"
-      fields.permissionMode = "default"
-    }
-  case "opencode":
-    let normalizedMode = workNormalizedOpenCodeRuntimeMode(mode)
-    fields.opencodePermissionMode = normalizedMode
-    fields.permissionMode = normalizedMode
-  case "cursor":
-    let normalizedMode = mode.isEmpty ? "default" : mode
-    switch normalizedMode {
-    case "plan":
-      fields.cursorModeId = "plan"
-      fields.permissionMode = "plan"
-    case "edit":
-      fields.cursorModeId = "ask"
-      fields.permissionMode = "edit"
-    case "full-auto":
-      fields.cursorModeId = "full-auto"
-      fields.permissionMode = "full-auto"
-    default:
-      fields.cursorModeId = "agent"
-      fields.permissionMode = "default"
-    }
-  case "droid", "factory":
-    let normalizedMode = mode.isEmpty ? "auto-low" : mode
-    switch normalizedMode {
-    case "read-only", "plan":
-      fields.droidPermissionMode = "read-only"
-      fields.permissionMode = "plan"
-    case "auto-low", "edit":
-      fields.droidPermissionMode = "auto-low"
-      fields.permissionMode = "edit"
-    case "auto-medium", "default":
-      fields.droidPermissionMode = "auto-medium"
-      fields.permissionMode = "default"
-    case "auto-high", "full-auto":
-      fields.droidPermissionMode = "auto-high"
-      fields.permissionMode = "full-auto"
-    case "agi":
-      fields.droidPermissionMode = "agi"
-      fields.permissionMode = "plan"
-    default:
-      fields.droidPermissionMode = "auto-low"
-      fields.permissionMode = "edit"
-    }
-  case "copilot":
-    // The ladder level the desktop reads from `copilotPermissionMode`. Only the
-    // level travels; the generic permissionMode stays empty for Copilot.
-    fields.copilotPermissionMode = workCopilotPermissionLevel(mode)
-  case "muse":
-    // Mirrors `musePermissionModeFromLegacyPermissionMode` in
-    // shared/modelPermissions.ts, and plan rides interactionMode the way the
-    // desktop composer sends it.
-    switch mode {
-    case "plan":
-      fields.interactionMode = "plan"
-      fields.musePermissionMode = "denyUnmatched"
-      fields.permissionMode = "plan"
-    case "denyUnmatched", "read-only":
-      fields.interactionMode = "default"
-      fields.musePermissionMode = "denyUnmatched"
-      fields.permissionMode = "plan"
-    case "promptUnmatched", "edit":
-      fields.interactionMode = "default"
-      fields.musePermissionMode = "promptUnmatched"
-      fields.permissionMode = "edit"
-    case "allowAll", "full-auto":
-      fields.interactionMode = "default"
-      fields.musePermissionMode = "allowAll"
-      fields.permissionMode = "full-auto"
-    default:
-      fields.interactionMode = "default"
-      fields.musePermissionMode = "onRequest"
-      fields.permissionMode = "default"
-    }
-  case "pi":
-    switch mode {
-    case "edit":
-      fields.permissionMode = "edit"
-    case "full-auto":
-      fields.permissionMode = "full-auto"
-    case "plan":
-      fields.permissionMode = "plan"
-    default:
-      // Pi's default SDK tool allowlist is read-only. Keep the generic
-      // permission field so older hosts can apply the same policy without a
-      // provider-specific iOS wire field.
-      fields.permissionMode = "default"
-    }
-  default:
-    break
-  }
-  return fields
-}
-
 /// Does a model accept a `reasoningEffort` knob? Covers Codex GPT-5 and Anthropic
 /// "thinking" / opus / sonnet variants. Used to gate the reasoning pill in the composer.
 func modelSupportsReasoning(modelId: String, provider: String) -> Bool {
@@ -1494,148 +1088,62 @@ func modelSupportsReasoning(modelId: String, provider: String) -> Bool {
   }
 }
 
-func workInitialRuntimeMode(_ summary: AgentChatSessionSummary) -> String {
-  workRuntimeMode(
-    provider: summary.provider,
-    interactionMode: summary.interactionMode,
-    permissionMode: summary.permissionMode,
-    claudePermissionMode: summary.claudePermissionMode,
-    codexConfigSource: summary.codexConfigSource,
-    codexApprovalPolicy: summary.codexApprovalPolicy,
-    codexSandbox: summary.codexSandbox,
-    opencodePermissionMode: summary.opencodePermissionMode,
-    cursorModeId: summary.cursorModeIdWasCleared == true
-      ? nil
-      : (summary.cursorModeId ?? workCursorCurrentModeId(summary.cursorModeSnapshot)),
-    droidPermissionMode: summary.droidPermissionMode,
-    musePermissionMode: summary.musePermissionMode,
-    copilotPermissionMode: summary.copilotPermissionMode
-  )
-}
-
-/// The picker's access mode for a provider's permission fields. Shared by a
-/// live session and the host's launch defaults, so both read the same way.
-func workRuntimeMode(
-  provider: String,
-  interactionMode: String?,
-  permissionMode: String?,
-  claudePermissionMode: String?,
-  codexConfigSource: String?,
-  codexApprovalPolicy: String?,
-  codexSandbox: String?,
-  opencodePermissionMode: String?,
-  cursorModeId: String?,
-  droidPermissionMode: String?,
-  musePermissionMode: String? = nil,
-  copilotPermissionMode: String? = nil
-) -> String {
-  switch providerFamilyKey(provider) {
-  case "claude":
-    if interactionMode == "plan" || permissionMode == "plan" {
-      return "plan"
-    }
-    if claudePermissionMode == "auto" || permissionMode == "auto" {
-      return "auto"
-    }
-    if claudePermissionMode == "bypassPermissions" || permissionMode == "full-auto" {
-      return "full-auto"
-    }
-    if claudePermissionMode == "acceptEdits" || permissionMode == "edit" {
-      return "edit"
-    }
-    return "default"
-  case "codex":
-    if codexConfigSource == "config-toml" || permissionMode == "config-toml" {
-      return "config-toml"
-    }
-    if (codexApprovalPolicy == "on-request" || codexApprovalPolicy == "untrusted") && codexSandbox == "read-only" {
-      return "plan"
-    }
-    if codexApprovalPolicy == "untrusted" && codexSandbox == "workspace-write" {
-      return "edit"
-    }
-    if codexApprovalPolicy == "never" && codexSandbox == "danger-full-access" {
-      return "full-auto"
-    }
-    return "default"
-  case "opencode":
-    return workNormalizedOpenCodeRuntimeMode(opencodePermissionMode ?? permissionMode)
-  case "cursor":
-    switch cursorModeId {
-    case "plan": return "plan"
-    case "ask": return "edit"
-    case "full-auto": return "full-auto"
-    default: return "default"
-    }
-  case "droid", "factory":
-    return workDroidRuntimeMode(
-      droidPermissionMode: droidPermissionMode,
-      permissionMode: permissionMode
-    ) ?? "auto-low"
-  case "muse":
-    if interactionMode == "plan" { return "plan" }
-    switch musePermissionMode {
-    case "denyUnmatched", "promptUnmatched", "onRequest", "allowAll":
-      return musePermissionMode ?? "onRequest"
-    default:
-      switch permissionMode {
-      case "plan": return "denyUnmatched"
-      case "edit": return "promptUnmatched"
-      case "full-auto": return "allowAll"
-      default: return "onRequest"
-      }
-    }
-  case "copilot":
-    return workCopilotPermissionLevel(copilotPermissionMode ?? "")
-  case "pi":
-    switch permissionMode {
-    case "edit": return "edit"
-    case "full-auto": return "full-auto"
-    // A desktop-set plan session must not read back as the ask-first tier;
-    // `plan` is Pi's read-only mode and is selectable on mobile too.
-    case "plan", "read-only": return "plan"
-    default: return "default"
-    }
-  default:
-    return ""
-  }
-}
-
-func workNormalizedOpenCodeRuntimeMode(_ mode: String?) -> String {
-  switch mode {
-  case "plan", "edit", "full-auto", "config-toml":
-    return mode ?? "edit"
-  default:
-    return "edit"
-  }
-}
-
-/// Copilot's permission levels, spelled as the desktop's contract: the four ladder
-/// words plus `assisted` (Copilot's LLM-reviewed approvals). Anything else,
-/// including an empty or unknown value, is the ask tier.
-func workCopilotPermissionLevel(_ mode: String) -> String {
-  switch mode {
-  case "plan", "assisted", "auto-edit", "full-auto": return mode
-  default: return "ask"
-  }
-}
-
 /// The Copilot context tier a chat runs on. Missing or invalid is the default
 /// tier; only `long_context` selects the long window.
 func workCopilotContextTier(_ raw: String?) -> String {
   raw == "long_context" ? "long_context" : "default"
 }
 
-/// Copilot's Auto routing profiles, in the order the effort slot lists them.
-/// Copilot retired Efficiency; the brain moves a saved one to `balance`.
+/// Copilot's Auto routing profiles when the brain reported none, in the order
+/// the effort slot lists them. The phone sends `balance` for Fusion Standard,
+/// which every brain accepts; a newer brain stores and reports it as
+/// `standard`. High and Max are never offered blind: they depend on the plan.
 let workCopilotAutoTiers = ["balance", "intelligence"]
+
+/// What the Copilot Auto profile pills offer (desktop
+/// `copilotAutoTierPickerOptions`): the account's tiers when the chat's
+/// machine reported them (`copilotAutoTiers` on the Auto model, with a tier
+/// the plan refuses kept, disabled, with its reason), else Standard and
+/// Intelligence. A saved tier the list lacks stays shown, so it is not lost.
+func workCopilotAutoTierOptions(
+  reported: [AgentChatCopilotAutoTierOption],
+  selected: String?
+) -> [AgentChatCopilotAutoTierOption] {
+  var options: [AgentChatCopilotAutoTierOption] = []
+  for option in reported where !option.tier.isEmpty {
+    guard ["standard", "high", "max", "intelligence"].contains(option.tier),
+          !options.contains(where: { $0.tier == option.tier }) else { continue }
+    var row = option
+    if row.label.isEmpty { row.label = workCopilotAutoTierLabel(row.tier) }
+    options.append(row)
+  }
+  if options.isEmpty {
+    options = workCopilotAutoTiers.map {
+      AgentChatCopilotAutoTierOption(tier: $0, label: workCopilotAutoTierLabel($0))
+    }
+  }
+  if let selected, !selected.isEmpty,
+     !options.contains(where: { workCopilotAutoTierMatches(selected, $0.tier) }) {
+    let multiPass = ["high", "max", "hydrafusion", "hydrafusion-max"].contains(selected)
+    options.append(AgentChatCopilotAutoTierOption(tier: selected, label: workCopilotAutoTierLabel(selected), multiPass: multiPass))
+  }
+  return options
+}
 
 func workCopilotAutoTierLabel(_ tier: String) -> String {
   switch tier {
-  case "efficiency", "balance": return "Standard"
+  case "efficiency", "balance", "standard": return "Standard"
+  case "high", "hydrafusion": return "High"
+  case "max", "hydrafusion-max": return "Max"
   case "intelligence": return "Intelligence"
   default: return tier.capitalized
   }
+}
+
+/// Whether a stored profile is this pill's: `standard` and `balance` are one tier.
+func workCopilotAutoTierMatches(_ stored: String?, _ tier: String) -> Bool {
+  guard let stored else { return false }
+  return workCopilotAutoTierLabel(stored) == workCopilotAutoTierLabel(tier)
 }
 
 /// Copilot's Auto model. The catalog id is `github-copilot/auto` (or bare `auto`).

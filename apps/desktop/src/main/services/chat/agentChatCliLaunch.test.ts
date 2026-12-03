@@ -232,7 +232,8 @@ describe("launchAgentChatCli Claude fast mode", () => {
     const createArg = deps.create.mock.calls[0]?.[0] as PtyCreateArgs;
     expect(createArg.args).toEqual(expect.arrayContaining([
       "--settings",
-      JSON.stringify({ fastMode: true }),
+      // The default launch is Full access, which also turns Claude's sandbox off.
+      JSON.stringify({ fastMode: true, sandbox: { enabled: false } }),
     ]));
     expect(createArg.startupCommand).toContain("fastMode");
   });

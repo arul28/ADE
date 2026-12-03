@@ -97,6 +97,9 @@ struct WorkToolsSheet: View {
   @State private var liveFrameInfo: WorkToolsBrowserTabFrame?
   /// "Take control" is on: taps, drags and typing go to the tab.
   @State private var browserInControl = false
+  /// The HTTP sign-in this phone answered or cancelled: its sheet stays closed
+  /// until the next frame says the page moved on (or asks again, with a new id).
+  @State private var answeredHttpAuthId: String?
   /// Lay the watched page out at the phone's size (the default) or show the
   /// desktop's own layout. Kept across launches.
   @AppStorage("ade.workTools.browserPhoneSize") private var browserPhoneSize = true
@@ -243,6 +246,47 @@ struct WorkToolsSheet: View {
       actions: { Button("OK", role: .cancel) { tabCloseError = nil } },
       message: { Text(tabCloseError ?? "") }
     )
+    .sheet(item: httpAuthPrompt) { challenge in
+      WorkToolsHttpAuthSheet(
+        challenge: challenge,
+        answer: { credentials in await answerHttpAuth(challenge, credentials: credentials) }
+      )
+    }
+  }
+
+  /// The watched tab's pending HTTP sign-in, while this phone may answer it.
+  /// The sheet closes only through its own buttons (or when the sign-in ends
+  /// on the desktop), so the setter has nothing to do.
+  private var httpAuthPrompt: Binding<WorkToolsHttpAuthChallenge?> {
+    Binding(
+      get: {
+        guard tool == .browser, canControlBrowser,
+          let info = liveFrameInfo, info.tabId == liveTabId,
+          let challenge = info.pendingHttpAuth, challenge.id != answeredHttpAuthId
+        else { return nil }
+        return challenge
+      },
+      set: { _ in }
+    )
+  }
+
+  /// Signs in (credentials) or cancels (nil) the watched tab's HTTP sign-in on
+  /// the desktop. False when the desktop refused it: it ended there, or a
+  /// newer one replaced it.
+  private func answerHttpAuth(
+    _ challenge: WorkToolsHttpAuthChallenge,
+    credentials: (username: String, password: String)?
+  ) async -> Bool {
+    guard let tabId = liveFrameInfo?.tabId else { return false }
+    let event: WorkToolsBrowserTabInputEvent
+    if let credentials {
+      event = .httpAuth(challengeId: challenge.id, username: credentials.username, password: credentials.password)
+    } else {
+      event = .cancelHttpAuth(challengeId: challenge.id)
+    }
+    let ok = (try? await syncService.sendWorkToolsBrowserTabInput(tabId: tabId, laneId: laneId, event: event)) ?? false
+    if ok { answeredHttpAuthId = challenge.id }
+    return ok
   }
 
   /// The sheet's own stack and Done; embedded (the Duo's tools pane) it has
@@ -639,8 +683,11 @@ struct WorkToolsSheet: View {
     }
   }
 
-  /// Frames stopped: back to the last observation, and out of control.
+  /// Frames stopped: back to the last observation, and out of control. The
+  /// frame's info goes too, so a pending sign-in's sheet closes rather than
+  /// waiting on a desktop this phone cannot reach.
   private func dropLiveFrame() {
+    liveFrameInfo = nil
     guard liveFrame != nil else { return }
     liveFrame = nil
     liveFrameTabId = nil
@@ -935,5 +982,97 @@ struct WorkToolsSheet: View {
       payload,
       maxBytes: observationPreviewMaxBytes
     )
+  }
+}
+
+/// The sign-in sheet for a desktop browser tab whose page asks for an HTTP
+/// sign-in (Basic auth). What the person types goes straight to the page on
+/// the desktop, which neither stores nor logs it. Cancel cancels the sign-in
+/// there, and the page shows what the site sends without one.
+private struct WorkToolsHttpAuthSheet: View {
+  let challenge: WorkToolsHttpAuthChallenge
+  /// Sends the answer; false when the desktop refused it.
+  let answer: ((username: String, password: String)?) async -> Bool
+
+  @Environment(\.dismiss) private var dismiss
+  @State private var username = ""
+  @State private var password = ""
+  @State private var sending = false
+  @State private var failed = false
+  @FocusState private var focusedField: Field?
+
+  private enum Field { case username, password }
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section {
+          TextField("Username", text: $username)
+            .textContentType(.username)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .focused($focusedField, equals: .username)
+            .submitLabel(.next)
+            .onSubmit { focusedField = .password }
+          SecureField("Password", text: $password)
+            .textContentType(.password)
+            .focused($focusedField, equals: .password)
+            .submitLabel(.go)
+            .onSubmit { send(signIn: true) }
+        } header: {
+          Text("Sign in to \(challenge.target)")
+        } footer: {
+          VStack(alignment: .leading, spacing: 6) {
+            if let realm = challenge.realm, !realm.isEmpty {
+              Text("The site says: \(realm)")
+            }
+            if challenge.isInsecure {
+              Text("This connection is not encrypted.")
+                .foregroundStyle(ADEColor.warning)
+            }
+            Text("The page is open on the desktop. \(Brand.name) passes what you type to it and does not store it.")
+          }
+        }
+        if failed {
+          Section {
+            Text("The desktop didn't take this. The sign-in may have ended there; check the page.")
+              .font(.footnote)
+              .foregroundStyle(ADEColor.danger)
+          }
+        }
+      }
+      .disabled(sending)
+      .navigationTitle("Sign in")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("Cancel") { send(signIn: false) }
+            .disabled(sending)
+        }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("Sign in") { send(signIn: true) }
+            .disabled(sending)
+        }
+      }
+    }
+    // Only Cancel or Sign in closes it: a swipe would leave the page waiting.
+    .interactiveDismissDisabled()
+    .onAppear { focusedField = .username }
+  }
+
+  private func send(signIn: Bool) {
+    guard !sending else { return }
+    sending = true
+    failed = false
+    let credentials = signIn ? (username: username, password: password) : nil
+    Task { @MainActor in
+      let ok = await answer(credentials)
+      sending = false
+      if ok {
+        dismiss()
+      } else {
+        failed = true
+      }
+    }
   }
 }

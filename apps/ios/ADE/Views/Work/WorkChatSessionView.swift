@@ -512,6 +512,8 @@ struct WorkChatSummaryRenderContext: Equatable {
   let contextWindowFallback: Int?
   let claudeGoal: AgentChatClaudeGoal?
   let codexGoal: AgentChatCodexGoal?
+  /// The shared goal record (`ChatGoal`) of every other provider with goals.
+  var chatGoal: ChatGoal? = nil
   /// Copilot's context tier, Auto profile, and whether a profile change is still pending.
   let copilotContextTier: String
   let copilotAutoTier: String?
@@ -620,6 +622,7 @@ struct WorkChatSummaryRenderContext: Equatable {
     self.contextWindowFallback = workContextWindowFallback(modelId: summary.modelId, model: summary.model)
     self.claudeGoal = summary.claudeGoal
     self.codexGoal = summary.codexGoal
+    self.chatGoal = summary.chatGoal
     self.copilotContextTier = workCopilotContextTier(summary.copilotContextTier)
     self.copilotAutoTier = summary.copilotAutoTier
     self.copilotAutoTierPending = summary.copilotAutoTierPending == true
@@ -1002,7 +1005,8 @@ struct WorkChatSessionView: View {
   /// its own queue or the host predates `chat.moveSteer`.
   let onMoveSteer: (@MainActor (String, Int) async -> Void)?
   /// True when the chat now runs on the model.
-  let onSelectModel: @MainActor (String) async -> Bool
+  /// The model id, and its provider when the picker named it.
+  let onSelectModel: @MainActor (String, String?) async -> Bool
   let onSelectRuntimeMode: @MainActor (String) async -> Bool
   let onSelectEffort: @MainActor (String) async -> Void
   let onSelectCodexFastMode: @MainActor (Bool) async -> Bool
@@ -1044,7 +1048,15 @@ struct WorkChatSessionView: View {
   /// through `/goal` as a message and need none of these.
   var onSetCodexGoal: ((String) -> Void)? = nil
   var onSetCodexGoalPaused: ((Bool) -> Void)? = nil
+  /// Codex only: mark the goal `complete` (reached) or `blocked` by hand.
+  var onMarkCodexGoalOutcome: ((String) -> Void)? = nil
   var onClearCodexGoal: (() -> Void)? = nil
+  /// Goal controls for every other provider with goals (`chat.editGoal`,
+  /// `pauseGoal` / `resumeGoal`, `clearGoal`), sent to the chat's machine. Nil
+  /// when that brain lacks the command.
+  var onEditChatGoal: ((String) -> Void)? = nil
+  var onSetChatGoalPaused: ((Bool) -> Void)? = nil
+  var onClearChatGoal: (() -> Void)? = nil
   var compactComposer = false
   /// The CTO identity session, which may never queue: the host rewrites a
   /// queued delivery on that session into the provider's first live-redirect
@@ -1052,6 +1064,9 @@ struct WorkChatSessionView: View {
   /// wait the brain never honors. Deliberately its own flag rather than a
   /// second meaning for `showsLaneActions`, which only governs lane/PR chrome.
   var liveRedirectOnlySends = false
+  /// The chat's brain takes every steer mode its provider profile lists
+  /// (`WorkActiveSendCapability.forProfileHost`).
+  var hostHasProviderProfiles = false
   var isPersonalChat: Bool = false
   var attachmentsAvailable: Bool = true
   var personalModelCatalogAvailable: Bool = true
@@ -1441,7 +1456,7 @@ struct WorkChatSessionView: View {
       defer { signInFreeModelSwitching = false }
       // A switch that failed shows its error and keeps the card: a resend
       // would run on the signed-out model again.
-      guard await onSelectModel(modelId) else { return }
+      guard await onSelectModel(modelId, nil) else { return }
       dismissedSignInFailureId = signIn.key
       providerSignedOutBeforeSendKey = nil
       if signIn.reason == .failedTurn { resendAfterSignIn() }
@@ -1528,7 +1543,8 @@ struct WorkChatSessionView: View {
         cursorRuntime: chatSummaryContext.cursorRuntime,
         cursorCloudAgentId: chatSummaryContext.cursorCloudAgentId
       ),
-      hostSupportsOpenCodeSteer: syncServiceReference.service?.supportsOpenCodeInboxSteer ?? false
+      hostSupportsOpenCodeSteer: syncServiceReference.service?.supportsOpenCodeInboxSteer ?? false,
+      hostHasProviderProfiles: hostHasProviderProfiles
     )
   }
 
@@ -2307,11 +2323,17 @@ struct WorkChatSessionView: View {
     return sponsoredInstanceId
   }
 
-  /// The ADE Free Models state of a chat that shows their cards: never a
-  /// subagent's view. Personal chats count: they are on any machine too.
+  /// The ADE Free Models state of a chat that shows their cards: a chat of
+  /// its own, also one under a parent it does not report to (the desktop's
+  /// rule, `chatReportsToParent`). Never a chat that reports to its parent:
+  /// the brain refuses its turns, so it sends no "seen" report and shows no
+  /// card. Personal chats count: they are on any machine too.
   var sponsoredChatFreeModels: CloudFreeModelsState? {
     guard let sponsoredFreeModels, chatSummaryContext.isAvailable,
-          chatSummaryContext.spawnKind != .subagent, chatSummaryContext.orchestrationParentSessionId == nil else { return nil }
+          !workChatReportsToParent(
+            spawnKind: chatSummaryContext.spawnKind,
+            parentSessionId: chatSummaryContext.orchestrationParentSessionId
+          ) else { return nil }
     return sponsoredFreeModels
   }
 
@@ -2439,6 +2461,36 @@ struct WorkChatSessionView: View {
     isStreamingTurn || cloudHeld?.isWorking == true
   }
 
+  /// No turn runs yet, but a message DAEX Cloud holds is on its way (the
+  /// computer wakes for it): the composer offers Stop, as the desktop's
+  /// starting state does.
+  var cloudHeldStartingOnly: Bool {
+    !isStreamingTurn && cloudHeld?.isWorking == true
+  }
+
+  /// Stop. While only held messages are on their way, it takes back the ones
+  /// still queued; when one already reached the computer, it also stops the
+  /// turn that message starts (none started yet is not an error).
+  @MainActor
+  func interruptOrTakeBackCloudHeld(_ mode: AgentChatStopMode) async {
+    guard cloudHeldStartingOnly, let held = cloudHeld else {
+      await onInterrupt(mode)
+      return
+    }
+    let priorError = errorMessage
+    let takeBack = await held.takeBackQueued()
+    if !takeBack.nothingReachedComputer {
+      await onInterrupt(mode)
+      if let nextError = errorMessage, nextError != priorError,
+         nextError.range(of: #"no active turn|nothing to (stop|interrupt)|not running"#, options: [.regularExpression, .caseInsensitive]) != nil {
+        $errorMessage.wrappedValue = priorError
+      }
+    }
+    if let failure = takeBack.failure, errorMessage == priorError {
+      $errorMessage.wrappedValue = "\(Brand.name) couldn't take the message back. \(failure)"
+    }
+  }
+
   /// One stand-in user message at the held send's time, so the working
   /// line's clock starts at the send, not at the transcript's last row.
   var cloudHeldWorkingAnchor: [WorkChatEnvelope] {
@@ -2543,11 +2595,45 @@ struct WorkChatSessionView: View {
   /// wins over the summary's, and a Codex chat reads its `thread/goal`.
   var composerGoal: WorkChatGoalModel? {
     let claude: AgentChatClaudeGoal? = frame.map(\.claudeGoal) ?? chatSummaryContext.claudeGoal
+    let shared: ChatGoal? = frame.map(\.chatGoal) ?? chatSummaryContext.chatGoal
     return workChatGoalModel(
       provider: chatSummaryContext.provider,
       claudeGoal: claude,
-      codexGoal: chatSummaryContext.codexGoal
+      codexGoal: chatSummaryContext.codexGoal,
+      chatGoal: shared
     )
+  }
+
+  /// The goal chip's controls per engine: Claude's `/goal` message, Codex's
+  /// `thread/goal` actions, or the shared `chat.*Goal` actions gated by the
+  /// provider's goal row.
+  func goalEditAction(_ goal: WorkChatGoalModel) -> ((String) -> Void)? {
+    switch goal.provider {
+    case .claude: return { condition in sendClaudeGoalCommand(condition) }
+    case .codex: return onSetCodexGoal
+    case .chat: return goal.controls?.edit == true ? onEditChatGoal : nil
+    }
+  }
+
+  func goalClearAction(_ goal: WorkChatGoalModel) -> (() -> Void)? {
+    switch goal.provider {
+    case .claude: return { sendClaudeGoalCommand("clear") }
+    case .codex: return onClearCodexGoal
+    case .chat: return goal.controls?.clear == true ? onClearChatGoal : nil
+    }
+  }
+
+  func goalPauseAction(_ goal: WorkChatGoalModel) -> ((Bool) -> Void)? {
+    switch goal.provider {
+    case .claude: return nil
+    case .codex: return onSetCodexGoalPaused
+    case .chat: return goal.controls?.pauseResume == true ? onSetChatGoalPaused : nil
+    }
+  }
+
+  /// Marking the goal reached or blocked by hand: Codex's `markOutcome` only.
+  func goalOutcomeAction(_ goal: WorkChatGoalModel) -> ((String) -> Void)? {
+    goal.provider == .codex ? onMarkCodexGoalOutcome : nil
   }
 
   /// Claude's goal lives in its own `/goal` command, sent like a typed one
@@ -2607,13 +2693,10 @@ struct WorkChatSessionView: View {
         WorkChatGoalChip(
           goal: goal,
           turnActive: sessionStatus == "active" || isStreamingTurn,
-          onEdit: goal.provider == .claude
-            ? { condition in sendClaudeGoalCommand(condition) }
-            : onSetCodexGoal,
-          onClear: goal.provider == .claude
-            ? { sendClaudeGoalCommand("clear") }
-            : onClearCodexGoal,
-          onSetPaused: goal.provider == .codex ? onSetCodexGoalPaused : nil
+          onEdit: goalEditAction(goal),
+          onClear: goalClearAction(goal),
+          onSetPaused: goalPauseAction(goal),
+          onMarkOutcome: goalOutcomeAction(goal)
         )
         .workChatGlass(in: Capsule(style: .continuous))
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2875,13 +2958,13 @@ struct WorkChatSessionView: View {
             // Show Stop while a live turn has current transcript activity. The
             // broader live hint can lag after `done`; this stricter gate keeps the
             // composer from showing Stop after the completed-turn separator appears.
-            showInterrupt: shouldShowInterruptControl,
+            showInterrupt: shouldShowInterruptControl || cloudHeldStartingOnly,
             activeSendModesAvailable: activeSendModesAvailable,
             queueAwareStopAvailable: queueAwareStopAvailable,
             interruptInFlight: actionInFlight,
             onInterrupt: { mode in
               await runSessionAction {
-                await onInterrupt(mode)
+                await interruptOrTakeBackCloudHeld(mode)
               }
             },
             onOpenModelPicker: !chatSummaryContext.isAvailable
@@ -2906,7 +2989,8 @@ struct WorkChatSessionView: View {
               transcriptScroller.scrollToLatest(animated: true, reason: "composer-sent")
             },
             hasSendableThreadComments: hasSendableThreadComments,
-            sendGate: crossMachineSendGate
+            sendGate: crossMachineSendGate,
+            hostHasProviderProfiles: hostHasProviderProfiles
           )
         }
         .overlay(alignment: .topTrailing) {
@@ -2991,6 +3075,10 @@ struct WorkChatSessionView: View {
         await syncServiceReference.service?.savedCloudChatProof(sessionId: sessionId, artifactId: id)
       },
       wakeComputer: { [syncServiceReference, sessionId = session.id] in
+        // The person's own "Wake to play": Pricing v3 counts it as use (at most 1.5 s).
+        if let service = syncServiceReference.service {
+          await cloudNotePersonStart(fleetKey: service.chatThreadKey(for: sessionId)?.machineKey, sync: service)
+        }
         await syncServiceReference.service?.wakeSavedCloudChatComputer(sessionId: sessionId)
       },
       // Live and reachable: a link that drops turns this false, and the citations ask the account again.
@@ -3351,6 +3439,8 @@ struct WorkChatSessionView: View {
     Text(text)
       .font(.caption2)
       .lineLimit(inline ? 1 : nil)
+      // Stops with the prompt box under it, not at twice its size.
+      .dynamicTypeSize(...workComposerMaxDynamicType)
       .foregroundStyle(sessionStatus == "awaiting-input" ? ADEColor.warning : ADEColor.textMuted)
       .multilineTextAlignment(.leading)
       .padding(.horizontal, 10)
@@ -3721,7 +3811,11 @@ struct WorkChatSessionView: View {
             cloudCatalog: modelPickerCloudCatalog,
             // The chat's own machine: a chat elsewhere never downloads here.
             freeModelsMachine: isPersonalChat ? .automatic : (providerSignInHost.map { WorkFreeModelsMachine.host($0) } ?? .unreachable),
-            onSelect: { option, pickedReasoning, _, pickedFastMode in
+            adeFreeModelsBlockedInChat: workChatReportsToParent(
+              spawnKind: chatSummaryContext.spawnKind,
+              parentSessionId: chatSummaryContext.orchestrationParentSessionId
+            ),
+            onSelect: { option, pickedReasoning, pickedProvider, pickedFastMode in
               Task { @MainActor in
                 modelUpdateInFlight = true
                 defer { modelUpdateInFlight = false }
@@ -3730,7 +3824,7 @@ struct WorkChatSessionView: View {
                   // An older version picked by hand turns its newer-version pair down.
                   noteModelHandPicked(option.id)
                   // A change the machine refused is no answer.
-                  if await !onSelectModel(option.id) { modelUpgradeHandPicked = nil }
+                  if await !onSelectModel(option.id, pickedProvider) { modelUpgradeHandPicked = nil }
                 } else if (pickedReasoning ?? "") == chatSummaryContext.reasoningEffort,
                           pickedFastMode == chatSummaryContext.effectiveFastMode {
                   // The current older version picked again, no setting changed:
@@ -4033,12 +4127,14 @@ func workChatActiveSendCapability(
   provider: String,
   liveRedirectOnly: Bool,
   runsInCloud: Bool = false,
-  hostSupportsOpenCodeSteer: Bool
+  hostSupportsOpenCodeSteer: Bool,
+  hostHasProviderProfiles: Bool = false
 ) -> WorkActiveSendCapability {
   let capability = WorkActiveSendCapability.forSession(
     provider: provider,
     runsInCloud: runsInCloud,
-    hostSupportsOpenCodeSteer: hostSupportsOpenCodeSteer
+    hostSupportsOpenCodeSteer: hostSupportsOpenCodeSteer,
+    hostHasProviderProfiles: hostHasProviderProfiles
   )
   guard liveRedirectOnly else { return capability }
   let liveRedirectModes = capability.modes.filter { $0 != .queue }
@@ -4099,6 +4195,8 @@ private struct WorkChatComposerCard: View {
   /// machine asks where the message goes). False keeps the draft untouched
   /// and shows no failure, because nothing was sent.
   var sendGate: (@MainActor (String) async -> Bool)? = nil
+  /// See `WorkChatSessionView.hostHasProviderProfiles`.
+  var hostHasProviderProfiles = false
 
   var body: some View {
     WorkChatComposerDraftInput(
@@ -4136,7 +4234,8 @@ private struct WorkChatComposerCard: View {
       onSendWithCompaction: onSendWithCompaction,
       onSent: onSent,
       hasSendableThreadComments: hasSendableThreadComments,
-      sendGate: sendGate
+      sendGate: sendGate,
+      hostHasProviderProfiles: hostHasProviderProfiles
     )
   }
 }
@@ -4193,6 +4292,8 @@ private struct WorkChatComposerDraftInput: View {
   /// machine asks where the message goes). False keeps the draft untouched
   /// and shows no failure, because nothing was sent.
   var sendGate: (@MainActor (String) async -> Bool)? = nil
+  /// See `WorkChatSessionView.hostHasProviderProfiles`.
+  var hostHasProviderProfiles = false
 
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   private var syncService: SyncService { syncPublishes.service }
@@ -4215,6 +4316,19 @@ private struct WorkChatComposerDraftInput: View {
   /// Refs restored from the persisted draft are adopted once, not on every
   /// re-render of the same key.
   @State private var restoredDraftKey = ""
+  /// The key whose saved attachments are being brought back right now. The
+  /// tray is not that draft's yet, so nothing may be persisted over it.
+  @State private var restoringDraftKey: String?
+  /// The newest `restoreDraftAttachments` run. A run that finishes after a
+  /// newer one started (for the same chat, too) touches neither key above.
+  @State private var restoreAttemptToken: UUID?
+  /// Set when `unresolvedRestoreKey`'s restore brought a ref back that the
+  /// host could not answer. While the tray still matches the restored set
+  /// (`unresolvedRestoreSignature`), no autosave rewrites that stored entry:
+  /// it is the copy that still names every slot. Any change to the tray, a
+  /// send, or leaving the chat ends the hold.
+  @State private var unresolvedRestoreKey: String?
+  @State private var unresolvedRestoreSignature: String?
   @State private var stopMode: AgentChatStopMode = .stopAndClear
   @State private var stopHapticToken = 0
   @State private var activeSendMode: WorkActiveSendMode = .inline
@@ -4249,7 +4363,7 @@ private struct WorkChatComposerDraftInput: View {
       var next = inputAttachments
       next.removeAll { $0.filename == "attachment-limit" }
       if let image {
-        guard attachmentsAvailable else { return handoff.reply(.attachmentsUnavailable) }
+        guard attachmentsAvailable, !restoringThisDraft else { return handoff.reply(.attachmentsUnavailable) }
         guard next.count < workChatInputAttachmentLimit else { return handoff.reply(.attachmentLimit) }
         guard let attachment = liveInspectAttachment(image, id: attachmentId ?? UUID()) else {
           return handoff.reply(.attachmentsUnavailable)
@@ -4315,7 +4429,8 @@ private struct WorkChatComposerDraftInput: View {
         cursorRuntime: chatSummary.cursorRuntime,
         cursorCloudAgentId: chatSummary.cursorCloudAgentId
       ),
-      hostSupportsOpenCodeSteer: syncService.supportsOpenCodeInboxSteer
+      hostSupportsOpenCodeSteer: syncService.supportsOpenCodeInboxSteer,
+      hostHasProviderProfiles: hostHasProviderProfiles
     )
     // A draft the live turn cannot carry (Cursor with attachments) is not
     // offered "Send during turn"; the default falls to "Send after turn".
@@ -4421,7 +4536,7 @@ private struct WorkChatComposerDraftInput: View {
   /// Whether a big text paste may become a file here: the host must take the
   /// chunked file route, and personal chats are images-only.
   private var acceptsPastedFiles: Bool {
-    canAttach
+    canAttachNow
       && attachmentsAvailable
       && !isPersonalChat
       && syncService.supportsViewerRemoteAction(workChatFileAttachmentHostAction)
@@ -4433,11 +4548,30 @@ private struct WorkChatComposerDraftInput: View {
     composerCollapsed
   }
 
+  /// This chat's saved attachments are still coming back. The field may
+  /// already show the saved text, but the tray is not the draft's yet.
+  private var restoringThisDraft: Bool {
+    restoringDraftKey != nil && restoringDraftKey == draftPersistenceKey
+  }
+
+  /// No send (or retry) while the draft restores: it would send the
+  /// half-restored tray and write that over the saved draft.
+  private var canSendNow: Bool {
+    canSend && !restoringThisDraft
+  }
+
+  /// No new attachment while the draft restores: a tile staged now would be
+  /// numbered against the empty tray, so its `[Image #k]` would collide with
+  /// the saved text's, and it could push a saved slot past the limit.
+  private var canAttachNow: Bool {
+    canAttach && !restoringThisDraft
+  }
+
   private var sendEnabled: Bool {
     workChatInputCanSend(
       text: draftState.text,
       attachments: inputAttachments,
-      baseEnabled: canSend,
+      baseEnabled: canSendNow,
       canUploadAttachments: canUploadAttachments,
       hasSendableThreadComments: hasSendableThreadComments
     )
@@ -4476,7 +4610,16 @@ private struct WorkChatComposerDraftInput: View {
     let outgoingAttachments = workChatInputReadyAttachments(inputAttachments)
     let text = workChatOutgoingText(originalText, attachmentCount: outgoingAttachments.count)
     let restoredAttachments = inputAttachments
-    workChatPersistComposerAttachments(outgoingAttachments, for: key)
+    // A send writes the tray it sends, so an unresolved restore's hold ends.
+    clearUnresolvedRestoreHold()
+    // The text was numbered against the whole tray; text and numbering go in
+    // one write so a restore after a failed send renumbers correctly.
+    workChatPersistComposerAttachments(
+      outgoingAttachments,
+      numberedAs: restoredAttachments,
+      text: originalText,
+      for: key
+    )
     inputAttachments.removeAll()
     sendFailureNotice = nil
     lastSendMode = mode
@@ -4496,6 +4639,7 @@ private struct WorkChatComposerDraftInput: View {
         // The refs were consumed by the send; drop the upload tracking so a
         // later attachment can never reuse a sent message's ref.
         WorkComposerAttachmentUploads.shared.release(restoredAttachments.map(\.id))
+        WorkImageAnnotationOriginals.shared.forget(restoredAttachments.map(\.id))
         onSent()
       } else {
         inputAttachments = restoredAttachments
@@ -4530,6 +4674,7 @@ private struct WorkChatComposerDraftInput: View {
         )
       }
       .buttonStyle(.plain)
+      .disabled(!canSendNow)
       .accessibilityIdentifier("Work.Chat.Composer.SendFailure")
       .accessibilityLabel(sendFailureNotice)
       .accessibilityHint("Sends this message again")
@@ -4542,7 +4687,8 @@ private struct WorkChatComposerDraftInput: View {
       compact: composerCollapsed,
       onExpand: { applyFold(.expand) },
       chatSessionId: sessionId.isEmpty ? nil : sessionId,
-      openRequest: $attachmentPreviewRequest
+      openRequest: $attachmentPreviewRequest,
+      draftKey: draftPersistenceKey.isEmpty ? nil : draftPersistenceKey
     )
   }
 
@@ -4592,7 +4738,7 @@ private struct WorkChatComposerDraftInput: View {
             controller: suggestionController,
             canCompose: canCompose,
             placeholder: composerPlaceholder,
-            acceptsPastedImages: canCompose && attachmentsAvailable,
+            acceptsPastedImages: canCompose && attachmentsAvailable && !restoringThisDraft,
             onPasteImages: { images in
               workChatInputPasteImages(images, into: $inputAttachments)
             },
@@ -4729,6 +4875,10 @@ private struct WorkChatComposerDraftInput: View {
     // moving.
     .task(id: attachmentSignature) {
       beginAttachmentUploads()
+      // Persist now, before any upload lands: a new tile keeps its place and
+      // id on disk (as cached bytes) even if the app dies mid-upload. The
+      // write below swaps in the host ref under the same id.
+      persistDraftAttachments(for: draftPersistenceKey)
       for attachment in inputAttachments where attachment.isReady && attachment.hostRef == nil {
         _ = await WorkComposerAttachmentUploads.shared.resolve(attachment.id)
       }
@@ -4776,25 +4926,61 @@ private struct WorkChatComposerDraftInput: View {
   /// wrote the outgoing set and then emptied the tray, so running this again
   /// would persist that emptiness over the very payload the user must get back
   /// if the send never confirms.
+  ///
+  /// Also skipped while the tray does not hold `key`'s draft yet (before its
+  /// restore ran, or while it is still running): persisting the empty tray of
+  /// a freshly mounted composer would wipe the very draft about to come back.
+  /// And skipped while an unresolved restore's hold stands for `key`
+  /// (`unresolvedRestoreHolds`): the stored entry still names the slots the
+  /// host could not answer, and rewriting it from the tray would drop them.
+  ///
+  /// The text goes in the same write when this composer's text is `key`'s.
   @MainActor
   private func persistDraftAttachments(for key: String) {
-    guard !draftState.isSendInFlight(for: key) else { return }
-    workChatPersistComposerAttachments(inputAttachments, for: key)
+    guard !draftState.isSendInFlight(for: key),
+          restoredDraftKey == key,
+          restoringDraftKey != key,
+          !unresolvedRestoreHolds(for: key) else { return }
+    // The one place annotation originals are dropped (besides a confirmed
+    // send): this chat's originals whose image is no longer staged here.
+    // Behind the same guards, so an unconfirmed send's emptied tray does not
+    // cost its images their revert; scoped to `key`, so another chat's
+    // originals are never touched.
+    WorkImageAnnotationOriginals.shared.retain(only: Set(inputAttachments.map(\.id)), forOwner: key)
+    workChatPersistComposerAttachments(
+      inputAttachments,
+      text: draftState.boundPersistenceKey == key ? draftState.text : nil,
+      for: key
+    )
   }
 
-  /// Restores the staged attachments for this chat. Refs first (the host still
-  /// holds those bytes); the cache only when no ref resolves, which is the
-  /// offline case.
+  /// Restores the staged attachments for this chat one slot at a time, in the
+  /// order they were staged and under the ids they had: each slot from its
+  /// host ref, or from its own cached bytes when that one ref is gone, or as a
+  /// ref-only tile when the host could not be reached. Tokens in the text
+  /// follow (`[Image #k]` is renumbered around a slot saved nowhere), and the
+  /// result is written back at once so the stored text and numbering agree
+  /// again — unless a ref went unresolved, when the stored entry is left
+  /// exactly as it was for the host to answer next time.
+  ///
+  /// A cancelled restore (the key changed, the view went away) touches
+  /// nothing: the stored entry stays whole and the next run starts over.
   @MainActor
   private func restoreDraftAttachments() async {
     let key = draftPersistenceKey
     guard restoredDraftKey != key else { return }
+    let attemptToken = UUID()
+    restoreAttemptToken = attemptToken
     let previousKey = restoredDraftKey
-    restoredDraftKey = key
     if !previousKey.isEmpty, previousKey != key {
       // The visible attachments belong to the chat we just left. Flush them
-      // under that key and clear, exactly as `bind` does for the text.
-      persistDraftAttachments(for: previousKey)
+      // under that key and clear, exactly as `bind` does for the text. Not the
+      // text: the field may already show the new chat's.
+      if !draftState.isSendInFlight(for: previousKey),
+         restoringDraftKey != previousKey,
+         !unresolvedRestoreHolds(for: previousKey) {
+        workChatPersistComposerAttachments(inputAttachments, for: previousKey)
+      }
       // Keep upload entries alive across navigation. Cancelling this local
       // Task does not abort the host's chunked command, so releasing here
       // would let the restored draft start a duplicate upload under the same
@@ -4802,35 +4988,131 @@ private struct WorkChatComposerDraftInput: View {
       // bounded tracker drops old entries when it reaches its cap.
       inputAttachments = []
     }
+    // A hold belongs to the tray that was restored; this tray is another.
+    clearUnresolvedRestoreHold()
+    // Any older run is superseded by this one's token and will not clear its
+    // own marker, so this run drops it once the old tray is flushed.
+    restoringDraftKey = nil
+    restoredDraftKey = key
     guard !key.isEmpty, inputAttachments.isEmpty,
-          let entry = WorkComposerDraftStore.loadEntry(key) else { return }
-    var restored: [WorkChatInputAttachment] = []
-    if !entry.attachments.isEmpty {
-      restored = (try? await workChatInputAttachments(
-        from: entry.attachments,
-        syncService: syncService,
-        chatSessionId: composerChatSessionId,
-        projectId: entry.attachmentOwner?.projectId,
-        projectRootPath: entry.attachmentOwner?.rootPath
-      )) ?? []
+          let entry = WorkComposerDraftStore.loadEntry(key),
+          !entry.attachments.isEmpty || !entry.localFiles.isEmpty || !entry.attachmentOrder.isEmpty
+    else { return }
+    restoringDraftKey = key
+    let service = syncService
+    let chatSessionId = composerChatSessionId
+    let owner = entry.attachmentOwner
+    let restore: WorkChatDraftAttachmentRestore
+    do {
+      restore = try await workChatRestoreDraftAttachments(entry, for: key) { ref, id in
+        try await workChatInputAttachment(
+          fromRef: ref,
+          id: id,
+          syncService: service,
+          chatSessionId: chatSessionId,
+          projectId: owner?.projectId,
+          projectRootPath: owner?.rootPath
+        )
+      }
+    } catch {
+      // Only cancellation reaches here. Mark `key` as never restored (not
+      // `previousKey`: that tray was already flushed and cleared, and naming
+      // it again would flush the empty tray over its draft), so no autosave
+      // can write over the stored entry and the next run restores it again.
+      abandonDraftRestore(key, attemptToken: attemptToken)
+      return
     }
-    if restored.isEmpty {
-      restored = WorkComposerDraftAttachmentCache.read(entry.localFiles, for: key)
+    // A newer run owns the keys and the tray now.
+    guard restoreAttemptToken == attemptToken else { return }
+    if restoringDraftKey == key { restoringDraftKey = nil }
+    guard !Task.isCancelled else {
+      abandonDraftRestore(key, attemptToken: attemptToken)
+      return
+    }
+    guard draftPersistenceKey == key, restoredDraftKey == key else { return }
+    // Attaching is off while the restore runs (`canAttachNow`), so `current`
+    // is normally empty. Anything that still arrived stays, after the
+    // restored tiles; past the limit, the newest arrivals give way to the
+    // saved slots and the limit notice says so, rather than dropping either
+    // silently.
+    let current = inputAttachments.filter { !workChatInputAttachmentIsLimitNotice($0) }
+    let currentIds = Set(current.map(\.id))
+    let combined = restore.attachments.filter { !currentIds.contains($0.id) } + current
+    var merged = Array(combined.prefix(workChatInputAttachmentLimit))
+    if combined.count > workChatInputAttachmentLimit {
+      merged.append(WorkChatInputAttachment(
+        filename: "attachment-limit",
+        state: .failed("You can attach up to \(workChatInputAttachmentLimit) attachments at a time.")
+      ))
+    }
+    // The saved text was numbered against the saved slots. If the field does
+    // not hold it yet, the store's copy is renumbered and `bind` picks it up.
+    // A field that gained tiles meanwhile also holds their tokens, numbered
+    // against a different tray; renumbering by the saved numbering would move
+    // those onto saved slots, so that text is left exactly as written.
+    let textIsBound = draftState.boundPersistenceKey == key
+    let previousText = textIsBound ? draftState.text : entry.text
+    let renumbered: String
+    if textIsBound {
+      renumbered = current.isEmpty ? restore.renumberedText(draftState.text, against: merged) : draftState.text
+      if renumbered != draftState.text {
+        draftState.text = renumbered
+      }
     } else {
-      // Refs resolved, but a tile with no ref yet lives only in the cache: one
-      // whose upload had failed (back with its retry) or was still running when
-      // the person left (back ready, reusing that upload by its id).
-      let restoredIds = Set(restored.map(\.id))
-      let cachedOnly = entry.localFiles.filter { file in
-        guard let id = file.id else { return true }
-        return !restoredIds.contains(id)
-      }
-      if !cachedOnly.isEmpty {
-        restored += WorkComposerDraftAttachmentCache.read(cachedOnly, for: key)
-      }
+      renumbered = restore.renumberedText(entry.text, against: merged)
     }
-    guard !restored.isEmpty, inputAttachments.isEmpty, draftPersistenceKey == key else { return }
-    inputAttachments = Array(restored.prefix(workChatInputAttachmentLimit))
+    if merged.map(\.id) != inputAttachments.map(\.id) {
+      inputAttachments = merged
+    }
+    // An unresolved ref came back as a ref-only tile, so the tray still names
+    // every saved slot; but the stored entry is the copy that must survive,
+    // so it is not rewritten from a restore that could not reach the host,
+    // now or by the autosave the new tray signature starts. Exception: when a
+    // cache-only slot was dropped and the text was renumbered, save the
+    // renumbered text with its matching ordinal map and the preserved ref-only
+    // tiles in one write, so the text autosave cannot pair new ordinals with
+    // the stale map on the next reopen.
+    if restore.hasUnresolvedRefs {
+      unresolvedRestoreKey = key
+      unresolvedRestoreSignature = workChatAttachmentSignature(merged)
+      if (renumbered != entry.text || renumbered != previousText), !draftState.isSendInFlight(for: key) {
+        workChatPersistComposerAttachments(
+          merged,
+          text: renumbered,
+          owner: entry.attachmentOwner,
+          for: key
+        )
+      }
+      return
+    }
+    guard !draftState.isSendInFlight(for: key) else { return }
+    workChatPersistComposerAttachments(merged, text: renumbered, owner: entry.attachmentOwner, for: key)
+  }
+
+  /// Whether `key`'s stored entry must not be rewritten from the tray yet:
+  /// an unresolved restore for `key` is on screen and the tray is still
+  /// exactly what it brought back. The first change to the tray ends the
+  /// hold, and that change is persisted as usual.
+  @MainActor
+  private func unresolvedRestoreHolds(for key: String) -> Bool {
+    guard let holdKey = unresolvedRestoreKey, holdKey == key else { return false }
+    if workChatAttachmentSignature(inputAttachments) == unresolvedRestoreSignature { return true }
+    clearUnresolvedRestoreHold()
+    return false
+  }
+
+  @MainActor
+  private func clearUnresolvedRestoreHold() {
+    unresolvedRestoreKey = nil
+    unresolvedRestoreSignature = nil
+  }
+
+  @MainActor
+  private func abandonDraftRestore(_ key: String, attemptToken: UUID) {
+    // A late cancelled run must not undo a newer run for the same key.
+    guard restoreAttemptToken == attemptToken else { return }
+    if restoringDraftKey == key { restoringDraftKey = nil }
+    if restoredDraftKey == key { restoredDraftKey = "" }
   }
 
   private func composerOverflowMenu() -> some View {
@@ -4839,8 +5121,8 @@ private struct WorkChatComposerDraftInput: View {
       draft: $draftState.text,
       attachments: $inputAttachments,
       canCompose: canCompose && !settingsMutationInFlight,
-      canAttach: canAttach && !settingsMutationInFlight,
-      attachHint: workChatComposerAttachHint(canCompose: canCompose, canAttach: canAttach),
+      canAttach: canAttachNow && !settingsMutationInFlight,
+      attachHint: workChatComposerAttachHint(canCompose: canCompose, canAttach: canAttachNow),
       attachmentsAvailable: attachmentsAvailable,
       onDictate: { dictationCoordinator.requestStart() },
       draftsAvailable: draftsAvailable,
@@ -5014,7 +5296,7 @@ private struct WorkChatComposerDraftInput: View {
           WorkChatComposerSendButton(
             draftState: draftState,
             attachments: $inputAttachments,
-            canSend: canSend,
+            canSend: canSendNow,
             canUploadAttachments: canUploadAttachments,
             sending: sending,
             accessibilityLabelText: "Stage message",
@@ -5029,7 +5311,7 @@ private struct WorkChatComposerDraftInput: View {
       WorkChatComposerSendButton(
         draftState: draftState,
         attachments: $inputAttachments,
-        canSend: canSend,
+        canSend: canSendNow,
         canUploadAttachments: canUploadAttachments,
         sending: sending,
         hasSendableThreadComments: hasSendableThreadComments,
@@ -5044,7 +5326,7 @@ private struct WorkChatComposerDraftInput: View {
     WorkChatComposerSendButton(
       draftState: draftState,
       attachments: $inputAttachments,
-      canSend: canSend,
+      canSend: canSendNow,
       canUploadAttachments: canUploadAttachments,
       sending: sending,
       accessibilityLabelText: activeSendModeTitle(effectiveActiveSendMode),
@@ -5311,6 +5593,10 @@ final class WorkChatComposerDraftState: ObservableObject {
   /// Surface this composer's draft is persisted under. Empty means "don't
   /// persist" (the key is unresolved), which is the safe default.
   private var persistenceKey = ""
+  /// The draft key the visible text belongs to. An attachment write that also
+  /// carries the text checks this first, so it never stores one chat's text
+  /// under another chat's key.
+  var boundPersistenceKey: String { persistenceKey }
   private var autosaveTask: Task<Void, Never>?
   /// Sends that have left the composer but have not been confirmed by the host
   /// yet, oldest first. While a key appears here the stored draft belongs to a
@@ -5514,7 +5800,7 @@ private struct WorkChatComposerTextField: View {
   /// the next line across the bottom of the folded card.
   private var foldedHeight: CGFloat {
     workComposerFoldedFieldHeight(
-      lineHeight: UIFont.preferredFont(forTextStyle: .body).lineHeight
+      lineHeight: workComposerBodyFont().lineHeight
     )
   }
 

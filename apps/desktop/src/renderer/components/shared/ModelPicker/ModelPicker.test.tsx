@@ -75,27 +75,26 @@ let providerAuthStatusInternal: Record<string, "ok" | "unauthed" | "limited"> = 
 let providerAuthStatusOptions: Array<{ loadStatus?: boolean } | undefined> = [];
 let opencodeBinaryInstalledInternal = true;
 
-vi.mock("./useModelFavorites", () => ({
-  useModelFavorites: () => ({
-    favorites: [...favoriteStore],
-    isFavorite: (id: string) => favoriteStore.has(id),
-    toggleFavorite: (id: string) => {
-      if (favoriteStore.has(id)) favoriteStore.delete(id);
-      else favoriteStore.add(id);
-    },
-  }),
-}));
+// Stable functions, like the real store's, so row memo checks see real churn.
+vi.mock("./useModelFavorites", () => {
+  const isFavorite = (id: string) => favoriteStore.has(id);
+  const toggleFavorite = (id: string) => {
+    if (favoriteStore.has(id)) favoriteStore.delete(id);
+    else favoriteStore.add(id);
+  };
+  return {
+    useModelFavorites: () => ({ favorites: [...favoriteStore], isFavorite, toggleFavorite }),
+  };
+});
 
-vi.mock("./useModelRecents", () => ({
-  useModelRecents: () => ({
-    recents: [...recentStore],
-    recordUsage: (id: string) => {
-      const idx = recentStore.indexOf(id);
-      if (idx !== -1) recentStore.splice(idx, 1);
-      recentStore.unshift(id);
-    },
-  }),
-}));
+vi.mock("./useModelRecents", () => {
+  const recordUsage = (id: string) => {
+    const idx = recentStore.indexOf(id);
+    if (idx !== -1) recentStore.splice(idx, 1);
+    recentStore.unshift(id);
+  };
+  return { useModelRecents: () => ({ recents: [...recentStore], recordUsage }) };
+});
 
 vi.mock("./useAuthOnlyFilter", () => ({
   useAuthOnlyFilter: () => ({

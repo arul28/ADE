@@ -5,7 +5,7 @@
  * that never comes. These cuts stay on code point boundaries.
  */
 
-function isHighSurrogate(codeUnit: number): boolean {
+export function isHighSurrogate(codeUnit: number): boolean {
   return codeUnit >= 0xd800 && codeUnit <= 0xdbff;
 }
 

@@ -286,6 +286,40 @@
   .ade-pv-hero-art { display: none; }
 }
 
+/* ── Sign-in ── */
+/* The banner's "Sign in": it jumps to the sign-in section under it. */
+.ade-pv-hero-action { margin-top: 6px; }
+.ade-pv-hero-signin {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: none;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #141414;
+  background: #fff;
+  box-shadow: 0 6px 18px -8px rgba(0, 0, 0, 0.55);
+  cursor: pointer;
+}
+.ade-pv-hero-signin:hover { background: rgba(255, 255, 255, 0.88); }
+.ade-pv-hero-signin:focus-visible { outline: 2px solid var(--provider-accent); outline-offset: 2px; }
+.ade-pv-hero[data-light="true"] .ade-pv-hero-signin { color: #fff; background: #141414; }
+
+.ade-pv-signin { scroll-margin-top: 12px; }
+.ade-pv-signin:focus { outline: none; }
+.ade-pv-signin:focus-visible { outline: 2px solid var(--provider-accent); outline-offset: 2px; }
+.ade-pv-signin-body { display: flex; flex-direction: column; gap: 12px; }
+/* A lone sign-in button keeps its own width on a full-width card. */
+.ade-pv-signin-body > button { align-self: flex-start; }
+.ade-pv-signin-body > * + * { border-top: 1px solid color-mix(in srgb, var(--color-border) 55%, transparent); padding-top: 12px; }
+/* Nothing to offer yet (the first status read): no empty card. */
+.ade-pv-signin:has(> .ade-pv-signin-body:empty),
+.ade-pv-provider-extra:empty { display: none; }
+
 /* ── Context ── */
 .ade-pv-ctx-total {
   display: flex;

@@ -8,9 +8,11 @@ import type {
   TerminalSessionSummary,
 } from "../../../shared/types";
 import { isTrackedAgentCliToolType } from "../../../shared/types/sessions";
+import { chatGoalFromSnapshot } from "../../../shared/chatGoals";
 import { sanitizeResumeTargetId } from "../../utils/terminalSessionSignals";
 import { getErrorMessage } from "../shared/utils";
-import { activeRemoteWork } from "../../../shared/chatRemoteWork";
+import { chatRuntimeStatusFields } from "../../../shared/chatSessionRuntimeProjection";
+import type { SessionToolUseRecord } from "./sessionToolUseRecord";
 
 type ChatProjectionServices = {
   sessionService: {
@@ -34,10 +36,28 @@ type ChatProjectionServices = {
     /** Each tracked agent CLI row's latest move to another machine (a chat's rides its summary). */
     getCliCrossMachineMoves?(sessionIds: readonly string[]): Map<string, AgentChatCrossMachineHandoffRecord>;
   } | null;
+  /** The tools each session uses now (`sessionToolUseRecord.ts`); absent on a host without one. */
+  sessionToolUse?: Pick<SessionToolUseRecord, "withToolUse"> | null;
   logger: {
     warn(event: string, data: Record<string, unknown>): void;
   };
 };
+
+/**
+ * Every row with the tools it uses now (`toolUse`): chat and CLI rows alike,
+ * after their own projection. A row whose marks name other machines (a shell
+ * there, or a device, screen or App Control there) also carries
+ * `remoteWorkActiveMachineKeys`, the field apps older than the record read for
+ * their other-machine badge.
+ */
+function withSessionToolUse<T extends TerminalSessionSummary>(services: ChatProjectionServices, rows: T[]): T[] {
+  if (!services.sessionToolUse) return rows;
+  return services.sessionToolUse.withToolUse(rows).map((row) => {
+    const machineKeys = [...new Set((row.toolUse ?? []).flatMap((use) => (use.machineKey ? [use.machineKey] : [])))];
+    if (!machineKeys.length) return row;
+    return { ...row, remoteWorkActiveMachineKeys: machineKeys };
+  });
+}
 
 function sessionNeedsResumeTargetHydration(session: TerminalSessionSummary): boolean {
   if (!session.tracked || session.status === "running") return false;
@@ -123,16 +143,11 @@ export function fallbackUnprojectedChatSession(
   };
 }
 
-/** A goal still in play (not reached, cleared, or cancelled), or null. */
+/** A goal still in play (not reached, cleared, or cancelled), or null. Every provider's record (`chatGoalFromSnapshot`). */
 export function projectActiveGoal(chat: AgentChatSessionSummary): SessionActiveGoal | null {
-  const codex = chat.codexGoal;
-  const codexObjective = codex?.objective?.trim();
-  if (codexObjective && codex?.status !== "complete" && codex?.status !== "cancelled") {
-    return { provider: "codex", objective: codexObjective, status: codex?.status ?? "active" };
-  }
-  const claude = chat.claudeGoal?.condition?.trim();
-  if (claude) return { provider: "claude", objective: claude, status: "active" };
-  return null;
+  const goal = chatGoalFromSnapshot(chat);
+  if (!goal || goal.status === "reached") return null;
+  return { provider: chat.provider, objective: goal.objective, status: goal.status };
 }
 
 /**
@@ -157,7 +172,6 @@ export function projectChatOntoSession(
    */
   parentIdentityKey?: string | null,
 ): TerminalSessionSummary {
-  const activeMachineKeys = activeRemoteWork(chat).map((use) => use.machineKey);
   const base: TerminalSessionSummary = {
     ...session,
     currentTurnStartedAt: chat.currentTurnStartedAt ?? null,
@@ -210,10 +224,9 @@ export function projectChatOntoSession(
       : {}),
     ...(chat.spawnKind ? { spawnKind: chat.spawnKind } : {}),
     ...(chat.sideChatSessionId ? { sideChatSessionId: chat.sideChatSessionId } : {}),
-    // Recent commands on other machines (their shells), and which machines the
-    // current turn uses right now (the card's mark).
+    // Recent commands on other machines (their shells). Which of them the
+    // chat uses now is a `toolUse` mark (`sessionToolUseRecord.ts`).
     ...(chat.remoteWork?.length ? { remoteWork: chat.remoteWork } : {}),
-    ...(activeMachineKeys.length ? { remoteWorkActiveMachineKeys: activeMachineKeys } : {}),
     ...(chat.steeringInput ? { steeringInput: true } : {}),
     ...(chat.asyncQuestion ? { asyncQuestion: true } : {}),
     ...(chat.promptCache ? { chatPromptCache: chat.promptCache } : {}),
@@ -221,63 +234,10 @@ export function projectChatOntoSession(
     ...(chat.cursorCloudAgentId ? { cursorCloudAgentId: chat.cursorCloudAgentId } : {}),
     ...(chat.cursorRuntime ? { cursorRuntime: chat.cursorRuntime } : {}),
   };
-  if (chat.awaitingInput) {
-    const pendingInputItemId = chat.pendingInputItemId ?? session.pendingInputItemId ?? null;
-    return {
-      ...base,
-      runtimeState: "waiting-input",
-      chatIdleSinceAt: null,
-      pendingInputItemId,
-      // `provider_structured` is the claim "there is a structured card the
-      // provider is blocked on", and `canonicalSessionState` treats it as a
-      // needs-you trigger in its OWN right — independent of the item id. So
-      // stamping it with a null item id manufactures a Needs you that names no
-      // card: nothing to answer, and answering the card that just settled does
-      // not clear it, because the answer clears the item id (and the attention
-      // columns) while this source would be re-stamped on the next projection.
-      // With no item id, leave whatever the row already declared alone.
-      ...(pendingInputItemId
-        ? { attentionSource: "provider_structured" as const }
-        : {
-            attentionSource: session.attentionSource === "provider_structured"
-              ? null
-              : session.attentionSource,
-          }),
-    };
-  }
-  if (chat.status === "active") {
-    return {
-      ...base,
-      runtimeState: "running",
-      chatIdleSinceAt: null,
-      pendingInputItemId: null,
-      attentionSource: session.attentionSource === "provider_structured" ? null : session.attentionSource,
-    };
-  }
-  // Accepted but not started: a lazily-started provider runtime is still coming
-  // up, so the chat reads idle. The send already happened, so the turn is in
-  // flight. Without this a just-sent chat is filed as resting ("Done") until the
-  // turn starts.
-  if (chat.status === "idle" && chat.turnAcceptedAt) {
-    return {
-      ...base,
-      currentTurnStartedAt: chat.turnAcceptedAt,
-      runtimeState: "running",
-      chatIdleSinceAt: null,
-      pendingInputItemId: null,
-      attentionSource: session.attentionSource === "provider_structured" ? null : session.attentionSource,
-    };
-  }
-  if (chat.status === "idle" || chat.status === "ended") {
-    return {
-      ...base,
-      runtimeState: "idle",
-      chatIdleSinceAt: chat.idleSinceAt ?? null,
-      pendingInputItemId: null,
-      attentionSource: session.attentionSource === "provider_structured" ? null : session.attentionSource,
-    };
-  }
-  return fallbackUnprojectedChatSession(base);
+  // The shared mapping (`chatRuntimeStatusFields`), so the Lanes overview reads
+  // a chat it only has the summary of the same way.
+  const runtime = chatRuntimeStatusFields(session, chat);
+  return runtime ? { ...base, ...runtime } : fallbackUnprojectedChatSession(base);
 }
 
 export function projectChatSummariesOntoSessions(
@@ -324,6 +284,39 @@ export function projectChatSummariesOntoSessions(
     });
 }
 
+/**
+ * The chat rows a list must still hide when its chat summary read failed: the
+ * CTO thread (it has its own page) and side chats (each lives inside its main
+ * chat). Each row is checked by id. A row whose own check also fails stays
+ * listed, as it did before, and the failures are logged once.
+ */
+export async function chatRowsHiddenAfterFailedRead(
+  agentChatService: Pick<
+    NonNullable<ChatProjectionServices["agentChatService"]>,
+    "getSessionIdentityKey" | "getSessionSideChatParentId"
+  >,
+  sessions: readonly TerminalSessionSummary[],
+  logger: ChatProjectionServices["logger"],
+): Promise<Set<string>> {
+  const hidden = new Set<string>();
+  let unchecked = 0;
+  let firstError: string | null = null;
+  for (const session of sessions) {
+    if (!isChatToolType(session.toolType)) continue;
+    try {
+      if (
+        await agentChatService.getSessionIdentityKey(session.id)
+        || await agentChatService.getSessionSideChatParentId(session.id)
+      ) hidden.add(session.id);
+    } catch (error) {
+      unchecked += 1;
+      firstError ??= getErrorMessage(error);
+    }
+  }
+  if (unchecked) logger.warn("sessions.chat_visibility_check_failed", { uncheckedRows: unchecked, error: firstError });
+  return hidden;
+}
+
 export async function listSessionsWithChatProjection(
   services: ChatProjectionServices,
   args: ListSessionsArgs = {},
@@ -347,7 +340,7 @@ export async function listSessionsWithChatProjection(
       });
     }
   }
-  const sessions = services.ptyService
+  let sessions = services.ptyService
     ? services.ptyService.enrichSessions(listedSessions)
     : listedSessions;
   const laneId = typeof args.laneId === "string" ? args.laneId.trim() : "";
@@ -390,10 +383,19 @@ export async function listSessionsWithChatProjection(
         error: getErrorMessage(error),
       });
       if (args.openOnly) throw error;
+      // The read failed, so nothing above hid the CTO thread or a side chat.
+      // Check those rows one by one instead of listing them as Work chats.
+      const summarized = new Set(allChats.map((chat) => chat.sessionId));
+      const hidden = await chatRowsHiddenAfterFailedRead(
+        services.agentChatService,
+        sessions.filter((session) => !summarized.has(session.id)),
+        services.logger,
+      );
+      if (hidden.size) sessions = sessions.filter((session) => !hidden.has(session.id));
     }
   }
   const projected = projectChatSummariesOntoSessions(sessions, allChats, args.openOnly);
-  if (!args.openOnly) return withCliCrossMachineMoves(services, projected);
+  if (!args.openOnly) return withSessionToolUse(services, withCliCrossMachineMoves(services, projected));
   const matches = (row: TerminalSessionSummary) =>
     (!args.status || row.status === args.status)
     && (!args.toolTypes?.length || (row.toolType != null && args.toolTypes.includes(row.toolType)))
@@ -402,13 +404,16 @@ export async function listSessionsWithChatProjection(
     ...(services.ptyService?.listAdditionalLiveSessionsForLane?.(laneId) ?? []),
     ...(services.agentChatService?.listArchivedWorkingChats?.(laneId) ?? []),
   ] : [];
-  if (!live.length && !filterLiveStatus) return projected;
+  if (!live.length && !filterLiveStatus) return withSessionToolUse(services, projected);
   // A chat may be archived or a PTY detached while the roster is being projected.
   const liveIds = new Set(live.map((session) => session.id));
   const combined = [...projected.filter((session) => !liveIds.has(session.id)), ...live].filter(matches);
   const limit = args.limit === null ? -1 : args.limit ?? 200;
-  if (limit < 0) return combined;
-  return combined.sort((left, right) => Date.parse(right.startedAt) - Date.parse(left.startedAt)).slice(0, limit);
+  if (limit < 0) return withSessionToolUse(services, combined);
+  return withSessionToolUse(
+    services,
+    combined.sort((left, right) => Date.parse(right.startedAt) - Date.parse(left.startedAt)).slice(0, limit),
+  );
 }
 
 /**
@@ -458,10 +463,11 @@ export async function getSessionWithChatProjection(
     }
   }
   const session = services.ptyService?.enrichSessions([persisted])[0] ?? persisted;
-  if (!isChatToolType(session.toolType)) return withCliCrossMachineMoves(services, [session])[0] ?? session;
+  const one = (row: TerminalSessionDetail): TerminalSessionDetail => withSessionToolUse(services, [row])[0] ?? row;
+  if (!isChatToolType(session.toolType)) return one(withCliCrossMachineMoves(services, [session])[0] ?? session);
   try {
     const chat = await services.agentChatService?.getSessionSummary(sessionId);
-    if (!chat) return fallbackUnprojectedChatSession(session);
+    if (!chat) return one(fallbackUnprojectedChatSession(session));
     // Same fact, same source, one row at a time: the detail path has no roster
     // to index, so it asks the host for the parent directly rather than letting
     // the caller supply an answer the list path derived.
@@ -472,12 +478,12 @@ export async function getSessionWithChatProjection(
       );
       parentIdentityKey = parent?.identityKey ?? null;
     }
-    return projectChatOntoSession(session, chat, parentIdentityKey);
+    return one(projectChatOntoSession(session, chat, parentIdentityKey));
   } catch (error) {
     services.logger.warn("sessions.chat_projection_failed", {
       sessionId,
       error: getErrorMessage(error),
     });
-    return fallbackUnprojectedChatSession(session);
+    return one(fallbackUnprojectedChatSession(session));
   }
 }

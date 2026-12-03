@@ -459,6 +459,8 @@ struct CloudLaneAtRestScreen: View {
     guard !waking else { return }
     waking = true
     wakeError = nil
+    // The person's own Wake or Start: Pricing v3 counts it as use (at most 1.5 s).
+    await cloudNotePersonStart(fleetKey: subject.fleetKey, sync: syncService)
     let up = await syncService.machineFleet?.connect(machineKey: subject.fleetKey, timeout: .seconds(150)) ?? false
     waking = false
     if up {
@@ -917,6 +919,8 @@ struct CloudLaneFolderScreen: View {
     guard !waking else { return }
     waking = true
     wakeError = nil
+    // The person's own Wake and open: Pricing v3 counts it as use (at most 1.5 s).
+    await cloudNotePersonStart(fleetKey: fleetKey, sync: syncService)
     let up = await syncService.machineFleet?.connect(machineKey: fleetKey, timeout: .seconds(150)) ?? false
     waking = false
     if up {

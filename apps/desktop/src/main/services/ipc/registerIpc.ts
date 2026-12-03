@@ -25,6 +25,7 @@ import {
 } from "../updates/autoUpdateService";
 import { DEFAULT_AUTO_UPDATE_PREFERENCES, EMPTY_AGENT_TOOLS_CACHE_SNAPSHOT } from "../../../shared/types";
 import type { TrackSwitchCheckResult, UpdateTrackSwitchResult } from "../../../shared/types";
+import type { ChatGoal } from "../../../shared/chatGoals";
 import { normalizeUpdateTrack, type UpdateTrack } from "../../../shared/updateTrack";
 import { checkTrackSwitch } from "../updates/trackSwitchGuard";
 import { UNKNOWN_UPDATE_IMPACT } from "../../../shared/updateImpact";
@@ -129,7 +130,9 @@ import type { MachineInventoryDetail } from "../../../shared/types/machineInvent
 import { isProviderInstanceProvider } from "../../../shared/types/providerInstances";
 import { detectCliAuthStatuses } from "../ai/authDetector";
 import { noteProviderLoginChanged } from "../ai/providerLoginChanged";
-import { requestSavedKeyAgentTool } from "../tools/agentToolSignInFetch";
+import { getProviderMachineSettingsSnapshot, updateProviderMachineSettings } from "../ai/providerMachineSettings";
+import type { ProviderMachineSettingsSnapshot, ProviderMachineSettingsUpdate, ProviderMachineSettingsUpdateResult } from "../../../shared/providerMachineSettings";
+import { requestAgentToolForCatalogRead, requestAgentToolForModels, requestSavedKeyAgentTool } from "../tools/agentToolSignInFetch";
 import { buildClaudeAvailabilityFromConnection, connectionListable } from "../ai/claudeAvailability";
 import { buildProviderConnections } from "../ai/providerConnectionStatus";
 import { resolveCopilotSdkRuntime } from "../ai/acpExecutables";
@@ -192,6 +195,12 @@ import type {
   ClaudePluginUiGetArgs,
   ClaudePluginUiSnapshot,
 } from "../../../shared/claudePluginUi";
+import type {
+  CopilotShellAuthAnswerArgs,
+  CopilotShellAuthAnswerResult,
+  CopilotShellAuthGetArgs,
+  CopilotShellAuthPrompt,
+} from "../../../shared/copilotShellAuth";
 import { isMeaningfulUsageAction, recordUsageInteraction, usageActionFromIpcChannel } from "../usage/usageStatsStore";
 import { createAccountRollupFetcher } from "../usage/accountUsageLiveRefresh";
 import {
@@ -474,7 +483,7 @@ import type {
   ExportHistoryResult,
   AgentChatApproveArgs,
   AgentChatArchiveArgs,
-  AgentChatCodexClearGoalArgs,
+  AgentChatGoalArgs,
   AgentChatCodexRealtimeStartArgs,
   AgentChatCodexRealtimeStartResult,
   AgentChatCodexRealtimeStopArgs,
@@ -483,7 +492,6 @@ import type {
   AgentChatCodexResetMemoryArgs,
   AgentChatCodexTerminateBackgroundTerminalArgs,
   AgentChatCodexGetGoalArgs,
-  AgentChatCodexSetGoalArgs,
   AgentChatCodexSetGoalStatusArgs,
   CodexThreadGoal,
   AgentChatClaudeSessionInfo,
@@ -498,6 +506,7 @@ import type {
   AgentChatClaudeOutputStylesArgs,
   AgentChatClaudePlugin,
   AgentChatClaudePluginsArgs,
+  AgentChatCodexHook,
   AgentChatCodexPlugin,
   AgentChatCodexPluginsArgs,
   AgentChatReloadClaudePluginsArgs,
@@ -510,6 +519,7 @@ import type {
   AgentChatDeleteResult,
   AgentChatGetSummaryArgs,
   AgentChatEventHistoryPage,
+  AgentChatEventHistoryPageArgs,
   AgentChatEventHistorySnapshot,
   AgentChatHandoffArgs,
   AgentChatHandoffResult,
@@ -672,6 +682,8 @@ import type {
   PtyCreateArgs,
   PtyCreateResult,
   PtyDisposeArgs,
+  PtyReleaseSignInHoldArgs,
+  PtyReleaseSignInHoldResult,
   PtyDisposeResult,
   PtyResumeSessionArgs,
   PtyResumeSessionResult,
@@ -812,6 +824,7 @@ import type {
   AdeUsageCostBreakdown,
   AdeUsageModelDetail,
   AdeUsagePriceOverrides,
+  UsageResetCreditKind,
   UsageResetCreditResult,
   UsageSnapshot,
   BudgetCheckResult,
@@ -1156,8 +1169,10 @@ import type {
   StorageCleanupResult,
   StorageCleanupTarget,
   StorageCompressionResult,
+  StorageCopySize,
   StorageSnapshot,
 } from "../../../shared/types/storage";
+import { measureProjectCopySize } from "../storage/projectCopySize";
 import type { createBudgetCapService } from "../usage/budgetCapService";
 import type { createSyncHostService } from "../sync/syncHostService";
 import type { createSyncService } from "../sync/syncService";
@@ -5385,6 +5400,33 @@ export function registerIpc({
     return await projectRemoval.inspect(rootPath);
   });
 
+  // One copy's size on this computer (Settings › Projects), measured with the
+  // project closed. Only a folder this computer knows as a project. The brain
+  // measures a project it registered (`projects.copySize`), off this process;
+  // a recent it does not list, or no brain, is measured here.
+  handle(IPC.projectGetCopySize, async (_event, arg: { rootPath?: string }): Promise<StorageCopySize> => {
+    const given = typeof arg?.rootPath === "string" && arg.rootPath.trim() ? path.resolve(arg.rootPath.trim()) : "";
+    if (!given) throw new Error("Project path is required.");
+    const registry = (localProjectRegistryForAuthorization ??= new ProjectRegistry());
+    const registered = registry.findAtRootPath(given);
+    const known = registered?.rootPath
+      ?? listLocalRecentProjectSummaries().find((project) => pathsEqual(path.resolve(project.rootPath), given))?.rootPath
+      ?? null;
+    if (!known) {
+      getCtx().logger.warn("project.copy_size_refused", { reason: "unknown_project" });
+      throw new AdeExpectedError(`${BRAND.NAME} doesn't know that project on this computer.`, "user");
+    }
+    const pool = localRuntimeConnectionPool;
+    if (pool && registered) {
+      try {
+        return await pool.callSync<StorageCopySize>("projects.copySize", { projectId: registered.projectId }, { timeoutMs: 30_000 });
+      } catch (error) {
+        getCtx().logger.warn("project.copy_size_brain_failed", { error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    return await measureProjectCopySize(known);
+  });
+
   handle(
     IPC.projectRemoveCopy,
     async (_event, arg: { rootPath?: string; request?: Partial<ProjectRemovalRequest> }): Promise<ProjectRemovalOutcome> => {
@@ -6169,7 +6211,8 @@ export function registerIpc({
   // The unpinned route: ADE's pinned copy of a provider's tool on this
   // machine. A pinned call goes to the owning machine's `ai.pinnedToolStatus`
   // / `ai.pinnedToolDownload`.
-  handle(IPC.aiPinnedToolStatus, async (_event, arg: { provider: string }): Promise<PinnedProviderToolStatus> => {
+  handle(IPC.aiPinnedToolStatus, async (_event, arg: { provider: string; open?: boolean }): Promise<PinnedProviderToolStatus> => {
+    if (arg.open === true) requestAgentToolForModels(arg.provider, { kind: arg.provider === "cursor" ? "cli" : "chat" });
     const { getPinnedProviderToolStatus } = await import("../ai/pinnedProviderTools");
     return getPinnedProviderToolStatus(arg.provider);
   });
@@ -6452,6 +6495,13 @@ export function registerIpc({
     writeSavedContinueAfterRestart(args.enabled);
     return { enabled: args.enabled };
   });
+
+  // This computer's provider behavior (Settings › Providers, machine picked at
+  // the top): a file in ~/.ade that this computer's brain reads at launch.
+  handle(IPC.aiGetProviderMachineSettings, async (): Promise<ProviderMachineSettingsSnapshot> =>
+    getProviderMachineSettingsSnapshot());
+  handle(IPC.aiSetProviderMachineSettings, async (_event, args: ProviderMachineSettingsUpdate): Promise<ProviderMachineSettingsUpdateResult> =>
+    updateProviderMachineSettings(args));
 
   handle(IPC.aiUpdateConfig, async (_event, partial: Partial<AiConfig>): Promise<void> => {
     const ctx = getCtx();
@@ -8042,7 +8092,7 @@ export function registerIpc({
    */
   handle(
     IPC.usageConsumeResetCredit,
-    async (_event, arg: { accountId: string }): Promise<UsageResetCreditResult> => {
+    async (_event, arg: { accountId: string; kind?: UsageResetCreditKind }): Promise<UsageResetCreditResult> => {
       const accountId = typeof arg?.accountId === "string" ? arg.accountId.trim() : "";
       if (!accountId) {
         return { ok: false, status: "failure", message: "Pick an account to reset." };
@@ -8054,7 +8104,8 @@ export function registerIpc({
           message: "Reset credits are not available on this host yet.",
         };
       }
-      return service.consumeResetCredit({ accountId });
+      // The service checks the kind; anything else it ignores.
+      return service.consumeResetCredit({ accountId, ...(arg?.kind ? { kind: arg.kind } : {}) });
     }
   );
 
@@ -8196,6 +8247,8 @@ export function registerIpc({
       githubIssue: arg.githubIssue ?? null,
       jiraIssue: arg.jiraIssue ?? null,
       ...(arg.operationId ? { operationId: arg.operationId } : {}),
+      // The app's own window: the person.
+      createdBy: { kind: "person" },
     });
     await ensureActiveLanePortLease(ctx, lane.id);
     return lane;
@@ -8203,7 +8256,7 @@ export function registerIpc({
 
   handle(IPC.lanesImportBranch, async (_event, arg: ImportBranchLaneArgs): Promise<LaneSummary> => {
     const ctx = ensureLaneContext();
-    const lane = await ctx.laneService.importBranch(arg);
+    const lane = await ctx.laneService.importBranch({ ...arg, createdBy: { kind: "person" } });
     await ensureActiveLanePortLease(ctx, lane.id);
     return lane;
   });
@@ -9754,7 +9807,8 @@ export function registerIpc({
     _event,
     arg: DraftCreateArgs,
   ): Promise<DraftEntry> => {
-    return createDraft(ensureDbContext().db, arg);
+    // The renderer is the person's own composer.
+    return createDraft(ensureDbContext().db, arg, { createdByPerson: true });
   });
 
   handle(IPC.agentChatDraftsDelete, async (
@@ -9768,7 +9822,7 @@ export function registerIpc({
     _event,
     arg: DraftUpdateArgs,
   ): Promise<DraftEntry | null> => {
-    return updateDraft(ensureDbContext().db, arg);
+    return updateDraft(ensureDbContext().db, arg, { byPerson: true });
   });
 
   handle(IPC.agentChatDraftsClaim, async (
@@ -10179,6 +10233,7 @@ export function registerIpc({
 
   handle(IPC.agentChatModelCatalog, async (_event, arg: unknown) => {
     const ctx = ensureAgentChatContext();
+    requestAgentToolForCatalogRead(arg);
     return await ctx.agentChatService.getModelCatalog(arg && typeof arg === "object" ? arg as never : undefined);
   });
 
@@ -10236,6 +10291,15 @@ export function registerIpc({
 
   handle(IPC.agentChatClaudePluginUiAct, async (_event, arg: ClaudePluginUiActArgs): Promise<ClaudePluginUiActResult> => {
     return ensureAgentChatContext().agentChatService.actOnClaudePluginUi(arg);
+  });
+
+  handle(IPC.agentChatCopilotShellAuthGet, async (_event, arg: CopilotShellAuthGetArgs): Promise<CopilotShellAuthPrompt[]> => {
+    return ensureAgentChatContext().agentChatService.getCopilotShellAuthPrompts(arg);
+  });
+
+  // The answer is a secret: it is redacted from IPC traces (ipcChannelRedaction.ts).
+  handle(IPC.agentChatCopilotShellAuthAnswer, async (_event, arg: CopilotShellAuthAnswerArgs): Promise<CopilotShellAuthAnswerResult> => {
+    return ensureAgentChatContext().agentChatService.answerCopilotShellAuthPrompt(arg);
   });
 
   handle(IPC.agentChatThreadCommentsList, async (_event, arg: ChatThreadCommentListArgs): Promise<ChatThreadComment[]> => {
@@ -10392,14 +10456,6 @@ export function registerIpc({
     return ctx.agentChatService.getCodexGoal(arg);
   });
 
-  handle(IPC.agentChatCodexSetGoal, async (_event, arg: AgentChatCodexSetGoalArgs): Promise<CodexThreadGoal | null> => {
-    const ctx = ensureAgentChatContext();
-    // The goal RPCs record whether a person or the harness acted, so a renderer
-    // must not be able to claim it was an agent — the same rule as the actor
-    // every other chat action follows.
-    return ctx.agentChatService.setCodexGoal(withoutRendererRuntimeActor(arg));
-  });
-
   handle(IPC.agentChatCodexSetGoalStatus, async (_event, arg: AgentChatCodexSetGoalStatusArgs): Promise<CodexThreadGoal | null> => {
     const ctx = ensureAgentChatContext();
     return ctx.agentChatService.setCodexGoalStatus(withoutRendererRuntimeActor(arg));
@@ -10434,9 +10490,17 @@ export function registerIpc({
     return ctx.agentChatService.getCodexRealtimeState({ sessionId: arg.sessionId, token: arg.token });
   });
 
-  handle(IPC.agentChatCodexClearGoal, async (_event, arg: AgentChatCodexClearGoalArgs): Promise<CodexThreadGoal | null> => {
+  handle(IPC.agentChatGoalControl, async (_event, arg: { op?: unknown; args?: AgentChatGoalArgs }): Promise<ChatGoal | null> => {
     const ctx = ensureAgentChatContext();
-    return ctx.agentChatService.clearCodexGoal(withoutRendererRuntimeActor(arg));
+    const args = withoutRendererRuntimeActor(arg?.args ?? ({} as AgentChatGoalArgs));
+    switch (arg?.op) {
+      case "set": return ctx.agentChatService.setGoal(args);
+      case "edit": return ctx.agentChatService.editGoal(args);
+      case "pause": return ctx.agentChatService.pauseGoal(args);
+      case "resume": return ctx.agentChatService.resumeGoal(args);
+      case "clear": return ctx.agentChatService.clearGoal(args);
+      default: throw new Error("Unknown goal action.");
+    }
   });
 
   handle(IPC.agentChatCodexResetMemory, async (_event, arg: AgentChatCodexResetMemoryArgs): Promise<void> => {
@@ -10457,6 +10521,11 @@ export function registerIpc({
   handle(IPC.agentChatListCodexPlugins, async (_event, arg: AgentChatCodexPluginsArgs = {}): Promise<AgentChatCodexPlugin[]> => {
     const ctx = ensureAgentChatContext();
     return ctx.agentChatService.listCodexPlugins(arg);
+  });
+
+  handle(IPC.agentChatListCodexHooks, async (_event, arg: AgentChatCodexPluginsArgs = {}): Promise<AgentChatCodexHook[]> => {
+    const ctx = ensureAgentChatContext();
+    return ctx.agentChatService.listCodexHooks(arg);
   });
 
   handle(IPC.agentChatReloadClaudePlugins, async (_event, arg: AgentChatReloadClaudePluginsArgs): Promise<AgentChatReloadClaudePluginsResult> => {
@@ -10572,7 +10641,10 @@ export function registerIpc({
 
   handle(IPC.agentChatGetTurnFileDiff, async (_event, arg: AgentChatGetTurnFileDiffArgs) => {
     const ctx = getCtx();
-    const cwd = ctx.project?.rootPath;
+    // The chat's own folder: a lane chat's files are in its worktree, which
+    // the main checkout does not have (a new file read there as no text).
+    const cwd = (typeof arg?.sessionId === "string" ? ctx.agentChatService?.getSessionWorkingDirectory(arg.sessionId) : null)
+      ?? ctx.project?.rootPath;
     if (!cwd) throw new Error("No project root");
     // Shared with the `chat.getTurnFileDiff` runtime action. Preload prefers
     // that action and falls back to this channel, so a second copy here meant
@@ -10623,7 +10695,7 @@ export function registerIpc({
 
   handle(IPC.agentChatGetEventHistoryPage, async (
     _event,
-    arg: { sessionId?: string; beforeOffset?: number; maxBytes?: number },
+    arg: Partial<AgentChatEventHistoryPageArgs>,
   ): Promise<AgentChatEventHistoryPage> => {
     const ctx = getCtx();
     const sessionId = typeof arg?.sessionId === "string" ? arg.sessionId.trim() : "";
@@ -10642,9 +10714,15 @@ export function registerIpc({
     const maxBytes = rawMaxBytes != null && Number.isFinite(rawMaxBytes) && rawMaxBytes > 0
       ? rawMaxBytes
       : undefined;
+    const finite = (value: unknown): number | undefined =>
+      typeof value === "number" && Number.isFinite(value) ? value : undefined;
+    const aroundSequence = finite(arg?.aroundSequence);
+    const afterOffset = finite(arg?.afterOffset);
     return await service.getChatEventHistoryPage(sessionId, {
       beforeOffset,
       ...(maxBytes != null ? { maxBytes } : {}),
+      ...(aroundSequence != null ? { aroundSequence } : {}),
+      ...(afterOffset != null ? { afterOffset } : {}),
     });
   });
 
@@ -12109,6 +12187,10 @@ export function registerIpc({
 
   handle(IPC.ptySetDefaultShell, async (_event, arg: { shellId?: unknown }) =>
     requirePtyService().setDefaultShell(arg ?? {}),
+  );
+
+  handle(IPC.ptyReleaseSignInHold, async (_event, arg: PtyReleaseSignInHoldArgs): Promise<PtyReleaseSignInHoldResult> =>
+    requirePtyService().releaseSignInHold(arg),
   );
 
   handle(IPC.terminalList, async (_event, arg) =>

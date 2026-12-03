@@ -8,7 +8,7 @@ enum ProviderAccountsPreviewData {
     ProviderAccount(
       id: "claude", provider: "claude", label: "Personal",
       configHome: "/Users/arul/.claude", isDefault: true, createdAt: "2026-01-01T00:00:00Z",
-      account: .init(email: "arul@gmail.com", plan: "max"), signedIn: true
+      account: .init(email: "ada@example.com", plan: "max"), signedIn: true
     ),
     ProviderAccount(
       id: "work", provider: "claude", label: "Work",
@@ -46,7 +46,7 @@ enum ProviderAccountsPreviewData {
         window("u-work", "weekly", used: 88, hours: 19, duration: 168),
       ],
       accounts: [
-        MobileUsageAccount(id: "u-personal", provider: "claude", email: "arul@gmail.com", plan: "max", instanceId: "claude", machines: [], url: nil),
+        MobileUsageAccount(id: "u-personal", provider: "claude", email: "ada@example.com", plan: "max", instanceId: "claude", machines: [], url: nil),
         MobileUsageAccount(id: "u-work", provider: "claude", email: "arul@versic.dev", plan: "max", instanceId: "work", machines: [], url: nil),
       ],
       providerStatus: nil,

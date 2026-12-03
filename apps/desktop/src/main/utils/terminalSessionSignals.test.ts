@@ -1,4 +1,13 @@
 import { describe, expect, it } from "vitest";
+import type { AgentChatPermissionMode } from "../../shared/types";
+import {
+  buildTrackedCliLaunchCommand,
+  LAUNCH_PROFILE_TOOL_TYPE,
+  TRACKED_CLI_PERMISSION_MODES,
+  validateLaunchProfilePermissionMode,
+  type CliProvider,
+  type LaunchProfile,
+} from "../../shared/cliLaunch";
 import {
   agentCliStateFromChunk,
   buildTrackedCliResumeCommand,
@@ -129,7 +138,7 @@ describe("terminalSessionSignals", () => {
       model: "auto",
     });
     expect(parseTrackedCliLaunchConfig("cursor-agent --mode ask", "cursor-cli")).toEqual({
-      permissionMode: "plan",
+      permissionMode: "edit",
     });
     expect(parseTrackedCliLaunchConfig("qwen -m qwen3-coder-plus --approval-mode auto-edit", "qwen")).toEqual({
       permissionMode: "edit",
@@ -198,6 +207,59 @@ describe("terminalSessionSignals", () => {
     });
   });
 
+  // Resume and relaunch rebuild a terminal from the mode read back off its
+  // launch line, so a misread changes the permission posture it comes back in.
+  // Where a CLI has one flag set for two DAEX modes, the line reads as the
+  // mode that set is canonical for; the rebuilt line must still be identical.
+  const sharedFlagModes: Partial<Record<string, AgentChatPermissionMode>> = {
+    "codex:edit": "default",
+    "kimi:edit": "default",
+    "pi:default": "plan",
+    "muse:auto": "default",
+  };
+  const roundTripCases = (Object.keys(LAUNCH_PROFILE_TOOL_TYPE) as LaunchProfile[])
+    .filter((profile): profile is CliProvider => profile !== "shell")
+    .flatMap((provider) => TRACKED_CLI_PERMISSION_MODES
+      .filter((mode) => {
+        try {
+          validateLaunchProfilePermissionMode(provider, mode);
+          return true;
+        } catch {
+          return false;
+        }
+      })
+      .map((mode) => [provider, mode] as const));
+
+  it.each(roundTripCases)("reads a %s launch in %s back as the mode it launched in", (provider, mode) => {
+    const toolType = LAUNCH_PROFILE_TOOL_TYPE[provider];
+    const line = buildTrackedCliLaunchCommand({ provider, permissionMode: mode }).startupCommand;
+    const parsed = parseTrackedCliLaunchConfig(line, toolType);
+    expect(parsed?.permissionMode).toBe(sharedFlagModes[`${provider}:${mode}`] ?? mode);
+    const relaunched = buildTrackedCliLaunchCommand({
+      provider,
+      permissionMode: parsed?.permissionMode ?? "default",
+      droidPermissionMode: parsed?.droidPermissionMode ?? null,
+      musePermissionMode: parsed?.musePermissionMode ?? null,
+      devinPermissionMode: parsed?.devinPermissionMode ?? null,
+    }).startupCommand;
+    expect(relaunched).toBe(line);
+  });
+
+  it.each(["ask", "plan", "normal", "accept-edits", "smart", "bypass"] as const)(
+    "reads a Devin launch in its own %s mode back, with or without a prompt",
+    (devinPermissionMode) => {
+      for (const initialPrompt of [null, "fix it\nthen test"]) {
+        const line = buildTrackedCliLaunchCommand({
+          provider: "devin",
+          permissionMode: "default",
+          devinPermissionMode,
+          initialPrompt,
+        }).startupCommand;
+        expect(parseTrackedCliLaunchConfig(line, "devin")?.devinPermissionMode).toBe(devinPermissionMode);
+      }
+    },
+  );
+
   it("builds permission-aware resume commands with or without a concrete target", () => {
     expect(buildTrackedCliResumeCommand({
       provider: "claude",
@@ -239,7 +301,7 @@ describe("terminalSessionSignals", () => {
       targetKind: "session",
       targetId: "chat-2",
       launch: { permissionMode: "full-auto", model: "cursor/composer-2.5" },
-    })).toBe("cursor-agent --force --model composer-2.5 --resume chat-2");
+    })).toBe("cursor-agent --force --sandbox disabled --approve-mcps --model composer-2.5 --resume chat-2");
 
   });
 
@@ -463,6 +525,26 @@ describe("terminalSessionSignals", () => {
     ],
   ])("extracts the Cursor resume command from %j", (chunk, expected) => {
     expect(extractResumeCommandFromOutput(chunk, "cursor-cli")).toBe(expected);
+  });
+
+  // Devin's exit hint is the only place it names a terminal's session
+  // (3000.15.14 on Windows: `devin.exe`, the id in bold, a line break, then
+  // "resumes this session" and the "lists" half; older builds: one line).
+  it.each([
+    [
+      "\r\n\x1b[2mdevin.exe -r \x1b[1mswift-otter-42\x1b[22m\r\n  resumes this session · devin.exe -r lists recent sessions\x1b[0m\r\n",
+      "devin --resume swift-otter-42",
+    ],
+    [
+      "\r\n\x1b[2mdevin.exe -r swift-otter-42 — resumes this session · devin.exe -r lists recent sessions\x1b[0m\r\n",
+      "devin --resume swift-otter-42",
+    ],
+    ["devin -r 0f6c2a1e-1d2b-4c3d-9e8f-001122334455 — resumes this session", "devin --resume 0f6c2a1e-1d2b-4c3d-9e8f-001122334455"],
+    ["C:\\Users\\me\\bin\\devin.exe --resume \"fix-bug-1\" -- resumes this session", "devin --resume fix-bug-1"],
+    // The "lists recent sessions" half alone names no session.
+    ["devin.exe -r lists recent sessions", null],
+  ])("extracts the Devin resume command from %j", (chunk, expected) => {
+    expect(extractResumeCommandFromOutput(chunk, "devin")).toBe(expected);
   });
 
   it.each([

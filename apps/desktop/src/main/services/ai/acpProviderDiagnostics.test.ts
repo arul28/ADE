@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   acpProviderSupportsDoctor,
@@ -40,7 +41,8 @@ describe("acpProviderDiagnostics", () => {
       run,
     });
 
-    expect(result.configHome).toBe("/tmp/grok-custom");
+    // Resolved as a path of this OS (`C:\tmp\grok-custom` on Windows).
+    expect(result.configHome).toBe(path.resolve("/tmp/grok-custom"));
   });
 
   it("folds doctor output in when asked", async () => {

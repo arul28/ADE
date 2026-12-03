@@ -183,6 +183,10 @@ export const MOBILE_SYNC_OPTIONAL_REMOTE_COMMAND_ACTIONS = [
   // Account switch from the chat's account row. Optional so older phones keep
   // their connection and simply have no switcher.
   "chat.switchAccount",
+  // The Brain page's fallback chain editor. Optional: an older brain leaves
+  // that section unavailable instead of putting the phone in limited mode.
+  "chat.getFallbackChain",
+  "chat.setFallbackChain",
   // GitHub Stacked PRs are in public preview. Mobile clients can expose these
   // actions as they adopt stack management without limiting older builds.
   "prs.listGithubStacks",
@@ -257,6 +261,13 @@ export const MOBILE_SYNC_OPTIONAL_REMOTE_COMMAND_ACTIONS = [
   "cloud.previewKeptLaneRestore",
   "cloud.restoreKeptLane",
   "cloud.getKeptLaneRestore",
+  // The phone's lane sharing (share sheet, Settings › Sharing), on the lane's
+  // own machine. Optional: an older brain omits them and the phone hides Share.
+  "laneShare.list",
+  "laneShare.create",
+  "laneShare.updateRights",
+  "laneShare.revoke",
+  "laneShare.resendInvite",
   // The account's sign-ins (Settings › Providers and the ADE Cloud page on the
   // phone and the web app); optional so an older brain simply omits them.
   "providerLogins.status",

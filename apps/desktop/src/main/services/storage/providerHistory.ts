@@ -11,6 +11,7 @@ import {
   openCodeDataDirs,
 } from "../shared/providerConfigHomes";
 import { isEnoentError } from "../shared/utils";
+import { antigravityCliDir } from "../ai/antigravityAuth";
 import { machineProviderUsageHomes } from "../usage/providerUsageHomes";
 
 /**
@@ -97,6 +98,14 @@ function providerHistorySources(): ProviderHistorySource[] {
     { provider: "copilot", label: "Copilot", paths: [path.join(copilotConfigHome(), "session-state")], note: "Managed by Copilot." },
     { provider: "pi", label: "Pi", paths: [path.join(home, ".pi", "agent", "sessions")], note: "Managed by Pi." },
     { provider: "grok", label: "Grok", paths: [grokSessionsDir()], note: "Managed by Grok." },
+    {
+      provider: "antigravity",
+      label: "Antigravity",
+      // One SQLite file per conversation, the backups `agy conversations
+      // compact` keeps (1.5.20), and each conversation's artifacts folder.
+      paths: ["conversations", "conversations_precompact", "brain"].map((dir) => path.join(antigravityCliDir(), dir)),
+      note: "Managed by Antigravity: agy conversations clean deletes old ones, and agy conversations compact shrinks idle ones.",
+    },
   ];
 }
 

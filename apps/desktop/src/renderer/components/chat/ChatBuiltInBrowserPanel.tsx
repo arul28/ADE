@@ -428,6 +428,13 @@ export function ChatBuiltInBrowserPanel({
   // no pin route identically (the browser is always this window's), so
   // substituting the tab's own remote binding only adds URL localization.
   const browserRuntimePin = runtimePin ?? remotePin;
+  /**
+   * A recording is saved on this computer (the browser is always this
+   * window's), so it can be attached by path only to a chat that runs here:
+   * not one on another machine, and not a personal or shared chat, whose
+   * adapter is bound to a machine this pane does not know.
+   */
+  const recordingAttachable = !remotePin && !boundPane;
   const runtimePinRef = useRef<OpenProjectBinding | null>(browserRuntimePin);
   runtimePinRef.current = browserRuntimePin;
   const browserSurfaceRef = useRef<HTMLDivElement | null>(null);
@@ -2208,6 +2215,9 @@ export function ChatBuiltInBrowserPanel({
         actions: [{
           label: "Reveal",
           onClick: () => {
+            // No pin on purpose: the HAR is written by this window's browser,
+            // on this computer, whatever machine the chat runs on. A remote
+            // pin would refuse the reveal (`assertPinIsThisComputer`).
             void window.ade.app.revealPath(result.filePath).catch(() => {});
           },
         }],
@@ -2231,15 +2241,30 @@ export function ChatBuiltInBrowserPanel({
           ? `Added to proof · ${result.relativePath ?? result.path}`
           : (result.relativePath ?? result.path),
         tone: "success",
-        actions: [{
-          label: "Reveal",
-          onClick: () => {
-            void window.ade.app.revealPath(result.path).catch(() => {});
+        actions: [
+          // The clip is on this computer, so it attaches by its path only to
+          // a chat that runs here; a chat on another machine could not read it.
+          ...(onAddAttachment && recordingAttachable
+            ? [{
+                label: "Attach to chat",
+                onClick: () => {
+                  onAddAttachment({ path: result.path, type: inferAttachmentType(result.path, result.mimeType), mimeType: result.mimeType });
+                },
+              }]
+            : []),
+          {
+            label: "Reveal",
+            onClick: () => {
+              // No pin on purpose: the recording is written by this window's
+              // browser, on this computer, whatever machine the chat runs on.
+              // A remote pin would refuse the reveal (`assertPinIsThisComputer`).
+              void window.ade.app.revealPath(result.path).catch(() => {});
+            },
           },
-        }],
+        ],
       });
     });
-  }, [applyStatus, runBusy, withBrowserScope]);
+  }, [applyStatus, onAddAttachment, recordingAttachable, runBusy, withBrowserScope]);
 
   const handleStartRecording = useCallback(() => {
     void runBusy("recording", async () => {

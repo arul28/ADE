@@ -48,7 +48,7 @@ cloud computer), `git/` ([Shared git engine](#shared-git-engine)),
 `prs/pullRequestRowCleanup.ts`, `config/laneOverlayMatcher.ts`,
 `shared/removeTreeOffProcess.ts`. Shared: `apps/desktop/src/shared/laneStart.ts`,
 `laneBranchName.ts`, `laneBaseResolution.ts`, `laneDisplayName.ts`,
-`laneNameFallback.ts`, `laneEmoji.ts`, `uuid.ts` (`requireNormalizedUuid`),
+`laneNameFallback.ts`, `laneEmoji.ts`, `laneCreator.ts` ([Who made a lane](#who-made-a-lane)), `uuid.ts` (`requireNormalizedUuid`),
 `types/lanes.ts`.
 
 Renderer (`apps/desktop/src/renderer/`):
@@ -281,6 +281,24 @@ text, paths or names. `tombstoneMode` is `deleted`, `absorbed` (dedupe) or
 another active lane uses. One emoji per lane in the `lanes.icon` column
 (validated as one grapheme); `daex lanes appearance <lane> --emoji 🐛`. Manual
 creation may suggest one via Jev.
+
+## Who made a lane
+
+Each lane records who made it (`LaneSummary.createdBy`, a `LaneCreator` in the
+`lanes.created_by_json` column): `person`, `agent` (with its chat, provider and
+title), `automation` (with the rule's name) or `cli` (`daex` with no chat). The
+lane overview shows it after "created …" (`LaneCreatorMark` in
+`overview/LaneIdentity.tsx`), and `daex lanes show --text` prints it as "made by".
+
+- **The runtime decides, never the caller.** The RPC server replaces any
+  `createdBy` in the args with `callerLaneCreator`: a caller bound to a chat is
+  that agent, the bare `daex` command is `cli`, the person's own clients
+  (desktop, phone over sync) are `person`. Automations stamp their rule.
+- `shared/laneCreator.ts` (`normalizeLaneCreator`, `parseLaneCreatorJson`)
+  reads it from any untrusted source: a stored row, a caller's args, a peer's
+  lane list. An unknown kind reads as no record.
+- No record (a lane adopted from an outside worktree, one made before
+  creators were kept, one listed by an older host) shows nothing.
 
 ## Auto-created lane names
 

@@ -49,6 +49,18 @@ export function createIssueEntryCache<T>(options: { maxEntries: number; staleMs:
   const peek = (key: string): T | null => entries.get(key)?.issue ?? null;
 
   /**
+   * Whether a hover prefetch should read `key`: nothing is held, or only a
+   * list row (`fetchedAt: 0`). Never while a read is in flight, and never after
+   * a failed read (a rate limit or an outage is not retried by a pointer).
+   */
+  const needsPrefetch = (key: string): boolean => {
+    const current = entries.get(key);
+    if (!current) return true;
+    if (current.promise || current.error || current.editing) return false;
+    return current.fetchedAt === 0;
+  };
+
+  /**
    * Read through `fetch` unless a fresh copy is held or a read is in flight.
    * A failed re-read keeps the last copy and records the error beside it.
    */
@@ -121,5 +133,5 @@ export function createIssueEntryCache<T>(options: { maxEntries: number; staleMs:
     }
   };
 
-  return { entries, empty, write, read, peek, load, edit };
+  return { entries, empty, write, read, peek, needsPrefetch, load, edit };
 }

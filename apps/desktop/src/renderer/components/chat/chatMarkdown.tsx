@@ -1,10 +1,12 @@
 import { type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import { HighlightedCode } from "./CodeHighlighter";
+import { MarkdownTableFrame } from "./MarkdownTable";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { remarkBareLinkSuffix } from "./remarkBareLinkSuffix";
+import { keepWindowsPathBackslashes } from "./chatMath";
 import { openLinkFromUi } from "../../lib/openExternal";
 import { useChatRuntimeScope } from "./ChatRuntimeScope";
 import { useChatLinkContextMenu } from "./useChatLinkContextMenu";
@@ -306,24 +308,25 @@ export function buildChatMarkdownComponents(tone: Tone = "sky", overrides: Overr
     em: ({ children }) => <em className="italic">{children}</em>,
     a: ({ children, href }) => <ChatMarkdownAnchor href={href} className={accent.link}>{children}</ChatMarkdownAnchor>,
     table: ({ children }) => (
-      <div className="mb-3 max-w-full overflow-x-auto last:mb-0">
+      <MarkdownTableFrame className="mb-3 max-w-full last:mb-0" scrollClassName="max-w-full overflow-x-auto">
         <table className={`w-full min-w-0 border-collapse text-start ${RTL_TABLE_FOLLOWS_FIRST_CELL_CLASS}`}>{children}</table>
-      </div>
+      </MarkdownTableFrame>
     ),
-    th: ({ children }) => (
+    // A GFM column alignment arrives as `style.textAlign`; the copy toolbar reads it too.
+    th: ({ children, style }) => (
       <th
         dir="auto"
         className="break-words px-2 py-1 font-semibold"
-        style={{ border: "1px solid var(--chat-table-border)" }}
+        style={{ ...style, border: "1px solid var(--chat-table-border)" }}
       >
         {children}
       </th>
     ),
-    td: ({ children }) => (
+    td: ({ children, style }) => (
       <td
         dir="auto"
         className="break-words px-2 py-1 align-top"
-        style={{ border: "1px solid var(--chat-table-border)" }}
+        style={{ ...style, border: "1px solid var(--chat-table-border)" }}
       >
         {children}
       </td>
@@ -348,7 +351,7 @@ export function ChatMarkdown({ children, tone = "sky", componentOverrides }: Cha
       urlTransform={chatMarkdownUrlTransform}
       components={buildChatMarkdownComponents(tone, componentOverrides)}
     >
-      {children}
+      {keepWindowsPathBackslashes(children)}
     </ReactMarkdown>
   );
 }

@@ -175,9 +175,11 @@ shake, rotate). `status` and `daex apple --help` list what yours can. A command
 that needs one starts a phone that has it; to pick ahead, `daex apple start
 --needs perf,shake`. A running phone never changes: if it lacks what you need,
 the refusal says to `daex apple stop` and run the command again. Never change
-`daex cloud phone-provider`: it is the account's, for every phone on every
+`daex cloud phone-provider <pick>`: it is the account's, for every phone on every
 machine, and a project with Metal shaders moves to a phone that builds it by
-itself. `daex apple perf` reads the launched app's CPU, memory and frame rate
+itself. A bare `daex cloud phone-provider` only reads it. `daex apple build`
+checks a compile with no phone only where `status` says a new phone "builds
+before the phone starts"; elsewhere it refuses at once and exits 1. `daex apple perf` reads the launched app's CPU, memory and frame rate
 for about 5 seconds; `control shake` and `control orientation
 landscape|portrait` where the phone has them.
 

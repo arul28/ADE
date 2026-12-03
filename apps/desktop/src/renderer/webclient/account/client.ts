@@ -367,8 +367,9 @@ function parseTokenPayload(value: unknown, priorRefreshToken: string | null): To
 }
 
 /**
- * What the screen shows of the account's machines, sleep included (an asleep
- * cloud computer is not connected in the background). `lastSeenAt` moves on
+ * What the screen shows of the account's machines, sleep and an update
+ * install included (an asleep cloud computer is not connected in the
+ * background; an installing one reads "Updating"). `lastSeenAt` moves on
  * every read and is left out.
  */
 function machinesSignature(machines: readonly AdeAccountMachine[]): string {
@@ -379,6 +380,10 @@ function machinesSignature(machines: readonly AdeAccountMachine[]): string {
       machine.online ? 1 : 0,
       machine.sleepState ?? "",
       machine.sleepStateAt ?? "",
+      // "Updating <machine>…" shows the moment an install is announced or ends.
+      machine.updateState ?? "",
+      machine.updateTargetVersion ?? "",
+      machine.updateStateAt ?? "",
       machine.customName ?? "",
       machine.name ?? "",
     ].join("\u0000"))

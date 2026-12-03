@@ -1285,6 +1285,111 @@ describe("ElectronSafeStorageCredentialStore", () => {
 
     expect(() => failingStore.getSync("github.token.v1")).toThrow("safeStorage decrypt failed");
   });
+
+  it("sets an undecryptable store aside once and lets a write start a fresh one after key loss", async () => {
+    // Windows and Linux can lose the safeStorage key (a reset profile or
+    // keyring). Every write used to read the old file first and throw, so no
+    // sign-in could ever be saved again on that machine.
+    const safePath = path.join(tempDir, "credentials.safe.enc");
+    new ElectronSafeStorageCredentialStore({ secretsDir: tempDir, safeStorage }).setSync("linear.token.v1", "lin_old");
+    const original = fs.readFileSync(safePath);
+    const newKey = {
+      isEncryptionAvailable: () => true,
+      encryptString: (value: string) => Buffer.from(`new:${value}`, "utf8"),
+      decryptString: (value: Buffer) => {
+        const raw = value.toString("utf8");
+        if (!raw.startsWith("new:")) throw new Error("key lost");
+        return raw.slice("new:".length);
+      },
+    };
+    const quarantined = () => fs.readdirSync(tempDir).filter((name) => name.startsWith("credentials.safe.enc.quarantined-"));
+    const store = new ElectronSafeStorageCredentialStore({ secretsDir: tempDir, safeStorage: newKey });
+
+    // A plain read still fails, says why, and touches nothing.
+    expect(() => store.getSync("linear.token.v1")).toThrow("key lost");
+    expect(store.getLastReadState()).toBe("unreadable");
+    expect(store.getLastReadFailureReason()).toBe("decrypt_failure");
+    expect(quarantined()).toEqual([]);
+
+    // A write that writes nothing sets the file aside but keeps it in place,
+    // and the UI still hears "could not be read", not "not connected".
+    store.deleteSync("github.token.v1");
+    store.deleteSync("github.token.v1");
+    expect(store.getLastReadState()).toBe("unreadable");
+    expect(store.getLastReadFailureReason()).toBe("decrypt_failure");
+    expect(fs.readFileSync(safePath).equals(original)).toBe(true);
+    expect(quarantined()).toHaveLength(1);
+    expect(readCredentialStoreQuarantine(safePath)).toMatchObject({
+      reason: "decrypt_failure",
+      recoverable: false,
+      file: quarantined()[0],
+    });
+
+    await store.set("linear.token.v1", "lin_new");
+    expect(store.getLastReadState()).toBe("available");
+    store.setSync("github.token.v1", "ghp_new");
+
+    const reopened = new ElectronSafeStorageCredentialStore({ secretsDir: tempDir, safeStorage: newKey });
+    expect(reopened.getSync("linear.token.v1")).toBe("lin_new");
+    expect(reopened.getSync("github.token.v1")).toBe("ghp_new");
+    expect(reopened.getLastReadState()).toBe("available");
+    // Exactly one copy, still the original bytes, after every later write.
+    expect(quarantined()).toHaveLength(1);
+    expect(fs.readFileSync(path.join(tempDir, quarantined()[0]!)).equals(original)).toBe(true);
+  });
+
+  it("leaves the store untouched when it cannot be set aside", () => {
+    const safePath = path.join(tempDir, "credentials.safe.enc");
+    new ElectronSafeStorageCredentialStore({ secretsDir: tempDir, safeStorage }).setSync("linear.token.v1", "lin_old");
+    const original = fs.readFileSync(safePath);
+    const copy = vi.spyOn(fs, "copyFileSync").mockImplementation(() => {
+      throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+    });
+    try {
+      const store = new ElectronSafeStorageCredentialStore({
+        secretsDir: tempDir,
+        safeStorage: { ...safeStorage, decryptString: () => { throw new Error("key lost"); } },
+      });
+      expect(() => store.setSync("github.token.v1", "ghp_new")).toThrow(/could not set aside/);
+    } finally {
+      copy.mockRestore();
+    }
+    expect(fs.readFileSync(safePath).equals(original)).toBe(true);
+  });
+
+  it.each([
+    {
+      // A locked keyring is not a lost key: once it unlocks, the store opens.
+      name: "safeStorage is unavailable",
+      options: (base: typeof safeStorage) => ({ safeStorage: { ...base, isEncryptionAvailable: () => false } }),
+      error: /unavailable/,
+    },
+    {
+      // A dev or custom-userData build has its own key and must never replace
+      // the installed app's store.
+      name: "key-loss recovery is off",
+      options: (base: typeof safeStorage) => ({
+        safeStorage: { ...base, decryptString: () => { throw new Error("key lost"); } },
+        allowKeyLossRecovery: false,
+      }),
+      error: /key lost/,
+    },
+  ])("neither sets aside nor overwrites the store when $name", async ({ options, error }) => {
+    const safePath = path.join(tempDir, "credentials.safe.enc");
+    new ElectronSafeStorageCredentialStore({ secretsDir: tempDir, safeStorage }).setSync("linear.token.v1", "lin_old");
+    const original = fs.readFileSync(safePath);
+    const blocked = new ElectronSafeStorageCredentialStore({ secretsDir: tempDir, ...options(safeStorage) });
+
+    expect(() => blocked.setSync("github.token.v1", "ghp_new")).toThrow(error);
+    expect(() => blocked.deleteSync("linear.token.v1")).toThrow(error);
+    await expect(blocked.set("github.token.v1", "ghp_new")).rejects.toThrow(error);
+
+    expect(fs.readFileSync(safePath).equals(original)).toBe(true);
+    expect(readCredentialStoreQuarantine(safePath)).toBeNull();
+    expect(fs.readdirSync(tempDir).some((name) => name.includes(".quarantined-"))).toBe(false);
+    const unlocked = new ElectronSafeStorageCredentialStore({ secretsDir: tempDir, safeStorage });
+    expect(unlocked.getSync("linear.token.v1")).toBe("lin_old");
+  });
 });
 
 describe("KeytarCredentialStore", () => {

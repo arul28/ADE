@@ -33,6 +33,10 @@ import { resolveMachineAdeLayout, resolveReachableMachineDesktopBridgeSocketPath
 import { lastFailurePathForMachine } from "../../../desktop/src/main/services/runtime/lastFailureStore";
 import { clearBrainStopIntent, noteBrainStopIntent } from "../../../desktop/src/main/services/runtime/liveTurnProjects";
 import { BRAND } from "../../../desktop/src/shared/brand";
+import {
+  announceUpdateTransitionToLocalBrain,
+  type UpdateTransitionAnnouncement,
+} from "../services/runtime/localBrainUpdateAnnouncement";
 import { stripCliNamePrefix } from "../../../desktop/src/shared/cliCommandNames";
 
 type BrainUpdateExecFile = (
@@ -47,6 +51,8 @@ const DEFAULT_RELEASE_REPO = DEFAULT_ADE_RELEASE_REPO;
 const CHECKSUMS_ASSET = RELEASE_CHECKSUMS_ASSET;
 const UPDATE_STATUS_FILE = "update-status.json";
 const UPDATE_USER_AGENT = `${BRAND.NAME} brain updater`;
+/** How long an install waits for the brain to tell everyone it is updating. */
+const UPDATE_ANNOUNCE_BUDGET_MS = 1_500;
 
 export class BrainUpdateUsageError extends Error {}
 
@@ -113,6 +119,14 @@ export type BrainUpdateDeps = {
   applicationsDirs?: readonly string[];
   /** Reads the Beta feed's `beta.json` (null for a 404). Injected in tests. */
   fetchBetaManifest?: () => Promise<unknown | null>;
+  /**
+   * Tells the local brain an install is about to stop it, or that one was
+   * called off (`announceUpdateTransitionToLocalBrain`). Injected in tests.
+   */
+  announceUpdateTransition?: (
+    socketPath: string,
+    announcement: UpdateTransitionAnnouncement,
+  ) => Promise<unknown>;
 };
 
 /**
@@ -715,6 +729,26 @@ async function applyStagedBrainUpdate(
   const noteAcceptedUpdateStop = () => noteBrainStopIntent("accepted_update", updatedBrainIntentTarget);
   /** The stop did not happen: a later plain restart must not start the cap again. */
   const clearAcceptedUpdateStop = () => clearBrainStopIntent(updatedBrainIntentTarget);
+  /**
+   * Every device and the account directory hear "updating" from the brain
+   * before it stops, instead of a plain disconnect. Bounded and best effort:
+   * with no brain listening (a standalone or offline update) it just returns.
+   */
+  const announceUpdateTransition = deps.announceUpdateTransition ?? announceUpdateTransitionToLocalBrain;
+  const announceInstall = async (): Promise<void> => {
+    await announceUpdateTransition(updatedBrainIntentTarget.socketPath, {
+      kind: "installing",
+      targetVersion: manifest.version,
+      budgetMs: UPDATE_ANNOUNCE_BUDGET_MS,
+    }).catch(() => undefined);
+  };
+  /** The stop did not happen: the brain is still here, so it is not updating. */
+  const announceInstallCalledOff = async (): Promise<void> => {
+    await announceUpdateTransition(updatedBrainIntentTarget.socketPath, {
+      kind: "cleared",
+      budgetMs: UPDATE_ANNOUNCE_BUDGET_MS,
+    }).catch(() => undefined);
+  };
   const restartRolledBackWindowsService = (): string | null => {
     if (!windowsServiceStopped || !windowsServiceWasInstalled || platform !== "win32") return null;
     const rollbackRestart = requestBrainServiceRestart(
@@ -771,10 +805,14 @@ async function applyStagedBrainUpdate(
             targetVersion,
           });
         },
-        stopService: () => {
+        stopService: async () => {
+          await announceInstall();
           noteAcceptedUpdateStop();
           const stop = requestBrainServiceStop(stagedServiceCommand, deps.runCommand ?? runCommand);
-          if (stop.status !== 0) clearAcceptedUpdateStop();
+          if (stop.status !== 0) {
+            clearAcceptedUpdateStop();
+            await announceInstallCalledOff();
+          }
           return { ok: stop.status === 0, message: stop.stderr || stop.stdout || `exit ${stop.status}` };
         },
         writeStatus,
@@ -798,10 +836,14 @@ async function applyStagedBrainUpdate(
         stagingDir,
         env: baseEnv,
         downloadFile: deps.downloadFile ?? defaultDownloadFile,
-        stopService: () => {
+        stopService: async () => {
+          await announceInstall();
           noteAcceptedUpdateStop();
           const stop = requestBrainServiceStop(stagedServiceCommand, deps.runCommand ?? runCommand);
-          if (stop.status !== 0) clearAcceptedUpdateStop();
+          if (stop.status !== 0) {
+            clearAcceptedUpdateStop();
+            await announceInstallCalledOff();
+          }
           return { ok: stop.status === 0, message: stop.stderr || stop.stdout || `exit ${stop.status}` };
         },
         writeStatus,
@@ -822,10 +864,12 @@ async function applyStagedBrainUpdate(
         );
       }
       windowsServiceWasInstalled = statusResult.installed;
+      await announceInstall();
       noteAcceptedUpdateStop();
       const stopResult = requestBrainServiceStop(stagedServiceCommand, deps.runCommand ?? runCommand);
       if (stopResult.status !== 0) {
         clearAcceptedUpdateStop();
+        await announceInstallCalledOff();
         throw new Error(
           stopResult.stderr || stopResult.stdout || `${BRAND.NAME} brain service could not be stopped before replacing the Windows runtime.`,
         );
@@ -941,6 +985,7 @@ async function applyStagedBrainUpdate(
 
     await writeStatus("restarting", `Restarting ${BRAND.NAME} brain service with the updated runtime.`);
     const env = serviceEnv();
+    await announceInstall();
     noteAcceptedUpdateStop();
     const restart = requestBrainServiceRestart(
       {
@@ -952,6 +997,9 @@ async function applyStagedBrainUpdate(
     );
     if (restart.status !== 0) {
       clearAcceptedUpdateStop();
+      // Whichever brain answers now (the old one, or the rolled-back service
+      // below) is not updating.
+      await announceInstallCalledOff();
       const message = serviceCommandFailure(restart, `${BRAND.NAME} brain service restart failed.`);
       let rollbackMessage = "Update was rolled back.";
       try {

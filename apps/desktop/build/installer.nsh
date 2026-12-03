@@ -1,3 +1,32 @@
+; Every PowerShell step runs the native powershell.exe and is bounded.
+;
+; NSIS installers are 32-bit, so on 64-bit Windows $SYSDIR is SysWOW64 and its
+; powershell.exe is the 32-bit one; on Windows on ARM that is x86 emulation,
+; which has been seen spinning at full CPU inside Get-CimInstance for hours
+; (T3 Code, pingdotgg/t3code#45719). With no timeout the installer then never
+; finishes, keeps its single-instance mutex, and every later update quits DAEX,
+; meets the mutex and exits without installing. A 32-bit process reaches the
+; native System32 through Sysnative; 32-bit Windows has no Sysnative and keeps
+; $SYSDIR. Each macro that starts PowerShell inserts adeResolvePowerShell
+; first, inline, so the installer and the uninstaller (built separately) both
+; resolve it. nsExec kills the child at /TIMEOUT and pushes "timeout", which
+; each step below handles the way it handles a failure.
+Var adePowerShell
+!macro adeResolvePowerShell
+  StrCpy $adePowerShell "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
+  ${If} ${FileExists} "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+    StrCpy $adePowerShell "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+  ${EndIf}
+!macroend
+; The app-running check and the release-window step bound themselves at about
+; 15s; setup and cleanup can wait on a brain service install or handover (up to
+; about 2.5 minutes of their own waits).
+!define ADE_PS_CHECK_TIMEOUT_MS 30000
+!define ADE_PS_SHORTCUT_TIMEOUT_MS 15000
+!define ADE_PS_FIREWALL_TIMEOUT_MS 60000
+!define ADE_PS_SETUP_TIMEOUT_MS 300000
+!define ADE_PS_HOLDERS_TIMEOUT_MS 60000
+
 ; nsExec::ExecToLog, not ExecToStack, on every PowerShell step below.
 ;
 ; ExecToStack buffers the child's entire output and hands it back only after the
@@ -25,6 +54,8 @@
 ; the environment, so a path holding a quote stays data and an uninstaller
 ; running in place never stops itself. If PowerShell cannot start at all, the
 ; check steps aside the way the default does without PowerShell.
+; A pass that times out is read like one where PowerShell cannot start: the
+; probe goes on to the stop pass, and the stop pass steps aside.
 ; ADE_CHECK_MODE picks the pass: "probe" only reports (exit 1 = running),
 ; "stop" stops them (exit 0 = gone, 2 = still running 10s after forcing began).
 ; A process query that fails is retried, never read as "nothing running"; one
@@ -34,8 +65,9 @@
 ; update gets 4s: electron-updater starts the installer and then quits ADE, and
 ; ADE's quit is what ends its agent and terminal children (they live outside
 ; $INSTDIR, so nothing here would). The default check waited about as long.
-!define ADE_CHECK_APP_RUNNING_COMMAND `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$d=($$env:ADE_CHECK_INSTDIR.TrimEnd([char]92)+[char]92).ToLowerInvariant();$$s=[int]$$env:ADE_CHECK_SELF_PID;$$g=(Get-Date).AddSeconds([int]$$env:ADE_CHECK_GRACE_SECONDS);$$e=$$g.AddSeconds(10);while(1){try{$$p=@(Get-CimInstance Win32_Process -Filter 'ExecutablePath IS NOT NULL' -ErrorAction Stop|?{$$_.ProcessId -ne $$s -and $$_.ExecutablePath.ToLowerInvariant().StartsWith($$d)})}catch{if((Get-Date) -gt $$e){exit 2};sleep -m 200;continue};if(!$$p.Count){exit 0};if($$env:ADE_CHECK_MODE -eq 'probe'){exit 1};if((Get-Date) -lt $$g){sleep -m 200;continue};$$p|%{Stop-Process -Id $$_.ProcessId -Force -EA 0};if((Get-Date) -gt $$e){exit 2};sleep -m 200}"`
+!define ADE_CHECK_APP_RUNNING_COMMAND `"$adePowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$d=($$env:ADE_CHECK_INSTDIR.TrimEnd([char]92)+[char]92).ToLowerInvariant();$$s=[int]$$env:ADE_CHECK_SELF_PID;$$g=(Get-Date).AddSeconds([int]$$env:ADE_CHECK_GRACE_SECONDS);$$e=$$g.AddSeconds(10);while(1){try{$$p=@(Get-CimInstance Win32_Process -Filter 'ExecutablePath IS NOT NULL' -ErrorAction Stop|?{$$_.ProcessId -ne $$s -and $$_.ExecutablePath.ToLowerInvariant().StartsWith($$d)})}catch{if((Get-Date) -gt $$e){exit 2};sleep -m 200;continue};if(!$$p.Count){exit 0};if($$env:ADE_CHECK_MODE -eq 'probe'){exit 1};if((Get-Date) -lt $$g){sleep -m 200;continue};$$p|%{Stop-Process -Id $$_.ProcessId -Force -EA 0};if((Get-Date) -gt $$e){exit 2};sleep -m 200}"`
 !macro customCheckAppRunning
+  !insertmacro adeResolvePowerShell
   System::Call 'kernel32::GetCurrentProcessId()i.r9'
   System::Call 'kernel32::SetEnvironmentVariable(t "ADE_CHECK_INSTDIR", t "$INSTDIR")i'
   System::Call 'kernel32::SetEnvironmentVariable(t "ADE_CHECK_SELF_PID", t "$9")i'
@@ -46,7 +78,7 @@
   ${EndIf}
   ${IfNot} ${isUpdated}
     System::Call 'kernel32::SetEnvironmentVariable(t "ADE_CHECK_MODE", t "probe")i'
-    nsExec::Exec `${ADE_CHECK_APP_RUNNING_COMMAND}`
+    nsExec::Exec /TIMEOUT=${ADE_PS_CHECK_TIMEOUT_MS} `${ADE_CHECK_APP_RUNNING_COMMAND}`
     Pop $R0
     ${If} $R0 == 1
       MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "$(appRunning)" /SD IDOK IDOK +2
@@ -56,10 +88,11 @@
   System::Call 'kernel32::SetEnvironmentVariable(t "ADE_CHECK_MODE", t "stop")i'
   DetailPrint "$(appClosing)"
   ${Do}
-    nsExec::Exec `${ADE_CHECK_APP_RUNNING_COMMAND}`
+    nsExec::Exec /TIMEOUT=${ADE_PS_CHECK_TIMEOUT_MS} `${ADE_CHECK_APP_RUNNING_COMMAND}`
     Pop $R0
     ${If} $R0 == 0
     ${OrIf} $R0 == "error"
+    ${OrIf} $R0 == "timeout"
       ${Break}
     ${EndIf}
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY +2
@@ -100,7 +133,7 @@
 ; ADE again during the install: that launch left launch-requested.json beside
 ; the window (deferToRunningWindowsInstall), and then the window is closed and
 ; ADE reopened.
-!define ADE_RELEASE_UPDATE_WINDOW `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$r=0;foreach($$d in @(Get-ChildItem -Directory -LiteralPath (Join-Path $$env:LOCALAPPDATA ADE) -Filter update-progress-* -EA 0)){try{$$f=$$d.FullName+[char]92;$$b=[IO.File]::ReadAllText($$f+'progress.json')|ConvertFrom-Json;$$a=[IO.File]::ReadAllText($$f+'progress-args.json')|ConvertFrom-Json;if([IO.Path]::GetFullPath($$a.appExe) -ne [IO.Path]::GetFullPath($$env:ADE_RELEASE_APP_EXE)){continue};$$p=Get-Process -Id ([int]$$b.pid) -EA 0;if(!$$p -or $$p.ProcessName -ne 'powershell' -or ([DateTimeOffset]::UtcNow-[DateTimeOffset]$$b.updatedAt).TotalSeconds -gt 30){continue};if($$a.quitInstall -and !(Test-Path -LiteralPath ($$f+'launch-requested.json'))){$$r=1;continue};[IO.File]::WriteAllText($$f+'progress.json.cancel',[string]$$a.runId);if(!$$p.WaitForExit(5000)){Stop-Process -Id $$p.Id -Force -EA 0}}catch{continue}};exit $$r"`
+!define ADE_RELEASE_UPDATE_WINDOW `"$adePowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$r=0;foreach($$d in @(Get-ChildItem -Directory -LiteralPath (Join-Path $$env:LOCALAPPDATA ADE) -Filter update-progress-* -EA 0)){try{$$f=$$d.FullName+[char]92;$$b=[IO.File]::ReadAllText($$f+'progress.json')|ConvertFrom-Json;$$a=[IO.File]::ReadAllText($$f+'progress-args.json')|ConvertFrom-Json;if([IO.Path]::GetFullPath($$a.appExe) -ne [IO.Path]::GetFullPath($$env:ADE_RELEASE_APP_EXE)){continue};$$p=Get-Process -Id ([int]$$b.pid) -EA 0;if(!$$p -or $$p.ProcessName -ne 'powershell' -or ([DateTimeOffset]::UtcNow-[DateTimeOffset]$$b.updatedAt).TotalSeconds -gt 30){continue};if($$a.quitInstall -and !(Test-Path -LiteralPath ($$f+'launch-requested.json'))){$$r=1;continue};[IO.File]::WriteAllText($$f+'progress.json.cancel',[string]$$a.runId);if(!$$p.WaitForExit(5000)){Stop-Process -Id $$p.Id -Force -EA 0}}catch{continue}};exit $$r"`
 !macro adeHandleUninstallResult
   ${If} ${Errors}
     DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`
@@ -120,14 +153,16 @@
     InitPluginsDir
     File "/oname=$PLUGINSDIR\ade-update-holders.ps1" "${BUILD_RESOURCES_DIR}\ade-update-holders.ps1"
     DetailPrint "Looking for what kept the old DAEX files in use..."
+    !insertmacro adeResolvePowerShell
     ; Bounded: nothing may hold a silent update that nobody is watching.
-    nsExec::Exec /TIMEOUT=60000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\ade-update-holders.ps1" -InstallDir "$INSTDIR" -PackageChannel "$1" -TargetVersion "${VERSION}"'
+    nsExec::Exec /TIMEOUT=${ADE_PS_HOLDERS_TIMEOUT_MS} '"$adePowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\ade-update-holders.ps1" -InstallDir "$INSTDIR" -PackageChannel "$1" -TargetVersion "${VERSION}"'
     Pop $1
     MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0" /SD IDOK
     ${If} ${isUpdated}
     ${AndIf} ${Silent}
       System::Call 'kernel32::SetEnvironmentVariable(t "ADE_RELEASE_APP_EXE", t "$INSTDIR\${APP_EXECUTABLE_FILENAME}")i'
-      nsExec::Exec `${ADE_RELEASE_UPDATE_WINDOW}`
+      ; A timeout reads as "not left closed": DAEX reopens, as on any failure.
+      nsExec::Exec /TIMEOUT=${ADE_PS_CHECK_TIMEOUT_MS} `${ADE_RELEASE_UPDATE_WINDOW}`
       Pop $0
       ${If} $0 == 1
         DetailPrint "The update ran on quit: leaving DAEX closed."
@@ -164,14 +199,15 @@
 ; fails when a shortcut with the new name already exists, which would leave
 ; both in the Start menu. Then the old one goes, but only when it opens this
 ; install's exe. Exit 0 = it does. Runs only in that rare case.
-!define ADE_OLD_SHORTCUT_OPENS_APP `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "try{$$t=(New-Object -ComObject WScript.Shell).CreateShortcut($$env:ADE_OLD_SHORTCUT).TargetPath;if($$t -and [IO.Path]::GetFullPath($$t) -eq [IO.Path]::GetFullPath($$env:ADE_SHORTCUT_APP_EXE)){exit 0}}catch{};exit 1"`
+!define ADE_OLD_SHORTCUT_OPENS_APP `"$adePowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "try{$$t=(New-Object -ComObject WScript.Shell).CreateShortcut($$env:ADE_OLD_SHORTCUT).TargetPath;if($$t -and [IO.Path]::GetFullPath($$t) -eq [IO.Path]::GetFullPath($$env:ADE_SHORTCUT_APP_EXE)){exit 0}}catch{};exit 1"`
 !macro adeRemoveStaleStartMenuLink
   ${If} $oldStartMenuLink != $newStartMenuLink
   ${AndIf} ${FileExists} "$oldStartMenuLink"
   ${AndIf} ${FileExists} "$newStartMenuLink"
     System::Call 'kernel32::SetEnvironmentVariable(t "ADE_OLD_SHORTCUT", t "$oldStartMenuLink")i'
     System::Call 'kernel32::SetEnvironmentVariable(t "ADE_SHORTCUT_APP_EXE", t "$appExe")i'
-    nsExec::Exec `${ADE_OLD_SHORTCUT_OPENS_APP}`
+    !insertmacro adeResolvePowerShell
+    nsExec::Exec /TIMEOUT=${ADE_PS_SHORTCUT_TIMEOUT_MS} `${ADE_OLD_SHORTCUT_OPENS_APP}`
     Pop $0
     ${If} $0 == 0
       Delete "$oldStartMenuLink"
@@ -182,6 +218,7 @@
 
 !macro customInstall
   !insertmacro adeRemoveStaleStartMenuLink
+  !insertmacro adeResolvePowerShell
 
   StrCpy $2 "stable"
   ${If} "${PRODUCT_NAME}" == "ADE Alpha"
@@ -199,7 +236,7 @@
   ${EndIf}
 
   DetailPrint "Step 1 of 2: configuring the DAEX terminal command and starting the background service..."
-  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\ade-cli\windows-install-setup.ps1" -InstallDir "$INSTDIR" -AppExecutableName "${APP_EXECUTABLE_FILENAME}" -PackageChannel "$2" $3'
+  nsExec::ExecToLog /TIMEOUT=${ADE_PS_SETUP_TIMEOUT_MS} '"$adePowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\ade-cli\windows-install-setup.ps1" -InstallDir "$INSTDIR" -AppExecutableName "${APP_EXECUTABLE_FILENAME}" -PackageChannel "$2" $3'
   Pop $0
   ${If} $0 != 0
     DetailPrint "Step 1 of 2 failed with exit code $0."
@@ -226,7 +263,7 @@
   ; making one. Never fatal: a missing firewall rule costs one Windows prompt,
   ; it does not break the install.
   DetailPrint "Step 2 of 2: pre-authorizing DAEX local network sync in Windows Firewall..."
-  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\ade-cli\windows-firewall-rules.ps1" -Action install -InstallDir "$INSTDIR" -AppExecutableName "${APP_EXECUTABLE_FILENAME}" -PackageChannel "$2"'
+  nsExec::ExecToLog /TIMEOUT=${ADE_PS_FIREWALL_TIMEOUT_MS} '"$adePowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\ade-cli\windows-firewall-rules.ps1" -Action install -InstallDir "$INSTDIR" -AppExecutableName "${APP_EXECUTABLE_FILENAME}" -PackageChannel "$2"'
   Pop $0
   ${If} $0 != 0
     DetailPrint "DAEX could not pre-authorize local network sync. Windows will ask once when you first use sync on this network."
@@ -235,6 +272,7 @@
 !macroend
 
 !macro customUnInstall
+  !insertmacro adeResolvePowerShell
   StrCpy $2 "stable"
   ${If} "${PRODUCT_NAME}" == "ADE Alpha"
     StrCpy $2 "alpha"
@@ -250,7 +288,7 @@
   ; version, which would put each one straight back.
   ${If} ${isUpdated}
     DetailPrint "Stopping the DAEX background service for the update..."
-    nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\ade-cli\windows-uninstall-cleanup.ps1" -InstallDir "$INSTDIR" -AppExecutableName "${APP_EXECUTABLE_FILENAME}" -PackageChannel "$2" -Updating'
+    nsExec::ExecToLog /TIMEOUT=${ADE_PS_SETUP_TIMEOUT_MS} '"$adePowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\ade-cli\windows-uninstall-cleanup.ps1" -InstallDir "$INSTDIR" -AppExecutableName "${APP_EXECUTABLE_FILENAME}" -PackageChannel "$2" -Updating'
     Pop $0
     ${If} $0 != 0
       DetailPrint "Stopping the background service exited with code $0."
@@ -264,7 +302,7 @@
   ; uninstall never leaves a rule pointing at a deleted executable. Same
   ; elevation caveat as install, and same non-fatal handling.
   DetailPrint "Step 1 of 2: removing the DAEX local network sync firewall rules..."
-  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\ade-cli\windows-firewall-rules.ps1" -Action uninstall -InstallDir "$INSTDIR" -AppExecutableName "${APP_EXECUTABLE_FILENAME}" -PackageChannel "$2"'
+  nsExec::ExecToLog /TIMEOUT=${ADE_PS_FIREWALL_TIMEOUT_MS} '"$adePowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\ade-cli\windows-firewall-rules.ps1" -Action uninstall -InstallDir "$INSTDIR" -AppExecutableName "${APP_EXECUTABLE_FILENAME}" -PackageChannel "$2"'
   Pop $0
   ${If} $0 != 0
     DetailPrint "Firewall rule removal exited with code $0. Continuing the uninstall."
@@ -272,7 +310,7 @@
   DetailPrint "Step 1 of 2 done."
 
   DetailPrint "Step 2 of 2: removing the DAEX background service and terminal command..."
-  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\ade-cli\windows-uninstall-cleanup.ps1" -InstallDir "$INSTDIR" -AppExecutableName "${APP_EXECUTABLE_FILENAME}" -PackageChannel "$2"'
+  nsExec::ExecToLog /TIMEOUT=${ADE_PS_SETUP_TIMEOUT_MS} '"$adePowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\ade-cli\windows-uninstall-cleanup.ps1" -InstallDir "$INSTDIR" -AppExecutableName "${APP_EXECUTABLE_FILENAME}" -PackageChannel "$2"'
   Pop $0
   ${If} $0 != 0
     DetailPrint "Step 2 of 2 failed with exit code $0."

@@ -15,6 +15,7 @@ import {
   type PairingProofBroker,
 } from "./pairingGrants";
 import { boundedDisplayText } from "./displayText";
+import { machineUpdateDisconnectMaskMs } from "../../desktop/src/shared/machineUpdating";
 import { readBoundedBody } from "./sinkUtils";
 import { cloudflareTransientKind, logCloudflareTransient, transientUnavailableResponse } from "./cloudflareTransient";
 import { logDirectoryLifecycle, logDirectoryRefusal } from "./logging";
@@ -63,6 +64,9 @@ type MachineRow = {
   power: string | null;
   sleep_state: string | null;
   sleep_state_at: number | null;
+  update_state: string | null;
+  update_target_version: string | null;
+  update_state_at: number | null;
   channel: string | null;
   ade_home: string | null;
   last_seen_at: number | null;
@@ -79,6 +83,7 @@ type MachineRow = {
  */
 const MACHINE_ROW_COLUMNS = `user_id, machine_key, device_id, name, custom_name, platform, device_type,
            pubkey, reachable_endpoints, power, sleep_state, sleep_state_at,
+           update_state, update_target_version, update_state_at,
            channel, ade_home, last_seen_at, created_at`;
 
 type ReachableEndpoint = {
@@ -114,6 +119,13 @@ type MachinePowerState = {
  */
 type MachineSleepStateValue = "awake" | "asleep";
 
+/**
+ * What the machine said about an update in its last heartbeat. Only
+ * "installing": a download never stops the machine. Clients read it through
+ * `resolveMachineUpdatingState` (apps/desktop/src/shared/machineUpdating.ts).
+ */
+type MachineUpdateStateValue = "installing";
+
 type RegisterInput = {
   machineKey: string;
   deviceId: string;
@@ -140,6 +152,10 @@ type RegisterInput = {
   power: MachinePowerState | null;
   sleepState: MachineSleepStateValue | null;
   sleepStateAt: number | null;
+  /** "installing" only in the beat a brain sends as it stops to install an update. */
+  updateState: MachineUpdateStateValue | null;
+  /** Kept only beside `updateState`. */
+  updateTargetVersion: string | null;
   /** Which ADE install this is. Null from hosts that do not say. */
   channel: MachineInstallChannel | null;
   /** "~/.ade-alpha", or a folder name. Null from hosts that do not say. */
@@ -197,6 +213,11 @@ type MachineRecord = {
   sleepState: MachineSleepStateValue | null;
   /** Epoch ms at which `sleepState` last changed on the machine. */
   sleepStateAt: number | null;
+  /** Null once a heartbeat clears it, sleep follows it, or the platform's limit passes. */
+  updateState: MachineUpdateStateValue | null;
+  updateTargetVersion: string | null;
+  /** Epoch ms, the directory's clock, at which the install was announced. */
+  updateStateAt: number | null;
   channel: MachineInstallChannel | null;
   adeHome: string | null;
   lastSeenAt: number | null;
@@ -412,6 +433,35 @@ function parseSleepStateAt(value: unknown): number | null {
     : null;
 }
 
+const MAX_UPDATE_TARGET_VERSION_CHARS = 64;
+
+function parseUpdateState(value: unknown): MachineUpdateStateValue | null {
+  return value === "installing" ? value : null;
+}
+
+/** The row's update announcement, or nulls once it no longer holds at `now`. */
+function machineUpdateRecord(row: MachineRow, now: number): Pick<MachineRecord, "updateState" | "updateTargetVersion" | "updateStateAt"> {
+  const none = { updateState: null, updateTargetVersion: null, updateStateAt: null };
+  const updateState = parseUpdateState(row.update_state);
+  const at = row.update_state_at;
+  if (!updateState || typeof at !== "number" || !Number.isFinite(at) || at <= 0) return none;
+  // The same platform limit every client reads (`shared/machineUpdating.ts`).
+  if (now - at >= machineUpdateDisconnectMaskMs(row.platform)) return none;
+  // Sleep announced after the install: the machine went to sleep instead.
+  if (
+    row.sleep_state === "asleep"
+    && typeof row.sleep_state_at === "number"
+    && row.sleep_state_at > at
+  ) {
+    return none;
+  }
+  return {
+    updateState,
+    updateTargetVersion: boundedDisplayText(row.update_target_version, MAX_UPDATE_TARGET_VERSION_CHARS),
+    updateStateAt: at,
+  };
+}
+
 function parseRegisterInput(value: unknown): RegisterInput | null {
   if (!isRecord(value)) return null;
   const machineKey = requiredString(value, "machineKey");
@@ -427,6 +477,10 @@ function parseRegisterInput(value: unknown): RegisterInput | null {
   const power = parseMachinePower(value.power);
   const sleepState = parseSleepState(value.sleepState);
   const sleepStateAt = parseSleepStateAt(value.sleepStateAt);
+  const updateState = parseUpdateState(value.updateState);
+  const updateTargetVersion = updateState
+    ? boundedDisplayText(value.updateTargetVersion, MAX_UPDATE_TARGET_VERSION_CHARS)
+    : null;
   const channel = parseInstallChannel(value.channel);
   const adeHome = parseAdeHome(value.adeHome);
   const retainRelayEndpoints = value.retainRelayEndpoints ?? false;
@@ -465,6 +519,8 @@ function parseRegisterInput(value: unknown): RegisterInput | null {
     // A sleep state with no timestamp is still usable — the register's own
     // `last_seen_at` bounds it — so default rather than discard it.
     sleepStateAt: sleepState ? sleepStateAt ?? Date.now() : null,
+    updateState,
+    updateTargetVersion,
     channel,
     adeHome,
     retainRelayEndpoints,
@@ -515,7 +571,7 @@ function parseStoredPower(value: string | null): MachinePowerState | null {
   }
 }
 
-function machineRecord(row: MachineRow): MachineRecord {
+function machineRecord(row: MachineRow, now: number): MachineRecord {
   const sleepState = parseSleepState(row.sleep_state);
   return {
     machineKey: row.machine_key,
@@ -529,6 +585,7 @@ function machineRecord(row: MachineRow): MachineRecord {
     power: parseStoredPower(row.power),
     sleepState,
     sleepStateAt: sleepState ? parseSleepStateAt(row.sleep_state_at) : null,
+    ...machineUpdateRecord(row, now),
     channel: parseInstallChannel(row.channel),
     adeHome: parseAdeHome(row.ade_home),
     lastSeenAt: row.last_seen_at,
@@ -816,6 +873,10 @@ async function touchUnchangedMachine(
        and (? is null or sleep_state_at is ?)
        and (? is null or channel is ?)
        and (? is null or ade_home is ?)
+       -- The upsert always writes the update fields: an install beat stamps
+       -- them, any other beat clears them. Only a beat with nothing to clear
+       -- and nothing to stamp can take the fast path.
+       and ? is null and update_state is null
   `).bind(
     args.nowMs,
     args.userId,
@@ -832,6 +893,7 @@ async function touchUnchangedMachine(
     input.sleepStateAt, input.sleepStateAt,
     input.channel, input.channel,
     input.adeHome, input.adeHome,
+    input.updateState,
   ).run();
   return (result.meta?.changes ?? 0) > 0;
 }
@@ -901,13 +963,14 @@ function upsertMachineStatement(
     insert into machines (
       user_id, machine_key, device_id, name, platform, device_type, pubkey,
       reachable_endpoints, power, sleep_state, sleep_state_at,
-      last_seen_at, created_at, hardware_id, channel, ade_home, custom_name
+      last_seen_at, created_at, hardware_id, channel, ade_home,
+      update_state, update_target_version, update_state_at, custom_name
     )
     -- A new row for an ADE Cloud computer lists under the computer's name
     -- (its lane), not its host name. The computer's metadata names the row
     -- when the row is there first (nameMachineAfterComputerStatement); this
     -- covers the other order. An existing row keeps whatever name it has.
-    select ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+    select ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
       (select nullif(trim(c.name), '') from cloud_computers c
         where c.user_id = ? and c.machine_key = ? and c.deleted_at is null
         order by c.created_at desc limit 1)
@@ -934,6 +997,12 @@ function upsertMachineStatement(
       -- The same for the install fields: an older host sends neither.
       channel = coalesce(excluded.channel, machines.channel),
       ade_home = coalesce(excluded.ade_home, machines.ade_home),
+      -- Not coalesced, unlike sleep: a brain that heartbeats is running, so
+      -- any beat without "installing" clears the announcement. The time is
+      -- the directory's own, never the machine's clock.
+      update_state = excluded.update_state,
+      update_target_version = excluded.update_target_version,
+      update_state_at = excluded.update_state_at,
       reachable_endpoints = case
         when ? = 1
           and json_valid(machines.reachable_endpoints)
@@ -978,6 +1047,9 @@ function upsertMachineStatement(
     input.hardwareId,
     input.channel,
     input.adeHome,
+    input.updateState,
+    input.updateState ? input.updateTargetVersion : null,
+    input.updateState ? args.nowMs : null,
     args.userId,
     input.machineKey,
     args.userId,
@@ -1131,6 +1203,10 @@ function registerInputRow(userId: string, input: RegisterInput, nowMs: number): 
     power: input.power ? JSON.stringify(input.power) : null,
     sleep_state: input.sleepState,
     sleep_state_at: input.sleepStateAt,
+    // A forgotten machine stores nothing, so it has no update to show.
+    update_state: null,
+    update_target_version: null,
+    update_state_at: null,
     channel: input.channel,
     ade_home: input.adeHome,
     last_seen_at: nowMs,
@@ -1188,7 +1264,7 @@ async function handleRegister(
   // security boundary) or "Show again" lists it again.
   if (gate.forgottenAt !== null && !input.pairing) {
     return json({
-      ...machineRecord(registerInputRow(userId, input, nowMs)),
+      ...machineRecord(registerInputRow(userId, input, nowMs), nowMs),
       forgotten: true,
       forgottenAt: gate.forgottenAt,
     });
@@ -1203,7 +1279,7 @@ async function handleRegister(
       .bind(userId, input.machineKey).first<{ forgotten_at: number }>();
     if (forgotten) {
       if (gate.repair) await pairingProof.release();
-      return json({ ...machineRecord(registerInputRow(userId, input, nowMs)), forgotten: true, forgottenAt: forgotten.forgotten_at });
+      return json({ ...machineRecord(registerInputRow(userId, input, nowMs), nowMs), forgotten: true, forgottenAt: forgotten.forgotten_at });
     }
   }
   if (!upserted) {
@@ -1252,7 +1328,7 @@ async function handleRegister(
   // `supersededMachineKeys` is additive and omitted when empty; the cursor is
   // additive too. Deployed clients ignore fields they do not read.
   return json({
-    ...machineRecord(row),
+    ...machineRecord(row, nowMs),
     ...(supersededMachineKeys.length > 0 ? { supersededMachineKeys } : {}),
     ...(accountProjectsCursor !== null ? { [ACCOUNT_PROJECTS_CURSOR_FIELD]: accountProjectsCursor } : {}),
   });
@@ -1279,7 +1355,7 @@ async function handleList(
   const windowMs = onlineWindowMs(env);
   const [cloud, forgotten] = await Promise.all([cloudComputerTruth(env, userId), forgottenMachines(env, userId)]);
   const machines = rows.map((row) => withCloudTruth({
-    ...machineRecord(row),
+    ...machineRecord(row, now),
     online: typeof row.last_seen_at === "number" && now - row.last_seen_at <= windowMs,
   }, cloud)).sort((left, right) => {
     if (left.online !== right.online) return left.online ? -1 : 1;
@@ -1677,10 +1753,11 @@ async function handleRename(
      where user_id = ? and machine_key = ?
   `).bind(userId, machineKey).first<MachineRow>();
   if (!row) return json({ error: "machine not found" }, { status: 404 });
+  const now = Date.now();
   return json(withCloudTruth({
-    ...machineRecord(row),
+    ...machineRecord(row, now),
     online: typeof row.last_seen_at === "number"
-      && Date.now() - row.last_seen_at <= onlineWindowMs(env),
+      && now - row.last_seen_at <= onlineWindowMs(env),
   }, await cloudComputerTruth(env, userId)));
 }
 
@@ -1719,7 +1796,17 @@ function withCloudTruth<T extends MachineRecord & { online: boolean }>(machine: 
   const resting = state === "asleep" || state === "stopped" || state === "deleting";
   return {
     ...machine,
-    ...(resting ? { online: false, sleepState: "asleep" as const, sleepStateAt: row.status_changed_at } : {}),
+    ...(resting
+      ? {
+        online: false,
+        sleepState: "asleep" as const,
+        sleepStateAt: row.status_changed_at,
+        // A resting computer is not mid-update, whatever its last beat said.
+        updateState: null,
+        updateTargetVersion: null,
+        updateStateAt: null,
+      }
+      : {}),
     cloud: { state, stateAt: row.status_changed_at },
   };
 }

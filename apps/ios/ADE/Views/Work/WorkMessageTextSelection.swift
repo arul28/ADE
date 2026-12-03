@@ -68,6 +68,9 @@ struct WorkMessageTextMenuItems: View {
         Label("Copy this part", systemImage: "text.badge.checkmark")
       }
     }
+    if let block, case .table(let headers, let rows, let alignments) = block.kind {
+      WorkMarkdownTableCopyMenuItems(headers: headers, rows: rows, alignments: alignments)
+    }
     if let selection {
       Button {
         selection.open(messageId: messageId, blockId: block?.id)

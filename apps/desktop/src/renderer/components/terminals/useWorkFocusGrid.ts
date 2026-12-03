@@ -39,7 +39,7 @@ export function useWorkFocusGrid({
   projectStateKey: string | null;
   rememberSessionPin: (session: TerminalSessionSummary, binding: OpenProjectBinding) => void;
 }) {
-  /** The chats the Focus grid shows, reported by the sidebar (`workFocusQueue`). */
+  /** The chats the Focus grid shows, reported by the sidebar (`workFocusQueueBuckets`). */
   const [queueItems, setQueueItems] = useState<readonly WorkFocusQueueItem[]>([]);
   // The chats of the sidebar's last report, kept at once: the grid renders a
   // report a commit or two later (`order` follows in an effect), and a caller
@@ -60,15 +60,31 @@ export function useWorkFocusGrid({
     }
   }, [queueItems, rememberSessionPin]);
 
-  // Tiles keep their order: chats that stay keep their place, new ones go last.
+  // Tiles keep their order within each urgency tier while the grid is open:
+  // urgent chats always lead Done chats, and while the grid is closed the order
+  // follows the queue directly so opening the grid always lands urgent tiles on
+  // page 1.
   const [order, setOrder] = useState<string[]>([]);
-  const queueKey = queueItems.map(({ session }) => session.id).join("\n");
+  const urgentIds = useMemo(
+    () => queueItems.filter((item) => item.urgent).map(({ session }) => session.id),
+    [queueItems],
+  );
+  const doneIds = useMemo(
+    () => queueItems.filter((item) => !item.urgent).map(({ session }) => session.id),
+    [queueItems],
+  );
+  const urgentKey = urgentIds.join("\n");
+  const doneKey = doneIds.join("\n");
   useEffect(() => {
+    const nextUrgent = urgentKey ? urgentKey.split("\n") : [];
+    const nextDone = doneKey ? doneKey.split("\n") : [];
     setOrder((previous) => {
-      const next = stableFocusOrder(previous, queueKey ? queueKey.split("\n") : []);
+      const next = enabled
+        ? [...stableFocusOrder(previous, nextUrgent), ...stableFocusOrder(previous, nextDone)]
+        : [...nextUrgent, ...nextDone];
       return next.length === previous.length && next.every((id, index) => id === previous[index]) ? previous : next;
     });
-  }, [queueKey]);
+  }, [enabled, urgentKey, doneKey]);
   const sessionsById = useMemo(
     () => new Map(queueItems.map(({ session }) => [session.id, session] as const)),
     [queueItems],

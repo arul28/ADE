@@ -876,6 +876,89 @@ describe("createAgentChatService", () => {
           }
         });
 
+        // A failure other than a limit moves the chat only when its chain has
+        // that trigger on. Codex's typed error names the cause; its words do not.
+        // `policyCapacityUnavailable` gets a card of its own, which must not hide the cause.
+        // A backup whose own first turn fails the same way moves on to the next step:
+        // the move's continuation returns at dispatch, so that failure must not find
+        // the move still holding the chat.
+        it.each([
+          ["serverOverloaded", true, false],
+          ["serverOverloaded", false, false],
+          ["policyCapacityUnavailable", true, false],
+          ["serverOverloaded", true, true],
+        ] as const)("moves on an overloaded failure (%s) only when the chain has it on (%s), backup overloaded too (%s)", async (codexErrorInfo, overloadedOn, backupOverloaded) => {
+          const previousCursorKey = process.env.CURSOR_API_KEY;
+          process.env.CURSOR_API_KEY = "cursor-test-key";
+          cursorModelsListMock.mockResolvedValue([{ id: "composer-2" }, { id: "composer-2.5" }]);
+          if (backupOverloaded) mockState.cursorSendPromptError = new Error("Cursor SDK send failed: 503 Service Unavailable: the server is overloaded");
+          try {
+            const scheduledWork = createScheduledWorkDb();
+            const { service, session } = await codexChat(scheduledWork);
+            service.setFallbackChain({
+              sessionId: session.id,
+              chain: {
+                steps: [{ modelId: "cursor/composer-2" }, ...(backupOverloaded ? [{ modelId: "cursor/composer-2.5" }] : [])],
+                end: "stop",
+                ...(overloadedOn ? { triggers: ["overloaded"] } : {}),
+              },
+            });
+            const turnStartsBefore = codexTurnStarts();
+            const turn = service.runSessionTurn({ sessionId: session.id, text: "Ship the fix." });
+            await waitForNextCodexTurnStart(turnStartsBefore);
+            const error = { message: "The request could not be completed.", codexErrorInfo };
+            mockState.emitCodexPayload({ jsonrpc: "2.0", method: "turn/started", params: { turn: { id: "turn-overloaded", status: "inProgress" } } });
+            mockState.emitCodexPayload({ jsonrpc: "2.0", method: "error", params: { turnId: "turn-overloaded", error, willRetry: false } });
+            mockState.emitCodexPayload({ jsonrpc: "2.0", method: "turn/completed", params: { turn: { id: "turn-overloaded", status: "failed", error } } });
+            await turn;
+
+            if (!overloadedOn) {
+              // The failed turn's done has committed: no move was queued, and none ran.
+              const summary = await service.getSessionSummary(session.id);
+              expect(summary).toMatchObject({ provider: "codex", modelId: "openai/gpt-5.4" });
+              expect(summary?.fallbackChainState?.pendingMove ?? null).toBeNull();
+              expect(summary?.fallbackChainState?.lastMove ?? null).toBeNull();
+              expect(mockState.cursorSdkSendCalls).toHaveLength(0);
+              return;
+            }
+            await vi.waitFor(() => {
+              expect(mockState.cursorSdkSendCalls.some((call) => String(call.promptText ?? "")
+                .includes("The last turn failed on Codex GPT-5.4 (provider overloaded)"))).toBe(true);
+            }, { timeout: 10_000, interval: 25 });
+            if (backupOverloaded) {
+              // Step 1's continuation failed overloaded too: the chat went on to step 2.
+              await vi.waitFor(async () => {
+                const summary = await service.getSessionSummary(session.id);
+                expect(summary).toMatchObject({ provider: "cursor", modelId: "cursor/composer-2.5" });
+                expect(summary?.fallbackChainState).toMatchObject({
+                  stepIndex: 1,
+                  limited: expect.arrayContaining([
+                    expect.objectContaining({ provider: "codex", failure: "overloaded" }),
+                    expect.objectContaining({ provider: "cursor", failure: "overloaded" }),
+                  ]),
+                });
+              }, { timeout: 10_000, interval: 25 });
+              await vi.waitFor(() => {
+                expect(mockState.cursorSdkSendCalls.some((call) => String(call.promptText ?? "")
+                  .includes("The last turn failed on Cursor Composer 2 (provider overloaded)"))).toBe(true);
+              }, { timeout: 10_000, interval: 25 });
+              return;
+            }
+            const summary = await service.getSessionSummary(session.id);
+            expect(summary).toMatchObject({ provider: "cursor", modelId: "cursor/composer-2" });
+            expect(summary?.fallbackChainState).toMatchObject({
+              stepIndex: 0,
+              lastMove: expect.objectContaining({ outcome: "moved" }),
+              // No reset for a failure: the left model counts as failed for 30 minutes.
+              limited: [expect.objectContaining({ provider: "codex", resetKnown: false, failure: "overloaded" })],
+            });
+          } finally {
+            mockState.cursorSendPromptError = null;
+            if (previousCursorKey === undefined) delete process.env.CURSOR_API_KEY;
+            else process.env.CURSOR_API_KEY = previousCursorKey;
+          }
+        });
+
         it("is removed by a model change, and kept by an effort-only change", async () => {
           const scheduledWork = createScheduledWorkDb();
           const { service, session } = await codexChat(scheduledWork);

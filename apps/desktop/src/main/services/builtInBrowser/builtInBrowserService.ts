@@ -5,6 +5,7 @@ import { Menu, WebContentsView, app, clipboard, nativeImage, screen, session } f
 import type { BrowserWindow, WebContents } from "electron";
 import type { BuiltInBrowserLoginSubmission } from "../../../shared/types/builtInBrowserLoginCapture";
 import { createBuiltInBrowserLoginOffers, loginOfferTarget } from "./builtInBrowserLoginOffers";
+import { applyOsSpellCheckerLanguages } from "../window/spellCheckerLanguages";
 import { passwordFillTarget } from "../../../shared/passwordFillTarget";
 import { generateSitePassword } from "../../../../../ade-cli/src/services/passwords/passwordCrypto";
 import type { MessagesIntegrationService } from "../messagesIntegration/messagesIntegrationService";
@@ -212,6 +213,8 @@ import {
 } from "./builtInBrowserTabCapabilities";
 import { evaluateInTab } from "./builtInBrowserCdp";
 import {
+  createBrowserFocusedFrameInput,
+  createBrowserPointFrameInput,
   createBrowserFrameInspector,
   createBrowserHitTester,
   INSPECT_FRAME_BINDING_NAME,
@@ -248,7 +251,12 @@ import {
   createBuiltInBrowserSettingsController,
   type BuiltInBrowserSettingsStore,
 } from "./builtInBrowserSettings";
-import { configureBuiltInBrowserAuthentication } from "./builtInBrowserAuthentication";
+import {
+  configureBuiltInBrowserAuthentication,
+  httpAuthControllerFor,
+  pendingHttpAuthFor,
+  raceHttpAuthChallenge,
+} from "./builtInBrowserAuthentication";
 import {
   certificateProblemFor,
   createBuiltInBrowserCertificateTrust,
@@ -602,6 +610,12 @@ export type BrowserTabState = {
    * (a person switching to it, an agent using it, a watcher) loads it again.
    */
   sleeping: { url: string; title: string | null; entries: Electron.NavigationEntry[]; index: number } | null;
+  /**
+   * Saved URL kept while a restored tab's initial navigation has not committed
+   * yet (for example, waiting on HTTP sign-in or after a load timeout), so
+   * quitting before commit never drops the tab from persisted state.
+   */
+  pendingRestoreUrl: string | null;
   createdAt: string;
   /** When the agent last acted on this tab; scopes "the download I just made". */
   lastActionAtMs: number | null;
@@ -785,6 +799,15 @@ function normalizeRemoteInputEvent(value: unknown): BuiltInBrowserRemoteInputEve
   }
   if (type === "key" && typeof record.key === "string") return { type, key: record.key };
   if (type === "text" && typeof record.text === "string") return { type, text: record.text };
+  if (type === "httpAuth" && typeof record.challengeId === "string" && record.challengeId.trim()) {
+    const challengeId = record.challengeId.trim();
+    if (record.cancel === true) return { type, challengeId, cancel: true };
+    // An empty user name is a real answer (some servers take a password alone).
+    if (typeof record.username !== "string" || typeof record.password !== "string") return null;
+    // Longer than any real credential: refused rather than cut, so a cut password is never sent.
+    if (record.username.length > 1_024 || record.password.length > 4_096) return null;
+    return { type, challengeId, username: record.username, password: record.password };
+  }
   return null;
 }
 
@@ -2828,6 +2851,7 @@ function createBuiltInBrowserWindowService(args: {
     // Before the status is built: a claim, release or recording edge that got
     // us here may have to pin or free the tab's layout, and re-park it.
     reconcileRecordingViewports();
+    promptHttpAuthOnScreen();
     const status = getStatus();
     if (!restoringTabs && args.onStateChange) {
       // An isolated tab's sign-in lives only in memory, so restoring its URL
@@ -2836,7 +2860,7 @@ function createBuiltInBrowserWindowService(args: {
       const activeIndex = Math.max(0, liveTabs.findIndex((tab) => tab.id === activeTabId));
       args.onStateChange({
         tabs: liveTabs.map((tab) => ({
-          url: tab.sleeping?.url ?? tab.webContents.getURL(),
+          url: tab.sleeping?.url ?? (emptyToNull(tab.webContents.getURL()) ?? tab.pendingRestoreUrl ?? ""),
           id: tab.id,
           openedBy: tab.openedBy,
           openedByChatSessionId: tab.openedByChatSessionId,
@@ -3061,6 +3085,26 @@ function createBuiltInBrowserWindowService(args: {
     pruneDestroyedTabs();
     return tabs.find((entry) => entry.webContents.id === wc.id) ?? null;
   };
+
+  /** The pane shows this tab in a window the person can see (focused or not). */
+  function tabShownLocally(tabId: string): boolean {
+    return Boolean(
+      tabId === activeTabId
+      && visible
+      && win
+      && !win.isDestroyed()
+      && win.isVisible()
+      && !win.isMinimized(),
+    );
+  }
+
+  /** The person switched to a tab whose page waits on an HTTP sign-in: open the sign-in window now. */
+  function promptHttpAuthOnScreen(): void {
+    if (!activeTabId || !tabShownLocally(activeTabId)) return;
+    const tab = tabs.find((entry) => entry.id === activeTabId);
+    if (!tab || tab.webContents.isDestroyed()) return;
+    httpAuthControllerFor(tab.webContents)?.promptLocally();
+  }
 
   /**
    * Favicon URL -> inlined `data:` URL, for the life of this service.
@@ -3782,10 +3826,15 @@ function createBuiltInBrowserWindowService(args: {
    * accept (OK / leave, because the agent did ask to go), `confirm` and
    * `prompt` dismiss (cancel / null), because a page must not get a yes it did
    * not earn. Every answer is logged with its text.
+   *
+   * An HTTP sign-in (`login`) is not a dialog the guard may answer: only a
+   * person signs in. When one starts during the action, the action stops
+   * waiting and fails with what the page asks for and what to do, and the
+   * sign-in stays open for the person (`withHttpAuthGuard`).
    */
   const withDialogGuard = async <T>(tab: BrowserTabState, fn: () => Promise<T>): Promise<T> => {
     const wc = tab.webContents;
-    return withTemporaryDebugger(wc, async () => {
+    return withTemporaryDebugger(wc, async () => withHttpAuthGuard(tab, async () => {
       await sendDebuggerCommand(wc, "Page.enable");
       const dispose = onDebuggerMessage(wc, (method, params) => {
         if (method !== "Page.javascriptDialogOpening") return;
@@ -3811,8 +3860,18 @@ function createBuiltInBrowserWindowService(args: {
       } finally {
         dispose();
       }
-    });
+    }));
   };
+
+  /** An agent action that fails, rather than waits, when the page starts an HTTP sign-in (`raceHttpAuthChallenge`). */
+  const withHttpAuthGuard = <T>(tab: BrowserTabState, fn: () => Promise<T>): Promise<T> =>
+    raceHttpAuthChallenge(tab.webContents, fn, (challenge) => {
+      logger()?.info("built_in_browser.agent_action_waits_on_http_auth", {
+        tabId: tab.id,
+        origin: challenge.origin,
+        isProxy: challenge.isProxy,
+      });
+    });
 
   const runTracedAgentAction = async (
     tab: BrowserTabState,
@@ -4041,14 +4100,26 @@ function createBuiltInBrowserWindowService(args: {
       if (tab && !(visible && tab.id === activeTabId)) applyTabLifecycle(tab, false);
     });
     announceBuiltInBrowserWebContents(wc);
-    configureBuiltInBrowserAuthentication({
+    const httpAuth = configureBuiltInBrowserAuthentication({
       webContents: wc,
       resolveParentWindow: () => (win && !win.isDestroyed() ? win : null),
+      // The desktop's sign-in window opens only over a tab the person sees.
+      // Any other tab's challenge waits for a viewer on another machine, or
+      // for the person to switch to it (`promptHttpAuthOnScreen`).
+      isShownLocally: () => {
+        const tab = tabForWebContents(wc);
+        return Boolean(tab && tabShownLocally(tab.id));
+      },
       getAgentIdentity: () => tabForWebContents(wc)?.agentNavigationGuard ?? null,
       recordAuthenticatedOrigin: (url, identity) => {
         args.agentAccessController.recordHumanAuthentication(url, identity);
       },
       getLogger: args.getLogger,
+    });
+    httpAuth.subscribe((challenge) => {
+      // A navigation stops waiting for a load that waits on a person.
+      if (challenge) urlLoader.noteHttpAuthRequested(wc);
+      emitStatus();
     });
     wc.on("certificate-error", (event, url, error, certificate, callback, isMainFrame) => {
       // Not handled means refused: Electron denies an error nobody prevents.
@@ -4235,6 +4306,7 @@ function createBuiltInBrowserWindowService(args: {
       const tab = tabForWebContents(wc);
       notifyTabActivity(tab);
       if (tab) {
+        tab.pendingRestoreUrl = null;
         resetTabDiagnosticCounts(tab);
         // A URL means this is a real page now, not a launchpad.
         if (tab.isLaunchpad && originOrNull(url) != null) tab.isLaunchpad = false;
@@ -4469,6 +4541,7 @@ function createBuiltInBrowserWindowService(args: {
       agentActionsInFlight: 0,
       lastUsedAtMs: Date.now(),
       sleeping: null,
+      pendingRestoreUrl: null,
       createdAt: new Date().toISOString(),
       lastActionAtMs: null,
       agentNavigationGuard: null,
@@ -5144,6 +5217,7 @@ function createBuiltInBrowserWindowService(args: {
     registerBrowserMediaPreload(browserSession, logger);
     args.permissionController.configureSession(browserSession);
     args.networkRouter.configureSession(browserSession);
+    applyOsSpellCheckerLanguages(browserSession);
   };
 
   const isolatedSessions = createBuiltInBrowserIsolatedSessions({
@@ -5517,7 +5591,11 @@ function createBuiltInBrowserWindowService(args: {
         // A platform without one of these events is not a failure.
       }
     }
-    winRevealListener = () => repaintAttendedTab();
+    winRevealListener = () => {
+      repaintAttendedTab();
+      // A sign-in that waited while the window was hidden or minimized opens now.
+      promptHttpAuthOnScreen();
+    };
     for (const event of WINDOW_REVEAL_EVENTS) {
       try {
         windowEmitter.on?.(event, winRevealListener);
@@ -5851,6 +5929,9 @@ function createBuiltInBrowserWindowService(args: {
   const staleSweepTimer = setInterval(sweepStaleAgentTabs, STALE_SWEEP_INTERVAL_MS);
   (staleSweepTimer as { unref?: () => void }).unref?.();
 
+  /** Each tab's queued remote input (`sendRemoteHumanInput`); an entry lives only while input runs. */
+  const remoteInputChains = new Map<string, Promise<void>>();
+
   /** The person keeps a tab: ADE will not close it on its own. */
   function keepTabForPerson(tab: BrowserTabState, reason: "input" | "keep"): void {
     if (tab.keptByPerson) return;
@@ -5890,6 +5971,9 @@ function createBuiltInBrowserWindowService(args: {
       isLoading: status.isLoading,
       frame,
       ...viewport,
+      pendingHttpAuth: status.pendingHttpAuth ?? null,
+      // Tells a desktop or web viewer it may send `viewport.mobile: false`.
+      supportsDesktopViewport: true,
     };
   }
 
@@ -5903,11 +5987,49 @@ function createBuiltInBrowserWindowService(args: {
     if (!tab) return { ok: false };
     const wc = tab.webContents;
     const event = input.event;
+    if (event.type === "httpAuth") {
+      // Only the pending challenge's own id is answered: a viewer that saw an
+      // older one (answered on the desktop, or replaced by a retry) is refused.
+      const answered = httpAuthControllerFor(wc)?.answer(
+        event.challengeId,
+        event.cancel ? null : { username: event.username, password: event.password },
+      );
+      if (!answered?.ok) return { ok: false };
+      keepTabForPerson(tab, "input");
+      return { ok: true };
+    }
+    // One event at a time per tab, in arrival order: a keystroke routed into
+    // a cross-site frame waits on the debugger, and the next one must not
+    // overtake it (characters dropped or swapped). The chain removes itself
+    // once it drains, so a closed tab leaves nothing behind.
+    const previous = remoteInputChains.get(tab.id) ?? Promise.resolve();
+    const run = previous.then(() => dispatchRemoteHumanInput(tab, event));
+    const tail = run.then(() => undefined, () => undefined);
+    remoteInputChains.set(tab.id, tail);
+    void tail.then(() => {
+      if (remoteInputChains.get(tab.id) === tail) remoteInputChains.delete(tab.id);
+    });
+    return run;
+  }
+
+  /** One remote click, scroll, key or text, after every earlier one for this tab finished. */
+  async function dispatchRemoteHumanInput(
+    tab: BrowserTabState,
+    event: Exclude<BuiltInBrowserRemoteInputEvent, { type: "httpAuth" }>,
+  ): Promise<{ ok: boolean }> {
+    // The tab may have closed while earlier input ran.
+    if (tab.webContents.isDestroyed() || !tabs.includes(tab)) return { ok: false };
+    const wc = tab.webContents;
     // The frame is the page as drawn, so a fraction of it is a fraction of the
     // page's viewport. Under a device preset or the recording viewport
     // Chromium draws the page smaller (the override's `scale`) and reads input
     // in drawn pixels, the same mapping `dispatchPageMouseEvent` makes.
-    const point = async (at: { x: number; y: number }): Promise<{ x: number; y: number } | null> => {
+    // `css` is the page's viewport point (what the hit test reads), `drawn`
+    // the same point as `sendInputEvent` takes it.
+    const locatePoint = async (at: { x: number; y: number }): Promise<{
+      css: { x: number; y: number };
+      drawn: { x: number; y: number };
+    } | null> => {
       const fx = Math.min(1, Math.max(0, Number(at.x) || 0));
       const fy = Math.min(1, Math.max(0, Number(at.y) || 0));
       // Under an emulation the drawn picture is the device's size. Not
@@ -5915,27 +6037,37 @@ function createBuiltInBrowserWindowService(args: {
       // pixels inside a 390-wide device, and a tap mapped by that misses.
       if (tab.emulation) {
         const scale = tabCapabilities.emulationInputScale(tab);
-        return {
-          x: Math.round(fx * tab.emulation.width * scale),
-          y: Math.round(fy * tab.emulation.height * scale),
-        };
+        const css = { x: fx * tab.emulation.width, y: fy * tab.emulation.height };
+        return { css, drawn: { x: Math.round(css.x * scale), y: Math.round(css.y * scale) } };
       }
-      // Null when the page cannot say its size (mid-navigation, crashed): the
-      // input is refused rather than landing in the top-left corner.
-      const size = await wc.executeJavaScript("[window.innerWidth, window.innerHeight]", true)
-        .catch(() => null) as [number, number] | null;
+      // Null when the page cannot say its size (mid-navigation, crashed, or
+      // blocked on HTTP sign-in): bounded so a suspended renderer never stalls
+      // the tab's remote input queue.
+      const size = await withTimeout(
+        wc.executeJavaScript("[window.innerWidth, window.innerHeight]", true),
+        1_500,
+        "Remote viewport size read timed out.",
+      ).catch(() => null) as [number, number] | null;
       if (!size || !(size[0] > 0) || !(size[1] > 0)) return null;
       const zoom = wc.getZoomFactor?.() ?? 1;
       const drawScale = recordingViewport.inputScale(tab);
-      return {
-        x: Math.round(fx * size[0] * zoom * drawScale),
-        y: Math.round(fy * size[1] * zoom * drawScale),
-      };
+      const css = { x: fx * size[0], y: fy * size[1] };
+      return { css, drawn: { x: Math.round(css.x * zoom * drawScale), y: Math.round(css.y * zoom * drawScale) } };
     };
+    const point = async (at: { x: number; y: number }): Promise<{ x: number; y: number } | null> =>
+      (await locatePoint(at))?.drawn ?? null;
     if (event.type === "click") {
-      const at = await point(event);
+      const at = await locatePoint(event);
       if (!at) return { ok: false };
-      const { x, y } = at;
+      // On a tab the desktop has not focused, a click over a cross-site
+      // iframe goes to that frame's session; scroll stays on the page.
+      const routed = await sendRemoteClickToCrossSiteFrame(tab, at.css);
+      if (routed === "failed") return { ok: false };
+      if (routed === "frame") {
+        keepTabForPerson(tab, "input");
+        return { ok: true };
+      }
+      const { x, y } = at.drawn;
       wc.sendInputEvent({ type: "mouseMove", x, y });
       wc.sendInputEvent({ type: "mouseDown", x, y, button: "left", clickCount: 1 });
       wc.sendInputEvent({ type: "mouseUp", x, y, button: "left", clickCount: 1 });
@@ -5948,17 +6080,77 @@ function createBuiltInBrowserWindowService(args: {
     } else if (event.type === "key") {
       const key = typeof event.key === "string" ? event.key.slice(0, 32) : "";
       if (!key) return { ok: false };
-      wc.sendInputEvent({ type: "keyDown", keyCode: key });
-      wc.sendInputEvent({ type: "keyUp", keyCode: key });
+      const keyEvents = remoteKeyEvents(key);
+      const routed = keyEvents
+        ? await sendRemoteInputToFocusedFrame(wc, async (sessionId) => {
+          await sendDebuggerCommand(wc, "Input.dispatchKeyEvent", keyEvents.down, sessionId);
+          await sendDebuggerCommand(wc, "Input.dispatchKeyEvent", keyEvents.up, sessionId);
+        })
+        : "tab";
+      if (routed === "failed") return { ok: false };
+      if (routed === "tab") {
+        wc.sendInputEvent({ type: "keyDown", keyCode: key });
+        wc.sendInputEvent({ type: "keyUp", keyCode: key });
+      }
     } else if (event.type === "text") {
       const text = typeof event.text === "string" ? event.text.slice(0, 2_000) : "";
       if (!text) return { ok: false };
-      wc.insertText(text);
+      const routed = await sendRemoteInputToFocusedFrame(wc, (sessionId) =>
+        sendDebuggerCommand(wc, "Input.insertText", { text }, sessionId).then(() => undefined));
+      if (routed === "failed") return { ok: false };
+      if (routed === "tab") wc.insertText(text);
     } else {
       return { ok: false };
     }
     keepTabForPerson(tab, "input");
     return { ok: true };
+  }
+
+  /**
+   * A remote viewer's typing into a tab the desktop has not focused, whose
+   * focus is inside a cross-site iframe (Stripe card fields, embedded SSO):
+   * the tab's own input path drops it, so it goes to that frame's session,
+   * as an agent's typing does (`createBrowserFocusedFrameInput`).
+   * `tab`: send it the usual way. `failed`: the frame went away mid-input.
+   */
+  async function sendRemoteInputToFocusedFrame(
+    wc: WebContents,
+    send: (sessionId: string) => Promise<void>,
+  ): Promise<"frame" | "tab" | "failed"> {
+    if (typeof wc.isFocused === "function" && wc.isFocused()) return "tab";
+    try {
+      return await withTemporaryDebugger(wc, () => focusedFrameInput.withInputSession(wc, async (sessionId) => {
+        if (!sessionId) return "tab" as const;
+        await send(sessionId);
+        return "frame" as const;
+      }));
+    } catch (error) {
+      logger()?.warn("built_in_browser.remote_frame_input_failed", { err: errorMessage(error) });
+      return "failed";
+    }
+  }
+
+  /**
+   * A remote viewer's click on a tab the desktop has not focused, over a
+   * cross-site iframe: the tab's own input path lands it on the outer page,
+   * so it goes to that frame's session, as an agent's click does
+   * (`createBrowserPointFrameInput`). `tab`: send it the usual way. `failed`:
+   * the frame went away mid-click.
+   */
+  async function sendRemoteClickToCrossSiteFrame(
+    tab: BrowserTabState,
+    point: { x: number; y: number },
+  ): Promise<"frame" | "tab" | "failed"> {
+    const wc = tab.webContents;
+    if (typeof wc.isFocused === "function" && wc.isFocused()) return "tab";
+    try {
+      const routed = await withTemporaryDebugger(wc, () =>
+        clickInCrossSiteFrameAt(tab, point, { button: "left", clickCount: 1 }));
+      return routed ? "frame" : "tab";
+    } catch (error) {
+      logger()?.warn("built_in_browser.remote_frame_click_failed", { err: errorMessage(error) });
+      return "failed";
+    }
   }
 
   /** The tab strip's Keep: renderer-only, never an agent command. */
@@ -6580,6 +6772,7 @@ function createBuiltInBrowserWindowService(args: {
     attachViewsToCurrentWindow();
     void noteDemoAction(tab, input, "navigate", { label: demoUrlHost(targetUrl) });
     addSentryBreadcrumb("browser", "navigate: loading", { origin: urlForBrowserLog(targetUrl) });
+    tab.pendingRestoreUrl = null;
     await loadUrlSafely(wc, targetUrl);
     if (input.openPanel) {
       requestOpenPanel({ url: targetUrl, tabId: tab.id, laneId: input.laneId, chatSessionId: input.chatSessionId });
@@ -7097,6 +7290,7 @@ function createBuiltInBrowserWindowService(args: {
       const button = normalizeMouseButton(input.button);
       const clickCount = normalizeClickCount(input.clickCount);
       await withTemporaryDebugger(wc, async () => {
+        if (await clickInCrossSiteFrameAt(tab, { x, y }, { button, clickCount })) return;
         await dispatchPageMouseEvent(tab, {
           type: "mousePressed",
           x,
@@ -7117,10 +7311,26 @@ function createBuiltInBrowserWindowService(args: {
     });
   }
 
-  /** All at once, or (while the tab records) a few characters at a time, as a person types. */
-  async function insertTextForAction(tab: BrowserTabState, text: string, typing: ReturnType<typeof demoTypingPlan> | null): Promise<void> {
-    await withTemporaryDebugger(tab.webContents, () =>
-      typeDemoText(text, typing, (piece) => sendDebuggerCommand(tab.webContents, "Input.insertText", { text: piece })));
+  /**
+   * All at once, or (while the tab records) a few characters at a time, as a person types.
+   *
+   * `followFocusIntoFrames` lets an agent's typing reach a field inside a
+   * cross-site iframe of an unfocused tab (`createBrowserFocusedFrameInput`).
+   * Saved-password fills leave it off: they focus a field of the tab's own
+   * page and must never follow a page script's focus into another origin.
+   */
+  async function insertTextForAction(
+    tab: BrowserTabState,
+    text: string,
+    typing: ReturnType<typeof demoTypingPlan> | null,
+    options: { followFocusIntoFrames?: boolean } = {},
+  ): Promise<void> {
+    const wc = tab.webContents;
+    await withTemporaryDebugger(wc, () => {
+      const type = (sessionId: string | undefined) =>
+        typeDemoText(text, typing, (piece) => sendDebuggerCommand(wc, "Input.insertText", { text: piece }, sessionId));
+      return options.followFocusIntoFrames ? focusedFrameInput.withInputSession(wc, type) : type(undefined);
+    });
   }
 
   async function typeText(input: BuiltInBrowserTypeTextArgs): Promise<BuiltInBrowserAgentActionResult> {
@@ -7132,7 +7342,7 @@ function createBuiltInBrowserWindowService(args: {
       // No label: what had focus is unknown, so the text may be a secret.
       const typing = demoTypingPlan(text);
       const recording = await noteDemoAction(tab, input, "type", { seconds: typing.seconds });
-      await insertTextForAction(tab, text, recording ? typing : null);
+      await insertTextForAction(tab, text, recording ? typing : null, { followFocusIntoFrames: true });
       emitStatus();
       return actionResult(tab, input);
     });
@@ -7152,10 +7362,12 @@ function createBuiltInBrowserWindowService(args: {
         await captureActionBaseline(tab, input);
       }
       await noteDemoAction(tab, input, "key", { element, label: key });
-      await withTemporaryDebugger(tab.webContents, async () => {
-        await sendDebuggerCommand(tab.webContents, "Input.dispatchKeyEvent", events.down);
-        await sendDebuggerCommand(tab.webContents, "Input.dispatchKeyEvent", events.up);
-      });
+      const wc = tab.webContents;
+      await withTemporaryDebugger(wc, () =>
+        focusedFrameInput.withInputSession(wc, async (sessionId) => {
+          await sendDebuggerCommand(wc, "Input.dispatchKeyEvent", events.down, sessionId);
+          await sendDebuggerCommand(wc, "Input.dispatchKeyEvent", events.up, sessionId);
+        }));
       emitStatus();
       return actionResult(tab, input);
     });
@@ -7198,7 +7410,7 @@ function createBuiltInBrowserWindowService(args: {
       const element = await focusElementTarget(tab, input, { select: true, clear: true });
       const typing = demoTypingPlan(text);
       const recording = await noteDemoAction(tab, input, "type", { element, label: demoTypedLabel(text, element), seconds: typing.seconds });
-      await insertTextForAction(tab, text, recording ? typing : null);
+      await insertTextForAction(tab, text, recording ? typing : null, { followFocusIntoFrames: true });
       emitStatus();
       return actionResult(tab, input);
     });
@@ -7517,6 +7729,12 @@ function createBuiltInBrowserWindowService(args: {
     removeTabCdpListener(tab);
     // Inspect mode owns its own attach/detach lifecycle; never yank it here.
     if (inspecting && inspectListenerWebContents === tab.webContents) return;
+    // A temporary borrow is still running: the last one detaches when it ends.
+    const borrow = temporaryDebuggerBorrows.get(tab.webContents);
+    if (borrow) {
+      borrow.attachedHere = true;
+      return;
+    }
     try {
       if (!tab.webContents.isDestroyed() && tab.webContents.debugger.isAttached()) {
         tab.webContents.debugger.detach();
@@ -7563,8 +7781,7 @@ function createBuiltInBrowserWindowService(args: {
     const wc = tab.webContents;
     const x = normalizeDimension(input.x);
     const y = normalizeDimension(input.y);
-    const attachedHere = await ensureDebuggerAttached(wc, "screenshot");
-    try {
+    return withTemporaryDebugger(wc, async () => {
       await sendDebuggerCommand(wc, "DOM.enable");
       await sendDebuggerCommand(wc, "Runtime.enable");
       const metadata = await hitTester.readNodeMetadataAtViewportPoint(wc, { x, y });
@@ -7586,15 +7803,7 @@ function createBuiltInBrowserWindowService(args: {
       emit({ type: "selection", item });
       emitStatus();
       return { item };
-    } finally {
-      if (attachedHere && !inspecting) {
-        try {
-          wc.debugger.detach();
-        } catch {
-          // ignore debugger detach races
-        }
-      }
-    }
+    });
   }
 
   async function selectCurrent(input: BuiltInBrowserTabTargetArgs = {}): Promise<BuiltInBrowserSelectResult> {
@@ -7739,6 +7948,9 @@ function createBuiltInBrowserWindowService(args: {
     }
   };
 
+  /** Overlapping `withTemporaryDebugger` calls per page; an entry lives only while one runs. */
+  const temporaryDebuggerBorrows = new WeakMap<WebContents, { depth: number; attachedHere: boolean }>();
+
   const ensureDebuggerAttached = async (
     wc: WebContents,
     owner: "inspect" | "screenshot" | "hold",
@@ -7753,8 +7965,13 @@ function createBuiltInBrowserWindowService(args: {
     detachDebuggerListeners(wc);
     if (!debuggerAttachedForInspect) return;
     debuggerAttachedForInspect = false;
+    const borrow = temporaryDebuggerBorrows.get(wc);
+    if (borrow) {
+      borrow.attachedHere = true;
+      return;
+    }
     try {
-      if (wc.debugger.isAttached()) wc.debugger.detach();
+      if (!wc.isDestroyed() && wc.debugger.isAttached()) wc.debugger.detach();
     } catch {
       // ignore debugger detach races
     }
@@ -7811,6 +8028,9 @@ function createBuiltInBrowserWindowService(args: {
     readObjectMetadata: (wc, objectId, point) => readObjectMetadata(wc, objectId, point),
     logger,
   });
+
+  const focusedFrameInput = createBrowserFocusedFrameInput({ sendDebuggerCommand, logger });
+  const pointFrameInput = createBrowserPointFrameInput({ sendDebuggerCommand, logger });
 
   const frameInspector = createBrowserFrameInspector({
     sendDebuggerCommand,
@@ -7981,35 +8201,24 @@ function createBuiltInBrowserWindowService(args: {
 
   const captureCdpScreenshot = async (
     wc: WebContents,
-  ): Promise<BuiltInBrowserScreenshot> => {
-    const attachedHere = await ensureDebuggerAttached(wc, "screenshot");
-    try {
-      await sendDebuggerCommand(wc, "Page.enable");
-      const result = await sendDebuggerCommand<CdpScreenshotResponse>(wc, "Page.captureScreenshot", {
-        format: "png",
-        fromSurface: true,
-      });
-      if (!result.data) {
-        throw new Error("Page.captureScreenshot returned no image data.");
-      }
-      const dataUrl = `data:image/png;base64,${result.data}`;
-      const size = nativeImage.createFromDataURL(dataUrl).getSize();
-      return {
-        capturedAt: new Date().toISOString(),
-        width: size.width,
-        height: size.height,
-        dataUrl,
-      };
-    } finally {
-      if (attachedHere && !inspecting) {
-        try {
-          wc.debugger.detach();
-        } catch {
-          // ignore debugger detach races
-        }
-      }
+  ): Promise<BuiltInBrowserScreenshot> => withTemporaryDebugger(wc, async () => {
+    await sendDebuggerCommand(wc, "Page.enable");
+    const result = await sendDebuggerCommand<CdpScreenshotResponse>(wc, "Page.captureScreenshot", {
+      format: "png",
+      fromSurface: true,
+    });
+    if (!result.data) {
+      throw new Error("Page.captureScreenshot returned no image data.");
     }
-  };
+    const dataUrl = `data:image/png;base64,${result.data}`;
+    const size = nativeImage.createFromDataURL(dataUrl).getSize();
+    return {
+      capturedAt: new Date().toISOString(),
+      width: size.width,
+      height: size.height,
+      dataUrl,
+    };
+  });
 
   const captureElementScreenshot = async (
     wc: WebContents,
@@ -8046,19 +8255,39 @@ function createBuiltInBrowserWindowService(args: {
     }
   };
 
+  /**
+   * Keep the tab's debugger attached for `fn`. Calls overlap (two remote
+   * keystrokes, an observation during an action), so borrows are counted per
+   * page: the first one attaches if nothing has, and the debugger detaches
+   * only when the last one ends, and only if a borrow attached it, no hold
+   * (`acquireDebuggerHold`) needs it and inspect mode does not own it.
+   */
   const withTemporaryDebugger = async <T>(
     wc: WebContents,
     fn: () => Promise<T>,
   ): Promise<T> => {
-    const attachedHere = await ensureDebuggerAttached(wc, "screenshot");
+    let borrow = temporaryDebuggerBorrows.get(wc);
+    if (!borrow) {
+      // Synchronous, so a second caller in the same tick joins this borrow.
+      const attachedHere = !wc.debugger.isAttached();
+      if (attachedHere) wc.debugger.attach("1.3");
+      borrow = { depth: 0, attachedHere };
+      temporaryDebuggerBorrows.set(wc, borrow);
+    }
+    borrow.depth += 1;
     try {
       return await fn();
     } finally {
-      if (attachedHere && !inspecting) {
-        try {
-          wc.debugger.detach();
-        } catch {
-          // ignore debugger detach races
+      borrow.depth -= 1;
+      if (borrow.depth === 0) {
+        temporaryDebuggerBorrows.delete(wc);
+        const held = (tabForWebContents(wc)?.debuggerHolds.size ?? 0) > 0;
+        if (borrow.attachedHere && !inspecting && !held) {
+          try {
+            if (!wc.isDestroyed() && wc.debugger.isAttached()) wc.debugger.detach();
+          } catch {
+            // ignore debugger detach races
+          }
         }
       }
     }
@@ -8111,6 +8340,8 @@ function createBuiltInBrowserWindowService(args: {
   const dispatchPageMouseEvent = async (
     tab: BrowserTabState,
     params: { type: string; x: number; y: number } & Record<string, unknown>,
+    /** A cross-site frame's session (`createBrowserPointFrameInput`); `x/y` are then that frame's. */
+    sessionId?: string,
   ): Promise<void> => {
     const scale = tab.emulation
       ? tabCapabilities.emulationInputScale(tab)
@@ -8119,8 +8350,29 @@ function createBuiltInBrowserWindowService(args: {
       tab.webContents,
       "Input.dispatchMouseEvent",
       scale === 1 ? params : { ...params, x: params.x * scale, y: params.y * scale },
+      sessionId,
     );
   };
+
+  /**
+   * A click at a viewport point (CSS pixels) on the cross-site frame under it,
+   * when the tab is unfocused and one is there (`createBrowserPointFrameInput`):
+   * a click on the tab's own session would land on the outer page. Hold the
+   * tab's debugger around this call. False: send it on the tab's own session.
+   */
+  const clickInCrossSiteFrameAt = async (
+    tab: BrowserTabState,
+    point: { x: number; y: number },
+    options: { button: string; clickCount: number },
+  ): Promise<boolean> =>
+    pointFrameInput.withPointSession(tab.webContents, point, async (target) => {
+      if (!target) return false;
+      const { x, y } = target.point;
+      await dispatchPageMouseEvent(tab, { type: "mouseMoved", x, y, button: "none" }, target.sessionId);
+      await dispatchPageMouseEvent(tab, { type: "mousePressed", x, y, ...options }, target.sessionId);
+      await dispatchPageMouseEvent(tab, { type: "mouseReleased", x, y, ...options }, target.sessionId);
+      return true;
+    });
 
   const resolveClickTarget = async (
     tab: BrowserTabState,
@@ -8471,6 +8723,7 @@ function createBuiltInBrowserWindowService(args: {
       tab.openedByLaneId = entry.openedByLaneId ?? null;
       tab.groupLaneId = entry.groupLaneId ?? null;
       tab.keptByPerson = entry.keptByPerson === true;
+      tab.pendingRestoreUrl = entry.url ?? null;
       return tab;
     });
     tabs = restoredTabs;
@@ -8482,7 +8735,7 @@ function createBuiltInBrowserWindowService(args: {
       droppedAgentTabCount: restored.tabs.length - saved.length,
     });
     const results = await Promise.allSettled(restoredTabs.map((tab, index) => (
-      tab.webContents.loadURL(saved[index]?.url ?? "about:blank")
+      loadUrlSafely(tab.webContents, saved[index]?.url ?? "about:blank")
     )));
     restoringTabs = false;
     if (disposed) return;
@@ -8859,7 +9112,7 @@ async function fetchFaviconDataUrl(wc: WebContents, value: string): Promise<stri
 
 function tabStatus(tab: BrowserTabState): BuiltInBrowserTab {
   const wc = tab.webContents;
-  const url = tab.sleeping ? tab.sleeping.url : (wc.isDestroyed() ? null : emptyToNull(wc.getURL()));
+  const url = tab.sleeping ? tab.sleeping.url : (wc.isDestroyed() ? null : (emptyToNull(wc.getURL()) ?? tab.pendingRestoreUrl));
   // A launchpad tab stops being one the moment it points at a real page, even
   // if the flag has not been cleared yet (a redirect chain, a restored tab).
   const isLaunchpad = tab.isLaunchpad && (url == null || url === "about:blank");
@@ -8898,7 +9151,25 @@ function tabStatus(tab: BrowserTabState): BuiltInBrowserTab {
       ? { startedAt: tab.recording.startedAt, fps: tab.recording.fps }
       : null,
     handoff: handoffSnapshot(tab.handoff),
+    pendingHttpAuth: pendingHttpAuthFor(tab.webContents),
   };
+}
+
+/** A remote viewer's key names (Electron's) as the agent key names CDP events are built from. */
+const REMOTE_KEY_TO_AGENT_KEY: Record<string, string> = {
+  Up: "ArrowUp",
+  Down: "ArrowDown",
+  Left: "ArrowLeft",
+  Right: "ArrowRight",
+};
+
+/** CDP key events for a remote viewer's key; null for a key CDP has no name for (it goes the native way only). */
+function remoteKeyEvents(key: string): ReturnType<typeof keyEventsForAgentInput> | null {
+  try {
+    return keyEventsForAgentInput(REMOTE_KEY_TO_AGENT_KEY[key] ?? key);
+  } catch {
+    return null;
+  }
 }
 
 /** Strip the runtime-only timer/waiter fields before the state crosses a wire. */

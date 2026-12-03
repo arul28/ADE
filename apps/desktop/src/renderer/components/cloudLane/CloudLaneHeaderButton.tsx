@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { AppleLogo, ArrowSquareOut, CaretRight, CheckCircle, Clock, Cloud, Coins, Cpu, HardDrives, LinuxLogo, ListChecks, Moon, Pulse, SunHorizon, Trash, Warning } from "@phosphor-icons/react";
+import { ArrowSquareOut, CaretRight, CheckCircle, Clock, Cloud, Coins, Cpu, HardDrives, ListChecks, Moon, Pulse, SunHorizon, Trash, Warning } from "@phosphor-icons/react";
 import { idleCleanupWhen, type CloudIdleCleanupEntry } from "../../../shared/adeCloud";
 import type { CloudLaneMachine } from "../../../shared/cloudLaneLaunch";
 import { useCloudAccount } from "../../state/cloudAccountStore";
+import { noteCloudPersonStart } from "../../state/cloudAdsSent";
 import { useAppStore } from "../../state/appStore";
 import type { OpenProjectBinding, TerminalSessionSummary } from "../../../shared/types";
 import { navigateToAppTarget } from "../../lib/openExternal";
@@ -10,6 +11,7 @@ import { showToast } from "../app/toast/toastStore";
 import { useCloudLaneComputer, type AdeCloudLaneComputer } from "../../state/adeCloudLaneIndex";
 import { ChatMachineWakeProvider, useChatMachineWake } from "../chat/useChatMachineWake";
 import { ChatRuntimeScopeProvider, useChatRuntimeScope } from "../chat/ChatRuntimeScope";
+import { MachinePlatformLogo } from "../remoteTargets/MachineIdentity";
 import { useAnchoredActionMenu, type AnchoredActionMenu } from "../remoteTargets/MachineActionsMenu";
 import { callCloudMachineAction, confirmCloudSleep, type CloudSleepRunning } from "../remoteTargets/useCloudBoxActions";
 import { refreshCloudMachines, useCloudMachines } from "../remoteTargets/useCloudMachines";
@@ -91,13 +93,15 @@ export function CloudLaneHeaderButton({ laneId, turnRunning, runningKind = "chat
     if (cloudLanePendingPower(computer.instanceId)) return;
     forgetCloudComputerStatus(computer.instanceId);
     // The chat's own wake connects it too, and its failure shows in the chat (with Try again).
+    // The person's own Wake, Start or Try again: Pricing v3 counts it as use.
     if (machine.resting) {
-      await machine.wake();
+      await machine.wake({ pressed: true });
       return;
     }
     // A Mac's start (Start, Try again) reads Starting from the click, not after the server answers.
     const hold = holdCloudLanePendingPower(computer.instanceId, "waking");
     if (!hold) return;
+    await noteCloudPersonStart(computer.instanceId);
     const result = await callCloudMachineAction({ instanceId: computer.instanceId, action: "wake" });
     if (result?.ok) hold.answered();
     else {
@@ -301,7 +305,7 @@ function CloudLaneStatusMenu({
         <div className="adecl-status-head" role="presentation">
           <div className="adecl-status-title">
             <span className="adecl-os adec-tile" aria-hidden="true">
-              {model.os === "mac" ? <AppleLogo size={15} weight="fill" /> : <LinuxLogo size={15} weight="fill" />}
+              <MachinePlatformLogo platform={model.os === "mac" ? "mac" : "linux"} size={15} />
             </span>
             <span className="adecl-status-who">
               <b>{model.identity}</b>

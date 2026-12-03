@@ -21,7 +21,9 @@ import {
   tmpRoot,
   waitFor,
   writePersistedChatState,
+  writeTestTranscriptEnvelopes,
 } from "./agentChatService.testHarness";
+import { createRequire } from "node:module";
 import { afterEach, describe, expect, it, test, vi } from "vitest";
 import { openFreshKvDb } from "../../../test/freshKvDb";
 import { createDraft } from "./draftService";
@@ -892,7 +894,8 @@ describe("acp chat runtime", () => {
 
     expect(harness.session.acpPermissionMode).toBe("yolo");
     expect(permissionAnswer).toEqual({ outcome: { outcome: "selected", optionId: "allow-once" } });
-    expect(eventsOfType(harness, "approval_request")[0]?.detail).toMatchObject({ autoApproved: true });
+    // Answered without a card: Full access already says every call runs.
+    expect(eventsOfType(harness, "approval_request")).toHaveLength(0);
     expect(configCallsOf(harness.agent).some((params) => params.configId === "mode")).toBe(false);
   });
 
@@ -973,33 +976,46 @@ describe("acp chat runtime", () => {
     expect(agent.methodsReceived()).not.toContain("session/new");
   });
 
-  it("tells a replacement ACP session the conversation it lost", async () => {
+  it.each<[string, "missing" | "load_crash"]>([
+    ["refused as missing (-32002)", "missing"],
+    // agy's shape: resume -32603 "load it with session/load", and the load
+    // takes the process down. The new session opens on a fresh process.
+    ["whose session/load kills the agent", "load_crash"],
+  ])("tells a replacement ACP session the conversation it lost: a stored session %s", async (_label, refusal) => {
     // A chat restored from disk carries its transcript, but the agent may no
-    // longer have the stored session (the documented -32002 rejoin, or a
-    // Restart session). The host opens session/new while ADE keeps showing
-    // the old turns, so the next turn must carry them onto the replacement,
-    // and the chat must say so.
+    // longer have the stored session (the documented -32002 rejoin, one that
+    // crashes the agent, or a Restart session). The host opens session/new
+    // while ADE keeps showing the old turns, so the next turn must carry them
+    // onto the replacement, and the chat must say so.
     // A second service reads the restored transcript from disk, not this
     // module's event buffer, so the real parser is part of the setup.
     installRealTranscriptParser();
     const agents: MockAcpAgent[] = [];
+    let rejoinAttempt = 0;
+    let loadCrashed = false;
     const spawnFreshAgent = () => {
       const agent = createMockAcpAgent();
       const index = agents.length;
-      agent.on("session/new", respondWithSession(index === 2 ? "acp-2" : "acp-1"));
+      agent.on("session/new", respondWithSession(rejoinAttempt > 0 || loadCrashed ? "acp-2" : "acp-1"));
       agent.on("session/close", () => ({ result: {} }));
       agent.on("session/set_config_option", () => ({ result: {} }));
       agent.on("session/cancel", () => ({ result: {} }));
       agent.on("session/prompt", async () => ({ result: { stopReason: "end_turn" } }));
-      if (index < 2) {
-        // The first two processes still have the session: the rejoin succeeds.
+      if (index === 0) {
         agent.on("session/resume", respondWithSession("acp-1"));
         agent.on("session/load", respondWithSession("acp-1"));
       } else {
-        // The third never persisted acp-1: the rejoin is refused as missing.
-        const missing = () => ({ error: { code: -32002, message: "session not found" } });
-        agent.on("session/resume", missing);
-        agent.on("session/load", missing);
+        agent.on("session/resume", () => {
+          if (rejoinAttempt++ === 0) return { result: { sessionId: "acp-1" } };
+          if (refusal === "missing") return { error: { code: -32002, message: "session not found" } };
+          return { error: { code: -32603, message: "Failed to read session; retry, or load it with session/load" } };
+        });
+        agent.on("session/load", () => {
+          if (refusal === "missing") return { error: { code: -32002, message: "session not found" } };
+          loadCrashed = true;
+          agent.exit(1);
+          return new Promise(() => {});
+        });
       }
       agents.push(agent);
       return agent.child;
@@ -1023,12 +1039,21 @@ describe("acp chat runtime", () => {
       acpSessionPool: firstPool,
     });
     acpTeardown.push(() => { void first.service.disposeAll(); });
-    const session = await first.service.createSession({
-      laneId: "lane-1",
-      provider: "qwen",
-      model: "qwen3-coder-plus",
-      modelId: "qwen/qwen3-coder-plus",
-    });
+    const session = await first.service.createSession(
+      refusal === "load_crash"
+        ? {
+            laneId: "lane-1",
+            provider: "antigravity",
+            model: "gemini-3-pro",
+            modelId: "antigravity/gemini-3-pro",
+          }
+        : {
+            laneId: "lane-1",
+            provider: "qwen",
+            model: "qwen3-coder-plus",
+            modelId: "qwen/qwen3-coder-plus",
+          },
+    );
     await first.service.sendMessage({
       sessionId: session.id,
       text: "My favourite colour is teal. Reply with only the word: noted",
@@ -1063,9 +1088,17 @@ describe("acp chat runtime", () => {
     await vi.waitFor(() => expect(doneOn(events, session.id)).toHaveLength(2));
 
     expect(agents).toHaveLength(3);
+    const replacementAgent = agents.at(-1)!;
+    if (refusal === "load_crash") {
+      expect(loadCrashed).toBe(true);
+      expect(replacementAgent.methodsReceived()).not.toContain("session/resume");
+      expect(replacementAgent.methodsReceived()).not.toContain("session/load");
+    }
+    // The dead id is replaced, so the next open rejoins the new session.
+    expect(readPersistedChatState(session.id)?.acpSessionId).toBe("acp-2");
     // The replacement hears the kept turn, before the new message (the tail is
     // prepended, not substituted).
-    const replacement = promptText(agents[2]!);
+    const replacement = promptText(replacementAgent);
     expect(replacement).toContain("teal");
     expect(replacement.indexOf("teal")).toBeLessThan(replacement.lastIndexOf("What did I say first?"));
     // And the chat says the old session is gone instead of silently starting
@@ -1073,12 +1106,81 @@ describe("acp chat runtime", () => {
     const notices = events.filter(
       (envelope) => envelope.sessionId === session.id && envelope.event.type === "system_notice",
     );
+    const expectedProviderName = refusal === "load_crash" ? "Antigravity" : "Qwen Code";
     expect(notices.some((envelope) => {
       const notice = envelope.event as { noticeKind?: string; severity?: string; message?: string };
       return notice.noticeKind === "warning"
         && notice.severity === "warning"
-        && Boolean(notice.message?.includes("Qwen Code"));
+        && Boolean(notice.message?.includes(expectedProviderName));
     })).toBe(true);
+  });
+
+  it("reads an Antigravity subagent's transcript from its own log with no agent process running", async () => {
+    // agy never sends a child's steps over ACP; its log is the transcript, and
+    // it reads the same with the chat's process closed.
+    installRealTranscriptParser();
+    const { DatabaseSync } = createRequire(path.join(tmpRoot, "agy-log.cjs"))("node:sqlite") as {
+      DatabaseSync: new (file: string) => { exec(sql: string): void; prepare(sql: string): { run(...args: unknown[]): unknown }; close(): void };
+    };
+    const field = (number: number, body: Uint8Array) => {
+      const varint = (value: number) => {
+        const out: number[] = [];
+        for (; value >= 0x80; value >>>= 7) out.push((value & 0x7f) | 0x80);
+        return [...out, value];
+      };
+      return Uint8Array.from([...varint((number << 3) | 2), ...varint(body.length), ...body]);
+    };
+    const utf8 = (value: string) => new TextEncoder().encode(value);
+    const childId = "8d0c5a1e-0000-4000-8000-000000000001";
+    // Another chat's conversation in the same folder.
+    const otherChatChildId = "8d0c5a1e-0000-4000-8000-000000000002";
+    // agy's folder, under the harness's pinned home.
+    const conversations = path.join(path.dirname(tmpRoot), ".gemini", "antigravity-cli", "conversations");
+    fs.mkdirSync(conversations, { recursive: true });
+    for (const id of [childId, otherChatChildId]) {
+      const log = new DatabaseSync(path.join(conversations, `${id}.db`));
+      acpTeardown.push(() => log.close());
+      log.exec("CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB)");
+      const insert = log.prepare("INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)");
+      // The parent's task (101), then the child's reply (15) with its thinking.
+      insert.run(0, 101, 3, field(114, field(2, field(10, field(1, utf8("Find the config file"))))));
+      insert.run(1, 15, 3, field(20, Uint8Array.from([...field(1, utf8("It is ade.yaml.")), ...field(3, utf8("Look at the root."))])));
+    }
+
+    const harness = createService();
+    acpTeardown.push(() => { void harness.service.disposeAll(); });
+    const session = await harness.service.createSession({
+      laneId: "lane-1",
+      provider: "antigravity",
+      model: "gemini-3.8-flash",
+      modelId: "antigravity/gemini-3.8-flash",
+    });
+    // This chat started the child (`antigravityChildWork` names it by its conversation id).
+    writeTestTranscriptEnvelopes(session.id, [{
+      sessionId: session.id,
+      timestamp: "2026-11-30T10:00:00.000Z",
+      sequence: 1,
+      event: {
+        type: "subagent_started",
+        taskId: childId,
+        description: "Explorer",
+        background: true,
+        taskType: "subagent",
+      },
+    }]);
+
+    const transcript = await harness.service.getSubagentTranscript({ sessionId: session.id, agentId: childId, taskId: childId });
+    expect(transcript?.map((row) => [row.type, (row.message as { type: string }).type, row.text ?? null])).toEqual([
+      ["user", "user_message", "Find the config file"],
+      ["assistant", "reasoning", null],
+      ["assistant", "text", "It is ade.yaml."],
+    ]);
+    // A conversation this chat never started is not read, though its log is here.
+    expect(await harness.service.getSubagentTranscript({
+      sessionId: session.id,
+      agentId: otherChatChildId,
+      taskId: otherChatChildId,
+    })).toEqual([]);
   });
 
   it("offers the agent's advertised slash commands once, even when re-sent", async () => {
@@ -1107,7 +1209,8 @@ describe("acp chat runtime", () => {
     const commands = await harness.service.getSlashCommands({ sessionId: harness.session.id });
     const names = commands.map((command) => command.name);
     expect(names.filter((name) => name === "/review")).toHaveLength(1);
-    expect(names.filter((name) => name === "/compress")).toHaveLength(1);
+    // Qwen's `compress` is listed under DAEX's name (`qwen.ts` `compactCommand`).
+    expect(names.filter((name) => name === "/compact")).toHaveLength(1);
   });
 
   describe("leading-slash prompts", () => {

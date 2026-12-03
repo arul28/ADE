@@ -1,3 +1,4 @@
+import type { AgentChatCopilotAutoTier, AgentChatCopilotContextTier } from "./chat";
 import type { ModelId, OnboardingDetectionResult } from "./core";
 import type {
   LinearCatalogLabel,
@@ -49,13 +50,6 @@ export type CtoIdentity = {
    * that names it from any caller but the desktop.
    */
   crossMachineEnabled?: boolean | null;
-  /**
-   * Backup models, in order. When the main model fails for a reason a
-   * different model would not hit (usage or rate limit, sign-in, provider
-   * down), ADE moves the thread to the next one and sends the message again.
-   * Each entry passes the same live-redirect check as `modelPreferences`.
-   */
-  fallbackModels?: CtoModelPreferences[];
   /** How the CTO looks. Absent means the default look. */
   avatar?: CtoAvatarLook | null;
   /** How the CTO talks. Absent means "focused". */
@@ -81,6 +75,18 @@ export type CtoModelPreferences = {
    * Moving accounts keeps the CTO's one thread (`switchAccount`).
    */
   instanceId?: string | null;
+  /**
+   * Copilot only: the context window the CTO runs on, for a model whose
+   * catalog offers a long tier. Absent means Copilot's default window. The
+   * runtime drops it to the default on a model that has no long tier.
+   */
+  copilotContextTier?: AgentChatCopilotContextTier;
+  /**
+   * Copilot Auto only: the Fusion profile (Standard, High, Max) or
+   * Intelligence the CTO runs Auto on. Absent means Copilot's default. A tier
+   * the account's plan refuses is not kept (the thread stays on what runs).
+   */
+  copilotAutoTier?: AgentChatCopilotAutoTier;
 };
 
 /* ── Look and personality ── */
@@ -108,9 +114,6 @@ export const DEFAULT_CTO_AVATAR_LOOK: CtoAvatarLook = {
   eyes: "caret",
   energy: "lively",
 };
-
-/** Most backup models the CTO keeps. */
-export const CTO_MAX_FALLBACK_MODELS = 3;
 
 export const CTO_PERSONALITIES = ["focused", "friendly", "playful"] as const;
 export type CtoPersonality = (typeof CTO_PERSONALITIES)[number];
@@ -373,6 +376,8 @@ export type CtoRefreshContextResult = {
   refreshed: boolean;
   /** Why nothing happened now, when `refreshed` is false. */
   reason?: string;
+  /** Refused for now only (busy, a refresh running, a write that failed): a later try can work. */
+  retryable?: boolean;
 };
 
 /** One message of the CTO's conversation, as `readHistory` hands it back. */

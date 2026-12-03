@@ -48,11 +48,13 @@ struct CloudIphoneSheet: View {
       guard scenePhase == .active else { return }
       await model.run()
     }
-    .task(id: model.status?.phone?.id) {
-      // The account read before this phone started has no price for it:
-      // read it once, so the header says what the phone costs now.
+    .task(id: priceReadKey) {
+      // The header's price and its reason come from the account. Read it when
+      // this phone is new to the account read, and again with each status read
+      // (every 30 s) while the phone is ready: a message can move it to the price
+      // with ads, or the end of its ad time back to the full price.
       guard let phoneId = model.status?.phone?.id,
-            accountStore.account?.pricing?.phone?.phoneId != phoneId,
+            accountStore.account?.pricing?.phone?.phoneId != phoneId || model.status?.isReady == true,
             let client = await syncService.cloudServerClient(),
             let owner = AccountService.shared.currentPairingAuthorization else { return }
       await accountStore.refresh(client: client, owner: owner)
@@ -63,6 +65,12 @@ struct CloudIphoneSheet: View {
   /// Read while the sheet is up and the app is in front: a phone that starts
   /// keeps its progress moving, and one that is off notices access changes.
   private var pollKey: String { "\(scenePhase == .active)-\(pollGeneration)" }
+
+  /// The phone, and while it is ready each status read, so the price follows it.
+  private var priceReadKey: String {
+    let phoneId = model.status?.phone?.id ?? ""
+    return model.status?.isReady == true ? "\(phoneId)-\(model.statusReads)" : phoneId
+  }
 
   private var words: CloudBalanceWords { CloudBalanceWords(accountStore.account) }
 
@@ -76,7 +84,8 @@ struct CloudIphoneSheet: View {
   private var phonePriceNow: (short: String, reason: String?)? {
     guard let adWords = CloudAdPriceWords(accountStore.account), let price = adWords.pricing.phone,
           price.phoneId == nil || price.phoneId == model.status?.phone?.id else { return nil }
-    return (adWords.compactPriceNow(price, unit: .minute), adWords.reasonLine(price))
+    let shown = CloudShownPrice(phone: price)
+    return (adWords.compactPriceNow(shown), adWords.phoneReasonLine(shown))
   }
 
   @ViewBuilder
@@ -345,6 +354,19 @@ struct CloudIphoneSheet: View {
   // MARK: - Shared pieces
 
   private func header(_ status: CloudIphoneStatus) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      headerRow(status)
+      // Why the live phone has the full price, as desktop's sheet says it.
+      if status.phone != nil, let reason = phonePriceNow?.reason {
+        Text(reason)
+          .font(.system(size: 12))
+          .foregroundStyle(ADEColor.textMuted)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+  }
+
+  private func headerRow(_ status: CloudIphoneStatus) -> some View {
     HStack(spacing: 8) {
       ADEKitDot(tone: status.isReady ? .ok : (status.isStarting ? .warn : .neutral), size: 7)
       Text(cloudIphoneDeviceName(status.phone?.device))
@@ -357,7 +379,6 @@ struct CloudIphoneSheet: View {
           .foregroundStyle(ADEColor.textSecondary)
           .lineLimit(1)
           .fixedSize()
-          .accessibilityLabel(price.reason.map { "\(price.short). \($0)" } ?? price.short)
       }
       Spacer(minLength: 8)
       if let minutes = status.minutes {
@@ -403,6 +424,9 @@ struct CloudIphoneSheet: View {
 @MainActor
 final class CloudIphoneModel: ObservableObject {
   @Published private(set) var status: CloudIphoneStatus?
+  /// Counts finished status reads, so the sheet can read the price again with
+  /// each one while the phone is ready (its price can change at any message).
+  @Published private(set) var statusReads = 0
   /// The first status read's failure, with Try again. Kept off when a later
   /// poll fails, so the phone on screen is not replaced by a notice.
   @Published private(set) var loadError: String?
@@ -498,6 +522,7 @@ final class CloudIphoneModel: ObservableObject {
   func refreshStatus() async {
     statusRequest += 1
     let request = statusRequest
+    defer { if request == statusRequest { statusReads &+= 1 } }
     guard supported else {
       await readThroughAccount(request)
       return

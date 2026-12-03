@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { AdeDb, RemoteSettleTupleChange } from "../state/kvDb";
 import type { Logger } from "../logging/logger";
 import { deletePullRequestChatLinksForSessions } from "../prs/pullRequestRowCleanup";
+import { removeCursorMcpPlugin } from "../mcp/cursorMcpPluginDir";
 import { DEFAULT_PROCESS_REGISTRY_LIVENESS_WINDOW_MS, type ProcessRegistryService } from "../runtime/processRegistryService";
 import { RESTART_RESUME_MAX_AGE_MS } from "../../../shared/chatAutoResume";
 import { chatToolProvider, isChatToolType } from "../../../shared/sessionSpawnNesting";
@@ -308,15 +309,6 @@ function normalizeResumeMetadata(raw: unknown): TerminalResumeMetadata | null {
   const importedFromAt = typeof importedFromRecord?.importedAt === "string" && importedFromRecord.importedAt.trim().length
     ? importedFromRecord.importedAt.trim()
     : null;
-  const orchestrationParentSessionId = typeof record.orchestrationParentSessionId === "string"
-    ? record.orchestrationParentSessionId.trim()
-    : "";
-  const launchedBySessionId = typeof record.launchedBySessionId === "string"
-    ? record.launchedBySessionId.trim()
-    : "";
-  const spawnKind = record.spawnKind === "subagent" || record.spawnKind === "peer"
-    ? record.spawnKind
-    : null;
   if (!provider || !targetKind) return null;
   return {
     provider,
@@ -352,15 +344,55 @@ function normalizeResumeMetadata(raw: unknown): TerminalResumeMetadata | null {
     ...(instanceId ? { instanceId } : {}),
     ...(presetId ? { presetId } : {}),
     ...(credentialId ? { credentialId } : {}),
+    ...normalizeSpawnLineage(record),
+  };
+}
+
+/** Who launched a CLI session, and as what. Stored with the session's metadata. */
+type SessionSpawnLineage = Pick<TerminalResumeMetadata, "orchestrationParentSessionId" | "launchedBySessionId" | "spawnKind">;
+
+/**
+ * The spawn lineage in a stored metadata record, whether or not the record is
+ * resumable. A CLI ADE cannot resume (Devin: it never learns the session id)
+ * has no resume metadata, but an agent that launched it still owns it: the
+ * link drives the spawn card, the completion report and the parent's right to
+ * write to the terminal.
+ */
+function normalizeSpawnLineage(raw: unknown): SessionSpawnLineage {
+  if (raw == null || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const record = raw as Record<string, unknown>;
+  const orchestrationParentSessionId = typeof record.orchestrationParentSessionId === "string"
+    ? record.orchestrationParentSessionId.trim()
+    : "";
+  const launchedBySessionId = typeof record.launchedBySessionId === "string"
+    ? record.launchedBySessionId.trim()
+    : "";
+  const spawnKind = record.spawnKind === "subagent" || record.spawnKind === "peer"
+    ? record.spawnKind
+    : null;
+  return {
     ...(orchestrationParentSessionId ? { orchestrationParentSessionId } : {}),
     ...(launchedBySessionId ? { launchedBySessionId } : {}),
     ...(spawnKind ? { spawnKind } : {}),
   };
 }
 
-function serializeResumeMetadata(metadata: TerminalResumeMetadata | null | undefined): string | null {
-  if (!metadata) return null;
-  return JSON.stringify(metadata);
+/** A row's own lineage, to carry across a metadata write that does not name one. */
+function sessionSpawnLineage(session: TerminalSessionSummary | null | undefined): SessionSpawnLineage {
+  return normalizeSpawnLineage(session ?? null);
+}
+
+/**
+ * The stored metadata column: the resume metadata with the session's lineage
+ * kept on it, or, for a session with no resume metadata, the lineage alone.
+ * `normalizeResumeMetadata` reads a lineage-only record as no resume metadata.
+ */
+function serializeResumeMetadata(
+  metadata: TerminalResumeMetadata | null | undefined,
+  lineage: SessionSpawnLineage = {},
+): string | null {
+  if (metadata) return JSON.stringify({ ...lineage, ...metadata });
+  return Object.keys(lineage).length ? JSON.stringify(lineage) : null;
 }
 
 function deriveResumeMetadataCommand(
@@ -947,9 +979,12 @@ export function createSessionService({
       row.resumeCommand ?? null,
     );
     let resumeMetadata: TerminalResumeMetadata | null = null;
+    let lineage: SessionSpawnLineage = {};
     if (row.resumeMetadataJson) {
       try {
-        resumeMetadata = normalizeResumeMetadata(JSON.parse(row.resumeMetadataJson) as unknown);
+        const stored = JSON.parse(row.resumeMetadataJson) as unknown;
+        resumeMetadata = normalizeResumeMetadata(stored);
+        lineage = normalizeSpawnLineage(stored);
       } catch {
         resumeMetadata = null;
       }
@@ -992,15 +1027,9 @@ export function createSessionService({
       chatSessionId: row.chatSessionId ?? null,
       ownerPid: normalizeOwnerPid(row.ownerPid),
       ownerProcessStartedAt: normalizeOwnerProcessStartedAt(row.ownerProcessStartedAt),
-      ...(isTrackedAgentCliToolType(toolType) && resumeMetadata?.orchestrationParentSessionId
-        ? { orchestrationParentSessionId: resumeMetadata.orchestrationParentSessionId }
-        : {}),
-      ...(isTrackedAgentCliToolType(toolType) && resumeMetadata?.launchedBySessionId
-        ? { launchedBySessionId: resumeMetadata.launchedBySessionId }
-        : {}),
-      ...(isTrackedAgentCliToolType(toolType) && resumeMetadata?.spawnKind
-        ? { spawnKind: resumeMetadata.spawnKind }
-        : {}),
+      // Read from the stored record, not the resume metadata: a CLI ADE
+      // cannot resume (Devin) still has the parent that launched it.
+      ...(isTrackedAgentCliToolType(toolType) ? lineage : {}),
     };
   };
 
@@ -1586,6 +1615,8 @@ export function createSessionService({
     if (!existing) return false;
     db.run("delete from terminal_sessions where id = ?", [trimmed]);
     statusNoteUpdatedAtById.delete(trimmed);
+    // A Cursor terminal's private MCP plugin folder, outside the lane.
+    removeCursorMcpPlugin(trimmed);
     // Reap the lifecycle token with its row. ADE has been bitten before by a
     // local table with no reaper, and every other session-keyed side table is
     // already cascaded here.
@@ -2262,7 +2293,7 @@ export function createSessionService({
 
       if (args.resumeMetadata !== undefined) {
         sets.push("resume_metadata_json = ?");
-        params.push(serializeResumeMetadata(nextMetadata));
+        params.push(serializeResumeMetadata(nextMetadata, sessionSpawnLineage(currentSession)));
         if (nextResumeCommand === undefined) {
           nextResumeCommand = deriveResumeMetadataCommand(nextMetadata, currentSession?.resumeCommand ?? null, currentSession?.toolType ?? null);
         }
@@ -2355,7 +2386,9 @@ export function createSessionService({
           transcriptPath,
           normalizedToolType,
           normalizedResumeCommand ?? null,
-          serializeResumeMetadata(normalizedMetadata),
+          // The launcher's lineage is stored even when the provider has no
+          // resume metadata (Devin), so the parent link exists from the start.
+          serializeResumeMetadata(normalizedMetadata, normalizeSpawnLineage(resumeMetadata)),
           normalizedChatSessionId,
           normalizedOwnerPid,
           normalizedOwnerProcessStartedAt,
@@ -2591,7 +2624,7 @@ export function createSessionService({
         : normalizeResumeCommand(resumeCommand, preferredToolType);
       db.run(
         "update terminal_sessions set resume_command = ?, resume_metadata_json = ? where id = ?",
-        [next, serializeResumeMetadata(nextMetadata), sessionId],
+        [next, serializeResumeMetadata(nextMetadata, sessionSpawnLineage(currentSession)), sessionId],
       );
     },
 

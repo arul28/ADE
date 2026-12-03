@@ -1,3 +1,10 @@
+import {
+  AGENT_CHAT_ACP_PERMISSION_MODE_VALUES,
+  AGENT_CHAT_COPILOT_CONTEXT_TIER_VALUES,
+  AGENT_CHAT_COPILOT_PERMISSION_MODE_VALUES,
+  AGENT_CHAT_DEVIN_PERMISSION_MODE_VALUES,
+  AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES,
+} from "../../../shared/types";
 import type {
   AgentChatCreateArgs,
   AgentChatFileRef,
@@ -13,7 +20,9 @@ import type {
 } from "../../../shared/types";
 import { chatLaunchKindOf, normalizeChatLaunchPriorStages } from "../../../shared/chatLaunch";
 import { normalizeChatContextAttachments } from "../../../shared/chatContextAttachments";
+import { normalizeCopilotAutoTier } from "../../../shared/copilotAutoTier";
 import { normalizeHarnessPreset } from "../../../shared/harnessPresets";
+import { normalizeLaneCreator } from "../../../shared/laneCreator";
 import { parseLaneGitHubIssueValue } from "../../../shared/laneGitHubIssue";
 import { parseLaneJiraIssueValue } from "../../../shared/laneJiraIssue";
 import { parseLaneLinearIssueValue } from "../../../shared/laneLinearIssue";
@@ -44,6 +53,11 @@ function asTrimmedString(value: unknown): string | null {
 
 function asOptionalBoolean(value: unknown): boolean | undefined {
   return typeof value === "boolean" ? value : undefined;
+}
+
+/** `value` when it is one of `values`; anything else is left out. */
+function oneOf<T extends string>(value: unknown, values: readonly T[]): T | undefined {
+  return typeof value === "string" && (values as readonly string[]).includes(value) ? value as T : undefined;
 }
 
 function requireString(value: unknown, message: string): string {
@@ -146,6 +160,30 @@ export function parseAgentChatCreateFields(value: Record<string, unknown>): Omit
   if ("piSessionId" in value) parsed.piSessionId = value.piSessionId == null ? null : asTrimmedString(value.piSessionId) ?? null;
   if ("piSessionFile" in value) parsed.piSessionFile = value.piSessionFile == null ? null : asTrimmedString(value.piSessionFile) ?? null;
   if ("droidPermissionMode" in value) parsed.droidPermissionMode = value.droidPermissionMode == null ? undefined : (asTrimmedString(value.droidPermissionMode) ?? undefined) as AgentChatCreateArgs["droidPermissionMode"];
+  // Each provider's own mode and tiers, so a launch (the cloud computer's, a
+  // phone's start through sync) gets what the person picked, not only the
+  // generic word. A value outside the provider's list is left out; the chat
+  // then reads its mode from the generic word as before. Only values are
+  // checked here: `createSession` decides when a provider's own mode and the
+  // word disagree (plan wins, `sessionPermissionControls.ts`) and applies the
+  // agent's permission ceiling to all of them, on every create path.
+  const musePermissionMode = oneOf(value.musePermissionMode, AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES);
+  if (musePermissionMode) parsed.musePermissionMode = musePermissionMode;
+  const copilotPermissionMode = oneOf(value.copilotPermissionMode, AGENT_CHAT_COPILOT_PERMISSION_MODE_VALUES);
+  if (copilotPermissionMode) parsed.copilotPermissionMode = copilotPermissionMode;
+  const copilotContextTier = oneOf(value.copilotContextTier, AGENT_CHAT_COPILOT_CONTEXT_TIER_VALUES);
+  if (copilotContextTier) parsed.copilotContextTier = copilotContextTier;
+  if (value.copilotAutoTier === null) parsed.copilotAutoTier = null;
+  else {
+    // Saved and older clients' tiers (`balance`, `efficiency`, the runtime's
+    // `hydrafusion` names) normalize to DAEX's own (`copilotAutoTier.ts`).
+    const copilotAutoTier = normalizeCopilotAutoTier(value.copilotAutoTier);
+    if (copilotAutoTier) parsed.copilotAutoTier = copilotAutoTier;
+  }
+  const acpPermissionMode = oneOf(value.acpPermissionMode, AGENT_CHAT_ACP_PERMISSION_MODE_VALUES);
+  if (acpPermissionMode) parsed.acpPermissionMode = acpPermissionMode;
+  const devinPermissionMode = oneOf(value.devinPermissionMode, AGENT_CHAT_DEVIN_PERMISSION_MODE_VALUES);
+  if (devinPermissionMode) parsed.devinPermissionMode = devinPermissionMode;
   if ("cursorModeId" in value) parsed.cursorModeId = value.cursorModeId == null ? null : asTrimmedString(value.cursorModeId) ?? null;
   if ("cursorConfigValues" in value) parsed.cursorConfigValues = parseCursorConfigValues(value.cursorConfigValues);
   if ("requestedCwd" in value) parsed.requestedCwd = value.requestedCwd == null ? undefined : requireString(value.requestedCwd, "chat.create requires a non-empty requestedCwd when provided.");
@@ -334,10 +372,14 @@ export function parseChatLaunchArgs(value: unknown): ChatLaunchArgs {
   // the desktop's to act on, so a brain never parses one.
   const priorStages = normalizeChatLaunchPriorStages(record.priorStages);
   const setupStartedAt = asTrimmedString(record.setupStartedAt);
+  // Set by the runtime that took the call (`callerLaneCreator`), or the sync
+  // host for a paired device; checked again as untrusted input.
+  const createdBy = normalizeLaneCreator(record.createdBy);
   return {
     kind,
     mode: record.mode === "background" ? "background" : "foreground",
     launchId,
+    ...(createdBy ? { createdBy } : {}),
     ...(asTrimmedString(record.laneId) ? { laneId: asTrimmedString(record.laneId) } : {}),
     ...(asTrimmedString(record.laneName) ? { laneName: asTrimmedString(record.laneName) } : {}),
     prompt: typeof record.prompt === "string" ? record.prompt : "",

@@ -292,6 +292,7 @@ export const APPLY_MESSAGES: Record<ProviderLoginApplyState, string> = {
   none: `No sign-in is in use on ${BRAND.CLOUD_NAME} for this provider.`,
   kept_local: `A sign-in made on this cloud computer is not in your account yet, so ${BRAND.NAME} did not replace it.`,
   failed: `${BRAND.NAME} couldn't write this sign-in here. It tries again on the next pass.`,
+  expired: `Your account's copy of this sign-in has expired, and this computer can't renew it. Sign in again on the computer it came from.`,
 };
 
 export type CloudAccessState = "ready" | "no_access" | "signed_out" | "unreadable";

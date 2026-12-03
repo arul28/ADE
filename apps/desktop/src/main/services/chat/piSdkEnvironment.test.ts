@@ -5,9 +5,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { PI_PROVIDER_ENV_KEYS, buildPiWorkerEnvironment } from "./piSdkEnvironment";
 
 const roots: string[] = [];
+const realPlatform = process.platform;
 
 afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+  Object.defineProperty(process, "platform", { value: realPlatform, configurable: true });
 });
 
 describe("buildPiWorkerEnvironment", () => {
@@ -38,6 +40,21 @@ describe("buildPiWorkerEnvironment", () => {
     expect(env).toMatchObject({ PATH: "/bin", CUSTOM_PI_KEY: "key", CUSTOM_PI_HEADER: "header" });
     expect(env).not.toHaveProperty("ADE_CHAT_SESSION_ID");
     expect(env).not.toHaveProperty("NOT_AN_ENV");
+  });
+
+  // Windows names are case-insensitive; a copied env's keys are not (ADE-207 follow-up).
+  it.each([
+    ["ProgramData", "ProgramData"],
+    ["PROGRAMDATA", "ProgramData"],
+    ["PROGRAMFILES", "ProgramFiles"],
+    ["WINDIR", "windir"],
+    ["systemroot", "SystemRoot"],
+    ["Path", "Path"],
+    ["PATH", "PATH"],
+  ])("on Windows passes %s on as %s", (sourceKey, workerKey) => {
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    const env = buildPiWorkerEnvironment({ [sourceKey]: "C:\\value" });
+    expect(env).toEqual({ [workerKey]: "C:\\value" });
   });
 
   it("classifies accounts only from keys the worker already receives", () => {

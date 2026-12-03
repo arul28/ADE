@@ -571,7 +571,9 @@ describe("AgentChatComposer", () => {
 
   it("says why a queue-only agent cannot take the staged message mid-turn", () => {
     renderComposer({
-      sessionProvider: "droid",
+      // No shipped provider is queue-only any more; a provider the profile
+      // does not know is (its steer row is "none").
+      sessionProvider: "unknown-agent" as never,
       pendingSteers: [{
         steerId: "steer-1",
         text: "Queued one",
@@ -581,9 +583,9 @@ describe("AgentChatComposer", () => {
       onCancelSteer: vi.fn(),
     });
 
-    // Droid is queue-only: there is no force-send and no interrupt-and-send, so
+    // A queue-only provider has no force-send and no interrupt-and-send, so
     // the strip has to name the limit rather than just omit the buttons.
-    expect(screen.getByText(/Droid cannot take a message mid-turn/)).toBeTruthy();
+    expect(screen.getByText(/cannot take a message mid-turn/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Send during turn" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Interrupt/ })).toBeNull();
     // "Hover to …" is simply wrong on a touch pointer.
@@ -3593,7 +3595,7 @@ describe("AgentChatComposer", () => {
     });
     const view = render(<AgentChatComposer {...props} />, { wrapper: ChatScope });
 
-    const textarea = screen.getByPlaceholderText("Steer the active turn...") as HTMLTextAreaElement;
+    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
     expect(document.activeElement).not.toBe(textarea);
 
     view.rerender(<AgentChatComposer {...props} isActive />);
@@ -3610,7 +3612,7 @@ describe("AgentChatComposer", () => {
     });
     const view = render(<AgentChatComposer {...props} />, { wrapper: ChatScope });
 
-    const textarea = screen.getByPlaceholderText("Steer the active turn...") as HTMLTextAreaElement;
+    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
     expect(document.activeElement).not.toBe(textarea);
 
     view.rerender(<AgentChatComposer {...props} isActive shouldAutofocus={false} />);
@@ -3743,6 +3745,51 @@ describe("AgentChatComposer", () => {
       addSpy.mockRestore();
       removeSpy.mockRestore();
     }
+  });
+
+  it("keeps inline image chips in place by draft id when their paths change", async () => {
+    const before = [
+      { path: "/repo/.ade/attachments/one.png", type: "image" as const },
+      { path: "/repo/.ade/attachments/two.png", type: "image" as const },
+    ];
+    const props = buildComposerProps({
+      turnActive: false,
+      draft: "Check [Image #1] and [Image #2]",
+      attachments: before,
+      attachmentDraftIds: ["id-1", "id-2"],
+    });
+    const view = render(<AgentChatComposer {...props} />, { wrapper: ChatScope });
+    const chips = () => Array.from(view.container.querySelectorAll<HTMLElement>("[data-composer-chip='attachment']"));
+
+    await waitFor(() => expect(chips()).toHaveLength(2));
+    const [first, second] = chips();
+    expect(first!.dataset.composerAttachmentId).toBe("id-1");
+    expect(second!.dataset.composerAttachmentId).toBe("id-2");
+    expect(first!.dataset.composerAttachmentPath).toBe(before[0]!.path);
+
+    // The same attachments, staged again at new paths (a machine switch, a saved annotation).
+    const after = [
+      { path: "/other/.ade/attachments/one.png", type: "image" as const },
+      { path: "/repo/.ade/attachments/two-annotated.png", type: "image" as const },
+    ];
+    view.rerender(<AgentChatComposer {...props} attachments={after} attachmentDraftIds={["id-1", "id-2"]} />);
+
+    await waitFor(() => expect(chips()[0]?.dataset.composerAttachmentPath).toBe(after[0]!.path));
+    expect(chips()).toHaveLength(2);
+    expect(chips()[0]).toBe(first);
+    expect(chips()[1]).toBe(second);
+    expect(second!.dataset.composerAttachmentPath).toBe(after[1]!.path);
+    expect(first!.isConnected && second!.isConnected).toBe(true);
+    expect(first!.dataset.composerChipText).toBe("[Image #1]");
+    expect(second!.dataset.composerChipText).toBe("[Image #2]");
+    // Never degraded to the plain-text label nor dropped from the draft.
+    const looseText = Array.from(first!.parentElement!.childNodes)
+      .filter((node) => node.nodeType === Node.TEXT_NODE)
+      .map((node) => node.textContent ?? "")
+      .join("");
+    expect(looseText).not.toMatch(/image/i);
+    const serialized = (props.onDraftChange as ReturnType<typeof vi.fn>).mock.calls.map((call) => String(call[0]));
+    expect(serialized.every((text) => text.includes("[Image #1]") && text.includes("[Image #2]"))).toBe(true);
   });
 
   /**

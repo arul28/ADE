@@ -58,7 +58,8 @@ describe("syncPinStore", () => {
     expect(reread.hasPin()).toBe(false);
   });
 
-  it("writes the file with 0600 permissions", () => {
+  // Windows has no POSIX mode bits: `stat.mode` always reads 0666 there.
+  it.skipIf(process.platform === "win32")("writes the file with 0600 permissions", () => {
     const filePath = tempFile("ade-pin-perms-");
     const store = createSyncPinStore({ filePath });
     store.setPin("111222");

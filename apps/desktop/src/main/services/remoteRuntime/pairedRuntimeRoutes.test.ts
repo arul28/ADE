@@ -136,6 +136,67 @@ describe("paired runtime endpoint routes", () => {
     });
   });
 
+  // A DAEX Cloud computer advertises a container-private address that changes
+  // at each wake; dialed first, every new one held the relay back for seconds.
+  describe("a machine that only the relay ever reached", () => {
+    const relay = "wss://relay.example/connect/machine";
+    const container = "ws://10.90.0.7:8787/";
+    const oldContainer = "ws://10.90.0.3:8787/";
+    const home = "ws://192.168.1.9:8787/";
+    const oldHome = "ws://192.168.1.5:8787/";
+    const tailnet = "ws://studio.example.ts.net:8787/";
+
+    it.each([
+      {
+        name: "a cloud computer's new private address goes after the relay, an old failing one last",
+        endpoints: [container, oldContainer, relay],
+        endpointStates: [
+          { endpoint: relay, lastSucceededAt: 500 },
+          { endpoint: oldContainer, lastSucceededAt: null, lastFailedAt: 400, consecutiveFailures: 2 },
+        ],
+        expected: [relay, container, oldContainer],
+      },
+      {
+        name: "an own machine once reached on the local network keeps a new address first",
+        endpoints: [home, relay],
+        endpointStates: [
+          { endpoint: relay, lastSucceededAt: 500 },
+          { endpoint: oldHome, lastSucceededAt: 100 },
+        ],
+        expected: [home, relay],
+      },
+      {
+        name: "an own machine once reached over a tailnet keeps its local address first",
+        endpoints: [home, tailnet, relay],
+        endpointStates: [
+          { endpoint: relay, lastSucceededAt: 500 },
+          { endpoint: tailnet, lastSucceededAt: 100 },
+        ],
+        expected: [home, tailnet, relay],
+      },
+      {
+        name: "an address mDNS saw on this network goes first",
+        endpoints: [home, relay],
+        endpointStates: [
+          { endpoint: relay, lastSucceededAt: 500 },
+          { endpoint: home, lastSucceededAt: null, lastDiscoveredAt: 600 },
+        ],
+        expected: [home, relay],
+      },
+      {
+        name: "a new pairing, with no route answered yet, dials the local address first",
+        endpoints: [home, relay],
+        endpointStates: [],
+        expected: [home, relay],
+      },
+    ])("$name", ({ endpoints, endpointStates, expected }) => {
+      const candidates = buildPairedEndpointCandidates({ endpoints, relayUrl: relay, endpointStates });
+      expect(candidates.map((candidate) => candidate.endpoint)).toEqual(expected);
+      // The dial's own pass over the list (`pairedRuntimeBootstrap.ts`) keeps that order.
+      expect(orderPairedCandidates(candidates).map((candidate) => candidate.endpoint)).toEqual(expected);
+    });
+  });
+
   it("classifies normalized CGNAT and ts.net hostnames as tailnet", () => {
     expect(classifyPairedRuntimeEndpoint("ws://100.127.255.254:8787")).toBe(
       "tailnet",

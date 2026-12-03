@@ -4,6 +4,8 @@ import { useAppStore } from "../../state/appStore";
 import { useLinkRoundTripMs, useRemoteConnectionMark, useRemoteTargetPhase } from "../../state/projectMachines";
 import { APP_BANNER_PRIORITY, useAppBanner } from "../ui/notice";
 import type { FailedFrontSummary } from "../../../shared/types";
+import { describeMachineUpdatingShort } from "../../../shared/machineUpdating";
+import { useMachineUpdatingVerdict } from "../remoteTargets/useMachineUpdatingState";
 
 let lastFailedFront: FailedFrontSummary | null = null;
 
@@ -154,8 +156,25 @@ export function useRemoteOpenFailureBanner({ machineTabInFront }: { machineTabIn
     retryRemoteOpen();
   }, [link.mark, link.ready, retryRemoteOpen, retrying, shownKey]);
 
+  // The machine is installing an update: a wait, not a failure. Calm words
+  // and nothing to report; the retries above still bring the tab back.
+  // `resolveMachineUpdatingState` fails closed (a refused pairing or sign-in
+  // never reads as updating).
+  const updating = useMachineUpdatingVerdict(failedTargetId ? { targetId: failedTargetId } : null);
+  const machineName = shownRemoteOpenFailure?.binding.runtimeName || "this tab's machine";
+
   useAppBanner(
-    shownRemoteOpenFailure
+    shownRemoteOpenFailure && updating.updating
+      ? {
+          id: "remote-open-unreachable",
+          tone: "info",
+          busy: true,
+          title: describeMachineUpdatingShort(machineName, updating),
+          detail: "Showing what this tab last had until the update finishes.",
+          actions: [{ label: "Try again", variant: "secondary", onClick: retryRemoteOpen }],
+          report: false,
+        }
+      : shownRemoteOpenFailure
       ? {
           id: "remote-open-unreachable",
           tone: "warning",

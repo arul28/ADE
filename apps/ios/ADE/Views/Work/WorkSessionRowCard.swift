@@ -168,6 +168,12 @@ func workSessionActiveGoal(
   summary: AgentChatSessionSummary?
 ) -> SessionActiveGoal? {
   guard let summary else { return session.activeGoal }
+  // The shared record wins when the brain sends it (desktop `chatGoalFromSnapshot`);
+  // a reached goal leaves the row.
+  if let shared = summary.chatGoal, shared.isLive {
+    guard shared.status != "reached" else { return nil }
+    return SessionActiveGoal(provider: summary.provider, objective: shared.objective, status: shared.status)
+  }
   if let codex = summary.codexGoal, codex.isLive {
     return SessionActiveGoal(
       provider: "codex",
@@ -193,6 +199,8 @@ private struct WorkSessionRowRenderSignature: Equatable {
   let title: String
   let provider: String?
   let symbolProvider: String?
+  /// The providers a handed-off chat ran on, current last; empty otherwise.
+  let providerStack: [String]
   let laneName: String
   let laneColor: String?
   /// The lane's glyph, which line 1 actually draws. Without it in the signature
@@ -285,6 +293,9 @@ private struct WorkSessionRowRenderSignature: Equatable {
   /// Setup rail of a chat launch that still owns this row; nil otherwise.
   let launchRail: [ChatLaunchRailSegment]?
   let waitingOnSubagent: Bool
+  /// The live tool-use marks (`liveSessionToolUse`). No clock in it: the rule
+  /// reads only the row's turn state, so it is safe in this signature.
+  let toolUse: [SessionToolUse]
 
   init(
     session: TerminalSessionSummary,
@@ -363,6 +374,10 @@ private struct WorkSessionRowRenderSignature: Equatable {
     self.isProminent = row.status?.prominent ?? false
     self.statusTone = row.status?.tone
     self.model = chatSummary?.model
+    self.providerStack = workModelHandoffProviderSequence(
+      history: session.modelHandoffHistory,
+      currentProvider: chatSummary?.provider ?? session.toolType
+    )
     self.waitingOnSubagent = waitingOnSubagent
     // Same source as `workSpawnKind` in WorkSpawnNesting: the session row
     // carries the host projection, and the chat summary is a fallback when
@@ -402,6 +417,8 @@ private struct WorkSessionRowRenderSignature: Equatable {
     self.compact = compact
     self.subagentMark = subagentMark
     self.launchRail = compact ? nil : session.launchRail
+    // A compact row has no line 1: it draws the marks on its one line (desktop parity).
+    self.toolUse = liveSessionToolUse(session.toolUse, runtimeState: session.runtimeState, currentTurnStartedAt: session.currentTurnStartedAt)
   }
 
   var previewText: String? { previewLine?.text }
@@ -508,12 +525,27 @@ struct WorkSessionRow: View, Equatable {
   }
 
   private var compactProviderLogo: some View {
-    WorkProviderBareLogo(
-      provider: chatSummary?.provider ?? session.toolType,
-      fallbackSymbol: sessionSymbol(session, provider: chatSummary?.provider),
-      tint: providerTintColor,
-      size: 20
-    )
+    providerMark(size: 20)
+  }
+
+  /// The row's provider mark: the one logo, or for a chat that handed off
+  /// between providers, the overlapped stack with the current one on top.
+  @ViewBuilder
+  private func providerMark(size: CGFloat) -> some View {
+    if renderSignature.providerStack.count > 1 {
+      WorkProviderLogoStack(
+        providers: renderSignature.providerStack,
+        tint: providerTintColor,
+        size: size
+      )
+    } else {
+      WorkProviderBareLogo(
+        provider: chatSummary?.provider ?? session.toolType,
+        fallbackSymbol: sessionSymbol(session, provider: chatSummary?.provider),
+        tint: providerTintColor,
+        size: size
+      )
+    }
   }
 
   private var compactBody: some View {
@@ -549,6 +581,9 @@ struct WorkSessionRow: View, Equatable {
     }
     subagentMarkView
     Spacer(minLength: 6)
+    if !renderSignature.toolUse.isEmpty {
+      WorkSessionToolUseMarks(uses: renderSignature.toolUse)
+    }
     if isPendingSyncCreation {
       compactPendingSyncLabel
     } else {
@@ -637,6 +672,9 @@ struct WorkSessionRow: View, Equatable {
         subagentMarkView
       }
       .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+      if !renderSignature.toolUse.isEmpty {
+        WorkSessionToolUseMarks(uses: renderSignature.toolUse)
+      }
       if boardCard {
         // The board's column is the status; the card says when.
         Text(relativeTimestampCompact(renderSignature.activityTimestamp))
@@ -766,12 +804,7 @@ struct WorkSessionRow: View, Equatable {
       // this same line next to it, restating in words what the logo already says
       // — and between them, the model label and the lane chip, they left the
       // preview truncating mid-word.
-      WorkProviderBareLogo(
-        provider: chatSummary?.provider ?? session.toolType,
-        fallbackSymbol: sessionSymbol(session, provider: chatSummary?.provider),
-        tint: providerTintColor,
-        size: 18
-      )
+      providerMark(size: 18)
       .opacity(0.75)
       .fixedSize()
       .adeMatchedGeometry(id: isSelectedTransitionSource ? "work-icon-\(session.id)" : nil, in: transitionNamespace)
@@ -802,6 +835,9 @@ struct WorkSessionRow: View, Equatable {
         // throughout, which is what the subagent glyph here already used.
         lineageMark(font: .caption)
         subagentMarkView
+        if !renderSignature.toolUse.isEmpty {
+          WorkSessionToolUseMarks(uses: renderSignature.toolUse, limit: 5)
+        }
 
         if showsLaneIdentity {
           laneChip
@@ -1107,8 +1143,16 @@ struct WorkSessionRow: View, Equatable {
     if let mark = renderSignature.subagentMark {
       parts.append(mark.accessibilityLabel)
     }
+    if let tools = sessionToolUseAccessibilityText(renderSignature.toolUse) {
+      parts.append(tools)
+    }
     if let model = renderSignature.model, !model.isEmpty {
       parts.append(shortModelLabel(model))
+    }
+    // The stack's own label is swallowed by the combined row, so the handoff
+    // history is said here, on every layout.
+    if renderSignature.providerStack.count > 1 {
+      parts.append("handed off: \(renderSignature.providerStack.map(providerLabel).joined(separator: " → "))")
     }
     if let goal = renderSignature.activeGoal {
       parts.append(workSessionActiveGoalTitle(goal))

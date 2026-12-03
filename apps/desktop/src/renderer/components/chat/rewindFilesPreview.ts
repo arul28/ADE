@@ -61,9 +61,24 @@ export function deriveRewindDiffSummaries(
 }
 
 export function buildRewindPreviewFiles(
-  preview: Pick<AgentChatRewindFilesResult, "filesChanged">,
+  preview: Pick<AgentChatRewindFilesResult, "filesChanged" | "fileStats">,
   summaries: TurnDiffSummary[],
 ): RewindPreviewFile[] {
+  // DAEX measured what the restore undoes (Codex, Grok): each file's net
+  // change from the commit it goes back to, so the rows add up to the header.
+  // Its diff is that commit against the file on disk (equal shas read the
+  // working tree), which also shows a new file the turns never committed.
+  if (preview.fileStats) {
+    return preview.fileStats.map((stat) => ({
+      path: stat.path,
+      additions: stat.additions,
+      deletions: stat.deletions,
+      status: stat.status,
+      beforeSha: stat.beforeSha,
+      afterSha: stat.beforeSha,
+      diffAvailable: true,
+    }));
+  }
   const byPath = new Map<string, RewindPreviewFile>();
 
   for (const summary of summaries) {

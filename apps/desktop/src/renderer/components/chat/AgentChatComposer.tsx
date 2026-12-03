@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
+import { describeMachineUpdatingDetail, type MachineUpdatingVerdict } from "../../../shared/machineUpdating";
+import { machineUpdatingVerdictForTargetNow } from "../remoteTargets/useMachineUpdatingState";
 import { useAgentChatApi, useChatPaneScope } from "./agentChatApi";
 import { useChatRuntimeScope } from "./ChatRuntimeScope";
 import type { ComposerDraftStore } from "./chatLiveEvents";
@@ -86,7 +88,7 @@ import {
   type ProviderFamily,
   type FastTier,
 } from "../../../shared/modelRegistry";
-import { codexDaybreakProgram } from "../../../shared/codexDaybreak";
+import { codexDaybreakBlocked, codexDaybreakProgram } from "../../../shared/codexDaybreak";
 import { claudeApprovalOptionsOfferSession } from "../../../shared/claudePermissionDialog";
 import {
   composerTriggerForSelection,
@@ -121,7 +123,7 @@ import {
   shouldFoldPastedText,
 } from "../../../shared/composerPasteFolding";
 import { chipDisplayLabel, chipFromPath, chipFromSmartLink, chipGlyph } from "../../../shared/chips";
-import { composerDomPointAtSerializedOffset, serializeComposerDom, serializedComposerOffsetAt } from "./composerChipDom";
+import { composerCursorOffsetAt, composerPointAtCursorOffset, serializeComposerDom, serializedComposerOffsetAt } from "./composerChipDom";
 import {
   composerModelInfo,
   composerModelSuggestionsFor,
@@ -149,6 +151,7 @@ import {
   isHeicAttachment,
   type ActiveTurnSendMode,
   type AgentChatCopilotContextTier,
+  type AgentChatCopilotAutoTier,
 } from "../../../shared/types/chat";
 import { cn } from "../ui/cn";
 import { PendingInputStack, type PendingInputStackEntry } from "./PendingInputStack";
@@ -202,6 +205,7 @@ import {
   pastedTextLineCount,
 } from "../../../shared/pastedTextAttachment";
 import {
+  draftAttachmentImageMimeType,
   draftAttachmentPastedLines,
   draftAttachmentSource,
   rememberAttachmentMachine,
@@ -224,9 +228,16 @@ import {
   COMPOSER_PENDING_ATTACHMENT_CHIP_SELECTOR,
   createPendingAttachmentChipNode,
   findPendingAttachmentChip,
+  hasPendingAttachmentToken,
+  parsePendingAttachmentTokens,
   removeChipWithTrailingSpace,
   updatePendingAttachmentChipNode,
 } from "./composerPendingAttachmentChip";
+import {
+  annotationCallbacksFor,
+  type ChatAttachmentAnnotateCallbacks,
+  type ChatAttachmentAnnotationHandlers,
+} from "./chatAttachmentAnnotationTypes";
 import { ComposerMachineChipPopover } from "./MachineChipCard";
 import { ADE_CLOUD_NAME, CloudMark } from "../remoteTargets/cloudBrand";
 import { AdeCloudMachineChip, useComposerAdeCloudLane, type ComposerAdeCloudLane } from "./AdeCloudComposerParts";
@@ -261,7 +272,8 @@ import {
   isRedirectablePendingRequest,
   pendingInputRedirectPlaceholder,
 } from "../../../shared/pendingInputAnswers";
-import { approvalDetailIsRedundant, approvalRequestDetail } from "./approvalRequestDetail";
+import { approvalDescriptionText, approvalDetailIsRedundant, approvalRequestDetail } from "./approvalRequestDetail";
+import { ApprovalText } from "./ApprovalText";
 import { formatCursorModeLabel } from "../../../shared/cursorModes";
 import { ChatProposedPlanCard } from "./ChatProposedPlanCard";
 import { ChatCommandMenu, type ChatCommandMenuItem, type ChatCommandMenuHandle, type ComposerPrSuggestion } from "./ChatCommandMenu";
@@ -336,12 +348,18 @@ import {
   DEVIN_CLI_PERMISSION_OPTIONS,
   DROID_PERMISSION_OPTIONS,
   MUSE_PERMISSION_OPTIONS,
-  OPENCODE_PERMISSION_OPTIONS,
+  openCodePermissionOptionsFor,
+  PI_PERMISSION_OPTIONS,
   type CodexPermissionPreset,
   type MusePermissionPickerValue,
 } from "../shared/permissionModePickerOptions";
-import { devinModeFromControls, openCodePermissionModeForDevin } from "../../lib/nativeLaunchControls";
-import { devinChatPermissionMode } from "../../../shared/modelPermissions";
+import {
+  devinModeFromControls,
+  openCodePermissionModeForDevin,
+  openCodePermissionModeForPi,
+  piPermissionModeFromControls,
+} from "../../lib/nativeLaunchControls";
+import { devinChatPermissionMode, type PiPermissionMode } from "../../../shared/modelPermissions";
 import { chatApiPin, requireChatPin, withChatPin } from "./chatMachinePin";
 
 /** The Devin modes a parallel slot's OpenCode word carries without loss. */
@@ -455,8 +473,26 @@ const HEIC_CONVERSION_MESSAGES: Record<HeicConversionErrorCode, string> = {
 /** Why an attachment failed, as a person reads it, and whether the link to its machine dropped. */
 type AttachmentError = { text: string; connection: boolean };
 
-/** A dropped or slow link to the machine the file was going to is worth one more try, and nothing to report. */
-function attachmentErrorMessage(error: unknown, filename: string): AttachmentError {
+/** The machine a file was going to, when it reads as installing an update. */
+type AttachmentMachineUpdating = { machineName: string; verdict: Extract<MachineUpdatingVerdict, { updating: true }> } | null;
+
+/** Read when an attachment fails, so the composer does not re-render on every connection change. */
+function attachmentMachineUpdatingNow(
+  binding: OpenProjectBinding | null | undefined,
+  machineLabel: string | null | undefined,
+): AttachmentMachineUpdating {
+  if (binding?.kind !== "remote") return null;
+  const verdict = machineUpdatingVerdictForTargetNow(binding.targetId);
+  if (!verdict.updating) return null;
+  return { machineName: machineLabel?.trim() || binding.runtimeName || "That machine", verdict };
+}
+
+/**
+ * A dropped or slow link to the machine the file was going to is worth one
+ * more try, and nothing to report. A machine installing an update says so
+ * instead of "the connection dropped".
+ */
+function attachmentErrorMessage(error: unknown, filename: string, updating: AttachmentMachineUpdating = null): AttachmentError {
   if (error instanceof AttachmentConversionError) {
     return { text: HEIC_CONVERSION_MESSAGES[error.code], connection: false };
   }
@@ -465,7 +501,12 @@ function attachmentErrorMessage(error: unknown, filename: string): AttachmentErr
   // "Connection was interrupted before ADE could confirm…" is ambiguous, but a
   // retry stages a fresh copy: the worst a landed first try leaves is an
   // unused file on that machine, never a second attachment.
-  if (isConnectionTroubleText(reason)) return { text: `Couldn't attach ${name} — the connection dropped. Try again.`, connection: true };
+  if (isConnectionTroubleText(reason)) {
+    if (updating) {
+      return { text: `Couldn't attach ${name} — ${describeMachineUpdatingDetail(updating.machineName, updating.verdict)}`, connection: true };
+    }
+    return { text: `Couldn't attach ${name} — the connection dropped. Try again.`, connection: true };
+  }
   return { text: `Couldn't attach ${name}.${reason ? ` ${reason}` : " Try again."}`, connection: false };
 }
 
@@ -481,24 +522,40 @@ const COMPOSER_CHIP_SELECTED_SELECTOR = `[${COMPOSER_CHIP_SELECTED_ATTR}]`;
 // Icon slot styling for smart-link chips. Real brand marks / favicons render as
 // a clean square glyph; only the text-monogram fallback keeps the tiled badge.
 const SMART_LINK_ICON_MARK_CLASS =
-  "inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center text-violet-100/85";
+  "inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center opacity-85";
 const SMART_LINK_ICON_GLYPH_CLASS =
-  "inline-flex h-3.5 min-w-3.5 shrink-0 items-center justify-center rounded-[3px] bg-violet-200/10 px-0.5 font-mono text-[7px] font-bold text-violet-100/80";
-const COMPOSER_TOKEN_CHIP_CLASS =
-  "mx-0.5 inline-flex max-w-[280px] translate-y-[1px] items-center rounded-md border border-violet-300/22 bg-violet-500/12 px-1.5 py-0.5 font-sans text-[length:calc(var(--chat-font-size)*12/14)] leading-5 text-violet-100/88 align-baseline";
+  "inline-flex h-3.5 min-w-3.5 shrink-0 items-center justify-center rounded-[3px] bg-[color:color-mix(in_srgb,currentColor_12%,transparent)] px-0.5 font-mono text-[7px] font-bold opacity-80";
+const COMPOSER_TOKEN_CHIP_CLASS = "ade-chip max-w-[280px]";
 
 // Inline attachment chips: `[Image #k]` / `[File #k: name]` in the draft, a
-// pill keyed to its attachment's path in the editor. The path, not the token,
-// is the chip's identity, so removing Image 1 renumbers the old Image 2 chip in
-// place instead of orphaning it.
+// pill keyed to its attachment's stable draft id in the editor
+// (`data-composer-attachment-id`; the path when no id is known). The id, not
+// the token, is the chip's identity, so removing Image 1 renumbers the old
+// Image 2 chip in place instead of orphaning it, and a path change (a machine
+// switch, a saved annotation) updates the chip instead of deleting it.
+// `data-composer-attachment-path` follows the attachment's current path, for
+// hover, click and removal.
 const COMPOSER_ATTACHMENT_CHIP_SELECTOR = "[data-composer-chip='attachment']";
 /** Linked-hover and armed-for-delete ring, in the chat accent the tray glow uses. */
 const COMPOSER_ATTACHMENT_RING_CLASSES = [
   "ring-1",
   "ring-[color:color-mix(in_srgb,var(--chat-accent)_60%,transparent)]",
 ];
-/** How long a queued chip waits for its attachment to land in the tray. */
-const ATTACHMENT_CHIP_QUEUE_TTL_MS = 15_000;
+/**
+ * How long a queued chip waits for its attachment to land in the tray. A chip
+ * that replaces an upload's token waits as long as that token is in the editor.
+ */
+const ATTACHMENT_CHIP_QUEUE_TTL_MS = 60_000;
+
+/** The ids chips are keyed by: the draft ids when they match the list, else each path. */
+function attachmentChipIds(
+  attachments: readonly AgentChatFileRef[],
+  draftIds: readonly string[] | undefined,
+): readonly string[] {
+  return draftIds && draftIds.length === attachments.length
+    ? draftIds
+    : attachments.map((attachment) => `path:${attachment.path}`);
+}
 
 /**
  * Where a not-yet-staged attachment's chip goes once the attachment lands.
@@ -533,46 +590,15 @@ function setAttachmentChipRing(chip: HTMLElement, lit: boolean): void {
 }
 
 /**
- * A collapsed range at a serialized-text offset. Mirrors the composer's
- * `getRichCursorTextOffset` walk exactly (chips count as their token, context
- * chips count as nothing), so an offset read there lands back in the same spot.
+ * A collapsed range at an offset in the composer's caret space, the same space
+ * `getRichCursorTextOffset` reads: raw text, each chip as its token, one for a
+ * line break or a block edge, and nothing for a context card. The two are
+ * inverses, so an offset read there lands back in the same spot.
  */
 function rangeAtComposerTextOffset(editor: HTMLElement, requestedOffset: number): Range {
+  const point = composerPointAtCursorOffset(editor, requestedOffset);
   const range = document.createRange();
-  let remaining = Math.max(0, requestedOffset);
-  let placed = false;
-  const visit = (node: Node) => {
-    if (placed) return;
-    if (node.nodeType === Node.TEXT_NODE) {
-      const length = node.textContent?.length ?? 0;
-      if (remaining <= length) {
-        range.setStart(node, remaining);
-        placed = true;
-        return;
-      }
-      remaining -= length;
-      return;
-    }
-    if (!(node instanceof HTMLElement)) return;
-    if (node.dataset.iosContextId || node.dataset.appControlContextId || node.dataset.builtInBrowserContextId) return;
-    const chipText = node.dataset.composerChipText;
-    if (chipText != null) {
-      if (remaining <= chipText.length) {
-        if (remaining < chipText.length / 2) range.setStartBefore(node);
-        else range.setStartAfter(node);
-        placed = true;
-        return;
-      }
-      remaining -= chipText.length;
-      return;
-    }
-    node.childNodes.forEach(visit);
-  };
-  editor.childNodes.forEach(visit);
-  if (!placed) {
-    range.selectNodeContents(editor);
-    range.collapse(false);
-  }
+  range.setStart(point.node, point.offset);
   range.collapse(true);
   return range;
 }
@@ -865,9 +891,26 @@ function PendingApprovalDetail({
       <div className="border-b border-fg/[0.05] px-2 py-1 font-mono text-[length:calc(var(--chat-font-size)*8/14)] uppercase tracking-widest text-fg/35">
         {detail.kind === "command" ? "Command" : "Path"}
       </div>
-      <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-words px-2 py-1.5 font-mono text-[length:calc(var(--chat-font-size)*11/14)] leading-relaxed text-fg/80">
-        {detail.text}
-      </pre>
+      <ApprovalText
+        text={detail.text}
+        label={detail.kind === "command" ? "Command" : "Path"}
+        className="max-h-24 overflow-auto break-words px-2 py-1.5 font-mono text-[length:calc(var(--chat-font-size)*11/14)] leading-relaxed text-fg/80"
+      />
+    </div>
+  );
+}
+
+/**
+ * The card's prose, masked, with each character a screen would not draw named.
+ */
+function PendingInputProse({ request }: { request: PendingInputRequest }) {
+  return (
+    <div className="mb-2 font-mono text-[length:calc(var(--chat-font-size)*11/14)] leading-relaxed text-fg/68">
+      <ApprovalText
+        as="div"
+        text={approvalDescriptionText(request.description ?? request.questions[0]?.question) ?? "The agent is waiting for input."}
+        className="max-h-40 overflow-auto"
+      />
     </div>
   );
 }
@@ -973,7 +1016,8 @@ function buildSlashCommands(
 
 // Clipped when it gives up width, so its label never runs over the next chip.
 const COMPOSER_TOOLBAR_PICKER_TRIGGER = "max-w-[min(9.5rem,34vw)] shrink min-w-0 overflow-hidden";
-const COMPOSER_MODEL_TRIGGER = "ade-chat-composer-model-trigger max-w-[min(9.5rem,34vw)] shrink min-w-[4.5rem]";
+// Its width limit follows the width of the prompt box (`.ade-chat-composer-model-trigger` in `index.css`).
+const COMPOSER_MODEL_TRIGGER = "ade-chat-composer-model-trigger shrink min-w-[4.5rem]";
 
 /**
  * Which machine this chat is executing on, next to the model and thinking-level
@@ -2551,6 +2595,7 @@ function AgentChatComposerImpl({
   providerRuntimeMissing,
   allowCliOnlyModels = false,
   offersAdeFreeModels = false,
+  adeFreeModelsBlockedInChat = false,
   openCodeAssumed = false,
   listsHarnessPresets = true,
   onOpenHarnessSettings,
@@ -2573,6 +2618,8 @@ function AgentChatComposerImpl({
   promptHistory = [],
   onPromptHistoryNavigate,
   attachments,
+  attachmentDraftIds,
+  annotationHandlers,
   composerMachineBinding = null,
   composerMachineLabel = null,
   scheduledSendContext = null,
@@ -2795,6 +2842,8 @@ function AgentChatComposerImpl({
   allowCliOnlyModels?: boolean;
   /** The model picker may offer ADE Free Models (a chat a person watches; see ModelPicker). */
   offersAdeFreeModels?: boolean;
+  /** The chat reports to its parent: its picker shows ADE Free Models as unavailable (see ModelPicker). */
+  adeFreeModelsBlockedInChat?: boolean;
   /** The chat runs where OpenCode is always there (a new chat on ADE Cloud; see ModelPicker). */
   openCodeAssumed?: boolean;
   /** False on a tracked-CLI launch, where a preset would be dropped anyway. */
@@ -2843,6 +2892,18 @@ function AgentChatComposerImpl({
   /** Called when keyboard history selects a prompt so the transcript can follow it. */
   onPromptHistoryNavigate?: (entry: AgentChatPromptHistoryEntry | null) => void;
   attachments: AgentChatFileRef[];
+  /**
+   * Stable draft id of each attachment, parallel to `attachments`. An inline
+   * chip is keyed by it, so a path change (a machine switch, a saved
+   * annotation) updates the chip in place instead of deleting it. Missing or
+   * out of step: chips fall back to the path.
+   */
+  attachmentDraftIds?: readonly string[];
+  /**
+   * Save an annotated image over the same attachment (same id, same spot),
+   * and put it back to the picture it had before any annotation.
+   */
+  annotationHandlers?: ChatAttachmentAnnotationHandlers | null;
   /** Effective runtime owning this composer and its prompt stashes. */
   composerMachineBinding?: OpenProjectBinding | null;
   /**
@@ -2904,9 +2965,9 @@ function AgentChatComposerImpl({
   onCopilotPermissionModeChange?: (mode: "plan" | "ask" | "assisted" | "auto-edit" | "full-auto") => void;
   copilotContextTier?: AgentChatCopilotContextTier;
   onCopilotContextTierChange?: (modelId: string, tier: AgentChatCopilotContextTier) => void;
-  copilotAutoTier?: "efficiency" | "balance" | "intelligence" | null;
+  copilotAutoTier?: AgentChatCopilotAutoTier | null;
   copilotAutoTierPending?: boolean;
-  onCopilotAutoTierChange?: (tier: "efficiency" | "balance" | "intelligence") => void;
+  onCopilotAutoTierChange?: (tier: AgentChatCopilotAutoTier) => void;
   musePermissionMode?: AgentChatMusePermissionMode;
   /** Devin's own mode; the picker lists Devin's chat modes, or its terminal modes when `devinPermissionSurface` is "cli". */
   devinPermissionMode?: AgentChatDevinPermissionMode;
@@ -3214,6 +3275,9 @@ function AgentChatComposerImpl({
   // from the layout effect and from event handlers, not from render.
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
+  const chipIds = useMemo(() => attachmentChipIds(attachments, attachmentDraftIds), [attachmentDraftIds, attachments]);
+  const attachmentChipIdsRef = useRef(chipIds);
+  attachmentChipIdsRef.current = chipIds;
   const imagePreviewUrlsRef = useRef(imagePreviewUrls);
   imagePreviewUrlsRef.current = imagePreviewUrls;
   const queuedAttachmentChipsRef = useRef<Array<{ path: string; placement: AttachmentChipPlacement; queuedAt: number }>>([]);
@@ -3269,6 +3333,8 @@ function AgentChatComposerImpl({
   hoveredAttachmentPathRef.current = hoveredAttachmentPath;
   const [attachmentChipPeek, setAttachmentChipPeek] = useState<{ anchor: HTMLElement; path: string } | null>(null);
   const [attachmentChipPreview, setAttachmentChipPreview] = useState<{
+    /** The attachment's chip id, so a saved annotation (a new path) keeps the preview on it. */
+    id: string | null;
     path: string;
     title: string;
     fallbackImageDataUrl: string | null;
@@ -3420,6 +3486,11 @@ function AgentChatComposerImpl({
       // `modes` entirely, so interrupt is the only target left there — the CTO
       // thread cannot stage a message for later.
       : activeTurnSendCapability.modes.find(activeTurnSendModeDispatchable) ?? "queue";
+  // A provider that can only stage the next turn (its profile's steer row)
+  // does not promise a steer.
+  const activeTurnPlaceholder = effectiveActiveTurnSendMode === "queue"
+    ? "Queue a message for the next turn..."
+    : "Steer the active turn...";
   // The split send affordance appears for any provider with at least one wired
   // atomic active-turn delivery handler. Everything else keeps the single queue
   // button.
@@ -3557,6 +3628,9 @@ function AgentChatComposerImpl({
       // A restored `[Image #k]` / `[File #k: name]` whose attachment exists is
       // a chip, and chips live in the rich editor.
       || parseAttachmentTokens(draft).some((token) => resolveAttachmentToken(attachments, token) != null)
+      // An upload's placeholder is an uploading token (or, once its upload
+      // is gone, nothing); either way the rich editor turns it from text.
+      || hasPendingAttachmentToken(draft)
     ) {
       promoteToRichEditor();
     }
@@ -3577,6 +3651,10 @@ function AgentChatComposerImpl({
   const attachmentMachineBinding = composerMachineBinding ?? (projectChatPane ? chatRuntimeScope.binding : null);
   const latestComposerMachineBindingRef = useRef(attachmentMachineBinding);
   latestComposerMachineBindingRef.current = attachmentMachineBinding;
+  // Read when an attachment fails: "<machine> is updating" instead of "the
+  // connection dropped" while that machine installs an update.
+  const composerMachineLabelRef = useRef(composerMachineLabel);
+  composerMachineLabelRef.current = composerMachineLabel;
   // Catalog bucket for every model-derived control in this composer (picker
   // rows, availability, thinking levels). Empty only when no machine is known.
   const modelCatalogScopeKey = catalogScopeKey ?? modelRuntimePin?.key ?? DEFAULT_RUNTIME_CATALOG_SCOPE;
@@ -4363,7 +4441,8 @@ function AgentChatComposerImpl({
   }, []);
 
   // A chat switch takes the previous chat's uploading and failed images with
-  // it: tiles, tokens (they serialize to nothing, so no draft keeps one), the
+  // it: tiles, tokens (a draft saved with one keeps only a placeholder, which
+  // the editor drops once its record is gone and every send strips), the
   // Retry closures, and the attach error. Their uploads see the new epoch and
   // drop their results.
   useEffect(() => {
@@ -4404,8 +4483,10 @@ function AgentChatComposerImpl({
 
   useEffect(() => {
     const previous = previousImagePreviewUrlsRef.current;
+    // A preview that moved to an attachment's new path is still shown.
+    const live = new Set(Object.values(imagePreviewUrls));
     for (const [path, previousUrl] of Object.entries(previous)) {
-      if (imagePreviewUrls[path] !== previousUrl) {
+      if (imagePreviewUrls[path] !== previousUrl && !live.has(previousUrl)) {
         revokePreviewUrl(previousUrl);
       }
     }
@@ -4428,12 +4509,38 @@ function AgentChatComposerImpl({
   // come through `handleRemoveAttachment`) take their per-path composer state
   // with them. Previews and sizes are pruned by the same rule so the two maps
   // cannot disagree about which paths this composer still knows.
+  //
+  // An attachment that kept its id but moved to a new path (a machine switch,
+  // a saved annotation) keeps its record under the new path: the preview is
+  // drawn from the bytes this window holds for the new path when it has them
+  // (an annotation's new picture), else the old preview moves over (the same
+  // bytes, copied).
+  const previousChipPathByIdRef = useRef<Map<string, string>>(new Map());
   useEffect(() => {
     const currentPaths = new Set(attachments.map((attachment) => attachment.path));
     const previousPaths = previousAttachmentPathsRef.current;
+    const previousPathById = previousChipPathByIdRef.current;
+    const nextPathById = new Map<string, string>();
+    const moved: Array<{ from: string; to: string; image: boolean }> = [];
+    attachments.forEach((attachment, index) => {
+      const id = chipIds[index];
+      if (!id) return;
+      nextPathById.set(id, attachment.path);
+      const from = previousPathById.get(id);
+      if (from && from !== attachment.path && !currentPaths.has(from)) {
+        moved.push({ from, to: attachment.path, image: attachment.type === "image" });
+      }
+    });
+    previousChipPathByIdRef.current = nextPathById;
     const isStale = (path: string): boolean => previousPaths.has(path) && !currentPaths.has(path);
-    const pruneStale = <T,>(current: Record<string, T>): Record<string, T> => {
+    const carryAndPrune = <T,>(current: Record<string, T>, carried: (move: (typeof moved)[number], value: T | undefined) => T | undefined): Record<string, T> => {
       let next = current;
+      for (const move of moved) {
+        const value = carried(move, current[move.from]);
+        if (value === undefined || next[move.to] !== undefined) continue;
+        if (next === current) next = { ...current };
+        next[move.to] = value;
+      }
       for (const path of Object.keys(current)) {
         if (!isStale(path)) continue;
         if (next === current) next = { ...current };
@@ -4441,10 +4548,18 @@ function AgentChatComposerImpl({
       }
       return next;
     };
-    setImagePreviewUrls(pruneStale);
-    setAttachmentSizes(pruneStale);
+    setImagePreviewUrls((current) => carryAndPrune(current, (move, previousUrl) => {
+      if (!move.image) return previousUrl;
+      const source = draftAttachmentSource(move.to);
+      if (source?.kind === "bytes") return `data:${draftAttachmentImageMimeType(source.filename)};base64,${source.data}`;
+      return previousUrl;
+    }));
+    setAttachmentSizes((current) => carryAndPrune(current, (move, previousSize) => {
+      const source = draftAttachmentSource(move.to);
+      return source?.kind === "bytes" ? Math.floor((source.data.length * 3) / 4) : previousSize;
+    }));
     previousAttachmentPathsRef.current = currentPaths;
-  }, [attachments]);
+  }, [attachments, chipIds]);
 
   /* ── Attachment picker effects ── */
   useEffect(() => {
@@ -4682,7 +4797,7 @@ function AgentChatComposerImpl({
           addedInBatch += 1;
         } catch (error) {
           if (sessionSwitched()) break;
-          const message = attachmentErrorMessage(error, sourceAttachmentName);
+          const message = attachmentErrorMessage(error, sourceAttachmentName, attachmentMachineUpdatingNow(latestComposerMachineBindingRef.current, composerMachineLabelRef.current));
           if (pendingImage && cancelledPendingImageAttachmentsRef.current.has(pendingImage.id)) {
             cancelledPendingImageAttachmentsRef.current.delete(pendingImage.id);
             continue;
@@ -4707,7 +4822,7 @@ function AgentChatComposerImpl({
       // Only a retry has a tile to mark; a batch's probe failing reads as before.
       if (sessionSwitched()) return;
       if (!retryPending) throw error;
-      failRetry(attachmentErrorMessage(error, retryPending.name));
+      failRetry(attachmentErrorMessage(error, retryPending.name, attachmentMachineUpdatingNow(latestComposerMachineBindingRef.current, composerMachineLabelRef.current)));
     } finally {
       // After a switch the flag and the retry list belong to the new chat.
       if (!retryPending && !sessionSwitched()) {
@@ -4771,7 +4886,7 @@ function AgentChatComposerImpl({
       if (attachmentSessionEpochRef.current !== ownerEpoch) return;
       // Reading this computer's clipboard failed: nothing to retry with.
       dropPendingImageAttachment(pendingImage.id);
-      setAttachError(attachmentErrorMessage(error, "the clipboard image"));
+      setAttachError(attachmentErrorMessage(error, "the clipboard image", attachmentMachineUpdatingNow(latestComposerMachineBindingRef.current, composerMachineLabelRef.current)));
     } finally {
       if (attachmentSessionEpochRef.current === ownerEpoch) fileAddInProgressRef.current = false;
       if (clipboardWasEmpty && fallbackFiles?.length) void addFileAttachments(fallbackFiles);
@@ -4846,7 +4961,7 @@ function AgentChatComposerImpl({
         cancelledPendingImageAttachmentsRef.current.delete(pendingImage.id);
         return;
       }
-      failPendingImageAttachment(pendingImage.id, attachmentErrorMessage(error, filename), retry);
+      failPendingImageAttachment(pendingImage.id, attachmentErrorMessage(error, filename, attachmentMachineUpdatingNow(latestComposerMachineBindingRef.current, composerMachineLabelRef.current)), retry);
     }
   };
   const uploadClipboardImageRef = useRef(uploadClipboardImage);
@@ -5113,35 +5228,25 @@ function AgentChatComposerImpl({
     if (!editor || !selection || !selection.rangeCount) return serializeRichEditor().length;
     const range = selection.getRangeAt(0);
     if (!editor.contains(range.startContainer)) return serializeRichEditor().length;
-    let offset = 0;
-    let found = false;
-    const visit = (node: Node) => {
-      if (found) return;
-      if (node === range.startContainer) {
-        offset += range.startOffset;
-        found = true;
-        return;
-      }
-      if (node.nodeType === Node.TEXT_NODE) {
-        offset += node.textContent?.length ?? 0;
-        return;
-      }
-      if (
-        node instanceof HTMLElement
-        && (
-          node.dataset.iosContextId
-          || node.dataset.appControlContextId
-          || node.dataset.builtInBrowserContextId
-        )
-      ) return;
-      if (node instanceof HTMLElement && node.dataset.composerChipText != null) {
-        offset += node.dataset.composerChipText.length;
-        return;
-      }
-      node.childNodes.forEach(visit);
-    };
-    editor.childNodes.forEach(visit);
-    return offset;
+    // The same caret space `restoreRichCaretAtTextOffset` and
+    // `rangeAtComposerTextOffset` resolve, so reading the caret and putting it
+    // back is one round trip and never drifts by a chip or a collapsed space.
+    return composerCursorOffsetAt(editor, range.startContainer, range.startOffset);
+  }, [serializeRichEditor]);
+
+  /**
+   * The caret as an offset in the serialized draft text, for the checks that
+   * compare against `serializeRichEditor()` (prompt-history line breaks). A
+   * line break counts there but the caret space resolves it to the next line,
+   * and a context card counts as one space, so the two are not interchangeable.
+   */
+  const getRichDraftCursorOffset = useCallback((): number => {
+    const editor = richEditorRef.current;
+    const selection = window.getSelection();
+    if (!editor || !selection || !selection.rangeCount) return serializeRichEditor().length;
+    const range = selection.getRangeAt(0);
+    if (!editor.contains(range.startContainer)) return serializeRichEditor().length;
+    return serializedComposerOffsetAt(editor, range.startContainer, range.startOffset);
   }, [serializeRichEditor]);
 
   /**
@@ -5173,6 +5278,7 @@ function AgentChatComposerImpl({
     // message drew "#1237", because only the transcript had been migrated.
     const chipModel = chipFromSmartLink(preview);
     const chipLabel = chipDisplayLabel(chipModel);
+    chip.dataset.chipKind = chipModel.kind;
     const label = chip.querySelector<HTMLElement>("[data-smart-link-label]");
     if (label) label.textContent = chipLabel;
     chip.dataset.smartLinkTitle = preview.title ?? "";
@@ -5213,7 +5319,7 @@ function AgentChatComposerImpl({
     chip.dataset.smartLinkUrl = initial.url;
     chip.dataset.composerChip = "smart-link";
     chip.dataset.composerChipText = initial.url;
-    chip.className = "mx-0.5 inline-flex max-w-[280px] translate-y-[1px] cursor-default items-center gap-1.5 rounded-md border border-violet-300/24 bg-violet-500/13 px-2 py-0.5 font-sans text-[length:calc(var(--chat-font-size)*11/14)] font-medium leading-5 text-violet-100/90 align-baseline outline-none transition-colors hover:border-violet-300/38 hover:bg-violet-500/18 focus:border-violet-200/45 focus:ring-1 focus:ring-violet-300/30";
+    chip.className = "ade-chip cursor-default";
 
     const icon = document.createElement("span");
     icon.dataset.smartLinkIcon = "true";
@@ -5242,42 +5348,10 @@ function AgentChatComposerImpl({
   const restoreRichCaretAtTextOffset = useCallback((editor: HTMLElement, requestedOffset: number) => {
     const selection = window.getSelection();
     if (!selection) return;
-    let remaining = Math.max(0, requestedOffset);
-    let placed = false;
+    const point = composerPointAtCursorOffset(editor, requestedOffset);
     const range = document.createRange();
-    const visit = (node: Node) => {
-      if (placed) return;
-      if (node.nodeType === Node.TEXT_NODE) {
-        const length = node.textContent?.length ?? 0;
-        if (remaining <= length) {
-          range.setStart(node, remaining);
-          range.collapse(true);
-          placed = true;
-          return;
-        }
-        remaining -= length;
-        return;
-      }
-      if (!(node instanceof HTMLElement)) return;
-      const chipText = node.dataset.composerChipText;
-      if (chipText != null) {
-        if (remaining <= chipText.length) {
-          if (remaining < chipText.length / 2) range.setStartBefore(node);
-          else range.setStartAfter(node);
-          range.collapse(true);
-          placed = true;
-          return;
-        }
-        remaining -= chipText.length;
-        return;
-      }
-      node.childNodes.forEach(visit);
-    };
-    editor.childNodes.forEach(visit);
-    if (!placed) {
-      range.selectNodeContents(editor);
-      range.collapse(false);
-    }
+    range.setStart(point.node, point.offset);
+    range.collapse(true);
     selection.removeAllRanges();
     selection.addRange(range);
     richSelectionRef.current = range.cloneRange();
@@ -5460,6 +5534,8 @@ function AgentChatComposerImpl({
     const iconKind: ComposerAtChipKind | null = kind === "file" ? "file" : mentionKind;
     chip.className = iconKind && kind !== "command" ? COMPOSER_MENTION_CHIP_CLASS : COMPOSER_TOKEN_CHIP_CLASS;
     if (iconKind) chip.dataset.composerChipKind = iconKind;
+    const chipKind = kind === "command" ? "skill" : kind === "file" ? "file" : mentionKind;
+    if (chipKind) chip.dataset.chipKind = chipKind;
     // An untitled entity can produce an empty displayLabel; fall back to the
     // serialized token so a chip is never visually blank.
     const chipLabel = displayLabel?.trim() || null;
@@ -5488,8 +5564,17 @@ function AgentChatComposerImpl({
     chip: HTMLElement,
     attachment: AgentChatFileRef,
     label: AttachmentLabel,
+    id: string,
   ) => {
     chip.dataset.composerChipText = label.token;
+    if (chip.dataset.composerAttachmentId !== id) chip.dataset.composerAttachmentId = id;
+    if (chip.dataset.composerAttachmentPath !== attachment.path) {
+      // The same attachment at a new path (a machine switch, a saved
+      // annotation): its thumbnail is redrawn from the new path's preview.
+      chip.dataset.composerAttachmentPath = attachment.path;
+      const staleIcon = chip.querySelector<HTMLElement>("[data-composer-chip-icon]");
+      if (staleIcon) delete staleIcon.dataset.composerAttachmentGlyph;
+    }
     const pastedLines = label.kind === "file"
       ? pastedTextLineCountsRef.current.get(attachment.path) ?? draftAttachmentPastedLines(attachment.path) ?? undefined
       : undefined;
@@ -5527,11 +5612,13 @@ function AgentChatComposerImpl({
     icon.innerHTML = glyphKind === "image" ? COMPOSER_IMAGE_CHIP_GLYPH_SVG : mentionChipMarkSvg("file");
   }, []);
 
-  const createAttachmentChipNode = useCallback((attachment: AgentChatFileRef, label: AttachmentLabel): HTMLElement => {
+  const createAttachmentChipNode = useCallback((attachment: AgentChatFileRef, label: AttachmentLabel, id: string): HTMLElement => {
     const chip = document.createElement("span");
     chip.contentEditable = "false";
     chip.dataset.composerChip = "attachment";
+    chip.dataset.composerAttachmentId = id;
     chip.dataset.composerAttachmentPath = attachment.path;
+    chip.dataset.chipKind = "attachment";
     chip.className = `${COMPOSER_MENTION_CHIP_CLASS} cursor-pointer transition-shadow`;
     const icon = document.createElement("span");
     icon.dataset.composerChipIcon = "true";
@@ -5540,7 +5627,7 @@ function AgentChatComposerImpl({
     labelNode.dataset.composerChipLabel = "true";
     labelNode.className = "truncate";
     chip.append(icon, labelNode);
-    updateAttachmentChipNode(chip, attachment, label);
+    updateAttachmentChipNode(chip, attachment, label, id);
     return chip;
   }, [updateAttachmentChipNode]);
 
@@ -5669,6 +5756,35 @@ function AgentChatComposerImpl({
   };
 
   /**
+   * Step 1 alone: each attachment chip follows its attachment by id (its path
+   * when it has no id), taking the current number, path and thumbnail; a chip
+   * whose attachment left goes. Returns true when the serialized draft changed.
+   */
+  const syncAttachmentChipNodes = useCallback((editor: HTMLElement): boolean => {
+    const current = attachmentsRef.current;
+    const ids = attachmentChipIdsRef.current;
+    const labels = labelAttachments(current);
+    const indexById = new Map(ids.map((id, index) => [id, index]));
+    const indexByPath = new Map(current.map((attachment, index) => [attachment.path, index]));
+    let changed = false;
+    editor.querySelectorAll<HTMLElement>(COMPOSER_ATTACHMENT_CHIP_SELECTOR).forEach((chip) => {
+      const chipId = chip.dataset.composerAttachmentId;
+      const index = (chipId ? indexById.get(chipId) : undefined)
+        ?? indexByPath.get(chip.dataset.composerAttachmentPath ?? "");
+      if (index == null) {
+        removeChipWithTrailingSpace(chip);
+        if (armedAttachmentChipRef.current === chip) armedAttachmentChipRef.current = null;
+        changed = true;
+        return;
+      }
+      const previousToken = chip.dataset.composerChipText;
+      updateAttachmentChipNode(chip, current[index]!, labels[index]!, ids[index]!);
+      if (chip.dataset.composerChipText !== previousToken) changed = true;
+    });
+    return changed;
+  }, [updateAttachmentChipNode]);
+
+  /**
    * Keep the editor's attachment chips in step with the tray. Returns true when
    * the serialized draft may have changed.
    *
@@ -5680,31 +5796,24 @@ function AgentChatComposerImpl({
    *  3. Queued chips whose attachment has landed are inserted.
    *  4. Uploading tokens take their pending record's state; one whose record
    *     is gone (removed, cancelled) leaves, unless its chip is still queued.
+   *     A placeholder in the text (a draft rebuilt mid-upload) becomes the
+   *     uploading token again while its record lives or its chip is still
+   *     queued, and goes otherwise.
    */
   const reconcileAttachmentChipsInEditor = useCallback((editor: HTMLElement): boolean => {
     const current = attachmentsRef.current;
+    const ids = attachmentChipIdsRef.current;
     const labels = labelAttachments(current);
     const indexByPath = new Map(current.map((attachment, index) => [attachment.path, index]));
-    let changed = false;
+    let changed = syncAttachmentChipNodes(editor);
+    const pendingRecords = new Map(pendingImageAttachmentsRef.current.map((entry) => [entry.id, entry]));
+    // Uploads whose record is done but whose chip still waits for the
+    // attachment to reach the tray: their placeholder is where that chip goes.
+    const queuedPendingIds = new Set(queuedAttachmentChipsRef.current.flatMap((entry) => (
+      entry.placement.kind === "pending" ? [entry.placement.pendingId] : []
+    )));
 
-    editor.querySelectorAll<HTMLElement>(COMPOSER_ATTACHMENT_CHIP_SELECTOR).forEach((chip) => {
-      const index = indexByPath.get(chip.dataset.composerAttachmentPath ?? "");
-      if (index == null) {
-        const next = chip.nextSibling;
-        chip.remove();
-        if (next?.nodeType === Node.TEXT_NODE && next.textContent?.startsWith(" ")) {
-          next.textContent = next.textContent.slice(1);
-        }
-        if (armedAttachmentChipRef.current === chip) armedAttachmentChipRef.current = null;
-        changed = true;
-        return;
-      }
-      const previousToken = chip.dataset.composerChipText;
-      updateAttachmentChipNode(chip, current[index]!, labels[index]!);
-      if (chip.dataset.composerChipText !== previousToken) changed = true;
-    });
-
-    if (current.length) {
+    if (current.length || hasPendingAttachmentToken(editor.textContent ?? "")) {
       const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT, {
         acceptNode(node) {
           const parent = node.parentElement;
@@ -5723,26 +5832,45 @@ function AgentChatComposerImpl({
       // Hydrating a token the user just finished typing replaces the text node
       // under the caret; put the caret back where it was in the draft.
       let caretOffset: number | null = null;
+      const hydratedPendingIds = new Set<string>();
       for (const textNode of nodes) {
         const text = textNode.textContent ?? "";
-        const tokens = parseAttachmentTokens(text).flatMap((token) => {
+        // Each segment is replaced by its chip, or by nothing (`node: null`):
+        // a placeholder whose upload is gone, or one already in the editor.
+        const segments: Array<{ start: number; end: number; node: HTMLElement | null }> = [];
+        for (const token of parseAttachmentTokens(text)) {
           const attachment = resolveAttachmentToken(current, token);
           const index = attachment ? indexByPath.get(attachment.path) : undefined;
-          return index == null ? [] : [{ token, index }];
-        });
-        if (!tokens.length) continue;
+          if (index != null) {
+            segments.push({ start: token.start, end: token.end, node: createAttachmentChipNode(current[index]!, labels[index]!, ids[index]!) });
+          }
+        }
+        for (const placeholder of parsePendingAttachmentTokens(text)) {
+          const id = placeholder.pendingId;
+          // The record, or (its upload finished, the chip still queued) a
+          // stand-in that keeps the spot until the attachment lands.
+          const record = pendingRecords.get(id) ?? (queuedPendingIds.has(id) ? { id, name: "image" } : undefined);
+          const live = record && !hydratedPendingIds.has(id) && !findPendingAttachmentChip(editor, id);
+          if (live) hydratedPendingIds.add(id);
+          const end = text[placeholder.end] === " " ? placeholder.end + 1 : placeholder.end;
+          segments.push({ start: placeholder.start, end: live ? placeholder.end : end, node: live ? createPendingAttachmentChipNode(record) : null });
+        }
+        if (!segments.length) continue;
+        segments.sort((a, b) => a.start - b.start);
         if (caretOffset == null && document.activeElement === editor) caretOffset = getRichCursorTextOffset();
         const fragment = document.createDocumentFragment();
         let offset = 0;
-        for (const { token, index } of tokens) {
-          if (token.start > offset) fragment.append(document.createTextNode(text.slice(offset, token.start)));
-          fragment.append(createAttachmentChipNode(current[index]!, labels[index]!));
-          offset = token.end;
+        for (const segment of segments) {
+          if (segment.start < offset) continue;
+          if (segment.start > offset) fragment.append(document.createTextNode(text.slice(offset, segment.start)));
+          if (segment.node) fragment.append(segment.node);
+          offset = segment.end;
         }
         if (offset < text.length) fragment.append(document.createTextNode(text.slice(offset)));
         textNode.replaceWith(fragment);
         changed = true;
       }
+      for (const id of hydratedPendingIds) pendingAttachmentChipIdsRef.current.add(id);
       if (caretOffset != null) restoreRichCaretAtTextOffset(editor, caretOffset);
     }
 
@@ -5751,19 +5879,21 @@ function AgentChatComposerImpl({
     for (const entry of queuedAttachmentChipsRef.current) {
       const index = indexByPath.get(entry.path);
       if (index == null) {
-        if (now - entry.queuedAt < ATTACHMENT_CHIP_QUEUE_TTL_MS) pending.push(entry);
+        // A chip that replaces an upload's token waits while that upload's
+        // record lives, however long it takes; otherwise up to the TTL.
+        const uploadActive = entry.placement.kind === "pending" && pendingRecords.has(entry.placement.pendingId);
+        if (uploadActive || now - entry.queuedAt < ATTACHMENT_CHIP_QUEUE_TTL_MS) pending.push(entry);
         continue;
       }
       if (findAttachmentChip(editor, entry.path)) continue;
-      if (insertAttachmentChipAt(editor, createAttachmentChipNode(current[index]!, labels[index]!), entry.placement)) changed = true;
+      if (insertAttachmentChipAt(editor, createAttachmentChipNode(current[index]!, labels[index]!, ids[index]!), entry.placement)) changed = true;
     }
     queuedAttachmentChipsRef.current = pending;
 
-    const pendingById = new Map(pendingImageAttachmentsRef.current.map((entry) => [entry.id, entry]));
     const stillQueued = new Set(pending.flatMap((entry) => (entry.placement.kind === "pending" ? [entry.placement.pendingId] : [])));
     editor.querySelectorAll<HTMLElement>(COMPOSER_PENDING_ATTACHMENT_CHIP_SELECTOR).forEach((chip) => {
       const id = chip.dataset.composerPendingId ?? "";
-      const record = pendingById.get(id);
+      const record = pendingRecords.get(id);
       if (record) {
         updatePendingAttachmentChipNode(chip, record);
         return;
@@ -5775,7 +5905,7 @@ function AgentChatComposerImpl({
     });
     attachmentChipPathsRef.current = collectAttachmentChipPaths(editor);
     return changed;
-  }, [createAttachmentChipNode, getRichCursorTextOffset, insertAttachmentChipAt, restoreRichCaretAtTextOffset, updateAttachmentChipNode]);
+  }, [createAttachmentChipNode, getRichCursorTextOffset, insertAttachmentChipAt, restoreRichCaretAtTextOffset, syncAttachmentChipNodes]);
 
   const disarmAttachmentChip = useCallback(() => {
     const armed = armedAttachmentChipRef.current;
@@ -5830,10 +5960,12 @@ function AgentChatComposerImpl({
   }, [handleRemoveAttachment, removePendingImageAttachment]);
 
   const openAttachmentChipPreview = useCallback((path: string) => {
-    const attachment = attachmentsRef.current.find((entry) => entry.path === path);
+    const index = attachmentsRef.current.findIndex((entry) => entry.path === path);
+    const attachment = index >= 0 ? attachmentsRef.current[index] : null;
     if (!attachment) return;
     const directUrl = attachment.type === "image-url" ? attachment.url : null;
     setAttachmentChipPreview({
+      id: attachmentChipIdsRef.current[index] ?? null,
       path,
       title: basenameCrossPlatform(directUrl ?? path) || path,
       fallbackImageDataUrl: directUrl ?? imagePreviewUrlsRef.current[path] ?? null,
@@ -5865,6 +5997,7 @@ function AgentChatComposerImpl({
       if (mentionKind && chip.dataset.composerChipKind !== mentionKind) {
         chip.dataset.composerChipKind = mentionKind;
         chip.className = COMPOSER_MENTION_CHIP_CLASS;
+        chip.dataset.chipKind = mentionKind;
         changed = true;
       }
       if (mentionKind && !chip.querySelector("[data-composer-chip-icon]")) {
@@ -6417,6 +6550,11 @@ function AgentChatComposerImpl({
       editor.textContent = draft;
       richInitializedRef.current = true;
     } else {
+      // The pane renumbers a draft's tokens with its attachment list (a
+      // removal from the tray, a machine switch). Bring the chips in step
+      // first, so that draft reads as the editor's own text and the editor
+      // keeps its nodes and caret instead of being rebuilt from text.
+      syncAttachmentChipNodes(editor);
       const currentText = serializeRichEditor();
       const externalDraftChange = shouldReconcileSmartLinkDraft(draft, currentText, lastSerializedDraftRef.current);
       if (externalDraftChange) {
@@ -6508,7 +6646,7 @@ function AgentChatComposerImpl({
     const promotionCaret = richPromotionCaretRef.current;
     if (promotionCaret !== null) {
       richPromotionCaretRef.current = null;
-      const point = composerDomPointAtSerializedOffset(editor, promotionCaret);
+      const point = composerPointAtCursorOffset(editor, promotionCaret);
       const range = document.createRange();
       range.setStart(point.node, point.offset);
       range.collapse(true);
@@ -6550,7 +6688,7 @@ function AgentChatComposerImpl({
     if (next === lastSerializedDraftRef.current) return;
     lastSerializedDraftRef.current = next;
     onDraftChange(next);
-  }, [appControlContextItems, askQuestionActive, attachments, builtInBrowserContextItems, createAppControlContextChipNode, createBuiltInBrowserContextChipNode, createIosContextChipNode, draft, hydrateMentionChipsInEditor, imagePreviewUrls, insertAttachmentChipAt, insertNodeAtTextOffset, iosElementContextItems, mentionLabels, onDraftChange, openModelChipSegment, pendingImageAttachments, reconcileAttachmentChipsInEditor, serializeRichEditor, tokenizeSmartLinksInEditor, useRichComposer]);
+  }, [appControlContextItems, askQuestionActive, attachments, builtInBrowserContextItems, chipIds, createAppControlContextChipNode, createBuiltInBrowserContextChipNode, createIosContextChipNode, draft, hydrateMentionChipsInEditor, imagePreviewUrls, insertAttachmentChipAt, insertNodeAtTextOffset, iosElementContextItems, mentionLabels, onDraftChange, openModelChipSegment, pendingImageAttachments, reconcileAttachmentChipsInEditor, serializeRichEditor, syncAttachmentChipNodes, tokenizeSmartLinksInEditor, useRichComposer]);
 
   // Linked hover glow, composer side: the chip(s) of the hovered tray item
   // light up. An armed chip (first Backspace of a safe delete) keeps its ring.
@@ -6758,14 +6896,23 @@ function AgentChatComposerImpl({
   // Only a Codex catalog lists access programs, and only for the signed-in
   // account, so the switch appears where Daybreak can apply. Once on, it stays
   // visible on any Codex model so it can always be turned off again.
+  // Codex 0.172 also says when the account must enroll first, or when the
+  // model has no Daybreak: the switch then shows, off and locked, and says why.
+  const daybreakBlock = codexDaybreak === true ? null : codexDaybreakBlocked(fastModeDescriptor?.daybreakAvailability);
+  const daybreakBlockReason = daybreakBlock?.reason ?? null;
   const daybreakOffered = !parallelChatMode && Boolean(onCodexDaybreakChange)
     && (codexDaybreakProgram(fastModeDescriptor?.cyberAccessPrograms) != null
+      || daybreakBlockReason != null
       || (codexDaybreak === true && fastModeDescriptor?.family === "openai" && sessionProvider === "codex"));
   const daybreakControl = useMemo(
     () => (daybreakOffered && onCodexDaybreakChange
-      ? { active: codexDaybreak === true, onChange: onCodexDaybreakChange }
+      ? {
+          active: codexDaybreak === true,
+          onChange: onCodexDaybreakChange,
+          ...(daybreakBlockReason ? { blocked: codexDaybreakBlocked(daybreakBlockReason) } : {}),
+        }
       : null),
-    [codexDaybreak, daybreakOffered, onCodexDaybreakChange],
+    [codexDaybreak, daybreakBlockReason, daybreakOffered, onCodexDaybreakChange],
   );
 
   /* Where this chat executes.
@@ -6925,6 +7072,12 @@ function AgentChatComposerImpl({
       if (parallelControlSlot) parallelControlSlot.onOpenCodePermissionModeChange(value);
       else onOpenCodePermissionModeChange?.(value);
     },
+    // Pi's tier rides in the OpenCode word (`piPermissionModeFromControls`).
+    pi: (mode: PiPermissionMode) => {
+      const value = openCodePermissionModeForPi(mode);
+      if (parallelControlSlot) parallelControlSlot.onOpenCodePermissionModeChange(value);
+      else onOpenCodePermissionModeChange?.(value);
+    },
     cursor: (value: string) => {
       if (parallelControlSlot) parallelControlSlot.onCursorModeChange(value);
       else onCursorModeChange?.(value);
@@ -7071,11 +7224,27 @@ function AgentChatComposerImpl({
       );
     }
 
+    // Pi's "plan" tier is only its read-only tool set, not a planning mode,
+    // so a personal pane keeps it (no `withoutPlanning`).
+    if (sp === "pi") {
+      return (
+        <PermissionModePicker
+          ariaLabel="Pi permission mode"
+          selectedValue={piPermissionModeFromControls({ opencodePermissionMode: opmUse ?? "edit" })}
+          options={PI_PERMISSION_OPTIONS}
+          title={nativeLockTitle} disabled={nativeControlsDisabled || (!onOpenCodePermissionModeChange && !parallelControlSlot)}
+          onSelect={permissionAppliers.pi}
+        />
+      );
+    }
+
+    // Every other provider on OpenCode's permission words (Qwen, Kimi, Grok,
+    // Antigravity, ...) is named as itself.
     return (
       <PermissionModePicker
-        ariaLabel="OpenCode permission mode"
+        ariaLabel={`${providerDisplayLabel(sp, "OpenCode")} permission mode`}
         selectedValue={opmUse ?? "edit"}
-        options={withoutPlanning(OPENCODE_PERMISSION_OPTIONS)}
+        options={withoutPlanning(openCodePermissionOptionsFor(sp))}
         title={nativeLockTitle} disabled={nativeControlsDisabled || (!onOpenCodePermissionModeChange && !parallelControlSlot)}
         onSelect={permissionAppliers.opencode}
       />
@@ -7271,7 +7440,7 @@ function AgentChatComposerImpl({
 
     const cursorOffset = target instanceof HTMLTextAreaElement
       ? target.selectionStart ?? currentText.length
-      : getRichCursorTextOffset();
+      : getRichDraftCursorOffset();
     const atFirstLine = cursorOffset <= 0 || currentText.lastIndexOf("\n", cursorOffset - 1) < 0;
     const atLastLine = currentText.indexOf("\n", cursorOffset) < 0;
 
@@ -7314,7 +7483,7 @@ function AgentChatComposerImpl({
     if (!entry) return true;
     applyPromptHistoryEntry(entry, nextIndex, currentText);
     return true;
-  }, [applyPromptHistoryEntry, getRichCursorTextOffset, promptHistory, restorePromptHistoryDraft, serializeRichEditor, stashDraftBeforeHistory]);
+  }, [applyPromptHistoryEntry, getRichDraftCursorOffset, promptHistory, restorePromptHistoryDraft, serializeRichEditor, stashDraftBeforeHistory]);
 
   /** A search pick lands as ↑ would: ↓ past the newest still restores the draft. */
   const pickPromptFromSearch = useCallback((entry: AgentChatPromptHistoryEntry, index: number) => {
@@ -7841,6 +8010,10 @@ function AgentChatComposerImpl({
         // that default action has updated the controlled draft, promote the
         // composer to the rich editor and tokenize the pasted URL.
         window.requestAnimationFrame(() => {
+          // A link plus trailing whitespace promotes in the textarea's own
+          // onChange, which unmounts that textarea before this frame; its value
+          // then reads as empty and would clear the draft the person just pasted.
+          if (!node.isConnected) return;
           onDraftChange(node.value);
           lastPlainSelectionRef.current = node.selectionStart ?? node.value.length;
           promoteToRichEditor();
@@ -9015,6 +9188,7 @@ function AgentChatComposerImpl({
             catalogScopeKey={modelCatalogScopeKey}
             allowCliOnlyModels={allowCliOnlyModels}
             offersAdeFreeModels={offersAdeFreeModels}
+            adeFreeModelsBlockedInChat={adeFreeModelsBlockedInChat}
             openCodeAssumed={openCodeAssumed}
             listsHarnessPresets={listsHarnessPresets}
             {...(onOpenHarnessSettings ? { onOpenHarnessSettings } : {})}
@@ -9061,6 +9235,9 @@ function AgentChatComposerImpl({
           {modelAccessory}
         </>
       ) : null}
+      {/* A surface that hides model controls (the CTO) still shows the
+          chat's fallback chain mark: it says the chat is on a backup. */}
+      {hideModelControls ? modelAccessory : null}
       {/* The harness a Custom pick runs in, next to the model it applies
           to. Only a Custom pick gets one: every other model names its own
           provider already, in the trigger beside this. */}
@@ -9079,7 +9256,7 @@ function AgentChatComposerImpl({
         />
       ) : null}
     </div>
-  ), [activeHarnessPreset, activeHarnessPresetId, adeCloudLane, allowCliOnlyModels, availableModelIds, composerMachineName, constrainModelSelection, copilotAutoTier, copilotAutoTierPending, copilotContextTier, cursorCloudServiceTier, cursorCloudSessionActive, cursorRuntime, daybreakControl, effectiveFastTier, effortSelectionLocked, fastModeActive, fastModeAllowed, fastModeSupported, fastModeUnavailableReason, fastTier, fixedModelLabel, handleReasoningEffortPickerChange, hideModelControls, laneMove, modelAccessory, listsHarnessPresets, machineChipAction, modelCatalogScopeKey, modelEmptyLabel, modelHint.chip, modelId, modelPickerOpenRequestKey, modelRuntimePin, modelSelectionLocked, nativeControlPanel, offersAdeFreeModels, openCodeAssumed, onCopilotAutoTierChange, onCopilotContextTierChange, onCursorCloudServiceTierChange, onFastModeChange, onFastModeLocked, onModelChange, onModelPickerOpenRequestHandled, onOpenAiSettings, onOpenHarnessSettings, onParallelSlotExecutionModeChange, onParallelSlotFastModeChange, onParallelSlotModelChange, onParallelSlotReasoningChange, parallelChatMode, parallelConfiguringIndex, parallelLaunchBusy, parallelModelSlots, parallelSlotExecutionMode, parallelSlotExecutionModeOptions, providerAuthStatus, providerRuntimeMissing, reasoningEffort, reasoningModelId, reasoningTiers, runtimeCatalogTick, sessionId, turnActive, ultrathinkControl]);
+  ), [activeHarnessPreset, activeHarnessPresetId, adeCloudLane, allowCliOnlyModels, availableModelIds, composerMachineName, constrainModelSelection, copilotAutoTier, copilotAutoTierPending, copilotContextTier, cursorCloudServiceTier, cursorCloudSessionActive, cursorRuntime, daybreakControl, effectiveFastTier, effortSelectionLocked, fastModeActive, fastModeAllowed, fastModeSupported, fastModeUnavailableReason, fastTier, fixedModelLabel, handleReasoningEffortPickerChange, hideModelControls, laneMove, modelAccessory, listsHarnessPresets, machineChipAction, modelCatalogScopeKey, modelEmptyLabel, modelHint.chip, modelId, modelPickerOpenRequestKey, modelRuntimePin, modelSelectionLocked, nativeControlPanel, offersAdeFreeModels, adeFreeModelsBlockedInChat, openCodeAssumed, onCopilotAutoTierChange, onCopilotContextTierChange, onCursorCloudServiceTierChange, onFastModeChange, onFastModeLocked, onModelChange, onModelPickerOpenRequestHandled, onOpenAiSettings, onOpenHarnessSettings, onParallelSlotExecutionModeChange, onParallelSlotFastModeChange, onParallelSlotModelChange, onParallelSlotReasoningChange, parallelChatMode, parallelConfiguringIndex, parallelLaunchBusy, parallelModelSlots, parallelSlotExecutionMode, parallelSlotExecutionModeOptions, providerAuthStatus, providerRuntimeMissing, reasoningEffort, reasoningModelId, reasoningTiers, runtimeCatalogTick, sessionId, turnActive, ultrathinkControl]);
   const contextUsageDial = useMemo(() => (!parallelChatMode && usageViewModel ? (
 
       <ContextUsageDial
@@ -9438,13 +9615,33 @@ function AgentChatComposerImpl({
       onNoMatches={dismissCommandMenuNoMatch}
     />
   ), [closeCommandMenu, commandMenuAnchor, commandMenuSlashCommands, commandMenuTrigger, dismissCommandMenuNoMatch, handleCommandMenuSelectLatest, modelMentionOptions, modelMentionsLoading, modelRecents, onSearchAttachments, onSearchMentions, onSearchPullRequests]);
+  // The chip's preview follows its attachment by id: a saved annotation gives
+  // it a new path, and the open preview shows the new picture.
+  const attachmentPreviewTarget = useMemo(() => {
+    if (!attachmentChipPreview) return null;
+    const index = attachmentChipPreview.id ? chipIds.indexOf(attachmentChipPreview.id) : -1;
+    const attachment = index >= 0 ? attachments[index] : null;
+    if (!attachment || attachment.path === attachmentChipPreview.path) return attachmentChipPreview;
+    return {
+      ...attachmentChipPreview,
+      path: attachment.path,
+      fallbackImageDataUrl: imagePreviewUrls[attachment.path] ?? null,
+    };
+  }, [attachmentChipPreview, attachments, chipIds, imagePreviewUrls]);
+  const attachmentPreviewAnnotation = useMemo((): ChatAttachmentAnnotateCallbacks | null => {
+    if (!attachmentPreviewTarget || !annotationHandlers) return null;
+    const attachment = attachments.find((entry) => entry.path === attachmentPreviewTarget.path);
+    if (!attachment || attachment.type !== "image") return null;
+    return annotationCallbacksFor(annotationHandlers, { id: attachmentPreviewTarget.id, path: attachmentPreviewTarget.path });
+  }, [annotationHandlers, attachmentPreviewTarget, attachments]);
   const attachmentPreviewDialog = useMemo(() => (
     <ChatAttachmentPreviewDialog
-      target={attachmentChipPreview}
+      target={attachmentPreviewTarget}
       pin={composerMachineBinding}
+      annotation={attachmentPreviewAnnotation}
       onClose={() => setAttachmentChipPreview(null)}
     />
-  ), [attachmentChipPreview, composerMachineBinding]);
+  ), [attachmentPreviewAnnotation, attachmentPreviewTarget, composerMachineBinding]);
 
   return (
     <>
@@ -9557,9 +9754,7 @@ function AgentChatComposerImpl({
             </div>
             {pendingInput.kind === "approval" || pendingInput.kind === "permissions" ? (
               <>
-                <div className="mb-2 font-mono text-[length:calc(var(--chat-font-size)*11/14)] leading-relaxed text-fg/68">
-                  {pendingInput.description ?? pendingInput.questions[0]?.question ?? "The agent is waiting for input."}
-                </div>
+                <PendingInputProse request={pendingInput} />
                 {/* The card's prose can be a policy's reason ("This command
                     requires approval"), which names no command. You cannot
                     approve what you cannot read, so the argument itself is
@@ -9602,9 +9797,7 @@ function AgentChatComposerImpl({
                  "answer in the card above" copy is what we wanted gone, not the
                  button. */
               <>
-                <div className="mb-2 font-mono text-[length:calc(var(--chat-font-size)*11/14)] leading-relaxed text-fg/68">
-                  {pendingInput.description ?? pendingInput.questions[0]?.question ?? "The agent is waiting for input."}
-                </div>
+                <PendingInputProse request={pendingInput} />
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
@@ -9933,6 +10126,8 @@ function AgentChatComposerImpl({
             <ChatAttachmentTray
               ref={attachmentTrayRef}
               attachments={attachments}
+              attachmentDraftIds={attachmentDraftIds}
+              annotationHandlers={annotationHandlers}
               contextAttachments={contextAttachments}
               pendingImageAttachments={pendingImageAttachments}
               imagePreviewUrls={imagePreviewUrls}
@@ -10198,7 +10393,7 @@ function AgentChatComposerImpl({
                     )}>
                       {answer
                         ? answer.placeholder
-                        : composerInputLockMessage ?? pendingRedirectPlaceholder ?? (turnActive ? "Steer the active turn..." : (messagePlaceholder || "Type to vibecode..."))}
+                        : composerInputLockMessage ?? pendingRedirectPlaceholder ?? (turnActive ? activeTurnPlaceholder : (messagePlaceholder || "Type to vibecode..."))}
                     </div>
                   )
                 ) : null}
@@ -10400,11 +10595,16 @@ function AgentChatComposerImpl({
                     const editIntent = pendingDraftEditIntentRef.current;
                     pendingDraftEditIntentRef.current = null;
                     onDraftChange(val, editIntent ?? undefined);
-                    if (/\s$/.test(val) && findSmartLinks(val).length > 0) {
-                      setSmartLinkEditorEnabled(true);
-                    }
                     const cursorPos = event.target.selectionStart ?? val.length;
                     lastPlainSelectionRef.current = cursorPos;
+                    // A pasted link with a trailing space promotes right here,
+                    // before the paste's own rAF can record the caret. Without
+                    // its offset the new editor seeds with no selection of its
+                    // own and the caret can come back before the chip.
+                    if (/\s$/.test(val) && findSmartLinks(val).length > 0) {
+                      richPromotionCaretRef.current = cursorPos;
+                      setSmartLinkEditorEnabled(true);
+                    }
                     if (imeComposingRef.current) return;
                     evaluatePlainTrigger(event.currentTarget, cursorPos, true);
                   }}
@@ -10451,7 +10651,7 @@ function AgentChatComposerImpl({
                   data-chat-composer-text=""
                   // A suggestion draws as its own one-line hint: a long placeholder
                   // would wrap, and the field sizes itself to fit it.
-                  placeholder={offeredPromptSuggestion ? "" : composerInputLockMessage ?? pendingRedirectPlaceholder ?? (turnActive ? "Steer the active turn..." : (messagePlaceholder || "Type to vibecode..."))}
+                  placeholder={offeredPromptSuggestion ? "" : composerInputLockMessage ?? pendingRedirectPlaceholder ?? (turnActive ? activeTurnPlaceholder : (messagePlaceholder || "Type to vibecode..."))}
                   onKeyDown={handleKeyDown}
                   onPaste={handlePaste}
                   onCopy={handleCopy}

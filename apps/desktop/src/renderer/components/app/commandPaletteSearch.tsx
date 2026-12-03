@@ -23,6 +23,7 @@ import {
 } from "@phosphor-icons/react";
 import { BranchIcon, LaneIcon } from "../ui/vcsIcons";
 import { clipCaption, PaletteIconTile } from "./commandPaletteMarks";
+import { usePaletteRowSelected, type PaletteSelection } from "./CommandPaletteRows";
 import type {
   SearchDocKind,
   SearchMatchRange,
@@ -213,17 +214,17 @@ export const SearchResultRow = React.memo(function SearchResultRow({
   item,
   query,
   index,
-  isSelected,
-  onHover,
+  selection,
   onActivate,
 }: {
   item: SearchResultItem;
   query: string;
   index: number;
-  isSelected: boolean;
-  onHover: (index: number) => void;
+  /** The palette's highlight; the row re-renders only when it gains or loses it. */
+  selection: PaletteSelection;
   onActivate: (item: SearchResultItem) => void;
 }) {
+  const isSelected = usePaletteRowSelected(selection, index);
   const time = relativeTimeCompact(item.updatedAt);
   const rawSnippet = item.snippet?.trim() ? item.snippet : "";
   const clipped = rawSnippet ? clipCaption(rawSnippet) : null;
@@ -245,7 +246,7 @@ export const SearchResultRow = React.memo(function SearchResultRow({
           "mx-2 flex w-[calc(100%-1rem)] items-center gap-2.5 rounded-lg border border-transparent px-2.5 py-2 text-left transition-colors",
           isSelected ? "bg-fg/[0.06]" : "hover:bg-fg/[0.04]",
         )}
-        onMouseEnter={() => onHover(index)}
+        onMouseEnter={() => selection.set(index)}
         onClick={() => onActivate(item)}
       >
         <KindIcon kind={item.kind} />
@@ -276,21 +277,20 @@ export const SearchResultRow = React.memo(function SearchResultRow({
   );
 });
 
-export function ShowMoreRow({
+export const ShowMoreRow = React.memo(function ShowMoreRow({
   kind,
   hiddenCount,
   index,
-  isSelected,
-  onHover,
+  selection,
   onToggle,
 }: {
   kind: SearchDocKind;
   hiddenCount: number;
   index: number;
-  isSelected: boolean;
-  onHover: (index: number) => void;
+  selection: PaletteSelection;
   onToggle: (kind: SearchDocKind) => void;
 }) {
+  const isSelected = usePaletteRowSelected(selection, index);
   return (
     <li>
       <button
@@ -302,7 +302,7 @@ export function ShowMoreRow({
             ? "bg-fg/[0.06] text-[var(--color-fg)]"
             : "text-[var(--color-muted-fg)] hover:bg-fg/[0.04]",
         )}
-        onMouseEnter={() => onHover(index)}
+        onMouseEnter={() => selection.set(index)}
         onClick={() => onToggle(kind)}
       >
         <PaletteIconTile color="#a78bfa">
@@ -312,7 +312,7 @@ export function ShowMoreRow({
       </button>
     </li>
   );
-}
+});
 
 export type UseUniversalSearchResult = {
   loading: boolean;

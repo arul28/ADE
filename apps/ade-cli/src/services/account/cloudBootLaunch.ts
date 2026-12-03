@@ -49,7 +49,6 @@ import type {
   CloudServerLaunchRequest,
 } from "../../../../account-directory/src/cloud/contract";
 import {
-  cloudChatMessageSettingsOf,
   cloudLaneColorOf,
   cloudSignInWaitMsFor,
   CLOUD_AUTOMATION_RUN_STAGE,
@@ -77,7 +76,9 @@ import type { HeadlessApprovalResult } from "./cloudHeadlessApproval";
 import { deliverQueuedMessagesWithRetry, isFinalRefusal } from "./cloudLaunchMessages";
 import { SIGN_IN_STAGE, waitForProviderSignIn, type ProviderReady } from "./cloudLaunchSignInWait";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import { applyPickedChatSettings, type ApplyChatSettings } from "../cloudChats/queuedChatSettings";
 import { resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
+import { isAdeCloudMac } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 
 type Logger = {
   info: (event: string, meta?: Record<string, unknown>) => void;
@@ -104,7 +105,7 @@ export type CloudBootLaunchDeps = {
   /**
    * Once the launch this boot set up has started its chat: fills the clone's
    * history in the background (`startPartialCloneBackfill`). Never awaited;
-   * not run again after a restart.
+   * not run again after a restart. None on a DAEX Cloud Mac (`startCloudBootLaunch`).
    */
   fillCloneHistory?: (rootPath: string) => void;
   /** This brain's own launch pipeline in that project. */
@@ -155,7 +156,7 @@ export type CloudBootLaunchDeps = {
    */
   typeIntoCli?: (projectId: string, sessionId: string, message: { text: string; clientMessageId: string }) => Promise<"delivered" | "held" | "deferred" | "ended">;
   /** Fork-continue: the person's picked settings, applied to the restored chat before its message (the queue's own apply). */
-  applyChatSettings?: (projectId: string, sessionId: string, settings: CloudChatMessageSettings & { modelId?: string | null }) => Promise<void>;
+  applyChatSettings?: ApplyChatSettings;
   /**
    * Fork-continue (`continueChat`): restores the saved chat in its lane here,
    * with the same chat id (`cloudChatRestore.ts`). Left out, a continue
@@ -1038,14 +1039,22 @@ async function follow(
         ...(pending.kind === "cli" ? { kind: "cli" as const } : {}),
       });
       if (!restored.promptSent) {
-        // Older servers send no settings; the same checks as the server's. A refused setting never loses the message.
-        // "Compact first" goes with this send only; the rest are the chat's settings.
-        const { compactFirst, ...chatSettings } = (pending.kind === "cli" ? null : cloudChatMessageSettingsOf(pending.settings)) ?? {};
-        if (Object.keys(chatSettings).length > 0 && deps.applyChatSettings) {
-          await deps.applyChatSettings(projectId, restored.sessionId, { ...chatSettings, modelId: pending.modelId }).catch((error: unknown) => {
-            logger.warn("cloud_boot_launch.continue_settings_failed", { launchId, error: errorText(error) });
+        // "Compact first" goes with this send only; the rest are the chat's settings. A refused setting never
+        // loses the message, unless it changed the chat's access level (`applyPickedChatSettings`): then the
+        // continue fails with that sentence and the message is not sent.
+        const { compactFirst } = pending.kind === "cli"
+          ? {}
+          : await applyPickedChatSettings({
+            apply: deps.applyChatSettings,
+            projectId,
+            sessionId: restored.sessionId,
+            settings: pending.settings,
+            modelId: pending.modelId,
+            modelAloneApplies: false,
+            logger,
+            logEvent: "cloud_boot_launch.continue_settings_failed",
+            logMeta: { launchId },
           });
-        }
         await deps.sendChatMessage?.(projectId, restored.sessionId, {
           text: pending.text,
           clientSendId: pending.clientMessageId,
@@ -1333,7 +1342,8 @@ export function startCloudBootLaunch(launchEnv: { launchId: string; joinCode: st
         logger,
       }),
       setUpProject: async (originUrl) => await setUpRepositoryOnThisMachine(host.projectRegistry, originUrl, host.holdCloudWork, { partialClone: true }),
-      fillCloneHistory: (rootPath) => startPartialCloneBackfill(rootPath, logger),
+      // Not on a DAEX Cloud Mac: its drive is a fixed 20 GB, and the fill downloads the whole history the partial clone saved.
+      ...(isAdeCloudMac() ? {} : { fillCloneHistory: (rootPath: string) => startPartialCloneBackfill(rootPath, logger) }),
       waitForChatEnd: host.waitForChatEnd,
       providerReady: host.providerReady,
       remoteSignIn: host.remoteSignIn,

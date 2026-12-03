@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { ArrowRight, ArrowsInLineVertical, CaretDown, CircleNotch, WarningCircle } from "@phosphor-icons/react";
+import { ArrowRight, ArrowsInLineVertical, CaretDown, WarningCircle } from "@phosphor-icons/react";
 import type { AgentChatEvent } from "../../../shared/types";
 import { compactionFailLabel, formatCompactTokenCount, formatCompactDuration } from "../../../shared/contextCompaction";
 import { cn } from "../ui/cn";
+import { ActivityGlyph } from "../ui/ThinkingIndicator";
 import { useTicker } from "../../lib/ticker";
 import { BRAND } from "../../../shared/brand";
 
@@ -76,10 +77,18 @@ export function ContextCompactDivider({ event, startedAt, onRetry }: {
   const textSize = "text-[length:calc(var(--chat-font-size)*11.5/14)]";
 
   let pill: React.ReactNode;
-  if (running) {
+  if (failed && event.failReason === "nothing_to_compact") {
+    // Nothing went wrong: the chat had nothing to compact yet. A note, no Retry.
+    pill = (
+      <span className={cn(PILL_CLASS, textSize, "border-fg/[0.08] bg-fg/[0.03] text-fg/60")} title={detail}>
+        <ArrowsInLineVertical size={13} weight="bold" className="shrink-0 text-fg/35" aria-hidden />
+        <span className="min-w-0 truncate font-medium">{compactionFailLabel(event.failReason)}</span>
+      </span>
+    );
+  } else if (running) {
     pill = (
       <span className={cn(PILL_CLASS, textSize, "border-fg/[0.08] bg-fg/[0.03] text-fg/75")}>
-        <CircleNotch size={12} weight="bold" className="shrink-0 text-accent motion-safe:animate-spin" aria-hidden />
+        <ActivityGlyph activity="compacting" className="text-accent" />
         <span className="font-medium">Compacting</span>
         {pre ? <span className={cn(NUMBER_CLASS, "text-fg/45")}>{pre}</span> : null}
         {elapsed >= 5 ? <span className={cn(NUMBER_CLASS, "text-fg/35")}>{elapsed}s</span> : null}

@@ -11,6 +11,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { OpenProjectBinding } from "../../../../../shared/types";
 import type { RunWrite } from "./signInWrites";
 import { BRAND } from "../../../../../shared/brand";
+import { showToast } from "../../../app/toast/toastStore";
+import { keyringAllowWords } from "./adeCloudSignInModel";
 
 /** One call in flight for each slot (the keyring allow, the GitHub CLI read), outside any view. */
 const inFlight = new Map<string, Promise<unknown>>();
@@ -51,12 +53,33 @@ export function useAllowKeychain(
   return { allowing, allow };
 }
 
-/** "Allow on this computer" for Antigravity: the write goes through `runWrite` with This computer's pin. */
+/**
+ * "Allow on this computer" for Antigravity: the write goes through `runWrite`
+ * with This computer's pin. A copy that worked says so: when the account
+ * already held this sign-in, the page's words do not change (same day), and
+ * macOS often does not ask (agy saved the item through `security`), so
+ * without the toast a click looked like it did nothing.
+ */
 export function useAllowAntigravityKeychain(runWrite: RunWrite, accountPin: OpenProjectBinding | null): { allowing: boolean; allow: () => void } {
-  const run = useCallback(() => runWrite(
-    "allow:antigravity",
-    () => window.ade?.providerLogins?.allowKeychain?.({ provider: "antigravity" }, accountPin),
-    `${BRAND.NAME} couldn't copy the Antigravity sign-in from this computer.`,
-  ), [accountPin, runWrite]);
+  const run = useCallback(async () => {
+    let store: Parameters<typeof keyringAllowWords>[0] = null;
+    const done = await runWrite(
+      "allow:antigravity",
+      async () => {
+        const status = await window.ade?.providerLogins?.allowKeychain?.({ provider: "antigravity" }, accountPin);
+        store = status?.providers.find((row) => row.provider === "antigravity")?.keychain?.store ?? null;
+        return status;
+      },
+      `${BRAND.NAME} couldn't copy the Antigravity sign-in from this computer.`,
+    );
+    if (done) {
+      showToast({
+        tone: "success",
+        title: `Your ${BRAND.NAME} account has this computer's Antigravity sign-in`,
+        message: `${BRAND.NAME} read it from ${keyringAllowWords(store).where} and saved it in your account, so ${BRAND.CLOUD_NAME} can use it.`,
+      });
+    }
+    return done;
+  }, [accountPin, runWrite]);
   return useAllowKeychain(run);
 }

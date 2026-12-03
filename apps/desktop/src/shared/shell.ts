@@ -87,23 +87,54 @@ function isWindowsPowerShellFive(shellPath: string | null | undefined): boolean 
 }
 
 /**
- * Windows PowerShell 5.1 builds a native process's command line by wrapping
- * arguments that contain whitespace in double quotes, *without* escaping quotes
- * already inside the value — so `-c model_reasoning_effort="high"` reaches the
- * callee as `model_reasoning_effort=high`. Pre-escaping to CRT rules makes the
- * value survive that pass. pwsh 7+ escapes correctly on its own and must not be
- * pre-escaped, except when the target is a `.cmd`/`.bat` shim, for which it
- * deliberately reverts to the 5.1 behaviour.
+ * How PowerShell builds a native process's command line from one argument.
+ * "standard": pwsh 7.3+ escapes the value to CRT rules itself. The two legacy
+ * modes wrap a value in double quotes *without* escaping quotes already in it,
+ * so `-c model_reasoning_effort="high"` reaches the callee as
+ * `model_reasoning_effort=high` unless the value is pre-escaped:
+ * - "legacy-five": Windows PowerShell 5.1. It wraps a value only when it has
+ *   whitespace outside a `"…"` run, counting every `"` (it ignores
+ *   backslashes), and never doubles trailing backslashes.
+ * - "legacy-pwsh": pwsh 7 at a `.cmd`/`.bat` shim, where it deliberately
+ *   reverts to legacy passing. It does skip `\"` when deciding, and doubles
+ *   trailing backslashes itself.
+ * (Measured against both shells on Windows 11.)
  */
-function powerShellLegacyNativeValue(value: string): string {
-  const escaped = value.replace(/(\\*)"/gu, "$1$1\\\"");
-  return /\s/u.test(escaped) ? escaped.replace(/(\\*)$/u, "$1$1") : escaped;
+type PowerShellNativeArgMode = "standard" | "legacy-five" | "legacy-pwsh";
+
+/** Windows PowerShell 5.1's own test for wrapping a native argument in quotes. */
+function windowsPowerShellFiveWrapsNativeArg(value: string): boolean {
+  let inQuote = false;
+  for (const char of value) {
+    if (char === "\"") inQuote = !inQuote;
+    else if (!inQuote && /\s/u.test(char)) return true;
+  }
+  return false;
 }
 
-function quotePowerShellArg(value: string, legacy: boolean): string {
+/**
+ * The value to hand a legacy PowerShell so the callee receives `value`, or
+ * null when Windows PowerShell 5.1 cannot carry it as an argument at all: a
+ * value whose every space sits inside an odd run of quotes (`"a b"`,
+ * `x="a b"`) is left unwrapped by 5.1 and splits at the callee.
+ */
+function powerShellLegacyNativeValue(value: string, mode: "legacy-five" | "legacy-pwsh"): string | null {
+  const escaped = value.replace(/(\\*)"/gu, "$1$1\\\"");
+  if (mode === "legacy-pwsh") return escaped;
+  if (windowsPowerShellFiveWrapsNativeArg(escaped)) return escaped.replace(/(\\*)$/u, "$1$1");
+  return /[ \t]/u.test(value) ? null : escaped;
+}
+
+/** One argument quoted to CRT rules, as a native command line carries it. */
+function quoteCrtCommandLineArg(arg: string): string {
+  if (arg.length && !/[\s"]/u.test(arg)) return arg;
+  return `"${arg.replace(/(\\*)"/gu, "$1$1\\\"").replace(/(\\*)$/u, "$1$1")}"`;
+}
+
+function quotePowerShellArg(value: string, mode: PowerShellNativeArgMode): string {
   // PowerShell 5.1 drops a bare "" native argument; a literal '""' survives.
-  if (!value.length) return legacy ? "'\"\"'" : "\"\"";
-  const native = legacy ? powerShellLegacyNativeValue(value) : value;
+  if (!value.length) return mode !== "standard" ? "'\"\"'" : "\"\"";
+  const native = mode === "standard" ? value : powerShellLegacyNativeValue(value, mode) ?? value;
   const escaped = native
     .replace(/`/gu, "``")
     .replace(/\$/gu, "`$")
@@ -126,14 +157,29 @@ function needsPowerShellCallOperator(command: string): boolean {
   return !/^[A-Za-z0-9_.:@+=,\\/-]+$/u.test(command);
 }
 
+/**
+ * Where Windows PowerShell 5.1 cannot carry an argument, the line hands it the
+ * whole native command line, already CRT-quoted, through an environment
+ * variable after the stop-parsing token: 5.1 passes `--%` text through
+ * verbatim, expanding `%NAME%` once (the expanded value is not re-scanned, so
+ * a `%` in the text survives). pwsh 7 re-splits `--%` text, so only 5.1 gets this.
+ */
+const POWERSHELL_FIVE_NATIVE_ARGS_ENV = "ADE_NATIVE_ARGS";
+
 function commandArrayToPowerShellLine(command: readonly string[], shellPath: string | null | undefined): string {
   const [executable, ...rest] = command;
   if (executable == null) return "";
-  const legacy = isWindowsPowerShellFive(shellPath) || /\.(?:cmd|bat)$/iu.test(executable);
+  const mode: PowerShellNativeArgMode = isWindowsPowerShellFive(shellPath)
+    ? "legacy-five"
+    : /\.(?:cmd|bat)$/iu.test(executable) ? "legacy-pwsh" : "standard";
   const head = needsPowerShellCallOperator(executable)
-    ? `& ${quotePowerShellArg(executable, legacy)}`
+    ? `& ${quotePowerShellArg(executable, mode)}`
     : executable;
-  return [head, ...rest.map((arg) => quotePowerShellArg(arg, legacy))].join(" ");
+  if (mode === "legacy-five" && rest.some((arg) => arg.length > 0 && powerShellLegacyNativeValue(arg, mode) == null)) {
+    const nativeArgs = rest.map(quoteCrtCommandLineArg).join(" ");
+    return `$env:${POWERSHELL_FIVE_NATIVE_ARGS_ENV} = ${quotePowerShellArg(nativeArgs, "standard")}; ${head} --% %${POWERSHELL_FIVE_NATIVE_ARGS_ENV}%`;
+  }
+  return [head, ...rest.map((arg) => quotePowerShellArg(arg, mode))].join(" ");
 }
 
 /**

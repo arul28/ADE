@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import type { SafeStorage } from "electron";
 import { isSecureStorageAvailable as hasSecureStorage, isSecureStorageCheckPending, onSecureStorageAnswered } from "../shared/secureStorage";
 import type { SyncCredentialStore } from "../../../../../ade-cli/src/services/credentials/credentialStore";
+import { setAsideUndecryptableOnce } from "../../../../../ade-cli/src/services/credentials/credentialStoreQuarantine";
 import { resolveAdeLayout } from "../../../shared/adeLayout";
 import { isSafeIdentifier } from "../../../shared/safeIdentifier";
 import {
@@ -1181,10 +1182,17 @@ function persistEncryptedStore(scope: ApiKeyScopeState, nextStore: StoredKeys = 
     throw new Error("OS secure storage is unavailable. Cannot persist API keys.");
   }
   fs.mkdirSync(path.dirname(scope.storePath), { recursive: true });
+  // Secure storage works but could not open the file this scope read. The
+  // write below replaces that file, so keep its bytes first: the OS key can
+  // come back. A failed copy throws here and leaves the file as it is.
+  if (scope.decryptionFailed) setAsideUndecryptableOnce(scope.storePath);
   const payload: Record<string, unknown> = { ...nextStore };
   if (scope.summaries !== null) payload[API_CREDENTIALS_INDEX_KEY] = scope.summaries;
   const encrypted = safeStorage!.encryptString(JSON.stringify(payload));
   fs.writeFileSync(scope.storePath, encrypted);
+  // The file now holds a store this key can open, so later writes need no
+  // copy and the status no longer reports a decryption failure.
+  scope.decryptionFailed = false;
   try {
     fs.chmodSync(scope.storePath, 0o600);
   } catch {

@@ -184,6 +184,10 @@ struct WorkChatMessageFold {
   /// Assistant message indices (ascending) by `workStreamingTrimmedView` of
   /// the turn id; messages with a blank turn id are never duplicate targets.
   private var assistantIndicesByTurn: [String: [Int]] = [:]
+  /// How many messages came before the newest `done`: a turn's unread
+  /// opening message is never looked for past that turn boundary (desktop
+  /// `unreadOpeningMessageRowIndex` stops at a `done` row).
+  private var messageCountAtLastTurnEnd = 0
 
   init(hiddenSteerIds: Set<String> = []) {
     self.hiddenSteerIds = hiddenSteerIds
@@ -220,6 +224,26 @@ struct WorkChatMessageFold {
       if let steerId {
         consumedSettledSteerIds.insert(steerId)
         if hiddenSteerIds.contains(steerId) { return }
+      }
+      // Codex writes a turn's opening message before the turn has an id. A
+      // Stop that ends the turn before Codex read it gives the message back
+      // as unprocessed on the turn's own id; that takes over the opening
+      // bubble (desktop `unreadOpeningMessageRowIndex`).
+      if deliveryState == "unprocessed", let steerId, steerId == turnId,
+         !messages.contains(where: { $0.role == "user" && $0.steerId == steerId }),
+         let openingIndex = workUnreadOpeningMessageIndex(
+           in: messages,
+           text: text,
+           after: messageCountAtLastTurnEnd
+         ) {
+        messages[openingIndex].steerId = steerId
+        mergeWorkUserMessageMetadata(
+          into: &messages[openingIndex],
+          attachments: attachments,
+          deliveryState: deliveryState,
+          processed: processed
+        )
+        return
       }
       if let lastIndex = messages.indices.last,
          messages[lastIndex].role == "user",
@@ -329,10 +353,14 @@ struct WorkChatMessageFold {
         return retractedIds.contains(itemId)
       }
       guard retracted.contains(true) else { return }
+      messageCountAtLastTurnEnd = retracted.prefix(messageCountAtLastTurnEnd).filter { !$0 }.count
       messages = messages.indices.filter { !retracted[$0] }.map { messages[$0] }
       metadataTurnKeys = metadataTurnKeys.indices.filter { !retracted[$0] }.map { metadataTurnKeys[$0] }
       reactionKeys = reactionKeys.indices.filter { !retracted[$0] }.map { reactionKeys[$0] }
       rebuildAssistantIndices()
+    case .done:
+      previousEnvelopeWasAssistantText = false
+      messageCountAtLastTurnEnd = messages.count
     default:
       previousEnvelopeWasAssistantText = false
     }
@@ -475,6 +503,18 @@ private func assistantTurnIdsAllowStableItemMerge(_ lhs: String?, _ rhs: String?
   let left = lhs?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
   let right = rhs?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
   return left.isEmpty || right.isEmpty || left == right
+}
+
+/// The newest person's message with no steer id (steers sent during the turn
+/// are skipped) since the last turn ended (index `after` on), when it has
+/// the same words.
+private func workUnreadOpeningMessageIndex(in messages: [WorkChatMessage], text: String, after boundary: Int) -> Int? {
+  let normalizedText = normalizedWorkLocalEchoText(text)
+  guard !normalizedText.isEmpty, boundary < messages.count else { return nil }
+  guard let index = messages[boundary...].lastIndex(where: { $0.role == "user" && ($0.steerId ?? "").isEmpty }) else {
+    return nil
+  }
+  return normalizedWorkLocalEchoText(messages[index].markdown) == normalizedText ? index : nil
 }
 
 private func duplicateUserMessageVariantIndex(
@@ -2509,6 +2549,51 @@ func normalizedQueuedSteerText(_ text: String) -> String {
     .lowercased()
 }
 
+/// "Delivering your queued message…" notices whose message row came after
+/// them (desktop: `dropDeliveredSteerNotices` in `chatTranscriptRows.ts` for
+/// a row on the steer's id, `idlessDeliveredNoticeSteerIds` in
+/// `chatHistoryWindow.ts` for an older host's row with none).
+/// The line says the message is on its way; left after it went, it reads as
+/// pending forever. The row carries the steer's id. An older host wrote it
+/// with none, as the next user message after the notice that opened its own
+/// turn (no steer id, or Muse's turn id); a turn end or another message first
+/// means that delivery failed, and the notice stays. A retried delivery writes
+/// another notice for the same steer; its delivery settles them all. Returns
+/// the notices' envelope ids.
+func workDeliveredQueueNoticeIds(_ transcript: [WorkChatEnvelope]) -> Set<String> {
+  var waiting: [String: [String]] = [:]
+  var delivered = Set<String>()
+  var idlessEchoFor: String?
+  for envelope in transcript {
+    switch envelope.event {
+    case .systemNotice(_, let message, _, _, let steerId):
+      let steer = steerId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      guard !steer.isEmpty, workIsQueuedDeliveryNotice(message) else { continue }
+      waiting[steer, default: []].append(envelope.id)
+      idlessEchoFor = steer
+    case .userMessage(_, _, let turnId, let steerId, let deliveryState, _):
+      let steer = steerId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      if !steer.isEmpty && deliveryState == "queued" { continue }
+      let opensOwnTurn = steer.isEmpty || steer == turnId?.trimmingCharacters(in: .whitespacesAndNewlines)
+      let own = waiting[steer] != nil ? steer : nil
+      if let echoOf = own ?? (opensOwnTurn ? idlessEchoFor : nil), let noticeIds = waiting.removeValue(forKey: echoOf) {
+        delivered.formUnion(noticeIds)
+      }
+      idlessEchoFor = nil
+    case .done, .error:
+      idlessEchoFor = nil
+    default:
+      continue
+    }
+  }
+  return delivered
+}
+
+/// Mirrors `isSteerDeliveringNotice` in apps/desktop/src/shared/chatTranscript.ts.
+func workIsQueuedDeliveryNotice(_ message: String) -> Bool {
+  message.range(of: #"\bdelivering\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+}
+
 func workSystemNoticeResolvesQueuedSteer(_ message: String) -> Bool {
   let normalized = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
   return normalized.contains("cancelled")
@@ -2760,14 +2845,18 @@ func workChatEventMergeKey(_ event: WorkChatEvent) -> String {
     ].joined(separator: "|")
   case .claudeGoalCleared(let turnId):
     return ["claude_goal_cleared", turnId ?? ""].joined(separator: "|")
+  case .chatGoalUpdated(let goal, let turnId):
+    return ["goal_updated", turnId ?? "", goal.objective, goal.status, String(goal.updatedAt)].joined(separator: "|")
+  case .chatGoalCleared(let turnId):
+    return ["goal_cleared", turnId ?? ""].joined(separator: "|")
   case .tokens(let usage, let turnId, let itemId):
     return ["tokens", turnId, itemId ?? "", workUsageSummaryMergeKey(usage)].joined(separator: "|")
   case .promptSuggestion(let text, let turnId):
     return ["prompt_suggestion", turnId ?? "", text].joined(separator: "|")
   case .contextCompact(let summary, let isInProgress, let postTokens, let turnId, let compactionId):
     return ["context_compact", compactionId ?? turnId ?? "", isInProgress ? "started" : "completed", postTokens.map(String.init) ?? "", summary].joined(separator: "|")
-  case .autoApprovalReview(let summary, let turnId):
-    return ["auto_approval_review", turnId ?? "", summary].joined(separator: "|")
+  case .autoApprovalReview(let review, let turnId):
+    return ["auto_approval_review", turnId ?? "", review.reviewId ?? "", review.summary].joined(separator: "|")
   case .webSearch(let query, let action, let actions, _, let status, let itemId, let turnId):
     let actionKey = actions?.compactMap { $0.url ?? $0.title ?? $0.query ?? $0.queries?.first }.joined(separator: ",") ?? action ?? ""
     return ["web_search", turnId ?? "", itemId, query, actionKey, status.rawValue].joined(separator: "|")

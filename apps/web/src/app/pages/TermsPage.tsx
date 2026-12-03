@@ -94,7 +94,7 @@ export function TermsPage() {
                     Free Model in the last 24 hours shows ads while you have DAEX Free Models turned on, because the ads pay for the model. In the
                     United States, except California, ads start on and DAEX tells you so; in California and the other
                     countries where DAEX offers ads, they show only after you agree. You can turn them off at any time in
-                    Settings › DAEX Cloud. With ads on, DAEX Cloud costs less. Where DAEX Cloud shows an ad price, a computer uses it while you use a chat on it with ads on and no full-price work runs on it: a CLI session, an automation, or work that an outside agent started through DAEX MCP. At its ad price a Small computer on Free is free; at its full price it uses credits. With ads off, Small computers on Free
+                    Settings › DAEX Cloud. With ads on, DAEX Cloud costs less. Where DAEX Cloud shows an ad price, a computer uses it while you use a chat on it with ads on and no full-price work runs on it: a CLI session, an automation, or work that an outside agent started through DAEX MCP. Starting or waking a DAEX Cloud computer yourself in a DAEX app counts as using it; a start by the CLI, an agent or an automation does not. At its ad price a Small computer on Free is free; at its full price it uses credits. With ads off, Small computers on Free
                     use credits. In apps that do not show an ad price, ads keep Small computers free only while, in the last
                     7 days, you turned them on or opened a DAEX Cloud chat from the United States; otherwise, outside the
                     United States included, they use credits until you next open one there. Chats that do not use DAEX Cloud

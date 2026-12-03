@@ -14,12 +14,17 @@
  * own copy back. Claude never comes down (Claude's normal sign-in stays on
  * each computer; ADE Cloud uses a Claude pass), and neither does any GitHub
  * credential (Copilot's GitHub CLI login).
+ *
+ * On any computer, a copy that has already expired and that nothing here can
+ * renew is not written (`deadHere`): the status says "expired" and names the
+ * computer to sign in on again. What an earlier pass wrote stays.
  */
 
 import fs from "node:fs";
 
 import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
 import { cloudChoiceKey } from "../../../shared/providerLoginsCloudSetting";
+import { loginUsability } from "../../../shared/savedLoginUsability";
 import type { ProviderLoginLocalState, ProviderLoginProvider } from "../../../shared/types/providerLogins";
 import { noteProviderLoginChanged } from "../ai/providerLoginChanged";
 import { isRecord } from "../shared/utils";
@@ -46,6 +51,7 @@ import { PROVIDER_LOGIN_VAULT_KIND, parseProviderLoginKey, readProviderLoginPayl
 import {
   OVERWRITE_SAFE,
   SAVED_KEYS,
+  TAKEOVER_HOW,
   accountHash,
   cloudPlacePicks,
   isSavedKeySource,
@@ -107,6 +113,8 @@ export function createApplyPass(s: SyncShared) {
   const policy = deps.cloudComputer ? CLOUD_COMPUTER_POLICY : OWN_COMPUTER_POLICY;
   /** `<place> <key>` pairs whose collision with a local sign-in was logged, so each is logged once. */
   const keptLocalLogged = new Set<string>();
+  /** Expired copies apply did not write, logged once per copy. */
+  const expiredLogged = new Set<string>();
   /** Places whose provider is not installed here yet (OpenCode), logged once: apply tries again each pass. */
   const notInstalledLogged = new Set<string>();
 
@@ -157,6 +165,8 @@ export function createApplyPass(s: SyncShared) {
       own: boolean;
       /** This cloud computer owns the renewal (it took it over): the full copy goes here (step 3b). */
       owned: boolean;
+      /** The copy's recorded expiry (epoch ms), null when the account record has none (Droid's sealed file). */
+      expiresAt: number | null;
     }
     | { kind: "key"; place: string; provider: ProviderLoginProvider; id: string; token: string; contentHash: string };
 
@@ -309,6 +319,7 @@ export function createApplyPass(s: SyncShared) {
         own: parsedKey.origin12 === origin12,
         // Only a cloud computer takes a renewal over; an own computer gets the access-only copy.
         owned: policy.renewal && pick.meta.class === "renewing" && parsedKey.origin12 !== origin12 && pick.row.refreshOwner === deviceId,
+        expiresAt: pick.meta.expiresAt,
       });
     }
     if (!policy.savedKeysAndEnv) return wants;
@@ -330,6 +341,20 @@ export function createApplyPass(s: SyncShared) {
       return false;
     }
     return true;
+  }
+
+  /**
+   * The copy would not work here (`loginUsability`, the rule the status read
+   * uses on a login file): its recorded expiry has passed and this computer
+   * can't renew it. A renewing copy renews here only when this cloud computer
+   * owns its renewal (the full copy), or can take the renewal over before a
+   * turn (`TAKEOVER_HOW`, step 3b); everywhere else it is written without its
+   * refresh token. A copy with no recorded expiry (Droid's sealed file, a key)
+   * is never dead here: the provider's status read decides.
+   */
+  function deadHere(want: Extract<Want, { kind: "signin" }>): boolean {
+    const renews = want.class === "renewing" && (want.owned || (deps.cloudComputer && TAKEOVER_HOW[want.provider] != null));
+    return loginUsability({ hasToken: true, renews, expiresAt: want.expiresAt }, now()) !== "usable";
   }
 
   /** The sign-in in use was made here and the file here is it: nothing to write, never cut to access-only. */
@@ -586,9 +611,12 @@ export function createApplyPass(s: SyncShared) {
       }
       const source = want.kind === "key" ? savedKeySource(want.id) : want.key;
       const owned = want.kind === "signin" && want.owned;
+      // A copy that can't work here is never written; one written before it expired stays as it is (the person's files).
+      const dead = want.kind === "signin" && deadHere(want);
       // The same copy, and the same owner: nothing to do. A change of owner (a takeover, or the origin's claim back) writes again.
       if (have && have.source === source && have.contentHash === want.contentHash && Boolean(have.owned) === owned) {
-        applyStates.set(place, { state: want.kind === "key" ? "key" : have.files.length || have.pi || have.qwen || have.openCode ? "applied" : "own", key: want.kind === "key" ? "key" : want.key });
+        const written = have.files.length || have.pi || have.qwen || have.openCode;
+        applyStates.set(place, { state: want.kind === "key" ? "key" : written ? (dead ? "expired" : "applied") : "own", key: want.kind === "key" ? "key" : want.key });
         continue;
       }
       if (want.kind === "signin" && want.own && isOwnLoginHere(provider, want.key)) {
@@ -606,6 +634,16 @@ export function createApplyPass(s: SyncShared) {
         if (policy.down && captureRan && !keptLocalLogged.has(logKey)) {
           keptLocalLogged.add(logKey);
           deps.logger.info("provider_login.down_kept_local", { provider, place, reason: have ? "changed_here" : "signed_in_here" });
+        }
+        continue;
+      }
+      if (dead && want.kind === "signin") {
+        // Expired, and nothing here renews it: writing it only makes the provider look signed in. The status says so instead.
+        applyStates.set(place, { state: "expired", key: want.key });
+        const logKey = `${place} ${source} ${want.contentHash}`;
+        if (!expiredLogged.has(logKey)) {
+          expiredLogged.add(logKey);
+          deps.logger.info("provider_login.apply_skipped", { provider, place, reason: "expired" });
         }
         continue;
       }
@@ -718,6 +756,7 @@ export function createApplyPass(s: SyncShared) {
   function forgetApplied(): void {
     accountGeneration += 1;
     keptLocalLogged.clear();
+    expiredLogged.clear();
     const onDisk = s.appliedCache ?? readAppliedState(deps.adeDir);
     s.appliedCache = null;
     applyStates.clear();

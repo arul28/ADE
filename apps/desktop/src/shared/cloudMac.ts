@@ -7,6 +7,7 @@
  */
 
 import {
+  CLOUD_MAC_DRIVE_GB_BYTES,
   CLOUD_MAC_STATE_SENTENCES,
   type CloudAccountState,
   type CloudComputerAction,
@@ -41,6 +42,14 @@ export function cloudMacOfferOf(account: Pick<CloudAccountState, "catalog"> | nu
 /** What a launch should send: `mac` only while the catalog offers one (an older server would make Linux). */
 export function cloudLaunchOs(os: CloudComputerOs | null | undefined, offer: CloudMacOffer | null): CloudComputerOs {
   return os === "mac" && offer ? "mac" : "linux";
+}
+
+/** A DAEX Cloud Mac's id: `mac` and 32 hex (NoMac's; the account server's `macProvider.ts`). */
+const CLOUD_MAC_INSTANCE_ID = /^mac[0-9a-f]{32}$/;
+
+/** Whether a cloud computer's id is a DAEX Cloud Mac's: known with no read. */
+export function isCloudMacInstanceId(id: string): boolean {
+  return CLOUD_MAC_INSTANCE_ID.test(id);
 }
 
 export function isCloudMacMachine(machine: { os?: CloudComputerOs | null } | null | undefined): boolean {
@@ -227,6 +236,29 @@ export function cloudMacDriveText(mac: Pick<CloudMacState, "drive"> | null | und
   if (drive.usedGb == null) return `${drive.sizeGb} GB drive`;
   const used = drive.usedGb >= 10 ? Math.round(drive.usedGb) : Math.round(drive.usedGb * 10) / 10;
   return `${used} of ${drive.sizeGb} GB`;
+}
+
+/**
+ * What happens as a running Mac's drive fills, shown with its live line from
+ * 80% used. True today: the agent's rules ask it to keep the drive small, and
+ * the storage guard stops new turns and CLI sessions at 5% free
+ * (`diskPressureThresholdsForSize`, 1 GB of the 20 GB drive).
+ */
+export const CLOUD_MAC_DRIVE_FILLING_NEXT = "When only 15% of it is free, DAEX removes download caches by itself, and at 10% also the Xcode build data when Xcode is not running. New agent work pauses when only 5% of it is free.";
+
+/**
+ * A running Mac's drive as this run's brain reported it ("17 of 20 GB used"),
+ * and whether it is filling (80% used or more, as the menu's warn tone); null
+ * while it isn't running or the server sent none from this run.
+ */
+export function cloudMacLiveDriveText(mac: Pick<CloudMacState, "state" | "drive"> | null | undefined): { text: string; filling: boolean } | null {
+  const live = mac?.state === "running" ? mac.drive?.live : null;
+  if (!live || !(live.totalBytes > 0)) return null;
+  const gb = (bytes: number) => {
+    const value = bytes / CLOUD_MAC_DRIVE_GB_BYTES;
+    return value >= 10 ? Math.round(value) : Math.round(value * 10) / 10;
+  };
+  return { text: `${gb(Math.min(live.usedBytes, live.totalBytes))} of ${gb(live.totalBytes)} GB used`, filling: live.usedBytes / live.totalBytes >= 0.8 };
 }
 
 /**

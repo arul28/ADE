@@ -329,11 +329,12 @@ function NoSignInRow({ text, action }: { text: string; action: ProviderTileActio
           style={outlineButton({ height: 28, padding: "0 11px", fontSize: 12 })}
         >
           {/* The page has room for the whole label the tile shortens. */}
-          {button.label === "Allow"
-            ? "Allow on this Mac"
-            : button.label === "Sign in"
-              ? "Sign in on this computer"
-              : button.label === "Set up" ? "Set up on this computer" : button.label}
+          {button.busy && button.busyLabel
+            ? button.busyLabel
+            : button.pageLabel
+              ?? (button.label === "Sign in"
+                ? "Sign in on this computer"
+                : button.label === "Set up" ? "Set up on this computer" : button.label)}
         </button>
       ) : null}
     </div>

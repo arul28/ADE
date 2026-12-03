@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Windows: Simple Icons 9 `windows` (CC0 1.0, https://simpleicons.org; the Windows 11 four-pane mark), the same path as apps/desktop/src/renderer/components/terminals/workToolBrandMarks.tsx. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+  <path d="M0,0H11.377V11.372H0ZM12.623,0H24V11.372H12.623ZM0,12.623H11.377V24H0Zm12.623,0H24V24H12.623"/>
+</svg>

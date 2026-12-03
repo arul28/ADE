@@ -63,6 +63,8 @@ function mergePlanUsage(existing: AgentChatPlanUsage[] | null | undefined, next:
 export type CursorDashboardReconcileArgs = {
   ledger: Pick<TurnUsageLedger, "amend">;
   record: AdeTurnUsageRecord;
+  /** Told after each correction this follow-up writes (the spend cap re-sends a changed cost). */
+  onAmended?: ((patch: AdeTurnUsageAmendment["patch"]) => void) | null;
   /** The Cursor SDK agent id, which Cursor's dashboard calls `conversationId`. */
   agentId: string;
   /**
@@ -167,6 +169,7 @@ export function scheduleCursorDashboardReconcile(args: CursorDashboardReconcileA
       patch.planUsage = mergePlanUsage(args.record.planUsage, { unit: "cursor_request", amount: summary.requests });
     }
     args.ledger.amend(args.record.key, "cursor_dashboard", patch);
+    args.onAmended?.(patch);
     args.logger?.info("usage.cursor_dashboard_reconciled", {
       sessionId: args.record.sessionId,
       turnId: args.record.turnId,
@@ -194,6 +197,8 @@ export function scheduleCursorDashboardReconcile(args: CursorDashboardReconcileA
 export type FactoryCreditsReconcileArgs = {
   ledger: Pick<TurnUsageLedger, "amend">;
   record: AdeTurnUsageRecord;
+  /** Told after each correction this follow-up writes. */
+  onAmended?: ((patch: AdeTurnUsageAmendment["patch"]) => void) | null;
   droidSessionId: string;
   logger?: Pick<Logger, "warn"> | null;
   fetchCredits?: (sessionId: string) => Promise<number | null>;
@@ -231,6 +236,7 @@ export function scheduleFactoryCreditsReconcile(args: FactoryCreditsReconcileArg
       });
     }
     args.ledger.amend(args.record.key, "factory_sessions", patch);
+    args.onAmended?.(patch);
   };
 
   schedule(() => {
@@ -250,8 +256,11 @@ export function scheduleFactoryCreditsReconcile(args: FactoryCreditsReconcileArg
  * this once per ledger row and names only the provider handles it holds.
  */
 export function scheduleTurnUsageFollowUps(args: {
+  /** The ledger itself, never a per-turn wrapper: the follow-ups keep their state per ledger object. */
   ledger: Pick<TurnUsageLedger, "amend" | "nextTurnStartAfter">;
   record: AdeTurnUsageRecord;
+  /** Told after each correction a follow-up writes onto `record`. */
+  onAmended?: ((patch: AdeTurnUsageAmendment["patch"]) => void) | null;
   cursorAgentId?: string | null;
   droidSessionId?: string | null;
   logger?: Pick<Logger, "info" | "warn"> | null;
@@ -260,6 +269,7 @@ export function scheduleTurnUsageFollowUps(args: {
     scheduleCursorDashboardReconcile({
       ledger: args.ledger,
       record: args.record,
+      onAmended: args.onAmended,
       agentId: args.cursorAgentId,
       nextTurnStartAfter: (afterMs) => args.ledger.nextTurnStartAfter(args.record.sessionId, afterMs),
       logger: args.logger,
@@ -269,6 +279,7 @@ export function scheduleTurnUsageFollowUps(args: {
     scheduleFactoryCreditsReconcile({
       ledger: args.ledger,
       record: args.record,
+      onAmended: args.onAmended,
       droidSessionId: args.droidSessionId,
       logger: args.logger,
     });

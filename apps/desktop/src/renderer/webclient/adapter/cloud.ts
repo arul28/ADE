@@ -436,7 +436,13 @@ export function createWebCloudNamespace(
         case "workState":
           return await life.workState(needInstance());
         case "deleteLane":
-          return await life.deleteLane({ instanceId: needInstance(), skipCheck: record.skipCheck === true, keepChats: record.keepChats === true, keepLane: record.keepLane === true });
+          return await life.deleteLane({
+            instanceId: needInstance(),
+            skipCheck: record.skipCheck === true,
+            keepChats: record.keepChats === true,
+            keepLane: record.keepLane === true,
+            ...(typeof record.onlyIfRestedAt === "number" && Number.isFinite(record.onlyIfRestedAt) ? { onlyIfRestedAt: record.onlyIfRestedAt } : {}),
+          });
         case "freeLane":
           return await life.freeLane({ instanceId: needInstance() });
         case "lanesWithoutComputer":
@@ -630,6 +636,14 @@ export function createWebCloudNamespace(
       return api.sponsoredSent(input).catch((error: unknown) => {
         // A lost proof prices the computer without ads: Sentry sees it, rate-limited per event.
         forwardSignalToSentry("web.cloud_sponsored_sent_failed", { message: error instanceof Error ? error.message : String(error) });
+        return { counted: false };
+      });
+    },
+    sponsoredStarted: async (input) => {
+      const api = accountClient.cloudApi();
+      if (!api) return { counted: false };
+      return api.sponsoredStarted(input).catch((error: unknown) => {
+        forwardSignalToSentry("web.cloud_sponsored_started_failed", { message: error instanceof Error ? error.message : String(error) });
         return { counted: false };
       });
     },

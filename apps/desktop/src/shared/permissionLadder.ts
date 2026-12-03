@@ -112,6 +112,17 @@ const ACP_BY_LEVEL: Record<PermissionLevel, AgentChatAcpPermissionMode> = {
   "full-auto": "yolo",
 };
 
+/**
+ * Kimi has no accept-edits tier: its next mode up (`yolo`) runs commands
+ * unasked too, and its dialect refuses `auto-edit`. The rung steps down to ask.
+ */
+const KIMI_ACP_BY_LEVEL: Record<PermissionLevel, AgentChatAcpPermissionMode | null> = {
+  "plan": "plan",
+  "ask": "default",
+  "auto-edit": null,
+  "full-auto": "yolo",
+};
+
 const CURSOR_BY_LEVEL: Record<PermissionLevel, string | null> = {
   "plan": "ask",
   "ask": "agent",
@@ -522,6 +533,8 @@ export function permissionFieldsForLevel(
       return { permissionMode: GENERIC_BY_LEVEL[level] };
     case "devin":
       return { devinPermissionMode: DEVIN_BY_LEVEL[level], acpPermissionMode: resolved.acpPermissionMode };
+    case "kimi":
+      return { acpPermissionMode: nearestSupported(KIMI_ACP_BY_LEVEL, level).value };
     default:
       return ACP_LADDER_PROVIDERS.has(provider ?? "")
         ? { acpPermissionMode: resolved.acpPermissionMode }
@@ -573,6 +586,34 @@ export function permissionCeilingClamp(
   const requested = sessionPermissionLevel(fields, "full-auto");
   if (permissionLevelRank(requested) <= permissionLevelRank(ceiling)) return null;
   return { requested, level: ceiling, patch: permissionFieldsForLevel(fields.provider, ceiling) };
+}
+
+/** The provider's own modes a tracked CLI launch carries beside the generic word. */
+export type CliNativePermissionModes = {
+  droidPermissionMode?: AgentChatDroidPermissionMode | null;
+  musePermissionMode?: AgentChatMusePermissionMode | null;
+  /** Devin's terminal mode. */
+  devinPermissionMode?: AgentChatDevinPermissionMode | null;
+};
+
+/**
+ * An agent's CLI launch modes capped at `ceiling`, the rule
+ * `clampGenericPermissionMode` applies to the word: a mode above the ceiling
+ * becomes its provider's mode for the ceiling, one at or under it stays, and
+ * an absent one stays absent. These modes win over the word when the CLI
+ * starts (`buildTrackedCliLaunchCommand`), so capping the word alone is not enough.
+ */
+export function clampCliNativePermissionModes(
+  modes: CliNativePermissionModes,
+  ceiling: PermissionLevel,
+): CliNativePermissionModes {
+  const above = (level: PermissionLevel) => permissionLevelRank(level) > permissionLevelRank(ceiling);
+  const clamped: CliNativePermissionModes = {};
+  const { droidPermissionMode: droid, musePermissionMode: muse, devinPermissionMode: devin } = modes;
+  if (droid) clamped.droidPermissionMode = above(permissionLevelForDroid(droid)) ? DROID_BY_LEVEL[ceiling] : droid;
+  if (muse) clamped.musePermissionMode = above(permissionLevelForMuse(muse)) ? MUSE_BY_LEVEL[ceiling] : muse;
+  if (devin) clamped.devinPermissionMode = above(permissionLevelForDevin(devin)) ? DEVIN_BY_LEVEL[ceiling] : devin;
+  return clamped;
 }
 
 /** A permission level from untrusted JSON (a wire claim, a state file), or null. */

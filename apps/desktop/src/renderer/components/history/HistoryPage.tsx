@@ -34,6 +34,7 @@ import {
 import { pinKey } from "../../state/pinKey";
 import { machineScopedId, type MachineReadLoad } from "../../state/foreignMachineReads";
 import type { HistoryMachineSource } from "./useTimelineStore";
+import { laneDisplayName } from "../../../shared/laneDisplayName";
 
 const TimelineGraph = React.lazy(async () => {
   const mod = await import("./TimelineGraph");
@@ -139,6 +140,7 @@ function HistoryPageContent({ active = true }: { active?: boolean } = {}) {
       online: machine.online,
       isThisMachine: machine.isThisMachine,
       isActiveBinding: machine.isActiveBinding,
+      ...(machine.isAdeCloud ? { isAdeCloud: true } : {}),
     })),
     [allMachineLanes.machines],
   );
@@ -150,6 +152,7 @@ function HistoryPageContent({ active = true }: { active?: boolean } = {}) {
       machine.machineName,
       machine.online ? 1 : 0,
       machine.isActiveBinding ? 1 : 0,
+      machine.isAdeCloud ? 1 : 0,
       pinKey(machine.pin),
     ].join("\u0000"))
     .join("\u0001");
@@ -695,6 +698,7 @@ function HistoryPageContent({ active = true }: { active?: boolean } = {}) {
         id: l.id,
         name: l.name,
         color: l.color ?? null,
+        laneType: l.laneType ?? null,
       })),
     [lanes],
   );
@@ -735,7 +739,7 @@ function HistoryPageContent({ active = true }: { active?: boolean } = {}) {
         laneId={focusLaneReadable ? focusLaneId : null}
         pin={commitPin}
         remoteMachineName={focusRemoteMachineName}
-        laneName={focusLane?.name ?? null}
+        laneName={focusLane ? laneDisplayName(focusLane) : null}
         laneHasWorktree={focusLaneHasWorktree}
         lanes={machineLanes}
         selectedSha={selectedCommitSha}

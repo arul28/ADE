@@ -74,7 +74,7 @@ export const CHAT_TASK_LIST_LABEL_MAX_CHARS = 60;
 export function isPlanProposalEvent(event: PlanEvent): boolean {
   if (event.steps.length > 0) return false;
   if (typeof event.streamingText === "string" && event.streamingText.trim().length > 0) return true;
-  return event.state === "delta" || event.state === "complete";
+  return event.state === "delta" || event.state === "complete" || event.state === "interrupted";
 }
 
 /** True for every event that writes (or clears) the task list. */

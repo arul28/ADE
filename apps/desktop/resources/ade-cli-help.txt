@@ -548,6 +548,9 @@ Shell sessions
   Files made there that git does not track (a generated .xcodeproj, a pushed
   file) stay through a sync; edits there to the repo's files refuse it.
   --no-code needs no commit or push, only a project open in DAEX there.
+  A sleeping DAEX Cloud computer starts for a command that does work
+  there and the command waits for it (a Mac takes a few minutes); a read never
+  starts one. --no-wake keeps it asleep and fails instead.
   The shell runs in the background there; no list on that machine shows it.
   To move a file, use daex files push|pull --machine <name> (see daex files
   --help), never base64 or echo inside a shell command.
@@ -573,8 +576,14 @@ Attached terminal
     $ daex terminal read --terminal <session-id> --text Read terminal scrollback
     $ daex terminal read --pty <pty-id> --text      Read by PTY id
     $ daex app-control logs --text                  Read the active App Control launch terminal
-    $ daex terminal write --terminal <session-id> --data "y\n"
+    $ daex terminal write --terminal <session-id> --data "y" --submit
+                                                    Type y and press Enter
+    $ daex terminal write --terminal <session-id> --submit  Press Enter
     $ daex terminal signal --terminal <session-id> --signal SIGINT
+
+  terminal write types --data as keys. It reads \n, \r (Enter in a TUI), \t,
+  \\ and \xNN (\x03 is Ctrl+C); --submit presses Enter after the text, and
+  --raw sends the text exactly as given (a Windows path such as C:\new).
 
   Watch a terminal instead of polling it. DAEX wakes your chat when the
   terminal prints something new (after it goes quiet for a few seconds), with
@@ -620,7 +629,7 @@ Work chats
     $ daex chat list --include-automation --text
     $ daex chat create --lane <lane> --provider codex --model openai/gpt-5.6-sol --reasoning-effort xhigh --no-fast --permissions full-auto
     $ daex chat create --personal --provider codex --model openai/gpt-5.6-sol --prompt "Plan my trip"
-    $ daex chat create --personal --provider copilot --model github-copilot/auto --copilot-auto-tier balance
+    $ daex chat create --personal --provider copilot --model github-copilot/auto --copilot-auto-tier standard
     $ daex chat create --personal --provider claude --model anthropic/claude-opus-5 --arg-json mcpServers='{"docs":{"type":"http","url":"https://mcp.example/mcp"}}'
                                                     Inject caller-owned MCP servers into one chat. There is no typed
                                                     --mcp-server flag: the config is nested JSON, which --arg-json
@@ -673,8 +682,9 @@ Work chats
     $ daex chat switch-account <session> --account <email>  Move a Claude or Codex chat to another account; same thread
                                                     Accounts: daex providers accounts list. Exit 1 when refused.
     $ daex chat fallback show|set|clear [session]   The chat's fallback chain: backup models it moves down at a
-                                                    usage limit, same chat. set: --step "<model>[:effort][@account|@auto]"
-                                                    (repeat, in order), --end wait|stop, --return-when-reset.
+                                                    usage limit (or other failures you turn on), same chat. set:
+                                                    --step "<model>[:effort][@account|@auto]" (repeat, in order),
+                                                    --end wait|stop, --return-when-reset, --on <triggers>.
                                                     Session defaults to your own chat. See: daex chat fallback --help
     $ daex chat note "testing desktop auth fallback" # Update the Work status line (aim for 6 words or fewer; truncated past 72 characters)
     $ daex chat activity debugging                   Name what this turn is doing when DAEX's own detection (from tool calls) cannot tell; use clear to remove it
@@ -760,8 +770,8 @@ Work chats
     $ daex chat read <session> --limit 20 --max-chars 8000 --text
                                                     Read a bounded recent window
     $ daex chat read <session> --page --cursor <n>  Page older transcript content
-    $ daex chat goal <session> --objective "Ship it" Set or inspect a Codex goal
-    $ daex chat goal <session> --status paused      Update a Codex goal status
+    $ daex chat goal <session> --objective "Ship it" Set a chat's goal (bare: inspect a Codex goal)
+    $ daex chat goal <session> --status paused      Pause or resume (active) a goal
     $ daex chat handoff <session> --model openai/gpt-5.6-sol --note "focus on tests"
                                                     Start a new chat with an extra handoff note
     $ daex chat handoff <session> --model openai/gpt-5.6-sol --target-lane <lane-id>
@@ -887,6 +897,8 @@ Work chats
                             Only when the user asks for one.
     --no-report             With a parent, the chat does not report back. By
                             default it reports back after every turn.
+                            DAEX Free Models: use --no-parent. An agent's chat
+                            under itself can't start on them.
 
   Transcript read flags:
     --limit <n>             Messages per bounded window (default 50, max 100).
@@ -2018,7 +2030,7 @@ App Control
 
   Terminal:
     $ daex app-control logs --text                 Read the launch terminal
-    $ daex app-control terminal write --data "y\n" Answer a prompt in that terminal
+    $ daex app-control terminal write --data "y" --submit  Answer a prompt in that terminal
     $ daex app-control terminal signal --signal SIGINT
     $ daex terminal read --terminal <session-id> --text Read a specific attached terminal
 

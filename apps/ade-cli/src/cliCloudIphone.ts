@@ -393,14 +393,19 @@ function chatUseLine(use: unknown): string {
  */
 function toolchainLines(toolchains: unknown, live: boolean): string {
   if (!Array.isArray(toolchains) || !toolchains.length) return "";
-  const lines = toolchains.filter(isRecord).map((toolchain, index) => {
+  const listed = toolchains.filter(isRecord);
+  const lacksMetal = (toolchain: Record<string, unknown>): boolean => Array.isArray(toolchain.lacks) && toolchain.lacks.includes("metal");
+  // Where builds go, as the server routes them: the first one, or for Metal shaders the first not found without the toolchain.
+  const metalBuilder = live ? 0 : Math.max(0, listed.findIndex((toolchain) => !lacksMetal(toolchain)));
+  const lines = listed.map((toolchain, index) => {
+    const check = index === 0 ? "; daex apple build checks a compile with no phone" : index === metalBuilder ? "; daex apple build checks a Metal project's compile with no phone" : "";
     const where = toolchain.buildsBeforePhone === true
-      ? "builds before the phone starts (a failed build uses no phone minutes; daex apple build checks a compile with no phone)"
-      : "builds on the phone itself, with the phone up and counting";
-    const lacks = Array.isArray(toolchain.lacks) && toolchain.lacks.includes("metal")
+      ? `builds before the phone starts (a failed build uses no phone minutes${check})`
+      : `builds on the phone itself, with the phone up and counting${index === 0 ? " (so daex apple build can't check a compile without it; daex apple launch builds and runs it there)" : ""}`;
+    const lacks = lacksMetal(toolchain)
       ? "; found without Apple's Metal Toolchain in the last day (a project with Metal shaders goes to the next one, on a paid plan)"
       : "";
-    const which = live ? "This cloud iPhone" : index === 0 ? "A new cloud iPhone" : "If that one is busy, or for Metal shaders";
+    const which = live ? "This cloud iPhone" : index === 0 ? "A new cloud iPhone" : index === metalBuilder ? "If that one is busy, and for Metal shaders" : "If that one is busy";
     return `  ${which}: Xcode ${asString(toolchain.xcode) ?? "?"} (${asString(toolchain.sdk) ?? "?"} SDK), ${where}${lacks}`;
   });
   return `builds:\n${lines.join("\n")}\n`;
@@ -415,7 +420,9 @@ function recentLines(recent: unknown): string {
     const span = `${clock(use.startedAt)}${typeof use.endedAt === "number" ? ` to ${clock(use.endedAt).slice(11)}` : ""} UTC`;
     // The seconds its charge counts, as minutes down to the tenth; a server from before sends whole minutes only.
     const minutes = typeof use.seconds === "number" ? (use.seconds > 0 ? Math.max(0.1, Math.floor(use.seconds / 6) / 10) : 0) : use.minutes;
-    return `  ${span} · ${minutes} min · ${how}`;
+    // A tester's phones name who ran them (the server sends `provider` to no one else).
+    const provider = use.provider === "nomac" ? " · NoMac" : use.provider === "revyl" ? " · Revyl" : "";
+    return `  ${span} · ${minutes} min · ${how}${provider}`;
   });
   return `This period's phones (newest first; a phone counts until it stops, its last idle minutes too):\n${lines.join("\n")}\n`;
 }

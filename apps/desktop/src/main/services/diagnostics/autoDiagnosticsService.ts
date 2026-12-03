@@ -444,7 +444,11 @@ export function createAutoDiagnosticsService(
       });
 
       if (!result.ok) {
-        deps.logger?.warn?.("diagnostics.manual_send_failed", { reason: result.reason });
+        deps.logger?.warn?.("diagnostics.manual_send_failed", {
+          reason: result.reason,
+          ...(result.httpStatus != null ? { httpStatus: result.httpStatus } : {}),
+          ...(result.errorDetail ? { errorDetail: result.errorDetail } : {}),
+        });
         // The uploader tells the two 429s apart for us: `rate_limited` is this
         // caller's own daily allowance, `unavailable` is ADE not taking reports
         // from anyone. Those are different sentences to a user, so they stay

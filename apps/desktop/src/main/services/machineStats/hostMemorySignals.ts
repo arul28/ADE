@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { windowsPowerShellCommand } from "../shared/processExecution";
+import { execFileOffThread, offThreadSpawnEnabled } from "../shared/offThreadSpawn";
 
 /*
  * How short of memory this machine is, read the way each OS itself judges it.
@@ -239,6 +240,13 @@ export function runHostTool(command: string, args: string[], timeoutMs: number):
 }
 
 function defaultRun(command: string, args: string[], timeoutMs: number): Promise<string | null> {
+  // On Windows a direct spawn runs CreateProcess on the event loop, and a
+  // PowerShell CIM read is a heavy one (windows-quirks §11).
+  if (offThreadSpawnEnabled()) {
+    return execFileOffThread(command, args, { timeoutMs, maxBuffer: 4 * MB, envPatch: { LC_ALL: "C", LANG: "C" } })
+      .then((result) => (result.stdout ? result.stdout : result.error || result.exitCode !== 0 ? null : ""))
+      .catch(() => null);
+  }
   return new Promise((resolve) => {
     try {
       execFile(

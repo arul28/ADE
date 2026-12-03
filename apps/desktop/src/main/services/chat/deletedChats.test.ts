@@ -167,7 +167,13 @@ describe("Recently deleted chats", () => {
     writeRecord("chat-subagent", { provider: "codex", threadId: OTHER_CODEX_THREAD_ID, spawnKind: "subagent" });
     writeRecord("chat-side", { provider: "codex", threadId: OTHER_CODEX_THREAD_ID, sideChatParentSessionId: "chat-real" });
     writeRecord("chat-never-launched", { provider: "codex" });
-    for (const id of ["chat-real", "chat-stopped", "chat-subagent", "chat-side", "chat-never-launched"]) {
+    // A copy (reopened in another lane, or restored with its lane) that ran no
+    // turn yet: no session of its own, but the one it was copied from.
+    writeRecord("chat-restored-copy", {
+      provider: "opencode",
+      importedFrom: { provider: "opencode", sessionId: "ses_0123456789abcdefghijklmn", importedAt: 1, mode: "fork" },
+    });
+    for (const id of ["chat-real", "chat-stopped", "chat-subagent", "chat-side", "chat-never-launched", "chat-restored-copy"]) {
       insertTerminalSession(id, "lane-1");
     }
 
@@ -184,8 +190,16 @@ describe("Recently deleted chats", () => {
       recordsBeforeStop,
     });
 
-    expect(recorded).toBe(2);
-    expect(db.all<{ id: string }>("select id from deleted_chats order by id")).toEqual([{ id: "chat-real" }, { id: "chat-stopped" }]);
+    expect(recorded).toBe(3);
+    expect(db.all<{ id: string }>("select id from deleted_chats order by id")).toEqual([
+      { id: "chat-real" },
+      { id: "chat-restored-copy" },
+      { id: "chat-stopped" },
+    ]);
+    expect(db.get<Record<string, unknown>>(
+      "select external_provider as externalProvider, external_id as externalId from deleted_chats where id = ?",
+      ["chat-restored-copy"],
+    )).toEqual({ externalProvider: "opencode", externalId: "ses_0123456789abcdefghijklmn" });
     expect(db.get<Record<string, unknown>>(
       "select origin, external_provider as externalProvider, external_id as externalId, lane_id as laneId, lane_name as laneName, cwd from deleted_chats where id = ?",
       ["chat-real"],

@@ -19,7 +19,9 @@ import { PRODUCT_NAME_PATTERN } from "../../../desktop/src/shared/brandNames";
  *   DELETE /cloud/instances/:id                { deleted: true }
  *   POST   /cloud/instances/:id/sleep          { status }
  *   POST   /cloud/instances/:id/start          { status }   ({ origin: "mcp" }: an outside agent asked; 403 `outside_agent_free_plan` on the free plan.
- *                                                            Pricing v3: { adProof: { chatId, messageId } }: a person's message wakes it, counted as its proof first, so a Small on Free with ads wakes at 0 credits)
+ *                                                            Pricing v3: { adProof: { chatId, messageId } }: a person's message wakes it, counted as its proof first, so a Small on Free with ads wakes at 0 credits.
+ *                                                            A person's own Start, Wake or Try again sends POST /cloud/sponsored/started first: the same proof, with no message)
+ *                                                            { cause: "machine_call" }: DAEX started it for a `--machine` call, logged as that, not as the person's Start
  *   POST   /cloud/instances/:id/stop           { status }
  *   POST   /cloud/instances/:id/idle           { status }   the computer asks to be slept ({ backupReportId }: it rests with that backup report)
  *   POST   /cloud/instances/:id/update         { status, templateVersion }   409 `update_in_progress`
@@ -39,7 +41,7 @@ import { PRODUCT_NAME_PATTERN } from "../../../desktop/src/shared/brandNames";
  *   POST   /cloud/instances/:id/signed-url     { url, expiresAt }
  *   PUT    /cloud/instances/:id/name           { ok: true }
  *   PUT    /cloud/instances/:id/metadata       { ok: true }
- *   POST   /cloud/instances/:id/exec           { exitCode, stdout, stderr }
+ *   POST   /cloud/instances/:id/exec           { exitCode, stdout, stderr }   (a Mac that isn't running: 409 `try_again`, never started for it)
  *   POST   /cloud/instances/:id/move           CloudMoveRecord   (CloudMoveRequest; 201 new, 200 the same move again or the move of this computer already running)
  *   POST   /cloud/instances/:id/free           CloudFreeRecord   ({ freeId }: push every lane's work, then delete the computer and keep its lane; 201 new, 200 the same id again)
  *   GET    /cloud/frees/:free                  CloudFreeRecord
@@ -115,6 +117,9 @@ import { PRODUCT_NAME_PATTERN } from "../../../desktop/src/shared/brandNames";
  * the same kind answers 409 `computer_deleting` too. A server that honors
  * `onlyIfSaved` says so on the instance (`deleteOnlyIfSaved`); a client
  * sends it only then, because an older server ignores it.
+ * `{ onlyIfRestedAt }` (the `backups.restedAt` a work check read the lane's
+ * work from): the same guard for any delete, and the rest must still be that
+ * one; else 409 `work_changed` (or the codes above), and nothing is deleted.
  * `POST /cloud/instances` with `{ moveFromInstanceId }` gives the new computer
  * that computer's disk (a move). A move never counts against the computer
  * limit (its computer replaces the old one).
@@ -240,6 +245,11 @@ export const CLOUD_PATHS = {
   /** The model picker's favorites, one list per account (`accountModelFavorites/`): not under `/cloud`, as `accountLanes`. */
   accountModelFavorites: "/account/model-favorites",
   /**
+   * The spend cap's counted dollars (`spendCap/`): `POST` a machine's finished
+   * pay-per-use turns, `GET` the totals of a project and of the account.
+   */
+  accountSpend: "/account/spend",
+  /**
    * The ADE Cloud iPhone (`phones.ts`): `GET` its `CloudPhoneState`; `POST`
    * `{ device?, attach?, providers?, needs? }` starts the account's phone or
    * answers its live one (`CloudPhoneStart`, a fresh token each time; with
@@ -297,6 +307,15 @@ export const CLOUD_PATHS = {
    * Pricing v3 doesn't reach the account.
    */
   sponsoredSent: "/cloud/sponsored/sent",
+  /**
+   * Pricing v3 (`adProof.ts`): `POST` `CloudAdStartedRequest`, a person
+   * pressed Start, Wake or Try again on a cloud computer in an app that shows
+   * ads. Sent before the start itself. Answers `CloudAdProofAnswer`. Never
+   * sent for a CLI's, an agent's, an automation's or any other wake, nor for
+   * a chat opened from a list. Answers 404 while Pricing v3 doesn't reach the
+   * account.
+   */
+  sponsoredStarted: "/cloud/sponsored/started",
   /**
    * ADE Free Models (`freeModels.ts`): Gravity's hosted models, paid for by
    * the sponsored cards in the chats that use them, on any plan and machine.
@@ -499,7 +518,12 @@ export type CloudInstance = {
    * lane's work saved (a cleanup may delete it with no wake), and the lanes
    * its last save couldn't save, each with why. Null before its first report.
    */
-  backups?: { saved: boolean; problems: CloudBackupProblem[] } | null;
+  /**
+   * `restedAt`: when it began the rest its backups are from (any start
+   * ends it); a delete that sends it back as `onlyIfRestedAt` goes only while
+   * that rest holds. Absent from an older server.
+   */
+  backups?: { saved: boolean; problems: CloudBackupProblem[]; restedAt?: number | null } | null;
   /** The files git ignores on it, as it last read them: no saved copy holds them. Null before its first read. */
   ignoredFiles?: CloudIgnoredFiles | null;
   /**
@@ -568,6 +592,13 @@ export const CLOUD_MAC_UNSUPPORTED_SENTENCES: Readonly<Record<CloudComputerActio
 export const CLOUD_MAC_SHAPE = { cpu: 6, memoryGb: 8, driveGb: 20 } as const;
 
 /**
+ * The bytes in one "GB" of a Mac's drive, on every surface: binary, as the
+ * volume is 20 GiB and `df -h` and the storage guard count it, so the size
+ * reads exactly 20 and a share of it matches the guard's lines.
+ */
+export const CLOUD_MAC_DRIVE_GB_BYTES = 1024 ** 3;
+
+/**
  * `CloudCatalog.mac`: what a DAEX Cloud Mac is and costs, for the Linux or
  * Mac pick, the composer and `ade cloud status`. Credits are in the
  * server's units (thousandths, as `multiplierMilli`); the catalog's credit
@@ -628,9 +659,15 @@ export type CloudMacState = {
   failure?: CloudMacStartFailure;
   drive: {
     sizeGb: number;
-    /** As the last stop saved it; null before its first save. */
+    /** As the last stop saved it, in `CLOUD_MAC_DRIVE_GB_BYTES` (binary) GB; null before its first save. */
     usedGb: number | null;
     savedAt: number | null;
+    /**
+     * While it runs: the drive as this run's brain last reported it (bytes,
+     * `at` when the server got it). Absent before this run's first report,
+     * while it isn't running, and from an older server.
+     */
+    live?: CloudMacDriveReport & { at: number };
   };
 };
 
@@ -719,7 +756,18 @@ export type CloudComputerActivityReport = {
    * An older brain leaves it out.
    */
   openTerminals?: number;
+  /**
+   * A DAEX Cloud Mac's drive (`~/drive`) now, in bytes, read with a statfs,
+   * and the NoMac session the brain runs in (`ADE_CLOUD_MAC_SESSION`, from
+   * its boot job): the server keeps it only for that session, so a report a
+   * past run sent late never reads as live. A Mac's brain sends a new report
+   * when its use moves by a whole percent of the drive. A Linux computer and
+   * an older brain leave it out; one with no session keeps nothing.
+   */
+  drive?: CloudMacDriveReport & { session: string };
 };
+
+export type CloudMacDriveReport = { usedBytes: number; totalBytes: number };
 
 /** How hard a computer pushes one of its limits, as the provider reads it. */
 export type CloudResourcePressure = "healthy" | "pressure" | "critical";
@@ -748,7 +796,11 @@ export type CloudComputerStatus = {
   memory: CloudResourcePressure | null;
   /** The provider thinks it was killed for using too much memory. */
   outOfMemory: boolean;
-  /** Its disk as the provider last measured it (bytes), or null. */
+  /**
+   * Its disk as the provider last measured it (bytes), or null. A DAEX Cloud
+   * Mac: its drive as this run's brain last reported it (`limitBytes` is the
+   * drive's size), null when it isn't running or this run sent none yet.
+   */
   disk: { usedBytes: number; limitBytes: number | null; at: number } | null;
   readAt: number;
 };
@@ -1849,12 +1901,8 @@ export function cloudLaneColorOf(value: unknown): string | null {
   return typeof value === "string" && CLOUD_LANE_COLOR.test(value.trim()) ? value.trim().toLowerCase() : null;
 }
 
-/** The text settings a saved chat row carries: each a short plain word or id. */
-const CLOUD_CHAT_ROW_TEXT_SETTINGS = [
-  "modelId",
-  "presetId",
-  "reasoningEffort",
-  "executionMode",
+/** The agent controls a queued message can carry: each a short word, as the chat's own settings name them. */
+export const CLOUD_CHAT_MESSAGE_CONTROL_TEXT = [
   "interactionMode",
   "permissionMode",
   "claudePermissionMode",
@@ -1868,7 +1916,23 @@ const CLOUD_CHAT_ROW_TEXT_SETTINGS = [
   "copilotAutoTier",
   "musePermissionMode",
   "acpPermissionMode",
+  "devinPermissionMode",
   "cursorModeId",
+] as const;
+
+export type CloudChatMessageControlText = (typeof CLOUD_CHAT_MESSAGE_CONTROL_TEXT)[number];
+
+/** The controls whose chat field takes null as a value of its own ("none"); any other control is a word or left out. */
+const CLOUD_CHAT_MESSAGE_NULLABLE_CONTROLS = ["interactionMode", "copilotAutoTier", "cursorModeId"] as const satisfies readonly CloudChatMessageControlText[];
+type CloudChatMessageNullableControl = (typeof CLOUD_CHAT_MESSAGE_NULLABLE_CONTROLS)[number];
+
+/** The text settings a saved chat row carries: each a short plain word or id. */
+const CLOUD_CHAT_ROW_TEXT_SETTINGS = [
+  "modelId",
+  "presetId",
+  "reasoningEffort",
+  "executionMode",
+  ...CLOUD_CHAT_MESSAGE_CONTROL_TEXT,
   "cursorCloudServiceTier",
 ] as const;
 
@@ -2169,11 +2233,25 @@ export type CloudChatMessageState = "queued" | "sending" | "waiting_for_sign_in"
 /** A file sent with a message: uploaded first to a draft launch (`PUT /cloud/launches/:launch/files/:file`). */
 export type CloudChatMessageAttachment = CloudLaunchAttachment & { launchId: string };
 
+/** Most Cursor config values one message carries. */
+const CONTROL_CURSOR_VALUES_MAX = 32;
+
+/**
+ * The agent's own controls picked with a queued message: its access (the
+ * permission and approval words) and the rest of what the composer sets for
+ * that agent. The same fields as the chat's `updateSession`.
+ */
+export type CloudChatMessageControls = Partial<Record<Exclude<CloudChatMessageControlText, CloudChatMessageNullableControl>, string>>
+  & Partial<Record<CloudChatMessageNullableControl, string | null>> & {
+  /** Null clears the chat's Cursor values. */
+  cursorConfigValues?: Record<string, string | number | boolean> | null;
+};
+
 /**
  * A chat's settings the person picked before a queued message: the computer
  * applies them to the chat (its `updateSession`) before it sends the message.
  * Each key is left out when not picked. A CLI ignores them. Older servers and
- * computers ignore the whole field.
+ * computers ignore the whole field, and an older computer ignores `controls`.
  */
 export type CloudChatMessageSettings = {
   /** A saved preset (its harness and its model), or null to leave the preset the chat runs on. */
@@ -2181,6 +2259,20 @@ export type CloudChatMessageSettings = {
   reasoningEffort?: string | null;
   fastMode?: boolean;
   fastTier?: "ultrafast" | null;
+  /** The agent's controls (its access level among them); see `controlsRequired`. */
+  controls?: CloudChatMessageControls;
+  /**
+   * The controls change the chat's access level (a model switch alone would
+   * keep it): a computer that can't apply them (no `chat_controls` in its
+   * boot report, `CLOUD_COMPUTER_FEATURES`) must not send the message. The
+   * server refuses such a send (`update_needed`, so the app sends it
+   * itself), or fails it when such a computer drains it. For a chat whose
+   * computer is gone it refuses unless the new computer's image applies
+   * them, and while a launch already continues the chat, whose later
+   * messages carry no settings (`controls_need_computer`). Left out: the
+   * controls keep the level, and an older computer may send without them.
+   */
+  controlsRequired?: boolean;
   /**
    * This message only: compact the chat first (`AgentChatSendArgs.compactFirst`;
    * false overrides Always). The computer passes it with the send, never
@@ -2190,6 +2282,59 @@ export type CloudChatMessageSettings = {
 };
 
 const SETTING_TEXT = /^[A-Za-z0-9._:/-]{1,120}$/;
+const PRESET_ID_TEXT = /^[A-Za-z0-9._:/-]+$/;
+/** A Cursor config key: a short plain word. */
+const CURSOR_CONFIG_KEY = /^[A-Za-z0-9._:/-]{1,80}$/;
+
+function isNullableControl(key: CloudChatMessageControlText): key is CloudChatMessageNullableControl {
+  return (CLOUD_CHAT_MESSAGE_NULLABLE_CONTROLS as readonly string[]).includes(key);
+}
+
+function cloudChatMessageControlsOf(value: unknown): CloudChatMessageControls | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const controls: CloudChatMessageControls = {};
+  for (const key of CLOUD_CHAT_MESSAGE_CONTROL_TEXT) {
+    const entry = record[key];
+    if (entry === null && isNullableControl(key)) controls[key] = null;
+    else if (typeof entry === "string" && SETTING_TEXT.test(entry)) controls[key] = entry;
+  }
+  const cursor = record.cursorConfigValues;
+  if (cursor === null) controls.cursorConfigValues = null;
+  else if (cursor && typeof cursor === "object" && !Array.isArray(cursor)) {
+    const values: Record<string, string | number | boolean> = {};
+    for (const [key, entry] of Object.entries(cursor as Record<string, unknown>).slice(0, CONTROL_CURSOR_VALUES_MAX)) {
+      if (!CURSOR_CONFIG_KEY.test(key)) continue;
+      if (typeof entry === "boolean" || (typeof entry === "number" && Number.isFinite(entry))) values[key] = entry;
+      else if (typeof entry === "string" && entry.length <= 200 && !/\p{C}/u.test(entry)) values[key] = entry;
+    }
+    controls.cursorConfigValues = values;
+  }
+  return Object.keys(controls).length > 0 ? controls : null;
+}
+
+/**
+ * Whether a message's required controls (`controlsRequired`) all survived
+ * the check (`cloudChatMessageSettingsOf`). A control left out (a value this
+ * server can't read, or a field it doesn't know, from a newer app) would let
+ * the message run at a level the person didn't pick, so such a send is
+ * refused instead. True when no controls are required.
+ */
+export function cloudChatMessageRequiredControlsKept(raw: unknown, checked: CloudChatMessageSettings | null): boolean {
+  const record = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
+  if (record?.controlsRequired !== true) return true;
+  if (checked?.controlsRequired !== true) return false;
+  const sent = record.controls && typeof record.controls === "object" ? record.controls as Record<string, unknown> : {};
+  const kept: Record<string, unknown> = checked.controls ?? {};
+  return Object.entries(sent).every(([key, value]) => {
+    if (value === undefined) return true;
+    if (!(key in kept)) return false;
+    // Cursor's values: each one sent must be kept (a value past the cap, or one this server can't read, is not).
+    if (key !== "cursorConfigValues" || !value || typeof value !== "object") return true;
+    const keptValues = kept.cursorConfigValues;
+    return Boolean(keptValues) && Object.keys(value).every((entry) => entry in (keptValues as Record<string, unknown>));
+  });
+}
 
 /**
  * The settings of a queued message, checked: known keys only, short plain
@@ -2203,12 +2348,23 @@ export function cloudChatMessageSettingsOf(value: unknown): CloudChatMessageSett
     if (entry === null) return null;
     return typeof entry === "string" && entry.length <= max && SETTING_TEXT.test(entry) ? entry : undefined;
   };
-  const presetId = text(record.presetId, 120);
+  // A preset id is an identifier DAEX made, as long as a row's: a harness route's id is its whole route, base64url.
+  const presetId = record.presetId === null
+    ? null
+    : typeof record.presetId === "string" && record.presetId.length <= ROW_PRESET_ID_MAX_CHARS && PRESET_ID_TEXT.test(record.presetId)
+      ? record.presetId
+      : undefined;
   if (presetId !== undefined) settings.presetId = presetId;
   const reasoningEffort = text(record.reasoningEffort, 40);
   if (reasoningEffort !== undefined) settings.reasoningEffort = reasoningEffort;
   if (typeof record.fastMode === "boolean") settings.fastMode = record.fastMode;
   if (record.fastTier === "ultrafast" || record.fastTier === null) settings.fastTier = record.fastTier;
+  const controls = cloudChatMessageControlsOf(record.controls);
+  if (controls) {
+    settings.controls = controls;
+    // Only with controls: a requirement for nothing is no requirement.
+    if (record.controlsRequired === true) settings.controlsRequired = true;
+  }
   if (typeof record.compactFirst === "boolean") settings.compactFirst = record.compactFirst;
   return Object.keys(settings).length > 0 ? settings : null;
 }
@@ -2257,7 +2413,16 @@ export type CloudChatQueuedMessage = {
   updatedAt: number;
 };
 
-export type CloudChatMessageAddResult = { message: CloudChatQueuedMessage; wake: CloudWakeOutcome };
+export type CloudChatMessageAddResult = {
+  message: CloudChatQueuedMessage;
+  wake: CloudWakeOutcome;
+  /**
+   * The server kept the message's `settings.controls` for its computer.
+   * Older servers leave it out: they drop the controls, so an app that sent
+   * required ones takes the message back and sends it itself.
+   */
+  controlsKept?: boolean;
+};
 
 /** What the computer lists: its own queued messages, oldest first, with what it needs to send them. */
 export type CloudComputerQueuedMessage = CloudChatQueuedMessage & {
@@ -2313,10 +2478,16 @@ export const CLOUD_COMPUTER_COMMANDS = {
 /**
  * What a computer's ADE can do, in its boot report
  * (`POST /cloud/instances/:id/booted` `features`). `chat_queue`: it drains
- * the chat message queue. A computer that reported no list is an older image.
+ * the chat message queue. `chat_controls`: it applies a queued message's
+ * `settings.controls` before sending it, and never sends one whose required
+ * controls it could not apply. A computer that reported no list is an older
+ * image. The computer also names them on each queue read
+ * (`CLOUD_COMPUTER_FEATURES_HEADER`), which is what decides that read.
  */
-export const CLOUD_COMPUTER_FEATURES = ["chat_queue"] as const;
+export const CLOUD_COMPUTER_FEATURES = ["chat_queue", "chat_controls"] as const;
 export type CloudComputerFeature = typeof CLOUD_COMPUTER_FEATURES[number];
+/** The header a computer names its features in on its queue reads (`GET /cloud/instances/:id/messages`): a comma list. */
+export const CLOUD_COMPUTER_FEATURES_HEADER = "x-ade-computer-features";
 
 /** `ade cloud save-for-rest --capsules --json` prints one line of this. */
 export type CloudSaveForRestReport = {
@@ -2718,6 +2889,81 @@ export type AccountModelFavoritesChange = {
    * before an account switch never lands on the new account's list.
    */
   account?: string;
+};
+
+/* ---- The spend cap's counted dollars (`spendCap/`, migration 0090) ---- */
+
+/** Turns one `POST /account/spend` may carry. */
+export const ACCOUNT_SPEND_MAX_TURNS_PER_REPORT = 100;
+/**
+ * Turn rows one account may add or change in a UTC day, all machines
+ * together. A heavy pay-per-use day is a few hundred turns; this stops a
+ * loop, never a real day of work. A refused turn answers `daily_limit`.
+ */
+export const ACCOUNT_SPEND_MAX_WRITES_PER_DAY = 5_000;
+/** The oldest finished turn the server takes: a week and a day, so a weekly cap in any zone sees it. */
+export const ACCOUNT_SPEND_MAX_AGE_MS = 8 * 24 * 60 * 60_000;
+/** How long the server keeps a turn row. */
+export const ACCOUNT_SPEND_RETENTION_MS = 15 * 24 * 60 * 60_000;
+/** The most one turn may cost, in dollars; a larger figure is a bad reading. */
+export const ACCOUNT_SPEND_MAX_TURN_USD = 10_000;
+export const ACCOUNT_SPEND_TURN_KEY_MAX = 200;
+
+/**
+ * One finished pay-per-use chat turn, as a machine reports it. `turnKey` is
+ * the turn ledger's `<sessionId>:<turnId>`: a re-sent turn never counts twice,
+ * and a later correction (`costUsd` changed) replaces the stored figure.
+ */
+export type AccountSpendTurn = {
+  turnKey: string;
+  /** The project's repository address (`repo:<host>/<owner>/<name>`, `accountRepoScopeKey`). */
+  repoKey: string;
+  /** The DAEX provider id (`claude`, `opencode`, ...). */
+  provider: string;
+  costUsd: number;
+  /** True when DAEX priced the turn at list price rather than the provider's bill. */
+  estimated: boolean;
+  /** When the turn finished (epoch ms, the machine's clock). The server clamps it to its own now. */
+  finishedAt: number;
+};
+
+/** `POST /account/spend`. */
+export type AccountSpendReport = {
+  turns: AccountSpendTurn[];
+  /** The reporting machine's account machine key, for "across N computers". */
+  machineKey?: string | null;
+};
+
+export type AccountSpendTurnResult =
+  | { turnKey: string; ok: true; stored: "inserted" | "replaced" | "unchanged" }
+  /** `too_old`: finished before the window; `daily_limit`: the account's day is full; `invalid`: unreadable. */
+  | { turnKey: string; ok: false; code: "too_old" | "daily_limit" | "invalid" };
+
+export type AccountSpendReportResult = { results: AccountSpendTurnResult[] };
+
+/** Dollars of one window, with the providers that make them up. */
+export type AccountSpendSums = {
+  usd: number;
+  /** Some of `usd` is a list-price estimate. */
+  estimated: boolean;
+  byProvider: Record<string, { usd: number; estimated: boolean }>;
+  /** Computers that reported turns in the window (a machine that sent none is not counted). */
+  machines: number;
+};
+
+/**
+ * `GET /account/spend?repo=<repoKey>&day=<ms>&week=<ms>`: the counted dollars
+ * since the start of the caller's day and week (the caller computes both in
+ * the cap's time zone). `project` sums every address of the repository the
+ * account knows (a renamed repository keeps its turns). `project` is null
+ * with no `repo`.
+ */
+export type AccountSpendTotals = {
+  asOf: number;
+  dayStart: number;
+  weekStart: number;
+  project: { day: AccountSpendSums; week: AccountSpendSums } | null;
+  allProjects: { day: AccountSpendSums; week: AccountSpendSums };
 };
 
 /* ---- The server launcher (C6): a lane on a new computer for a caller with no computer ---- */
@@ -4246,6 +4492,12 @@ export type CloudPhoneUse = {
    * with no reason given (NoMac's idle stop or time limit). Null while it runs.
    */
   ended: string | null;
+  /**
+   * Who ran it. Sent only to a tester (an account on the iPhone's beta list,
+   * which already picks the provider of its phones); everyone else sees
+   * abilities, never a provider.
+   */
+  provider?: CloudPhoneProvider;
 };
 
 /** A token for one phone, for the brain that drives it. It cannot start, list or stop phones. */
@@ -4952,10 +5204,22 @@ export type CloudAdSentRequest = {
  * `not_cloud` (not the account's own computer or live iPhone, or not a
  * person's chat there; also the day's proofs for chats no computer saved yet
  * used up, so never shown as "doesn't use DAEX Cloud"), `repeat` (that message or reply already counted),
- * `unverified` (from the network of the account's own cloud computers).
+ * `unverified` (from the network of the account's own cloud computers),
+ * `awake` (a person's start of a computer that was already awake).
  */
-export type CloudAdProofRefusal = "off" | "ads_off" | "no_ads_here" | "not_cloud" | "repeat" | "unverified";
+export type CloudAdProofRefusal = "off" | "ads_off" | "no_ads_here" | "not_cloud" | "repeat" | "unverified" | "awake";
 export type CloudAdProofAnswer = { counted: boolean; reason?: CloudAdProofRefusal };
+
+/**
+ * `POST /cloud/sponsored/started`: a person pressed Start, Wake or Try again
+ * on one of the account's cloud computers, before the app starts it. Counted
+ * like a message the person sent there, so the computer has the price with
+ * ads from its first minute. `startId`: the press's own id; one counts once.
+ */
+export type CloudAdStartedRequest = {
+  instanceId: string;
+  startId: string;
+};
 
 /** `GET /public/pricing`: no auth, CORS `*`, never cached. For the website. */
 export const CLOUD_PUBLIC_PRICING_PATH = "/public/pricing";

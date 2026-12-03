@@ -13,6 +13,8 @@ import { ADE_CLOUD_NAME } from "../../../shared/adeCloudMachine";
 import { CLOUD_MAC_NAME } from "../../../shared/cloudMac";
 import { isCloudPhoneMissingAnswer } from "../../../shared/types/deviceSources";
 import { BRAND } from "../../../shared/brand";
+import { cloudMachineRunsAndroid } from "../../../shared/adeCloud";
+import { useCloudComputer } from "../remoteTargets/useCloudComputer";
 
 /**
  * One machine on the person's ADE account, as the tools pane's "runs on" rails
@@ -33,6 +35,12 @@ export type ToolMachine = {
   adeCloud?: boolean;
   /** ADE Cloud: the account's cloud iPhone, not a machine of the person's (`ios@cloud`). */
   isCloudIphone?: boolean;
+  /**
+   * The chat's DAEX Cloud Linux computer can't run the Android emulator (a
+   * standard computer, or a full one too small: `cloudMachineRunsAndroid`).
+   * Unset while the account's computers are not read: no refusal before then.
+   */
+  cloudNoAndroid?: true;
 };
 
 /** The DAEX Cloud iPhone as a chip in the iPhone's "runs on" row. Only the iPhone has it. */
@@ -192,7 +200,7 @@ export function useToolMachines(runtimePin: OpenProjectBinding | null, active: b
   const targetId = binding?.kind === "remote" ? binding.targetId : null;
   const bindingName = binding ? machineNameForBinding(binding) : null;
 
-  return useMemo<ToolMachines>(() => {
+  const listed = useMemo<ToolMachines>(() => {
     const connections = snapshot?.connections ?? [];
     const connectedKeys = connections
       .filter((entry) => entry.state === "connected")
@@ -280,4 +288,15 @@ export function useToolMachines(runtimePin: OpenProjectBinding | null, active: b
     // `bindingKey` stands for the binding's identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bindingKey, bindingName, cloudIndex, cloudIphone, cloudIphoneLinkLost, directory, hostPlatform, localKey, read, snapshot, targetId]);
+
+  // A chat on a DAEX Cloud Linux computer: whether that computer runs the
+  // Android emulator comes from the account's computer list, found by the
+  // chat's pin (the same read and pin as the Android pane's notice). A cloud
+  // Mac never runs it, which its platform already says.
+  const chatOnCloudLinux = listed.machines.some((machine) => machine.isChat && machine.adeCloud === true && machine.platform !== "darwin");
+  const { box: chatCloudBox } = useCloudComputer(runtimePin, active && chatOnCloudLinux);
+  const noAndroid = chatOnCloudLinux && chatCloudBox != null && !cloudMachineRunsAndroid(chatCloudBox);
+  return useMemo<ToolMachines>(() => (noAndroid
+    ? { ...listed, machines: listed.machines.map((machine) => (machine.isChat ? { ...machine, cloudNoAndroid: true as const } : machine)) }
+    : listed), [listed, noAndroid]);
 }

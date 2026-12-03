@@ -1595,6 +1595,9 @@ export function createExternalSessionsService(args: ExternalSessionsServiceArgs)
       resumeMetadata: metadata,
       ...launchFields,
       ...(Object.keys(launchEnv).length ? { env: launchEnv } : {}),
+      // A resumed Droid's settings, as data: the PTY host adds DAEX's MCP
+      // servers to them. A copy (`droid --fork`) writes none.
+      ...(structuredResumeLaunch?.droidSettings ? { droidSettings: structuredResumeLaunch.droidSettings } : {}),
     };
 
     const created = await args.ptyService.create(ptyArgs);

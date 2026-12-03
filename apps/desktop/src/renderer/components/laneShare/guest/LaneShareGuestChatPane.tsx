@@ -5,6 +5,7 @@ import { AgentChatPane } from "../../chat/AgentChatPane";
 import type { ChatPaneScope } from "../../chat/agentChatApi";
 import { DEFAULT_RUNTIME_CATALOG_SCOPE } from "../../shared/ModelPicker/runtimeCatalogCache";
 import { createLaneShareGuestAgentChatApi } from "./laneShareGuestAgentChatApi";
+import { showLaneShareGuestNotice } from "./laneShareGuestStore";
 import type { LaneShareGuestConnection, LaneShareGuestSession } from "./laneShareGuestConnection";
 
 /**
@@ -32,8 +33,17 @@ export function LaneShareGuestChatPane({
 }) {
   const guestStateRef = React.useRef(guestState);
   guestStateRef.current = guestState;
+  const ownerLabelRef = React.useRef(ownerLabel);
+  ownerLabelRef.current = ownerLabel;
   const agentChat = React.useMemo(
-    () => createLaneShareGuestAgentChatApi(connection, () => guestStateRef.current),
+    () => createLaneShareGuestAgentChatApi(
+      connection,
+      () => guestStateRef.current,
+      () => showLaneShareGuestNotice(connection.grantId, {
+        code: "lane_share_saved_as_draft",
+        message: `This chat runs a model or mode the share does not allow, so your message is now a draft for ${ownerLabelRef.current} to send.`,
+      }),
+    ),
     [connection],
   );
   React.useEffect(() => () => agentChat.dispose(), [agentChat]);

@@ -41,7 +41,7 @@ Windows-specific files only; the shared files are in the
 | `apps/desktop/src/main/services/demoVideo/demoMp4Source.ts` | Reads the driver's MP4 for the desktop app's Chromium demo engine. |
 | `apps/ade-cli/src/cliMacDesktop.ts`, `cliMacDesktopFormat.ts` | The `daex screen` plan builder (`start --shared`, window verbs, `setup`, `takeover`) and host-aware formatters and error hints (`macDesktopErrorHint`). |
 | `apps/desktop/src/renderer/components/chat/WindowsDesktopStateCard.tsx` | The pane's no-picture states: setup, password, sign-in progress, failed step, held, locked, unavailable, ready. |
-| `apps/desktop/src/renderer/components/terminals/LaneMacDesktopMarker.tsx` | The lane mark (Windows logo on a Windows host, seat in the tooltip). |
+| `apps/desktop/src/renderer/components/terminals/SessionToolUseMarks.tsx` | The session mark (Windows logo for a session that drives a Windows desktop), from the session's tool-use record. |
 | `apps/desktop/src/renderer/components/app/AppShell.tsx` | The elevated-app warning banner (`ade.app.getElevatedDesktop` / `elevatedDesktopChanged`). |
 
 ## Gotchas / fragile areas

@@ -307,6 +307,59 @@ describe("createAgentChatService", () => {
         }),
       ]));
     });
+
+    it("lists OpenCode's own command and skill files for an OpenCode lane before its server starts", async () => {
+      const skillDir = path.join(tmpRoot, ".opencode", "skills", "audit");
+      const commandDir = path.join(tmpRoot, ".opencode", "command");
+      fs.mkdirSync(skillDir, { recursive: true });
+      fs.mkdirSync(commandDir, { recursive: true });
+      fs.writeFileSync(path.join(skillDir, "SKILL.md"), ["---", "name: audit", "description: Audit the lane", "---", "", "Audit.", ""].join("\n"));
+      fs.writeFileSync(path.join(commandDir, "triage.md"), ["---", "description: Triage the inbox", "---", "", "Triage.", ""].join("\n"));
+      const { service } = createService();
+
+      const commands = await service.getSlashCommands({ laneId: "lane-1", provider: "opencode" });
+
+      expect(commands).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: "/audit", description: "Audit the lane", kind: "skill", origin: "project" }),
+        expect.objectContaining({ name: "/triage", description: "Triage the inbox", kind: "command", origin: "project" }),
+        expect.objectContaining({ name: "/clear", source: "local" }),
+      ]));
+    });
+
+    it("merges a live OpenCode server's commands and skills, and lists a skill added after the first read once OpenCode announces it", async () => {
+      mockState.openCodeCommands = ["goal"];
+      mockState.openCodeSkills = [{ id: "mcp_docs", name: "docs", description: "Docs from an MCP server" }];
+      const events: AgentChatEventEnvelope[] = [];
+      const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+      const session = await service.createSession({
+        laneId: "lane-1",
+        provider: "opencode",
+        model: "",
+        modelId: "opencode/openai/gpt-5.4",
+      });
+      await service.sendMessage({ sessionId: session.id, text: "hello" }, { awaitDispatch: true });
+      await vi.waitFor(() => {
+        expect(events.some((entry) => entry.event.type === "done")).toBe(true);
+      });
+
+      const first = await service.getSlashCommands({ sessionId: session.id });
+      expect(first).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: "/goal", kind: "command", origin: "provider" }),
+        expect.objectContaining({ name: "/docs", description: "Docs from an MCP server", kind: "skill", origin: "provider" }),
+      ]));
+
+      // A SKILL.md written while the chat is open: listed only after OpenCode
+      // says the directory's skills changed.
+      const reviewPath = path.join(path.dirname(tmpRoot), "opencode-user-config", "skills", "review", "SKILL.md");
+      mockState.openCodeSkills = [...mockState.openCodeSkills, { id: "review", name: "review", path: reviewPath }];
+      expect((await service.getSlashCommands({ sessionId: session.id })).map((command) => command.name)).not.toContain("/review");
+      mockState.openCodeServer!.publish({ type: "skill.updated", location: { directory: tmpRoot }, data: {} });
+      await vi.waitFor(async () => {
+        expect(await service.getSlashCommands({ sessionId: session.id })).toEqual(expect.arrayContaining([
+          expect.objectContaining({ name: "/review", kind: "skill", origin: "user" }),
+        ]));
+      });
+    });
   });
 
   describe("Claude output styles", () => {
@@ -738,7 +791,16 @@ describe("createAgentChatService", () => {
         openCodeCommands: ["init", "ship"],
         command: { name: "ship", text: "resume for lane x" },
       },
-    ])("$label", async ({ text, prompt, command, openCodeCommands }) => {
+      {
+        // OpenCode's own composer attaches a skill to the prompt; DAEX does
+        // the same for a skill the server lists, over its own expansion.
+        label: "attaches a skill OpenCode lists to the prompt",
+        text: "/ship resume for lane x",
+        prompt: "/ship resume for lane x",
+        openCodeSkills: [{ id: "skill_ship", name: "ship" }],
+        skills: [{ id: "skill_ship" }],
+      },
+    ])("$label", async ({ text, prompt, command, openCodeCommands, openCodeSkills, skills }) => {
       const skillDir = path.join(tmpRoot, ".claude", "skills", "ship");
       fs.mkdirSync(skillDir, { recursive: true });
       fs.writeFileSync(path.join(skillDir, "SKILL.md"), [
@@ -753,6 +815,7 @@ describe("createAgentChatService", () => {
         "",
       ].join("\n"));
       mockState.openCodeCommands = openCodeCommands ?? ["init"];
+      mockState.openCodeSkills = openCodeSkills ?? [];
 
       const events: AgentChatEventEnvelope[] = [];
       const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
@@ -774,7 +837,101 @@ describe("createAgentChatService", () => {
       } else {
         expect(mockState.openCodeCommandCalls).toEqual([]);
         expect(mockState.openCodePromptCalls).toEqual([expect.objectContaining({ text: prompt })]);
+        expect((mockState.openCodePromptCalls[0] as { skills?: unknown }).skills).toEqual(skills);
       }
+    });
+
+    // An OpenCode server older than `skill.list`: its commands are kept, so
+    // each `/` open does not ask (and warn) again until the list changes.
+    it("keeps the command list when the server cannot list skills", async () => {
+      mockState.openCodeCommands = ["init"];
+      mockState.openCodeSkillListError = new Error("Not Found: /skill");
+      const events: AgentChatEventEnvelope[] = [];
+      const { service, logger } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+      const session = await service.createSession({
+        laneId: "lane-1",
+        provider: "opencode",
+        model: "",
+        modelId: "opencode/openai/gpt-5.4",
+      });
+      await service.sendMessage({ sessionId: session.id, text: "hello" }, { awaitDispatch: true });
+      await vi.waitFor(() => {
+        expect(events.some((entry) => entry.event.type === "done")).toBe(true);
+      });
+      const catalogWarnings = () => logger.warn.mock.calls
+        .filter(([event]) => event === "agent_chat.opencode_slash_catalog_failed").length;
+
+      for (let open = 0; open < 2; open += 1) {
+        const commands = await service.getSlashCommands({ sessionId: session.id });
+        expect(commands.map((command) => command.name)).toContain("/init");
+      }
+      expect(catalogWarnings()).toBe(1);
+
+      mockState.openCodeServer!.publish({ type: "command.updated", location: { directory: tmpRoot }, data: {} });
+      await vi.waitFor(async () => {
+        await service.getSlashCommands({ sessionId: session.id });
+        expect(catalogWarnings()).toBe(2);
+      });
+
+      // A transient error (timeout/500) must NOT poison the cache: once it
+      // clears, the next menu open retries and surfaces MCP skills.
+      mockState.openCodeSkillListError = new Error("OpenCode skill list timed out after 2000ms.");
+      mockState.openCodeServer!.publish({ type: "command.updated", location: { directory: tmpRoot }, data: {} });
+      await vi.waitFor(async () => {
+        const commands = await service.getSlashCommands({ sessionId: session.id });
+        expect(commands.map((command) => command.name)).toContain("/init");
+        expect(catalogWarnings()).toBe(3);
+      });
+      mockState.openCodeSkillListError = null;
+      mockState.openCodeSkills = [{ id: "mcp:linear:triage", name: "linear-triage", description: "Triage Linear issues" }];
+      const recovered = await service.getSlashCommands({ sessionId: session.id });
+      expect(recovered.map((command) => command.name)).toContain("/linear-triage");
+    });
+
+    // A list read that an update overtook is old: it must not become the
+    // command names a later send routes by when the send's own read fails.
+    it("does not route a send by a command list an update made stale while it was read", async () => {
+      const skillDir = path.join(tmpRoot, ".claude", "skills", "ship");
+      fs.mkdirSync(skillDir, { recursive: true });
+      fs.writeFileSync(path.join(skillDir, "SKILL.md"), ["---", "name: ship", "description: Ship the lane", "---", "", "Ship the lane.", "", "Task: $ARGUMENTS", ""].join("\n"));
+      mockState.openCodeCommands = ["init"];
+      const events: AgentChatEventEnvelope[] = [];
+      const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+      const session = await service.createSession({
+        laneId: "lane-1",
+        provider: "opencode",
+        model: "",
+        modelId: "opencode/openai/gpt-5.4",
+      });
+      await service.sendMessage({ sessionId: session.id, text: "hello" }, { awaitDispatch: true });
+      await vi.waitFor(() => {
+        expect(events.some((entry) => entry.event.type === "done")).toBe(true);
+      });
+      const { client, publish } = mockState.openCodeServer!;
+
+      // The `/` menu's read is in flight when OpenCode drops `/ship`.
+      let answerStaleList!: () => void;
+      client.command.list.mockImplementationOnce(() => new Promise((resolve) => {
+        answerStaleList = () => resolve({ data: [{ name: "init" }, { name: "ship" }] });
+      }));
+      const menuRead = service.getSlashCommands({ sessionId: session.id });
+      await vi.waitFor(() => expect(answerStaleList).toBeTypeOf("function"));
+      publish({ type: "command.updated", location: { directory: tmpRoot }, data: {} });
+      // The event stream is a microtask chain; one macrotask turn drains it.
+      await new Promise((resolve) => setImmediate(resolve));
+      answerStaleList();
+      await menuRead;
+
+      // The send's own list read fails, so the last good names decide.
+      client.command.list.mockRejectedValueOnce(new Error("list failed"));
+      const before = events.filter((entry) => entry.event.type === "done").length;
+      await service.sendMessage({ sessionId: session.id, text: "/ship resume" }, { awaitDispatch: true });
+      await vi.waitFor(() => {
+        expect(events.filter((entry) => entry.event.type === "done").length).toBeGreaterThan(before);
+      });
+
+      expect(mockState.openCodeCommandCalls).toEqual([]);
+      expect(mockState.openCodePromptCalls.at(-1)).toEqual(expect.objectContaining({ text: "Ship the lane.\n\nTask: resume" }));
     });
 
     it("logs a failed turn and does not call a harness refusal a missing CLI", async () => {
@@ -1033,6 +1190,49 @@ describe("createAgentChatService", () => {
       )).toBe(true);
     });
 
+    it("runs the turn Codex starts from its own queue as the queued message's turn", async () => {
+      // Codex 0.172 starts a queued submission itself when the running turn
+      // ends; DAEX sends no turn/start, and the turn names its message only in
+      // the userMessage item's clientId (the steer id DAEX queued it under).
+      const { service, session, events } = await setupQueuedCodexTurn();
+      const { steerId } = await service.steer({ sessionId: session.id, text: "check in" });
+      mockState.emitCodexPayload({
+        jsonrpc: "2.0",
+        method: "turn/completed",
+        params: { turn: { id: "turn-1", status: "completed" } },
+      });
+      await vi.waitFor(() => {
+        expect(events.some((event) => event.event.type === "done" && event.event.turnId === "turn-1")).toBe(true);
+      });
+      mockState.emitCodexPayload({
+        jsonrpc: "2.0",
+        method: "turn/started",
+        params: { turn: { id: "queue-turn-2", status: "inProgress", items: [] } },
+      });
+      mockState.emitCodexPayload({
+        jsonrpc: "2.0",
+        method: "item/started",
+        params: {
+          turnId: "queue-turn-2",
+          item: { id: "user-item-2", type: "userMessage", clientId: steerId, content: [{ type: "text", text: "check in" }] },
+        },
+      });
+
+      await vi.waitFor(() => {
+        expect(events.some((event) =>
+          event.event.type === "user_message"
+          && event.event.steerId === steerId
+          && event.event.deliveryState === "delivered"
+          && event.event.turnId === "queue-turn-2",
+        )).toBe(true);
+      });
+      expect(events.some((event) =>
+        event.event.type === "status"
+        && event.event.turnStatus === "started"
+        && event.event.turnId === "queue-turn-2",
+      )).toBe(true);
+    });
+
     it("cancels a queued Codex message and clears the staged chip", async () => {
       const { service, session, events } = await setupQueuedCodexTurn();
 
@@ -1064,14 +1264,15 @@ describe("createAgentChatService", () => {
       }));
       const { steerId } = await service.steer({ sessionId: session.id, text: "check in" });
       mockState.codexResponseOverrides.set("thread/queue/list", {
-        queuedSubmissions: [{ id: "recovered-submission", clientUserMessageId: steerId }],
+        data: [{ id: "recovered-submission", clientUserMessageId: steerId }],
+        nextCursor: null,
       });
 
       await service.cancelSteer({ sessionId: session.id, steerId, requireQueued: true });
 
       expect(mockState.codexRequestPayloads.some((payload) =>
         payload.method === "thread/queue/delete"
-        && (payload.params as { id?: string }).id === "recovered-submission",
+        && (payload.params as { queuedSubmissionId?: string }).queuedSubmissionId === "recovered-submission",
       )).toBe(true);
     });
 
@@ -1588,6 +1789,45 @@ describe("createAgentChatService", () => {
       expect(metaEvent?.opencodePermissionMode).toBe("plan");
     });
 
+    it("tells the open copies the model and effort when a save changes them, and only then", async () => {
+      const events: AgentChatEventEnvelope[] = [];
+      const { service } = createService({
+        onEvent: (event: AgentChatEventEnvelope) => events.push(event),
+      });
+      const session = await service.createSession({
+        laneId: "lane-1",
+        provider: "opencode",
+        model: "",
+        modelId: "opencode/anthropic/claude-sonnet-5",
+      });
+      const modelNotices = () => events
+        .map((envelope) => envelope.event)
+        .filter((event): event is Extract<typeof event, { type: "session_meta_updated" }> =>
+          event.type === "session_meta_updated" && "modelId" in event);
+      events.length = 0;
+
+      await service.updateSession({ sessionId: session.id, modelId: "opencode/openai/gpt-5.5" });
+      expect(modelNotices()).toHaveLength(1);
+      expect(modelNotices()[0]).toMatchObject({
+        provider: "opencode",
+        modelId: "opencode/openai/gpt-5.5",
+        presetId: null,
+      });
+      expect(modelNotices()[0]?.model).toBe((await service.getSessionSummary(session.id))?.model);
+
+      await service.updateSession({ sessionId: session.id, reasoningEffort: "high" });
+      expect(modelNotices()).toHaveLength(2);
+      expect(modelNotices()[1]).toMatchObject({
+        modelId: "opencode/openai/gpt-5.5",
+        reasoningEffort: "high",
+      });
+
+      // A save that leaves the model as it is sends no model notice.
+      await service.updateSession({ sessionId: session.id, title: "Renamed" });
+      await service.updateSession({ sessionId: session.id, opencodePermissionMode: "plan" });
+      expect(modelNotices()).toHaveLength(2);
+    });
+
     it("replays the full transcript when switching to an out-of-family model", async () => {
       const { service } = createService();
       const session = await service.createSession({
@@ -1756,7 +1996,7 @@ describe("createAgentChatService", () => {
       });
 
       expect(sessionService.updateMeta).toHaveBeenCalledWith(
-        expect.objectContaining({ sessionId: session.id, title: "AI Chat" }),
+        expect.objectContaining({ sessionId: session.id, title: "OpenCode chat" }),
       );
     });
 
@@ -1950,7 +2190,7 @@ describe("createAgentChatService", () => {
         onEvent: (event: AgentChatEventEnvelope) => events.push(event),
       });
       // A provider-level failure condemns each provider in turn, so the chain
-      // runs out of models — the chat must still never sit on "Claude Chat".
+      // runs out of models — the chat must still never sit on "Claude chat".
       aiIntegrationService.summarizeTerminal.mockRejectedValue(
         new Error("The model is not supported when using Codex with a ChatGPT account."),
       );
@@ -1958,11 +2198,11 @@ describe("createAgentChatService", () => {
       const session = await service.createSession({ laneId: "lane-1", provider: "claude", model: "sonnet" });
       await service.sendMessage({ sessionId: session.id, text: "Rewrite the lane naming fallback chain" });
       await waitForEvent(events, (event): event is AgentChatEventEnvelope => event.event.type === "done");
-      await waitFor(() => (sessionService.get(session.id)?.title ?? "") !== "Claude Chat");
+      await waitFor(() => (sessionService.get(session.id)?.title ?? "") !== "Claude chat");
 
       const title = sessionService.get(session.id)?.title ?? "";
       expect(aiIntegrationService.summarizeTerminal).toHaveBeenCalled();
-      expect(title).not.toBe("Claude Chat");
+      expect(title).not.toBe("Claude chat");
       expect(title.split(/\s+/).filter(Boolean).length).toBeGreaterThanOrEqual(2);
       expect(title.toLowerCase()).toContain("lane");
     });

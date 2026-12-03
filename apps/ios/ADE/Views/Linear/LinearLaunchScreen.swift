@@ -160,7 +160,7 @@ struct LinearLaunchScreen: View {
           modelId = option.id
           modelName = option.displayName
           provider = sessionType == .cli
-            ? workResolveCliProvider(for: option.id, provider: runtimeProvider)
+            ? workResolveCliProvider(for: option.id, provider: runtimeProvider) ?? runtimeProvider
             : runtimeProvider
           let nextReasoning = pickedReasoning ?? ""
           if nextReasoning != reasoningEffort { reasoningEffort = nextReasoning }
@@ -219,16 +219,18 @@ struct LinearLaunchScreen: View {
 
       Divider().overlay(ADEKit.edge.opacity(0.5))
 
+      let surface: WorkRuntimeModeSurface = sessionType == .cli ? .cli : .chat
+      let shown = workRuntimeModeShown(provider: provider, mode: runtimeMode, surface: surface)
       ADEMenu {
-        ForEach(workRuntimeModeOptions(provider: provider)) { option in
+        ForEach(workRuntimeModeOptions(provider: provider, surface: surface)) { option in
           Button {
             runtimeMode = option.id
           } label: {
-            Label(option.title, systemImage: runtimeMode == option.id ? "checkmark" : "")
+            Label(option.title, systemImage: shown == option.id ? "checkmark" : "")
           }
         }
       } label: {
-        LinearConfigRow(label: "Permissions", value: workRuntimeModeLabel(provider: provider, mode: runtimeMode))
+        LinearConfigRow(label: "Permissions", value: workRuntimeModeLabel(provider: provider, mode: runtimeMode, surface: surface))
       }
     }
     .padding(.horizontal, 14)
@@ -306,7 +308,7 @@ struct LinearLaunchScreen: View {
           kickoffText: cfg.kickoff,
           reasoningEffort: cfg.reasoningEffort.isEmpty ? nil : cfg.reasoningEffort,
           codexFastMode: cfg.codexFastMode,
-          permissionMode: wire.permissionMode,
+          permissionMode: wire.permissionWord,
           interactionMode: wire.interactionMode,
           claudePermissionMode: wire.claudePermissionMode,
           codexApprovalPolicy: wire.codexApprovalPolicy,
@@ -318,18 +320,22 @@ struct LinearLaunchScreen: View {
           copilotPermissionMode: wire.copilotPermissionMode,
           copilotContextTier: wire.copilotContextTier,
           copilotAutoTier: wire.copilotAutoTier,
+          devinPermissionMode: wire.devinPermissionMode,
           cursorModeId: wire.cursorModeId,
           pendingDisplayName: cfg.kickoff
         )
         return summary.sessionId
       },
       launchCli: { laneId, cfg in
-        let cliProvider = workResolveCliProvider(for: cfg.modelId, provider: cfg.provider)
+        let cliProvider = try workCliProviderForStart(modelId: cfg.modelId, provider: cfg.provider)
         let wire = workRuntimeWireFields(provider: cliProvider, mode: cfg.runtimeMode)
         let result = try await sync.startCliSession(
           laneId: laneId,
           provider: cliProvider,
-          permissionMode: wire.permissionMode,
+          permissionMode: wire.cliPermissionWord,
+          droidPermissionMode: wire.droidPermissionMode,
+          musePermissionMode: wire.musePermissionMode,
+          devinPermissionMode: wire.devinCliPermissionMode,
           title: "\(issue.identifier)",
           initialInput: cfg.kickoff,
           modelId: cfg.modelId,

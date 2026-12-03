@@ -50,6 +50,7 @@ import { getMachineProviderInstanceStore } from "../../../../../ade-cli/src/serv
 import { resolveMachineAdeDir } from "../../../../../ade-cli/src/services/projects/machineLayout";
 import { createAccountSettingsStore } from "../../../../../ade-cli/src/services/account/accountSettingsStore";
 import { openFreshKvDb } from "../../../test/freshKvDb";
+import { parseAgentChatCreateFields } from "./chatLaunchArgs";
 import { createSessionService } from "../sessions/sessionService";
 import { createPrChatLinkStore } from "../prs/prChatLinkStore";
 import type { HarnessPreset } from "../../../shared/harnessPresets";
@@ -958,7 +959,7 @@ describe("createAgentChatService", () => {
         "tool_call",
         "done",
       ]);
-      expect(history.events[0]!.event).toMatchObject({ type: "system_notice", message: "Session imported from claude CLI (11111111)" });
+      expect(history.events[0]!.event).toMatchObject({ type: "system_notice", message: "Imported from Claude (session 11111111)" });
       expect(history.events[1]!.event).toMatchObject({ type: "user_message", text: "Please inspect the failing test." });
       expect(history.events[2]!.event).toMatchObject({ type: "text", text: "I will check the focused test output." });
       await expect(service.getSessionSummary(result.chatSessionId)).resolves.toMatchObject({
@@ -2051,10 +2052,16 @@ describe("createAgentChatService", () => {
       expect(userTurnPayload).not.toContain("daex actions list --text");
       const opts = vi.mocked(claudeSdkCreateSessionCompat).mock.calls[0]?.[0] as { systemPrompt?: { append?: string } } | undefined;
       expect(opts?.systemPrompt?.append).toContain("system prompt");
-      // The session is named through its env var, so the prompt holds no
-      // per-chat value and a second chat in the lane reuses the prompt cache.
-      expect(opts?.systemPrompt?.append).toContain("This DAEX chat session's id is in `$DAEX_CHAT_SESSION_ID`");
-      expect(opts?.systemPrompt?.append).not.toContain(session.id);
+      if (process.platform === "win32") {
+        // Claude's Windows shell may be Git Bash or PowerShell, so no single
+        // variable spelling works there and the id stays literal.
+        expect(opts?.systemPrompt?.append).toContain(`This DAEX chat session is \`${session.id}\``);
+      } else {
+        // The session is named through its env var, so the prompt holds no
+        // per-chat value and a second chat in the lane reuses the prompt cache.
+        expect(opts?.systemPrompt?.append).toContain("This DAEX chat session's id is in `$DAEX_CHAT_SESSION_ID`");
+        expect(opts?.systemPrompt?.append).not.toContain(session.id);
+      }
     });
 
     it("keeps Claude SDK setting sources and skills enabled without output-style plugins", async () => {
@@ -2684,10 +2691,10 @@ describe("createAgentChatService", () => {
         laneId: "lane-1",
         provider: "claude",
         model: "sonnet",
-        mcpServers: { embedder: { type: "http", url: "https://example.test/mcp" } },
+        mcpServers: { embedder: { type: "sse", url: "https://example.test/mcp" } },
       });
       // Registers a Pi model so the switch has a real cross-provider target;
-      // Pi is the only provider with no MCP surface at all.
+      // Pi's MCP takes stdio and HTTP servers, never SSE.
       // Uses the registry's own factory: `replaceDynamicPiModelDescriptors`
       // silently ignores anything whose providerRoute is not "pi-sdk", so a
       // hand-rolled descriptor would register as nothing and the assertion
@@ -2700,7 +2707,7 @@ describe("createAgentChatService", () => {
       await expect(service.updateSession({
         sessionId: created.id,
         modelId: piDescriptor.id as never,
-      })).rejects.toThrow(/injected MCP servers/);
+      })).rejects.toThrow(/Cannot switch this chat to 'pi'/);
       const summary = await service.getSessionSummary(created.id);
       expect(summary?.provider).toBe("claude");
     });
@@ -2743,16 +2750,16 @@ describe("createAgentChatService", () => {
 
     it("refuses to create a chat whose provider cannot accept the injected MCP servers", async () => {
       const { service } = createService();
-      // Pi's SDK exposes no MCP configuration at all. Creating the chat anyway
-      // hands the caller a thread that silently lacks the tools it asked for —
-      // a confidently-wrong-answer bug with no signal. Refusing is the honest
+      // Pi has no SSE client. Creating the chat anyway hands the caller a
+      // thread that silently lacks the tools it asked for — a
+      // confidently-wrong-answer bug with no signal. Refusing is the honest
       // outcome, and it happens before any session row is written.
       await expect(service.createSession({
         laneId: "lane-1",
         provider: "pi",
         model: "pi-model",
-        mcpServers: { embedder: { type: "http", url: "https://example.test/mcp" } },
-      })).rejects.toThrow(/cannot accept injected MCP servers/);
+        mcpServers: { embedder: { type: "sse", url: "https://example.test/sse" } },
+      })).rejects.toThrow(/no 'sse' MCP transport/);
       expect(await service.listSessions("lane-1")).toEqual([]);
     });
 
@@ -3186,18 +3193,30 @@ describe("createAgentChatService", () => {
       expect(append).toContain("…");
     });
 
-    it("migrates legacy Claude plan mode into interaction mode", async () => {
+    // Plan wins at create. Claude's legacy `plan` access mode becomes plan
+    // interaction. Beside the word `plan`, a looser Copilot, ACP or Devin mode
+    // is dropped (null: the field is gone); Devin's read-only Ask is kept. The
+    // launch-parser rows go through the parser first, as a phone or cloud
+    // start does.
+    it.each([
+      { name: "Claude's legacy plan mode", via: "create", args: { provider: "claude", model: "sonnet", claudePermissionMode: "plan" }, fields: { interactionMode: "plan", claudePermissionMode: "default" } },
+      { name: "Copilot full-auto beside plan", via: "create", args: { provider: "copilot", model: "auto", modelId: "github-copilot/auto", permissionMode: "plan", copilotPermissionMode: "full-auto" }, fields: { copilotPermissionMode: "plan" } },
+      { name: "an ACP provider's yolo beside plan", via: "create", args: { provider: "qwen", model: "qwen3-coder-plus", modelId: "qwen/qwen3-coder-plus", permissionMode: "plan", acpPermissionMode: "yolo" }, fields: { acpPermissionMode: null } },
+      { name: "Devin bypass beside plan", via: "create", args: { provider: "devin", model: "adaptive", modelId: "devin/adaptive", permissionMode: "plan", devinPermissionMode: "bypass" }, fields: { devinPermissionMode: null } },
+      { name: "Devin Ask beside plan", via: "create", args: { provider: "devin", model: "adaptive", modelId: "devin/adaptive", permissionMode: "plan", devinPermissionMode: "ask" }, fields: { devinPermissionMode: "ask" } },
+      { name: "Copilot full-auto beside plan", via: "the launch parser", args: { provider: "copilot", model: "auto", modelId: "github-copilot/auto", permissionMode: "plan", copilotPermissionMode: "full-auto" }, fields: { copilotPermissionMode: "plan" } },
+      { name: "Devin bypass beside plan", via: "the launch parser", args: { provider: "devin", model: "adaptive", modelId: "devin/adaptive", permissionMode: "plan", devinPermissionMode: "bypass" }, fields: { devinPermissionMode: null } },
+    ] as const)("starts in plan: $name, through $via", async ({ via, args, fields }) => {
       const { service } = createService();
-      const session = await service.createSession({
-        laneId: "lane-1",
-        provider: "claude",
-        model: "sonnet",
-        claudePermissionMode: "plan",
-      });
+      const raw = { laneId: "lane-1", ...args };
+      const session = await service.createSession((via === "create" ? raw : { ...parseAgentChatCreateFields(raw), laneId: "lane-1" }) as never);
 
-      expect(session.interactionMode).toBe("plan");
-      expect(session.claudePermissionMode).toBe("default");
       expect(session.permissionMode).toBe("plan");
+      expect(service.permissionLevelOf(session.id)).toBe("plan");
+      for (const [field, value] of Object.entries(fields)) {
+        if (value === null) expect(session).not.toHaveProperty(field);
+        else expect(session[field as keyof typeof session]).toBe(value);
+      }
     });
 
 
@@ -3218,6 +3237,40 @@ describe("createAgentChatService", () => {
       const persisted = JSON.parse(fs.readFileSync(path.join(chatSessionsDir, metaFiles[0]!), "utf8"));
       expect(persisted.version).toBe(2);
       expect(persisted.provider).toBe("opencode");
+    });
+
+    // A chat that reports to its parent shows no sponsored card, and the first
+    // message of an agent's chat comes from the parent. Neither is created on
+    // a free model.
+    it("refuses a free-model chat under a parent when it would report or an agent starts it", async () => {
+      const { service, sessionService } = createService();
+      const parent = await service.createSession({ laneId: "lane-1", provider: "claude", model: "sonnet" });
+      const freeModelChild = {
+        laneId: "lane-1",
+        provider: "opencode" as const,
+        model: "",
+        modelId: "opencode/ade-free/deepseek-v4.1-flash",
+        orchestrationParentSessionId: parent.id,
+      };
+      const chatStateFiles = () => fs.readdirSync(path.join(tmpRoot, ".ade", "cache", "chat-sessions"))
+        .filter((file) => file.endsWith(".json"));
+      const filesBefore = chatStateFiles();
+
+      await expect(service.createSession({ ...freeModelChild, spawnKind: "subagent" }))
+        .rejects.toThrow(/free model/i);
+      await expect(service.createSession({
+        ...freeModelChild,
+        spawnKind: "peer",
+        runtimeActor: { kind: "agent", chatSessionId: parent.id },
+      })).rejects.toThrow(/free model/i);
+
+      expect((await service.listSessions("lane-1")).map((row) => row.sessionId)).toEqual([parent.id]);
+      expect(sessionService.create).toHaveBeenCalledTimes(1);
+      expect(chatStateFiles()).toEqual(filesBefore);
+
+      // A person's own peer chat under the same parent may use the free model.
+      const peer = await service.createSession({ ...freeModelChild, spawnKind: "peer" });
+      expect(peer).toMatchObject({ modelId: freeModelChild.modelId, spawnKind: "peer" });
     });
 
     // The resume case from issue 1205: reopening a thread by key sends no first

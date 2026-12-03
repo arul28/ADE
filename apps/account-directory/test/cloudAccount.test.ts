@@ -23,6 +23,7 @@ import { CloudProviderError, createCloudProvider } from "../src/cloud/provider";
 import { startCloudUpdate } from "../src/cloud/updates";
 import { failUnjoinedLaunches, MACHINE_LAUNCH_MIN_VERSION_SETTING } from "../src/cloud/launches";
 import { createComputerProvider } from "../src/cloud/computerProvider";
+import { markMacDeleteAfterSave } from "../src/cloud/macProvider";
 import { chargeSignInWait } from "../src/cloud/signInWait";
 import { blockAccount, enforceBlockOnComputer } from "../src/cloud/safety";
 import { ACCOUNT_BLOCKED_MESSAGE } from "../src/cloud/blocks";
@@ -2018,6 +2019,19 @@ describe("ADE Cloud account", () => {
     expect(harness.rows("select instance_id from cloud_computers where deleted_at is null")).toHaveLength(refusedExpected || action !== "create" ? 1 : 2);
   });
 
+  // Who a start is logged as: a person's own Start, or DAEX's start for a `--machine` call (an agent's or a CLI command's).
+  it.each<[string, Row, string]>([
+    ["a person's Start", {}, "user"],
+    ["a `--machine` call's start", { cause: "machine_call" }, "machine_call"],
+  ])("the power log names who started it: %s", async (_label, body, reason) => {
+    seedAccount(harness, OWNER);
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    seedComputer(harness, { status: "stopped", awake_since: null });
+    provide(harness, INSTANCE, "stopped");
+    expect((await harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/start`, body)).status).toBe(200);
+    expect(harness.rows("select action, reason from cloud_power_log where instance_id = ?", INSTANCE)).toEqual([{ action: "start", reason }]);
+  });
+
   // The owner's alert emails (steps and the limit): every email but the daily report (the day's run is marked done, so only a new day sends one).
   const stepEmails = () => providerCalls(harness, /POST https:\/\/api\.resend\.com\/emails$/)
     .map((call) => String(call.body?.subject)).filter((subject) => !/daily report/i.test(subject));
@@ -2176,6 +2190,33 @@ describe("ADE Cloud account", () => {
     // A refusal deletes nothing and leaves no keep-the-lane mark behind; a delete keeps the lane.
     if (code) expect(computer(harness)).toEqual(expect.objectContaining({ deleted_at: null, lane_keep_reason: null }));
     expect(harness.rows("select lane_id from cloud_lanes_without_computer")).toEqual(code ? [] : [{ lane_id: "lane_pricing" }]);
+  });
+
+  // A person's lane delete whose work check read the saved copy sends back the rest it read (`onlyIfRestedAt`):
+  // the computer goes only while it still rests from that rest. A start since, from any device, may have made work
+  // the check never saw, so nothing is deleted.
+  it.each<[string, string, number | null, number, string | null]>([
+    ["it still rests from the rest the check read", "sleeping", null, 200, null],
+    ["it was used and rested again since (a newer saved copy)", "sleeping", NOW - MINUTE, 409, "work_changed"],
+    ["it is awake now", "running", null, 409, "computer_awake"],
+  ])("a lane delete after a check of its saved copy: %s", async (_label, status, restedAgainAt, expected, code) => {
+    seedAccount(harness, OWNER);
+    seedComputer(harness, { status: "sleeping", awake_since: null, lane_id: "lane_pricing", lane_name: "pricing", backup_rest_at: NOW - HOUR, backup_report_id: SAVED_REPORT, backup_report_state: "current" });
+    provide(harness, INSTANCE, "sleeping");
+    // The work check's read: the rest its backups are from.
+    const checked = ((await (await harness.send(OWNER, "GET", instancePath)).json()) as { backups?: { restedAt?: number | null } }).backups?.restedAt;
+    expect(checked).toBe(NOW - HOUR);
+    if (restedAgainAt != null) harness.exec("update cloud_computers set backup_rest_at = ? where instance_id = ?", restedAgainAt, INSTANCE);
+    if (status === "running") {
+      harness.exec("update cloud_computers set status = 'running', awake_since = ? where instance_id = ?", NOW, INSTANCE);
+      harness.net.instances.get(INSTANCE)!.status = "running";
+    }
+
+    const response = await harness.send(OWNER, "DELETE", instancePath, { reason: "user", onlyIfRestedAt: checked });
+
+    expect([response.status, code ? (await errorOf(response))?.code : null]).toEqual([expected, code]);
+    expect(providerCalls(harness, new RegExp(`DELETE .*/instances/${INSTANCE}$`))).toHaveLength(code ? 0 : 1);
+    if (code) expect(computer(harness)).toEqual(expect.objectContaining({ deleted_at: null, idle_deleting_at: null }));
   });
 
   // While a move from the saved copy deletes the computer, no wake or command reaches it; a wake that got there first calls the delete off.
@@ -5539,6 +5580,49 @@ describe("ADE Cloud without a computer", () => {
     expect(queued()).toEqual([{ message_id: "m1", state: "delivered" }]);
   });
 
+  it("a pick that changes a chat's access level goes only to a computer that applies it: an older image is refused before any wake, and a computer that reads without the feature never gets it", async () => {
+    seedAccount(harness, OWNER);
+    seedComputer(harness, { machine_key: "key-a", status: "sleeping", awake_since: null });
+    provide(harness, INSTANCE, "sleeping");
+    expect((await savePart(INSTANCE, "key-a", 1, "{}\n")).status).toBe(200);
+    const messages = "/cloud/chats/key-a/c1/messages";
+    const lowered = { controls: { claudePermissionMode: "default", permissionMode: "default" }, controlsRequired: true };
+    const same = { controls: { claudePermissionMode: "bypassPermissions" } };
+    const sendWith = (messageId: string, settings: unknown) => harness.send(OWNER, "POST", messages, { messageId, text: "Go on.", modelId: "anthropic/claude-opus-5-5", settings });
+    const computerList = async (features?: string) => ((await (await harness.send(OWNER, "GET", `/cloud/instances/${INSTANCE}/messages`, undefined, features ? { "x-ade-computer-features": features } : {})).json()) as {
+      messages: Array<{ messageId: string; settings?: { controls?: unknown; controlsRequired?: boolean } }>;
+    }).messages.map((message) => [message.messageId, message.settings?.controls ?? null, message.settings?.controlsRequired ?? false]);
+
+    // An image that drains the queue but can't apply controls: a lowered level is refused before anything is kept or woken.
+    expect((await harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/booted`, { adeVersion: "1.2.131", features: ["chat_queue"] })).status).toBe(200);
+    const refused = await sendWith("m1", lowered);
+    expect([refused.status, ((await refused.json()) as { error?: { code?: string } }).error?.code]).toEqual([409, "update_needed"]);
+    expect(harness.rows("select message_id from cloud_chat_messages")).toEqual([]);
+    expect(providerCalls(harness, /POST .*\/start$/)).toHaveLength(0);
+    // Controls that keep the level go to any computer, and the answer says they were kept.
+    const kept = await sendWith("m2", same);
+    expect([kept.status, ((await kept.json()) as { controlsKept?: boolean }).controlsKept]).toEqual([201, true]);
+
+    expect((await harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/booted`, { adeVersion: "1.2.140", features: ["chat_queue", "chat_controls"] })).status).toBe(200);
+    const sent = await sendWith("m3", lowered);
+    expect([sent.status, ((await sent.json()) as { controlsKept?: boolean }).controlsKept]).toEqual([201, true]);
+    // The same id again answers the same message, its controls kept.
+    expect(((await (await sendWith("m3", lowered)).json()) as { controlsKept?: boolean }).controlsKept).toBe(true);
+    // A computer that applies controls gets both, checked.
+    expect(await computerList("chat_queue,chat_controls")).toEqual([
+      ["m2", { claudePermissionMode: "bypassPermissions" }, false],
+      ["m3", { claudePermissionMode: "default", permissionMode: "default" }, true],
+    ]);
+    // One that reads without the feature (rolled back to an older image) can't claim the required one, and never lists it:
+    // it fails with a sentence, so it never runs at the level the person changed.
+    expect((await harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/messages/m3/claim`, { claimId: "claim-aaaaaaaaaaaaaaaa" })).status).toBe(409);
+    expect(await computerList()).toEqual([["m2", { claudePermissionMode: "bypassPermissions" }, false]]);
+    expect(harness.rows("select message_id, state from cloud_chat_messages order by seq")).toEqual([
+      { message_id: "m2", state: "queued" },
+      { message_id: "m3", state: "failed" },
+    ]);
+  });
+
   it("a fork restore moves a saved chat to the new computer with its full history, settings and lane color: it lists once, old names still read it, nothing is uploaded again", async () => {
     seedAccount(harness, OWNER);
     seedComputer(harness, { machine_key: "key-old" });
@@ -6282,6 +6366,36 @@ describe("ADE Cloud without a computer", () => {
     // A send after it starts a new launch: the failed one no longer holds the chat.
     const third = await send("m3");
     expect([third.status, ((await third.json()) as { wake: { launchId: string } }).wake.launchId]).toEqual([201, expect.not.stringMatching(wake.launchId)]);
+  });
+
+  it("a lowered access level for a chat whose computer is gone waits for a new computer's image that applies it", async () => {
+    harness.env.CLERK_SECRET_KEY = "sk_test";
+    harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    seedAccount(harness, OWNER);
+    seedComputer(harness, { machine_key: "key-gone", template_version: "ade@3", lane_id: LANE, lane_name: "Fix the login page", lane_project_origin: "https://github.com/acme/widgets", lane_branch: "ade/fix-login" });
+    expect((await savePart(INSTANCE, "key-gone", 1, "{}\n")).status).toBe(200);
+    harness.exec("update cloud_computers set deleted_at = ?, status = 'deleted' where instance_id = ?", NOW, INSTANCE);
+    const settings = { controls: { codexApprovalPolicy: "on-request" }, controlsRequired: true };
+    const send = (messageId: string) => harness.send(OWNER, "POST", "/cloud/chats/key-gone/c1/messages", { messageId, text: "Go on.", settings });
+
+    // No computer on the new computer's image has said it applies controls: refused, nothing made.
+    const refused = await send("m1");
+    expect([refused.status, ((await refused.json()) as { error?: { code?: string } }).error?.code]).toEqual([409, "controls_need_computer"]);
+    expect(providerCalls(harness, /POST .*\/instances$/)).toHaveLength(0);
+    // Once one has, the launch continues the chat with the controls, which its computer applies before the message.
+    // A report from before the computer's last update started came from the image it left: it doesn't count.
+    harness.exec("update cloud_computers set ade_features = 'chat_queue,chat_controls', ade_version_at = ?, update_started_at = ? where instance_id = ?", NOW - 1_000, NOW, INSTANCE);
+    const stale = await send("m1b");
+    expect([stale.status, ((await stale.json()) as { error?: { code?: string } }).error?.code]).toEqual([409, "controls_need_computer"]);
+    harness.exec("update cloud_computers set ade_version_at = ? where instance_id = ?", NOW + 1_000, INSTANCE);
+    const sent = await send("m2");
+    expect([sent.status, ((await sent.json()) as { controlsKept?: boolean }).controlsKept]).toEqual([201, true]);
+    const request = JSON.parse(String(harness.row("select request_json from cloud_launches").request_json)) as { continueChat?: { settings?: unknown } };
+    expect(request.continueChat?.settings).toEqual(settings);
+    // The launch's later messages carry no settings: another lowered level waits for the chat to run.
+    const later = await send("m3");
+    expect([later.status, ((await later.json()) as { error?: { code?: string } }).error?.code]).toEqual([409, "controls_need_computer"]);
   });
 
   // A message to a chat whose computer is gone makes the lane's last size again, for an app that knows Pricing v3.
@@ -10522,6 +10636,99 @@ describe("Pricing v3's ad price", () => {
     expect(priced()).toEqual({ rate: 0, adFull: 500 });
   });
 
+  // A person's press of Start, Wake or Try again (`POST /cloud/sponsored/started`), sent by the app before the start.
+  const started = async (startId: string, instanceId = INSTANCE, send = fromHome) => {
+    const response = await send("POST", "/cloud/sponsored/started", { instanceId, startId });
+    return response.status === 200 ? await response.json() as Row : response.status;
+  };
+  type StartCase = { press?: false; adsOff?: true; country?: "FR"; ownNet?: true; otherAccount?: true; awake?: true; v3Off?: true; zero?: true };
+  it.each<[string, StartCase, Row | number | null, number, { rate: number; adFull: number | null }]>([
+    ["a person's press, from home with ads on", {}, { counted: true }, 200, { rate: 0, adFull: 500 }],
+    ["no press: an older app, the CLI's `daex cloud wake`, an agent's or an automation's wake", { press: false }, null, 200, { rate: 500, adFull: null }],
+    ["a person's press with ads off", { adsOff: true }, { counted: false, reason: "ads_off" }, 200, { rate: 500, adFull: null }],
+    ["a person's press from a country with no ads", { country: "FR" }, { counted: false, reason: "no_ads_here" }, 200, { rate: 500, adFull: null }],
+    ["a press from the network of the account's own cloud computers", { ownNet: true }, { counted: false, reason: "unverified" }, 200, { rate: 500, adFull: null }],
+    ["a press naming another account's computer", { otherAccount: true }, { counted: false, reason: "not_cloud" }, 200, { rate: 500, adFull: null }],
+    ["a press on a computer awake for a while already", { awake: true }, { counted: false, reason: "awake" }, 200, { rate: 500, adFull: null }],
+    ["a press while Pricing v3 doesn't reach the account", { v3Off: true }, 404, 200, { rate: 500, adFull: null }],
+    ["at 0 credits, a person's press wakes Free's Small at the price with ads", { zero: true }, { counted: true }, 200, { rate: 0, adFull: 500 }],
+    ["at 0 credits, a wake with no press stays refused", { zero: true, press: false }, null, 402, { rate: 500, adFull: null }],
+  ])("a person's Start counts as use: %s", async (_name, c, answer, startStatus, after) => {
+    seedComputer(harness, c.awake
+      ? { multiplier_milli: 500, awake_since: clock - 10 * MINUTE, status_changed_at: clock - 10 * MINUTE }
+      : { status: "stopped", awake_since: null, multiplier_milli: 500, ...(c.ownNet ? { net_asn: CLOUD_NET } : {}) });
+    provide(harness, INSTANCE, c.awake ? "running" : "stopped");
+    if (c.otherAccount) seedComputer(harness, { instance_id: SECOND, user_id: OTHER, status: "stopped", awake_since: null, multiplier_milli: 500 });
+    if (c.adsOff) harness.exec("update cloud_sponsored_consent set consent = 'declined' where user_id = ?", OWNER);
+    if (c.v3Off) setting("pricing_v3", "off");
+    if (c.zero) harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+    const send = c.country ? from(HOME, "", c.country) : c.ownNet ? from(CLOUD_NET) : fromHome;
+    if (c.press !== false) expect(await started("press-1", c.otherAccount ? SECOND : INSTANCE, send)).toEqual(answer);
+    // Then the start itself, as every app and the CLI send it.
+    const start = await fromHome("POST", `/cloud/instances/${INSTANCE}/start`, {});
+    expect(start.status).toBe(startStatus);
+    expect(priced()).toEqual(after);
+    // A press counts once: the same press again is a repeat, with one proof row.
+    if (answer && typeof answer === "object" && answer.counted) {
+      expect(await started("press-1")).toEqual({ counted: false, reason: "repeat" });
+      expect(harness.rows("select chat_id, turn_id from cloud_ad_proofs")).toEqual([{ chat_id: `start:${INSTANCE}`, turn_id: "msg:start.press-1" }]);
+    } else if (!c.otherAccount) {
+      expect(harness.rows("select turn_id from cloud_ad_proofs")).toEqual([]);
+    }
+  });
+
+  it("a person's Start with no message: the price with ads from the wake's first minute to the exact end of the window, then the full price", async () => {
+    // A Medium, asleep, its brain checking in once it wakes.
+    seedComputer(harness, { cpu: 4, memory_gb: 8, status: "stopped", awake_since: null, machine_key: "mk-tick" });
+    provide(harness, INSTANCE, "stopped").resources = { cpu: 4, memory: 8, disk: 4 };
+    harness.insert("machines", { user_id: OWNER, machine_key: "mk-tick", last_seen_at: clock });
+    const pressedAt = clock;
+    expect(await started("press-1")).toEqual({ counted: true });
+    expect((await fromHome("POST", `/cloud/instances/${INSTANCE}/start`, {})).status).toBe(200);
+    const ad = priced();
+    expect(ad.adFull).not.toBeNull();
+    expect(Number(ad.rate)).toBeLessThan(Number(ad.adFull));
+    expect(computer(harness).awake_since).toBe(pressedAt);
+    const before = usedMilli(harness);
+    // Two minutes past the window's end, with no message: back on the full price from the window's end.
+    clock = pressedAt + 62 * MINUTE;
+    harness.exec("update machines set last_seen_at = ? where machine_key = 'mk-tick'", clock);
+    await harness.tick();
+    expect(priced()).toEqual({ rate: ad.adFull, adFull: null });
+    expect(usedMilli(harness) - before).toBe(Math.round(60 * MINUTE * Number(ad.rate) / HOUR) + Math.round(2 * MINUTE * Number(ad.adFull) / HOUR));
+  });
+
+  it("a person's Start opens a window by the message rule: a message soon after it costs no room, and three presses with no card request on a computer use its room", async () => {
+    seedComputer(harness, { status: "stopped", awake_since: null, multiplier_milli: 500 });
+    provide(harness, INSTANCE, "stopped");
+    saveChat("chat-1");
+    const asleep = () => harness.exec("update cloud_computers set status = 'stopped', awake_since = null where instance_id = ?", INSTANCE);
+    expect(await started("press-1")).toEqual({ counted: true });
+    // The person's first message a few minutes after the press: covered, so it opens no window of its own.
+    clock += 5 * MINUTE;
+    expect(await sent({ messageId: "m-1" })).toEqual({ counted: true });
+    expect(harness.rows("select turn_id from cloud_ad_proofs where turn_id like '%m-1'")).toEqual([{ turn_id: "cov:m-1" }]);
+    // Two more presses, each after the last window ended: the computer's room is used.
+    for (const id of ["press-2", "press-3"]) {
+      clock += 61 * MINUTE;
+      asleep();
+      expect(await started(id)).toEqual({ counted: true });
+    }
+    clock += 61 * MINUTE;
+    asleep();
+    expect(await started("press-4")).toEqual({ counted: false, reason: "not_cloud" });
+    expect(priced()).toEqual({ rate: 500, adFull: null });
+    // A press refused for room waits for nothing: no row is kept for it.
+    expect(harness.rows("select turn_id from cloud_ad_proofs where turn_id like '%press-4'")).toEqual([]);
+    // A card request on the computer backs it: the next press counts with no room needed.
+    harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "chat-1", turn_id: "turn-1", kind: "reply", instance_id: INSTANCE, at: clock, target_at: clock });
+    expect(await started("press-5")).toEqual({ counted: true });
+    expect(priced()).toEqual({ rate: 0, adFull: 500 });
+    // The owner's day count keeps presses apart from messages.
+    expect(harness.rows("select kind, count from cloud_sponsored_days where user_id = '*' and kind in ('start:linux', 'sent:linux') order by kind"))
+      .toEqual([{ kind: "sent:linux", count: 1 }, { kind: "start:linux", count: 4 }]);
+  });
+
   it("messages a little under the cover's span apart never stay covered: a covered message's row covers no later one", async () => {
     proofDaySetup();
     // Each 14 minutes after the last: covered only by one that opened a window, so every other one opens one.
@@ -12072,6 +12279,23 @@ describe("Pricing v3's ad price", () => {
       return handleNomacWebhook(new Request("https://directory.test/cloud/nomac/webhook", { method: "POST", headers: { "nomac-signature": `t=${t},v1=${v1}` }, body: raw }), harness.env, clock);
     };
 
+    // A Mac takes minutes to start, longer than a command waits: a command never starts one, so nothing is billed for it.
+    it("a command for a stopped Mac starts nothing and says nothing ran", async () => {
+      seedMac({ status: "stopped", awake_since: null, mac_state: "stopped", mac_session_id: null, mac_booted_session: null });
+      const nomac = globalThis.fetch;
+      const calls: string[] = [];
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url.startsWith("https://nomac.app/")) calls.push(`${init?.method ?? "GET"} ${url.replace("https://nomac.app/api/v1", "")}`);
+        return nomac(input, init);
+      });
+      const answer = await harness.send(OWNER, "POST", `/cloud/instances/${MAC}/exec`, { command: "true" });
+      expect([answer.status, await answer.json()]).toMatchObject([409, { error: { code: "try_again", message: expect.stringContaining("nothing was run") } }]);
+      expect(calls.filter((call) => call.startsWith("POST /mac/sessions"))).toEqual([]);
+      expect(computer(harness, MAC)).toMatchObject({ status: "stopped", awake_since: null });
+      expect(harness.rows("select action from cloud_power_log where instance_id = ?", MAC)).toEqual([]);
+    });
+
     // A Mac's idle "sleep" is a stop with a drive save, and NoMac has no sleep of its own to fall back on:
     // a launch under way holds it twice at most, and the third ask stops it. A Mac asks after its idleMinutes (5)
     // and a tick, so about 6 minutes apart, while the launch waiting for a sign-in reports a stage each minute.
@@ -12339,6 +12563,206 @@ describe("Pricing v3's ad price", () => {
       expect(deleteRows[0]!.reason).toBe(deleteRows[1]!.reason);
     });
 
+    describe("a person's delete of a stopped Mac", () => {
+      /** NoMac's answer to the label's delete (the Mac and its drive), as the test sets it. */
+      let label: { status: number; code?: string };
+      let labelDeletes = 0;
+      const sweep = async () => { await failUnjoinedLaunches(harness.env, { provider: createComputerProvider(harness.env), now: clock }); };
+      /** The lane's saved work on the account (two backups) and the Mac's saved @ menu. */
+      const saved = () => ({
+        backups: harness.rows("select machine_key from cloud_lane_backups where user_id = ? order by machine_key", OWNER),
+        menus: harness.rows("select machine_key from cloud_mention_snapshots where user_id = ?", OWNER),
+      });
+      beforeEach(() => {
+        label = { status: 204 };
+        labelDeletes = 0;
+        const nomac = globalThis.fetch;
+        vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if ((init?.method ?? "GET") === "DELETE" && url === `https://nomac.app/api/v1/labels/${encodeURIComponent(`adem:${MAC}`)}`) {
+            labelDeletes += 1;
+            return label.status === 204 ? new Response(null, { status: 204 }) : new Response(JSON.stringify({ error: { code: label.code ?? "error" } }), { status: label.status });
+          }
+          return nomac(input, init);
+        });
+        seedMac({ status: "stopped", awake_since: null, mac_state: "stopped", mac_session_id: null, mac_booted_session: null, lane_id: "lane-mac" });
+        for (const machineKey of ["mk-mac", "mk-old"]) {
+          harness.exec("insert into cloud_lane_backups (user_id, machine_key, lane_id, upload_id, bundle_bytes, saved_at, updated_at) values (?, ?, 'lane-mac', 'u', 1, ?, ?)", OWNER, machineKey, clock, clock);
+        }
+        harness.exec("insert into cloud_mention_snapshots (user_id, machine_key, project_key, instance_id, sealed, saved_at, updated_at) values (?, 'mk-mac', 'github.com/acme/web', null, 'sealed', ?, ?)", OWNER, clock, clock);
+      });
+
+      // NoMac's answer to the delete, by kind: gone now, a wait (answered as deleted, the sweep finishes it), or a
+      // real refusal (reported, with its own sentence; nothing marked, nothing of the lane's saved work goes).
+      it.each<[string, { status: number; code?: string }, { status: number; code?: string; message?: string }, boolean]>([
+        ["deleted now", { status: 204 }, { status: 200 }, false],
+        ["already gone", { status: 404 }, { status: 200 }, false],
+        ["a session of the label still shuts down", { status: 409, code: "label_in_use" }, { status: 200 }, true],
+        ["its drive still saves", { status: 409, code: "drive_saving" }, { status: 200 }, true],
+        ["its drive still uploads", { status: 409, code: "label_busy" }, { status: 200 }, true],
+        ["NoMac is down", { status: 503 }, { status: 200 }, true],
+        ["NoMac asks to slow down", { status: 429 }, { status: 200 }, true],
+        ["NoMac refuses DAEX's key", { status: 403, code: "forbidden" }, { status: 502, code: "mac_delete_failed", message: "DAEX Cloud couldn't delete the Mac. DAEX has been told. Try again later." }, false],
+        ["NoMac refuses the request", { status: 400, code: "invalid_label" }, { status: 502, code: "mac_delete_failed", message: "DAEX Cloud couldn't delete the Mac. DAEX has been told. Try again later." }, false],
+      ])("NoMac answers the label's delete: %s", async (_label, answer, expected, waits) => {
+        label = answer;
+        const response = await harness.send(OWNER, "DELETE", `/cloud/instances/${MAC}`, {});
+        expect(response.status).toBe(expected.status);
+        if (expected.code) expect(await response.json()).toMatchObject({ error: { code: expected.code, message: expected.message } });
+        const row = computer(harness, MAC);
+        expect({ marked: row.mac_delete_after_save_at != null, closed: row.deleted_at != null }).toEqual({ marked: waits, closed: expected.status === 200 && !waits });
+        // Saved work goes only with the Mac itself: now when it went now, at the sweep's delete when it waits.
+        const gone = expected.status === 200 && !waits;
+        expect(saved()).toEqual(gone ? { backups: [], menus: [] } : { backups: [{ machine_key: "mk-mac" }, { machine_key: "mk-old" }], menus: [{ machine_key: "mk-mac" }] });
+      });
+
+      // One press: the Mac is gone for the person at once, with no start and no second try; the sweep deletes it once
+      // NoMac lets it go, and only then the lane's backups and @ menu, once.
+      it("a delete NoMac makes wait is gone for the person at once, and the sweep deletes it and its saved work once", async () => {
+        label = { status: 409, code: "label_in_use" };
+        expect((await harness.send(OWNER, "DELETE", `/cloud/instances/${MAC}`, {})).status).toBe(200);
+        expect(session.state).toBe("ready");
+        expect(bootKeys).toEqual([]);
+        expect((await fromHome("GET", `/cloud/instances/${MAC}`)).status).toBe(404);
+        expect(((await (await fromHome("GET", "/cloud/account")).json()) as CloudAccountState).deletedInstanceIds).toContain(MAC);
+        // Still refused at the sweep: kept, the saved work with it.
+        await tickAt(clock + MINUTE);
+        await sweep();
+        expect(computer(harness, MAC).deleted_at).toBeNull();
+        expect(saved().backups).toHaveLength(2);
+        // NoMac lets it go: deleted. The saved work goes with it, after the delete: storage is down at that
+        // sweep, so it stays for the next one, which takes it, once.
+        label = { status: 204 };
+        const storage = memoryBucket();
+        let storageDown = true;
+        harness.env.CLOUD_CHATS = new Proxy(storage, {
+          get: (bucket, key) => {
+            if (key === "list" && storageDown) return async () => { throw new Error("storage down"); };
+            const value = Reflect.get(bucket, key) as unknown;
+            return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(bucket) : value;
+          },
+        });
+        await tickAt(clock + MINUTE);
+        await sweep();
+        const deletedAt = clock;
+        expect(computer(harness, MAC).deleted_at).toBe(deletedAt);
+        expect(saved().backups).toHaveLength(2);
+        // Storage is back but the @ menu's delete fails: the backups go, the menu stays for the next sweep.
+        storageDown = false;
+        harness.injectFault((sql) => /delete from cloud_mention_snapshots/.test(sql));
+        await tickAt(clock + MINUTE);
+        await sweep();
+        harness.injectFault(null);
+        expect(saved()).toEqual({ backups: [], menus: [{ machine_key: "mk-mac" }] });
+        await tickAt(clock + MINUTE);
+        await sweep();
+        expect(computer(harness, MAC).deleted_at).toBe(deletedAt);
+        expect(saved()).toEqual({ backups: [], menus: [] });
+        const tries = labelDeletes;
+        await tickAt(clock + MINUTE);
+        await sweep();
+        expect(labelDeletes).toBe(tries);
+        expect(harness.rows("select action from cloud_power_log where instance_id = ? and action like 'delete%' order by id", MAC)).toEqual([{ action: "delete_waiting" }, { action: "delete" }]);
+      });
+
+      // A delete whose stop of a running Mac fails is no delete: the Mac may still run, so it stays as it is,
+      // still billed and shown, and the person hears it wasn't deleted.
+      it("a delete whose stop NoMac refuses keeps the running Mac shown, and says it wasn't deleted", async () => {
+        harness.exec("update cloud_computers set status = 'running', awake_since = ?, mac_state = 'running', mac_session_id = 'ses_mac' where instance_id = ?", clock, MAC);
+        label = { status: 409, code: "label_in_use" };
+        const nomac = globalThis.fetch;
+        vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if ((init?.method ?? "GET") === "DELETE" && url === "https://nomac.app/api/v1/mac/sessions/ses_mac?confirm=true") return new Response(null, { status: 503 });
+          return nomac(input, init);
+        });
+        const answer = await harness.send(OWNER, "DELETE", `/cloud/instances/${MAC}`, {});
+        expect(answer.status).toBe(503);
+        expect(await answer.json()).toMatchObject({ error: { code: "try_again", message: "DAEX Cloud couldn't stop the Mac, so it wasn't deleted. Try again in a minute." } });
+        expect(computer(harness, MAC)).toMatchObject({ status: "running", mac_delete_after_save_at: null, deleted_at: null });
+        expect((await fromHome("GET", `/cloud/instances/${MAC}`)).status).toBe(200);
+        expect(saved().backups).toHaveLength(2);
+      });
+
+      // NoMac refusing a marked Mac's delete outright (no wait) is tried again an hour later, not every minute.
+      it("a marked Mac whose delete NoMac then refuses outright is tried again hourly, and deleted once it goes", async () => {
+        label = { status: 409, code: "drive_saving" };
+        expect((await harness.send(OWNER, "DELETE", `/cloud/instances/${MAC}`, {})).status).toBe(200);
+        label = { status: 403, code: "forbidden" };
+        await tickAt(clock + MINUTE);
+        await sweep();
+        const refusedTime = clock;
+        const refusedAt = labelDeletes;
+        // The next minutes, and the last minute before the hour: no try. (Few ticks: a slow runner must not time out.)
+        for (const at of [refusedTime + MINUTE, refusedTime + 2 * MINUTE, refusedTime + HOUR - MINUTE]) {
+          await tickAt(at);
+          await sweep();
+        }
+        expect(labelDeletes).toBe(refusedAt);
+        expect(computer(harness, MAC).deleted_at).toBeNull();
+        expect(JSON.parse(computer(harness, MAC).mac_delete_after_save_json as string)).toMatchObject({ refusedTries: 1 });
+        label = { status: 204 };
+        await tickAt(refusedTime + HOUR);
+        await sweep();
+        expect(labelDeletes).toBe(refusedAt + 1);
+        expect(computer(harness, MAC).deleted_at).toBe(clock);
+        expect(saved()).toEqual({ backups: [], menus: [] });
+      });
+
+      // A launch's delete and a person's, both waiting on NoMac at once: the second mark keeps the first's time and adds
+      // what the person's delete runs after, so the lane's saved work still goes with the Mac.
+      it("a person's delete marked after a launch's keeps the first mark's time and still takes the lane's saved work", async () => {
+        const first = clock;
+        await markMacDeleteAfterSave(harness.env, { instance_id: MAC, user_id: OWNER }, { who: null, reason: "launch_cancel" }, first);
+        await markMacDeleteAfterSave(harness.env, { instance_id: MAC, user_id: OWNER }, { who: null, reason: "user", after: { personDeletedLane: true, laneId: "lane-mac", machineKey: "mk-mac" } }, first + MINUTE);
+        expect(computer(harness, MAC).mac_delete_after_save_at).toBe(first);
+        await tickAt(clock + 2 * MINUTE);
+        await sweep();
+        expect(computer(harness, MAC).deleted_at).toBe(clock);
+        expect(saved()).toEqual({ backups: [], menus: [] });
+      });
+
+      // Deleted Macs whose after-steps keep failing never hold back one that hasn't been tried: the longest waiting goes first.
+      it("a deleted Mac's after-steps run before rows that failed since, however many", async () => {
+        const after = (machineKey: string) => ({ who: null, reason: "user", after: { personDeletedLane: false, laneId: null, machineKey } });
+        for (let i = 0; i < 20; i += 1) {
+          seedComputer(harness, { instance_id: `mac${String(i).padStart(32, "0")}`, provider: "nomac", os: "mac", status: "stopped", awake_since: null, machine_key: `mk-fail-${i}`,
+            deleted_at: clock - HOUR, mac_delete_after_save_at: clock - DAY + i, mac_delete_after_save_json: JSON.stringify({ ...after(`mk-fail-${i}`), afterTries: 3, afterTriedAt: clock - MINUTE }) });
+        }
+        harness.exec("update cloud_computers set deleted_at = ?, mac_delete_after_save_at = ?, mac_delete_after_save_json = ?, lane_id = null where instance_id = ?",
+          clock - HOUR, clock - HOUR, JSON.stringify(after("mk-mac")), MAC);
+        await sweep();
+        expect(JSON.parse(computer(harness, MAC).mac_delete_after_save_json as string)).toMatchObject({ afterDone: true });
+        expect(saved().menus).toEqual([]);
+      });
+    });
+
+    // A Mac session that ended before it was ready: a failed start only when NoMac ended it, never when DAEX stopped it.
+    it.each<[string, "nomac" | "daex", string | null]>([
+      ["NoMac ends it: a failed start, and its launch ends with the Mac's sentence", "nomac", "unavailable"],
+      ["the person stops it: no failed start, and its launch says what happened", "daex", null],
+    ])("a Mac session that ends before it is ready: %s", async (_label, by, failed) => {
+      Object.assign(session, { state: "starting", ready_at: null });
+      seedMac({ status: "starting", awake_since: null, mac_state: "starting", mac_booted_session: null });
+      harness.insert("cloud_launches", { launch_id: "l-mac", user_id: OWNER, state: "joining", kind: "chat", instance_id: MAC, join_expires_at: clock + HOUR, created_at: clock, updated_at: clock, expires_at: clock + DAY });
+      clock = t0 + MINUTE;
+      if (by === "nomac") {
+        endAt(clock);
+        await tickAt(clock + MINUTE);
+      } else {
+        expect((await fromHome("POST", `/cloud/instances/${MAC}/stop`)).status).toBe(200);
+        expect(session.state).toBe("ended");
+        await tickAt(clock + MINUTE);
+      }
+      expect(computer(harness, MAC)).toMatchObject({ status: "stopped", mac_start_failed: failed });
+      await sweep();
+      const launch = harness.row("select state, error from cloud_launches where launch_id = 'l-mac'");
+      expect(launch.state).toBe("failed");
+      if (failed) expect(launch.error).toBe(CLOUD_MAC_START_FAILED_SENTENCES.unavailable);
+      else expect(launch.error).not.toBe(CLOUD_MAC_START_FAILED_SENTENCES.unavailable);
+      async function sweep() { await failUnjoinedLaunches(harness.env, { provider: createComputerProvider(harness.env), now: clock }); }
+    });
+
     it("a Mac the webhook moves to running is on its price at once: with ads on and a proof in its window, minute one costs 4, not 5", async () => {
       seedMac({ status: "starting", awake_since: null, mac_state: "starting" });
       // A person's message already counted for it (its window open); its row still holds the full rate.
@@ -12351,6 +12775,23 @@ describe("Pricing v3's ad price", () => {
       expect(computer(harness, MAC)).toMatchObject({ status: "running", awake_since: clock });
       expect(priced(MAC)).toEqual({ rate: 400 * 60, adFull: 500 * 60 });
       // Stopped 50 s in, before any tick: one minute, at the price with ads.
+      endAt(clock + 50_000);
+      await tickAt(clock + 55_000);
+      expect(computer(harness, MAC).status).toBe("stopped");
+      expect(usedMilli(harness) - before).toBe(400);
+    });
+
+    it("a person's Start of a Mac counts while it starts: its first minute on costs the price with ads, with no message", async () => {
+      seedMac({ status: "starting", awake_since: null, mac_state: "starting" });
+      // The app's press, before NoMac has it ready: nothing is charged yet, and the row waits at the price with ads.
+      expect(await (await fromHome("POST", "/cloud/sponsored/started", { instanceId: MAC, startId: "press-mac" })).json()).toEqual({ counted: true });
+      expect(priced(MAC)).toEqual({ rate: 400 * 60, adFull: 500 * 60 });
+      const before = usedMilli(harness);
+      // Ready a minute and a half later.
+      clock = t0 + 90_000;
+      expect((await macDelivery("mac.ready", {}, { ready_at: new Date(clock).toISOString() })).status).toBe(200);
+      expect(computer(harness, MAC)).toMatchObject({ status: "running", awake_since: clock });
+      expect(priced(MAC)).toEqual({ rate: 400 * 60, adFull: 500 * 60 });
       endAt(clock + 50_000);
       await tickAt(clock + 55_000);
       expect(computer(harness, MAC).status).toBe("stopped");
@@ -13330,6 +13771,43 @@ describe("a DAEX Cloud Mac's reads", () => {
     harness.exec("update machines set last_seen_at = ? where machine_key = 'mk-mac'", clock);
     await harness.tick();
     expect(computer(harness, MAC)).toMatchObject({ status: "running", awake_since: NOW + MINUTE, mac_state: "running" });
+  });
+
+  // Cross-machine contract: every app shows the drive the server returns, so a number from an earlier
+  // run (another session, or a stopped Mac) must never read as live; an older brain's report keeps nothing.
+  it("a running Mac's drive is live only from this run's own report", async () => {
+    const GIB = 1024 ** 3;
+    harness.exec("update cloud_computers set status = 'running', status_changed_at = ?, mac_state = 'running', mac_state_at = ? where instance_id = ?", NOW, NOW, MAC);
+    const report = (extra: Row = {}) => harness.send(OWNER, "POST", `/cloud/instances/${MAC}/activity`, { busy: true, idleSince: null, sleepsAt: null, runningAgents: 1, reportedAt: clock, ...extra });
+    const reads = async () => {
+      const status = (await (await harness.send(OWNER, "GET", `/cloud/instances/${MAC}/status`)).json()) as { disk: unknown };
+      const instance = (await (await harness.send(OWNER, "GET", `/cloud/instances/${MAC}`)).json()) as { mac?: { drive: { live?: unknown } } };
+      return [status.disk, instance.mac?.drive.live ?? null];
+    };
+
+    // An older brain sends no drive, and a drive with no session it came from keeps nothing.
+    expect((await report()).status).toBe(200);
+    expect((await report({ drive: { usedBytes: 3 * GIB, totalBytes: 20 * GIB } })).status).toBe(200);
+    expect(await reads()).toEqual([null, null]);
+    // The next run: its brain's first report comes before the tick marks it running, and still counts once it runs.
+    clock += MINUTE;
+    harness.exec("update cloud_computers set status = 'starting', mac_state = 'starting', mac_session_id = 'ses_two', mac_booted_session = 'ses_two' where instance_id = ?", MAC);
+    expect((await report({ drive: { usedBytes: 17 * GIB, totalBytes: 20 * GIB, session: "ses_two" } })).status).toBe(200);
+    harness.exec("update cloud_computers set status = 'running', mac_state = 'running' where instance_id = ?", MAC);
+    expect(await reads()).toEqual([
+      { usedBytes: 17 * GIB, limitBytes: 20 * GIB, at: clock },
+      { usedBytes: 17 * GIB, totalBytes: 20 * GIB, at: clock },
+    ]);
+    // A new run of the same Mac, before its brain reports: the last run's number isn't live, nor is
+    // the last run's own report that comes late (newer than any kept, so the activity check takes it).
+    harness.exec("update cloud_computers set mac_session_id = 'ses_next', mac_booted_session = 'ses_next' where instance_id = ?", MAC);
+    expect(await reads()).toEqual([null, null]);
+    clock += MINUTE;
+    expect((await report({ drive: { usedBytes: 18 * GIB, totalBytes: 20 * GIB, session: "ses_two" } })).status).toBe(200);
+    expect(await reads()).toEqual([null, null]);
+    // Stopped: no live number, even from the session it had.
+    harness.exec("update cloud_computers set mac_session_id = 'ses_two', mac_state = 'stopped', status = 'stopped' where instance_id = ?", MAC);
+    expect((await harness.send(OWNER, "GET", `/cloud/instances/${MAC}/status`).then((answer) => answer.json()) as { disk: unknown }).disk).toBeNull();
   });
 
   // Macs are clones of one image, so two of them can send one hardware anchor. A fresh sign-in on a

@@ -274,6 +274,14 @@ open the relevant one only when a task needs it.
 - **Proof & computer-use** (screenshots, video, traces → proof drawer) →
   `daex-proof-artifacts`. **Deeplinks** → `daex-deeplinks`. **Search** →
   `daex-search`. **DAEX Cloud** → `daex-cloud`.
+- **The account's other machines** (another OS, a Mac for an iPhone build,
+  real hardware). Before you plan a platform check as "not verified", external
+  proof or "needs the owner", run `daex machines list --projects --text` and
+  `daex devices --text`. If a suitable one is online, plan to ask the person
+  once (`daex chat ask`, naming it and why) and run the check there yourself
+  with `--machine`; leave for them only what needs their hands (a keypress no
+  DAEX surface can make, a permission or password prompt, a clean-host
+  install). → `daex-cli-control-plane`, `daex-computer-use`.
 
 **Worktree note:** DAEX runs this session inside a lane worktree
 (`.ade/worktrees/<lane>/`). Every edit must target a path under that worktree,

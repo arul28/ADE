@@ -2,6 +2,7 @@ import { PROVIDER_DISPLAY_NAME } from "../../../shared/providers";
 
 const KNOWN_PROVIDER_NAMES: Record<string, string> = {
   anthropic: "Anthropic",
+  antigravity: "Antigravity",
   claude: "Claude",
   codex: "Codex",
   copilot: "Copilot",

@@ -64,6 +64,7 @@ import { openAcpSession, resolveAcpSessionEntry, textPromptBlock, type AcpSessio
 import { createMockAcpAgent, respondWithSession, type MockAcpAgent } from "./mockAcpAgent";
 import { GROK_SESSION_NOTIFICATION_METHOD } from "./acpDialects/grokTelemetry";
 import type { AgentChatEvent } from "../../../../shared/types";
+import { permissionModeToKimiFlags } from "../../../../shared/cliLaunch";
 
 const DEADLINE_MS = 3_000;
 
@@ -429,6 +430,101 @@ describe("session entry policy", () => {
     expect(plan.suppressReplay).toBe(true);
   });
 
+  it("raises every Antigravity ask_question question, in order, past eight", () => {
+    const asked = Array.from({ length: 12 }, (_, index) => ({
+      question: `Question ${index + 1}?`,
+      options: index === 9 ? ["(Recommended) Yes", "No"] : ["A", "B"],
+      is_multi_select: index === 10,
+    }));
+    const questions = acpDialectFor("antigravity").asyncQuestions?.("ask_question", { questions: asked });
+    expect(questions?.map((entry) => entry.question)).toEqual(asked.map((entry) => entry.question));
+    expect(questions?.[9]?.options).toEqual([{ label: "Yes", recommended: true }, { label: "No" }]);
+    expect(questions?.[10]?.multiSelect).toBe(true);
+  });
+
+  // Antigravity's rejoin: `session/resume` of a session agy cannot read is
+  // -32603 "…; retry, or load it with session/load", so `session/load` decides.
+  describe("a stored session session/load cannot give back", () => {
+    type LoadOutcome = "internal_error" | "process_exit" | "internal_error_then_exit";
+    const openRejoin = (
+      load: LoadOutcome,
+      freshNew: "ok" | "fails" = "ok",
+      dialect: AcpDialect = acpDialectFor("antigravity"),
+    ) => {
+      const agents: MockAcpAgent[] = [];
+      const spawn = () => {
+        const agent = createMockAcpAgent();
+        const fresh = agents.length > 0;
+        agent.on(ACP_METHOD.sessionResume, () => ({ error: { code: -32603, message: "Failed to read session; retry, or load it with session/load" } }));
+        agent.on(ACP_METHOD.sessionLoad, () => {
+          if (load !== "process_exit") return { error: { code: -32603, message: "Internal error" } };
+          // The stored session takes the agent down: no answer, the process is gone.
+          agent.exit(1);
+          return new Promise(() => {});
+        });
+        agent.on(ACP_METHOD.sessionNew, fresh && freshNew === "fails"
+          ? () => ({ error: { code: -32000, message: "Authentication required" } })
+          : !fresh && load === "internal_error_then_exit"
+            // agy answered the load, then died before the fallback session/new.
+            ? () => {
+              agent.exit(1);
+              return new Promise(() => {});
+            }
+            : respondWithSession(fresh ? "fresh-session" : "same-process-session"));
+        agents.push(agent);
+        return agent.child;
+      };
+      const harness = makeHarness(dialect);
+      return { agents, opened: harness.open({ existingSessionId: "dead-session", adeHasTranscript: true, spawnOverride: spawn }) };
+    };
+
+    it.each<[LoadOutcome, number, string]>([
+      // A load agy failed inside: the process lives, so the new session opens on it.
+      ["internal_error", 1, "same-process-session"],
+      // A load that killed agy: the new session opens on a fresh process.
+      ["process_exit", 2, "fresh-session"],
+      // A load agy failed inside, and then it died under the fallback: a fresh process.
+      ["internal_error_then_exit", 2, "fresh-session"],
+    ])("opens a new session when the load ends in %s, never retrying the dead id", async (load, processes, sessionId) => {
+      const { agents, opened } = openRejoin(load);
+      const session = await withDeadline("open", opened);
+      expect(session.sessionId).toBe(sessionId);
+      // `mode: "new"` is what tells the chat its earlier turns must be carried over.
+      expect(session.entryPlan.mode).toBe("new");
+      expect(agents).toHaveLength(processes);
+      expect(agents[0]!.methodsReceived()).toEqual([
+        ACP_METHOD.initialize,
+        ACP_METHOD.sessionResume,
+        ACP_METHOD.sessionLoad,
+        ...(load === "process_exit" ? [] : [ACP_METHOD.sessionNew]),
+      ]);
+      if (processes === 2) expect(agents[1]!.methodsReceived()).toEqual([ACP_METHOD.initialize, ACP_METHOD.sessionNew]);
+    });
+
+    it("fails the open when the fresh process's session/new fails, with no further process", async () => {
+      const { agents, opened } = openRejoin("process_exit", "fails");
+      await expect(withDeadline("open", opened)).rejects.toThrow(/Authentication required/);
+      expect(agents).toHaveLength(2);
+      expect(agents[1]!.methodsReceived()).toEqual([ACP_METHOD.initialize, ACP_METHOD.sessionNew]);
+    });
+
+    it.each<[LoadOutcome, RegExp]>([
+      ["internal_error", /Internal error/],
+      ["process_exit", /ACP connection closed/],
+    ])("keeps the stored session of a dialect without the opt-in when the load ends in %s", async (load, message) => {
+      // Devin Cloud and the rest: the stored session may be paid, remote work
+      // that is still good, so the open fails and the id is never dropped.
+      const { agents, opened } = openRejoin(load, "ok", { ...acpDialectFor("antigravity"), loadFailureOpensNewSession: undefined });
+      await expect(withDeadline("open", opened)).rejects.toThrow(message);
+      expect(agents).toHaveLength(1);
+      expect(agents[0]!.methodsReceived()).toEqual([
+        ACP_METHOD.initialize,
+        ACP_METHOD.sessionResume,
+        ACP_METHOD.sessionLoad,
+      ]);
+    });
+  });
+
 
 
 
@@ -551,6 +647,81 @@ describe("stream translation", () => {
         { text: "step two", status: "in_progress", priority: "low" },
       ],
       turnId: "turn-1",
+    });
+  });
+
+  describe("text around tool rows", () => {
+    const say = (text: string, messageId?: string): AcpSessionUpdate =>
+      ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text }, ...(messageId ? { messageId } : {}) });
+    const run = (toolCallId: string): AcpSessionUpdate => ({
+      sessionUpdate: "tool_call",
+      toolCallId,
+      title: "ls",
+      kind: "execute",
+      status: "in_progress",
+      rawInput: { command: "ls" },
+    });
+    const progress = (toolCallId: string, status: "in_progress" | "completed"): AcpSessionUpdate => ({
+      sessionUpdate: "tool_call_update",
+      toolCallId,
+      status,
+      content: [{ type: "content", content: { type: "text", text: "." } }],
+    });
+
+    /** Each text message's whole text, in the order the messages started. */
+    function messages(updates: AcpSessionUpdate[]): string[] {
+      const byId = new Map<string, string>();
+      for (const event of translateAll(updates)) {
+        if (event.type !== "text") continue;
+        byId.set(event.messageId!, `${byId.get(event.messageId!) ?? ""}${event.text}`);
+      }
+      return [...byId.values()];
+    }
+
+    it.each([
+      {
+        label: "progress and completion of a tool already on screen leave the reply one text",
+        updates: [run("bg"), say("First."), progress("bg", "in_progress"), say(" Second"), progress("bg", "completed"), say(" tail.")],
+        expected: ["First. Second tail."],
+      },
+      {
+        label: "a new tool inside an open inline code span keeps the span whole",
+        updates: [say("keyring `0"), run("t1"), say("640` done.")],
+        expected: ["keyring `0640` done."],
+      },
+      {
+        // One newline is not a blank line: the span can still close.
+        label: "a new tool after a newline inside an open inline code span keeps the span whole",
+        updates: [say("Use `first\n"), run("t1"), say("second` done.")],
+        expected: ["Use `first\nsecond` done."],
+      },
+      {
+        label: "a blank line ends an open inline code span, so a new tool splits the reply",
+        updates: [say("Use `first\n\n"), run("t1"), say("Done.")],
+        expected: ["Use `first\n\n", "Done."],
+      },
+      {
+        label: "a new tool inside an open fence keeps the fence whole",
+        updates: [say("```bash\necho hi\n"), run("t1"), say("ls\n```\n")],
+        expected: ["```bash\necho hi\nls\n```\n"],
+      },
+      {
+        label: "a preamble, a new tool, then a reply are two messages",
+        updates: [say("Let me check that."), run("t1"), progress("t1", "completed"), say("Done.")],
+        expected: ["Let me check that.", "Done."],
+      },
+      {
+        label: "a named message resumed after a new tool starts a paragraph",
+        updates: [say("Let me check that.", "m1"), run("t1"), say("Done.", "m1")],
+        expected: ["Let me check that.\n\nDone."],
+      },
+      {
+        label: "a named message inside open code goes on without a break",
+        updates: [say("keyring `0", "m1"), run("t1"), say("640`", "m1")],
+        expected: ["keyring `0640`"],
+      },
+    ])("$label", ({ updates, expected }) => {
+      expect(messages(updates)).toEqual(expected);
     });
   });
 
@@ -1051,6 +1222,19 @@ describe("unified diff", () => {
   it("returns nothing when the text did not change", () => {
     expect(buildUnifiedDiff("f.ts", "same", "same")).toBe("");
   });
+
+  it.each([
+    { path: "src/f.ts", minus: "--- a/src/f.ts", plus: "+++ b/src/f.ts" },
+    { path: "my notes.md", minus: "--- a/my notes.md\t", plus: "+++ b/my notes.md\t" },
+    { path: "tab\there.txt", minus: "--- \"a/tab\\there.txt\"", plus: "+++ \"b/tab\\there.txt\"" },
+    { path: "say \"hi\".txt", minus: "--- \"a/say \\\"hi\\\".txt\"", plus: "+++ \"b/say \\\"hi\\\".txt\"" },
+    { path: "C:\\repo\\f.ts", minus: "--- \"a/C:\\\\repo\\\\f.ts\"", plus: "+++ \"b/C:\\\\repo\\\\f.ts\"" },
+    { path: "bell\u0007\u001b.txt", minus: "--- \"a/bell\\a\\033.txt\"", plus: "+++ \"b/bell\\a\\033.txt\"" },
+    { path: "résumé.md", minus: "--- a/résumé.md", plus: "+++ b/résumé.md" },
+  ])("writes the header path $path as git does", ({ path, minus, plus }) => {
+    const [first, second] = buildUnifiedDiff(path, "a\n", "b\n").split("\n");
+    expect([first, second]).toEqual([minus, plus]);
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1143,6 +1327,23 @@ describe("session config", () => {
     const call = harness.agent.received.find((entry) => entry.method === ACP_METHOD.sessionSetConfigOption);
     expect(call?.params).toMatchObject({ sessionId: "session-1", configId: "thinking", value: "high" });
     expect([...kimiDialect.configOptionIds]).toEqual(["mode", "model", "thinking"]);
+  });
+
+  // Security contract. Kimi 2.8.1's `auto` ("Never Ask") skips its
+  // dangerous-command guard; `yolo` ("Ask When Needed") still asks before one.
+  // No DAEX level may run in a broader Kimi mode than it promises, in the
+  // terminal (flags) or in chat (the ACP word the chat sends for the level).
+  it.each([
+    // DAEX level, its ACP ladder word in chat, Kimi terminal flags, Kimi chat mode
+    ["full-auto", "yolo", ["--auto"], "auto"],
+    ["auto", "auto", ["--yolo"], "yolo"],
+    ["edit", "default", [], "default"],
+    ["plan", "plan", ["--plan"], "plan"],
+    ["default", "default", [], "default"],
+  ] as const)("kimi runs DAEX's %s in its own matching mode", (level, acpWord, flags, chatMode) => {
+    expect(permissionModeToKimiFlags(level)).toEqual(flags);
+    // As the runtime sets it: the dialect's value, else the ladder word.
+    expect(kimiDialect.nativeModeValue?.(acpWord) ?? acpWord).toBe(chatMode);
   });
 
 
@@ -1342,6 +1543,42 @@ describe("permission round trip", () => {
         { optionId: "reject", name: "Reject" },
       ],
     });
+  });
+
+  it("keeps the edges of the command or file a titleless request asks about", async () => {
+    const descriptions: Array<string | null | undefined> = [];
+    const bridge = createAcpPermissionBridge({
+      callbacks: {
+        onPermissionRequested: (pending) => {
+          descriptions.push(pendingPermissionToInputRequest({ pending, source: "ade", providerLabel: "Devin" }).description);
+          pending.cancel();
+        },
+        onPermissionSettled: () => undefined,
+      },
+    });
+    const ask = (toolCall: Record<string, unknown>) => withDeadline("permission", bridge.handleRequest({
+      sessionId: "s",
+      toolCall: { toolCallId: "t", ...toolCall },
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+    }));
+    await ask({ _meta: { "cognition.ai/editableCommand": "\rgit status\r" } });
+    await ask({ rawInput: { command: "\u200Dls -la\u200D" } });
+    await ask({ kind: "read", rawInput: { file_path: "\u202E/repo/a.txt\u202E" } });
+    await ask({ kind: "edit", rawInput: { path: " /repo/b.txt\r\n" } });
+    // A command of only a carriage return or a BOM is still a command.
+    await ask({ rawInput: { command: "\r" } });
+    await ask({ rawInput: { command: "\uFEFF" } });
+    // Only plain spaces, tabs and line feeds are no subject.
+    await ask({ rawInput: { command: " \t\n" } });
+    expect(descriptions).toEqual([
+      "Run `\rgit status\r`",
+      "Run `\u200Dls -la\u200D`",
+      "Read `\u202E/repo/a.txt\u202E`",
+      "Change ` /repo/b.txt\r\n`",
+      "Run `\r`",
+      "Run `\uFEFF`",
+      "Tool call",
+    ]);
   });
 });
 
@@ -2120,5 +2357,108 @@ describe("turn outcome resume", () => {
       code: resumeFailure.code,
       retryable: true,
     });
+  });
+});
+
+// A mid-turn message (Devin's `cognition.ai/midTurnPrompts`) is a second
+// `session/prompt` that joins the running turn. Sent after the agent answered
+// the turn, it would start a turn DAEX is not following; refused later, the
+// caller must hear of it to put the message back on the queue.
+describe("mid-turn messages", () => {
+  const devin = acpDialectFor("devin");
+  const midTurnHarness = () => makeHarness(devin, {
+    agentCapabilities: { _meta: { "cognition.ai/midTurnPrompts": true } },
+  });
+  /** First `session/prompt` held until released; later ones answered by `answerLater`. */
+  const holdFirstPrompt = (agent: MockAcpAgent, answerLater: () => { result: unknown } | { error: { code: number; message: string } }) => {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    let markOut!: () => void;
+    const out = new Promise<void>((resolve) => { markOut = resolve; });
+    let prompts = 0;
+    agent.on(ACP_METHOD.sessionPrompt, async () => {
+      prompts += 1;
+      if (prompts > 1) return answerLater();
+      markOut();
+      await released;
+      return { result: { stopReason: "end_turn" } };
+    });
+    return { out, release, prompts: () => prompts };
+  };
+  const midTurnArgs = (onLateRefusal?: (reason: string) => void) => ({
+    text: "also check the tests",
+    blocks: [textPromptBlock("also check the tests")],
+    hasAttachments: false,
+    ...(onLateRefusal ? { onLateRefusal } : {}),
+  });
+
+  it("joins only while the turn's prompt is out", async () => {
+    const harness = midTurnHarness();
+    const held = holdFirstPrompt(harness.agent, () => ({ result: { stopReason: "end_turn" } }));
+    const session = await withDeadline("open", harness.open());
+    const turn = session.prompt({ turnId: "t1", blocks: [textPromptBlock("go")] });
+    await withDeadline("first prompt", held.out);
+    await expect(session.sendMidTurn(midTurnArgs())).resolves.toEqual({ delivered: true });
+    held.release();
+    await withDeadline("turn", turn);
+    // The turn is answered: nothing more is sent into it.
+    expect(session.midTurnAvailable).toBe(false);
+    await expect(session.sendMidTurn(midTurnArgs())).resolves.toMatchObject({ delivered: false });
+    expect(held.prompts()).toBe(2);
+  });
+
+  it("reports a refusal that arrives after the send, and stops offering it", async () => {
+    const harness = midTurnHarness();
+    const held = holdFirstPrompt(harness.agent, () => ({ error: { code: -32603, message: "A turn is already running" } }));
+    const session = await withDeadline("open", harness.open());
+    const turn = session.prompt({ turnId: "t1", blocks: [textPromptBlock("go")] });
+    await withDeadline("first prompt", held.out);
+    let onLateRefusal!: (reason: string) => void;
+    const refused = new Promise<string>((resolve) => { onLateRefusal = resolve; });
+    await expect(session.sendMidTurn(midTurnArgs(onLateRefusal))).resolves.toEqual({ delivered: true });
+    await expect(withDeadline("late refusal", refused)).resolves.toMatch(/already running/);
+    expect(session.midTurnAvailable).toBe(false);
+    held.release();
+    await withDeadline("turn", turn);
+  });
+
+  // agy 1.5.20 (live, 2026-12-02): the steer takes the turn over. The running
+  // prompt answers `end_turn` at once, with no usage; the work and the reply
+  // stream after that, and the steer's prompt answers when they end, carrying
+  // the whole turn's usage.
+  it("keeps the turn open until a steer that took it over answers", async () => {
+    const harness = midTurnHarness();
+    let steerArrived!: () => void;
+    const arrived = new Promise<void>((resolve) => { steerArrived = resolve; });
+    let finishSteer!: () => void;
+    const steerDone = new Promise<void>((resolve) => { finishSteer = resolve; });
+    let prompts = 0;
+    harness.agent.on(ACP_METHOD.sessionPrompt, async () => {
+      prompts += 1;
+      if (prompts === 1) {
+        await arrived;
+        return { result: { stopReason: "end_turn" } };
+      }
+      steerArrived();
+      await steerDone;
+      return { result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 7, totalTokens: 17 } } };
+    });
+    const session = await withDeadline("open", harness.open());
+    let settled = false;
+    const turn = session.prompt({ turnId: "t1", blocks: [textPromptBlock("go")] }).finally(() => { settled = true; });
+    await withDeadline("first prompt", harness.agent.waitForMethod(ACP_METHOD.sessionPrompt));
+    await expect(session.sendMidTurn(midTurnArgs())).resolves.toEqual({ delivered: true });
+    // The superseded prompt has answered; agy keeps working on the steer.
+    await withDeadline("steer", arrived);
+    harness.agent.emitUpdate("session-1", { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ALPHA BETA" } });
+    await vi.waitFor(() => expect(harness.events.some((event) => event.type === "text")).toBe(true));
+    expect(settled).toBe(false);
+    expect(session.midTurnAvailable).toBe(true);
+    expect(harness.events.find((event) => event.type === "text")).toMatchObject({ turnId: "t1" });
+    finishSteer();
+    const outcome = await withDeadline("turn", turn);
+    expect(outcome).toMatchObject({ stopReason: "end_turn", interrupted: false });
+    expect(outcome.usage).toMatchObject({ outputTokens: 7 });
+    expect(session.midTurnAvailable).toBe(false);
   });
 });

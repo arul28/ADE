@@ -18,6 +18,8 @@ import {
   CLOUD_CAPSULE_UPLOAD_HEADER,
   CLOUD_CHAT_PROOF_MIME,
   CLOUD_CHAT_PROOF_SOURCE_HEADER,
+  CLOUD_COMPUTER_FEATURES,
+  CLOUD_COMPUTER_FEATURES_HEADER,
   CLOUD_INSTANCE_HEADER,
   CLOUD_MODELS_FREE_QUERY,
   CLOUD_PATHS,
@@ -38,6 +40,9 @@ import {
   type AccountLaneIndexRow,
   type AccountModelFavorites,
   type AccountModelFavoritesChange,
+  type AccountSpendReport,
+  type AccountSpendReportResult,
+  type AccountSpendTotals,
   type CloudAccess,
   type CloudComputerActivityReport,
   type CloudComputerStatus,
@@ -123,6 +128,7 @@ import {
   type CloudFreeModelsState,
   type CloudAdProofAnswer,
   type CloudAdSentRequest,
+  type CloudAdStartedRequest,
   type CloudSponsoredAdAnswer,
   type CloudSponsoredAdRequest,
   type CloudSponsoredChoice,
@@ -190,6 +196,8 @@ export function cloudSponsoredRefusalOf(error: unknown): CloudSponsoredRefusal |
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+/** What this DAEX can do, on a cloud computer's queue reads (`CLOUD_COMPUTER_FEATURES`). */
+const COMPUTER_FEATURE_HEADERS: Record<string, string> = { [CLOUD_COMPUTER_FEATURES_HEADER]: CLOUD_COMPUTER_FEATURES.join(",") };
 /** Sleep, wake, resize and update: the server waits on its provider, and a move between hosts takes minutes. */
 const LIFECYCLE_TIMEOUT_MS = 3 * 60_000;
 const BACKUP_TIMEOUT_MS = 15 * 60_000;
@@ -340,6 +348,12 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
      */
     sponsoredSent: (input: CloudAdSentRequest) => request<CloudAdProofAnswer>("POST", CLOUD_PATHS.sponsoredSent, { body: input }),
     /**
+     * Pricing v3: a person pressed Start, Wake or Try again on a cloud
+     * computer, sent before the start. Only from a person's own button in an
+     * app, never from a CLI, an agent or any automatic wake.
+     */
+    sponsoredStarted: (input: CloudAdStartedRequest) => request<CloudAdProofAnswer>("POST", CLOUD_PATHS.sponsoredStarted, { body: input }),
+    /**
      * The account's cloud iPhone, read and stopped through the account
      * server: for a pane whose chat's computer can't answer (asleep, offline),
      * so a live phone that uses credits is never shown without its Stop.
@@ -415,10 +429,13 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     /** The server wakes a sleeping computer first. `computerIdle` is needed to grow the disk of a running one. */
     resize: (instanceId: string, args: { cpu?: number; memory?: number; disk?: number; computerIdle?: boolean; origin?: "mcp" }) =>
       request<{ status: string }>("POST", `${instancePath(instanceId)}/resize`, { body: args, timeoutMs: LIFECYCLE_TIMEOUT_MS }),
-    /** `keepLane.onlyIfSaved`: only while it rests with every lane's work saved (409 otherwise, nothing deleted). */
+    /**
+     * `keepLane.onlyIfSaved`: only while it rests with every lane's work saved (409 otherwise, nothing deleted).
+     * `onlyIfRestedAt`: the same, and only while it still rests from that rest (409 `work_changed` otherwise).
+     */
     deleteComputer: (
       instanceId: string,
-      args: { who?: string | null; reason?: string | null; keepLane?: { branchRef: string | null; onlyIfSaved?: boolean } } = {},
+      args: { who?: string | null; reason?: string | null; keepLane?: { branchRef: string | null; onlyIfSaved?: boolean }; onlyIfRestedAt?: number } = {},
     ) =>
       request<{ deleted: true }>("DELETE", instancePath(instanceId), { body: args }),
     /** Runs a shell command on the computer; the server wakes a sleeping one for it (that uses hours). */
@@ -595,6 +612,15 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     /** Stars added and taken off, applied to the account's list; the list after it. Null from an older server. */
     changeModelFavorites: (change: AccountModelFavoritesChange) =>
       orNullOn404(() => request<AccountModelFavorites>("PUT", CLOUD_PATHS.accountModelFavorites, { body: change })),
+    /** A machine's finished pay-per-use turns for the spend cap; null from an older server. */
+    reportSpendTurns: (report: AccountSpendReport) =>
+      orNullOn404(() => request<AccountSpendReportResult>("POST", CLOUD_PATHS.accountSpend, { body: report })),
+    /** The spend cap's counted dollars since `dayStart` and `weekStart` (epoch ms); null from an older server. */
+    spendTotals: (args: { repoKey?: string | null; dayStart: number; weekStart: number }) => {
+      const query = new URLSearchParams({ day: String(Math.floor(args.dayStart)), week: String(Math.floor(args.weekStart)) });
+      if (args.repoKey) query.set("repo", args.repoKey);
+      return orNullOn404(() => request<AccountSpendTotals>("GET", `${CLOUD_PATHS.accountSpend}?${query.toString()}`));
+    },
 
     /* ---- The message queue for an existing cloud chat ---- */
     /**
@@ -661,12 +687,16 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     },
 
     /* ---- From a cloud computer: the queue, use, copies and capsules ---- */
-    /** This computer's queued messages, oldest first. */
+    /**
+     * This computer's queued messages, oldest first. Each read names what this
+     * DAEX can do (`CLOUD_COMPUTER_FEATURES_HEADER`): the server holds back a
+     * message this computer could not send as the person asked.
+     */
     computerMessages: async (instanceId: string) =>
-      (await request<{ messages: CloudComputerQueuedMessage[] }>("GET", cloudInstanceMessagesPath(instanceId))).messages,
+      (await request<{ messages: CloudComputerQueuedMessage[] }>("GET", cloudInstanceMessagesPath(instanceId), { headers: COMPUTER_FEATURE_HEADERS })).messages,
     /** Takes one message to send it (409 `message_taken` once another claim has it). */
     claimComputerMessage: (instanceId: string, messageId: string, claimId: string) =>
-      request<CloudComputerQueuedMessage>("POST", cloudInstanceMessagesPath(instanceId, messageId, true), { body: { claimId } }),
+      request<CloudComputerQueuedMessage>("POST", cloudInstanceMessagesPath(instanceId, messageId, true), { body: { claimId }, headers: COMPUTER_FEATURE_HEADERS }),
     reportComputerMessage: (instanceId: string, messageId: string, report: CloudChatMessageReport) =>
       request<CloudComputerQueuedMessage>("PUT", cloudInstanceMessagesPath(instanceId, messageId), { body: report }),
     /** A person used the computer while an idle save may hold it; 409 `computer_deleting` when the delete is claimed. */

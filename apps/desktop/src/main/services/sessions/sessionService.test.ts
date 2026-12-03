@@ -3,9 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { TerminalSessionSummary } from "../../../shared/types";
 import type { AdeDb } from "../state/kvDb";
 import { openFreshKvDb } from "../../../test/freshKvDb";
+import type { createPtyService } from "../pty/ptyService";
 import { createSessionService } from "./sessionService";
+import { deleteTerminalSessionWithRuntimeCleanup } from "./deleteTerminalSession";
+import { writeCarriesTypedInput } from "./agentShellCleanup";
 
 function createLogger() {
   return {
@@ -58,7 +62,6 @@ function insertProjectGraph(db: AdeDb) {
 }
 
 const activeDisposers: Array<() => Promise<void>> = [];
-
 afterEach(async () => {
   vi.useRealTimers();
   while (activeDisposers.length > 0) {
@@ -68,8 +71,6 @@ afterEach(async () => {
 });
 
 describe("sessionService resume metadata", () => {
-
-
   it("reads terminal scrollback transparently from a compressed log", async () => {
     const projectRoot = makeProjectRoot("ade-session-service-gzip-");
     const db = await openFreshKvDb(path.join(projectRoot, ".ade", "ade.db"), createLogger() as any);
@@ -342,6 +343,37 @@ describe("sessionService resume metadata", () => {
         spawnKind: "subagent",
       }),
     }));
+
+    // A CLI ADE cannot resume (Devin: no resume metadata) keeps its parent
+    // from create on, and across the resume hint its exit prints.
+    service.create({
+      sessionId: "session-devin-child",
+      laneId: "lane-1",
+      ptyId: null,
+      tracked: true,
+      title: "Devin CLI child",
+      startedAt: "2026-07-18T04:11:00.000Z",
+      transcriptPath: "/tmp/session-devin-child.log",
+      toolType: "devin",
+      resumeMetadata: {
+        provider: "devin",
+        targetKind: "session",
+        targetId: null,
+        launch: {},
+        orchestrationParentSessionId: "parent-session-1",
+        launchedBySessionId: "parent-session-1",
+        spawnKind: "subagent",
+      },
+    });
+    const devinLineage = {
+      chatSessionId: null,
+      orchestrationParentSessionId: "parent-session-1",
+      launchedBySessionId: "parent-session-1",
+      spawnKind: "subagent",
+    };
+    expect(service.get("session-devin-child")).toEqual(expect.objectContaining({ ...devinLineage, resumeMetadata: null }));
+    service.setResumeCommand("session-devin-child", "devin --resume 3f2a9c");
+    expect(service.get("session-devin-child")).toEqual(expect.objectContaining(devinLineage));
   });
 
   it("preserves Codex approval and sandbox settings when rebuilding the resume command", async () => {
@@ -2850,5 +2882,350 @@ describe("sessionService archived lane backfill", () => {
     } finally {
       await db.close();
     }
+  });
+});
+
+/**
+ * `agentShellCleanup` deletes a dead shell App Control started, and only then.
+ * The rules are the whole contract: a replaced shell goes at once, a clean exit
+ * or an ADE stop waits out the grace period, a crash waits for the chat to
+ * settle, anything the person typed into is theirs and is never deleted, and a
+ * running shell is never touched. Exercised through the real service over a
+ * real temp database, so the sweep's join and the ledger trim are real too.
+ */
+
+const NOW = "2026-03-17T00:00:00.000Z";
+const NOW_MS = Date.parse(NOW);
+const MINUTE = 60_000;
+const GRACE = 10 * MINUTE;
+
+type Db = AdeDb;
+
+function insertAgentShellProjectGraph(db: Db): void {
+  db.run(
+    `insert into projects(id, root_path, display_name, default_base_ref, created_at, last_opened_at)
+     values (?, ?, ?, ?, ?, ?)`,
+    ["project-1", "/repo/ade", "ADE", "main", NOW, NOW],
+  );
+  db.run(
+    `insert into lanes(id, project_id, name, lane_type, base_ref, branch_ref, worktree_path, status, created_at)
+     values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ["lane-1", "project-1", "Lane 1", "worktree", "main", "feature/lane-1", "/repo/ade/.ade/worktrees/lane-1", "active", NOW],
+  );
+}
+
+function insertSession(db: Db, overrides: Partial<{
+  id: string;
+  status: string;
+  toolType: string;
+  exitCode: number | null;
+  endedAt: string | null;
+  chatSessionId: string | null;
+  settledAt: string | null;
+  archivedAt: string | null;
+}> = {}): string {
+  const id = overrides.id ?? "shell-1";
+  db.run(
+    `insert into terminal_sessions(
+       id, lane_id, title, started_at, ended_at, exit_code, transcript_path, status,
+       tool_type, chat_session_id, settled_at, archived_at
+     ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id,
+      "lane-1",
+      id,
+      NOW,
+      overrides.endedAt === undefined ? NOW : overrides.endedAt,
+      overrides.exitCode === undefined ? 0 : overrides.exitCode,
+      `/tmp/${id}.log`,
+      overrides.status ?? "completed",
+      overrides.toolType ?? "shell",
+      overrides.chatSessionId ?? null,
+      overrides.settledAt ?? null,
+      overrides.archivedAt ?? null,
+    ],
+  );
+  return id;
+}
+
+async function createHarness(): Promise<{ db: Db; agentShells: ReturnType<typeof createSessionService>["agentShells"] }> {
+  const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ade-agent-shell-cleanup-"));
+  const db = await openFreshKvDb(path.join(projectRoot, ".ade", "ade.db"), createLogger() as never);
+  activeDisposers.push(async () => db.close());
+  insertAgentShellProjectGraph(db);
+  const service = createSessionService({ db });
+  return { db, agentShells: service.agentShells };
+}
+
+function rowExists(db: Db, id: string): boolean {
+  return Boolean(db.get<{ present: number }>("select 1 as present from terminal_sessions where id = ?", [id]));
+}
+
+function ledgerCount(db: Db, id: string): number {
+  return Number(db.get<{ count: number }>("select count(*) as count from agent_shell_cleanup where session_id = ?", [id])?.count ?? 0);
+}
+
+/** An agent-launched shell under a chat, tracked in the ledger. */
+function seedAgentShell(
+  db: Db,
+  agentShells: ReturnType<typeof createSessionService>["agentShells"],
+  overrides: Parameters<typeof insertSession>[1] = {},
+): string {
+  const id = insertSession(db, overrides);
+  agentShells.markAgentLaunched(id);
+  return id;
+}
+
+describe("writeCarriesTypedInput", () => {
+  it("separates what a person typed from what a terminal emits on its own", () => {
+    expect(writeCarriesTypedInput("git status\n")).toBe(true);
+    // Focus in / cursor position / device attributes are the emulator talking,
+    // not a person: they must never count as the user claiming a shell.
+    expect(writeCarriesTypedInput("\x1b[I")).toBe(false);
+    expect(writeCarriesTypedInput("\x1b[?1;2c")).toBe(false);
+    expect(writeCarriesTypedInput("")).toBe(false);
+  });
+});
+
+describe("agent shell cleanup sweep", () => {
+  it("deletes a relaunched shell at once, even after an unclean exit", async () => {
+    const { db, agentShells } = await createHarness();
+    const id = seedAgentShell(db, agentShells, { id: "relaunched", chatSessionId: "chat-1", status: "failed", exitCode: 1 });
+    insertSession(db, { id: "chat-1", toolType: "codex-chat" });
+    db.run("update agent_shell_cleanup set retired_reason = 'relaunch' where session_id = ?", [id]);
+
+    expect(agentShells.sweep(NOW_MS)).toEqual([id]);
+    expect(rowExists(db, id)).toBe(false);
+  });
+
+  it("deletes a clean exit only after the grace period", async () => {
+    const { db, agentShells } = await createHarness();
+    const id = seedAgentShell(db, agentShells, { id: "clean", chatSessionId: "chat-1", status: "completed", exitCode: 0 });
+    insertSession(db, { id: "chat-1", toolType: "codex-chat" });
+
+    expect(agentShells.sweep(NOW_MS + MINUTE)).toEqual([]);
+    expect(rowExists(db, id)).toBe(true);
+    expect(agentShells.sweep(NOW_MS + GRACE)).toEqual([id]);
+    expect(rowExists(db, id)).toBe(false);
+  });
+
+  it("deletes a crashed shell whose chat was deleted, instead of waiting for it forever", async () => {
+    // Deleting a chat does NOT clear the shell's `chat_session_id` (the column
+    // has no foreign key), so the shell keeps an id whose row is gone. The
+    // unclean end is the case `parentQuiet` decides: before this rule that
+    // shell could never be swept, because the parent it was waiting to settle
+    // no longer existed.
+    const { db, agentShells } = await createHarness();
+    const id = seedAgentShell(db, agentShells, { id: "orphan-crashed", chatSessionId: "deleted-chat", status: "failed", exitCode: 1 });
+
+    expect(agentShells.sweep(NOW_MS + MINUTE)).toEqual([id]);
+    expect(rowExists(db, id)).toBe(false);
+  });
+
+  it("never deletes a shell somebody typed into, chat or no chat", async () => {
+    const { db, agentShells } = await createHarness();
+    const id = seedAgentShell(db, agentShells, { id: "orphan-typed", chatSessionId: "deleted-chat", status: "failed", exitCode: 1 });
+    agentShells.markUserInput(id);
+
+    expect(agentShells.sweep(NOW_MS + GRACE * 4)).toEqual([]);
+    expect(rowExists(db, id)).toBe(true);
+  });
+
+  it("treats an ADE stop as a clean end, waiting out the same grace period", async () => {
+    const { db, agentShells } = await createHarness();
+    const id = seedAgentShell(db, agentShells, { id: "stopped", chatSessionId: "chat-1", status: "failed", exitCode: 1 });
+    insertSession(db, { id: "chat-1", toolType: "codex-chat" });
+    db.run("update agent_shell_cleanup set retired_reason = 'stop' where session_id = ?", [id]);
+
+    expect(agentShells.sweep(NOW_MS + MINUTE)).toEqual([]);
+    expect(agentShells.sweep(NOW_MS + GRACE)).toEqual([id]);
+    expect(rowExists(db, id)).toBe(false);
+  });
+
+  it("holds a crashed shell until its chat settles, and keeps a chatless crash", async () => {
+    const { db, agentShells } = await createHarness();
+    const id = seedAgentShell(db, agentShells, { id: "crashed", chatSessionId: "chat-1", status: "failed", exitCode: 1 });
+    const chatless = seedAgentShell(db, agentShells, { id: "chatless-crashed", status: "failed", exitCode: 1 });
+    insertSession(db, { id: "chat-1", toolType: "codex-chat" });
+
+    expect(agentShells.sweep(NOW_MS + 10 * MINUTE)).toEqual([]);
+    db.run("update terminal_sessions set settled_at = ? where id = 'chat-1'", [NOW]);
+    expect(agentShells.sweep(NOW_MS + 10 * MINUTE)).toEqual([id]);
+    // A chatless failure has no chat to settle: it stays in view until a
+    // relaunch reuses the shell rather than being deleted out from under it.
+    expect(rowExists(db, chatless)).toBe(true);
+    expect(agentShells.sweep(NOW_MS + GRACE * 4)).toEqual([]);
+    expect(rowExists(db, chatless)).toBe(true);
+  });
+
+  it("keeps a dead shell a relaunch holds, then deletes it once released", async () => {
+    const { db, agentShells } = await createHarness();
+    const id = seedAgentShell(db, agentShells, { id: "held", chatSessionId: "chat-1", status: "completed", exitCode: 0 });
+    insertSession(db, { id: "chat-1", toolType: "codex-chat" });
+
+    const release = agentShells.hold(id);
+    // Due on its own, but a relaunch is between claiming the shell and running
+    // its new process in it: deleting the row there would strand the launch.
+    expect(agentShells.sweep(NOW_MS + GRACE)).toEqual([]);
+    expect(rowExists(db, id)).toBe(true);
+    release();
+    expect(agentShells.sweep(NOW_MS + GRACE)).toEqual([id]);
+    expect(rowExists(db, id)).toBe(false);
+  });
+
+  it("never deletes a shell the person typed into, and drops its ledger row", async () => {
+    const { db, agentShells } = await createHarness();
+    const id = seedAgentShell(db, agentShells, { id: "typed", chatSessionId: "chat-1", status: "completed", exitCode: 0 });
+    insertSession(db, { id: "chat-1", toolType: "codex-chat" });
+    db.run("update agent_shell_cleanup set retired_reason = 'relaunch' where session_id = ?", [id]);
+    agentShells.markUserInput(id);
+
+    expect(agentShells.sweep(NOW_MS + GRACE)).toEqual([]);
+    expect(rowExists(db, id)).toBe(true);
+    // The ledger only needs rows that may still be deleted; a claimed shell is done.
+    expect(ledgerCount(db, id)).toBe(0);
+  });
+
+  it("leaves running and detached shells alone", async () => {
+    const { db, agentShells } = await createHarness();
+    const running = seedAgentShell(db, agentShells, { id: "running", chatSessionId: "chat-1", status: "running", endedAt: null });
+    const detached = seedAgentShell(db, agentShells, { id: "detached", chatSessionId: "chat-1", status: "detached", endedAt: null });
+    insertSession(db, { id: "chat-1", toolType: "codex-chat" });
+    db.run("update agent_shell_cleanup set retired_reason = 'relaunch' where session_id in ('running','detached')");
+
+    expect(agentShells.sweep(NOW_MS + GRACE)).toEqual([]);
+    expect(rowExists(db, running)).toBe(true);
+    expect(rowExists(db, detached)).toBe(true);
+    expect(ledgerCount(db, running)).toBe(1);
+  });
+
+  it("trims the ledger once the shell it tracked is deleted", async () => {
+    const { db, agentShells } = await createHarness();
+    const id = seedAgentShell(db, agentShells, { id: "gone", chatSessionId: "chat-1", status: "completed", exitCode: 0 });
+    insertSession(db, { id: "chat-1", toolType: "codex-chat" });
+
+    expect(agentShells.sweep(NOW_MS + GRACE)).toEqual([id]);
+    expect(rowExists(db, id)).toBe(false);
+    expect(ledgerCount(db, id)).toBe(0);
+  });
+});
+
+describe("relaunch eligibility", () => {
+  it.each([
+    ["the same chat", {}, { laneId: "lane-1", chatSessionId: "chat-1" }, true],
+    ["both chatless", { chatSessionId: null }, { laneId: "lane-1", chatSessionId: null }, true],
+    ["typed into", { typed: true }, { laneId: "lane-1", chatSessionId: "chat-1" }, false],
+    ["archived", { archivedAt: NOW }, { laneId: "lane-1", chatSessionId: "chat-1" }, false],
+    ["another chat's", {}, { laneId: "lane-1", chatSessionId: "chat-2" }, false],
+    ["a chatless shell for a chat's launch", { chatSessionId: null }, { laneId: "lane-1", chatSessionId: "chat-1" }, false],
+    ["in another lane", {}, { laneId: "lane-2", chatSessionId: "chat-1" }, false],
+    ["still running", { status: "running", endedAt: null }, { laneId: "lane-1", chatSessionId: "chat-1" }, false],
+  ])("answers a relaunch for a shell that is %s", async (
+    _label: string,
+    overrides: NonNullable<Parameters<typeof insertSession>[1]> & { typed?: boolean },
+    scope: { laneId: string; chatSessionId: string | null },
+    expected: boolean,
+  ) => {
+    const { db, agentShells } = await createHarness();
+    const { typed, ...sessionOverrides } = overrides;
+    const id = seedAgentShell(db, agentShells, {
+      id: "candidate",
+      chatSessionId: "chat-1",
+      status: "completed",
+      exitCode: 0,
+      ...sessionOverrides,
+    });
+    insertSession(db, { id: "chat-1", toolType: "codex-chat" });
+    if (typed) agentShells.markUserInput(id);
+
+    expect(agentShells.canRelaunchIn(id, scope)).toBe(expected);
+  });
+});
+
+function makeSession(overrides: Partial<TerminalSessionSummary> = {}): TerminalSessionSummary {
+  return {
+    id: "session-1",
+    laneId: "lane-1",
+    laneName: "Primary",
+    ptyId: null,
+    tracked: true,
+    pinned: false,
+    goal: null,
+    toolType: "shell",
+    title: "Shell",
+    status: "completed",
+    startedAt: "2026-08-01T00:00:00.000Z",
+    endedAt: "2026-08-01T00:01:00.000Z",
+    exitCode: 0,
+    transcriptPath: "/tmp/transcript",
+    headShaStart: null,
+    headShaEnd: null,
+    lastOutputPreview: null,
+    summary: null,
+    runtimeState: "exited",
+    resumeCommand: null,
+    ...overrides,
+  };
+}
+
+function makeServices(session: TerminalSessionSummary | null) {
+  const deleteSession = vi.fn().mockReturnValue(true);
+  const sessionService = {
+    get: vi.fn().mockReturnValue(session),
+    deleteSession,
+  } as unknown as ReturnType<typeof createSessionService>;
+  const ptyService = {
+    enrichSessions: vi.fn((sessions: TerminalSessionSummary[]) => sessions),
+    isSessionOwnedByLivePeerRuntime: vi.fn().mockReturnValue(false),
+    dispose: vi.fn(),
+  } as unknown as ReturnType<typeof createPtyService>;
+  return { deleteSession, ptyService, sessionService };
+}
+
+describe("deleteTerminalSessionWithRuntimeCleanup", () => {
+  it("deletes a session this runtime owns", () => {
+    const { deleteSession, ptyService, sessionService } = makeServices(makeSession());
+
+    expect(deleteTerminalSessionWithRuntimeCleanup({
+      sessionId: "session-1",
+      sessionService,
+      ptyService,
+    })).toBe(true);
+    expect(deleteSession).toHaveBeenCalledWith("session-1");
+  });
+
+  it("treats a session this runtime does not have as already deleted", () => {
+    // Delete is idempotent: the goal state is "not here", and it already holds.
+    // Throwing surfaced a red "Delete failed" banner over a list that was
+    // correct — the renderer routinely asks a runtime to delete a row that
+    // never persisted there, or that another window already removed.
+    const { deleteSession, ptyService, sessionService } = makeServices(null);
+
+    expect(deleteTerminalSessionWithRuntimeCleanup({
+      sessionId: "missing-session",
+      sessionService,
+      ptyService,
+    })).toBe(false);
+    expect(deleteSession).not.toHaveBeenCalled();
+  });
+
+  it("still rejects an empty session id", () => {
+    const { ptyService, sessionService } = makeServices(makeSession());
+
+    expect(() => deleteTerminalSessionWithRuntimeCleanup({
+      sessionId: "   ",
+      sessionService,
+      ptyService,
+    })).toThrow("Session id is required.");
+  });
+
+  it("still refuses a chat session", () => {
+    const { ptyService, sessionService } = makeServices(makeSession({ toolType: "codex-chat" }));
+
+    expect(() => deleteTerminalSessionWithRuntimeCleanup({
+      sessionId: "session-1",
+      sessionService,
+      ptyService,
+    })).toThrow("Use the chat delete flow instead.");
   });
 });

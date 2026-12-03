@@ -509,6 +509,8 @@ final class CloudPaneStore: ObservableObject {
 
   func wake(_ machine: CloudPhoneMachine) async {
     stoppedByYou.remove(machine.instanceId)
+    // The person's own Wake or Start (the computer's screen): Pricing v3 counts it as use.
+    await cloudNotePersonStart(instanceId: machine.instanceId)
     if writesThroughComputer { return await run("wake", on: machine) }
     await act(on: machine) { client in
       try await client.start(instanceId: machine.instanceId)

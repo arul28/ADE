@@ -88,13 +88,14 @@ enum WorkChatLaunchTone {
     }
   }
 
-  /// A launch phase as a stage status, for the header tile.
+  /// A launch phase as a stage status, for the header tile. It stays working
+  /// until the start is done: a ready lane under "Starting chat…" is not a check.
   static func phaseStatus(_ launch: ChatLaunchSnapshot) -> ChatLaunchStageStatus {
     switch launch.phase {
     case .failed: return .failed
     case .cancelled: return .skipped
     case .completed: return chatLaunchCompletedWithWarnings(launch) ? .warning : .done
-    case .running, .awaitingClient: return chatLaunchLaneIsReady(launch) ? .done : .running
+    case .running, .awaitingClient: return .running
     }
   }
 
@@ -325,35 +326,51 @@ struct WorkChatLaunchStageLine: View {
   var isExpandable = false
   var isExpanded = false
 
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+  /// At a large text size the detail (a machine name) goes under the step name
+  /// and wraps, instead of being cut to "Ar…dio" beside it.
+  private var detailWraps: Bool { dynamicTypeSize >= .xxLarge }
+
+  private func detailText(_ detail: String, lines: Int) -> some View {
+    Text(detail)
+      .font(.caption2)
+      .foregroundStyle(ADEColor.textMuted)
+      .lineLimit(lines)
+      .truncationMode(.middle)
+  }
+
   var body: some View {
     HStack(spacing: compact ? 8 : 10) {
       WorkChatLaunchStageTile(symbol: symbol, status: status, size: compact ? 18 : 22)
-      HStack(alignment: .firstTextBaseline, spacing: 6) {
-        Text(label)
-          .font(compact ? .caption : .footnote)
-          .fontWeight(status == .running ? .medium : .regular)
-          .foregroundStyle(labelColor)
-          .lineLimit(1)
-          .layoutPriority(1)
-        if let detail, !detail.isEmpty {
-          Text(detail)
-            .font(.caption2)
-            .foregroundStyle(ADEColor.textMuted)
-            .lineLimit(1)
-            .truncationMode(.middle)
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+          Text(label)
+            .font(compact ? .caption : .footnote)
+            .fontWeight(status == .running ? .medium : .regular)
+            .foregroundStyle(labelColor)
+            .lineLimit(detailWraps ? 2 : 1)
+            .layoutPriority(1)
+          if let detail, !detail.isEmpty, !detailWraps {
+            detailText(detail, lines: 1)
+          }
+          if let percent {
+            Text("\(chatLaunchFormatNumber(percent))%")
+              .font(.caption2.monospacedDigit().weight(.medium))
+              .foregroundStyle(WorkChatLaunchTone.running)
+              .contentTransition(.numericText())
+              .fixedSize()
+          }
+          if isExpandable {
+            Image(systemName: "chevron.right")
+              .font(.system(size: 8, weight: .bold))
+              .foregroundStyle(ADEColor.textMuted)
+              .rotationEffect(.degrees(isExpanded ? 90 : 0))
+          }
         }
-        if let percent {
-          Text("\(chatLaunchFormatNumber(percent))%")
-            .font(.caption2.monospacedDigit().weight(.medium))
-            .foregroundStyle(WorkChatLaunchTone.running)
-            .contentTransition(.numericText())
-            .fixedSize()
-        }
-        if isExpandable {
-          Image(systemName: "chevron.right")
-            .font(.system(size: 8, weight: .bold))
-            .foregroundStyle(ADEColor.textMuted)
-            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+        if let detail, !detail.isEmpty, detailWraps {
+          detailText(detail, lines: 2)
+            .fixedSize(horizontal: false, vertical: true)
         }
       }
       Spacer(minLength: 6)
@@ -514,6 +531,8 @@ struct WorkChatLaunchQueuedMessageView: View {
   var maxBubbleWidth: CGFloat = 320
   /// The host sends a failed message again; ADE Cloud does not.
   var retries = true
+  /// `sending` while the phone's send has no answer yet; `queued` after.
+  var deliveryState = "queued"
 
   var body: some View {
     VStack(alignment: .trailing, spacing: 4) {
@@ -525,17 +544,52 @@ struct WorkChatLaunchQueuedMessageView: View {
           timestamp: message.createdAt,
           turnId: nil,
           itemId: nil,
-          deliveryState: "queued",
+          deliveryState: deliveryState,
           attachments: message.attachments
         ),
         maxUserBubbleWidth: maxBubbleWidth,
         onOpenFullOutput: {}
       )
+      WorkChatLaunchIssueChips(issues: message.contextAttachments)
       if let error = message.deliveryError {
         WorkChatLaunchDeliveryFailureNote(error: error, retries: retries)
       }
     }
     .frame(maxWidth: .infinity, alignment: .trailing)
+  }
+}
+
+/// The issues (Linear, GitHub, Jira) attached to a launch's message, under
+/// its bubble while the lane is set up: identifier and title, one per line.
+struct WorkChatLaunchIssueChips: View {
+  let issues: [ChatLaunchIssueContext]
+
+  var body: some View {
+    if !issues.isEmpty {
+      VStack(alignment: .trailing, spacing: 4) {
+        ForEach(issues) { issue in
+          HStack(spacing: 5) {
+            Image(systemName: issue.symbolName)
+              .font(.system(size: 9, weight: .semibold))
+            Text(issue.identifier)
+              .font(.caption2.monospaced().weight(.semibold))
+            if !issue.title.isEmpty {
+              Text(issue.title)
+                .font(.caption2)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            }
+          }
+          .foregroundStyle(ADEColor.textSecondary)
+          .padding(.horizontal, 8)
+          .padding(.vertical, 4)
+          .background(Capsule().fill(ADEColor.textSecondary.opacity(0.1)))
+          .frame(maxWidth: 320, alignment: .trailing)
+          .accessibilityElement(children: .combine)
+          .accessibilityLabel("\(issue.providerLabel) issue \(issue.identifier) \(issue.title)")
+        }
+      }
+    }
   }
 }
 
@@ -690,6 +744,8 @@ struct WorkChatLaunchQueueComposer: View {
     .padding(.horizontal, 12)
     .padding(.top, 6)
     .padding(.bottom, 8)
+    // The hint stops where the prompt box does, not at twice its size.
+    .dynamicTypeSize(...workComposerMaxDynamicType)
     .workLaunchComposerScrollEdge()
   }
 }

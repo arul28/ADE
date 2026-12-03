@@ -400,7 +400,7 @@ describe("built-in browser agent access", () => {
 
 type AuthenticationListener = (...args: unknown[]) => void;
 
-function createAuthenticationHarness() {
+function createAuthenticationHarness(options: { shownLocally?: () => boolean } = {}) {
   const listeners = new Map<string, AuthenticationListener>();
   const webContents = {
     on: vi.fn((event: string, listener: AuthenticationListener) => {
@@ -414,9 +414,10 @@ function createAuthenticationHarness() {
   const recordAuthenticatedOrigin = vi.fn();
   const promptHttpAuth = vi.fn();
   const promptClientCertificate = vi.fn();
-  configureBuiltInBrowserAuthentication({
+  const controller = configureBuiltInBrowserAuthentication({
     webContents: webContents as never,
     resolveParentWindow: () => null,
+    isShownLocally: options.shownLocally ?? (() => true),
     getAgentIdentity: () => ({ laneId: "lane-1", chatSessionId: "chat-1" }),
     recordAuthenticatedOrigin,
     getLogger: () => logger as never,
@@ -424,6 +425,7 @@ function createAuthenticationHarness() {
     promptClientCertificate,
   });
   return {
+    controller,
     listeners,
     logger,
     recordAuthenticatedOrigin,
@@ -523,6 +525,115 @@ describe("built-in browser HTTP and client-certificate authentication", () => {
 
     expect(callback).toHaveBeenCalledWith("proxy-user", "proxy-pass");
     expect(harness.recordAuthenticatedOrigin).not.toHaveBeenCalled();
+  });
+
+  it("settles a challenge once: a remote answer closes the desktop's window, and a stale id is refused", async () => {
+    const harness = createAuthenticationHarness();
+    let promptSignal: AbortSignal | null = null;
+    let resolvePrompt: (value: { username: string; password: string } | null) => void = () => {};
+    harness.promptHttpAuth.mockImplementation(({ signal }: { signal: AbortSignal }) => {
+      promptSignal = signal;
+      return new Promise((resolve) => { resolvePrompt = resolve; });
+    });
+    const seen: Array<string | null> = [];
+    harness.controller.subscribe((challenge) => seen.push(challenge?.id ?? null));
+    const callback = vi.fn();
+
+    harness.listeners.get("login")?.({ preventDefault: vi.fn() }, authDetails(), authInfo(), callback);
+    const pending = harness.controller.pending();
+    expect(pending).toMatchObject({
+      url: "https://example.com/private",
+      origin: "https://example.com",
+      host: "example.com",
+      port: 443,
+      realm: "Private",
+      scheme: "basic",
+      isProxy: false,
+    });
+    expect(harness.promptHttpAuth).toHaveBeenCalledOnce();
+
+    expect(harness.controller.answer("stale-id", { username: "mallory", password: "x" })).toEqual({ ok: false, reason: "stale" });
+    expect(callback).not.toHaveBeenCalled();
+
+    expect(harness.controller.answer(pending!.id, { username: "alice", password: "top-secret" })).toEqual({ ok: true });
+    expect(callback).toHaveBeenCalledWith("alice", "top-secret");
+    expect(promptSignal!.aborted).toBe(true);
+    expect(harness.controller.pending()).toBeNull();
+    expect(seen).toEqual([pending!.id, null]);
+
+    // The desktop's window answering late changes nothing.
+    resolvePrompt({ username: "late", password: "late" });
+    await flushPromises();
+    expect(callback).toHaveBeenCalledOnce();
+    expect(harness.controller.answer(pending!.id, null)).toEqual({ ok: false, reason: "stale" });
+    expect(JSON.stringify(harness.logger.info.mock.calls)).not.toContain("top-secret");
+  });
+
+  it("keeps a hidden tab's challenge for a viewer and opens the desktop's window once the tab is shown", async () => {
+    let shown = false;
+    const harness = createAuthenticationHarness({ shownLocally: () => shown });
+    harness.promptHttpAuth.mockResolvedValue(null);
+    const callback = vi.fn();
+
+    harness.listeners.get("login")?.({ preventDefault: vi.fn() }, authDetails(), authInfo(), callback);
+    await flushPromises();
+    expect(harness.promptHttpAuth).not.toHaveBeenCalled();
+    expect(callback).not.toHaveBeenCalled();
+    expect(harness.controller.pending()).not.toBeNull();
+
+    shown = true;
+    harness.controller.promptLocally();
+    await flushPromises();
+    // The person cancelled on the desktop: Chromium is told, and viewers see it gone.
+    expect(harness.promptHttpAuth).toHaveBeenCalledOnce();
+    expect(callback).toHaveBeenCalledWith();
+    expect(harness.controller.pending()).toBeNull();
+  });
+
+  it.each([
+    { name: "a new page cancels it", details: { isMainFrame: true, isSameDocument: false }, cancelled: true },
+    { name: "a same-page move keeps it", details: { isMainFrame: true, isSameDocument: true }, cancelled: false },
+    { name: "a subframe navigation keeps it", details: { isMainFrame: false, isSameDocument: false }, cancelled: false },
+  ])("navigation and a pending challenge: $name", ({ details, cancelled }) => {
+    const harness = createAuthenticationHarness({ shownLocally: () => false });
+    const callback = vi.fn();
+    harness.listeners.get("login")?.({ preventDefault: vi.fn() }, authDetails(), authInfo(), callback);
+
+    harness.listeners.get("did-start-navigation")?.(details);
+
+    expect(harness.controller.pending() === null).toBe(cancelled);
+    if (cancelled) expect(callback).toHaveBeenCalledWith();
+    else expect(callback).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: "control characters and runs of whitespace become one space", realm: "Staff\u0000\n\t  only\u007f ", expected: "Staff only" },
+    { name: "a long realm is cut to 120 characters", realm: "x".repeat(500), expected: `${"x".repeat(119)}…` },
+    { name: "a realm of only whitespace is none", realm: " \n\t ", expected: null },
+  ])("shows a server's realm as one short line: $name", ({ realm, expected }) => {
+    const harness = createAuthenticationHarness({ shownLocally: () => false });
+    harness.listeners.get("login")?.({ preventDefault: vi.fn() }, authDetails(), { ...authInfo(), realm }, vi.fn());
+
+    expect(harness.controller.pending()?.realm).toBe(expected);
+  });
+
+  it("answers every request for one protected area with one answer, and queues another area behind it", () => {
+    const harness = createAuthenticationHarness({ shownLocally: () => false });
+    const page = vi.fn();
+    const image = vi.fn();
+    const proxy = vi.fn();
+    harness.listeners.get("login")?.({ preventDefault: vi.fn() }, authDetails(), authInfo(), page);
+    harness.listeners.get("login")?.({ preventDefault: vi.fn() }, authDetails(), authInfo(), image);
+    harness.listeners.get("login")?.({ preventDefault: vi.fn() }, authDetails(), { ...authInfo(), isProxy: true, host: "proxy.test", port: 8080 }, proxy);
+    const first = harness.controller.pending()!;
+
+    harness.controller.answer(first.id, { username: "alice", password: "pw" });
+
+    expect(page).toHaveBeenCalledWith("alice", "pw");
+    expect(image).toHaveBeenCalledWith("alice", "pw");
+    expect(proxy).not.toHaveBeenCalled();
+    expect(harness.controller.pending()).toMatchObject({ isProxy: true, host: "proxy.test" });
+    expect(harness.controller.pending()!.id).not.toBe(first.id);
   });
 
   it("uses only a certificate from Electron's offered list", async () => {

@@ -2133,6 +2133,8 @@ export type MacDesktopServiceApi = {
   getStreamStatus(args: { laneId: string }): Promise<MacDesktopStreamStatus>;
 
   requestInputLease(args: MacDesktopLeaseRequestArgs): Promise<MacDesktopLeaseRequestResult>;
+  /** The chats an agent input lease is granted to now (lapsed ones left out). Not an action. */
+  agentLeaseHolders(): string[];
   takeControl(args: MacDesktopTakeoverArgs): Promise<MacDesktopLeaseState>;
   returnControl(args: { laneId: string; controllerId: string }): Promise<MacDesktopLeaseState | null>;
   /** Heartbeat. A lease with no renewal inside its TTL lapses on its own. */

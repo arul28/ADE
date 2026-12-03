@@ -227,7 +227,9 @@ export async function watchAntigravityTurnOutcome(
   { sessionId }: { sessionId: string },
   cliDir?: string,
 ): Promise<AcpTurnOutcomeCheck> {
-  const typedOnly: AcpTurnOutcomeCheck = async (response) => antigravityTurnFailure(response?.stopReason, undefined);
+  const typedOnly: AcpTurnOutcomeCheck = async (response) => {
+    return antigravityTurnFailure(response?.stopReason, undefined);
+  };
   const file = antigravityConversationDb(sessionId, cliDir);
   if (!file) return typedOnly;
   // A session the CLI has not written yet starts at -1: every step is new.

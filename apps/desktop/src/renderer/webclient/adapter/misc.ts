@@ -710,7 +710,7 @@ export function createMiscNamespaces(infra: AdapterInfra): MiscNamespaces {
     // The brain this client is connected to owns the chat, so a provider's
     // pinned tool status and its Download/Retry go there. Offline there is
     // nothing to report, so the card shows no download line.
-    pinnedToolStatus: async (args: { provider: string }, pin?: RuntimePinArg) => {
+    pinnedToolStatus: async (args: { provider: string; open?: boolean }, pin?: RuntimePinArg) => {
       assertWebRuntimePinRoutable("ai.pinnedToolStatus", pin, infra);
       return await call<PinnedProviderToolStatus | null>("ai.pinnedToolStatus", args, null);
     },
@@ -1196,6 +1196,11 @@ function createWorkToolsNamespace(call: MiscCall): AdeNamespace<"workTools"> {
     // show`; a desktop that has the chat open does.
     onShowRequest: () => () => {},
     acknowledgeShow: async () => ({ ok: false }),
+    // Watching (and driving) a browser tab on the connected machine, through
+    // the same commands the phone uses. A viewer that is not a controller
+    // still reads frames; its input and layout size are refused there.
+    readBrowserTabFrame: (args: unknown) => call("workTools.readBrowserTabFrame", args, null),
+    sendBrowserTabInput: (args: unknown) => call("workTools.sendBrowserTabInput", args, { ok: false }),
     // The web client has no browser to light up.
     listDevServers: async () => ({ servers: [] }),
     onDevServer: () => () => {},
