@@ -1179,12 +1179,13 @@ export function createChatLaunchService(deps: ChatLaunchServiceDeps) {
     record.laneConfig?.linearIssue ?? record.laneConfig?.githubIssue ?? record.laneConfig?.jiraIssue ?? null;
 
   /**
-   * The project's branch-variable plan for a lane this launch made on its own
-   * placeholder branch, or null (no lane made here, a typed branch, no
-   * pattern variables, or the defaults can't be read).
+   * The project's branch-variable plan for any newly created branch without an
+   * explicit `branchName` (whether auto-named or named via More options), or
+   * null (no lane made here, an existing branch, a typed branch, no pattern
+   * variables, or the defaults can't be read).
    */
   const launchBranchVarsPlan = (record: LaunchRecord): BranchVarsPlan | null => {
-    if (!record.snapshot.laneCreated || !laneIsAutoNamed(record) || record.laneConfig?.branchName) return null;
+    if (!record.snapshot.laneCreated || record.laneConfig?.mode === "existing" || record.laneConfig?.branchName) return null;
     const defaults = deps.laneService.getNewLaneDefaults?.()?.defaults;
     if (!defaults) return null;
     return planBranchVars({

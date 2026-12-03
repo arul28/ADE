@@ -8876,8 +8876,10 @@ function buildLanePlan(args: string[]): CliPlan {
   }
   if (sub === "rename-branch") {
     const dryRun = readFlag(args, ["--dry-run"]);
-    const laneId = requireValue(readLaneId(args) ?? firstPositional(args), "laneId");
-    const branchName = readValue(args, ["--branch", "--branch-name"]) ?? firstPositional(args);
+    const laneFlag = readLaneId(args);
+    const branchFlag = readValue(args, ["--branch", "--branch-name"]);
+    const laneId = requireValue(laneFlag ?? firstPositional(args), "laneId");
+    const branchName = branchFlag ?? firstPositional(args);
     if (!dryRun && !branchName?.trim()) throw new CliUsageError("Usage: daex lanes rename-branch <lane> <branch> [--dry-run]");
     return {
       kind: "execute",
