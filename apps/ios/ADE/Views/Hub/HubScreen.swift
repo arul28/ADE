@@ -39,8 +39,7 @@ struct HubScreen: View {
   /// The Hub notice waiting for a covering pane to close.
   @State private var heldHubNoticeId: UUID?
   /// The What's new pages that opened by themselves.
-  @State private var whatsNew: [WhatsNewPage] = []
-  @State private var whatsNewPresented = false
+  @State private var whatsNew: WhatsNewShowing?
   // Set when a hub chat row is tapped — drives the chat cover (wired in
   // HubScreen+ChatNavigation).
   @State var openChatTarget: HubChatTarget?
@@ -186,8 +185,7 @@ struct HubScreen: View {
     let due = WhatsNewSeen.due()
     guard !due.isEmpty else { return }
     WhatsNewSeen.markOpened()
-    whatsNew = due
-    whatsNewPresented = true
+    whatsNew = WhatsNewShowing(pages: due)
   }
 
   private var hubIsActive: Bool {
@@ -211,7 +209,7 @@ struct HubScreen: View {
     .sheet(isPresented: $addProjectSheetPresented) {
       RemoteProjectAddSheet().environmentObject(syncService)
     }
-    .sheet(isPresented: $whatsNewPresented) { WhatsNewSheet(pages: whatsNew) }
+    .sheet(item: $whatsNew) { WhatsNewSheet(pages: $0.pages) }
     .task(id: whatsNewCanOpen) { await openWhatsNewIfDue() }
     .hubAccountProjectSheets(location: $locationTarget)
     .sheet(item: $removalTarget) { target in

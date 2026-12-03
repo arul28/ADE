@@ -37,7 +37,7 @@ struct WhatsNewPage: Identifiable, Equatable {
     WhatsNewPage(
       id: "phone-pull-requests",
       added: "2026-12-03",
-      headline: "Review PRs from your phone.",
+      headline: "Review PRs anywhere.",
       sentence: "Read the changes, answer comments and watch the checks.",
       picture: "WhatsNewPullRequests",
       pictureLabel: "A pull request and its checks"
@@ -45,7 +45,7 @@ struct WhatsNewPage: Identifiable, Equatable {
     WhatsNewPage(
       id: "chats-every-machine",
       added: "2026-12-03",
-      headline: "Every chat, from every computer.",
+      headline: "All your chats, one list.",
       sentence: "Open any chat and keep going, whichever computer it runs on.",
       picture: "WhatsNewChats",
       pictureLabel: "The list of chats"
@@ -100,6 +100,12 @@ enum WhatsNewSeen {
   static func markOpened(now: Date = Date(), _ defaults: UserDefaults = .standard) {
     defaults.set(now.timeIntervalSince1970, forKey: openedKey)
   }
+}
+
+/// One opening of the sheet, with the pages it was opened for.
+struct WhatsNewShowing: Identifiable {
+  let id = UUID()
+  let pages: [WhatsNewPage]
 }
 
 struct WhatsNewSheet: View {
@@ -170,20 +176,19 @@ private struct WhatsNewPageView: View {
   let page: WhatsNewPage
   /// The tour's tile colour on the desktop (`TourFinishCard`).
   private static let plate = Color(red: 0x2C / 255.0, green: 0x22 / 255.0, blue: 0x52 / 255.0)
+  private static let screen = UnevenRoundedRectangle(topLeadingRadius: 26, topTrailingRadius: 26, style: .continuous)
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      // The screen rises out of the plate's bottom edge; its lower part is cut.
-      GeometryReader { space in
-        Image(page.picture)
-          .resizable()
-          .scaledToFit()
-          .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
-          .overlay(RoundedRectangle(cornerRadius: 30, style: .continuous).strokeBorder(.white.opacity(0.22), lineWidth: 1))
-          .frame(width: min(space.size.width * 0.8, 420))
-          .frame(width: space.size.width, height: space.size.height, alignment: .top)
-          .padding(.top, 44)
-      }
+      // The screen stands on the plate's bottom edge.
+      Image(page.picture)
+        .resizable()
+        .scaledToFit()
+        .clipShape(Self.screen)
+        .overlay(Self.screen.strokeBorder(.white.opacity(0.22), lineWidth: 1))
+        .padding(.top, 60)
+        .padding(.horizontal, 28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
       .background(Self.plate)
       .clipped()
       .accessibilityElement()
@@ -195,6 +200,8 @@ private struct WhatsNewPageView: View {
         Text(page.sentence)
           .font(.body)
           .foregroundStyle(ADEColor.textSecondary)
+          // Keeps the picture in one place from page to page.
+          .lineLimit(3, reservesSpace: true)
       }
       .fixedSize(horizontal: false, vertical: true)
       .padding(.horizontal, 24)
