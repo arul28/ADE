@@ -203,8 +203,9 @@ centred on the column reads "<title> in <project>", with Back to the scout
 (same scroll, through the tab's memory) at the left and Open in Work at the
 right, which brings that same project copy (local or on another machine) to
 the front and opens the chat in its Work tab. Other scouts' chats, and a CTO
-whose copy does not answer within 5 s, use the old page, and so does a resting
-DAEX Cloud home (its saved chats are read from the account). The iPhone lists
+whose copy does not answer within 5 s, use the old page. A resting DAEX Cloud
+home's chat stays on this page and opens once the home is live again (the old
+page cannot read a project's chat, and reading never wakes the computer). The iPhone lists
 these chats in Now without opening them.
 
 In a narrow window (under 768 px) the rail overlays the pane. Opening a scout

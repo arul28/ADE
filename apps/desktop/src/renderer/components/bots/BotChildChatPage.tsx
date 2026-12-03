@@ -82,11 +82,12 @@ export function BotChildChatPage({ botId, sessionId }: { botId: BotId; sessionId
   }, [botId, home.key, sessionId, summary]);
 
   // No pin reaches this chat: another kind of scout (its chats live in its
-  // home's scouts space), or a DAEX Cloud home that is resting (its saved
-  // chats are read from the account): the project-less chats page, at once.
-  // A live home whose project copy does not answer: the same, after a wait.
+  // home's scouts space): the project-less chats page, at once. A live home
+  // whose project copy does not answer: the same, after a wait. A resting
+  // DAEX Cloud home stays here: that page cannot read a project's chat, and
+  // the pin (and the chat) arrive once the home is back.
   const machineId = home.target?.machineId ?? null;
-  const fallbackNow = Boolean(bot) && (bot?.kind !== "cto" || home.resting);
+  const fallbackNow = Boolean(bot) && bot?.kind !== "cto";
   useEffect(() => {
     if (pin || !machineId) return undefined;
     const fallback = () => navigate(botChatFallbackPath(machineId, sessionId), { replace: true });
@@ -196,7 +197,13 @@ export function BotChildChatPage({ botId, sessionId }: { botId: BotId; sessionId
         ) : (
           <div className="ade-bot-child-waiting" role="status">
             <SpinnerGap size={18} className="animate-spin" aria-hidden />
-            <span>{home.offline ? `${bot.name}'s computer is offline. This chat opens once it is back.` : "Opening the chat…"}</span>
+            <span>
+              {home.offline
+                ? `${bot.name}'s computer is offline. This chat opens once it is back.`
+                : home.resting
+                  ? `This chat opens once ${bot.name} is working again.`
+                  : "Opening the chat…"}
+            </span>
           </div>
         )}
       </div>
