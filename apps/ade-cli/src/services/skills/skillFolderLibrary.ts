@@ -92,13 +92,18 @@ async function snapshot(source: Source) {
   await directories(source.base, source.location);
   const identity = await fs.stat(source.location, { bigint: true });
   const files = new Map<string, { bytes: Buffer; mode: number }>();
+  const folders: string[] = [];
   let total = 0;
   let visited = 0;
   async function walk(relative: string) {
     for (const entry of (await fs.readdir(path.join(source.location, relative), { withFileTypes: true })).sort((a,b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
       const name = marketplacePath(relative ? relative + "/" + entry.name : entry.name);
       if (++visited > 240 || name.split("/").length > 12) throw new Error("This skill exceeds the folder preview limit.");
-      if (entry.isDirectory()) { await walk(name); continue; }
+      if (entry.isDirectory()) {
+        folders.push(name);
+        await walk(name);
+        continue;
+      }
       if (!entry.isFile() || files.size >= MAX_FILES) throw new Error("Only bounded skill folders containing ordinary files can be managed.");
       const absolute = path.join(source.location, name);
       const bytes = readFileWithinRootSecure(source.location, absolute, { maxBytes: MAX_FILE_BYTES });
@@ -109,7 +114,7 @@ async function snapshot(source: Source) {
   }
   await walk("");
   if (!files.has("SKILL.md")) throw new Error("Missing SKILL.md.");
-  return { files, total, identity: `${identity.dev}:${identity.ino}` };
+  return { files, folders, total, identity: `${identity.dev}:${identity.ino}` };
 }
 
 export async function skillFolderDetails(project: string | null, context: string, id: string) {
@@ -132,15 +137,15 @@ export async function changeSkillFolder(project: string | null, change: SkillFol
   if (writing && (!targetRoot || !base)) throw new Error("Choose a local destination.");
   const target = writing && targetRoot ? path.join(targetRoot, folderName(source.name)) : null;
   if (target && await fs.lstat(target).then(() => true, (error) => { if (missing(error)) return false; throw error; })) throw new Error("A skill folder already exists at the destination.");
-  const { files, total, identity } = await snapshot(source);
-  const digest = createHash("sha256").update(JSON.stringify([library.context, source.id, identity, change.operation, target]));
+  const { files, folders, total, identity } = await snapshot(source);
+  const digest = createHash("sha256").update(JSON.stringify([library.context, source.id, identity, change.operation, target, folders]));
   for (const [name, { bytes, mode }] of files) digest.update(JSON.stringify([name, bytes.length, mode])).update(bytes);
   const review = { from: source.location, to: target, files: [...files.keys()], bytes: total, digest: digest.digest("hex") };
   if (approved === undefined) return review;
   if (!approved || approved !== review.digest) throw new Error("The selected files changed. Review them again.");
   if (change.operation !== "copy" && !source.pin && !trash) throw new Error("This desktop cannot send the original to Trash.");
   const createdFiles: string[] = [];
-  const createdDirs = new Set<string>();
+  const createdDirs: string[] = [];
   let holding: string | null = null;
   let original: string | null = null;
   try {
@@ -151,7 +156,8 @@ export async function changeSkillFolder(project: string | null, change: SkillFol
       await fs.rename(source.location, claimed);
       original = claimed;
       const latest = await snapshot({ ...source, location: claimed });
-      if (latest.identity !== identity || latest.files.size !== files.size || [...latest.files].some(([name, f]) =>
+      if (latest.identity !== identity || latest.folders.length !== folders.length ||
+          latest.folders.some((name, i) => name !== folders[i]) || latest.files.size !== files.size || [...latest.files].some(([name, f]) =>
         f.mode !== files.get(name)?.mode || !files.get(name)?.bytes.equals(f.bytes))) {
         throw new Error("The original changed. Review its files again.");
       }
@@ -159,17 +165,14 @@ export async function changeSkillFolder(project: string | null, change: SkillFol
     if (target && base && targetRoot) {
       await directories(base, targetRoot, true);
       await fs.mkdir(target, { mode: 0o700 });
-      createdDirs.add(target);
+      createdDirs.push(target);
+      for (const folder of folders) {
+        const dest = path.join(target, folder);
+        await fs.mkdir(dest, { mode: 0o700 });
+        createdDirs.push(dest);
+      }
       for (const [name, { bytes, mode }] of files) {
         if (name === "SKILL.md") continue;
-        let parent = target;
-        for (const part of name.split("/").slice(0, -1)) {
-          parent = path.join(parent, part);
-          if (!createdDirs.has(parent)) {
-            await fs.mkdir(parent, { mode: 0o700 });
-            createdDirs.add(parent);
-          }
-        }
         const dest = path.join(target, name);
         const file = await fs.open(dest, "wx", mode);
         createdFiles.push(dest);
@@ -195,7 +198,7 @@ export async function changeSkillFolder(project: string | null, change: SkillFol
     if (original) { await trash!(original); original = null; }
   } catch (error) {
     for (const file of createdFiles.reverse()) await fs.unlink(file).catch(() => {});
-    for (const dir of [...createdDirs].reverse()) await fs.rmdir(dir).catch(() => {});
+    for (const dir of createdDirs.reverse()) await fs.rmdir(dir).catch(() => {});
     if (original) {
       const occupied = await fs.lstat(source.location).then(() => true, (cause) => { if (!missing(cause)) throw cause; return false; });
       if (occupied) throw new Error(`The source path changed. Your original skill was preserved at ${original}.`);
