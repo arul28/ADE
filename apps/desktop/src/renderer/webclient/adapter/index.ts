@@ -52,7 +52,7 @@ import { createMiscNamespaces } from "./misc";
 import { createProjectNamespace } from "./project";
 import { createPrsNamespace } from "./prs";
 import { createPersonalChatsNamespace } from "./personalChats";
-import { createWebBotsNamespace } from "./bots";
+import { createWebBots } from "./bots";
 import { createRemoteRuntimeNamespace } from "./remoteRuntime";
 import { createSessionsPtyNamespaces } from "./sessionsPty";
 import { createWebCloudAccessNamespace, createWebCloudNamespace, createWebCloudLaunchesNamespace } from "./cloud";
@@ -184,10 +184,10 @@ export function createAdeWebAdapter(
     personalChats: createPersonalChatsNamespace(infra),
     // DAEX Scouts' registry from the relay. A call needs the scout's own
     // machine, which only the federated adapter can pick: it overrides `bots`.
-    bots: createWebBotsNamespace(
+    bots: createWebBots(
       { settings: accountSettings, signedIn: () => browserAccountIsSignedIn(accountClient.getSnapshot().state) },
       null,
-    ),
+    ).namespace,
     pty,
     terminal,
     diff,

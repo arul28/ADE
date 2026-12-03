@@ -47,7 +47,8 @@ import { CLOUD_CHAT_MESSAGE_MAX_CHARS, cloudChatMessageSettingsOf, isCloudRefusa
 import { BRAND } from "../../../shared/brand";
 import { AdeExpectedError } from "../../../shared/expectedError";
 import { createAccountSettingsNamespace } from "./account";
-import { createWebBotsNamespace } from "./bots";
+import { createWebBots } from "./bots";
+import { THIS_MACHINE_ID } from "../../../shared/machineIdentity";
 
 /** How long a person's connect keeps dialing a cloud computer it just woke. */
 const WOKEN_CONNECT_WAIT_MS = 120_000;
@@ -1386,19 +1387,24 @@ export function createFederatedWebAdapter({
   // connections, a cloud computer's wake, or the account's queue (`bots.ts`).
   const botTargetKey = (targetId: string): string | null =>
     getConnectionSnapshot().connections.find((entry) => entry.target.id === targetId)?.target.pairedMachine?.machineKey ?? null;
-  const botsOverrides = createWebBotsNamespace(
+  const botSavedTargetId = (machineId: string): string | null => {
+    if (manager.listEnvironments().some((environment) => environment.envId === machineId)) return machineId;
+    const machine = accountMachineFor(machineId)
+      ?? accountClient.getSnapshot().machines.find((entry) => entry.deviceId?.trim() === machineId)
+      ?? null;
+    return machine ? manager.findAccountMachineEnvironment(machine)?.envId ?? null : null;
+  };
+  const connectedClient = (targetId: string): AdeSyncClient | null => {
+    const client = manager.getClient(targetId);
+    return client?.getStatus().state === "connected" ? client : null;
+  };
+  const webBots = createWebBots(
     {
       settings: createAccountSettingsNamespace(undefined, accountClient),
       signedIn: () => browserAccountIsSignedIn(accountClient.getSnapshot().state),
     },
     {
-      savedTargetId: (machineId) => {
-        if (manager.listEnvironments().some((environment) => environment.envId === machineId)) return machineId;
-        const machine = accountMachineFor(machineId)
-          ?? accountClient.getSnapshot().machines.find((entry) => entry.deviceId?.trim() === machineId)
-          ?? null;
-        return machine ? manager.findAccountMachineEnvironment(machine)?.envId ?? null : null;
-      },
+      savedTargetId: botSavedTargetId,
       targetName: (targetId) =>
         getConnectionSnapshot().connections.find((entry) => entry.target.id === targetId)?.target.name?.trim() || null,
       isConnected: (targetId) => manager.getClient(targetId)?.getStatus().state === "connected",
@@ -1433,7 +1439,21 @@ export function createFederatedWebAdapter({
       },
       queueCloudSend: (args) => cloudQueueOverrides.sendChatMessage(args),
     },
+    {
+      // The scout's home when this tab is connected to it and its DAEX serves scouts; never a dial.
+      clientFor: (target) => {
+        const machineId = typeof target?.machineId === "string" ? target.machineId.trim() : "";
+        const targetId = machineId && machineId !== THIS_MACHINE_ID ? botSavedTargetId(machineId) : null;
+        const client = targetId ? connectedClient(targetId) : null;
+        return client && clientSupportsAction(client, "bots.call") ? client : null;
+      },
+      clients: () => getConnectionSnapshot().connections
+        .map((entry) => connectedClient(entry.target.id))
+        .filter((client): client is AdeSyncClient => client != null),
+      onClientsChanged: (cb) => manager.subscribe(() => cb()),
+    },
   );
+  const botsOverrides = webBots.namespace;
 
   const OVERRIDES: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
     bots: botsOverrides as unknown as Readonly<Record<string, unknown>>,
@@ -1764,6 +1784,7 @@ export function createFederatedWebAdapter({
       return () => activeAdapterListeners.delete(listener);
     },
     dispose() {
+      webBots.dispose();
       invalidationDispose();
       managerDispose();
       accountMachinesDispose();

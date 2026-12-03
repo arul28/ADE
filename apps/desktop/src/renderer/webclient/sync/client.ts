@@ -34,6 +34,7 @@ import type { RemoteRuntimeHostUpdating } from "../../../shared/types/remoteRunt
 import { announceHostStall, announceHostStorageWait } from "../../lib/hostStallToast";
 import type { AdeAccountMachine } from "../../../shared/types/account";
 import type { ChatLaunchEvent } from "../../../shared/types/chatLaunch";
+import { isBotId, type BotEvent } from "../../../shared/types/bots";
 import type { CloneProjectInput } from "../../../shared/types";
 import { LANE_GIT_WRITE_ACTION_TIMEOUT_MS } from "../../../main/services/git/gitTimeouts";
 import {
@@ -188,6 +189,7 @@ type ClientEvents = {
   appControlStreamFrame: SyncAppControlStreamFramePayload;
   appControlStreamEnded: SyncAppControlStreamEndedPayload;
   chatLaunchEvent: ChatLaunchEvent;
+  botsEvent: BotEvent;
   providerLoginsChanged: null;
   accountProjectsChanged: null;
   projectCatalog: SyncProjectCatalogPayload;
@@ -378,6 +380,7 @@ export class AdeSyncClient {
     appControlStreamFrame: new Set(),
     appControlStreamEnded: new Set(),
     chatLaunchEvent: new Set(),
+    botsEvent: new Set(),
     providerLoginsChanged: new Set(),
     accountProjectsChanged: new Set(),
     projectCatalog: new Set(),
@@ -978,7 +981,7 @@ export class AdeSyncClient {
       payload: { ...opts, sessionId },
       handlers,
       sinceSeq: existing?.sinceSeq ?? null,
-      bindsActiveProject: opts.projectId == null && opts.chatScope !== "personal",
+      bindsActiveProject: opts.projectId == null && opts.chatScope !== "personal" && opts.chatScope !== "bot",
     };
     this.chatSubscriptions.set(sessionId, subscription);
     if (!this.streamSubscriptionsPaused) this.sendChatSubscribe(subscription);
@@ -998,6 +1001,8 @@ export class AdeSyncClient {
         sessionId,
         projectId: subscription.payload.projectId,
         projectRootPath: subscription.payload.projectRootPath,
+        // A scout's chat is named by its scout, as its subscribe was.
+        ...(subscription.payload.chatScope === "bot" ? { chatScope: "bot" as const, botId: subscription.payload.botId } : {}),
       },
     });
   }
@@ -1355,6 +1360,11 @@ export class AdeSyncClient {
     return this.on("chatLaunchEvent", listener);
   }
 
+  /** A scout's change the host pushes as a `bots_event` envelope (DAEX Scouts). */
+  onBotsEvent(listener: (event: BotEvent) => void): () => void {
+    return this.on("botsEvent", listener);
+  }
+
   /** The host's provider sign-ins changed (`provider_logins_changed`): read `providerLogins.status` again. */
   onProviderLoginsChanged(listener: () => void): () => void {
     return this.on("providerLoginsChanged", () => listener());
@@ -1577,6 +1587,12 @@ export class AdeSyncClient {
         // Typed, but still wire data from a host of any version: validate before fanning out.
         const event = decodeChatLaunchEventPayload(envelope.payload);
         if (event) this.emit("chatLaunchEvent", event);
+        break;
+      }
+      case "bots_event": {
+        // Wire data from a host of any version: only the two shapes this build reads.
+        const event = decodeBotsEventPayload(envelope.payload);
+        if (event) this.emit("botsEvent", event);
         break;
       }
       case "provider_logins_changed":
@@ -2270,4 +2286,15 @@ export function bindProjectHostRecoveryClient(client: AdeSyncClient | null): voi
       : null,
     client,
   );
+}
+
+/** A `bots_event` payload this build can read, or null. */
+function decodeBotsEventPayload(payload: unknown): BotEvent | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+  const record = payload as Record<string, unknown>;
+  if (record.kind === "registry") return { kind: "registry" };
+  if (record.kind !== "status" || !isBotId(record.botId)) return null;
+  const status = record.status;
+  if (!status || typeof status !== "object" || Array.isArray(status) || typeof (status as { updatedAt?: unknown }).updatedAt !== "string") return null;
+  return { kind: "status", botId: record.botId, status: status as Extract<BotEvent, { kind: "status" }>["status"] };
 }
