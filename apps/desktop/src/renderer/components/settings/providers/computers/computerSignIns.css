@@ -101,7 +101,13 @@ button.ade-onpc-chip:hover { background: var(--kit-hover); color: var(--color-fg
 .ade-onpc-lines { display: grid; gap: 4px; }
 
 /* Rows under the usage cards. */
-.ade-onpc-rest { display: grid; min-width: 0; }
+.ade-onpc-rest { container: onpc-rest / inline-size; display: grid; min-width: 0; }
+/* Narrow: the computers go under the account's name. */
+@container onpc-rest (max-width: 480px) {
+  .ade-onpc-account[data-row] .ade-onpc-line { flex-wrap: wrap; padding: 8px 0; row-gap: 2px; }
+  .ade-onpc-account[data-row] .ade-onpc-title { flex: 1; }
+  .ade-onpc-account[data-row] .ade-onpc-chips { order: 1; flex-basis: 100%; justify-content: flex-start; }
+}
 .ade-onpc-rest > .ade-onpc-account + .ade-onpc-account { border-top: 1px solid var(--kit-rule); }
 
 .ade-onpc-gaps {
