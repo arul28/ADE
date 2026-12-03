@@ -709,8 +709,8 @@ describe("ade rpc --stdio daemon bridge", () => {
       });
       exited.catch(() => {});
       await Promise.race([waitForSocket(layout.socketPath), exited]);
-      // Up, and not by leaving its scouts out (the fallback when they can't start).
-      expect(stderr).not.toContain("bots.start_failed");
+      // Up, and not by leaving its scouts out, or this one scout (the fallbacks when they can't start).
+      expect(stderr).not.toMatch(/bots\.(start|left_computer_resolve)_failed/);
     } finally {
       child.kill();
     }
