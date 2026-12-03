@@ -50,15 +50,125 @@ export type ChecksResult = {
   checksCounts: { passing: number; failing: number; pending: number; total: number };
   checks: CheckRow[];
 };
-export type TranscriptRead = { sessionId: string; entries: AgentChatTranscriptEntry[]; truncated: boolean; totalEntries: number };
+export type TranscriptRead = {
+  sessionId: string;
+  entries: AgentChatTranscriptEntry[];
+  truncated: boolean;
+  totalEntries: number;
+  nextCursor?: number | null;
+};
+export type ChatStatusTool = { name?: string; detail?: string };
+export type ChatStatusAsk = { title?: string; description?: string };
+export type ChatStatusResult = {
+  sessionId?: string | null;
+  phase?: string | null;
+  title?: string | null;
+  laneId?: string | null;
+  lane?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  modelId?: string | null;
+  reasoningEffort?: string | null;
+  fastMode?: boolean | null;
+  access?: string | null;
+  instanceLabel?: string | null;
+  currentTool?: string | ChatStatusTool | null;
+  ask?: string | ChatStatusAsk | null;
+  subagents?: unknown[];
+  turnElapsedMs?: number | null;
+  ownedElsewhere?: { machineName?: string; deviceName?: string } | null;
+  cliSession?: { status?: string; exitCode?: number | null } | null;
+  usageLimitResume?: { status?: string; resumeAt?: string } | null;
+  link?: string | null;
+};
+export type ChatWaitResult = {
+  ok?: boolean;
+  sessionId?: string | null;
+  waitFor?: string | null;
+  elapsedMs?: number | null;
+  error?: string | null;
+  waitAgain?: boolean;
+  summary?: {
+    title?: string | null;
+    laneId?: string | null;
+    provider?: string | null;
+    model?: string | null;
+    reasoningEffort?: string | null;
+    status?: string | null;
+    awaitingInput?: boolean;
+    lastOutputPreview?: string | null;
+  } | null;
+  link?: string | null;
+};
+export type ProofFrame = { t?: number; why?: string; step?: string | null };
+export type ProofOther = { id?: string; kind?: string; title?: string; createdAt?: string };
+export type ProofReviewResult = {
+  artifactId?: string | null;
+  chatSessionId?: string | null;
+  media?: string | null;
+  title?: string | null;
+  caption?: string | null;
+  createdAt?: string | null;
+  width?: number | null;
+  height?: number | null;
+  durationSeconds?: number | null;
+  page?: number | null;
+  pages?: number | null;
+  columns?: number | null;
+  frames?: ProofFrame[];
+  findings?: string[] | string | null;
+  sheetError?: string | null;
+  cropError?: string | null;
+  otherProof?: ProofOther[];
+  link?: string | null;
+};
+/** Matches both `daex git status --json` (laneId + status) and `--full --json` (lane + diff + gitConflictState). */
+export type GitStatusResult = {
+  laneId?: string | null;
+  status?: {
+    hasUpstream?: boolean;
+    upstreamState?: string | null;
+    upstreamRef?: string | null;
+    ahead?: number | null;
+    behind?: number | null;
+    diverged?: boolean;
+    recommendedAction?: string | null;
+  } | null;
+  lane?: LaneRow & {
+    status?: Partial<LaneStatus> & {
+      staged?: number;
+      unstaged?: number;
+      untracked?: number;
+      comparedTo?: string | null;
+      headBranchRef?: string | null;
+    };
+  } | null;
+  diff?: { unstagedCount?: number; stagedCount?: number; hasChanges?: boolean } | null;
+  conflict?: { overlappingFileCount?: number; peerConflictCount?: number } | null;
+  gitConflictState?: { inProgress?: boolean; kind?: string | null; conflictedFiles?: string[] } | null;
+  rebaseStatus?: string | null;
+};
 export type InboxItem = Omit<ChatInboxItem, "respond"> & { project?: { id: string; name: string } };
 export type RespondResult = { sessionId: string | null; requestId: string | null; decision: string | null; kind?: string; title?: string; link: string | null };
 export type SendResult = { sessionId: string | null; delivery: string | null; routedAction: string | null; link: string | null };
 export type StartResult = {
-  sessionId: string | null; laneId: string | null; lane: string | null; title: string | null; phase: string | null; error?: string; link: string | null;
+  sessionId: string | null;
+  laneId: string | null;
+  lane: string | null;
+  title: string | null;
+  provider?: string | null;
+  model?: string | null;
+  modelId?: string | null;
+  reasoningEffort?: string | null;
+  fastMode?: boolean | null;
+  access?: string | null;
+  phase: string | null;
+  error?: string;
+  link: string | null;
 };
 
-export type ToolResult = { content?: Array<{ type: string; text?: string }>; structuredContent?: unknown; isError?: boolean };
+export type ToolContentBlock = { type: string; text?: string; data?: string; mimeType?: string };
+export type ToolResult = { content?: ToolContentBlock[]; structuredContent?: unknown; isError?: boolean };
 export type HostContext = {
   theme?: string;
   styles?: { variables?: Record<string, unknown>; css?: { fonts?: unknown } };

@@ -1,11 +1,10 @@
 /** prs_list, prs_show and prs_checks. */
 import { mdBlocks } from "./chatViews";
 import { h, listButton, isObj, num, rel, rows, safeLink, str } from "./dom";
-import { frame, listBody, scoped } from "./frame";
+import { drill, emptyFrame, frame, listBody, scoped } from "./frame";
 import { callTool, canCallTools, openLink, reportSize } from "./host";
 import type { CheckRow, ChecksResult, PrDetail, PrRow, Scope } from "./types";
 
-/** One GitHub check: its tone and word. */
 function checkState(c: CheckRow): [string, string] {
   const co = String(c.conclusion ?? "").toLowerCase();
   if (c.status !== "completed") return ["warn", "pending"];
@@ -15,7 +14,6 @@ function checkState(c: CheckRow): [string, string] {
   if (!co) return ["warn", "pending"];
   return ["", co];
 }
-/** A PR's rolled-up `checksStatus` (passing | failing | pending | none). */
 function checksTone(s: unknown): string {
   return s === "passing" ? "ok" : s === "failing" ? "crit" : s === "pending" ? "warn" : "";
 }
@@ -23,6 +21,7 @@ export function viewChecks(r: unknown, scope: Scope): HTMLElement {
   const res = (isObj(r) ? r : {}) as Partial<ChecksResult>;
   const rank: Record<string, number> = { crit: 0, warn: 1, ok: 2, "": 3 };
   const checks = rows<CheckRow>(res.checks).map((c) => ({ c, s: checkState(c) }));
+  if (!checks.length) return emptyFrame(scope, "Checks" + prLabel(res.prId), "No checks");
   checks.sort((a, b) => rank[a.s[0]]! - rank[b.s[0]]!);
   const items = checks.map(({ c, s }) => {
     const url = safeLink(c.url);
@@ -50,7 +49,6 @@ export function viewChecks(r: unknown, scope: Scope): HTMLElement {
   const st = str(res.checksStatus);
   return frame(scope, "Checks" + prLabel(res.prId), null, body, { headExtra: st ? h("span", { cls: "tag", "data-t": checksTone(st) }, st) : null });
 }
-/** " · #123" for a PR number; nothing for a URL or an ADE id. */
 function prLabel(prId: unknown): string {
   const id = str(prId);
   return id && /^\d+$/.test(id) ? " · #" + id : "";
@@ -63,14 +61,28 @@ function reviewWord(s: unknown): string {
   return w && w !== "none" ? w : "";
 }
 export function viewPrList(r: unknown, scope: Scope): HTMLElement {
-  const prs = rows<PrRow>(r);
+  const prs = rows<PrRow & { id?: string }>(r);
+  if (!prs.length) return emptyFrame(scope, "Pull requests", "No pull requests");
+  const canDrill = canCallTools();
   const items = prs.map((p) => {
     const url = safeLink(p.githubUrl);
+    const prRef = p.githubPrNumber ? String(p.githubPrNumber) : str(p.id);
     const inner = [h("span", { cls: "dot big", style: "background:" + prStateColor(String(p.state ?? "")) }),
       h("span", { cls: "grow trunc" }, h("span", { cls: "mono dim" }, p.githubPrNumber ? "#" + p.githubPrNumber + " " : ""), str(p.title) || "Pull request"),
       reviewWord(p.reviewStatus) ? h("span", { cls: "tag" }, reviewWord(p.reviewStatus)) : null,
       p.checksStatus && p.checksStatus !== "none" ? h("span", { cls: "dot", "data-s": checksTone(p.checksStatus), title: "Checks: " + p.checksStatus }) : null,
       h("span", { cls: "small dim num" }, rel(p.updatedAt ?? p.createdAt))];
+
+    if (canDrill && prRef) {
+      const btn = h("button", {
+        cls: "row", type: "button",
+        onclick: () => drill("prs_show", scoped(scope, { pr: prRef }), "pull request"),
+      }, inner);
+      const ext = url
+        ? h("button", { cls: "icon-btn", type: "button", title: "Open on GitHub", "aria-label": "Open on GitHub", onclick: () => openLink(url) }, "↗")
+        : null;
+      return h("div", { cls: "row-wrap", role: "listitem" }, btn, ext);
+    }
     return url
       ? listButton({ cls: "row", onclick: () => openLink(url) }, inner)
       : h("div", { cls: "row", role: "listitem" }, inner);
@@ -102,15 +114,15 @@ export function viewPrShow(r: unknown, scope: Scope): HTMLElement {
     body.appendChild(h("div", { cls: "rule" }));
     const desc = mdBlocks(text.length > 6000 ? text.slice(0, 6000) + "…" : text, h("div", { cls: "prbody a", "data-open": "false" }));
     body.appendChild(desc);
-    // Long descriptions open on request; a short one shows whole.
     requestAnimationFrame(() => {
       if (desc.scrollHeight <= desc.clientHeight + 4) { desc.dataset.open = "true"; return; }
-      const more = h("button", { cls: "more", type: "button", "aria-expanded": "false" }, "Show more");
+      const more = h("button", { cls: "pr-more", type: "button", "aria-expanded": "false" }, "Show more");
       more.addEventListener("click", () => {
         const open = desc.dataset.open !== "true";
         desc.dataset.open = String(open);
         more.textContent = open ? "Show less" : "Show more";
         more.setAttribute("aria-expanded", String(open));
+        reportSize();
       });
       desc.after(more);
     });
@@ -118,31 +130,27 @@ export function viewPrShow(r: unknown, scope: Scope): HTMLElement {
   return frame(scope, "Pull request" + prLabel(pr.prId).replace(" · ", " "), null, body);
 }
 
-/**
- * `prs show` answers with the detail only; its title, state, review, checks
- * and link come from the PR's row in `prs_list`, read once when the card opens.
- */
 const prRowsCache: Record<string, Promise<Array<PrRow & { id?: string }>>> = {};
 function fillPrSummary(el: HTMLElement, prId: string | null, scope: Scope): void {
   if (!prId || !canCallTools()) return;
   const key = (scope.projectId ?? "") + "|" + (scope.machineKey ?? "");
   const list = prRowsCache[key] ?? (prRowsCache[key] = callTool("prs_list", scoped(scope, { state: "all", limit: 200 })).then((res) => {
-    // A failed read is not remembered, so the next card asks again.
     if (!res || res.isError) throw new Error("prs_list failed");
     const env = res.structuredContent;
     return rows<PrRow & { id?: string }>(isObj(env) ? env.result : null);
   }));
   list.then((prs) => {
-    // `prs show` answers with ADE's id for the PR.
-    const row = prs.find((p) => p.id === prId);
+    const row = prs.find((p) => p.id === prId || String(p.githubPrNumber ?? "") === prId);
     if (!row) return;
     const state = String(row.state ?? "");
     const review = reviewWord(row.reviewStatus);
     const url = safeLink(row.githubUrl);
+    const prRef = row.githubPrNumber ? String(row.githubPrNumber) : str(row.id) ?? prId;
     el.replaceChildren(
       h("div", { cls: "prtitle" }, h("span", { cls: "dot big", style: "background:" + prStateColor(state) }),
         h("span", { cls: "grow" }, str(row.title) || "Pull request"),
-        url ? h("button", { cls: "btn", type: "button", onclick: () => openLink(url) }, "Open ↗") : null),
+        h("button", { cls: "btn sm", type: "button", onclick: () => drill("prs_checks", scoped(scope, { pr: prRef }), "checks") }, "Checks"),
+        url ? h("button", { cls: "btn sm ghost", type: "button", onclick: () => openLink(url) }, "GitHub ↗") : null),
       h("div", { cls: "row", style: "flex-wrap:wrap;gap:6px;padding-top:0" },
         state ? h("span", { cls: "tag", "data-t": state === "open" ? "ok" : state === "closed" ? "crit" : "" }, state) : null,
         review ? h("span", { cls: "tag" }, "review: " + review) : null,

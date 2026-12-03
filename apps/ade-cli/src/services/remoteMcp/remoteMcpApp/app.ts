@@ -15,19 +15,22 @@
  * or `remoteMcpProtocol.ts` (`machines_list`, `machine: "all"`); `types.ts`
  * names them.
  */
-import { viewChatList, viewChatRead } from "./chatViews";
+import { viewChatList, viewChatRead, viewChatStatus, viewChatWait } from "./chatViews";
 import { h, isObj, mount, rows, str } from "./dom";
 import { NO_SCOPE, renderNote, setRenderer, state, viewKv, viewText } from "./frame";
 import { PROTOCOL, applyCtx, ctx, hostCaps, notify, reportSize, request, resultText, setNotificationHandler } from "./host";
 import { viewInbox } from "./inboxView";
-import { viewDiffChanges, viewDiffPatch, viewLanes } from "./laneViews";
+import { viewDiffChanges, viewDiffPatch, viewGitStatus, viewLanes } from "./laneViews";
 import { viewChecks, viewPrList, viewPrShow } from "./prViews";
+import { viewProofReview } from "./proofView";
 import type { Envelope, FanOutRow, Json, MachineRef, Scope, ToolResult } from "./types";
 import { viewMachines, viewUsage } from "./usageViews";
 import { respondLine, sendLine, startLine, viewWrite } from "./writeViews";
 
 const TITLES: Record<string, string> = {
-  inbox: "Needs you", chat_list: "Chats", chat_read: "Chat", chat_respond: "Answer", chat_send: "Message", chat_start: "New chat",
+  inbox: "Needs you", chat_list: "Chats", chat_read: "Chat", chat_status: "Run", chat_wait: "Run",
+  chat_respond: "Answer", chat_send: "Message", chat_start: "Run",
+  proof_review: "Proof", git_status: "Git",
   prs_list: "Pull requests", prs_show: "Pull request", prs_checks: "Checks", lanes_list: "Lanes", diff_changes: "Changes",
   diff_patch: "Diff", usage_limits: "Usage limits", machines_list: "Computers",
 };
@@ -36,6 +39,10 @@ const VIEWS: Record<string, (r: unknown, scope: Scope) => HTMLElement> = {
   inbox: viewInbox,
   chat_list: viewChatList,
   chat_read: viewChatRead,
+  chat_status: viewChatStatus,
+  chat_wait: viewChatWait,
+  proof_review: viewProofReview,
+  git_status: viewGitStatus,
   prs_checks: viewChecks,
   prs_list: viewPrList,
   prs_show: viewPrShow,

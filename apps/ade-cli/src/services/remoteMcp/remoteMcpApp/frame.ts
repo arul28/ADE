@@ -52,18 +52,25 @@ function goBack(): void {
   render();
 }
 
-type FrameOpts = { headExtra?: Node | null };
-export function frame(scope: Scope, title: string, count: string | number | null, body: Node, opts: FrameOpts = {}): HTMLElement {
+type FrameOpts = { headExtra?: Node | null; compact?: boolean };
+export function frame(scope: Scope, title: string, count: string | number | null, body: Node | null, opts: FrameOpts = {}): HTMLElement {
   const ctxNodes: Node[] = [];
   if (scope.machineName) ctxNodes.push(h("span", { cls: "chip", title: "Computer" }, scope.machineName));
   if (scope.projectName) ctxNodes.push(h("span", { text: scope.projectName, title: scope.projectPath || scope.projectName }));
-  const head = h("div", { cls: "head" },
+  const head = h("div", { cls: "head" + (body ? " has-body" : "") },
     state.stack.length ? h("button", { cls: "back", type: "button", "aria-label": "Back", onclick: goBack }, "‹ Back") : null,
     h("span", { cls: "lbl" }, title),
     count !== null ? h("span", { cls: "count" }, String(count)) : null,
     opts.headExtra ?? null,
     ctxNodes.length ? h("span", { cls: "ctx" }, ctxNodes) : null);
-  return h("section", { cls: "card", "aria-label": title }, head, body);
+  return h("section", { cls: "card" + (opts.compact ? " compact" : ""), "aria-label": title }, head, body);
+}
+/** A single sleek quiet line when a read returns nothing, instead of an empty box. */
+export function emptyFrame(scope: Scope, title: string, message: string, action?: Node | null): HTMLElement {
+  return frame(scope, title, null, null, {
+    compact: true,
+    headExtra: h("span", { cls: "empty-inline" }, h("span", { cls: "dim" }, "· " + message), action ?? null),
+  });
 }
 export function listBody(items: HTMLElement[], limit: number, emptyText: string): HTMLElement {
   const box = h("div", { cls: "body flush", role: "list" });

@@ -1,11 +1,12 @@
-/** lanes_list, diff_changes and diff_patch. */
+/** lanes_list, git_status, diff_changes and diff_patch. */
 import { h, listButton, isObj, num, plural, rows, str } from "./dom";
-import { drill, frame, listBody, scoped, state } from "./frame";
+import { drill, emptyFrame, frame, listBody, scoped, state } from "./frame";
 import { canCallTools } from "./host";
-import type { BranchDiffChanges, DiffChanges, FileChange, FilePatch, LaneRow, Scope } from "./types";
+import type { BranchDiffChanges, DiffChanges, FileChange, FilePatch, GitStatusResult, LaneRow, Scope } from "./types";
 
 export function viewLanes(r: unknown, scope: Scope): HTMLElement {
   const lanes = rows<LaneRow>(r);
+  if (!lanes.length) return emptyFrame(scope, "Lanes", "No lanes");
   const items = lanes.map((l) => {
     const s = isObj(l.status) ? l.status : {};
     const changed = num(s.changedFileCount);
@@ -66,8 +67,87 @@ export function viewDiffChanges(r: unknown, scope: Scope): HTMLElement {
     list.className = "";
     body.appendChild(list);
   }
-  if (!total) body.appendChild(h("div", { cls: "empty" }, "No changes."));
+  if (!total) return emptyFrame(scope, "Changes", "Clean working tree");
   return frame(scope, "Changes", total, body);
+}
+export function viewGitStatus(r: unknown, scope: Scope): HTMLElement {
+  const st = (isObj(r) ? r : {}) as Partial<GitStatusResult>;
+  const laneObj = isObj(st.lane) ? st.lane : null;
+  const laneStatus = laneObj && isObj(laneObj.status) ? laneObj.status : null;
+  const upstream = isObj(st.status) ? st.status : null;
+  const diff = isObj(st.diff) ? st.diff : null;
+  const gcs = isObj(st.gitConflictState) ? st.gitConflictState : null;
+
+  const laneId = str(laneObj?.id) ?? str(st.laneId) ?? str(state.args.lane);
+  const title = str(laneObj?.branchRef) ?? str(laneStatus?.headBranchRef) ?? str(upstream?.upstreamRef) ?? str(laneObj?.name) ?? "Git status";
+  const ahead = num(laneStatus?.ahead) ?? num(upstream?.ahead) ?? 0;
+  const behind = num(laneStatus?.behind) ?? num(upstream?.behind) ?? 0;
+  const staged = num(laneStatus?.staged) ?? num(diff?.stagedCount) ?? 0;
+  const unstaged = num(laneStatus?.unstaged) ?? num(diff?.unstagedCount) ?? 0;
+  const untracked = num(laneStatus?.untracked) ?? 0;
+  const changed = num(laneStatus?.changedFileCount) ?? (staged + unstaged + untracked);
+  const conflicts = Array.isArray(gcs?.conflictedFiles)
+    ? gcs.conflictedFiles.map((c) => str(c)).filter((c): c is string => !!c)
+    : [];
+  const rebasing = laneStatus?.rebaseInProgress === true || (str(st.rebaseStatus) !== null && str(st.rebaseStatus) !== "idle") || gcs?.inProgress === true;
+  const hasFull = !!(laneObj || diff || gcs);
+  const dirty = laneStatus?.dirty === true || diff?.hasChanges === true || changed > 0 || conflicts.length > 0;
+  const upState = str(upstream?.upstreamState);
+
+  const badgeTone = conflicts.length ? "crit"
+    : rebasing || upstream?.diverged === true || upState === "diverged" ? "warn"
+    : dirty ? "warn"
+    : upState === "none" ? ""
+    : "ok";
+  const badgeText = conflicts.length ? plural(conflicts.length, "conflict")
+    : rebasing ? (str(gcs?.kind) || "rebasing")
+    : hasFull ? (dirty ? plural(changed, "change") : "clean")
+    : upState === "none" ? "no upstream"
+    : upState ? upState.replace(/_/g, " ")
+    : "synced";
+
+  const headExtra = h("span", { style: "display:inline-flex;align-items:center;gap:6px" },
+    h("span", { cls: "tag", "data-t": badgeTone }, badgeText),
+    ahead || behind ? h("span", { cls: "small dim num", title: laneStatus?.comparedTo ? "Compared to " + laneStatus.comparedTo : undefined },
+      (ahead ? "↑" + ahead : "") + (ahead && behind ? " " : "") + (behind ? "↓" + behind : "")) : null);
+
+  const canDrillDiff = !!(laneId && canCallTools());
+  const details: Array<Node | null> = [];
+  if (laneObj?.name && str(laneObj.name) !== title) details.push(h("span", { cls: "lane" }, str(laneObj.name)!));
+  if (hasFull) {
+    const parts: string[] = [];
+    if (staged) parts.push(`${staged} staged`);
+    if (unstaged) parts.push(`${unstaged} unstaged`);
+    if (untracked) parts.push(`${untracked} untracked`);
+    if (parts.length) details.push(h("span", { cls: "small t2 mono" }, parts.join(" · ")));
+    if (laneStatus?.comparedTo) details.push(h("span", { cls: "small dim" }, "vs " + laneStatus.comparedTo));
+  } else if (upstream) {
+    if (upstream.upstreamRef) details.push(h("span", { cls: "small mono dim" }, upstream.upstreamRef));
+    if (upstream.recommendedAction) details.push(h("span", { cls: "small dim" }, "next: " + upstream.recommendedAction));
+  }
+
+  const diffBtn = canDrillDiff && (dirty || !hasFull)
+    ? h("button", { cls: "btn sm ghost", type: "button", onclick: () => drill("diff_changes", scoped(scope, { lane: laneId }), "changes") }, "View changes")
+    : null;
+
+  if (!conflicts.length && !details.length) {
+    return frame(scope, title, null, null, { compact: true, headExtra: h("span", { cls: "empty-inline" }, headExtra, diffBtn) });
+  }
+
+  const body = h("div", null);
+  if (details.length || diffBtn) {
+    body.appendChild(h("div", { cls: "foot", style: "border-top:0" },
+      details.filter((n): n is Node => n !== null),
+      diffBtn ? h("span", { cls: "foot-spacer" }) : null,
+      diffBtn));
+  }
+  if (conflicts.length) {
+    const list = h("div", { cls: "body flush", style: "border-top:1px solid var(--rule)" });
+    list.appendChild(h("div", { cls: "sec" }, h("span", { cls: "eyebrow" }, "Conflicts"), h("span", { cls: "count" }, String(conflicts.length))));
+    for (const c of conflicts.slice(0, 12)) list.appendChild(h("div", { cls: "row" }, h("span", { cls: "dot", "data-s": "crit" }), h("span", { cls: "grow trunc mono small" }, c)));
+    body.appendChild(list);
+  }
+  return frame(scope, title, null, body, { headExtra });
 }
 export function viewDiffPatch(r: unknown, scope: Scope): HTMLElement {
   const res = (isObj(r) ? r : {}) as Partial<FilePatch>;
