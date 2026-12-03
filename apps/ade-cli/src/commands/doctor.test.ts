@@ -311,6 +311,22 @@ describe("doctor row evaluation", () => {
     });
   });
 
+  it("reports App as ok on a headless DAEX Cloud computer with no desktop app on disk", () => {
+    const input = healthyInput();
+    input.app = {
+      installedVersion: null,
+      latestKnownVersion: null,
+      path: null,
+      online: false,
+      headlessCloud: true,
+    };
+    const app = evaluateDoctorRows(input).find((row) => row.key === "app");
+    expect(app).toMatchObject({
+      status: "ok",
+      detail: expect.stringContaining("headless cloud brain"),
+    });
+  });
+
   it("says the external watchdog stopped the brain rather than naming it as the blocker", () => {
     const input = healthyInput();
     // The external checker leaves the same breadcrumb the in-process loop

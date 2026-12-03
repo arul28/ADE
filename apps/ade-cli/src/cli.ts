@@ -503,7 +503,7 @@ import type { ProjectRecord } from "./services/projects/projectRegistry";
 import {
   findAdeManagedWorktreeRoot,
   findLinkedLaneWorktreeRoot,
-  isOtherAdeInstallHome,
+  isAdeInstallHome,
   normalizeProjectRootPath,
   realpathIfExists,
 } from "./services/projects/projectRoots";
@@ -602,6 +602,7 @@ import {
   formatMacDesktopSetup,
   formatMacDesktopStatus,
   formatMacDesktopStop,
+  formatMacDesktopQuit,
   formatMacDesktopWindowAction,
   formatMacDesktopWindows,
   macDesktopErrorHint,
@@ -1144,6 +1145,7 @@ export type FormatterId =
   | "mac-desktop-status"
   | "mac-desktop-setup"
   | "mac-desktop-stop"
+  | "mac-desktop-quit"
   | "mac-desktop-windows"
   | "mac-desktop-observation"
   | "mac-desktop-window-observation"
@@ -4156,7 +4158,8 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
   Observe, then act by handle:
     $ daex screen observe --text                    Screenshot + numbered elements
     $ daex screen click <handle> --text             Click what you observed
-    $ daex screen click --x 400 --y 300 --text      Click a point (real input)
+    $ daex screen click --x 400 --y 300 --text      Click a point (Mac: background; add --real for real pointer)
+    $ daex screen hover --x 400 --y 300 --text      Move the real pointer to a point (alias: move; add --local for display-local coords)
     $ daex screen type "hello" --submit --text      Type, then press Return
     $ daex screen press s --ctrl --text             One key, with modifiers
     $ daex screen scroll down --amount 5 --text     Scroll the screen or a target
@@ -4168,10 +4171,10 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
   Modifier keys: --ctrl, --alt, --shift, and --win (Windows key, Windows only).
   On Windows --cmd is sent as Ctrl and --opt as Alt; on a Mac --cmd is ⌘.
 
-  Real input (a point click, a drag, --real): a Windows private seat needs no
-  lease. A Mac and the Windows shared seat do: on a Mac run
-  \`daex screen lease --reason "<why>"\` once per chat; on the shared seat the
-  user's yes covers it.
+  Real input (hover/move, --real, or a cross-app drag): a Windows private seat,
+  a Linux screen, and a DAEX Cloud Mac need no lease. A local Mac and the
+  Windows shared seat do: on a local Mac run \`daex screen lease --reason "<why>"\`
+  once per chat; on the shared seat the user's yes covers it.
 
   Capture:
     $ daex screen screenshot --out shot.png --text  Capture without filing proof
@@ -26566,8 +26569,9 @@ function findProjectRoots(startDir: string): {
 
   let cursor = canonicalStart;
   while (true) {
-    // A repo under a Windows profile from WSL must not resolve to the profile.
-    if (hasAdeDirIn(cursor) && !isOtherAdeInstallHome(cursor)) {
+    // A repo under a Windows profile from WSL or under a DAEX Cloud Mac's `~/drive`
+    // (which holds `~/drive/.ade` and `~/drive/.daex/{boot,env}.sh`) must not resolve there.
+    if (hasAdeDirIn(cursor) && !isAdeInstallHome(cursor)) {
       return { projectRoot: cursor, workspaceRoot: cursor };
     }
     const parent = path.dirname(cursor);
@@ -29200,10 +29204,10 @@ async function createConnection(
   }
 
   // The brain refuses this folder, and an in-process runtime must not open it
-  // either: it would write into the other install's database.
-  if (isOtherAdeInstallHome(roots.projectRoot)) {
+  // either: it would write into a DAEX install's data or a Cloud Mac drive root.
+  if (isAdeInstallHome(roots.projectRoot)) {
     throw new CliToolError(
-      `${roots.projectRoot} is where another ${BRAND.NAME} install keeps its data, so ${BRAND.NAME} will not open it as a project. Run this from a project folder.`,
+      `${roots.projectRoot} is where ${BRAND.NAME} keeps its machine data, so ${BRAND.NAME} will not open it as a project. Run this from a project folder.`,
       undefined,
     );
   }
@@ -41010,7 +41014,11 @@ function formatIosSimSnapshot(value: unknown): string {
       ? `note: the accessibility walk stopped at its cap (${truncatedBy.join(", ") || "a cap"}; limits: ${walkLimits}), so some elements are missing here and from find and tap-element. Scroll or open the part you need, then snapshot again.`
       : "",
     providers.some((provider) => provider.unplaced === true)
-      ? "note: an iPadOS window could not be placed on the screen this time, so rows marked (unplaced) have frames relative to their window; snapshot again, or run daex apple window --fill."
+      && elements.some((element) => isRecord(element.metadata) && element.metadata.ADEUnplaced === true)
+      ? "note: a window could not be placed on the screen this time, so rows marked (unplaced) have frames relative to their window; snapshot again (on iPadOS, daex apple window --fill also fixes it)."
+      : "",
+    !elements.length && providers.some((provider) => provider.source === "accessibility" && provider.available === false)
+      ? "note: accessibility was unavailable for this snapshot (this can happen briefly right after Simulator boot or app launch). Wait 2-3 seconds and snapshot again, or use tap-element / wait-for-element which retry automatically."
       : "",
     elements.some(isInferred)
       ? `note: (inferred) rows are tabs ${BRAND.NAME} placed from the source, as slices of the Tab Bar; the bar showed no tab items. Their frames are guesses and tap-element refuses them.`
@@ -43444,6 +43452,8 @@ function formatTextOutput(
       return formatMacDesktopSetup(value);
     case "mac-desktop-stop":
       return formatMacDesktopStop(value);
+    case "mac-desktop-quit":
+      return formatMacDesktopQuit(value);
     case "mac-desktop-windows":
       return formatMacDesktopWindows(value);
     case "mac-desktop-observation":

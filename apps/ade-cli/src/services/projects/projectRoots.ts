@@ -317,6 +317,32 @@ export function isOtherAdeInstallHome(
   });
 }
 
+/**
+ * True when `rootPath` is a DAEX machine home or a DAEX Cloud Mac drive root
+ * (`~/drive`, which holds both the real `ADE_HOME` at `~/drive/.ade` and the
+ * template scripts at `~/drive/.daex/{boot,env}.sh`), never a project root.
+ * Without this, running `daex` inside a new repo under `~/drive/src/<repo>`
+ * walks up to `~/drive`, mistakes it for a project, creates `~/drive/.daex/ade.db`,
+ * and fails git commands because `~/drive` is not a repository.
+ */
+export function isAdeInstallHome(
+  rootPath: string,
+  ownAdeDir = resolveMachineAdeDir(),
+): boolean {
+  const ownReal = realpathIfExists(ownAdeDir);
+  if (ADE_DIR_NAMES.some((name) => {
+    const adeDir = realpathIfExists(path.join(rootPath, name));
+    return (Boolean(ownReal) && pathsEqual(adeDir, ownReal))
+      || fs.existsSync(path.join(adeDir, "projects.json"));
+  })) {
+    return true;
+  }
+  const cloudScriptsDir = path.join(rootPath, ".daex");
+  return !fs.existsSync(path.join(rootPath, ".git"))
+    && fs.existsSync(path.join(cloudScriptsDir, "boot.sh"))
+    && fs.existsSync(path.join(cloudScriptsDir, "env.sh"));
+}
+
 export function normalizeProjectRootPath(rootPath: string): string {
   const managedWorktree = findAdeManagedWorktreeRoot(rootPath);
   if (managedWorktree) return managedWorktree.projectRoot;

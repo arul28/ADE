@@ -24,6 +24,7 @@ import {
   MAC_DESKTOP_DEFAULT_RESOLUTION,
   MAC_DESKTOP_IDLE_RELEASE_MS,
   MAC_DESKTOP_MACOS_ONLY_MESSAGE,
+  MAC_DESKTOP_USER_HAS_CONTROL_CODE,
   LANE_SCREEN_LINUX_UNSUPPORTED_MESSAGE,
   LINUX_DESKTOP_ENCODER_REQUIREMENT,
   MAC_DESKTOP_RESOLUTION_PRESETS,
@@ -133,6 +134,7 @@ import {
   type MacDesktopDriverClientFactory,
 } from "./macDesktopSeatProvider";
 import { createMacDesktopStreaming } from "./macDesktopStreaming";
+import { isAdeCloudMac } from "../adeCloud/cloudComputerRules";
 import { createMacDesktopWindows } from "./macDesktopWindows";
 import { createWindowsDesktopOperations } from "../windowsDesktop/windowsDesktopOperations";
 import {
@@ -272,6 +274,8 @@ export type MacDesktopServiceDeps = {
   writeSetting?: ((key: string, value: unknown) => void) | null;
   /** True when the ADE window asking is on this Mac. Defaults to true. */
   hostIsLocal?: (() => boolean) | null;
+  /** Test seam: override DAEX Cloud Mac detection (defaults to `isAdeCloudMac()`). */
+  isCloudMac?: boolean | null;
   /**
    * The app name macOS puts in its permission UI. Defaults to the shown
    * name of `ADE_DESKTOP_APP_NAME`, then DAEX. Test seam only.
@@ -417,6 +421,7 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
    */
   const seatPlatform = seatAdapter.platform;
   const isMacSeat = seatAdapter.id === "mac-virtual-display";
+  const isCloudMacSeat = isMacSeat && Boolean(deps.isCloudMac ?? isAdeCloudMac());
   const isWindowsSeat = seatPlatform === "win32";
   const isLinuxSeat = seatPlatform === "linux";
   const seatSupported = platform === seatPlatform;
@@ -740,10 +745,37 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
     pushLease: (laneId, lease) => leaseFlow.pushLease(laneId, lease),
   });
 
+  /**
+   * DAEX Cloud Mac: the lane owns the whole Mac and there is no local human
+   * pointer, so real input needs no approval card — grant and push the lease
+   * to the Mac driver immediately while still respecting a viewer takeover.
+   */
+  const takeCloudMacLease = async (laneId: string, holderId: string): Promise<void> => {
+    const current = leases.checkRealInput({ laneId, holderId });
+    if (current.ok) return;
+    if (current.code === MAC_DESKTOP_USER_HAS_CONTROL_CODE) {
+      throw new MacDesktopError(current.code, current.message);
+    }
+    leases.approveChat(laneId, holderId);
+    const decision = leases.grantToAgent({
+      laneId,
+      holder: "agent",
+      holderId,
+      holderLabel: null,
+    });
+    if (!decision.ok) {
+      throw new MacDesktopError(decision.code, decision.message);
+    }
+    await leaseFlow.pushLease(laneId, decision.lease);
+    emit({ type: "lease-changed", laneId, lease: decision.lease });
+  };
+
   const input = createMacDesktopInput({
     now,
     logger: deps.logger,
     platform: seatPlatform,
+    isCloudMac: isCloudMacSeat,
+    takeCloudMacLease,
     takeSharedSeatLease: windowsOps.takeSharedSeatLease,
     emit,
     ensureProvider,
@@ -790,6 +822,7 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
     activeProvider,
     ...(deps.requestChatInput ? { requestChatInput: deps.requestChatInput } : {}),
     platform: seatPlatform,
+    isCloudMac: isCloudMacSeat,
     seatModeOf: (laneId) => ownership.getDisplay(laneId)?.seatMode ?? null,
     serviceError: (code, message) => new MacDesktopError(code, message),
   });
@@ -1116,6 +1149,7 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
       signing: signingState(),
       windowsDesktop: windowsOps.withOperation(await readWindowsDesktopStatus()),
       ...(isLinuxSeat ? { linuxDesktop: linuxDesktopStatusFacts() } : {}),
+      ...(isCloudMacSeat ? { cloudMac: true } : {}),
     };
     // `open.newInstance` is the Mac driver's alone: the Windows and Linux
     // seats would drop `--new-instance` without a word.

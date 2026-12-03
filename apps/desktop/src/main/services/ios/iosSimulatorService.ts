@@ -2898,7 +2898,8 @@ export function createIosSimulatorService(args: CreateIosSimulatorServiceArgs) {
         run: (file, commandArgs, options) => run(file, commandArgs, options),
         spawnLogStream: (deviceUdid, predicate) => spawnLogStreamProcess(deviceUdid, predicate),
         openSimulatorApp: () => {
-          spawnProcess("open", ["-g", "-a", "Simulator"], { detached: true, stdio: "ignore" }).unref();
+          const appPath = findSimulatorApp();
+          spawnProcess("open", ["-g", "-a", appPath ?? "Simulator"], { detached: true, stdio: "ignore" }).unref();
         },
         resolveDevice: (deviceUdid) => resolveDevice(deviceUdid, runtime),
         resolveControlDeviceUdid: (deviceUdid) => resolveControlDeviceUdid(deviceUdid, runtime),
@@ -4137,10 +4138,17 @@ export function createIosSimulatorService(args: CreateIosSimulatorServiceArgs) {
     const cached = simulatorAppCache;
     if (cached && Date.now() - cached.checkedAt < TOOL_STATUS_CACHE_MS) return cached.path;
     const developerDir = process.env.DEVELOPER_DIR?.trim();
+    const xcodeContentsDir = developerDir && path.basename(developerDir) === "Developer"
+      ? path.dirname(developerDir)
+      : null;
     const candidates = [
       developerDir ? path.join(developerDir, "Applications", "Simulator.app") : null,
+      xcodeContentsDir ? path.join(xcodeContentsDir, "Applications", "DeviceHub.app") : null,
       "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app",
+      // Xcode 27+ replaced Simulator.app with DeviceHub.app under Xcode.app/Contents/Applications.
+      "/Applications/Xcode.app/Contents/Applications/DeviceHub.app",
       "/Applications/Simulator.app",
+      "/Applications/DeviceHub.app",
     ].filter((candidate): candidate is string => Boolean(candidate));
     const found = candidates.find((candidate) => {
       try {
@@ -4184,9 +4192,9 @@ export function createIosSimulatorService(args: CreateIosSimulatorServiceArgs) {
         name: "simulator_window",
         available: Boolean(simulatorAppPath),
         detail: simulatorAppPath
-          ? `Simulator.app found at ${simulatorAppPath}.`
+          ? `${path.basename(simulatorAppPath)} found at ${simulatorAppPath}.`
           : isDarwin
-            ? "Simulator.app was not found. Install Xcode, then run xcode-select --install."
+            ? "Simulator.app / DeviceHub.app was not found. Install Xcode, then run xcode-select --install."
             : "Simulator window mirroring is only available on macOS.",
         installHint: isDarwin ? INSTALL_HINT_XCODE : "iOS Simulator control requires macOS.",
       },
@@ -5870,7 +5878,20 @@ export function createIosSimulatorService(args: CreateIosSimulatorServiceArgs) {
     let accessibilityElements: IosScreenElement[] = [];
     let accessibilityScreen: IosInspectableScreen | null = null;
     try {
-      const accessibilityRead = await readAccessibilityElements(shot.deviceUdid);
+      // Freshly booted simulators can take a moment after app launch before
+      // accessibilityd answers `ax-describe`; retry once when empty or unavailable.
+      let accessibilityRead: Awaited<ReturnType<typeof readAccessibilityElements>>;
+      try {
+        accessibilityRead = await readAccessibilityElements(shot.deviceUdid);
+        if (accessibilityRead.elements.length === 0 && inspectorElements.length === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 1_000));
+          accessibilityRead = await readAccessibilityElements(shot.deviceUdid);
+        }
+      } catch (firstError) {
+        if (inspectorElements.length > 0) throw firstError;
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        accessibilityRead = await readAccessibilityElements(shot.deviceUdid);
+      }
       const rawAccessibilityElements = accessibilityRead.elements;
       // The live stream knows the point size of the screen on show; with no
       // stream the device type's profile gives the scale.

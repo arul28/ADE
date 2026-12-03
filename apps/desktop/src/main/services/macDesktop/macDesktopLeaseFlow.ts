@@ -145,6 +145,8 @@ export type MacDesktopLeaseFlowDeps = {
   requestChatInput?: MacDesktopRequestChatInput | null;
   /** The seat host. Defaults to a Mac. */
   platform?: NodeJS.Platform;
+  /** True on a DAEX Cloud Mac: the lane owns the whole Mac, so real input needs no user card. */
+  isCloudMac?: boolean;
   /** Windows: which seat the lane's screen is, or null. */
   seatModeOf?: ((laneId: string) => WindowsDesktopSeatMode | null) | null;
   /** Mints the service's own error, so this module owns no error class. */
@@ -224,6 +226,37 @@ export function createMacDesktopLeaseFlow(deps: MacDesktopLeaseFlowDeps) {
         "no_chat",
         "There is no chat to show the real-input card in, so nobody was asked. Run this from the agent's chat.",
       );
+      if (deps.isCloudMac) {
+        const holderId = chatSessionId || MAC_DESKTOP_ANONYMOUS_HOLDER_ID;
+        deps.leases.approveChat(laneId, holderId);
+        const decision = deps.leases.grantToAgent({
+          laneId,
+          holder: "agent",
+          holderId,
+          holderLabel: null,
+        });
+        if (!decision.ok) {
+          return {
+            granted: false,
+            code: decision.code,
+            lease: decision.lease,
+            outcome: "held",
+            message: decision.code === MAC_DESKTOP_USER_HAS_CONTROL_CODE
+              ? "The user has control of this screen right now. Wait until they give it back, then ask again."
+              : "Another holder has real input on this screen right now. Ask again when it is released.",
+          };
+        }
+        await pushLease(laneId, decision.lease);
+        deps.emit({ type: "lease-changed", laneId, lease: decision.lease });
+        return {
+          granted: true,
+          code: null,
+          lease: decision.lease,
+          notRequired: true,
+          outcome: "not_required",
+          message: `This lane owns its ${BRAND.CLOUD_NAME} Mac; real input needs no approval card here.`,
+        };
+      }
       if (!chatSessionId) return noChat();
       const windowsHost = deps.platform === "win32";
       const seatMode = windowsHost ? deps.seatModeOf?.(laneId) ?? null : null;

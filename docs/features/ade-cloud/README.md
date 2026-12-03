@@ -225,7 +225,12 @@ NoMac, everything else to Agent 37. Contract shapes: `CloudMacOffer`,
 - **Updates and the screen.** Each session's start brings a Mac's DAEX to
   its channel's newest build before the brain starts (forward only, bounded,
   `ADE_MIN_VERSION` as the floor), and grants the brain Screen Recording and
-  Accessibility, so `daex screen` drives the Mac's own screen. A brain of a
+  Accessibility, so `daex screen` drives the Mac's own screen (including real
+  pointer input and `daex screen hover` without a user approval card, while
+  still respecting viewer takeovers). A stop keeps `~/drive` (repositories,
+  chats, build caches); Simulator devices on `/` do not survive a stop, and
+  `cloudMacDriveCare` cleans both Xcode's DerivedData and DAEX's per-worktree
+  `ios-simulator/DerivedData` under `~/drive/src/`. A brain of a
   later release brings an older drive's scripts to its own. Details:
   `infra/ade-cloud-mac/README.md`.
 - **Commands and `--machine` calls.** A Mac takes minutes to start, longer

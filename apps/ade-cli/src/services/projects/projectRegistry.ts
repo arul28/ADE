@@ -18,7 +18,7 @@ import { isFsAccessRefusal } from "../../../../desktop/src/shared/fsAccessRefusa
 import { writeFileAtomic } from "../../../../desktop/src/main/services/state/durableFile";
 import { findMoveInProgress, readMovedMarker, type MovedMarker } from "./projectMove/moveJournal";
 import { statIdentity } from "./fileIdentity";
-import { isOtherAdeInstallHome, normalizeProjectRootPath, realpathIfExists } from "./projectRoots";
+import { isAdeInstallHome, normalizeProjectRootPath, realpathIfExists } from "./projectRoots";
 import { pathsEqual } from "../../../../desktop/src/main/services/shared/pathCompare";
 import { ExclusiveFileLockTimeoutError, withExclusiveFileLockSync } from "../../lib/exclusiveFileLock";
 import { forwardLogToSentry } from "../../../../desktop/src/shared/sentry/logBridge";
@@ -154,7 +154,7 @@ export function isDisallowedProjectRoot(
   const normalized = normalizeRoot(rootPath);
   if (homeDir && isSamePath(normalized, homeDir)) return true;
   if (normalized === path.parse(normalized).root) return true;
-  return isOtherAdeInstallHome(normalized);
+  return isAdeInstallHome(normalized);
 }
 
 export function deriveProjectId(rootPath: string): ProjectId {

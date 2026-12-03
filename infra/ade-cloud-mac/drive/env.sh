@@ -47,12 +47,16 @@ daex_pick() {
   return 0
 }
 daex_pick
+if [ "$daex_bin" = "$daex_home_ade" ] && [ ! -e "$ADE_HOME/bin/daex" ] && [ ! -L "$ADE_HOME/bin/daex" ]; then
+  ln -s ade "$ADE_HOME/bin/daex" 2>/dev/null || true
+fi
 export ADE_RUNTIME_ROOT="$daex_runtime"
 export ADE_RUNTIME_NODE_MODULES="$daex_runtime/node_modules"
 export NODE_PATH="$daex_runtime/node_modules"
+daex_bin_dir="${daex_bin%/ade}"
 case ":$PATH:" in
-  *":${daex_bin%/ade}:"*) ;;
-  *) export PATH="${daex_bin%/ade}:$PATH" ;;
+  ":$daex_bin_dir:"*) ;;
+  *) export PATH="$daex_bin_dir:$PATH" ;;
 esac
 # The drive's own small tools (`timeout` and `gtimeout`: macOS has none), last
 # on PATH so anything the agent installs comes first.

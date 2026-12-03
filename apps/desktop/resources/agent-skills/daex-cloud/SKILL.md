@@ -12,22 +12,38 @@ computer sleeps when idle. The person manages lanes, not computers.
 
 On a DAEX Cloud Mac the shell is zsh: quote globs and URLs (`'*.swift'`,
 `'https://…?a=1'`), or zsh stops with "no matches found". `timeout` and
-`gtimeout` are on the PATH, and `daex screen` drives the Mac's own screen.
+`gtimeout` are on the PATH, `daex apple` uses this Mac's own iOS Simulator,
+and `daex screen` drives this Mac's own screen (including real pointer input
+and `daex screen hover` with no user approval card, because the lane owns the
+whole Mac). NoMac helper tools (`nomac-permit`, `nomac-service`, `nomac-drive`)
+are also available on PATH.
 
-A DAEX Cloud Mac keeps only `~/drive`, a fixed 20 GB that can't grow:
-`daex cloud resize --free` is for Linux computers and is refused on a Mac. The
-repository, its dependencies, build output, caches and DAEX's data all share
-the drive. Check it with `df -h ~/drive` (`du -hd1 ~/drive` shows what uses it)
-before a big install or build, and clean up before it fills: package download
-caches, Xcode's DerivedData and build output that git ignores are safe to
-delete. Never delete `.git`, `~/drive/.ade` or `~/drive/.daex`. When only 15%
-of the drive is free, DAEX removes package download caches, Xcode index data
-and Xcode build data unused for 3 days by itself (at most once an hour; it
-skips the caches of a tool that is running when it checks). When only 10% is free
-after that, it also removes the Xcode build data of the projects in use when
-no Xcode tool runs (the next build is a full one), and a chat in use hears
-when it does. The agent gets a note as the drive passes 20%, 12% and 7% free. When the drive is nearly full, DAEX
-pauses new agent work; a shell on the lane still works.
+A DAEX Cloud Mac has two disks:
+- **`~/drive` (20 GB persistent, fixed size):** survives stops; `daex cloud
+  resize --free` is Linux-only and is refused on a Mac. The repository
+  (`~/drive/src`, linked from `~/Projects`), its dependencies, build caches
+  and DAEX's data all share it. Check it with `df -h ~/drive` (`du -hd1 ~/drive`
+  shows what uses it) before a big install or build, and clean up before it
+  fills: package download caches, Xcode's DerivedData (including
+  `.{ade,daex}/cache/ios-simulator/DerivedData`) and build output that git
+  ignores are safe to delete. Never delete `.git`, `~/drive/.ade` or
+  `~/drive/.daex`.
+- **`/` (`$TMPDIR`, `/tmp`, ~60 GB free, ephemeral):** erased when the Mac
+  stops. Use `/tmp` or `$TMPDIR` for large scratch files, throwaway downloads
+  or temporary builds you do not need to keep across stops. Simulator devices
+  (`~/Library/Developer/CoreSimulator`), programs installed outside `~/drive`,
+  and running servers live on `/` and do **not** survive a stop.
+
+A DAEX Cloud Mac stops after a few idle minutes (`mac.stopAfterIdleMinutes` in
+`daex cloud status`, typically 5 minutes; a running build or test counts as
+work) and saves `~/drive` to storage. When only 15% of `~/drive` is free, DAEX
+removes package download caches, Xcode index data and Xcode/DAEX iOS Simulator
+build data unused for 3 days by itself (at most once an hour; it skips the
+caches of a tool that is running when it checks). When only 10% is free after
+that, it also removes active Xcode/DAEX iOS Simulator build data when no Xcode
+tool runs (the next build is a full one), and a chat in use hears when it does.
+The agent gets a note as the drive passes 20%, 12% and 7% free. When the drive
+is nearly full, DAEX pauses new agent work; a shell on the lane still works.
 
 What a plan includes (read the numbers from `plans` in the status, never from
 here or memory):
@@ -66,6 +82,7 @@ answer is no. Don't run them; start a lane instead.
 Over DAEX MCP: the `daex` tool takes exactly `--machine cloud` (and `--size`) on `chat create`, `lanes create` and `chat launch-status`; every other `--machine` is refused. An app is an unattended agent there (the next point).
 
 - Size: leave out `--size` to use the person's saved size (`defaultSize`). Small uses no credits, so prefer it; Medium when Small is too slow. Large or X-Large (full computers) only for Android, Docker or a Windows VM: pass `--size large` (or `xlarge`) when you start the lane. With no `--size`, a Small whose setup runs out of memory moves to Medium once by itself (the launch says so), and that repository starts at Medium after that; a size you pass stays, so passing `--size small` turns this off.
+- macOS (`--os mac`): when `mac` is present in `daex cloud status`, `daex chat create --machine cloud --os mac --launch-id <a new UUID> --provider <p> --model <id> --prompt "<task>"` (or `daex lanes create --machine cloud --os mac ...`) starts a DAEX Cloud Mac (one shape, no `--size`). Starting a Cloud Mac always asks the person on a card in the chat (even in a full-auto chat); read its per-minute credit rate and idle-stop minutes from `status.mac` (or `pricing` in `status`).
 - Push the branch first. The lane starts from the pushed copy; uncommitted changes stay here.
 - The approval card asks the person in your chat, with the size and its credits rate. No answer in 5 minutes means no. The command waits for the answer: keep it running (or keep polling it) until it prints the outcome. A card that closed before anyone answered (your turn stopped, or the computer restarted or moved) is not a no: nothing was done, and you can ask again.
 - In a full-auto chat, an automation or a DAEX MCP app, nobody watches. DAEX answers with the agent limits (`agents` in the status): only sizes in `sizesAllowed`, at most `newComputersLeftToday` new computers today. Each new lane counts one. A person never counts.

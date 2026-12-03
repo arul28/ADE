@@ -243,7 +243,9 @@ export function macDesktopNextStep(args: MacDesktopNextStepInput): ComputerUseAc
   if (args.mode === "background") {
     return {
       method: "observe",
-      reason: "the app received the input and nothing changed yet; check the screenshot or wait for the label you expect before you retry — only a control that appears on hover needs --real, which moves the user's pointer and needs their approval",
+      reason: args.realInputNeedsNoCard
+        ? "the app received the input and nothing changed yet; check the screenshot or wait for the label you expect before you retry — only a control that appears on hover needs --real (or daex screen hover)"
+        : "the app received the input and nothing changed yet; check the screenshot or wait for the label you expect before you retry — only a control that appears on hover needs --real, which moves the user's pointer and needs their approval",
       command: null,
     };
   }

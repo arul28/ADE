@@ -144,6 +144,9 @@ claim the drawer session. Add `--open-drawer` when a human asked to watch.
 So you do **not** run `xcodebuild` by hand to put an app on a screen, and you
 do not need to know the scheme. Run `"$DAEX_CLI_PATH" apple apps --text` first only
 when you must choose between several targets, then pass `--target <id>`.
+`apple apps` scans the build root, its direct child folders, and `apps/*`. For
+an iOS project in a deeper subfolder (e.g. `samples/MyApp/MyApp.xcodeproj`),
+pass `--project <path> --scheme <SchemeName>` directly to `daex apple launch`.
 A project that has only a `project.yml` (XcodeGen) is generated before the
 build when `xcodegen` is installed there; if it is not, the error says how.
 From Windows or Linux, `daex devices use "ios@<Mac>"` (or `--machine "<Mac>"`)
@@ -153,6 +156,14 @@ There `screenshot --out <path>` copies the shot back to this machine.
 Use `--no-build` when the app is already installed and you only want it in
 front. Use `relaunch` or `terminate` for an app that is already there.
 
+Right after a fresh simulator boot or first launch, `apple snapshot` can
+occasionally report `accessibility:unavailable` while `accessibilityd` finishes
+starting — wait 2–3 seconds and run `apple snapshot` again, or use
+`tap-element` / `wait-for-element`, which retry automatically. For scratch
+screenshots you do not want filed in the proof drawer, pass `--no-proof` to
+`daex apple screenshot` (and pass an absolute `--out` path, since relative
+`--out` paths resolve against your shell's working directory).
+
 ## DAEX Cloud iPhone (any machine)
 
 `ios@cloud` is the account's iPhone in the cloud, not a simulator on any machine,
@@ -160,7 +171,8 @@ so Windows and Linux use it too. `daex devices` lists it only when the account
 has it; otherwise `use ios@cloud` says why: not on this account yet, or this
 machine's DAEX is too old for it (then the person updates DAEX; don't look for
 another cause). It spends
-the account's DAEX Cloud credits (one a minute); a Mac of the person's
+the account's DAEX Cloud credits (`daex apple status --text` prints the current
+rate and minutes left); a Mac of the person's
 (`ios@<Mac>`) spends none, so prefer one that is listed.
 On a DAEX Cloud Mac there is no `ios@cloud`: that Mac runs the simulator itself, so use `daex apple` as it is.
 
@@ -185,7 +197,8 @@ landscape|portrait` where the phone has them.
 
 ### Spend as little as the work needs
 
-The phone counts one credit a minute from the moment it starts until it
+The phone spends the account's credits at the rate shown in `daex apple status --text`
+from the moment it starts until it
 stops, in whole minutes rounded up per phone, idle minutes included. Most of
 what an agent spends there is waiting: a phone left up through a build, or
 while you edit code and read screenshots. Before you start one:

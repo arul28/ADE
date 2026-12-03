@@ -151,10 +151,17 @@ export type MacDesktopInputDeps = {
   logger?: Logger | null;
   /**
    * The seat's host. A Windows private seat is a separate session with its own
-   * pointer and keyboard, so real input there needs no lease; a Mac display and
-   * a Windows shared seat both share the one real pointer with the user.
+   * pointer and keyboard, so real input there needs no lease; a local Mac
+   * display and a Windows shared seat share the one real pointer with the user.
    */
   platform?: NodeJS.Platform;
+  /** True on a DAEX Cloud Mac: the lane owns the whole Mac, so real input needs no user card. */
+  isCloudMac?: boolean;
+  /**
+   * DAEX Cloud Mac: grants real input to the acting caller and pushes the lease
+   * to the Mac driver without asking the user, while still respecting human takeover.
+   */
+  takeCloudMacLease?: ((laneId: string, holderId: string) => Promise<void>) | null;
   /**
    * Windows shared seat: the user's consent to the shared seat covers real
    * input for this lane, so the acting chat takes the lane's lease here rather
@@ -475,6 +482,9 @@ export function createMacDesktopInput(deps: MacDesktopInputDeps) {
     if (seat === "windows-shared" && !controllerId?.trim()) {
       await deps.takeSharedSeatLease(laneId, holderId);
     }
+    if (seat === "mac" && deps.isCloudMac && !controllerId?.trim()) {
+      await deps.takeCloudMacLease?.(laneId, holderId);
+    }
     assertRealInputAllowed(laneId, holderId);
   };
 
@@ -721,7 +731,7 @@ export function createMacDesktopInput(deps: MacDesktopInputDeps) {
       before: resolvedAgainst,
       ...actionShape(args.payload),
       lease: leases.checkRealInput({ laneId, holderId }),
-      realInputNeedsNoCard: !onMacSeat,
+      realInputNeedsNoCard: !onMacSeat || Boolean(deps.isCloudMac),
       backgroundAvailable: onMacSeat,
     }) ?? (args.action === "drag"
       ? macDesktopWindowDragNextStep({
@@ -1068,19 +1078,21 @@ export function createMacDesktopInput(deps: MacDesktopInputDeps) {
      */
     async move(args: MacDesktopMoveArgs): Promise<MacDesktopInputResult> {
       const laneId = args.laneId.trim();
+      const origin = args.local === true ? deps.requireDisplay(laneId).origin ?? { x: 0, y: 0 } : { x: 0, y: 0 };
+      const point = { x: args.x + origin.x, y: args.y + origin.y };
       return await runAction({
         laneId,
         action: "move",
         command: "move",
         mode: "real",
-        payload: { to: { x: args.x, y: args.y } },
+        payload: { to: point },
         resolved: null,
         chatSessionId: args.chatSessionId ?? null,
         controllerId: args.controllerId ?? null,
         holderId: args.holderId ?? null,
         silent: args.silent !== false,
         caption: "move",
-        target: { x: args.x, y: args.y },
+        target: point,
       });
     },
 

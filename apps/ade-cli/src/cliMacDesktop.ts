@@ -198,6 +198,29 @@ export function globalizeMacDesktopLocalPoints(payload: JsonObject, statusValue:
   };
 }
 
+/**
+ * Always resolves display-local `--local` coordinates for `screen move`/`hover`
+ * using the display origin from status, so it works even against older brains
+ * that advertise `target.local` for click/scroll/drag but not `move`.
+ */
+function globalizeMacDesktopLocalMove(payload: JsonObject, statusValue: unknown): JsonObject {
+  const status = unwrapActionEnvelope(statusValue);
+  const display = isRecord(status) ? status.display : null;
+  const origin = isRecord(display) && isRecord(display.origin) ? display.origin : null;
+  const ox = typeof origin?.x === "number" ? origin.x : null;
+  const oy = typeof origin?.y === "number" ? origin.y : null;
+  if (ox == null || oy == null) {
+    throw new CliToolError(
+      "--local needs the lane display's position, and this lane has no display (or the brain did not report one). Start it first (daex screen start --text), or pass global points without --local.",
+      { flag: "--local" },
+    );
+  }
+  const { local: _local, ...rest } = payload;
+  return typeof rest.x === "number" && typeof rest.y === "number"
+    ? { ...rest, x: rest.x + ox, y: rest.y + oy }
+    : rest;
+}
+
 /** Marks a point target as display-local; a handle or text target is unchanged. */
 function withLocalPoint(target: JsonObject, local: boolean): JsonObject {
   return local && typeof target.x === "number" && typeof target.y === "number"
@@ -446,7 +469,7 @@ export function buildMacDesktopPlan(args: string[]): CliPlan {
     return desktopAction("screen quit", "quitApp", {
       ...laneClaim(),
       ...(app ? { app } : {}),
-    });
+    }, "mac-desktop-quit");
   }
   if (sub === "open" || sub === "launch") {
     const target = requireValue(
@@ -612,6 +635,23 @@ export function buildMacDesktopPlan(args: string[]): CliPlan {
     return from.local === true || to.local === true
       ? desktopActionAfterStatus("screen drag", "drag", dragPayload, "mac-desktop-action", globalizeMacDesktopLocalPoints)
       : desktopAction("screen drag", "drag", dragPayload, "mac-desktop-action");
+  }
+  if (sub === "move" || sub === "hover") {
+    const x = readNumberOption(args, ["--x"]);
+    const y = readNumberOption(args, ["--y"]);
+    if (x == null || y == null) {
+      throw new CliUsageError(
+        `screen ${sub} requires --x <x> and --y <y> (from the element's (x,y) in \`daex screen observe --text\`, or add --local for display-local coordinates).`,
+      );
+    }
+    const movePayload: JsonObject = {
+      ...laneClaim(),
+      ...withLocalPoint({ x, y }, localPoints()),
+      silent: false,
+    };
+    return movePayload.local === true
+      ? desktopActionAfterStatus("screen move", "move", movePayload, "mac-desktop-action", globalizeMacDesktopLocalMove)
+      : desktopAction("screen move", "move", movePayload, "mac-desktop-action");
   }
   if (sub === "wait" || sub === "wait-for") {
     const text = readValue(args, ["--text", "--label"]);
