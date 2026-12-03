@@ -8264,8 +8264,8 @@ const adeBridge = {
     },
     // A project window: a chat or route the pop-up hands it. A chat carries
     // its own pin (`QuickPromptOpenInMain.pin`), and the open keeps it.
-    onOpenInWindow: (cb: (open: import("../shared/quickPrompt").QuickPromptOpenInMain) => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, open: import("../shared/quickPrompt").QuickPromptOpenInMain) => cb(open);
+    onOpenInWindow: (cb: (open: import("../shared/quickPrompt").QuickPromptOpenInWindow) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, open: import("../shared/quickPrompt").QuickPromptOpenInWindow) => cb(open);
       ipcRenderer.on(IPC.quickPromptOpenInWindow, listener);
       return () => ipcRenderer.removeListener(IPC.quickPromptOpenInWindow, listener);
     },
@@ -8292,6 +8292,32 @@ const adeBridge = {
       setPointerThrough: (through: boolean): void => ipcRenderer.send(IPC.quickPromptPopupPointer, through),
       openInMain: async (target: import("../shared/quickPrompt").QuickPromptOpenInMain): Promise<{ ok: boolean }> =>
         ipcRenderer.invoke(IPC.quickPromptPopupOpenInMain, target),
+      /**
+       * Opens a project for the pop-up with main's own "open project" calls.
+       * Straight to main, not through `project.switchToPath`: this page stays
+       * on its project until main binds the new one and sends a show, so a
+       * prompt sent meanwhile still goes to the project on screen.
+       *
+       * `picks` are the ways to open one project, best first. They are one pick:
+       * told to main once, so a fallback that runs after a later press is dropped too.
+       */
+      pickProject: async (picks: readonly import("../shared/quickPrompt").QuickPromptProjectPick[]): Promise<void> => {
+        ipcRenderer.send(IPC.quickPromptPopupPicking);
+        let failure: unknown = null;
+        for (const pick of picks) {
+          try {
+            if (pick.kind === "local") await ipcRenderer.invoke(IPC.projectSwitchToPath, { rootPath: pick.rootPath });
+            else if (pick.kind === "remote") await ipcRenderer.invoke(IPC.remoteRuntimeOpenProject, { id: pick.targetId, projectId: pick.projectId });
+            else await ipcRenderer.invoke(IPC.adeCloudOpenProject, { binding: pick.binding });
+            return;
+          } catch (error) {
+            failure ??= error;
+          }
+        }
+        throw failure;
+      },
+      screenshot: async (): Promise<import("../shared/quickPrompt").QuickPromptScreenshot> =>
+        ipcRenderer.invoke(IPC.quickPromptPopupScreenshot),
     },
   },
   usage: {

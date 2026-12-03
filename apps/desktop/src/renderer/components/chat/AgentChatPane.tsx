@@ -234,6 +234,7 @@ import type { ComposerPrSuggestion } from "./ChatCommandMenu";
 import { useReasoningByFamily } from "../shared/ModelPicker/useReasoningByFamily";
 import { resolveDisplayedReasoningEffort } from "../shared/ModelPicker/ReasoningEffortPicker";
 import {
+  acpPickerModeForLevel,
   permissionLevelForFamily,
   resolvePermissionLevel,
   type PermissionLadderFamily,
@@ -311,7 +312,7 @@ import { useSessionLifecyclePillVisible } from "../work/useSessionLifecycleSnaps
 import { listedProjectLanesNow, useForeignSessionLaneId, useLanesForPin, useMachineEntryForBinding } from "../../state/crossMachineLanes";
 import { remoteConnectionMarkNow, useReadRetryOnReconnect, useRemoteConnectionMark, useRemoteTargetReconnecting } from "../../state/projectMachines";
 import { machineIsCloudResting } from "../../state/cloudRestingRows";
-import { useCloudModelCatalog } from "../../state/cloudModelCatalog";
+import { resolveAdeCloudDraftModelIds, useCloudModelCatalog } from "../../state/cloudModelCatalog";
 import { isWebRuntimePinUnroutableError } from "../../webclient/adapter/runtimePinGuard";
 import {
   CHAT_HISTORY_BACKFILL_PAGE_MAX_BYTES,
@@ -725,7 +726,11 @@ import {
   applyUnifiedPermissionToNativeControls,
   cliNativeModeFields,
   cliPermissionModeForProvider,
+  codexPolicyForPreset,
+  type CodexPermissionPreset,
+  codexPresetFromControls,
   defaultNativeControls,
+  openCodeModeForProvider,
   openCodePermissionModeForDevin,
   openCodePermissionModeForPi,
   summarizeNativeControls as summarizeNativeLaunchControls,
@@ -1719,6 +1724,8 @@ export type AgentChatPaneComposerHandle = {
   insertDraft: (text: string) => void;
   /** Attach a file already staged in this chat's attachment store. */
   addAttachment: (attachment: AgentChatFileRef) => void;
+  /** Attach files, as a drop on the composer does (with its staging, limits and messages). */
+  attachFiles: (files: readonly File[]) => void;
   /** Add an element picked in the ADE Browser as context on the next message. */
   addBuiltInBrowserContext: (item: unknown) => void;
 };
@@ -1756,6 +1763,12 @@ export type QuickPromptParallelLaunch = {
   route: string | null;
 };
 
+/** `carried`: the draft of a box that closed for the pick (a project's lanes still loading), for the next one to open. */
+export type QuickPromptDraftMove = {
+  picking: boolean;
+  carried: { draft: ComposerDraftStorageSnapshot; root: string | null; storageKeys: readonly string[] } | null;
+};
+
 /**
  * The quick prompt pop-up as the host of a Work draft: the box and its launch
  * shelf only, at the top (no wordmark, no activity panel, no Shell). What a
@@ -1766,6 +1779,10 @@ export type QuickPromptParallelLaunch = {
 export type QuickPromptDraftHost = {
   onDraftLaunched: (launch: QuickPromptDraftLaunch) => void;
   onParallelLaunched: (launch: QuickPromptParallelLaunch) => void;
+  /** A project being picked for the box: what is typed goes along (`draftMovedToProject`). */
+  draftMoveRef: React.MutableRefObject<QuickPromptDraftMove>;
+  /** Lets the host attach a file to the box. */
+  composerHandleRef: React.Ref<AgentChatPaneComposerHandle>;
 };
 
 /** A launched chat's lane as every screen names it (the primary lane is "Main checkout"); its id when the lane isn't listed. */
@@ -2544,6 +2561,66 @@ function composerDraftMemoryFromSnapshot(snapshot: ComposerDraftStorageSnapshot)
   };
 }
 
+function draftHasFiles(draft: ComposerDraftStorageSnapshot): boolean {
+  return draft.attachments.length + draft.iosContextItems.length
+    + draft.appControlContextItems.length + draft.builtInBrowserContextItems.length > 0;
+}
+
+function draftHasContent(draft: ComposerDraftStorageSnapshot): boolean {
+  return draft.text.trim().length > 0 || draft.contextAttachments.length > 0 || draftHasFiles(draft);
+}
+
+/**
+ * The draft of a box its person moved to another project: what they typed,
+ * under what that project's own draft already held (never in its place). Null
+ * when each project keeps its own: nothing typed, or files on both sides
+ * (their `[Image #k]` tokens and machines would mix).
+ */
+function draftMovedToProject(
+  moving: ComposerDraftStorageSnapshot,
+  own: ComposerDraftStorageSnapshot | null,
+): ComposerDraftStorageSnapshot | null {
+  if (!draftHasContent(moving) || (own && draftHasFiles(own) && draftHasFiles(moving))) return null;
+  const files = own && draftHasFiles(own) ? own : moving;
+  const ownText = own?.text.trim() ? own.text.trimEnd() : "";
+  return {
+    ...moving,
+    text: ownText && moving.text.trim() ? `${ownText}\n\n${moving.text}` : ownText || moving.text,
+    mentionLabels: { ...own?.mentionLabels, ...moving.mentionLabels },
+    attachments: files.attachments,
+    attachmentDraftIds: files.attachmentDraftIds,
+    attachmentOwnerBinding: files.attachmentOwnerBinding,
+    iosContextItems: files.iosContextItems,
+    appControlContextItems: files.appControlContextItems,
+    builtInBrowserContextItems: files.builtInBrowserContextItems,
+    contextAttachments: mergeChatContextAttachments(own?.contextAttachments ?? [], moving.contextAttachments),
+    submittedDraftTextEdit: null,
+    // A lane belongs to its project.
+    draftLaunchTargetId: own?.draftLaunchTargetId ?? null,
+    restoredFor: undefined,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/** A draft whose content went elsewhere: its model and settings stay. */
+function emptiedDraft(draft: ComposerDraftStorageSnapshot): ComposerDraftStorageSnapshot {
+  return {
+    ...draft,
+    text: "",
+    mentionLabels: {},
+    attachments: [],
+    attachmentDraftIds: [],
+    submittedDraftTextEdit: null,
+    attachmentOwnerBinding: null,
+    contextAttachments: [],
+    iosContextItems: [],
+    appControlContextItems: [],
+    builtInBrowserContextItems: [],
+    restoredFor: undefined,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 let draftAttachmentIdSequence = 0;
 
 function createDraftAttachmentId(): string {
@@ -2998,60 +3075,6 @@ function buildFallbackCursorModeSnapshot(modeId: string | null | undefined): Non
   };
 }
 
-type HandoffCodexPreset = "default" | "edit" | "plan" | "full-auto" | "config-toml" | "custom";
-
-function resolveHandoffCodexPreset(controls: {
-  codexApprovalPolicy?: AgentChatCodexApprovalPolicy;
-  codexSandbox?: AgentChatCodexSandbox;
-  codexConfigSource?: AgentChatCodexConfigSource;
-}): HandoffCodexPreset {
-  if (controls.codexConfigSource === "config-toml") return "config-toml";
-  if (controls.codexApprovalPolicy === "untrusted" && controls.codexSandbox === "workspace-write") return "edit";
-  if ((controls.codexApprovalPolicy === "on-request" || controls.codexApprovalPolicy === "on-failure") && controls.codexSandbox === "workspace-write") return "default";
-  if ((controls.codexApprovalPolicy === "on-request" || controls.codexApprovalPolicy === "untrusted") && controls.codexSandbox === "read-only") return "plan";
-  if (controls.codexApprovalPolicy === "never" && controls.codexSandbox === "danger-full-access") return "full-auto";
-  return "custom";
-}
-
-function handoffApplyCodexPreset(
-  preset: "default" | "edit" | "plan" | "full-auto" | "config-toml",
-  fallbacks: { cap: AgentChatCodexApprovalPolicy; sandbox: AgentChatCodexSandbox },
-): Pick<NativeControlState, "codexApprovalPolicy" | "codexSandbox" | "codexConfigSource"> {
-  if (preset === "default") {
-    return {
-      codexApprovalPolicy: "on-request",
-      codexSandbox: "workspace-write",
-      codexConfigSource: "flags",
-    };
-  }
-  if (preset === "edit") {
-    return {
-      codexApprovalPolicy: "untrusted",
-      codexSandbox: "workspace-write",
-      codexConfigSource: "flags",
-    };
-  }
-  if (preset === "plan") {
-    return {
-      codexApprovalPolicy: "on-request",
-      codexSandbox: "read-only",
-      codexConfigSource: "flags",
-    };
-  }
-  if (preset === "config-toml") {
-    return {
-      codexApprovalPolicy: fallbacks.cap,
-      codexSandbox: fallbacks.sandbox,
-      codexConfigSource: "config-toml",
-    };
-  }
-  return {
-    codexApprovalPolicy: "never",
-    codexSandbox: "danger-full-access",
-    codexConfigSource: "flags",
-  };
-}
-
 function clampHandoffReasoningToModel(current: string | null, descriptor: ModelDescriptor | null): string | null {
   if (!descriptor) return null;
   if (!descriptor.capabilities?.reasoning) return null;
@@ -3125,8 +3148,9 @@ function handoffPermissionOptions<Value extends string>(
   }));
 }
 
-const HANDOFF_CODEX_MODES: Array<{ value: "default" | "plan" | "full-auto" | "config-toml"; label: string; detail: string }> = [
+const HANDOFF_CODEX_MODES: Array<{ value: "default" | "auto" | "plan" | "full-auto" | "config-toml"; label: string; detail: string }> = [
   { value: "default", label: "Default", detail: "Writes, and asks on risky steps" },
+  { value: "auto", label: "Auto", detail: "Codex's reviewer answers for you" },
   { value: "plan", label: "Plan", detail: "Read only, and asks" },
   { value: "full-auto", label: "Full auto", detail: "No prompts" },
   { value: "config-toml", label: "Config", detail: "Use codex config.toml" },
@@ -3645,10 +3669,10 @@ function knownSessionModelId(known: SessionModelRef, sessionId: string): string 
 
 const INTERACTION_MODES: readonly AgentChatInteractionMode[] = ["default", "plan"];
 const CLAUDE_PERMISSION_MODES: readonly AgentChatClaudePermissionMode[] = ["default", "auto", "plan", "acceptEdits", "bypassPermissions"];
-const CODEX_APPROVAL_POLICIES: readonly AgentChatCodexApprovalPolicy[] = ["untrusted", "on-request", "never"];
+const CODEX_APPROVAL_POLICIES: readonly AgentChatCodexApprovalPolicy[] = ["untrusted", "on-request", "auto-review", "never"];
 const CODEX_SANDBOXES: readonly AgentChatCodexSandbox[] = ["read-only", "workspace-write", "danger-full-access"];
 const CODEX_CONFIG_SOURCES: readonly AgentChatCodexConfigSource[] = ["flags", "config-toml"];
-const OPENCODE_PERMISSION_MODES: readonly AgentChatOpenCodePermissionMode[] = ["plan", "edit", "full-auto", "config-toml"];
+const OPENCODE_PERMISSION_MODES: readonly AgentChatOpenCodePermissionMode[] = ["plan", "edit", "auto", "full-auto", "config-toml"];
 const DROID_PERMISSION_MODES: readonly AgentChatDroidPermissionMode[] = ["read-only", "auto-low", "auto-medium", "auto-high"];
 const MUSE_PERMISSION_MODES: readonly AgentChatMusePermissionMode[] = AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES;
 const EXECUTION_MODES: readonly AgentChatExecutionMode[] = ["focused", "parallel", "subagents", "teams"];
@@ -3680,45 +3704,6 @@ function legacyPermissionModeToClaudePermissionMode(
   if (mode === "plan") return "plan";
   if (mode === "default") return "default";
   return undefined;
-}
-
-function codexControlsFromPermissionMode(
-  mode: AgentChatPermissionMode | undefined,
-  fallbacks: NativeControlState,
-): Pick<NativeControlState, "codexApprovalPolicy" | "codexSandbox" | "codexConfigSource"> {
-  if (mode === "config-toml") {
-    return {
-      codexApprovalPolicy: fallbacks.codexApprovalPolicy,
-      codexSandbox: fallbacks.codexSandbox,
-      codexConfigSource: "config-toml",
-    };
-  }
-  if (mode === "full-auto") {
-    return {
-      codexApprovalPolicy: "never",
-      codexSandbox: "danger-full-access",
-      codexConfigSource: "flags",
-    };
-  }
-  if (mode === "plan") {
-    return {
-      codexApprovalPolicy: "on-request",
-      codexSandbox: "read-only",
-      codexConfigSource: "flags",
-    };
-  }
-  if (mode === "edit") {
-    return {
-      codexApprovalPolicy: "untrusted",
-      codexSandbox: "workspace-write",
-      codexConfigSource: "flags",
-    };
-  }
-  return {
-    codexApprovalPolicy: "on-request",
-    codexSandbox: "workspace-write",
-    codexConfigSource: "flags",
-  };
 }
 
 /**
@@ -3816,7 +3801,7 @@ function nativeControlsFromLaunchSource(
   source: Partial<LaunchConfigSessionSource>,
   defaults: NativeControlState,
 ): NativeControlState {
-  const codexFallbacks = codexControlsFromPermissionMode(source.permissionMode, defaults);
+  const codexFallbacks = codexPolicyForPreset(source.permissionMode ?? "default", defaults);
   const cursorModeWasExplicitlyCleared = source.cursorModeId === null;
   const cursorSnapshotValues = cursorModeWasExplicitlyCleared
     ? {}
@@ -4251,7 +4236,7 @@ function normalizeStoredComposerDraft(
     isRecord(value.controls) ? value.controls : {},
     defaults,
   );
-  return {
+  const draft: ComposerDraftStorageSnapshot = {
     version: 1,
     text,
     mentionLabels: normalizeComposerMentionLabels(value.mentionLabels),
@@ -4279,6 +4264,9 @@ function normalizeStoredComposerDraft(
     ...(value.keepsMachineDefaults === true ? { keepsMachineDefaults: true as const } : {}),
     updatedAt,
   };
+  // Deleting everything typed can leave the editor a space or a line break.
+  // Restored, it would hide the placeholder and can make the box taller.
+  return draftHasContent(draft) ? draft : { ...draft, text: "" };
 }
 
 function readComposerDraftSnapshot(
@@ -4339,14 +4327,16 @@ type UnsentSendRestore = {
   builtInBrowserContextItems: BuiltInBrowserContextItem[];
 };
 
-function writeComposerDraftSnapshot(storageKey: string, snapshot: ComposerDraftStorageSnapshot): void {
+/** False when the storage refused it (full). */
+function writeComposerDraftSnapshot(storageKey: string, snapshot: ComposerDraftStorageSnapshot): boolean {
   try {
     // Saved with the very list it numbers, so a restore can point every token
     // back at its own attachment (`normalizeStoredDraftAttachmentList`).
     const attachmentOrdinalIds = buildAttachmentOrdinalIds(snapshot.attachments, snapshot.attachmentDraftIds);
     window.localStorage.setItem(storageKey, JSON.stringify(stripComposerDraftScreenshots({ ...snapshot, attachmentOrdinalIds })));
+    return true;
   } catch {
-    // ignore
+    return false;
   }
 }
 
@@ -4892,7 +4882,7 @@ export function AgentChatPane({
   onOpenTerminalPane,
   terminalPaneOpen,
   chatScope = null,
-  composerHandleRef,
+  composerHandleRef: hostComposerHandleRef,
   emptyStateAccessory = null,
   emptyStateHero = null,
   emptyTranscript = null,
@@ -5042,6 +5032,8 @@ export function AgentChatPane({
   const onDraftLaunched = popupHost?.onDraftLaunched;
   const onParallelLaunched = popupHost?.onParallelLaunched;
   const popupDraftLayout = popupHost != null;
+  const composerHandleRef = hostComposerHandleRef ?? popupHost?.composerHandleRef;
+  const popupDraftMoveRef = popupHost?.draftMoveRef;
   // The chat API this pane talks to. A ref so every callback below reads the
   // current one without joining its dependency list; the scope a pane is given
   // does not change over its life.
@@ -9594,14 +9586,14 @@ export function AgentChatPane({
   }, [handoffTargetProvider, handoffNativeControlState]);
   const handoffCodexPermissionPreset = useMemo(
     () =>
-      resolveHandoffCodexPreset({
+      codexPresetFromControls({
         codexApprovalPolicy: handoffCodexApprovalPolicy,
         codexSandbox: handoffCodexSandbox,
         codexConfigSource: handoffCodexConfigSource,
       }),
     [handoffCodexApprovalPolicy, handoffCodexSandbox, handoffCodexConfigSource],
   );
-  const handoffCodexSelectValue: "default" | "edit" | "plan" | "full-auto" | "config-toml" =
+  const handoffCodexSelectValue: Exclude<CodexPermissionPreset, "custom"> =
     handoffCodexPermissionPreset === "custom" ? "default" : handoffCodexPermissionPreset;
   const handoffBlocked = turnActive || selectedSessionAwaitingInput || handoffBusy;
   // The cross-machine modal picks its own destination model, so derive its
@@ -12016,7 +12008,7 @@ export function AgentChatPane({
       // hold defaults or an older choice. Carry the source level to every other
       // family, so a Full auto chat hands off as Full auto to any model.
       if (activeLadderFamily) {
-        const resolved = resolvePermissionLevel(permissionLevelForFamily(activeLadderFamily, {
+        const sourceLevel = permissionLevelForFamily(activeLadderFamily, {
           claudePermissionMode,
           codexApprovalPolicy,
           codexSandbox,
@@ -12024,14 +12016,16 @@ export function AgentChatPane({
           droidPermissionMode,
           musePermissionMode,
           cursorModeId,
-        }));
+        });
+        const resolved = resolvePermissionLevel(sourceLevel);
         if (activeLadderFamily !== "claude") setHandoffClaudePermissionMode(resolved.claudePermissionMode);
         if (activeLadderFamily !== "codex") {
           setHandoffCodexApprovalPolicy(resolved.codexApprovalPolicy);
           setHandoffCodexSandbox(resolved.codexSandbox);
         }
         if (activeLadderFamily !== "opencode" && activeLadderFamily !== "acp") {
-          setHandoffOpenCodePermissionMode(resolved.opencodePermissionMode);
+          // An ACP target shares this control; an OpenCode one reads Auto as Edit.
+          setHandoffOpenCodePermissionMode(acpPickerModeForLevel(sourceLevel));
         }
         if (activeLadderFamily !== "droid") setHandoffDroidPermissionMode(resolved.droidPermissionMode);
         if (activeLadderFamily !== "muse") setHandoffMusePermissionMode(resolved.musePermissionMode);
@@ -13620,6 +13614,11 @@ export function AgentChatPane({
     setDraft: handleSetDraft,
     insertDraft: handleInsertDraft,
     addAttachment: handleAddAttachment,
+    attachFiles: (files) => {
+      const transfer = new DataTransfer();
+      for (const file of files) transfer.items.add(file);
+      chatPaneDropTargetRef.current?.handle(transfer);
+    },
     addBuiltInBrowserContext: handleAddBuiltInBrowserContext,
   }), [handleAddAttachment, handleAddBuiltInBrowserContext, handleInsertDraft, handleSetDraft]);
 
@@ -14150,9 +14149,10 @@ export function AgentChatPane({
         break;
       case "acp":
         // ACP providers take their level through the shared in-process mode,
-        // which OpenCode's control already owns on this surface.
-        nativeControlsRef.current = { ...nativeControlsRef.current, opencodePermissionMode: resolved.opencodePermissionMode };
-        setOpenCodePermissionMode(resolved.opencodePermissionMode);
+        // which OpenCode's control already owns on this surface. It also has
+        // the agents' own Auto, which OpenCode's table steps down.
+        nativeControlsRef.current = { ...nativeControlsRef.current, opencodePermissionMode: acpPickerModeForLevel(level) };
+        setOpenCodePermissionMode(acpPickerModeForLevel(level));
         break;
     }
   }, [
@@ -14337,6 +14337,7 @@ export function AgentChatPane({
   const composerDraftTextRef = liveDraftRef;
   const prevDraftKeyRef = useRef<string | undefined>(undefined);
   const hydratedDraftScopeRef = useRef<string | null>(null);
+  const prevDraftProjectRef = useRef<{ root: string | null; storageKeys: readonly string[] } | null>(null);
   useEffect(() => {
     const draftScope = `${companionStateKey}\u0000${composerDraftStorageKeyValue}`;
     const externalReload = composerDraftExternalReloadRef.current;
@@ -14362,6 +14363,30 @@ export function AgentChatPane({
             : { text: composerDraftTextRef.current, updatedAt: previous?.updatedAt },
       );
     }
+    // Only the quick prompt's box goes from one project to another while it
+    // stays mounted. `companionStateKey` names no project, so each project's
+    // memory is put aside under its own key: one project's draft never stands
+    // in for (and is never saved over) another's.
+    const previousProject = prevDraftProjectRef.current;
+    const draftRoot = composerDraftProjectRoot ?? null;
+    prevDraftProjectRef.current = { root: draftRoot, storageKeys: composerDraftStorageKeyValues };
+    let moving = popupDraftMoveRef?.current.carried ?? null;
+    if (moving && moving.root === draftRoot) moving = null;
+    const changedProject = popupDraftMoveRef != null
+      && previousProject != null
+      && previousProject.root !== draftRoot
+      && prevDraftKeyRef.current === companionStateKey;
+    if (changedProject) {
+      const memory = draftsPerSessionRef.current;
+      const draft = popupDraftMoveRef.current.picking ? latestComposerDraftSnapshotRef.current?.snapshot : null;
+      if (draft) moving = { draft, ...previousProject };
+      const left = memory.get(companionStateKey);
+      if (left) memory.set(`${previousProject.root}\u0000${companionStateKey}`, left);
+      const own = memory.get(`${draftRoot}\u0000${companionStateKey}`);
+      if (own) memory.set(companionStateKey, own);
+      else memory.delete(companionStateKey);
+    }
+    if (popupDraftMoveRef && (moving || changedProject)) popupDraftMoveRef.current = { picking: false, carried: null };
     prevDraftKeyRef.current = companionStateKey;
     // Text typed under the 350 ms write debounce is saved before the read, so
     // a re-run for this same scope (the view's data arriving while the user
@@ -14371,7 +14396,19 @@ export function AgentChatPane({
     const remembered = draftsPerSessionRef.current.get(companionStateKey);
     // A save the full storage refused leaves the saved copy older than what
     // this pane last held: the newer draft in memory wins over it.
-    const saved = storedDraft && !rememberedDraftIsNewer(remembered, storedDraft) ? storedDraft : null;
+    const own = storedDraft && !rememberedDraftIsNewer(remembered, storedDraft) ? storedDraft : null;
+    // What the project holds, when only this pane's memory has it.
+    const ownBase = own || !remembered ? null : storedDraft ?? normalizeStoredComposerDraft({ text: "" }, initialNativeControls);
+    const moved = moving
+      ? draftMovedToProject(moving.draft, ownBase ? { ...emptiedDraft(ownBase), ...remembered } as ComposerDraftStorageSnapshot : own)
+      : null;
+    // The last project lets go of it only once it is saved here.
+    if (moved && moving && writeComposerDraftSnapshot(composerDraftStorageKeyValue, moved)) {
+      const emptied = emptiedDraft(moving.draft);
+      for (const storageKey of moving.storageKeys) writeComposerDraftSnapshot(storageKey, emptied);
+      draftsPerSessionRef.current.set(`${moving.root}\u0000${companionStateKey}`, composerDraftMemoryFromSnapshot(emptied));
+    }
+    const saved = moved ?? own;
     composerDraftHydratingRef.current = true;
     composerDraftHydratingTextRef.current = saved?.text ?? null;
     if (saved) {
@@ -14382,7 +14419,7 @@ export function AgentChatPane({
       setMentionLabels(orKeepEmptyRecord(saved.mentionLabels));
       setDraft(saved.text);
       updateSubmittedDraftTextEdit(saved.submittedDraftTextEdit);
-      draftAttachmentOwnerBindingRef.current = saved.attachmentOwnerBinding;
+      draftAttachmentOwnerBindingRef.current = draftHasFiles(saved) ? saved.attachmentOwnerBinding : null;
       setAttachmentsWithIds(saved.attachments, saved.attachmentDraftIds);
       restoredComposerRef.current = saved.restoredFor
         ? {
@@ -14461,10 +14498,18 @@ export function AgentChatPane({
     initialNativeControls,
     keepsOwnLaunchMemory,
     lastLaunchConfigStorageKey,
+    popupDraftMoveRef,
     selectedSessionId,
     setAttachmentsWithIds,
     updateSubmittedDraftTextEdit,
   ]);
+  // A picked project whose lanes are not read yet closes this box first.
+  useEffect(() => () => {
+    const draft = latestComposerDraftSnapshotRef.current?.snapshot;
+    const project = prevDraftProjectRef.current;
+    if (!popupDraftMoveRef?.current.picking || !draft || !project) return;
+    popupDraftMoveRef.current = { picking: false, carried: { draft, ...project } };
+  }, [popupDraftMoveRef]);
 
   // A send that showed in its chat after its call was lost is delivered,
   // whichever pane saw it. What it put back must not stay in this chat's
@@ -16064,7 +16109,11 @@ export function AgentChatPane({
     }
     const desc = resolveScopedModelDescriptor(prepared.modelId, modelCatalogScopeKey);
     if (!desc) throw new Error("Select a model before launching a CLI session.");
-    if (desc.family === "cursor" && desc.cursorAvailability?.cli !== true) {
+    if (
+      desc.family === "cursor"
+      && desc.cursorAvailability?.cli !== true
+      && !(adeCloudModeRef.current && desc.id === "cursor/auto")
+    ) {
       throw new Error("This Cursor model is available for chat only. Choose a Cursor CLI model for a CLI session.");
     }
     const provider = desc.family === "cursor" ? "cursor" : resolveCliProviderForModel(desc) ?? "opencode";
@@ -20886,14 +20935,13 @@ export function AgentChatPane({
   const adeCloudMode = (adeCloudPicked || adeCloudTabDraft || adeCloudStartOnDraft) && adeCloud.available;
   adeCloudModeRef.current = adeCloudMode;
   adeCloudAccountRef.current = adeCloud.account;
-  // A new chat on ADE Cloud lists the models ADE Cloud runs (`GET /cloud/models`,
-  // account-level), not the models of a computer that may not be online.
+  // A new chat on ADE Cloud lists the account server's catalog (`GET /cloud/models`;
+  // see `resolveAdeCloudDraftModelIds`).
   const adeCloudModelCatalog = useCloudModelCatalog(adeCloudMode && showDraftLaunchControls && !selectedSessionId).catalog;
   const adeCloudModelIds = useMemo<string[] | null>(() => {
-    if (!adeCloudModelCatalog) return null;
-    const ids = adeCloudModelCatalog.providers.flatMap((provider) => provider.models.map((model) => model.id));
-    return ids.length > 0 ? filterCursorModelIdsForDraftKind([...new Set(ids)], workDraftKind, modelCatalogScopeKey) : null;
-  }, [adeCloudModelCatalog, modelCatalogScopeKey, workDraftKind]);
+    const ids = resolveAdeCloudDraftModelIds(adeCloudModelCatalog);
+    return ids.length > 0 ? ids : null;
+  }, [adeCloudModelCatalog]);
   // ADE Cloud signs a provider in on its own computer (a pass the account
   // keeps, or the setup card's sign-in step), so the sign-ins of the tab's
   // machine, which may be offline, don't gate the picker: every provider ADE
@@ -22924,9 +22972,9 @@ export function AgentChatPane({
               ? { title: "This chat uses a custom policy; pick a standard mode to apply it to the new chat." }
               : {})}
             onSelect={(next) => {
-              const updated = handoffApplyCodexPreset(next, {
-                cap: handoffCodexApprovalPolicy,
-                sandbox: handoffCodexSandbox,
+              const updated = codexPolicyForPreset(next, {
+                codexApprovalPolicy: handoffCodexApprovalPolicy,
+                codexSandbox: handoffCodexSandbox,
               });
               setHandoffCodexApprovalPolicy(updated.codexApprovalPolicy);
               setHandoffCodexSandbox(updated.codexSandbox);
@@ -22969,7 +23017,7 @@ export function AgentChatPane({
       {handoffTargetProvider === "opencode" ? (
         <PermissionModePicker
           ariaLabel="OpenCode permission mode for handoff"
-          selectedValue={handoffOpenCodePermissionMode}
+          selectedValue={openCodeModeForProvider("opencode", handoffOpenCodePermissionMode)}
           options={handoffPermissionOptions(HANDOFF_OPENCODE_MODES)}
           onSelect={(value) => setHandoffOpenCodePermissionMode(value)}
         />
@@ -24339,6 +24387,8 @@ export function AgentChatPane({
             mentionModelIds={handoffAvailableModelIds}
             catalogScopeKey={modelCatalogScopeKey}
             constrainModelSelection={composerConstrainModelSelection}
+            skipRuntimeCatalogFilter={cursorCloudSessionActive || adeCloudDraftAuthStatus != null}
+            {...(adeCloudDraftAuthStatus ? { cursorAvailabilityMode: "all" as const } : {})}
             modelUnavailableMessage={cursorCloudSessionActive ? undefined : constrainedModelSelectionError ?? undefined}
             {...(adeCloudDraftAuthStatus
               ? { providerAuthStatus: adeCloudDraftAuthStatus, providerRuntimeMissing: {} }

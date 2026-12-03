@@ -496,6 +496,7 @@ import {
   permissionCeilingClamp,
   permissionFieldsForLevel,
   permissionLevelLabel,
+  sessionGrantLevel,
   sessionPermissionLevel,
   type PermissionLevel,
   type SessionPermissionFields,
@@ -1616,7 +1617,7 @@ import {
   type ChatGoal,
   type ChatGoalOp,
 } from "../../../shared/chatGoals";
-import { chatProfileFor } from "../../../shared/providerCapabilities";
+import { chatProfileFor, offersAutoInOpenCodeWords } from "../../../shared/providerCapabilities";
 import {
   CHAT_EVENT_HISTORY_PAGE_DEFAULT_BYTES,
   CHAT_EVENT_HISTORY_PAGE_MAX_BYTES,
@@ -6800,6 +6801,12 @@ type ManagedChatSession = {
    * Codex client may have switched it).
    */
   codexPendingCollaborationMode?: "default" | "plan" | null;
+  /**
+   * The reviewer the live Codex thread last reported or was last sent. Codex
+   * keeps it on the thread across restarts, so a chat that leaves Auto has to
+   * take it back (`codexTurnReviewerArgs`).
+   */
+  codexThreadReviewer?: string;
   unprocessedMessageResolutionReceipts: Map<string, PersistedUnprocessedMessageResolutionReceipt>;
   todoItems: Extract<AgentChatEvent, { type: "todo_update" }>["items"];
   /**
@@ -11304,6 +11311,8 @@ function codexPolicyArgs(policy: ReturnType<typeof mapPermissionToCodex>): Recor
         approvalPolicy: codexAppServerApprovalPolicy(policy.approvalPolicy),
         // Thread lifecycle uses SandboxMode literals; turn/start uses SandboxPolicy.type.
         sandbox: policy.sandbox,
+        // Any other mode leaves the thread's reviewer to its next turn (`codexTurnReviewerArgs`).
+        ...(policy.approvalPolicy === "auto-review" ? { approvalsReviewer: "auto_review" } : {}),
       }
     : {};
 }
@@ -11343,6 +11352,8 @@ type CodexThreadLifecycleResponse = {
   threadName?: string | null;
   model?: string | null;
   approvalPolicy?: unknown;
+  /** Who answers the thread's approval requests: `user` or `auto_review`. */
+  approvalsReviewer?: unknown;
   sandbox?: unknown;
   reasoningEffort?: unknown;
   serviceTier?: unknown;
@@ -11430,7 +11441,17 @@ function applyCodexEffectiveThreadState(
   }
 
   const requestedCodexPolicy = options.requestedCodexPolicy ?? null;
-  const approvalPolicy = normalizePersistedCodexApprovalPolicy(response.approvalPolicy);
+  if (typeof response.approvalsReviewer === "string") managed.codexThreadReviewer = response.approvalsReviewer;
+  let approvalPolicy = normalizePersistedCodexApprovalPolicy(response.approvalPolicy);
+  // Codex reports Auto as `on-request` plus its reviewer. Without the reviewer
+  // the machine's Codex (its policy or its version) refused Auto, and the chat says so.
+  if (
+    approvalPolicy === "on-request"
+    && (requestedCodexPolicy ?? { approvalPolicy: managed.session.codexApprovalPolicy }).approvalPolicy === "auto-review"
+    && managed.codexThreadReviewer === "auto_review"
+  ) {
+    approvalPolicy = "auto-review";
+  }
   const sandbox = normalizeCodexRuntimeSandbox(response.sandbox);
   const runtime = {
     ...(approvalPolicy ? { approvalPolicy } : {}),
@@ -11478,7 +11499,7 @@ function applyCodexEffectiveThreadState(
 
 function normalizeOpenCodePermissionMode(mode: string | undefined): AgentChatOpenCodePermissionMode | undefined {
   if (mode === "default") return "edit";
-  if (mode === "plan" || mode === "edit" || mode === "full-auto" || mode === "config-toml") return mode;
+  if (mode === "plan" || mode === "edit" || mode === "auto" || mode === "full-auto" || mode === "config-toml") return mode;
   return undefined;
 }
 
@@ -11499,7 +11520,7 @@ const VALID_INTERACTION_MODES = new Set([
   "plan",
 ]);
 const VALID_CLAUDE_PERMISSION_MODES = new Set<string>(AGENT_CHAT_CLAUDE_PERMISSION_MODE_VALUES);
-const VALID_CODEX_APPROVAL_POLICIES = new Set(["untrusted", "on-request", "on-failure", "never"]);
+const VALID_CODEX_APPROVAL_POLICIES = new Set(["untrusted", "on-request", "on-failure", "auto-review", "never"]);
 const VALID_CODEX_SANDBOXES = new Set(["read-only", "workspace-write", "danger-full-access"]);
 const VALID_CODEX_CONFIG_SOURCES = new Set(["flags", "config-toml"]);
 const VALID_OPENCODE_PERMISSION_MODES = new Set<string>(AGENT_CHAT_OPENCODE_PERMISSION_MODE_VALUES);
@@ -11578,10 +11599,23 @@ function normalizePersistedCopilotPermissionMode(value: unknown): AgentChatCopil
 const COPILOT_PERMISSION_RANK: Record<AgentChatCopilotPermissionMode, number> = {
   plan: 0,
   ask: 1,
-  assisted: 2,
-  "auto-edit": 3,
+  "auto-edit": 2,
+  assisted: 3,
   "full-auto": 4,
 };
+
+/** Copilot's own level for the generic word; a word it has no level for asks. */
+function copilotPermissionModeFromLegacyPermissionMode(
+  mode: AgentChatSession["permissionMode"],
+): AgentChatCopilotPermissionMode {
+  switch (mode) {
+    case "plan": return "plan";
+    case "edit": return "auto-edit";
+    case "auto": return "assisted";
+    case "full-auto": return "full-auto";
+    default: return "ask";
+  }
+}
 
 function normalizeCopilotContextTier(value: unknown): AgentChatCopilotContextTier {
   return value === "long_context" ? "long_context" : "default";
@@ -11673,9 +11707,12 @@ function legacyPermissionModeToCodexConfigSource(
 
 function legacyPermissionModeToOpenCodePermissionMode(
   mode: AgentChatSession["permissionMode"] | undefined,
+  provider: AgentChatProvider,
 ): AgentChatOpenCodePermissionMode | undefined {
   if (!mode) return undefined;
-  return mode === "default" ? "edit" : normalizeOpenCodePermissionMode(mode);
+  // Auto is a word of the ACP agents only; on the others the nearest one is Edit.
+  if (mode === "auto" && !offersAutoInOpenCodeWords(provider)) return "edit";
+  return normalizeOpenCodePermissionMode(mode);
 }
 
 function legacyOpenCodePermissionModeToDroidPermissionMode(
@@ -11719,6 +11756,7 @@ function syncLegacyPermissionMode(session: Pick<
     if (session.codexConfigSource === "config-toml") return "config-toml";
     if (session.codexApprovalPolicy === "never" && session.codexSandbox === "danger-full-access") return "full-auto";
     if (session.codexApprovalPolicy === "untrusted" && session.codexSandbox === "workspace-write") return "edit";
+    if (session.codexApprovalPolicy === "auto-review" && session.codexSandbox === "workspace-write") return "auto";
     if (
       (session.codexApprovalPolicy === "on-request" || session.codexApprovalPolicy === "on-failure")
       && session.codexSandbox === "workspace-write"
@@ -11773,8 +11811,9 @@ function syncLegacyPermissionMode(session: Pick<
       case "full-auto":
         return "full-auto";
       case "auto-edit":
-      case "assisted":
         return "edit";
+      case "assisted":
+        return "auto";
       case "ask":
         return "default";
       default:
@@ -11793,6 +11832,8 @@ function syncLegacyPermissionMode(session: Pick<
     case "full-auto":
     case "config-toml":
       return session.opencodePermissionMode;
+    case "auto":
+      return offersAutoInOpenCodeWords(session.provider) ? "auto" : "edit";
     default:
       return undefined;
   }
@@ -11874,13 +11915,7 @@ function applyLegacyPermissionModeToNativeControls(
     // Without this a Copilot chat launched from the legacy mode (the CTO is
     // always full-auto) fell back to "ask" and stopped on every tool call.
     session.interactionMode = mode === "plan" ? "plan" : "default";
-    session.copilotPermissionMode = mode === "plan"
-      ? "plan"
-      : mode === "full-auto"
-        ? "full-auto"
-        : mode === "edit"
-          ? "auto-edit"
-          : "ask";
+    session.copilotPermissionMode = copilotPermissionModeFromLegacyPermissionMode(mode);
     return;
   }
 
@@ -11888,7 +11923,7 @@ function applyLegacyPermissionModeToNativeControls(
     // Overwrite, never fill: this runs when the caller explicitly changed
     // `permissionMode`, so a stale `full-auto` from an earlier request has to
     // clear rather than outlive the mode that set it.
-    session.opencodePermissionMode = legacyPermissionModeToOpenCodePermissionMode(mode);
+    session.opencodePermissionMode = legacyPermissionModeToOpenCodePermissionMode(mode, session.provider);
     session.cursorModeId = legacyPermissionModeToCursorModeId(mode);
     return;
   }
@@ -11897,7 +11932,7 @@ function applyLegacyPermissionModeToNativeControls(
     const devinMode = devinPermissionModeFromLegacyPermissionMode(mode, "chat");
     if (devinMode) session.devinPermissionMode = devinMode;
   }
-  session.opencodePermissionMode = legacyPermissionModeToOpenCodePermissionMode(mode);
+  session.opencodePermissionMode = legacyPermissionModeToOpenCodePermissionMode(mode, session.provider);
 }
 
 type ClaudePlanModeTransition = "entered_plan_mode" | "exited_plan_mode";
@@ -11973,7 +12008,7 @@ function hydrateNativePermissionControls(
   } else if (session.provider === "cursor") {
     applyCursorModeIdFromLegacyPermissionMode(session);
   } else {
-    session.opencodePermissionMode = session.opencodePermissionMode ?? legacyPermissionModeToOpenCodePermissionMode(session.permissionMode);
+    session.opencodePermissionMode = session.opencodePermissionMode ?? legacyPermissionModeToOpenCodePermissionMode(session.permissionMode, session.provider);
   }
 
   session.permissionMode = syncLegacyPermissionMode(session);
@@ -12013,6 +12048,18 @@ function resolveSessionCodexConfigSource(
     ?? "flags";
 }
 
+/** A chat a person started, not one an agent launched, spawned or recovered. */
+function chatStartedByPerson(
+  session: Pick<AgentChatSession, "launchedBySessionId" | "agentLaunched" | "orchestrationParentSessionId" | "recoveredFromSessionId">,
+): boolean {
+  return !(session.launchedBySessionId || session.agentLaunched || session.orchestrationParentSessionId || session.recoveredFromSessionId);
+}
+
+/** The level this chat may give the chats it starts (see `sessionGrantLevel`). */
+function chatGrantLevel(session: AgentChatSession): PermissionLevel {
+  return sessionGrantLevel(session, chatStartedByPerson(session));
+}
+
 /**
  * Codex on an ADE Cloud computer runs with full access (no approvals, no
  * sandbox): the cloud computer is the sandbox, and nobody is there to answer
@@ -12041,7 +12088,7 @@ function codexGetsCloudFullAccess(
 ): boolean {
   if (session.provider !== "codex" || !isAdeCloudComputer()) return false;
   if (session.sideChatParentSessionId || session.permissionPolicy) return false;
-  if (session.launchedBySessionId || session.agentLaunched || session.orchestrationParentSessionId || session.recoveredFromSessionId) return false;
+  if (!chatStartedByPerson(session)) return false;
   if (resolveSessionCodexConfigSource(session) === "config-toml") return true;
   return resolveSessionCodexSandbox(session, "workspace-write") !== "read-only";
 }
@@ -12503,12 +12550,14 @@ function parseCodexCollaborationModes(value: unknown): Set<string> | null {
 }
 
 function resolveSessionOpenCodePermissionMode(
-  session: Pick<AgentChatSession, "opencodePermissionMode" | "permissionMode">,
+  session: Pick<AgentChatSession, "provider" | "opencodePermissionMode" | "permissionMode">,
   fallback: AgentChatOpenCodePermissionMode,
 ): AgentChatOpenCodePermissionMode {
-  return session.opencodePermissionMode
-    ?? legacyPermissionModeToOpenCodePermissionMode(session.permissionMode)
+  const mode = session.opencodePermissionMode
+    ?? legacyPermissionModeToOpenCodePermissionMode(session.permissionMode, session.provider)
     ?? fallback;
+  // OpenCode has no reviewer: an Auto carried over from another provider asks.
+  return mode === "auto" && !offersAutoInOpenCodeWords(session.provider) ? "edit" : mode;
 }
 
 /**
@@ -22858,6 +22907,7 @@ export function createAgentChatService(args: {
     const approvalPolicy = (() => {
       const configuredCodex = permissions.providers?.codex;
       if (configuredCodex === "plan") return "untrusted" as const;
+      if (configuredCodex === "auto") return "auto-review" as const;
       if (configuredCodex === "full-auto") return "never" as const;
       // Legacy `ai.chat.*`, read BELOW `providers` and ABOVE the shared
       // cli/inProcess fallbacks. These keys have no writer left, but
@@ -22882,7 +22932,7 @@ export function createAgentChatService(args: {
       const configuredCodex = permissions.providers?.codex;
       if (configuredCodex === "plan") return "read-only" as const;
       if (configuredCodex === "full-auto") return "danger-full-access" as const;
-      if (configuredCodex === "edit") return "workspace-write" as const;
+      if (configuredCodex === "edit" || configuredCodex === "auto") return "workspace-write" as const;
       if (chat.codexSandbox) return chat.codexSandbox;
       if (permissions.cli?.sandboxPermissions) return permissions.cli.sandboxPermissions;
       if (cliMode === "full-auto") return "danger-full-access" as const;
@@ -22913,6 +22963,7 @@ export function createAgentChatService(args: {
       if (configured === "plan") return "plan" as const;
       if (configured === "full-auto") return "bypassPermissions" as const;
       if (configured === "edit") return "acceptEdits" as const;
+      if (configured === "auto") return "auto" as const;
       if (configured === "default") return "default" as const;
       if (chat.claudePermissionMode) return chat.claudePermissionMode;
       if (cliMode === "read-only") return "plan" as const;
@@ -23409,7 +23460,7 @@ export function createAgentChatService(args: {
     trackedCliLevel: (sessionId: string) => PermissionLevel | null,
   ): { level: PermissionLevel; known: boolean } => {
     try {
-      return { level: sessionPermissionLevel(ensureManagedSession(sessionId).session, "ask"), known: true };
+      return { level: chatGrantLevel(ensureManagedSession(sessionId).session), known: true };
     } catch {
       // A chat in another project, the personal scope, or on another
       // machine: the brain recorded its level when it asked for this child.
@@ -35822,6 +35873,7 @@ export function createAgentChatService(args: {
       // Before the turn-start window: a catalog read here must not widen the
       // span in which a queued `turn/started` is taken as this turn.
       const daybreakArgs = await codexDaybreakTurnArgs(managed, runtime);
+      const reviewerArgs = await codexTurnReviewerArgs(managed, runtime, codexPolicy);
       runtime.awaitingTurnStart = true;
       runtime.pendingTurnPlanningApprovalGuarded = planningApprovalGuarded;
       runtime.openingPrompt = {
@@ -35845,8 +35897,10 @@ export function createAgentChatService(args: {
         ...codexServiceTierArgs(managed.session),
         ...daybreakArgs,
         ...codexTurnPolicyArgs(codexPolicy),
+        ...reviewerArgs,
         ...(collaborationMode ? { collaborationMode } : {}),
       });
+      if (reviewerArgs.approvalsReviewer) managed.codexThreadReviewer = reviewerArgs.approvalsReviewer;
       runtime.effectiveCollaborationMode = collaborationMode?.mode ?? null;
       // The thread has now run under ADE's mode, so it reports that mode itself.
       // Compared, not just cleared: a picker change made while this request was
@@ -41935,7 +41989,8 @@ export function createAgentChatService(args: {
 
     // Grok's approval neutralization is a provider-specific pre-session check;
     // the coordinator still owns the actual session lifecycle below.
-    const supervisionPreflight = provider === "grok" && !args.acpSpawnOverride
+    // Auto asks Grok to decide by itself, the state this check looks for.
+    const supervisionPreflight = provider === "grok" && permissionMode !== "auto" && !args.acpSpawnOverride
       ? await checkGrokPermissionNeutralization({ spawnPlan, logger }).catch((error) => ({
         ok: false,
         detail: error instanceof Error ? error.message : String(error),
@@ -51995,6 +52050,7 @@ export function createAgentChatService(args: {
         model: typeof params.model === "string" ? params.model : undefined,
         reasoningEffort: params.reasoningEffort,
         approvalPolicy: params.approvalPolicy,
+        approvalsReviewer: params.approvalsReviewer,
         sandbox: params.sandbox,
         serviceTier: params.serviceTier,
       });
@@ -53350,6 +53406,33 @@ export function createAgentChatService(args: {
     }
     managed.session.permissionMode = syncLegacyPermissionMode(managed.session) ?? managed.session.permissionMode;
     return { codexPolicy };
+  };
+
+  /**
+   * Who answers this turn's approval requests. Auto names Codex's reviewer. A
+   * thread that still has it in any other mode goes back to the person, unless
+   * the person's own Codex config chose the reviewer; a config that can't be
+   * read counts as not chosen, the safe answer.
+   */
+  const codexTurnReviewerArgs = async (
+    managed: ManagedChatSession,
+    runtime: CodexRuntime,
+    codexPolicy: CodexPolicy,
+  ): Promise<{ approvalsReviewer?: "auto_review" | "user" }> => {
+    if (codexPolicy?.approvalPolicy === "auto-review") return { approvalsReviewer: "auto_review" };
+    if (managed.codexThreadReviewer !== "auto_review") return {};
+    const read = await runtime.request<{ config?: { approvals_reviewer?: unknown } }>(
+      "config/read",
+      { cwd: managed.laneWorktreePath, includeLayers: false },
+      { timeoutMs: CODEX_INLINE_COMMAND_TIMEOUT_MS },
+    ).catch((error: unknown) => {
+      logger.warn("agent_chat.codex_reviewer_config_read_failed", {
+        sessionId: managed.session.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    });
+    return read?.config?.approvals_reviewer === "auto_review" ? {} : { approvalsReviewer: "user" };
   };
 
   const startFreshCodexThread = async (
@@ -59039,7 +59122,7 @@ export function createAgentChatService(args: {
       if (effectiveProvider === "cursor") {
         return {
           opencodePermissionMode: requestedOpenCodePermissionMode
-            ?? legacyPermissionModeToOpenCodePermissionMode(effectivePermissionMode)
+            ?? legacyPermissionModeToOpenCodePermissionMode(effectivePermissionMode, effectiveProvider)
             ?? chatConfig.opencodePermissionMode,
           ...(normalizedCursorModeId !== undefined ? { cursorModeId: normalizedCursorModeId } : {}),
           ...(normalizedCursorConfigValues
@@ -59071,10 +59154,7 @@ export function createAgentChatService(args: {
           // A launch that names only the generic level (the composer's
           // pre-chat picker) keeps it rather than silently dropping to Ask.
           copilotPermissionMode: requestedCopilotPermissionMode
-            ?? (effectivePermissionMode === "plan" ? "plan"
-              : effectivePermissionMode === "edit" ? "auto-edit"
-                : effectivePermissionMode === "full-auto" || effectivePermissionMode == null ? "full-auto"
-                  : "ask"),
+            ?? copilotPermissionModeFromLegacyPermissionMode(effectivePermissionMode ?? "full-auto"),
         };
       }
       if (effectiveProvider === "pi") {
@@ -59115,7 +59195,7 @@ export function createAgentChatService(args: {
         : undefined;
       return {
         opencodePermissionMode: requestedOpenCodePermissionMode
-          ?? legacyPermissionModeToOpenCodePermissionMode(effectivePermissionMode)
+          ?? legacyPermissionModeToOpenCodePermissionMode(effectivePermissionMode, effectiveProvider)
           ?? chatConfig.opencodePermissionMode,
         ...(requestedAcpPermissionMode ? { acpPermissionMode: requestedAcpPermissionMode } : {}),
         ...(requestedDevinPermissionMode ? { devinPermissionMode: requestedDevinPermissionMode } : {}),
@@ -59161,13 +59241,14 @@ export function createAgentChatService(args: {
         || requestedMusePermissionModeArg != null
         || requestedCursorModeId != null
         || requestedCursorConfigValues != null;
-      // An unspecified child mode follows the full-auto parent rather than
-      // falling back to machine-wide ask defaults. Explicit child restrictions
-      // and host policies remain authoritative; the ceiling still applies.
+      // An unspecified child mode follows an Auto or full-auto parent rather
+      // than falling back to machine-wide ask defaults, where it stops on
+      // prompts nobody sees. Explicit child restrictions and host policies
+      // remain authoritative; the ceiling still applies.
       const inheritedPermissionFields = requestedSpawnKind === "subagent"
-        && permissionCeiling === "full-auto"
+        && (permissionCeiling === "full-auto" || permissionCeiling === "auto")
         && !hasExplicitPermissionSettings
-        ? { permissionMode: "full-auto" as const, ...permissionFieldsForLevel(effectiveProvider, "full-auto") }
+        ? { permissionMode: permissionCeiling, ...permissionFieldsForLevel(effectiveProvider, permissionCeiling) }
         : null;
       const parentPermissionCeiling = permissionCeiling
         ? permissionCeilingClamp({
@@ -88178,6 +88259,10 @@ export function createAgentChatService(args: {
       musePermissionMode: normalizePersistedMusePermissionMode(update.nativePermissionPatch.musePermissionMode),
     }, syncLegacyPermissionMode));
     normalizeSessionNativePermissionControls(after, resolveChatConfig());
+    // The update replaces a latched ACP mode with the word's own.
+    if (permissionMode !== undefined && update.acpPermissionMode === undefined && isAcpChatProvider(provider)) {
+      after.acpPermissionMode = acpPermissionModeFromLegacyPermissionMode(after.permissionMode, provider);
+    }
     // On a cloud computer a Codex mode that writes runs with full access,
     // so the ceiling judges that, not the word the agent sent.
     applyCodexCloudFullAccess(after);
@@ -88439,6 +88524,7 @@ export function createAgentChatService(args: {
       ? resolveCodexInstructionCollaborationMode(managed.session)
       : null;
     const prevFastMode = managed.session.fastMode === true;
+    const previousCopilotMode = managed.session.copilotPermissionMode ?? "ask";
     const prevClaudeTurnPermissionMode = managed.session.provider === "claude"
       ? resolveClaudeTurnPermissionMode(managed)
       : null;
@@ -89239,9 +89325,15 @@ export function createAgentChatService(args: {
       managed.session.droidPermissionMode = droidPermissionMode;
     }
 
-    if (copilotPermissionMode !== undefined && !permissionsPinned) {
-      const previousCopilotMode = managed.session.copilotPermissionMode ?? "ask";
-      managed.session.copilotPermissionMode = normalizePersistedCopilotPermissionMode(copilotPermissionMode);
+    // The generic word alone (`daex chat update --permissions`) already set
+    // Copilot's own level above; the open session has to hear it too.
+    const copilotWordChanged = permissionMode !== undefined
+      && managed.session.provider === "copilot"
+      && managed.session.copilotPermissionMode !== previousCopilotMode;
+    if ((copilotPermissionMode !== undefined || copilotWordChanged) && !permissionsPinned) {
+      if (copilotPermissionMode !== undefined) {
+        managed.session.copilotPermissionMode = normalizePersistedCopilotPermissionMode(copilotPermissionMode);
+      }
       if (managed.runtime?.kind === "copilot" && managed.session.copilotPermissionMode) {
         const requestedMode = managed.session.copilotPermissionMode;
         const runtime = managed.runtime;
@@ -96212,7 +96304,7 @@ ${schedule.prompt}`
       // Without it a child it starts on another machine is capped at `ask`.
       if (!parentChatStillExists(sessionId)) return trackedCliPermissionLevel(sessionId);
       try {
-        return sessionPermissionLevel(ensureManagedSession(sessionId).session, "ask");
+        return chatGrantLevel(ensureManagedSession(sessionId).session);
       } catch {
         return null;
       }

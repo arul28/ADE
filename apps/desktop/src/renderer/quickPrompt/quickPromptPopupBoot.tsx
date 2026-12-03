@@ -5,6 +5,7 @@
  */
 import { createRoot } from "react-dom/client";
 import "../index.css";
+import "./quickPromptPopup.css";
 import { RendererErrorBoundary } from "../components/app/RendererErrorBoundary";
 import { rendererPlatformAttribute } from "../lib/platform";
 import { installCaretRest } from "../lib/caretRest";

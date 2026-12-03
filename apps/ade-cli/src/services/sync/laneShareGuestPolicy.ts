@@ -638,6 +638,7 @@ export function laneShareEffectiveModes(session: LaneShareSessionModes): string[
       const sandbox = session.codexSandbox ?? "";
       if (approval === "never" && sandbox === "danger-full-access") return ["full-auto"];
       if (approval === "untrusted" && sandbox === "workspace-write") return ["edit"];
+      if (approval === "auto-review" && sandbox === "workspace-write") return ["auto"];
       if ((approval === "on-request" || approval === "on-failure") && sandbox === "workspace-write") return ["default"];
       if ((approval === "on-request" || approval === "untrusted") && sandbox === "read-only") return ["plan"];
       return null;
@@ -674,9 +675,9 @@ function ownMode(map: Readonly<Record<string, string>>, value: string): string |
 
 const DROID_TO_MODE: Record<string, string> = { "read-only": "plan", "auto-low": "edit", "auto-medium": "default", "auto-high": "full-auto" };
 const MUSE_TO_MODE: Record<string, string> = { denyUnmatched: "plan", promptUnmatched: "edit", onRequest: "default", allowAll: "full-auto" };
-const COPILOT_TO_MODE: Record<string, string> = { plan: "plan", ask: "default", assisted: "edit", "auto-edit": "edit", "full-auto": "full-auto" };
+const COPILOT_TO_MODE: Record<string, string> = { plan: "plan", ask: "default", assisted: "auto", "auto-edit": "edit", "full-auto": "full-auto" };
 const CURSOR_TO_MODE: Record<string, string> = { "full-auto": "full-auto", plan: "plan", ask: "edit", agent: "default" };
-const OPENCODE_TO_MODE: Record<string, string> = { plan: "plan", edit: "edit", "full-auto": "full-auto", "config-toml": "config-toml" };
+const OPENCODE_TO_MODE: Record<string, string> = { plan: "plan", edit: "edit", auto: "auto", "full-auto": "full-auto", "config-toml": "config-toml" };
 
 /**
  * Whether a guest turn may run in a session as it is now: with a non-empty

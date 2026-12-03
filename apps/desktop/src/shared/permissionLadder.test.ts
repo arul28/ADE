@@ -12,6 +12,7 @@ import {
   permissionCeilingClamp,
   permissionLevelRank,
   resolvePermissionLevel,
+  sessionGrantLevel,
   sessionPermissionLevel,
   type SessionPermissionFields,
   type PermissionLadderControls,
@@ -36,10 +37,10 @@ describe("round trip", () => {
     expect(resolvePermissionLevel("auto-edit", "codex").level).toBe("ask");
   });
 
-  it("maps every level onto Droid and back", () => {
+  it("maps every level onto Droid and back to the level it applies", () => {
     for (const level of PERMISSION_LEVELS) {
       const resolved = resolvePermissionLevel(level, "droid");
-      expect(permissionLevelForDroid(resolved.droidPermissionMode)).toBe(level);
+      expect(permissionLevelForDroid(resolved.droidPermissionMode)).toBe(resolved.level);
     }
   });
 
@@ -151,9 +152,13 @@ describe("permission ceiling", () => {
     ["droid", { provider: "droid", droidPermissionMode: "agi" }],
     ["opencode", { provider: "opencode", opencodePermissionMode: "full-auto" }],
     ["qwen", { provider: "qwen", acpPermissionMode: "yolo" }],
+    ["kimi", { provider: "kimi", acpPermissionMode: "yolo" }],
+    ["copilot", { provider: "copilot", copilotPermissionMode: "full-auto" }],
+    ["muse", { provider: "muse", musePermissionMode: "allowAll" }],
+    ["devin", { provider: "devin", devinPermissionMode: "bypass" }],
     ["pi", { provider: "pi", permissionMode: "full-auto" }],
   ];
-  const ceilings: PermissionLevel[] = ["plan", "ask", "auto-edit"];
+  const ceilings: PermissionLevel[] = ["plan", "ask", "auto-edit", "auto"];
 
   it.each(fullAuto.flatMap(([name, fields]) => ceilings.map((ceiling) => [name, ceiling, fields] as const)))(
     "clamps a full-auto %s session to %s and reads back no higher",
@@ -188,7 +193,23 @@ describe("permission ceiling", () => {
     [null, "plan", "plan"],
     ["plan", "ask", "plan"],
     ["edit", "full-auto", "edit"],
+    ["auto", "auto-edit", "edit"],
+    ["full-auto", "auto", "auto"],
   ])("caps the generic word %s at %s", (mode, ceiling, expected) => {
     expect(clampGenericPermissionMode(mode, ceiling) ?? null).toBe(expected);
+  });
+
+  // Cursor's Agent and Muse's `onRequest` review requests themselves, so a
+  // person's chat may start Auto workers. An agent's child in the same mode
+  // was capped there and must not climb back.
+  it.each<[string, SessionPermissionFields, PermissionLevel, PermissionLevel]>([
+    ["cursor agent", { provider: "cursor", cursorModeId: "agent" }, "auto", "ask"],
+    ["cursor ask", { provider: "cursor", cursorModeId: "ask" }, "plan", "plan"],
+    ["muse onRequest", { provider: "muse", musePermissionMode: "onRequest" }, "auto", "auto-edit"],
+    ["muse promptUnmatched", { provider: "muse", musePermissionMode: "promptUnmatched" }, "ask", "ask"],
+    ["claude acceptEdits", { provider: "claude", claudePermissionMode: "acceptEdits" }, "auto-edit", "auto-edit"],
+  ])("grants the workers of a %s chat no more than it has", (_label, fields, byPerson, byAgent) => {
+    expect(sessionGrantLevel(fields, true)).toBe(byPerson);
+    expect(sessionGrantLevel(fields, false)).toBe(byAgent);
   });
 });

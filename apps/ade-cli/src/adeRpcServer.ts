@@ -77,6 +77,7 @@ import { createCtoExecutionLaneResolver } from "../../desktop/src/main/services/
 import { resolveClaudeCodeExecutable } from "../../desktop/src/main/services/ai/claudeCodeExecutable";
 import { resolveCodexExecutable } from "../../desktop/src/main/services/ai/codexExecutable";
 import { requirePinnedProviderExecutable } from "../../desktop/src/main/services/ai/pinnedProviderTools";
+import { CODEX_CLI_AUTO_REVIEW_ARGS } from "../../desktop/src/shared/codexApprovalPolicy";
 import { CODEX_NO_UPDATE_CHECK_ARGS, codexLinuxShellArgs, codexSandboxCliArgs, providerSelfUpdateEnv } from "../../desktop/src/shared/pinnedToolSpawnEnv";
 import {
   createComputerUseArtifactPath,
@@ -8238,14 +8239,14 @@ async function runTool(args: {
       || Boolean(requestedMusePermissionMode)
       || Boolean(requestedDevinPermissionMode);
     // Nothing named: the CLI starts where a chat launched the same way would
-    // (a full-auto parent's subagent follows it; otherwise the project's
+    // (an Auto or full-auto parent's subagent follows it; otherwise the project's
     // default, full access when unconfigured). The ceiling below still caps it.
     const defaultPermissionMode = permissionNamed
       ? requestedPermissionMode
-      : spawnKind === "subagent" && parentLevel === "full-auto"
-        ? "full-auto"
+      : spawnKind === "subagent" && (parentLevel === "full-auto" || parentLevel === "auto")
+        ? parentLevel
         : configuredCliLaunchPermissionMode(runtime, provider) ?? requestedPermissionMode;
-    // A mode the provider has no tier for (`auto` on Pi, Copilot) runs as its nearest one.
+    // A mode the provider's CLI has no tier for (`auto` on Pi, Droid) runs as its nearest one.
     const permissionMode = clampLaunchProfilePermissionMode(provider, cliCeiling
       ? clampGenericPermissionMode(defaultPermissionMode, cliCeiling) as AgentChatPermissionMode
       : defaultPermissionMode);
@@ -10191,12 +10192,6 @@ async function runTool(args: {
         "permissionMode config-toml is only supported for Codex spawn_agent sessions.",
       );
     }
-    if (provider === "codex" && permissionMode === "auto") {
-      throw new JsonRpcError(
-        JsonRpcErrorCode.invalidParams,
-        "permissionMode auto is only supported for Claude spawn_agent sessions.",
-      );
-    }
     const maxPromptChars = Math.max(256, Math.min(12000, Math.floor(asNumber(toolArgs.maxPromptChars, 2800))));
     const prompt = asOptionalTrimmedString(toolArgs.prompt);
     const runId = asOptionalTrimmedString(toolArgs.runId);
@@ -10253,18 +10248,21 @@ async function runTool(args: {
       if (permissionMode === "full-auto") {
         commandArgs.push("--dangerously-bypass-approvals-and-sandbox");
         commandPreviewParts.push("--dangerously-bypass-approvals-and-sandbox");
-      } else if (permissionMode === "default") {
-        commandArgs.push(...codexSandboxCliArgs("workspace-write"), "--ask-for-approval", "on-request");
-        commandPreviewParts.push(...codexSandboxCliArgs("workspace-write").map(previewShellEscapeArg), "--ask-for-approval", "on-request");
       } else if (permissionMode === "config-toml") {
         // No explicit Codex permission flags; let the host config.toml decide.
       } else if (permissionMode === "plan") {
         commandArgs.push(...codexSandboxCliArgs("read-only"), "--ask-for-approval", "on-request");
         commandPreviewParts.push(...codexSandboxCliArgs("read-only").map(previewShellEscapeArg), "--ask-for-approval", "on-request");
       } else {
-        // The CLI flag refuses `untrusted` and exits (see `codexApprovalPolicy.ts`).
-        commandArgs.push(...codexSandboxCliArgs("workspace-write"), "--ask-for-approval", "on-request");
-        commandPreviewParts.push(...codexSandboxCliArgs("workspace-write").map(previewShellEscapeArg), "--ask-for-approval", "on-request");
+        // `edit` too: the CLI flag refuses `untrusted` and exits (see `codexApprovalPolicy.ts`).
+        const flags = [
+          ...codexSandboxCliArgs("workspace-write"),
+          "--ask-for-approval",
+          "on-request",
+          ...(permissionMode === "auto" ? CODEX_CLI_AUTO_REVIEW_ARGS : []),
+        ];
+        commandArgs.push(...flags);
+        commandPreviewParts.push(...flags.map(previewShellEscapeArg));
       }
     } else {
       let claudePermission: string;

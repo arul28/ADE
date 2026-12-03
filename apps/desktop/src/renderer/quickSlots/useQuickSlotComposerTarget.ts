@@ -18,7 +18,7 @@ import {
   COPILOT_PERMISSION_OPTIONS,
   DROID_PERMISSION_OPTIONS,
   MUSE_PERMISSION_OPTIONS,
-  OPENCODE_PERMISSION_OPTIONS,
+  openCodePermissionOptionsFor,
   PI_PERMISSION_OPTIONS,
   type CodexPermissionPreset,
   type MusePermissionPickerValue,
@@ -86,7 +86,7 @@ export type QuickSlotComposerDom = {
 // so a mode added to the picker joins the cycle; plan is a separate toggle
 // for Claude, and Muse's plan runs on `denyUnmatched`, so neither is a rung.
 const CLAUDE_CYCLE = CLAUDE_MODE_OPTIONS.map((option) => option.value).filter((value) => value !== "plan");
-const OPENCODE_CYCLE = OPENCODE_PERMISSION_OPTIONS.map((option) => option.value);
+const OPENCODE_CYCLE = openCodePermissionOptionsFor("opencode").map((option) => option.value);
 const PI_CYCLE = PI_PERMISSION_OPTIONS.map((option) => option.value);
 const DROID_CYCLE = DROID_PERMISSION_OPTIONS.map((option) => option.value);
 const COPILOT_CYCLE = COPILOT_PERMISSION_OPTIONS.map((option) => option.value);
@@ -95,7 +95,7 @@ const MUSE_CYCLE = MUSE_PERMISSION_OPTIONS.map((option) => option.value).filter(
 const DEVIN_CHAT_CYCLE: readonly AgentChatDevinPermissionMode[] = ["ask", "accept-edits", "smart", "bypass"];
 const DEVIN_CLI_CYCLE: readonly AgentChatDevinPermissionMode[] = ["ask", "normal", "accept-edits", "smart", "bypass"];
 // Codex's presets come from the runtime; these are the ones a slot steps through.
-const CODEX_CYCLE: readonly CodexPreset[] = ["default", "edit", "plan", "full-auto"];
+const CODEX_CYCLE: readonly CodexPreset[] = ["default", "edit", "auto", "plan", "full-auto"];
 
 /** One rung up `options` from `value`, clamped at the top; an unknown value starts at the bottom. */
 function clampNext<T extends string>(options: readonly T[], value: string | null | undefined): T {

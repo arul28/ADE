@@ -639,7 +639,10 @@ it.
   - **Account level.** Consent, the viewer report and ad requests take no
     pin; only the chat's launch and turns go to its machine.
 - **DAEX Cloud drafts.** A new chat on DAEX Cloud lists
-  `GET /cloud/models?freeModels=1`: the marker says this app knows free
+  `GET /cloud/models?freeModels=1` (desktop and web fall back to the build's
+  curated Antigravity rows if an older account-directory deploy omits them, and
+  keep `cursor/auto` available for both chat and CLI regardless of this
+  computer's local Cursor catalog): the marker says this app knows free
   models, so free rows come (`free: { source, badge }`); an app without it gets
   none, and DAEX Free Models rows come only while their switch reaches the
   account. The picker gets

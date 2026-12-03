@@ -33,8 +33,9 @@ import {
   useChatLaunchStatusLine,
 } from "../state/chatLaunchStore";
 import { useChatLaunchSync } from "../state/useChatLaunchSync";
-import type { QuickPromptDraftHost, QuickPromptDraftLaunch, QuickPromptParallelLaunch } from "../components/chat/AgentChatPane";
+import type { AgentChatPaneComposerHandle, QuickPromptDraftHost, QuickPromptDraftLaunch, QuickPromptDraftMove, QuickPromptParallelLaunch } from "../components/chat/AgentChatPane";
 import type { WorkPtyLaunchResult } from "../components/terminals/cliLaunch";
+import { QuickPromptBar } from "./QuickPromptBar";
 
 /** The route the pop-up lives on; anything else is opened in a project window. */
 const POPUP_PATH = QUICK_PROMPT_ROUTE_HASH.slice(1);
@@ -142,8 +143,7 @@ function focusStartedCard(): void {
 }
 
 function focusComposer(): void {
-  const editor = document.querySelector<HTMLElement>(COMPOSER_EDITOR_SELECTOR);
-  editor?.focus();
+  document.querySelector<HTMLElement>(COMPOSER_EDITOR_SELECTOR)?.focus();
 }
 
 /**
@@ -204,6 +204,13 @@ function QuickPromptPopup() {
   viewRef.current = view;
   // A new key after "Started": the next prompt starts in a fresh box.
   const [composerKey, setComposerKey] = useState(0);
+  // The box's handle, null while there is none (lanes loading): no screenshot then.
+  const composerHandleRef = useRef<AgentChatPaneComposerHandle | null>(null);
+  const [composerReady, setComposerReady] = useState(false);
+  const attachComposer = useCallback((handle: AgentChatPaneComposerHandle | null) => {
+    composerHandleRef.current = handle;
+    setComposerReady(handle != null);
+  }, []);
   const seqRef = useRef<number | null>(null);
   const lanes = useAppStore((s) => s.lanes);
   // The press's project as main keys it (`QuickPromptShow`), handed back with
@@ -213,7 +220,12 @@ function QuickPromptPopup() {
   // for a launch that answers once the box shows another project.
   const projectKeyRef = useRef<string | null>(null);
   const projectNamesRef = useRef(new Map<string, string>());
-  const [draftMachineId, setDraftMachineId] = useState<string | null>(null);
+  // The "Run on" pick, for the project it was made in: another project starts where its own default says.
+  const boxProjectKey = useAppStore((s) => s.projectBinding?.key ?? null);
+  const [machinePick, setMachinePick] = useState<{ projectKey: string | null; machineId: string | null } | null>(null);
+  // A project picked in the menu takes what is typed along; a press on another project does not.
+  const draftMoveRef = useRef<QuickPromptDraftMove>({ picking: false, carried: null });
+  const draftMachineId = machinePick?.projectKey === boxProjectKey ? machinePick.machineId : null;
   // On screen, what a DAEX window runs while in use runs here too, and it
   // stops while the pop-up is hidden: other machines' lanes for "Run on", and
   // the account's settings, so a pick here (a DAEX Cloud size) is the
@@ -278,6 +290,7 @@ function QuickPromptPopup() {
     });
     const offHidden = bridge.onHidden(() => {
       seqRef.current = null;
+      draftMoveRef.current = { picking: false, carried: null };
       setVisible(false);
       // A launch still starting, or one that failed, keeps its card: the next
       // show says how it went. One that started gives way to a fresh box.
@@ -427,7 +440,9 @@ function QuickPromptPopup() {
       }
       setView({ kind: "parallel", launch });
     },
-  }), [projectKey]);
+    draftMoveRef,
+    composerHandleRef: attachComposer,
+  }), [attachComposer, projectKey]);
 
   const openStarted = useCallback((started: Started, pin: OpenProjectBinding | null): Promise<boolean> => {
     if (!pin) return Promise.resolve(false);
@@ -453,6 +468,22 @@ function QuickPromptPopup() {
   return (
     <div className="flex h-full w-full flex-col items-stretch">
       <RouteForwarder projectKey={projectKey} />
+      {view.kind === "waiting" ? null : (
+        <QuickPromptBar
+          onMenuClosed={focusComposer}
+          onPicking={(picking) => { draftMoveRef.current = { picking, carried: null }; }}
+          onScreenshot={view.kind === "composer" && composerReady
+            ? (file) => {
+                // Taken over another project's box, or over one that closed meanwhile: not attached.
+                const box = composerHandleRef.current;
+                if (!box || projectKeyRef.current !== projectKey) return false;
+                box.attachFiles([file]);
+                focusComposer();
+                return true;
+              }
+            : null}
+        />
+      )}
       {view.kind === "no-project" ? (
         <NoProjectPlate onOpen={() => void openInMain({ kind: "route", route: "/work", projectKey: null })} />
       ) : null}
@@ -499,7 +530,7 @@ function QuickPromptPopup() {
             lanes={lanes}
             onOpenChatSession={noteSessionCreated}
             onLaunchPtySession={launchPtyRefused}
-            onDraftMachineChange={setDraftMachineId}
+            onDraftMachineChange={(machineId) => setMachinePick({ projectKey: boxProjectKey, machineId })}
             popupHost={popupHost}
           />
         </div>

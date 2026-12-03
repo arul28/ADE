@@ -75,6 +75,7 @@ func workRuntimeModeOptions(provider: String, surface: WorkRuntimeModeSurface = 
     return [
       WorkRuntimeModeOption(id: "default", title: "Default permissions"),
       WorkRuntimeModeOption(id: "edit", title: "Edit mode"),
+      WorkRuntimeModeOption(id: "auto", title: "Auto"),
       WorkRuntimeModeOption(id: "plan", title: "Plan mode"),
       WorkRuntimeModeOption(id: "full-auto", title: "Full access"),
       WorkRuntimeModeOption(id: "config-toml", title: "Custom (config.toml)"),
@@ -142,6 +143,7 @@ func workRuntimeModeOptions(provider: String, surface: WorkRuntimeModeSurface = 
     return [
       WorkRuntimeModeOption(id: "plan", title: "Plan"),
       WorkRuntimeModeOption(id: "edit", title: "Edit"),
+      WorkRuntimeModeOption(id: "auto", title: "Auto"),
       WorkRuntimeModeOption(id: "full-auto", title: "Full auto"),
     ]
   // Devin's modes under Devin's names: a terminal's `--permission-mode` four
@@ -199,6 +201,7 @@ func workRuntimeModeLabel(provider: String, mode: String, surface: WorkRuntimeMo
   case .codex:
     switch mode {
     case "edit": return "Edit mode"
+    case "auto": return "Auto"
     case "plan": return "Plan mode"
     case "full-auto": return "Full access"
     case "config-toml": return "Custom"
@@ -252,8 +255,9 @@ func workRuntimeModeLabel(provider: String, mode: String, surface: WorkRuntimeMo
     default: return "Ask first"
     }
   case .acp:
-    switch workNormalizedOpenCodeRuntimeMode(mode) {
+    switch workNormalizedAcpRuntimeMode(mode) {
     case "plan": return "Plan"
+    case "auto": return "Auto"
     case "full-auto": return "Full auto"
     case "config-toml": return "Config"
     default: return "Edit"
@@ -284,7 +288,7 @@ func workRuntimeModeTint(provider: String, mode: String) -> Color {
     switch mode {
     case "plan": return ADEColor.purpleAccent
     case "full-auto": return ADEColor.danger
-    case "edit": return ADEColor.warning
+    case "edit", "auto": return ADEColor.warning
     case "config-toml": return ADEColor.textSecondary
     default: return ADEColor.success
     }
@@ -488,6 +492,11 @@ func workRuntimeWireFields(provider: String, mode: String) -> WorkRuntimeWireFie
       fields.codexApprovalPolicy = "untrusted"
       fields.codexSandbox = "workspace-write"
       fields.permissionMode = "edit"
+    case "auto":
+      fields.codexConfigSource = "flags"
+      fields.codexApprovalPolicy = "auto-review"
+      fields.codexSandbox = "workspace-write"
+      fields.permissionMode = "auto"
     case "plan":
       fields.codexConfigSource = "flags"
       fields.codexApprovalPolicy = "on-request"
@@ -602,7 +611,7 @@ func workRuntimeWireFields(provider: String, mode: String) -> WorkRuntimeWireFie
   case .acp:
     // As the desktop sends them: the OpenCode field and the same word, which
     // the host maps onto the ACP ladder (`acpPermissionModeFromLegacyPermissionMode`).
-    let normalizedMode = workNormalizedOpenCodeRuntimeMode(mode)
+    let normalizedMode = workNormalizedAcpRuntimeMode(mode)
     fields.opencodePermissionMode = normalizedMode
     fields.permissionMode = normalizedMode
   case .devin:
@@ -694,6 +703,9 @@ func workRuntimeMode(
     if codexApprovalPolicy == "untrusted" && codexSandbox == "workspace-write" {
       return "edit"
     }
+    if codexApprovalPolicy == "auto-review" && codexSandbox == "workspace-write" {
+      return "auto"
+    }
     if codexApprovalPolicy == "never" && codexSandbox == "danger-full-access" {
       return "full-auto"
     }
@@ -737,7 +749,7 @@ func workRuntimeMode(
     default: return "default"
     }
   case .acp:
-    return workNormalizedOpenCodeRuntimeMode(opencodePermissionMode ?? permissionMode)
+    return workNormalizedAcpRuntimeMode(opencodePermissionMode ?? permissionMode)
   case .devin:
     // A terminal's Normal stays Normal for a CLI start; a chat shows and
     // sends it as Ask (`workRuntimeModeShown`). A chat never stores it.
@@ -755,6 +767,11 @@ func workNormalizedOpenCodeRuntimeMode(_ mode: String?) -> String {
   default:
     return "edit"
   }
+}
+
+/// The ACP agents share OpenCode's words and add their own reviewer, Auto.
+func workNormalizedAcpRuntimeMode(_ mode: String?) -> String {
+  mode == "auto" ? "auto" : workNormalizedOpenCodeRuntimeMode(mode)
 }
 
 /// Copilot's level as ADE's generic word, for a host that reads only the word

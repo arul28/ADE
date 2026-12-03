@@ -85,6 +85,7 @@ export function cliMovePermissionLevel(mode: AgentChatPermissionMode): Permissio
   switch (mode) {
     case "plan": return "plan";
     case "edit": return "auto-edit";
+    case "auto": return "auto";
     case "full-auto": return "full-auto";
     default: return "ask";
   }
