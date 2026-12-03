@@ -22,6 +22,7 @@ import { runPlanCleanupPicks } from "../src/cloud/planCleanup";
 import { CloudProviderError, createCloudProvider } from "../src/cloud/provider";
 import { startCloudUpdate } from "../src/cloud/updates";
 import { failUnjoinedLaunches, MACHINE_LAUNCH_MIN_VERSION_SETTING } from "../src/cloud/launches";
+import { CLOUD_BOT_LAUNCH_MIN_VERSION_SETTING, CLOUD_BOT_QUEUE_ASKS_PER_ACCOUNT_DAY, CLOUD_EVENT_WAKE_FILTER_CHECKS_PER_ACCOUNT_DAY } from "../src/cloud/contract";
 import { createComputerProvider } from "../src/cloud/computerProvider";
 import { markMacDeleteAfterSave } from "../src/cloud/macProvider";
 import { chargeSignInWait } from "../src/cloud/signInWait";
@@ -48,6 +49,8 @@ import { ISSUER, jwksEndpoint, mintFreshAuthToken, mintToken, OAUTH_CLIENT_ID } 
 import { registerBody, request as directoryRequest } from "./helpers";
 import { replaceMachineCopies } from "../src/accountProjects/store";
 import { cloneOriginOf, projectKeysOf } from "../src/cloud/repositoryAddresses";
+import { gzipSync } from "node:zlib";
+import { ctoBotIdFor, ctoBotScopeFor } from "../../desktop/src/shared/botRegistry";
 
 /**
  * ADE Cloud's money and ownership contracts, through the real routes, cron and
@@ -5159,6 +5162,120 @@ describe("ADE Cloud account data and event wakes", () => {
     expect(response.status).toBe(400);
     expect(data.row("select count(*) as n from cloud_event_wakes").n).toBe(0);
   });
+
+  // The server's event filter is never stricter than the computer: only facts that surely miss every filter keep
+  // a computer asleep. No facts, an unreadable filter, or an account past its day's checks wake as with no filter.
+  const HOOK = "wh-0123456789abcdef01";
+  const wantsLabel = [{ type: "github.issue_labeled", labels: ["bug"] }, { type: "webhook", webhook: { hookId: HOOK, filters: [{ path: "body.action", op: "equals", value: "paid" }] } }];
+  it.each<[string, unknown, unknown, number]>([
+    ["facts no filter wants", wantsLabel, { type: "webhook", webhook: { hookId: HOOK, body: { action: "refunded" } } }, 0],
+    ["facts one filter wants", wantsLabel, { type: "webhook", webhook: { hookId: HOOK, body: { action: "paid" } } }, 1],
+    ["a delivery of several events, one wanted", wantsLabel, [{ type: "github.issue_opened" }, { type: "github.issue_labeled", labels: ["Bug"] }], 1],
+    ["no facts (an older relay)", wantsLabel, undefined, 1],
+    ["a fact left out (the body cut)", wantsLabel, { type: "webhook", webhook: { hookId: HOOK, bodyClipped: true } }, 1],
+    ["facts of the wrong shape", wantsLabel, { type: "webhook", webhook: { hookId: HOOK, body: { action: "refunded" }, headers: "x" } }, 1],
+    ["a filter list with one entry the server can't read", [...wantsLabel, { type: "time.cron" }], { type: "github.issue_opened" }, 1],
+    ["no filters", undefined, { type: "github.issue_opened" }, 1],
+    ["an account past its day's filter checks", "past-bound", { type: "github.issue_opened" }, 1],
+  ])("an event wake with %s", async (_label, filters, facts, woken) => {
+    seedAccount(harness, OWNER);
+    seedComputer(harness, { status: "sleeping", awake_since: null });
+    provide(harness, INSTANCE, "sleeping");
+    (harness.env as CloudEnv & { CLOUD_EVENT_WAKE_SECRET?: string }).CLOUD_EVENT_WAKE_SECRET = SECRET;
+    const topic = `hooks-account:${OWNER}`;
+    const named = filters === "past-bound" ? wantsLabel : filters;
+    expect((await harness.send(OWNER, "PUT", `/cloud/instances/${INSTANCE}/event-wakes`, { topics: [topic], ...(named ? { filters: { [topic]: named } } : {}) })).status).toBe(200);
+    if (filters === "past-bound") {
+      harness.insert("cloud_request_windows", { user_id: OWNER, bucket: "event_filter_checks", window_start: Math.floor(NOW / DAY) * DAY, count: CLOUD_EVENT_WAKE_FILTER_CHECKS_PER_ACCOUNT_DAY });
+    }
+    const response = await handleCloudRequest(new Request("https://directory.test/cloud/internal/event-wake", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-ade-event-wake-secret": SECRET },
+      body: JSON.stringify({ topic, ...(facts === undefined ? {} : { facts }) }),
+    }), harness.env);
+    // Still subscribed when its filters let the delivery pass by: the relay must not stop naming the topic.
+    expect(await response.json()).toEqual({ subscribed: true, woken });
+    expect(providerCalls(harness, new RegExp(`POST .*/instances/${INSTANCE}/start$`))).toHaveLength(woken);
+  });
+
+  it("a computer listens to a GitHub repository only when the account's GitHub sign-in reads it", async () => {
+    seedAccount(harness, OWNER);
+    seedComputer(harness, { status: "sleeping", awake_since: null });
+    const put = (topics: string[]) => harness.send(OWNER, "PUT", `/cloud/instances/${INSTANCE}/event-wakes`, { topics });
+    const stored = () => harness.rows("select topic from cloud_event_wakes where instance_id = ? order by topic", INSTANCE).map((row) => row.topic);
+    // No GitHub App on this server: unchecked, so nothing new listens and the computer sends the list again.
+    expect((await put(["github-repo:Acme/Widgets"])).status).toBe(409);
+    expect(stored()).toEqual([]);
+    // GitHub said yes for one (a day ago is still fresh) and no for the other: only the readable one, in lower case.
+    harness.insert("cloud_github_repo_checks", { user_id: OWNER, repo: "acme/widgets", reachable: 1, checked_at: NOW - HOUR });
+    harness.insert("cloud_github_repo_checks", { user_id: OWNER, repo: "victim/private", reachable: 0, checked_at: NOW - 10 * 60_000 });
+    expect((await put(["github-repo:Acme/Widgets", "github-repo:victim/private"])).status).toBe(200);
+    expect(stored()).toEqual(["github-repo:acme/widgets"]);
+    // Another account's yes is not this account's.
+    harness.exec("delete from cloud_github_repo_checks where user_id = ?", OWNER);
+    harness.insert("cloud_github_repo_checks", { user_id: OTHER, repo: "victim/private", reachable: 1, checked_at: NOW });
+    expect((await put(["github-repo:victim/private"])).status).toBe(409);
+    expect(stored()).toEqual([]);
+  });
+
+  // A bot's memory and the shared shelf read the account vault through the relay with the caller's own token:
+  // nothing wakes, and a project CTO's copy stays at its repository's place.
+  it("reads a bot's copy and the shelf with the caller's own token, a project CTO's copy only for its own repository", async () => {
+    seedAccount(harness, OWNER);
+    const at = "2026-11-01T00:00:00.000Z";
+    const packed = (value: unknown) => `gz1:${gzipSync(Buffer.from(JSON.stringify(value))).toString("base64")}`;
+    const copy = (ownerName: string) => packed({ v: 1, ownerName, identity: {}, projectNotes: "", userNotes: "", tail: "", routines: [], skills: [] });
+    const BOT = `bot_${"b".repeat(26)}`;
+    const CTO = ctoBotIdFor(ctoBotScopeFor({ origin: "https://github.com/acme/widgets" })!);
+    const rows = [
+      { scope: "all", kind: "cto_copy", key: `bot.${BOT}`, value: copy("Ops scout"), updatedAt: at },
+      { scope: "repo:github.com/acme/widgets", kind: "cto_copy", key: "cto", value: copy("Widgets CTO"), updatedAt: at },
+      { scope: "all", kind: "cto_copy", key: "about-you", value: JSON.stringify({ text: "Prefers short answers." }), updatedAt: at },
+      { scope: "all", kind: "cto_copy", key: "skill.release", value: packed({ text: "---\ndescription: Ship a release\n---\nSteps", projectOrigin: "github.com/acme/widgets" }), updatedAt: at },
+      { scope: "all", kind: "cto_copy", key: "skill.triage", value: JSON.stringify({ text: "Triage", description: "Sort new issues" }), updatedAt: "2026-11-02T00:00:00.000Z" },
+      { scope: "all", kind: "cto_copy", key: "skill.other-repo", value: JSON.stringify({ text: "x", projectOrigin: "github.com/acme/gadgets" }), updatedAt: at },
+    ];
+    const seen: string[] = [];
+    Object.assign(harness.env, {
+      PUSH_RELAY_URL: RELAY,
+      ACTIVITY_RELAY: {
+        fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(String(input));
+          seen.push(new Headers(init?.headers).get("authorization") ?? "");
+          const scope = url.searchParams.get("scope");
+          const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+          if (url.pathname === "/attention/account/vault/keys") return reply({ ok: true, items: rows.filter((row) => row.scope === scope && row.kind === url.searchParams.get("kind")).map(({ value: _value, ...row }) => row) });
+          if (url.pathname === "/attention/account/vault/item") {
+            return reply({ ok: true, item: rows.find((row) => row.scope === scope && row.kind === url.searchParams.get("kind") && row.key === url.searchParams.get("key")) ?? null });
+          }
+          return new Response("{}", { status: 404 });
+        },
+      },
+    });
+    const read = async (path: string) => {
+      const response = await harness.send(OWNER, "GET", path);
+      return [response.status, await response.json()] as const;
+    };
+    expect(await read(`/cloud/bots/${BOT}/copy`)).toEqual([200, { botId: BOT, available: true, copy: expect.objectContaining({ ownerName: "Ops scout" }) }]);
+    expect(await read(`/cloud/bots/${CTO}/copy?origin=${encodeURIComponent("git@github.com:acme/widgets.git")}`))
+      .toEqual([200, { botId: CTO, available: true, copy: expect.objectContaining({ ownerName: "Widgets CTO" }) }]);
+    // Another repository's origin can't name this CTO, and a bot id of no known shape reads nothing.
+    const before = seen.length;
+    expect((await read(`/cloud/bots/${CTO}/copy?origin=${encodeURIComponent("https://github.com/acme/gadgets")}`))[0]).toBe(400);
+    expect((await read("/cloud/bots/bot_short/copy"))[0]).toBe(400);
+    expect(seen.length).toBe(before);
+    const [status, shelf] = await read(`/cloud/bots/shelf?origin=${encodeURIComponent("https://github.com/acme/widgets")}`);
+    expect(status).toBe(200);
+    expect(shelf).toEqual({
+      skills: [
+        { name: "triage", description: "Sort new issues", projectOrigin: null, updatedAt: "2026-11-02T00:00:00.000Z" },
+        { name: "release", description: "Ship a release", projectOrigin: "github.com/acme/widgets", updatedAt: at },
+      ],
+      aboutYou: { text: "Prefers short answers.", revision: at, updatedAt: at },
+    });
+    // Every vault read went with this caller's own token, never a server key.
+    expect(new Set(seen)).toEqual(new Set([`Bearer ${tokens[OWNER]}`]));
+  });
 });
 
 /*
@@ -7983,6 +8100,144 @@ describe("ADE Cloud server moves", () => {
   });
 });
 
+/*
+ * DAEX Scouts (`bot` in code): a bot's own Small computer, one per bot, counted
+ * toward the plan's computers like any other; and a bot's ask through the
+ * account's queue, which is never a person's act.
+ */
+describe("DAEX Scouts: a bot's cloud computer", () => {
+  const LAUNCH = "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f";
+  const OTHER_LAUNCH = "4d5e6f7a-8b9c-4d0e-9f1a-2b3c4d5e6f7a";
+  const BOT = `bot_${"a".repeat(26)}`;
+  const MADE = "madenew12345";
+  const turnOn = () => harness.insert("cloud_settings", { key: CLOUD_BOT_LAUNCH_MIN_VERSION_SETTING, value: "1.2.140", updated_at: NOW });
+  const launch = (launchId = LAUNCH, botId = BOT) => harness.send(OWNER, "POST", "/cloud/launches", { launchId, kind: "bot", bot: { botId, name: "Ops" } });
+  const creates = () => providerCalls(harness, /POST .*\/instances$/);
+
+  beforeEach(() => {
+    harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
+    seedAccount(harness, OWNER);
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+  });
+
+  it("a Free account's bot gets one Small computer, and every later start answers that one", async () => {
+    const off = await launch();
+    expect(off.status).toBe(409);
+    expect(await off.json()).toEqual({ error: expect.objectContaining({ code: "bot_launch_unavailable" }) });
+    turnOn();
+    const made = await launch();
+    expect(made.status).toBe(201);
+    expect(await made.json()).toEqual(expect.objectContaining({ launchId: LAUNCH, kind: "bot", instanceId: MADE, request: null, bot: { botId: BOT, projectOrigin: null } }));
+    expect(creates()).toHaveLength(1);
+    expect(creates()[0]!.body).toEqual(expect.objectContaining({
+      resources: expect.objectContaining({ cpu: 2, memory: 4 }),
+      env: expect.objectContaining({ ADE_BOT_HOME_ID: BOT, ADE_MIN_VERSION: "1.2.140", ADE_LAUNCH_ID: LAUNCH }),
+      metadata: expect.objectContaining({ ade_bot_id: BOT }),
+    }));
+    expect(computer(harness, MADE).bot_id).toBe(BOT);
+    // An older app reads each listed launch as a chat or a lane: a bot's is never listed.
+    expect((await (await harness.send(OWNER, "GET", "/cloud/launches?active=1")).json() as { launches: unknown[] }).launches).toEqual([]);
+    // A second start, under another id, answers the first launch while it joins, and once its record is long gone.
+    const again = await launch(OTHER_LAUNCH);
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual(expect.objectContaining({ launchId: LAUNCH, instanceId: MADE }));
+    expect((await harness.send(OWNER, "PUT", `/cloud/launches/${LAUNCH}/stages`, { state: "done" })).status).toBe(200);
+    clock = NOW + 30 * DAY;
+    harness.exec("delete from cloud_launches");
+    const later = await launch(OTHER_LAUNCH);
+    expect(later.status).toBe(200);
+    expect(await later.json()).toEqual(expect.objectContaining({ state: "done", kind: "bot", instanceId: MADE, bot: { botId: BOT, projectOrigin: null } }));
+    expect(creates()).toHaveLength(1);
+  });
+
+  it("a bot's computer counts toward the plan's computers, and the bot's one computer is held in the reservation's own write", async () => {
+    turnOn();
+    // Free holds two computers: a bot's third is refused, nothing made, and the same start may be sent again.
+    seedComputer(harness);
+    seedComputer(harness, { instance_id: SECOND, machine_key: "key-second" });
+    const refused = await launch();
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: expect.objectContaining({ code: "computer_limit" }) });
+    expect(creates()).toHaveLength(0);
+    expect(harness.rows("select launch_id from cloud_launches")).toEqual([]);
+    harness.exec("update cloud_computers set deleted_at = ? where instance_id = ?", NOW, SECOND);
+    // Another computer gets the same bot (a move lands) between this start's checks and its reservation: the
+    // reservation refuses the second computer, and the start answers the computer that got the bot.
+    landBefore(/insert into cloud_computers/, async () => harness.exec("update cloud_computers set bot_id = ? where instance_id = ?", BOT, INSTANCE));
+    const raced = await launch();
+    expect(raced.status).toBe(200);
+    expect(await raced.json()).toEqual(expect.objectContaining({ kind: "bot", instanceId: INSTANCE, state: "done" }));
+    expect(creates()).toHaveLength(0);
+    expect(harness.rows("select instance_id from cloud_computers where bot_id = ? and deleted_at is null", BOT)).toEqual([{ instance_id: INSTANCE }]);
+    expect(harness.rows("select launch_id from cloud_launches where launch_id = ?", LAUNCH)).toEqual([]);
+  });
+
+  it("only a bot launch makes a computer a bot's home: a client's metadata never names one", async () => {
+    // A plain create naming a bot is a plain computer: the bot's entries never reach the row or the provider.
+    const plain = await harness.send(OWNER, "POST", "/cloud/instances", { type: "default", resources: { cpu: 2, memory: 4 }, metadata: { ade_bot_id: BOT, ade_bot_project_origin: "github.com/acme/x" } });
+    expect(plain.status).toBe(201);
+    expect(computer(harness, MADE).bot_id).toBeNull();
+    expect(creates()[0]!.body?.metadata).not.toHaveProperty("ade_bot_id");
+    // Nor can a metadata write claim one for a computer it owns.
+    expect((await harness.send(OWNER, "PUT", `/cloud/instances/${MADE}/metadata`, { metadata: { ade_bot_id: BOT } })).status).toBe(200);
+    expect(computer(harness, MADE).bot_id).toBeNull();
+    // A bot's own computer keeps its bot through a client's metadata write that leaves it out.
+    seedComputer(harness, { bot_id: BOT });
+    provide(harness, INSTANCE, "running", { ade_bot_id: BOT });
+    expect((await harness.send(OWNER, "PUT", `/cloud/instances/${INSTANCE}/metadata`, { metadata: { ade_machine_key: "key-a" } })).status).toBe(200);
+    expect(providerCalls(harness, new RegExp(`PATCH .*/instances/${INSTANCE}$`)).at(-1)?.body?.metadata).toEqual(expect.objectContaining({ ade_bot_id: BOT, ade_machine_key: "key-a" }));
+    expect(computer(harness).bot_id).toBe(BOT);
+  });
+
+  it("a CTO home computer made before bots is its project's bot, recognised from its metadata", async () => {
+    turnOn();
+    const origin = "github.com/acme/widgets";
+    const cto = ctoBotIdFor(ctoBotScopeFor({ origin })!);
+    seedComputer(harness);
+    provide(harness, INSTANCE, "running", { ade_cto_home: "1", ade_project_origin: origin });
+    const listed = await (await harness.send(OWNER, "GET", "/cloud/instances")).json() as { data: Array<{ id: string; botId?: string | null }> };
+    expect(listed.data.find((entry) => entry.id === INSTANCE)?.botId).toBe(cto);
+    expect(computer(harness).bot_id).toBe(cto);
+    // A start for that bot answers its computer; nothing new is made.
+    const answer = await launch(LAUNCH, cto);
+    expect(answer.status).toBe(200);
+    expect(await answer.json()).toEqual(expect.objectContaining({ instanceId: INSTANCE, bot: expect.objectContaining({ botId: cto }) }));
+    expect(creates()).toHaveLength(0);
+  });
+
+  it("a bot's ask reaches only its bot's computer, carries who asked to that computer alone, and counts against the account's day", async () => {
+    harness.env.CLOUD_CHAT_MASTER_KEY = Buffer.alloc(32, 9).toString("base64");
+    harness.env.CLOUD_CHATS = memoryBucket();
+    seedComputer(harness, { machine_key: "key-a", ade_features: "chat_queue", bot_id: BOT });
+    provide(harness, INSTANCE, "running");
+    harness.insert("cloud_chat_copies", { user_id: OWNER, machine_key: "key-a", chat_id: "chat-1", instance_id: INSTANCE, r2_key: "chats/chat-1", updated_at: NOW });
+    const botAsk = { botId: BOT, requestId: "ask-1", hops: 1, from: { kind: "bot", sessionId: "s-1", machineKey: "key-b", botId: `bot_${"c".repeat(26)}` }, replyTo: { machineKey: "key-b", sessionId: "s-1", wakeToken: "wt-1" } };
+    const ask = (messageId: string, body: Row = {}) => harness.send(OWNER, "POST", "/cloud/chats/key-a/chat-1/messages", { messageId, text: "What's the status?", origin: "bot", botAsk, ...body });
+    const stored = () => harness.rows("select message_id from cloud_chat_messages order by message_id").map((row) => row.message_id);
+    const codeOfResponse = async (response: Response) => [response.status, ((await response.json()) as { error?: { code?: string } }).error?.code ?? null];
+
+    expect((await ask("b-0", { botAsk: null })).status).toBe(400);
+    expect(await codeOfResponse(await ask("b-0", { botAsk: { ...botAsk, hops: 4 } }))).toEqual([409, "bot_ask_too_deep"]);
+    expect(await codeOfResponse(await ask("b-0", { botAsk: { ...botAsk, botId: `bot_${"d".repeat(26)}` } }))).toEqual([409, "bot_computer_gone"]);
+    expect(stored()).toEqual([]);
+    // A refusal past the target check (here a file never uploaded) costs no place in the day's count.
+    const unsent = { launchId: "3f6c2a1e-8b4d-4c7a-9e2f-5a1b0c9d8e7f", fileId: "f-1", name: "notes.png", contentType: "image/png", sizeBytes: 5 };
+    expect((await ask("b-0", { attachments: [unsent] })).status).toBe(400);
+    const counted = () => harness.rows("select count from cloud_request_windows where user_id = ? and bucket = 'bot_queue_asks'", OWNER);
+    expect(counted()).toEqual([]);
+    const sent = await ask("b-1");
+    expect(sent.status).toBe(201);
+    expect(counted()).toEqual([{ count: 1 }]);
+    expect(JSON.stringify(await sent.json())).not.toContain("wt-1");
+    const drained = await (await harness.send(OWNER, "GET", `/cloud/instances/${INSTANCE}/messages`)).json() as { messages: Array<Row> };
+    expect(drained.messages).toEqual([expect.objectContaining({ messageId: "b-1", origin: "bot", botAsk })]);
+    // The account's day is full: refused, nothing stored.
+    harness.exec("update cloud_request_windows set count = ? where user_id = ? and bucket = 'bot_queue_asks'", CLOUD_BOT_QUEUE_ASKS_PER_ACCOUNT_DAY, OWNER);
+    expect(await codeOfResponse(await ask("b-2"))).toEqual([429, "rate_limited"]);
+    expect(stored()).toEqual(["b-1"]);
+  });
+});
+
 describe("ADE Cloud server copies", () => {
   const COPY = "8b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e";
   const OTHER_COPY = "9c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f";
@@ -10087,6 +10342,12 @@ describe("Pricing v3's ad price", () => {
     asleep();
     const queue = (body: Row) => fromHome("POST", "/cloud/chats/key-a/chat-1/messages", { text: "Fix the footer.", ...body });
     expect(await codeOf(await queue({ messageId: "q-0", origin: "mcp" }))).toEqual([403, "outside_agent_free_plan"]);
+    // A bot's ask is never a person's act: it names no proof, so at 0 credits it is refused and opens no window.
+    const ASKING_BOT = `bot_${"e".repeat(26)}`;
+    harness.exec("update cloud_computers set bot_id = ? where instance_id = ?", ASKING_BOT, INSTANCE);
+    const botAsk = { botId: ASKING_BOT, requestId: "ask-1", hops: 0, from: { kind: "chat", sessionId: "s-1", machineKey: "key-b" }, replyTo: null };
+    expect(await codeOf(await queue({ messageId: "b-1", origin: "bot", botAsk }))).toEqual([402, "out_of_hours"]);
+    expect(harness.rows("select turn_id from cloud_ad_proofs where substr(turn_id, 5) like 'b-%'")).toEqual([]);
     expect((await queue({ messageId: "q-1" })).status).toBe(201);
     // Right after m-1's proof on that computer: a covered message, with its own row.
     expect(harness.rows("select turn_id from cloud_ad_proofs where substr(turn_id, 5) like 'q-%'")).toEqual([{ turn_id: "cov:q-1" }]);

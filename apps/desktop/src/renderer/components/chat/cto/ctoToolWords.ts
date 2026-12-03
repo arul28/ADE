@@ -384,6 +384,15 @@ export function ctoStepWords(toolName: string, rawArgs: unknown): string | null 
     case "getUsageStats":
     case "getBudgetStatus":
       return "Checking usage";
+    // Scout tools say `bot` in code; the words say scout (BRAND).
+    case "listBots":
+      return `Looking at your ${BRAND.BOTS_NOUN}`;
+    case "askBot":
+      return `Asking a ${BRAND.BOT_NOUN}`;
+    case "createBot":
+      return `Making a ${BRAND.BOT_NOUN}`;
+    case "updateBot":
+      return `Updating a ${BRAND.BOT_NOUN}`;
     case "listMachines":
       return "Looking at your machines";
     case "runMachineAction":
@@ -402,6 +411,8 @@ export function ctoStepWords(toolName: string, rawArgs: unknown): string | null 
     case "gitListRecentCommits":
     case "gitListBranches":
       return "Checking git";
+    case "getProjectStatus":
+      return "Checking the project";
     case "getRecentEvents":
     case "getProjectHealthSummary":
       return "Catching up on the project";

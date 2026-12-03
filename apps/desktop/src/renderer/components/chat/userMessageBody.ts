@@ -39,7 +39,7 @@ type UserMessageBody =
    */
   | { kind: "folded"; fold: FoldedMessage };
 
-export type FoldedMessageSource = "agent" | "automation" | "schedule" | "ade";
+export type FoldedMessageSource = "agent" | "bot" | "automation" | "schedule" | "ade";
 
 export type FoldedMessage = {
   source: FoldedMessageSource;
@@ -52,6 +52,12 @@ export type FoldedMessage = {
   markdown: boolean;
   /** The chat that sent it, when it is a chat this one can open. */
   fromSessionId: string | null;
+  /**
+   * A DAEX scout wrote it (`sentBy.kind === "bot"`): its id and the look the
+   * host saved with the row, so the row draws the scout's face and name.
+   * `reply` marks its answer to an ask this chat made (`botReply`).
+   */
+  bot?: { botId: string; look: { animal: string; color: string } | null; reply: boolean };
 };
 
 const SCHEDULE_SENDER: Record<string, string> = {
@@ -89,6 +95,18 @@ function foldedMessage(event: UserMessageEvent): FoldedMessage | null {
     markdown: userTextLooksLikeMarkdown(text),
     fromSessionId,
   });
+  // A scout's answer to this chat's ask, or a scout asking (on a scout's own
+  // page): drawn as that scout, never as the reader.
+  const botReply = metadata.botReply;
+  const sentBy = metadata.sentBy;
+  if (botReply && typeof botReply.botId === "string") {
+    const name = typeof botReply.name === "string" && botReply.name.trim() ? botReply.name.trim() : botReply.botId;
+    return { ...make("bot", name, null), bot: { botId: botReply.botId, look: botReply.look ?? null, reply: true } };
+  }
+  if (sentBy?.kind === "bot" && typeof sentBy.botId === "string") {
+    const name = typeof sentBy.name === "string" && sentBy.name.trim() ? sentBy.name.trim() : sentBy.botId;
+    return { ...make("bot", name, null), bot: { botId: sentBy.botId, look: null, reply: false } };
+  }
   const relay = metadata.agentRelay;
   if (relay && typeof relay.fromSessionId === "string") {
     const title = typeof relay.fromTitle === "string" ? relay.fromTitle.trim() : "";

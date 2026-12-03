@@ -30,6 +30,13 @@ export type MachineBoundAgentChatApi = AgentChatApi & {
    * arrive.
    */
   consumeSavedAsDraft?(sessionId: string): boolean;
+  /**
+   * True once when the last `send` on `sessionId` was taken by the account's
+   * queue for a computer that rests (a scout's DAEX Cloud home): no turn
+   * starts here, the queued bubble stands for the message, and the composer
+   * stays idle.
+   */
+  consumeQueuedByAccount?(sessionId: string): boolean;
 };
 
 /**
@@ -38,10 +45,12 @@ export type MachineBoundAgentChatApi = AgentChatApi & {
  * project chat can do:
  * - `personal`: a machine's chats with no project (`personalChats.*`);
  * - `lane_share_guest`: a guest's view of one shared lane, whose every call
- *   goes to the owner's computer through the guest connection.
+ *   goes to the owner's computer through the guest connection;
+ * - `bot`: one scout's never-ending chat on its home (`bots.call`), see
+ *   `bots/botAgentChatApi.ts`.
  */
 export type ChatPaneScope = {
-  kind: "personal" | "lane_share_guest";
+  kind: "personal" | "lane_share_guest" | "bot";
   /** `agentChat`-shaped API bound to that place. */
   agentChat: MachineBoundAgentChatApi;
   /** Model-catalog scope the model picker reads its descriptors under. */
@@ -52,6 +61,13 @@ export type ChatPaneScope = {
    * otherwise the window's machine.
    */
   machineName?: string | null;
+  /**
+   * The scope's computer rests (a scout's DAEX Cloud home that is not
+   * connected): no turn runs there, whatever the saved copy ended on, so the
+   * pane shows no "Thinking", Stop or steer box, and a send waits in the
+   * account's queue as "On its way" with the composer free for the next one.
+   */
+  resting?: boolean;
 };
 
 const AgentChatApiContext = createContext<AgentChatApi | null>(null);

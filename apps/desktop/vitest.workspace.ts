@@ -12,6 +12,12 @@ const lobeIconsStub = path.resolve(
   "src/test/__mocks__/lobehub-icons.js",
 );
 
+// The Vite preview's local real-data snapshot (gitignored) never loads in a test.
+const browserMockSnapshotStub = path.resolve(
+  __dirname,
+  "src/test/__mocks__/browser-mock-ade-snapshot.js",
+);
+
 // Tests never run a scene frame; the real module is a build-time asset URL.
 const sceneThreeStub = path.resolve(
   __dirname,
@@ -33,6 +39,7 @@ const sharedResolveAlias = [
   { find: /^@emoji-mart\/data(?:\/.*)?$/, replacement: emojiDataStub },
   { find: "@lobehub/icons", replacement: lobeIconsStub },
   { find: "virtual:ade-scene-three", replacement: sceneThreeStub },
+  { find: /^.*browser-mock-ade-snapshot\.generated\.json$/, replacement: browserMockSnapshotStub },
 ];
 
 const unitExcludes = ["**/*.integration.test.{ts,tsx}"];

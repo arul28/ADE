@@ -64,19 +64,19 @@ struct HubToolbar: ToolbarContent {
     .tint(ADEColor.textPrimary)
   }
 
-  // Chats live behind a toolbar button rather than a card in the list (M13);
-  // the badge counts chats awaiting input.
+  // Scouts and the project-less chats live behind a toolbar button rather
+  // than a card in the list (M13); the badge counts what needs the person.
   private var chatsButton: some View {
     Button(action: actions.onOpenChats) {
-      Label("Chats", systemImage: "bubble.left.and.bubble.right")
+      Label { Text(Brand.botsTabLabel) } icon: { Image(uiImage: BotsIconArt.cluster(size: 16)) }
     }
     .badge(actions.chatsAvailable ? actions.chatsAttentionCount : 0)
     .tint(ADEColor.textPrimary)
     .disabled(!actions.chatsAvailable)
     .accessibilityLabel(actions.chatsAttentionCount > 0
-      ? "Chats, \(actions.chatsAttentionCount) awaiting input"
-      : "Chats")
-    .accessibilityHint("Opens conversations that are not linked to a project.")
+      ? "\(Brand.botsTabLabel), \(actions.chatsAttentionCount) need attention"
+      : Brand.botsTabLabel)
+    .accessibilityHint("Opens your \(Brand.botsNoun) and the chats that aren't linked to a project.")
   }
 }
 

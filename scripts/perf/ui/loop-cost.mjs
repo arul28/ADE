@@ -2,7 +2,7 @@
 // What a looping CSS animation costs while nothing else moves, with the
 // renderer's step clock (lib/steppedLoopClock.ts) and as plain CSS.
 // usage: node scripts/perf/ui/loop-cost.mjs <case>[,<case>...] [seconds] [runtime-socket]
-// cases: header-pulse working-set dots duty-pulse breathe svg-spinner shimmer lane-spin thinking thinking3
+// cases: header-pulse working-set dots duty-pulse breathe svg-spinner shimmer lane-spin thinking thinking3 bot-avatar
 //
 // Each case puts the app's own loop markup on the page (its real classes and
 // keyframes), lets it start, and traces the whole browser for <seconds>:
@@ -51,6 +51,12 @@ const glyphStrip = (kind = "working") => getActivityGlyphStrip(kind).map((frame)
   return `<g>${strokes}${eyes}</g>`;
 }).join("");
 const thinking = (kind = "working") => `<span class="ade-thinking-indicator inline-flex items-center gap-[0.45em] text-violet-300/80" data-loop-clock="off"><span class="ade-activity-glyph relative inline-block h-[1.2em] w-[1.6em] shrink-0 overflow-hidden"><span class="ade-thinking-glyph-strip absolute inset-y-0 left-0"><svg viewBox="0 0 ${GLYPH_CELL_W * GLYPH_FRAMES} ${GLYPH_CELL_H}" class="h-full w-full" fill="none">${glyphStrip(kind)}</svg></span></span><span class="ade-thinking-label relative min-w-0 truncate font-medium">Working<span class="ade-thinking-sheen-window" data-label="Working" aria-hidden="true"></span></span></span>`;
+// A scout's avatar (components/bots/avatar/BotAvatar.tsx) as it plays its idle
+// loop: one 6x6 sheet (160 tier) stepped at 18/s by `transform`, the markup
+// BotAvatar renders once the sheet is decoded. Off the step clock
+// (`data-loop-clock="off"`), so "css" and "clock" measure the same thing. The
+// dev renderer only: the stylesheet and the art are read by their source paths.
+const botAvatar = (size, animal = "fox") => `<link rel="stylesheet" href="/components/bots/avatar/botAvatar.css?direct"><span class="bot-av" data-tier="160" data-shown="true" data-loop-clock="off" style="width:${size}px;height:${size}px;--bot-av-color:var(--color-amber-400)"><span class="bot-av-body"><span class="bot-av-disc"></span><img class="bot-av-still" src="/assets/bots/stills-192/${animal}.webp" width="${size}" height="${size}" alt=""><span class="bot-av-window"><img class="bot-av-sheet" data-grid="6x6" data-run="loop" src="/assets/bots/sheets-160/${animal}-idle.webp" alt=""></span></span></span>`;
 const CASES = {
   "header-pulse": '<span style="display:inline-block;width:6px;height:6px;border-radius:3px;background:#3c3;animation:activity-hdr-pulse 3s step-end infinite"></span>',
   // What a chat shows while its agent works: the thinking dots, a pulsing dot,
@@ -64,6 +70,8 @@ const CASES = {
   // One running chat, and three side by side (split view, including subagent eyes).
   thinking: thinking("working"),
   thinking3: `${thinking("working")}${thinking("thinking")}${thinking("subagent")}`,
+  // One scout avatar playing at 120 px (the earned playback allows one at a time).
+  "bot-avatar": botAvatar(120),
   "lane-spin": `<span class="inline-flex motion-safe:animate-[spin_3s_steps(180)_infinite]">${svgSpinner.replace(' class="animate-spin"', "")}</span>`,
 };
 const AS_CSS = "<style>#ade-loop-cost *, #ade-loop-cost *::before, #ade-loop-cost *::after { animation-iteration-count: 10000000 !important; }</style>";

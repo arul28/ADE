@@ -1,6 +1,9 @@
 import React, { useEffect, useId, useMemo, useRef } from "react";
 import type { CtoAvatarEyes, CtoAvatarLook, CtoAvatarState } from "../../../../shared/types/cto";
+import type { BotAvatarState, BotLook } from "../../../../shared/types/bots";
 import { cn } from "../../ui/cn";
+import { BotAvatar } from "../../bots/avatar/BotAvatar";
+import { isBotLook, useCtoAvatarHome, type CtoDrawnLook } from "../ctoLook";
 import { CTO_AVATAR_SHAPE_SPECS, type CtoAvatarShapeSpec } from "./ctoAvatarShapes";
 import { ctoAvatarEyeColor, resolveCtoAvatarLook } from "./ctoAvatarLook";
 import "./ctoAvatar.css";
@@ -23,8 +26,12 @@ export type { CtoAvatarStateInput } from "./ctoAvatarState";
  */
 
 export type CtoAvatarProps = {
-  /** Null or absent draws the default look. */
-  look?: CtoAvatarLook | null;
+  /**
+   * Null or absent draws the default look. A scout's animal look (`BotLook`)
+   * draws the scout avatar (`BotAvatar`); the shape kit below is kept only
+   * for a CTO whose stored look has no animal yet.
+   */
+  look?: CtoDrawnLook | null;
   state: CtoAvatarState;
   /** Width and height in px. */
   size: number;
@@ -219,7 +226,65 @@ function EyeLayer({ set, kind, face, on }: { set: EyeSet; kind: CtoAvatarEyes; f
   );
 }
 
-export function CtoAvatar({ look, state, size, motion = "lazy", className, title }: CtoAvatarProps) {
+/**
+ * The old CTO states on the scout avatar:
+ * - idle → the still (it moves only when it earns it: a hover plays the
+ *   signature move once);
+ * - working, thinking → the thinking loop;
+ * - waiting (it asked you something) → the signature move once, then still;
+ * - happy (a turn landed, a model was picked) → done, once;
+ * - error (a turn failed) → failed, once;
+ * - asleep → the still; dimmed only when the home is one of the person's own
+ *   computers and cannot be reached. A DAEX Cloud home never looks asleep, and
+ *   "no model picked yet" is not offline.
+ * `motion="static"` and 24 px and under: the still, always.
+ */
+export function ctoStateOnBotAvatar(
+  state: CtoAvatarState,
+  motion: CtoAvatarProps["motion"],
+  home: { cloudHome: boolean; homeOffline: boolean },
+): { state: BotAvatarState; offline: boolean } {
+  const offline = state === "asleep" && home.homeOffline && !home.cloudHome;
+  if (motion === "static") return { state: "still", offline };
+  switch (state) {
+    case "working":
+    case "thinking":
+      return { state: "thinking", offline };
+    case "waiting":
+      return { state: "signature", offline };
+    case "happy":
+      return { state: "done", offline };
+    case "error":
+      return { state: "failed", offline };
+    default:
+      return { state: "still", offline };
+  }
+}
+
+function CtoBotAvatar({ look, state, size, motion, className, title }: Omit<CtoAvatarProps, "look"> & { look: BotLook }) {
+  const home = useCtoAvatarHome();
+  const mapped = ctoStateOnBotAvatar(state, motion, home);
+  return (
+    <BotAvatar
+      look={look}
+      size={Math.round(size)}
+      state={mapped.state}
+      offline={mapped.offline}
+      hoverPlays={motion !== "static"}
+      className={className}
+      title={title}
+    />
+  );
+}
+
+export function CtoAvatar(props: CtoAvatarProps) {
+  return isBotLook(props.look)
+    ? <CtoBotAvatar {...props} look={props.look} />
+    : <CtoKitAvatar {...props} look={props.look as CtoAvatarLook | null | undefined} />;
+}
+
+/** The old SVG kit (shapes and eyes), for a stored look with no animal. */
+function CtoKitAvatar({ look, state, size, motion = "lazy", className, title }: Omit<CtoAvatarProps, "look"> & { look?: CtoAvatarLook | null }) {
   const resolved = useMemo(
     () => resolveCtoAvatarLook(look),
     // The look is a small value object; callers often rebuild it each render.

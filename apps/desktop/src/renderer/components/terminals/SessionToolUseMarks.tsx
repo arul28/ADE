@@ -95,7 +95,7 @@ export function sessionToolUseLabel(use: SessionToolUse): string {
  * `plain` (the header) draws a monochrome mark and ADE's icons in the text
  * colour, as the header's other buttons are.
  */
-function ToolGlyph({ use, size, plain }: { use: SessionToolUse; size: number; plain: boolean }) {
+export function ToolGlyph({ use, size, plain }: { use: SessionToolUse; size: number; plain: boolean }) {
   const tab = toolTab(use);
   const toolColor = !plain && tab ? workToolDefinition(tab)?.color : undefined;
   switch (use.tool) {

@@ -23,7 +23,11 @@ import {
   type CloudLaunchSignIn,
   type CloudTierId,
   type CloudWakeOutcome,
+  type CloudBotAskEnvelope,
+  CLOUD_BOT_COMPUTER_GONE_CODE,
 } from "./contract";
+import { BOT_ASK_MAX_HOPS, isBotId } from "../../../desktop/src/shared/types/bots";
+import { BRAND } from "../../../desktop/src/shared/brand";
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, UUID_PATTERN, badRequest, clippedText, fail, json, knowsPricingV3, readJson, shortString } from "./http";
 import { addLaunchMessage, cancelLaunchMessageStatement, LAUNCH_MESSAGE_ID, launchMessageOf } from "./launchMessages";
 import { activeContinueLaunch, githubOriginOf, parseAttachments, parseSignIn, recordOf, type LaunchRow, type ParsedLaunchRequest } from "./launches";
@@ -33,7 +37,7 @@ import { cloudSizeForTier, type CloudSize } from "./plans";
 import { macReaches } from "./macSwitch";
 import { laneSizeIdOf } from "./lanesWithoutComputer";
 import { openJson, sealJson, userKeys, type UserKeys } from "./seal";
-import { handOverQueuedMessagesStatements, logCloud, ownedComputer, reportCloudFailure, type CloudEnv, type ComputerRow } from "./store";
+import { handOverQueuedMessagesStatements, logCloud, ownedComputer, reportCloudFailure, takeRequest, type CloudEnv, type ComputerRow } from "./store";
 import { copyRow, openSummary, type CopyRow } from "./chats";
 import { cliSessionCopy } from "./sessionCopies";
 import { MOVE_HOLDS_MESSAGES_SQL, MOVE_JOB_KIND, moveMessageRouteOf } from "./moves";
@@ -146,8 +150,50 @@ const bodyAad = (row: Pick<ChatMessageRow, "user_id" | "message_id">): string =>
   // The machine key and chat id are left out on purpose: a chat move re-keys the row, and the body must still open.
   `ade.cloud.chat.message.v1\0${row.user_id}\0${row.message_id}`;
 
-/** The sealed body: the text, its files, and the chat settings picked with it (only the chat's computer reads them). */
-type MessageBody = { text: string; attachments: CloudChatMessageAttachment[]; settings: CloudChatMessageSettings | null };
+/**
+ * The sealed body: the text, its files, the chat settings picked with it, and a bot ask's envelope (`origin: "bot"`).
+ * Only the chat's computer reads the settings and the envelope.
+ */
+type MessageBody = { text: string; attachments: CloudChatMessageAttachment[]; settings: CloudChatMessageSettings | null; botAsk?: CloudBotAskEnvelope | null };
+
+const boundedId = (value: unknown, max = 200): string | null =>
+  typeof value === "string" && value.length > 0 && value.length <= max && /^[A-Za-z0-9._:@/-]+$/.test(value) ? value : null;
+
+/**
+ * A bot ask's envelope (`CloudBotAskEnvelope`), read strictly: ids of known
+ * shapes and bounded lengths, or null. Who asked is the app's word; the
+ * server checks only the shape, the hops and the daily count.
+ */
+export function parseBotAsk(raw: unknown): CloudBotAskEnvelope | null {
+  const record = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
+  if (!record || !isBotId(record.botId)) return null;
+  const requestId = boundedId(record.requestId, 160);
+  const hops = typeof record.hops === "number" && Number.isInteger(record.hops) && record.hops >= 0 && record.hops <= 100 ? record.hops : null;
+  const from = record.from && typeof record.from === "object" && !Array.isArray(record.from) ? record.from as Record<string, unknown> : null;
+  if (!requestId || hops == null || !from) return null;
+  if (from.kind !== "chat" && from.kind !== "bot" && from.kind !== "cli") return null;
+  const machineKey = boundedId(from.machineKey);
+  const sessionId = from.sessionId == null ? null : boundedId(from.sessionId);
+  if (!machineKey || (from.sessionId != null && !sessionId)) return null;
+  if (from.botId != null && !isBotId(from.botId)) return null;
+  const title = from.title == null ? null : shortString(from.title, 200);
+  let replyTo: CloudBotAskEnvelope["replyTo"] = null;
+  if (record.replyTo != null) {
+    const reply = typeof record.replyTo === "object" && !Array.isArray(record.replyTo) ? record.replyTo as Record<string, unknown> : null;
+    const replyMachine = boundedId(reply?.machineKey);
+    const replySession = boundedId(reply?.sessionId);
+    const wakeToken = boundedId(reply?.wakeToken, 500);
+    if (!replyMachine || !replySession || !wakeToken) return null;
+    replyTo = { machineKey: replyMachine, sessionId: replySession, wakeToken };
+  }
+  return {
+    botId: record.botId,
+    requestId,
+    hops,
+    from: { kind: from.kind, sessionId, machineKey, ...(typeof from.botId === "string" ? { botId: from.botId } : {}), ...(title ? { title } : {}) },
+    replyTo,
+  };
+}
 
 async function openBody(keys: UserKeys, row: ChatMessageRow): Promise<MessageBody> {
   const value = await openJson(keys, bodyAad(row), row.body_sealed);
@@ -157,6 +203,7 @@ async function openBody(keys: UserKeys, row: ChatMessageRow): Promise<MessageBod
     text: typeof record?.text === "string" ? record.text : "",
     attachments: Array.isArray(record?.attachments) ? record.attachments as CloudChatMessageAttachment[] : [],
     settings: cloudChatMessageSettingsOf(record?.settings),
+    botAsk: record?.origin === "bot" ? parseBotAsk(record.botAsk) : null,
   };
 }
 
@@ -616,6 +663,8 @@ type SendInput = {
   sizeId?: CloudTierId | null;
   /** Sent by an outside agent (`origin: "mcp"`). Left out: a person. */
   outsideAgent?: boolean;
+  /** A bot ask (`origin: "bot"`): never a person's act (no proof, no Free Models meter start over). */
+  botAsk?: CloudBotAskEnvelope | null;
   /** The app sends `X-ADE-Pricing: 3`: a new computer with no size named is the lane's last size. */
   restoresLastSize?: boolean;
 };
@@ -653,6 +702,7 @@ async function insertRow(
     text: input.text,
     attachments: input.attachments,
     ...(input.settings ? { settings: input.settings } : {}),
+    ...(input.botAsk ? { origin: "bot", botAsk: input.botAsk } : {}),
   });
   const copyHere = where.copyAt === "cli"
     ? "where exists (select 1 from cloud_session_copies where user_id = ? and machine_key = ? and session_id = ? and kind = 'cli')"
@@ -712,6 +762,10 @@ async function handleSend(request: Request, env: CloudEnv, userId: string, machi
   // The size of a new computer, when this message makes one: a size ADE Cloud offers, or left out.
   const sizeId = body.sizeId == null ? null : cloudSizeForTier(body.sizeId) ? body.sizeId as CloudTierId : undefined;
   if (sizeId === undefined) return badRequest("That size isn't one DAEX Cloud offers.");
+  // `origin: "bot"`: a chat or another bot asking a cloud bot. Its envelope is required and read strictly.
+  const botAsk = body.origin === "bot" ? parseBotAsk(body.botAsk) : null;
+  if (body.origin === "bot" && !botAsk) return badRequest(`A ${BRAND.BOT_NOUN}'s ask needs who asked.`);
+  if (botAsk && botAsk.hops > BOT_ASK_MAX_HOPS) return fail("bot_ask_too_deep", `This ask was passed between ${BRAND.BOTS_NOUN} too many times.`, 409);
 
   const chat = await resolveTarget(env, userId, machineKey, chatId);
   if (!chat) return notFound();
@@ -742,6 +796,15 @@ async function handleSend(request: Request, env: CloudEnv, userId: string, machi
 
   const capped = await capsRefusal(env, userId, chat, now);
   if (capped) return capped;
+  let botTarget: Awaited<ReturnType<typeof queueComputerOf>> | null = null;
+  if (botAsk) {
+    // A bot ask goes only to that bot's own computer, never through a launch (the app starts the bot's computer
+    // with `kind: "bot"`, then asks again). Nothing is stored on a refusal.
+    const target = botTarget = await queueComputerOf(env, userId, chat);
+    if (!target.computer || target.computer.bot_id !== botAsk.botId) {
+      return fail(CLOUD_BOT_COMPUTER_GONE_CODE, `This ${BRAND.BOT_NOUN}'s ${BRAND.CLOUD_NAME} computer isn't there. Start it, then ask again.`, 409);
+    }
+  }
   const missingFile = await attachmentsUploaded(env, userId, attachments);
   if (missingFile) return badRequest(missingFile);
   await keepDraftFiles(env, userId, attachments, now);
@@ -750,10 +813,10 @@ async function handleSend(request: Request, env: CloudEnv, userId: string, machi
   // `origin: "mcp"`: an outside agent (ADE MCP) sending; on the free plan it can't wake or start a computer.
   const input: SendInput = {
     messageId, text, attachments, provider, modelId, settings, sizeId, outsideAgent: body.origin === "mcp",
-    restoresLastSize: knowsPricingV3(request),
+    restoresLastSize: knowsPricingV3(request), botAsk,
   };
   // The chat's computer, or the one a move took its lane to; `held` while a move of it runs.
-  const { computer, held, landsOn } = await queueComputerOf(env, userId, chat);
+  const { computer, held, landsOn } = botTarget ?? await queueComputerOf(env, userId, chat);
   if (held && !computer) return fail("computer_busy", "This chat's computer is moving to a new one. Send the message again in a minute.", 409);
   // Required controls, for a computer whose last boot report said it can't apply them: the app wakes it and sends
   // itself, before any wake check (a proof) runs. No report yet, or a held send (the new computer's report is
@@ -765,11 +828,17 @@ async function handleSend(request: Request, env: CloudEnv, userId: string, machi
     // Every refusal runs before the row is written: a refused send stores nothing.
     // A held send runs only the plan's refusals: no wake happens (`heldCheck`).
     const asker = { outsideAgent: input.outsideAgent === true };
-    // A person's message: at 0 credits it can be the computer's ad-price proof (`adProof.ts`).
+    // A person's message: at 0 credits it can be the computer's ad-price proof (`adProof.ts`). A bot ask is not a
+    // person's act: its check names no message, so it backs no proof and opens no window (Ads invariants).
     const checked = held
       ? (await deps.wake.heldCheck(computer, asker, landsOn)) ?? { state: "moving" as const }
-      : await deps.wake.check(computer, asker.outsideAgent ? asker : { ...asker, message: { chatId: chat.chat_id, messageId } });
+      : await deps.wake.check(computer, asker.outsideAgent || input.botAsk ? asker : { ...asker, message: { chatId: chat.chat_id, messageId } });
     if (checked instanceof Response) return checked;
+    // Every bot of the account together, per UTC day, in one upsert (`CLOUD_BOT_QUEUE_ASKS_PER_ACCOUNT_DAY`), after
+    // every refusal above, so an ask that was refused costs no place; nothing is written or woken before it.
+    if (input.botAsk && !await takeRequest(env, userId, "bot_queue_asks", now)) {
+      return fail("rate_limited", `Your ${BRAND.BOTS_NOUN} asked each other too many times today. Try again tomorrow.`, 429);
+    }
     const where: InsertWhere = { instanceId: computer.instance_id, launchId: null, viaLaunch: false };
     // A chat with no saved copy has none for the insert to find.
     const inserted = chat.bare
@@ -794,6 +863,8 @@ async function handleSend(request: Request, env: CloudEnv, userId: string, machi
     // Another request with the same id may have stored the message first: the answer is about the stored one.
     return json({ message: await messageOf(env, keys, row), wake, ...controlsKeptOf(created ? input : await openBody(keys, row)) } satisfies CloudChatMessageAddResult, created ? 201 : 200);
   }
+  // A bot ask never gets here (checked above); a launch's start is a person's message's (`startServerLaunch`).
+  if (input.botAsk) return fail(CLOUD_BOT_COMPUTER_GONE_CODE, `This ${BRAND.BOT_NOUN}'s ${BRAND.CLOUD_NAME} computer isn't there. Start it, then ask again.`, 409);
   return await sendThroughLaunch(env, keys, userId, chat, input, deps);
 }
 
@@ -988,6 +1059,7 @@ async function computerMessageOf(env: CloudEnv, keys: UserKeys, row: ChatMessage
     laneId: target?.lane_id ?? null,
     clientSendId: row.message_id,
     targetKind: target?.kind ?? "chat",
+    ...(body.botAsk ? { origin: "bot" as const, botAsk: body.botAsk } : {}),
   };
 }
 

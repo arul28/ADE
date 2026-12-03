@@ -9,6 +9,8 @@ import {
   rememberExternalChat,
   type ExternalParentWake,
 } from "../../../../desktop/src/main/services/chat/externalChats";
+import { botAskChildSessionId, createBotAskRelay } from "../../../../desktop/src/main/services/chat/botAskRelay";
+import { BOT_ASKS_PER_BOT_PER_DAY, BOT_ASK_MAX_HOPS, type BotAskArgs } from "../../../../desktop/src/shared/types/bots";
 
 function fakeRuntime(ids: string[], deliver: () => Promise<string> = async () => "delivered") {
   const chats = {
@@ -48,6 +50,7 @@ afterEach(() => {
 function setup(options: {
   personal?: ReturnType<typeof fakeRuntime>;
   project?: ReturnType<typeof fakeRuntime>;
+  bots?: ReturnType<typeof fakeRuntime>;
   deliverRemote?: CrossScopeChatsDeps["deliverRemote"];
   stateDir?: string;
   ownerId?: string;
@@ -68,6 +71,13 @@ function setup(options: {
       ? {
           runtimeForDelivery: async () => options.personal!.runtime,
           peekRuntime: () => Promise.resolve(options.personal!.runtime),
+        }
+      : null,
+    botsScope: options.bots
+      ? {
+          stateRoot: "/home/.daex/bots/state",
+          runtimeForDelivery: async () => options.bots!.runtime,
+          peekRuntime: () => Promise.resolve(options.bots!.runtime),
         }
       : null,
     deliverRemote: options.deliverRemote ?? null,
@@ -290,5 +300,156 @@ describe("cross-scope chat wakes", () => {
       wakeText: expect.stringContaining('daex chat read child-1 --machine "Mac mini"'),
       spawnCompletion: expect.objectContaining({ childMachineName: "Mac mini" }),
     }));
+  });
+
+  // DAEX Scouts: a scout's answer to an ask goes back through this outbox as
+  // one child completion of a per-ask child id (`botAskRelay.ts`).
+  it("takes each scout answer back to the chat on another machine that asked, once, across a restart", async () => {
+    const scout = "bot_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const askers = fakeRuntime(["asker-1", "asker-2"]);
+    const asking = setup({ personal: askers });
+    // The asking brain records each ask before sending it, as for a child it starts.
+    for (const n of [1, 2]) {
+      asking.service.recordRemoteChild({
+        parentChatSessionId: `asker-${n}`,
+        parentScope: { kind: "personal" },
+        childSessionId: botAskChildSessionId(scout, `req-${n}`),
+        machineKey: "machine-home",
+        machineName: "Studio",
+        wakeToken: `token-${n}`,
+      });
+    }
+    const home = setup({
+      deliverRemote: async (machineKey, payload) => (machineKey === "machine-asker" ? await asking.service.acceptRemoteWake(payload) : "failed"),
+    });
+    const outboxDir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-bot-asks-"));
+    dirs.push(outboxDir);
+    const relayDeps = {
+      outboxDir,
+      thisMachineKey: () => "machine-home",
+      router: () => home.service.router,
+      hasLocalChat: () => false,
+      deliverWake: vi.fn(async () => "delivered" as const),
+      botName: () => "Atlas",
+      projectRoot: "/bots",
+      logger: { warn: () => {} },
+    };
+    const ask = (n: number, overrides: Partial<BotAskArgs> = {}): BotAskArgs => ({
+      botId: scout,
+      text: `question ${n}`,
+      requestId: `req-${n}`,
+      hops: 0,
+      from: { kind: "chat", sessionId: `asker-${n}`, machineKey: "machine-asker" },
+      replyTo: { machineKey: "machine-asker", sessionId: `asker-${n}`, wakeToken: `token-${n}` },
+      ...overrides,
+    });
+
+    const relay = createBotAskRelay(relayDeps);
+    for (const n of [1, 2]) {
+      expect(relay.admit(ask(n))).toBeNull();
+      relay.noteAsk("scout-chat", ask(n));
+    }
+    // The scout's home restarts before its turns settle.
+    relay.dispose();
+    const restarted = createBotAskRelay(relayDeps);
+    restarted.onTurnSettled("scout-chat", "Answer two.", "answered", "req-2");
+    restarted.onTurnSettled("scout-chat", "Answer one.", "answered", "req-1");
+    await home.service.pump();
+
+    const delivered = (askers.chats.deliverExternalChildCompletion.mock.calls as unknown as Array<[ExternalParentWake]>).map(([wake]) => wake);
+    expect(delivered.map((wake) => [wake.parentSessionId, wake.childSessionId, wake.summary])).toEqual([
+      ["asker-2", botAskChildSessionId(scout, "req-2"), "Answer two."],
+      ["asker-1", botAskChildSessionId(scout, "req-1"), "Answer one."],
+    ]);
+    expect(delivered[0]).toMatchObject({ childTitle: "Atlas", resultStatus: "completed" });
+
+    // Answered once: a repeat settle, or a later turn of the scout, sends nothing.
+    restarted.onTurnSettled("scout-chat", "Answer one again.", "answered", "req-1");
+    restarted.onTurnSettled("scout-chat", "Another turn.", "answered");
+    home.advance(60 * 60_000);
+    await home.service.pump();
+    expect(askers.chats.deliverExternalChildCompletion).toHaveBeenCalledTimes(2);
+    expect(restarted.pendingFor("scout-chat")).toEqual([]);
+  });
+
+  it("takes a scout's answer to the scout on another machine that asked, in the bots scope, after the asking brain restarts", async () => {
+    const asked = "bot_bbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const childSessionId = botAskChildSessionId(asked, "req-1");
+    const bots = fakeRuntime(["asking-scout-chat"]);
+    const before = setup({ bots });
+    // Recorded before the ask leaves, with the bots scope as the parent's scope.
+    before.service.recordRemoteChild({
+      parentChatSessionId: "asking-scout-chat",
+      parentScope: { kind: "bots" },
+      childSessionId,
+      machineKey: "machine-home",
+      machineName: "Studio",
+      wakeToken: "token-1",
+    });
+    const after = setup({ bots, stateDir: before.stateDir });
+    const answer = (({ parentSessionId: _p, childProjectRoot: _r, ...rest }) => rest)(wake("asking-scout-chat", "turn-1", childSessionId));
+
+    await expect(after.service.acceptRemoteWake({ parentChatSessionId: "asking-scout-chat", wakeToken: "token-1", wake: answer })).resolves.toBe("delivered");
+    expect(bots.chats.deliverExternalChildCompletion).toHaveBeenCalledTimes(1);
+    const [delivered] = bots.chats.deliverExternalChildCompletion.mock.calls[0] as unknown as [ExternalParentWake];
+    expect(delivered).toMatchObject({ parentSessionId: "asking-scout-chat", childSessionId });
+    // An answer is not a chat to read on the other machine.
+    expect(delivered.wakeText).not.toContain("daex chat read");
+    // Never routed to a project of that name.
+    expect(after.scopeGet).not.toHaveBeenCalled();
+  });
+
+  it("refuses an ask to itself and one passed on too often, caps one scout's asks a day without counting a resend, and keeps no route it could not save", () => {
+    const scout = "bot_bbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const outboxDir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-bot-asks-"));
+    dirs.push(outboxDir);
+    const relay = createBotAskRelay({
+      outboxDir,
+      thisMachineKey: () => "machine-home",
+      router: () => null,
+      hasLocalChat: () => false,
+      deliverWake: async () => "delivered",
+      botName: () => "Atlas",
+      projectRoot: "/bots",
+      logger: { warn: () => {} },
+      now: () => Date.parse("2026-12-02T10:00:00.000Z"),
+    });
+    const ask = (requestId: string, overrides: Partial<BotAskArgs> = {}): BotAskArgs => ({
+      botId: scout,
+      text: "q",
+      requestId,
+      hops: 1,
+      from: { kind: "bot", sessionId: "other", machineKey: "machine-home", botId: "bot_cccccccccccccccccccccccccc" },
+      replyTo: null,
+      ...overrides,
+    });
+    expect(relay.admit(ask("self", { from: { kind: "bot", sessionId: "s", machineKey: "machine-home", botId: scout } }))?.code).toBe("self");
+    expect(relay.admit(ask("deep", { hops: BOT_ASK_MAX_HOPS + 1 }))?.code).toBe("hops");
+    expect(relay.admit(ask("edge", { hops: BOT_ASK_MAX_HOPS }))).toBeNull();
+    for (let i = 1; i < BOT_ASKS_PER_BOT_PER_DAY; i += 1) expect(relay.admit(ask(`r-${i}`))).toBeNull();
+    expect(relay.admit(ask("one-too-many"))?.code).toBe("rate_limited");
+    // A resend of an ask already taken is taken again, never counted twice.
+    expect(relay.admit(ask("r-1"))).toBeNull();
+
+    // Data-loss path: an answer's way back that can't be saved is reported, so
+    // the home refuses the ask (the asker sends it again) instead of taking it with no route.
+    const notAFolder = path.join(outboxDir, "file");
+    fs.writeFileSync(notAFolder, "");
+    const unsaved = createBotAskRelay({
+      outboxDir: path.join(notAFolder, "outbox"),
+      thisMachineKey: () => "machine-home",
+      router: () => null,
+      hasLocalChat: () => false,
+      deliverWake: async () => "delivered",
+      botName: () => "Atlas",
+      projectRoot: "/bots",
+      logger: { warn: () => {} },
+    });
+    const routed = ask("routed", { replyTo: { machineKey: "machine-asker", sessionId: "asker", wakeToken: "t" } });
+    expect(unsaved.admit(routed)).toBeNull();
+    expect(unsaved.noteAsk("scout-chat", routed)).toBe(false);
+    expect(unsaved.pendingFor("scout-chat")).toEqual([]);
+    expect(relay.noteAsk("scout-chat", routed)).toBe(true);
+    expect(relay.pendingFor("scout-chat").map((entry) => entry.requestId)).toEqual(["routed"]);
   });
 });

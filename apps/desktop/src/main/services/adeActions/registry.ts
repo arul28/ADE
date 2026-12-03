@@ -315,6 +315,17 @@ import type { AdeActionDomain } from "./domains";
 import { ADE_ACTION_ALLOWLIST, isAutomationAllowedAdeAction } from "./actionPolicy";
 import type { AutomationAdeActionRegistry } from "../automations/automationService";
 import { readGitOriginUrl } from "../projects/recentProjectSummary";
+import { BOT_SETTING_SCOPE, parseBotRows } from "../../../shared/botRegistry";
+import type { BotRegistryChange, BotRegistryParse } from "../../../shared/types/bots";
+import {
+  assertProjectCtoScout,
+  botRegistryChangeNeedsRegistry,
+  botRegistryRowsOf,
+  isBotDeleteWrite,
+  planBotRegistryChange,
+  readBotRegistryChange,
+  readBotRegistryWrite,
+} from "../bots/botRegistryWrites";
 import { ctoHomeKeys, readCtoHomeAcross } from "../cto/ctoHomeAcrossAddresses";
 import { CTO_HOME_SETTING_KEY, isCtoHomeMachineRecord, type CtoHomeMachineRecord } from "../../../shared/ctoHomeMachine";
 import {
@@ -412,8 +423,11 @@ export {
   isUserOnlyAdeAction,
   listAllowedAdeActionNames,
   scopeAccountStatusForRole,
+  botsCallRefusal,
+  BOTS_CALL_READ_METHODS,
+  BOTS_CALL_PERSON_ONLY_METHODS,
 } from "./actionPolicy";
-export type { AdeActionRole, CtoOnlyRule } from "./actionPolicy";
+export type { AdeActionRole, BotsCallCaller, CtoOnlyRule } from "./actionPolicy";
 export {
   getAdeActionInputContract,
 } from "./actionInputContracts";
@@ -1173,7 +1187,9 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
       const url = asActionRecord(args).url;
       return resolveSmartLinkImage({ url: typeof url === "string" ? url : "" });
     },
-    ensureCtoSession: async (args?: { modelId?: string | null; reasoningEffort?: string | null }) => {
+    ensureCtoSession: async (args?: { modelId?: string | null; reasoningEffort?: string | null; botId?: string | null }) => {
+      // DAEX Scouts: only this project's own CTO scout lives here.
+      assertProjectCtoScout(args?.botId, { origin: runtime.projectRoot ? readGitOriginUrl(runtime.projectRoot) : null });
       const laneId = await resolvePrimaryLaneId(runtime);
       return agentChatService.ensureIdentitySession({
         identityKey: "cto",
@@ -1935,6 +1951,50 @@ function buildCtoStateDomainService(runtime: AdeRuntime): OpaqueService | null {
       if (!store || !keys) return { synced: false };
       return { synced: store.set(keys.write, CTO_HOME_SETTING_KEY, record) !== false };
     },
+  };
+}
+
+/**
+ * DAEX Scouts' registry on the action bus: the account settings rows (scope
+ * `all`) in this brain's account settings cache, so it answers with no
+ * computer awake and no pin (`daex scouts list` from any folder). What a
+ * scout's home does (`bots.call`) is the brain's scouts host, not this.
+ */
+function buildBotsDomainService(runtime: Partial<Pick<AdeRuntime, "accountSettingsStore">>): OpaqueService | null {
+  const store = runtime.accountSettingsStore;
+  if (!store) return null;
+  const read = (): BotRegistryParse => parseBotRows(botRegistryRowsOf(store.list(BOT_SETTING_SCOPE)));
+  const write = (change: BotRegistryChange): { saved: true } => {
+    const registry = botRegistryChangeNeedsRegistry(change) ? read() : null;
+    // In order: a delete's tombstone lands before its record.
+    for (const row of planBotRegistryChange(change, registry)) {
+      if (store.set(row.scope, row.key, row.value) === false) {
+        throw new AdeExpectedError("The account changed while saving, so nothing more was saved. Try again.", "user");
+      }
+    }
+    return { saved: true };
+  };
+  return {
+    /** The account's scouts. Never throws: an unreadable cache reads as none. */
+    list: (): BotRegistryParse => {
+      try {
+        return read();
+      } catch {
+        return { bots: [], deleted: [], skipped: [] };
+      }
+    },
+    /** One part of one scout (`{ part, botId, value }`), or the account's pins. Never a delete: that is `deleteBot`, the person's. */
+    registryWrite: (args?: unknown) => {
+      const raw = args && typeof args === "object" && "write" in args ? (args as { write: unknown }).write : args;
+      const change = readBotRegistryChange(raw);
+      if (change.part !== "pins" && isBotDeleteWrite(change)) {
+        throw new AdeExpectedError(`Only the user deletes a ${BRAND.BOT_NOUN} (bots.deleteBot).`, "user");
+      }
+      return write(change);
+    },
+    /** Deletes a scout for good, on every client. Person-only (`ADE_ACTION_USER_ONLY.bots`). */
+    deleteBot: (args?: { botId?: unknown }) =>
+      write(readBotRegistryWrite({ part: "deleted", botId: args?.botId, value: { v: 1, deletedAt: new Date().toISOString() } })),
   };
 }
 
@@ -5489,6 +5549,7 @@ export function buildMachineAccountDomainServices(runtime: AccountDomainRuntime)
   passwords: OpaqueService | null;
   composio_apps: OpaqueService | null;
   mac_apps: OpaqueService | null;
+  bots: OpaqueService | null;
 } {
   return {
     cloud: buildCloudDomainService(runtime),
@@ -5504,6 +5565,8 @@ export function buildMachineAccountDomainServices(runtime: AccountDomainRuntime)
     composio_apps: buildComposioAppsDomainService(runtime),
     // This Mac native apps (Messages, Contacts, Notes, Reminders, Calendar, Mail, Location).
     mac_apps: buildMacAppsDomainService(runtime),
+    // DAEX Scouts' registry, the same service a project runtime serves.
+    bots: buildBotsDomainService(runtime),
   };
 }
 
@@ -5724,6 +5787,7 @@ export function getAdeActionDomainServices(
     automation_planner: automationsEnabled ? toService(runtime.automationPlannerService) : null,
     cto_state: toService(buildCtoStateDomainService(runtime)),
     cto_memory: toService(buildCtoMemoryDomainService(runtime)),
+    bots: buildBotsDomainService(runtime),
     session: toService(buildSessionDomainService(runtime)),
     operation: toService(runtime.operationService),
     ade_project: toService(runtime.adeProjectService),

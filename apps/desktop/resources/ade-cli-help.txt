@@ -109,6 +109,7 @@ Agent-focused command-line interface for DAEX.
     $ daex passwords list | status                    Saved logins agents can use (never a value)
     $ daex code --site <host>                         A site's current sign-in code
     $ daex messages recent | send                     The person's texts, on their Mac
+    $ daex scouts list | show | ask | create        DAEX Scouts: the person's permanent helpers (alias: bots)
     $ daex integrations status | connect <provider>   See and connect GitHub, Linear and Jira
     $ daex mcp servers | servers add|remove <name>  Read the MCP servers your agents get; ask to add or remove one
     $ daex settings find <words>                    Where a DAEX setting or page is, as a link the chat shows as a chip
@@ -1063,6 +1064,7 @@ Agent-focused command-line interface for DAEX.
     $ daex passwords list | status                    Saved logins agents can use (never a value)
     $ daex code --site <host>                         A site's current sign-in code
     $ daex messages recent | send                     The person's texts, on their Mac
+    $ daex scouts list | show | ask | create        DAEX Scouts: the person's permanent helpers (alias: bots)
     $ daex integrations status | connect <provider>   See and connect GitHub, Linear and Jira
     $ daex mcp servers | servers add|remove <name>  Read the MCP servers your agents get; ask to add or remove one
     $ daex settings find <words>                    Where a DAEX setting or page is, as a link the chat shows as a chip
@@ -1381,6 +1383,7 @@ Agent-focused command-line interface for DAEX.
     $ daex passwords list | status                    Saved logins agents can use (never a value)
     $ daex code --site <host>                         A site's current sign-in code
     $ daex messages recent | send                     The person's texts, on their Mac
+    $ daex scouts list | show | ask | create        DAEX Scouts: the person's permanent helpers (alias: bots)
     $ daex integrations status | connect <provider>   See and connect GitHub, Linear and Jira
     $ daex mcp servers | servers add|remove <name>  Read the MCP servers your agents get; ask to add or remove one
     $ daex settings find <words>                    Where a DAEX setting or page is, as a link the chat shows as a chip

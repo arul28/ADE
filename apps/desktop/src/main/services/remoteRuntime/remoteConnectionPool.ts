@@ -36,6 +36,7 @@ import {
 import { ATTACHMENT_PARTS_MIN_BYTES, createAttachmentUploadMeter, sendAttachmentInParts } from "./remoteAttachmentParts";
 import { linkWantsSlowPath, type LinkMeter } from "./remoteLinkMeter";
 import type { RuntimeRpcClient } from "./runtimeRpcClient";
+import { subscribeMachineEvents, type MachineEventRequest } from "../bots/machineEventSubscription";
 import type { RemotePtyDataFilter } from "../pty/ptyDataSubscriptions";
 import { bootstrapRemoteRuntime, ensureRemoteProject } from "./remoteBootstrap";
 import type { RemoteTargetRegistry } from "./remoteTargetRegistry";
@@ -1051,6 +1052,24 @@ export class RemoteConnectionPool {
       target,
       (entry) => entry.client.call("projects.list", {}, { timeoutMs: REMOTE_RUNTIME_PROJECT_LIST_TIMEOUT_MS }),
       { retryOnConnectionError: true, phases: { onPhase: options.onPhase, operation: "list_projects" } },
+    );
+  }
+
+  /**
+   * One machine-level event stream on the target's brain (no project): a
+   * scout's chat push (`bots.subscribeChatEvents`). Same contract as the
+   * local pool's `subscribeMachineEvents` (`machineEventSubscription.ts`).
+   */
+  async subscribeMachineEventsForTarget(
+    target: RemoteRuntimeTarget,
+    request: MachineEventRequest,
+    onEvent: (payload: Record<string, unknown>) => void,
+    onEnded: () => void,
+  ): Promise<() => void> {
+    return await this.withEntryForTarget(
+      target,
+      (entry) => subscribeMachineEvents(entry.client, request, onEvent, onEnded),
+      { retryOnConnectionError: true, isRetryableError: isRemoteRuntimeStreamFailure },
     );
   }
 

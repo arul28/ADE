@@ -37,6 +37,12 @@ export const RATE_WINDOW_SECONDS = 60;
 export const ACCOUNT_NOTIFY_LIMIT_PER_HOUR = 60;
 export const ACCOUNT_NOTIFY_WINDOW_SECONDS = 60 * 60;
 export const ACCOUNT_NOTIFY_BUCKET_PREFIX = "notify:";
+// A DAEX scout's "needs you" (`kind: "needs_you"`) has an hourly bound of its
+// own, so `ade notify` noise can never starve the push that asks the person
+// for something. Bucket `notify:needs:<account>`: under the same `notify:`
+// prefix, so the prune keeps its hour like the shared one.
+export const ACCOUNT_NEEDS_YOU_NOTIFY_LIMIT_PER_HOUR = 30;
+export const ACCOUNT_NEEDS_YOU_NOTIFY_BUCKET_PREFIX = "notify:needs:";
 
 export function positiveIntEnv(raw: string | undefined, fallback: number): number {
   const value = Number(raw);
@@ -89,11 +95,14 @@ export async function checkRateLimit(
 export async function checkAccountNotifyQuota(
   env: SpendGuardEnv,
   accountKey: string,
+  pool: "shared" | "needs_you" = "shared",
 ): Promise<{ allowed: true; remaining: number } | { allowed: false; retryAfterSeconds: number }> {
-  const bucket = `${ACCOUNT_NOTIFY_BUCKET_PREFIX}${accountKey}`;
-  const gate = await checkRateLimit(env, bucket, ACCOUNT_NOTIFY_LIMIT_PER_HOUR, ACCOUNT_NOTIFY_WINDOW_SECONDS);
+  const needsYou = pool === "needs_you";
+  const bucket = `${needsYou ? ACCOUNT_NEEDS_YOU_NOTIFY_BUCKET_PREFIX : ACCOUNT_NOTIFY_BUCKET_PREFIX}${accountKey}`;
+  const limit = needsYou ? ACCOUNT_NEEDS_YOU_NOTIFY_LIMIT_PER_HOUR : ACCOUNT_NOTIFY_LIMIT_PER_HOUR;
+  const gate = await checkRateLimit(env, bucket, limit, ACCOUNT_NOTIFY_WINDOW_SECONDS);
   if (gate.allowed) {
-    return { allowed: true, remaining: Math.max(0, ACCOUNT_NOTIFY_LIMIT_PER_HOUR - gate.count) };
+    return { allowed: true, remaining: Math.max(0, limit - gate.count) };
   }
   const row = await env.DB
     .prepare("select window_start from rate_counters where bucket = ?")

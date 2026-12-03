@@ -337,8 +337,9 @@ import {
 } from "./syncRemoteCommandService";
 import type { WorkToolsStateService } from "../workTools/workToolsStateService";
 import type { createMacDesktopService } from "../../../../desktop/src/main/services/macDesktop/macDesktopService";
+import { isBotScreenStreamAction } from "./botRemoteCommands";
 import {
-  createMacDesktopSyncStream,
+  createMacDesktopSyncStreamFor,
   type MacDesktopSyncStream,
   type MacDesktopSyncStreamSink,
 } from "../../../../desktop/src/main/services/macDesktop/macDesktopSyncStream";
@@ -401,6 +402,7 @@ import { MAX_CHAT_ATTACHMENT_BYTES } from "../../../../desktop/src/shared/chatAt
 import { readInstalledDesktopAppVersion } from "../../../../desktop/src/main/services/native/nativeHelperPaths";
 import { hostUpdateFacts } from "../../lib/hostUpdateFacts";
 import { PRODUCT_NAME_PATTERN } from "../../../../desktop/src/shared/brandNames";
+import { BOTS_EVENT_ENVELOPE, botChatPayload, isBotChatPayload } from "./botRemoteCommands";
 export { selectChangesetBatchChunk } from "./changesetPump";
 // Existing importers of the wire adapters keep this path.
 export { compactChatEventEnvelopeForMobileSync, compactChatEventEnvelopeForSync } from "./syncChatWire";
@@ -1227,6 +1229,8 @@ type SyncHostServiceArgs = {
   ctoStateService?: ReturnType<typeof createCtoStateService> | null;
   ctoMemoryService?: CtoMemoryService | null;
   ctoAccountCopyService?: () => CtoAccountCopyService | null;
+  /** DAEX Scouts over sync (`botRemoteCommands.ts`). */
+  bots?: (() => import("./botRemoteCommands").BotsSyncHost | null) | null;
   /**
    * Read-only Work-tools mirror for iOS and the hosted web client.
    *
@@ -2511,30 +2515,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
   const macDesktopService = args.macDesktopService ?? null;
   const ownsMacDesktopSyncStream = !args.macDesktopSyncStream && Boolean(macDesktopService);
   const macDesktopSyncStream = args.macDesktopSyncStream
-    ?? (macDesktopService
-      ? createMacDesktopSyncStream({
-          logger: args.logger,
-          startStream: async ({ laneId, ownerId }) => {
-            const status = await macDesktopService.startStreamForSubscription({
-              laneId,
-              subscriptionId: ownerId,
-            });
-            const transport = status.transport;
-            if (!transport?.url) {
-              throw new Error("The Mac Desktop stream did not hand back a loopback URL.");
-            }
-            return {
-              url: transport.url,
-              width: transport.width,
-              height: transport.height,
-              codec: transport.codec,
-            };
-          },
-          releaseOwner: (ownerId) => macDesktopService.releaseStreamSubscription(ownerId),
-          subscribeEvents: (listener) => macDesktopService.subscribe(listener),
-          noteActivity: (laneId) => macDesktopService.noteStreamActivity(laneId),
-        })
-      : null);
+    ?? (macDesktopService ? createMacDesktopSyncStreamFor(macDesktopService, args.logger) : null);
   const remoteCommandService = args.remoteCommandService ?? createSyncRemoteCommandService({
     attachmentUploads,
     db: args.db,
@@ -2567,6 +2548,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     ctoStateService: args.ctoStateService,
     ctoMemoryService: args.ctoMemoryService,
     ctoAccountCopyService: args.ctoAccountCopyService,
+    bots: args.bots ?? null,
     workToolsStateService: args.workToolsStateService,
     builtInBrowserService: args.builtInBrowserService ?? null,
     computerUseArtifactBrokerService: args.computerUseArtifactBrokerService,
@@ -3413,6 +3395,8 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
   httpServer?.listen(args.port ?? DEFAULT_SYNC_HOST_PORT, SYNC_HOST_BIND_HOST);
 
   let disposed = false;
+  /** The scouts host's event subscription (`ensureBotsEvents`); declared early: a handoff adopts peers during construction. */
+  let stopBotsEvents: (() => void) | null = null;
   let startupError: Error | null = null;
   // Timer ticks that touch the project database (the local device row is a
   // CRR write) must never throw out of the timer: an uncaught error there
@@ -4286,6 +4270,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
           continue;
         }
         peer.authenticated = true;
+        ensureBotsEvents();
         clearPeerAuthTimeout(peer);
         peer.metadata = snapshot.metadata;
         peer.negotiatedCompression = snapshot.negotiatedCompression ?? null;
@@ -6137,6 +6122,22 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     return projectIdMatches && projectRootMatches ? "project" : "foreign-project";
   }
 
+  // DAEX Scouts: a scout's change goes to the person's own devices
+  // (`bots_event`), never to a lane share guest. Subscribed when a peer
+  // authenticates (the scouts host can be built after this host), stopped at
+  // dispose.
+  function ensureBotsEvents(): void {
+    if (stopBotsEvents || disposed) return;
+    const host = args.bots?.() ?? null;
+    if (!host?.subscribe) return;
+    stopBotsEvents = host.subscribe((event) => {
+      for (const peer of peers) {
+        if (!peer.authenticated || peer.laneShareGuest || peer.ws.readyState !== WebSocket.OPEN) continue;
+        send(peer.ws, BOTS_EVENT_ENVELOPE, event);
+      }
+    });
+  }
+
   function requestedChatSubscriptionScope(
     payload: ChatScopeRequest | null,
   ): ChatSubscriptionScope {
@@ -7520,12 +7521,16 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
         // also gets the connection id, which the takeover handlers derive the
         // lease's controller id from — the stream fan-out is not a requirement
         // for control, so the id is passed independently of the sink.
+        // A scout's own screen (`bots.screenSubscribe`) rides the same sink
+        // and pushes, from the bots scope's fan-out, with or without this
+        // project's own seat.
+        const botScreenStream = isBotScreenStreamAction(payload.action);
         const macDesktopConnectionId =
-          peer.authenticated && payload.action.startsWith("macDesktop.")
+          peer.authenticated && (payload.action.startsWith("macDesktop.") || botScreenStream)
             ? peer.macDesktopConnectionId
             : undefined;
         const macDesktopStreamSink: MacDesktopSyncStreamSink | undefined =
-          macDesktopSyncStream && macDesktopConnectionId
+          (macDesktopSyncStream || botScreenStream) && macDesktopConnectionId
             ? {
                 connectionId: macDesktopConnectionId,
                 // Hand the transport's own answer back: `send` refuses once the
@@ -8667,6 +8672,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
         return;
       }
       peer.authenticated = true;
+      ensureBotsEvents();
       peer.helloAcceptedAtMs = Date.now();
       if (sealedAdoption) {
         clearAdoptChallengeIssuancesAfterSuccessfulAuth(peer.remoteAddress);
@@ -8885,14 +8891,30 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       return;
     }
 
-    const envelopePayload = safeObjectValue(envelope.payload);
+    let envelopePayload = safeObjectValue(envelope.payload);
     const chatStreamEnvelope =
       envelope.type === "chat_subscribe"
       || envelope.type === "chat_unsubscribe"
       || envelope.type === "chat_history"
       || envelope.type === "chat_tool_result";
+    // A scout's chat (`chatScope: "bot"`): machine-wide like a personal chat,
+    // readdressed to the project its scout lives in here. Never a lane share
+    // guest's: like every refused guest envelope it gets no reply.
+    const botChatEnvelope = chatStreamEnvelope && isBotChatPayload(envelopePayload);
+    if (botChatEnvelope) {
+      if (peer.laneShareGuest) {
+        args.logger.warn("sync_host.lane_share_guest_refused_envelope", {
+          type: envelope.type,
+          guestUserId: peer.laneShareGuest.userId,
+          code: "bot_chat",
+        });
+        return;
+      }
+      envelopePayload = botChatPayload(args.bots?.() ?? null, envelopePayload!);
+      envelope = { ...envelope, payload: envelopePayload };
+    }
     const personalChatEnvelope = chatStreamEnvelope && envelopePayload?.chatScope === "personal";
-    let projectScope: SyncHostProjectScopeResolution = personalChatEnvelope
+    let projectScope: SyncHostProjectScopeResolution = personalChatEnvelope || botChatEnvelope
       ? { ok: true, projectId: null, usedSingleProjectFallback: false }
       : resolveSyncHostInboundProjectScope(
           envelope.type,
@@ -10187,6 +10209,8 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     async dispose(): Promise<void> {
       if (disposed) return;
       disposed = true;
+      stopBotsEvents?.();
+      stopBotsEvents = null;
       // Routed streams listen on other projects' runtimes, which outlive this host.
       terminalStreams.releaseAll();
       stopStorageWaitListener();

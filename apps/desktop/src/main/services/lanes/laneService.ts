@@ -1686,6 +1686,7 @@ export function createLaneService({
   onLinearIssueLinked,
   onLinearIssueSessionLinked,
   teardownDeps,
+  noRepository = false,
   logger: injectedLogger
 }: {
   db: AdeDb;
@@ -1713,6 +1714,12 @@ export function createLaneService({
     linkedAt: string;
   }) => void | Promise<void>;
   teardownDeps?: LaneDeleteTeardownDeps;
+  /**
+   * The root is no git repository and never holds a worktree (the DAEX Scouts
+   * bots scope): the lane list skips the worktree reconcile, which would run
+   * git there and fail on every list.
+   */
+  noRepository?: boolean;
   logger?: Logger;
 }) {
   const logger: Logger = injectedLogger ?? {
@@ -4105,21 +4112,23 @@ export function createLaneService({
     void residualWorktreeCleanup.retry().catch((err: unknown) => {
       logger.warn("laneService.residualWorktreeCleanup_failed", { error: err instanceof Error ? err.message : String(err) });
     });
-    try {
-      // One `git worktree list` feeds both directions of the reconcile: adopt
-      // worktrees that have no lane, drop lanes whose worktree is gone. If git
-      // fails, neither runs — reaping on a failed listing would delete every
-      // lane in the project.
-      const gitWorktrees = await listGitWorktrees();
-      canonicalPathPass = new Map();
+    if (!noRepository) {
       try {
-        await recoverManagedWorktreeRows(gitWorktrees);
-        removeVanishedWorktreeLanes(gitWorktrees, await resolveWorktreeOwnershipScope());
-      } finally {
-        canonicalPathPass = null;
+        // One `git worktree list` feeds both directions of the reconcile: adopt
+        // worktrees that have no lane, drop lanes whose worktree is gone. If git
+        // fails, neither runs — reaping on a failed listing would delete every
+        // lane in the project.
+        const gitWorktrees = await listGitWorktrees();
+        canonicalPathPass = new Map();
+        try {
+          await recoverManagedWorktreeRows(gitWorktrees);
+          removeVanishedWorktreeLanes(gitWorktrees, await resolveWorktreeOwnershipScope());
+        } finally {
+          canonicalPathPass = null;
+        }
+      } catch (err) {
+        logger.warn("laneService.reconcileWorktreeLanes_failed", { error: err instanceof Error ? err.message : String(err) });
       }
-    } catch (err) {
-      logger.warn("laneService.reconcileWorktreeLanes_failed", { error: err instanceof Error ? err.message : String(err) });
     }
     try {
       repairDuplicateManagedWorktreeLanes();

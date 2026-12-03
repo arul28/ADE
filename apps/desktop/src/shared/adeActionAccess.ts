@@ -297,6 +297,10 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
       "adoptAccountCopy", "setHomeMachine", "completeOnboardingStep", "refreshContext", "runProjectScan", "updateIdentity",
     ],
   },
+  bots: {
+    read: ["list"],
+    write: ["registryWrite", "deleteBot"],
+  },
   cto_memory: {
     read: [
       "getSkill", "getSnapshot", "searchArchive",

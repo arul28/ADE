@@ -22,6 +22,7 @@ import type { CtoHomeMachineRecord } from "../../../shared/ctoHomeMachine";
 import { CTO_ACCOUNT_COPY_VAULT_KIND } from "../../../shared/ctoAccountCopy";
 import { ACCOUNT_VAULT_NO_REVISION } from "../../../shared/types/accountVault";
 import {
+  CTO_ARCHIVE_COPY_CHUNK_PREFIX,
   CTO_ARCHIVE_COPY_FLOOR_META,
   CTO_ARCHIVE_COPY_INDEX_KEY,
   decodeCtoArchiveCopyChunk,
@@ -53,12 +54,24 @@ type CtoArchiveCopyMemory = Partial<Pick<
 export function createCtoArchiveCopySync(args: {
   vault: CtoAccountCopyVault | null;
   repoScope: () => string | null;
+  /**
+   * DAEX Scouts: the vault keys of this scout's archive (`BotCopyRef`'s
+   * `archiveIndexKey` and `archiveChunkPrefix`). Absent: the CTO's legacy
+   * `archive` and `archive:<n>`. The index always names its chunks in the
+   * legacy form; each is stored under `chunkPrefix` + the same name.
+   */
+  keys?: { indexKey: string; chunkPrefix: string } | null;
   memory: CtoArchiveCopyMemory;
   sameDevice: (left: string | null | undefined, right: string | null | undefined) => boolean;
   logger: Logger;
   now: () => number;
 }) {
   const { logger } = args;
+  const indexKey = args.keys?.indexKey ?? CTO_ARCHIVE_COPY_INDEX_KEY;
+  const chunkPrefix = args.keys?.chunkPrefix ?? CTO_ARCHIVE_COPY_CHUNK_PREFIX;
+  /** Where the index's chunk `archive:<n>` is in the vault. */
+  const chunkVaultKey = (name: string): string =>
+    name.startsWith(CTO_ARCHIVE_COPY_CHUNK_PREFIX) ? `${chunkPrefix}${name.slice(CTO_ARCHIVE_COPY_CHUNK_PREFIX.length)}` : name;
   /** The archive stamp last written to the account from here; null: write on the next save. */
   let lastStamp: string | null = null;
   /** The other machine's index this one took in (`owner|savedAt`). */
@@ -68,9 +81,9 @@ export function createCtoArchiveCopySync(args: {
 
   /** The archive index in the account: absent, readable, or there but not readable here. */
   const readIndex = (scope: string, rows: readonly VaultRow[]): { row: VaultRow | null; index: CtoArchiveCopyIndex | null; unreadable: boolean } => {
-    const row = rows.find((item) => item.kind === CTO_ACCOUNT_COPY_VAULT_KIND && item.key === CTO_ARCHIVE_COPY_INDEX_KEY) ?? null;
+    const row = rows.find((item) => item.kind === CTO_ACCOUNT_COPY_VAULT_KIND && item.key === indexKey) ?? null;
     if (!row || row.deleted || !args.vault) return { row, index: null, unreadable: false };
-    const index = decodeCtoArchiveCopyIndex(args.vault.get(scope, CTO_ACCOUNT_COPY_VAULT_KIND, CTO_ARCHIVE_COPY_INDEX_KEY));
+    const index = decodeCtoArchiveCopyIndex(args.vault.get(scope, CTO_ACCOUNT_COPY_VAULT_KIND, indexKey));
     // A value the relay couldn't open, or an index from a newer build, is
     // still someone's archive: never written over as if there were none.
     return { row, index, unreadable: index == null };
@@ -89,7 +102,7 @@ export function createCtoArchiveCopySync(args: {
     const records: CtoArchiveRecord[] = [];
     let missing = 0;
     for (const key of index.chunks) {
-      const rows = decodeCtoArchiveCopyChunk(args.vault.get(scope, CTO_ACCOUNT_COPY_VAULT_KIND, key));
+      const rows = decodeCtoArchiveCopyChunk(args.vault.get(scope, CTO_ACCOUNT_COPY_VAULT_KIND, chunkVaultKey(key)));
       if (rows) records.push(...rows);
       else missing += 1;
     }
@@ -139,10 +152,10 @@ export function createCtoArchiveCopySync(args: {
   ): number | null => {
     let written = 0;
     for (const chunk of chunks) {
-      const existing = byKey.get(chunk.key);
+      const existing = byKey.get(chunkVaultKey(chunk.key));
       // Named by content: a live row this machine wrote holds these rows.
       if (existing && !existing.deleted && ownChunks.has(chunk.key)) continue;
-      const answer = args.vault!.trySet(scope, CTO_ACCOUNT_COPY_VAULT_KIND, chunk.key, chunk.value, {
+      const answer = args.vault!.trySet(scope, CTO_ACCOUNT_COPY_VAULT_KIND, chunkVaultKey(chunk.key), chunk.value, {
         expectedRevision: existing?.revision ?? ACCOUNT_VAULT_NO_REVISION,
       });
       if (answer !== "queued") {
@@ -159,9 +172,9 @@ export function createCtoArchiveCopySync(args: {
     const keep = new Set(next.chunks);
     let removed = 0;
     for (const key of previous.chunks) {
-      const row = byKey.get(key);
+      const row = byKey.get(chunkVaultKey(key));
       if (!row || row.deleted || keep.has(key)) continue;
-      if (args.vault!.tryRemove?.(scope, CTO_ACCOUNT_COPY_VAULT_KIND, key, { expectedRevision: row.revision }) === "queued") removed += 1;
+      if (args.vault!.tryRemove?.(scope, CTO_ACCOUNT_COPY_VAULT_KIND, chunkVaultKey(key), { expectedRevision: row.revision }) === "queued") removed += 1;
     }
     return removed;
   };
@@ -210,7 +223,7 @@ export function createCtoArchiveCopySync(args: {
         rows: pack.chunks.reduce((sum, chunk) => sum + chunk.rows, 0),
         heat: exported.heat,
       };
-      const answer = vault.trySet(scope, CTO_ACCOUNT_COPY_VAULT_KIND, CTO_ARCHIVE_COPY_INDEX_KEY, encodeCtoArchiveCopyIndex(index), {
+      const answer = vault.trySet(scope, CTO_ACCOUNT_COPY_VAULT_KIND, indexKey, encodeCtoArchiveCopyIndex(index), {
         expectedRevision: current.row?.revision ?? ACCOUNT_VAULT_NO_REVISION,
       });
       if (answer !== "queued") {

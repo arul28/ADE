@@ -18,6 +18,7 @@ import {
 import { LANE_SHARE_DEFAULT_RIGHTS_KEY, LANE_SHARE_PERSON_ONLY_MESSAGE } from "../../../shared/laneShareRights";
 import { PASSWORDS_CLOUD_SETTING_KEY } from "../../../shared/types/passwords";
 import type { AdeActionDomain } from "./domains";
+import { BRAND } from "../../../shared/brand";
 
 /* ──────────────────────────────────────────────────────────────────────────
    WHO MAY CALL WHAT.
@@ -252,6 +253,11 @@ export const ADE_ACTION_CTO_ONLY: Partial<Record<AdeActionDomain, CtoOnlyRule>> 
    * already depends on.
    */
   cto_state: { only: ["refreshContext"] },
+  // DAEX Scouts' registry on the action bus. A rename, a look, a mute or a
+  // move is a scout's or the person's; a plain agent never edits one. A delete
+  // is the person's alone (ADE_ACTION_USER_ONLY). What `bots.call` may do on
+  // a scout's home is `botsCallRefusal` below.
+  bots: { only: ["registryWrite"] },
   // Every settle WRITER is CTO-only on purpose. "Is this work actually done?"
   // is a subjective judgment and agents are unreliable at it, so settlement is
   // reachable only from surfaces that connect at cto role — the desktop
@@ -426,6 +432,8 @@ export const ADE_ACTION_USER_ONLY: Partial<Record<AdeActionDomain, readonly stri
   // change in its turn's Learned row and check it against what was undone.
   // `recallArchived` is the person's pin from Settings; the CTO's is `recallNote`.
   cto_memory: ["undoLearned", "updateNotes", "writeSkill", "deleteSkill", "recallArchived"],
+  // Deleting a scout is final for every client (a tombstone), so only the person does it.
+  bots: ["deleteBot"],
   // Dropping a deleted lane's saved work means it can no longer be restored.
   lane: ["removeDeletedLane"],
   // A secret's value is the person's to read (Settings, or the desktop's own
@@ -555,6 +563,9 @@ export const ADE_ACTION_MACHINE_SCOPED = {
   // Passwords is the account's, not a project's (`passwords.call`).
   passwords: ["status", "activity", "code", "revealValue", "passkeysForRp", "savePasskey", "list", "loginsForPage", "saveLogin", "saveSecret", "remove", "importCsv", "importSecrets", "exportSecrets", "sync", "resolveForFill", "setEnabled", "setCloudEnabled", "reset", "recordUse"],
   // Connected apps (Composio) and This Mac native apps work with no project open.
+  // DAEX Scouts' registry belongs to the account (`daex scouts` from any
+  // folder, `botsRegistry.call`). `deleteBot` stays the local desktop's alone.
+  bots: ["list", "registryWrite", "deleteBot"],
   composio_apps: ["catalog", "list", "connect", "requestConnect", "update", "disconnect", "getChatPolicy", "setChatPolicy", "listApprovals", "resolveApproval", "mcpCall"],
   mac_apps: [
     "listStatuses", "getStatus", "setSettings",
@@ -683,6 +694,93 @@ export function adeActionCallerRefusal(
     };
   }
   return null;
+}
+
+/* ──────────────────────────────────────────────────────────────────────────
+   DAEX SCOUTS: WHO MAY ASK A SCOUT'S HOME WHAT (`bots.call`).
+
+   `bots.call` is a machine method (the brain's scouts host), not an action on
+   the bus, so its methods (`BotsCallMethod`, `shared/types/bots.ts`) have
+   their own table here, by the same rules as the CTO's equivalents:
+   - reads and `ask` are open to every caller of the account's own machines
+     (an agent asks a scout something; the brain counts hops and the daily cap);
+   - the person's own writes (the memory editors, the way back from what it
+     learned, its home's copy, answering its cards) are the person's only, as
+     `ADE_ACTION_USER_ONLY.cto_memory` and `cto_state` are;
+   - everything else (send, steer, a new provider thread, identity, open work)
+     needs `cto` role. A method added later lands here: fail-closed.
+   - an agent on another machine (`remoteBrain`) may only read and ask.
+   ────────────────────────────────────────────────────────────────────────── */
+
+/** `bots.call` methods that only read. */
+export const BOTS_CALL_READ_METHODS = [
+  "getState", "getMemory", "getSkill", "searchMemoryArchive", "getNeeds", "getAttention", "computerView", "previewSystemPrompt",
+  "chat.list", "chat.getSummary", "chat.read", "chat.getTranscript", "chat.getEventHistory", "chat.getEventHistoryPage",
+  "chat.pendingInputs", "chat.models", "chat.modelCatalog", "chat.slashCommands",
+  // The caller passes its own cursor and gets only this scout's chat events: what `chat.getEventHistory` already reads.
+  "chat.streamEvents",
+  // Reads of the scout's own chat for its page (W2's router serves them; nothing changes).
+  "chat.listScheduledWork", "chat.getFallbackChain", "chat.listChildren", "chat.getImageDataUrl", "chat.getContextUsage",
+  // The Activity tab's PRs and proof: what the scout's chat and the chats it started produced.
+  "chat.listOutputs",
+] as const;
+
+/** `bots.call` methods only the person's own client may send. */
+export const BOTS_CALL_PERSON_ONLY_METHODS = [
+  "adoptAccountCopy", "updateNotes", "writeSkill", "deleteSkill", "undoLearned", "recallArchivedNote",
+  // A scout's cards and its chat's lifetime are the person's: no agent answers or deletes for them.
+  "chat.approve", "chat.respondToInput", "chat.dismissPendingInput", "chat.archive", "chat.unarchive", "chat.delete",
+  // A new scout's first message is the person's own words: no agent sends it as them.
+  "chat.startScout",
+  // Which accounts and models a scout may fall back to, and spending another
+  // account's limit now, are the person's choices. So is a reaction: it is shown as theirs.
+  "chat.setFallbackChain", "chat.continueUsageLimitOnAlternate", "chat.resumeUsageLimitNow", "chat.reactToMessage",
+] as const;
+
+export type BotsCallCaller = { role: AdeActionRole | undefined | null; userClient: boolean; remoteBrain: boolean };
+
+/**
+ * The refusal for one `bots.call` method, or null when the caller may send it.
+ * Every route that serves `bots.call` asks this (the brain's scouts host, the
+ * CLI, DAEX MCP), so they cannot drift apart.
+ */
+export function botsCallRefusal(method: string, caller: BotsCallCaller): { kind: "policy" | "role"; message: string } | null {
+  const name = method.trim();
+  if (name === "ask" || (BOTS_CALL_READ_METHODS as readonly string[]).includes(name)) return null;
+  if (caller.remoteBrain) {
+    return {
+      kind: "policy",
+      message: `An agent on another computer may only ask a ${BRAND.BOT_NOUN} or read it (bots.${name}). Ask the ${BRAND.BOT_NOUN} instead.`,
+    };
+  }
+  if ((BOTS_CALL_PERSON_ONLY_METHODS as readonly string[]).includes(name)) {
+    if (caller.userClient && callerHasRoleAtLeast(caller.role, "cto")) return null;
+    return { kind: "policy", message: `Only the user can do this to a ${BRAND.BOT_NOUN} (bots.${name}). Tell the user; do not look for another way.` };
+  }
+  if (!callerHasRoleAtLeast(caller.role, "cto")) {
+    return { kind: "role", message: `Action 'bots.${name}' requires elevated role.` };
+  }
+  return null;
+}
+
+/**
+ * `bots.adoptChat` (a plain chat made a scout, on the chat's machine): the
+ * person's own client only, at the trusted role. Never an agent, never
+ * another machine's brain, never a read-only peer.
+ */
+export function botsAdoptChatRefusal(caller: BotsCallCaller): { kind: "policy" | "role"; message: string } | null {
+  if (caller.userClient && !caller.remoteBrain && callerHasRoleAtLeast(caller.role, "cto")) return null;
+  return { kind: "policy", message: `Only the user can make a chat a ${BRAND.BOT_NOUN}. Tell the user; do not look for another way.` };
+}
+
+/**
+ * `bots.screenStop` from this computer's brain (`daex scouts screen stop`):
+ * the person's own client only, as for an adopt. A scout stops its own
+ * screen with `daex screen`; the app and the phone stop it over sync.
+ */
+export function botsScreenStopRefusal(caller: BotsCallCaller): { kind: "policy" | "role"; message: string } | null {
+  if (caller.userClient && !caller.remoteBrain && callerHasRoleAtLeast(caller.role, "cto")) return null;
+  return { kind: "policy", message: `Only the user can stop a ${BRAND.BOT_NOUN}'s screen from a terminal. Tell the user; do not look for another way.` };
 }
 
 export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly string[]>> = {
@@ -1308,6 +1406,8 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
     "getSnapshot", "updateNotes", "updateOpenWork", "recordDiscovery", "searchArchive", "recallArchived",
     "getSkill", "writeSkill", "deleteSkill", "undoLearned",
   ],
+  // DAEX Scouts' registry (account settings rows; `shared/botRegistry.ts`).
+  bots: ["list", "registryWrite", "deleteBot"],
   session: [
     "backfillDeltas",
     "clearWokeMarker",

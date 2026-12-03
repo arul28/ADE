@@ -39,7 +39,7 @@ import {
   type CodexAppServerClient,
   type CodexAppServerHost,
 } from "./codexAppServerPool";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   crossMachineDestinationIdempotencyKey,
   crossMachineDestinationSessionId,
@@ -222,6 +222,19 @@ import {
 } from "./ctoThreadSettle";
 import { createCtoFallbackChainAdopt, type LegacyCtoFallbackPlace } from "./ctoFallbackChainAdopt";
 import { createCtoHistoryReader } from "../cto/ctoHistoryReader";
+import type { BotServiceRegistry } from "../cto/botServices";
+import { createBotAskRelay, parseBotAskChildSessionId, type BotAskOutcome, type BotAskRelay } from "./botAskRelay";
+import {
+  BOT_ASK_MAX_HOPS,
+  BOT_ASK_MAX_TEXT_CHARS,
+  isBotId,
+  type BotAskArgs,
+  type BotAskResult,
+  type BotId,
+  type BotProjectNote,
+  type BotRegistryParse,
+  type BotStatus,
+} from "../../../shared/types/bots";
 import {
   buildCtoHistoryBlock,
   ctoToolResultText,
@@ -983,6 +996,7 @@ import type {
   TerminalSessionSummary,
 } from "../../../shared/types";
 import { MODEL_CATALOG_REFRESH_PROVIDERS, PROOF_LISTING_ARTIFACT_FILTER } from "../../../shared/types";
+import type { CtoNeedsSnapshot } from "../../../shared/types/cto";
 import {
   isPlainPromptMessage,
   LANE_SHARE_PLAIN_TEXT_ONLY,
@@ -1028,13 +1042,15 @@ import {
   spawnCompletionDeliveryFailedNoticeMessage,
   spawnParentGoneNoticeMessage,
   ctoSentByMetadata,
+  type AgentChatSentByMetadata,
+  type AgentChatBotReplyMetadata,
   AgentChatBackgroundTurnResult,
   AgentChatBackgroundTurnStatus,
   activeTurnDispatchModes,
   queuedSteersCanReorder,
   defaultActiveTurnDispatchMode,
-  providerSupportsLiveRedirect,
   CTO_LIVE_REDIRECT_PROVIDERS,
+  ctoMayRunOn,
   CTO_CONTEXT_REFRESHED_STATUS,
   CLAUDE_ROOT_FULL_ACCESS_NOTICE_STATUS,
   CTO_INTERIM_REPLY_ID_PREFIX,
@@ -1209,6 +1225,7 @@ import {
 } from "./crossMachineHandoffSource";
 import {
   ctoLookingReactTarget,
+  ctoTurnEndsQuiet,
   isCtoReviewMessage,
   newCtoQuietTurnState,
   startCtoQuietTurn,
@@ -1362,8 +1379,10 @@ import { formatProofForWake, shareChatProofWithCto } from "../cto/ctoProofShare"
 import {
   applyCtoToolPackVisibility,
   createCtoOperatorTools,
+  type CtoBotToolDeps,
   type CtoOperatorToolDeps,
   type CtoOperatorToolMap,
+  type CtoScoutToolDeps,
   type CtoToolPack,
 } from "../ai/tools/ctoOperatorTools";
 import { createCtoExecutionLaneResolver } from "../ai/tools/ctoExecutionLane";
@@ -1592,11 +1611,13 @@ import {
 import type { MachinePowerSource } from "../../../../../ade-cli/src/services/power/machinePowerMonitor";
 import { createHostSleepChipTracker, sessionTurnInFlight } from "./hostSleepChipTracker";
 import { ChatWakeDeferredError, createChatWaitRegistry, type ChatWaitRegistry } from "./chatWaitRegistry";
-import type { CtoStallJudge } from "../cto/ctoStallJudge";
-import { createCtoStallJudgeHost } from "../cto/ctoStallJudgeHost";
+import { createCtoStallJudgeHost, type CtoStallJudgeHost } from "../cto/ctoStallJudgeHost";
 import { bindFollowTools, createCtoChatFollows, type CtoChatFollows } from "../cto/ctoChatFollows";
 import type { CtoFollowChatsDeps } from "../ai/tools/ctoFollowTools";
-import { createCtoOrphanReportRouter, newestRelinkParent } from "../cto/ctoOrphanReports";
+import { createCtoOrphanReportRouter, newestRelinkParent, relinkScoutSession } from "../cto/ctoOrphanReports";
+import type { BotHostPort } from "./botHostPort";
+import { ctoBotScopeFor, readActivityLine } from "../../../shared/botRegistry";
+import { ctoStepWords, ctoToolBaseName } from "../../../renderer/components/chat/cto/ctoToolWords";
 import { ctoChildReportDelivered } from "../cto/ctoChildReports";
 import { createChatWebhookRegistry, type ChatWebhookRegistry } from "./chatWebhookRegistry";
 import { createAgentCliTyping } from "./agentCliTyping";
@@ -1667,7 +1688,7 @@ import {
 } from "../../../shared/crossMachineHandoff";
 import { gitRemoteIdentity, resolveGithubSshAliasUrl } from "../github/githubSshAlias";
 import { stripAnsi } from "../../../shared/ansiStrip";
-import type { createCtoStateService } from "../cto/ctoStateService";
+import type { createCtoStateService, CtoMemoryContextSectionId } from "../cto/ctoStateService";
 import type { CtoMemoryService } from "../cto/ctoMemoryService";
 import type { CtoLearnedPayload } from "../cto/ctoLearningService";
 import type { IssueTracker } from "../cto/issueTracker";
@@ -2839,6 +2860,119 @@ function persistedCopilotSessionId(
   return persisted?.copilotSdkSessionId ?? (provider === "copilot" ? persisted?.acpSessionId : undefined) ?? undefined;
 }
 
+/**
+ * DAEX Scouts: a message the person typed in this chat. `isPersonAuthoredUserMessage`
+ * already refuses every host-written or agent-sent marker (a routine or
+ * webhook's `automationRun`, a wake's `scheduledWake`, a child's
+ * `spawnCompletion`, `agentRelay`, `hostContinuation`, a PR or terminal watch,
+ * a usage-limit resume, `orchestrationOrigin`, `spawnDispatch`, and any
+ * `sentBy`: the CTO's, another scout's or a chat's ask). On top of that: not
+ * a lane-share guest's, not an outside app's through DAEX MCP (`remoteMcp`),
+ * and not a recovery prompt.
+ */
+const isPersonTypedMessage = (metadata: AgentChatEventMetadata | null | undefined): boolean =>
+  isPersonAuthoredUserMessage(metadata)
+  && !metadata?.laneShareGuestSend
+  && metadata?.author?.kind !== "guest"
+  && !metadata?.remoteMcp
+  && metadata?.kind !== "continuity_recovery";
+
+/** The hops of an ask sent from a turn this message opens: its ask's hops + 1, else 0. */
+const askHopsAfter = (metadata: AgentChatEventMetadata | null | undefined): number => {
+  const sentBy = metadata?.sentBy;
+  if (sentBy?.kind !== "bot" && sentBy?.kind !== "chat") return 0;
+  const hops = typeof sentBy.hops === "number" && Number.isFinite(sentBy.hops) ? Math.max(0, Math.floor(sentBy.hops)) : 0;
+  return hops + 1;
+};
+
+/** The chat events that can move a scout's listed status (working, needs you, a reply). */
+const BOT_STATUS_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "status",
+  "done",
+  "user_message",
+  "approval_request",
+  "structured_question",
+  "pending_input_resolved",
+  "error",
+]);
+
+/** A scout's newest reply: the event sequence of the turn's end, and when. */
+type BotLastReply = { seq: number; at: string };
+
+/** A tool name, not free text: ACP tools can be named with a title that quotes a command or a path. */
+const PLAIN_TOOL_NAME = /^[A-Za-z0-9_.:/-]{1,128}$/;
+
+/**
+ * A scout's "what it's doing" line (`BotStatus.activity`) for one of its own
+ * tool calls: the CTO page's step words (`ctoStepWords`), never the model's
+ * own text. So a shell command reads "Running a command" (not Claude's
+ * description of it), and a tool named with free text has no line.
+ */
+function scoutActivityWords(event: Extract<AgentChatEvent, { type: "tool_call" }>): string | null {
+  const tool = (event.mcp?.tool ?? event.tool ?? "").trim();
+  if (!PLAIN_TOOL_NAME.test(tool)) return null;
+  const base = ctoToolBaseName(tool);
+  if (base === "Bash" || base === "PowerShell") return "Running a command";
+  return readActivityLine(ctoStepWords(tool, event.args));
+}
+
+/**
+ * One ask a scout accepted (`acceptBotAsk`) and has not started yet. Kept on
+ * the scout's chat state, so a restart between accept and start keeps it; it
+ * becomes a turn of its own when the scout's chat is next idle, never a
+ * message inside a running turn.
+ */
+type PendingBotAsk = {
+  requestId: string;
+  /** What the provider gets: the sender line, then the question. */
+  text: string;
+  /** What the bubble shows: the question as asked. */
+  displayText: string;
+  sentBy: AgentChatSentByMetadata;
+  acceptedAt: string;
+};
+
+function normalizeBotLastReply(value: unknown): BotLastReply | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as { seq?: unknown; at?: unknown };
+  if (typeof record.seq !== "number" || !Number.isFinite(record.seq) || record.seq < 0) return null;
+  if (typeof record.at !== "string" || !record.at.trim()) return null;
+  return { seq: Math.floor(record.seq), at: record.at };
+}
+
+function normalizeBotAskInFlight(value: unknown): { requestId: string; startedAtMs: number } | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as { requestId?: unknown; startedAtMs?: unknown };
+  if (typeof record.requestId !== "string" || !record.requestId.trim()) return null;
+  if (typeof record.startedAtMs !== "number" || !Number.isFinite(record.startedAtMs)) return null;
+  return { requestId: record.requestId, startedAtMs: record.startedAtMs };
+}
+
+function normalizePendingBotAsks(value: unknown): PendingBotAsk[] {
+  if (!Array.isArray(value)) return [];
+  const out: PendingBotAsk[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") continue;
+    const record = entry as Partial<PendingBotAsk>;
+    const sentBy = record.sentBy;
+    if (
+      typeof record.requestId !== "string" || !record.requestId.trim()
+      || typeof record.text !== "string" || !record.text.trim()
+      || typeof record.displayText !== "string"
+      || typeof record.acceptedAt !== "string"
+      || !sentBy || typeof sentBy !== "object" || (sentBy.kind !== "bot" && sentBy.kind !== "chat")
+    ) continue;
+    out.push({
+      requestId: record.requestId,
+      text: record.text,
+      displayText: record.displayText,
+      sentBy,
+      acceptedAt: record.acceptedAt,
+    });
+  }
+  return out;
+}
+
 type PersistedChatState = {
   version: 1 | 2;
   sessionId: string;
@@ -2921,6 +3055,14 @@ type PersistedChatState = {
   runtimeOwner?: ChatRuntimeOwner | null;
   permissionMode?: AgentChatSession["permissionMode"];
   identityKey?: AgentChatIdentityKey;
+  /** The scout this identity chat is (`AgentChatSession.botId`); absent on a project's CTO. */
+  botId?: string;
+  /** A scout's newest reply: its event sequence and time (`BotStatus.lastReplySeq`). */
+  botLastReply?: BotLastReply | null;
+  /** Asks waiting for the scout's current turn to end (`acceptBotAsk`), oldest first. */
+  pendingBotAsks?: PendingBotAsk[];
+  /** The ask whose turn was running (`ManagedChatSession.botAskInFlight`). */
+  botAskInFlight?: { requestId: string; startedAtMs: number } | null;
   surface?: AgentChatSurface;
   personalProfile?: AgentChatPersonalProfile;
   automationId?: string | null;
@@ -6169,8 +6311,14 @@ async function resolveClaudeDaemonControlSocket(): Promise<string | null> {
   return null;
 }
 
+/**
+ * The CTO's per-thread sections besides the static block: each part of its
+ * memory (`CtoMemoryContextSectionId`) and the running-model line.
+ */
+type CtoTurnSectionId = CtoMemoryContextSectionId | "model";
+
 /** Which staged section a span of the rendered turn prefix belongs to. */
-type ReconstructionSectionId = "static" | "tail" | "reactions";
+type ReconstructionSectionId = "static" | "tail" | "reactions" | `cto:${CtoTurnSectionId}`;
 
 /** Where one attributable section starts in the rendered turn prefix. */
 type ReconstructionSectionSpan = {
@@ -6213,8 +6361,8 @@ const MODEL_LIST_NEEDS_RUNTIME: ReadonlySet<string> = new Set([
 ]);
 const FALLBACK_CHAIN_CLI_MESSAGE =
   `A fallback chain is for ${BRAND.NAME} chats. A provider CLI running in a terminal does not use one.`;
-/** How long a CTO send waits for a fresh live-state snapshot before using the last one. */
-const CTO_LIVE_STATE_SEND_WAIT_MS = 350;
+/** How long a CTO send waits for its turn-start work (linked open work) before going without it. */
+const CTO_TURN_START_WAIT_MS = 350;
 /** Quick replies one CTO turn may post, however many mid-task messages arrive. */
 const CTO_MID_TASK_REPLY_MAX = 3;
 const CTO_INTERIM_REPLY_MAX_CHARS = 600;
@@ -6306,6 +6454,14 @@ type ManagedChatSession = {
    */
   turnTrigger?: TurnTrigger;
   /**
+   * DAEX Scouts: the person typed the message this turn answers (or steered
+   * into it), by `isPersonTypedMessage`. Read by `createBot`'s
+   * `personAskedThisTurn`. In memory only: after a restart mid-turn, false.
+   */
+  turnPersonTyped?: boolean;
+  /** The hops an ask sent from this turn carries: the turn's ask `sentBy.hops + 1`, else 0. In memory only. */
+  turnAskHops?: number;
+  /**
    * The chat's personal profile changed while its provider process was
    * mid-turn (`adoptLegacyPersonalSessionAsAssistant`). That process was built
    * for the old profile (prompt, skills, settings), so the next fresh turn
@@ -6362,6 +6518,14 @@ type ManagedChatSession = {
    * under a live thread and must not wait for a rotation.
    */
   ctoStaticContext: StagedSection;
+  /**
+   * The CTO's other once-per-thread sections, by id: each part of its memory
+   * (rules, skills, notes, open work, …) and the running-model line. Each is
+   * sent once per provider thread and again when its own content key moves,
+   * so a changed rule re-sends the rules and not the notes. Made on first use;
+   * in memory only, so a restarted brain sends them all again.
+   */
+  ctoTurnSections?: Map<CtoTurnSectionId, StagedSection>;
   pendingTranscriptReplay: string | null;
   /** See PersistedChatState.parkedProviderThreads. */
   parkedProviderThreads?: ParkedProviderThreads;
@@ -6683,6 +6847,18 @@ type ManagedChatSession = {
    * failed first turn must not refresh again on every send).
    */
   ctoFreshThreadUnused?: boolean;
+  /** Scout only: asks accepted and not started yet (`PersistedChatState.pendingBotAsks`). */
+  pendingBotAsks?: PendingBotAsk[];
+  /**
+   * Scout only: the ask whose turn runs now. Its answer goes back to the
+   * asker when the turn ends (`settleBotAskTurn`). Saved, so a turn continued
+   * after a restart still answers it.
+   */
+  botAskInFlight?: { requestId: string; startedAtMs: number } | null;
+  /** Scout only: the newest reply (`PersistedChatState.botLastReply`). */
+  botLastReply?: BotLastReply | null;
+  /** Scout only, not saved: its running step's words, for `BotStatus.activity`; null between turns. */
+  botActivity?: string | null;
   /**
    * CTO only: the backup an older build left the thread on
    * (`PersistedChatState.ctoFallback`), until `adoptCtoFallbackChain` turns it
@@ -7249,6 +7425,8 @@ const CODEX_THREAD_IDENTITY_ENV_KEYS = [
   "ADE_PARENT_MACHINE",
   "ADE_LINEAR_ISSUE_IDS",
   "ADE_LINEAR_CONTEXT_FILE",
+  // A scout's connected-apps subject (`ADE_BOT_SUBJECT_ID`): per chat, not per process.
+  "ADE_BOT_SUBJECT_ID",
   "PWD",
 ] as const;
 
@@ -12109,13 +12287,15 @@ function applyCodexCloudFullAccess(
 }
 
 /**
- * The refusal when the CTO is asked onto a provider that cannot steer a live
- * turn, naming the providers that can (`CTO_LIVE_REDIRECT_PROVIDERS`).
+ * The refusal when an identity chat (a project's CTO or a scout) is asked onto
+ * a provider it cannot run on (`ctoMayRunOn`), naming the providers it can.
  */
-function ctoLiveRedirectRefusal(nextStep: string): string {
-  const names = CTO_LIVE_REDIRECT_PROVIDERS.map((provider) => providerDisplayLabel(provider, provider));
+function ctoLiveRedirectRefusal(nextStep: string, session: { botId?: string | null }): string {
+  const names = CTO_LIVE_REDIRECT_PROVIDERS.map((entry) => providerDisplayLabel(entry, entry));
   const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}` : names.join("");
-  return `The CTO needs a model that can steer a live turn: ${list}. ${nextStep}`;
+  return session.botId?.trim()
+    ? `A ${BRAND.BOT_NOUN} needs a model that can steer a live turn: ${list}. ${nextStep}`
+    : `The CTO needs a model that can steer a live turn: ${list}. ${nextStep}`;
 }
 
 function isSessionCodexFullAuto(
@@ -13392,6 +13572,38 @@ export function createAgentChatService(args: {
   fileService?: ReturnType<typeof createFileService> | null;
   ctoStateService?: ReturnType<typeof createCtoStateService> | null;
   ctoMemoryService?: CtoMemoryService | null;
+  /**
+   * DAEX Scouts: each scout's own state, memory and account copy
+   * (`cto/botServices.ts`). A scout's never-ending chat is an identity chat
+   * (`identityKey: "cto"`) that names its scout (`botId`); everything this
+   * service did with the one CTO's services it does with that scout's.
+   *
+   * A project runtime passes a registry of one: its CTO, hosted `project`.
+   * That chat carries no `botId`, and a call with no `botId` means it. The
+   * `ctoStateService` / `ctoMemoryService` / account-copy hooks above, when
+   * set, stay what that CTO uses, so a project's CTO runs exactly as before.
+   * Absent: only the project's CTO exists here, as before scouts.
+   */
+  botServices?: BotServiceRegistry | null;
+  /**
+   * The way an ask's answer goes back (`chat/botAskRelay.ts`). Absent: built
+   * here on first use under `adeDir`, with this service's own delivery.
+   */
+  botAskRelay?: BotAskRelay | null;
+  /**
+   * The account's scouts (`shared/botRegistry.ts`, read from the account
+   * settings store), for the @ menu and for refusing an ask to a deleted
+   * scout. Null when the account cannot be read. Absent: no scout rows, and
+   * an ask is checked against the scouts hosted here only.
+   */
+  readBotRegistry?: (() => Promise<BotRegistryParse | null>) | null;
+  /**
+   * The brain's scouts host (`chat/botHostPort.ts`): registry writes, asks to
+   * another scout and a new scout's first message, routed to that scout's
+   * home. Absent (desktop-only, tests): `listBots`, `askBot` and `createBot`
+   * answer that scouts are not available here.
+   */
+  botHost?: BotHostPort | null;
   linearIssueTracker?: IssueTracker | null;
   /** `detectRepo` and `apiRequest` list the repository's people for the @ menu. */
   githubService?: (Pick<GithubService, "getIssue" | "getStatus"> & Partial<Pick<GithubService, "detectRepo" | "apiRequest">>) | null;
@@ -13733,6 +13945,8 @@ export function createAgentChatService(args: {
   }) => void;
   /** Content-free hook: the person put an emoji on a CTO reply. */
   onCtoMessageReaction?: () => void;
+  /** Content-free hook: a scout's home accepted an ask, and what kind of caller sent it. */
+  onScoutAskAccepted?: (event: { from: "chat" | "bot" | "cli" }) => void;
   /** Content-free hook for side chats: opened, or a send to the main chat delivered or lost. */
   onSideChatOutcome?: (event: { sessionId: string; outcome: ChatSideChatOutcome; provider: string }) => void;
   /**
@@ -13848,6 +14062,9 @@ export function createAgentChatService(args: {
     fileService,
     ctoStateService,
     ctoMemoryService,
+    botServices = null,
+    readBotRegistry = null,
+    botHost = null,
     linearIssueTracker,
     githubService,
     getSearchService,
@@ -13912,6 +14129,7 @@ export function createAgentChatService(args: {
     onChatHandoffReplay,
     onSideChatOutcome,
     onCtoMessageReaction,
+    onScoutAskAccepted,
     onCompactionOutcome,
     onCrossMachineMoveOutcome,
     onRemoteWorkStarted,
@@ -14008,6 +14226,21 @@ export function createAgentChatService(args: {
   );
 
   /**
+   * A scout's `daex-apps` bridge names the scout as its subject in its own
+   * env too: some providers start MCP servers with only the env a server
+   * entry lists (Codex), so the chat env alone would not reach it.
+   */
+  const withScoutAppsSubject = (managed: ManagedChatSession, servers: CallerMcpServers | null): CallerMcpServers | null => {
+    const bridge = servers?.[DAEX_APPS_MCP_SERVER_NAME];
+    const subjectId = scoutIdOfSession(managed.session);
+    if (!servers || !bridge || bridge.type !== "stdio" || !subjectId) return servers;
+    return {
+      ...servers,
+      [DAEX_APPS_MCP_SERVER_NAME]: { ...bridge, env: { ...(bridge.env ?? {}), ADE_BOT_SUBJECT_ID: subjectId, DAEX_BOT_SUBJECT_ID: subjectId } },
+    };
+  };
+
+  /**
    * The servers the user defined once in Settings (the MCP registry), for an
    * ordinary chat. A chat that asked for a strict MCP surface, and the light
    * profile (side jobs, embedders, personal chats), get none: those callers
@@ -14023,9 +14256,9 @@ export function createAgentChatService(args: {
       if (!hasActiveComposioApps(adeHome)) return null;
       const support = registryMcpSupport(managed.session.provider);
       if (!support || support.unsupportedTransports.includes("stdio")) return null;
-      return chatUserMcp.registryServers(chatMcpTarget(managed), {
+      return withScoutAppsSubject(managed, chatUserMcp.registryServers(chatMcpTarget(managed), {
         [DAEX_APPS_MCP_SERVER_NAME]: daexAppsBridgeServer(),
-      });
+      }));
     }
     const registry = resolveMcpRegistryForLaunch({
       adeHome,
@@ -14033,7 +14266,10 @@ export function createAgentChatService(args: {
       provider: managed.session.provider,
       readSecret: (vaultKey) => args.readAccountSecret?.(vaultKey) ?? null,
     });
-    const passed = registry.servers ? chatUserMcp.registryServers(chatMcpTarget(managed), registry.servers) : null;
+    const passed = withScoutAppsSubject(
+      managed,
+      registry.servers ? chatUserMcp.registryServers(chatMcpTarget(managed), registry.servers) : null,
+    );
     // The first read in a runtime's life is its launch; later reads in the
     // same epoch (redaction, status lookups) see what it already runs.
     const epoch = runtimeTeardownEpoch(managed);
@@ -15242,6 +15478,13 @@ export function createAgentChatService(args: {
         };
       })(),
     };
+    // A scout's chat is its own subject for connected apps (`daex apps mcp`
+    // reads it; `DAEX_BOT_SUBJECT_ID` is written beside it at spawn), so its
+    // switched-off apps follow it to any machine. Any other chat must not
+    // inherit one from the brain's own environment.
+    const botSubjectId = scoutIdOfSession(managed.session);
+    if (botSubjectId) env.ADE_BOT_SUBJECT_ID = botSubjectId;
+    else delete env.ADE_BOT_SUBJECT_ID;
     if (personalSession) {
       delete env.ADE_LANE_ID;
       delete env.ADE_PROJECT_ROOT;
@@ -15589,9 +15832,10 @@ export function createAgentChatService(args: {
   // `emitChatEvent` signals it; events emitted before it exists need no
   // signal, since `start()` checks every persisted waiter once ready.
   let chatWaits: ChatWaitRegistry | null = null;
-  let ctoStallJudge: CtoStallJudge | null = null;
-  /** The CTO's follows of chats it did not start (`cto/ctoChatFollows.ts`). */
-  let ctoChatFollows: CtoChatFollows | null = null;
+  /** Routes a chat event to its scout's stall judge (`ctoKitFor`); set once the judges exist. */
+  let observeCtoStall: ((sessionId: string) => void) | null = null;
+  /** Stops every scout's stall judge and follows (`ctoKitFor`). */
+  let disposeCtoKits: (() => void) | null = null;
   let chatWebhooks: ChatWebhookRegistry | null = null;
   const claudeRecurringCronTtlMs = 7 * 24 * 60 * 60 * 1_000;
   let scheduledWorkScheduler: ChatScheduledWorkScheduler | null = null;
@@ -15647,41 +15891,153 @@ export function createAgentChatService(args: {
     });
   };
 
+  // ── DAEX Scouts: whose services a never-ending chat uses ──
+  //
+  // `identityKey: "cto"` means "a scout's never-ending chat"; the chat's
+  // `botId` names the scout. A project runtime's CTO chat carries no `botId`
+  // (older builds wrote it, and older clients ensure it by key alone), so
+  // "no botId" and "the project-hosted scout's id" are the same chat: both
+  // key to "" here. Every read of the one CTO's state, memory or account copy
+  // goes through `scoutServicesFor`, which hands the project's CTO exactly
+  // the services it had before scouts.
+
+  /** One scout's services as this chat service uses them. */
+  type ScoutServices = {
+    /** The scout's id; null in a runtime that knows no scouts (its one CTO, as before). */
+    botId: BotId | null;
+    state: ReturnType<typeof createCtoStateService> | null;
+    memory: CtoMemoryService | null;
+    accountCopy: CtoAccountCopyHooks | null;
+  };
+
+  /** The registry's project-hosted scout: this runtime's CTO, when the host registered one. */
+  const projectCtoBotSet = () => {
+    if (!botServices) return null;
+    try {
+      return botServices.list().find((set) => set.host.kind === "project") ?? null;
+    } catch (error) {
+      logger.warn("agent_chat.bot_services_list_failed", { error: getErrorMessage(error) });
+      return null;
+    }
+  };
+
+  /** The project CTO's scout id, or null (no registry, or a bots scope with no project CTO). */
+  const projectCtoBotId = (): BotId | null => projectCtoBotSet()?.botId ?? null;
+
+  /** `""` for the project's CTO (a chat with no `botId`, or its own id), else the scout's id. */
+  const scoutKey = (botId: string | null | undefined): string => {
+    const trimmed = typeof botId === "string" ? botId.trim() : "";
+    if (!trimmed) return "";
+    return trimmed === projectCtoBotId() ? "" : trimmed;
+  };
+
+  /** The project CTO's services: the ones this runtime was built with, else its registry entry. */
+  const projectCtoServices = (): ScoutServices => {
+    const set = projectCtoBotSet();
+    return {
+      botId: set?.botId ?? null,
+      state: ctoStateService ?? set?.state ?? null,
+      memory: ctoMemoryService ?? set?.memory ?? null,
+      accountCopy: ctoAccountCopyHooks ?? set?.accountCopy ?? null,
+    };
+  };
+
+  /** A scout's services by id; no id means the project's CTO. Unknown scouts get none. */
+  const scoutServicesFor = (botId: string | null | undefined): ScoutServices => {
+    const key = scoutKey(botId);
+    if (!key) return projectCtoServices();
+    let set: ReturnType<BotServiceRegistry["get"]> = null;
+    try {
+      set = botServices?.get(key) ?? null;
+    } catch (error) {
+      logger.warn("agent_chat.bot_services_get_failed", { botId: key, error: getErrorMessage(error) });
+    }
+    return { botId: key, state: set?.state ?? null, memory: set?.memory ?? null, accountCopy: set?.accountCopy ?? null };
+  };
+
+  /**
+   * In a bots scope (a registry with no project CTO): a scout's chat whose
+   * scout this runtime does not host now (moved away, deleted, or not hosted
+   * yet). It runs nothing here: its sends are refused and its routines held,
+   * so a former home never runs a scout beside its new one.
+   */
+  const scoutChatNotHostedHere = (sessionId: string): boolean => {
+    if (!botServices || projectCtoBotSet()) return false;
+    const trimmed = sessionId.trim();
+    const live = managedSessions.get(trimmed)?.session;
+    const key = scoutKey(live ? live.botId : readPersistedState(trimmed)?.botId);
+    if (!key) return false;
+    try {
+      return !botServices.get(key as BotId);
+    } catch {
+      return true;
+    }
+  };
+  const SCOUT_NOT_HOSTED_HERE = `This ${BRAND.BOT_NOUN} doesn't live on this computer now.`;
+
+  /** The services of the scout a chat is (its `botId`, else the project's CTO). */
+  const scoutServicesForManaged = (managed: ManagedChatSession): ScoutServices =>
+    scoutServicesFor(managed.session.botId);
+
+  /** The same, by chat id: the live session, else its saved state. */
+  const scoutServicesForSessionId = (sessionId: string): ScoutServices => {
+    const trimmed = sessionId.trim();
+    const live = managedSessions.get(trimmed)?.session;
+    return scoutServicesFor(live ? live.botId : readPersistedState(trimmed)?.botId);
+  };
+
+  /** The id a scout's chat is known by on the account: its `botId`, else the project CTO's. */
+  const scoutIdOfSession = (session: Pick<AgentChatSession, "identityKey" | "botId">): BotId | null => {
+    if (session.identityKey !== "cto") return null;
+    const own = session.botId?.trim();
+    return own && isBotId(own) ? own : projectCtoBotId();
+  };
+
   // ── The CTO's story so far (`cto/ctoStory.ts`, `cto/ctoStoryUpdater.ts`) ──
   //
   // Written in the background by the helper model that names chats (same
   // picker, same account), or the CTO's own model when that account has no
   // helper: the story must keep up even where the cheap model is missing.
-  const ctoPersonTimeZone = (): string | null => {
+  // Each scout keeps its own story, in its own memory.
+  const ctoPersonTimeZone = (botId?: string | null): string | null => {
     try {
-      const zone = ctoStateService?.getIdentity().timeZone ?? null;
+      const zone = scoutServicesFor(botId).state?.getIdentity().timeZone ?? null;
       return zone && isKnownTimeZone(zone) ? zone : null;
     } catch {
       return null;
     }
   };
 
-  const ctoStoryUpdater = ctoMemoryService
-    ? createCtoStoryUpdater({
-      readStory: () => ctoMemoryService.readStory(),
-      writeStory: (record) => ctoMemoryService.writeStory(record),
-      recordFacts: (facts, { sessionId }) =>
-        ctoMemoryService.recordStoryFacts(facts.map((fact) => ({
-          kind: fact.kind,
-          text: fact.text,
-          sourceAt: fact.source?.at ?? null,
-          sourceLabel: fact.source?.label ?? null,
-          sourceSessionId: sessionId,
-        }))) != null,
-      timeZone: ctoPersonTimeZone,
-      logger,
-    })
-    : null;
+  /** One story updater per scout memory, made on first use. */
+  const ctoStoryUpdaters = new WeakMap<CtoMemoryService, ReturnType<typeof createCtoStoryUpdater>>();
+  const ctoStoryUpdaterFor = (botId: string | null | undefined): ReturnType<typeof createCtoStoryUpdater> | null => {
+    const memory = scoutServicesFor(botId).memory;
+    if (!memory) return null;
+    let updater = ctoStoryUpdaters.get(memory);
+    if (!updater) {
+      updater = createCtoStoryUpdater({
+        readStory: () => memory.readStory(),
+        writeStory: (record) => memory.writeStory(record),
+        recordFacts: (facts, { sessionId }) =>
+          memory.recordStoryFacts(facts.map((fact) => ({
+            kind: fact.kind,
+            text: fact.text,
+            sourceAt: fact.source?.at ?? null,
+            sourceLabel: fact.source?.label ?? null,
+            sourceSessionId: sessionId,
+          }))) != null,
+        timeZone: () => ctoPersonTimeZone(botId),
+        logger,
+      });
+      ctoStoryUpdaters.set(memory, updater);
+    }
+    return updater;
+  };
 
   /** The story for a fresh thread's history block: none when it can't be read (logged). */
-  const readCtoStorySafely = (): CtoStoryRecord | null => {
+  const readCtoStorySafely = (botId?: string | null): CtoStoryRecord | null => {
     try {
-      return ctoMemoryService?.readStory() ?? null;
+      return scoutServicesFor(botId).memory?.readStory() ?? null;
     } catch (error) {
       logger.warn("cto.story_unreadable", { error: getErrorMessage(error) });
       return null;
@@ -15768,14 +16124,16 @@ export function createAgentChatService(args: {
   };
 
   const updateCtoStory = (managed: ManagedChatSession, request: CtoStoryUpdateRequest): void => {
-    if (managed.session.identityKey !== "cto" || !ctoStoryUpdater) return;
-    void ctoStoryUpdater.update(ctoStorySession(managed), request);
+    if (managed.session.identityKey !== "cto") return;
+    const updater = ctoStoryUpdaterFor(managed.session.botId);
+    if (!updater) return;
+    void updater.update(ctoStorySession(managed), request);
   };
 
   /** After a completed CTO turn. */
   const noteCtoTurnForStory = (managed: ManagedChatSession): void => {
-    if (managed.session.identityKey !== "cto" || !ctoStoryUpdater) return;
-    ctoStoryUpdater.noteTurn(ctoStorySession(managed));
+    if (managed.session.identityKey !== "cto") return;
+    ctoStoryUpdaterFor(managed.session.botId)?.noteTurn(ctoStorySession(managed));
   };
 
   /**
@@ -17437,6 +17795,9 @@ export function createAgentChatService(args: {
     managed?: ManagedChatSession | null;
   }): Parameters<typeof createCtoOperatorTools>[0] => {
     const { sessionId, laneId, reasoningEffort, managed = null } = args;
+    // The calling scout's own memory and state, never another scout's.
+    const scout = managed ? scoutServicesForManaged(managed) : scoutServicesForSessionId(sessionId);
+    const scoutState = scout.state;
     const automationService = getAutomationService?.() ?? null;
     // Hoisted out of the object literal below: TypeScript cannot carry a
     // `typeof automationService.get === "function"` narrowing across the arrow
@@ -17446,6 +17807,8 @@ export function createAgentChatService(args: {
     const automationRuleDelete = automationService?.deleteRule;
     const automationRuleToggle = automationService?.toggle;
     return {
+        // DAEX Scouts: the scout tools and the project rules for this scout chat.
+        ...(ctoScoutToolDeps(sessionId) ?? {}),
         currentSessionId: sessionId,
         logger,
         defaultLaneId: laneId,
@@ -17473,8 +17836,9 @@ export function createAgentChatService(args: {
         approveToolUse: ({ sessionId, toolUseId, decision }) =>
           approveToolUseAsAgent({ sessionId, itemId: toolUseId, decision }),
         issueTracker: linearIssueTracker ?? null,
-        ctoMemoryService: ctoMemoryService ?? null,
-        readHistory: (historyArgs) => readCtoHistory(historyArgs),
+        ctoMemoryService: scout.memory,
+        readHistory: (historyArgs) => readCtoHistoryFor(scout.botId)(historyArgs),
+        ...(scoutState ? { readProjectStatus: () => scoutState.readProjectStatus() } : {}),
         postInterimReply: ({ text }) => postCtoInterimReply({ sessionId, text }),
         endTurnQuietly: async () => endCtoTurnQuietly({ sessionId }),
         reactToMessage: async ({ emoji }) => reactToCtoMessage({ sessionId, emoji }),
@@ -17497,6 +17861,8 @@ export function createAgentChatService(args: {
         ensureCtoSession: async ({ laneId: requestedLaneId, modelId, reasoningEffort, reuseExisting }) =>
           ensureIdentitySession({
             identityKey: "cto",
+            // Its own thread: a scout's tool never reaches another scout's.
+            ...(scoutKey(scout.botId) ? { botId: scout.botId! } : {}),
             laneId: requestedLaneId,
             modelId,
             reasoningEffort,
@@ -19953,7 +20319,8 @@ export function createAgentChatService(args: {
     modelId: string,
     policy: Pick<SessionUpdatePolicy, "keepsChain">,
   ): void => {
-    if (managed.session.identityKey !== "cto" || !ctoStateService) return;
+    const scoutState = managed.session.identityKey === "cto" ? scoutServicesForManaged(managed).state : null;
+    if (!scoutState) return;
     // The fallback chain's own move (or its return) is not the person's pick:
     // the main model stays the preference, and the settings page still shows
     // it as the main one.
@@ -19963,7 +20330,7 @@ export function createAgentChatService(args: {
     // the chain before it gets here, so it is the main model again.
     if (managed.session.fallbackChainState?.origin) return;
     try {
-      const prefs = ctoStateService.getIdentity().modelPreferences;
+      const prefs = scoutState.getIdentity().modelPreferences;
       const nextProvider = managed.session.provider;
       const nextModel = managed.session.model;
       const nextReasoning = managed.session.reasoningEffort ?? null;
@@ -19986,7 +20353,7 @@ export function createAgentChatService(args: {
       ) {
         return;
       }
-      ctoStateService.updateIdentity({
+      scoutState.updateIdentity({
         modelPreferences: {
           provider: nextProvider,
           model: nextModel,
@@ -20072,6 +20439,34 @@ export function createAgentChatService(args: {
   const restageSectionsForNewProviderThread = (managed: ManagedChatSession): void => {
     resetStagedSection(managed.conversationTail);
     resetStagedSection(managed.ctoStaticContext);
+    for (const staged of managed.ctoTurnSections?.values() ?? []) resetStagedSection(staged);
+  };
+
+  /** One of the CTO's per-thread sections, made (never armed) on first use. */
+  const ctoTurnSection = (managed: ManagedChatSession, id: CtoTurnSectionId): StagedSection => {
+    managed.ctoTurnSections ??= new Map();
+    let staged = managed.ctoTurnSections.get(id);
+    if (!staged) {
+      staged = newStagedSection();
+      managed.ctoTurnSections.set(id, staged);
+    }
+    return staged;
+  };
+
+  /**
+   * Arm a CTO section on a thread or content move and push it while it waits
+   * for a send that delivers it. The key is the text itself, hashed: what the
+   * thread holds is exactly the last text delivered.
+   */
+  const stageCtoTurnSection = (
+    managed: ManagedChatSession,
+    sections: Array<{ id: ReconstructionSectionId | null; text: string }>,
+    threadKey: ProviderThreadRef,
+    section: { id: CtoTurnSectionId; text: string; key?: string },
+  ): void => {
+    const staged = ctoTurnSection(managed, section.id);
+    armIfStale(staged, threadKey, section.key ?? createHash("sha256").update(section.text, "utf8").digest("hex").slice(0, 16));
+    if (staged.pending) sections.push({ id: `cto:${section.id}`, text: section.text });
   };
 
   /** The CTO's not-yet-told reactions, rebuilt from the transcript on first read. */
@@ -20090,17 +20485,21 @@ export function createAgentChatService(args: {
 
   const refreshReconstructionContext = (managed: ManagedChatSession): void => {
     // Sections carry an id so the send path can say which ones a truncated
-    // prefix actually delivered. Only the two once-per-thread sections need an
-    // id; the rest ride every turn and nothing has to attribute them.
+    // prefix actually delivered. Every once-per-thread section needs one; the
+    // rest ride every send and nothing has to attribute them.
     const sections: Array<{ id: ReconstructionSectionId | null; text: string }> = [];
     const isCto = managed.session.identityKey === "cto";
+    // The scout's own services: a project's CTO gets the runtime's, as before.
+    const scout = isCto ? scoutServicesForManaged(managed) : null;
+    const scoutState = scout?.state ?? null;
+    const scoutAccountCopy = scout?.accountCopy ?? null;
     // One key for both once-per-thread decisions below. See
     // `providerThreadContinuityKey`: it names the provider-side thread the next
     // send lands on, so a change means the model on the other end has seen none
     // of what this chat already said to it.
     const threadKey = providerThreadContinuityKey(managed);
 
-    if (isCto && ctoStateService) {
+    if (isCto && scoutState) {
       // The CTO prefix is two halves with very different lifetimes.
       //
       // STATIC — doctrine, continuity model, memory guidance, the ADE
@@ -20114,28 +20513,38 @@ export function createAgentChatService(args: {
       // own content changes — the section's `key` covers an identity rename or
       // an edited prompt extension, which must not wait for a new thread.
       //
-      // VOLATILE — everything `buildReconstructionContext` returns: identity
-      // lines, notes, open work, the live project-state block.
-      // Perishable by construction, so it rides every send exactly as before.
-      const staticSection = ctoStateService.buildStaticContextSection();
+      // MEMORY — identity lines, rules, skills index, undone list, notes and
+      // open work (`buildMemoryContextSections`). Each part is staged the same
+      // way as the static block, with its own content key: sent once per
+      // provider thread, and again only when that part changes. Re-sending
+      // ~5 KB of unchanged memory on every message bought nothing; the thread
+      // already holds the last copy.
+      //
+      // Project status (lanes, chats, PRs, machines) is never sent: the CTO
+      // reads it with `getProjectStatus` when it needs it, fresh.
+      const staticSection = scoutState.buildStaticContextSection();
       armIfStale(managed.ctoStaticContext, threadKey, staticSection.key);
       if (managed.ctoStaticContext.pending) {
         sections.push({ id: "static", text: [staticSection.title, staticSection.body].join("\n") });
       }
-      sections.push({ id: null, text: ctoStateService.buildReconstructionContext() });
+      for (const section of scoutState.buildMemoryContextSections()) {
+        stageCtoTurnSection(managed, sections, threadKey, section);
+      }
       // What runs this turn, which the preference above is not while on a
       // backup. Without it a model asked "which model are you" guesses from
-      // whatever its own harness said at the start of the thread.
+      // whatever its own harness said at the start of the thread. Once per
+      // thread and again when the model or account moves.
       const runningModel = (managed.session.modelId ? getModelById(managed.session.modelId)?.displayName : null)
         ?? managed.session.model ?? managed.session.modelId ?? "unknown";
       const runningAccount = resolveSessionInstance(managed)?.account?.email?.trim();
-      sections.push({
-        id: null,
+      stageCtoTurnSection(managed, sections, threadKey, {
+        id: "model",
         text: `- Running now: ${runningModel}${runningAccount ? ` on ${runningAccount}` : ""}. Earlier replies in this thread may have come from other models.`,
       });
       // The person's clock, which the machine's is not when the CTO lives on
-      // a computer in another zone (an ADE Cloud computer runs on UTC).
-      const personZone = ctoStateService.getIdentity().timeZone;
+      // a computer in another zone (an ADE Cloud computer runs on UTC). Every
+      // send: it is the one line that is always new.
+      const personZone = scoutState.getIdentity().timeZone;
       const zone = isKnownTimeZone(personZone) ? personZone : Intl.DateTimeFormat().resolvedOptions().timeZone;
       try {
         const clock = new Intl.DateTimeFormat("en-US", {
@@ -20180,12 +20589,12 @@ export function createAgentChatService(args: {
     // carried ones), until it has as many of its own.
     let carriedTurns: { fromName: string; text: string } | null = null;
     let sinceMove: ReturnType<typeof collectConversationEntries> | null = null;
-    if (isCto && managed.conversationTail.pending && ctoAccountCopyHooks) {
-      const carried = ctoAccountCopyHooks.carriedTail();
+    if (isCto && managed.conversationTail.pending && scoutAccountCopy) {
+      const carried = scoutAccountCopy.carriedTail();
       if (carried) {
         const own = collectConversationEntries(managed, { sinceIso: carried.restoredAt });
         if (own.length >= 40) {
-          ctoAccountCopyHooks.dropCarriedTail();
+          scoutAccountCopy.dropCarriedTail();
         } else {
           sinceMove = own;
           carriedTurns = { fromName: carried.fromName, text: carried.tail };
@@ -20197,7 +20606,7 @@ export function createAgentChatService(args: {
       // messages that fit a size budget, tagged as history so nothing in them
       // reads as a new instruction.
       const entries = sinceMove ?? collectConversationEntries(managed);
-      const story = readCtoStorySafely();
+      const story = readCtoStorySafely(managed.session.botId);
       // Widened over what the story hasn't folded yet: a fresh thread's forced
       // fold runs in the background, and this send doesn't wait for it.
       const { kept: tailEntries, widenedBy, omitted } = selectCtoHistoryTail(entries, story);
@@ -20210,7 +20619,7 @@ export function createAgentChatService(args: {
         carried: carriedTurns,
         tail: tailEntries,
         omitted,
-        timeZone: ctoPersonTimeZone(),
+        timeZone: ctoPersonTimeZone(managed.session.botId),
       });
       if (block.length) sections.push({ id: "tail", text: block });
     } else if (managed.conversationTail.pending) {
@@ -20235,27 +20644,25 @@ export function createAgentChatService(args: {
   };
 
   /**
-   * Recapture the CTO's live project state and fold it back into the pending
-   * turn context.
+   * Rebuild the CTO's pending turn context at the top of a send.
    *
-   * Called at the top of a send rather than on a timer: a live block describing
-   * lanes and PRs as they were an hour ago is worse than no block, because the
-   * CTO is told not to re-derive it. Every non-CTO chat returns before the
-   * round-trip. Failures are swallowed — a slow PR refresh must not be able to
-   * block the user's turn.
+   * First the CTO service's turn-start work (`noteTurnStarting`): linked open
+   * work is reconciled, so the open-work section is current, and the
+   * cross-machine bridge is asked for its other-machine read (background, at
+   * most once a minute), which "Waiting on you" lines for chats on other
+   * machines clear from. Bounded, because the person is waiting; past the
+   * bound the send goes and the work finishes on its own. Every non-CTO chat
+   * returns before the round-trip, and failures are swallowed.
    */
-  const refreshCtoLiveStateForTurn = async (sessionId: string): Promise<void> => {
-    if (!ctoStateService) return;
+  const prepareCtoTurnContext = async (sessionId: string): Promise<void> => {
     const managed = managedSessions.get(sessionId);
     if (!managed || managed.deleted || managed.session.identityKey !== "cto") return;
-    // Bounded: lanes (git status) and chat summaries can take seconds on a big
-    // project, and the person is waiting. Past the bound the send goes with the
-    // previous snapshot, whose header says how old it is, and the capture
-    // finishes into the cache for the next turn (it is single-flight).
-    const refresh = ctoStateService.refreshLiveState().then(
+    const scoutState = scoutServicesForManaged(managed).state;
+    if (!scoutState) return;
+    const started = scoutState.noteTurnStarting().then(
       () => true,
       (error: unknown) => {
-        logger.warn("agent_chat.cto_live_state_refresh_failed", {
+        logger.warn("agent_chat.cto_turn_start_failed", {
           sessionId,
           error: error instanceof Error ? error.message : String(error),
         });
@@ -20264,18 +20671,18 @@ export function createAgentChatService(args: {
     );
     let timer: ReturnType<typeof setTimeout> | null = null;
     const bound = new Promise<false>((resolve) => {
-      timer = setTimeout(() => resolve(false), CTO_LIVE_STATE_SEND_WAIT_MS);
+      timer = setTimeout(() => resolve(false), CTO_TURN_START_WAIT_MS);
     });
-    const settled = await Promise.race([refresh, bound]);
+    const settled = await Promise.race([started, bound]);
     if (timer) clearTimeout(timer);
     if (!settled) {
-      logger.info("agent_chat.cto_live_state_refresh_deferred", { sessionId, waitedMs: CTO_LIVE_STATE_SEND_WAIT_MS });
+      logger.info("agent_chat.cto_turn_start_deferred", { sessionId, waitedMs: CTO_TURN_START_WAIT_MS });
     }
     if (managed.deleted) return;
     try {
       refreshReconstructionContext(managed);
     } catch (error) {
-      logger.warn("agent_chat.cto_live_state_refresh_failed", {
+      logger.warn("agent_chat.cto_turn_context_failed", {
         sessionId,
         error: error instanceof Error ? error.message : String(error),
       });
@@ -20783,6 +21190,8 @@ export function createAgentChatService(args: {
     restartNote: string;
     /** The person's reactions this send took off the untold list. */
     toldReactions: CtoReactionFeedback[];
+    /** The CTO's once-per-thread sections this send counted as delivered. */
+    deliveredCtoSections: Array<"static" | `cto:${CtoTurnSectionId}`>;
   };
 
   /**
@@ -20797,6 +21206,17 @@ export function createAgentChatService(args: {
     if (consumed.restartNote && !managed.pendingRestartNote) managed.pendingRestartNote = consumed.restartNote;
     if (consumed.toldReactions.length && managed.ctoReactionFeedback) {
       restoreCtoReactionFeedback(managed.ctoReactionFeedback, consumed.toldReactions);
+    }
+    // The model never got them, so they are owed again. The CTO's send path
+    // rebuilds the prefix from these flags before every send, so the restored
+    // string alone would be overwritten and the sections lost until their
+    // content or thread moved.
+    for (const id of consumed.deliveredCtoSections) {
+      if (id === "static") managed.ctoStaticContext.pending = true;
+      else {
+        const staged = managed.ctoTurnSections?.get(id.slice(4) as CtoTurnSectionId);
+        if (staged) staged.pending = true;
+      }
     }
     persistChatState(managed);
   };
@@ -21034,7 +21454,18 @@ export function createAgentChatService(args: {
       managed.pendingReconstructionSections = null;
     }
     if (delivered.has("tail")) managed.conversationTail.pending = false;
-    if (delivered.has("static")) managed.ctoStaticContext.pending = false;
+    const deliveredCtoSections: ConsumedTurnContextPrefix["deliveredCtoSections"] = [];
+    if (delivered.has("static")) {
+      managed.ctoStaticContext.pending = false;
+      deliveredCtoSections.push("static");
+    }
+    for (const id of delivered) {
+      if (!id.startsWith("cto:")) continue;
+      const staged = managed.ctoTurnSections?.get(id.slice(4) as CtoTurnSectionId);
+      if (!staged) continue;
+      staged.pending = false;
+      deliveredCtoSections.push(id as `cto:${CtoTurnSectionId}`);
+    }
     const toldReactions = hadReconstruction && managed.ctoReactionFeedback
       ? settleCtoReactionFeedback(managed.ctoReactionFeedback, delivered.has("reactions"))
       : [];
@@ -21057,6 +21488,7 @@ export function createAgentChatService(args: {
       reconstruction,
       restartNote,
       toldReactions,
+      deliveredCtoSections,
     };
   };
 
@@ -24160,6 +24592,10 @@ export function createAgentChatService(args: {
       ...(runtimeOwner ? { runtimeOwner } : {}),
       ...(managed.session.permissionMode ? { permissionMode: managed.session.permissionMode } : {}),
       ...(managed.session.identityKey ? { identityKey: managed.session.identityKey } : {}),
+      ...(managed.session.identityKey && managed.session.botId ? { botId: managed.session.botId } : {}),
+      ...(managed.botLastReply ? { botLastReply: managed.botLastReply } : {}),
+      ...(managed.pendingBotAsks?.length ? { pendingBotAsks: managed.pendingBotAsks } : {}),
+      ...(managed.botAskInFlight ? { botAskInFlight: managed.botAskInFlight } : {}),
       ...(managed.session.surface ? { surface: managed.session.surface } : {}),
       ...(managed.session.surface === "personal" && managed.session.personalProfile
         ? { personalProfile: managed.session.personalProfile }
@@ -24899,6 +25335,15 @@ export function createAgentChatService(args: {
         }),
         ...(permissionMode ? { permissionMode } : {}),
         ...(identityKey ? { identityKey } : {}),
+        // Read back only as a real scout id on an identity chat.
+        ...(identityKey && isBotId(record.botId) ? { botId: record.botId } : {}),
+        ...(identityKey && normalizeBotLastReply(record.botLastReply) ? { botLastReply: normalizeBotLastReply(record.botLastReply) } : {}),
+        ...(identityKey && normalizePendingBotAsks(record.pendingBotAsks).length
+          ? { pendingBotAsks: normalizePendingBotAsks(record.pendingBotAsks) }
+          : {}),
+        ...(identityKey && normalizeBotAskInFlight(record.botAskInFlight)
+          ? { botAskInFlight: normalizeBotAskInFlight(record.botAskInFlight) }
+          : {}),
         surface,
         // Read back only on a personal record, and only as a known value: an
         // unknown or absent one means `embedded`, the pre-profile behavior.
@@ -25917,7 +26362,7 @@ export function createAgentChatService(args: {
       managed.turnUsageLimitByText = false;
       // The rules, skills and notes as this turn found them: its "Learned" row
       // is the difference at its end.
-      if (managed.session.identityKey === "cto") ctoMemoryService?.beginLearningTurn();
+      if (managed.session.identityKey === "cto") scoutServicesForManaged(managed).memory?.beginLearningTurn();
     }
     managed.session.status = "active";
     managed.session.idleSinceAt = null;
@@ -26030,6 +26475,9 @@ export function createAgentChatService(args: {
     if (managed.session.identityKey === "cto") {
       const learned = emitCtoLearnedRow(managed);
       maybeStartCtoReview(managed, learned);
+      // The next waiting ask starts once this turn has let go (`drainBotAsks`).
+      if (managed.pendingBotAsks?.length || managed.botAskInFlight) setTimeout(() => drainBotAsks(managed), 0);
+      scheduleBotStatus(managed);
     }
   };
 
@@ -26060,7 +26508,7 @@ export function createAgentChatService(args: {
   const emitCtoLearnedRow = (managed: ManagedChatSession): boolean => {
     let learned: CtoLearnedPayload | null = null;
     try {
-      learned = ctoMemoryService?.finishLearningTurn({
+      learned = scoutServicesForManaged(managed).memory?.finishLearningTurn({
         sessionId: managed.session.id,
         turnId: lastTurnIdBySession.get(managed.session.id) ?? null,
       }) ?? null;
@@ -28348,7 +28796,21 @@ export function createAgentChatService(args: {
     event: AgentChatEvent,
     options: CommitChatEventOptions = {},
   ): void => {
-    const decoratedEvent = event.type === "error" ? decorateAgentCliError(managed, event) : event;
+    let decoratedEvent = event.type === "error" ? decorateAgentCliError(managed, event) : event;
+    if (decoratedEvent.type === "done") {
+      // What the completion chime needs to stay silent, stamped where it is
+      // known: a quiet CTO ending (read before the step below clears it) and
+      // a subagent chat. Every client reads these off the event itself.
+      const quiet = managed.session.identityKey === "cto" && ctoTurnEndsQuiet(managed.ctoTurn, decoratedEvent.turnId);
+      const subagent = managed.session.spawnKind === "subagent";
+      if (quiet || subagent) {
+        decoratedEvent = {
+          ...decoratedEvent,
+          ...(quiet ? { quiet: true as const } : {}),
+          ...(subagent ? { subagent: true as const } : {}),
+        };
+      }
+    }
     if (managed.session.identityKey === "cto") {
       managed.ctoTurn ??= newCtoQuietTurnState();
       if (stepCtoQuietTurn(managed.ctoTurn, decoratedEvent, managed.session.provider)) return;
@@ -28368,6 +28830,17 @@ export function createAgentChatService(args: {
       // The turn's `trigger`: a person's message (a steer too: the person now
       // waits on the turn), or one DAEX sent (a restart resume, a wake).
       managed.turnTrigger = turnTriggerOf(decoratedEvent.metadata, isPersonAuthoredUserMessage(decoratedEvent.metadata));
+      if (decoratedEvent.deliveryState !== "queued") {
+        const personTyped = isPersonTypedMessage(decoratedEvent.metadata);
+        if (!decoratedEvent.steerId) {
+          // The message that opens the turn decides; a report or a wake that
+          // later steers in does not take the person's ask away.
+          managed.turnPersonTyped = personTyped;
+          managed.turnAskHops = askHopsAfter(decoratedEvent.metadata);
+        } else if (personTyped) {
+          managed.turnPersonTyped = true;
+        }
+      }
     }
     if (decoratedEvent.type === "error") {
       // Every provider's failed turn reaches the transcript through here, but
@@ -28496,6 +28969,8 @@ export function createAgentChatService(args: {
         onCtoTurnSettled(managed, storedEvent, {
           occupancyPct: readTurnOccupancyPct(managed, storedEvent),
         });
+        // A scout's reply counts for the list, and an ask's turn answers its asker.
+        noteScoutTurnDone(managed, storedEvent);
         if (storedEvent.status === "completed") {
           managed.ctoFreshThreadUnused = false;
           noteCtoTurnForStory(managed);
@@ -28540,6 +29015,21 @@ export function createAgentChatService(args: {
           error: error instanceof Error ? error.message : String(error),
         });
       }
+    }
+    // A scout's status for the list (`onBotStatusChange`): only the events that
+    // can move it, read once the event has settled the session.
+    if (managed.session.identityKey === "cto") {
+      // Its "what it's doing" line: the newest top-level step, cleared when a turn starts or ends.
+      if (liveEvent.type === "tool_call" && !liveEvent.parentItemId) {
+        const words = scoutActivityWords(liveEvent);
+        if (words && words !== managed.botActivity) {
+          managed.botActivity = words;
+          scheduleBotStatus(managed);
+        }
+      } else if (liveEvent.type === "done" || (liveEvent.type === "status" && liveEvent.turnStatus === "started")) {
+        managed.botActivity = null;
+      }
+      if (BOT_STATUS_EVENT_TYPES.has(liveEvent.type)) scheduleBotStatus(managed);
     }
     if (chatSendTiming.isOpen(managed.session.id)) {
       if (liveEvent.type === "user_message") chatSendTiming.mark(managed.session.id, "userMessageCommitted");
@@ -29710,7 +30200,7 @@ export function createAgentChatService(args: {
     managed.lastActivityTimestamp = Date.now();
     chatWaits?.signal(managed.session.id);
     chatWebhooks?.signal(managed.session.id, event);
-    ctoStallJudge?.observe(managed.session.id);
+    observeCtoStall?.(managed.session.id);
     if (event.type === "tool_call" || event.type === "command" || event.type === "file_change" || event.type === "subagent_started") {
       managed.autoTitleRunUsedTools = true;
     }
@@ -34630,6 +35120,7 @@ export function createAgentChatService(args: {
         ...(persisted?.devinCloud ? { devinCloud: persisted.devinCloud } : {}),
         ...(persisted?.permissionMode ? { permissionMode: persisted.permissionMode } : {}),
         ...(persisted?.identityKey ? { identityKey: persisted.identityKey } : {}),
+        ...(persisted?.identityKey && persisted.botId ? { botId: persisted.botId } : {}),
         ...(persisted?.surface ? { surface: persisted.surface } : {}),
         ...(persisted?.surface === "personal" && persisted.personalProfile
           ? { personalProfile: persisted.personalProfile }
@@ -34813,6 +35304,9 @@ export function createAgentChatService(args: {
         };
       }
       if (persisted?.ctoChainAdoptedAwaitingReconcile === true) managed.ctoChainAdoptedAwaitingReconcile = true;
+      if (persisted?.botLastReply) managed.botLastReply = { ...persisted.botLastReply };
+      if (persisted?.pendingBotAsks?.length) managed.pendingBotAsks = [...persisted.pendingBotAsks];
+      if (persisted?.botAskInFlight) managed.botAskInFlight = { ...persisted.botAskInFlight };
     }
     for (const entry of persisted?.asyncQuestions ?? []) {
       managed.asyncQuestions.set(entry.itemId, {
@@ -56955,23 +57449,84 @@ export function createAgentChatService(args: {
       (managedSessions.get(sessionId)?.session ?? readPersistedState(sessionId))?.orchestrationParentSessionId?.trim() || "",
     titleOf: (sessionId) => sessionService.get(sessionId)?.title?.trim() || "",
     // Rare (a child with nothing live above it): loaded chats first, the
-    // session list only when no loaded chat is the CTO.
+    // session list only when no loaded chat is the CTO. With scouts here, the
+    // one scout `relinkScoutSession` picks for this child, or none.
     ctoCandidates: function* () {
-      for (const managed of managedSessions.values()) {
-        if (!managed.deleted && managed.session.identityKey === "cto") yield managed.session.id;
+      if (relinkingChild && botServices && botServices.list().length > 0) {
+        const picked = pickRelinkScoutSession(relinkingChild);
+        if (picked) yield picked;
+        return;
       }
-      try {
-        for (const row of sessionService.list({ limit: 500, toolTypes: CHAT_SESSION_TOOL_TYPES })) {
-          if (isChatToolType(row.toolType) && sessionIdentityKeyNow(row.id) === "cto") yield row.id;
-        }
-      } catch (error) {
-        logger.warn("agent_chat.cto_fallback_lookup_failed", {
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
+      yield* allCtoThreadIds();
     },
     logger,
   });
+
+  /** Every CTO thread here, loaded ones first, then the saved rows. */
+  function* allCtoThreadIds(): Generator<string> {
+    for (const managed of managedSessions.values()) {
+      if (!managed.deleted && managed.session.identityKey === "cto") yield managed.session.id;
+    }
+    try {
+      for (const row of sessionService.list({ limit: 500, toolTypes: CHAT_SESSION_TOOL_TYPES })) {
+        if (isChatToolType(row.toolType) && sessionIdentityKeyNow(row.id) === "cto") yield row.id;
+      }
+    } catch (error) {
+      logger.warn("agent_chat.cto_fallback_lookup_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  /** The child `relinkToLiveAncestor` is relinking, while it asks the ancestry (a synchronous call). */
+  let relinkingChild: { childSessionId: string; goneParentSessionId: string } | null = null;
+
+  /** The scout a CTO thread is, loaded or saved. */
+  const scoutIdOfThread = (sessionId: string): BotId | null => {
+    const session = managedSessions.get(sessionId)?.session ?? readPersistedState(sessionId) ?? null;
+    return session?.identityKey === "cto" ? scoutIdOfSession({ identityKey: "cto", botId: session.botId }) : null;
+  };
+
+  /**
+   * DAEX Scouts: where an orphan with nothing live above it reports, among
+   * the scouts hosted here (`relinkScoutSession`): a scout on its ancestry,
+   * else its project's CTO, else a scout whose project note is its project.
+   */
+  const pickRelinkScoutSession = (relink: { childSessionId: string; goneParentSessionId: string }): string | null => {
+    const projectSet = projectCtoBotSet();
+    // A chat here belongs to this runtime's project; the bots scope serves none.
+    const chatProjectScope = projectSet?.host.kind === "project"
+      ? ctoBotScopeFor({ origin: projectSet.host.origin }) ?? `project:${projectSet.host.projectId}`
+      : null;
+    const scopeOfNote = (note: BotProjectNote): string | null => (note ? ctoBotScopeFor({ origin: note.origin }) : null);
+    const scouts: Array<{ botId: BotId; sessionId: string; projectScope: string | null }> = [];
+    const seenBots = new Set<string>();
+    for (const sessionId of allCtoThreadIds()) {
+      const botId = scoutIdOfThread(sessionId);
+      if (!botId || seenBots.has(botId)) continue;
+      const set = botServices?.get(botId) ?? null;
+      if (!set) continue;
+      seenBots.add(botId);
+      scouts.push({
+        botId,
+        sessionId,
+        projectScope: set.host.kind === "project" ? chatProjectScope : scopeOfNote(scoutProjectNote(botId)),
+      });
+    }
+    // The project's CTO first, so step 3 of the pick (a project match) finds it before a scout named for the same project.
+    scouts.sort((left, right) => Number(right.botId === projectSet?.botId) - Number(left.botId === projectSet?.botId));
+    // Scouts on the orphan's ancestry, nearest first, through the parents still recorded.
+    const ancestorBotIds: BotId[] = [];
+    const walked = new Set<string>([relink.childSessionId]);
+    let cursor: string | null = relink.goneParentSessionId;
+    for (let steps = 0; cursor && !walked.has(cursor) && steps < 64; steps += 1) {
+      walked.add(cursor);
+      const botId = scoutIdOfThread(cursor);
+      if (botId && !ancestorBotIds.includes(botId)) ancestorBotIds.push(botId);
+      cursor = (managedSessions.get(cursor)?.session ?? readPersistedState(cursor))?.orchestrationParentSessionId?.trim() || null;
+    }
+    return relinkScoutSession({ scouts, chatProjectScope, ancestorBotIds });
+  };
 
   /**
    * Point a child whose parent is gone for good at its nearest live ancestor
@@ -56980,15 +57535,22 @@ export function createAgentChatService(args: {
    * go now. Null when nothing takes them.
    */
   const relinkToLiveAncestor = (child: ManagedChatSession, goneParentSessionId: string): LiveAncestor | null => {
-    const ancestor = childAncestry.nearestLiveAncestor(goneParentSessionId, child.session.id);
+    relinkingChild = { childSessionId: child.session.id, goneParentSessionId };
+    let ancestor: LiveAncestor | null;
+    try {
+      ancestor = childAncestry.nearestLiveAncestor(goneParentSessionId, child.session.id);
+    } finally {
+      relinkingChild = null;
+    }
     if (!ancestor) return null;
     child.session.orchestrationParentSessionId = ancestor.sessionId;
     child.pendingRelinkNote = relinkedReportNote(ancestor.goneTitle);
     persistChatState(child);
     emitSpawnKindMeta(child, { withParent: true });
-    // The CTO thread's own title is an internal one; people know it as "CTO".
+    // The CTO thread's own title is an internal one; people know it by the
+    // scout's name ("CTO" for a project's CTO with no name).
     const ancestorTitle = sessionIdentityKeyNow(ancestor.sessionId) === "cto"
-      ? "CTO"
+      ? (botServices ? scoutName(scoutIdOfThread(ancestor.sessionId)) : "CTO")
       : sessionService.get(ancestor.sessionId)?.title?.trim() || "the chat above it";
     emitChatEvent(child, {
       type: "system_notice",
@@ -57582,6 +58144,45 @@ export function createAgentChatService(args: {
             delivery.onDelivered?.();
             return;
           }
+          // A scout's answer to an ask this chat made (`botAskRelay.ts`): one
+          // message marked as that scout's, which wakes this chat's agent. No
+          // subagent card (the chat never started a child) and no CTO report
+          // line, even when the asker is a scout itself.
+          const botAsk = parseBotAskChildSessionId(childSessionId);
+          if (botAsk) {
+            const name = childTitle.trim() || botAsk.botId;
+            const botReply: AgentChatBotReplyMetadata = {
+              botId: botAsk.botId,
+              name,
+              requestId: botAsk.requestId,
+              outcome: resultStatus !== "completed" ? "failed" : summary.trim() ? "answered" : "no_reply",
+              sessionId: null,
+              look: null,
+            };
+            // Not the person's message: `sentBy` keeps it from cancelling a
+            // queued move or counting as the person, and `spawnCompletion`
+            // keeps it from clearing "Needs you" and dedupes a repeat.
+            await messageSession({
+              sessionId: parentSessionId,
+              kind: "wake",
+              text: delivery.wakeText,
+              metadata: {
+                spawnCompletion,
+                sentBy: { kind: "bot", botId: botAsk.botId, name, requestId: botAsk.requestId },
+                botReply,
+              },
+            }, { trustedSpawnCompletion: true });
+            logger.info("agent_chat.spawn_completion_routed", {
+              childSessionId,
+              parentSessionId,
+              childTurnId,
+              spawnKind,
+              status: resultStatus,
+              routedTo: "bot_reply",
+            });
+            delivery.onDelivered?.();
+            return;
+          }
           // The CTO thread takes one line per child turn. Its `subagent_result`
           // only settles the child's row there (the CTO surfaces never draw the
           // summary), so a background helper stops reading as running; the
@@ -57629,7 +58230,7 @@ export function createAgentChatService(args: {
               if (ctoProofLines === undefined) {
                 ctoProofLines = await ctoChildProofForWakeBounded({ parentSessionId, childSessionId, spawnCompletion });
               }
-              const discoveries = ctoMemoryService?.readNewDiscoveries() ?? null;
+              const discoveries = scoutServicesForManaged(parent).memory?.readNewDiscoveries() ?? null;
               // A failed child is a lesson: the CTO fixes its cause (the brief,
               // a rule, a skill) in this turn, not just the work.
               const wakeText = [
@@ -58611,6 +59212,7 @@ export function createAgentChatService(args: {
     settingSources: requestedSettingSources,
     permissionMode: requestedPermMode,
     identityKey,
+    botId: requestedBotId,
     surface,
     personalProfile: requestedPersonalProfile,
     automationId,
@@ -59380,6 +59982,8 @@ export function createAgentChatService(args: {
           ? { settingSourcesCapability: callerSettingSourcesCapability }
           : {}),
         ...(identityKey ? { identityKey } : {}),
+        // A scout's never-ending chat names its scout; a project's CTO does not.
+        ...(identityKey && isBotId(requestedBotId) ? { botId: requestedBotId } : {}),
         surface: surface ?? "work",
         ...(surface === "personal" && normalizePersonalProfile(requestedPersonalProfile)
           ? { personalProfile: normalizePersonalProfile(requestedPersonalProfile)! }
@@ -62558,6 +63162,12 @@ export function createAgentChatService(args: {
     capsule: AgentChatCrossMachineHandoffCapsule | null;
     /** The saved transcript was too long to read whole: its oldest part is not here. */
     olderPartLeftOut?: boolean;
+    /**
+     * The chat is a scout's own chat (a plain chat made a scout,
+     * `bots.adoptChat`): made with the scout's identity, so the bots scope
+     * hosts it as that scout's one chat instead of starting another.
+     */
+    identity?: { identityKey: "cto"; botId: string } | null;
   }): Promise<{ sessionId: string; restoredWith: "capsule" | "replay" | "earlier" }> => {
     const sessionId = restoreArgs.sessionId.trim();
     const descriptor = getModelById(restoreArgs.modelId) ?? resolveModelAlias(restoreArgs.modelId);
@@ -62592,6 +63202,9 @@ export function createAgentChatService(args: {
         : {}),
       surface: "work",
       idempotencyKey: handoffId,
+      ...(restoreArgs.identity && isBotId(restoreArgs.identity.botId)
+        ? { identityKey: restoreArgs.identity.identityKey, botId: restoreArgs.identity.botId }
+        : {}),
     });
     // A restore that fails after it made the row takes the row away again: a
     // kept-lane move counts a chat whose row is here as restored. Only the
@@ -62612,6 +63225,7 @@ export function createAgentChatService(args: {
     restoreArgs: {
       envelopes: AgentChatEventEnvelope[];
       olderPartLeftOut?: boolean;
+      identity?: { identityKey: "cto"; botId: string } | null;
     },
     context: {
       sessionId: string;
@@ -62660,7 +63274,10 @@ export function createAgentChatService(args: {
           emitChatEvent(managed, {
             type: "system_notice",
             noticeKind: "info",
-            message: "This chat goes on from its saved transcript on a new computer. The agent's own history from before was not restored, so the agent reads the transcript instead.",
+            // A plain chat made a scout stays on this computer; only a cloud restore moved.
+            message: restoreArgs.identity
+              ? `This chat is now a ${BRAND.BOT_NOUN}'s and goes on from its transcript. The agent's own history from before was not carried over, so the agent reads the transcript instead.`
+              : "This chat goes on from its saved transcript on a new computer. The agent's own history from before was not restored, so the agent reads the transcript instead.",
           });
         }
       }
@@ -74632,11 +75249,12 @@ export function createAgentChatService(args: {
       await chatFallbackChains.maybeReturn(managed);
     }
     // An account picked in Settings while the CTO was busy applies here, before the turn starts.
-    if (!options?.preparedMessage && managed.session.identityKey === "cto" && ctoStateService
+    const sendScoutState = managed.session.identityKey === "cto" ? scoutServicesForManaged(managed).state : null;
+    if (!options?.preparedMessage && sendScoutState
       && !managed.session.fallbackChainState?.origin && !ctoThreadIsBusy(managed)) {
-      await applyCtoAccountChoice(managed, ctoStateService.getIdentity().modelPreferences?.instanceId);
+      await applyCtoAccountChoice(managed, sendScoutState.getIdentity().modelPreferences?.instanceId);
     }
-    await refreshCtoLiveStateForTurn(args.sessionId);
+    await prepareCtoTurnContext(args.sessionId);
     if (!options?.preparedMessage) await recoverMissingLaneWorktree(managed);
     // The route can change while the check waits; the turn starts only on a
     // route the cap has answered for.
@@ -75175,8 +75793,16 @@ export function createAgentChatService(args: {
    * that hasn't heard of the move yet) is refused with where it lives.
    */
   const assertCtoHomeHere = async (sessionId: string, options?: { onRefused?: (message: string) => void }): Promise<void> => {
-    if (!ctoAccountCopyHooks || sessionIdentityKeyNow(sessionId) !== "cto") return;
-    const gate = await ctoAccountCopyHooks.homeGate(ctoStateService?.getIdentity().name?.trim() || "The CTO");
+    if (sessionIdentityKeyNow(sessionId) !== "cto") return;
+    // The scout's own home: each scout lives on its own machine.
+    const scout = scoutServicesForSessionId(sessionId);
+    if (!scout.accountCopy) {
+      // Fails closed: a scout released from this scope has no services left to ask.
+      if (!scoutChatNotHostedHere(sessionId)) return;
+      options?.onRefused?.(SCOUT_NOT_HOSTED_HERE);
+      throw new AdeExpectedError(SCOUT_NOT_HOSTED_HERE, "user");
+    }
+    const gate = await scout.accountCopy.homeGate(scout.state?.getIdentity().name?.trim() || "The CTO");
     if (gate.ok) return;
     options?.onRefused?.(gate.message);
     throw new AdeExpectedError(gate.message, "user");
@@ -75239,7 +75865,7 @@ export function createAgentChatService(args: {
     // child reports, scheduled wakes, peer notes — is context that is only
     // useful now, so a delivery that would have been staged for the next turn
     // is redirected into the live one instead. Its provider is constrained to
-    // ones that can do that (`CTO_LIVE_REDIRECT_PROVIDERS`), so there is always
+    // ones that can do that (`ctoMayRunOn`), so there is always
     // an atomic mode to fall back to.
     //
     // "First non-queue" is not enough on its own: a cloud Cursor run's inline
@@ -80731,6 +81357,9 @@ export function createAgentChatService(args: {
       ...(liveSession?.identityKey || persisted?.identityKey
         ? { identityKey: liveSession?.identityKey ?? persisted?.identityKey }
         : {}),
+      ...((liveSession?.identityKey || persisted?.identityKey) && (liveSession?.botId || persisted?.botId)
+        ? { botId: liveSession?.botId ?? persisted?.botId }
+        : {}),
       surface: liveSession?.surface ?? persisted?.surface ?? "work",
       ...((liveSession?.surface ?? persisted?.surface) === "personal"
         && (liveSession?.personalProfile ?? persisted?.personalProfile)
@@ -81217,76 +81846,151 @@ export function createAgentChatService(args: {
     return cto.session.status === "active" || runtimeMidTurn(cto) || collectPendingInputRequests(cto).length > 0;
   };
 
-  const ctoStallJudgeHost = createCtoStallJudgeHost({
-    logger,
-    db: db ?? null,
-    analytics: args.analytics ?? null,
-    loadedChat: (sessionId) => {
-      const managed = managedSessions.get(sessionId);
-      if (!managed) return null;
-      return {
-        parentId: managed.session.orchestrationParentSessionId ?? null,
-        identityKey: managed.session.identityKey ?? null,
-        deleted: Boolean(managed.deleted),
-      };
-    },
-    loadedChatIds: () => managedSessions.keys(),
-    pendingRequests: (sessionId) => {
-      const managed = managedSessions.get(sessionId);
-      return managed ? collectPendingInputRequests(managed) : undefined;
-    },
-    ctoBusy: (ctoSessionId) => ctoThreadBusy(ctoSessionId),
-    sessionRow: (sessionId) => sessionService.get(sessionId),
-    summary: (sessionId) => getSessionSummary(sessionId),
-    listChats: () => listSessions(undefined, { includeIdentity: false, includeArchived: false }),
-    listCtoChats: () => listIdentitySessions("cto"),
-    ownedByAnotherBrain: (sessionId) => chatOwnedByAnotherBrain(sessionId),
-    prForLane: (laneId) => prService?.getForLane(laneId) ?? null,
-    childReportDelivered: ctoChildReportDeliveredHere,
-    // Another machine's chat, from the CTO's last live-state read there (its
-    // machine id is the pin). No network, no wake.
-    peekRemoteChat: (machineId, remoteSessionId) => getCtoCrossMachine?.()?.peekRemoteChat?.(machineId, remoteSessionId) ?? null,
-    defaultTitle: defaultChatSessionTitle,
-    wakeCto: async (ctoSessionId, text) => {
-      await messageSession({
-        sessionId: ctoSessionId,
-        kind: "wake",
-        text,
-        // ADE wrote this, not the person: it must not clear the CTO's "Needs you".
-        metadata: { hostContinuation: { reason: "cto_stall_nudge" } },
-      }, { trustedSpawnCompletion: true });
-    },
-  });
-  ctoStallJudge = ctoStallJudgeHost.judge;
-  ctoStallJudgeHost.judge.start();
-  const { getCtoNeeds, setCtoNeed, noteRemoteChild: noteCtoRemoteChild } = ctoStallJudgeHost;
+  /**
+   * DAEX Scouts: one stall judge and one set of follows per scout chat this
+   * service hosts, each with the scout's kv suffix (`BotServiceSet.kvSuffix`;
+   * "" for a project's CTO, which keeps today's keys). Keyed by `scoutKey`:
+   * "" is the project's CTO. Built on first use, except the project's, which
+   * starts with the service as before.
+   */
+  type CtoKit = { key: string; host: CtoStallJudgeHost; follows: CtoChatFollows };
+  const ctoKits = new Map<string, CtoKit>();
 
-  // --- CTO follows ----------------------------------------------------------
-  // `followChat`: the CTO hears what happens in chats it did not start, from
-  // the DAEX MCP event hub, as one batched wake (`cto/ctoChatFollows.ts`).
-  const ctoFollows = createCtoChatFollows({
-    db: db ?? null,
-    logger,
-    hubProjectId: args.mcpHubProjectId ?? null,
-    // In memory only: a chat this brain has not loaded reads as unknown.
-    laneOfChat: (sessionId) => managedSessions.get(sessionId)?.session.laneId,
-    isCtoSession: (sessionId) => managedSessions.get(sessionId)?.session.identityKey === "cto",
-    ctoBusy: ctoThreadBusy,
-    ownedByAnotherBrain: (sessionId) => chatOwnedByAnotherBrain(sessionId),
-    wakeCto: async (ctoSessionId, text) => {
-      await messageSession({
-        sessionId: ctoSessionId,
-        kind: "wake",
-        text,
-        // ADE wrote this, not the person: it must not clear the CTO's "Needs you".
-        metadata: { hostContinuation: { reason: "cto_follow" } },
-      }, { trustedSpawnCompletion: true });
-    },
-  });
-  ctoChatFollows = ctoFollows;
+  /** The scout a loaded chat counts toward: a CTO thread's own, a child's parent's; null for any other chat. */
+  const ctoKitKeyOfSession = (sessionId: string): string | null => {
+    const managed = managedSessions.get(sessionId);
+    if (!managed) return null;
+    if (managed.session.identityKey === "cto") return scoutKey(managed.session.botId);
+    const parentId = managed.session.orchestrationParentSessionId?.trim();
+    const parent = parentId && parentId !== sessionId ? managedSessions.get(parentId) : null;
+    return parent?.session.identityKey === "cto" ? scoutKey(parent.session.botId) : null;
+  };
+
+  /** The scout of a CTO thread by id, loaded or saved; "" (the project's CTO) when it carries none. */
+  const ctoKitKeyOfCtoSession = (ctoSessionId: string): string => {
+    const id = ctoSessionId.trim();
+    const live = managedSessions.get(id)?.session.botId;
+    return scoutKey(live ?? readPersistedState(id)?.botId ?? null);
+  };
+
+  const ctoKitFor = (key: string): CtoKit | null => {
+    const existing = ctoKits.get(key);
+    if (existing) return existing;
+    if (serviceDisposed) return null;
+    const set = key ? botServices?.get(key as BotId) ?? null : null;
+    // A scout that does not live here has no judge here.
+    if (key && !set) return null;
+    const kvSuffix = set?.kvSuffix ?? "";
+    const ownsCto = (sessionId: string): boolean => {
+      const managed = managedSessions.get(sessionId);
+      return managed?.session.identityKey === "cto" && scoutKey(managed.session.botId) === key;
+    };
+    const host = createCtoStallJudgeHost({
+      logger,
+      db: db ?? null,
+      kvSuffix,
+      analytics: args.analytics ?? null,
+      // Only this scout's threads read as CTO threads to this judge, so it
+      // watches and nudges its own scout's children and nobody else's.
+      loadedChat: (sessionId) => {
+        const managed = managedSessions.get(sessionId);
+        if (!managed) return null;
+        return {
+          parentId: managed.session.orchestrationParentSessionId ?? null,
+          identityKey: managed.session.identityKey === "cto" && !ownsCto(sessionId) ? null : managed.session.identityKey ?? null,
+          deleted: Boolean(managed.deleted),
+        };
+      },
+      loadedChatIds: () => managedSessions.keys(),
+      pendingRequests: (sessionId) => {
+        const managed = managedSessions.get(sessionId);
+        return managed ? collectPendingInputRequests(managed) : undefined;
+      },
+      ctoBusy: (ctoSessionId) => ctoThreadBusy(ctoSessionId),
+      sessionRow: (sessionId) => sessionService.get(sessionId),
+      summary: (sessionId) => getSessionSummary(sessionId),
+      listChats: () => listSessions(undefined, { includeIdentity: false, includeArchived: false }),
+      // This scout's threads only, newest first (`listBotSessions`).
+      listCtoChats: () => listBotSessions(key || null),
+      ownedByAnotherBrain: (sessionId) => chatOwnedByAnotherBrain(sessionId),
+      prForLane: (laneId) => prService?.getForLane(laneId) ?? null,
+      childReportDelivered: ctoChildReportDeliveredHere,
+      // Another machine's chat, from the cross-machine bridge's last read there
+      // (started at CTO turn starts and status reads; its machine id is the
+      // pin). No network, no wake.
+      peekRemoteChat: (machineId, remoteSessionId) => getCtoCrossMachine?.()?.peekRemoteChat?.(machineId, remoteSessionId) ?? null,
+      defaultTitle: defaultChatSessionTitle,
+      wakeCto: async (ctoSessionId, text) => {
+        await messageSession({
+          sessionId: ctoSessionId,
+          kind: "wake",
+          text,
+          // ADE wrote this, not the person: it must not clear the CTO's "Needs you".
+          metadata: { hostContinuation: { reason: "cto_stall_nudge" } },
+        }, { trustedSpawnCompletion: true });
+      },
+    });
+    // `followChat`: the CTO hears what happens in chats it did not start, from
+    // the DAEX MCP event hub, as one batched wake (`cto/ctoChatFollows.ts`).
+    const follows = createCtoChatFollows({
+      db: db ?? null,
+      kvSuffix,
+      logger,
+      hubProjectId: args.mcpHubProjectId ?? null,
+      // In memory only: a chat this brain has not loaded reads as unknown.
+      laneOfChat: (sessionId) => managedSessions.get(sessionId)?.session.laneId,
+      isCtoSession: ownsCto,
+      ctoBusy: ctoThreadBusy,
+      ownedByAnotherBrain: (sessionId) => chatOwnedByAnotherBrain(sessionId),
+      wakeCto: async (ctoSessionId, text) => {
+        await messageSession({
+          sessionId: ctoSessionId,
+          kind: "wake",
+          text,
+          // ADE wrote this, not the person: it must not clear the CTO's "Needs you".
+          metadata: { hostContinuation: { reason: "cto_follow" } },
+        }, { trustedSpawnCompletion: true });
+      },
+    });
+    const kit: CtoKit = { key, host, follows };
+    ctoKits.set(key, kit);
+    host.judge.start();
+    return kit;
+  };
+  // The project's CTO starts with the service, as before scouts.
+  ctoKitFor("");
+  observeCtoStall = (sessionId) => {
+    const key = ctoKitKeyOfSession(sessionId);
+    if (key !== null) ctoKitFor(key)?.host.judge.observe(sessionId);
+  };
+  disposeCtoKits = () => {
+    for (const kit of ctoKits.values()) {
+      kit.host.judge.dispose();
+      kit.follows.dispose();
+    }
+    ctoKits.clear();
+  };
+
+  const ctoKitOfCtoSession = (ctoSessionId: string): CtoKit => {
+    const kit = ctoKitFor(ctoKitKeyOfCtoSession(ctoSessionId));
+    if (!kit) throw new Error(`Chat '${ctoSessionId}' belongs to a ${BRAND.BOT_NOUN} that does not live on this machine.`);
+    return kit;
+  };
+
+  /** A scout's "Waiting on you" lines; no `botId` means the project's CTO. */
+  const getCtoNeeds = async (needsArgs?: { botId?: string | null } | null): Promise<CtoNeedsSnapshot> => {
+    const kit = ctoKitFor(scoutKey(needsArgs?.botId ?? null));
+    return kit ? await kit.host.getCtoNeeds() : { needs: [] };
+  };
+  const setCtoNeed: CtoStallJudgeHost["setCtoNeed"] = async (needArgs) =>
+    await ctoKitOfCtoSession(needArgs.ctoSessionId).host.setCtoNeed(needArgs);
+  const noteCtoRemoteChild: CtoStallJudgeHost["noteRemoteChild"] = (child) => {
+    ctoKitFor(ctoKitKeyOfCtoSession(child.ctoSessionId))?.host.noteRemoteChild(child);
+  };
+
   /** `followChat`'s deps for one CTO thread; hoisted, so a tool map built at any time is safe. */
   function ctoFollowToolDeps(ctoSessionId: string): CtoFollowChatsDeps {
-    return bindFollowTools(() => ctoChatFollows, ctoSessionId, {
+    return bindFollowTools(() => ctoKitFor(ctoKitKeyOfCtoSession(ctoSessionId))?.follows ?? null, ctoSessionId, {
       chatHere: (sessionId) => {
         const managed = managedSessions.get(sessionId);
         if (managed?.deleted) return null;
@@ -81295,7 +81999,7 @@ export function createAgentChatService(args: {
         return { title: row?.title ?? null, isCto: managed?.session.identityKey === "cto" };
       },
       remoteChildMachine: (ctoId, sessionId) => {
-        const launched = ctoStallJudgeHost.findRemoteChild(ctoId, sessionId);
+        const launched = ctoKitFor(ctoKitKeyOfCtoSession(ctoId))?.host.findRemoteChild(ctoId, sessionId) ?? null;
         return launched ? launched.machineName ?? "another machine" : null;
       },
     });
@@ -81325,28 +82029,54 @@ export function createAgentChatService(args: {
   };
 
   /**
+   * The scout a chat works for, read now: a scout's own chat answers its
+   * `botId`; a child chat answers the scout its parent chain leads to (at
+   * most 8 steps); any other chat, a project's CTO included, answers null.
+   * The bots scope keys each scout's screen on it (`seatOwnerOfChat`).
+   */
+  const sessionScoutOwnerNow = (sessionId: string): BotId | null => {
+    let id = sessionId.trim();
+    const seen = new Set<string>();
+    for (let step = 0; id && step < 8 && !seen.has(id); step += 1) {
+      seen.add(id);
+      const managed = managedSessions.get(id)?.session ?? null;
+      const persisted = managed ? null : readPersistedState(id);
+      const identityKey = managed?.identityKey ?? persisted?.identityKey ?? null;
+      if (!managed && !persisted) return null;
+      if (identityKey === "cto") {
+        const own = (managed?.botId ?? persisted?.botId ?? "").trim();
+        return own && isBotId(own) ? own : null;
+      }
+      id = (managed?.orchestrationParentSessionId ?? persisted?.orchestrationParentSessionId ?? "").trim();
+    }
+    return null;
+  };
+
+  /**
    * What the CTO's account copy carries from this thread: its tail and its
    * routines. Right after a move the tail is the one the CTO brought plus this
    * thread's turns since, the same tail its prompt gets, so moving on again
    * before it has 40 turns here keeps the conversation.
+   *
+   * `botId` names the scout (its own copy); none means the project's CTO.
    */
-  const readCtoAccountCopySources = async (): Promise<{
+  const readCtoAccountCopySources = async (botId?: string | null): Promise<{
     tail: string;
     routines: CtoAccountCopyRoutine[];
     fallbackChain: AgentChatFallbackChainInput | null;
   }> => {
-    const carried = ctoAccountCopyHooks?.carriedTail() ?? null;
+    const carried = scoutServicesFor(botId).accountCopy?.carriedTail() ?? null;
     const carriedText = (text: string) => carried
       ? [`Earlier, on ${carried.fromName}:`, carried.tail, text].filter((part) => part.length > 0).join("\n")
       : text;
-    const cto = (await listIdentitySessions("cto"))[0];
-    if (!cto) return { tail: carriedText(""), routines: [], fallbackChain: pendingCtoFallbackChain() };
+    const cto = (await listBotSessions(botId))[0];
+    if (!cto) return { tail: carriedText(""), routines: [], fallbackChain: pendingCtoFallbackChain(botId) };
     const managed = managedSessions.get(cto.sessionId) ?? ensureManagedSession(cto.sessionId);
     // A chain still waiting for this CTO chat (an older build's list, an
     // earlier move's chain) is its chain: it is taken first, so the copy
     // never carries "no chain" over it.
     adoptCtoFallbackChain(managed);
-    const fallbackChain = pendingCtoFallbackChain() ?? chatFallbackChains.portableInput(managed);
+    const fallbackChain = pendingCtoFallbackChain(botId) ?? chatFallbackChains.portableInput(managed);
     const sinceMove = carried ? collectConversationEntries(managed, { sinceIso: carried.restoredAt }) : null;
     const tail = sinceMove && sinceMove.length < 40
       ? carriedText(formatConversationTranscript(sinceMove))
@@ -81367,9 +82097,9 @@ export function createAgentChatService(args: {
   };
 
   /** A chain still waiting for the CTO chat here (it could not take it yet), as the copy carries it; null with none. */
-  const pendingCtoFallbackChain = (): AgentChatFallbackChainInput | null => {
+  const pendingCtoFallbackChain = (botId?: string | null): AgentChatFallbackChainInput | null => {
     try {
-      return ctoStateService?.readPendingFallbackChain()?.chain ?? null;
+      return scoutServicesFor(botId).state?.readPendingFallbackChain()?.chain ?? null;
     } catch (error) {
       logger.warn("agent_chat.cto_fallback_chain_read_failed", { error: getErrorMessage(error) });
       return null;
@@ -81380,8 +82110,8 @@ export function createAgentChatService(args: {
    * The routines a moved CTO brought: they replace the ones this machine's CTO
    * thread had from an earlier stay. False when there is no CTO thread yet.
    */
-  const replaceCtoRoutines = async (routines: CtoAccountCopyRoutine[]): Promise<boolean> => {
-    const cto = (await listIdentitySessions("cto"))[0];
+  const replaceCtoRoutines = async (routines: CtoAccountCopyRoutine[], botId?: string | null): Promise<boolean> => {
+    const cto = (await listBotSessions(botId))[0];
     if (!cto) return false;
     const existing = await listScheduledWork({ sessionId: cto.sessionId });
     for (const item of existing) {
@@ -81421,8 +82151,8 @@ export function createAgentChatService(args: {
    * A thread left from an earlier stay here would otherwise resume without
    * anything said on the other machine.
    */
-  const startFreshCtoThread = async (): Promise<void> => {
-    const cto = (await listIdentitySessions("cto"))[0];
+  const startFreshCtoThread = async (botId?: string | null): Promise<void> => {
+    const cto = (await listBotSessions(botId))[0];
     if (!cto) return;
     const managed = managedSessions.get(cto.sessionId) ?? ensureManagedSession(cto.sessionId);
     forgetProviderThreadPointer(managed);
@@ -81436,8 +82166,8 @@ export function createAgentChatService(args: {
   };
 
   /** Is the CTO's thread running anything now? A move's restore waits while it is. */
-  const isCtoThreadBusy = async (): Promise<boolean> => {
-    const cto = (await listIdentitySessions("cto"))[0];
+  const isCtoThreadBusy = async (botId?: string | null): Promise<boolean> => {
+    const cto = (await listBotSessions(botId))[0];
     const managed = cto ? managedSessions.get(cto.sessionId) : null;
     return managed ? ctoThreadIsBusy(managed) : false;
   };
@@ -81782,9 +82512,13 @@ export function createAgentChatService(args: {
     // computer "0 9 * * *" would otherwise run at 9am UTC.
     // A chat the CTO started is on the same clock as the CTO.
     const ctoParentId = managedTarget?.session.launchedBySessionId ?? managedTarget?.session.orchestrationParentSessionId ?? null;
-    const ctoOwned = managedTarget?.session.identityKey === "cto"
-      || (ctoParentId != null && managedSessions.get(ctoParentId)?.session.identityKey === "cto");
-    const personTimeZone = ctoOwned ? ctoStateService?.getIdentity().timeZone ?? null : null;
+    const ownerCto = managedTarget?.session.identityKey === "cto"
+      ? managedTarget
+      : ctoParentId != null && managedSessions.get(ctoParentId)?.session.identityKey === "cto"
+        ? managedSessions.get(ctoParentId) ?? null
+        : null;
+    // The owning scout's clock (every scout keeps the person's zone in its own identity).
+    const personTimeZone = ownerCto ? scoutServicesForManaged(ownerCto).state?.getIdentity().timeZone ?? null : null;
     const timeZone = args.timeZone ?? (isKnownTimeZone(personTimeZone) ? personTimeZone : null);
     const timing = resolveScheduledWorkTiming(args, createdAt, timeZone);
     const check = typeof internal.check === "string" ? internal.check.trim() : "";
@@ -83488,13 +84222,18 @@ export function createAgentChatService(args: {
    * next session creation retries rather than silently burning the one shot.
    */
   const seedCtoIntroTurn = async (sessionId: string): Promise<void> => {
-    if (!ctoStateService) return;
+    // A project's CTO opens with an introduction. Any other scout's first
+    // message is the person's (they tell it its job), so it gets none.
+    const managedForIntro = managedSessions.get(sessionId);
+    if (managedForIntro && scoutKey(managedForIntro.session.botId)) return;
+    const introState = scoutServicesForSessionId(sessionId).state;
+    if (!introState) return;
     if (ctoIntroInFlight.has(sessionId)) return;
     ctoIntroInFlight.add(sessionId);
     try {
       // Inside the try: this runs on a `void`-called path, so a KV read throw
       // here would surface as an unhandled rejection in the main process.
-      const onboarding = ctoStateService.getOnboardingState();
+      const onboarding = introState.getOnboardingState();
       if (onboarding.completedSteps.includes(CTO_INTRO_ONBOARDING_STEP)) return;
       // awaitDispatch so a first-run dispatch failure (unauthenticated provider,
       // no model configured) lands in the catch below instead of escaping as an
@@ -83506,7 +84245,7 @@ export function createAgentChatService(args: {
         // session (it has no parent), marked so the rule holds everywhere.
         metadata: { hostContinuation: { reason: "cto_intro" } },
       }, { awaitDispatch: true });
-      ctoStateService.completeOnboardingStep(CTO_INTRO_ONBOARDING_STEP);
+      introState.completeOnboardingStep(CTO_INTRO_ONBOARDING_STEP);
       logger.info("agent_chat.cto_intro_seeded", { sessionId });
     } catch (error) {
       logger.warn("agent_chat.cto_intro_seed_failed", {
@@ -83533,16 +84272,50 @@ export function createAgentChatService(args: {
   };
 
   /**
+   * One scout's never-ending chats, newest activity first: `listIdentitySessions`
+   * narrowed to the chats whose `botId` keys to this scout. No `botId` (or the
+   * project-hosted scout's own id) is the project's CTO, the chat with no
+   * `botId`, exactly as before scouts. The one answer to "which chat is this
+   * scout": the ensure, the attention probe, the account copy and the asks all
+   * read it.
+   */
+  const listBotSessions = async (botId?: string | null): Promise<AgentChatSessionSummary[]> => {
+    const key = scoutKey(botId);
+    return (await listIdentitySessions("cto")).filter((entry) => scoutKey(entry.botId) === key);
+  };
+
+  /**
+   * A deleted scout's chats go for good: the normal chat delete (its row,
+   * transcript and cache), not kept in Recently deleted. Only a scout's own
+   * id (`bot_` / `cto_`) names chats here, never the project's CTO chat with
+   * no `botId`. Answers how many went; idempotent.
+   */
+  const deleteBotChats = async (botId: string): Promise<number> => {
+    if (!isBotId(botId) || !scoutKey(botId)) return 0;
+    let deleted = 0;
+    for (const session of await listBotSessions(botId)) {
+      await deleteSession({ sessionId: session.sessionId }, { remember: false });
+      deleted += 1;
+    }
+    return deleted;
+  };
+
+  /**
    * The person's Undo on one change of a CTO "Learned" row. The row is drawn
    * again with the same `learnId` and that change marked undone, so every
    * client updates it in place.
    */
-  const undoCtoLearned = async (input: CtoUndoLearnedArgs): Promise<CtoUndoLearnedResult> => {
-    if (!ctoMemoryService) return { undone: false, note: "The CTO's memory is not available here." };
-    const outcome = ctoMemoryService.undoLearned({ learnId: String(input?.learnId ?? ""), changeId: String(input?.changeId ?? "") });
+  const undoCtoLearned = async (
+    input: CtoUndoLearnedArgs,
+    /** The scout whose row it is; none means the project's CTO. */
+    scope?: { botId?: string | null } | null,
+  ): Promise<CtoUndoLearnedResult> => {
+    const memory = scoutServicesFor(scope?.botId).memory;
+    if (!memory) return { undone: false, note: "The CTO's memory is not available here." };
+    const outcome = memory.undoLearned({ learnId: String(input?.learnId ?? ""), changeId: String(input?.changeId ?? "") });
     if (!outcome.ok) return { undone: false, note: outcome.error };
     reportCtoLearning(args.analytics, "cto_learned_undo");
-    const sessionId = outcome.payload.sessionId ?? (await listIdentitySessions("cto"))[0]?.sessionId ?? null;
+    const sessionId = outcome.payload.sessionId ?? (await listBotSessions(scope?.botId))[0]?.sessionId ?? null;
     let managed: ManagedChatSession | null = null;
     try {
       managed = sessionId ? ensureManagedSession(sessionId) : null;
@@ -83575,10 +84348,10 @@ export function createAgentChatService(args: {
    * waiters plus an explicit hand-raise on the backing session row (`ade chat
    * ask`), which is a separate signal from `awaitingInput`.
    */
-  const getCtoAttention = async (): Promise<CtoAttentionState> => {
+  const getBotAttention = async (botId?: string | null): Promise<CtoAttentionState> => {
     const idle: CtoAttentionState = { status: "idle", awaitingInput: false, since: null };
     try {
-      const cto = (await listIdentitySessions("cto"))[0];
+      const cto = (await listBotSessions(botId))[0];
       if (!cto) return idle;
       const handRaisedAt = sessionService.get(cto.sessionId)?.attentionRequestedAt ?? null;
       const awaitingInput = Boolean(cto.awaitingInput || cto.pendingInputItemId || handRaisedAt);
@@ -83593,14 +84366,542 @@ export function createAgentChatService(args: {
       // transport forwards `unknown` so clients can retain their last known
       // badge state rather than falsely clearing a pending question.
       logger.warn("agent_chat.cto_attention_probe_failed", {
+        ...(botId ? { botId } : {}),
         error: error instanceof Error ? error.message : String(error),
       });
       return { status: "unknown", awaitingInput: false, since: null };
     }
   };
 
+  /** The project CTO's attention (`getBotAttention` with no scout): every older caller. */
+  const getCtoAttention = (): Promise<CtoAttentionState> => getBotAttention(null);
+
+  // ── DAEX Scouts: asks from chats and scouts, and each scout's status ──
+
+  /** The scout's name as its own identity has it; else its id. */
+  const scoutName = (botId: string | null | undefined): string => {
+    try {
+      const name = scoutServicesFor(botId).state?.getIdentity().name?.trim();
+      if (name) return name;
+    } catch {
+      // An unreadable identity names the scout by its id.
+    }
+    return botId?.trim() || "CTO";
+  };
+
+  /** The relay that takes an answer back to whoever asked (`botAskRelay.ts`); built on first use. */
+  let botAskRelayInstance: BotAskRelay | null = args.botAskRelay ?? null;
+  let botAskRelayResolved = Boolean(args.botAskRelay);
+  let botAskRelayOwned = false;
+  const getBotAskRelay = (): BotAskRelay | null => {
+    if (botAskRelayResolved) return botAskRelayInstance;
+    botAskRelayResolved = true;
+    const adeDir = args.adeDir?.trim();
+    if (!adeDir || serviceDisposed) return null;
+    try {
+      botAskRelayInstance = createBotAskRelay({
+        outboxDir: path.join(adeDir, "cto", "bot-asks"),
+        thisMachineKey: () => args.getLocalMachineKey?.()?.trim() || null,
+        router: () => getExternalParentRouter(),
+        hasLocalChat: (sessionId) => parentChatStillExists(sessionId),
+        deliverWake: (wake) => deliverExternalChildCompletion(wake),
+        botName: (botId) => scoutName(botId),
+        projectRoot,
+        logger,
+      });
+      botAskRelayOwned = true;
+    } catch (error) {
+      logger.warn("agent_chat.bot_ask_relay_unavailable", { error: getErrorMessage(error) });
+      botAskRelayInstance = null;
+    }
+    return botAskRelayInstance;
+  };
+
+  const botAskRefusal = (
+    code: Extract<BotAskResult, { accepted: false }>["code"],
+    message: string,
+  ): Extract<BotAskResult, { accepted: false }> => ({ accepted: false, code, message });
+
+  /** The marker the ask's message carries (`AgentChatSentByMetadata`); `messageSourceNote` tells the scout who asked from it. */
+  const botAskSentBy = (ask: BotAskArgs): AgentChatSentByMetadata => (
+    ask.from.kind === "bot" && ask.from.botId
+      ? {
+          kind: "bot",
+          botId: ask.from.botId,
+          name: ask.from.title?.trim() || ask.from.botId,
+          ...(ask.from.sessionId ? { sessionId: ask.from.sessionId } : {}),
+          requestId: ask.requestId,
+          hops: ask.hops,
+        }
+      : {
+          kind: "chat",
+          sessionId: ask.from.sessionId ?? "",
+          machineKey: ask.from.machineKey,
+          ...(ask.from.title?.trim() ? { title: ask.from.title.trim() } : {}),
+          requestId: ask.requestId,
+          hops: ask.hops,
+        }
+  );
+
+  /** Is the scout's chat free to start the next ask now? */
+  const botAskCanStart = (managed: ManagedChatSession): boolean =>
+    !managed.deleted
+    && !managed.closed
+    && managed.session.status !== "active"
+    && !runtimeMidTurn(managed)
+    && !hasLivePendingInput(managed)
+    && !ctoThreadIsBusy(managed);
+
+  /** How long an ask that started but never saw its turn end may hold the next one. */
+  const BOT_ASK_STALE_IN_FLIGHT_MS = 10 * 60_000;
+  const botAskDrainTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  /**
+   * Start the oldest waiting ask as a turn of its own, when the scout's chat
+   * is idle. Never into a running turn: a scout busy with the person (or with
+   * another ask) finishes first, and every turn end calls this again
+   * (`setSessionIdle`). One ask at a time, so each answer is that turn's.
+   */
+  const drainBotAsks = (managed: ManagedChatSession, attempt = 0): void => {
+    if (serviceDisposed || managed.session.identityKey !== "cto") return;
+    const sessionId = managed.session.id;
+    const existingTimer = botAskDrainTimers.get(sessionId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      botAskDrainTimers.delete(sessionId);
+    }
+    if (managed.botAskInFlight) {
+      // A turn that started for an ask and ended with no `done` (a stop while
+      // it was opening) must not hold every later ask for good.
+      if (botAskCanStart(managed) && Date.now() - managed.botAskInFlight.startedAtMs > BOT_ASK_STALE_IN_FLIGHT_MS) {
+        settleBotAskTurn(managed, null, "failed");
+      } else {
+        return;
+      }
+    }
+    const next = managed.pendingBotAsks?.[0];
+    if (!next) return;
+    if (!botAskCanStart(managed)) {
+      // The idle mark can land a moment before the runtime lets go of the
+      // turn; look again shortly, then leave it to the next turn end.
+      if (attempt < 20 && managed.session.status !== "active") {
+        const timer = setTimeout(() => {
+          botAskDrainTimers.delete(sessionId);
+          drainBotAsks(managed, attempt + 1);
+        }, 500);
+        timer.unref?.();
+        botAskDrainTimers.set(sessionId, timer);
+      }
+      return;
+    }
+    managed.pendingBotAsks = managed.pendingBotAsks!.slice(1);
+    managed.botAskInFlight = { requestId: next.requestId, startedAtMs: Date.now() };
+    persistChatState(managed);
+    scheduleBotStatus(managed);
+    logger.info("agent_chat.bot_ask_started", { sessionId, requestId: next.requestId });
+    void sendMessage({
+      sessionId,
+      text: next.text,
+      displayText: next.displayText,
+      metadata: { sentBy: next.sentBy },
+      // One ask, one message, however often a restart retries it.
+      clientSendId: `botask:${next.requestId}`,
+    }, { awaitDispatch: true }).catch((error: unknown) => {
+      logger.warn("agent_chat.bot_ask_start_failed", { sessionId, requestId: next.requestId, error: getErrorMessage(error) });
+      if (managed.botAskInFlight?.requestId !== next.requestId) return;
+      // Another turn took the chat first (the person, a routine): the ask
+      // waits for that turn's end instead of failing.
+      if (!managed.deleted && (managed.session.status === "active" || runtimeMidTurn(managed))) {
+        managed.botAskInFlight = null;
+        managed.pendingBotAsks = [next, ...(managed.pendingBotAsks ?? [])];
+        persistChatState(managed);
+        return;
+      }
+      settleBotAskTurn(managed, null, "failed");
+    });
+  };
+
+  /**
+   * The scout's turn for an ask ended: its final reply goes back to the
+   * asker through the relay (`onTurnSettled`), then the next ask may start.
+   */
+  const settleBotAskTurn = (
+    managed: ManagedChatSession,
+    finalText: string | null,
+    outcome: BotAskOutcome,
+  ): void => {
+    const inFlight = managed.botAskInFlight;
+    if (!inFlight) return;
+    managed.botAskInFlight = null;
+    try {
+      getBotAskRelay()?.onTurnSettled(managed.session.id, finalText, outcome, inFlight.requestId);
+    } catch (error) {
+      logger.warn("agent_chat.bot_ask_settle_failed", { sessionId: managed.session.id, requestId: inFlight.requestId, error: getErrorMessage(error) });
+    }
+    logger.info("agent_chat.bot_ask_settled", { sessionId: managed.session.id, requestId: inFlight.requestId, outcome });
+  };
+
+  /** The reply text of the turn that just ended: its own assistant text, else the text after its question. */
+  const botTurnFinalText = (managed: ManagedChatSession, turnId: string | null | undefined): string | null => {
+    const entries = managed.recentConversationEntries;
+    const own = turnId
+      ? [...entries].reverse().find((entry) => entry.role === "assistant" && entry.turnId === turnId)?.text
+      : undefined;
+    if (own?.trim()) return own.trim();
+    const lastUser = entries.map((entry) => entry.role).lastIndexOf("user");
+    const after = entries.slice(lastUser + 1).filter((entry) => entry.role === "assistant").map((entry) => entry.text.trim()).filter(Boolean);
+    return after.length ? after[after.length - 1]! : null;
+  };
+
+  /**
+   * A scout's turn reached `done`: count its reply (the list's unread badge
+   * reads `lastReplySeq`), and answer the ask it ran for, if any.
+   */
+  const noteScoutTurnDone = (managed: ManagedChatSession, done: Extract<AgentChatEvent, { type: "done" }>): void => {
+    if (managed.session.identityKey !== "cto") return;
+    const finalText = done.status === "completed" ? botTurnFinalText(managed, done.turnId) : null;
+    if (finalText) {
+      // The sequence the done event is about to take: monotonic for the chat, across restarts.
+      managed.botLastReply = { seq: managed.eventSequence + 1, at: nowIso() };
+    }
+    if (managed.botAskInFlight) {
+      settleBotAskTurn(
+        managed,
+        finalText,
+        done.status === "completed" ? (finalText ? "answered" : "no_reply") : "failed",
+      );
+    }
+    if (finalText || managed.pendingBotAsks?.length) persistChatState(managed);
+    // The done can land after the idle mark: the next ask waits for both.
+    if (managed.pendingBotAsks?.length) setTimeout(() => drainBotAsks(managed), 0);
+  };
+
+  /**
+   * `bots.call({ method: "ask" })` on the scout's home: a chat, another scout
+   * or a terminal asks this scout something. Taken as a queued turn of its
+   * own, sent by `from` (never the person), and its answer goes back through
+   * the relay when that turn ends. Refused: a scout asking itself, an ask
+   * passed on more than `BOT_ASK_MAX_HOPS` times, a deleted or unknown scout,
+   * a scout whose home is another machine, and the scout's daily cap.
+   */
+  const acceptBotAsk = async (input: BotAskArgs): Promise<BotAskResult> => {
+    const botId = typeof input?.botId === "string" ? input.botId.trim() : "";
+    const requestId = typeof input?.requestId === "string" ? input.requestId.trim() : "";
+    const rawText = typeof input?.text === "string" ? input.text.trim() : "";
+    if (!requestId) throw new AdeExpectedError("An ask needs a requestId.", "user");
+    if (!rawText) throw new AdeExpectedError("An ask needs a question.", "user");
+    const from = input?.from && typeof input.from === "object" ? input.from : null;
+    if (!from || (from.kind !== "chat" && from.kind !== "bot" && from.kind !== "cli") || typeof from.machineKey !== "string") {
+      throw new AdeExpectedError("An ask needs who sent it (from.kind and from.machineKey).", "user");
+    }
+    const ask: BotAskArgs = {
+      botId,
+      text: rawText.length > BOT_ASK_MAX_TEXT_CHARS ? rawText.slice(0, BOT_ASK_MAX_TEXT_CHARS) : rawText,
+      requestId,
+      hops: typeof input.hops === "number" && Number.isFinite(input.hops) ? Math.max(0, Math.floor(input.hops)) : 0,
+      from: {
+        kind: from.kind,
+        sessionId: typeof from.sessionId === "string" && from.sessionId.trim() ? from.sessionId.trim() : null,
+        machineKey: from.machineKey.trim(),
+        ...(isBotId(from.botId) ? { botId: from.botId } : {}),
+        ...(typeof from.title === "string" && from.title.trim() ? { title: from.title.trim().slice(0, 200) } : {}),
+      },
+      replyTo: input.replyTo
+        && typeof input.replyTo.sessionId === "string" && input.replyTo.sessionId.trim()
+        && typeof input.replyTo.machineKey === "string"
+        && typeof input.replyTo.wakeToken === "string"
+        ? { machineKey: input.replyTo.machineKey.trim(), sessionId: input.replyTo.sessionId.trim(), wakeToken: input.replyTo.wakeToken }
+        : null,
+    };
+    const noun = BRAND.BOT_NOUN;
+    if (!isBotId(botId)) return botAskRefusal("unknown_bot", `No ${noun} with id ${botId || "(none)"} is on this account.`);
+    if (ask.from.botId === botId) return botAskRefusal("self", `A ${noun} can't ask itself. Answer it in this turn instead.`);
+    if (ask.hops > BOT_ASK_MAX_HOPS) {
+      return botAskRefusal("hops", `This ask was passed on ${ask.hops} times; the limit is ${BOT_ASK_MAX_HOPS}. Answer it yourself or ask the person.`);
+    }
+    if (readBotRegistry) {
+      try {
+        const registry = await readBotRegistry();
+        if (registry?.deleted.some((entry) => entry.id === botId)) {
+          return botAskRefusal("deleted", `That ${noun} was deleted.`);
+        }
+      } catch (error) {
+        // An unreadable account does not refuse: the scouts hosted here still answer.
+        logger.warn("agent_chat.bot_ask_registry_unreadable", { botId, error: getErrorMessage(error) });
+      }
+    }
+    if (scoutKey(botId) && !scoutServicesFor(botId).state) {
+      return botAskRefusal("unknown_bot", `No ${noun} ${botId} lives on this machine.`);
+    }
+    let sessionId = (await listBotSessions(botId))[0]?.sessionId ?? null;
+    if (!sessionId) {
+      const laneId = await resolvePrimaryIdentityLane();
+      sessionId = (await ensureIdentitySession({ identityKey: "cto", botId, laneId, permissionMode: "full-auto" })).id;
+    }
+    try {
+      await assertCtoHomeHere(sessionId);
+    } catch (error) {
+      return botAskRefusal("home_offline", getErrorMessage(error));
+    }
+    const managed = ensureManagedSession(sessionId);
+    const relay = getBotAskRelay();
+    // A resend of an ask already taken answers the same, and queues nothing.
+    const alreadyTaken = managed.botAskInFlight?.requestId === requestId
+      || Boolean(managed.pendingBotAsks?.some((entry) => entry.requestId === requestId));
+    if (alreadyTaken) return { accepted: true, requestId, delivery: "live" };
+    // A route with no queued ask is one a crash cut off between the two saves
+    // below: the resend queues it again rather than answering for nothing.
+    const routeKept = Boolean(relay?.pendingFor(sessionId).some((entry) => entry.requestId === requestId));
+    const unsaved = botAskRefusal("home_offline", `The ${noun} couldn't keep this ask on its computer. Ask again in a moment.`);
+    if (!routeKept) {
+      const refused = relay?.admit(ask) ?? null;
+      if (refused) return refused;
+      // Its answer's way back is saved before the ask is: one that can't be kept
+      // is refused (the asker sends it again; admit does not count it twice),
+      // never accepted with no route to whoever waits.
+      if (relay && !relay.noteAsk(sessionId, ask)) return unsaved;
+    }
+    const pending: PendingBotAsk = {
+      requestId,
+      // Who asked is the note the send puts above it (`messageSourceNote`, from `sentBy`).
+      text: ask.text,
+      displayText: ask.text,
+      sentBy: botAskSentBy(ask),
+      acceptedAt: nowIso(),
+    };
+    const queuedBefore = managed.pendingBotAsks;
+    managed.pendingBotAsks = [...(queuedBefore ?? []), pending];
+    if (!persistChatState(managed)) {
+      managed.pendingBotAsks = queuedBefore;
+      relay?.forgetAsk(sessionId, requestId);
+      return unsaved;
+    }
+    logger.info("agent_chat.bot_ask_accepted", {
+      sessionId,
+      requestId,
+      from: ask.from.kind,
+      hops: ask.hops,
+      waiting: managed.pendingBotAsks.length,
+    });
+    onScoutAskAccepted?.({ from: ask.from.kind });
+    drainBotAsks(managed);
+    return { accepted: true, requestId, delivery: "live" };
+  };
+
+  /* Status for the list: working, needs you, and the newest reply, on change only. */
+  type BotStatusChange = Omit<BotStatus, "v" | "homeDeviceId">;
+  const botStatusListeners = new Set<(botId: BotId, status: BotStatusChange) => void>();
+  const lastBotStatus = new Map<string, { key: string; needsYouSince: string | null }>();
+  const botStatusTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  /**
+   * Hear a scout start or stop working, start or stop needing the person, or
+   * post a reply. Fired on change only (never on a timer), per scout chat.
+   */
+  const onBotStatusChange = (listener: (botId: BotId, status: BotStatusChange) => void): (() => void) => {
+    botStatusListeners.add(listener);
+    watchScoutHandRaises();
+    return () => {
+      botStatusListeners.delete(listener);
+      if (!botStatusListeners.size) {
+        stopWatchingHandRaises?.();
+        stopWatchingHandRaises = null;
+      }
+    };
+  };
+
+  /**
+   * A raised hand (`attentionRequestedAt`: `daex chat ask`, a turn-end
+   * question, a CLI prompt) is written on the session row, often by a caller
+   * that never goes through this service, and sends no chat event. "Needs
+   * you" is the one badge that must never be late, so a row change of a
+   * scout's chat reads its status at once. Only while someone listens; the
+   * read is the same coalesced, change-only one.
+   */
+  let stopWatchingHandRaises: (() => void) | null = null;
+  const watchScoutHandRaises = (): void => {
+    if (stopWatchingHandRaises || typeof sessionService.onChanged !== "function") return;
+    stopWatchingHandRaises = sessionService.onChanged((event) => {
+      if (event.reason !== "meta-updated") return;
+      const managed = managedSessions.get(event.sessionId);
+      if (managed?.session.identityKey === "cto") scheduleBotStatus(managed);
+    });
+  };
+
+  const emitBotStatusIfChanged = (managed: ManagedChatSession): void => {
+    if (!botStatusListeners.size || managed.session.identityKey !== "cto" || managed.deleted) return;
+    const botId = scoutIdOfSession(managed.session);
+    if (!botId) return;
+    const sessionId = managed.session.id;
+    const working = managed.session.status === "active" || runtimeMidTurn(managed) || Boolean(managed.botAskInFlight);
+    const handRaisedAt = sessionService.get(sessionId)?.attentionRequestedAt ?? null;
+    const needsYou = hasLivePendingInput(managed) || Boolean(handRaisedAt);
+    const reply = managed.botLastReply ?? null;
+    const activity = working ? managed.botActivity ?? null : null;
+    const key = `${botId}|${working ? 1 : 0}|${needsYou ? 1 : 0}|${reply?.seq ?? 0}|${activity ?? ""}`;
+    const previous = lastBotStatus.get(sessionId);
+    if (previous?.key === key) return;
+    const needsYouSince = needsYou ? previous?.needsYouSince ?? handRaisedAt ?? nowIso() : null;
+    lastBotStatus.set(sessionId, { key, needsYouSince });
+    const status: BotStatusChange = {
+      sessionId,
+      lastReplySeq: reply?.seq ?? 0,
+      lastReplyAt: reply?.at ?? null,
+      needsYou,
+      needsYouSince,
+      working,
+      activity,
+      updatedAt: nowIso(),
+    };
+    for (const listener of botStatusListeners) {
+      try {
+        listener(botId, status);
+      } catch (error) {
+        logger.warn("agent_chat.bot_status_listener_failed", { botId, error: getErrorMessage(error) });
+      }
+    }
+  };
+
+  /** Coalesce a burst of events into one status read, after the event settled the session's state. */
+  const scheduleBotStatus = (managed: ManagedChatSession): void => {
+    if (!botStatusListeners.size || managed.session.identityKey !== "cto") return;
+    const sessionId = managed.session.id;
+    if (botStatusTimers.has(sessionId)) return;
+    const timer = setTimeout(() => {
+      botStatusTimers.delete(sessionId);
+      if (!serviceDisposed) emitBotStatusIfChanged(managed);
+    }, 0);
+    timer.unref?.();
+    botStatusTimers.set(sessionId, timer);
+  };
+
+  /* ── The scout tools' host side (`CtoScoutToolDeps`) ── */
+
+  /**
+   * The account's scouts as last read (`readBotRegistry`), for the reads that
+   * must answer at once (a scout's project note, an orphan's relink). Read
+   * again on use when older than a minute; never on a timer.
+   */
+  const BOT_REGISTRY_SNAPSHOT_MS = 60_000;
+  let botRegistrySnapshot: BotRegistryParse | null = null;
+  let botRegistrySnapshotAt = 0;
+  let botRegistryInFlight: Promise<BotRegistryParse | null> | null = null;
+  const readBotRegistryFresh = (): Promise<BotRegistryParse | null> => {
+    if (!readBotRegistry) return Promise.resolve(null);
+    botRegistryInFlight ??= readBotRegistry()
+      .then((parse) => {
+        if (parse) {
+          botRegistrySnapshot = parse;
+          botRegistrySnapshotAt = Date.now();
+        }
+        return parse;
+      })
+      .catch((error: unknown) => {
+        logger.warn("agent_chat.bot_registry_read_failed", { error: getErrorMessage(error) });
+        return null;
+      })
+      .finally(() => {
+        botRegistryInFlight = null;
+      });
+    return botRegistryInFlight;
+  };
+  const botRegistryNow = (): BotRegistryParse | null => {
+    if (readBotRegistry && Date.now() - botRegistrySnapshotAt > BOT_REGISTRY_SNAPSHOT_MS) void readBotRegistryFresh();
+    return botRegistrySnapshot;
+  };
+
+  /** A scout's project note: the registry's, else a project-hosted scout's own project. */
+  const scoutProjectNote = (botId: string | null): BotProjectNote => {
+    const row = botId ? botRegistryNow()?.bots.find((bot) => bot.id === botId) : undefined;
+    if (row) return row.project;
+    const set = botId ? botServices?.get(botId as BotId) ?? null : projectCtoBotSet();
+    if (set?.host.kind === "project") return { origin: set.host.origin, name: path.basename(projectRoot) };
+    return null;
+  };
+
+  /**
+   * What the scout tools need from this service, for one scout chat (the
+   * in-process tools, the HTTP lease and the CLI bridge in `adeRpcServer.ts`
+   * all read it). Null for a chat that is no scout's.
+   */
+  const ctoScoutToolDeps = (sessionId: string): CtoScoutToolDeps | null => {
+    const id = sessionId.trim();
+    const session = managedSessions.get(id)?.session ?? readPersistedState(id) ?? null;
+    if (!id || session?.identityKey !== "cto") return null;
+    const selfBotId = (): BotId | null => scoutIdOfSession({ identityKey: "cto", botId: session.botId });
+    const ownSet = (() => {
+      const self = selfBotId();
+      return self ? botServices?.get(self) ?? null : null;
+    })();
+    const projectSet = projectCtoBotSet();
+    // Warm the registry so the first tool call of the turn reads a project note.
+    if (readBotRegistry) botRegistryNow();
+    return {
+      // A machine-hosted scout runs in the bots scope, which serves no project.
+      ...(ownSet?.host.kind === "machine" ? { hasRuntimeProject: false } : {}),
+      runtimeProjectOrigin: () => (projectSet?.host.kind === "project" ? projectSet.host.origin : null),
+      scoutProject: () => scoutProjectNote(selfBotId()),
+      bots: botHost ? buildScoutBotToolDeps(id, selfBotId, botHost) : null,
+    };
+  };
+
+  const buildScoutBotToolDeps = (
+    sessionId: string,
+    selfBotId: () => BotId | null,
+    host: BotHostPort,
+  ): CtoBotToolDeps => ({
+    selfBotId,
+    list: async () => {
+      const parse = await readBotRegistryFresh();
+      if (!parse) throw new Error(`The account's ${BRAND.BOTS_NOUN} could not be read right now. Try again in a moment.`);
+      return parse.bots;
+    },
+    listDeleted: async () => {
+      const parse = await readBotRegistryFresh();
+      if (!parse) throw new Error(`The account's ${BRAND.BOTS_NOUN} could not be read right now. Try again in a moment.`);
+      return parse.deleted;
+    },
+    write: (writes) => host.writeRegistry(writes),
+    ask: async ({ botId, text }) => {
+      const machineKey = args.getLocalMachineKey?.()?.trim() || "";
+      if (!machineKey) {
+        throw new Error(`This machine has no ${BRAND.NAME} machine id yet, so an answer could not find its way back. Sign in, then ask again.`);
+      }
+      const managed = managedSessions.get(sessionId) ?? null;
+      const self = selfBotId();
+      const title = self ? scoutName(self) : sessionService.get(sessionId)?.title?.trim() || undefined;
+      // The brain records who waits for the answer under this token before
+      // the ask leaves (`BotHostPort.ask`); only that record accepts it here.
+      return await host.ask({
+        botId,
+        text,
+        requestId: randomUUID(),
+        hops: managed?.turnAskHops ?? 0,
+        from: {
+          kind: self ? "bot" : "chat",
+          sessionId,
+          machineKey,
+          ...(self ? { botId: self } : {}),
+          ...(title ? { title } : {}),
+        },
+        replyTo: { machineKey, sessionId, wakeToken: randomBytes(24).toString("base64url") },
+      });
+    },
+    // Only a turn the person typed in this chat (`turnPersonTyped`).
+    personAskedThisTurn: () => managedSessions.get(sessionId)?.turnPersonTyped === true,
+    startScout: (botId, firstMessage) => host.startScout(botId, firstMessage),
+    // `updateBot`: the home's models, and a live chat moved to a new brain.
+    call: (req) => host.call(req),
+  });
+
   type EnsureIdentitySessionArgs = {
     identityKey: AgentChatIdentityKey;
+    /**
+     * The scout whose never-ending chat this is. None (an older client, the
+     * project's own CTO page) or the project-hosted scout's id: the project's
+     * CTO, the chat with no `botId`.
+     */
+    botId?: BotId | null;
     laneId: string;
     modelId?: string | null;
     reasoningEffort?: string | null;
@@ -83608,8 +84909,14 @@ export function createAgentChatService(args: {
     reuseExisting?: boolean;
   };
 
-  /** The ensure running per identity key; a concurrent call runs after it. */
-  const identitySessionEnsures = new Map<AgentChatIdentityKey, Promise<unknown>>();
+  /**
+   * The ensure running per identity chat (identity key and scout); a
+   * concurrent call for the same one runs after it. Two scouts never wait on
+   * each other, and never share a chat.
+   */
+  const identitySessionEnsures = new Map<string, Promise<unknown>>();
+  const identityEnsureKey = (ensureArgs: Pick<EnsureIdentitySessionArgs, "identityKey" | "botId">): string =>
+    `${ensureArgs.identityKey}\u0000${ensureArgs.identityKey === "cto" ? scoutKey(ensureArgs.botId) : ""}`;
 
   /**
    * One ensure per identity at a time. The desktop page, a phone (sync
@@ -83620,18 +84927,24 @@ export function createAgentChatService(args: {
    * reuse path with its own model and effort.
    */
   const ensureIdentitySession = async (args: EnsureIdentitySessionArgs): Promise<AgentChatSession> => {
-    const previous = identitySessionEnsures.get(args.identityKey) ?? Promise.resolve();
+    const botId = typeof args.botId === "string" ? args.botId.trim() : "";
+    if (botId && !isBotId(botId)) throw new Error(`Not a scout id: ${botId}`);
+    const ensureKey = identityEnsureKey(args);
+    const previous = identitySessionEnsures.get(ensureKey) ?? Promise.resolve();
     const run = previous.catch(() => {}).then(() => ensureIdentitySessionNow(args));
-    identitySessionEnsures.set(args.identityKey, run);
+    identitySessionEnsures.set(ensureKey, run);
     try {
       const session = await run;
-      if (args.identityKey === "cto" && ctoAccountCopyHooks) {
-        const hooks = ctoAccountCopyHooks;
-        void hooks.applyCarriedRoutines().then(() => hooks.save("session_ready"));
+      if (args.identityKey === "cto") {
+        const hooks = scoutServicesFor(args.botId).accountCopy;
+        if (hooks) void hooks.applyCarriedRoutines().then(() => hooks.save("session_ready"));
+        // An ask accepted while the scout was busy, or before a restart, starts now if it can.
+        const managed = managedSessions.get(session.id);
+        if (managed) drainBotAsks(managed);
       }
       return session;
     } finally {
-      if (identitySessionEnsures.get(args.identityKey) === run) identitySessionEnsures.delete(args.identityKey);
+      if (identitySessionEnsures.get(ensureKey) === run) identitySessionEnsures.delete(ensureKey);
     }
   };
 
@@ -83640,9 +84953,12 @@ export function createAgentChatService(args: {
    * app closed first): a reused CTO thread with no person message gets it now.
    */
   const ctoThreadNeedsIntro = (managed: ManagedChatSession): boolean => {
-    if (!ctoStateService || managed.session.status === "active") return false;
+    // Only a project's CTO opens with an introduction (`seedCtoIntroTurn`).
+    if (scoutKey(managed.session.botId)) return false;
+    const introState = scoutServicesForManaged(managed).state;
+    if (!introState || managed.session.status === "active") return false;
     try {
-      if (ctoStateService.getOnboardingState().completedSteps.includes(CTO_INTRO_ONBOARDING_STEP)) return false;
+      if (introState.getOnboardingState().completedSteps.includes(CTO_INTRO_ONBOARDING_STEP)) return false;
     } catch {
       return false;
     }
@@ -83661,7 +84977,14 @@ export function createAgentChatService(args: {
       requestedLaneId,
       canonicalLaneId,
     );
-    const identitySessions = await listIdentitySessions(args.identityKey);
+    // A scout's chats only: every scout has a thread of its own.
+    const identitySessions = args.identityKey === "cto"
+      ? await listBotSessions(args.botId)
+      : await listIdentitySessions(args.identityKey);
+    const scout = args.identityKey === "cto" ? scoutServicesFor(args.botId) : null;
+    const scoutState = scout?.state ?? null;
+    // Stamped on a new chat for a scout other than the project's CTO.
+    const newChatBotId = scout && scoutKey(args.botId) ? scoutKey(args.botId) : null;
 
     const canonicalExisting = args.reuseExisting === false
       ? null
@@ -83718,7 +85041,7 @@ export function createAgentChatService(args: {
       // narrowed, or that provider wedged its turn) is moved even mid-turn:
       // otherwise a fresh pick on the welcome screen leaves it where it is.
       const ctoOnIneligibleProvider = args.identityKey === "cto"
-        && !providerSupportsLiveRedirect(managed.session.provider);
+        && !ctoMayRunOn(managed.session.provider);
       if (ctoOnIneligibleProvider && managed.session.status === "active") {
         try {
           await interruptProviderTurn({ sessionId: managed.session.id });
@@ -83736,10 +85059,15 @@ export function createAgentChatService(args: {
         adoptCtoFallbackChain(managed);
         syncCtoChainPlaceWithMain(managed);
       }
-      if (args.identityKey === "cto" && ctoStateService && (managed.session.status !== "active" || ctoOnIneligibleProvider)) {
-        const prefs = ctoStateService.getIdentity().modelPreferences;
+      if (args.identityKey === "cto" && scoutState && (managed.session.status !== "active" || ctoOnIneligibleProvider)) {
+        const prefs = scoutState.getIdentity().modelPreferences ?? null;
         const explicitModel = typeof args.modelId === "string" && args.modelId.trim().length ? args.modelId.trim() : null;
-        const desiredModelId = explicitModel ?? prefs?.modelId ?? null;
+        // A scout in the bots scope left on a provider it can't run on, with no
+        // pick it can: onto the default model, as a new chat of it starts.
+        const defaultForStranded = ctoOnIneligibleProvider && managed.session.botId?.trim()
+          ? defaultClaudeDescriptor()?.id ?? null
+          : null;
+        const desiredModelId = explicitModel ?? prefs?.modelId ?? defaultForStranded;
         const desiredReasoning = normalizeReasoningEffort(
           args.reasoningEffort ?? prefs?.reasoningEffort ?? managed.session.reasoningEffort ?? null,
         ) ?? null;
@@ -83800,8 +85128,15 @@ export function createAgentChatService(args: {
       return ensureManagedSession(managed.session.id).session;
     }
 
-    const ctoIdentity = ctoStateService?.getIdentity();
-    const pref = args.identityKey === "cto" ? ctoIdentity?.modelPreferences : null;
+    // A scout this machine does not host gets no chat here: its chat, memory
+    // and turns live on its home only.
+    if (newChatBotId && !scoutState) {
+      throw new AdeExpectedError(`No ${BRAND.BOT_NOUN} ${newChatBotId} lives on this machine.`, "user");
+    }
+    const ctoIdentity = scoutState?.getIdentity();
+    // Where the new chat runs: a scout's chat in the bots scope carries its id.
+    const newChatScope = { botId: newChatBotId };
+    const pref = args.identityKey === "cto" ? ctoIdentity?.modelPreferences ?? null : null;
     const preferredProviderRaw = (pref?.provider ?? "").trim().toLowerCase();
     const providerFromPreference: AgentChatProvider = (() => {
       if (preferredProviderRaw.includes("codex") || preferredProviderRaw.includes("openai")) return "codex";
@@ -83837,8 +85172,8 @@ export function createAgentChatService(args: {
     // CLI-wrapped model (OpenCode) or a Droid one — is a real choice, not a
     // missing preference, so it fails loudly here instead of quietly seating
     // the CTO on a thread it can never steer.
-    if (args.identityKey === "cto" && !providerSupportsLiveRedirect(provider)) {
-      throw new Error(ctoLiveRedirectRefusal("Pick one in CTO settings."));
+    if (args.identityKey === "cto" && !ctoMayRunOn(provider)) {
+      throw new Error(ctoLiveRedirectRefusal("Pick one in CTO settings.", newChatScope));
     }
 
     const preferredModel = typeof pref?.model === "string" && pref.model.trim().length
@@ -83857,7 +85192,8 @@ export function createAgentChatService(args: {
       // Copilot Auto's Fusion profile; creation drops it on any other model.
       ...(pref?.copilotAutoTier && provider === "copilot" ? { copilotAutoTier: pref.copilotAutoTier } : {}),
       ...(args.permissionMode ? { permissionMode: args.permissionMode } : {}),
-      identityKey: args.identityKey
+      identityKey: args.identityKey,
+      ...(newChatBotId ? { botId: newChatBotId } : {}),
     });
 
     const managed = ensureManagedSession(created.id);
@@ -83941,8 +85277,8 @@ export function createAgentChatService(args: {
    * down with a reason that keeps no resume state, forgets every pointer that
    * could resume the old thread (in memory and on disk, both copies of the
    * metadata file), and re-stages what is only said to a thread once, so the
-   * next send opens a new thread carrying the doctrine, the injected notes,
-   * open work and live state, and the last 40 messages. Nothing replays the
+   * next send opens a new thread carrying the doctrine, the CTO's memory
+   * (rules, skills index, notes, open work), and the last 40 messages. Nothing replays the
    * whole transcript.
    *
    * When busy, remember the refresh so turn settlement can try again.
@@ -84123,26 +85459,57 @@ export function createAgentChatService(args: {
     usageLimitMovedTurnIds,
   });
 
-  /** The CTO chat's chain as DAEX carries it over (`ctoFallbackChainAdopt.ts`). */
-  const { adoptCtoFallbackChain, syncCtoChainPlaceWithMain } = createCtoFallbackChainAdopt<ManagedChatSession>({
-    logger,
-    ctoState: ctoStateService ?? null,
-    chains: chatFallbackChains,
-    persistChatState: (managed) => persistChatState(managed),
-    currentDefaultInstanceId,
-  });
+  /**
+   * The CTO chat's chain as DAEX carries it over (`ctoFallbackChainAdopt.ts`),
+   * read from each scout's own identity: one adopter per scout state, made on
+   * first use. A chat whose scout has no state here gets the no-state adopter,
+   * which does nothing, as a runtime with no CTO state did before.
+   */
+  const ctoFallbackAdopters = new Map<ReturnType<typeof createCtoStateService> | null, ReturnType<typeof createCtoFallbackChainAdopt<ManagedChatSession>>>();
+  const ctoFallbackAdopterFor = (managed: ManagedChatSession) => {
+    const state = scoutServicesForManaged(managed).state;
+    let adopter = ctoFallbackAdopters.get(state);
+    if (!adopter) {
+      adopter = createCtoFallbackChainAdopt<ManagedChatSession>({
+        logger,
+        ctoState: state,
+        chains: chatFallbackChains,
+        persistChatState: (target) => persistChatState(target),
+        currentDefaultInstanceId,
+      });
+      ctoFallbackAdopters.set(state, adopter);
+    }
+    return adopter;
+  };
+  const adoptCtoFallbackChain = (managed: ManagedChatSession): boolean =>
+    ctoFallbackAdopterFor(managed).adoptCtoFallbackChain(managed);
+  const syncCtoChainPlaceWithMain = (managed: ManagedChatSession): void =>
+    ctoFallbackAdopterFor(managed).syncCtoChainPlaceWithMain(managed);
 
-  /** The settings "Refresh context" button and `cto_state.refreshContext`. */
-  const refreshCtoContext = async (): Promise<CtoRefreshContextResult> => {
-    const cto = (await listIdentitySessions("cto")).find((entry) => entry.status !== "ended") ?? null;
+  /** The settings "Refresh context" button and `cto_state.refreshContext`; `botId` names the scout. */
+  const refreshCtoContext = async (botId?: string | null): Promise<CtoRefreshContextResult> => {
+    const cto = (await listBotSessions(botId)).find((entry) => entry.status !== "ended") ?? null;
     if (!cto) return { refreshed: false, reason: "There is no CTO thread yet." };
     return refreshCtoProviderThread(ensureManagedSession(cto.sessionId), "manual");
   };
 
-  const { readCtoHistory } = createCtoHistoryReader({
-    listCtoSessions: () => listIdentitySessions("cto"),
-    resolveTranscriptPath: (sessionId) => resolveBestTranscriptPathForSessionIdAsync(sessionId, managedSessions.get(sessionId)),
-  });
+  /** Each scout reads its own history (`readHistory`), one reader per scout. */
+  const ctoHistoryReaders = new Map<string, ReturnType<typeof createCtoHistoryReader>["readCtoHistory"]>();
+  const readCtoHistoryFor = (botId: string | null | undefined): ReturnType<typeof createCtoHistoryReader>["readCtoHistory"] => {
+    const key = scoutKey(botId);
+    let reader = ctoHistoryReaders.get(key);
+    if (!reader) {
+      reader = createCtoHistoryReader({
+        listCtoSessions: () => listBotSessions(key || null),
+        resolveTranscriptPath: (sessionId) => resolveBestTranscriptPathForSessionIdAsync(sessionId, managedSessions.get(sessionId)),
+      }).readCtoHistory;
+      ctoHistoryReaders.set(key, reader);
+    }
+    return reader;
+  };
+  /** The project CTO's history reader, for callers that name no scout. */
+  const readCtoHistory: ReturnType<typeof createCtoHistoryReader>["readCtoHistory"] = (historyArgs) =>
+    readCtoHistoryFor(null)(historyArgs);
 
   /* ── Scheduled work: one row at a time ── */
 
@@ -87275,8 +88642,16 @@ export function createAgentChatService(args: {
     restartRecoverySweepStopped = true;
     if (restartRecoverySweepTimer) clearTimeout(restartRecoverySweepTimer);
     chatWaits?.dispose();
-    ctoStallJudge?.dispose();
-    ctoChatFollows?.dispose();
+    disposeCtoKits?.();
+    stopWatchingHandRaises?.();
+    stopWatchingHandRaises = null;
+    // The relay this service built (a host's own relay is the host's to dispose).
+    if (botAskRelayOwned) botAskRelayInstance?.dispose();
+    for (const timer of botAskDrainTimers.values()) clearTimeout(timer);
+    botAskDrainTimers.clear();
+    for (const timer of botStatusTimers.values()) clearTimeout(timer);
+    botStatusTimers.clear();
+    botStatusListeners.clear();
     chatWebhooks?.dispose();
     if (heldCodexTerminalTimer) clearInterval(heldCodexTerminalTimer);
     staleRunSweep.dispose();
@@ -88585,9 +89960,9 @@ export function createAgentChatService(args: {
     if (
       requestedModel
       && managed.session.identityKey === "cto"
-      && !providerSupportsLiveRedirect(requestedModel.nextProvider)
+      && !ctoMayRunOn(requestedModel.nextProvider)
     ) {
-      throw new Error(ctoLiveRedirectRefusal("Pick one of those."));
+      throw new Error(ctoLiveRedirectRefusal("Pick one of those.", managed.session));
     }
     // A chat that reports to its parent never runs an ADE Free Model
     // (`chatReportsToParent`): judged on the model and the kind this update
@@ -89004,9 +90379,9 @@ export function createAgentChatService(args: {
         && policy.expectedChain !== undefined
         && managed.session.identityKey === "cto"
         && managed.session.provider === "copilot"
-        && ctoStateService
+        && scoutServicesForManaged(managed).state
       ) {
-        const main = ctoStateService.getIdentity().modelPreferences;
+        const main = scoutServicesForManaged(managed).state!.getIdentity().modelPreferences;
         const returnsToMain = Boolean(descriptor && main?.modelId === descriptor.id);
         if (copilotContextTier === undefined) {
           managed.session.copilotContextTier = copilotContextTierFor(descriptor, returnsToMain ? main?.copilotContextTier : "default");
@@ -93368,15 +94743,13 @@ export function createAgentChatService(args: {
       // Armed before the provider starts, so a turn that never begins counts as idle too.
       armSessionTurnIdleTimer(sessionId, collector);
 
-      // The headless path is a real CTO turn, not a side channel, and without
-      // this refresh it answered off whatever the live-state block held when the last
-      // interactive send ran — lanes, PR state, dirty flags and scheduled work
-      // as they were minutes or hours ago. That is worse than no block, because
-      // the doctrine tells the CTO not to re-derive them. It is the same call
-      // the interactive send makes, so the static half is still staged once per
-      // provider thread and only the volatile half is rebuilt; and it is
+      // The headless path is a real CTO turn, not a side channel: without
+      // this it would skip the turn-start work (linked open work, the other
+      // machines' read) and carry whatever prefix the last interactive send
+      // left behind. It is the same call the interactive send makes, so every
+      // once-per-thread section is still staged by its own flag; and it is
       // idempotent, because it REPLACES the pending context rather than
-      // appending to it and the static block stays armed until a send actually
+      // appending to it and each section stays armed until a send actually
       // consumes it.
       //
       // It runs HERE, on the way into the dispatch, rather than before
@@ -93386,7 +94759,7 @@ export function createAgentChatService(args: {
       // is consumed downstream inside `executePreparedSendMessage`, so this is
       // early enough. Failures are already swallowed inside the refresh — a
       // slow PR round-trip must not be able to fail the turn.
-      void refreshCtoLiveStateForTurn(sessionId)
+      void prepareCtoTurnContext(sessionId)
         .then(() => {
           // A limit can run out during the refresh; that turn is already over.
           if (sessionTurnCollectors.get(sessionId) !== collector) return;
@@ -94254,8 +95627,9 @@ export function createAgentChatService(args: {
       // An old CTO home keeps its routines armed but quiet: the CTO runs on
       // its new home, which took them from the account copy. A new home holds
       // them until the old home's copy has landed.
-      const ctoHold = ctoAccountCopyHooks && sessionIdentityKeyNow(schedule.sessionId) === "cto"
-        ? ctoAccountCopyHooks.routineHoldReason()
+      const ctoHold = sessionIdentityKeyNow(schedule.sessionId) === "cto"
+        ? scoutServicesForSessionId(schedule.sessionId).accountCopy?.routineHoldReason()
+          ?? (scoutChatNotHostedHere(schedule.sessionId) ? SCOUT_NOT_HOSTED_HERE : null)
         : null;
       if (ctoHold) return { reason: ctoHold };
       const row = sessionService.get(schedule.sessionId);
@@ -94975,6 +96349,7 @@ ${schedule.prompt}`
     logger,
     onMentionsExpanded: onChatMentionsExpanded ?? null,
     listAccountMachines: accountMachineMentions?.listAccountMachines ?? null,
+    listBots: readBotRegistry,
     getAccountActivity: accountMachineMentions?.getAccountActivity ?? null,
     getLocalMachineKey: accountMachineMentions?.getLocalMachineKey ?? null,
     listMcpServers: () => {
@@ -95611,6 +96986,12 @@ ${schedule.prompt}`
     markCrossMachineHandoff,
     // ADE Cloud fork-continue restore (marked block above).
     restoreSavedCloudChat,
+    /**
+     * A chat's whole transcript from its file, oldest first (a plain chat made
+     * a scout carries it into the scout's chat, `bots.adoptChat`).
+     */
+    readFullTranscriptEnvelopes: (sessionId: string): AgentChatEventEnvelope[] =>
+      readFullTranscriptEnvelopesForSessionId(sessionId.trim()),
     restoreSavedCloudCli,
     getCrossMachineHandoffOptions: (options: AgentChatCrossMachineHandoffSessionArgs) =>
       requireCrossMachineHandoff().getOptions(options.sourceSessionId),
@@ -96058,6 +97439,12 @@ ${schedule.prompt}`
     endCtoTurnQuietly,
     reactToCtoMessage,
     getCtoAttention,
+    getBotAttention,
+    listBotSessions,
+    deleteBotChats,
+    ctoScoutToolDeps,
+    acceptBotAsk,
+    onBotStatusChange,
     getCtoNeeds,
     setCtoNeed,
     undoCtoLearned,
@@ -96067,6 +97454,7 @@ ${schedule.prompt}`
     readCtoAccountCopySources,
     replaceCtoRoutines,
     sessionIdentityKeyNow,
+    sessionScoutOwnerNow,
     approveToolUse: async (approveArgs: Parameters<typeof approveToolUse>[0]) => {
       const cli = agentCliActions.target(approveArgs?.sessionId, "answer");
       if (cli && await cliCardInputs.respond(approveArgs)) return;

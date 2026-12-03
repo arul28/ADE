@@ -78,6 +78,7 @@ Personal (no-project) chats stay on their machine. Proof (screenshots, recording
 | Agent chat | A structured chat with any of the 13 providers that calls DAEX tools, streams events and attaches to a lane. | [chat](./features/chat/README.md) |
 | Personal chat | An agent chat with `surface: "personal"`: owned by the machine, with no project, lane, Git or PR. | [personal-chats](./features/personal-chats/README.md) |
 | CTO | The persistent project-level agent with durable memory. | [cto](./features/cto/README.md) |
+| Scout | A helper the person keeps on the account: a name, an animal face, one home computer (theirs or DAEX Cloud), an optional project and one long chat with its own memory. Each project's CTO is one. | [bots](./features/bots/README.md) |
 | Passwords | Logins, authenticator codes, passkeys and secrets that agents use but never see: sealed per item, synced to every machine of the account, filled by DAEX into the page, given to commands by `daex secrets exec`. | [passwords](./features/passwords/README.md) |
 | Proof | A normalized artifact that proves UI or workflow execution: screenshot, recording, trace or log. | [computer-use/artifact-broker.md](./features/computer-use/artifact-broker.md) |
 
@@ -108,6 +109,7 @@ Personal (no-project) chats stay on their machine. Proof (screenshots, recording
 
 - [**Automations**](./features/automations/README.md) — Rule triggers (time, action, webhook) that start agent sessions or built-in actions, with verification and human review.
 - [**CTO**](./features/cto/README.md) — The persistent project-level operator: one session that never rotates, a disposable provider thread, notes, open work, a fallback chain like any chat, a shapeable character, and a light Linear surface.
+- [**Scouts**](./features/bots/README.md) — Helpers the person keeps (the CTO generalized): many per account, each homed on one computer or DAEX Cloud, asked by chats and by each other, on desktop, the web, the iPhone and `daex scouts`.
 - [**Capture gesture**](./features/capture-gesture/README.md) — Both ⌘ keys (macOS) or both Ctrl keys (Windows) capture the window in front and stage it on the CTO composer. Desktop only.
 - [**Quick prompt**](./features/quick-prompt/README.md) — A key for the whole computer, off by default, opens the Work new-chat box over any app, with every option it has there; the chat starts and opens in DAEX on request. macOS and Windows.
 

@@ -25,6 +25,8 @@ import type { OpenProjectBinding, PrSummary } from "../../../shared/types";
 import type { ChatMentionSuggestion } from "../../../shared/types/chatMentions";
 import { listPrsCoalesced } from "../../lib/prReadCache";
 import { fetchAccountMachines } from "../../lib/account";
+import { botsSnapshot } from "../../state/botsStore";
+import type { BotId } from "../../../shared/types/bots";
 
 const rememberedLabels = new Map<string, string>();
 const MAX_REMEMBERED = 500;
@@ -32,7 +34,7 @@ const MAX_REMEMBERED = 500;
 /** Keep PR and machine labels from @-menu results for later transcript chips. */
 export function rememberMentionSuggestionLabels(suggestions: readonly ChatMentionSuggestion[]): void {
   for (const suggestion of suggestions) {
-    if (suggestion.kind !== "pr" && suggestion.kind !== "machine" && suggestion.kind !== "mcp" && suggestion.kind !== "person") continue;
+    if (suggestion.kind !== "pr" && suggestion.kind !== "machine" && suggestion.kind !== "mcp" && suggestion.kind !== "person" && suggestion.kind !== "bot") continue;
     const token = formatChatMentionToken(suggestion.kind, suggestion.id);
     rememberedLabels.delete(token);
     rememberedLabels.set(token, suggestion.title);
@@ -143,9 +145,15 @@ export function useMentionChipResolution(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mention?.kind, mention?.id, remembered, pinKey, scope.rootPath, scope.machineRests]);
 
+  // A scout chip reads its name from the scouts store (account data, already
+  // in the window for the tab badge), else the name the @-menu showed.
+  const botName = source.origin === "mention" && source.mentionKind === "bot"
+    ? botsSnapshot().byId.get(source.id as BotId)?.name ?? rememberedLabels.get(chip.token) ?? null
+    : null;
+
   const isMention = mention !== null;
   return useMemo(
-    () => (isMention ? { label: resolved.label ?? remembered, prTarget: resolved.prTarget } : NONE),
-    [isMention, resolved, remembered],
+    () => (botName ? { label: botName, prTarget: null } : isMention ? { label: resolved.label ?? remembered, prTarget: resolved.prTarget } : NONE),
+    [botName, isMention, resolved, remembered],
   );
 }

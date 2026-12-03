@@ -424,18 +424,19 @@ export function fallbackChainUnsupportedReason(session: {
 
 /**
  * The only providers this chat's steps may run on, or null for any. The CTO
- * runs only on a provider whose chat takes a message mid-turn
+ * and every scout run only on a provider whose chat takes a message mid-turn
  * (`CTO_LIVE_REDIRECT_PROVIDERS`); the switch itself refuses the others.
  */
-export function fallbackAllowedStepProviders(session: { identityKey?: string | null }): AgentChatProvider[] | null {
+export function fallbackAllowedStepProviders(session: { identityKey?: string | null; botId?: string | null }): AgentChatProvider[] | null {
   return session.identityKey === "cto" ? [...CTO_LIVE_REDIRECT_PROVIDERS] : null;
 }
 
 /** Why `provider` cannot be one of this chat's steps (`fallbackAllowedStepProviders`), or null when it can. */
-export function fallbackStepProviderRefusal(session: { identityKey?: string | null }, provider: string): string | null {
+export function fallbackStepProviderRefusal(session: { identityKey?: string | null; botId?: string | null }, provider: string): string | null {
   const allowed: readonly string[] | null = fallbackAllowedStepProviders(session);
   if (!allowed || allowed.includes(provider.trim().toLowerCase())) return null;
-  return `the CTO runs only on ${fallbackProviderListText(allowed)}, so ${usageLimitResumeProviderLabel(provider)} cannot be one of its backups`;
+  const who = session.botId?.trim() ? `this ${BRAND.BOT_NOUN}` : "the CTO";
+  return `${who} runs only on ${fallbackProviderListText(allowed)}, so ${usageLimitResumeProviderLabel(provider)} cannot be one of its backups`;
 }
 
 /** "Claude, Codex, Cursor, OpenCode or Copilot". */

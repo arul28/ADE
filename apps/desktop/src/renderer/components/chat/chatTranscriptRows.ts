@@ -499,6 +499,11 @@ export type SpawnWakeDividerRenderEvent = {
   summary: string | null;
   /** Set when the child ran on another machine than this chat. */
   childMachineName?: string;
+  /**
+   * A DAEX scout's answer to this chat's ask (`metadata.botReply`): the row
+   * draws that scout's face instead of the subagent mark.
+   */
+  bot?: { botId: string; look: { animal: string; color: string } | null };
   turnId?: string;
 };
 
@@ -3496,6 +3501,9 @@ export function appendCollapsedChatTranscriptEvent(
             status,
             summary: completion.summary?.trim() || null,
             ...(completion.childMachineName?.trim() ? { childMachineName: completion.childMachineName.trim() } : {}),
+            ...(typeof event.metadata?.botReply?.botId === "string"
+              ? { bot: { botId: event.metadata.botReply.botId, look: event.metadata.botReply.look ?? null } }
+              : {}),
             ...(event.turnId ? { turnId: event.turnId } : {}),
           },
         });

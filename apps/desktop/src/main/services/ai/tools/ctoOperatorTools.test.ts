@@ -144,6 +144,35 @@ describe("createCtoOperatorTools", () => {
     expect(toolKeys).toContain("listAutomationRuns");
   });
 
+  // A scout is changed only from a turn the person typed: a routine, a wake,
+  // a webhook or another scout's ask must not rename or re-brain one.
+  it.each([
+    { personTyped: false, writes: 0 },
+    { personTyped: true, writes: 1 },
+  ])("updateBot writes the registry only in a turn the person typed ($personTyped)", async ({ personTyped, writes }) => {
+    const scout = {
+      v: 1, id: "bot_aaaaaaaaaaaaaaaaaaaaaaaaaa", kind: "bot", name: "Research",
+      look: { animal: "fox", color: "sky" }, createdAt: "2026-12-01T00:00:00.000Z", createdBy: { kind: "person" },
+      project: null, home: null, brain: null, muted: false, status: null, readSeq: 0,
+    };
+    const write = vi.fn().mockResolvedValue(undefined);
+    const tools = createCtoOperatorTools(buildDeps({
+      bots: {
+        selfBotId: () => "bot_bbbbbbbbbbbbbbbbbbbbbbbbbb",
+        list: vi.fn().mockResolvedValue([scout]),
+        write,
+        ask: vi.fn(),
+        personAskedThisTurn: () => personTyped,
+      } as any,
+    }));
+
+    const result = await (tools.updateBot as any).execute({ changes: [{ botId: scout.id, name: "Market Watch" }] });
+
+    expect(result.success).toBe(personTyped);
+    expect(write).toHaveBeenCalledTimes(writes);
+    if (writes) expect(write.mock.calls[0]![0]).toEqual([expect.objectContaining({ part: "bot", botId: scout.id, value: expect.objectContaining({ name: "Market Watch" }) })]);
+  });
+
   it("refuses to pop a stash, named lane or not", async () => {
     const gitService = {
       listStashes: vi.fn().mockResolvedValue([

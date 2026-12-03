@@ -433,6 +433,13 @@ const ANALYTICS_ONLY_ACTIONS = new Set([
   // A CTO open-work item closed itself when its linked chat or PR finished
   // (`cto_work_auto_closed`, `completed`, automatic). Never the item or link.
   "cto_work_auto_closed",
+  // Scouts (the CTO's kind, many per account): a brain hosts one on this
+  // computer (`scout_hosted`, `started`, automatic, once a day) and a scout's
+  // home accepts an ask (`scout_ask`, `completed`; `mode` automatic from an
+  // agent, manual from a terminal; once an hour per mode). Never the scout,
+  // its name, project or model, the question, the asker, or the machine.
+  "scout_hosted",
+  "scout_ask",
   // What became of a handoff's transcript replay. Cross-provider handoffs carry
   // the conversation as text, and the only product question is whether it
   // arrives: whole, in part, not at all, or only after ADE re-sent the message

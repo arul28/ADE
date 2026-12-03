@@ -8,6 +8,7 @@ import {
   listSessionsCached,
 } from "../lib/sessionListCache";
 import { summarizeTerminalAttention } from "../lib/terminalAttention";
+import { chimeForBackgroundChatEvent } from "../lib/turnChime";
 import {
   activityStore,
   selectDockBadgeScope,
@@ -179,6 +180,8 @@ export function useAppWideSessionAttention(): void {
       scheduleRefresh();
     }, hostPin);
     const unsubscribeChat = window.ade.agentChat.onEvent((event) => {
+      // The tab copy's chats the person is not looking at chime from here.
+      chimeForBackgroundChatEvent(event);
       if (!shouldRefreshSessionListForChatEvent(event)) return;
       invalidateSessionListCache({ projectRoot: useAppStore.getState().project?.rootPath ?? null });
       scheduleRefresh(0);

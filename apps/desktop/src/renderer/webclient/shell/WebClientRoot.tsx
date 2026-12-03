@@ -195,6 +195,8 @@ const APP_ROUTE_ROOTS = [
   "/chats",
   // Lanes other accounts share with me: works with no machine of my own.
   "/shared",
+  // DAEX Scouts: account data, listed with no computer of my own.
+  "/bots",
 ];
 
 function isAppRoute(pathname: string): boolean {
@@ -859,7 +861,10 @@ export function WebClientRoot({
         // So is Settings › ADE Cloud (a kept lane's page, reloaded).
         const cloudSettingsVisit = !restoredTarget && path === "/settings"
           && new URLSearchParams(window.location.search).get("tab") === "ade-cloud";
-        const machineFreeTarget = restoredTarget?.kind === "lane-share" || (!restoredTarget && path === "/shared") || cloudSettingsVisit;
+        // So are Scouts: the list and a resting cloud scout read from the account.
+        const scoutsVisit = !restoredTarget && (path === "/bots" || path.startsWith("/bots/"));
+        const machineFreeTarget = restoredTarget?.kind === "lane-share" || restoredTarget?.kind === "bot"
+          || (!restoredTarget && path === "/shared") || cloudSettingsVisit || scoutsVisit;
         initialPath = restored || machineFreeTarget
           ? restoredTarget
             ? targetToWebPath(restoredTarget)

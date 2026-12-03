@@ -43,6 +43,25 @@ export function resolvePersonalChatsStateRoot(layout: Pick<MachineAdeLayout, "ad
 }
 
 /**
+ * DAEX Scouts' own runtime (the bots scope, `services/bots/botScope.ts`): its
+ * database and transcripts. Scouts' memory lives under it too
+ * (`botMemoryRoot(<this>, botId)`). Plain folders, no links (Windows parity).
+ */
+export function resolveBotsStateRoot(layout: Pick<MachineAdeLayout, "adeDir">): string {
+  return path.join(layout.adeDir, "bots", "state");
+}
+
+/** The folder every scout's working folder is in (`resolveBotWorkspace`). */
+export function resolveBotsWorkspacesRoot(layout: Pick<MachineAdeLayout, "adeDir">): string {
+  return path.join(layout.adeDir, "bots", "workspaces");
+}
+
+/** One scout's working folder: where its provider and its routine checks run. The id is checked by the caller (`isBotId`). */
+export function resolveBotWorkspace(layout: Pick<MachineAdeLayout, "adeDir">, botId: string): string {
+  return path.join(resolveBotsWorkspacesRoot(layout), botId);
+}
+
+/**
  * The machine's DAEX home: `ADE_HOME` when set, else `~/.daex`, or `~/.ade`
  * until it moves (`adeDirNames.ts`).
  */

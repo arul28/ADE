@@ -53,6 +53,7 @@ export const WEB_CLIENT_TAB_PATHS = new Set([
   "/files",
   "/prs",
   "/chats",
+  "/bots",
   "/cto",
   "/history",
   "/settings",

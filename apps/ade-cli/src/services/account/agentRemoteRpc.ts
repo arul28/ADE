@@ -46,6 +46,9 @@ export const AGENT_REMOTE_MACHINE_METHODS: ReadonlySet<string> = new Set([
   "projects.list",
   "chats.locate",
   "personalChats.call",
+  // DAEX Scouts: an ask to a scout hosted here, and its reads. The scouts
+  // host refuses everything else from another machine (`botsCallRefusal`).
+  "bots.call",
   "machines.deliverWake",
   "machines.cloneForAgent",
   // Day x provider x model aggregates only, for the account-wide usage merge

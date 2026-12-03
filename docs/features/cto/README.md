@@ -1,11 +1,19 @@
 # CTO
 
+Every project's CTO is also one of the person's [DAEX Scouts](../bots/README.md):
+its scout id is `ctoBotIdFor(project scope)`, its name and look come from the
+account's scout rows, and it shows in the Scouts tab with every other scout.
+The engine below (one session, memory, routines, settings) is the same for
+every scout; a scout that is not a project's CTO runs it in the brain's bots
+scope instead of a project runtime.
+
 The CTO is DAEX's persistent project operator: one chat session per project that
 never rotates, a short memory it keeps itself, and a face you can change. The
 session is the conversation of record. The model runs on a provider thread that
 DAEX throws away and rebuilds when it gets full, compacts, overflows or hits a
-model limit, carrying the notes, open work, live project state, the story so far
-and the newest messages. The page is built for one daily chat (a floating name
+model limit, carrying its memory (rules, skills index, notes, open work), the
+story so far and the newest messages. Project status is never sent; the CTO
+looks it up with `getProjectStatus`. The page is built for one daily chat (a floating name
 pill, a profile panel, quiet chips instead of tool rows) with a settings page of
 five sections: Look, Brain, Memory, Routines, Instructions.
 
@@ -13,7 +21,7 @@ five sections: Look, Brain, Memory, Routines, Instructions.
 
 | Path | Role |
 |---|---|
-| `apps/desktop/src/main/services/cto/ctoStateService.ts` | Identity ([storage](#where-the-identity-is-stored)), the prompt layers (`IMMUTABLE_CTO_DOCTRINE`, `CTO_MEMORY_SYSTEM_GUIDANCE`, …), `previewSystemPrompt()`, the volatile block `buildReconstructionContext()`, and the live state block (`captureLiveState()`, `renderCtoLiveStateBlock()`). |
+| `apps/desktop/src/main/services/cto/ctoStateService.ts` | Identity ([storage](#where-the-identity-is-stored)), the prompt layers (`IMMUTABLE_CTO_DOCTRINE`, `CTO_MEMORY_SYSTEM_GUIDANCE`, …), `previewSystemPrompt()`, the memory sections `buildMemoryContextSections()`, the turn-start hook `noteTurnStarting()`, and the project status (`readProjectStatus()`, `captureLiveState()`, `renderCtoLiveStateBlock()`). |
 | `.../cto/ctoMemoryService.ts`, `ctoNoteText.ts`, `ctoOpenWork.ts` | Notes files, the discovery queue, the injected memory sections; note parsing and near-duplicate check; open work and its auto-closing links (`reconcileLinkedWork`). |
 | `.../cto/ctoLearningService.ts`, `apps/desktop/src/main/services/chat/ctoLearningLoop.ts` | Rules, skills, per-turn baselines, the Learned journal, Undo; the post-correction review. |
 | `.../cto/ctoMemoryArchive.ts`, `ctoMemoryArchiveOps.ts` | [The archive](#the-archive) (`.ade/cto/archive.db`, FTS5) and its import, search and recall. |
@@ -22,7 +30,7 @@ five sections: Look, Brain, Memory, Routines, Instructions.
 | `.../cto/ctoStallJudge.ts`, `ctoStallJudgeHost.ts`, `ctoChildReports.ts`, `ctoRemoteChildren.ts` | [Stuck children](#stuck-children-and-waiting-on-you), "Waiting on you", and the record of chats the CTO started on other machines. |
 | `.../cto/ctoOrphanReports.ts` | [Reports from a chat the CTO did not start](#reports-from-a-chat-the-cto-did-not-start). |
 | `.../cto/ctoChatFollows.ts`, `apps/desktop/src/main/services/ai/tools/ctoFollowTools.ts` | [Following chats it did not start](#following-chats-it-did-not-start) (`followChat`). |
-| `.../cto/ctoPromptContent.ts`, `ctoLivePullRequests.ts` | The capability manifest and opening turn; open PRs for the live state. |
+| `.../cto/ctoPromptContent.ts`, `ctoLivePullRequests.ts` | The capability manifest and opening turn; open PRs for the project status. |
 | `.../cto/linear*.ts`, `issueTracker.ts` | Linear plumbing the CTO tools call ([Linear integration](../linear-integration/README.md)). |
 | `apps/desktop/src/main/services/chat/agentChatService.ts` | The session (`ensureIdentitySession`), `refreshCtoProviderThread()`, `onCtoTurnSettled()`, quick replies, quiet ends, `getCtoAttention()`, `readCtoHistory()`. |
 | `.../chat/ctoThreadSettle.ts` | Refresh triggers (`CTO_REFRESH_OCCUPANCY_PCT` = 55), the overflow resend and the account choice. Backups are the fallback chain. |
@@ -43,12 +51,19 @@ five sections: Look, Brain, Memory, Routines, Instructions.
   `persistedPointerState` knows, writes both metadata copies, and sets
   `claudeFreshThreadPending`. Codex refuses a fresh thread while a `threadId`
   exists, so clear first.
-- **No full replay** for the CTO; a refresh carries notes, open work, live state,
-  the story and the newest messages.
-- **The live state block stays last** in the volatile half, which is truncated by
-  keeping its tail.
-- **Stage the ~21 KB static block once per provider thread.** Re-sending it every
-  turn once grew a CTO thread from 46k to 237k input tokens.
+- **No full replay** for the CTO; a refresh carries its memory, the story and the
+  newest messages.
+- **Nothing large rides every send.** The ~21 KB static block and each part of
+  the memory are staged once per provider thread and again only when their own
+  content key moves. Re-sending the static block every turn once grew a CTO
+  thread from 46k to 237k input tokens; re-sending memory and a live status
+  block added 10-13 KB to every message and taught the CTO to answer status
+  from a stale copy.
+- **A section counts as sent only when a send delivered it whole.** Codex cuts
+  the prefix to its input cap by keeping the tail; a section that starts before
+  the cut stays armed. A refused or unanswered send re-arms the sections it
+  had counted (`restoreConsumedTurnContext`), because the CTO's send path
+  rebuilds the prefix from those flags.
 - **Occupancy 55% is deliberate**: small threads are fast and cheap. Change it
   with measurements.
 - **Notes caps are the point.** Past the project cap the coldest notes move to the
@@ -65,10 +80,13 @@ five sections: Look, Brain, Memory, Routines, Instructions.
 - **The mid-task wrapper is for the person only** (`sentByUser`), never inferred
   from metadata.
 - **Avatar and personality live in `.ade/cto/preferences.json`** because older
-  builds rewrite `identity.yaml` from known keys and dropped them. Put any new
-  field an older build would strip there too. `writePreferences` keeps keys a
-  call does not name, so an identity change never drops a chain still waiting
-  for the CTO chat.
+  builds rewrite `identity.yaml` from known keys and dropped them. Do not put
+  a new field there: `preferences.json` is rewritten from the keys a build
+  knows too, so an older build strips it the same way. A new field about a
+  scout (look, brain, project, home, mute) goes in its account rows
+  (`bots.<part>.<id>`, [DAEX Scouts](../bots/README.md#where-a-scout-is-stored)).
+  `writePreferences` keeps the known keys a call does not name, so an identity
+  change never drops a chain still waiting for the CTO chat.
 - **The avatar must stay compositor-cheap**: transform and opacity only, step
   timing for idle loops, paused off screen, still at ≤ 24 px, respects reduced
   motion.
@@ -98,8 +116,8 @@ person message exists.
    (persisted).
 2. Tears the runtime down and forgets every provider pointer (Claude, Codex,
    Cursor, Droid, Copilot, ACP, Pi, Muse ids), writing both metadata copies.
-3. Re-stages the static prompt and conversation tail and rebuilds the volatile
-   half.
+3. Re-stages the static prompt, every memory section, the model line and the
+   conversation tail.
 4. Emits a quiet `system_notice` `cto_context_refreshed` (drawn as nothing on the
    CTO page and iOS, a hairline divider elsewhere).
 
@@ -148,23 +166,48 @@ kept on `ctoPendingSettledAction` and retried.
 
 ### What the CTO is given each turn
 
-**Static, once per provider thread** (~21 KB, the same as the Instructions
-preview): doctrine with the chosen voice, continuity model, memory guidance, the
-DAEX knowledge document and the capability manifest (generated from
-`createCtoOperatorTools()`). Re-armed by `restageSectionsForNewProviderThread()`
-or a content-key change.
+**Once per provider thread, and again only when its content changes.** Each is
+its own staged section (`ctoStaticContext`, `ctoTurnSections` in
+`agentChatService.ts`) with a content key, so a changed rule re-sends the
+rules and not the notes:
 
-**Volatile, every turn** (`buildReconstructionContext()`), in order: CTO context,
-Rules, Skills index, Undone by the person, project notes, notes about the person,
-Open work, unseen reactions, then the **live project state last**.
+- the static block (~21 KB, the same as the Instructions preview): doctrine with
+  the chosen voice, continuity model, memory guidance, the DAEX knowledge
+  document and the capability manifest (generated from
+  `createCtoOperatorTools()`);
+- each part of the memory (`buildMemoryContextSections()`), in order: CTO
+  context (name, persona, preferred model), Rules, Skills index, Undone by the
+  person (`(none)` when empty, so an emptied list is said too), project notes,
+  notes about the person, Open work;
+- the running model and account line.
 
-The live state waits at most 350 ms (`CTO_LIVE_STATE_SEND_WAIT_MS`); a slower
-capture lands in the cache and the send carries the previous snapshot ("as of
-40 s ago"). It covers who waits on the person, machines, lanes, active chats,
-working chats on other online machines (`peekRemoteWork`, at most once a minute,
-never waking a machine, off with the cross-machine switch), every open PR on the
-repository (`ctoLivePullRequests.ts`, labelled by where it lives), scheduled work,
-automation runs and failed sources. Cap `CTO_LIVE_STATE_MAX_CHARS` (7000).
+A new provider thread gets all of them again: occupancy, compaction, overflow,
+model fallback, cold cache, a manual refresh, a provider-side reset, a resume
+onto a new thread, a restarted brain (the flags live in memory) and a home move.
+
+**Every send:** the person's clock and the reactions since the last turn. On an
+intact thread with nothing changed a send carries about 200 characters of
+context.
+
+**Never sent: project status.** The CTO reads it with `getProjectStatus` (core
+pack, every transport: the in-process tools, the `daex-cto` MCP bridge and the
+CLI's `CTO_OPERATOR_TOOL_SPECS`), captured fresh on each call
+(`readProjectStatus()`, single-flight). It covers who waits on the person,
+machines, lanes, active chats, working chats on other online machines
+(`peekRemoteWork`, at most a minute old, never waking a machine, off with the
+cross-machine switch), every open PR on the repository
+(`ctoLivePullRequests.ts`, labelled by where it lives), scheduled work,
+automation runs and sources that could not be read. Cap
+`CTO_LIVE_STATE_MAX_CHARS` (7000). The doctrine tells the CTO to look status up
+before it states the status of a lane, chat, PR, machine or routine, and never
+to answer it from memory or an earlier message.
+
+**At the top of every CTO send** (`prepareCtoTurnContext`, waits at most
+350 ms): `noteTurnStarting()` reconciles linked open work, so the open-work
+section is current, and asks the cross-machine bridge for its other-machine
+read (`peekRemoteWork`, background, at most once a minute). Then the prefix is
+rebuilt from the flags. Hidden wakes (child reports, stall nudges, follows,
+routines, the correction review) and the headless path follow the same rule.
 
 The conversation tail rides only when the next send lands on a different provider
 thread than the turns happened on.
@@ -236,6 +279,22 @@ sentences, answer first, no headings, no narration or closing offers.
 thinking, waiting, asleep, happy, error (`deriveCtoAvatarState()`; happy and error
 are 1.4 s blips), and motion modes `static`, `lazy` (default), `live`.
 
+A CTO carried over to a scout has an animal look (`BotLook` in its registry
+record, read through `window.ade.bots`). Then every CTO surface (pill, side
+panel, calm-chat working line, sidebar entry, Settings › Look, welcome, home
+chooser) draws the scout's `BotAvatar` (`components/bots/avatar/`) instead of
+the kit; the kit stays only for a stored look with no animal, or a build with
+no `bots` preload. `CtoAvatar` dispatches on the look
+(`ctoStateOnBotAvatar`): working and thinking play the thinking loop, waiting
+the signature move, happy done, error failed; idle and asleep are the still.
+Asleep shows the dimmed offline still only for a machine home that cannot be
+reached, never for a home on DAEX Cloud. The page provides the look and the
+home through `CtoLookProvider` (`botLook`, `cloudHome`, `homeOffline`), so the
+working line needs no props of its own. With an animal look, Settings › Look
+offers Animal and Colour (written to the registry with `writeBotLook`); Shape,
+Eyes and Energy go. The iPhone draws the same avatar with
+`Views/Bots/BotAvatarView.swift`.
+
 ### Fallback chain
 
 The CTO's backups are its chat's fallback chain, the same engine and editor as
@@ -290,7 +349,10 @@ verified live as the CTO (mid-turn messages join the turn, tools load, notes rea
 the model, `replyNow` answers in seconds). Pi and Muse are left out until they
 pass the same check; every other provider is ineligible. The list is its own
 contract, not read off the composer. Pickers filter on the launch provider and the
-runtime refuses an ineligible model. Copy: `CTO_ELIGIBLE_PROVIDERS_COPY`.
+runtime refuses an ineligible model. Copy: `CTO_ELIGIBLE_PROVIDERS_COPY`. A scout in its
+home's bots scope runs on the narrower `BOTS_SCOPE_SCOUT_PROVIDERS` (no
+OpenCode); a project's CTO in its project runtime is not limited by it
+([Scouts](../bots/README.md#a-scouts-own-commands)).
 
 ### Quick replies while working
 
@@ -377,6 +439,13 @@ turn leaves the quiet `spawn_completed` line with `ctoQuiet: "orphan"`, which
 the CTO can read later. Chats the CTO started itself still wake it after every
 turn. A chat with no parent at all never reports.
 
+### Other scouts
+
+`listBots`, `askBot`, `createBot` and `updateBot` (core pack) let the CTO, and
+every scout, see the person's other scouts, ask one a question (the answer
+comes back as a message), and make or change one when the person asked in that
+chat. None of them deletes a scout. See [DAEX Scouts](../bots/README.md#agents-and-scouts).
+
 ### Following chats it did not start
 
 `followChat` (core pack) lets the CTO follow one chat (`sessionId`), one lane
@@ -404,8 +473,8 @@ same one-line summaries. Quiet turns are left out unless `includeQuiet`.
   launches, the follows do not move with the CTO to a new home.
 - **This machine only**: the hub holds this machine's events. Reading another
   machine's would need a forwarded read on a schedule (the one `events_poll`
-  makes), and the CTO's live-state read of other machines runs only during its
-  turns, so it cannot wake an idle CTO. A `machine` that names another machine,
+  makes), and the CTO's read of other machines runs only at its turn starts and
+  status reads, so it cannot wake an idle CTO. A `machine` that names another machine,
   or a chat that is not here, is refused with "not supported" and a pointer to
   `getChatStatus` with `machine`; a chat the CTO started there still reports
   through its check-in.
@@ -456,10 +525,11 @@ chat the CTO started on another machine: the line is the CTO's own record and is
 kept on its machine. The proof is the CTO's record of its remote launches (kv
 `cto:remote-children:v1`, at most 200, written by `spawnChat` with `machine`,
 including a DAEX Cloud chat whose computer is named later), never a bare id. Such
-a need is read from the CTO's last live-state read of that machine
-(`peekRemoteChat`, by machine id; no network, no wake): it clears when that chat
-is done or came to rest after the need was set, and stays while that machine has
-not been read. The record does not move with the CTO to a new home.
+a need is read from the cross-machine bridge's last read of that machine
+(`peekRemoteChat`, by machine id; no network, no wake; the read starts at each
+CTO turn start and status read, at most once a minute): it clears when that
+chat is done or came to rest after the need was set, and stays while that
+machine has not been read. The record does not move with the CTO to a new home.
 
 A need for a chat on another machine carries `machine {id, name}` in
 `cto.getNeeds` (`id` is the account machine key; older hosts send none). Its row

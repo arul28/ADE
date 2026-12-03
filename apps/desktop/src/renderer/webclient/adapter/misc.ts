@@ -71,6 +71,7 @@ import { createComputerUseNamespace } from "./computerUse";
 import { createGithubNamespace, githubDisconnectedStatus } from "./githubStub";
 import { createProviderAccountsNamespace } from "./providerAccounts";
 import type { AdapterInfra, AdeNamespace, MiscCall } from "./types";
+import { assertProjectCtoScout } from "../../../main/services/bots/botRegistryWrites";
 import { assertWebRuntimePinRoutable, guardPinnedMembers, type RuntimePinArg, type RuntimePinScope } from "./runtimePinGuard";
 import type { ExportHistoryArgs, ExportHistoryResult, ListOperationsArgs, OperationRecord } from "../../../shared/types/git";
 import { buildHistoryExport } from "../../../shared/historyExport";
@@ -1300,7 +1301,18 @@ function createCtoNamespace(
     ),
     // Materializes the primary lane's CTO chat session, so it is a write: never
     // let it resolve to a fabricated session the chat pane would then address.
+    // A scout id must be this project's own CTO scout (the desktop's check,
+    // `assertProjectCtoScout`): an older host ignores the id, so any other
+    // scout would land on this project's CTO chat. Other scouts go through
+    // `window.ade.bots.call` to their own home.
     ensureSession: async (args?: unknown) => {
+      const botId = args && typeof args === "object" ? (args as { botId?: unknown }).botId : undefined;
+      if (botId !== undefined && botId !== null && botId !== "") {
+        const projectId = scope.state.getProjectId();
+        const project = projectId ? scope.state.getCatalogProjects().find((entry) => entry.id === projectId) : undefined;
+        const origin = project?.repoOwner && project.repoName ? `https://github.com/${project.repoOwner}/${project.repoName}` : null;
+        assertProjectCtoScout(botId, { origin });
+      }
       const summary = await call<Record<string, unknown>>(
         "cto.ensureSession",
         args,

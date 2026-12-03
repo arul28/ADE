@@ -152,7 +152,7 @@ import { chatLivenessReader, createPrMergeAutoSettlementService } from "../../de
 import { createCtoStateService } from "../../desktop/src/main/services/cto/ctoStateService";
 import { createCtoMemoryService } from "../../desktop/src/main/services/cto/ctoMemoryService";
 import { createCtoAccountCopyService, type CtoAccountCopyService } from "../../desktop/src/main/services/cto/ctoAccountCopyService";
-import { reportCtoHomeMove, reportCtoMessageReaction } from "../../desktop/src/main/services/analytics/ctoHomeProductAnalytics";
+import { reportCtoHomeMove, reportCtoMessageReaction, reportScoutAsk } from "../../desktop/src/main/services/analytics/ctoHomeProductAnalytics";
 import { reportCtoWorkAutoClosed } from "../../desktop/src/main/services/analytics/ctoLearningProductAnalytics";
 import { accountRepoScopeKey } from "../../desktop/src/shared/accountSettingsScope";
 import type { RepositoryKeys } from "../../desktop/src/shared/repositoryAliases";
@@ -287,6 +287,7 @@ import {
   type MacDesktopService,
 } from "../../desktop/src/main/services/macDesktop/macDesktopService";
 import { createMacDesktopLogger } from "../../desktop/src/main/services/macDesktop/macDesktopLogger";
+import type { BotSeatOwners } from "./services/bots/botsScopeRouting";
 import { createAndroidEmulatorService } from "../../desktop/src/main/services/android/androidEmulatorService";
 import {
   AndroidEmulatorOwnersStore,
@@ -413,6 +414,7 @@ import {
   requestSessionAttentionForRuntime,
 } from "../../desktop/src/main/services/adeActions/registry";
 import { createSessionToolUseRecord, hostDesktopKind, type SessionToolUseRecord } from "../../desktop/src/main/services/sessions/sessionToolUseRecord";
+import { withRestingCopySources } from "./services/bots/botRestingCopySources";
 import { createLaneWorktreeLockService, LaneWorktreeLockedError, type LaneWorktreeLockService } from "../../desktop/src/main/services/lanes/laneWorktreeLockService";
 import {
   createDefaultBranchAutoPullService,
@@ -457,6 +459,19 @@ import { readMachineIdFile } from "./services/sync/machineIdFile";
 import { cloudDiskGrowHost } from "../../desktop/src/main/services/adeCloud/cloudDiskGrowHost";
 import { logSlowProjectOpen } from "./services/projects/projectFilesystemKind";
 import { createPhaseClock, type PhaseClock } from "../../desktop/src/shared/phaseClock";
+import type { ScoutsLink } from "./services/bots/botHostRouter";
+import {
+  createBotServiceRegistry,
+  projectBotServiceSet,
+  type BotServiceSet,
+  type MutableBotServiceRegistry,
+} from "../../desktop/src/main/services/cto/botServices";
+import { skillShelfView } from "../../desktop/src/main/services/cto/skillShelf";
+import type { BotHostPort } from "../../desktop/src/main/services/chat/botHostPort";
+import type { BotId } from "../../desktop/src/shared/types/bots";
+import { ctoBotScopeFor } from "../../desktop/src/shared/botRegistry";
+import { projectCtoBotId, runProjectSkillMigration, writeProjectCtoRows } from "./services/bots/botMigration";
+import { readOrCreateLocalDeviceId, thisMachineDisplayName } from "./services/sync/deviceRegistryService";
 import {
   noteChatDeletedForMcp,
   noteChatEventForMcp,
@@ -671,6 +686,13 @@ export type AdeRuntime = {
   getCloudDesktop?: () => CloudDesktopBridge | null;
   macDesktopService?: MacDesktopService | null;
   /**
+   * The bots scope only: whose screen a chat acts on. A scout's chat, its
+   * child chats and their shells answer the scout's id; any other chat
+   * answers null and acts on no screen. Absent on a project runtime, where a
+   * chat's screen is its lane's.
+   */
+  seatOwnerOfChat?: ((chatSessionId: string) => string | null) | null;
+  /**
    * One Android emulator per lane (`android_emulator` domain, `ade android`).
    * Null on a chat-only runtime and on a host that built no service.
    */
@@ -685,6 +707,13 @@ export type AdeRuntime = {
   workToolsStateService?: WorkToolsStateService | null;
   /** Which tools each session uses now (`sessionToolUseRecord.ts`): the rows' and headers' marks. */
   sessionToolUse?: SessionToolUseRecord | null;
+  /**
+   * DAEX Scouts hosted by this runtime's chat service: a project runtime's own
+   * CTO (a registry of one), or the bots scope's scouts. Null with no scouts.
+   */
+  botServices?: MutableBotServiceRegistry | null;
+  /** A project runtime's CTO as a scout (`ctoBotIdFor`); null elsewhere, or when no id can name it. */
+  projectScoutId?: BotId | null;
   /**
    * The local desktop app said hello: re-check that its bridge answers, so
    * recording, demo videos and scene previews use it straight away.
@@ -1189,6 +1218,32 @@ export async function createAdeRuntime(args: {
    * times and logs its own.
    */
   openClock?: PhaseClock<string>;
+  /**
+   * DAEX Scouts (`services/bots/`). `link` is the brain's registry, scouts host
+   * and shared stores (late-bound; null until the brain built them). A
+   * project runtime ("full") hosts its CTO as a scout; `botsScope` marks the
+   * brain's bots scope, whose scouts' sets the scope adds and removes itself.
+   */
+  scouts?: {
+    link: () => ScoutsLink | null;
+    /**
+     * The machine registry's id for this project (`project_…`): a project
+     * with no origin names its CTO by `local:<device>:<this id>`, the id the
+     * router, the phone and every other reader see (not the database row's).
+     */
+    registryProjectId?: string | null;
+    botsScope?: {
+      services: MutableBotServiceRegistry;
+      /** A chat event in the bots scope (a scout's turn ended: its account copy saves). */
+      noteChatEvent?: (sessionId: string, eventType: string) => void;
+      /**
+       * Each scout's own screen (`daex screen`). In the bots scope every
+       * scout's chat sits on the scope's one lane, so the screen's owner is
+       * the scout, never that lane: one display per scout.
+       */
+      seats?: BotSeatOwners | null;
+    } | null;
+  } | null;
 } | string): Promise<AdeRuntime> {
   const resolvedArgs = typeof args === "string"
     ? { projectRoot: args, workspaceRoot: args }
@@ -1555,6 +1610,8 @@ export async function createAdeRuntime(args: {
       db,
       projectRoot,
       primaryWorktreePath,
+      // The DAEX Scouts bots scope's root is a state folder, never a repository.
+      ...(typeof args !== "string" && args.scouts?.botsScope ? { noRepository: true } : {}),
       projectId,
       defaultBaseRef: baseRef,
       worktreesDir: paths.worktreesDir,
@@ -1834,6 +1891,12 @@ export async function createAdeRuntime(args: {
         pushEvent("runtime", { type: "account_settings_changed" });
         applyFastModePolicyRef?.();
         onAccountAutomationRuleRowsChangedRef?.();
+        // DAEX Scouts: the registry re-reads (it fires only when a `bots.*` row moved).
+        try {
+          if (typeof args !== "string") args.scouts?.link()?.registry.noteSettingsMayHaveChanged();
+        } catch {
+          // Never let a listener break the settings path.
+        }
       },
       getContexts: () => [{
         project: { rootPath: projectRoot },
@@ -2430,11 +2493,67 @@ export async function createAdeRuntime(args: {
       });
     }
 
+    // DAEX Scouts. A project runtime hosts its CTO as a scout (same files,
+    // same identity row, same kv keys); the bots scope hosts the others, and
+    // adds and removes their sets itself. Nothing here reads the account or
+    // starts anything: the id is a hash of the origin (or device and project).
+    const scoutsArgs = typeof args === "string" ? null : args.scouts ?? null;
+    const botsScopeArgs = scoutsArgs?.botsScope ?? null;
+    const readScoutsLink = (): ScoutsLink | null => {
+      try {
+        return scoutsArgs?.link() ?? null;
+      } catch {
+        return null;
+      }
+    };
+    const scoutsLinkAtOpen = readScoutsLink();
+    const hostsProjectScout = Boolean(scoutsArgs) && !botsScopeArgs && !chatOnlyRuntime;
+    let scoutProjectOrigin: string | null = null;
+    if (hostsProjectScout) {
+      try {
+        scoutProjectOrigin = readGitOriginUrl(projectRoot);
+      } catch {
+        scoutProjectOrigin = null;
+      }
+    }
+    // A project with no origin names its CTO by this machine's id. A fresh
+    // home may not have one yet at the first open: make it here the way the
+    // device registry would (same file, same legacy project file), so the
+    // first open's CTO is the same scout as every later one.
+    const scoutDeviceId = !hostsProjectScout
+      ? null
+      : readSyncDeviceId() ?? (scoutProjectOrigin ? null : (() => {
+          try {
+            return readOrCreateLocalDeviceId(syncDeviceIdPath, path.join(resolveAdeLayout(projectRoot).secretsDir, "sync-device-id"));
+          } catch {
+            return null;
+          }
+        })());
+    const scoutRegistryProjectId = scoutsArgs?.registryProjectId ?? syncRuntimeOptions?.registryProjectId ?? projectId;
+    const projectScoutId: BotId | null = hostsProjectScout
+      ? projectCtoBotId({ origin: scoutProjectOrigin, deviceId: scoutDeviceId, projectId: scoutRegistryProjectId })
+      : null;
+    const scoutProjectScope = hostsProjectScout
+      ? ctoBotScopeFor({ origin: scoutProjectOrigin, deviceId: scoutDeviceId, projectId: scoutRegistryProjectId })
+      : null;
+    // "About you" and the shared skill shelf, one of each per machine: the
+    // project's CTO reads them as every other scout does.
+    const projectScoutStores = hostsProjectScout && scoutsLinkAtOpen
+      ? {
+          aboutYou: scoutsLinkAtOpen.aboutYou,
+          skillStore: skillShelfView({
+            shelf: scoutsLinkAtOpen.skillShelf,
+            filter: { projectOrigin: scoutProjectOrigin, projectScope: scoutProjectScope },
+            projectCtoDir: path.join(paths.adeDir, "cto"),
+          }),
+        }
+      : null;
     // Set once the runtime below is assembled; the CTO's home-machine actions read it.
     let runtimeForCtoActions: AdeRuntime | null = null;
     const ctoMemoryService = createCtoMemoryService({
       adeDir: paths.adeDir,
       logger,
+      ...(projectScoutStores ?? {}),
       // Edits made while no turn runs (Settings, the side panel, another
       // device) reach the account copy too, not only at a turn's end.
       onChanged: () => ctoAccountCopyRef.current?.noteTurnEnded(),
@@ -2471,12 +2590,25 @@ export async function createAdeRuntime(args: {
         getAccess: () => ctoStateService.getCrossMachineAccess(),
         getLinkedRemoteChats: () => ctoMemoryService.listLinkedRemoteChats(),
         accountProjects: () => accountProjectsOnThisComputer(accountAuthService.getStatus().userId ?? null),
+        // Another project open on this machine, reached through the brain.
+        callInProject: scoutsArgs
+          ? (project, call) => {
+              const link = readScoutsLink();
+              if (!link) throw new Error(`This computer can't reach its other projects right now.`);
+              return link.callInProject(project, call);
+            }
+          : null,
       });
       return ctoCrossMachine;
     };
+    // Its scout's model mirror (`attachBrain`), bound once the scouts host is reached below.
+    const ctoBrainNoteRef: { current: (() => void) | null } = { current: null };
     const ctoStateService = createCtoStateService({
       db,
-      onIdentityChanged: () => ctoAccountCopyRef.current?.noteTurnEnded(),
+      onIdentityChanged: () => {
+        ctoAccountCopyRef.current?.noteTurnEnded();
+        ctoBrainNoteRef.current?.();
+      },
       projectId,
       adeDir: paths.adeDir,
       ctoMemoryService,
@@ -2813,7 +2945,11 @@ export async function createAdeRuntime(args: {
      * reading rather than by catching a throw.
      */
     const macDesktopLogger = createMacDesktopLogger(logger, getMacDesktopMachineLogger());
-    const macDesktopService = chatOnlyRuntime
+    // The bots scope is a chat runtime, but each scout there owns a screen of
+    // its own, keyed by its id (`BotSeatOwners`). Nothing starts until a
+    // scout's chat asks: the helper is spawned on the first screen call.
+    const scoutSeats = botsScopeArgs?.seats ?? null;
+    const macDesktopService = chatOnlyRuntime && !scoutSeats
       ? null
       : createMacDesktopService({
         projectRoot,
@@ -2844,6 +2980,7 @@ export async function createAdeRuntime(args: {
         }),
         onEvent: (event) => pushEvent("runtime", { type: "mac_desktop_event", event }),
         resolveLaneWorktreePath: (laneId: string): string | null => {
+          if (scoutSeats) return scoutSeats.workspace(laneId);
           try {
             return laneService.getLaneWorktreePath(laneId);
           } catch {
@@ -2851,14 +2988,15 @@ export async function createAdeRuntime(args: {
           }
         },
         resolveLaneName: async (laneId: string): Promise<string | null> => {
+          if (scoutSeats) return scoutSeats.name(laneId);
           const lane = await laneService.getSummary(laneId).catch(() => null);
           return lane?.name ?? null;
         },
         // The lane's primary pull request becomes a `github_pr` proof owner
         // with the existing `published_to` relation, exactly as the browser and
-        // simulator proof paths do.
+        // simulator proof paths do. A scout has no pull request of its own.
         resolvePrimaryPrUrl: (laneId: string): string | null =>
-          prServiceRef?.getForLane(laneId)?.githubUrl ?? null,
+          scoutSeats ? null : prServiceRef?.getForLane(laneId)?.githubUrl ?? null,
         ingestArtifacts: (request) => computerUseArtifactBrokerService.ingest(request),
         // A lane may not claim another lane's App Control app onto its screen.
         appControlLaneForProcess: (pid: number): Promise<string | null> | null =>
@@ -2875,8 +3013,9 @@ export async function createAdeRuntime(args: {
         writeSetting: (key: string, value: unknown) => db.setJson(key, value),
         // This brain's exits are restarts (an update, a service restart): the
         // lanes' apps wait on the main screen and the next brain takes them
-        // back, instead of quitting with their unsaved work.
-        handOffAppsOnExit: true,
+        // back, instead of quitting with their unsaved work. A scout's screen
+        // always goes when the brain stops (nothing waits for it).
+        handOffAppsOnExit: !scoutSeats,
         captureAnalytics: (properties) => captureMacDesktopAnalytics({
           analytics: productAnalyticsService,
           properties,
@@ -2995,12 +3134,20 @@ export async function createAdeRuntime(args: {
       }
       return browserMachineName.current;
     };
-    const browserSurface = chatOnlyRuntime
+    // The bots scope gets the browser too: a scout on a computer with the
+    // desktop app open browses in DAEX's browser as a project's CTO does, and
+    // with none attached an open says to use the scout's own screen.
+    const browserSurface = chatOnlyRuntime && !scoutSeats
       ? null
       : {
         remoteBrowserForwarder: createRemoteBrowserForwarder({
           emitEvent: (payload) => pushEvent("runtime", payload),
           logger,
+          noDesktopNextStep: (url) => (macDesktopService?.supportsLaneDisplaySync()
+            ? scoutSeats
+              ? `No ${BRAND.NAME} Desktop is attached to this computer. Open the page on your own screen instead: daex screen start --text, then daex screen open ${url} --text (then daex screen observe --text).`
+              : `Or open the page on this lane's own screen: daex screen open ${url} --text (then daex screen observe --text).`
+            : null),
           machineName: resolveBrowserMachineName,
           describeOwners: async ({ chatSessionIds, laneIds }) => {
             const chats: Record<string, string> = {};
@@ -3430,6 +3577,57 @@ export async function createAdeRuntime(args: {
         logger,
       });
     }
+    // The scouts this chat service hosts: the bots scope's (its own registry),
+    // or this project's CTO alone. Its account copy joins below, once built.
+    let projectScoutSet: BotServiceSet | null = null;
+    let botServices: MutableBotServiceRegistry | null = botsScopeArgs?.services ?? null;
+    if (!botServices && projectScoutId) {
+      projectScoutSet = projectBotServiceSet({
+        botId: projectScoutId,
+        projectId,
+        origin: scoutProjectOrigin,
+        state: ctoStateService,
+        memory: ctoMemoryService,
+        accountCopy: null,
+      });
+      botServices = createBotServiceRegistry({
+        sets: [projectScoutSet],
+        sessionBotId: () => null,
+        isCtoSession: (sessionId) => agentChatServiceHolder.current?.sessionIdentityKeyNow(sessionId) === "cto",
+      });
+    }
+    // The brain's scouts host, read at each call (built after this runtime may open).
+    const scoutsUnavailable = `${BRAND.BOTS_NAME} aren't available on this computer right now.`;
+    const botHost: BotHostPort | null = scoutsArgs
+      ? {
+          writeRegistry: async (writes) => {
+            const link = readScoutsLink();
+            if (!link) throw new Error(scoutsUnavailable);
+            await link.botHost.writeRegistry(writes);
+          },
+          call: async (req) => {
+            const link = readScoutsLink();
+            if (!link) throw new Error(scoutsUnavailable);
+            return await link.botHost.call(req);
+          },
+          ask: async (ask) => {
+            const link = readScoutsLink();
+            if (!link) return { accepted: false, code: "home_offline", message: scoutsUnavailable };
+            return await link.botHost.ask(ask);
+          },
+          startScout: async (botId, firstMessage) => {
+            const link = readScoutsLink();
+            if (!link) throw new Error(scoutsUnavailable);
+            await link.botHost.startScout(botId, firstMessage);
+          },
+        }
+      : null;
+    const readBotRegistry = scoutsArgs
+      ? async () => {
+          const link = readScoutsLink();
+          return link?.registry.available() ? link.registry.read() : null;
+        }
+      : null;
     // Built after automations; chat events reach it through this late binding.
     let linearAgentRuntime: LinearAgentRuntime | null = null;
     if (resolvedArgs.chatRuntime === "agent") {
@@ -3596,6 +3794,9 @@ export async function createAdeRuntime(args: {
         aiIntegrationService,
         ctoStateService,
         ctoMemoryService,
+        ...(botServices ? { botServices } : {}),
+        ...(readBotRegistry ? { readBotRegistry } : {}),
+        ...(botHost ? { botHost } : {}),
         // The CTO acting on the account's other machines, for this project's
         // repository there. Built on first use: most CTO turns never leave the
         // home machine, and a project with no CTO turns never pays for it.
@@ -3650,7 +3851,18 @@ export async function createAdeRuntime(args: {
           else if (event.event.type === "status" && event.event.turnStatus === "started") cloudChatUploader?.noteTurnStarted(event.sessionId);
           else if (event.event.type === "session_meta_updated") cloudChatUploader?.noteRowChanged(event.sessionId);
           // A routine added, changed or removed between turns is part of the copy too.
-          if ((event.event.type === "done" || event.event.type === "scheduled_work_update") && ctoAccountCopyRef.current && agentChatServiceHolder.current?.sessionIdentityKeyNow(event.sessionId) === "cto") {
+          if (botsScopeArgs) {
+            // Each scout's own copy (the scope knows which scout a chat is).
+            if (event.event.type === "done" || event.event.type === "scheduled_work_update") {
+              botsScopeArgs.noteChatEvent?.(event.sessionId, event.event.type);
+            }
+            // The scout's turn ended: its screen goes unless something is
+            // still open on it, watched or recording (`releaseIfUnused`).
+            const seatScout = event.event.type === "done" ? botsScopeArgs.seats?.scoutOfMainChat(event.sessionId) ?? null : null;
+            if (seatScout && macDesktopService?.hasDisplaySync(seatScout)) {
+              void macDesktopService.releaseIfUnused(seatScout).catch(() => undefined);
+            }
+          } else if ((event.event.type === "done" || event.event.type === "scheduled_work_update") && ctoAccountCopyRef.current && agentChatServiceHolder.current?.sessionIdentityKeyNow(event.sessionId) === "cto") {
             ctoAccountCopyRef.current.noteTurnEnded();
           }
           if (event.event.type === "done") chatBrowserLifecycleHolder.current?.(event.sessionId, "idle");
@@ -3743,6 +3955,7 @@ export async function createAdeRuntime(args: {
           event,
         }),
         onCtoMessageReaction: () => reportCtoMessageReaction(productAnalyticsService),
+        onScoutAskAccepted: ({ from }) => reportScoutAsk(productAnalyticsService, from),
         onAutoResumeOutcome: (properties) => captureChatAutoResumeAnalytics({
           analytics: productAnalyticsService,
           properties,
@@ -3827,7 +4040,8 @@ export async function createAdeRuntime(args: {
     };
     const ctoRepoScope = (): string | null => ctoRepoKeys()?.write ?? null;
     const chatServiceForCtoCopy = agentChatService;
-    const ctoAccountCopy: CtoAccountCopyService | null = chatServiceForCtoCopy && accountVaultStore
+    // The bots scope's scouts each have their own copy (`createBotServices`).
+    const ctoAccountCopy: CtoAccountCopyService | null = chatServiceForCtoCopy && accountVaultStore && !botsScopeArgs
       ? createCtoAccountCopyService({
           adeDir: paths.adeDir,
           repoScope: ctoRepoScope,
@@ -3850,10 +4064,18 @@ export async function createAdeRuntime(args: {
           },
           ctoState: ctoStateService,
           ctoMemory: ctoMemoryService,
-          readSources: () => chatServiceForCtoCopy.readCtoAccountCopySources(),
-          replaceRoutines: (routines) => chatServiceForCtoCopy.replaceCtoRoutines(routines),
-          startFreshThread: () => chatServiceForCtoCopy.startFreshCtoThread(),
-          threadIsBusy: () => chatServiceForCtoCopy.isCtoThreadBusy(),
+          // The project's CTO by its scout id (the same chat as no id).
+          // On a DAEX Cloud home: also what screens show while it rests (tools, models).
+          readSources: withRestingCopySources({
+            readSources: () => chatServiceForCtoCopy.readCtoAccountCopySources(projectScoutId),
+            chat: () => chatServiceForCtoCopy,
+            toolUse: () => sessionToolUse,
+            sessionId: async () => (await chatServiceForCtoCopy.listBotSessions(projectScoutId))[0]?.sessionId ?? null,
+            logger,
+          }),
+          replaceRoutines: (routines) => chatServiceForCtoCopy.replaceCtoRoutines(routines, projectScoutId),
+          startFreshThread: () => chatServiceForCtoCopy.startFreshCtoThread(projectScoutId),
+          threadIsBusy: () => chatServiceForCtoCopy.isCtoThreadBusy(projectScoutId),
           onMoveLanded: (outcome) => reportCtoHomeMove(productAnalyticsService, outcome),
           logger,
         })
@@ -3870,6 +4092,57 @@ export async function createAdeRuntime(args: {
       teardown.push(() => ctoAccountCopy.dispose());
     }
     ctoAccountCopyRef.current = ctoAccountCopy;
+    if (projectScoutSet) projectScoutSet.accountCopy = ctoAccountCopy;
+    // DAEX Scouts, for a project's CTO: its status rows and events go through
+    // the brain, its registry rows are written once (missing rows only, never
+    // over a tombstone), and its skills and "about you" lines move to the
+    // shared shelf once. Deferred: the open never waits on any of it.
+    if (projectScoutId && agentChatService) {
+      const chatForScouts = agentChatService;
+      const link = scoutsLinkAtOpen ?? readScoutsLink();
+      if (link) {
+        teardown.push(link.attachChatService(chatForScouts));
+        const scoutId = projectScoutId;
+        const mirrorLook = () => link.mirrorLegacyAvatar(scoutId, ctoStateService);
+        teardown.push(link.registry.onChange(mirrorLook));
+        // Its model: the account's brain row and the CTO's own pick, kept the same here.
+        const brain = link.attachBrain(scoutId, ctoStateService);
+        ctoBrainNoteRef.current = brain.noteIdentityChanged;
+        teardown.push(() => {
+          ctoBrainNoteRef.current = null;
+          brain.stop();
+        });
+        void Promise.resolve().then(async () => {
+          const rows = await writeProjectCtoRows({
+            registry: link.registry,
+            project: { projectId: scoutRegistryProjectId, displayName: project.displayName, origin: scoutProjectOrigin, deviceId: scoutDeviceId },
+            identity: () => {
+              const identity = ctoStateService.getIdentity();
+              return { name: identity.name, avatar: identity.avatar ?? null, personality: identity.personality ?? null };
+            },
+            // A CTO this open makes gets this computer as its home; a DAEX
+            // Cloud computer exists for its one lane and claims none.
+            thisMachine: isAdeCloudComputer() ? null : { deviceId: link.localDeviceId(), name: thisMachineDisplayName, hostname: os.hostname() },
+            logger,
+          });
+          if (rows.outcome === "deleted") return;
+          if (rows.outcome === "unavailable" && rows.reason !== "refused") {
+            logger.info("bots.migration_rows_skipped", { botId: rows.botId, reason: rows.reason });
+          }
+          mirrorLook();
+          runProjectSkillMigration({
+            projectCtoDir: path.join(paths.adeDir, "cto"),
+            projectOrigin: scoutProjectOrigin,
+            projectScope: scoutProjectScope,
+            shelf: link.skillShelf,
+            aboutYou: link.aboutYou,
+            logger,
+          });
+        }).catch((error: unknown) => {
+          logger.warn("bots.project_migration_failed", { error: error instanceof Error ? error.message : String(error) });
+        });
+      }
+    }
     // A new CLI session that names no account starts where a new chat would.
     const chatServiceForCliAccounts = agentChatService;
     if (chatServiceForCliAccounts) {
@@ -5034,6 +5307,22 @@ export async function createAdeRuntime(args: {
         ctoStateService,
         ctoMemoryService,
         ctoAccountCopyService: () => ctoAccountCopyRef.current,
+        // DAEX Scouts for the phone and the web client: the brain's host, read at each call.
+        bots: scoutsArgs
+          ? () => {
+              const link = readScoutsLink();
+              return link
+                ? {
+                    list: () => link.registry.read(),
+                    available: () => link.registry.available(),
+                    call: link.call,
+                    writeRegistry: (writes) => link.registry.write(writes),
+                    subscribe: link.subscribe,
+                    chatTarget: link.chatTarget,
+                  }
+                : null;
+            }
+          : null,
         linearCredentialService: headlessLinearServices.linearCredentialService,
         linearOAuthService,
         getLinearIssueTracker: () => headlessLinearServices.linearIssueTracker,
@@ -5280,11 +5569,14 @@ export async function createAdeRuntime(args: {
       getScenePreviewer: () => (desktopBridgeAttached() ? desktopBridgeHolder.scenePreview : null),
       getCloudDesktop: () => (desktopBridgeAttached() ? desktopBridgeHolder.cloud : null),
       macDesktopService,
+      seatOwnerOfChat: scoutSeats ? (chatSessionId: string) => scoutSeats.ownerOfChat(chatSessionId) : null,
       androidEmulatorService,
       builtInBrowserService: builtInBrowserBridge,
       userBrowserAttachService,
       workToolsStateService,
       sessionToolUse,
+      botServices,
+      projectScoutId,
       noteDesktopAppConnected: () => {
         // A probe already in flight may have started before this desktop was
         // listening, so ask again once it settles.

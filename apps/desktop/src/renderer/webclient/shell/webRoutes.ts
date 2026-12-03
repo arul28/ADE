@@ -1,4 +1,5 @@
 import { LANE_SHARE_GRANT_ID_PATTERN } from "../../../shared/laneShareDirectory";
+import { isBotId } from "../../../shared/types/bots";
 // ---------------------------------------------------------------------------
 // Web-shell route mapping.
 //
@@ -19,6 +20,7 @@ import { LANE_SHARE_GRANT_ID_PATTERN } from "../../../shared/laneShareDirectory"
 
 import {
   ADE_DEEPLINK_HTTPS_BASE_URL,
+  BOT_ROUTE_PREFIX,
   parseDeeplink,
   type DeeplinkTarget,
 } from "../../../shared/deeplinks";
@@ -119,6 +121,17 @@ export function parseWebPath(pathAndQuery: string): DeeplinkTarget | null {
   if (pathname === "/shared") {
     const grantId = params.get("grant");
     return grantId && LANE_SHARE_GRANT_ID_PATTERN.test(grantId) ? { kind: "lane-share", grantId } : null;
+  }
+
+  // One scout (`targetToWebPath`'s `bot`): the id is checked by the deeplink grammar.
+  if (pathname.startsWith(BOT_ROUTE_PREFIX)) {
+    let botId: string;
+    try {
+      botId = decodeURIComponent(pathname.slice(BOT_ROUTE_PREFIX.length));
+    } catch {
+      return null;
+    }
+    return isBotId(botId) ? { kind: "bot", botId } : null;
   }
 
   if (pathname === "/prs") {

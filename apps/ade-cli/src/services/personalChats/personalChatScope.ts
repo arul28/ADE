@@ -131,7 +131,7 @@ function withRowMeta<T extends AgentChatSessionSummary>(runtime: AdeRuntime, sum
 }
 
 /** Is this payload an image by its declared MIME type or its file name? */
-function declaresImage(args: ObjectArgs): boolean {
+export function declaresImage(args: ObjectArgs): boolean {
   const mime = typeof args.mimeType === "string" ? args.mimeType : typeof args.mime === "string" ? args.mime : "";
   if (mime.trim().toLowerCase().startsWith("image/")) return true;
   const dataUrl = typeof args.dataUrl === "string" ? args.dataUrl.trim() : "";
@@ -149,7 +149,7 @@ function declaresImage(args: ObjectArgs): boolean {
  * name. The caller never picks the path, so it can only add a file there, never
  * read or overwrite one; the agent receives that path like any attachment.
  */
-async function saveFileTempAttachment(attachmentsDir: string, args: ObjectArgs): Promise<{ path: string }> {
+export async function saveFileTempAttachment(attachmentsDir: string, args: ObjectArgs): Promise<{ path: string }> {
   const base64 = typeof args.base64 === "string" ? args.base64 : typeof args.data === "string" ? args.data : "";
   const compact = base64.replace(/\s+/g, "");
   if (!compact || !/^[A-Za-z0-9+/]+={0,2}$/.test(compact) || compact.length % 4 === 1) {

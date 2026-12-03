@@ -92,6 +92,8 @@ import { useAutoDiagnosticsToast } from "./toast/useAutoDiagnosticsToast";
 import { useProductAnalyticsLifecycle } from "../analytics/ProductAnalyticsLifecycle";
 import { useAppWideSessionAttention } from "../../hooks/useAppWideSessionAttention";
 import { useCtoAttention } from "../../hooks/useCtoAttention";
+import { useBotAttention } from "../../hooks/useBotAttention";
+import { isBotsTabRoute } from "../../lib/botsRoute";
 import { ActivityPane } from "../activity/ActivityPane";
 import { GlobalCaptureGestureHost } from "../capture/GlobalCaptureGestureHost";
 import { QuickPromptOpenListener } from "../quickPrompt/QuickPromptOpenListener";
@@ -180,6 +182,7 @@ const PRODUCT_ANALYTICS_ROUTE_ROOTS = [
   "/cto",
   "/settings",
   "/chats",
+  "/bots",
   "/browser",
   "/music",
 ] as const;
@@ -230,7 +233,7 @@ export function productAnalyticsScreenForPathname(pathname: string): string {
  * page (Home) while no project is open.
  */
 function routeServedWithoutProject(pathname: string, search: string): boolean {
-  if (pathname === "/chats" || pathname.startsWith("/chats/")) return true;
+  if (isBotsTabRoute(pathname)) return true;
   if (pathname === "/account" || pathname.startsWith("/account/")) return true;
   if (pathname === "/shared" || pathname === "/settings") return true;
   if (isBrowserTabRoute(pathname) || isMusicTabRoute(pathname)) return true;
@@ -375,9 +378,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const setShowWelcome = useAppStore((s) => s.setShowWelcome);
   const cancelNewTab = useAppStore((s) => s.cancelNewTab);
   const showWelcome = useAppStore((s) => s.showWelcome);
-  const setPersonalChatsTabOpen = useAppStore(
-    (s) => s.setPersonalChatsTabOpen,
-  );
+  const setBotsTabOpen = useAppStore((s) => s.setBotsTabOpen);
   const setBrowserTabOpen = useAppStore((s) => s.setBrowserTabOpen);
   const openRepo = useAppStore((s) => s.openRepo);
   const switchProjectToPath = useAppStore((s) => s.switchProjectToPath);
@@ -453,8 +454,8 @@ ${githubReaderPin.key}`;
     bindingKey: githubReaderPin?.key,
     pathname: location.pathname,
   };
-  const isPersonalChatsRoute =
-    location.pathname === "/chats" || location.pathname.startsWith("/chats/");
+  // The Scouts tab (`/bots…`), and the old Chats route that redirects to it.
+  const isPersonalChatsRoute = isBotsTabRoute(location.pathname);
   // Machine-level like Chats. Desktop only: the hosted client has no browser view.
   const isBrowserRoute = isBrowserTabRoute(location.pathname) && browserTabAvailable();
   // Music is machine-level too, and desktop only (the player is a local process).
@@ -535,6 +536,7 @@ ${githubReaderPin.key}`;
 
   useAppWideSessionAttention();
   useCtoAttention();
+  useBotAttention();
   useActivitySync(activityPaneOpen);
   useAgentMessageToasts();
 
@@ -543,11 +545,11 @@ ${githubReaderPin.key}`;
   }, [isLanesRoute]);
 
   useEffect(() => {
-    // Any /chats visit opens the machine-level Chats tab — from the projectless
-    // shell AND from a project's sidebar link — so the top bar always carries a
-    // selectable affordance for the surface being shown.
-    if (isPersonalChatsRoute) setPersonalChatsTabOpen(true);
-  }, [isPersonalChatsRoute, setPersonalChatsTabOpen]);
+    // Any /bots (or old /chats) visit opens the machine-level Scouts tab — from
+    // the projectless shell AND from a project's sidebar link — so the top bar
+    // always carries a selectable affordance for the surface being shown.
+    if (isPersonalChatsRoute) setBotsTabOpen(true);
+  }, [isPersonalChatsRoute, setBotsTabOpen]);
 
   useEffect(() => {
     // Same rule as Chats: being on /browser is what puts the Browser tab in the strip.
@@ -1339,6 +1341,7 @@ ${githubReaderPin.key}`;
       "/cto": "tab-tint-cto",
       "/settings": "tab-tint-settings",
       "/chats": "tab-tint-work",
+      "/bots": "tab-tint-work",
       "/browser": "tab-tint-work",
       "/music": "tab-tint-work",
     };

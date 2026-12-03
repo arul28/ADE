@@ -24,6 +24,29 @@ func mountMacDesktopLiveSession(
   return session
 }
 
+/// A scout's own screen, through its home's socket (`bots.screen*`).
+@MainActor
+func mountBotScreenLiveSession(
+  screen: MacDesktopLiveSession.BotScreen,
+  ownerId: String,
+  subscriptionId: String,
+  using syncService: SyncService
+) -> MacDesktopLiveSession {
+  let session = MacDesktopLiveSession(
+    laneId: ownerId,
+    subscriptionId: subscriptionId,
+    viewerLabel: MacDesktopLiveSession.defaultViewerLabel(),
+    botScreen: screen
+  )
+  syncService.registerMacDesktopStream(
+    machineKey: screen.machineKey,
+    subscriptionId: session.subscriptionId,
+    onRecord: { [weak session] record in session?.consume(record) },
+    onEnded: { [weak session] ended in session?.noteEnded(ended) }
+  )
+  return session
+}
+
 /// Starts this lane's display. Both Start buttons report the system error string.
 @MainActor
 func macDesktopStartDisplay(

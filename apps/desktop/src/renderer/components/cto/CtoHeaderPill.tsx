@@ -1,6 +1,7 @@
 import React from "react";
 import { GearSix, SidebarSimple } from "@phosphor-icons/react";
-import type { CtoAvatarLook, CtoAvatarState } from "../../../shared/types";
+import type { CtoAvatarState } from "../../../shared/types";
+import type { CtoDrawnLook } from "./ctoLook";
 import { CtoAvatar } from "./avatar/CtoAvatar";
 
 /**
@@ -18,7 +19,7 @@ export function CtoHeaderPill({
   onTogglePanel,
   onOpenSettings,
 }: {
-  look: CtoAvatarLook;
+  look: CtoDrawnLook;
   name: string;
   statusPhrase: string | null;
   avatarState: CtoAvatarState;

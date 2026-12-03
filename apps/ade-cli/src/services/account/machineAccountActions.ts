@@ -30,6 +30,8 @@ const MACHINE_ACCOUNT_METHODS = {
   "passwords.call": "passwords",
   "composioApps.call": "composio_apps",
   "macApps.call": "mac_apps",
+  // DAEX Scouts' registry (`daex scouts list|create|rename|…` from any folder).
+  "botsRegistry.call": "bots",
 } as const satisfies Record<string, AdeMachineScopedDomain>;
 
 export type MachineAccountMethod = keyof typeof MACHINE_ACCOUNT_METHODS;

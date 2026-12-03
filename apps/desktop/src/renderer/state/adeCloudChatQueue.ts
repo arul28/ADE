@@ -108,6 +108,15 @@ const queuedAddresses = new Map<string, string>();
 
 const keyOf = (machineKey: string, chatId: string) => `${machineKey.toLowerCase()}\0${chatId}`;
 
+/**
+ * Names the cloud computer a chat with no pin is queued under (a scout's
+ * resting DAEX Cloud home), so its pane reads and shows the messages the
+ * account's queue holds for it, also ones sent before this window opened.
+ */
+export function rememberAdeCloudChatAddress(chatId: string, machineKey: string): void {
+  if (chatId && machineKey) queuedAddresses.set(chatId, machineKey);
+}
+
 function publish(key: string, next: AdeCloudChatQueueState): void {
   states.set(key, next);
   for (const listener of listeners) listener();

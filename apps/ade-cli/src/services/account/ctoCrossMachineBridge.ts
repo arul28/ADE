@@ -26,11 +26,12 @@
  * own dispatcher under the same identity (`createCtoActionCaller`), so both
  * paths apply one policy.
  *
- * Cost: the roster reads nothing on its own. A CTO turn's live-state read
- * (`peekRemoteWork`) reads the account's machines and each online machine's
- * lanes and working chats in the background, at most once a minute and only
- * while CTO turns happen: never on a timer, never while signed out or turned
- * off, and never waking an asleep machine.
+ * Cost: the roster reads nothing on its own. The start of a CTO turn and its
+ * `getProjectStatus` call `peekRemoteWork`, which reads the account's
+ * machines and each online machine's lanes and working chats in the
+ * background, at most once a minute and only while CTO turns happen: never on
+ * a timer, never while signed out or turned off, and never waking an asleep
+ * machine.
  *
  * The user's switch (Settings › CTO, "Let the CTO reach my other machines")
  * turns all of it off.
@@ -56,6 +57,7 @@ import {
   type CtoMachineSummary,
   type CtoMachineActionInfo,
   type CtoMachineTarget,
+  type CtoProjectTarget,
   type CtoRemoteActionCall,
   type CtoRemoteChat,
   type CtoRemoteMachineWork,
@@ -148,6 +150,12 @@ export type CtoCrossMachineBridgeOptions = {
    * (a rename) is this project's copy there (`sameRepository`).
    */
   accountProjects?: () => readonly AccountProjectView[] | null;
+  /**
+   * DAEX Scouts: runs a call in another project open on THIS machine (a
+   * scout's tool that names a project, or a scout with no project of its own).
+   * Absent: such a call is refused with a sentence saying so.
+   */
+  callInProject?: ((project: CtoProjectTarget, call: CtoRemoteActionCall) => Promise<unknown>) | null;
   logger?: {
     info(event: string, meta?: Record<string, unknown>): void;
     warn(event: string, meta?: Record<string, unknown>): void;
@@ -167,6 +175,12 @@ function runActionArguments(call: CtoRemoteActionCall): Record<string, unknown> 
 /** `run_ade_action` answers `{ domain, action, result, statusHints }`; the caller wants `result`. */
 function runActionResult(value: unknown): unknown {
   return isRecord(value) && "result" in value ? value.result : value;
+}
+
+/** A named project on this machine that this runtime can't reach. */
+function otherProjectHereMessage(project: CtoProjectTarget): string {
+  const label = project.origin ?? project.name ?? "That project";
+  return `${label} is another project on this machine, which this runtime can't work in. Ask from that project's own CTO, or name a machine where the project is open.`;
 }
 
 export function createCtoCrossMachineBridge(
@@ -205,6 +219,34 @@ export function createCtoCrossMachineBridge(
   /** What the roster knows about each machine's copy of this project. */
   const hasProjectByMachine = new Map<string, boolean>();
 
+  /**
+   * DAEX Scouts: the checkout of a project a tool named (not this brain's
+   * own), by its origin, else by its name on that machine. Never recorded in
+   * the roster, which is about this brain's project only.
+   */
+  const findNamedProject = async (
+    entry: PooledConnection,
+    wanted: CtoProjectTarget,
+  ): Promise<RemoteProjectRecord | null> => {
+    const records = await pool.listProjects(entry);
+    const origin = wanted.origin ? normalizeGitRemoteIdentity(wanted.origin) : null;
+    if (origin) {
+      const projects = entry.capabilities?.expectedRepositoryCheck === true ? options.accountProjects?.() ?? null : null;
+      return pickLiveCheckout(records.filter((record) => sameRepository(normalizeGitRemoteIdentity(record.gitOriginUrl), origin, projects)));
+    }
+    const name = (wanted.name ?? wanted.origin ?? "").trim().toLowerCase();
+    if (!name) return null;
+    return pickLiveCheckout(records.filter((record) => record.displayName?.trim().toLowerCase() === name));
+  };
+
+  /** True when a named project is this brain's own (any spelling of its origin). */
+  const isOwnProject = (wanted: CtoProjectTarget | null | undefined): boolean => {
+    if (!wanted) return true;
+    const own = projectOrigin().identity;
+    const theirs = wanted.origin ? normalizeGitRemoteIdentity(wanted.origin) : null;
+    return Boolean(own && theirs && sameRepository(theirs, own, options.accountProjects?.() ?? null));
+  };
+
   const findProject = async (
     entry: PooledConnection,
     machine: AdeAccountMachine,
@@ -227,8 +269,10 @@ export function createCtoCrossMachineBridge(
   };
 
   /** A checkout under another address of this repository: the machine there proves it before running the call. */
-  const expectedRepositoryFor = (project: RemoteProjectRecord): Record<string, string> => {
-    const origin = projectOrigin().identity;
+  const expectedRepositoryFor = (project: RemoteProjectRecord, wanted?: CtoProjectTarget | null): Record<string, string> => {
+    const origin = wanted && !isOwnProject(wanted)
+      ? (wanted.origin ? normalizeGitRemoteIdentity(wanted.origin) : null)
+      : projectOrigin().identity;
     const theirs = normalizeGitRemoteIdentity(project.gitOriginUrl);
     return origin && theirs !== origin ? { [EXPECTED_REPOSITORY_PARAM]: `repo:${origin}` } : {};
   };
@@ -243,14 +287,17 @@ export function createCtoCrossMachineBridge(
   /** A connection to `machine` plus this project's checkout on it. */
   const connectToProject = async (
     machine: AdeAccountMachine,
+    wanted?: CtoProjectTarget | null,
   ): Promise<{ entry: PooledConnection; project: RemoteProjectRecord }> => {
     if (!machine.online) {
       throw new Error(`${machineName(machine)} is offline, so the CTO can't reach it right now.`);
     }
+    const named = wanted && !isOwnProject(wanted) ? wanted : null;
+    const lookUp = (entry: PooledConnection) => named ? findNamedProject(entry, named) : findProject(entry, machine);
     let entry = await acquire(machine);
     let project: RemoteProjectRecord | null;
     try {
-      project = await findProject(entry, machine);
+      project = await lookUp(entry);
     } catch (error) {
       // A pooled connection the host closed under us (idle route drop, or a
       // newer connection from this brain's pairing) is reopened once. Nothing
@@ -260,7 +307,13 @@ export function createCtoCrossMachineBridge(
       if (!closed) throw error;
       dropConnection(entry.hostDeviceId, entry);
       entry = await acquire(machine);
-      project = await findProject(entry, machine);
+      project = await lookUp(entry);
+    }
+    if (!project && named) {
+      const label = named.origin ?? named.name ?? "that project";
+      throw new Error(
+        `${machineName(machine)} doesn't have ${label} open in ${BRAND.NAME}. Pass the project as listMachines shows it, another machine, or open the repository in ${BRAND.NAME} on that machine once.`,
+      );
     }
     if (!project) {
       const origin = projectOrigin().identity;
@@ -287,11 +340,12 @@ export function createCtoCrossMachineBridge(
   const callOnMachine = async (
     machine: AdeAccountMachine,
     call: CtoRemoteActionCall,
+    wanted?: CtoProjectTarget | null,
   ): Promise<unknown> => {
-    const { entry, project } = await connectToProject(machine);
+    const { entry, project } = await connectToProject(machine, wanted);
     const value = await requestOnMachine(machine, entry, `${call.domain}.${call.action}`, {
       projectId: project.projectId,
-      ...expectedRepositoryFor(project),
+      ...expectedRepositoryFor(project, wanted),
       name: "run_ade_action",
       arguments: runActionArguments(call),
     }, clampMachineCallTimeout(call.timeoutMs));
@@ -301,11 +355,12 @@ export function createCtoCrossMachineBridge(
   const listActionsOnMachine = async (
     machine: AdeAccountMachine,
     domain: string | null,
+    wanted?: CtoProjectTarget | null,
   ): Promise<{ count: number; actions: CtoMachineActionInfo[] }> => {
-    const { entry, project } = await connectToProject(machine);
+    const { entry, project } = await connectToProject(machine, wanted);
     const value = await requestOnMachine(machine, entry, "list_ade_actions", {
       projectId: project.projectId,
-      ...expectedRepositoryFor(project),
+      ...expectedRepositoryFor(project, wanted),
       name: "list_ade_actions",
       arguments: { domain: domain ?? "all" },
     }, MACHINE_BRIDGE_DEFAULT_CALL_TIMEOUT_MS);
@@ -606,16 +661,24 @@ export function createCtoCrossMachineBridge(
 
     async runAction(target, call) {
       // The home machine never goes over the bridge, even when named.
-      if (target.isThisMachine) return await callLocally(call);
+      if (target.isThisMachine) {
+        if (isOwnProject(target.project)) return await callLocally(call);
+        // DAEX Scouts: another project open on this machine.
+        if (!options.callInProject) throw new Error(otherProjectHereMessage(target.project!));
+        return await options.callInProject(target.project!, call);
+      }
       assertEnabled();
-      return await callOnMachine(await machineForTarget(target), call);
+      return await callOnMachine(await machineForTarget(target), call, target.project);
     },
 
     async listActions(target, domain) {
       const normalized = domain?.trim() || null;
-      if (target.isThisMachine) return await listLocally(normalized);
+      if (target.isThisMachine) {
+        if (isOwnProject(target.project)) return await listLocally(normalized);
+        throw new Error(otherProjectHereMessage(target.project!));
+      }
       assertEnabled();
-      return await listActionsOnMachine(await machineForTarget(target), normalized);
+      return await listActionsOnMachine(await machineForTarget(target), normalized, target.project);
     },
 
     peekRoster() {

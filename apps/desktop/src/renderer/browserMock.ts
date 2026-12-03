@@ -152,6 +152,9 @@ import {
 } from "../shared/types";
 import type { ChatLaunchEvent, ChatLaunchSnapshot } from "../shared/types/chatLaunch";
 import type { AccountSettingRow } from "../shared/types/accountSettings";
+import { THIS_MACHINE_NAME } from "../shared/machineIdentity";
+import { BOT_PINS_SETTING_KEY, BOT_SETTING_SCOPE, botSettingKey, ctoBotIdFor, ctoBotScopeFor, parseBotRows, type BotRegistryRowInput } from "../shared/botRegistry";
+import type { BotEvent, BotId, BotLook, BotMachineTarget, BotRegistryChange, BotStatus, BotsCallRequest } from "../shared/types/bots";
 import type {
   RemoteMcpAction,
   RemoteMcpActivityEntry,
@@ -1301,6 +1304,27 @@ if (BROWSER_MOCK_FILM) startManualDemoClock();
  * OpenCode Go running in the Claude Code harness, so the model picker's Custom
  * tab shows what the feature is. Written before the app reads its preferences.
  */
+/**
+ * `?mockTheme=light` (or `dark`, or any theme id): the preview opens in that
+ * theme on every load, so a capture of a light state survives a reload.
+ * Written before the app reads its preferences.
+ */
+if (typeof window !== "undefined") {
+  try {
+    const mockTheme = new URLSearchParams(window.location.search).get("mockTheme")?.trim();
+    if (mockTheme) {
+      const key = "ade.userPreferences.v1";
+      const prefs = JSON.parse(window.localStorage.getItem(key) ?? "{}") ?? {};
+      prefs.theme = mockTheme;
+      prefs.themeId = mockTheme;
+      prefs.themeFollowsSystem = false;
+      window.localStorage.setItem(key, JSON.stringify(prefs));
+    }
+  } catch {
+    // A preview without storage keeps the default theme.
+  }
+}
+
 if (BROWSER_MOCK_DEMO && typeof window !== "undefined") {
   try {
     const key = "ade.userPreferences.v1";
@@ -1595,6 +1619,152 @@ function browserMockGithubStatus<T extends { credentialStates: Array<Record<stri
 }
 
 let browserMockContinueAfterRestart = true;
+
+/* ── DAEX Scouts (`bot` in code): a few scouts across homes, for the Vite preview ──
+   This computer (the project's CTO), another computer that is on (Studio Mac),
+   one that is off (Garage Mac: every call answers "offline"), and a DAEX Cloud
+   home (a send while it rests is queued, never "asleep"). The registry is real
+   rows read with `parseBotRows`, so a write here behaves like one on the account. */
+const BROWSER_MOCK_BOT_IDS = {
+  cto: ctoBotIdFor(ctoBotScopeFor({ origin: BUILTIN_MOCK_PROJECT.gitRemoteUrl })!),
+  release: `bot_${"release".padEnd(26, "a")}`,
+  inbox: `bot_${"inbox".padEnd(26, "b")}`,
+  research: `bot_${"research".padEnd(26, "c")}`,
+} as const;
+const BROWSER_MOCK_OFFLINE_BOT_HOME = "Garage Mac";
+
+function browserMockBotRows(): BotRegistryRowInput[] {
+  const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+  const rows: BotRegistryRowInput[] = [];
+  const add = (part: Parameters<typeof botSettingKey>[0], id: string, value: unknown) =>
+    rows.push({ scope: BOT_SETTING_SCOPE, key: botSettingKey(part, id), value, updatedAt: at(1) });
+  const bot = (id: string, kind: "cto" | "bot", name: string, look: BotLook, createdMinutesAgo: number) =>
+    add("bot", id, { v: 1, id, kind, name, look, createdAt: at(createdMinutesAgo), createdBy: { kind: "person" } });
+  const status = (id: string, homeDeviceId: string, patch: Partial<BotStatus>) =>
+    add("status", id, {
+      v: 1, homeDeviceId, sessionId: `${id}-chat`, lastReplySeq: 4, lastReplyAt: at(12), needsYou: false,
+      needsYouSince: null, working: false, activity: null, updatedAt: at(1), ...patch,
+    });
+  const { cto, release, inbox, research } = BROWSER_MOCK_BOT_IDS;
+  bot(cto, "cto", "ADE CTO", { animal: "owl", color: "indigo" }, 60 * 24 * 30);
+  add("project", cto, { origin: BUILTIN_MOCK_PROJECT.gitRemoteUrl, name: "ADE" });
+  add("home", cto, { kind: "machine", deviceId: "browser-mock-device", name: THIS_MACHINE_NAME, chosenAt: at(60 * 24 * 30) });
+  status(cto, "browser-mock-device", { working: true, activity: "Started a lane for the login fix" });
+  // `?mockNoScouts`: only the project's CTO, so the DAEX Scouts icon shows its fixed trio.
+  if (browserMockFlag("mockNoScouts")) return rows;
+
+  bot(release, "bot", "Release Scout", { animal: "fox", color: "orange" }, 60 * 24 * 7);
+  add("project", release, { origin: BUILTIN_MOCK_PROJECT.gitRemoteUrl, name: "ADE" });
+  add("home", release, { kind: "machine", deviceId: "mock-studio", name: "Studio Mac", chosenAt: at(60 * 24 * 7) });
+  // `?mockNoNeedsYou`: nothing waits on the person (no count on the Scouts entry points).
+  status(release, "mock-studio", browserMockFlag("mockNoNeedsYou") ? { lastReplySeq: 9 } : { needsYou: true, needsYouSince: at(20), lastReplySeq: 9 });
+  add("read", release, { seq: 6 });
+
+  bot(inbox, "bot", "Inbox Scout", { animal: "bunny", color: "pink", skin: "hue300" }, 60 * 24 * 3);
+  add("project", inbox, null);
+  add("home", inbox, { kind: "machine", deviceId: "dev_garage_mac", name: BROWSER_MOCK_OFFLINE_BOT_HOME, chosenAt: at(60 * 24 * 3) });
+  add("mute", inbox, true);
+
+  bot(research, "bot", "Research Scout", { animal: "penguin", color: "teal", skin: "hue180" }, 60 * 5);
+  add("project", research, null);
+  add("home", research, { kind: "cloud", instanceId: "i-mockscout01", deviceId: "dev_scout_cloud", machineKey: "mk_scout_cloud", name: null, chosenAt: at(60 * 5) });
+  add("brain", research, { modelId: "anthropic/claude-sonnet-5-5", reasoningEffort: "medium" });
+  status(research, "dev_scout_cloud", { lastReplySeq: 2 });
+  add("read", research, { seq: 2 });
+  // `?mockPins`: the account pinned a scout and a chat on this computer (`mk_studio`).
+  if (browserMockFlag("mockPins")) {
+    rows.push({ scope: BOT_SETTING_SCOPE, key: BOT_PINS_SETTING_KEY, value: { v: 1, ids: [research, "chat:mk_studio:personal-mock-trip"] }, updatedAt: at(1) });
+  }
+  return rows;
+}
+
+/** `?mockPins`: a few plain chats on this computer, so pinning and "Make this a scout" have rows. */
+function browserMockSeedPersonalChats(): any[] {
+  if (!browserMockFlag("mockPins")) return [];
+  const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+  const chat = (sessionId: string, title: string, preview: string, minutesAgo: number, provider = "claude") => ({
+    sessionId, title, goal: null, summary: null, lastOutputPreview: preview, provider,
+    model: provider === "claude" ? "claude-sonnet-5-5" : DEFAULT_BROWSER_MOCK_CODEX_MODEL,
+    modelId: provider === "claude" ? "anthropic/claude-sonnet-5-5" : DEFAULT_BROWSER_MOCK_CODEX_MODEL,
+    status: "idle", surface: "personal", permissionMode: "default", reasoningEffort: null, fastMode: false,
+    startedAt: at(minutesAgo), endedAt: null, archivedAt: null, createdAt: at(minutesAgo), updatedAt: at(minutesAgo), lastActivityAt: at(minutesAgo),
+  });
+  return [
+    chat("personal-mock-plan", "Plan the Q1 launch", "Here's a week-by-week outline.", 20),
+    chat("personal-mock-trip", "Lisbon trip ideas", "Three neighbourhoods to stay in.", 60 * 26, "codex"),
+    chat("personal-mock-notes", "Inbox triage helper", "I sorted the 14 threads into three piles.", 60 * 24 * 4),
+  ];
+}
+
+/**
+ * The DAEX Cloud scout rests in the preview, so its page reads the chat its
+ * computer saved to the account (`cloud.savedChats.read`), never the computer.
+ */
+function applyBrowserMockRestingScoutChat(ade: any): void {
+  // `?mockScoutCopy`: the account copy the DAEX Cloud scout's computer saved
+  // (`adeCloud.accountCall({ call: "botCopy" })`), for its resting Activity,
+  // Memory and settings. Behind a flag: a partial `adeCloud` bridge could
+  // reach code that expects the whole one.
+  if (browserMockFlag("mockScoutCopy")) {
+    const bridge = ade.adeCloud ?? {};
+    const previousCall = bridge.accountCall;
+    const savedAt = new Date(Date.now() - 12 * 60_000).toISOString();
+    ade.adeCloud = {
+      ...bridge,
+      accountCall: async (call: { call: string; botId?: string }) => {
+        if (call.call === "botCopy" && call.botId === BROWSER_MOCK_BOT_IDS.research) {
+          return { ok: true, result: {
+            botId: call.botId,
+            available: true,
+            copy: {
+              ownerName: "Research Scout",
+              savedAt,
+              identity: {},
+              projectNotes: "",
+              userNotes: "- Reads Claude Agent SDK, Codex and OpenCode changes each morning\n- Writes one short note when something affects DAEX",
+              openWork: "- Follow up on the Codex 0.142 approvals rename\n- Watch OpenCode's streamed tool output",
+              rules: "",
+              skills: [],
+              routines: [{ title: "Morning SDK read", cron: "0 8 * * *", paused: false }],
+              tail: "",
+              tailTruncated: false,
+              story: { summary: "Found that Codex 0.142 renamed app-server approvals to requests, which our mapper still reads by the old name. OpenCode now streams tool output in parts; nothing to change yet.", coveredThrough: savedAt },
+            },
+          } };
+        }
+        return typeof previousCall === "function" ? await previousCall(call) : null;
+      },
+    };
+  }
+  // Only where the preview has a cloud bridge (`?mockCloud=`): a bare one stalls the app's start.
+  const cloud = ade?.cloud;
+  if (!cloud) return;
+  const scoutId = BROWSER_MOCK_BOT_IDS.research;
+  const chatId = `${scoutId}-chat`;
+  const previous = cloud.savedChats;
+  const updatedAt = Date.now() - 12 * 60_000;
+  const transcript = [
+    { type: "user_message", text: "Every morning, read what changed in the agent SDKs we use and tell me what matters." },
+    { type: "text", text: "Will do. I'll check Claude Agent SDK, Codex and OpenCode each morning and write one short note here when something affects DAEX." },
+    { type: "user_message", text: "What did you find today?" },
+    { type: "text", text: "Two things:\n\n- **Codex 0.142** renamed `app-server` approvals to `requests`. Our mapper still reads the old name.\n- **OpenCode** now streams tool output in parts. Nothing to change yet." },
+  ].map((event, index) => JSON.stringify({
+    sessionId: chatId,
+    timestamp: new Date(updatedAt - (3 - index) * 90_000).toISOString(),
+    event,
+  })).join("\n") + "\n";
+  cloud.savedChats = {
+    ...(previous ?? {}),
+    list: previous?.list ?? (async () => ({ chats: [], nextCursor: null })),
+    read: async (args: { machineKey: string; chatId: string; before?: number }) => {
+      if (args.chatId === chatId) {
+        return { chat: { chatId, machineKey: args.machineKey, title: "Research Scout", updatedAt }, parts: [{ seq: 1, text: transcript }], hasMore: false, nextBefore: null };
+      }
+      return previous?.read ? await previous.read(args) : null;
+    },
+    delete: previous?.delete ?? (async () => undefined),
+  };
+}
 
 function browserMockFlag(name: string): boolean {
   try {
@@ -3876,7 +4046,40 @@ function getMockChatTranscriptEvents(sessionId: string): any[] {
     ...browserMockResetNoticeEvents(sessionId),
     ...browserMockSponsoredTurnEvents(sessionId),
     ...browserMockCtoSpawnEvents(sessionId, BROWSER_MOCK_CTO_SPAWNS),
+    ...browserMockScoutReplyEvents(sessionId),
     ...(browserMockSentEvents.get(sessionId) ?? []),
+  ];
+}
+
+/**
+ * `?mockScoutReply`: every chat ends on an ask of Release Scout and its answer,
+ * delivered by the host as the scout's own row (`botReply`), so the transcript
+ * draws it with the scout's face and name.
+ */
+const BROWSER_MOCK_SCOUT_REPLY = browserMockFlag("mockScoutReply");
+function browserMockScoutReplyEvents(sessionId: string): any[] {
+  if (!BROWSER_MOCK_SCOUT_REPLY || !sessionId) return [];
+  const at = (offsetMs: number) => new Date(Date.now() - 90_000 + offsetMs).toISOString();
+  const botId = BROWSER_MOCK_BOT_IDS.release;
+  const requestId = "mock-scout-ask-1";
+  return [
+    {
+      sessionId,
+      timestamp: at(0),
+      event: { type: "user_message", text: `@bot:${botId} is the 1.4 build ready to send to TestFlight?`, displayText: `@bot:${botId} is the 1.4 build ready to send to TestFlight?` },
+    },
+    {
+      sessionId,
+      timestamp: at(60_000),
+      event: {
+        type: "user_message",
+        text: "Yes. Build 1.4 (812) passed every check an hour ago. The release notes are drafted in the release lane; I'm waiting on you to pick the testers group.",
+        metadata: {
+          sentBy: { kind: "bot", botId, name: "Release Scout", requestId },
+          botReply: { botId, name: "Release Scout", requestId, outcome: "answered", sessionId: null, look: null },
+        },
+      },
+    },
   ];
 }
 
@@ -6823,7 +7026,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
     platform: "darwin",
   };
 
-  const browserMockPersonalChats: any[] = [];
+  const browserMockPersonalChats: any[] = browserMockSeedPersonalChats();
   const browserMockDrafts: DraftEntry[] = [];
 
   /**
@@ -9382,6 +9585,137 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         return () => browserMockSessionListeners.delete(listener);
       },
     },
+    bots: (() => {
+      let rows = browserMockBotRows();
+      const listeners = new Set<(event: BotEvent) => void>();
+      const emit = (event: BotEvent) => {
+        for (const listener of listeners) listener(event);
+      };
+      const ade = () => (window as any).ade;
+      return {
+        list: async () => ({ ok: true as const, value: parseBotRows(rows) }),
+        // `?mockNoAdopt`: a build whose brain has no "Make this a scout" yet.
+        adoptChat: browserMockFlag("mockNoAdopt") ? undefined : async (args: { target: BotMachineTarget; sessionId: string; name: string; look?: BotLook | null }) => {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          const chats = browserMockPersonalChats;
+          const index = chats.findIndex((chat) => chat.sessionId === args.sessionId);
+          if (index < 0) throw new Error(`Chat session '${args.sessionId}' was not found.`);
+          chats.splice(index, 1);
+          const id = `bot_${Date.now().toString(36).padEnd(26, "d").slice(0, 26)}` as BotId;
+          const updatedAt = new Date().toISOString();
+          const put = (key: string, value: unknown) => {
+            rows = [...rows.filter((row) => row.key !== key), { scope: BOT_SETTING_SCOPE, key, value, updatedAt }];
+          };
+          put(botSettingKey("bot", id), { v: 1, id, kind: "bot", name: args.name, look: args.look, createdAt: updatedAt, createdBy: { kind: "person" }, deletedAt: null });
+          put(botSettingKey("home", id), { kind: "machine", deviceId: "browser-mock-device", name: THIS_MACHINE_NAME, chosenAt: updatedAt });
+          put(botSettingKey("status", id), { v: 1, homeDeviceId: "browser-mock-device", sessionId: args.sessionId, lastReplySeq: 1, lastReplyAt: updatedAt, needsYou: false, needsYouSince: null, working: false, activity: null, updatedAt });
+          emit({ kind: "registry" });
+          return { botId: id, sessionId: args.sessionId };
+        },
+        registryWrite: async (write: BotRegistryChange) => {
+          const updatedAt = new Date().toISOString();
+          const put = (key: string, value: unknown) => {
+            rows = [...rows.filter((row) => row.key !== key), { scope: BOT_SETTING_SCOPE, key, value, updatedAt }];
+          };
+          if (write.part === "pins") {
+            put(BOT_PINS_SETTING_KEY, write.value);
+            emit({ kind: "registry" });
+            return { ok: true as const, value: true as const };
+          }
+          put(botSettingKey(write.part, write.botId), write.value);
+          if (write.part === "deleted") {
+            const record = rows.find((row) => row.key === botSettingKey("bot", write.botId));
+            if (record) put(record.key, { ...(record.value as object), deletedAt: write.value.deletedAt });
+          }
+          emit({ kind: "registry" });
+          return { ok: true as const, value: true as const };
+        },
+        call: async (request: BotsCallRequest, target: BotMachineTarget): Promise<any> => {
+          await new Promise((resolve) => setTimeout(resolve, 120));
+          if (!target?.machineId?.trim()) {
+            throw new Error(`${BRAND.NAME} doesn't know which computer this ${BRAND.BOT_NOUN} lives on, so it sent nothing. Choose its home in its settings.`);
+          }
+          const { botId, method, args } = request;
+          if (botId === BROWSER_MOCK_BOT_IDS.inbox) {
+            throw new Error(`${BROWSER_MOCK_OFFLINE_BOT_HOME} is offline. This ${BRAND.BOT_NOUN} lives there, so it answers once that computer is back.`);
+          }
+          if (botId === BROWSER_MOCK_BOT_IDS.research && method === "chat.send") {
+            return { queued: true, messageId: `send_mock_${Date.now().toString(36)}`, wake: { state: "waking", launchId: null } };
+          }
+          const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+          switch (method) {
+            case "ensureSession": return await ade().cto.ensureSession(args ?? {});
+            case "getState": return await ade().cto.getState({});
+            case "getMemory": return await ade().cto.getMemory();
+            case "getAttention": return await ade().cto.getAttention();
+            case "getNeeds": return await ade().cto.getNeeds();
+            case "updateIdentity": return await ade().cto.updateIdentity((args as any)?.patch ?? {});
+            case "ask": return { accepted: true, requestId: (args as any)?.requestId ?? "mock", delivery: "live" };
+            // Release Scout has the iPhone and a browser open in its scouts space;
+            // the CTO has the browser open in its project's main checkout.
+            case "computerView": return {
+              botId,
+              sessionId: `${botId}-chat`,
+              laneId: botId === BROWSER_MOCK_BOT_IDS.cto ? "lane-main" : null,
+              toolUse: botId === BROWSER_MOCK_BOT_IDS.release
+                ? [
+                    { tool: "ios-simulator", target: "iPhone 17 Pro", since: minutesAgo(18), lastUsedAt: minutesAgo(2), held: true },
+                    { tool: "browser", since: minutesAgo(40), lastUsedAt: minutesAgo(9), held: false },
+                  ]
+                : botId === BROWSER_MOCK_BOT_IDS.cto
+                  ? [{ tool: "browser", since: minutesAgo(25), lastUsedAt: minutesAgo(3), held: false }]
+                  : [],
+              // A CTO's lane screen; Release Scout's own screen on its home (Studio Mac).
+              screen: botId === BROWSER_MOCK_BOT_IDS.cto
+                ? { ownerId: "lane-main", ownerKind: "lane", projectId: "mock-project", product: "Mac Desktop", seat: "mac", width: 1440, height: 900, windows: [{ id: 1, title: "Login test - Safari", appName: "Safari", minimized: false }], streaming: false, recording: false }
+                : botId === BROWSER_MOCK_BOT_IDS.release
+                  ? { ownerId: BROWSER_MOCK_BOT_IDS.release, ownerKind: "bot", projectId: "daex-bots-scope", product: "Linux Desktop", seat: "linux", width: 1280, height: 800, windows: [{ id: 7, title: "TestFlight - App Store Connect", appName: "Firefox", minimized: false }, { id: 8, title: null, appName: "Terminal", minimized: true }], streaming: true, recording: false }
+                  : null,
+            };
+            // Release Scout's open PRs and proof (its Activity folds them in).
+            case "chat.listOutputs": return botId === BROWSER_MOCK_BOT_IDS.release
+              ? {
+                  prs: [
+                    { id: "mock-scout-pr-1", laneId: "lane-main", projectId: "mock", repoOwner: "daex", repoName: "daex", githubPrNumber: 2911, githubUrl: "https://github.com/daex/daex/pull/2911", githubNodeId: null, title: "Release notes for 1.4", state: "open", baseBranch: "main", headBranch: "release-notes-1-4", checksStatus: "passing", reviewStatus: "requested", additions: 120, deletions: 8, lastSyncedAt: minutesAgo(3), createdAt: minutesAgo(50), updatedAt: minutesAgo(3) },
+                    { id: "mock-scout-pr-2", laneId: "lane-main", projectId: "mock", repoOwner: "daex", repoName: "daex", githubPrNumber: 2908, githubUrl: "https://github.com/daex/daex/pull/2908", githubNodeId: null, title: "Bump the iOS build number", state: "draft", baseBranch: "main", headBranch: "ios-build-bump", checksStatus: "pending", reviewStatus: "none", additions: 2, deletions: 2, lastSyncedAt: minutesAgo(30), createdAt: minutesAgo(80), updatedAt: minutesAgo(30) },
+                    { id: "mock-scout-pr-3", laneId: "lane-main", projectId: "mock", repoOwner: "daex", repoName: "daex", githubPrNumber: 2890, githubUrl: "https://github.com/daex/daex/pull/2890", githubNodeId: null, title: "Changelog for 1.3.2", state: "merged", baseBranch: "main", headBranch: "changelog-1-3-2", checksStatus: "passing", reviewStatus: "approved", additions: 40, deletions: 0, lastSyncedAt: minutesAgo(600), createdAt: minutesAgo(900), updatedAt: minutesAgo(600) },
+                  ],
+                  proof: [
+                    { id: "mock-scout-proof-1", kind: "screenshot", backendStyle: "local_fallback", backendName: "mock", sourceToolName: null, originalType: null, title: "TestFlight build 812 on iPhone 17 Pro", description: "The release build opens to the Scouts tab.", uri: "/mock/proof/testflight.png", storageKind: "file", mimeType: "image/png", metadata: {}, createdAt: minutesAgo(6), links: [{ id: "l1", artifactId: "mock-scout-proof-1", ownerKind: "chat_session", ownerId: "mock-scout-child-2", relation: "produced_by", metadataJson: null, createdAt: minutesAgo(6) }], reviewState: "pending", workflowState: "evidence_only", reviewNote: null },
+                    { id: "mock-scout-proof-2", kind: "video_recording", backendStyle: "local_fallback", backendName: "mock", sourceToolName: null, originalType: null, title: "Release notes page, scrolled", description: null, uri: "/mock/proof/notes.mp4", storageKind: "file", mimeType: "video/mp4", metadata: {}, createdAt: minutesAgo(15), links: [{ id: "l2", artifactId: "mock-scout-proof-2", ownerKind: "chat_session", ownerId: "mock-scout-child-1", relation: "produced_by", metadataJson: null, createdAt: minutesAgo(15) }], reviewState: "pending", workflowState: "evidence_only", reviewNote: null },
+                  ],
+                }
+              : { prs: [], proof: [] };
+            // The home's models: the mock machine's personal-chat catalog.
+            case "chat.modelCatalog": return browserMockPersonalChatModelCatalog;
+            case "chat.getImageDataUrl": return {
+              dataUrl: `data:image/svg+xml;utf8,${encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' width='640' height='400'><rect width='640' height='400' fill='#1d2433'/><rect x='250' y='40' width='140' height='300' rx='22' fill='#0b0f17' stroke='#3b4560' stroke-width='3'/><text x='320' y='200' font-family='-apple-system,sans-serif' font-size='16' fill='#c8d0e0' text-anchor='middle'>Scouts</text><text x='320' y='372' font-family='-apple-system,sans-serif' font-size='13' fill='#8a93a8' text-anchor='middle'>Build 812 · iPhone 17 Pro (mock)</text></svg>")}`,
+            };
+            // The events a scout's chat buffered: none new in the preview.
+            case "chat.streamEvents": return { events: [], nextCursor: Number((args as any)?.cursor ?? 0) || 0, hasMore: false };
+            case "chat.listChildren": return botId === BROWSER_MOCK_BOT_IDS.release
+              ? [
+                  { sessionId: "mock-scout-child-1", title: "Cut the 1.4 release notes", provider: "claude", model: "opus", status: "active", statusNote: "Reading the merged PRs since 1.3", startedAt: minutesAgo(14), lastActivityAt: minutesAgo(1), laneId: "lane-main", laneName: "Primary", parentSessionId: `${botId}-chat` },
+                  { sessionId: "mock-scout-child-2", title: "Check the TestFlight build", provider: "codex", model: "gpt-5", status: "active", awaitingInput: true, statusNote: "Wants to know which build to send", startedAt: minutesAgo(70), lastActivityAt: minutesAgo(35), laneId: "lane-main", laneName: "Primary", parentSessionId: `${botId}-chat` },
+                ]
+              : [];
+            default: {
+              if (method.startsWith("chat.")) {
+                const fn = ade().agentChat?.[method.slice("chat.".length)];
+                return typeof fn === "function" ? await fn(args) : null;
+              }
+              // Memory, skills and the prompt: the CTO mock's own methods.
+              const fn = ade().cto?.[method];
+              return typeof fn === "function" ? await fn(args ?? {}) : null;
+            }
+          }
+        },
+        onEvent: (cb: (event: BotEvent) => void) => {
+          listeners.add(cb);
+          return () => listeners.delete(cb);
+        },
+      };
+    })(),
     personalChats: {
       call: async ({ action, args = {} }: any) => {
         let result: any = null;
@@ -10288,6 +10622,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           machine: machines,
           mcp: [],
           person: [],
+          bot: [],
         };
         // Same shape as chatMentionService: a kind word narrows, an empty
         // query browses per kind, anything else is one best-match list.
@@ -12365,6 +12700,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
   applyBrowserMockProviderLogins((window as any).ade); // `?mockSignIns=`: ADE Cloud sign-ins
   applyBrowserMockComputerSignIns((window as any).ade); // `?mockWhere=`: sign-ins on each computer
   applyBrowserMockCloud((window as any).ade); // `?mockCloud=`: the ADE Cloud dashboard
+  applyBrowserMockRestingScoutChat((window as any).ade);
   applyBrowserMockProjectMove((window as any).ade); // `?mockProjectMove=`: Rename folder… and Move project…
   // `?mockToolsPane=`: the Work tools catalogue across machines.
   applyBrowserMockToolsPane((window as any).ade, { sessions: MOCK_SESSIONS, emitChatEvent: emitBrowserMockChatEvent });

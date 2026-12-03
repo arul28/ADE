@@ -11,6 +11,7 @@ import { resolveMovedProjectRoot } from "../../../../../ade-cli/src/services/pro
 import { thisMachineDisplayName } from "../../../../../ade-cli/src/services/sync/deviceRegistryService";
 import { accountProjectIdForCopy, localLinkOwnership } from "../../../../../ade-cli/src/services/projects/localLinkOwnership";
 import { isMachineScopeRootPath, MACHINE_SCOPE_ROOT_PATH } from "../../../shared/machineScope";
+import { BOTS_SCOPE_ROOT_PATH, isBotsScopeRootPath } from "../../../shared/botScreen";
 import { LOCAL_RUNTIME_ROOT_REFUSED_MESSAGE } from "../../../shared/localRuntimeRootRefusal";
 import type { DeeplinkOwnership } from "../../../shared/deeplinks";
 import path from "node:path";
@@ -125,6 +126,15 @@ import {
   type RuntimeEventWindowSubscription,
 } from "./runtimeEventSubscriptionRegistry";
 import { BRAND } from "../../../shared/brand";
+import { newClientSendId } from "../../../shared/adeCloud/chatQueue";
+import { BOTS_CALL_METHOD, createBotCallRouter, type BotCallRouterDeps } from "../bots/botCallRouter";
+import { createBotChatEventBridge, registerBotChatEventIpc } from "../bots/botChatEventBridge";
+
+/** `RuntimeBridgeRegistration.setBotCallDeps`: filled in by registerIpc once those services exist. */
+export type BotCallLateDeps = {
+  pairMachineKey?: ReturnType<NonNullable<BotCallRouterDeps["pairMachineKey"]>>;
+  queueCloudSend?: ReturnType<NonNullable<BotCallRouterDeps["queueCloudSend"]>>;
+};
 
 type RuntimeBridgeArgs = {
   productAnalyticsService?: Pick<ProductAnalyticsService, "capture">;
@@ -479,6 +489,9 @@ function resolveAuthorizedLocalRuntimeRootPath(
   // This computer's own settings (`shared/machineScope.ts`): no project, so
   // any window of this desktop may reach them.
   if (isMachineScopeRootPath(requestedRootPath)) return MACHINE_SCOPE_ROOT_PATH;
+  // This computer's bots scope (a scout's own screen, `shared/botScreen.ts`):
+  // no project either. The brain still lets only the person's own client in.
+  if (isBotsScopeRootPath(requestedRootPath)) return BOTS_SCOPE_ROOT_PATH;
   const roots = collectAuthorizedLocalRuntimeRoots(session);
   const requested = normalizeLocalRuntimeRootPath(requestedRootPath);
   if (requested) {
@@ -606,6 +619,13 @@ export type RuntimeBridgeRegistration = {
   noteCloudWakeRequested(machineKey: string): void;
   /** One chunk of a proof file on a paired computer, for the media server. */
   readRemoteArtifactRange: RemoteArtifactRangeReader;
+  /**
+   * DAEX Scouts: the pieces of a scout call that exist only once the machine
+   * connector and the DAEX Cloud handlers are up (both built after this
+   * bridge). Until then a resting cloud home is woken and waited for instead
+   * of queued, and an unsaved one is refused with a plain sentence.
+   */
+  setBotCallDeps(deps: BotCallLateDeps): void;
   /** The last measured round trip to a connected machine, or null. */
   remoteLinkRoundTripMs: (targetId: string) => number | null;
   /**
@@ -941,6 +961,9 @@ export function registerRuntimeBridge({
       return ids;
     },
     readRemoteArtifactRange,
+    setBotCallDeps: (deps) => {
+      botCallDeps = { ...botCallDeps, ...deps };
+    },
     remoteLinkRoundTripMs: (targetId: string) => remoteConnectionService.linkRoundTripMs(targetId),
     callMachineMethod: <T,>(
       targetId: string,
@@ -1383,6 +1406,57 @@ export function registerRuntimeBridge({
       );
     },
   );
+
+  // DAEX Scouts: a call acts on the scout's home and goes there only
+  // (`botCallRouter.ts`). The window's binding is deliberately not an input:
+  // a scout on another machine never runs on the machine this tab is bound to.
+  let botCallDeps: BotCallLateDeps = {};
+  const botLocalMachineKey = () => (getLocalMachineIdentity?.() ?? getOrCreateLocalAccountMachineIdentity()).machineKey ?? null;
+  const botSavedTargetId = (machineId: string) => remoteConnectionService.getTarget(machineId)?.id
+    ?? remoteConnectionService.listTargets().find((target) => sameMachineKey(target.pairedMachine?.machineKey, machineId))?.id
+    ?? null;
+  const botCallRouter = createBotCallRouter({
+    localMachineKey: botLocalMachineKey,
+    callLocal: localRuntimeConnectionPool
+      ? (params) => localRuntimeConnectionPool.callSync<unknown>(BOTS_CALL_METHOD, params)
+      : null,
+    savedTargetId: botSavedTargetId,
+    targetName: (targetId) => {
+      const target = remoteConnectionService.getTarget(targetId);
+      return target?.name?.trim() || null;
+    },
+    isConnected: (targetId) => remoteConnectionService.isConnected(targetId),
+    connect: async (targetId) => {
+      await remoteConnectionService.connect(targetId, { explicit: true });
+    },
+    callRemote: (targetId, params) => remoteConnectionService.callMachineMethod<unknown>(targetId, BOTS_CALL_METHOD, params),
+    callLocalMethod: localRuntimeConnectionPool
+      ? (method, params) => localRuntimeConnectionPool.callSync<unknown>(method, params)
+      : null,
+    callRemoteMethod: (targetId, method, params) => remoteConnectionService.callMachineMethod<unknown>(targetId, method, params),
+    machineKeyOf: (targetId) => remoteConnectionService.getTarget(targetId)?.pairedMachine?.machineKey ?? null,
+    pairMachineKey: () => botCallDeps.pairMachineKey ?? null,
+    queueCloudSend: () => botCallDeps.queueCloudSend ?? null,
+    newMessageId: newClientSendId,
+  });
+  handle(
+    IPC.botsCall,
+    async (_event, request: unknown, target: unknown): Promise<unknown> => await botCallRouter.call(request, target),
+  );
+  // A plain chat made a scout, on the machine the chat lives on.
+  handle(IPC.botsAdoptChat, async (_event, request: unknown) => await botCallRouter.adoptChat(request));
+  // One scout's chat events pushed to the window watching it, from the
+  // scout's home the way `bots.call` reaches it; never wakes a resting home.
+  registerBotChatEventIpc(handle, createBotChatEventBridge({
+    localMachineKey: botLocalMachineKey,
+    subscribeLocal: localRuntimeConnectionPool
+      ? (request, onEvent, onEnded) => localRuntimeConnectionPool.subscribeMachineEvents(request, onEvent, onEnded)
+      : null,
+    savedTargetId: botSavedTargetId,
+    isConnected: (targetId) => remoteConnectionService.isConnected(targetId),
+    subscribeRemote: (targetId, request, onEvent, onEnded) => remoteConnectionService.subscribeMachineEvents(targetId, request, onEvent, onEnded),
+    logger: getMachineMainLogger(),
+  }));
 
   handle(
     IPC.remoteRuntimeListTargets,

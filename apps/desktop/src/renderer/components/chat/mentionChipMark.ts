@@ -30,6 +30,8 @@ const MACHINE_MARK = svg(
 const MCP_MARK = svg('<circle cx="12" cy="12" r="3" /><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.93 4.93l2.12 2.12m9.9 9.9 2.12 2.12m0-14.14-2.12 2.12m-9.9 9.9-2.12 2.12" />');
 // Lucide user.
 const PERSON_MARK = svg('<circle cx="12" cy="8" r="4" /><path d="M20 21a8 8 0 0 0-16 0" />');
+// Lucide paw-print: the scouts' mark, as on the Scouts tab.
+const BOT_MARK = svg('<circle cx="11" cy="4" r="2" /><circle cx="18" cy="8" r="2" /><circle cx="20" cy="16" r="2" /><path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 16.84A3.5 3.5 0 0 1 5.5 10Z" />');
 const FILE_MARK = svg(
   '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" /><path d="M14 2v6h6" />',
 );
@@ -68,6 +70,8 @@ export function mentionChipMarkSvg(kind: ComposerAtChipKind): string {
       return MCP_MARK;
     case "person":
       return PERSON_MARK;
+    case "bot":
+      return BOT_MARK;
     case "file":
       return FILE_MARK;
     default: {

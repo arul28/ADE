@@ -59,6 +59,30 @@ describe("account settings store", () => {
       ...override,
     });
 
+  it("drops a new scout the account's cap refused, with its row here, and parks any other refusal", async () => {
+    const store = makeStore();
+    const scout = "bots.bot.bot_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    store.set("all", scout, { v: 1, name: "Ops" });
+    store.set("all", "editor.font", "mono");
+    store.set("all", "appearance.theme", "dark");
+    relay.putAccountSettings.mockResolvedValueOnce({
+      updatedAt: "2026-09-16T00:00:00.000Z",
+      results: [
+        { status: "rejected", reason: "scouts_limit" },
+        { status: "rejected", reason: "value too large" },
+        { status: "written" },
+      ],
+    });
+    await store.sync();
+    // The account never stored the scout: this machine stops showing it and never sends it again.
+    expect(store.get("all", scout)).toBeUndefined();
+    expect(store.get("all", "editor.font")).toBe("mono");
+    expect(store.health()).toMatchObject({ parked: 1, pendingChanges: 0 });
+    await store.sync();
+    const resent = relay.putAccountSettings.mock.calls.slice(1).flatMap((call) => (call[0] as Array<{ key: string }>).map((entry) => entry.key));
+    expect(resent).not.toContain(scout);
+  });
+
   it("answers a read from the cache without touching the network", () => {
     const store = makeStore();
     store.set("all", "appearance.theme", "dark");

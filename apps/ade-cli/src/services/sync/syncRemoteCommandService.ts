@@ -1,4 +1,5 @@
 import type { ChatLaunchService } from "../../../../desktop/src/main/services/chat/chatLaunchService";
+import { registerBotRemoteCommands, type BotsSyncHost } from "./botRemoteCommands";
 import { isLaneShareGuestCommand } from "./laneShareGuestPolicy";
 import { chatRowsHiddenAfterFailedRead, fallbackUnprojectedChatSession, listSessionsWithChatProjection } from "../../../../desktop/src/main/services/sessions/chatSessionProjection";
 import { cloudMacCliGuidance } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
@@ -732,6 +733,8 @@ type SyncRemoteCommandServiceArgs = {
   ctoMemoryService?: CtoMemoryService | null;
   /** The CTO's account copy, read when a phone asks (the brain builds it after this service). */
   ctoAccountCopyService?: () => CtoAccountCopyService | null;
+  /** DAEX Scouts: the brain's scouts host and registry (`botRemoteCommands.ts`), read at each call. */
+  bots?: (() => BotsSyncHost | null) | null;
   linearCredentialService?: ReturnType<typeof createLinearCredentialService> | null;
   linearOAuthService?: ReturnType<typeof createLinearOAuthService> | null;
   /**
@@ -9454,6 +9457,7 @@ export function createSyncRemoteCommandService(args: SyncRemoteCommandServiceArg
   registerPushRemoteCommands({ args, register });
   registerSyncRemoteCommands({ args, register });
   registerCtoRemoteCommands({ args, register });
+  registerBotRemoteCommands(args, register as Parameters<typeof registerBotRemoteCommands>[1]);
   registerGitAndFileRemoteCommands({ args, register });
   registerTerminalRemoteCommands({ args, register });
   registerArchiveRemoteCommands({ args, register });
@@ -9491,6 +9495,14 @@ export function createSyncRemoteCommandService(args: SyncRemoteCommandServiceArg
      * that loses a race with a new controller simply does not match.
      */
     releaseMacDesktopConnection(connectionId: string): void {
+      // The scouts' screens this socket watched end with it too.
+      try {
+        args.bots?.()?.releaseScreenConnection?.(connectionId);
+      } catch (error) {
+        args.logger.warn("sync.bot_screen_connection_release_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
       const held = macDesktopConnectionLeases.get(connectionId);
       if (!held) return;
       macDesktopConnectionLeases.delete(connectionId);

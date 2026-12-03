@@ -548,6 +548,40 @@ struct CtoAvatarStepSchedule: TimelineSchedule {
 
 // MARK: - View
 
+/// The animal a CTO-drawn avatar shows instead of the shape (desktop
+/// `ctoStateOnBotAvatar`'s inputs). `cloudHome` keeps it from ever reading
+/// as offline: a DAEX Cloud home has no asleep look.
+struct CtoBotAvatarContext: Equatable {
+  var look: BotLook
+  var cloudHome: Bool
+  var homeOffline: Bool
+}
+
+private struct CtoBotAvatarKey: EnvironmentKey {
+  static let defaultValue: CtoBotAvatarContext? = nil
+}
+
+extension EnvironmentValues {
+  var ctoBotAvatar: CtoBotAvatarContext? {
+    get { self[CtoBotAvatarKey.self] }
+    set { self[CtoBotAvatarKey.self] = newValue }
+  }
+}
+
+/// The CTO's state on the scout avatar (desktop `ctoStateOnBotAvatar`).
+/// Offline only when asleep because its own computer can't be reached, never
+/// on DAEX Cloud.
+func ctoStateOnBotAvatar(_ state: CtoAvatarState, homeOffline: Bool, cloudHome: Bool) -> (state: BotAvatarState, offline: Bool) {
+  let offline = state == .asleep && homeOffline && !cloudHome
+  switch state {
+  case .working, .thinking: return (.thinking, offline)
+  case .waiting: return (.signature, offline)
+  case .happy: return (.done, offline)
+  case .error: return (.failed, offline)
+  case .idle, .asleep: return (.still, offline)
+  }
+}
+
 /// The CTO's avatar. `still` is a picture (the state still shows in the
 /// eyes); `lazy` holds still at idle and moves in every other state; `live`
 /// also blinks and glances around at idle. At 24pt and under, and with Reduce
@@ -612,7 +646,31 @@ struct CtoAvatarView: View {
     ProcessInfo.processInfo.isLowPowerModeEnabled ? 1.0 / 12 : 1.0 / 24
   }
 
+  /// Set where the CTO (or a scout drawn through the CTO views) has an
+  /// animal look: every call site then draws the scout avatar instead.
+  @Environment(\.ctoBotAvatar) private var botAvatar
+
   var body: some View {
+    if let botAvatar {
+      let mapped = ctoStateOnBotAvatar(
+        animates ? state : (state == .asleep ? .asleep : .idle),
+        homeOffline: botAvatar.homeOffline,
+        cloudHome: botAvatar.cloudHome
+      )
+      BotAvatarView(
+        look: botAvatar.look,
+        size: size,
+        state: mapped.state,
+        offline: mapped.offline,
+        label: label
+      )
+    } else {
+      shapeBody
+    }
+  }
+
+  @ViewBuilder
+  private var shapeBody: some View {
     let resolved = CtoResolvedLook(look)
     let current = shown
     Group {

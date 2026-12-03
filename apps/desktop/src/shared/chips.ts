@@ -78,6 +78,8 @@ export type ChipKind =
   | "mcp"
   /** A Linear member or GitHub user, from an `@person:` mention. */
   | "person"
+  /** A bot on the account, from an `@bot:` mention. */
+  | "bot"
   /** A chat attachment, from an `[Image #k]` / `[File #k: name]` token. */
   | "attachment"
   /** A built-in browser tab the user attached to a message (`<ade-browser-tab …>`). */
@@ -150,6 +152,7 @@ export const CHIP_GLYPH: Record<ChipKind, string> = {
   machine: "▢",
   mcp: "⚙",
   person: "@",
+  bot: "◕",
   attachment: "▣",
   browser_tab: "🌐",
   setting: "⚙",
@@ -234,6 +237,7 @@ function defaultMentionLabel(mentionKind: ChatMentionKind, id: string): string {
   if (mentionKind === "pr") return `PR ${shortId(id)}`;
   if (mentionKind === "machine") return `Machine ${shortId(id)}`;
   if (mentionKind === "mcp") return `MCP ${id}`;
+  if (mentionKind === "bot") return `${BRAND.BOT_NOUN[0]!.toUpperCase()}${BRAND.BOT_NOUN.slice(1)} ${shortId(id)}`;
   if (mentionKind === "person") {
     // A GitHub login is the person's name there; a Linear id is opaque.
     const person = parsePersonMentionId(id);
@@ -317,6 +321,9 @@ export function chipFromDeeplinkTarget(url: string, target: DeeplinkTarget): Chi
     case "lane-share":
       // An invite link: an address only; the shared lanes page decides.
       return { kind: "ade_link", token: url, label: "Shared lane", source };
+    case "bot":
+      // An address only: the scout's name is the account's, read where it opens.
+      return { kind: "ade_link", token: url, label: `${BRAND.NAME} ${BRAND.BOT_NOUN}`, source };
     case "automation-run":
       return { kind: "ade_link", token: url, label: "Automation run", source };
     case "open": {

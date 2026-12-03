@@ -290,6 +290,8 @@ export class ProjectScopeRegistry {
       releaseRemoteWorkOfEndedChat?: (event: RemoteWorkChatEnded) => void;
       /** One machine service shared by all scopes hosted by this brain. */
       keepAwakeService?: BrainKeepAwakeService | null;
+      /** DAEX Scouts: the brain's registry, scouts host and shared stores (late-bound: built after this registry). */
+      scouts?: () => import("../bots/botHostRouter").ScoutsLink | null;
       /** An ADE Cloud computer grows its disk when a lane launch's setup fills it (the brain owns the grower). */
       laneSetupDisk?: ChatLaunchServiceDeps["environmentDisk"];
       /** The brain's phone input ledger, shared with each project's sync host. */
@@ -679,6 +681,7 @@ export class ProjectScopeRegistry {
         ...(this.options.laneSetupDisk
           ? { laneSetupDisk: this.options.laneSetupDisk }
           : {}),
+        ...(this.options.scouts ? { scouts: { link: this.options.scouts, registryProjectId: projectId } } : {}),
         openClock,
       });
       openClock.enter("identity");

@@ -11,6 +11,7 @@ import {
 } from "../../../shared/types";
 import { ipcErrorMessage } from "../../lib/format";
 import { cn } from "../ui/cn";
+import { useCtoHomeBridge } from "./ctoHomeBridge";
 import { AutosaveTextArea, CtoEmptyLine, type AutosaveHostAnswer } from "./ctoSettingsUi";
 
 const ROW = "flex min-w-0 items-center gap-2.5 rounded-md px-2";
@@ -29,7 +30,8 @@ export function CtoSkillsList({
   skills,
   onChanged,
 }: {
-  pin: OpenProjectBinding;
+  /** The project CTO's home; ignored under a scout page (its bridge names the home). */
+  pin: OpenProjectBinding | null;
   skills: CtoSkillSummary[];
   /** After a write: the panel re-reads the snapshot. */
   onChanged: () => Promise<void>;
@@ -45,9 +47,15 @@ export function CtoSkillsList({
   const full = skills.length >= CTO_SKILLS_MAX;
 
   // Read through a ref so a rebuilt pin for the same machine reloads nothing.
-  const pinRef = useRef(pin);
-  pinRef.current = pin;
-  const pinKey = pin.key;
+  const bridge = useCtoHomeBridge(pin);
+  const bridgeRef = useRef(bridge);
+  bridgeRef.current = bridge;
+  const homeKey = bridge?.key ?? null;
+  const home = () => {
+    const current = bridgeRef.current;
+    if (!current) throw new Error("Home machine unreachable");
+    return current;
+  };
 
   // Only the newest read lands: an older one finishing late (another skill
   // opened since, or an earlier snapshot) would show the wrong file.
@@ -55,7 +63,7 @@ export function CtoSkillsList({
   const load = useCallback(async (name: string) => {
     const seq = ++loadSeq.current;
     try {
-      const next = await window.ade.cto!.getSkill({ name }, pinRef.current);
+      const next = await home().getSkill({ name });
       if (seq !== loadSeq.current) return;
       setFile(next);
       setError(null);
@@ -71,13 +79,13 @@ export function CtoSkillsList({
   useEffect(() => {
     if (openName) void load(openName);
     else setFile(null);
-  }, [openName, pinKey, load, skills]);
+  }, [openName, homeKey, load, skills]);
 
   const save = useCallback(async (name: string, text: string, baseHash?: string): Promise<AutosaveHostAnswer | void> => {
     let written: CtoSkillFile | undefined;
     const stillOpen = () => openNameRef.current === name;
     try {
-      written = (await window.ade.cto!.writeSkill({ name, text, ...(baseHash ? { baseHash } : {}) }, pinRef.current)).skill;
+      written = (await home().writeSkill({ name, text, ...(baseHash ? { baseHash } : {}) })).skill;
     } catch (err) {
       // Changed elsewhere: read the newer file, so the editor's Reload takes it.
       if (isCtoNotesChangedError(err) && stillOpen()) await load(name);
@@ -105,7 +113,7 @@ export function CtoSkillsList({
     setBusy(true);
     setError(null);
     try {
-      await window.ade.cto!.deleteSkill({ name }, pin);
+      await home().deleteSkill({ name });
       if (openName === name) setOpenName(null);
       await onChanged();
     } catch (err) {
@@ -130,7 +138,7 @@ export function CtoSkillsList({
     setBusy(true);
     setError(null);
     try {
-      await window.ade.cto!.writeSkill({ name, text: newSkillText(name) }, pin);
+      await home().writeSkill({ name, text: newSkillText(name) });
       setDraftName(null);
       await onChanged();
       setOpenName(name);

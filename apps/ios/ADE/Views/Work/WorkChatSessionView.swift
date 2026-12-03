@@ -1615,7 +1615,9 @@ struct WorkChatSessionView: View {
   }
 
   var composerPlaceholderText: String {
-    workChatComposerPlaceholder(pendingInputs: pendingInputs, sessionStatus: sessionStatus)
+    // A scout's thread names the scout, unless a prompt above is waiting.
+    if let named = ctoLive?.composerPlaceholder, !hasPendingInputGate, pendingInputs.isEmpty { return named }
+    return workChatComposerPlaceholder(pendingInputs: pendingInputs, sessionStatus: sessionStatus)
   }
 
   /// Stable id of the first blocking pending input awaiting a reply, or nil when

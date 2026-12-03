@@ -192,9 +192,16 @@ Reads: `projects_list`, `lanes_list`, `lanes_show`, `files_tree`, `files_read`,
 `files_search`, `diff_changes`, `diff_patch`, `git_status`, `prs_list`,
 `prs_show`, `prs_checks`, `chat_list`, `chat_read`, `chat_status`, `chat_wait`,
 `chat_events`, `proof_review`, `usage_limits`, `machines_list`, `inbox`,
-`events_poll`. Writes (full access only): `chat_respond`, `chat_send`,
-`chat_start`, `chat_update`, `chat_interrupt`, `lanes_create`, `files_write`,
-`projects_clone`.
+`events_poll`, `bots_list`. Writes (full access only): `chat_respond`,
+`chat_send`, `chat_start`, `chat_update`, `chat_interrupt`, `lanes_create`,
+`files_write`, `projects_clone`, `bots_ask`.
+
+`bots_list` and `bots_ask` reach the person's [scouts](../bots/README.md)
+from any folder (`daex scouts list`, `daex scouts ask --wait`). `bots_ask`
+waits up to 10 minutes for the scout's answer; a refusal or a timeout is an
+answer (`state`), not an error. No tool makes, changes or deletes a scout,
+and the command tool runs only `scouts list|show|status|ask`
+(`SCOUT_MCP_SUBCOMMANDS` in `remoteMcpCommandPolicy.ts`).
 
 - **One command each.** A typed tool builds the argv of one CLI command and runs
   it through the same policy and runner as `daex`, so it can never exceed the

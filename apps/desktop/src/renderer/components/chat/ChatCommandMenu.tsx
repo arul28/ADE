@@ -29,6 +29,7 @@ import {
   User,
   type Icon as PhosphorIcon,
 } from "@phosphor-icons/react";
+import { BotsFrontFaceIcon } from "../bots/BotsCluster";
 import { composerFileSearchQuery, type ComposerTrigger } from "../../../shared/composerTriggers";
 import {
   CHAT_MENTION_KINDS,
@@ -61,6 +62,8 @@ import type { PrChecksStatus, PrSummary } from "../../../shared/types";
 import { fixedFrameOf, fixedPoint, fixedRect, fixedViewport } from "../../lib/webZoom";
 import { ipcErrorMessage } from "../../lib/format";
 import { BRAND } from "../../../shared/brand";
+import { normalizeBotLook } from "../../../shared/botRegistry";
+import { BotAvatar } from "../bots/avatar/BotAvatar";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -161,6 +164,7 @@ const SECTION_ACCENT: Record<string, string> = {
   skills: "text-emerald-300/80",
   mcp: "text-teal-300/80",
   persons: "text-rose-300/80",
+  bots: "text-orange-300/80",
 };
 
 // ---------------------------------------------------------------------------
@@ -289,6 +293,8 @@ const MENTION_SECTION_ICON: Record<ChatMentionKind, PhosphorIcon> = {
   machine: Desktop,
   mcp: GearSix,
   person: User,
+  // DAEX Scouts reads as the person's own scouts, never a paw.
+  bot: BotsFrontFaceIcon,
 };
 
 const MENTION_SECTION_LABEL: Record<ChatMentionKind, string> = {
@@ -299,10 +305,11 @@ const MENTION_SECTION_LABEL: Record<ChatMentionKind, string> = {
   machine: "Machines",
   mcp: "MCP servers",
   person: "People",
+  bot: BRAND.BOTS_TAB_LABEL,
 };
 
 /** The fixed section order after the best-match section leads. */
-const AT_SECTION_ORDER = ["models", "chats", "lanes", "files", "terminals", "prs", "persons", "machines", "mcp"];
+const AT_SECTION_ORDER = ["models", "chats", "bots", "lanes", "files", "terminals", "prs", "persons", "machines", "mcp"];
 
 /** Checks rollup as one glyph: passing, pending, failing. Nothing for "none"/"not run". */
 function prChecksGlyph(checks: PrChecksStatus): { glyph: string; className: string; label: string } | null {
@@ -759,7 +766,7 @@ export const ChatCommandMenu = forwardRef<ChatCommandMenuHandle, ChatCommandMenu
               // workspace genuinely had nothing to list, not "type first".
               ? (items.length === 0
                   ? (onMentionSearch
-                      ? "Nothing to browse yet — type to search files, chats, lanes, PRs, people, and machines"
+                      ? `Nothing to browse yet — type to search files, chats, lanes, PRs, people, machines, and ${BRAND.BOTS_NOUN}`
                       : "No files to browse — type to search")
                   : null)
               : isHashTrigger
@@ -797,8 +804,8 @@ export const ChatCommandMenu = forwardRef<ChatCommandMenuHandle, ChatCommandMenu
                       ? atFilter.kind
                         ? MENTION_SECTION_LABEL[atFilter.kind]
                         : atQuery
-                          ? "Best match · models, files, chats, lanes, terminals, PRs, people, machines"
-                          : "Recent · type pr, people, mac, chat, lane, or term to narrow"
+                          ? `Best match · models, files, chats, lanes, terminals, PRs, people, machines, ${BRAND.BOTS_NOUN}`
+                          : `Recent · type pr, people, mac, chat, lane, term, or ${BRAND.BOT_NOUN} to narrow`
                       : "File search"}
                   </span>
                 </>
@@ -990,6 +997,26 @@ export const ChatCommandMenu = forwardRef<ChatCommandMenuHandle, ChatCommandMenu
                           <span className="ml-auto shrink-0 rounded-sm bg-fg/[0.05] px-1 py-px text-[9px] text-fg/40">
                             {personMentionSourceLabel(source)}
                           </span>
+                        </MenuRow>
+                      );
+                    }
+
+                    if (item.type === "mention" && item.mention.kind === "bot" && item.mention.bot) {
+                      return (
+                        <MenuRow
+                          key={`bot:${item.mention.id}`}
+                          index={index}
+                          selected={isSelected}
+                          onHover={setSelectedIndex}
+                          onSelect={handleSelect}
+                        >
+                          <BotAvatar look={normalizeBotLook(item.mention.bot.look, item.mention.id)} size={16} />
+                          <span className={cn("truncate", labelClass)}>{item.mention.title}</span>
+                          {item.mention.subtitle ? (
+                            <span className="ml-auto max-w-[45%] shrink-0 truncate text-fg/34">
+                              {item.mention.subtitle}
+                            </span>
+                          ) : null}
                         </MenuRow>
                       );
                     }

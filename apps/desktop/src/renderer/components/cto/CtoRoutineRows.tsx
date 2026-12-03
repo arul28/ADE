@@ -11,6 +11,7 @@ import { Z_LAYERS } from "../ui/zLayers";
 import { confirmDialog } from "../ui/dialog";
 import { cn } from "../ui/cn";
 import { CtoEmptyLine } from "./ctoSettingsUi";
+import { useCtoHomeBridge, type CtoHomeBridge } from "./ctoHomeBridge";
 
 /**
  * The CTO's routines: everything it has scheduled on its own chat.
@@ -378,13 +379,14 @@ export function CtoRoutineRows({ sessionId, pin, variant }: CtoRoutineRowsProps)
   const [freshIds, setFreshIds] = useState<ReadonlySet<string>>(() => new Set());
   // Only rows show a relative time; with none, nothing ticks.
   const nowMs = useMinuteClock(items.length > 0);
-  const pinRef = useRef(pin);
-  pinRef.current = pin;
+  const bridge = useCtoHomeBridge(pin);
+  const bridgeRef = useRef(bridge);
+  bridgeRef.current = bridge;
   const generationRef = useRef(0);
   const settings = variant === "settings";
 
   const load = useCallback(async () => {
-    const target = pinRef.current;
+    const target = bridgeRef.current;
     if (!sessionId || !target) {
       setItems([]);
       setLoaded(true);
@@ -392,7 +394,7 @@ export function CtoRoutineRows({ sessionId, pin, variant }: CtoRoutineRowsProps)
     }
     const generation = generationRef.current;
     try {
-      const next = await window.ade.agentChat.listScheduledWork({ sessionId, includeTerminal: settings }, target);
+      const next = await target.listScheduledWork({ sessionId, includeTerminal: settings });
       if (generation !== generationRef.current) return;
       const mine = next.filter((item) => item.sessionId === sessionId);
       const seen = seenIdsRef.current;
@@ -418,10 +420,10 @@ export function CtoRoutineRows({ sessionId, pin, variant }: CtoRoutineRowsProps)
     setLoaded(false);
     setItems([]);
     void load();
-    const target = pinRef.current;
+    const target = bridgeRef.current;
     if (!sessionId || !target) return undefined;
     let timer: number | null = null;
-    const unsubscribe = window.ade.agentChat.onEvent((envelope) => {
+    const unsubscribe = target.onEvent((envelope) => {
       if (envelope.sessionId !== sessionId) return;
       const event = envelope.event;
       // A quiet check keeps the row's status, so it arrives only as a bare meta nudge.
@@ -431,14 +433,14 @@ export function CtoRoutineRows({ sessionId, pin, variant }: CtoRoutineRowsProps)
         timer = null;
         void load();
       }, RELOAD_DEBOUNCE_MS);
-    }, target);
+    });
     return () => {
       if (timer != null) window.clearTimeout(timer);
       unsubscribe();
     };
-    // Keyed on the pin's key, not the object: a rebuilt pin re-subscribes nothing.
+    // Keyed on the home's key, not the object: a rebuilt pin re-subscribes nothing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, pin?.key, load]);
+  }, [sessionId, bridge?.key, load]);
 
   useEffect(() => {
     if (freshIds.size === 0) return undefined;
@@ -446,8 +448,8 @@ export function CtoRoutineRows({ sessionId, pin, variant }: CtoRoutineRowsProps)
     return () => window.clearTimeout(timer);
   }, [freshIds]);
 
-  const act = async (item: AgentChatScheduledWorkItem, run: (target: OpenProjectBinding, sid: string) => Promise<unknown>, fallback: string) => {
-    const target = pinRef.current;
+  const act = async (item: AgentChatScheduledWorkItem, run: (target: CtoHomeBridge, sid: string) => Promise<unknown>, fallback: string) => {
+    const target = bridgeRef.current;
     if (!target || !sessionId) return;
     setBusyId(item.id);
     setError(null);
@@ -466,7 +468,7 @@ export function CtoRoutineRows({ sessionId, pin, variant }: CtoRoutineRowsProps)
     setItems((current) => current.map((entry) => (entry.id === item.id ? { ...entry, paused } : entry)));
     void act(
       item,
-      (target, sid) => window.ade.agentChat.setScheduledWorkItemPaused({ sessionId: sid, scheduleId: item.id, paused }, target),
+      (target, sid) => target.setScheduledWorkItemPaused({ sessionId: sid, scheduleId: item.id, paused }),
       paused ? "Couldn't turn the routine off." : "Couldn't turn the routine on.",
     );
   };
@@ -476,7 +478,7 @@ export function CtoRoutineRows({ sessionId, pin, variant }: CtoRoutineRowsProps)
     void act(
       item,
       async (target, sid) => {
-        const result = await window.ade.agentChat.runScheduledWorkNow({ sessionId: sid, scheduleId: item.id }, target);
+        const result = await target.runScheduledWorkNow({ sessionId: sid, scheduleId: item.id });
         // Not fired (the chat is busy, the row is gone) is an answer, not a throw.
         if (result && result.fired === false) throw new Error(result.reason || "The routine didn't run.");
       },
@@ -502,7 +504,7 @@ export function CtoRoutineRows({ sessionId, pin, variant }: CtoRoutineRowsProps)
     if (!confirmed) return;
     await act(
       item,
-      (target, sid) => window.ade.agentChat.cancelScheduledWork({ sessionId: sid, scheduleId: item.id }, target),
+      (target, sid) => target.cancelScheduledWork({ sessionId: sid, scheduleId: item.id }),
       "Couldn't cancel the routine.",
     );
   };
@@ -511,11 +513,11 @@ export function CtoRoutineRows({ sessionId, pin, variant }: CtoRoutineRowsProps)
   // The chat-wide pause holds every row at once: say it once, not per row.
   const chatPaused = upcoming.some(isHeldByChat);
   const resumeAll = async () => {
-    const target = pinRef.current;
+    const target = bridgeRef.current;
     if (!target || !sessionId) return;
     setError(null);
     try {
-      await window.ade.agentChat.setScheduledWorkPaused({ sessionId, paused: false }, target);
+      await target.setScheduledWorkPaused({ sessionId, paused: false });
       await load();
     } catch (err) {
       setError(ipcErrorMessage(err) || "Couldn't resume the routines.");
@@ -559,7 +561,7 @@ export function CtoRoutineRows({ sessionId, pin, variant }: CtoRoutineRowsProps)
           </button>
         </div>
       ) : null}
-      {pin == null ? (
+      {bridge == null ? (
         <CtoEmptyLine icon={<CloudSlash size={14} />} hint="Routines live on the home machine">
           Home machine offline
         </CtoEmptyLine>

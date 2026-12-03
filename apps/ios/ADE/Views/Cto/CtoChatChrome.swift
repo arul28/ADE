@@ -24,6 +24,8 @@ final class CtoLiveModel: ObservableObject {
   @Published var lastTurnFailed = false
   /// The CTO chat, once the tab has it.
   @Published var sessionId: String? = nil
+  /// The prompt box's placeholder ("Message Release Scout…"); nil keeps the chat's own.
+  @Published var composerPlaceholder: String? = nil
   /// When the live turn began; nil between turns.
   var turnStartedAt: Date? = nil
 
@@ -34,6 +36,9 @@ final class CtoLiveModel: ObservableObject {
   /// Fixture only: answers a "Learned" card's Undo without a host. Nil sends
   /// `cto.undoLearned` to the CTO's home machine.
   var fixtureUndoLearned: ((_ learnId: String, _ changeId: String) async -> CtoUndoLearnedResult)? = nil
+  /// A scout's thread: its Undo goes to that scout's home (`bots.call`
+  /// `undoLearned`), never the project CTO's machine.
+  var scoutUndoLearned: ((_ learnId: String, _ changeId: String) async throws -> CtoUndoLearnedResult)? = nil
 
   init() {}
 
@@ -438,6 +443,7 @@ func ctoStepWords(toolName: String, argsText: String?) -> String? {
   case "showMedia": return "Adding a picture"
   case "getChatProof": return "Getting a chat's proof"
   case "gitStatus", "gitListRecentCommits", "gitListBranches": return "Checking git"
+  case "getProjectStatus": return "Checking the project"
   case "getRecentEvents", "getProjectHealthSummary": return "Catching up on the project"
   case "listSubagents": return "Checking helpers"
   case "Bash", "PowerShell":
@@ -549,11 +555,70 @@ struct CtoToolChipView: View {
 
 // MARK: - Learned
 
-/// What one CTO turn changed in its rules, skills and notes, with an Undo per
-/// change (desktop `CtoLearnedRow`). Undo goes to the CTO's home machine; the
-/// host sends the row again with the change marked undone, so the card keeps
-/// no undone state of its own beyond the call in flight.
+/// What one turn learned, as one line in the thread like the "Tracking" and
+/// "Scheduled" chips: "Learned 4 things", or the one thing itself. A tap
+/// opens the list, with an Undo per change (desktop `CtoLearnedRow`).
 struct CtoLearnedCard: View {
+  let model: WorkCtoLearnedModel
+  let accent: Color
+  var live: CtoLiveModel? = nil
+
+  @State private var open = false
+
+  private var summary: String {
+    if model.changes.count == 1, let only = model.changes.first { return only.text }
+    return "\(model.changes.count) things"
+  }
+
+  private var allUndone: Bool { !model.changes.isEmpty && model.changes.allSatisfy(\.undone) }
+
+  var body: some View {
+    Button {
+      open = true
+    } label: {
+      HStack(spacing: 6) {
+        Image(systemName: "lightbulb")
+          .font(.system(size: 11, weight: .semibold))
+          .foregroundStyle(accent)
+        Text("Learned")
+          .font(.footnote.weight(.semibold))
+          .foregroundStyle(ADEColor.textPrimary.opacity(0.82))
+          .fixedSize()
+        Text(summary)
+          .font(.footnote)
+          .foregroundStyle(ADEColor.textSecondary)
+          .strikethrough(allUndone, color: ADEColor.textMuted)
+          .lineLimit(1)
+          .truncationMode(.tail)
+      }
+      .padding(.horizontal, 10)
+      .frame(minHeight: 28)
+      .background(accent.opacity(0.11), in: Capsule())
+      .overlay(Capsule().strokeBorder(accent.opacity(0.18), lineWidth: 0.5))
+      .contentShape(Capsule())
+      .frame(minHeight: 44)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .padding(.vertical, -8)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .accessibilityLabel("Learned: \(summary)")
+    .accessibilityHint("Shows what it learned, with Undo.")
+    .accessibilityIdentifier("Cto.Learned")
+    .sheet(isPresented: $open) {
+      CtoLearnedList(model: model, accent: accent, live: live)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(ADEColor.pageBackground)
+    }
+  }
+}
+
+/// The turn's changes in its rules, skills and notes, with an Undo per change.
+/// Undo goes to the CTO's (or the scout's) home machine; the host sends the
+/// row again with the change marked undone, so the list keeps no undone state
+/// of its own beyond the call in flight.
+private struct CtoLearnedList: View {
   let model: WorkCtoLearnedModel
   let accent: Color
   var live: CtoLiveModel? = nil
@@ -562,41 +627,43 @@ struct CtoLearnedCard: View {
   @State private var note: String? = nil
 
   private var canUndo: Bool {
-    live?.fixtureUndoLearned != nil || SyncService.shared?.ctoHomeSupportsAction("cto.undoLearned") == true
+    live?.fixtureUndoLearned != nil || live?.scoutUndoLearned != nil
+      || SyncService.shared?.ctoHomeSupportsAction("cto.undoLearned") == true
   }
 
   var body: some View {
     let canUndo = canUndo
-    VStack(alignment: .leading, spacing: 6) {
-      HStack(spacing: 6) {
-        Image(systemName: "lightbulb")
-          .font(.system(size: 11, weight: .semibold))
-          .foregroundStyle(accent)
-        Text("Learned")
-          .font(.caption.weight(.semibold))
-          .foregroundStyle(ADEColor.textSecondary)
-      }
-      .accessibilityElement(children: .combine)
-      .accessibilityAddTraits(.isHeader)
-      VStack(alignment: .leading, spacing: 4) {
-        ForEach(model.changes) { change in
-          row(change, canUndo: canUndo)
+    ScrollView {
+      VStack(alignment: .leading, spacing: 10) {
+        HStack(spacing: 6) {
+          Image(systemName: "lightbulb")
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(accent)
+          Text("Learned")
+            .font(.headline)
+            .foregroundStyle(ADEColor.textPrimary)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: 8) {
+          ForEach(model.changes) { change in
+            row(change, canUndo: canUndo)
+          }
+        }
+        if let note {
+          Text(note)
+            .font(.caption)
+            .foregroundStyle(ADEColor.textMuted)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.updatesFrequently)
         }
       }
-      if let note {
-        Text(note)
-          .font(.caption)
-          .foregroundStyle(ADEColor.textMuted)
-          .fixedSize(horizontal: false, vertical: true)
-          .accessibilityAddTraits(.updatesFrequently)
-      }
+      .padding(.horizontal, 20)
+      .padding(.top, 22)
+      .padding(.bottom, 16)
+      .frame(maxWidth: .infinity, alignment: .leading)
     }
-    .padding(.horizontal, 12)
-    .padding(.vertical, 10)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(accent.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ADEColor.glassBorder, lineWidth: 0.5))
-    .accessibilityIdentifier("Cto.Learned")
+    .scrollBounceBehavior(.basedOnSize)
   }
 
   private func opWord(_ op: CtoLearnedOp) -> String? {
@@ -663,6 +730,8 @@ struct CtoLearnedCard: View {
       let result: CtoUndoLearnedResult
       if let fixture = live?.fixtureUndoLearned {
         result = await fixture(model.learnId, change.id)
+      } else if let scoutUndo = live?.scoutUndoLearned {
+        result = try await scoutUndo(model.learnId, change.id)
       } else if let sync = SyncService.shared {
         result = try await sync.undoCtoLearned(learnId: model.learnId, changeId: change.id)
       } else {

@@ -1,4 +1,14 @@
 import fs from "node:fs";
+import {
+  BOTS_EVENT_ENVELOPE,
+  botChatPayload,
+  botsRemoteCommandDescriptors,
+  isBotChatPayload,
+  isBotScreenStreamAction,
+  isBotsSyncAction,
+  runBotsRemoteCommand,
+  type BotsSyncHost,
+} from "./botRemoteCommands";
 import path from "node:path";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { LANE_SHARE_PROJECT_NOT_OPEN, type LaneShareGuestHandoff } from "./laneShareGuestTypes";
@@ -124,7 +134,7 @@ import {
   parseHelloPayload,
   parsePairingRequestPayload,
 } from "./syncHelloProtocol";
-import { evaluateRemoteCommandPolicy } from "./syncRemoteCommandService";
+import { evaluateRemoteCommandPolicy, isInteractiveControllerPeer } from "./syncRemoteCommandService";
 import {
   isMachineStatsRemoteCommandAction,
   machineStatsRemoteCommandDescriptors,
@@ -237,6 +247,8 @@ type BrainProjectActionsSyncHandlerArgs = {
    */
   machineIdentitySigningStore?: MachineIdentitySigningStore;
   personalChatScope?: PersonalChatScopeContract;
+  /** DAEX Scouts over sync (`botRemoteCommands.ts`), read at each call; runtime-scoped. */
+  bots?: (() => BotsSyncHost | null) | null;
   /**
    * Machine-wide roster (the same provider the project host uses). With it,
    * a phone's roster socket parked here gets `roster_snapshot`/`roster_delta`
@@ -287,6 +299,8 @@ export type { BrainProjectCommandRouter };
 
 type BrainPeerState = SyncRosterPeerState & {
   ws: WebSocket;
+  /** This socket's id for the scouts' screen streams it holds (`bots.screenSubscribe`); never off the wire. */
+  screenConnectionId: string;
   lifecycleGeneration: number;
   authenticated: boolean;
   /** Its `hello_ok` went out, so a close now is a reconnect and not a failed connect. */
@@ -833,6 +847,25 @@ export function createBrainProjectActionsSyncHandler(
   // command is routed to its project's scope.
 
   const peers = new Set<BrainPeerState>();
+  // DAEX Scouts: a scout's change goes to every authenticated peer (no lane
+  // share guest lands on this ingress). Heard while a peer is authenticated:
+  // subscribed at the first, stopped when the last one closes.
+  let stopBotsEvents: (() => void) | null = null;
+  const ensureBotsEvents = (): void => {
+    if (stopBotsEvents) return;
+    const host = args.bots?.() ?? null;
+    if (!host?.subscribe) return;
+    stopBotsEvents = host.subscribe((event) => {
+      for (const peer of peers) {
+        if (peer.authenticated) send(peer.ws, BOTS_EVENT_ENVELOPE, event);
+      }
+    });
+  };
+  const releaseBotsEvents = (): void => {
+    if (!stopBotsEvents || [...peers].some((peer) => peer.authenticated)) return;
+    stopBotsEvents();
+    stopBotsEvents = null;
+  };
   /**
    * Wiped device ids this brain heard of, newest last. An account hello that
    * was mid-flight when its pairing was dropped would pair it again; the
@@ -971,6 +1004,17 @@ export function createBrainProjectActionsSyncHandler(
     envelope: ReturnType<typeof parseSyncEnvelope>,
     isCurrent: () => boolean,
   ): Promise<void> => {
+    if (
+      envelope.type === "chat_subscribe"
+      || envelope.type === "chat_unsubscribe"
+      || envelope.type === "chat_history"
+      || envelope.type === "chat_tool_result"
+    ) {
+      // A scout's chat (`chatScope: "bot"`), readdressed to where its scout
+      // lives here; served from that chat's transcript like any other project's.
+      const payload = envelope.payload && typeof envelope.payload === "object" ? envelope.payload as Record<string, unknown> : null;
+      if (isBotChatPayload(payload)) envelope = { ...envelope, payload: botChatPayload(args.bots?.() ?? null, payload) };
+    }
     if (isPairedRuntimeEnvelopeType(envelope.type)) {
       await pairedChannelService.handleEnvelope(
         peer.ws,
@@ -1463,6 +1507,49 @@ export function createBrainProjectActionsSyncHandler(
           }
           break;
         }
+        if (isBotsSyncAction(action) && args.bots) {
+          // DAEX Scouts: runtime-scoped, the same gate and handler the project
+          // host runs. Who is the person's own device is the pairing record's word.
+          const pairedPeer = { pairingRecord: peer.authKind === "paired" ? peer.pairingRecord : null };
+          const rejection = evaluateRemoteCommandPolicy({
+            action,
+            descriptor: botsRemoteCommandDescriptors().find((entry) => entry.action === action) ?? null,
+            peer: pairedPeer,
+            requestedProjectId: null,
+            hostProjectId: null,
+          });
+          if (rejection) {
+            args.logger.warn("sync_brain.bots_command_refused", {
+              action,
+              code: rejection.code,
+              peerDeviceId: peer.metadata?.deviceId ?? null,
+              peerDeviceType: peer.pairingRecord?.peerDeviceType ?? null,
+            });
+            rejectCommand(rejection.code, rejection.message);
+            break;
+          }
+          args.onRemoteUse?.({ action, args: commandArgs });
+          const botsHost = args.bots;
+          const controller = isInteractiveControllerPeer(pairedPeer);
+          // A scout's screen streams through this socket, as the project host's sink does.
+          const macDesktopStream = isBotScreenStreamAction(action)
+            ? {
+                connectionId: peer.screenConnectionId,
+                sendRecord: (record: unknown) => send(peer.ws, "macDesktop.streamRecord", record),
+                sendEnded: (ended: unknown) => {
+                  send(peer.ws, "macDesktop.streamEnded", ended);
+                },
+                pendingBytes: () => peer.ws.bufferedAmount,
+              }
+            : undefined;
+          await runAcceptedCommand(async () => await runBotsRemoteCommand(
+            botsHost(),
+            action,
+            (commandArgs ?? {}) as Record<string, unknown>,
+            { ...(controller ? { controller: true } : {}), ...(macDesktopStream ? { macDesktopStream } : {}) },
+          ));
+          break;
+        }
         const descriptor = action.startsWith("personalChats.")
           ? personalChatCommandDescriptors(args.personalChatScope).find((entry) => entry.action === action)
           : undefined;
@@ -1591,6 +1678,7 @@ export function createBrainProjectActionsSyncHandler(
   return ({ ws, remoteAddress, remotePort, transportOrigin, upgradeHello: upgradeHelloHeader }) => {
     const peer: BrainPeerState = {
       ws,
+      screenConnectionId: randomBytes(16).toString("hex"),
       lifecycleGeneration: 0,
       authenticated: false,
       helloAnswered: false,
@@ -2220,6 +2308,7 @@ export function createBrainProjectActionsSyncHandler(
             return;
           }
           peer.authenticated = true;
+          ensureBotsEvents();
           if (sealedAdoption) adoptChallengeFailures.clearAfterSuccess({ ip: remoteAddress ?? null });
           peer.adoptChallenge = null;
           // `account` is record-backed exactly like `paired` once it commits:
@@ -2246,7 +2335,10 @@ export function createBrainProjectActionsSyncHandler(
           const catalog = await projectCatalog(args.projectCatalogProvider, args.logger);
           if (!isPeerCurrent(lifecycleGeneration)) return;
           const brain = brainMetadata();
-          const personalDescriptors = personalChatCommandDescriptors(args.personalChatScope);
+          const personalDescriptors = [
+            ...personalChatCommandDescriptors(args.personalChatScope),
+            ...(args.bots ? botsRemoteCommandDescriptors() : []),
+          ];
           // Routed project actions are advertised only to roster sockets: the
           // phone's roster connection to a machine with no project host. A
           // replica socket parked here keeps today's limited hello.
@@ -2514,6 +2606,12 @@ export function createBrainProjectActionsSyncHandler(
       if (wasRosterSubscribed) rosterFanout.peerRemoved();
       peer.envelopeChunks.reset();
       peer.authenticated = false;
+      releaseBotsEvents();
+      try {
+        args.bots?.()?.releaseScreenConnection?.(peer.screenConnectionId);
+      } catch (error) {
+        args.logger.warn("sync_brain.bot_screen_release_failed", { error: error instanceof Error ? error.message : String(error) });
+      }
       peer.authKind = null;
       peer.metadata = null;
       peer.pairingRecord = null;
