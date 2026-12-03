@@ -970,6 +970,41 @@ describe("multi-project RPC server", () => {
       .toBe(at("2026-11-26T10:05:00.000Z"));
     expect(await read(chat({ webhook: () => at("2026-11-26T10:15:00.000Z"), prWatch: broken })))
       .toBe(at("2026-11-26T10:15:00.000Z"));
+    // An overdue timer before minAt never hides later work; minAt is forwarded to each single-min source.
+    const seenMinAt: Array<number | undefined> = [];
+    const minAt = at("2026-11-26T10:00:00.000Z");
+    expect(await readMachineNextScheduledWakeAt({
+      projectRegistry: { list: () => [{ projectId: "p" }] } as never,
+      scopeRegistry: {
+        getIfBooted: () => Promise.resolve({
+          runtime: {
+            agentChatService: {
+              listScheduledWork: async () => [
+                { status: "scheduled", nextRunAt: "2026-11-26T09:00:00.000Z" },
+                { status: "scheduled", nextRunAt: "2026-11-26T12:00:00.000Z" },
+              ],
+              nextChatWaitExpiryAt: (cutoff?: number) => {
+                seenMinAt.push(cutoff);
+                return cutoff != null && at("2026-11-26T09:30:00.000Z") < cutoff ? null : at("2026-11-26T09:30:00.000Z");
+              },
+              nextChatWebhookWakeAt: (cutoff?: number) => {
+                seenMinAt.push(cutoff);
+                return at("2026-11-26T10:45:00.000Z");
+              },
+            },
+            prWatchService: {
+              nextDeadlineAt: (cutoff?: number) => {
+                seenMinAt.push(cutoff);
+                return at("2026-11-26T09:15:00.000Z");
+              },
+            },
+          },
+        }),
+      } as never,
+      personalChatScope: {},
+      minAt,
+    })).toBe(at("2026-11-26T10:45:00.000Z"));
+    expect(seenMinAt).toEqual([minAt, minAt, minAt]);
   });
 
   it("re-arms every service's timers and reads watched PRs after a wake, one failure holding back none", async () => {

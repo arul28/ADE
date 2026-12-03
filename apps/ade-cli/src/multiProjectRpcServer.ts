@@ -688,7 +688,7 @@ function readTimerOrNull(runtime: AdeRuntime, source: string, read: () => number
  * the no-CI warning, a merge notice to retry). Each fires on this machine, so
  * each needs it awake.
  */
-async function scheduledWakeTimesOf(runtime: AdeRuntime): Promise<number[]> {
+async function scheduledWakeTimesOf(runtime: AdeRuntime, minAt?: number): Promise<number[]> {
   const chat = runtime.agentChatService;
   const items = await chat?.listScheduledWork?.({}).catch(() => []) ?? [];
   // Automations on a cron fire on this machine too.
@@ -704,27 +704,30 @@ async function scheduledWakeTimesOf(runtime: AdeRuntime): Promise<number[]> {
       ...rules.filter((rule) => rule.enabled !== false).map((rule) => rule.nextRunAt),
     ].map((at) => (at ? Date.parse(at) : Number.NaN)),
     readTimerOrNull(runtime, "scheduled_draft", () => chat?.nextScheduledDraftAt?.()),
-    readTimerOrNull(runtime, "chat_wait", () => chat?.nextChatWaitExpiryAt?.()),
-    readTimerOrNull(runtime, "chat_webhook", () => chat?.nextChatWebhookWakeAt?.()),
-    readTimerOrNull(runtime, "pr_watch", () => runtime.prWatchService?.nextDeadlineAt?.()),
-  ].filter((at): at is number => typeof at === "number" && Number.isFinite(at));
+    readTimerOrNull(runtime, "chat_wait", () => chat?.nextChatWaitExpiryAt?.(minAt)),
+    readTimerOrNull(runtime, "chat_webhook", () => chat?.nextChatWebhookWakeAt?.(minAt)),
+    readTimerOrNull(runtime, "pr_watch", () => runtime.prWatchService?.nextDeadlineAt?.(minAt)),
+  ].filter((at): at is number => typeof at === "number" && Number.isFinite(at) && (minAt == null || at >= minAt));
 }
 
 /**
  * The soonest scheduled wake-up of any chat in a project this brain has
  * booted, or in its personal chats, in epoch ms, or null. A project that is
  * not booted has none due: booting it is what loads its schedules (an ADE
- * Cloud computer opens its projects at the brain's start).
+ * Cloud computer opens its projects at the brain's start). Pass `minAt` to
+ * skip timers that are too far overdue before taking the minimum, so a stuck
+ * timer never hides later work.
  */
 export async function readMachineNextScheduledWakeAt(args: BootedRuntimeSources & {
   personalChatScope: Partial<Pick<PersonalChatScope, "bootedRuntime">>;
+  minAt?: number;
 }): Promise<number | null> {
   const personal = typeof args.personalChatScope.bootedRuntime === "function"
     ? await args.personalChatScope.bootedRuntime()
     : null;
   const all = [
-    ...(await mapBootedProjectRuntimes(args, scheduledWakeTimesOf)).flat(),
-    ...(personal ? await scheduledWakeTimesOf(personal) : []),
+    ...(await mapBootedProjectRuntimes(args, (runtime) => scheduledWakeTimesOf(runtime, args.minAt))).flat(),
+    ...(personal ? await scheduledWakeTimesOf(personal, args.minAt) : []),
   ];
   return all.length ? Math.min(...all) : null;
 }

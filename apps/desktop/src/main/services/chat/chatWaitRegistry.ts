@@ -630,12 +630,12 @@ export function createChatWaitRegistry(deps: ChatWaitRegistryDeps) {
      * fires, so a sleeping computer wakes for a wait's timeout; null when it
      * fires none. A time in the past means a wait is due now.
      */
-    nextExpiryAt(): number | null {
+    nextExpiryAt(minAt?: number): number | null {
       let soonest: number | null = null;
       for (const waiter of waiters) {
         if (!firesHere(waiter)) continue;
         const expiresAtMs = Date.parse(waiter.expiresAt);
-        if (!Number.isFinite(expiresAtMs)) continue;
+        if (!Number.isFinite(expiresAtMs) || (minAt != null && expiresAtMs < minAt)) continue;
         if (soonest == null || expiresAtMs < soonest) soonest = expiresAtMs;
       }
       return soonest;

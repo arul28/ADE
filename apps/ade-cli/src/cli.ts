@@ -32234,7 +32234,11 @@ async function runServe(
         const sources = { projectRegistry, scopeRegistry: readyScopes };
         const [facts, nextWakeAt, phoneAwake] = await Promise.all([
           readMachineBusyFacts({ ...sources, personalChatScope }),
-          readMachineNextScheduledWakeAt({ ...sources, personalChatScope }),
+          readMachineNextScheduledWakeAt({
+            ...sources,
+            personalChatScope,
+            minAt: Date.now() - cloudKeepAwakeModule.CLOUD_OVERDUE_TIMER_IGNORE_MS,
+          }),
           // A live cloud iPhone this brain drives: a person's taps reach the phone, never this brain.
           import("../../desktop/src/main/services/adeActions/registry")
             .then(({ cloudPhoneKeepsComputerAwake }) => cloudPhoneKeepsComputerAwake())

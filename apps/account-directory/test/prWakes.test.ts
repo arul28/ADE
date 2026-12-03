@@ -394,7 +394,7 @@ describe("the pull request wake cron", () => {
     expect(woken).toHaveLength(1);
   });
 
-  it("a rerun of the checks on the same head wakes the computer when it ends", async () => {
+  it("a rerun of the checks on the same head wakes the computer when it ends, even with the same commit-status digest", async () => {
     const finished = (id: number, conclusion: string): Run[] => [{ id, name: "test", status: "completed", conclusion }];
     prs.set("acme/web#7", openPr({ runs: finished(1, "failure") }));
     await put(LINUX, { watches: [watch()] });
@@ -404,6 +404,14 @@ describe("the pull request wake cron", () => {
     prs.get("acme/web#7")!.runs = finished(2, "success");
     await tick(NOW + MINUTE);
     expect(woken).toHaveLength(1);
+    // Commit-status CI whose rerun ends with the exact same context+state (identical digest) still wakes.
+    prs.set("acme/web#8", openPr({ sha: headOf(8), runs: [], commitStatuses: [{ context: "ci/build", state: "success" }] }));
+    await put(LINUX, { watches: [watch({ prNumber: 8 })] });
+    await tick(NOW + 3 * MINUTE);
+    expect(woken).toHaveLength(1);
+    await put(LINUX, { watches: [watch({ prNumber: 8, checksPending: true })] });
+    await tick(NOW + 5 * MINUTE);
+    expect(woken).toHaveLength(2);
   });
 
   it.each<[string, () => void]>([

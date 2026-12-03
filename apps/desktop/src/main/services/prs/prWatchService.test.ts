@@ -167,6 +167,14 @@ describe("prWatchService", () => {
       expect([label, service.nextDeadlineAt()]).toEqual([label, expected]);
     }
 
+    // An overdue deadline before minAt never hides a later live deadline on another watch.
+    records = [
+      watch("w-overdue", "pr-1", "chat-a", { headSha: "sha-pr-1", noChecksSince: iso(nowMs - 30 * 60_000) }),
+      ship("w-live", "pr-2", { headSha: "sha-pr-2", checksSeen: true, headSeenAt: iso(nowMs - 120_000), held: [heldRemark] }),
+    ];
+    prs = [pr("pr-1", { checksStatus: "none" }), pr("pr-2")];
+    expect(service.nextDeadlineAt(nowMs - 10 * 60_000)).toBe(nowMs - 120_000 + PR_SHIP_REVIEW_BOT_GRACE_MS);
+
     // A merge notice that keeps failing to deliver stops holding the computer awake.
     records = [watch("w", "pr-1", "chat-a", { headSha: "sha-pr-1" })];
     prs = [pr("pr-1", { state: "merged" })];

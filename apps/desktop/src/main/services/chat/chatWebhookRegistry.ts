@@ -506,10 +506,10 @@ export function createChatWebhookRegistry(deps: {
      * or the end of a webhook it would report as expired. Null when none. A
      * time in the past means a post is due now.
      */
-    nextWakeAt(): number | null {
+    nextWakeAt(minAt?: number): number | null {
       let soonest: number | null = null;
       const consider = (atMs: number) => {
-        if (Number.isFinite(atMs) && (soonest == null || atMs < soonest)) soonest = atMs;
+        if (Number.isFinite(atMs) && (minAt == null || atMs >= minAt) && (soonest == null || atMs < soonest)) soonest = atMs;
       };
       for (const hook of hooks) {
         if (removed.has(hook.id)) continue;

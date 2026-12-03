@@ -200,11 +200,12 @@ export async function routePrWakeSubscription(request: Request, env: PrWakeEnv, 
   const statements = watches.map((watch) => {
     const kept = existing.get(keyOf(watch.repoOwner, watch.repoName, watch.prNumber));
     const same = kept != null && (watch.headSha ?? kept.head_sha) === kept.head_sha && (watch.updatedAt ?? kept.pr_updated_at) === kept.pr_updated_at;
-    // A rerun on the same head: GitHub's ETags and the done mark would hide its end.
+    // A rerun on the same head: GitHub's ETags, digest and done mark would hide its end
+    // (including a commit-status rerun that finishes with the same context and state).
     const rerun = same && watch.checksPending === true && kept.check_digest != null && (kept.checks_done === 1 || kept.checks_pending !== 1);
     const row = same
       ? rerun
-        ? { ...kept, checks_done: 0, checks_pending: 1, checks_etag: null, status_etag: null }
+        ? { ...kept, check_digest: null, checks_done: 0, checks_pending: 1, checks_etag: null, status_etag: null }
         : { ...kept, checks_pending: kept.check_digest == null ? toFlag(watch.checksPending) : kept.checks_pending }
       : {
           head_sha: watch.headSha,

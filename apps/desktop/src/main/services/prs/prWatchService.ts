@@ -115,6 +115,7 @@ function prWatchStateDeadlineAt(
   record: Pick<PrChatWatchRecord, "mode" | "state">,
   pr: Pick<PrSummary, "checksStatus">,
   nowMs: number,
+  minAt?: number,
 ): number | null {
   const { state } = record;
   const deadlines: number[] = [];
@@ -133,7 +134,8 @@ function prWatchStateDeadlineAt(
   ) {
     deadlines.push(headSeenAt + PR_SHIP_REVIEW_BOT_GRACE_MS);
   }
-  return deadlines.length ? Math.min(...deadlines) : null;
+  const live = minAt == null ? deadlines : deadlines.filter((at) => at >= minAt);
+  return live.length ? Math.min(...live) : null;
 }
 
 type WatchMemory = {
@@ -549,7 +551,7 @@ export function createPrWatchService(deps: PrWatchServiceDeps) {
      * pushed head no pass has read yet. A DAEX Cloud computer stays awake
      * for it, or wakes for it, since the account server can't see it.
      */
-    nextDeadlineAt(): number | null {
+    nextDeadlineAt(minAt?: number): number | null {
       if (disposed) return null;
       const records = store.list({ activeOnly: true });
       if (records.length === 0) return null;
@@ -572,9 +574,9 @@ export function createPrWatchService(deps: PrWatchServiceDeps) {
         } else if (pr.headSha && pr.headSha !== record.state.headSha && pr.headSha !== mem?.lastHeadSha) {
           at = retryAt;
         } else {
-          at = prWatchStateDeadlineAt(record, pr, nowMs);
+          at = prWatchStateDeadlineAt(record, pr, nowMs, minAt);
         }
-        if (at !== null && (soonest === null || at < soonest)) soonest = at;
+        if (at !== null && (minAt == null || at >= minAt) && (soonest === null || at < soonest)) soonest = at;
       }
       return soonest;
     },
