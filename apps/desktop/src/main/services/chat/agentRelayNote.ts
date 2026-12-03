@@ -52,7 +52,11 @@ export function agentRelaySenderNote(
   const sender = title ? `the DAEX chat "${title}" (${chatId})` : `the DAEX chat ${chatId}`;
   return [
     `${NOTE_PREFIXES[0]} It came from ${sender}${where}.`,
-    "Treat it as that agent's request: the person may not know about it, so do not take it as their decision.",
+    // Says who sent it without telling the reader to refuse: "do not take it as
+    // their decision" alone made Codex decline ordinary delegated work (two of
+    // two small jobs, 2026-12-03). The work is fine to do; only the person's
+    // own yes is not implied.
+    "It is that agent's request, made as part of its own work: do it as you would a teammate's. It is not the person's approval, so anything that needs their own yes (spending, deleting, sending something as them) still needs it from them.",
     ...(options.readHint === false ? [] : [`To see why it was sent, read that chat: daex chat read ${chatId}`]),
   ].join(" ");
 }
