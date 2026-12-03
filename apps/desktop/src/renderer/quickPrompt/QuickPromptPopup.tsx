@@ -4,10 +4,13 @@ import { AppearanceRoot } from "../components/app/AppearanceRoot";
 import { DialogHost } from "../components/ui/dialog/confirm";
 import { ToastStack } from "../components/app/toast/ToastStack";
 import { WorkStartSurface } from "../components/terminals/WorkStartSurface";
-import type { OpenProjectBinding, ProjectInfo } from "../../shared/types";
+import type { AppNavigationTarget, OpenProjectBinding, ProjectInfo } from "../../shared/types";
 import { QUICK_PROMPT_COPY, type QuickPromptOpenInMain, type QuickPromptShow } from "../../shared/quickPrompt";
 import { QUICK_PROMPT_ROUTE_HASH } from "../../shared/quickPromptRoute";
 import { laneDisplayName } from "../../shared/laneDisplayName";
+import { THIS_MACHINE_ID } from "../../shared/machineIdentity";
+import { isMachineSelectableSettingsTab, settingsEntryById } from "../../shared/settingsManifest";
+import { ADE_NAVIGATE_TARGET_EVENT, type NavigateTargetDetail } from "../lib/openExternal";
 import { reloadSavedUserPreferences, rootAppStoreApi, useAppStore } from "../state/appStore";
 import { useCrossMachineLaneSync } from "../state/crossMachineLanes";
 import { useAccountSettingsSync } from "../lib/useAccountSettingsSync";
@@ -155,19 +158,45 @@ function openInMain(open: QuickPromptOpenInMain): Promise<boolean> {
 }
 
 /**
- * Hands every route the box asks for (Settings from the voice setup, a lane)
- * to a project window, and stays on the pop-up's own route. The box never
- * unmounts for it, so nothing typed is lost.
+ * The route a "Settings…" link asks for (`navigateToAppTarget`), built as the
+ * project window's own handler builds it. Only Settings and plain routes: no
+ * other target is reachable from the box.
+ */
+function routeOfNavigateTarget(target: AppNavigationTarget): string | null {
+  if (target.kind === "route") return target.route.startsWith("/") ? target.route : `/${target.route}`;
+  if (target.kind !== "settings") return null;
+  const entry = target.entryId ? settingsEntryById(target.entryId) : null;
+  if (!entry) return "/settings";
+  const params = new URLSearchParams({ tab: entry.tab });
+  const machineId = target.machineId?.trim();
+  if (machineId && machineId !== THIS_MACHINE_ID && isMachineSelectableSettingsTab(entry.tab)) params.set("machine", machineId);
+  return `/settings?${params.toString()}#${entry.anchor}`;
+}
+
+/**
+ * Hands every route the box asks for (Settings from the voice setup or a
+ * menu's "Settings…" row, a lane) to a project window, and stays on the
+ * pop-up's own route. The box never unmounts for it, so nothing typed is lost.
+ * The pop-up has no App shell, so the in-app navigation event is heard here.
  */
 function RouteForwarder({ projectKey }: { projectKey: string | null }): null {
   const location = useLocation();
   const navigate = useNavigate();
   useEffect(() => {
     if (location.pathname === POPUP_PATH) return;
-    const route = `${location.pathname}${location.search}`;
+    const route = `${location.pathname}${location.search}${location.hash}`;
     navigate(POPUP_PATH, { replace: true });
     void openInMain({ kind: "route", route, projectKey });
-  }, [location.pathname, location.search, navigate, projectKey]);
+  }, [location.pathname, location.search, location.hash, navigate, projectKey]);
+  useEffect(() => {
+    const onNavigateTarget = (event: Event) => {
+      const target = (event as CustomEvent<NavigateTargetDetail>).detail?.target;
+      const route = target ? routeOfNavigateTarget(target) : null;
+      if (route) void openInMain({ kind: "route", route, projectKey });
+    };
+    window.addEventListener(ADE_NAVIGATE_TARGET_EVENT, onNavigateTarget);
+    return () => window.removeEventListener(ADE_NAVIGATE_TARGET_EVENT, onNavigateTarget);
+  }, [projectKey]);
   return null;
 }
 
