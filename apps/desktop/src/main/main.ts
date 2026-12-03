@@ -11874,7 +11874,12 @@ app.whenReady().then(async () => {
       const ownerRoots = target.ownerWindowId != null
         ? [...(windowKnownLocalProjectRoots.get(target.ownerWindowId) ?? [])]
         : [];
-      if (root && !ownerRoots.some((known) => pathsEqual(known, root))) ownerRoots.push(root);
+      // Roots of earlier presses stay, as a project window keeps every project
+      // it opened: a launch sent from one may still be on its way.
+      const earlierRoots = quickPromptPopupSessions.get(popupWindowId)?.knownLocalRoots ?? [];
+      for (const known of root ? [root, ...earlierRoots] : earlierRoots) {
+        if (!ownerRoots.some((owner) => pathsEqual(owner, known))) ownerRoots.push(known);
+      }
       quickPromptPopupSessions.set(popupWindowId, { root, remote, knownLocalRoots: ownerRoots });
     },
     releasePopupSession: (popupWindowId) => {

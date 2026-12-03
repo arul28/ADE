@@ -21,6 +21,7 @@ import { rereadSavedInvitePill } from "../lib/invitePill";
 import { isDraftLaunchJobTerminal } from "../lib/draftLaunchJobs";
 import { displayZoomToLevel, getStoredZoomLevel, zoomFactorForDisplay } from "../lib/zoom";
 import { COMPOSER_TEXT_SELECTOR } from "../components/chat/launch/chatLaunchDock";
+import { isParallelLaunchRunning, subscribeParallelLaunchRunning } from "../components/chat/launch/parallelLaunchLock";
 import { cancelChatLaunch, retryChatLaunch } from "../components/chat/launch/chatLaunchActions";
 import { dismissToast, showToast, updateToast } from "../components/app/toast/toastStore";
 import { isChatLaunchPending, isChatLaunchSucceeded } from "../../shared/chatLaunch";
@@ -378,7 +379,7 @@ function QuickPromptPopup() {
         && !snapshot.agentStarted
         && (snapshot.phase === "running" || snapshot.phase === "awaiting-client")
       ));
-      const next = jobRunning || launchRunning;
+      const next = jobRunning || launchRunning || isParallelLaunchRunning();
       if (next === busy) return;
       busy = next;
       bridge.setBusy(next);
@@ -386,9 +387,11 @@ function QuickPromptPopup() {
     check();
     const offJobs = rootAppStoreApi.subscribe(check);
     const offLaunches = chatLaunchStore.subscribe(check);
+    const offParallel = subscribeParallelLaunchRunning(check);
     return () => {
       offJobs();
       offLaunches();
+      offParallel();
     };
   }, []);
 

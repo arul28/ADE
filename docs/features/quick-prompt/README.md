@@ -180,6 +180,13 @@ row, a lane, PR or chat chip) goes the same way, whole (`{ kind: "target" }` or
 `{ kind: "deeplink" }`), so the project window opens it as if it was clicked
 there. Nothing typed is lost.
 
+A Parallel models launch holds a browser lock for its lane
+(`chat/launch/parallelLaunchLock.ts`). A new-chat box cleans up the lanes of an
+unfinished launch only when no window holds that lock, so opening the pop-up
+never deletes the lanes of a launch still running in a project window, or the
+other way round. The lock also keeps the hidden pop-up alive until its launch
+ends.
+
 ### The window
 
 `quickPromptWindow.ts`:

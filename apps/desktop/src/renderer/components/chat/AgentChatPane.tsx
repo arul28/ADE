@@ -239,6 +239,7 @@ import {
   type PermissionLadderFamily,
 } from "../../../shared/permissionLadder";
 import { ChatAttachmentDropOverlay } from "./ChatAttachmentDropOverlay";
+import { beginParallelLaunch, whileNoParallelLaunch } from "./launch/parallelLaunchLock";
 import type { AgentChatAttachmentDropTarget } from "./chatAttachmentDropTarget";
 import {
   collectAgentChatPromptHistory,
@@ -18637,6 +18638,7 @@ export function AgentChatPane({
       setParallelLaunchBusy(true);
       setParallelLaunchStatus("Naming lanes…");
       setError(null);
+      const endParallelLaunch = await beginParallelLaunch(laneId);
       const createdLaneIds: string[] = [];
       const createdLaneNames: string[] = [];
       const sentLaneIds: string[] = [];
@@ -18856,6 +18858,7 @@ export function AgentChatPane({
           cleanupIssues,
         }));
       } finally {
+        endParallelLaunch();
         submitInFlightRef.current = false;
         setParallelLaunchBusy(false);
         setParallelLaunchStatus(null);
@@ -21358,7 +21361,7 @@ export function AgentChatPane({
     let recoveryTimer: number | null = null;
 
     const recoverParallelLaunchState = () => {
-      void (async () => {
+      void whileNoParallelLaunch(laneId, async () => {
         let pendingState: AgentChatParallelLaunchState | null = null;
         try {
           pendingState = await agentChatApiRef.current.parallelLaunchState.get({
@@ -21413,7 +21416,7 @@ export function AgentChatPane({
           setParallelLaunchBusy(false);
           setParallelLaunchStatus(null);
         }
-      })();
+      });
     };
 
     if (recoveryBinding.kind === "remote") {
