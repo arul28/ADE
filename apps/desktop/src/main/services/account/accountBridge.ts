@@ -140,7 +140,8 @@ type AccountBridgeOptions = {
   ) => void;
   /**
    * This computer's account machine key (the directory's key for it), for
-   * "Sign out and remove". Optional: without it that action is unavailable.
+   * "Sign out and remove", and so a wipe can never name the caller itself.
+   * Optional: without it both actions are unavailable.
    */
   getLocalMachineKey?: () => string | null;
   logger?: {
@@ -526,6 +527,13 @@ export type AccountBridge = {
     listener: (progress: AdeAccountPairMachineProgress) => void,
   ): () => void;
   removeMachine(machineKey: string): Promise<AdeAccountMachineRemovalResult>;
+  /**
+   * "Sign out and wipe" another computer of the account: the server revokes it
+   * now and records a wipe it runs the next time it is online
+   * (`apps/account-directory/src/machineWipes.ts`). An account call: no pin,
+   * the server is the one place that decides.
+   */
+  wipeMachine(machineKey: string): Promise<AdeAccountMachineRemovalResult>;
   /** "Forget": hide a machine from the account's list on every device; it stays signed in. */
   forgetMachine(machineKey: string): Promise<AdeAccountMachineForgetResult>;
   /** "Show again" for a forgotten machine. */
@@ -1185,6 +1193,46 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
         throw new Error(
           `The machine was removed from your ${BRAND.NAME} account, but its Activity could not be cleared. `
           + "Try removing it again to finish clearing it.",
+        );
+      }
+      return result;
+    },
+
+    wipeMachine: async (machineKey: string): Promise<AdeAccountMachineRemovalResult> => {
+      // The self guard needs this computer's key: without it, refuse rather
+      // than risk wiping the computer the person is using.
+      let localKey: string | null = null;
+      try {
+        localKey = options.getLocalMachineKey?.()?.trim() || null;
+      } catch (error) {
+        options.logger?.warn("account.machine_wipe_local_key_unreadable", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      if (!localKey) {
+        throw new Error(`${BRAND.NAME} couldn't read this computer's identity, so nothing was signed out. Try again in a moment.`);
+      }
+      if (localKey === machineKey.trim()) {
+        throw new Error(`This is the computer you are using. Sign out of ${BRAND.NAME} here from the Account page instead.`);
+      }
+      const result = await directoryService().deleteMachine(machineKey, { wipe: true, fromMachineKey: localKey });
+      try {
+        options.recordMachineRemoved?.("completed");
+      } catch {
+        // Telemetry never masks the result.
+      }
+      try {
+        await options.purgeMachineActivity?.(machineKey);
+      } catch (error) {
+        options.logger?.warn("account.machine_activity_purge_failed", {
+          machineKey,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        // As removal says it: the computer is signed out and its wipe is
+        // recorded, only its Activity is left. Asking again is safe.
+        throw new Error(
+          `The computer was signed out and its wipe is recorded, but its Activity could not be cleared. `
+          + "Try Sign out and wipe again to finish clearing it.",
         );
       }
       return result;

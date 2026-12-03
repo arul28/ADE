@@ -17579,26 +17579,27 @@ describe("--machine targeting", () => {
   });
 
   // A read whose verb a value flag hid is targeted and handed on as its
-  // verb-first twin: the same machine, the same argv for the run there. A
-  // verb that may not run on another machine is not moved past a value the
-  // machine check reads as one that may (`STATUS`): it is handed on as typed,
-  // and the plan there refuses it, as before the repair.
+  // verb-first twin: the same machine, the same argv for the run there.
   it.each([
-    [["chat", "--session", "chat-1", "read", "--machine", "Studio"], ["chat", "read", "--session", "chat-1", "--machine", "Studio"], false],
-    [["providers", "--provider", "claude", "status", "--machine", "Studio"], ["providers", "status", "--provider", "claude", "--machine", "Studio"], false],
-    [["providers", "--zz", "STATUS", "actions", "--machine", "Studio"], ["providers", "--zz", "STATUS", "actions", "--machine", "Studio"], true],
-  ])("targets %j as %j", (typed, twin, refused) => {
-    const targeted = extractMachineTargeting(parseCliArgs(typed as string[]));
-    expect(targeted).toEqual(extractMachineTargeting(parseCliArgs(twin as string[])));
-    expect(targeted.command).toEqual((twin as string[]).slice(0, -2));
+    [["chat", "--session", "chat-1", "read", "--machine", "Studio"], ["chat", "read", "--session", "chat-1", "--machine", "Studio"]],
+    [["providers", "--provider", "claude", "status", "--machine", "Studio"], ["providers", "status", "--provider", "claude", "--machine", "Studio"]],
+  ])("targets %j as %j", (typed, twin) => {
+    const targeted = extractMachineTargeting(parseCliArgs(typed));
+    expect(targeted).toEqual(extractMachineTargeting(parseCliArgs(twin)));
+    expect(targeted.command).toEqual(twin.slice(0, -2));
     expect(targeted.options.machine).toBe("Studio");
-    let planError: unknown = null;
-    try {
-      buildCliPlan(targeted.command);
-    } catch (error) {
-      planError = error;
-    }
-    expect(planError instanceof CliUsageError).toBe(refused);
+    expect(() => buildCliPlan(targeted.command)).not.toThrow();
+  });
+
+  // The allow-list checks the verb that is planned: the word the builder
+  // reads as the verb, even when another reader takes it as a flag's value.
+  it.each([
+    [["secrets", "--reason", "rm", "list", "--name", "K", "--machine", "Studio"], /secrets list --machine/],
+    [["providers", "--provider", "accounts", "status", "--machine", "Studio"], /providers status --machine/],
+    [["providers", "--zz", "STATUS", "actions", "--machine", "Studio"], /providers status --machine/],
+    [["files", "--path", "write", "push", "--machine", "Studio"], /files push --machine/],
+  ])("refuses %j for another machine", (typed, refusal) => {
+    expect(() => extractMachineTargeting(parseCliArgs(typed))).toThrow(refusal);
   });
 });
 

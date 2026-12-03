@@ -69,6 +69,17 @@ describe("shellCommandIsReadOnly (bash)", () => {
     ["ade devices use ios@cloud", false],
     ["ade chat send x hi", false],
     ["ade --socket lanes list", false],
+    // Help is only help where the CLI reads it as help: before `--`, never a
+    // global flag's value, never for a command `main` answers before its flags.
+    ["ade linear comment ADE-296 done -- --help", false],
+    ["daex linear comment ADE-296 done -- --help", false],
+    ["ade --project-root --help linear comment ADE-296 done", false],
+    ["ade __ade-cursor-hook /tmp/x/hook.js --help", false],
+    ["ade git credential get --help", false],
+    ["ade linear comment -h", true],
+    // The group and verb are read where the CLI reads them.
+    ["ade --socket chat lanes list", false],
+    ["ade linear --project-root comment issue ADE-296 done", false],
     ["ade linear --team issue create --title x", false],
     ["ade github issue --repo view create", false],
     ["sort a | uniq -c", true],

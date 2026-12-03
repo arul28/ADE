@@ -2489,6 +2489,7 @@ export function registerIpc({
     }
     if (
       channel === IPC.accountRemoveMachine
+      || channel === IPC.accountWipeMachine
       || channel === IPC.accountForgetMachine
       || channel === IPC.accountUnforgetMachine
       || channel === IPC.accountRemoveThisComputer
@@ -13998,6 +13999,16 @@ export function registerIpc({
       arg: { machineKey?: string },
     ): Promise<AdeAccountMachineRemovalResult> => {
       return await accountBridge.removeMachine(arg?.machineKey ?? "");
+    },
+  );
+
+  handle(
+    IPC.accountWipeMachine,
+    async (
+      _event,
+      arg: { machineKey?: string },
+    ): Promise<AdeAccountMachineRemovalResult> => {
+      return await accountBridge.wipeMachine(arg?.machineKey ?? "");
     },
   );
 

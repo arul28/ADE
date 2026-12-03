@@ -196,6 +196,7 @@ export async function forgetDeletedAccountComputers(env: Pick<CloudEnv, "DB">, u
   await env.DB.batch([
     env.DB.prepare("delete from machines where user_id = ?").bind(userId),
     env.DB.prepare("delete from revoked_machines where user_id = ?").bind(userId),
+    env.DB.prepare("delete from machine_wipes where user_id = ?").bind(userId),
     env.DB.prepare("delete from machine_pairing_grants where user_id = ?").bind(userId),
     // Hidden machines, and the sign-in grants kept for Remove: Clerk ends every
     // grant of a user it deletes, so they go without a revoke call.
