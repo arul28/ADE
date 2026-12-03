@@ -11471,6 +11471,10 @@ final class SyncService: ObservableObject {
       // seconds, far inside that window.
       try await syncPersistPairingBeforeHello(
         persist: {
+          // A sign-out or a newer pairing since: save nothing over it. The
+          // hello below then ends this attempt.
+          guard self.isCurrentConnectAttempt(connectAttemptGeneration),
+                self.pairingSignOutGeneration == signOutGenerationAtStart else { return }
           self.keychain.saveToken(secret)
           self.keychain.saveToken(secret, hostKey: self.profileStorageKey(profile))
           savedSecretHostKey = .some(self.profileStorageKey(profile))
