@@ -25,6 +25,7 @@ export function cliPermissionLabel(launch: TerminalResumeLaunchConfig | null): s
   if (launch?.claudePermissionMode) return CLAUDE_PERMISSION_LABELS[launch.claudePermissionMode] ?? null;
   if (launch?.codexApprovalPolicy === "on-request") return "Ask first";
   if (launch?.codexApprovalPolicy === "on-failure") return "On failure";
+  if (launch?.codexApprovalPolicy === "auto-review") return "Auto";
   if (launch?.codexApprovalPolicy === "untrusted") return "Restricted";
   if (launch?.codexApprovalPolicy === "never" && launch.codexSandbox === "danger-full-access") return "Full access";
   const mode = launch?.permissionMode;

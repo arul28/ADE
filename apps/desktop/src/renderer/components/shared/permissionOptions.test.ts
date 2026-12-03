@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getPermissionOptions, normalizePermissionModeForProfile, resolvePersistentIdentityGuardedPermissionMode, familyToPermissionKey } from "./permissionOptions";
+import { normalizePermissionModeForProfile, resolvePersistentIdentityGuardedPermissionMode, familyToPermissionKey } from "./permissionOptions";
 
 describe("resolvePersistentIdentityGuardedPermissionMode", () => {
   it("returns 'default' for CLI-wrapped anthropic", () => {
@@ -45,77 +45,6 @@ describe("normalizePermissionModeForProfile", () => {
         mode: "plan",
       }),
     ).toBe("default"); // CLI-wrapped anthropic -> "default"
-  });
-});
-
-describe("getPermissionOptions", () => {
-  it("returns persistent_identity options for that profile", () => {
-    const options = getPermissionOptions({ family: "anthropic", isCliWrapped: true, profile: "persistent_identity" });
-    expect(options).toHaveLength(2);
-    expect(options[0]!.label).toBe("Default");
-    expect(options[1]!.label).toBe("Full Access");
-    expect(options[1]!.safety).toBe("danger");
-  });
-
-  it("returns anthropic CLI options for CLI-wrapped anthropic", () => {
-    const options = getPermissionOptions({ family: "anthropic", isCliWrapped: true });
-    expect(options).toHaveLength(5);
-    expect(options.map((o) => o.value)).toEqual(["default", "auto", "edit", "plan", "full-auto"]);
-    expect(options.find((o) => o.value === "auto")?.detail).toBe(
-      "Claude judges each tool call. Uses a model classifier instead of asking you.",
-    );
-    const plan = options.find((o) => o.value === "plan")!;
-    expect(plan.detail).toContain("run exploratory commands with normal approvals");
-    expect(plan.blocks ?? []).not.toContain("Bash");
-  });
-
-  it("returns openai CLI options for CLI-wrapped openai", () => {
-    const options = getPermissionOptions({ family: "openai", isCliWrapped: true });
-    expect(options).toHaveLength(5);
-    expect(options.map((o) => o.value)).toEqual(["default", "edit", "plan", "full-auto", "config-toml"]);
-    expect(options.find((o) => o.value === "config-toml")?.detail).toContain("--ask-for-approval");
-    expect(options.find((o) => o.value === "config-toml")?.detail).not.toContain("--approval-policy");
-  });
-
-  it("returns Droid autonomy options for CLI-wrapped factory", () => {
-    const options = getPermissionOptions({ family: "factory", isCliWrapped: true });
-    expect(options).toHaveLength(4);
-    expect(options.map((o) => o.value)).toEqual(["plan", "edit", "default", "full-auto"]);
-  });
-
-  it("returns Cursor Agent options for CLI-wrapped cursor", () => {
-    const options = getPermissionOptions({ family: "cursor", isCliWrapped: true });
-    expect(options).toHaveLength(4);
-    expect(options.map((o) => o.value)).toEqual(["default", "plan", "edit", "full-auto"]);
-    const force = options.find((o) => o.value === "full-auto")!;
-    expect(force.label).toBe("Force");
-    expect(force.safety).toBe("danger");
-  });
-
-  it("returns OpenCode CLI options for CLI-wrapped opencode (incl. config-toml)", () => {
-    const options = getPermissionOptions({ family: "opencode", isCliWrapped: true });
-    expect(options).toHaveLength(5);
-    expect(options.map((o) => o.value)).toEqual(["default", "plan", "edit", "full-auto", "config-toml"]);
-    const configToml = options.find((o) => o.value === "config-toml")!;
-    expect(configToml.safety).toBe("custom");
-  });
-
-  it("returns API/local options for CLI-wrapped codex family (family normalization only applies to guarded mode)", () => {
-    // 'codex' as a family string does not match the openai CLI branch (which checks opts.family === "openai")
-    const options = getPermissionOptions({ family: "codex", isCliWrapped: true });
-    expect(options).toHaveLength(3);
-    expect(options.map((o) => o.value)).toEqual(["plan", "edit", "full-auto"]);
-  });
-
-  it("returns API/local model options for non-CLI-wrapped families", () => {
-    const options = getPermissionOptions({ family: "anthropic", isCliWrapped: false });
-    expect(options).toHaveLength(3);
-    expect(options.map((o) => o.value)).toEqual(["plan", "edit", "full-auto"]);
-  });
-
-  it("returns API/local model options for unknown families", () => {
-    const options = getPermissionOptions({ family: "local-model", isCliWrapped: false });
-    expect(options).toHaveLength(3);
   });
 });
 

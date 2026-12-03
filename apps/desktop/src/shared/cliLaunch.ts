@@ -29,7 +29,7 @@ import {
   isAgentChatDroidPermissionMode,
   museCliApprovalFlag,
 } from "./types/chat";
-import { codexCliApprovalFlagValue } from "./codexApprovalPolicy";
+import { CODEX_CLI_AUTO_REVIEW_ARGS, codexCliApprovalFlagValue } from "./codexApprovalPolicy";
 import { codexSandboxCliArgs } from "./pinnedToolSpawnEnv";
 import {
   ADE_AGENT_SKILLS_DIRS_ENV,
@@ -50,6 +50,7 @@ import { grokSupervisionEnv } from "./grokSupervision";
 import { decodeOpenCodeRegistryId, decodePiRegistryId, getModelById, resolveAcpModelDescriptor } from "./modelRegistry";
 import { devinPermissionModeFromLegacyPermissionMode, musePermissionModeFromLegacyPermissionMode } from "./modelPermissions";
 import { PI_THINKING_LEVELS } from "./piThinkingLevels";
+import { chatRunsAutoPermission } from "./providerCapabilityTables";
 import { PROVIDER_DISPLAY_NAME } from "./providers";
 import { commandArrayToLine, parseCommandLine, quoteShellArg } from "./shell";
 import { cutTextAtCodePoint } from "./codePointText";
@@ -593,8 +594,9 @@ export function isTrackedCliPermissionMode(value: string | null | undefined): va
 
 /**
  * The mode a CLI launch runs for a mode its provider has no tier for. `auto`
- * (an AI reviewer decides approvals) has no Pi or Copilot equivalent, so it
- * runs as `edit`, the nearest tier below it, instead of refusing the launch: a
+ * (an AI reviewer decides approvals) has no Pi, Copilot, OpenCode or Droid CLI
+ * equivalent, so it runs as the nearest tier below it (Droid's is `default`,
+ * its Auto medium), instead of refusing the launch: a
  * global or parent `auto` reached these CLIs and failed every retry. Kimi is
  * not clamped: its `--yolo` is DAEX's Auto (`permissionModeToKimiFlags`).
  * Every other mode is returned as it is, for
@@ -604,8 +606,9 @@ export function isTrackedCliPermissionMode(value: string | null | undefined): va
 export function clampLaunchProfilePermissionMode<M extends AgentChatPermissionMode | null | undefined>(
   profile: LaunchProfile,
   permissionMode: M,
-): M | "edit" {
-  if (permissionMode === "auto" && (profile === "pi" || profile === "copilot")) return "edit";
+): M | "edit" | "default" {
+  if (permissionMode === "auto" && profile === "droid") return "default";
+  if (permissionMode === "auto" && (profile === "pi" || profile === "copilot" || profile === "opencode")) return "edit";
   return permissionMode;
 }
 
@@ -678,8 +681,8 @@ export function validateLaunchProfilePermissionMode(
     }
     return;
   }
-  if (mode === "auto" && profile !== "claude") {
-    throw new Error("permissionMode auto is only supported for Claude CLI sessions.");
+  if (mode === "auto" && !chatRunsAutoPermission(profile)) {
+    throw new Error(`permissionMode auto is not supported for ${LAUNCH_PROFILE_TITLE[profile]}, which has no automatic reviewer.`);
   }
   if (mode === "config-toml" && profile !== "codex" && profile !== "opencode") {
     throw new Error("permissionMode config-toml is only supported for Codex and OpenCode CLI sessions.");
@@ -1974,7 +1977,7 @@ export function buildTrackedCliSessionActivityGuidance(args: {
       break;
     case "cursor":
       supported = args.hasInitialPrompt === true
-        && (mode === "default" || mode === "edit" || mode === "full-auto");
+        && (mode === "default" || mode === "edit" || mode === "auto" || mode === "full-auto");
       break;
     case "droid": {
       const droidMode = args.droidPermissionMode ?? droidPermissionModeFromLegacyPermissionMode(mode);
@@ -2403,6 +2406,9 @@ function permissionModeToClaudeFlag(permissionMode: AgentChatPermissionMode | nu
 
 function permissionModeToCodexFlags(permissionMode: AgentChatPermissionMode | null | undefined): string[] {
   if (permissionMode === "full-auto") return ["--dangerously-bypass-approvals-and-sandbox"];
+  if (permissionMode === "auto") {
+    return [...codexSandboxCliArgs("workspace-write"), "--ask-for-approval", "on-request", ...CODEX_CLI_AUTO_REVIEW_ARGS];
+  }
   // The CLI flag has no value between "ask" and "never", so both rungs match.
   if (permissionMode === "default" || permissionMode === "edit") {
     return [...codexSandboxCliArgs("workspace-write"), "--ask-for-approval", "on-request"];
@@ -2419,7 +2425,12 @@ function codexResumePermissionFlags(args: {
 }): string[] {
   if (args.configSource === "config-toml") return [];
   if (args.approvalPolicy && args.sandbox) {
-    return [...codexSandboxCliArgs(args.sandbox), "--ask-for-approval", codexCliApprovalFlagValue(args.approvalPolicy)];
+    return [
+      ...codexSandboxCliArgs(args.sandbox),
+      "--ask-for-approval",
+      codexCliApprovalFlagValue(args.approvalPolicy),
+      ...(args.approvalPolicy === "auto-review" ? CODEX_CLI_AUTO_REVIEW_ARGS : []),
+    ];
   }
   if (args.approvalPolicy || args.sandbox) return [];
   return permissionModeToCodexFlags(args.permissionMode);
@@ -2777,6 +2788,7 @@ function permissionModeToCursorFlags(permissionMode: AgentChatPermissionMode | n
   if (permissionMode === "full-auto") return ["--force", "--sandbox", "disabled", "--approve-mcps"];
   if (permissionMode === "plan") return ["--mode", "plan"];
   if (permissionMode === "edit") return ["--mode", "ask"];
+  if (permissionMode === "auto") return ["--auto-review"];
   return [];
 }
 

@@ -33,6 +33,7 @@ import {
   resolveProviderGroupForModel,
   type ModelDescriptor,
 } from "../../shared/modelRegistry";
+import { offersAutoInOpenCodeWords } from "../../shared/providerCapabilities";
 import type { NativeControlState } from "./draftLaunchJobs";
 import { resolveModelDescriptorWithRuntimeCatalog } from "../components/shared/ModelPicker/modelCatalog";
 
@@ -143,24 +144,8 @@ export function summarizeNativeControls(
     };
   }
   if (provider === "codex") {
-    let permissionMode: AgentChatPermissionMode | undefined;
-    if (controls.codexConfigSource === "config-toml") {
-      permissionMode = "config-toml";
-    } else if (controls.codexApprovalPolicy === "never" && controls.codexSandbox === "danger-full-access") {
-      permissionMode = "full-auto";
-    } else if (controls.codexApprovalPolicy === "untrusted" && controls.codexSandbox === "workspace-write") {
-      permissionMode = "edit";
-    } else if (
-      (controls.codexApprovalPolicy === "on-request" || controls.codexApprovalPolicy === "on-failure")
-      && controls.codexSandbox === "workspace-write"
-    ) {
-      permissionMode = "default";
-    } else if (
-      (controls.codexApprovalPolicy === "on-request" || controls.codexApprovalPolicy === "untrusted")
-      && controls.codexSandbox === "read-only"
-    ) {
-      permissionMode = "plan";
-    }
+    const preset = codexPresetFromControls(controls);
+    const permissionMode: AgentChatPermissionMode | undefined = preset === "custom" ? undefined : preset;
     return {
       codexApprovalPolicy: controls.codexApprovalPolicy,
       codexSandbox: controls.codexSandbox,
@@ -209,8 +194,9 @@ export function summarizeNativeControls(
       copilotPermissionMode: copilotMode,
       permissionMode: copilotMode === "plan" ? "plan"
         : copilotMode === "full-auto" ? "full-auto"
-          : copilotMode === "auto-edit" || copilotMode === "assisted" ? "edit"
-            : "default",
+          : copilotMode === "auto-edit" ? "edit"
+            : copilotMode === "assisted" ? "auto"
+              : "default",
       copilotContextTier: controls.copilotContextTier ?? "default",
       copilotAutoTier: controls.copilotAutoTier ?? null,
     };
@@ -231,10 +217,8 @@ export function summarizeNativeControls(
   if (provider === "pi") {
     return { permissionMode: piPermissionModeFromControls(controls) };
   }
-  return {
-    opencodePermissionMode: controls.opencodePermissionMode,
-    permissionMode: controls.opencodePermissionMode,
-  };
+  const opencodePermissionMode = openCodeModeForProvider(provider, controls.opencodePermissionMode);
+  return { opencodePermissionMode, permissionMode: opencodePermissionMode };
 }
 
 export function buildChatLaunchNativePayload(
@@ -305,45 +289,13 @@ export function applyUnifiedPermissionToNativeControls(
         ? "bypassPermissions"
         : mode === "edit"
           ? "acceptEdits"
-          : "default";
+          : mode === "auto"
+            ? "auto"
+            : "default";
     return { ...next, interactionMode: "default", claudePermissionMode };
   }
 
-  if (provider === "codex") {
-    if (mode === "config-toml") {
-      return { ...next, codexConfigSource: "config-toml" };
-    }
-    if (mode === "full-auto") {
-      return {
-        ...next,
-        codexApprovalPolicy: "never",
-        codexSandbox: "danger-full-access",
-        codexConfigSource: "flags",
-      };
-    }
-    if (mode === "edit") {
-      return {
-        ...next,
-        codexApprovalPolicy: "untrusted",
-        codexSandbox: "workspace-write",
-        codexConfigSource: "flags",
-      };
-    }
-    if (mode === "plan") {
-      return {
-        ...next,
-        codexApprovalPolicy: "on-request",
-        codexSandbox: "read-only",
-        codexConfigSource: "flags",
-      };
-    }
-    return {
-      ...next,
-      codexApprovalPolicy: "on-request",
-      codexSandbox: "workspace-write",
-      codexConfigSource: "flags",
-    };
-  }
+  if (provider === "codex") return applyCodexPresetToControls(mode, next);
 
   if (provider === "cursor") {
     const cursorModeId = legacyPermissionModeToCursorModeId(mode) ?? "agent";
@@ -357,7 +309,7 @@ export function applyUnifiedPermissionToNativeControls(
 
   if (provider === "copilot") {
     const copilotPermissionMode: NonNullable<NativeControlState["copilotPermissionMode"]> =
-      mode === "plan" ? "plan" : mode === "edit" ? "auto-edit" : mode === "full-auto" ? "full-auto" : "ask";
+      mode === "plan" ? "plan" : mode === "edit" ? "auto-edit" : mode === "auto" ? "assisted" : mode === "full-auto" ? "full-auto" : "ask";
     return { ...next, copilotPermissionMode };
   }
 
@@ -382,7 +334,9 @@ export function applyUnifiedPermissionToNativeControls(
         ? "full-auto"
         : mode === "config-toml"
           ? "config-toml"
-          : "edit";
+          : mode === "auto"
+            ? openCodeModeForProvider(provider, "auto")
+            : "edit";
   return { ...next, opencodePermissionMode };
 }
 
@@ -448,9 +402,25 @@ export function cursorModeLabel(modeId: string): string {
   return formatCursorModeLabel(modeId);
 }
 
-export function codexPresetFromControls(controls: NativeControlState): "default" | "edit" | "plan" | "full-auto" | "config-toml" | "custom" {
+export type CodexPermissionPreset = "default" | "edit" | "auto" | "plan" | "full-auto" | "config-toml" | "custom";
+
+type CodexPolicyControls = Pick<NativeControlState, "codexApprovalPolicy" | "codexSandbox" | "codexConfigSource">;
+
+const CODEX_PRESET_POLICIES: Record<
+  Exclude<CodexPermissionPreset, "custom" | "config-toml">,
+  Pick<CodexPolicyControls, "codexApprovalPolicy" | "codexSandbox">
+> = {
+  default: { codexApprovalPolicy: "on-request", codexSandbox: "workspace-write" },
+  edit: { codexApprovalPolicy: "untrusted", codexSandbox: "workspace-write" },
+  auto: { codexApprovalPolicy: "auto-review", codexSandbox: "workspace-write" },
+  plan: { codexApprovalPolicy: "on-request", codexSandbox: "read-only" },
+  "full-auto": { codexApprovalPolicy: "never", codexSandbox: "danger-full-access" },
+};
+
+export function codexPresetFromControls(controls: Partial<CodexPolicyControls>): CodexPermissionPreset {
   if (controls.codexConfigSource === "config-toml") return "config-toml";
   if (controls.codexApprovalPolicy === "untrusted" && controls.codexSandbox === "workspace-write") return "edit";
+  if (controls.codexApprovalPolicy === "auto-review" && controls.codexSandbox === "workspace-write") return "auto";
   if (
     (controls.codexApprovalPolicy === "on-request" || controls.codexApprovalPolicy === "on-failure")
     && controls.codexSandbox === "workspace-write"
@@ -463,23 +433,31 @@ export function codexPresetFromControls(controls: NativeControlState): "default"
   return "custom";
 }
 
+/** The three Codex fields a preset sets; Config keeps `current`'s policy for the way back. */
+export function codexPolicyForPreset(
+  preset: Exclude<CodexPermissionPreset, "custom">,
+  current: Pick<CodexPolicyControls, "codexApprovalPolicy" | "codexSandbox">,
+): CodexPolicyControls {
+  if (preset === "config-toml") {
+    const { codexApprovalPolicy, codexSandbox } = current;
+    return { codexApprovalPolicy, codexSandbox, codexConfigSource: "config-toml" };
+  }
+  return { ...CODEX_PRESET_POLICIES[preset], codexConfigSource: "flags" };
+}
+
 export function applyCodexPresetToControls(
-  preset: "default" | "edit" | "plan" | "full-auto" | "config-toml",
+  preset: Exclude<CodexPermissionPreset, "custom">,
   current: NativeControlState,
 ): NativeControlState {
-  const policies: Record<
-    Exclude<typeof preset, "config-toml">,
-    Pick<NativeControlState, "codexApprovalPolicy" | "codexSandbox" | "codexConfigSource">
-  > = {
-    default: { codexApprovalPolicy: "on-request", codexSandbox: "workspace-write", codexConfigSource: "flags" },
-    edit: { codexApprovalPolicy: "untrusted", codexSandbox: "workspace-write", codexConfigSource: "flags" },
-    plan: { codexApprovalPolicy: "on-request", codexSandbox: "read-only", codexConfigSource: "flags" },
-    "full-auto": { codexApprovalPolicy: "never", codexSandbox: "danger-full-access", codexConfigSource: "flags" },
-  };
-  if (preset === "config-toml") {
-    return { ...current, codexConfigSource: "config-toml" };
-  }
-  return { ...current, ...policies[preset] };
+  return { ...current, ...codexPolicyForPreset(preset, current) };
+}
+
+/** The OpenCode word `provider` runs: Auto is the ACP agents' own, so OpenCode reads it as Edit. */
+export function openCodeModeForProvider(
+  provider: string | null | undefined,
+  mode: AgentChatOpenCodePermissionMode,
+): AgentChatOpenCodePermissionMode {
+  return mode === "auto" && !offersAutoInOpenCodeWords(provider) ? "edit" : mode;
 }
 
 export const DROID_PERMISSION_OPTIONS = AGENT_CHAT_DROID_PERMISSION_MODE_OPTIONS;

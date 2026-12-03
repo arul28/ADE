@@ -486,7 +486,8 @@ The chat profile covers steer (`inline`, `interrupt`, `queueReorder`,
 table modules import them without importing each other.
 `shared/providerCapabilityTables.ts` (re-exported by `providerCapabilities.ts`)
 holds the per-provider tables outside the surface profiles: gates a surface
-reads (`PROVIDER_CONFIG_FILE_PERMISSIONS`, `PROVIDER_SHELL_PASSWORD_PROMPTS`,
+reads (`PROVIDER_CONFIG_FILE_PERMISSIONS`, `PROVIDER_AUTO_PERMISSION`,
+`PROVIDER_SHELL_PASSWORD_PROMPTS`,
 `PROVIDER_MEDIA[…].generated`) and records of each provider's decision
 (`PROVIDER_USAGE_LIMIT_RESUME`, `PROVIDER_RATE_LIMIT_RECOVERY`,
 `PROVIDER_AUTO_TIERS`, `PROVIDER_APPROVAL_REVIEWER`). The old tables are views of the profiles:
@@ -1873,7 +1874,7 @@ Where it is set:
 Rules:
 
 - **Inherited permissions:** a new `subagent` chat or tracked CLI with no child
-  mode inherits a full-auto parent's level, translated to its provider; explicit
+  mode inherits the level of a parent in Auto or Full access, translated to its provider; explicit
   restrictions, host policies and the ceiling still apply.
 - **Decisions** go to the parent in the closing summary. A child's own
   `daex chat ask` is reported with `daex chat ask --clear --session <child>`.

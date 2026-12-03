@@ -8,6 +8,7 @@ import {
   applyClaudePermissionSelection,
   applyCodexPresetToControls,
   codexPresetFromControls,
+  openCodeModeForProvider,
   cursorModeChoices,
   cursorModeLabel,
   devinModeFromControls,
@@ -25,7 +26,7 @@ import { cn } from "../ui/cn";
 import { PermissionModePicker, type PermissionModePickerOption } from "./PermissionModePicker";
 import {
   CLAUDE_MODE_OPTIONS,
-  codexPermissionPickerOption,
+  CODEX_PERMISSION_OPTIONS,
   COPILOT_PERMISSION_OPTIONS,
   cursorPermissionPickerOption,
   DEVIN_CHAT_PERMISSION_OPTIONS,
@@ -37,7 +38,6 @@ import {
   PI_PERMISSION_OPTIONS,
   type CodexPermissionPreset,
 } from "./permissionModePickerOptions";
-import { getPermissionOptions } from "./permissionOptions";
 import { providerDisplayLabel } from "../../../shared/pendingInputLabels";
 import { useRootAppStore } from "../../state/appStore";
 import { reasoningModelIdForLaunchTarget, resolveHarnessLaunchTarget } from "../settings/harnesses/harnessLaunchTarget";
@@ -88,11 +88,6 @@ function SessionTypeToggle({
   );
 }
 
-// The Codex presets the launch offers, in the composer's order and wording.
-const CODEX_LAUNCH_PRESET_OPTIONS = getPermissionOptions({ family: "openai", isCliWrapped: true })
-  .filter((option) => option.value === "default" || option.value === "edit" || option.value === "plan" || option.value === "full-auto" || option.value === "config-toml")
-  .map(codexPermissionPickerOption);
-
 // Muse's plan mode is a chat interaction mode the launch does not carry, so the
 // launch offers its approval modes only.
 const MUSE_LAUNCH_OPTIONS = MUSE_PERMISSION_OPTIONS.filter(
@@ -139,10 +134,10 @@ function LaunchNativePermissionControls({
     const preset = codexPresetFromControls(nativeControls);
     const options: Array<PermissionModePickerOption<CodexPermissionPreset>> = preset === "custom"
       ? [
-        ...CODEX_LAUNCH_PRESET_OPTIONS,
+        ...CODEX_PERMISSION_OPTIONS,
         { value: "custom", label: "Custom", detail: "Custom Codex approval/sandbox combination.", tone: "slate", icon: "config" },
       ]
-      : CODEX_LAUNCH_PRESET_OPTIONS;
+      : CODEX_PERMISSION_OPTIONS;
     return (
       <PermissionModePicker
         ariaLabel="Codex permission mode"
@@ -245,7 +240,7 @@ function LaunchNativePermissionControls({
   return (
     <PermissionModePicker
       ariaLabel={`${providerDisplayLabel(provider, "OpenCode")} permission mode`}
-      selectedValue={nativeControls.opencodePermissionMode}
+      selectedValue={openCodeModeForProvider(provider, nativeControls.opencodePermissionMode)}
       options={openCodePermissionOptionsFor(provider)}
       disabled={disabled}
       onSelect={(mode) => onNativeControlsChange({ ...nativeControls, opencodePermissionMode: mode })}

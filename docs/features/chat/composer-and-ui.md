@@ -291,6 +291,12 @@ lane. Contract: `shared/types/chatLaunch.ts`; words: `shared/chatLaunch.ts`.
   IndexedDB so a reload keeps them; an account change clears them
   (`registerAccountOwnedCache`). The hosted web client keeps them in memory
   only.
+- **A send stays with its chat.** One pane shows many chats, and a send that
+  wakes a cloud computer can take minutes. `submit` reads the chat's machine,
+  model picks and ad target at Enter and uses them to the end; never read an
+  open-chat ref after an `await` there. Each chat has its own send lock
+  (`setChatSending`). A failure after another chat opened puts the text in its
+  own chat's draft and shows a toast with **Open chat**.
 - **Stable draft IDs.** Each inline attachment chip carries its draft ID
   (`data-composer-attachment-id`; the path when no ID is known), so removing
   or reordering a file never re-points another chip. Draft snapshots save an

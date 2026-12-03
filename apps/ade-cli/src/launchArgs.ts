@@ -58,6 +58,7 @@ import {
   validateLaunchProfilePermissionMode,
   type LaunchProfile,
 } from "../../desktop/src/shared/cliLaunch";
+import { chatRunsAutoPermission } from "../../desktop/src/shared/providerCapabilityTables";
 
 /**
  * Parent chat-session lineage for spawned chat and agent-provider CLI
@@ -349,7 +350,13 @@ export function assertMergedLaunchArgs(
   // would otherwise reach the runtime as a shell terminal running a mode shells
   // have no answer for. The shared validator throws a plain Error, so it is
   // re-dressed as the usage error every other rule here answers with.
-  if (provider && isLaunchProfile(provider) && merged.permissionMode !== undefined) {
+  if (provider && merged.permissionMode === "auto" && !allowShell) {
+    // A chat's Auto is the provider's own reviewer, which some CLIs lack and
+    // their chats have (Copilot's Assisted), so the gate table decides here.
+    if (!chatRunsAutoPermission(provider)) {
+      throw new CliUsageError(`--permissions auto needs a provider with its own reviewer; ${provider} has none. Use default, edit or full-auto.`);
+    }
+  } else if (provider && isLaunchProfile(provider) && merged.permissionMode !== undefined) {
     try {
       validateLaunchProfilePermissionMode(
         provider,

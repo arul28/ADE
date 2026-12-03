@@ -1732,10 +1732,10 @@ function parseCrossMachineTargetArgs(
   const fastMode = parseBoolean("fastMode");
   const fastTier = value.fastTier === "ultrafast" ? "ultrafast" as const : value.fastTier === null ? null : undefined;
   const claudePermissionMode = parseEnum("claudePermissionMode", ["default", "auto", "plan", "acceptEdits", "bypassPermissions"] as const);
-  const codexApprovalPolicy = parseEnum("codexApprovalPolicy", ["untrusted", "on-request", "on-failure", "never"] as const);
+  const codexApprovalPolicy = parseEnum("codexApprovalPolicy", ["untrusted", "on-request", "on-failure", "auto-review", "never"] as const);
   const codexSandbox = parseEnum("codexSandbox", ["read-only", "workspace-write", "danger-full-access"] as const);
   const codexConfigSource = parseEnum("codexConfigSource", ["flags", "config-toml"] as const);
-  const opencodePermissionMode = parseEnum("opencodePermissionMode", ["plan", "edit", "full-auto", "config-toml"] as const);
+  const opencodePermissionMode = parseEnum("opencodePermissionMode", ["plan", "edit", "auto", "full-auto", "config-toml"] as const);
   const droidPermissionMode = parseEnum("droidPermissionMode", AGENT_CHAT_DROID_PERMISSION_MODE_VALUES);
   const musePermissionMode = parseEnum("musePermissionMode", AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES);
   const copilotPermissionMode = parseEnum("copilotPermissionMode", COPILOT_PERMISSION_MODE_VALUES);
@@ -2478,7 +2478,7 @@ function parseOptionalCliPermissionMode(value: unknown): SyncSendToSessionArgs["
 
 function parseOptionalCodexApprovalPolicy(value: unknown): SyncSendToSessionArgs["codexApprovalPolicy"] {
   const policy = asTrimmedString(value);
-  return policy === "untrusted" || policy === "on-request" || policy === "on-failure" || policy === "never"
+  return policy === "untrusted" || policy === "on-request" || policy === "on-failure" || policy === "auto-review" || policy === "never"
     ? policy
     : undefined;
 }
