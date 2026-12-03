@@ -393,6 +393,7 @@ export function buildMacDesktopDomainService(runtime: MacDesktopActionRuntime): 
         laneId: requiredLaneId(args, "move"),
         x,
         y,
+        local: optionalBoolean(args, "local"),
         silent: optionalBoolean(args, "silent"),
         ...chatSessionId(args),
         ...controllerId(args),

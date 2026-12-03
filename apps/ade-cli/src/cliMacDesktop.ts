@@ -170,9 +170,15 @@ export function requireMacDesktopBrainCapability(
  * points are moved to global here, with the origin from that status, and the
  * marker is dropped.
  */
-export function globalizeMacDesktopLocalPoints(payload: JsonObject, statusValue: unknown): JsonObject {
+export function globalizeMacDesktopLocalPoints(
+  payload: JsonObject,
+  statusValue: unknown,
+  trustedCapability: string | null = "target.local",
+): JsonObject {
   const status = macDesktopStatusOf(statusValue);
-  if (Array.isArray(status.capabilities) && status.capabilities.includes("target.local")) return payload;
+  if (trustedCapability && Array.isArray(status.capabilities) && status.capabilities.includes(trustedCapability)) {
+    return payload;
+  }
   const display = status.display;
   const origin = isRecord(display) && isRecord(display.origin) ? display.origin : null;
   const ox = typeof origin?.x === "number" ? origin.x : null;
@@ -446,7 +452,7 @@ export function buildMacDesktopPlan(args: string[]): CliPlan {
     return desktopAction("screen quit", "quitApp", {
       ...laneClaim(),
       ...(app ? { app } : {}),
-    });
+    }, "mac-desktop-quit");
   }
   if (sub === "open" || sub === "launch") {
     const target = requireValue(
@@ -612,6 +618,24 @@ export function buildMacDesktopPlan(args: string[]): CliPlan {
     return from.local === true || to.local === true
       ? desktopActionAfterStatus("screen drag", "drag", dragPayload, "mac-desktop-action", globalizeMacDesktopLocalPoints)
       : desktopAction("screen drag", "drag", dragPayload, "mac-desktop-action");
+  }
+  if (sub === "move" || sub === "hover") {
+    const x = readNumberOption(args, ["--x"]);
+    const y = readNumberOption(args, ["--y"]);
+    if (x == null || y == null) {
+      throw new CliUsageError(
+        `screen ${sub} requires --x <x> and --y <y> (from the element's (x,y) in \`daex screen observe --text\`, or add --local for display-local coordinates).`,
+      );
+    }
+    const movePayload: JsonObject = {
+      ...laneClaim(),
+      ...withLocalPoint({ x, y }, localPoints()),
+      silent: false,
+    };
+    return movePayload.local === true
+      ? desktopActionAfterStatus("screen move", "move", movePayload, "mac-desktop-action", (payload, status) =>
+        globalizeMacDesktopLocalPoints(payload, status, "move.local"))
+      : desktopAction("screen move", "move", movePayload, "mac-desktop-action");
   }
   if (sub === "wait" || sub === "wait-for") {
     const text = readValue(args, ["--text", "--label"]);

@@ -271,7 +271,20 @@ describe("ProjectRegistry", () => {
     fs.writeFileSync(path.join(otherInstall, ".ade", "projects.json"), "{}\n");
     expect(() => registry.add(otherInstall)).toThrow(/Refusing to register/);
     expect(fs.readdirSync(path.join(otherInstall, ".ade"))).toEqual(["projects.json"]);
-    fs.rmSync(otherInstall, { recursive: true, force: true });
+
+    // A DAEX Cloud Mac drive root (`~/drive`) holds template scripts in `.daex/{boot,env}.sh`
+    // and the machine's own `ADE_HOME` at `.ade` — never a project root.
+    const cloudDrive = path.join(path.dirname(homeDir), `${path.basename(homeDir)}-cloud-drive`);
+    try {
+      fs.mkdirSync(path.join(cloudDrive, ".daex"), { recursive: true });
+      fs.writeFileSync(path.join(cloudDrive, ".daex", "boot.sh"), "#!/bin/bash\n");
+      fs.writeFileSync(path.join(cloudDrive, ".daex", "env.sh"), "# env\n");
+      expect(isDisallowedProjectRoot(cloudDrive)).toBe(true);
+      expect(() => registry.add(cloudDrive)).toThrow(/Refusing to register/);
+    } finally {
+      fs.rmSync(otherInstall, { recursive: true, force: true });
+      fs.rmSync(cloudDrive, { recursive: true, force: true });
+    }
   });
 
   // Two brains with different device ids writing one project database corrupt

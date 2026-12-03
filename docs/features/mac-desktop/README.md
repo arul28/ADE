@@ -272,7 +272,12 @@ match listing both.
 ## The input lease
 
 Accessibility and background input need no lease; real pointer and keyboard
-events do.
+events (`--real`, `daex screen hover` / `move`) need a lease on a local Mac
+(where the user shares the one system pointer). On a **DAEX Cloud Mac**, the
+lane owns the whole Mac and there is no local human pointer, so real input
+auto-grants and pushes the lease to the driver without a user card (`outcome:
+not_required`) while still refusing with `MAC_DESKTOP_USER_HAS_CONTROL` whenever
+a remote viewer takes control.
 
 - A chat asks once through the pending-input card (the same path as
   `daex chat ask`) and keeps real input for its life. One controller at a time.
