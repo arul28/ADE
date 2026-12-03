@@ -64,6 +64,8 @@ const MAX_SHOWN = 60;
 /** Up to two feature tip cards a week, at least two days apart. */
 const TIP_CARDS_PER_WINDOW = 2;
 const TIP_WINDOW_MS = 7 * 24 * 3_600_000;
+/** Stands for a "Turn off" from before its time was kept: older than any timed one. */
+const UNTIMED_CHOICE_AT = Date.UTC(2025, 0, 1);
 const TIP_CARD_GAP_MS = 2 * 24 * 3_600_000;
 /** No tip card within half an hour of a suggestion. */
 const TIP_AFTER_SUGGESTION_MS = 30 * 60_000;
@@ -403,8 +405,8 @@ export function suggestionAnswersRecord(): Pick<OnboardingProgressRecord, "sugge
   const { kinds, tips } = state();
   return {
     ...(Object.keys(kinds).length ? { suggestions: kinds as Record<string, SuggestionAnswer> } : {}),
-    // Turned off before the choice had a time: it counts as made now, so the account learns it.
-    ...(tips.off || tips.offAt ? { tipCards: { off: tips.off, at: tips.offAt || Date.now() } } : {}),
+    // Turned off before the choice had a time: the account learns it, and any timed choice wins over it.
+    ...(tips.off || tips.offAt ? { tipCards: { off: tips.off, at: tips.offAt || UNTIMED_CHOICE_AT } } : {}),
   };
 }
 
