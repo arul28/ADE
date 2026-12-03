@@ -18,7 +18,7 @@ export default function BetaAnnouncement({ close }: AnnouncementPageProps) {
         width: 1600,
         height: 876,
         images: [
-          { src: track, alt: `Settings, General: ${BRAND.NAME} 1.2.128-beta.2 with the Update track set to Beta, and each machine with its own track` },
+          { src: track, alt: `Settings, General: ${BRAND.NAME} 1.2.128-beta.2 with the Update track set to Beta` },
         ],
       }}
     />

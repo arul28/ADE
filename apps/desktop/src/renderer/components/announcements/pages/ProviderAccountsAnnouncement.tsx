@@ -15,7 +15,7 @@ export default function ProviderAccountsAnnouncement({ close }: AnnouncementPage
         kind: "images",
         width: 1370,
         height: 900,
-        images: [{ src: accounts, alt: "Claude settings showing sample accounts, usage and initial context" }],
+        images: [{ src: accounts, alt: "Claude settings showing sample accounts, usage and compaction settings" }],
       }}
     />
   );
