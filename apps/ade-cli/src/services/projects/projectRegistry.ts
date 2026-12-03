@@ -731,7 +731,7 @@ export class ProjectRegistry {
     const newId = deriveProjectId(newNormalized);
     const oldCandidateIds = oldCandidates.map((root) => deriveProjectId(root));
     const isOld = (record: ProjectRecord) =>
-      oldCandidates.includes(record.rootPath) || oldCandidateIds.includes(record.projectId);
+      oldCandidates.some((root) => pathsEqual(root, record.rootPath)) || oldCandidateIds.includes(record.projectId);
     // Outside the lock: it can start git, which can take seconds. The new
     // folder's origin first, as in `add`.
     const knownOrigin = currentOriginForSave(newNormalized, this.read().projects.find(isOld)?.gitOriginUrl ?? null);
@@ -743,7 +743,7 @@ export class ProjectRegistry {
         rootPath: newNormalized,
         // A name that was just the folder's follows the folder (a rename);
         // a name the person chose stays.
-        displayName: existing && existing.displayName !== path.basename(existing.rootPath)
+        displayName: existing && !pathsEqual(existing.displayName, path.basename(existing.rootPath))
           ? existing.displayName
           : path.basename(newNormalized),
         addedAt: existing?.addedAt ?? Date.now(),
@@ -1032,6 +1032,13 @@ export class ProjectRegistry {
     // Until the next write stores the new ids, every read finds the same
     // changes; skip the lock when the aliases already say so.
     const known = this.readAliases();
+    for (const change of read.changedIds) {
+      try {
+        fs.copyFileSync(this.databaseIdentityPath(change.storedId), this.databaseIdentityPath(change.projectId), fs.constants.COPYFILE_EXCL);
+      } catch {
+        // The project had no database here yet, or the new id already has its own.
+      }
+    }
     if (read.changedIds.every((change) => known[change.storedId] === change.projectId && known[change.projectId] === undefined)) return;
     try {
       this.updateAliases((aliases) => {

@@ -125,3 +125,140 @@
   color: var(--kit-text-2);
 }
 .ade-cto-row[data-minimized="true"] .ade-cto-row-title { color: var(--kit-text-3); }
+
+/* ── A scout's started chat, read in the Scouts tab (`BotChildChatPage`) ──
+   It wears the scout page's own header (`.ade-cto-header`: 52 px, the same
+   page wash, a centred pill), so going from the scout to its chat and back
+   moves nothing. The pill names the chat and where it lives as one line,
+   "<title> in <project>"; Back and Open in Work sit at the edges, quieter.
+   Both edge columns share one minimum and grow alike, and the pill's column
+   is only as wide as its content and what is left, so the pill stays centred
+   on the column whatever the button widths and never runs under them (no
+   container units: the web client zooms the page). */
+.ade-cto-page.ade-bot-child {
+  flex-direction: column;
+}
+.ade-cto-header.ade-bot-viewing-bar {
+  --edge: 132px;
+  grid-template-columns: minmax(var(--edge), 1fr) minmax(0, max-content) minmax(var(--edge), 1fr);
+  gap: 8px;
+}
+.ade-bot-viewing-pill {
+  max-width: 560px;
+  min-width: 0;
+}
+.ade-bot-viewing-mark {
+  display: inline-grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  color: var(--cto-text-2);
+  background: color-mix(in srgb, var(--color-fg) 6%, transparent);
+}
+/* A long title gives way first; where it lives stays readable. */
+.ade-bot-viewing-pill .ade-bot-viewing-title {
+  flex: 0 1000 auto;
+  min-width: 6ch;
+}
+.ade-bot-viewing-pill .ade-bot-viewing-where {
+  flex: 0 0 auto;
+  margin-left: 1px;
+  min-width: 0;
+  max-width: 45%;
+}
+/* The edge buttons: the scout header's icon-button ink (quiet until hovered),
+   with a label. Long scout names truncate inside their cap. */
+.ade-bot-viewing-btn {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--radius-md, 8px);
+  background: transparent;
+  color: var(--cto-text-2);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+.ade-bot-viewing-btn > svg,
+.ade-bot-viewing-btn > :not(.ade-bot-viewing-btn-label) { flex-shrink: 0; }
+.ade-bot-viewing-btn-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ade-bot-viewing-back { grid-column: 1; justify-self: start; padding-left: 7px; }
+.ade-bot-viewing-open { grid-column: 3; justify-self: end; }
+.ade-bot-viewing-btn:hover:not(:disabled) {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-fg) 7%, transparent);
+}
+.ade-bot-viewing-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--cto-accent) 70%, transparent);
+  outline-offset: 1px;
+}
+.ade-bot-viewing-btn:disabled { opacity: 0.6; cursor: default; }
+.ade-bot-child-pane {
+  position: relative;
+  min-height: 0;
+  flex: 1;
+}
+.ade-bot-child-waiting {
+  display: flex;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-size: 12.5px;
+  color: color-mix(in srgb, var(--color-fg) 55%, transparent);
+}
+/* Narrow window: the edge buttons keep only their icons. */
+@media (max-width: 640px) {
+  .ade-cto-header.ade-bot-viewing-bar { --edge: 52px; }
+  .ade-bot-viewing-btn-label { display: none; }
+  .ade-bot-viewing-btn { padding: 0 7px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ade-bot-viewing-btn { transition: none; }
+}
+
+/* ── Narrow window: the rail overlays the pane (PersonalChatsPage) ──
+   With a scout or a scout's chat open, this corner button brings the rail
+   back; the header leaves the same room on both sides, so its pill stays
+   centred. Tailwind's `max-md` is the same 768 px line. */
+.ade-bots-content-list-btn {
+  position: absolute;
+  top: 12px;
+  left: 10px;
+  z-index: 5;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-md, 8px);
+  background: transparent;
+  color: color-mix(in srgb, var(--color-fg) 62%, transparent);
+  cursor: pointer;
+}
+.ade-bots-content-list-btn:hover {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-fg) 7%, transparent);
+}
+.ade-bots-content-list-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 60%, transparent);
+  outline-offset: 1px;
+}
+@media (max-width: 767.98px) {
+  [data-testid="bots-content"] .ade-cto-header {
+    padding-inline: 44px;
+  }
+}

@@ -362,6 +362,7 @@ import {
   resolveReachableMachineDesktopBridgeSocketPath,
 } from "./services/projects/machineLayout";
 import { migrateProjectAdeDirAtOpen } from "./services/projects/adeDirMigrationGuards";
+import { repairRenamedProject } from "./services/projects/renamedFolder";
 import { repointMovedDataFolders } from "./services/projects/dataFolderRepoint";
 import { captureProblem } from "../../desktop/src/shared/sentry/capture";
 import { resolveDefaultAdeHome, resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
@@ -1404,6 +1405,14 @@ export async function createAdeRuntime(args: {
       } catch (error) {
         logger.warn("daex_dir.paths_repoint_failed", { projectRoot, error: error instanceof Error ? error.message : String(error) });
       }
+      // The person renamed the project's folder by hand.
+      await repairRenamedProject({
+        db: { all: (sql, params) => openDb.all(sql, params), run: (sql, params) => openDb.runChanged(sql, params) },
+        projectRoot,
+        logger,
+      }).catch((error: unknown) => {
+        logger.warn("project.renamed_folder_repair_failed", { projectRoot, error: error instanceof Error ? error.message : String(error) });
+      });
     }
     enterBootPhase("services");
   } catch (error) {
