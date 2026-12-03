@@ -14,7 +14,7 @@ const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\
 const BLOCKED_DIRS = new Set([".git", ".claude-plugin", ".mcp", "hooks"]);
 
 export type MarketplaceTreeEntry = { path: string; oid: string; mode: string; size: number | null };
-export type MarketplaceCatalogItem = { id: string; type: string; path: string };
+export type MarketplaceCatalogItem = { id: string; type: string; path: string; title?: string; description?: string };
 export type MarketplaceCatalog = {
   name: string;
   description: string;
@@ -147,7 +147,9 @@ export async function readMarketplaceCatalog(
     if (seen.has(itemId) || seenPaths.has(pathKey)) throw new Error("The marketplace contains duplicate item IDs or paths.");
     seen.add(itemId);
     seenPaths.add(pathKey);
-    return { id: itemId, type, path: marketplacePath(`${prefix}${path}`) };
+    const title = text(item?.title ?? item?.name, 120);
+    const summary = text(item?.description, 1024);
+    return { id: itemId, type, path: marketplacePath(`${prefix}${path}`), ...(title && { title }), ...(summary && { description: summary }) };
   });
   return { name, description, format, items };
 }
@@ -169,6 +171,40 @@ function parseSkillMetadata(content: string, folderName: string | undefined) {
     throw new Error("Marketplace skills cannot declare preapproved tools.");
   }
   return { name, description, license: text(meta?.license, 256) || null, compatibility: text(meta?.compatibility, 500) || null };
+}
+
+/** Read only small primary documents already present in this snapshot. Optional card copy never blocks file review. */
+export async function describeCatalog(catalog: MarketplaceCatalog, tree: MarketplaceTreeEntry[], readBlob: ReadBlob): Promise<void> {
+  const byPath = new Map(tree.map((entry) => [entry.path, entry]));
+  let remainingBytes = 2 * 1024 * 1024;
+  for (const item of catalog.items) {
+    if (item.description && item.title) continue;
+    const primary = item.type === "skill" ? [item.path, "SKILL.md"].filter(Boolean).join("/") : item.path;
+    const entry = byPath.get(primary);
+    if (!entry || !marketplaceItemSupported(item.type) || entry.mode !== "100644" || entry.size == null || entry.size > Math.min(remainingBytes, 64 * 1024)) continue;
+    remainingBytes -= entry.size;
+    try {
+      const content = decode(await readFile(entry, readBlob));
+      if (item.type === "skill") {
+        const skill = parseSkillMetadata(content, item.path.split("/").at(-1));
+        item.description = skill.description;
+      } else if (item.type === "theme") {
+        const parsed = parseAdeThemeFile(content);
+        if (parsed.ok) {
+          item.title = parsed.theme.name;
+          item.description ||= parsed.theme.description || `A ${parsed.theme.baseMode} appearance${parsed.theme.author ? ` by ${parsed.theme.author}` : ""}.`;
+        }
+      } else if (item.type === "custom-provider") {
+        const { preset } = importHarnessPreset(content);
+        item.title = preset.name;
+        item.description ||= `Run ${preset.model} with ${harnessBodyLabel(preset.harness)}.`;
+      } else {
+        const lines = content.trim().split(/\r?\n/);
+        if (lines[0]?.startsWith("# ")) item.title ||= lines.shift()!.slice(2).trim().slice(0, 120);
+        item.description ||= lines.find((line) => line.trim() && !line.startsWith("#"))?.trim().slice(0, 350);
+      }
+    } catch { /* The full review reports malformed or unsupported files. */ }
+  }
 }
 
 export async function inspectMarketplaceItem(

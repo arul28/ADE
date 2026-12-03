@@ -299,11 +299,12 @@ export async function applyMarketplaceInstall(root: string, review: ReviewedInst
 
 export function changeMarketplaceInstall(
   root: string, key: string, scope: string, operation: "enable" | "disable" | "rollback" | "uninstall",
-  libraryVersion?: string,
+  libraryVersion?: string, expectedVersion?: string,
 ): MarketplaceInstallation | null {
   if (!fs.existsSync(path.join(root, "library.sqlite"))) throw new Error("No marketplace items are installed.");
   const { result, unused } = transaction(root, (db) => {
     const ownPin = lookup(db, key, scope);
+    if (expectedVersion && ownPin?.current.directory !== expectedVersion) throw new Error("The installed revision changed. The original pin was kept.");
     const inherited = scope.startsWith("repo:") || scope.startsWith("local:") ? lookup(db, key, "all") : null;
     const library = operation === "enable" && scope !== "library" ? lookup(db, key, "library") : null;
     if (libraryVersion != null && (!library?.enabled || library.current.directory !== libraryVersion)) {

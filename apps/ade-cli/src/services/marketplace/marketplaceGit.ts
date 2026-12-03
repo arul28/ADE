@@ -7,6 +7,7 @@ import { githubExtraHeaderGitEnv, type GitTransportTokenReader } from "../../../
 import { resolveGitExecutable } from "../../../../desktop/src/main/services/git/git";
 export { OFFICIAL_MARKETPLACE, OFFICIAL_MARKETPLACE_REF } from "../../../../desktop/src/shared/marketplace";
 import {
+  describeCatalog,
   inspectMarketplaceItem,
   MARKETPLACE_MAX_FILE_BYTES,
   marketplacePath,
@@ -110,6 +111,7 @@ export async function readMarketplaceSnapshot(
   input: MarketplaceSourceInput,
   itemId?: string,
   readToken: GitTransportTokenReader = readMarketplaceCliGithubToken,
+  includeSourceDocs = false,
 ) {
   const source = normalizeMarketplaceSource(input);
   const token = source.privateGithub ? await readToken({ owner: source.publisher }) : null;
@@ -148,7 +150,22 @@ export async function readMarketplaceSnapshot(
     const tree = parseTree(await git(args, MAX_TREE_BYTES));
     const readBlob = (entry: MarketplaceTreeEntry) => git(["cat-file", "blob", entry.oid], MARKETPLACE_MAX_FILE_BYTES + 1);
     const catalog = await readMarketplaceCatalog(tree, source.folder, readBlob);
-    if (!itemId) return { source, commit, catalog, item: null };
+    if (!itemId) {
+      await describeCatalog(catalog, tree, readBlob);
+      const prefix = source.folder ? source.folder + "/" : "";
+      async function readDoc(names: string[]) {
+        const entry = names.map((name) => tree.find((file) => file.path.toLowerCase() === (prefix + name).toLowerCase())).find(Boolean);
+        if (!entry || entry.mode !== "100644" || entry.size == null) return null;
+        if (entry.size > MARKETPLACE_MAX_FILE_BYTES) return { path: entry.path, text: "", truncated: true };
+        const bytes = await readBlob(entry);
+        return { path: entry.path, text: bytes.subarray(0, 32768).toString("utf8"), truncated: bytes.length > 32768 };
+      }
+      const docs = includeSourceDocs ? {
+        readme: await readDoc(["README.md", "README", "README.txt"]),
+        manifest: await readDoc(catalog.format === "library" ? ["library.json"] : ["marketplace.json"]),
+      } : undefined;
+      return { source, commit, catalog, docs, item: null };
+    }
     const item = catalog.items.find((candidate) => candidate.id === itemId);
     if (!item) throw new Error(`No marketplace item has the ID ${itemId}.`);
     return { source, commit, catalog, item: await inspectMarketplaceItem(item, tree, readBlob) };

@@ -118,6 +118,7 @@ export async function runMarketplaceCommand(args: string[], cwd: string): Promis
     const effect = item?.item.type === "skill"
       ? "Makes the skill available through the DAEX skill catalog when enabled for a project."
       : item?.item.type === "prompt" ? "Saves the prompt for copying into an editable composer."
+      : item?.item.type === "custom-provider" ? "Saves a template for the Custom provider editor in Settings → Marketplace → Library."
       : "Saves the theme for import through Settings → Appearance → Theme files.";
     const reviewId = issueMarketplaceReview(root, review);
     const { fingerprint: _fingerprint, ...details } = review;

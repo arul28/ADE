@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { DownloadSimple, GitBranch, Warning } from "@phosphor-icons/react";
+import { BookOpen, DownloadSimple, GitBranch } from "@phosphor-icons/react";
 import {
   OFFICIAL_MARKETPLACE, OFFICIAL_MARKETPLACE_REF,
   type MarketplaceDestination, type MarketplaceInputSource,
@@ -20,6 +20,9 @@ import { BrowseItems, MarketplaceHero, itemType } from "./MarketplaceBrowse";
 import { sourceKey, useMarketplaceCatalogs } from "./useMarketplaceCatalogs";
 import "./marketplace.css";
 
+const ItemPreview = lazy(() => import("./MarketplaceItemPreview"));
+const SkillManager = lazy(() => import("./SkillFolderManager"));
+const SourceManager = lazy(() => import("./MarketplaceSourceManager"));
 const ProviderEditor = lazy(() => import("./MarketplaceProviderEditor"));
 
 const OFFICIAL: MarketplaceInputSource = { url: OFFICIAL_MARKETPLACE, ref: OFFICIAL_MARKETPLACE_REF };
@@ -43,9 +46,12 @@ function changeError(error: unknown): string {
 }
 
 export default function MarketplacePage() {
-  const { status } = useAccountStatus();
+  const { status, loading } = useAccountStatus();
+  const [initialized, setInitialized] = useState(!loading);
+  useEffect(() => { if (!loading) setInitialized(true); }, [loading]);
   const binding = useAppStore((state) => state.projectBinding);
   const owner = status.signedIn ? status.userId : null;
+  if (!initialized) return <ModernPage><p role="status">Loading your marketplaces…</p></ModernPage>;
   return <MarketplaceLibrary key={JSON.stringify([owner, binding?.key])} storageKey={`ade.marketplace.sources.${owner ?? "local"}`} />;
 }
 
@@ -60,13 +66,14 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
   const [skills, setSkills] = useState<Extract<MarketplaceResult, { action: "list" }>["skills"]>([]);
   const [showSkills, setShowSkills] = useState(false);
   const sources = useMemo(() => [OFFICIAL, ...saved.filter((entry) => sourceKey(entry) !== sourceKey(OFFICIAL))], [saved]);
-  const { results, refresh, remember } = useMarketplaceCatalogs(request, sources);
-  const [view, setView] = useState<"browse" | "library">("browse");
+  const { results, refresh, remember } = useMarketplaceCatalogs(request, sources, storageKey);
+  const [view, setView] = useState<"browse" | "library" | "skills">("browse");
   const [managing, setManaging] = useState(false);
   const [providerFile, setProviderFile] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [source, setSource] = useState<MarketplaceInputSource>({ url: "" });
   const [review, setReview] = useState<MarketplaceReview | null>(null);
+  const [quick, setQuick] = useState(false);
   const [target, setTarget] = useState<MarketplaceDestination>("library");
   const [approvedReviewId, setApprovedReviewId] = useState<string | null>(null);
   const approved = approvedReviewId != null && approvedReviewId === review?.reviewId;
@@ -177,19 +184,21 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
 
   if (!request) return <ModernPage><ModernSection group="marketplace" title="Marketplace" hint={`Open the ${BRAND.NAME} desktop app to manage the library on this computer.`}><span /></ModernSection></ModernPage>;
 
+  const ReviewIcon = itemType(review?.item.item.type ?? "")?.icon ?? BookOpen;
   const message = error ? <Banner layout="inline" model={{ id: "marketplace-error", tone: "error", title: error, dismiss: { onDismiss: () => setError(null) } }} /> : null;
   return <ModernPage>
     <div className="ade-pv-provider ade-ig-page">
       <MarketplaceHero sourceCount={sources.length} manage={() => setManaging(true)} />
       <nav className="ade-marketplace-views" aria-label="Marketplace">
-        {(["browse", "library"] as const).map((name) => <button type="button" key={name} aria-pressed={view === name}
-          className="ade-ca-tab" data-picked={view === name} onClick={() => setView(name)}>{name === "browse" ? "Browse" : "Library"}</button>)}
+        {(["browse", "library", "skills"] as const).map((name) => <button type="button" key={name} aria-pressed={view === name}
+          className="ade-ca-tab" data-picked={view === name} onClick={() => setView(name)}>{name === "browse" ? "Browse" : name === "library" ? "Library" : "Skills"}</button>)}
       </nav>
       {!adding && !review && !managing && message}
       {busy && !adding && !review && <p className="ade-marketplace-status" role="status">{busy}…</p>}
       {view === "browse" && <BrowseItems sources={sources} results={results} refresh={refresh} busy={!!busy}
-        configure={configure} preview={(entry, id) => void preview(entry, id, "library")} />}
+        configure={configure} preview={(entry, id, quickInstall) => { setQuick(quickInstall); void preview(entry, id, "library"); }} />}
     </div>
+    {view === "skills" && <Suspense fallback={<p role="status">Reading skill folders…</p>}><SkillManager request={request} onChanged={() => setReload((value) => value + 1)} /></Suspense>}
     {view === "library" && <>
     <ModernSection group="marketplace-installed" title="Installed" hint="A project can keep its own revision of a library item.">
       <ModernRows>
@@ -210,7 +219,7 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
               {pin.enabled && scope === "library" ? <SettingsSectionAction label="Enable in all projects" onClick={() => void change(pin, "enable", "all")} /> : null}
               {pin.enabled && scope === "library" && hasProject ? <SettingsSectionAction label="Enable in this project" onClick={() => void change(pin, "enable", "project")} /> : null}
               {scope === "all" && hasProject && !optedOut ? <SettingsSectionAction label="Disable in this project" onClick={() => void change(pin, "disable", "project")} /> : null}
-              <SettingsSectionAction label="Review update" onClick={() => void preview(pin.current.source, pin.current.id, scope)} />
+              <SettingsSectionAction label="Review update" onClick={() => { setQuick(false); void preview(pin.current.source, pin.current.id, scope); }} />
               {pin.previous ? <SettingsSectionAction label="Rollback" onClick={() => void change(pin, "rollback")} /> : null}
               <SettingsSectionAction label="Uninstall" onClick={() => void change(pin, "uninstall")} />
             </div>
@@ -228,16 +237,10 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
     </ModernSection> : null}
 
     </>}
-    <Dialog open={managing} onOpenChange={setManaging} title="Manage marketplaces" icon={<GitBranch size={18} />}
-      actions={[{ label: "Add Git source", disabled: saved.length >= 12, onClick: () => { setSource({ url: "" }); setError(null); setManaging(false); setAdding(true); } }]}>
-      {message}
-      <ModernRows>{sources.map((entry) => <ModernRow key={sourceKey(entry)} title={entry.url}
-        hint={[entry.ref ?? "HEAD", entry.folder, entry.privateGithub && "Private GitHub"].filter(Boolean).join(" · ")}
-        control={<div className="ade-marketplace-actions">
-          <SettingsSectionAction label="Refresh" onClick={() => refresh(entry)} />
-          {entry !== OFFICIAL && <SettingsSectionAction label="Remove" onClick={() => saveSources(saved.filter((s) => sourceKey(s) !== sourceKey(entry)))} />}
-        </div>} />)}</ModernRows>
-    </Dialog>
+    {managing && <Suspense fallback={<p role="status">Opening marketplaces…</p>}><SourceManager sources={sources} results={results} refresh={refresh}
+      onClose={() => setManaging(false)} canAdd={saved.length < 12}
+      add={() => { setSource({ url: "" }); setError(null); setManaging(false); setAdding(true); }}
+      remove={(entry) => saveSources(saved.filter((s) => sourceKey(s) !== sourceKey(entry)))} /></Suspense>}
     {providerFile && <Suspense fallback={<p role="status">Opening custom provider…</p>}><ProviderEditor file={providerFile} onClose={() => setProviderFile(null)} /></Suspense>}
 
     <Dialog open={adding} onOpenChange={(open) => { if (!busy) setAdding(open); }} title="Add Git source" icon={<GitBranch size={18} />}
@@ -253,13 +256,16 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
       </div>
     </Dialog>
 
-    <Dialog open={!!review} onOpenChange={(open) => { if (!open && !busy) { setReview(null); setError(null); } }} title={review ? `Review ${review.item.name}` : "Review item"}
-      description={review?.item.description} icon={<Warning size={18} />} size="lg"
+    <Dialog open={!!review} onOpenChange={(open) => { if (!open && !busy) { setReview(null); setError(null); } }} title={review?.item.name ?? "Review item"}
+      description={review?.item.description} icon={<ReviewIcon weight="duotone" size={19} />} size="lg"
       actions={[{ label: busy ?? (review?.installed ? "Install update" : "Install item"), onClick: () => void apply(), disabled: !approved || !review?.reviewId || !!busy, icon: <DownloadSimple size={14} /> }]}>
       {review ? <div className="ade-marketplace-dialog">
         <Banner layout="inline" model={{ id: "marketplace-review", tone: "warning", title: "Review this untrusted item before installing",
           detail: `${review.source.url} · Publisher ${review.source.publisher ?? "unknown"}` }} />
         {message}
+        {quick && <SettingsSectionAction label="Show full preview" onClick={() => setQuick(false)} />}
+        {!quick && <Suspense fallback={<p role="status">Opening preview…</p>}><ItemPreview key={JSON.stringify([review.source.url, review.commit, review.item.item.id])}
+          item={review.item} file={file} busy={!!busy} readFile={(path) => void previewFile(path)} /></Suspense>}
         <dl className="ade-marketplace-details">
           <div><dt>Revision</dt><dd className="kit-num">{review.commit}</dd></div>
           <div><dt>License</dt><dd>{review.item.license ?? review.item.licensePath ?? "Unspecified"}</dd></div>
@@ -275,13 +281,7 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
         {review.collision ? <p role="status">A {review.collision} skill uses this name. Earlier sources keep priority.</p> : null}
         {review.item.compatibility ? <p>{review.item.compatibility}</p> : null}
         {!review.reviewId ? <p>Private GitHub items are available to inspect here.</p> : null}
-        <ul className="ade-marketplace-files" aria-label="Item files">
-          {review.item.files.map((entry) => <li key={entry.path}><button type="button" className="kit-row" onClick={() => void previewFile(entry.path)}>
-            <span>{entry.path}</span><span className="kit-num">{entry.bytes} B{entry.executableInSource ? " · executable in source" : ""}</span>
-          </button></li>)}
-        </ul>
-        <pre className="ade-marketplace-content" tabIndex={0} aria-label={file?.name ?? "Main file preview"}>{file?.text ?? review.item.content}</pre>
-        {review.reviewId ? <label className="kit-row"><input type="checkbox" checked={approved} disabled={!!busy} onChange={(event) => setApprovedReviewId(event.target.checked ? review.reviewId : null)} /> I reviewed this item and its source</label> : null}
+        {review.reviewId ? <label className="kit-row"><input type="checkbox" checked={approved} disabled={!!busy} onChange={(event) => setApprovedReviewId(event.target.checked ? review.reviewId : null)} /> I approve this item from this source</label> : null}
       </div> : null}
     </Dialog>
   </ModernPage>;

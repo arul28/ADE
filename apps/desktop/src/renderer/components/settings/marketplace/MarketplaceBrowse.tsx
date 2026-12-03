@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from "react";
-import { BookOpen, ChatText, MagnifyingGlass, Palette, Plugs, Storefront } from "@phosphor-icons/react";
-import type { MarketplaceBrowse, MarketplaceInputSource } from "../../../../shared/marketplace";
+import { BookOpen, ChatText, GearSix, MagnifyingGlass, Palette, Plugs, Storefront } from "@phosphor-icons/react";
+import { OFFICIAL_MARKETPLACE, type MarketplaceBrowse, type MarketplaceInputSource } from "../../../../shared/marketplace";
+import { BRAND } from "../../../../shared/brand";
+import { Dialog } from "../../ui/dialog";
 import { ProviderLogo } from "../../shared/ProviderLogos";
 import { IntegrationHero } from "../integrations/IntegrationChrome";
 import type { IntegrationHeroBrand } from "../integrations/integrationBrand";
@@ -28,30 +30,36 @@ const brand: IntegrationHeroBrand = {
 };
 
 export function MarketplaceHero({ manage, sourceCount }: { manage: () => void; sourceCount: number }) {
-  return <IntegrationHero brand={brand} anchor="marketplace-library" group="marketplace"
+  return <IntegrationHero className="ade-marketplace-hero" brand={brand} anchor="marketplace-library" group="marketplace"
     art={<img src="./scenes/signin/mountain-vista.webp" alt="" className="ade-ig-hero-art ade-marketplace-hero-art" />}
     status={{ tone: "neutral", label: `${sourceCount} Git ${sourceCount === 1 ? "source" : "sources"}` }}
-    panel={<button type="button" className="ade-modern-btn" onClick={manage}>Manage marketplaces</button>} />;
+    panel={<button type="button" className="ade-modern-btn ade-marketplace-manage" onClick={manage}><GearSix size={13} /> Manage marketplaces</button>} />;
 }
 
-function CatalogItem({ title, description, mark, action, onClick }: {
-  title: string; description: string; mark: ReactNode; action: string; onClick?: () => void;
+function CatalogItem({ title, description, mark, detail, onReview, onInstall, busy }: {
+  title: string; description: string; mark: ReactNode; detail: string; onReview: () => void; onInstall?: () => void; busy: boolean;
 }) {
-  return <button type="button" className="ade-ca-row" disabled={!onClick} onClick={onClick}>
-    {mark}<span className="ade-ca-row-text"><span className="ade-ca-row-name">{title}</span>
-      <span className="ade-ca-row-desc" title={description}>{description}</span></span>
-    <span className="ade-ca-row-connect">{action}</span>
-  </button>;
+  return <article className="kit-card ade-marketplace-item">
+    <button type="button" className="ade-marketplace-item-open" title={description} onClick={onReview} disabled={busy} aria-label={`Review ${title}`}>
+      {mark}<span className="ade-marketplace-item-text"><strong>{title}</strong><span>{description}</span></span>
+    </button>
+    <div className="ade-marketplace-item-footer">
+      <span className="ade-marketplace-item-detail" title={detail}>{detail}</span>
+      <button type="button" className="kit-card-head-action" onClick={onReview} disabled={busy}>Review</button>
+      <button type="button" className="ade-modern-btn" onClick={onInstall} disabled={busy || !onInstall}>Quick install</button>
+    </div>
+  </article>;
 }
 
 export function BrowseItems({ sources, results, refresh, preview, configure, busy }: {
   sources: MarketplaceInputSource[];
   results: Record<string, { catalog?: MarketplaceBrowse; error?: string }>;
   refresh: (source: MarketplaceInputSource) => void;
-  preview: (source: MarketplaceInputSource, id: string) => void;
+  preview: (source: MarketplaceInputSource, id: string, quick: boolean) => void;
   configure: (file: string) => void;
   busy: boolean;
 }) {
+  const [unavailable, setUnavailable] = useState<{ name: string; type: string; path: string; url: string; commit: string } | null>(null);
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("");
   const search = query.toLocaleLowerCase().trim();
@@ -60,7 +68,7 @@ export function BrowseItems({ sources, results, refresh, preview, configure, bus
     const result = results[sourceKey(source)];
     const catalog = result?.catalog;
     const items = catalog?.catalog.items.filter((item) => matches(item.type,
-      [item.id, item.id.replaceAll("-", " "), itemType(item.type)?.label ?? item.type, catalog.catalog.name, source.url].join(" "))) ?? [];
+      [item.title, item.description, item.id, item.id.replaceAll("-", " "), itemType(item.type)?.label ?? item.type, catalog.catalog.name, source.url].join(" "))) ?? [];
     return { source, result, catalog, items };
   });
   const starters = PROVIDER_STARTERS.filter((item) => matches("custom-provider", `${item.name} ${item.model} custom provider`));
@@ -77,22 +85,34 @@ export function BrowseItems({ sources, results, refresh, preview, configure, bus
         {result?.error ? <>Couldn’t load {source.url}. <button className="ade-modern-btn" title={result.error} onClick={() => refresh(source)}>Retry</button></> : <>Reading {source.url}…</>}
       </div>;
       if (!items.length) return null;
-      return <section key={sourceKey(source)} className="ade-ca-group"><h3 className="ade-ca-group-label">{catalog.catalog.name} <small title={source.url}>{catalog.source.publisher ?? source.url}</small></h3>
+      return <section key={sourceKey(source)} className="ade-ca-group"><h3 className="ade-ca-group-label">{catalog.catalog.name}</h3>
+        <p className="ade-marketplace-byline" title={source.url}>{source.url === OFFICIAL_MARKETPLACE ? "Official catalog" : "Unverified source"} · {catalog.source.publisher ?? source.url} · {catalog.commit.slice(0, 9)}</p>
         <div className="ade-ca-grid">{items.map((item) => {
           const meta = itemType(item.type);
           const Icon = meta?.icon ?? BookOpen;
-          return <CatalogItem key={item.id} title={item.id.replaceAll("-", " ")} description={`${meta?.label ?? item.type} · ${catalog.catalog.name}`}
+          const title = item.title || item.id.replaceAll("-", " ").replace(/^./, (initial) => initial.toUpperCase());
+          return <CatalogItem key={item.id} title={title} description={item.description || `${meta?.label ?? item.type} published in ${catalog.catalog.name}.`}
             mark={<span className="ade-ca-mark ade-marketplace-mark" data-type={item.type}><Icon size={22} weight="duotone" /></span>}
-            action={item.supported ? "Review" : "Unavailable"} onClick={item.supported && !busy ? () => preview(catalog.source, item.id) : undefined} />;
+            detail={`${meta?.label ?? item.type} · ${item.path}`} busy={busy}
+            onReview={() => {
+              if (item.supported) preview(catalog.source, item.id, false);
+              else setUnavailable({ name: title, type: item.type, path: item.path, url: source.url, commit: catalog.commit });
+            }} onInstall={item.supported ? () => preview(catalog.source, item.id, true) : undefined} />;
         })}</div>
       </section>;
     })}
-    {starters.length > 0 && <section className="ade-ca-group"><h3 className="ade-ca-group-label">Built-in custom providers</h3>
+    {starters.length > 0 && <section className="ade-ca-group"><h3 className="ade-ca-group-label">From {BRAND.NAME}</h3>
+      <p className="ade-marketplace-byline">Built-in custom providers</p>
       <div className="ade-ca-grid">{starters.map((starter) =>
-        <CatalogItem key={starter.name} title={starter.name} description={starter.model}
-          mark={<span className="ade-ca-mark ade-marketplace-mark" data-type="custom-provider"><ProviderLogo family={starter.family} size={24} /></span>}
-          action="Configure" onClick={() => configure(providerStarterFile(starter))} />)}</div>
+        <CatalogItem key={starter.name} title={starter.name} description={`Use ${starter.modelLabel} with your ${starter.provider === "codex" ? "ChatGPT" : "Claude"} sign-in.`}
+          mark={<span className="ade-ca-mark ade-marketplace-mark" data-type="custom-provider"><ProviderLogo family={starter.harness} size={22} /><span className="ade-marketplace-model-mark"><ProviderLogo family={starter.family} size={15} /></span></span>}
+          detail="Built-in custom provider" busy={busy} onReview={() => configure(providerStarterFile(starter))} onInstall={() => configure(providerStarterFile(starter))} />)}</div>
     </section>}
+    <Dialog open={!!unavailable} onOpenChange={(open) => { if (!open) setUnavailable(null); }} title={unavailable?.name ?? "Catalog item"}>
+      {unavailable && <><p>This version can list {unavailable.type} items. File preview and installation are unavailable for this kind.</p>
+        <dl className="ade-marketplace-details">{[["Source", unavailable.url], ["Revision", unavailable.commit], ["Path", unavailable.path]].map(([label, value]) =>
+          <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></>}
+    </Dialog>
     {!starters.length && groups.every(({ result, items }) => result && !items.length) && <p className="ade-ca-empty">No matching items in the available catalogs.</p>}
   </div>;
 }
