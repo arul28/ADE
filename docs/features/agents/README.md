@@ -228,8 +228,9 @@ The isolated OpenCode server rebuilds its environment and so sets
 
 ## Marketplace
 
-On desktop, go to **Settings → Marketplace** to browse the public catalog or
-add a Git HTTPS source. Review the publisher, commit, license, item files and
+On desktop, **Settings → Marketplace** opens **Browse** with items from every saved
+Git catalog. Search by name or filter by kind. **Manage marketplaces** adds,
+refreshes, or removes sources. **Library** shows installed items. Review the publisher, commit, license, item files and
 destination. Each install or update requires a separate approval. The
 installed library shows its pins and offers enable, disable, rollback and
 uninstall. **Skills in this project** identifies repository skills, personal
@@ -238,6 +239,13 @@ folders, Marketplace items and bundled skills.
 Use **Open as draft** on a prompt to place it in the project's composer for
 editing. **Apply theme** uses the same theme parser as Appearance. Imported
 themes appear in Appearance, where they can be changed or removed.
+
+**Custom providers** combine a harness with a model source. Select **Configure**
+on a built-in combination or an installed provider template to open the Custom
+provider editor. Review the model and reasoning options and bind any missing
+sign-in or key. Saving adds the provider to Settings → Providers. It can be
+edited or removed there independently of the downloaded template. Catalog
+authors can use a Providers export as the file for a `custom-provider` item.
 
 ## Marketplace CLI
 
