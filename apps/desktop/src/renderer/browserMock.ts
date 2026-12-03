@@ -4064,7 +4064,20 @@ function browserMockScoutPrLinkEvents(sessionId: string): any[] {
   if (!BROWSER_MOCK_SCOUT_PR_LINKS || !["mock-cto-session", `${BROWSER_MOCK_BOT_IDS.cto}-chat`].includes(sessionId)) return [];
   const at = (offsetMs: number) => new Date(BROWSER_MOCK_SCOUT_PR_LINKS_AT + offsetMs).toISOString();
   const turnId = "mock-scout-pr-links";
+  // `?mockScoutLongChat`: thirty earlier turns first, so the chat scrolls.
+  const earlier = browserMockFlag("mockScoutLongChat")
+    ? Array.from({ length: 30 }, (_, index) => {
+        const id = `mock-scout-long-${index + 1}`;
+        const base = -3_600_000 + index * 60_000;
+        return [
+          { sessionId, timestamp: at(base), event: { type: "user_message", text: `Status check ${index + 1}?`, turnId: id } },
+          { sessionId, timestamp: at(base + 10_000), event: { type: "text", turnId: id, itemId: `${id}-text`, text: `Update ${index + 1}: the login fix lane is still green, and nothing new needs you.` } },
+          { sessionId, timestamp: at(base + 11_000), event: { type: "done", turnId: id, status: "completed", model: "opus" } },
+        ];
+      }).flat()
+    : [];
   return [
+    ...earlier,
     { sessionId, timestamp: at(0), event: { type: "user_message", text: "Which PRs are waiting on review?", turnId } },
     {
       sessionId,

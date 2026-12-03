@@ -181,6 +181,14 @@ person's own scouts as 16 px stills, the one that needs them (or the newest)
 in front (`BotsCluster`, keyed by `useBotFrontFacesKey`, so a scout's
 activity never redraws it); a fixed fox, owl and bear before they have one.
 
+The tab remembers where it was. Going back to a plain `/bots` from another tab
+(the top tab, the sidebar item, closing a New Tab) opens the scout or chat that
+was open (`botsTabMemory.ts`), and the chat's own scroll memory puts it where
+it was: at the bottom when it was at the bottom. A link to a scout or chat wins,
+a scout deleted meanwhile shows the plain Scouts page, and a sign-out or a change
+of account forgets it (memory only, `registerAccountOwnedCache`). The iPhone's
+Scouts tab keeps its own navigation stack across tab switches.
+
 The new-scout sheet, with DAEX Cloud picked, says how many of the plan's cloud
 computers are in use (`cloudAccountComputers` on the account as already
 read). When all are in use it says so, Make it is off, and Upgrade opens the
