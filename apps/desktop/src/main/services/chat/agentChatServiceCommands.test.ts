@@ -1750,7 +1750,10 @@ describe("createAgentChatService", () => {
       expect(claudeSdkCreateSessionCompat).not.toHaveBeenCalled();
     });
 
-    it("sends the whole conversation when a provider opens a new session instead of the kept one", async () => {
+    it.each([
+      ["a move back to it", true],
+      ["another model on the same provider", false],
+    ])("sends the whole conversation when OpenCode opens a new session instead of the kept one, after %s", async (_label, viaOtherProvider) => {
       const events: AgentChatEventEnvelope[] = [];
       installClaudeResponseFixture({ sdkSessionId: "sdk-kept-gone", responseText: "Noted." });
       const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
@@ -1766,12 +1769,17 @@ describe("createAgentChatService", () => {
       mockState.openCodePromptCalls.length = 0;
       await turn("Said on OpenCode.");
       const keptSessionId = mockState.openCodePromptCalls[0]!.sessionID;
-      await service.updateSession({ sessionId: session.id, modelId: "anthropic/claude-sonnet-5" });
-      await turn("Said on Claude again.");
+      if (viaOtherProvider) {
+        await service.updateSession({ sessionId: session.id, modelId: "anthropic/claude-sonnet-5" });
+        await turn("Said on Claude again.");
+      }
       // OpenCode no longer has the kept session; it opens an empty one.
       mockState.openCodeMissingSessionIds.add(keptSessionId);
 
-      await service.updateSession({ sessionId: session.id, modelId: "opencode/openai/gpt-5.4" });
+      await service.updateSession({
+        sessionId: session.id,
+        modelId: viaOtherProvider ? "opencode/openai/gpt-5.4" : "opencode/anthropic/claude-sonnet-5",
+      });
       mockState.openCodePromptCalls.length = 0;
       await turn("Back on OpenCode.");
 
@@ -1783,7 +1791,7 @@ describe("createAgentChatService", () => {
       expect(call.text).not.toContain(MISSED_TURNS_REPLAY_HEADER);
       expect(call.text).toContain("First said on Claude.");
       expect(call.text).toContain("Said on OpenCode.");
-      expect(call.text).toContain("Said on Claude again.");
+      if (viaOtherProvider) expect(call.text).toContain("Said on Claude again.");
     });
 
     it("keeps the missed turns for the next send when the first turn after a switch back fails before Claude gets it", async () => {

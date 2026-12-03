@@ -173,30 +173,36 @@ export function lastHeardTurn(envelopes: readonly AgentChatEventEnvelope[]): {
   contextTokens: number | null;
   lastDone: Extract<AgentChatEvent, { type: "done" }>;
 } | null {
-  let lastDone: { envelope: AgentChatEventEnvelope; event: Extract<AgentChatEvent, { type: "done" }> } | null = null;
+  let heard: { envelope: AgentChatEventEnvelope; event: Extract<AgentChatEvent, { type: "done" }> } | null = null;
+  // What the thread looks like now comes from the newest turn that reported
+  // it: a later turn an error or a stop ended often reports no usage at all,
+  // and reading its silence as "unknown size, just used" would wave a large,
+  // cold thread through.
+  let reported: Extract<AgentChatEvent, { type: "done" }> | null = null;
+  let contextTokens: number | null = null;
+  let requestStartedAt: string | null = null;
   for (let index = envelopes.length - 1; index >= 0; index -= 1) {
     const envelope = envelopes[index]!;
     const event = envelope.event;
     if (event?.type !== "done") continue;
-    lastDone ??= { envelope, event };
-    if (event.status !== "completed" || typeof envelope.sequence !== "number") continue;
-    const usage = lastDone.event.usage;
-    const requestStarted = nonEmptyString(usage?.lastRequestStartedAt);
+    const usage = event.usage;
+    if (usage && !reported) reported = event;
+    if (contextTokens === null && typeof usage?.contextTokens === "number" && Number.isFinite(usage.contextTokens)) {
+      contextTokens = usage.contextTokens;
+    }
+    const started = nonEmptyString(usage?.lastRequestStartedAt);
+    if (!requestStartedAt && started && Number.isFinite(Date.parse(started))) requestStartedAt = started;
+    if (!heard && event.status === "completed" && typeof envelope.sequence === "number") heard = { envelope, event };
+  }
+  if (!heard) return null;
+  return {
+    heardThroughSequence: heard.envelope.sequence!,
+    lastActiveAt: requestStartedAt ?? heard.envelope.timestamp,
     // Not every provider puts the context size on its `done` (Codex reports
     // it as a separate context meter reading); the newest reading stands in.
-    const contextTokens = typeof usage?.contextTokens === "number" && Number.isFinite(usage.contextTokens)
-      ? usage.contextTokens
-      : newestContextMeterTokens(envelopes);
-    return {
-      heardThroughSequence: envelope.sequence,
-      lastActiveAt: requestStarted && Number.isFinite(Date.parse(requestStarted))
-        ? requestStarted
-        : lastDone.envelope.timestamp,
-      contextTokens,
-      lastDone: lastDone.event,
-    };
-  }
-  return null;
+    contextTokens: contextTokens ?? newestContextMeterTokens(envelopes),
+    lastDone: reported ?? heard.event,
+  };
 }
 
 /**

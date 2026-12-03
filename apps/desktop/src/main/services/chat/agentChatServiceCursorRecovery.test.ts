@@ -2398,7 +2398,7 @@ describe("createAgentChatService", () => {
       expect(promptText).toContain("cursor-sdk-agent-2");
       // The rotated agent gets the whole conversation replayed, not a
       // 20-line tail.
-      expect(promptText).toContain("Prior transcript of this chat");
+      expect(promptText).toContain(COMPACT_REPLAY_HEADER);
       expect(promptText).not.toContain("Recent Conversation Tail");
       expect(promptText).toContain("Inspect the mobile files tab parity work.");
       expect(promptText).toContain("Did you finish the prior work?");
@@ -2419,7 +2419,7 @@ describe("createAgentChatService", () => {
       expect(postRotationPrompt).toContain("[DAEX launch directive]");
       // One staged replay, consumed exactly once: the rotation stage is durable,
       // so a turn that did not trigger a rotation must not replay it again.
-      expect(postRotationPrompt).not.toContain("Prior transcript of this chat");
+      expect(postRotationPrompt).not.toContain(COMPACT_REPLAY_HEADER);
       expect(postRotationPrompt).not.toContain("Cursor SDK continuity recovery");
 
       await service.runSessionTurn({
@@ -2478,7 +2478,7 @@ describe("createAgentChatService", () => {
       expect(promptText).toContain("Cursor SDK continuity recovery");
       expect(promptText).toContain("cursor-sdk-agent-1");
       expect(promptText).toContain("cursor-sdk-agent-2");
-      expect(promptText).toContain("Prior transcript of this chat");
+      expect(promptText).toContain(COMPACT_REPLAY_HEADER);
       expect(promptText).not.toContain("Recent Conversation Tail");
       expect(promptText).toContain("Inspect the runtime compaction lane crash.");
       expect(promptText).toContain("Did the SDK resume bug come back?");

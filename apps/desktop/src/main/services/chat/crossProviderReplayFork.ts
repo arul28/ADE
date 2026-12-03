@@ -47,14 +47,22 @@ export function replayReadHint(sourceSessionId: string): string {
 /** How much of the tool activity a replay carries. */
 export type TranscriptReplayDetail = "full" | "compact";
 
-export type TranscriptReplayOptions = {
-  /** Defaults to `full`. */
-  detail?: TranscriptReplayDetail;
-  /** Opens the replay with the missed-turns header instead of the whole-conversation one. */
-  missedTurns?: boolean;
-  /** The chat whose transcript this is, so a trimmed replay can say where the rest is. */
-  sourceSessionId?: string | null;
-};
+export type TranscriptReplayOptions =
+  | {
+      /** Defaults to `full`. */
+      detail?: "full";
+      /** A full replay cannot represent only the turns a thread missed. */
+      missedTurns?: false;
+      /** The chat whose transcript this is, so a trimmed replay can say where the rest is. */
+      sourceSessionId?: string | null;
+    }
+  | {
+      detail: "compact";
+      /** Opens the replay with the missed-turns header instead of the whole-conversation one. */
+      missedTurns?: boolean;
+      /** The chat whose transcript this is, so a trimmed replay can say where the rest is. */
+      sourceSessionId?: string | null;
+    };
 
 function replayHeaderFor(options: TranscriptReplayOptions | undefined): string {
   const base = options?.missedTurns
@@ -373,7 +381,7 @@ export function buildTranscriptReplayDocument(
   envelopes: readonly AgentChatEventEnvelope[],
   options?: TranscriptReplayOptions,
 ): TranscriptReplayDocument {
-  const render = options?.detail === "compact" ? compactEventText : eventText;
+  const render = options?.detail === "compact" || options?.missedTurns ? compactEventText : eventText;
   const turns: TranscriptReplayTurn[] = [];
   let current: string[] = [];
   let firstUserEntry: string | null = null;

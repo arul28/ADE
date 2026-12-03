@@ -2,6 +2,7 @@ import {
   AgentChatCrossMachineHandoffCapsule,
   AgentChatEventEnvelope,
   CODEX_REPLAY_MAX_CHARS,
+  COMPACT_REPLAY_HEADER,
   EventEmitter,
   claudeInputText,
   claudeNoticeMessages,
@@ -833,7 +834,7 @@ describe("createAgentChatService", () => {
       expect(persisted.recentConversationEntries ?? []).toEqual([]);
       // Cursor has no fork API, so the fork carries the whole conversation as a
       // transcript replay rather than a 20-line tail.
-      expect(persisted.pendingTranscriptReplay).toContain("Prior transcript of this chat");
+      expect(persisted.pendingTranscriptReplay).toContain(COMPACT_REPLAY_HEADER);
       expect(persisted.pendingTranscriptReplay).toContain("Investigate the flaky migration test.");
       expect(result.replayFork).toBeUndefined();
       // No brief was generated — fork carries the conversation, not a summary.
@@ -869,7 +870,7 @@ describe("createAgentChatService", () => {
       expect(result.usedFallbackSummary).toBe(false);
       expect(result.session.provider).toBe("codex");
       expect(persisted.pendingTranscriptReplay).toContain("Keep the banner aligned with the composer.");
-      expect(persisted.pendingTranscriptReplay).toContain("Prior transcript of this chat");
+      expect(persisted.pendingTranscriptReplay).toContain(COMPACT_REPLAY_HEADER);
       expect(aiIntegrationService.summarizeTerminal).not.toHaveBeenCalledWith(
         expect.objectContaining({ taskType: "handoff_summary" }),
       );
@@ -1044,7 +1045,7 @@ describe("createAgentChatService", () => {
         mode: "fork",
       });
       expect(readPersistedChatState(result.session.id).pendingTranscriptReplay)
-        .toContain("Prior transcript of this chat");
+        .toContain(COMPACT_REPLAY_HEADER);
       onChatHandoffReplay.mockClear();
 
       const streamCallsBeforeOverflow = stream.mock.calls.length;
@@ -1187,7 +1188,7 @@ describe("createAgentChatService", () => {
       const retryPrompt = send.mock.calls
         .map(([message]) => claudeInputText(message))
         .filter((text) => text.includes("second message"))[1]!;
-      expect(retryPrompt).toContain("Prior transcript of this chat");
+      expect(retryPrompt).toContain(COMPACT_REPLAY_HEADER);
       expect(send.mock.calls.map(([message]) => claudeInputText(message))).not.toContain("/compact");
       expect(claudeNoticeMessages(events).some((message) =>
         /^That was too long for .+\. DAEX is sending your message again with the newest \d+ turns? of the handoff\.$/.test(message)))
@@ -1289,7 +1290,7 @@ describe("createAgentChatService", () => {
       const retryPrompt = send.mock.calls
         .map(([message]) => claudeInputText(message))
         .filter((text) => text.includes("stuck message"))[1]!;
-      expect(retryPrompt).toContain("Prior transcript of this chat");
+      expect(retryPrompt).toContain(COMPACT_REPLAY_HEADER);
       expect(retryPrompt).toContain("source turn 3");
       expect(send.mock.calls.map(([message]) => claudeInputText(message))).not.toContain("/compact");
       expect(readPersistedChatState(stuck.id).transcriptReplayOrigin)
@@ -1369,7 +1370,7 @@ describe("createAgentChatService", () => {
         .map(([message]) => claudeInputText(message))
         .filter((text) => text.includes("native message"))).toHaveLength(1);
       expect(send.mock.calls.map(([message]) => claudeInputText(message))
-        .some((text) => text.includes("Prior transcript of this chat"))).toBe(false);
+        .some((text) => text.includes(COMPACT_REPLAY_HEADER))).toBe(false);
       expect(readPersistedChatState(forked.id).transcriptReplayOrigin).toBeUndefined();
     });
 
@@ -1581,7 +1582,7 @@ describe("createAgentChatService", () => {
       }, { timeout: 5_000 });
       await vi.waitFor(() => {
         expect(readPersistedChatState(result.session.id).pendingTranscriptReplay)
-          .toContain("Prior transcript of this chat");
+          .toContain(COMPACT_REPLAY_HEADER);
       }, { timeout: 5_000 });
       await vi.waitFor(async () => {
         expect((await service.getSessionSummary(result.session.id))?.status).toBe("idle");
@@ -1831,7 +1832,7 @@ describe("createAgentChatService", () => {
 
       const forkedPrompt = String(mockState.cursorSdkSendCalls.at(-1)?.promptText ?? "");
       expect(forkedPrompt).toContain("Forked Cursor chat");
-      expect(forkedPrompt).toContain("Prior transcript of this chat");
+      expect(forkedPrompt).toContain(COMPACT_REPLAY_HEADER);
       expect(forkedPrompt).toContain("Keep going.");
       // Exactly once: the replay and the seeding header must not both carry the
       // conversation, or every line of it shows up twice.
@@ -1882,7 +1883,7 @@ describe("createAgentChatService", () => {
         text: "Keep going.",
       }, { awaitDispatch: true });
       const secondPrompt = String(mockState.cursorSdkSendCalls.at(-1)?.promptText ?? "");
-      expect(secondPrompt).not.toContain("Prior transcript of this chat");
+      expect(secondPrompt).not.toContain(COMPACT_REPLAY_HEADER);
       expect(secondPrompt).not.toContain("Replay this Cursor transcript exactly once.");
     });
 
@@ -1914,7 +1915,7 @@ describe("createAgentChatService", () => {
       expect(result.replayFork?.truncated).toBe(true);
       expect(result.replayFork?.truncatedTurnCount).toBeGreaterThan(0);
       expect(readPersistedChatState(result.session.id).pendingTranscriptReplay)
-        .toContain("Prior transcript of this chat");
+        .toContain(COMPACT_REPLAY_HEADER);
     });
 
     it("replays a forked transcript into a Codex target exactly once, across a restart", async () => {
@@ -1969,7 +1970,7 @@ describe("createAgentChatService", () => {
         text: "Keep going.",
       }, { awaitDispatch: true });
       const secondInput = await turnInputSince(secondStart);
-      expect(secondInput).not.toContain("Prior transcript of this chat");
+      expect(secondInput).not.toContain(COMPACT_REPLAY_HEADER);
       expect(secondInput).not.toContain("Replay this transcript exactly once.");
     });
 
