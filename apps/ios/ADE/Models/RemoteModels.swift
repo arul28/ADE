@@ -882,12 +882,65 @@ struct LaneStart: Codable, Equatable {
   }
 }
 
+/// Where one custom branch-pattern variable (`{version}`) gets its value
+/// (`LaneBranchVarConfig` in `shared/types/lanes.ts`). `source` is kept as
+/// text so a source a newer host adds decodes; it then reads as manual.
+struct LaneBranchVarConfig: Codable, Equatable {
+  /// "manual", "fixed", "issue" or "agent".
+  var source: String
+  var defaultValue: String?
+  var allowedValues: [String]?
+  var issueField: String?
+  var agentInstruction: String?
+  var needsTools: Bool?
+  var required: Bool?
+}
+
+/// What a branch becomes when a custom variable has no value: "omit" or "fallback-pattern".
+struct LaneBranchFallbackConfig: Codable, Equatable {
+  var mode: String
+  var fallbackPattern: String?
+}
+
 /// How every new lane in a project starts unless the user picks otherwise.
 struct NewLaneDefaults: Codable, Equatable {
   var start: LaneStart
   var templateId: String?
   /// New branch names, e.g. `ade/{slug}`. Absent from older hosts.
   var branchPattern: String?
+  /// The pattern's custom variables' configs. Absent from older hosts.
+  var branchVars: [String: LaneBranchVarConfig]? = nil
+  /// What a branch becomes when a variable is empty; absent means omit it.
+  var branchFallback: LaneBranchFallbackConfig? = nil
+
+  private enum CodingKeys: String, CodingKey {
+    case start, templateId, branchPattern, branchVars, branchFallback
+  }
+
+  init(
+    start: LaneStart,
+    templateId: String?,
+    branchPattern: String?,
+    branchVars: [String: LaneBranchVarConfig]? = nil,
+    branchFallback: LaneBranchFallbackConfig? = nil
+  ) {
+    self.start = start
+    self.templateId = templateId
+    self.branchPattern = branchPattern
+    self.branchVars = branchVars
+    self.branchFallback = branchFallback
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    start = try container.decode(LaneStart.self, forKey: .start)
+    templateId = try container.decodeIfPresent(String.self, forKey: .templateId)
+    branchPattern = try container.decodeIfPresent(String.self, forKey: .branchPattern)
+    // A malformed variable config must not cost the whole snapshot (and the
+    // lane sheet its saved start); it reads as no config.
+    branchVars = (try? container.decodeIfPresent([String: LaneBranchVarConfig].self, forKey: .branchVars)) ?? nil
+    branchFallback = (try? container.decodeIfPresent(LaneBranchFallbackConfig.self, forKey: .branchFallback)) ?? nil
+  }
 }
 
 struct NewLaneSettingsScope: Codable, Equatable {

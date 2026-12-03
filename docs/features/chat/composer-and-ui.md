@@ -17,7 +17,7 @@ Unqualified files are in `apps/desktop/src/renderer/components/chat/`.
 | `AgentChatComposer.tsx`, `ChatComposerShell.tsx` | The composer: input, attachments, model and permission controls, menus, drafts, pending input, send/stop menus. |
 | `AgentChatMessageList.tsx`, `chatCardPrimitives.tsx`, `components/ui/ThinkingIndicator.tsx`, `components/ui/daexActivityGlyph.ts` | Virtualized list, `WorkingIndicator` (DAEX æ-morph activity glyphs across 10 semantic states), `ChatInfoHostContext`. |
 | `ChatSurfaceShell.tsx`, `chatComposerOverlayInset.tsx`, `ChatJumpToLatestPill.tsx` | Floating header/body/footer (opaque, no `backdrop-filter`); composer height written to DOM styles, never React state. |
-| `useDraftMachineRouting.ts`, `draftAttachmentTransfer.ts` | Draft machine selection, lane remap on machine switch, attachment transfer between machines. |
+| `useDraftMachineRouting.ts`, `useDraftLaneStart.tsx`, `DraftLaneStartPopover.tsx`, `DevinCloudMenu.tsx`, `draftAttachmentTransfer.ts` | Draft machine selection, per-draft New lane start popover, Devin Cloud compact menu, lane remap on machine switch, attachment transfer between machines. |
 | `launch/`, `renderer/state/chatLaunchStore.ts`, `state/useChatLaunchSync.ts`, `renderer/lib/draftLaunchJobs.ts` | New-lane launches (brain-owned) and renderer-owned launch chains. |
 | `components/app/ChatLaunchesSlideOut.tsx`, `components/terminals/useChatLaunchCliDriver.ts` | Launches slide-out; CLI launch driver. |
 | `CrossMachineHandoffModal.tsx`, `ChatHandoffDialogs.tsx`, `renderer/lib/chatHandoffIntent.ts`, `renderer/lib/handoffLaunchJobs.ts` | Handoff surfaces. |
@@ -157,6 +157,14 @@ Wordmark, composer, a **launch shelf** (`DraftMachinePicker`, a compact
 - A machine switch inside one draft copies local images and keeps image URLs;
   other files and machine-bound context are removed with a notice. A pending or
   failed transfer blocks send.
+- **Configure a new lane** opens the New lane dialog in `configure-for-chat`
+  mode (`CreateLaneDialogHost`): nothing is created; its recipe rides the
+  launch as `ChatLaunchLaneConfig`, including `branchVars` (values for the
+  branch pattern's custom `{variables}`, typed or filled by **Auto-fill**,
+  which runs `agentChat.resolveBranchVars` on the lane's machine). An agent
+  variable left empty stays the lane agent's to fill. The dialog's quiet
+  **Change naming pattern…** link closes it and opens Settings › Lanes › New
+  lanes › Branch names (`lanes-git.new-lane-branch-pattern`).
 - Shelf chrome is `.ade-chat-launch-shelf` in `renderer/index.css`. Keep its
   margin and padding in that CSS rule (Tailwind arbitrary values with CSS vars
   can silently fail).

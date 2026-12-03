@@ -32,6 +32,8 @@ import { settingsRouteFor } from "../settings/settingsManifest";
 import { BatchLaunchModal, type BatchLaunchMachine, type BatchLaunchSubmit } from "./BatchLaunchModal";
 import { BatchLaunchStatusToast } from "./BatchLaunchStatusToast";
 import { startAdeCloudLaunch } from "../chat/launch/adeCloudLaunch";
+import { getNewLaneDefaultsCached } from "../../lib/newLaneDefaultsCache";
+import { extractCustomBranchVars } from "../../../shared/laneBranchName";
 import { BRAND } from "../../../shared/brand";
 
 type PendingIssueLaunchRequest = IssueLaunchRequest & { nonce: string };
@@ -118,8 +120,16 @@ export function IssueLaunchHost() {
     if (machine.adeCloud) {
       const cloud = machine.adeCloud;
       if (!projectBinding) throw new Error(`Open a project to start lanes on ${BRAND.CLOUD_NAME}.`);
+      // New-lane defaults follow the account per repository, so the tab's copy
+      // reads the same pattern the new computers use. Unread: send the issue's branch.
+      const defaults = await getNewLaneDefaultsCached({ projectRoot, pin: tabCopyPinRef.current });
+      const patternNamesBranch = extractCustomBranchVars(defaults?.defaults.branchPattern).length > 0;
       for (const entry of entries) {
-        const args = issueAdeCloudLaunchArgs(entry, { launchId: crypto.randomUUID(), laneId: crypto.randomUUID() });
+        const args = issueAdeCloudLaunchArgs(
+          entry,
+          { launchId: crypto.randomUUID(), laneId: crypto.randomUUID() },
+          { patternNamesBranch },
+        );
         void startAdeCloudLaunch({ args, sizeId: cloud.sizeId, ...(cloud.os === "mac" ? { os: "mac" as const } : {}), originUrl: cloud.originUrl, binding: projectBinding });
       }
       return;

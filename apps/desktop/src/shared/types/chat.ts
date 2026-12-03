@@ -6308,6 +6308,8 @@ export type AgentChatSuggestLaneNameArgs = {
   temporaryBranch?: string;
   /** Bounded first-message attachment metadata; image paths use existing chat materialization. */
   attachments?: AgentChatFileRef[];
+  /** Values typed for the branch pattern's custom variables; the AI never overwrites them. */
+  branchVars?: Record<string, string> | null;
 };
 
 export type AutoLaneIdentitySuggestion = {

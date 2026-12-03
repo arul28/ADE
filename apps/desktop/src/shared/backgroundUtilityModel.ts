@@ -3,8 +3,10 @@
  * suggestions) pick a model from the ADE provider that owns the session, not
  * from Settings and not from the model's registry family.
  *
- * OpenCode-wrapped Anthropic must not spawn `claude -p` Haiku. Droid, Pi, ACP,
- * and local sessions reuse the session's own model.
+ * OpenCode-wrapped Anthropic must not spawn `claude -p` Haiku. Every other
+ * provider runs a cheaper or lighter model of its own route, upstream and
+ * vendor when one is known, else the session's own model
+ * (`buildSessionIntelligenceModelCandidates` in `sessionNaming.ts`).
  *
  * Every one runs at the lowest effort the model offers and never on Fast: the
  * provider runner pins standard speed for these calls (`backgroundUtility`), so a user

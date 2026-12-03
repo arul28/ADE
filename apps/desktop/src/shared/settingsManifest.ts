@@ -2338,7 +2338,7 @@ export function settingsScopeForAnchor(anchor: string): SettingScope | null {
   return ENTRIES_BY_ANCHOR.get(anchor)?.scope ?? null;
 }
 
-export function settingsEntryPath(entry: SettingEntry): string {
+export function settingsEntryPath(entry: SettingEntry): `/${string}` {
   return `/settings?tab=${entry.tab}#${entry.anchor}`;
 }
 
@@ -2353,7 +2353,7 @@ export function settingsEntryPath(entry: SettingEntry): string {
  * route from the manifest means a setting can never move out from under a CTA
  * again. Unknown ids fall back to the settings root rather than throwing.
  */
-export function settingsRouteFor(entryId: string): string {
+export function settingsRouteFor(entryId: string): `/${string}` {
   const entry = ENTRIES_BY_ID.get(entryId);
   return entry ? settingsEntryPath(entry) : "/settings";
 }

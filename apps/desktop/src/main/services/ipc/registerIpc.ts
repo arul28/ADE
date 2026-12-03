@@ -1,4 +1,3 @@
-import type { NewLaneDefaults } from "../../../shared/laneStart";
 import { checkPerson } from "../passwords/personCheck";
 import { readSavedUpdateTrack } from "../../../../../ade-cli/src/services/runtime/updateTrackStore";
 import {
@@ -699,6 +698,8 @@ import type {
   RenameLaneArgs,
   RenameLaneBranchArgs,
   RenameLaneBranchResult,
+  NewLaneDefaultsPatch,
+  ResolveLaneBranchVarsResult,
   LaneBranchNameCheck,
   RebaseAbortArgs,
   RebasePushArgs,
@@ -906,6 +907,8 @@ import type {
 import type { Logger } from "../logging/logger";
 import type { AdeDb } from "../state/kvDb";
 import type { createLaneService } from "../lanes/laneService";
+import { parseResolveLaneBranchVarsArgs } from "../lanes/laneBranchVarResolver";
+import { normalizeLaneBranchVarValues } from "../../../shared/laneBranchName";
 import type { createLaneEnvironmentService } from "../lanes/laneEnvironmentService";
 import type { createLaneTemplateService } from "../lanes/laneTemplateService";
 import type { createPortAllocationService } from "../lanes/portAllocationService";
@@ -8678,7 +8681,7 @@ export function registerIpc({
 
   handle(IPC.lanesGetNewLaneDefaults, async () => ensureLaneContext().laneService.getNewLaneDefaults());
 
-  handle(IPC.lanesSetNewLaneDefaults, async (_event, args: { defaults: Partial<NewLaneDefaults> }) =>
+  handle(IPC.lanesSetNewLaneDefaults, async (_event, args: { defaults: NewLaneDefaultsPatch }) =>
     ensureLaneContext().laneService.setNewLaneDefaults(args));
 
   handle(IPC.lanesSetDefaultTemplate, async (_event, args: { templateId: string | null }) => {
@@ -9143,6 +9146,7 @@ export function registerIpc({
             }),
           }
         : {}),
+      ...(normalizeLaneBranchVarValues(record.branchVars) ? { branchVars: normalizeLaneBranchVarValues(record.branchVars) } : {}),
     };
   };
 
@@ -9816,6 +9820,10 @@ export function registerIpc({
   ): Promise<AutoLaneIdentitySuggestion> => {
     const ctx = ensureAgentChatContext();
     return await ctx.agentChatService.generateAutoLaneIdentity(parseAgentChatSuggestLaneNameArgs(arg));
+  });
+  handle(IPC.agentChatResolveBranchVars, async (_event, arg: unknown): Promise<ResolveLaneBranchVarsResult> => {
+    const ctx = ensureAgentChatContext();
+    return await ctx.agentChatService.resolveBranchVars(parseResolveLaneBranchVarsArgs(arg));
   });
 
   handle(IPC.agentChatParallelLaunchStateGet, async (_event, arg: unknown): Promise<AgentChatParallelLaunchState | null> => {

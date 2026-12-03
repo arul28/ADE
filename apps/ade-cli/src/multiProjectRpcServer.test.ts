@@ -10,9 +10,11 @@ import {
   createPersonalChatScope,
   createProviderStatusService,
   decorateProjectListWithIcons,
+  readMachineActivePrWatches,
   readMachineNextScheduledWakeAt,
   readMachineRuntimeActivitySummary,
   readMachineUpdateImpact,
+  rearmMachineTimersAfterWake,
 } from "./multiProjectRpcServer";
 import * as gitModule from "../../desktop/src/main/services/git/git";
 import { ProjectRegistry } from "./services/projects/projectRegistry";
@@ -928,6 +930,132 @@ describe("multi-project RPC server", () => {
     expect(getIfBooted).toHaveBeenCalledWith("project-closed");
     getIfBooted.mockImplementation(() => null);
     expect(await read(async () => null)).toBeNull();
+  });
+
+  it("counts every brain timer for the next wake (scheduled sends, chat wait deadlines, notify webhook retries, PR watch deadlines), a broken read hiding none", async () => {
+    // Each fires on this computer: one the server doesn't hold sleeps through its time.
+    const at = (iso: string) => Date.parse(iso);
+    const chat = (timers: {
+      draft?: () => number | null;
+      wait?: () => number | null;
+      webhook?: () => number | null;
+      prWatch?: () => number | null;
+    }) => ({
+      runtime: {
+        agentChatService: {
+          listScheduledWork: async () => [{ status: "scheduled", nextRunAt: "2026-11-26T12:00:00.000Z" }],
+          nextScheduledDraftAt: timers.draft,
+          nextChatWaitExpiryAt: timers.wait,
+          nextChatWebhookWakeAt: timers.webhook,
+        },
+        prWatchService: { nextDeadlineAt: timers.prWatch },
+      },
+    });
+    const read = (scope: unknown) => readMachineNextScheduledWakeAt({
+      projectRegistry: { list: () => [{ projectId: "p" }] } as never,
+      scopeRegistry: { getIfBooted: () => Promise.resolve(scope) } as never,
+      personalChatScope: {},
+    });
+    const broken = () => {
+      throw new Error("store closed");
+    };
+    expect(await read(chat({ draft: () => at("2026-11-26T11:00:00.000Z"), wait: () => null, webhook: () => Number.NaN })))
+      .toBe(at("2026-11-26T11:00:00.000Z"));
+    expect(await read(chat({ draft: broken, wait: () => at("2026-11-26T10:30:00.000Z"), webhook: () => at("2026-11-26T10:45:00.000Z") })))
+      .toBe(at("2026-11-26T10:30:00.000Z"));
+    expect(await read(chat({ draft: broken, wait: broken, webhook: () => at("2026-11-26T10:15:00.000Z") })))
+      .toBe(at("2026-11-26T10:15:00.000Z"));
+    // Ship's review-bot grace or a merge notice to retry: the server can't see either.
+    expect(await read(chat({ draft: broken, webhook: () => at("2026-11-26T10:15:00.000Z"), prWatch: () => at("2026-11-26T10:05:00.000Z") })))
+      .toBe(at("2026-11-26T10:05:00.000Z"));
+    expect(await read(chat({ webhook: () => at("2026-11-26T10:15:00.000Z"), prWatch: broken })))
+      .toBe(at("2026-11-26T10:15:00.000Z"));
+    // An overdue timer before minAt never hides later work; minAt is forwarded to each single-min source.
+    const seenMinAt: Array<number | undefined> = [];
+    const minAt = at("2026-11-26T10:00:00.000Z");
+    expect(await readMachineNextScheduledWakeAt({
+      projectRegistry: { list: () => [{ projectId: "p" }] } as never,
+      scopeRegistry: {
+        getIfBooted: () => Promise.resolve({
+          runtime: {
+            agentChatService: {
+              listScheduledWork: async () => [
+                { status: "scheduled", nextRunAt: "2026-11-26T09:00:00.000Z" },
+                { status: "scheduled", nextRunAt: "2026-11-26T12:00:00.000Z" },
+              ],
+              // A send just before minAt would hide the later one due after it.
+              nextScheduledDraftAt: (cutoff?: number) => {
+                seenMinAt.push(cutoff);
+                return cutoff == null ? at("2026-11-26T09:50:00.000Z") : at("2026-11-26T10:20:00.000Z");
+              },
+              nextChatWaitExpiryAt: (cutoff?: number) => {
+                seenMinAt.push(cutoff);
+                return cutoff != null && at("2026-11-26T09:30:00.000Z") < cutoff ? null : at("2026-11-26T09:30:00.000Z");
+              },
+              nextChatWebhookWakeAt: (cutoff?: number) => {
+                seenMinAt.push(cutoff);
+                return at("2026-11-26T10:45:00.000Z");
+              },
+            },
+            prWatchService: {
+              nextDeadlineAt: (cutoff?: number) => {
+                seenMinAt.push(cutoff);
+                return at("2026-11-26T09:15:00.000Z");
+              },
+            },
+          },
+        }),
+      } as never,
+      personalChatScope: {},
+      minAt,
+    })).toBe(at("2026-11-26T10:20:00.000Z"));
+    expect(seenMinAt).toEqual([minAt, minAt, minAt, minAt]);
+  });
+
+  it("re-arms every service's timers and reads watched PRs after a wake, one failure holding back none", async () => {
+    // Timers count the monotonic clock, which stops while the computer sleeps:
+    // without this a check due after the timed wake fires late by the whole sleep.
+    const calls: string[] = [];
+    const runtime = (name: string, failing: boolean) => ({
+      agentChatService: {
+        rearmScheduledWorkAfterFreeze: async () => {
+          calls.push(`${name}:chat`);
+          if (failing) throw new Error("chat");
+        },
+      },
+      automationService: {
+        rearmSchedulesAfterFreeze: () => {
+          calls.push(`${name}:automations`);
+          if (failing) throw new Error("automations");
+        },
+      },
+      prWatchService: {
+        evaluate: async (options?: { force?: boolean }) => {
+          calls.push(`${name}:prs force=${options?.force === true}`);
+        },
+        listActiveWatchSnapshots: () => {
+          if (failing) throw new Error("prs");
+          return [{ repoName: `${name}-repo`, githubPrNumber: 7 }];
+        },
+      },
+    });
+    const runtimes: Record<string, unknown> = { a: runtime("a", true), b: runtime("b", false) };
+    const sources = {
+      projectRegistry: { list: () => [{ projectId: "a" }, { projectId: "b" }] } as never,
+      scopeRegistry: { getIfBooted: (id: string) => Promise.resolve({ runtime: runtimes[id] }) } as never,
+    };
+    await rearmMachineTimersAfterWake({
+      ...sources,
+      personalChatScope: { bootedRuntime: async () => runtime("personal", false) as never },
+    });
+    expect(calls.sort()).toEqual([
+      "a:automations", "a:chat", "a:prs force=true",
+      "b:automations", "b:chat", "b:prs force=true",
+      "personal:automations", "personal:chat", "personal:prs force=true",
+    ]);
+    // The watches a resting computer hands the server: a project that can't list them hides no other's.
+    // The failure is reported, so the computer keeps its own wake for what it couldn't read.
+    expect(await readMachineActivePrWatches(sources)).toEqual({ watches: [{ repoName: "b-repo", githubPrNumber: 7 }], failed: true });
   });
 
   it("keeps the complete inline icon catalog below its hard wire budget", async () => {

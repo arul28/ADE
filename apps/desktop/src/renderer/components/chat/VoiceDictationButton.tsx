@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect } from "react";
-import { Microphone } from "@phosphor-icons/react";
+import React, { useCallback, useEffect, useState } from "react";
+import { GearSix, Microphone } from "@phosphor-icons/react";
 import { cn } from "../ui/cn";
+import { ContextMenu, type ContextMenuState } from "../ui/ContextMenu";
+import { openSettingsLink, settingsLinkTarget } from "../ui/MenuSettingsFooter";
 import { SmartTooltip } from "../ui/SmartTooltip";
 import { useRootAppStore } from "../../state/appStore";
 import {
@@ -25,6 +27,8 @@ import { BRAND } from "../../../shared/brand";
  * When the model is not installed the caller renders a disabled mic instead of
  * mounting this control.
  */
+
+const DICTATION_SETTINGS_ENTRY_ID = "agents.dictation";
 
 function messageForError(error: GlobalVoiceRecorderError): string {
   switch (error) {
@@ -63,6 +67,9 @@ export function VoiceDictationButton({
   const phase = useRootAppStore((s) => s.dictationPhase);
   const elapsed = useRootAppStore((s) => s.dictationElapsed);
   const levels = useRootAppStore((s) => s.dictationLevels);
+  // Right-click opens Voice input settings; a left click always records.
+  const [menu, setMenu] = useState<ContextMenuState>(null);
+  const settingsReachable = settingsLinkTarget(DICTATION_SETTINGS_ENTRY_ID) != null;
 
   // Surface recorder errors (permission denial, transcription failure, …)
   // through the composer's existing error channel.
@@ -101,27 +108,50 @@ export function VoiceDictationButton({
   }
 
   return (
-    <SmartTooltip
-      forceEnabled
-      content={{
-        label: "Voice input",
-        description: `Dictate a prompt. ${BRAND.NAME} transcribes on-device and inserts cleaned text at the cursor.`,
-      }}
-    >
-      <button
-        type="button"
-        onClick={handleStart}
-        disabled={disabled}
-        className={cn(
-          "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-all",
-          "text-muted-fg/35 hover:bg-[color:color-mix(in_srgb,var(--chat-accent)_10%,transparent)] hover:text-[var(--chat-accent)]",
-          disabled ? "cursor-not-allowed opacity-40" : "",
-          className,
-        )}
-        aria-label="Start voice input"
+    <>
+      <SmartTooltip
+        forceEnabled
+        content={{
+          label: "Voice input",
+          description: `Dictate a prompt. ${BRAND.NAME} transcribes on-device and inserts cleaned text at the cursor.${
+            settingsReachable ? " Right-click for settings." : ""
+          }`,
+        }}
       >
-        <Microphone size={14} weight="regular" />
-      </button>
-    </SmartTooltip>
+        <button
+          type="button"
+          onClick={handleStart}
+          onContextMenu={settingsReachable ? (event) => {
+            event.preventDefault();
+            setMenu({ x: event.clientX, y: event.clientY });
+          } : undefined}
+          disabled={disabled}
+          className={cn(
+            "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-all",
+            "text-muted-fg/35 hover:bg-[color:color-mix(in_srgb,var(--chat-accent)_10%,transparent)] hover:text-[var(--chat-accent)]",
+            disabled ? "cursor-not-allowed opacity-40" : "",
+            className,
+          )}
+          aria-label="Start voice input"
+        >
+          <Microphone size={14} weight="regular" />
+        </button>
+      </SmartTooltip>
+      {menu ? (
+        <ContextMenu
+          portal
+          menu={menu}
+          label="Voice input"
+          onClose={() => setMenu(null)}
+          entries={[{
+            kind: "item",
+            key: "voice-settings",
+            label: "Voice input settings…",
+            icon: GearSix,
+            onSelect: () => { openSettingsLink(DICTATION_SETTINGS_ENTRY_ID); },
+          }]}
+        />
+      ) : null}
+    </>
   );
 }

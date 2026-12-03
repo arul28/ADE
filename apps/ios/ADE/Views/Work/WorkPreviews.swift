@@ -977,7 +977,8 @@ private struct WorkLanePickerMenuPreviewHost: View {
       selectedLaneId: WorkPreviewData.lane.id,
       showsAutoCreateOption: true,
       searchQuery: $searchQuery,
-      onSelect: { _ in }
+      onSelect: { _ in },
+      newLaneStartDetail: "from origin/main"
     )
   }
 }

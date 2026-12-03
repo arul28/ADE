@@ -141,6 +141,7 @@ import type {
   AgentChatMainTranscriptArgs,
   AgentChatModelCatalogArgs,
   AgentChatSuggestLaneNameArgs,
+  NewLaneDefaultsPatch,
   AgentChatModelCatalogMode,
   AgentChatModelCatalogRefreshProvider,
   AgentChatParallelLaunchState,
@@ -374,7 +375,9 @@ import { createAndroidRemoteCommandHandlers, type AndroidDeviceRemoteService } f
 import { createProviderAccountRemoteCommandHandlers } from "./providerAccountRemoteCommands";
 import { deriveDeterministicLaneNameFromPrompt } from "../../../../desktop/src/shared/laneNameFallback";
 import type { LaneSummary } from "../../../../desktop/src/shared/types";
-import { normalizeLaneStart, type NewLaneDefaults } from "../../../../desktop/src/shared/laneStart";
+import { normalizeLaneStart } from "../../../../desktop/src/shared/laneStart";
+import { normalizeLaneBranchVarValues } from "../../../../desktop/src/shared/laneBranchName";
+import { parseResolveLaneBranchVarsArgs } from "../../../../desktop/src/main/services/lanes/laneBranchVarResolver";
 import { normalizePrCreationStrategy } from "../../../../desktop/src/shared/prStrategy";
 import { readImageFileAsDataUrl, saveImageTempAttachment } from "../imageAttachment";
 import {
@@ -2195,10 +2198,12 @@ function parseListLanesArgs(value: Record<string, unknown>): ListLanesArgs {
 /** 10 MB of bytes as base64 (4 characters per 3 bytes). */
 const LINEAR_REMOTE_UPLOAD_MAX_BASE64 = Math.ceil((10 * 1024 * 1024) / 3) * 4;
 
+/** The string entries of a record (branch variable values); anything else is dropped. */
 /** `start` omitted: the lane service applies the project's new-lane defaults. A malformed one is refused. */
 function parseCreateLaneArgs(value: Record<string, unknown>): CreateLaneArgs {
   const start = value.start == null ? null : normalizeLaneStart(value.start);
   if (value.start != null && !start) throw new Error("Invalid lane start.");
+  const branchVars = normalizeLaneBranchVarValues(value.branchVars);
   return {
     name: requireString(value.name, "lanes.create requires name."),
     ...(asTrimmedString(value.operationId) ? { operationId: asTrimmedString(value.operationId)! } : {}),
@@ -2206,6 +2211,7 @@ function parseCreateLaneArgs(value: Record<string, unknown>): CreateLaneArgs {
     ...(start ? { start } : {}),
     ...(asTrimmedString(value.branchName) ? { branchName: asTrimmedString(value.branchName)! } : {}),
     ...(value.autoNamedBranch === true ? { autoNamedBranch: true } : {}),
+    ...(branchVars ? { branchVars } : {}),
     ...(asTrimmedString(value.startPoint) ? { startPoint: asTrimmedString(value.startPoint)! } : {}),
     ...(isRecord(value.linearIssue) ? { linearIssue: value.linearIssue as CreateLaneArgs["linearIssue"] } : {}),
     ...(isRecord(value.githubIssue) ? { githubIssue: value.githubIssue as CreateLaneArgs["githubIssue"] } : {}),
@@ -2275,6 +2281,7 @@ function parseSuggestLaneNameArgs(value: Record<string, unknown>): AgentChatSugg
     ...(asTrimmedString(value.fallbackName) ? { fallbackName: asTrimmedString(value.fallbackName)! } : {}),
     ...(asTrimmedString(value.temporaryBranch) ? { temporaryBranch: asTrimmedString(value.temporaryBranch)! } : {}),
     ...(parseAgentChatFileRefs(value.attachments) ? { attachments: parseAgentChatFileRefs(value.attachments)! } : {}),
+    ...(normalizeLaneBranchVarValues(value.branchVars) ? { branchVars: normalizeLaneBranchVarValues(value.branchVars) } : {}),
   };
 }
 
@@ -4707,7 +4714,7 @@ function registerLaneRemoteCommands({ args, register }: RemoteCommandRegistratio
   register("lanes.setNewLaneDefaults", { viewerAllowed: true }, async (payload) => {
     const raw = isRecord(payload.defaults) ? payload.defaults : null;
     if (!raw) throw new Error("lanes.setNewLaneDefaults requires defaults.");
-    const defaults: Partial<NewLaneDefaults> = {};
+    const defaults: NewLaneDefaultsPatch = {};
     if (raw.start !== undefined) {
       const start = normalizeLaneStart(raw.start);
       if (!start) throw new Error("Invalid lane start.");
@@ -4722,6 +4729,15 @@ function registerLaneRemoteCommands({ args, register }: RemoteCommandRegistratio
     if (raw.branchPattern !== undefined) {
       if (typeof raw.branchPattern !== "string") throw new Error("lanes.setNewLaneDefaults branchPattern must be a string.");
       defaults.branchPattern = raw.branchPattern;
+    }
+    // Validated by the lane service (`laneBranchVarsProblem`); null clears.
+    if (raw.branchVars !== undefined) {
+      if (raw.branchVars !== null && !isRecord(raw.branchVars)) throw new Error("lanes.setNewLaneDefaults branchVars must be an object or null.");
+      defaults.branchVars = raw.branchVars as NewLaneDefaultsPatch["branchVars"];
+    }
+    if (raw.branchFallback !== undefined) {
+      if (raw.branchFallback !== null && !isRecord(raw.branchFallback)) throw new Error("lanes.setNewLaneDefaults branchFallback must be an object or null.");
+      defaults.branchFallback = raw.branchFallback as NewLaneDefaultsPatch["branchFallback"];
     }
     return await args.laneService.setNewLaneDefaults({ defaults });
   });
@@ -5671,6 +5687,10 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
   register("chat.generateAutoLaneIdentity", { viewerAllowed: true }, async (payload) =>
     requireService(args.agentChatService, "Agent chat service not available.")
       .generateAutoLaneIdentity(parseSuggestLaneNameArgs(payload)));
+  // "Auto-fill" for a branch pattern's custom variables (web and phone).
+  register("chat.resolveBranchVars", { viewerAllowed: true }, async (payload) =>
+    requireService(args.agentChatService, "Agent chat service not available.")
+      .resolveBranchVars(parseResolveLaneBranchVarsArgs(payload)));
   register("chat.getImageDataUrl", { viewerAllowed: true }, async (payload) => {
     const filePath = resolveAllowedProjectPath(args, payload.path, "chat.getImageDataUrl");
     const { dataUrl } = await readImageFileAsDataUrl(filePath, { logger: args.logger });

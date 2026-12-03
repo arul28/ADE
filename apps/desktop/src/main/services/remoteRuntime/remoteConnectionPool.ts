@@ -268,6 +268,7 @@ const LONG_RUNNING_REMOTE_RUNTIME_ACTION_TIMEOUTS: ReadonlyMap<string, number> =
   ["ai.getStatus", AI_STATUS_TIMEOUT_MS],
   ["chat.suggestLaneNameFromPrompt", 120_000],
   ["chat.generateAutoLaneIdentity", 120_000],
+  ["chat.resolveBranchVars", 200_000],
   ["chat.prepareCrossMachineHandoff", 120_000],
   // A provider fork, then the side chat's first send.
   ["chat.startSideChat", 120_000],

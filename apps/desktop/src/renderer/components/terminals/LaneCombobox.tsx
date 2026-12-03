@@ -1,9 +1,9 @@
 import type React from "react";
 import { Z_LAYERS } from "../ui/zLayers";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import * as Popover from "@radix-ui/react-popover";
 import { motion } from "motion/react";
-import { CaretUpDown, Check, DesktopTower, MagnifyingGlass, Plus } from "@phosphor-icons/react";
+import { CaretDown, CaretUpDown, Check, DesktopTower, MagnifyingGlass, Plus } from "@phosphor-icons/react";
 import { BranchIcon, LaneIcon } from "../ui/vcsIcons";
 import { LaneLogoMark, laneDisplayColor } from "./LaneChip";
 import { branchNameFromRef } from "../prs/shared/laneBranchTargets";
@@ -11,7 +11,6 @@ import { COLORS } from "../lanes/laneDesignTokens";
 import { cn } from "../ui/cn";
 import { usePortalContainer } from "../ui/portalContainer";
 import { usePrefersReducedMotion } from "../../hooks/usePrefersReducedMotion";
-import { fixedFrameOf, fixedRect, fixedViewport } from "../../lib/webZoom";
 import type { LaneIcon as LaneIconValue } from "../../../shared/types";
 import { laneEmojiForDisplay } from "../../../shared/laneEmoji";
 import { laneDisplayName } from "../../../shared/laneDisplayName";
@@ -32,7 +31,7 @@ const AUTO_CREATE_LANE_OPTION_PREFIX = `${AUTO_CREATE_LANE_OPTION_ID}:`;
 const MACHINE_LANE_OPTION_PREFIX = "__ade_machine_lane__:";
 
 /** Label used for the per-machine auto-create rows inside grouped lists. */
-const AUTO_CREATE_LANE_GROUPED_LABEL = "Auto-create lane here";
+const AUTO_CREATE_LANE_GROUPED_LABEL = "New lane here";
 
 /** Auto-create row id for a machine. Omit / pass the default machine for the bare id. */
 export function autoCreateLaneOptionId(machineId?: string | null): string {
@@ -103,6 +102,16 @@ type LaneListItem = {
   branchLabel: string | null;
   detail?: string | null;
   icon?: React.ReactNode;
+  /** The project's main checkout (`laneType: "primary"`). */
+  isPrimary?: boolean;
+};
+
+/** What `describeRow` is told about the row under the pointer or the arrow keys. */
+export type LaneComboboxRowInfo = {
+  id: string;
+  name: string;
+  isAutoCreate: boolean;
+  isPrimary: boolean;
 };
 
 type LaneListEntry =
@@ -142,18 +151,43 @@ export function laneMatchesSearch(
 
 const LANE_COMBOBOX_EMOJI_CLASS = "inline-flex shrink-0 items-center justify-center text-[12px] leading-none";
 
+/** Every row's icon sits in the same 14px box, so "New lane", the main checkout and every lane start their names on one line. */
+const LANE_ICON_SLOT_CLASS = "inline-flex h-[14px] w-[14px] shrink-0 items-center justify-center";
+
+/** The `.ade-orchestrator-rainbow-text` stops, for the "New lane" mark. */
+const RAINBOW_STOPS = ["#ff5f5f", "#ff9b3f", "#f7d05c", "#59d97f", "#4f93ff", "#a566ff"] as const;
+
+/** The lane mark in the "New lane" rainbow: the menu row and the closed trigger both wear it. */
+function RainbowLaneIcon({ size = 12 }: { size?: number }) {
+  // `useId` returns colons, which a `url(#…)` reference cannot hold.
+  const gradientId = `ade-lane-rainbow-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  return (
+    <LaneIcon size={size} weight="bold" color={`url(#${gradientId})`} data-lane-rainbow-icon>
+      <defs>
+        <linearGradient id={gradientId} gradientUnits="userSpaceOnUse" x1="24" y1="24" x2="232" y2="232">
+          {RAINBOW_STOPS.map((stop, index) => (
+            <stop key={stop} offset={index / (RAINBOW_STOPS.length - 1)} stopColor={stop} />
+          ))}
+        </linearGradient>
+      </defs>
+    </LaneIcon>
+  );
+}
+
 function laneListIcon(item: LaneListItem) {
   const color = item.color ? laneDisplayColor(item.color) : "var(--color-muted-fg)";
   return (
-    <LaneEmojiGlyph
-      emoji={item.emoji}
-      className={LANE_COMBOBOX_EMOJI_CLASS}
-      fallback={item.icon || (item.color ? (
-        <LaneLogoMark color={color} size={12} />
-      ) : (
-        <LaneIcon size={12} weight="regular" style={{ color, opacity: 0.45, flexShrink: 0 }} />
-      ))}
-    />
+    <span className={LANE_ICON_SLOT_CLASS} aria-hidden>
+      <LaneEmojiGlyph
+        emoji={item.emoji}
+        className={LANE_COMBOBOX_EMOJI_CLASS}
+        fallback={item.icon || (item.color ? (
+          <LaneLogoMark color={color} size={12} />
+        ) : (
+          <LaneIcon size={12} weight="regular" style={{ color, opacity: 0.45, flexShrink: 0 }} />
+        ))}
+      />
+    </span>
   );
 }
 
@@ -172,6 +206,7 @@ function laneListItemFromLane(
     branchLabel: resolveBranchLabel(lane.branchRef),
     detail: lane.detail ?? null,
     icon: lane.icon,
+    isPrimary: lane.laneType === "primary",
   };
 }
 
@@ -349,9 +384,11 @@ type LaneComboboxProps = {
    */
   onCreateLane?: (() => void) | null;
   /**
-   * Rounded-full trigger; matches chat empty-state lane control styling.
+   * `pill`: a rounded-full trigger. `ghost`: a borderless 28px control with no
+   * fill at rest, the same as the launch shelf's `This computer ▾`; it never
+   * shows the lane's branch beside its name.
    */
-  variant?: "default" | "pill";
+  variant?: "default" | "pill" | "ghost";
   fullWidth?: boolean;
   "aria-label"?: string;
   /**
@@ -359,7 +396,29 @@ type LaneComboboxProps = {
    * open menu gets the same id with `-menu`.
    */
   onboardingAnchor?: string;
+  /**
+   * A second control right after the trigger, with no box around the pair:
+   * the composer's `New lane ▾  from origin/main ▾`. The caller owns what it
+   * is (a button that opens its own menu, or plain text); it gets the ghost
+   * look from `.ade-lane-ghost-secondary`. It squeezes before the lane label
+   * does, and replaces the trigger's own branch tail.
+   */
+  secondaryZone?: React.ReactNode;
+  /**
+   * One short line that says what the highlighted row means. Shown in a fixed
+   * one-line strip under the list, follows the pointer and the arrow keys, and
+   * is the highlighted option's description for screen readers.
+   */
+  describeRow?: (item: LaneComboboxRowInfo) => string | null;
+  /** Rendered at the very bottom of the popover (a `MenuSettingsFooter`). */
+  footer?: React.ReactNode | ((close: () => void) => React.ReactNode);
 };
+
+const LANE_COMBOBOX_MAX_WIDTH_CLASS = {
+  default: "max-w-[200px]",
+  pill: "max-w-[320px]",
+  ghost: "max-w-[220px]",
+} as const;
 
 const LANE_COMBOBOX_TRIGGER_SIZE_CLASS = {
   default: "h-[30px] px-2.5",
@@ -382,8 +441,14 @@ export function LaneCombobox({
   fullWidth = false,
   "aria-label": ariaLabel = "Select lane",
   onboardingAnchor,
+  secondaryZone,
+  describeRow,
+  footer,
 }: LaneComboboxProps) {
   const portalContainer = usePortalContainer();
+  const definitionId = useId();
+  const hasSecondary = secondaryZone != null;
+  const ghost = variant === "ghost";
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [highlightedIndex, setHighlightedIndex] = useState(0);
@@ -446,25 +511,9 @@ export function LaneCombobox({
     [onChange, close],
   );
 
-  // Click outside
+  // Opens on the selected row.
   useEffect(() => {
     if (!open) return;
-    const handler = (e: MouseEvent) => {
-      const target = e.target as Node | null;
-      if (popoverRef.current?.contains(target)) return;
-      if (triggerRef.current?.contains(target)) return;
-      close();
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [open, close]);
-
-  // Keep keyboard navigation active without auto-selecting the search field.
-  // Search should only acquire its highlighted border after the user clicks or
-  // tabs into it.
-  useEffect(() => {
-    if (!open) return;
-    requestAnimationFrame(() => popoverRef.current?.focus({ preventScroll: true }));
     const selectedIdx = items.findIndex((item) => item.id === value);
     setHighlightedIndex(selectedIdx >= 0 ? selectedIdx : 0);
     // Only re-sync when the menu opens — search filtering keeps its own highlight reset.
@@ -511,33 +560,10 @@ export function LaneCombobox({
     }
   }, [open, highlightedIndex]);
 
-  const [placement, setPlacement] = useState<LanePopoverPlacement | null>(null);
-  const updatePosition = useCallback(() => {
-    if (!triggerRef.current) return;
-    // The popover is placed in the frame of the node it portals into (see `fixedFrameOf`).
-    const frame = fixedFrameOf(portalContainer);
-    const rect = fixedRect(frame, triggerRef.current.getBoundingClientRect());
-    const viewport = fixedViewport(frame);
-    setPlacement(computeLanePopoverPlacement({
-      trigger: { top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width },
-      viewport: { width: viewport.width, height: viewport.height },
-    }));
-  }, [portalContainer]);
-  useLayoutEffect(() => {
-    if (!open) return;
-    updatePosition();
-    window.addEventListener("scroll", updatePosition, true);
-    window.addEventListener("resize", updatePosition);
-    return () => {
-      window.removeEventListener("scroll", updatePosition, true);
-      window.removeEventListener("resize", updatePosition);
-    };
-  }, [open, updatePosition]);
-
   // A per-machine auto-create row isn't a real lane, so it never resolves
   // through `lanes` — label it directly.
   const autoCreateFallbackLabel = !selectedLane && isAutoCreateLaneOptionId(value)
-    ? "Auto-create lane"
+    ? "New lane"
     : null;
   const displayLabel = value === "all"
     ? allLabel
@@ -548,42 +574,58 @@ export function LaneCombobox({
       ? null
       : (customLaneColor ?? COLORS.accent);
 
-  const popoverAnchorStyle: React.CSSProperties = {
-    // Owns `position: fixed` and the upward `translateY`. `.ade-lane-popover`
-    // is `position: relative` so framer-motion's `y` cannot overwrite it.
-    position: "fixed",
-    zIndex: Z_LAYERS.contextMenu,
-    left: placement?.left ?? 0,
-    width: placement?.width ?? POPOVER_MIN_WIDTH,
-    top: placement?.top ?? 0,
-    transform: placement?.transform,
+  // Radix places the menu below the trigger (above when there is more room
+  // there) and keeps it inside the window; it is as wide as the trigger,
+  // within the menu's own bounds.
+  const popoverContentStyle: React.CSSProperties = {
+    zIndex: Z_LAYERS.composerMenu,
+    width: `min(${POPOVER_MAX_WIDTH}px, max(var(--radix-popover-trigger-width), ${POPOVER_MIN_WIDTH}px), calc(100vw - ${VIEWPORT_PAD * 2}px))`,
   };
   const popoverStyle: React.CSSProperties = {
     width: "100%",
-    maxHeight: placement?.maxHeight ?? POPOVER_PREFERRED_MAX_HEIGHT,
+    maxHeight: `min(${POPOVER_PREFERRED_MAX_HEIGHT}px, var(--radix-popover-content-available-height))`,
     // The stylesheet ships a CSS keyframe entrance for this class; framer owns
     // the entrance now, and running both double-animates the open.
     animation: "none",
-    transformOrigin: placement?.openAbove ? "bottom left" : "top left",
+    transformOrigin: "var(--radix-popover-content-transform-origin)",
   };
 
+  // fullWidth means "fill the container": only the free-standing form caps.
+  const widthClass = fullWidth ? "w-full" : LANE_COMBOBOX_MAX_WIDTH_CLASS[variant];
   // Sits in composer shelves next to 24-28px ghost pills, so the trigger is a
-  // single line at that scale in both variants — never a two-line block.
+  // single line at that scale in every variant — never a two-line block.
   const triggerClass = cn(
-    "ade-lane-trigger group inline-flex min-w-0 shrink items-center gap-1.5",
-    "border border-fg/[0.07] bg-fg/[0.03] text-[11px] font-normal text-fg/80",
-    "transition-colors duration-100 hover:border-fg/[0.13] hover:bg-fg/[0.06]",
-    "data-[open=true]:border-fg/[0.16] data-[open=true]:bg-fg/[0.07]",
-    variant === "pill" ? "rounded-full" : "rounded-md",
-    LANE_COMBOBOX_TRIGGER_SIZE_CLASS[size],
-    fullWidth
-      ? "w-full"
-      // fullWidth means "fill the container" — only the free-standing form caps.
-      : variant === "pill" ? "max-w-[320px]" : "max-w-[200px]",
+    "ade-lane-trigger group inline-flex min-w-0 shrink items-center gap-1.5 transition-colors duration-100",
+    ghost
+      // `DraftMachinePicker`'s trigger without its edge: no border and no fill at rest.
+      ? cn(
+        "h-7 rounded-md border-0 bg-transparent px-2 font-sans text-[11px] font-medium text-muted-fg/75",
+        "hover:bg-fg/[0.06] hover:text-fg/85 data-[open=true]:bg-fg/[0.06] data-[open=true]:text-fg/85",
+      )
+      : cn(
+        "text-[11px] font-normal text-fg/80",
+        "border border-fg/[0.07] bg-fg/[0.03] hover:border-fg/[0.13] hover:bg-fg/[0.06]",
+        "data-[open=true]:border-fg/[0.16] data-[open=true]:bg-fg/[0.07]",
+        variant === "pill" ? "rounded-full" : "rounded-md",
+        LANE_COMBOBOX_TRIGGER_SIZE_CLASS[size],
+      ),
+    widthClass,
   );
+  const autoCreateSelected = isAutoCreateLaneOptionId(value);
 
-  return (
-    <>
+  const highlightedItem = items[highlightedIndex] ?? null;
+  const definition = describeRow && highlightedItem
+    ? describeRow({
+      id: highlightedItem.id,
+      name: highlightedItem.name,
+      isAutoCreate: isAutoCreateLaneOptionId(highlightedItem.id),
+      isPrimary: highlightedItem.isPrimary === true,
+    })
+    : null;
+  const footerNode = typeof footer === "function" ? footer(close) : footer;
+
+  const trigger = (
+    <Popover.Anchor asChild>
       <button
         ref={triggerRef}
         type="button"
@@ -595,15 +637,19 @@ export function LaneCombobox({
         data-onboarding-anchor={onboardingAnchor}
         onClick={() => setOpen(!open)}
       >
-        <LaneEmojiGlyph
-          emoji={value !== "all" ? selectedLane?.emoji : null}
-          className={LANE_COMBOBOX_EMOJI_CLASS}
-          fallback={value !== "all" && selectedLane?.icon
-            ? selectedLane.icon
-            : displayColor ? <LaneLogoMark color={displayColor} size={11} /> : null}
-        />
+        {autoCreateSelected ? (
+          <span className={LANE_ICON_SLOT_CLASS} aria-hidden><RainbowLaneIcon /></span>
+        ) : (
+          <LaneEmojiGlyph
+            emoji={value !== "all" ? selectedLane?.emoji : null}
+            className={LANE_COMBOBOX_EMOJI_CLASS}
+            fallback={value !== "all" && selectedLane?.icon
+              ? selectedLane.icon
+              : displayColor ? <LaneLogoMark color={displayColor} size={11} /> : null}
+          />
+        )}
         <span className="min-w-0 shrink truncate">{displayLabel}</span>
-        {selectedBranchLabel ? (
+        {selectedBranchLabel && !hasSecondary && !ghost ? (
           // Shrink factor puts every pixel of squeeze on the branch first: the
           // lane name is the label, the branch is only context.
           <span className="flex min-w-0 shrink-[9999] items-center gap-1 overflow-hidden text-muted-fg/65">
@@ -611,22 +657,62 @@ export function LaneCombobox({
             <span className="truncate">{selectedBranchLabel}</span>
           </span>
         ) : null}
-        <CaretUpDown
-          size={10}
-          weight="bold"
-          className="ml-auto shrink-0 text-muted-fg/55 transition-transform duration-150 group-data-[open=true]:rotate-180"
-        />
+        {ghost ? (
+          <CaretDown
+            size={9}
+            weight="bold"
+            className="shrink-0 transition-transform duration-150 group-data-[open=true]:rotate-180"
+          />
+        ) : (
+          <CaretUpDown
+            size={10}
+            weight="bold"
+            className="ml-auto shrink-0 text-muted-fg/55 transition-transform duration-150 group-data-[open=true]:rotate-180"
+          />
+        )}
       </button>
+    </Popover.Anchor>
+  );
+
+  return (
+    <Popover.Root open={open} onOpenChange={(next) => { if (!next) close(); }}>
+      {hasSecondary ? (
+        // Two controls side by side, no box around them. `shrink-[9999]` puts
+        // every pixel of squeeze on the second: the lane label comes first.
+        <div className={cn("ade-lane-ghost-pair inline-flex min-w-0 shrink items-center gap-0.5", fullWidth && "w-full")}>
+          {trigger}
+          <div className="ade-lane-ghost-secondary flex min-w-0 shrink-[9999] items-center">
+            {secondaryZone}
+          </div>
+        </div>
+      ) : trigger}
 
       {/*
         No `AnimatePresence` / exit animation here on purpose: the popover lives
-        in a body portal, and a node that outlives `open` by an animation frame
+        in a portal, and a node that outlives `open` by an animation frame
         leaks into whatever renders next (including other test cases). The
         entrance spring is the part users actually see.
       */}
-      {open
-        ? createPortal(
-          <div style={popoverAnchorStyle}>
+      <Popover.Portal container={portalContainer ?? undefined}>
+        <Popover.Content
+          side="bottom"
+          align="start"
+          sideOffset={POPOVER_GAP}
+          collisionPadding={VIEWPORT_PAD}
+          style={popoverContentStyle}
+          // Keyboard navigation starts on the list, not the search field: the
+          // field only takes focus (and its highlighted border) on a click or Tab.
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            popoverRef.current?.focus({ preventScroll: true });
+          }}
+          // Closing moves focus only where this component says (Escape, a pick).
+          onCloseAutoFocus={(event) => event.preventDefault()}
+          // The trigger toggles the list itself; a press on it is not "outside".
+          onInteractOutside={(event) => {
+            if (triggerRef.current?.contains(event.target as Node | null)) event.preventDefault();
+          }}
+        >
             <motion.div
               ref={popoverRef}
               tabIndex={-1}
@@ -636,13 +722,14 @@ export function LaneCombobox({
                 highlightedIndex >= 0 ? `ade-lane-option-${highlightedIndex}` : undefined
               }
               className="ade-lane-popover ade-liquid-glass-menu"
+              data-describes={describeRow ? "true" : undefined}
               style={popoverStyle}
               onKeyDown={handleKeyDown}
               // Height is content-driven under `maxHeight`, so `layout` is what
               // makes filtering read as the list collapsing rather than snapping.
               layout={reducedMotion ? false : "size"}
-              initial={reducedMotion ? false : { opacity: 0, scale: 0.96, y: placement?.openAbove ? 4 : -4 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
+              initial={reducedMotion ? false : { opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
               transition={
                 reducedMotion
                   ? { duration: 0 }
@@ -719,9 +806,12 @@ export function LaneCombobox({
                           data-selected={isSelected ? "true" : undefined}
                           data-highlighted={isHighlighted ? "true" : undefined}
                           data-item-index={entry.index}
+                          aria-describedby={describeRow && isHighlighted ? definitionId : undefined}
+                          onMouseEnter={describeRow ? () => setHighlightedIndex(entry.index) : undefined}
                           onClick={() => selectItem(item.id)}
                         >
-                          <span className="ade-orchestrator-rainbow-text">{item.name}</span>
+                          <span className={LANE_ICON_SLOT_CLASS} aria-hidden><RainbowLaneIcon /></span>
+                          <span className="ade-orchestrator-rainbow-text min-w-0 shrink truncate">{item.name}</span>
                           {item.detail ? (
                             // Where the new lane will start, e.g. "from origin/main".
                             <span className="ml-auto min-w-0 shrink truncate pl-2 text-[10px] text-muted-fg/60" title={item.detail}>
@@ -746,6 +836,8 @@ export function LaneCombobox({
                         data-selected={isSelected ? "true" : undefined}
                         data-highlighted={isHighlighted ? "true" : undefined}
                         data-item-index={entry.index}
+                        aria-describedby={describeRow && isHighlighted ? definitionId : undefined}
+                        onMouseEnter={describeRow ? () => setHighlightedIndex(entry.index) : undefined}
                         onClick={() => selectItem(item.id)}
                       >
                         {laneListIcon(item)}
@@ -774,11 +866,21 @@ export function LaneCombobox({
                   })
                 )}
               </div>
+              {describeRow ? (
+                // Fixed height whatever it says (or when it says nothing), so
+                // moving through the list never makes the popover jump.
+                <div id={definitionId} className="ade-lane-popover-definition">
+                  {definition ?? ""}
+                </div>
+              ) : null}
+              {footerNode ? (
+                <div className="ade-lane-popover-footer" onKeyDown={(event) => event.stopPropagation()}>
+                  {footerNode}
+                </div>
+              ) : null}
             </motion.div>
-          </div>,
-            portalContainer ?? document.body,
-          )
-        : null}
-    </>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }

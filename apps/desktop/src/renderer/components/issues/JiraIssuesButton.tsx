@@ -9,6 +9,7 @@ import {
 } from "../../lib/issueNavigation";
 import { settingsRouteFor } from "../settings/settingsManifest";
 import { cn } from "../ui/cn";
+import { MenuSettingsFooter } from "../ui/MenuSettingsFooter";
 import { JiraIssuesPane } from "./JiraIssuesPane";
 import { useIssueTopBarPreferences } from "./issueTopBarPreferences";
 import { useJiraConnectionStatus } from "./jiraIssueStore";
@@ -112,6 +113,14 @@ export function JiraIssuesButton({
           onNew={() => requestIssueCreate({ provider: "jira", origin: "pane" })}
           newTitle="New Jira issue"
           onClose={() => setOpen(false)}
+          footer={(
+            <MenuSettingsFooter
+              entryId="integrations.jira-top-bar"
+              label="Jira settings…"
+              onBeforeNavigate={() => setOpen(false)}
+              className="w-auto"
+            />
+          )}
         >
           <JiraIssuesPane siteUrl={status.siteUrl} refreshKey={refreshKey} pin={pin} />
         </LinearPaneModal>

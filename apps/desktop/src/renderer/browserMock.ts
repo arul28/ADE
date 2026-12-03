@@ -9554,6 +9554,15 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         branchRef: String(args.temporaryBranch ?? ""),
         reason: "browser_mock",
       }),
+      // "Auto-fill" in the New lane dialog: each variable's first allowed value, else a sample.
+      resolveBranchVars: async (args: any = {}) => {
+        await new Promise((resolve) => setTimeout(resolve, 900));
+        const values: Record<string, string> = { ...(args.knownValues ?? {}) };
+        for (const [name, config] of Object.entries((args.vars ?? {}) as Record<string, any>)) {
+          if (!values[name]) values[name] = config?.allowedValues?.[0] ?? (name.includes("version") ? "v1.7.0" : "eng-42");
+        }
+        return { values, missingVars: [], branchPreview: "", notes: null, source: "ai" };
+      },
       parallelLaunchState: {
         get: resolvedArg(null),
         set: resolvedArg(undefined),

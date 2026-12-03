@@ -16,6 +16,7 @@ import type { SessionFilingBucket } from "../../lib/terminalAttention";
 import type { WorkLaneSortMode } from "./workLaneOrder";
 import type { WorkSessionListOrganization } from "../../state/appStore";
 import { cn } from "../ui/cn";
+import { MenuSettingsFooter } from "../ui/MenuSettingsFooter";
 import { MENU_CONTENT_CLASS, MENU_ITEM_CLASS, MENU_SEPARATOR_CLASS } from "../ui/paneMenuTokens";
 import { LaneCombobox, type LaneComboboxLane } from "./LaneCombobox";
 import { ToolLogo } from "./ToolLogos";
@@ -131,12 +132,15 @@ function MultiSelect<T extends string>({
   selected,
   onToggle,
   onClear,
+  footer,
 }: {
   label: string;
   options: ReadonlyArray<{ key: T; label: string; icon?: React.ReactNode; dim?: boolean }>;
   selected: readonly T[];
   onToggle: (value: T) => void;
   onClear: () => void;
+  /** A last row under the options, such as a settings link. */
+  footer?: React.ReactNode;
 }) {
   const picked = options.filter((option) => selected.includes(option.key));
   const summary = picked.length === 0
@@ -179,6 +183,7 @@ function MultiSelect<T extends string>({
               </DropdownMenu.Item>
             </>
           ) : null}
+          {footer}
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
@@ -323,6 +328,7 @@ export function WorkFilterPanel({
                 selected={filters.status}
                 onToggle={(bucket) => onFiltersChange((prev) => ({ ...prev, status: toggle(prev.status, bucket) }))}
                 onClear={() => onFiltersChange((prev) => ({ ...prev, status: [] }))}
+                footer={<MenuSettingsFooter variant="dropdown" entryId="chat.smart-chat-status" label="How statuses work…" />}
               />
             </FieldRow>
             <FieldRow label="Agent">

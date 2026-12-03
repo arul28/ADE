@@ -446,23 +446,33 @@ The Worker forwards it to `https://api.typesafe.ai/v1/systemone` with
   counts and duration, never the question or the answer. Failures ADE must fix
   are Sentry issues, one per reason.
 
-## ADE Cloud timed wakes and event wakes
+## ADE Cloud timed wakes, event wakes and pull request wakes
 
 A sleeping ADE Cloud computer is frozen, so its timers (a chat's scheduled
 wake-up, an automation's cron) can't fire there.
 
 **Timed wakes** (`src/cloudWake.ts`, `cloud_wakes`). Before its ADE lets it
 sleep, the computer sends its next time, and the minute cron wakes it two
-minutes early.
+minutes early (a DAEX Cloud Mac four minutes early, for its boot).
 
 - `PUT /cloud/wake` `{instanceId, url, at}` (account bearer) records the
-  computer's one row. `url` must be its own `https://<slug>.agent37.app`
-  origin; `at` is within 32 days; 50 computers per account at most.
+  computer's one row. A Linux computer's `url` must be its own
+  `https://<slug>.agent37.app` origin. A Mac sends no `url` (stored as
+  `""`), and only while the Mac switch lets the account reach its Macs (else
+  409 `computer_unavailable`); a Mac with a `url`, or a Linux computer
+  without one, is 400. `at` is within 32 days; 50 computers per account at
+  most. The answer's `wakeAt` is when the cron wakes it.
   `DELETE /cloud/wake` `{instanceId}` forgets it.
-- The cron sends a plain GET to `url`. Any answer, a 502 too, wakes the
-  computer, so this Worker holds no ADE Cloud key. The row reads `waking` at
+- Linux: the cron sends a plain GET to `url`. Any answer, a 502 too, wakes
+  the computer, so this path needs no Agent 37 key. The row reads `waking` at
   once (`cloud.timed_wake_recorded`). A woken row goes; one that didn't
   answer is retried each minute for 30 minutes.
+- Mac: the cron starts it through the computer provider (`macTimedWake` in
+  `routes.ts`), with the checks of an event wake: account block, credits,
+  the awake cap, a delete that holds it, and the Mac switch. A refusal that
+  can't pass (no credits, blocked, hidden, deleted) drops the row at once
+  (`gave_up_refused` in the power log); a failure or the awake cap is
+  retried each minute for 30 minutes.
 
 **Event wakes** (`src/cloud/eventWakes.ts`, migrations `0040`, `0069`):
 
@@ -488,6 +498,66 @@ minutes early.
   claimed in the last 20 minutes, wakes each at most once in 5 minutes under
   the normal wake checks, and answers `{subscribed, woken}`.
 
+**Pull request wakes** (`src/cloud/prWakes.ts`, migration `0095`,
+`cloud_pr_wakes`, `cloud_pr_wake_state` and `cloud_pr_wake_limits`). A resting computer (Linux or Mac) with a pull request it
+waits on (`daex prs watch`, `daex prs ship`) is not woken every few minutes
+to poll GitHub. The server reads the pull request for it instead.
+
+- `PUT /cloud/instances/:id/pr-wakes {watches}` replaces the computer's list:
+  at most 20, each `{repoOwner, repoName, prNumber, headSha?, updatedAt?,
+  checksPending?}`. `[]` clears it. Another account's computer answers 404.
+  The answer is `{watches, serverWatched}`: `serverWatched: false` means the
+  account has no usable GitHub App sign-in, or one of the pull requests is
+  one the sign-in can't read, and the computer keeps its own timed wake. A
+  pull request sent again with the same head and update time keeps the
+  server's ETags and check results, unless the computer says its checks run
+  again (`checksPending: true`) after the server read them done or no longer
+  running: a rerun on the same head, read again from scratch so its end wakes
+  the computer. One the sign-in couldn't read stays so, as the write finds
+  it (a tick that marked it after the send's read keeps its mark). The rows
+  and the answer are what one batch left: a send that races the computer's
+  delete writes nothing and answers 404.
+- The minute cron reads due rows of sleeping or stopped computers (100 a
+  tick: each account's oldest first, then each one's next, so one account
+  can't crowd out another; after 30 s a tick starts no new row, and a row
+  already being read finishes), with the account's GitHub App token
+  (`serveToken`). Three reads each, all with `If-None-Match`, so an
+  unchanged pull request is 304s that use no rate limit:
+  `GET /repos/:o/:r/pulls/:n`, `GET /repos/:o/:r/commits/:head/check-runs`
+  (every page up to 5, 500 runs, each page with its own ETag) and
+  `GET /repos/:o/:r/commits/:head/status` (CI that reports commit statuses;
+  every page up to 5 as well, 500 statuses). Check runs and statuses are one
+  set of checks: when one changed and the other answered 304, the other is
+  read again whole. A later page that fails keeps the last whole read as the
+  baseline; nothing is written from part of a set.
+- It wakes the computer (`eventWakeComputer`, reason `pr_wake`) for a new
+  head, a newer `updated_at`, a close or merge, all checks done, or a check
+  failed that hadn't (by name, `run:<name>` or `status:<context>`, so one
+  check recovering while another fails still counts). A check that only
+  moves on does not wake it. On the first read, checks the computer said
+  were pending at rest (`checksPending: true`) that are now done or failed
+  wake it at once. More than 500 check runs on a head are never read as all
+  done. One wake per computer per 90 s from the claim's own time, claimed in one upsert on
+  `cloud_pr_wake_state` (a new list never resets it), and only while the row
+  read is still the computer's latest send. A wake that failed, met the awake
+  cap, met an idle cleanup's delete claim, or lost the claim to an
+  overlapping tick keeps the change and tries again after that; a refusal
+  (the provider's 4xx, a failed computer, no credits) does not.
+- A pull request the sign-in can't read (404, 410, a redirect for a moved
+  repository, 401 or 403, or an account with no usable sign-in) is marked
+  `unreadable` and read again hourly, and the computer is woken once when
+  that starts: it reads the pull request with its own `gh` (dropping it if
+  it is gone), and its next send answers `serverWatched: false`. A rate limit
+  (429, or 403 with no requests left) holds every row of the account until
+  GitHub's time (`Retry-After` counted from the answer, or
+  `x-ratelimit-reset`; at least a minute, at most 2 hours), kept per account
+  in `cloud_pr_wake_limits` so a pull request or head sent during the wait
+  waits too (dropped once it passes, and on the account's deletion or
+  block). A row the computer hasn't sent again in 30 days is dropped.
+  A computer with an open pull request row sent within those 30 days is not
+  idle (`idleCleanup.ts`). The token and the
+  repository names are never logged.
+
 ## ADE Cloud account
 
 The server holds the provider key and owns every ADE Cloud computer
@@ -503,7 +573,7 @@ account bearer. The plan rules, hours, disk and cleanups are in
 | `GET/POST /cloud/instances` | The account's computers (`idleSaving` while an idle save runs; a 5-second Cache API copy of Agent 37's list, keyed by the server's environment and skipped after a change of the account's rows; the account's Macs come from the rows the list already read, with no read of its own), or a create |
 | `POST /cloud/instances/:id/<action>` | `sleep`, `idle` (the brain asks to sleep; `{backupReportId}` rests it with that lane backup report), `start` (every wake is use; none at 0 hours), `stop`, `update`, `booted`, `keep`, `resize`, `fork`, `exec`, `disk-usage`, `cpu-report`, `backups`, `signed-url`, `public-ports`, `sign-ins`, and `use` (a person's use during the idle save, `last_active_at`; 409 `computer_deleting` once the delete runs). `PUT` `auto-sleep`, `name`, `metadata` |
 | `GET /cloud/instances/:id/update-check` | Whether the computer is behind its channel's image |
-| `PUT /cloud/instances/:id/event-wakes`, `PUT/DELETE /cloud/wake` | [Timed wakes and event wakes](#ade-cloud-timed-wakes-and-event-wakes) |
+| `PUT /cloud/instances/:id/event-wakes`, `PUT /cloud/instances/:id/pr-wakes`, `PUT/DELETE /cloud/wake` | [Timed wakes, event wakes and pull request wakes](#ade-cloud-timed-wakes-event-wakes-and-pull-request-wakes) |
 | `/cloud/instances/:id/messages…`, `/cloud/chats…`, `/cloud/sessions…`, `/cloud/git…`, `/cloud/mentions…`, `/cloud/capsules…`, `/cloud/backups…`, `/cloud/projects/overview` | [Saved copies](#saved-chats-and-other-saved-copies) and [the queue](#the-message-queue-of-an-existing-chat-or-cli) |
 | `/cloud/launches…`, `/cloud/sign-ins…`, `/cloud/models` | [Launches](#launches-from-the-web-and-the-phone) |
 | `POST /cloud/billing/{checkout,portal,extra-hours,plan-cleanup,free-unlock}` | [Payments](#payments) |
@@ -1000,8 +1070,8 @@ Writes have two more minute budgets per account in the same table
   commits, lane backup writes, and launch files (`PUT
   /cloud/launches/:id/files/:file`). A delete's save sends one capsule for
   each chat.
-- `settings`, 120: `PUT /cloud/limits`, `PUT /cloud/instances/:id/event-wakes`
-  and `PUT /account/lanes`.
+- `settings`, 120: `PUT /cloud/limits`, `PUT /cloud/instances/:id/event-wakes`,
+  `PUT /cloud/instances/:id/pr-wakes` and `PUT /account/lanes`.
 
 ## DAEX Free Models
 

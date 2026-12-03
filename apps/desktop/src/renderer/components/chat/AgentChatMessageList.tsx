@@ -76,6 +76,7 @@ import { CLAUDE_SYNTHETIC_MODEL, WORK_BOARD_COLUMN_LABEL, readVoiceSessionNotice
 import { getModelById, resolveModelDescriptor, type ModelDescriptor } from "../../../shared/modelRegistry";
 import { oneLineRedacted, redactCommandLine } from "../../../shared/secretRedaction";
 import { cn } from "../ui/cn";
+import { settingsRouteFor } from "../settings/settingsManifest";
 import { ChatSubagentGlyph, chatSubagentColor } from "./chatSubagentIdentity";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { formatTime, sentenceCase } from "../../lib/format";
@@ -5035,7 +5036,7 @@ function renderEvent(
             ? { action: { label: "Add a card", onClick: () => void askAdeFreeModelsUnlock() } }
             : errorCategory === "budget"
               // A send the spend cap refused (`agentChatService` refusedBySpendCap).
-              ? { action: { label: "Change spend cap", to: "/settings?tab=project-agents#budget-cap" } }
+              ? { action: { label: "Change spend cap", to: settingsRouteFor("agents.budget") } }
               : {})}
           onRetry={options?.onRetryProviderFailure
             ? () => options.onRetryProviderFailure!(event.turnId ?? null)

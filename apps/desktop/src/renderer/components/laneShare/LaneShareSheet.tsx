@@ -331,7 +331,7 @@ export function LaneShareSheet({ request, onClose }: { request: LaneShareSheetRe
   const blockingActions = problem?.code === "signed_out" || problem?.code === "unauthorized"
     ? [{ label: "Open Account", onClick: () => { onClose(); navigate(settingsRouteFor("account.profile")); } }]
     : problem?.code === "no_directory" || problem?.code === "sync_off"
-      ? [{ label: "Open Machines", onClick: () => { onClose(); navigate("/settings?tab=machines"); } }]
+      ? [{ label: "Open Machines", onClick: () => { onClose(); navigate(settingsRouteFor("machines.list")); } }]
       : [{ label: "Try again", onClick: () => { void refresh(); } }];
 
   // Footer actions: the invite form, or the selected guest.

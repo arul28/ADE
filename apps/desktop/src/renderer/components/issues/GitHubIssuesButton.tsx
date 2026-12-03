@@ -9,6 +9,7 @@ import { LinearPaneModal, type IssuePaneBrand } from "../app/LinearPaneModal";
 import { requestIssueCreate } from "../../lib/issueCreateRequests";
 import { GITHUB_BRAND } from "../lanes/githubBrand";
 import { cn } from "../ui/cn";
+import { MenuSettingsFooter } from "../ui/MenuSettingsFooter";
 import { GitHubIssuesPane } from "./GitHubIssuesPane";
 import { refreshGitHubIssueSummary, useGitHubIssuePin, useGitHubIssueSummary, useProjectGitHubRepo } from "./githubIssueStore";
 import { useIssueTopBarPreferences } from "./issueTopBarPreferences";
@@ -125,6 +126,14 @@ export function GitHubIssuesButton({
           onNew={() => requestIssueCreate({ provider: "github", origin: "pane" })}
           newTitle="New GitHub issue"
           onClose={() => setOpen(false)}
+          footer={(
+            <MenuSettingsFooter
+              entryId="integrations.github-issues-top-bar"
+              label="GitHub settings…"
+              onBeforeNavigate={() => setOpen(false)}
+              className="w-auto"
+            />
+          )}
         >
           <GitHubIssuesPane repo={repo} refreshKey={refreshKey} />
         </LinearPaneModal>

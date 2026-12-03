@@ -391,7 +391,7 @@ export function LaneTemplatesSection() {
           <ModernRows>
             <ModernRow
               title="New lanes use"
-              hint="Auto-create lane too. You can pick another when you make a lane."
+              hint="New lane too. You can pick another when you make a lane."
               control={(
                 <SettingsSelect
                   value={defaultId ?? ""}

@@ -785,6 +785,22 @@ export function createTerminalWatchService(deps: TerminalWatchServiceDeps) {
         .map(summarize);
     },
 
+    /**
+     * The terminals an active watch still listens to (unexpired, its PTY
+     * alive), each once. A DAEX Cloud computer stays awake for these, never
+     * past a watch's own lifetime.
+     */
+    listActiveWatchedTerminalIds(): string[] {
+      const nowMs = now();
+      const ids = new Set<string>();
+      for (const watch of watches.values()) {
+        if (watch.stoppedAtMs != null || watch.finalReason || watch.expiresAtMs <= nowMs) continue;
+        if (ids.has(watch.terminalId) || !deps.ptyService.hasLivePty(watch.terminalId)) continue;
+        ids.add(watch.terminalId);
+      }
+      return [...ids];
+    },
+
     dispose(): void {
       disposed = true;
       for (const watch of [...watches.values()]) {

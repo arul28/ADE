@@ -468,6 +468,12 @@ export type CreateLaneArgs = {
    */
   autoNamedBranch?: boolean;
   /**
+   * Values for the branch pattern's custom variables (`{version}` → `v1.6.0`),
+   * used when `branchName` is not set. Values not given come from the
+   * project's `branchVars` config (fixed, issue, defaults).
+   */
+  branchVars?: Record<string, string> | null;
+  /**
    * An exact commit or ref to start from (e.g. "create a lane at this commit"
    * in History). Wins over `start`.
    */
@@ -1107,6 +1113,111 @@ export type NewLaneSettingsScope = {
   kind: "account-repo" | "this-computer";
   /** `github.com/owner/name` when `kind` is `account-repo`. */
   repo: string | null;
+};
+
+/**
+ * Where a custom branch variable (`{version}` in `feature/{version}_{slug}`)
+ * gets its value. There is no shell-command source on purpose: agents may
+ * change the whole config (`lanes-git.new-lane-branch-pattern`), so nothing in
+ * it may run code.
+ *
+ * - `manual`  the person types it in the New lane dialog (or `--branch-var`).
+ * - `fixed`   always `defaultValue`.
+ * - `issue`   a field of the lane's issue (`issueField`).
+ * - `agent`   an AI fills it from the request, `agentInstruction` and `allowedValues`.
+ */
+export type LaneBranchVarSource = "manual" | "fixed" | "issue" | "agent";
+
+/** The issue field an `issue` variable reads. `label` is the first label. */
+export type LaneBranchIssueField = "identifier" | "title-slug" | "assignee" | "team" | "cycle" | "milestone" | "label";
+
+export type LaneBranchVarConfig = {
+  source: LaneBranchVarSource;
+  /** Used when nothing else gives a value (always, for `fixed`). */
+  defaultValue?: string;
+  /** The only values the variable may take (an AI answer is held to them). */
+  allowedValues?: string[];
+  /** For `issue`: which field. */
+  issueField?: LaneBranchIssueField;
+  /** For `agent`: what the AI should put here ("the release in Notion's roadmap"). */
+  agentInstruction?: string;
+  /**
+   * For `agent`: the value needs tools or MCP servers to find (a Notion page,
+   * a ticket system). The lane's own agent fills it as its first step instead
+   * of the fast tool-less naming call.
+   */
+  needsTools?: boolean;
+  /** An empty value is a problem the New lane dialog shows (the branch still renders). */
+  required?: boolean;
+};
+
+/**
+ * What a branch becomes when a custom variable has no value.
+ * - `omit` (default): the variable and one separator next to it go away
+ *   (`feature/{version}_{issue}_{slug}` → `feature/v1.6.0_fix-login`).
+ * - `fallback-pattern`: the whole branch uses `fallbackPattern` (default `daex/{slug}`).
+ */
+export type LaneBranchFallbackConfig =
+  | { mode: "omit" }
+  | { mode: "fallback-pattern"; fallbackPattern: string };
+
+/**
+ * `setNewLaneDefaults`: the fields to change; a field left out keeps its
+ * value. `branchVars: null` / `branchFallback: null` clear the saved value.
+ */
+export type NewLaneDefaultsPatch = {
+  start?: LaneStart;
+  templateId?: string | null;
+  branchPattern?: string;
+  branchVars?: Record<string, LaneBranchVarConfig> | null;
+  branchFallback?: LaneBranchFallbackConfig | null;
+};
+
+/**
+ * `agentChat.resolveBranchVars`: fill a pattern's custom variables with AI.
+ * `pattern` and `vars` default to the project's saved ones.
+ */
+export type ResolveLaneBranchVarsArgs = {
+  /** The lane the AI reads from (its folder, its issue); the main checkout when absent. */
+  laneId?: string | null;
+  /** What the lane is for: the person's request, the lane name. */
+  promptHint: string;
+  /** The lane's issue (a `LaneLinearIssue`, or any issue with the same field names). */
+  issue?: LaneBranchIssueContext | LaneLinearIssue | null;
+  pattern?: string | null;
+  vars?: Record<string, LaneBranchVarConfig> | null;
+  /** Values already known (typed by the person); the AI leaves them as they are. */
+  knownValues?: Record<string, string> | null;
+  /** Registry model id to try first. */
+  modelId?: string | null;
+  /** The provider of the chat the lane is for (`claude`, `codex`, …), so its cheap helper runs. */
+  provider?: string | null;
+};
+
+export type ResolveLaneBranchVarsResult = {
+  /** Every custom variable with a value, sanitized for a branch name. */
+  values: Record<string, string>;
+  /** Custom variables still without a value. */
+  missingVars: string[];
+  /** The branch these values render, with `promptHint` slugged as `{slug}`. */
+  branchPreview: string;
+  /** What the AI said about its answer, when it said anything. */
+  notes?: string | null;
+  /** `ai`: a model answered. `deterministic`: no model was needed. `unavailable`: no model could run (see `error`). */
+  source: "ai" | "deterministic" | "unavailable";
+  /** A sentence for the person when the AI could not run. */
+  error?: string | null;
+};
+
+/** Issue fields a branch variable can read; any issue tracker fills what it has. */
+export type LaneBranchIssueContext = {
+  identifier?: string | null;
+  title?: string | null;
+  assignee?: string | null;
+  team?: string | null;
+  cycle?: string | null;
+  milestone?: string | null;
+  labels?: string[] | null;
 };
 
 /** The project's new-lane defaults plus what they resolve to right now. */

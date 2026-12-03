@@ -56,6 +56,7 @@ import { useOptionalWebWorkspace } from "../../webclient/workspace/WebWorkspaceC
 import "../remoteTargets/connections.css";
 import { COLORS, SANS_FONT } from "../lanes/laneDesignTokens";
 import { BRAND } from "../../../shared/brand";
+import { settingsRouteFor } from "../settings/settingsManifest";
 
 type ConnectionsPanelProps = {
   /**
@@ -318,7 +319,7 @@ function usePanelNavigation(onClose: () => void) {
   }, [location.hash, location.pathname, location.search, navigate, onClose]);
   const goToCloudSettings = useCallback(() => {
     onClose();
-    navigate("/settings?tab=ade-cloud");
+    navigate(settingsRouteFor("integrations.ade-cloud"));
   }, [navigate, onClose]);
   return { goToAccount, goToCloudSettings };
 }

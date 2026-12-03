@@ -22,6 +22,7 @@ import {
   ADE_BROWSER_VIEW_OCCLUSION_START_EVENT,
 } from "../../lib/workSidebarBrowserResize";
 import { cn } from "../ui/cn";
+import { MenuSettingsFooter } from "../ui/MenuSettingsFooter";
 import { LinearMark, LINEAR_BRAND } from "../lanes/linearBrand";
 import { LinearPaneModal } from "./LinearPaneModal";
 import { requestIssueCreate } from "../../lib/issueCreateRequests";
@@ -506,6 +507,14 @@ export function LinearQuickViewButton({
         onNew={() => requestIssueCreate({ provider: "linear", origin: "pane" })}
         newTitle="New Linear issue"
         onClose={close}
+        footer={(
+          <MenuSettingsFooter
+            entryId="integrations.linear-top-bar"
+            label="Linear settings…"
+            onBeforeNavigate={close}
+            className="w-auto"
+          />
+        )}
       >
         <LinearIssueBrowser
           projectRoot={project?.rootPath}
