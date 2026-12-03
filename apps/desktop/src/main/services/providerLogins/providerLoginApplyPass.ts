@@ -27,6 +27,7 @@ import { cloudChoiceKey } from "../../../shared/providerLoginsCloudSetting";
 import { loginUsability } from "../../../shared/savedLoginUsability";
 import type { ProviderLoginLocalState, ProviderLoginProvider } from "../../../shared/types/providerLogins";
 import { noteProviderLoginChanged } from "../ai/providerLoginChanged";
+import { whereAllowsMachine } from "../../../shared/whereScope";
 import { isRecord } from "../shared/utils";
 import {
   adoptOldCodexKeyFile,
@@ -37,6 +38,7 @@ import {
   emptyAppliedState,
   readAppliedState,
   readBackLoginHashes,
+  readBackLogins,
   removeApplied,
   writeAppliedState,
   type AppliedEntry,
@@ -45,13 +47,17 @@ import {
 import { takeCloudSignInEnv } from "./providerLoginBoot";
 import { carryRow, type CarryBundle, type ParsedLogin } from "./providerLoginCarry";
 import { copilotCarriedHash, setCopilotCarriedToken } from "./providerLoginCopilotEnv";
-import { readOpenCodeCarryMark } from "../opencode/openCodeCredentials";
+import { readOpenCodeCarryMark, readOpenCodeCredentialValue } from "../opencode/openCodeCredentials";
 import { notifyProviderLoginsChanged, restartProviderRuntimesWhenIdle, type ProviderLoginRestartOptions } from "./providerLoginHooks";
-import { PROVIDER_LOGIN_VAULT_KIND, parseProviderLoginKey, readProviderLoginPayload, shortHash } from "./providerLoginPayload";
+import { PROVIDER_LOGIN_VAULT_KIND, isOriginOf, loginContentHash, parseProviderLoginKey, readProviderLoginPayload, shortHash } from "./providerLoginPayload";
+import type { ProviderLoginStateFile } from "./providerLoginState";
 import {
   OVERWRITE_SAFE,
+  GITHUB_LOGIN_KEY_ID,
   SAVED_KEYS,
-  TAKEOVER_HOW,
+  accountGithubLogin,
+  isForChosenComputers,
+  isOffHere,
   accountHash,
   cloudPlacePicks,
   isSavedKeySource,
@@ -61,6 +67,7 @@ import {
   type LoginMemo,
   type ProviderLoginVault,
   type SyncShared,
+  type VaultRow,
 } from "./providerLoginSyncShared";
 
 /** Local states of a sign-in made here and kept in the account (or kept here while the account refuses it). */
@@ -103,12 +110,12 @@ const OWN_COMPUTER_POLICY: ApplyPolicy = {
   takes: (provider) => !NEVER_DOWN.has(provider),
   savedKeysAndEnv: false,
   ownCopy: false,
-  renewal: false,
+  renewal: true,
   copilot: false,
 };
 
 export function createApplyPass(s: SyncShared) {
-  const { deps, now, env, ctx, localStates, applyStates, ownerOff } = s;
+  const { deps, now, env, ctx, localStates, applyStates, ownerOff, jobs } = s;
   const { cloudSetting, setLocal, metaFor } = s;
   const policy = deps.cloudComputer ? CLOUD_COMPUTER_POLICY : OWN_COMPUTER_POLICY;
   /** `<place> <key>` pairs whose collision with a local sign-in was logged, so each is logged once. */
@@ -132,17 +139,27 @@ export function createApplyPass(s: SyncShared) {
    * removed what the sync down wrote (`declined`), signed out of this
    * computer's own sign-in there (capture's `signedOut` mark), or is signing
    * out of it now (capture saw it gone and waits out the second pass,
-   * `absentSince`). A sign-in made here again lifts all three.
+   * `absentSince`). A sign-in made here again lifts all three, and so does a
+   * new account that a later sign-in elsewhere made for this computer too
+   * (`isNewSince`). Returns when the sign-out was, or null.
    */
-  function downDeclined(state: AppliedStateFile, accountUserId: string, origin12: string, place: string): boolean {
-    if (state.declined?.[place] != null) return true;
-    const capture = s.loadState(accountUserId);
-    const leaving = Object.entries(capture.pushed).filter(([, pushed]) => pushed.absentSince != null).map(([key]) => key);
-    for (const key of [...Object.keys(capture.signedOut ?? {}), ...leaving]) {
+  function downDeclinedAt(state: AppliedStateFile, capture: ProviderLoginStateFile, origin12: string, place: string): number | null {
+    let at = state.declined?.[place] ?? null;
+    const own = [
+      ...Object.entries(capture.signedOut ?? {}),
+      ...Object.entries(capture.pushed).filter(([, pushed]) => pushed.absentSince != null).map(([key]) => [key, Number.POSITIVE_INFINITY] as const),
+    ];
+    for (const [key, when] of own) {
       const parsedKey = parseProviderLoginKey(key);
-      if (parsedKey && parsedKey.origin12 === origin12 && cloudChoiceKey(parsedKey.provider, parsedKey.slot) === place) return true;
+      if (parsedKey && isOriginOf(parsedKey.origin12, origin12) && cloudChoiceKey(parsedKey.provider, parsedKey.slot) === place) at = Math.max(at ?? 0, when);
     }
-    return false;
+    return at;
+  }
+
+  /** This sign-in was made after `at`, for computers a person could choose. A renewal is neither. */
+  function isNewSince(vault: ProviderLoginVault, row: VaultRow | undefined, at: number): boolean {
+    const meta = row && isForChosenComputers(row) && row.whereAt && Date.parse(row.whereAt) > at ? metaFor(vault, row) : null;
+    return Boolean(meta && meta.capturedAt > at);
   }
 
   /** This computer has its own sign-in at the place now (captured, kept here, or taken out of the account): the person signed in here. */
@@ -256,6 +273,7 @@ export function createApplyPass(s: SyncShared) {
   /** The words for a pick in "Switched to <label>." (step 3d): the account's email, else the computer the sign-in came from. */
   function pickLabel(vault: ProviderLoginVault, key: string): string {
     if (key === "key") return "your saved key";
+    if (key === GITHUB_LOGIN_KEY_ID) return "your GitHub login";
     const row = vault.list(ACCOUNT_SCOPE_ALL).find((entry) => entry.kind === PROVIDER_LOGIN_VAULT_KIND && entry.key === key);
     const meta = row && !row.deleted ? metaFor(vault, row) : null;
     const email = meta?.account?.email?.trim();
@@ -284,13 +302,50 @@ export function createApplyPass(s: SyncShared) {
   }
 
   /**
+   * The same pick rule on a person's own computer: it stays on the account it
+   * has, or goes to the one the person just turned on here. A sign-in that is
+   * only off for DAEX Cloud (its where says so) still counts here.
+   */
+  function settingHere(
+    vault: ProviderLoginVault, rows: VaultRow[], setting: CloudSetting, origin12: string, state: AppliedStateFile, capture: ProviderLoginStateFile,
+  ): CloudSetting {
+    const byKey = new Map(rows.filter((row) => row.kind === PROVIDER_LOGIN_VAULT_KIND && !row.deleted && !row.withheld).map((row) => [row.key, row]));
+    const here = { ...Object.fromEntries(Object.entries(state.applied).map(([place, entry]) => [place, entry.source])), ...(state.chosen ?? {}) };
+    const kept = Object.fromEntries(Object.entries(here).filter(([, key]) => byKey.has(key)));
+    const keptKeys = new Set(Object.values(kept));
+    // Where the person signed out, only a newer sign-in may take the place.
+    const older = [...byKey.values()].filter((row) => {
+      const parsedKey = parseProviderLoginKey(row.key);
+      const at = parsedKey ? downDeclinedAt(state, capture, origin12, cloudChoiceKey(parsedKey.provider, parsedKey.slot)) : null;
+      return at != null && !keptKeys.has(row.key) && !isNewSince(vault, row, at);
+    }).map((row) => row.key);
+    return {
+      ...setting,
+      inUse: { ...setting.inUse, ...kept },
+      off: [...older, ...setting.off.filter((key) => {
+        const where = byKey.get(key)?.where;
+        return !keptKeys.has(key) && !(where && !whereAllowsMachine(where, null, true));
+      })],
+    };
+  }
+
+  /**
    * What ADE Cloud uses for each place now (P5 §4.2), from the vault and the
    * setting. Coming down to an own computer: only another computer's
    * sign-in, of a provider that comes down; never a saved key.
    */
-  function desiredPlaces(vault: ProviderLoginVault, setting: CloudSetting, origin12: string, deviceId: string): Map<string, Want> {
-    const picks = cloudPlacePicks(vault.list(ACCOUNT_SCOPE_ALL), setting, {
-      usable: (row) => row.readable,
+  function desiredPlaces(
+    vault: ProviderLoginVault,
+    setting: CloudSetting,
+    origin12: string,
+    deviceId: string,
+    state: AppliedStateFile,
+    capture: ProviderLoginStateFile,
+  ): Map<string, Want> {
+    const rows = vault.list(ACCOUNT_SCOPE_ALL);
+    const turnedOff = capture.offHere ?? {};
+    const picks = cloudPlacePicks(rows, policy.down ? settingHere(vault, rows, setting, origin12, state, capture) : setting, {
+      usable: (row) => row.readable && !row.withheld,
       meta: (row) => metaFor(vault, row),
       savedKeyToken: (id) => savedKeyToken(id, vault),
     });
@@ -307,7 +362,10 @@ export function createApplyPass(s: SyncShared) {
       const pick = picked.signIn;
       const parsedKey = parseProviderLoginKey(pick.row.key)!;
       // This computer's own copy is its own sign-in, or one the person signed out of here: never written back down.
-      if (!policy.ownCopy && parsedKey.origin12 === origin12) continue;
+      // After it was turned off here, its copy comes from the account like any other.
+      const back = Boolean(turnedOff[pick.row.key]) || state.applied[place]?.source === pick.row.key || state.chosen?.[place] === pick.row.key;
+      const mine = isOriginOf(parsedKey.origin12, origin12);
+      if (!policy.ownCopy && mine && !back) continue;
       wants.set(place, {
         kind: "signin",
         place,
@@ -316,9 +374,9 @@ export function createApplyPass(s: SyncShared) {
         key: pick.row.key,
         contentHash: pick.meta.contentHash,
         class: pick.meta.class,
-        own: parsedKey.origin12 === origin12,
-        // Only a cloud computer takes a renewal over; an own computer gets the access-only copy.
-        owned: policy.renewal && pick.meta.class === "renewing" && parsedKey.origin12 !== origin12 && pick.row.refreshOwner === deviceId,
+        own: mine && !back,
+        // Access-only, unless this computer took the renewal over.
+        owned: policy.renewal && pick.meta.class === "renewing" && (!mine || back) && pick.row.refreshOwner === deviceId,
         expiresAt: pick.meta.expiresAt,
       });
     }
@@ -329,6 +387,10 @@ export function createApplyPass(s: SyncShared) {
       if (wants.has(spec.provider)) continue;
       const token = savedKeyToken(spec.id, vault);
       if (token) wants.set(spec.provider, keyWant(spec.provider, spec.provider, spec.id, token));
+    }
+    if (setting.enabled && !wants.has("copilot")) {
+      const token = accountGithubLogin(vault);
+      if (token) wants.set("copilot", keyWant("copilot", "copilot", GITHUB_LOGIN_KEY_ID, token));
     }
     return wants;
   }
@@ -352,8 +414,8 @@ export function createApplyPass(s: SyncShared) {
    * refresh token. A copy with no recorded expiry (Droid's sealed file, a key)
    * is never dead here: the provider's status read decides.
    */
-  function deadHere(want: Extract<Want, { kind: "signin" }>): boolean {
-    const renews = want.class === "renewing" && (want.owned || (deps.cloudComputer && TAKEOVER_HOW[want.provider] != null));
+  function deadHere(want: Extract<Want, { kind: "signin" }>, chosen: boolean): boolean {
+    const renews = want.class === "renewing" && (want.owned || ((deps.cloudComputer || chosen) && jobs.takeoverHow(want.provider, want.key) != null));
     return loginUsability({ hasToken: true, renews, expiresAt: want.expiresAt }, now()) !== "usable";
   }
 
@@ -397,6 +459,14 @@ export function createApplyPass(s: SyncShared) {
         }
       } catch {
         // Gone: removal has nothing to take.
+      }
+    }
+    if (entry.openCode) {
+      const current = readOpenCodeCredentialValue(entry.openCode.dbPath, entry.openCode.id);
+      const hash = current && current !== "unreadable" ? shortHash(JSON.stringify(current)) : null;
+      if (hash && hash !== entry.openCode.valueHash) {
+        entry.openCode.valueHash = hash;
+        changed = true;
       }
     }
     if (entry.pi) {
@@ -467,7 +537,7 @@ export function createApplyPass(s: SyncShared) {
 
   /**
    * Copilot's place on a cloud computer (G1): no file and no env variable.
-   * The token in use (a carried GitHub CLI login, or the saved key) goes into
+   * The token in use (the saved key, else the account's GitHub login) goes into
    * the launch helper, which gives it only to Copilot processes at start.
    * The applied entry keeps the source and hash only. True when the token in
    * use here changed (Copilot restarts when idle).
@@ -493,9 +563,10 @@ export function createApplyPass(s: SyncShared) {
       }
       return hadToken || Boolean(have);
     }
-    const pick = want.kind === "key" ? "key" : want.key;
+    const github = want.kind === "key" && want.id === GITHUB_LOGIN_KEY_ID;
+    const pick = github ? GITHUB_LOGIN_KEY_ID : want.kind === "key" ? "key" : want.key;
     const source = want.kind === "key" ? savedKeySource(want.id) : want.key;
-    applyStates.set(place, { state: want.kind === "key" ? "key" : "applied", key: pick });
+    applyStates.set(place, { state: want.kind === "key" && !github ? "key" : "applied", key: pick });
     const fresh = copilotCarriedHash() !== want.contentHash;
     if (!fresh && have?.source === source && have.contentHash === want.contentHash) return false;
     setCopilotCarriedToken({ token, hash: want.contentHash });
@@ -552,7 +623,11 @@ export function createApplyPass(s: SyncShared) {
       }
     }
     const setting = cloudSetting();
-    const wants = desiredPlaces(vault, setting, origin12, deviceId);
+    const rows = new Map(vault.list(ACCOUNT_SCOPE_ALL).filter((row) => row.kind === PROVIDER_LOGIN_VAULT_KIND).map((row) => [row.key, row]));
+    const pending = new Set(vault.pendingKeys?.(ACCOUNT_SCOPE_ALL, PROVIDER_LOGIN_VAULT_KIND) ?? []);
+    const marks = s.loadState(accountUserId);
+    const marksBefore = JSON.stringify(marks);
+    const wants = desiredPlaces(vault, setting, origin12, deviceId, state, marks);
     const changed = new Set<string>();
     // ADE Cloud's pick changed for a provider (not a renewal, not the first pick here): its open chats say so (step 3d).
     const switches = new Map<string, NonNullable<ProviderLoginRestartOptions["switched"]>>();
@@ -567,7 +642,38 @@ export function createApplyPass(s: SyncShared) {
       const provider = (place.startsWith("pi:") ? "pi" : place) as ProviderLoginProvider;
       if (providers && !providers.has(provider)) continue;
       let want = wants.get(place) ?? null;
-      const have = state.applied[place] ?? null;
+      let have: AppliedEntry | null = state.applied[place] ?? null;
+      const source = have ? rows.get(have.source) : undefined;
+      if (have && isOffHere(source)) {
+        // Turned off on this computer: the copy leaves, after the account has the newest of it.
+        if (have.owned && pending.has(have.source)) continue;
+        // A sign-out everywhere leaves nothing in the account to know this login by, so it is read here first.
+        const { loginHashes } = have;
+        const leaving = readBackLogins(provider, have.pi?.slot ?? null, ctx).find((login) => loginHashes.includes(loginContentHash(login)));
+        try {
+          await removeApplied(have);
+        } catch (error) {
+          applyStates.set(place, { state: "failed", key: have.source });
+          deps.logger.warn("provider_login.remove_failed", { provider, place, code: (error as NodeJS.ErrnoException)?.code ?? null });
+          continue;
+        }
+        if (have.owned) jobs.release(vault, have.source);
+        const meta = metaFor(vault, source);
+        if (!source.deleted && meta) jobs.noteOffHere(marks, have.source, { provider, slot: meta.slot, account: meta.account, familyHash: meta.familyHash, contentHash: meta.contentHash });
+        else if (leaving) {
+          jobs.noteOffHere(marks, have.source, {
+            provider, slot: leaving.slot, account: leaving.account, familyHash: shortHash(leaving.familySecret), contentHash: loginContentHash(leaving),
+          });
+        }
+        delete state.applied[place];
+        // It stays out: no other account takes its place by itself.
+        if (policy.down) state.declined = { ...(state.declined ?? {}), [place]: now() };
+        localStates.get(provider)?.delete(`applied:${place}`);
+        changed.add(provider);
+        deps.logger.info("provider_login.removed", { provider, place, reason: source.deleted ? "signed_out_everywhere" : "turned_off_here" });
+        have = null;
+      }
+      const chosenHere = policy.down && want?.kind === "signin" && state.chosen?.[place] != null;
       if (policy.down && captureRan) {
         // A sign-in made here lifts a sign-out the sync down kept to.
         if (state.declined?.[place] != null && signedInHere(provider, place)) delete state.declined[place];
@@ -576,7 +682,8 @@ export function createApplyPass(s: SyncShared) {
           state.declined = { ...(state.declined ?? {}), [place]: now() };
           deps.logger.info("provider_login.down_declined", { provider, place, reason: "signed_out_here" });
         }
-        if (want && downDeclined(state, accountUserId, origin12, place)) want = null;
+        const outAt = chosenHere ? null : downDeclinedAt(state, marks, origin12, place);
+        if (want?.kind === "signin" && outAt != null && !isNewSince(vault, rows.get(want.key), outAt)) want = null;
       }
       const pickedBefore = applyStates.get(place)?.key ?? (have ? (isSavedKeySource(have.source) ? "key" : have.source) : null);
       if (provider === "copilot") {
@@ -609,18 +716,18 @@ export function createApplyPass(s: SyncShared) {
         deps.logger.info("provider_login.removed", { provider, place, reason: want ? "key_in_use" : "not_in_use" });
         continue;
       }
-      const source = want.kind === "key" ? savedKeySource(want.id) : want.key;
+      const wantSource = want.kind === "key" ? savedKeySource(want.id) : want.key;
       const owned = want.kind === "signin" && want.owned;
       // A copy that can't work here is never written; one written before it expired stays as it is (the person's files).
-      const dead = want.kind === "signin" && deadHere(want);
+      const dead = want.kind === "signin" && deadHere(want, chosenHere);
       // The same copy, and the same owner: nothing to do. A change of owner (a takeover, or the origin's claim back) writes again.
-      if (have && have.source === source && have.contentHash === want.contentHash && Boolean(have.owned) === owned) {
+      if (have && have.source === wantSource && have.contentHash === want.contentHash && Boolean(have.owned) === owned) {
         const written = have.files.length || have.pi || have.qwen || have.openCode;
         applyStates.set(place, { state: want.kind === "key" ? "key" : written ? (dead ? "expired" : "applied") : "own", key: want.kind === "key" ? "key" : want.key });
         continue;
       }
       if (want.kind === "signin" && want.own && isOwnLoginHere(provider, want.key)) {
-        state.applied[place] = { provider, source, contentHash: want.contentHash, accessOnly: false, renewalSafe: true, files: [], loginHashes: [], appliedAt: now() };
+        state.applied[place] = { provider, source: wantSource, contentHash: want.contentHash, accessOnly: false, renewalSafe: true, files: [], loginHashes: [], appliedAt: now() };
         applyStates.set(place, { state: "own", key: want.key });
         continue;
       }
@@ -630,7 +737,7 @@ export function createApplyPass(s: SyncShared) {
       if (!mayWrite) {
         applyStates.set(place, { state: "kept_local", key: want.kind === "key" ? "key" : want.key });
         // The person's own sign-in here wins over the account's copy; said once per copy, like the PAT's collision.
-        const logKey = `${place} ${source}`;
+        const logKey = `${place} ${wantSource}`;
         if (policy.down && captureRan && !keptLocalLogged.has(logKey)) {
           keptLocalLogged.add(logKey);
           deps.logger.info("provider_login.down_kept_local", { provider, place, reason: have ? "changed_here" : "signed_in_here" });
@@ -640,7 +747,7 @@ export function createApplyPass(s: SyncShared) {
       if (dead && want.kind === "signin") {
         // Expired, and nothing here renews it: writing it only makes the provider look signed in. The status says so instead.
         applyStates.set(place, { state: "expired", key: want.key });
-        const logKey = `${place} ${source} ${want.contentHash}`;
+        const logKey = `${place} ${wantSource} ${want.contentHash}`;
         if (!expiredLogged.has(logKey)) {
           expiredLogged.add(logKey);
           deps.logger.info("provider_login.apply_skipped", { provider, place, reason: "expired" });
@@ -650,15 +757,15 @@ export function createApplyPass(s: SyncShared) {
       let result: Awaited<ReturnType<typeof applySignIn>>;
       if (want.kind === "key") {
         result = want.provider === "qwen"
-          ? applyQwenKey(source, want.token, ctx, have, now())
-          : applyCodexKey(source, want.token, ctx, have, now());
+          ? applyQwenKey(wantSource, want.token, ctx, have, now())
+          : applyCodexKey(wantSource, want.token, ctx, have, now());
       } else {
         const payload = readProviderLoginPayload(vault.get(ACCOUNT_SCOPE_ALL, PROVIDER_LOGIN_VAULT_KIND, want.key));
         result = payload && payload.provider === provider
           ? await applySignIn({
             place,
             provider,
-            source,
+            source: wantSource,
             contentHash: payload.contentHash,
             slot: payload.slot,
             class: payload.class,
@@ -687,6 +794,9 @@ export function createApplyPass(s: SyncShared) {
       }
       notInstalledLogged.delete(place);
       state.applied[place] = result.entry;
+      if (state.chosen?.[place]) delete state.chosen[place];
+      if (state.declined?.[place] != null) delete state.declined[place];
+      if (marks.offHere?.[wantSource]) delete marks.offHere[wantSource];
       ownerOff.delete(place);
       applyStates.set(place, { state: want.kind === "key" ? "key" : "applied", key: want.kind === "key" ? "key" : want.key });
       // Until the next pass reads the file back, the status says whose it is.
@@ -736,6 +846,7 @@ export function createApplyPass(s: SyncShared) {
     }
 
     if (signedOutSince()) return;
+    if (JSON.stringify(marks) !== marksBefore) s.saveState(marks);
     if (JSON.stringify(state) !== before) {
       rememberAppliedHashes(state);
       try {

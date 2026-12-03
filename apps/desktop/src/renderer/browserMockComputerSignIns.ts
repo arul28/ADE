@@ -19,7 +19,9 @@
  * with a few sample models.
  */
 import type { ProviderInstance } from "../shared/types/providerInstances";
+import type { WhereScope } from "../shared/whereScope";
 import type {
+  ProviderLoginChange,
   ProviderLoginLocalState,
   ProviderLoginProvider,
   ProviderLoginProviderStatus,
@@ -92,7 +94,8 @@ function accountSignIns(base: ProviderLoginSignIn[], viewerKey: string): Provide
     const machineKey = signIn.origin.machineKey ?? ORIGIN_KEYS[signIn.origin.label] ?? undefined;
     // The preview's own Codex account (its usage) is dev@example.com.
     const account = signIn.provider === "codex" && machineKey === THIS_KEY ? { email: "dev@example.com", id: null } : signIn.account;
-    return { ...signIn, account, origin: { ...signIn.origin, ...(machineKey ? { machineKey } : {}), thisComputer: machineKey === viewerKey } };
+    const where = WHERES.get(signIn.key);
+    return { ...signIn, ...(where ? { where } : {}), account, origin: { ...signIn.origin, ...(machineKey ? { machineKey } : {}), thisComputer: machineKey === viewerKey } };
   }).filter((signIn) => !ONE || signIn.origin.thisComputer);
 }
 
@@ -137,6 +140,11 @@ const LOCALS: Record<string, Partial<Record<ProviderLoginProvider, Local>>> = {
   },
 };
 
+/** Where each sign-in may be, once the preview's person picked; by vault key. */
+const WHERES = new Map<string, WhereScope>();
+/** Codex accounts switched on or off on a computer: its machine key, then the email. */
+const CODEX_AT = new Map<string, string | null>();
+
 function rowsFor(base: ProviderLoginProviderStatus[], machineKey: string): ProviderLoginProviderStatus[] {
   const locals = LOCALS[machineKey] ?? {};
   return base.map((row) => {
@@ -145,10 +153,10 @@ function rowsFor(base: ProviderLoginProviderStatus[], machineKey: string): Provi
     const local: Local | undefined = ONE && saved?.state === "from_account" ? { state: "not_signed_in", key: null } : saved;
     const next: ProviderLoginProviderStatus = local ? { ...row, local: { ...local } } : row;
     if (row.provider !== "copilot" || machineKey === THIS_KEY) return next;
-    // MacBook has no GitHub CLI login; Work server has one, never turned on there.
+    // MacBook has no GitHub CLI login; Work server has the same one as this computer.
     return machineKey === "mk_work_server"
-      ? { ...next, ghCli: { present: true, user: "ada-work", allowed: false, canAllow: true } }
-      : { ...next, ghCli: { present: false, user: null, allowed: false, canAllow: true } };
+      ? { ...next, ghCli: { present: true, user: "ada-gh" } }
+      : { ...next, ghCli: { present: false, user: null } };
   });
 }
 
@@ -210,16 +218,44 @@ export function applyBrowserMockComputerSignIns(ade: any): void {
     const computer = targetOf(pin);
     const status: ProviderLoginStatus = await baseStatus(args, computer ? null : pin);
     if (status.thisComputer.cloudComputer) return status;
-    if (!computer) return { ...status, signIns: accountSignIns(status.signIns, THIS_KEY), providers: rowsFor(status.providers, THIS_KEY) };
+    if (!computer) return { ...status, offHere: [], signIns: accountSignIns(status.signIns, THIS_KEY), providers: rowsFor(status.providers, THIS_KEY) };
     if (!computer.online) throw new Error(`${computer.name} is offline`);
     await wait(computer.id === "mock-work-server" ? 900 : 400);
     return {
       ...status,
+      offHere: [],
       thisComputer: { ...status.thisComputer, label: computer.name },
       signIns: accountSignIns(status.signIns, computer.machineKey),
       providers: rowsFor(status.providers, computer.machineKey),
     };
   };
+
+  // Work server has two Codex chats open, and a Grok account of its own can be replaced there.
+  ade.providerLogins.setOnComputer = async (
+    args: { provider: ProviderLoginProvider; key?: string | null; on: boolean; machineKey?: string | null; replace?: boolean; evenIfInUse?: boolean },
+    pin?: unknown,
+  ): Promise<ProviderLoginStatus> => {
+    await wait(700);
+    const at = targetOf(pin)?.machineKey ?? THIS_KEY;
+    const machineKey = args.machineKey ?? at;
+    const answer = async (change: ProviderLoginChange) => ({ ...(await ade.providerLogins.status({}, pin)), change });
+    if (!args.on && at === "mk_work_server" && args.provider === "codex" && !args.evenIfInUse) return await answer({ result: "in_use", chats: 2, message: "" });
+    if (args.on && at === "mk_work_server" && args.provider === "cursor" && !args.replace) return await answer({ result: "other_account", otherAccount: "work@company.example", message: "" });
+    if (args.on && at === "mk_macbook" && args.provider === "grok") return await answer({ result: "failed", message: "DAEX couldn't write the Grok login on this computer. Nothing changed." });
+    if (args.machineKey) {
+      const before = WHERES.get(args.key ?? "")?.machines ?? ["__as_before__"];
+      WHERES.set(args.key ?? "", args.on
+        ? { mode: "only", machines: [...before.filter((key) => key !== "__as_before__"), machineKey] }
+        : { mode: "except", machines: [...before, machineKey] });
+      return await answer({ result: "later_offline", message: "" });
+    }
+    if (args.provider === "codex") CODEX_AT.set(at, args.on ? "dev@example.com" : null);
+    (LOCALS[at] ??= {})[args.provider] = args.on ? { state: "from_account", key: args.key ?? null } : { state: "not_signed_in", key: null };
+    return await answer({ result: "done", message: "" });
+  };
+  ade.providerLogins.chooseComputers = async (_args: unknown, pin?: unknown) => await ade.providerLogins.status({}, pin);
+  ade.providerLogins.signOutEverywhere = async (_args: unknown, pin?: unknown) =>
+    ({ ...(await ade.providerLogins.status({}, pin)), change: { result: "done", ended: true, message: "Signed out everywhere." } });
 
   const instances = ade.providerInstances;
   if (instances?.list) {
@@ -228,10 +264,11 @@ export function applyBrowserMockComputerSignIns(ade: any): void {
       const computer = targetOf(pin);
       if (!computer) return baseList(args, pin);
       await wait(300);
+      const codex = CODEX_AT.get(computer.machineKey);
       const work = computer.id === "mock-work-server";
       return [
         accountOf("claude", work ? "work@company.example" : "ada@example.com", "max"),
-        accountOf("codex", work ? "work@company.example" : "dev@example.com", "pro"),
+        ...(codex === null ? [] : [accountOf("codex", codex ?? (work ? "work@company.example" : "dev@example.com"), "pro")]),
       ].filter((account) => !args?.provider || account.provider === args.provider);
     };
   }

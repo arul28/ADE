@@ -5,10 +5,11 @@
  * `AccountSignInSheet`, `CliSignInSheet`, `TerminalSignInSheet`, and the
  * Antigravity and Cursor views in `ProviderSignInSheet`.
  */
-import React, { useEffect, useMemo, useRef } from "react";
+import React, { useContext, useEffect, useMemo, useRef } from "react";
 import type { DialogAction } from "../../ui/dialog";
 import { Banner } from "../../ui/notice/Banner";
 import type { OpenProjectBinding } from "../../../../shared/types";
+import { SignInQueueContext } from "./signInQueue";
 import { formatSignInFailureReport } from "./providerDiagnosticsReport";
 import {
   OutputDisclosure,
@@ -126,6 +127,7 @@ export function SignInSheetFrame({
   closeLabel,
 }: SignInSheetFrameProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const queue = useContext(SignInQueueContext);
   const running = signInRunning(view.stage);
   const mismatch = view.stage === "mismatch" && view.expectedAccount && view.account;
   const pageUrl = view.stage === "waiting" ? view.url : null;
@@ -146,13 +148,15 @@ export function SignInSheetFrame({
     });
   }, [machine.isThisMachine, providerId, providerLabel, view]);
 
+  const skip: DialogAction[] = queue && queue.at < queue.total ? [{ label: "Skip this computer", onClick: queue.skip, variant: "secondary" }] : [];
   const actions: DialogAction[] = view.stage === "form" && continueAction
     ? [{ label: continueAction.label, onClick: continueAction.onClick, disabled: continueAction.disabled, variant: "solid" }]
     : running
-      ? [{ label: "Cancel", onClick: onClose, variant: "secondary" }]
+      ? [{ label: "Cancel", onClick: onClose, variant: "secondary" }, ...skip]
       : view.stage === "failed"
         ? [
             { label: "Close", onClick: onClose, variant: "secondary" },
+            ...skip,
             ...(onTryAgain ? [{ label: "Try again", onClick: onTryAgain, variant: "solid" as const }] : []),
           ]
         : [];
@@ -161,7 +165,7 @@ export function SignInSheetFrame({
     <SignInSheetDialog
       providerId={providerId}
       title={title}
-      place={signInPlace(machine.isThisMachine, machine.machineName)}
+      place={`${signInPlace(machine.isThisMachine, machine.machineName)}${queue ? `, ${queue.at} of ${queue.total}` : ""}`}
       turn={view.stage === "done"}
       running={running}
       closeLabel={closeLabel ?? `Close ${providerLabel} sign-in`}

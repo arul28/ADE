@@ -33,6 +33,11 @@
  * replaces (`ifRevision`). The Worker refuses it as `stale`, with the stored
  * row, when the row changed since then. That is what keeps a machine that
  * decided on an old copy from writing over a newer one, a removal included.
+ *
+ * A row can name the computers it is for (`where_scope`, the shared
+ * `WhereScope`). Its value goes only to those: every answer that holds a value
+ * is made by `rowToVaultItem`, which checks the calling computer. An ordinary
+ * write keeps the row's where, so an app that does not know it never widens it.
  */
 import {
   accountPageResult,
@@ -51,6 +56,7 @@ import {
   type AccountItemVerdict,
   type AttentionRelayEnv,
 } from "./attentionShared";
+import { WHERE_AS_BEFORE_KEY, whereAllowsMachine, type WhereScope } from "../../account-directory/src/whereScope";
 
 /**
  * The key this Worker seals vault values with. Required: a vault that silently
@@ -203,6 +209,13 @@ export type AccountVaultRow = {
   writerDeviceId: string | null;
   refreshOwner: string | null;
   deleted?: boolean;
+  /** The row is not for the calling computer: it exists, and its value stays here. */
+  withheld?: true;
+  /** Whose sign-in a withheld row is, so the person can turn it on there. Never any part of the login. */
+  account?: { email: string | null; id: string | null };
+  /** The computers the row is for, and when that last changed. Absent: every computer. */
+  where?: WhereScope;
+  whereAt?: string;
 };
 
 type ParsedVaultWrite = {
@@ -215,7 +228,43 @@ type ParsedVaultWrite = {
   writtenAt: unknown;
   /** The revision this write replaces, `VAULT_REVISION_ABSENT`, or null for a write that names none. */
   ifRevision: string | null;
+  /** The computers a new sign-in is for; null for every computer, undefined to keep the row's. */
+  where: WhereScope | null | undefined;
 };
+
+/** More computers than a person has; keeps one row small. */
+const MAX_WHERE_MACHINES = 100;
+const MAX_MACHINE_KEY_LENGTH = 128;
+
+function parseWhere(value: unknown): WhereScope | null {
+  if (!isRecord(value) || !Array.isArray(value.machines) || value.machines.length > MAX_WHERE_MACHINES) return null;
+  if (value.mode !== "everywhere" && value.mode !== "only" && value.mode !== "except") return null;
+  const machines = value.machines.map((entry) => requiredString(entry, MAX_MACHINE_KEY_LENGTH));
+  if (machines.some((entry) => !entry)) return null;
+  return { mode: value.mode, machines: [...new Set(machines as string[])] };
+}
+
+/** The stored where, or null for none. One this Worker cannot read is for no computer, never for all. */
+function storedWhere(raw: string | null | undefined): WhereScope | null {
+  if (!raw) return null;
+  try {
+    return parseWhere(JSON.parse(raw)) ?? { mode: "only", machines: [] };
+  } catch {
+    return { mode: "only", machines: [] };
+  }
+}
+
+/** The computer that asks: its machine key, as every account route reads it, and whether it is a DAEX Cloud one. */
+type VaultCaller = { machineKey: string | null; cloud: boolean; knowsWhere: boolean };
+
+function vaultCaller(request: Request): VaultCaller {
+  const key = request.headers.get("x-ade-machine-key")?.trim() ?? "";
+  return {
+    machineKey: key && key.length <= MAX_MACHINE_KEY_LENGTH ? key : null,
+    cloud: request.headers.get("x-ade-machine-kind") === "cloud",
+    knowsWhere: request.headers.get("x-ade-vault-where") === "1",
+  };
+}
 
 /**
  * `ifRevision` for "the client read no row at all". A tombstone is a row: it
@@ -285,9 +334,14 @@ function checkWriteItem(value: unknown): ItemVerdict {
   const refreshOwner = requiredString(value.refreshOwner, 128);
   const ifRevision = parseIfRevision(value.ifRevision);
   if (ifRevision === undefined) return { ok: false, reason: "invalid revision" };
+  let where: WhereScope | null | undefined;
+  if (value.where !== undefined) {
+    where = value.where === null ? null : parseWhere(value.where);
+    if (value.where !== null && !where) return { ok: false, reason: "invalid where" };
+  }
   return {
     ok: true,
-    write: { scope, kind, key, value: plaintext, refreshOwner, writtenAt: value.writtenAt, ifRevision },
+    write: { scope, kind, key, value: plaintext, refreshOwner, writtenAt: value.writtenAt, ifRevision, where },
   };
 }
 
@@ -300,33 +354,47 @@ type VaultRowRecord = {
   writer_device_id: string | null;
   refresh_owner: string | null;
   deleted: number;
+  where_scope: string | null;
+  where_at: string | null;
 };
 
 const VAULT_ROW_COLUMNS =
-  "scope_key, item_kind, item_key, ciphertext, updated_at, writer_device_id, refresh_owner, deleted";
+  "scope_key, item_kind, item_key, ciphertext, updated_at, writer_device_id, refresh_owner, deleted, where_scope, where_at";
 
-async function rowToVaultItem(key: CryptoKey, row: VaultRowRecord): Promise<AccountVaultRow> {
-  if (row.deleted) {
-    return {
-      scope: row.scope_key,
-      kind: row.item_kind,
-      key: row.item_key,
-      value: null,
-      updatedAt: row.updated_at,
-      writerDeviceId: row.writer_device_id,
-      refreshOwner: row.refresh_owner,
-      deleted: true,
-    };
+/** The account a stored sign-in names, and nothing else of it. */
+function accountNamed(value: string | null): AccountVaultRow["account"] {
+  try {
+    const account = (JSON.parse(value ?? "null") as { account?: unknown } | null)?.account;
+    if (!isRecord(account)) return undefined;
+    return { email: requiredString(account.email, 320), id: requiredString(account.id, 320) };
+  } catch {
+    return undefined;
   }
-  return {
+}
+
+/**
+ * One row as `caller` may see it: the only place a value is opened for an
+ * answer. A row that is not for the caller has no value. An app that does not
+ * know the where hears a removal, so it never reads the empty value as damaged.
+ */
+async function rowToVaultItem(key: CryptoKey, row: VaultRowRecord, caller: VaultCaller): Promise<AccountVaultRow> {
+  const where = storedWhere(row.where_scope);
+  const withheld = !row.deleted && where !== null && !whereAllowsMachine(where, caller.machineKey, caller.cloud);
+  const item = {
     scope: row.scope_key,
     kind: row.item_kind,
     key: row.item_key,
-    value: await openValue(key, row.ciphertext),
     updatedAt: row.updated_at,
     writerDeviceId: row.writer_device_id,
     refreshOwner: row.refresh_owner,
+    ...(caller.knowsWhere && where ? { where, whereAt: row.where_at ?? row.updated_at } : {}),
   };
+  if (row.deleted || (withheld && !caller.knowsWhere)) return { ...item, value: null, deleted: true };
+  if (withheld) {
+    const account = accountNamed(await openValue(key, row.ciphertext));
+    return { ...item, value: null, withheld: true, ...(account ? { account } : {}) };
+  }
+  return { ...item, value: await openValue(key, row.ciphertext) };
 }
 
 async function readVaultRow(
@@ -345,6 +413,7 @@ async function handleRead(
   env: VaultEnv,
   userId: string,
   url: URL,
+  caller: VaultCaller,
 ): Promise<Response> {
   const key = await vaultKey(env);
   if (!key) return vaultUnavailable();
@@ -376,7 +445,7 @@ async function handleRead(
     cursor,
   });
   const items: AccountVaultRow[] = [];
-  for (const row of paged.page) items.push(await rowToVaultItem(key, row));
+  for (const row of paged.page) items.push(await rowToVaultItem(key, row, caller));
   return json({
     ok: true,
     items,
@@ -391,7 +460,7 @@ async function handleRead(
  * of the scope to find them. `item: null` when there is no row, so a 404 here
  * always means a relay without this route.
  */
-async function handleItemRead(env: VaultEnv, userId: string, url: URL): Promise<Response> {
+async function handleItemRead(env: VaultEnv, userId: string, url: URL, caller: VaultCaller): Promise<Response> {
   const scope = parseAccountScopeKey(url.searchParams.get("scope"));
   const kind = requiredString(url.searchParams.get("kind"), 32);
   const itemKey = parseItemKey(url.searchParams.get("key"));
@@ -401,7 +470,7 @@ async function handleItemRead(env: VaultEnv, userId: string, url: URL): Promise<
   const key = await vaultKey(env);
   if (!key) return vaultUnavailable();
   const row = await readVaultRow(env, userId, { scope, kind, key: itemKey });
-  return json({ ok: true, item: row ? await rowToVaultItem(key, row) : null });
+  return json({ ok: true, item: row ? await rowToVaultItem(key, row, caller) : null });
 }
 
 /**
@@ -460,19 +529,30 @@ function vaultWriteStatement(
   itemResults: boolean,
   clock: ReturnType<typeof writeClock>,
 ): D1PreparedStatement {
+  // A write that names a where sets it. Every other write keeps the row's, but
+  // a sign-in that comes back after a removal starts without one.
+  const where = write.where ? JSON.stringify(write.where) : null;
+  const whereAt = where ? updatedAt : null;
+  const setWhere = write.where === undefined
+    ? `,
+        where_scope = case when account_vault_items.deleted = 1 then null else account_vault_items.where_scope end,
+        where_at = case when account_vault_items.deleted = 1 then null else account_vault_items.where_at end`
+    : ", where_scope = ?, where_at = ?";
+  const setWhereBindings = write.where === undefined ? [] : [where, whereAt];
   if (write.ifRevision === VAULT_REVISION_ABSENT) {
     return env.DB.prepare(`
       insert into account_vault_items(
-        user_id, scope_key, item_kind, item_key, ciphertext, updated_at, writer_device_id, refresh_owner, deleted
+        user_id, scope_key, item_kind, item_key, ciphertext, updated_at, writer_device_id, refresh_owner, deleted,
+        where_scope, where_at
       )
-      values (?, ?, ?, ?, ?, ?, ?, ?, 0)
+      values (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
       on conflict(user_id, scope_key, item_kind, item_key) do nothing
-    `).bind(userId, write.scope, write.kind, write.key, sealedValue, updatedAt, writerDeviceId, write.refreshOwner);
+    `).bind(userId, write.scope, write.kind, write.key, sealedValue, updatedAt, writerDeviceId, write.refreshOwner, where, whereAt);
   }
   if (write.ifRevision !== null) {
     return env.DB.prepare(`
       update account_vault_items
-      set ciphertext = ?, updated_at = ${NEXT_UPDATED_AT}, writer_device_id = ?, refresh_owner = ?, deleted = 0
+      set ciphertext = ?, updated_at = ${NEXT_UPDATED_AT}, writer_device_id = ?, refresh_owner = ?, deleted = 0${setWhere}
       where user_id = ? and scope_key = ? and item_kind = ? and item_key = ?
         and (updated_at = ? or writer_device_id = ?)
     `).bind(
@@ -481,6 +561,7 @@ function vaultWriteStatement(
       updatedAt,
       writerDeviceId,
       write.refreshOwner,
+      ...setWhereBindings,
       userId,
       write.scope,
       write.kind,
@@ -491,15 +572,16 @@ function vaultWriteStatement(
   }
   return env.DB.prepare(`
     insert into account_vault_items(
-      user_id, scope_key, item_kind, item_key, ciphertext, updated_at, writer_device_id, refresh_owner, deleted
+      user_id, scope_key, item_kind, item_key, ciphertext, updated_at, writer_device_id, refresh_owner, deleted,
+      where_scope, where_at
     )
-    values (?, ?, ?, ?, ?, ?, ?, ?, 0)
+    values (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
     on conflict(user_id, scope_key, item_kind, item_key) do update set
       ciphertext = excluded.ciphertext,
       updated_at = ${NEXT_UPDATED_AT},
       writer_device_id = excluded.writer_device_id,
       refresh_owner = excluded.refresh_owner,
-      deleted = 0
+      deleted = 0${setWhere}
     where account_vault_items.updated_at <= ? or account_vault_items.writer_device_id = ?
   `).bind(
     userId,
@@ -510,8 +592,11 @@ function vaultWriteStatement(
     updatedAt,
     writerDeviceId,
     write.refreshOwner,
+    where,
+    whereAt,
     updatedAt,
     updatedAt,
+    ...setWhereBindings,
     itemResults ? staleWriteThreshold(clock, write.writtenAt) : staleWriteThreshold(clock, null),
     writerDeviceId,
   );
@@ -521,6 +606,7 @@ async function handleWrite(
   request: Request,
   env: VaultEnv,
   userId: string,
+  caller: VaultCaller,
 ): Promise<Response> {
   const key = await vaultKey(env);
   if (!key) return vaultUnavailable();
@@ -593,7 +679,7 @@ async function handleWrite(
 
   const { results, written } = await accountWriteResults(verdicts, outcomes, async (write): Promise<AccountVaultRow | null> => {
     const row = await readVaultRow(env, userId, write);
-    return row ? await rowToVaultItem(key, row) : null;
+    return row ? await rowToVaultItem(key, row, caller) : null;
   });
   return json({ ok: true, written, updatedAt: written > 0 ? updatedAt : null, results });
 }
@@ -621,6 +707,7 @@ async function handleDelete(
   scopeRaw: string | null,
   kindRaw: string | null,
   keyRaw: string | null,
+  caller: VaultCaller,
 ): Promise<Response> {
   const scope = parseAccountScopeKey(scopeRaw);
   const key = parseItemKey(keyRaw);
@@ -638,7 +725,8 @@ async function handleDelete(
   if (ifRevision !== VAULT_REVISION_ABSENT) {
     const result = await env.DB.prepare(`
       update account_vault_items
-      set deleted = 1, ciphertext = '', updated_at = ${NEXT_UPDATED_AT}, writer_device_id = ?, refresh_owner = null
+      set deleted = 1, ciphertext = '', updated_at = ${NEXT_UPDATED_AT}, writer_device_id = ?, refresh_owner = null,
+        where_scope = null, where_at = null
       where user_id = ? and scope_key = ? and item_kind = ? and item_key = ? and deleted = 0
         and (updated_at ${ifRevision === null ? "<=" : "="} ? or writer_device_id = ?)
     `).bind(
@@ -662,12 +750,90 @@ async function handleDelete(
       const sealKey = await vaultKey(env);
       if (!sealKey) return vaultUnavailable();
       return json(
-        { ok: false, error: "a newer value exists", code: "stale", current: await rowToVaultItem(sealKey, row) },
+        { ok: false, error: "a newer value exists", code: "stale", current: await rowToVaultItem(sealKey, row, caller) },
         { status: 409 },
       );
     }
   }
   return json({ ok: true, deleted });
+}
+
+/** At most this many rows in one `PUT vault/where`: one account's copies on the person's computers. */
+const MAX_WHERE_ITEMS = 50;
+/** Another writer can win the row between the read and the write this many times; then the caller tries again. */
+const WHERE_WRITE_TRIES = 5;
+
+type WhereChange =
+  /** One computer (a machine key, or DAEX Cloud's) on or off. */
+  | { machine: string; on: boolean }
+  /** Signed out everywhere: no computer keeps a copy, and the value is gone. */
+  | { end: true };
+
+/** `current` with one computer on or off; null (no choice yet, and none needed) stays null. */
+function nextWhere(current: WhereScope | null, change: { machine: string; on: boolean }): WhereScope | null {
+  if (!current && change.on) return null;
+  const scope: WhereScope = current ?? { mode: "except", machines: [WHERE_AS_BEFORE_KEY] };
+  const others = scope.machines.filter((machine) => machine !== change.machine);
+  if (scope.mode === "only") return { mode: "only", machines: change.on ? [...others, change.machine] : others };
+  if (change.on) return others.length && scope.mode === "except" ? { mode: "except", machines: others } : { mode: "everywhere", machines: [] };
+  return { mode: "except", machines: [...(scope.mode === "except" ? others : []), change.machine] };
+}
+
+/**
+ * `PUT vault/where` `{ items: [{scope, kind, key}], machine, on }` or
+ * `{ items, end: true }`: which computers these rows are for. One statement
+ * per row, only while the row is still the one read, so two computers that
+ * change it at once both land. The last writer stays the row's writer: a
+ * change of where is never "a newer value" that beats its owner's renewal.
+ */
+async function handleWhereWrite(request: Request, env: VaultEnv, userId: string): Promise<Response> {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ ok: false, error: "invalid json" }, { status: 400 });
+  }
+  if (!isRecord(body) || !Array.isArray(body.items) || !body.items.length || body.items.length > MAX_WHERE_ITEMS) {
+    return json({ ok: false, error: "items array required" }, { status: 400 });
+  }
+  const machine = requiredString(body.machine, MAX_MACHINE_KEY_LENGTH);
+  const change: WhereChange | null = body.end === true
+    ? { end: true }
+    : machine && typeof body.on === "boolean" ? { machine, on: body.on } : null;
+  if (!change) return json({ ok: false, error: "invalid where" }, { status: 400 });
+  const refs: Array<{ scope: string; kind: string; key: string }> = [];
+  for (const value of body.items) {
+    const scope = isRecord(value) ? parseAccountScopeKey(value.scope) : null;
+    const kind = isRecord(value) ? requiredString(value.kind, 32) : null;
+    const key = isRecord(value) ? parseItemKey(value.key) : null;
+    // Only a sign-in has a place to be: no other kind has a reader that takes its copy away.
+    if (!scope || kind !== "provider_login" || !key) return json({ ok: false, error: "invalid item" }, { status: 400 });
+    refs.push({ scope, kind, key });
+  }
+  let changed = 0;
+  for (const ref of refs) {
+    for (let attempt = 0; ; attempt += 1) {
+      const row = await readVaultRow(env, userId, ref);
+      if (!row || row.deleted) break;
+      const current = storedWhere(row.where_scope);
+      const next: WhereScope | null = "end" in change ? { mode: "only", machines: [] } : nextWhere(current, change);
+      if (!next) break;
+      if (next.machines.length > MAX_WHERE_MACHINES) return json({ ok: false, error: "invalid where" }, { status: 400 });
+      if (!("end" in change) && JSON.stringify(next) === JSON.stringify(current)) break;
+      const at = new Date().toISOString();
+      const result = await env.DB.prepare(`
+        update account_vault_items
+        set where_scope = ?, where_at = ?, updated_at = ${NEXT_UPDATED_AT}${"end" in change ? ", deleted = 1, ciphertext = '', refresh_owner = null" : ""}
+        where user_id = ? and scope_key = ? and item_kind = ? and item_key = ? and deleted = 0 and updated_at = ?
+      `).bind(JSON.stringify(next), at, at, at, userId, ref.scope, ref.kind, ref.key, row.updated_at).run();
+      if ((result.meta?.changes ?? 0) > 0) {
+        changed += 1;
+        break;
+      }
+      if (attempt + 1 >= WHERE_WRITE_TRIES) return json({ ok: false, error: "the sign-in changed at the same time", code: "stale" }, { status: 409 });
+    }
+  }
+  return json({ ok: true, changed });
 }
 
 /**
@@ -676,6 +842,7 @@ async function handleDelete(
  *
  *   GET    vault?scope&since            items, opened, paged by revision
  *   PUT    vault                        { items: [...] } writes
+ *   PUT    vault/where                  which computers rows are for (never a browser)
  *   DELETE vault/<scope>/<kind>/<key>   one removal
  *   GET    vault/item?scope&kind&key    one item, opened (never a browser)
  *   GET    vault/keys?scope[&kind]      live keys only, no value (never a browser)
@@ -692,12 +859,17 @@ export async function handleAccountVaultRoute(
   route: string[],
 ): Promise<Response | null> {
   if (route[0] !== "vault") return null;
+  const caller = vaultCaller(request);
 
   if (route.length === 1 && request.method === "GET") {
-    return await handleRead(env, userId, url);
+    return await handleRead(env, userId, url, caller);
   }
   if (route.length === 1 && request.method === "PUT") {
-    return await handleWrite(request, env, userId);
+    return await handleWrite(request, env, userId, caller);
+  }
+  if (route.length === 2 && route[1] === "where" && request.method === "PUT") {
+    if (request.headers.has("origin")) return json({ ok: false, error: "origin not allowed" }, { status: 403 });
+    return await handleWhereWrite(request, env, userId);
   }
   if (route.length === 2 && (route[1] === "item" || route[1] === "keys") && request.method === "GET") {
     // For the account directory's binding: a browser never reaches these
@@ -705,7 +877,7 @@ export async function handleAccountVaultRoute(
     // again so a change to that list cannot open them by accident.
     if (request.headers.has("origin")) return json({ ok: false, error: "origin not allowed" }, { status: 403 });
     return route[1] === "item"
-      ? await handleItemRead(env, userId, url)
+      ? await handleItemRead(env, userId, url, caller)
       : await handleKeysRead(env, userId, url);
   }
   // `/vault/<scope>/<kind>/<key>`. A key with `/` in it arrives encoded
@@ -720,6 +892,7 @@ export async function handleAccountVaultRoute(
       decodePathSegment(route[1]),
       decodePathSegment(route[2]),
       keySegments.some((segment) => segment === null) ? null : keySegments.join("/"),
+      caller,
     );
   }
   return null;

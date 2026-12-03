@@ -16,16 +16,21 @@ import {
   ACCOUNT_VAULT_PULL_SCHEMA,
   NEWER_VAULT_KINDS,
   isAccountVaultItemKind,
+  readVaultItemAccount,
+  readWhereScope,
   type AccountStaleDelete,
   type AccountVaultItem,
   type AccountVaultItemKind,
+  type AccountVaultWhereChange,
   type AccountVaultWrite,
+  type VaultItemAccount,
   type AccountWriteResult,
 } from "../push/accountRelayRows";
 import {
   ACCOUNT_VAULT_NO_REVISION,
   type AccountVaultWriteOptions,
 } from "../../../../desktop/src/shared/types/accountVault";
+import type { WhereScope } from "../../../../desktop/src/shared/whereScope";
 
 /**
  * The machine's copy of the vault.
@@ -69,6 +74,16 @@ type CachedItem = {
   refreshOwner: string | null;
   /** True on a tombstone: the key was deleted on some machine. */
   deleted?: boolean;
+  /**
+   * Not for this computer: the relay sends no value. A value this machine held
+   * before stays until `forgetWithheld`, so the sign-in sync can tell whose
+   * files to remove and whether the newest login is in the account.
+   */
+  withheld?: true;
+  /** Whose sign-in a withheld item is. */
+  account?: VaultItemAccount;
+  where?: WhereScope;
+  whereAt?: string;
 };
 
 type PendingWrite = {
@@ -91,6 +106,8 @@ type PendingWrite = {
   baseRevision?: string;
   /** The caller named a revision: the relay writes this only while the row still has `baseRevision`. */
   checkRevision?: true;
+  /** The computers a new sign-in is for; absent keeps the row's. */
+  where?: WhereScope | null;
 };
 
 /**
@@ -103,6 +120,8 @@ export type AccountVaultWriteAnswer = "queued" | "stale" | "refused";
 type AccountVaultStoreWriteOptions = AccountVaultWriteOptions & {
   /** Relay metadata stays local to the brain store and is never a wire arg. */
   refreshOwner?: string | null;
+  /** The computers a new sign-in is for; absent keeps the row's, null is every computer. */
+  where?: WhereScope | null;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -127,12 +146,16 @@ function decodeCachedItem(value: unknown): CachedItem | null {
   const refreshOwner = readNullableString(value.refreshOwner);
   if (!updatedAt || itemValue === undefined || writerDeviceId === undefined || refreshOwner === undefined) return null;
   if (value.deleted !== undefined && typeof value.deleted !== "boolean") return null;
+  const where = readWhereScope(value.where);
+  const whereAt = nonEmptyString(value.whereAt);
   return {
     value: itemValue,
     updatedAt,
     writerDeviceId,
     refreshOwner,
     ...(value.deleted === true ? { deleted: true } : {}),
+    ...(value.withheld === true ? { withheld: true as const, ...readVaultItemAccount(value.account) } : {}),
+    ...(where && whereAt ? { where, whereAt } : {}),
   };
 }
 
@@ -166,6 +189,7 @@ function decodePendingWrite(value: unknown): PendingWrite | null {
     ...(baseRevision ? { baseRevision } : {}),
     // A check without a revision to check against would never pass; it goes as a plain write.
     ...(baseRevision && value.checkRevision === true ? { checkRevision: true as const } : {}),
+    ...(value.where === null ? { where: null } : readWhereScope(value.where) ? { where: readWhereScope(value.where) } : {}),
   };
 }
 
@@ -209,6 +233,10 @@ export type AccountVaultRelay = {
     key: string,
     options?: { writtenAt?: string | null; deviceId?: string | null; ifRevision?: string | null },
   ): Promise<boolean | AccountStaleDelete<AccountVaultItem> | null>;
+  putAccountVaultWhere?(
+    items: ReadonlyArray<{ scope: string; kind: AccountVaultItemKind; key: string }>,
+    change: AccountVaultWhereChange,
+  ): Promise<"ok" | "unsupported" | "stale" | null>;
 };
 
 export function createAccountVaultStore(args: {
@@ -375,6 +403,7 @@ export function createAccountVaultStore(args: {
             refreshOwner: entry.refreshOwner,
             ...(entry.queuedAt ? { writtenAt: entry.queuedAt } : {}),
             ...(entry.checkRevision && entry.baseRevision ? { ifRevision: entry.baseRevision } : {}),
+            ...(entry.where !== undefined ? { where: entry.where } : {}),
           })),
           deviceId,
         ),
@@ -392,7 +421,12 @@ export function createAccountVaultStore(args: {
       if (!page) return null;
       return { rows: page.items, cursor: page.cursor, truncated: page.truncated };
     },
+    // A switch of computers that landed just before this machine's own write has that write's stamp.
+    changedAtSameStamp: (item, cached) =>
+      (item.withheld ?? false) !== (cached.withheld ?? false)
+      || JSON.stringify(item.where ?? null) !== JSON.stringify(cached.where ?? null),
     toRow: (item, cached) => {
+      const where = item.where && item.whereAt ? { where: item.where, whereAt: item.whereAt } : {};
       // A tombstone is the one row that DOES have to replace a readable local
       // value: it says the credential was deleted on another machine, and the
       // consumer has to hear it.
@@ -403,6 +437,18 @@ export function createAccountVaultStore(args: {
           writerDeviceId: item.writerDeviceId,
           refreshOwner: item.refreshOwner,
           deleted: true,
+          ...where,
+        };
+      }
+      if (item.withheld) {
+        return {
+          value: cached?.value ?? null,
+          updatedAt: item.updatedAt,
+          writerDeviceId: item.writerDeviceId,
+          refreshOwner: item.refreshOwner,
+          withheld: true,
+          ...(item.account ? { account: item.account } : {}),
+          ...where,
         };
       }
       // Otherwise a row the relay could not open keeps its old value visible on
@@ -415,6 +461,7 @@ export function createAccountVaultStore(args: {
         updatedAt: item.updatedAt,
         writerDeviceId: item.writerDeviceId,
         refreshOwner: item.refreshOwner,
+        ...where,
       };
     },
   });
@@ -500,14 +547,26 @@ export function createAccountVaultStore(args: {
         : kind === "linear_refresh_token"
           ? (args.getDeviceId?.() ?? null)
           : null;
-      // Writing the key again is what un-deletes it: the tombstone goes.
+      // Writing the key again is what un-deletes it: the tombstone goes. The
+      // item keeps its where, as it does on the account, unless the write names one.
+      const before = current.rows[composite];
+      const kept = before && !before.deleted && options?.where === undefined
+        ? {
+          ...(before.withheld ? { withheld: true as const } : {}),
+          ...(before.where && before.whereAt ? { where: before.where, whereAt: before.whereAt } : {}),
+        }
+        : options?.where ? { where: options.where, whereAt: new Date(now()).toISOString() } : {};
+      // A queued write that this one replaces may have named the where the account has not heard yet.
+      const queuedWhere = pendingFor(current, composite)?.where;
+      const where = options?.where !== undefined ? options.where : queuedWhere;
       current.rows[composite] = {
         value,
         updatedAt: new Date(now()).toISOString(),
         writerDeviceId: args.getDeviceId?.() ?? null,
         refreshOwner,
+        ...kept,
       };
-      queue({ scope, kind, key, value, deleted: false, refreshOwner, ...revision, ...check });
+      queue({ scope, kind, key, value, deleted: false, refreshOwner, ...revision, ...check, ...(where !== undefined ? { where } : {}) });
     }, { expectedAccountUserId: options?.expectedAccountUserId });
     if (!queued) return "refused";
     return stale ? "stale" : "queued";
@@ -563,6 +622,12 @@ export function createAccountVaultStore(args: {
       deleted?: boolean;
       /** Pass back as `expectedRevision` to write only while the item is still this. */
       revision: string;
+      /** Not for this computer. */
+      withheld?: true;
+      /** Whose sign-in a withheld item is. */
+      account?: VaultItemAccount;
+      where?: WhereScope;
+      whereAt?: string;
     }> {
       const entries = indexedKeys(scope);
       const current = cache.readCache();
@@ -580,6 +645,8 @@ export function createAccountVaultStore(args: {
           ...(item.deleted === true ? { deleted: true } : {}),
           // Same rule as `revisionOf`, without a scan of the queue per row.
           revision: seq !== undefined ? `local:${seq}` : item.updatedAt,
+          ...(item.withheld ? { withheld: true as const, ...(item.account ? { account: item.account } : {}) } : {}),
+          ...(item.where && item.whereAt ? { where: item.where, whereAt: item.whereAt } : {}),
         });
       }
       // Already in key order: the index is sorted.
@@ -631,6 +698,34 @@ export function createAccountVaultStore(args: {
       options?: AccountVaultWriteOptions,
     ): AccountVaultWriteAnswer {
       return write(scope, kind, key, null, options);
+    },
+
+    /**
+     * Change which computers these items are for, on the account at once (it
+     * is the person's click, and the account decides), then take the answer.
+     * Never queued: a switch that could not be made now says so.
+     */
+    async setWhere(
+      items: ReadonlyArray<{ scope: string; kind: AccountVaultItemKind; key: string }>,
+      change: AccountVaultWhereChange,
+    ): Promise<"ok" | "unsupported" | "stale" | "unavailable"> {
+      if (!args.relay?.putAccountVaultWhere) return "unsupported";
+      // A write still queued here goes first, so the account has the row the switch is about.
+      await cache.sync();
+      const answer = await args.relay.putAccountVaultWhere(items, change);
+      if (answer === "ok") await cache.sync();
+      return answer ?? "unavailable";
+    },
+
+    /** Drop the value this machine still holds of an item that is not for it (see `CachedItem.withheld`). */
+    forgetWithheld(scope: string, kind: AccountVaultItemKind, key: string): void {
+      const composite = cacheKey(scope, kind, key);
+      const row = cache.readCache().rows[composite];
+      if (!row?.withheld || row.value === null) return;
+      cache.mutate((current) => {
+        const held = current.rows[composite];
+        if (held?.withheld) current.rows[composite] = { ...held, value: null };
+      });
     },
 
     /**

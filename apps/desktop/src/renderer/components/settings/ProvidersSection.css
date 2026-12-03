@@ -279,7 +279,8 @@
   color: var(--kit-text-2);
 }
 .ade-pvl-open:has(.ade-pvl-places):not(:has(.ade-pvl-chip)) { grid-template-columns: auto minmax(0, 1fr); }
-.ade-pvl-places > span { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.ade-pvl-places > span { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.ade-pvl-places > span > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ade-pvl-count { flex: none; font-size: 12px; color: var(--kit-text-3); }
 .ade-pvl-cloud { margin-top: 12px; }
 .ade-pvl-cloud .ade-pvl-open > svg { color: var(--kit-text-3); }

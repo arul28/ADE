@@ -28,7 +28,7 @@ import { providerStatusFor } from "./descriptors";
 import { providerSignedIn } from "./providerConnected";
 import { providerBrand } from "./providerBrand";
 import { providerSignIn } from "./providerSignInCommands";
-import { ProviderTileView, providerListMark } from "./ProviderTileView";
+import { ProviderTileView, providerListMark, type ProviderTileFact } from "./ProviderTileView";
 import { normalizeProviderVersion } from "./providerUi";
 import { signInMachineWords } from "./signInSheetParts";
 import type { ProviderDescriptor, ProvidersViewContext } from "./types";
@@ -127,19 +127,23 @@ function ProviderCard({
   const count = where?.accounts ?? 0;
   const whereFact = count > 0 ? `${count} account${count === 1 ? "" : "s"}` : null;
   const shownFact = where && status.state !== "attention" && !status.settingUp ? null : fact;
+  // Beside computer names there is no room for a chip: its words are a line.
+  const listed = Boolean(where?.computers.length);
+  const words = view.chip ?? (status.state === "connected" ? null : status.label);
+  const facts: ProviderTileFact[] = shownFact ? [{ text: shownFact }] : listed && words ? [{ text: words, ...(status.state === "sign-in" ? { tone: "warn" as const } : {}) }] : [];
 
   return (
     <ProviderTileView
       descriptor={descriptor}
       state={status.state}
-      chipLabel={where && status.state === "connected" && where.computers.length && !view.chip ? null : view.chip ?? status.label}
+      chipLabel={listed ? null : view.chip ?? status.label}
       chipTone={view.chip ? undefined : PROVIDER_TAG_TONE[status.state]}
-      facts={shownFact ? [{ text: shownFact }] : []}
+      facts={facts}
       count={whereFact}
       places={where?.computers.length ? (
         <span className="ade-pvl-places">
           {where.computers.map((computer) => (
-            <span key={computer.id} data-ph-mask=""><ComputerTile computer={computer} size={15} />{computerLabel(computer)}</span>
+            <span key={computer.id} data-ph-mask=""><ComputerTile computer={computer} size={15} /><span>{computerLabel(computer)}</span></span>
           ))}
         </span>
       ) : null}

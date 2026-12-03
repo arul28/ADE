@@ -11,7 +11,29 @@
 /** Pi's own `cacheWarming` values (`pi-coding-agent/docs/settings.md`). */
 export type PiCacheWarmingMode = "off" | "streaming" | "idle";
 
-export type ProviderMachineSettings = {
+/**
+ * Providers that make pictures with a tool DAEX can take away, and the setting
+ * that does. Antigravity and Muse make pictures too, but take no such switch.
+ */
+export const PROVIDER_IMAGE_SETTINGS = {
+  codex: "codexImageGeneration",
+  cursor: "cursorImageGeneration",
+  droid: "droidImageGeneration",
+  opencode: "opencodeImageGeneration",
+  grok: "grokImageGeneration",
+  copilot: "copilotImageGeneration",
+} as const;
+
+export type ImageSettingProvider = keyof typeof PROVIDER_IMAGE_SETTINGS;
+
+export function isImageSettingProvider(provider: string): provider is ImageSettingProvider {
+  return Object.hasOwn(PROVIDER_IMAGE_SETTINGS, provider);
+}
+
+/** Chats of these providers may make pictures. Default on: each provider's own default. */
+type ProviderImageSettings = Record<(typeof PROVIDER_IMAGE_SETTINGS)[ImageSettingProvider], boolean>;
+
+export type ProviderMachineSettings = ProviderImageSettings & {
   /**
    * Claude Code deletes a session's transcript once it has been idle for
    * `cleanupPeriodDays` (30 by default). On: Claude runs DAEX starts carry a
@@ -31,18 +53,17 @@ export type ProviderMachineSettings = {
    * refresh during runs only).
    */
   piCacheWarmBetweenMessages: boolean | null;
-  /**
-   * Copilot chats may make and edit images with Copilot's own image model
-   * (`tools.imageGeneration`, on by default in Copilot's CLI). Each image
-   * spends the account's AI credits. Default on.
-   */
-  copilotImageGeneration: boolean;
 };
 
 export const DEFAULT_PROVIDER_MACHINE_SETTINGS: ProviderMachineSettings = {
   claudeKeepChatHistory: true,
   claudeAllowOwnWorktrees: false,
   piCacheWarmBetweenMessages: null,
+  codexImageGeneration: true,
+  cursorImageGeneration: true,
+  droidImageGeneration: true,
+  opencodeImageGeneration: true,
+  grokImageGeneration: true,
   copilotImageGeneration: true,
 };
 

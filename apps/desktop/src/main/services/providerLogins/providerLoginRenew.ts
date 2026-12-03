@@ -32,8 +32,9 @@ export type ProviderLoginRenewer = {
    * One renewal by the provider's own CLI, under the machine lock the proxy's
    * keeper also takes. True when the CLI answered, false when it failed, null
    * when the lock was busy (the keeper renews this computer's logins now).
+   * `configHome`: another Codex account's home, not the base login's.
    */
-  renew(provider: ProviderLoginProvider): Promise<boolean | null>;
+  renew(provider: ProviderLoginProvider, configHome?: string): Promise<boolean | null>;
   /**
    * Run `fn` under the same machine lock, or null when it is busy. The
    * write-back on the origin (step 3b) takes it, so it never writes a login

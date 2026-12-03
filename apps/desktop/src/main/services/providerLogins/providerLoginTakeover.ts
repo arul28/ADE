@@ -18,6 +18,7 @@ import { cloudChoiceKey } from "../../../shared/providerLoginsCloudSetting";
 import type { ProviderLoginProvider } from "../../../shared/types/providerLogins";
 import {
   ROTATING_CLAIM_SETTLE_MS,
+  ROTATING_OWNER_RELEASED,
   decideRotatingRenewal,
   rotatingRenewalRole,
   type RotatingRenewalVerdict,
@@ -26,6 +27,7 @@ import { noteProviderLoginChanged } from "../ai/providerLoginChanged";
 import { writeBackSignIn, type AppliedEntry } from "./providerLoginApply";
 import {
   PROVIDER_LOGIN_VAULT_KIND,
+  isOriginOf,
   originId,
   parseProviderLoginKey,
   readProviderLoginPayload,
@@ -85,7 +87,7 @@ export function createTakeover(s: SyncShared) {
   }
 
   function armTakeover(provider: ProviderLoginProvider, place: string, key: string): void {
-    if (!deps.cloudComputer || !ticks.length || armed.has(key) || takeovers.has(key) || !TAKEOVER_HOW[provider]) return;
+    if (!ticks.length || armed.has(key) || takeovers.has(key) || !takeoverHow(provider, key)) return;
     const claimFrom = claimAt(key);
     if (claimFrom == null) return;
     const at = claimFrom + 1_000;
@@ -102,10 +104,28 @@ export function createTakeover(s: SyncShared) {
     deps.logger.info("provider_login.takeover_armed", { provider, inMs: at - now() });
   }
 
-  /** When a cloud computer may claim the renewal of `key`: past expiry + 60 s and the last write + 60 s. Null when not known. */
+  const rowOf = (vault: ProviderLoginVault | null, key: string): VaultRow | undefined =>
+    vault?.list(ACCOUNT_SCOPE_ALL).find((entry) => entry.kind === PROVIDER_LOGIN_VAULT_KIND && entry.key === key && !entry.deleted);
+
+  /**
+   * How this computer takes the renewal of `key` over. OpenCode's only after
+   * its owner gave it up: an owner that comes back could not take the newer
+   * copy into its store (`WRITE_BACK_FILES`).
+   */
+  function takeoverHow(provider: ProviderLoginProvider, key: string): "renew" | "cli" | null {
+    const how = TAKEOVER_HOW[provider];
+    if (how) return how;
+    return provider === "opencode" && rowOf(deps.vault(), key)?.refreshOwner === ROTATING_OWNER_RELEASED ? "renew" : null;
+  }
+
+  /**
+   * When a computer may claim the renewal of `key`: past expiry + 60 s and the
+   * last write + 60 s, or at once when its owner gave it up. Null when not known.
+   */
   function claimAt(key: string): number | null {
     const vault = deps.vault();
-    const row = vault?.list(ACCOUNT_SCOPE_ALL).find((entry) => entry.kind === PROVIDER_LOGIN_VAULT_KIND && entry.key === key);
+    const row = rowOf(vault, key);
+    if (row?.refreshOwner === ROTATING_OWNER_RELEASED) return 0;
     const meta = vault && row && !row.deleted ? metaFor(vault, row) : null;
     if (!row || meta?.expiresAt == null) return null;
     const updatedAt = Date.parse(row.updatedAt);
@@ -160,7 +180,7 @@ export function createTakeover(s: SyncShared) {
     const vault = deps.vault();
     const machine = deps.machine();
     const rotating = deps.rotatingVault?.() ?? null;
-    const how = TAKEOVER_HOW[provider];
+    const how = takeoverHow(provider, key);
     const finish = (result: TakeoverResult, step: string): TakeoverResult => {
       deps.logger.info("provider_login.takeover", { provider, step, result, ms: now() - started });
       return result;
@@ -168,7 +188,42 @@ export function createTakeover(s: SyncShared) {
     if (!vault || !machine || !rotating || !how) return finish("none", "unsupported");
     if (how === "renew" && !deps.renewer?.aheadMs[provider]) return finish("none", "unsupported");
     const signIn = signInsFromVault(vault, originId(machine.machineKey), cloudSetting(), machine.deviceId).find((entry) => entry.key === key);
-    if (!signIn || signIn.class !== "renewing" || !signIn.onForCloud || !signIn.inUseOnCloud) return finish("none", "not_in_use");
+    if (!signIn || signIn.class !== "renewing" || (deps.cloudComputer && (!signIn.onForCloud || !signIn.inUseOnCloud))) return finish("none", "not_in_use");
+    const answer = await claimRenewal(provider, key);
+    if (!answer) return finish("none", "no_copy");
+    const { verdict, claimed } = answer;
+    if (!verdict.renew) {
+      // Another computer renews it (another claimant stood, or the owner sent a
+      // copy): take what the account has. After a claim that lost, the claimant
+      // that stood renews in the next seconds, so pull a few times (the gate's
+      // limit still ends the turn's wait).
+      for (let pull = 0; ; pull += 1) {
+        await vault.sync?.().catch(() => undefined);
+        await jobs.pass([provider]);
+        if (!expiringCopy(provider)) return finish("fresh", verdict.reason);
+        if (!claimed || pull >= 3) return finish("none", verdict.reason);
+        await delay(SHORT_WAIT_POLL_MS);
+      }
+    }
+    // This computer owns the renewal now: the full copy here.
+    await jobs.pass([provider]);
+    const entry = s.appliedCache?.applied[place];
+    if (!entry?.owned || entry.source !== key) return finish("none", "no_full_copy");
+    if (how === "cli") return finish("renewed", "full_copy");
+    const renewed = await deps.renewer!.renew(provider).catch(() => false);
+    if (!renewed) return finish("none", renewed === null ? "renew_busy" : "renew_failed");
+    // The renewed file is read once it is stable; capture pushes it into the same key, this computer the owner.
+    await delay(STABLE_AGE_MS + 250);
+    await jobs.pass([provider]);
+    return finish("renewed", "renewed");
+  }
+
+  /** Claim the renewal of one sign-in, wait the claim settle, and check again. Null: the account holds no copy to claim. */
+  async function claimRenewal(provider: ProviderLoginProvider, key: string): Promise<{ verdict: RotatingRenewalVerdict; claimed: boolean } | null> {
+    const vault = deps.vault();
+    const machine = deps.machine();
+    const rotating = deps.rotatingVault?.() ?? null;
+    if (!vault || !machine || !rotating) return null;
     const ref = { scope: ACCOUNT_SCOPE_ALL, kind: PROVIDER_LOGIN_VAULT_KIND, key };
     const decideOnce = (): Promise<RotatingRenewalVerdict> | null => {
       const row = vault.list(ACCOUNT_SCOPE_ALL).find((entry) => entry.kind === PROVIDER_LOGIN_VAULT_KIND && entry.key === key);
@@ -198,7 +253,7 @@ export function createTakeover(s: SyncShared) {
       });
     };
     let verdict = await decideOnce();
-    if (!verdict) return finish("none", "no_copy");
+    if (!verdict) return null;
     const claimed = !verdict.renew && (verdict.reason === "claimed" || verdict.reason === "claim_settling");
     // A claim stands only after the settle: a second claimant's later write wins, and this one then reads instead.
     for (let check = 0; check < 3 && !verdict.renew && (verdict.reason === "claimed" || verdict.reason === "claim_settling"); check += 1) {
@@ -209,30 +264,7 @@ export function createTakeover(s: SyncShared) {
       await delay(ROTATING_CLAIM_SETTLE_MS + 250);
       verdict = (await decideOnce()) ?? { renew: false, reason: "claim_failed" };
     }
-    if (!verdict.renew) {
-      // Another computer renews it (another claimant stood, or the owner sent a
-      // copy): take what the account has. After a claim that lost, the claimant
-      // that stood renews in the next seconds, so pull a few times (the gate's
-      // limit still ends the turn's wait).
-      for (let pull = 0; ; pull += 1) {
-        await vault.sync?.().catch(() => undefined);
-        await jobs.pass([provider]);
-        if (!expiringCopy(provider)) return finish("fresh", verdict.reason);
-        if (!claimed || pull >= 3) return finish("none", verdict.reason);
-        await delay(SHORT_WAIT_POLL_MS);
-      }
-    }
-    // This computer owns the renewal now: the full copy here.
-    await jobs.pass([provider]);
-    const entry = s.appliedCache?.applied[place];
-    if (!entry?.owned || entry.source !== key) return finish("none", "no_full_copy");
-    if (how === "cli") return finish("renewed", "full_copy");
-    const answer = await deps.renewer!.renew(provider).catch(() => false);
-    if (!answer) return finish("none", answer === null ? "renew_busy" : "renew_failed");
-    // The renewed file is read once it is stable; capture pushes it into the same key, this computer the owner.
-    await delay(STABLE_AGE_MS + 250);
-    await jobs.pass([provider]);
-    return finish("renewed", "renewed");
+    return { verdict, claimed };
   }
 
   /**
@@ -261,7 +293,7 @@ export function createTakeover(s: SyncShared) {
       return false;
     };
     if (deps.cloudComputer || !row || !payload || !parsedKey) return refused("no_item");
-    if (parsedKey.origin12 !== originId(machine.machineKey) || payload.origin.deviceId !== machine.deviceId) return refused("not_origin");
+    if (!isOriginOf(parsedKey.origin12, originId(machine.machineKey)) || payload.origin.deviceId !== machine.deviceId) return refused("not_origin");
     if (payload.provider !== provider || payload.slot !== memo.slot || payload.class !== "renewing" || memo.class !== "renewing") return refused("not_renewing");
     if (provider === "pi" && memo.slot === "anthropic") return refused("not_carried");
     if (!row.refreshOwner || row.refreshOwner === machine.deviceId) return refused("own_owner");
@@ -357,15 +389,13 @@ export function createTakeover(s: SyncShared) {
       if (signIn.class !== "renewing" || !signIn.onForCloud || !signIn.inUseOnCloud) continue;
       const row = rows.get(signIn.key);
       if (!row || pending.has(signIn.key)) continue;
-      if (deps.cloudComputer) {
-        // A cloud computer renews only a sign-in it took over, while it holds the full copy.
-        const entry = s.appliedCache?.applied[cloudChoiceKey(signIn.provider, signIn.slot)];
-        if (signIn.origin.thisComputer || !entry?.owned || entry.source !== signIn.key) continue;
-      } else if (!signIn.origin.thisComputer) {
-        continue;
-      }
+      // A sign-in made on another computer is renewed here only after this one took it over, while it holds the full copy.
+      const entry = s.appliedCache?.applied[cloudChoiceKey(signIn.provider, signIn.slot)];
+      const tookOver = Boolean(entry?.owned && entry.source === signIn.key);
+      const own = signIn.origin.thisComputer && !deps.cloudComputer;
+      if (!own && (signIn.origin.thisComputer || !tookOver)) continue;
       if (row.refreshOwner !== machine.deviceId) {
-        if (!deps.cloudComputer) maybeClaimBack(row, vault, machine, state);
+        if (own) maybeClaimBack(row, vault, machine, state);
         continue;
       }
       // A takeover renews it now; the planner takes over from the copy it pushes.
@@ -467,5 +497,5 @@ export function createTakeover(s: SyncShared) {
     for (const key of [...armed.keys()]) disarm(key, "stopped");
   }
 
-  return { checkArmed, writeBack, planRenewals, cancelRenewalPlan, stopRenewals, disarmAll, expiringCopy, takeoverCopy, takeover, takeoverRunning, armTakeover, claimAt, ownerLabelOf };
+  return { takeoverHow, claimRenewal, checkArmed, writeBack, planRenewals, cancelRenewalPlan, stopRenewals, disarmAll, expiringCopy, takeoverCopy, takeover, takeoverRunning, armTakeover, claimAt, ownerLabelOf };
 }

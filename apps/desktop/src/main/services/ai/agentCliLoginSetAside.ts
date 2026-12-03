@@ -23,6 +23,14 @@ import path from "node:path";
 /** The backup folder's name starts with this, in the login's own folder. */
 export const LOGIN_BACKUP_PREFIX = ".ade-signin-backup-";
 
+/** Files moved aside for a sign-in that is still going on. */
+const movedNow = new Set<string>();
+
+/** A sign-in is replacing this login file right now: its absence says nothing. */
+export function isLoginSetAside(file: string): boolean {
+  return movedNow.has(path.resolve(file));
+}
+
 export type LoginSetAside = {
   /** The backup folder the files are in until `drop` or `restore`. */
   folder: string;
@@ -87,17 +95,22 @@ export function setAsideLoginFiles(files: readonly string[], now: Date = new Dat
     throw error;
   }
   let settled = false;
+  for (const { from } of moved) movedNow.add(path.resolve(from));
+  const settle = () => {
+    settled = true;
+    for (const { from } of moved) movedNow.delete(path.resolve(from));
+  };
   return {
     folder,
     restore(): boolean {
       if (settled) return true;
       // The CLI wrote a login file meanwhile: keep both, the old one in the backup.
       if (moved.some(({ from }) => exists(from))) {
-        settled = true;
+        settle();
         return false;
       }
       for (const { from, to } of moved) fs.renameSync(to, from);
-      settled = true;
+      settle();
       try {
         fs.rmdirSync(folder);
       } catch {
@@ -107,7 +120,7 @@ export function setAsideLoginFiles(files: readonly string[], now: Date = new Dat
     },
     drop(): void {
       if (settled) return;
-      settled = true;
+      settle();
       fs.rmSync(folder, { recursive: true, force: true });
     },
   };

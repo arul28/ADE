@@ -35,6 +35,8 @@ export type AgentCliLoginStartArgs = {
    * cannot say it works, instead of the sign-in ending as "signed in".
    */
   savedLoginRejected?: boolean;
+  /** To another account: a login that still works makes room for it, and comes back if the sign-in doesn't finish. */
+  switchAccount?: boolean;
 };
 
 export type AgentCliLoginRefArgs = { loginId: string };

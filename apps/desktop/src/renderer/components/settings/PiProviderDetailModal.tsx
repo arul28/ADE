@@ -13,6 +13,7 @@ import {
   outlineButton,
   primaryButton,
 } from "../lanes/laneDesignTokens";
+import { SignOutHere } from "./providers/computers/SignOutHere";
 import { ProviderDetailDialog } from "./providerSectionPrimitives";
 
 const MODEL_PREVIEW_LIMIT = 12;
@@ -26,12 +27,14 @@ export function PiProviderDetailModal({
   provider,
   modelIds,
   onStartSignIn,
+  onSignedOut,
   onClose,
 }: {
   provider: PiProviderRow;
   /** Native Pi model ids this provider contributes, already decoded. */
   modelIds: string[];
   onStartSignIn: (providerId: string, method: PiLoginMethod) => void;
+  onSignedOut: () => void;
   onClose: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -70,6 +73,7 @@ export function PiProviderDetailModal({
                   {piLoginMethodLabel(login, method)}
                 </button>
               ))}
+              {connected ? <SignOutHere provider="pi" slot={provider.id} label={provider.name} onDone={onSignedOut} /> : null}
             </div>
           ) : (
             <div style={{ fontSize: 10, fontFamily: MONO_FONT, color: COLORS.textDim, lineHeight: 1.5 }}>

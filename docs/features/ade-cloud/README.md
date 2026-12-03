@@ -1602,12 +1602,28 @@ A blocked account (`POST /cloud/owner/block`) is read-only: GET routes in
 - A computer keeps marks only (`<ade home>/provider-logins/`), never a token in
   its env; its brain pulls sign-ins from the vault (`providerLoginApplyPass.ts`).
   The create route drops client env except `ADE_MIN_VERSION`.
+- **Which computers have an account** (`providerLoginWhere.ts`, its actions in
+  `providerLoginWhereActions.ts`): each sign-in names its computers
+  (`WhereScope`), and the push relay sends its value only to those. Off on one
+  computer removes that computer's copy, after the account has the newest one,
+  and frees the renewal for another computer. It never runs the logout of a
+  copied provider; only "Sign out everywhere" ends a login. A login that is
+  never copied (Copilot's own, Muse's, one in the OS keyring) signs out on its
+  own computer (`ai/providerOwnSignOut.ts`). "Switch account" moves a working
+  login aside and puts it back when the new sign-in does not finish
+  (`agentCliLoginSetAside.ts`); capture does not read that as a sign-out.
+  Claude, Copilot and Muse sign in once on each computer: the list queues one
+  sign-in per checked computer (`signInQueue.tsx`). A sign-in from before this choice
+  stays where it was (`WHERE_AS_BEFORE_KEY`). Extra Codex accounts are copied
+  by `providerLoginCodexAccounts.ts`. Deploy migration 0016, then the push
+  relay, then the apps.
 - **The gate** (`providerLoginGate.ts`): on a cloud computer a turn or CLI start
   first waits (≤30 s) for the account's sign-ins to be applied; on a person's own
-  computer there is no gate.
+  computer it waits only when a copied login is about to end and this one can renew it.
 - Sign-ins also come down to the person's own computers that have none for that
-  provider, never replacing a local one; Claude and Copilot's `gh` login never
-  come down.
+  provider, never replacing a local one; Claude's never come down. Copilot has no copy
+  of its own: on DAEX Cloud it uses the account's GitHub login
+  (`integration/github-cli`), which Settings › Integrations manages.
 - **OpenCode** (`providerLoginCarry.ts`, `openCodeCarryWriter.ts`): only the
   opencode.ai credential travels, written through OpenCode's own API as an
   access-only copy; the computer that signed in renews ahead of expiry (it

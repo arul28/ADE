@@ -9,6 +9,7 @@
  * the slot, sizes and reason codes.
  */
 
+import type { ProviderOwnSignOut } from "../ai/providerOwnSignOut";
 import os from "node:os";
 
 import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
@@ -18,6 +19,7 @@ import {
   type ProviderLoginCaptureOffReason,
   type ProviderLoginGhCliStatus,
   type ProviderLoginLocalState,
+  type ProviderLoginOffHere,
   type ProviderLoginProvider,
   type ProviderLoginProviderStatus,
   type ProviderLoginSignIn,
@@ -31,13 +33,16 @@ import {
   type ProviderLoginsCloudSetting,
 } from "../../../shared/providerLoginsCloudSetting";
 import { isRecord } from "../shared/utils";
-import type { RotatingCredentialVault } from "../account/rotatingCredentialOwner";
+import { ACCOUNT_GITHUB_VAULT_KIND, GITHUB_CLI_VAULT_KEY, decodeAccountGithubToken } from "../github/accountGithubTokenItem";
+import { ROTATING_OWNER_RELEASED, type RotatingCredentialVault, type RotatingRenewalVerdict } from "../account/rotatingCredentialOwner";
+import { WHERE_AS_BEFORE_KEY, type WhereScope } from "../../../shared/whereScope";
+import type { CodexAccountJobs, CodexAccountStore } from "./providerLoginCodexAccounts";
 import { carryRow, type CarryBundle, type CarryContext, type ParsedLogin } from "./providerLoginCarry";
 import type { ProviderLoginRenewer } from "./providerLoginRenew";
-import type { GhTokenRead, GhTokenRunner } from "./providerLoginGhCli";
 import type { AppliedEntry, AppliedStateFile } from "./providerLoginApply";
 import {
   PROVIDER_LOGIN_VAULT_KIND,
+  isOriginOf,
   parseProviderLoginKey,
   readProviderLoginMeta,
   shortHash,
@@ -47,6 +52,7 @@ import {
   readProviderLoginState,
   writeProviderLoginState,
   type FileMark,
+  type OffHereMark,
   type ProviderLoginStateFile,
 } from "./providerLoginState";
 import { BRAND } from "../../../shared/brand";
@@ -158,6 +164,19 @@ export function savedKeyTokenOf(raw: string | null | undefined): string | null {
   } catch {
     return null;
   }
+}
+
+/** Which saved key Copilot's GitHub login is, as a want: the login from Settings › Integrations › GitHub. */
+export const GITHUB_LOGIN_KEY_ID = "github-login";
+
+/**
+ * The GitHub CLI login the account keeps (Settings › Integrations › GitHub),
+ * which signs Copilot in on ADE Cloud. Null when there is none, or it is a
+ * classic token, which Copilot does not take.
+ */
+export function accountGithubLogin(vault: Pick<ProviderLoginVault, "get">): string | null {
+  const token = decodeAccountGithubToken(vault.get(ACCOUNT_SCOPE_ALL, ACCOUNT_GITHUB_VAULT_KIND, GITHUB_CLI_VAULT_KEY));
+  return token && !token.startsWith("ghp_") ? token : null;
 }
 
 /** The vault key a saved ADE Cloud key lives under (kind `integration`). */
@@ -305,16 +324,48 @@ export type VaultRow = {
   readable: boolean;
   refreshOwner: string | null;
   deleted?: boolean;
+  /** Not for this computer: no value comes, and what it had leaves here. */
+  withheld?: true;
+  /** Whose sign-in a withheld row is. */
+  account?: ParsedLogin["account"];
+  /** The computers it is for. Absent: the rule from before a person could choose. */
+  where?: WhereScope;
+  whereAt?: string;
 };
+
+/** The person chose this sign-in's computers, all of them: it goes to each. One from before that stays where it was. */
+export function isForChosenComputers(row: VaultRow): boolean {
+  return Boolean(row.where && !row.where.machines.includes(WHERE_AS_BEFORE_KEY));
+}
+
+/**
+ * This row's account is off on this computer: the account keeps it from here,
+ * or the person signed out of it everywhere (a removal that names no computer).
+ */
+export function isOffHere(row: VaultRow | undefined): row is VaultRow & ({ withheld: true } | { deleted: true }) {
+  return Boolean(row && (row.withheld || isEndedEverywhere(row)));
+}
+
+/** Signed out everywhere. A plain removal has no where, and takes no login away. */
+export function isEndedEverywhere(row: VaultRow): boolean {
+  return row.deleted === true && row.where?.mode === "only" && row.where.machines.length === 0;
+}
 
 export type ProviderLoginVault = {
   list(scope?: string): VaultRow[];
   /** `provider_login` items, and on a cloud computer the saved ADE Cloud keys (`integration`). */
   /** And on a cloud computer the one API key store's items (`provider_api_key`). */
   get(scope: string, kind: typeof PROVIDER_LOGIN_VAULT_KIND | "integration" | "provider_api_key", key: string): string | null;
-  set(scope: string, kind: typeof PROVIDER_LOGIN_VAULT_KIND, key: string, value: string, options?: { refreshOwner?: string | null }): boolean;
+  set(scope: string, kind: typeof PROVIDER_LOGIN_VAULT_KIND, key: string, value: string, options?: { refreshOwner?: string | null; where?: WhereScope | null }): boolean;
   remove(scope: string, kind: typeof PROVIDER_LOGIN_VAULT_KIND, key: string): boolean;
   health(): { state: "ok" | "failing" | "unavailable"; syncReady?: boolean };
+  /** Change which computers these items are for, on the account at once. */
+  setWhere?(
+    items: ReadonlyArray<{ scope: string; kind: typeof PROVIDER_LOGIN_VAULT_KIND; key: string }>,
+    change: { machine: string; on: boolean } | { end: true },
+  ): Promise<"ok" | "unsupported" | "stale" | "unavailable">;
+  /** Drop the value still held here of an item that is not for this computer. */
+  forgetWithheld?(scope: string, kind: typeof PROVIDER_LOGIN_VAULT_KIND, key: string): void;
   /** Keys of this kind the account service refused (an older relay); retried hourly by the store. */
   parkedKeys?(scope: string, kind: typeof PROVIDER_LOGIN_VAULT_KIND): string[];
   /** Keys with a write the account service has not taken yet (queued, or parked). */
@@ -370,17 +421,17 @@ export type ProviderLoginSyncDeps = {
    */
   cloudComputerExists?: () => Promise<boolean | null>;
   /**
-   * The one `gh auth token --hostname github.com` read for Copilot's GitHub
-   * CLI login (G1). Default: the real, reaped process. The scratch checks pass
-   * a fake one and count its calls.
-   */
-  ghTokenRunner?: GhTokenRunner;
-  /**
    * The account vault as `decideRotatingRenewal` reads it (the brain passes
    * `createHeadlessAccountVaultBridge` over the same store). Absent: no
    * takeover on a cloud computer and no claim back on the origin (step 3b).
    */
   rotatingVault?: () => RotatingCredentialVault | null;
+  /** This computer's Codex accounts besides its base login. Absent: only the base login is copied. */
+  codexAccounts?: CodexAccountStore;
+  /** End one Codex login at OpenAI ("Sign out everywhere"), from its `auth.json`. False when that failed. */
+  endCodexLogin?: (authJson: Buffer) => Promise<boolean>;
+  /** Sign out here of a login DAEX doesn't copy (`providerOwnSignOut.ts`). */
+  signOutOfOwnLogin?: (provider: ProviderLoginProvider) => Promise<ProviderOwnSignOut>;
 };
 
 export const OFF_MESSAGES: Record<ProviderLoginCaptureOffReason, string> = {
@@ -394,15 +445,6 @@ export const OFF_MESSAGES: Record<ProviderLoginCaptureOffReason, string> = {
   all_off: `Sign-ins for ${BRAND.CLOUD_NAME} are switched off for this account.`,
   vault_unavailable: `${BRAND.NAME} hasn't synced with your account yet, so it waits before it copies sign-ins.`,
 };
-
-/**
- * Capture off for these reasons still takes the GitHub CLI choice (G1): the
- * one read runs at once, and nothing leaves the computer until capture is on.
- */
-export const GH_ALLOW_WHILE_OFF: ReadonlySet<ProviderLoginCaptureOffReason> = new Set(["all_off", "vault_unavailable"]);
-/** The read on the person's click waits for a keychain or keyring prompt; a read after a file change does not wait as long. */
-export const GH_READ_ON_CLICK_MS = 120_000;
-export const GH_READ_MS = 20_000;
 
 export const LOCAL_MESSAGES: Record<ProviderLoginLocalState, string> = {
   captured: "In your account.",
@@ -471,6 +513,17 @@ export type LocalSlot = { state: ProviderLoginLocalState; key: string | null };
 export type PushDecision = { push: false; state: ProviderLoginLocalState; writeBack?: true } | { push: true };
 export type TakeoverResult = "renewed" | "fresh" | "none";
 export type AppliedCopy = { place: string; entry: AppliedEntry };
+/** One login found on a person's own computer, for `leaveHere`. */
+export type LeaveHereArgs = {
+  provider: ProviderLoginProvider;
+  memo: LoginMemo;
+  full: ParsedLogin | null;
+  vault: ProviderLoginVault;
+  rows: Map<string, VaultRow>;
+  pending: ReadonlySet<string>;
+  state: ProviderLoginStateFile;
+  machine: ProviderLoginMachine;
+};
 
 /**
  * The calls one job of the sync makes into another. `createProviderLoginSync`
@@ -492,7 +545,6 @@ export type SyncJobs = {
   ): ProviderLoginLocalState;
   statBundle(bundle: CarryBundle): Promise<FileMark[] | "unreadable">;
   stableRead(bundle: CarryBundle, marks: FileMark[]): Promise<Map<string, Buffer> | "unreadable" | null>;
-  ghTokenStep(contents: Map<string, Buffer>, mark: string, state: ProviderLoginStateFile): Promise<void>;
   ofSameSignIn(meta: { familyHash: string; lineage: string[]; takenFrom: string | null }, login: LoginMemo, state: ProviderLoginStateFile): boolean;
   // status and the person's writes (providerLoginStatus.ts, providerLoginWrites.ts)
   status(provider?: ProviderLoginProvider | null): Promise<ProviderLoginStatus>;
@@ -531,6 +583,10 @@ export type SyncJobs = {
   expiringCopy(provider: string): AppliedCopy | null;
   takeoverCopy(provider: string): AppliedCopy | null;
   takeover(provider: ProviderLoginProvider, place: string, key: string): Promise<TakeoverResult>;
+  /** How this computer can take the renewal of `key` over, if it can. */
+  takeoverHow(provider: ProviderLoginProvider, key: string): "renew" | "cli" | null;
+  /** Claim the renewal of `key` for this computer, with its settle; null when there is nothing to claim. */
+  claimRenewal(provider: ProviderLoginProvider, key: string): Promise<{ verdict: RotatingRenewalVerdict; claimed: boolean } | null>;
   /** A takeover of `key` runs here now. */
   takeoverRunning(key: string): boolean;
   armTakeover(provider: ProviderLoginProvider, place: string, key: string): void;
@@ -542,8 +598,23 @@ export type SyncJobs = {
     off: ProviderLoginCaptureOffReason | null,
     vault: ProviderLoginVault | null,
   ): { part: NonNullable<ProviderLoginProviderStatus["keychain"]>; key: string | null } | null;
-  ghCliStatus(off: ProviderLoginCaptureOffReason | null): Promise<ProviderLoginGhCliStatus | null>;
-  ghCliMessage(gh: ProviderLoginGhCliStatus, off: ProviderLoginCaptureOffReason | null, fallback: string): string;
+  ghCliStatus(): Promise<ProviderLoginGhCliStatus | null>;
+  // which computers have an account (providerLoginWhere.ts)
+  whereForPush(provider: ProviderLoginProvider, memo: LoginMemo, vault: ProviderLoginVault, rows: Map<string, VaultRow>, state: ProviderLoginStateFile, machine: ProviderLoginMachine): WhereScope | null | undefined;
+  /** The computers the person just chose, else the ones the same account's other copies name. */
+  newSignInWhere(
+    provider: ProviderLoginProvider, account: ParsedLogin["account"], key: string, rows: Map<string, VaultRow>, vault: ProviderLoginVault,
+    state: ProviderLoginStateFile, machine: ProviderLoginMachine,
+  ): WhereScope | undefined;
+  /** The key of a login made on this computer: its own, or a spare one while an account turned off here has that. */
+  ownKeyOf(args: Omit<LeaveHereArgs, "full" | "pending" | "machine">): string;
+  leaveHere(args: LeaveHereArgs): Promise<"stays" | "left" | "waiting">;
+  release(vault: ProviderLoginVault, key: string): void;
+  noteOffHere(state: ProviderLoginStateFile, key: string, login: Omit<OffHereMark, "at">): void;
+  settleWhere(vault: ProviderLoginVault, accountUserId: string, machine: ProviderLoginMachine): Promise<void>;
+  offHereStatus(accountUserId: string | null, vault: ProviderLoginVault | null): ProviderLoginOffHere[];
+  // the extra Codex accounts (providerLoginCodexAccounts.ts)
+  codexAccounts: CodexAccountJobs | null;
   // the ticks (providerLoginAccess.ts)
   leaveTicks(): void;
   refreshAccess(options?: { failureTtlMs?: number }): Promise<CloudAccessState | null>;
@@ -583,8 +654,6 @@ export type SyncShared = {
    * (memory only; it holds the token so a forced re-read never runs gh
    * again), and the person's click that forces the next read.
    */
-  ghMemo: { mark: string; read: GhTokenRead } | null;
-  ghForce: boolean;
   /** What apply wrote here, for this account (cloud computers). */
   appliedCache: AppliedStateFile | null;
   appliedLoginHashes: Set<string>;
@@ -667,7 +736,7 @@ export function createSyncShared(deps: ProviderLoginSyncDeps): SyncShared {
     if (!vault) return [];
     const signIns: ProviderLoginSignIn[] = [];
     for (const row of vault.list(ACCOUNT_SCOPE_ALL)) {
-      if (row.kind !== PROVIDER_LOGIN_VAULT_KIND || row.deleted || !row.readable) continue;
+      if (row.kind !== PROVIDER_LOGIN_VAULT_KIND || row.deleted || !row.readable || row.withheld) continue;
       const parsedKey = parseProviderLoginKey(row.key);
       if (!parsedKey) continue;
       let cached = metaMemo.get(row.key);
@@ -687,7 +756,7 @@ export function createSyncShared(deps: ProviderLoginSyncDeps): SyncShared {
           label: meta.origin.label,
           ...(meta.origin.machineKey ? { machineKey: meta.origin.machineKey } : {}),
           platform: meta.origin.platform,
-          thisComputer: parsedKey.origin12 === origin12,
+          thisComputer: origin12 !== null && isOriginOf(parsedKey.origin12, origin12),
         },
         account: meta.account,
         capturedAt: iso(meta.capturedAt),
@@ -698,6 +767,7 @@ export function createSyncShared(deps: ProviderLoginSyncDeps): SyncShared {
         expiresAt: iso(meta.expiresAt),
         onForCloud: !setting.off.includes(row.key),
         inUseOnCloud: false,
+        ...(row.where ? { where: row.where } : {}),
       });
     }
     // In use on ADE Cloud: the person's choice, else the newest switched-on sign-in.
@@ -731,7 +801,7 @@ export function createSyncShared(deps: ProviderLoginSyncDeps): SyncShared {
     deviceId: string | null,
   ): ProviderLoginSignIn["renewsNow"] {
     const owner = row.refreshOwner;
-    if (!owner || meta.class !== "renewing") return null;
+    if (!owner || owner === ROTATING_OWNER_RELEASED || meta.class !== "renewing") return null;
     const thisComputer = Boolean(deviceId && owner === deviceId);
     if (owner === meta.origin.deviceId) return { label: meta.origin.label, cloudComputer: false, thisComputer };
     if (thisComputer) return { label: deps.machine()?.label ?? meta.renewedBy?.label ?? "", cloudComputer: deps.cloudComputer, thisComputer };
@@ -766,8 +836,6 @@ export function createSyncShared(deps: ProviderLoginSyncDeps): SyncShared {
     lastPassAt: null,
     stateCache: null,
     inFlight: null,
-    ghMemo: null,
-    ghForce: false,
     appliedCache: null,
     appliedLoginHashes: new Set(),
     accessPending: null,

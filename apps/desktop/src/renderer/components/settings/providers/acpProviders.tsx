@@ -12,8 +12,8 @@
  * and its Download/Retry. Sign-in stays the vendor's own, in its own config
  * home.
  */
-import React from "react";
-import { FolderSimple, Key, Terminal, Warning, Wrench } from "@phosphor-icons/react";
+import React, { useState } from "react";
+import { ArrowsLeftRight, FolderSimple, Key, Terminal, Warning, Wrench } from "@phosphor-icons/react";
 import { COLORS, MONO_FONT, SANS_FONT, outlineButton } from "../../lanes/laneDesignTokens";
 import { ProviderLogo } from "../../shared/ProviderLogos";
 import { listModelDescriptorsForProvider, providerTierIsPreview } from "../../../../shared/modelRegistry";
@@ -256,18 +256,36 @@ function acpCredentialLine(ctx: ProvidersViewContext, id: AcpSettingsProviderId)
   return ctx.status?.providerConnections?.[id]?.authAvailable ? "Signed in" : null;
 }
 
+function SwitchAccountButton({ onClick, open }: { onClick: () => void; open?: boolean }) {
+  return (
+    <button type="button" style={outlineButton({ height: 28, padding: "0 12px", fontSize: 12 })} aria-expanded={open} onClick={onClick}>
+      <ArrowsLeftRight size={13} /> Switch account
+    </button>
+  );
+}
+
+/** Antigravity asks which kind of account first, so its sign-in opens under the button. */
+function AntigravitySwitch({ ctx }: { ctx: ProvidersViewContext }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 10 }}>
+      <SwitchAccountButton open={open} onClick={() => setOpen((value) => !value)} />
+      {open ? <AntigravitySignIn ctx={ctx} /> : null}
+    </div>
+  );
+}
+
 function AcpAuthActions({ ctx, id }: { ctx: ProvidersViewContext; id: AcpSettingsProviderId }) {
   const spec = specFor(id);
   const status = acpStatus(ctx, id);
   if (status.state === "checking") return null;
   // No terminal login: ADE runs the agent's own `authenticate` on that
   // machine. Shown when connected too, to switch method or account.
-  if (!spec.loginCommand) return <AntigravitySignIn ctx={ctx} />;
+  if (!spec.loginCommand) return status.state === "connected" ? <AntigravitySwitch ctx={ctx} /> : <AntigravitySignIn ctx={ctx} />;
   if (status.state === "connected") {
-    // Signed in: the same sign-in, offered again to switch accounts or renew it.
     return isAgentCliLoginProvider(id)
-      ? <SettingsAgentCliSignIn ctx={ctx} provider={id} providerLabel={spec.label} fallback={null} again />
-      : null;
+      ? <SettingsAgentCliSignIn ctx={ctx} provider={id} providerLabel={spec.label} fallback={null} again="switch" />
+      : <SwitchAccountButton onClick={() => ctx.actions.openSignIn(id)} />;
   }
   // Signed in and only waiting on the download: the pinned-tool row says so.
   if (status.state === "not-installed" && ctx.status?.providerConnections?.[id]?.authAvailable) return null;

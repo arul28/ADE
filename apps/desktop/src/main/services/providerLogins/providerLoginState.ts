@@ -12,6 +12,8 @@ import path from "node:path";
 
 import { writeFileAtomic } from "../state/durableFile";
 import { isRecord } from "../shared/utils";
+import type { ProviderLoginProvider } from "../../../shared/types/providerLogins";
+import type { WhereScope } from "../../../shared/whereScope";
 
 export type FileMark = { rel: string; mtimeMs: number; size: number; ino: number } | { rel: string; missing: true };
 
@@ -28,6 +30,40 @@ export type PushedLogin = {
   /** The file was gone at this time; two passes 60 s apart remove the sign-in. */
   absentSince: number | null;
   absentPasses: number;
+  /** The account the pushed login names, hashed (`accountHash`); absent on an older mark or when it names none. */
+  accountHash?: string;
+};
+
+/**
+ * An account turned off on this computer (Settings › Providers), by the vault
+ * key of the copy that was here. It tells a CLI that writes its login file
+ * again after the removal from a new sign-in, and names the account for the page.
+ */
+export type OffHereMark = {
+  provider: ProviderLoginProvider;
+  slot: string;
+  account: { email: string | null; id: string | null } | null;
+  familyHash: string;
+  contentHash: string;
+  at: number;
+};
+
+/** One Codex account of this computer besides its base login, by account id (`providerLoginCodexAccounts.ts`). */
+export type CodexAccountMark = {
+  /** The vault key of its login. */
+  key: string;
+  /** The login came from the account, not from a sign-in here. */
+  copy: boolean;
+  /** This computer took its renewal over: the full copy is here. */
+  owned: boolean;
+  /** Turned off on this computer: the account's home stays, without a login. */
+  off: boolean;
+  absentSince: number | null;
+  account: { email: string | null; id: string | null } | null;
+  /** `contentHash` of the account's copy that is here, and of the file here (a copy has no refresh token). */
+  accountContent: string;
+  localContent: string;
+  expiresAt: number | null;
 };
 
 export type ProviderLoginStateFile = {
@@ -49,19 +85,21 @@ export type ProviderLoginStateFile = {
    * the account while the person is still signed out here is removed again.
    */
   signedOut?: Record<string, number>;
+  offHere?: Record<string, OffHereMark>;
+  /** "Use it on", chosen before a sign-in here: the computers the next new sign-in of the provider is for. */
+  nextWhere?: Partial<Record<ProviderLoginProvider, { where: WhereScope; at: number }>>;
   /**
-   * The person turned on the copy of this computer's GitHub CLI login for
-   * Copilot (P5 G1): when, and the last `gh` read (the marker file's stat, the
-   * result, the gh user), so a failed read waits for the file to change and a
-   * restart of the brain reads nothing. Never the token. Per account: a sign-out
-   * of ADE removes this file, and another account starts with it off.
+   * The providers a pass has looked at since a sign-in had a where. What that
+   * first pass found was there before, and stays where it is.
    */
-  ghCli?: GhCliChoice;
-};
-
-export type GhCliChoice = {
-  allowedAt: number;
-  read?: { mark: string; at: number; result: "ok" | "classic_token" | "no_token" | "not_installed" | "timeout" | "failed"; user: string | null };
+  whereSeen?: ProviderLoginProvider[];
+  /** The newest "turn it on there" from another computer that this one took. */
+  turnedOnSeenAt?: number;
+  codexAccounts?: Record<string, CodexAccountMark>;
+  /** Vault keys of Codex accounts the person turned on here, until each is an account here. */
+  codexWanted?: string[];
+  /** Codex accounts the person signed out of here after a copy came: hashed, never brought back by themselves. */
+  codexStaysOut?: string[];
 };
 
 /**
@@ -94,7 +132,13 @@ export function readProviderLoginState(adeDir: string, accountUserId: string | n
     ...(isRecord(parsed.keychain) ? { keychain: parsed.keychain as NonNullable<ProviderLoginStateFile["keychain"]> } : {}),
     ...(isRecord(parsed.writtenBack) ? { writtenBack: parsed.writtenBack as Record<string, WrittenBack> } : {}),
     ...(isRecord(parsed.signedOut) ? { signedOut: parsed.signedOut as Record<string, number> } : {}),
-    ...(isRecord(parsed.ghCli) && typeof parsed.ghCli.allowedAt === "number" ? { ghCli: parsed.ghCli as GhCliChoice } : {}),
+    ...(isRecord(parsed.offHere) ? { offHere: parsed.offHere as Record<string, OffHereMark> } : {}),
+    ...(isRecord(parsed.nextWhere) ? { nextWhere: parsed.nextWhere as NonNullable<ProviderLoginStateFile["nextWhere"]> } : {}),
+    ...(typeof parsed.turnedOnSeenAt === "number" ? { turnedOnSeenAt: parsed.turnedOnSeenAt } : {}),
+    ...(isRecord(parsed.codexAccounts) ? { codexAccounts: parsed.codexAccounts as Record<string, CodexAccountMark> } : {}),
+    ...(Array.isArray(parsed.codexWanted) ? { codexWanted: parsed.codexWanted as string[] } : {}),
+    ...(Array.isArray(parsed.codexStaysOut) ? { codexStaysOut: parsed.codexStaysOut as string[] } : {}),
+    ...(Array.isArray(parsed.whereSeen) ? { whereSeen: parsed.whereSeen as ProviderLoginProvider[] } : {}),
   };
 }
 

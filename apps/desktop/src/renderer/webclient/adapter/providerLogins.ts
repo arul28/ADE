@@ -25,8 +25,8 @@ const DESKTOP_ONLY = `Do this in the ${BRAND.NAME} desktop app on that computer:
  * reads "no answer" instead of being served by the wrong machine.
  *
  * The writes are the person's own, so they ask the host every time and never
- * resolve a fallback. The two that only that computer's own desktop may run
- * (`allowKeychain`, `allowGitHubCli`) refuse with a plain sentence.
+ * resolve a fallback. The one that only that computer's own desktop may run
+ * (`allowKeychain`) refuses with a plain sentence.
  * `onChanged` listens to its pin's machine: the federated proxy hands a pinned
  * call to that machine's adapter, and a pin this adapter cannot serve is
  * refused like every pinned member. It fires on the host's
@@ -67,12 +67,14 @@ export function createWebProviderLoginsNamespace(infra: Pick<AdapterInfra, "clie
     status: (args, pin) => read("status", args, pin),
     captureNow: (args, pin) => write("captureNow", args, pin),
     allowKeychain: refused,
-    allowGitHubCli: refused,
     use: (args, pin) => write("use", args, pin),
     setCloud: (args, pin) => write("setCloud", args, pin),
     setCloudAll: (args, pin) => write("setCloudAll", args, pin),
     setCloudBalance: (args, pin) => write("setCloudBalance", args, pin),
     remove: (args, pin) => write("remove", args, pin),
+    setOnComputer: (args, pin) => write("setOnComputer", args, pin),
+    chooseComputers: (args, pin) => write("chooseComputers", args, pin),
+    signOutEverywhere: (args, pin) => write("signOutEverywhere", args, pin),
     onChanged: (cb, pin) => {
       assertWebRuntimePinRoutable("providerLogins.onChanged", pin, infra);
       let readiness = client.getStatus().readiness;

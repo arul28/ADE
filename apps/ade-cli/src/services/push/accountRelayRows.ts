@@ -1,3 +1,5 @@
+import type { WhereScope } from "../../../../desktop/src/shared/whereScope";
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
@@ -145,6 +147,13 @@ export type AccountVaultItem = {
   refreshOwner: string | null;
   /** Present on a tombstone so other machines drop the item. */
   deleted?: boolean;
+  /** The item is not for this computer: the relay keeps its value. */
+  withheld?: true;
+  /** Whose sign-in a withheld item is. */
+  account?: VaultItemAccount;
+  /** The computers the item is for, and when that last changed. Absent: every computer. */
+  where?: WhereScope;
+  whereAt?: string;
 };
 
 const ACCOUNT_VAULT_ITEM_KINDS: ReadonlySet<string> = new Set<AccountVaultItemKind>([
@@ -164,9 +173,10 @@ const ACCOUNT_VAULT_ITEM_KINDS: ReadonlySet<string> = new Set<AccountVaultItemKi
  * keeps it beside its cursor: a pull drops rows of a kind it does not know,
  * so an ADE that learns a kind pulls again from the start
  * (`AccountCacheStoreConfig.pullSchema`). Without it, a computer that pulled
- * ADE MCP's key on an older ADE never got it after updating.
+ * ADE MCP's key on an older ADE never got it after updating. `where`: an
+ * older ADE heard an item that is not for this computer as a removal.
  */
-export const ACCOUNT_VAULT_PULL_SCHEMA = `kinds:${[...ACCOUNT_VAULT_ITEM_KINDS].sort().join(",")}`;
+export const ACCOUNT_VAULT_PULL_SCHEMA = `kinds:${[...ACCOUNT_VAULT_ITEM_KINDS].sort().join(",")};where`;
 
 export function isAccountVaultItemKind(value: unknown): value is AccountVaultItemKind {
   return typeof value === "string" && ACCOUNT_VAULT_ITEM_KINDS.has(value);
@@ -202,6 +212,8 @@ export function decodeAccountVaultItem(value: unknown): AccountVaultItem | null 
     || refreshOwner === undefined
   ) return null;
   if (value.deleted !== undefined && typeof value.deleted !== "boolean") return null;
+  const where = readWhereScope(value.where);
+  const whereAt = readTimestamp(value.whereAt);
   return {
     scope,
     kind: kind as AccountVaultItemKind,
@@ -211,8 +223,29 @@ export function decodeAccountVaultItem(value: unknown): AccountVaultItem | null 
     writerDeviceId,
     refreshOwner,
     ...(value.deleted === true ? { deleted: true } : {}),
+    ...(value.withheld === true ? { withheld: true as const, ...readVaultItemAccount(value.account) } : {}),
+    ...(where && whereAt ? { where, whereAt } : {}),
   };
 }
+
+export type VaultItemAccount = { email: string | null; id: string | null };
+
+/** `{ account }` from the wire or the cache file, or nothing. */
+export function readVaultItemAccount(value: unknown): { account?: VaultItemAccount } {
+  if (!isRecord(value)) return {};
+  return { account: { email: typeof value.email === "string" ? value.email : null, id: typeof value.id === "string" ? value.id : null } };
+}
+
+/** A `WhereScope` from the wire or the cache file; null for anything else. */
+export function readWhereScope(value: unknown): WhereScope | null {
+  if (!isRecord(value) || !Array.isArray(value.machines)) return null;
+  if (value.mode !== "everywhere" && value.mode !== "only" && value.mode !== "except") return null;
+  if (!value.machines.every((machine): machine is string => typeof machine === "string")) return null;
+  return { mode: value.mode, machines: [...value.machines] };
+}
+
+/** One change of where: one computer on or off, or signed out everywhere. */
+export type AccountVaultWhereChange = { machine: string; on: boolean } | { end: true };
 
 export type AccountVaultWrite = {
   scope: string;
@@ -229,6 +262,8 @@ export type AccountVaultWrite = {
    * on since; an older relay ignores it and writes as before.
    */
   ifRevision?: string;
+  /** The computers a new sign-in is for; absent keeps the row's, null is every computer. */
+  where?: WhereScope | null;
 };
 
 export type AccountVaultPage = {

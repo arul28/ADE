@@ -21,6 +21,7 @@ import { SettingsAgentCliSignIn } from "../CliSignInSheet";
 import { useDefaultProviderInstance } from "../accounts/useProviderInstances";
 import type { ProviderInstanceProvider } from "../../../../../shared/types/providerInstances";
 import { cliTool } from "../cliTools";
+import { providerStatusConnected } from "../providerConnected";
 import type { ProvidersViewContext } from "../types";
 
 /** The login command for a host with no account bridge. */
@@ -91,17 +92,11 @@ function CliAuthActions({ ctx, cli }: { ctx: ProvidersViewContext; cli: "codex" 
   // Signed in already: what is left is the download, which the pinned-tool
   // row above shows.
   if (signedIn) {
-    // Copilot can sign in again (switch accounts, renew). Droid cannot: signed
-    // in, its CLI opens a normal session instead of a login, so only the host
-    // of a sheet still showing its result stays. Codex has accounts.
-    if (cli === "copilot") return <SettingsAgentCliSignIn ctx={ctx} provider="copilot" providerLabel={tool.label} fallback={null} again />;
-    // A Re-check that found the saved login dead offers it again: the sign-in
-    // then moves that login aside instead of calling it signed in.
-    if (cli === "droid") {
-      const refused = ctx.signInChecks.droid?.state === "signed-out";
-      return <SettingsAgentCliSignIn ctx={ctx} provider="droid" providerLabel={tool.label} fallback={null} offered={refused} again={refused} />;
-    }
-    return null;
+    // Codex has accounts.
+    if (cli === "codex") return null;
+    // A Re-check that found the saved login dead offers the same account again.
+    const refused = ctx.signInChecks[cli]?.state === "signed-out";
+    return <SettingsAgentCliSignIn ctx={ctx} provider={cli} providerLabel={tool.label} fallback={null} again={refused ? "renew" : "switch"} />;
   }
   if (cli === "codex") return <DefaultAccountSignIn ctx={ctx} provider="codex" providerLabel="Codex" />;
   const commandToRun = (
@@ -177,7 +172,7 @@ export function DroidAuthActions({ ctx }: { ctx: ProvidersViewContext }) {
   return (
     <>
       <CliAuthActions ctx={ctx} cli="droid" />
-      <DroidModelPlan ctx={ctx} />
+      {providerStatusConnected("droid", ctx.status) ? null : <DroidModelPlan ctx={ctx} />}
     </>
   );
 }

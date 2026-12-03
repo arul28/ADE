@@ -74,6 +74,10 @@ export type ComputerSignIns = {
   names: ReturnType<typeof originNames>;
   refreshing: boolean;
   refresh: () => void;
+  /** The way to a computer that can be asked; null for any other. */
+  reach: (computerId: string) => { pin: OpenProjectBinding | null } | null;
+  /** Ask only these computers again; settles when they answered. */
+  askAgain: (computerIds: readonly string[]) => Promise<void>;
 };
 
 /** A remote machine's account machine key: its paired key, else the account row with its device id. */
@@ -205,7 +209,7 @@ export function useComputerSignIns({
   }, [accounts, bridge]);
 
   /** Asks one computer. What it said stays on screen until the new one lands; only its newest request counts. */
-  const ask = useCallback((target: Target) => {
+  const ask = useCallback((target: Target): Promise<void> => {
     const id = target.computer.id;
     const stamp = accountReadStamp();
     const request = (requestsRef.current.get(id) ?? 0) + 1;
@@ -213,7 +217,7 @@ export function useComputerSignIns({
     setAsking((current) => new Set(current).add(id));
     // A computer that comes back is being asked; it has not failed again.
     setAnswers((current) => (current.get(id)?.read.state === "failed" ? new Map([...current].filter(([other]) => other !== id)) : current));
-    void readOne(target).then((read) => {
+    return readOne(target).then((read) => {
       if (requestsRef.current.get(id) !== request) return;
       setAsking((current) => new Set([...current].filter((other) => other !== id)));
       if (!isAccountReadCurrent(stamp)) return;
@@ -234,7 +238,7 @@ export function useComputerSignIns({
       const want = [target.read, target.pin?.key ?? "", dropEpoch, tick, accounts].join("|");
       if (asked.get(target.computer.id) === want) continue;
       asked.set(target.computer.id, want);
-      if (target.read === "ask") ask(target);
+      if (target.read === "ask") void ask(target);
     }
   }, [accounts, ask, askKey, available, dropEpoch, enabled, tick]);
 
@@ -245,7 +249,7 @@ export function useComputerSignIns({
     if (!enabled || !thisTarget || thisTarget.read !== "ask") return undefined;
     const off = bridge?.onChanged?.(() => {
       const target = targetsRef.current.find((entry) => entry.computer.kind === "this");
-      if (target?.read === "ask") ask(target);
+      if (target?.read === "ask") void ask(target);
     }, thisTarget.pin);
     return () => off?.();
     // The pin's key, never the object: a rebuilt pin is the same computer.
@@ -282,6 +286,15 @@ export function useComputerSignIns({
   }, [accountNames, onlyMachineId, targets]);
 
   const refresh = useCallback(() => setTick((value) => value + 1), []);
+  const reach = useCallback((computerId: string) => {
+    const target = targetsRef.current.find((entry) => entry.computer.id === computerId);
+    return target?.read === "ask" ? { pin: target.pin } : null;
+  }, []);
+  const askAgain = useCallback(async (computerIds: readonly string[]) => {
+    await Promise.all(targetsRef.current
+      .filter((target) => target.read === "ask" && computerIds.includes(target.computer.id))
+      .map((target) => ask(target)));
+  }, [ask]);
 
-  return { available, computers, reads, account, names, refreshing: asking.size > 0, refresh };
+  return { available, computers, reads, account, names, refreshing: asking.size > 0, refresh, reach, askAgain };
 }

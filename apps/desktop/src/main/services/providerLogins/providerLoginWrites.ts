@@ -11,7 +11,7 @@ import { PROVIDER_LOGINS_CLOUD_SETTING, cloudChoiceKey } from "../../../shared/p
 import { isClaudePassKey, type ProviderLoginProvider, type ProviderLoginStatus } from "../../../shared/types/providerLogins";
 import { isRecord } from "../shared/utils";
 import { notifyProviderLoginsChanged } from "./providerLoginHooks";
-import { PROVIDER_LOGIN_VAULT_KIND, isNewerProviderLoginPayload, originId, parseProviderLoginKey } from "./providerLoginPayload";
+import { PROVIDER_LOGIN_VAULT_KIND, isNewerProviderLoginPayload, isOriginOf, originId, parseProviderLoginKey } from "./providerLoginPayload";
 import {
   OFF_MESSAGES,
   type CloudSetting,
@@ -77,7 +77,7 @@ export function createWrites(s: SyncShared) {
   function unreadableOwnCopy(vault: ProviderLoginVault, key: string): boolean {
     const machine = deps.machine();
     const parsedKey = parseProviderLoginKey(key);
-    if (!machine || !parsedKey || parsedKey.origin12 !== originId(machine.machineKey)) return false;
+    if (!machine || !parsedKey || !isOriginOf(parsedKey.origin12, originId(machine.machineKey))) return false;
     const row = vault.list(ACCOUNT_SCOPE_ALL).find((entry) => entry.kind === PROVIDER_LOGIN_VAULT_KIND && entry.key === key);
     return row !== undefined && (!row.readable || isNewerProviderLoginPayload(vault.get(ACCOUNT_SCOPE_ALL, PROVIDER_LOGIN_VAULT_KIND, key)));
   }

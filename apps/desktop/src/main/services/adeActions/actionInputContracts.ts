@@ -2011,15 +2011,6 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       input: "object { provider: \"antigravity\", slot?: \"personal\" | \"business\" }",
       example: "(desktop only) provider_logins.allowKeychain {\"provider\":\"antigravity\"}",
     },
-    allowGitHubCli: {
-      description:
-        "Turn on or off the copy of this computer's GitHub CLI login (github.com) for Copilot on DAEX Cloud. Off at the "
-        + "start. On runs one `gh auth token` at once (it can ask to unlock the keychain), so only the DAEX desktop app "
-        + "on that computer turns it on; off removes this computer's copy from the account, from any of the person's "
-        + "desktops. Refused on a cloud computer.",
-      input: "object { on: boolean }",
-      example: "(desktop only) provider_logins.allowGitHubCli {\"on\":true}",
-    },
     use: {
       description:
         "Pick the sign-in DAEX Cloud uses for a provider: a sign-in's key from status, \"key\" for the saved DAEX Cloud key, "
@@ -2048,6 +2039,29 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       description: "Remove one sign-in from the account; every computer hears it. Only the DAEX desktop app calls it.",
       input: "object { key: string }",
       example: "(desktop only) provider_logins.remove {\"key\":\"grok/3f9a0c11d2e4.base\"}",
+    },
+    setOnComputer: {
+      description:
+        "Have one account on a computer, or not. Off removes only that computer's copy of the login, never the login itself; "
+        + "on copies it there. Runs on that computer. For one that is offline, run it on any other with its machineKey: it "
+        + "applies when that computer is back on. `__ade_cloud__` is DAEX Cloud. The answer's `change` says what happened. "
+        + "Only the DAEX desktop app calls it.",
+      input: "object { provider: string, key?: string, slot?: string, on: boolean, machineKey?: string, replace?: boolean, evenIfInUse?: boolean }",
+      example: "(desktop only) provider_logins.setOnComputer {\"provider\":\"codex\",\"key\":\"codex/3f9a0c11d2e4.base\",\"on\":false}",
+    },
+    chooseComputers: {
+      description:
+        "Choose the computers the next new sign-in of a provider on this computer is for (kept for 30 minutes), before the "
+        + "person signs in. Without it, a new sign-in is for every computer. Only the DAEX desktop app calls it.",
+      input: "object { provider: string, where: { mode: \"everywhere\" | \"only\" | \"except\", machines: string[] } | null }",
+      example: "(desktop only) provider_logins.chooseComputers {\"provider\":\"codex\",\"where\":{\"mode\":\"only\",\"machines\":[\"mk_1\"]}}",
+    },
+    signOutEverywhere: {
+      description:
+        "End one account: every computer and DAEX Cloud removes its copy, and the provider ends the login when it can. "
+        + "Only the DAEX desktop app calls it.",
+      input: "object { provider: string, key: string, evenIfInUse?: boolean }",
+      example: "(desktop only) provider_logins.signOutEverywhere {\"provider\":\"codex\",\"key\":\"codex/3f9a0c11d2e4.base\"}",
     },
   },
 };

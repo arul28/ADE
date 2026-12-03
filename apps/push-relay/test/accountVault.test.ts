@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it } from "vitest";
 import { handleAccountVaultRoute, handleDirectoryLinearLeasePublish, MAX_ITEMS_PER_READ } from "../src/accountVault";
 import { assertDirectoryProvenance } from "../src/attention";
+import { WHERE_AS_BEFORE_KEY } from "../../account-directory/src/whereScope";
 import type { AttentionRelayEnv } from "../src/attentionShared";
 
 // Vitest 0.34 resolves bare specifiers through Vite, which cannot see
@@ -32,15 +33,9 @@ const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
 // so a misconfigured secret is loud instead of silently weak.
 const TEST_KEY = btoa("0123456789abcdef0123456789abcdef");
 
-const MIGRATION = fs.readFileSync(
-  path.join(
-    path.dirname(fileURLToPath(import.meta.url)),
-    "..",
-    "migrations",
-    "0009_account_vault.sql",
-  ),
-  "utf8",
-);
+const MIGRATION = ["0009_account_vault.sql", "0016_vault_where.sql"]
+  .map((name) => fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "migrations", name), "utf8"))
+  .join(";");
 
 function createDatabase(): { db: D1Database; raw: InstanceType<typeof DatabaseSync> } {
   const raw = new DatabaseSync(":memory:");
@@ -94,10 +89,12 @@ describe("account vault", () => {
     pathname: string,
     body?: unknown,
     userId = USER,
+    headers: Record<string, string> = {},
   ): Promise<{ status: number; body: Record<string, unknown> }> {
     const url = new URL(`https://relay.test${pathname}`);
     const request = new Request(url, {
       method,
+      headers,
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const route = url.pathname.split("/").filter(Boolean).slice(2);
@@ -530,6 +527,61 @@ describe("account vault", () => {
       expect(response?.status).toBe(403);
       expect(await response?.text()).not.toContain("sk-live");
     }
+  });
+
+  it("hands a sign-in's value only to the computers it is for, on every route that answers a value", async () => {
+    const login = { scope: "all", kind: "provider_login", key: "codex/aaaaaaaaaaaa.base", value: "login-UNIQUEMARKER" };
+    const ref = { scope: login.scope, kind: login.kind, key: login.key };
+    const from = (machine: string, headers: Record<string, string> = {}) => ({ "x-ade-machine-key": machine, "x-ade-vault-where": "1", ...headers });
+    const path = `/attention/account/vault/all/provider_login/${encodeURIComponent(login.key)}`;
+    /** Every answer that can hold the value, as `headers` gets it. */
+    const answers = async (headers: Record<string, string>): Promise<string[]> => {
+      const stale = { ...login, value: "other", ifRevision: "absent" };
+      return (await Promise.all([
+        call("GET", "/attention/account/vault", undefined, USER, headers),
+        call("GET", `/attention/account/vault/item?scope=all&kind=provider_login&key=${encodeURIComponent(login.key)}`, undefined, USER, headers),
+        call("PUT", "/attention/account/vault", { items: [stale], itemResults: true, deviceId: "other-device" }, USER, headers),
+        call("DELETE", `${path}?ifRevision=absent`, undefined, USER, headers),
+      ])).map((answer) => JSON.stringify(answer.body));
+    };
+    const gets = async (headers: Record<string, string>): Promise<boolean> => {
+      const found = (await answers(headers)).map((answer) => answer.includes("UNIQUEMARKER"));
+      expect(new Set(found).size).toBe(1);
+      return found[0]!;
+    };
+    const set = (body: Record<string, unknown>) => call("PUT", "/attention/account/vault/where", { items: [ref], ...body });
+
+    await put([login]);
+    expect([await gets(from("laptop")), await gets({})]).toEqual([true, true]);
+
+    await set({ machine: "laptop", on: false });
+    expect([await gets(from("laptop")), await gets(from("desktop")), await gets(from("new-computer"))]).toEqual([false, true, true]);
+    // The app that knows the where hears "not for you"; one that does not hears a removal, never a damaged value.
+    expect((await call("GET", "/attention/account/vault", undefined, USER, from("laptop"))).body.items)
+      .toMatchObject([{ value: null, withheld: true, where: { mode: "except", machines: [WHERE_AS_BEFORE_KEY, "laptop"] } }]);
+    expect((await call("GET", "/attention/account/vault", undefined, USER, { "x-ade-machine-key": "laptop" })).body.items)
+      .toMatchObject([{ value: null, deleted: true }]);
+
+    // The owner's next renewal (an ordinary write) does not widen it, from an older app either.
+    await put([{ ...login, value: "renewed-UNIQUEMARKER" }]);
+    expect(await gets(from("laptop"))).toBe(false);
+
+    // DAEX Cloud is one place, whatever computer of it asks.
+    await set({ machine: "__ade_cloud__", on: false });
+    expect([await gets(from("cloud-1", { "x-ade-machine-kind": "cloud" })), await gets(from("desktop"))]).toEqual([false, true]);
+
+    await set({ machine: "laptop", on: true });
+    expect(await gets(from("laptop"))).toBe(true);
+
+    // Signed out everywhere: nothing left to hand out, and every computer that returns hears why.
+    await set({ end: true });
+    expect((await call("GET", "/attention/account/vault", undefined, USER, from("desktop"))).body.items)
+      .toMatchObject([{ value: null, deleted: true, where: { mode: "only", machines: [] } }]);
+    expect(raw.prepare("select ciphertext from account_vault_items").all()).toEqual([{ ciphertext: "" }]);
+
+    // A sign-in made again at the same key starts over, whoever writes it.
+    await put([login]);
+    expect(await gets(from("laptop"))).toBe(true);
   });
 
   it("does not answer routes that are not its own", async () => {

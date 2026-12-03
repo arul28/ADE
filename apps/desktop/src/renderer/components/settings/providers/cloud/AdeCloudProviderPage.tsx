@@ -199,7 +199,7 @@ export function AdeCloudProviderPage({
                 text={accountUnreadable(account)
                   ? `${BRAND.NAME} couldn't read your ${BRAND.NAME} account.`
                   : provider === "copilot"
-                    ? `No GitHub CLI login in your ${BRAND.NAME} account yet. Turn one on from a computer's Copilot page.`
+                    ? tile.state === "connected" ? "Copilot uses your GitHub login, from Settings › Integrations." : `No GitHub login in your ${BRAND.NAME} account yet.`
                     : `No sign-in in your ${BRAND.NAME} account yet.`}
                 action={accountUnreadable(account) ? null : tileAction}
               />

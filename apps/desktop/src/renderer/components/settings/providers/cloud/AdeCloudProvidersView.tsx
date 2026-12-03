@@ -39,6 +39,7 @@ import { AdeCloudProviderPage } from "./AdeCloudProviderPage";
 import { AdeCloudClaudePage } from "./AdeCloudClaudePage";
 import { ClaudePassSignInSheet, type ClaudePassRequest } from "./ClaudePassSignInSheet";
 import "../../machines/machinesPage.css";
+import { settingsRouteFor } from "../../../../../shared/settingsManifest";
 import { BRAND } from "../../../../../shared/brand";
 
 const PROVIDER_ANCHOR_PREFIX = "ai-provider-";
@@ -235,10 +236,9 @@ export function AdeCloudProvidersView({
       case "recheck":
         return { kind: "button", label: "Re-check", aria: `Re-check ${descriptor.label} on ${BRAND.CLOUD_NAME}`, busy: signIns.rechecking, run: () => void recheck() };
       case "sign-in-here":
-        // Copilot's sign-in is the GitHub CLI login, turned on on this computer's Copilot page.
-        return descriptor.id === "copilot"
-          ? { kind: "button", label: "Set up", aria: "Set up the GitHub CLI login on this computer's Copilot page", run: () => openOnThisComputer(descriptor.id) }
-          : { kind: "button", label: "Sign in", aria: `Sign in to ${descriptor.label} on this computer`, run: () => openOnThisComputer(descriptor.id) };
+        return { kind: "button", label: "Sign in", aria: `Sign in to ${descriptor.label} on this computer`, run: () => openOnThisComputer(descriptor.id) };
+      case "connect-github":
+        return { kind: "button", label: "Connect", aria: "Connect GitHub", run: () => navigate(settingsRouteFor("integrations.github")) };
       case "allow-keychain":
         // A short label leaves the tile room for its line; the full words are its name.
         return {

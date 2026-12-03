@@ -44,6 +44,7 @@ import type {
   LaneShareUpdateRightsResult,
 } from "../shared/types/laneShare";
 import type { ProviderLoginProvider, ProviderLoginStatus as ProviderLoginSyncStatus } from "../shared/types/providerLogins";
+import type { WhereScope } from "../shared/whereScope";
 import type {
   PasswordImportResult,
   PasswordItemSummary,
@@ -4747,19 +4748,24 @@ declare global {
          * computer's pin or binding ("Run this on that computer").
          */
         allowKeychain: (args: { provider: "antigravity"; slot?: "personal" | "business" | null }, pin?: OpenProjectBinding | null) => Promise<ProviderLoginSyncStatus>;
-        /**
-         * Copilot's GitHub CLI login (github.com) for ADE Cloud on one computer, off at the start.
-         * `on: true` runs one `gh auth token` there at once and returns what it found in
-         * `providers[copilot].ghCli`; refused for another computer's pin or binding.
-         * `on: false` removes that computer's copy from the account; pass the computer's pin.
-         */
-        allowGitHubCli: (args: { on: boolean }, pin?: OpenProjectBinding | null) => Promise<ProviderLoginSyncStatus>;
         use: (args: { provider: ProviderLoginProvider; key: string | null; slot?: string | null }, pin?: OpenProjectBinding | null) => Promise<ProviderLoginSyncStatus>;
         setCloud: (args: { key: string; on: boolean }, pin?: OpenProjectBinding | null) => Promise<ProviderLoginSyncStatus>;
         setCloudAll: (args: { on: boolean }, pin?: OpenProjectBinding | null) => Promise<ProviderLoginSyncStatus>;
         /** Claude's smart balance on ADE Cloud: one switch for ADE Cloud, apart from each computer's own. */
         setCloudBalance: (args: { provider: "claude"; on: boolean }, pin?: OpenProjectBinding | null) => Promise<ProviderLoginSyncStatus>;
         remove: (args: { key: string }, pin?: OpenProjectBinding | null) => Promise<ProviderLoginSyncStatus>;
+        /**
+         * Have an account on the pinned computer, or not (`change` in the answer). For a computer
+         * that is offline, call any online one with its `machineKey`.
+         */
+        setOnComputer: (
+          args: { provider: ProviderLoginProvider; key?: string | null; slot?: string | null; on: boolean; machineKey?: string | null; replace?: boolean; evenIfInUse?: boolean },
+          pin?: OpenProjectBinding | null,
+        ) => Promise<ProviderLoginSyncStatus>;
+        /** "Use it on": the computers the next new sign-in on the pinned computer is for. Call it before the sign-in. */
+        chooseComputers: (args: { provider: ProviderLoginProvider; where: WhereScope | null }, pin?: OpenProjectBinding | null) => Promise<ProviderLoginSyncStatus>;
+        /** End one account on every computer (`change` in the answer). */
+        signOutEverywhere: (args: { provider: ProviderLoginProvider; key: string; evenIfInUse?: boolean }, pin?: OpenProjectBinding | null) => Promise<ProviderLoginSyncStatus>;
         /** A capture, an apply or a setting change on the bound or pinned brain. */
         onChanged: (cb: () => void, pin?: OpenProjectBinding | null) => () => void;
       };

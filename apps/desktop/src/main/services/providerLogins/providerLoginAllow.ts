@@ -1,12 +1,10 @@
 /**
- * The person's two reads that the background never makes:
+ * The person's one read that the background never makes:
  *
  * - The OS keyring read (§3.7): Antigravity's sign-in, kept by the agy CLI
  *   in this computer's Keychain (macOS), Credential Manager (Windows) or
  *   keyring (Linux). One read on the person's Allow; macOS and a locked
  *   Linux keyring ask the person first.
- * - Copilot's GitHub CLI login (G1): the person's switch on one computer,
- *   and the one `gh auth token` read it starts.
  *
  * Also the keyring and GitHub CLI parts of the status.
  */
@@ -24,14 +22,11 @@ import type {
   ProviderLoginStatus,
 } from "../../../shared/types/providerLogins";
 import {
-  GH_BUNDLE_ID,
   antigravityBundle,
   antigravitySlotFromLogin,
   carryRow,
-  copilotGhBundle,
-  copilotGhHostsPath,
 } from "./providerLoginCarry";
-import { GH_READ_MESSAGES, readGhHostsGithubCom } from "./providerLoginGhCli";
+import { readGhHostsGithubCom } from "./providerLoginGhCli";
 import { notifyProviderLoginsChanged } from "./providerLoginHooks";
 import {
   KEYRING_STORE,
@@ -51,9 +46,8 @@ import {
   providerLoginKey,
   shortHash,
 } from "./providerLoginPayload";
-import { writeProviderLoginState, type ProviderLoginStateFile } from "./providerLoginState";
+import { writeProviderLoginState } from "./providerLoginState";
 import {
-  GH_ALLOW_WHILE_OFF,
   OFF_MESSAGES,
   type LoginMemo,
   type ProviderLoginVault,
@@ -61,6 +55,7 @@ import {
   type VaultRow,
 } from "./providerLoginSyncShared";
 import { antigravityKeyringItemExists, invalidateAntigravityAuthCache, peekAntigravityKeyringPresent } from "../ai/antigravityAuth";
+import { ghHostsFiles } from "../shared/providerConfigHomes";
 import { BRAND } from "../../../shared/brand";
 
 /** The Allow line before the first read, per OS. */
@@ -99,8 +94,8 @@ function keyringReadMessage(platform: KeyringPlatform, reason: KeychainReadFailu
 }
 
 export function createAllow(s: SyncShared) {
-  const { deps, now, platform, ctx, bundleMemos, localStates, jobs } = s;
-  const { cloudSetting, captureOffReason, loadState, saveState, liveSignInKeys } = s;
+  const { deps, now, platform, ctx, jobs } = s;
+  const { captureOffReason, loadState } = s;
 
   /**
    * Copy Antigravity's sign-in from this computer's OS keyring into the
@@ -167,6 +162,7 @@ export function createAllow(s: SyncShared) {
         expiresAt: login.expiresAt,
         account: login.account,
       };
+      memo.key = jobs.ownKeyOf({ provider: "antigravity", memo, vault, rows, state });
       const decision = jobs.decide(memo, vault, rows, state, machine);
       local = decision.push ? jobs.push("antigravity", login, memo, vault, rows, state, machine) : decision.state;
       key = memo.key;
@@ -218,104 +214,15 @@ export function createAllow(s: SyncShared) {
   }
 
   /**
-   * The person's switch for Copilot's GitHub CLI login on this computer (G1).
-   * Off at the start, and again after a sign-out of ADE (the choice is in the
-   * per-account marks file).
-   *
-   * - ON: the choice is kept, and the one read runs at once (it can show a
-   *   keychain or keyring prompt on this computer). With capture on, it is a
-   *   pass for Copilot, so the login goes into the account now. With the off
-   *   switch for all (or a vault that has not synced yet), only the read runs;
-   *   nothing leaves this computer until capture is on. ON again reads again.
-   * - OFF: no read from now on, and this computer's copy leaves the account
-   *   (each cloud computer drops it at its next pass). If the vault cannot
-   *   take the removal now, the absence rule removes it at a later pass.
-   *
-   * Never on a cloud computer. The status says what happened.
-   */
-  async function allowGitHubCli(args: { on: boolean }): Promise<ProviderLoginStatus> {
-    if (typeof args?.on !== "boolean") throw new Error("Say whether to turn it on or off.");
-    if (deps.cloudComputer) throw new Error("A cloud computer does not copy a GitHub CLI login. Turn this on on your own computer.");
-    if (deps.staticOff) throw new Error(OFF_MESSAGES[deps.staticOff]);
-    const accountUserId = deps.accountUserId();
-    if (!accountUserId) throw new Error(OFF_MESSAGES.signed_out);
-    const off = args.on ? await captureOffReason() : null;
-    if (off && !GH_ALLOW_WHILE_OFF.has(off)) throw new Error(OFF_MESSAGES[off]);
-    // Behind the pass in flight, so the marks file has one writer.
-    while (s.inFlight) await s.inFlight.catch(() => undefined);
-    const state = loadState(accountUserId);
-    // Either way the next read starts over: ON reads again, OFF reads nothing.
-    s.ghMemo = null;
-    bundleMemos.delete(GH_BUNDLE_ID);
-    if (args.on) {
-      state.ghCli = { allowedAt: state.ghCli?.allowedAt ?? now() };
-      saveState(state);
-      deps.logger.info("provider_login.gh_allowed", { on: true });
-      s.ghForce = true;
-      try {
-        if (!off) await jobs.pass(["copilot"]);
-        else await readGhWithoutCapture(state);
-      } finally {
-        s.ghForce = false;
-      }
-      notifyProviderLoginsChanged();
-      return await jobs.status("copilot");
-    }
-    delete state.ghCli;
-    delete state.bundles[GH_BUNDLE_ID];
-    localStates.delete("copilot");
-    deps.logger.info("provider_login.gh_allowed", { on: false });
-    const machine = deps.machine();
-    const vault = deps.vault();
-    let removed: string | null = null;
-    if (machine) {
-      const key = providerLoginKey("copilot", originId(machine.machineKey), "gh");
-      if (vault && liveSignInKeys(vault).has(key) && vault.remove(ACCOUNT_SCOPE_ALL, PROVIDER_LOGIN_VAULT_KIND, key)) {
-        removed = key;
-        deps.logger.info("provider_login.removed", { provider: "copilot", slot: "gh", reason: "gh_cli_off" });
-      }
-      // Removed now, or never pushed: forget it. Otherwise the absence rule takes it at a later pass.
-      if (removed || !vault || !liveSignInKeys(vault).has(key)) delete state.pushed[key];
-      if (state.writtenBack?.[key]) delete state.writtenBack[key];
-    }
-    saveState(state);
-    if (removed) {
-      try {
-        // The normal remove path: the setting drops its entries for that key.
-        return await jobs.saveSetting(cloudSetting(), removed);
-      } catch (error) {
-        // Capture is off for a reason that keeps the setting; the item is gone anyway.
-        deps.logger.warn("provider_login.setting_prune_failed", { provider: "copilot", name: error instanceof Error ? error.name : "unknown" });
-      }
-    }
-    notifyProviderLoginsChanged();
-    return await jobs.status("copilot");
-  }
-
-  /** ON while capture is off for all (or the vault is not ready): the one read, so the status says what it found; no push. */
-  async function readGhWithoutCapture(state: ProviderLoginStateFile): Promise<void> {
-    const bundle = copilotGhBundle(ctx);
-    const marks = await jobs.statBundle(bundle);
-    if (marks === "unreadable") return;
-    const contents = "missing" in marks[0]! ? new Map<string, Buffer>() : await jobs.stableRead(bundle, marks);
-    // Just changed, or not readable now: the next pass reads it.
-    if (!contents || contents === "unreadable") return;
-    await jobs.ghTokenStep(contents, JSON.stringify(marks), state);
-    saveState(state);
-  }
-
-  /**
-   * This computer's GitHub CLI login for Copilot (G1), on a person's own
-   * computer only. `present` and `user` are from hosts.yml (a file read, no
-   * process, no keychain); the rest is the person's choice and the last read.
+   * This computer's GitHub CLI login, which Copilot signs in with here: from
+   * hosts.yml only (a file read, no process, no keychain).
    */
   let lastGhHostsReadCode: string | null = null;
 
-  async function ghCliStatus(off: ProviderLoginCaptureOffReason | null): Promise<ProviderLoginGhCliStatus | null> {
+  async function ghCliStatus(): Promise<ProviderLoginGhCliStatus | null> {
     if (deps.cloudComputer || deps.staticOff) return null;
-    const accountUserId = deps.accountUserId();
-    const choice = accountUserId ? loadState(accountUserId).ghCli ?? null : null;
-    const hostsPath = copilotGhHostsPath(ctx);
+    const candidates = ghHostsFiles({ env: ctx.env, homeDir: ctx.homeDir, platform: ctx.platform });
+    const hostsPath = candidates.find((file) => fs.existsSync(file)) ?? candidates[0]!;
     let raw: string | null = null;
     let readFailed = false;
     try {
@@ -332,34 +239,12 @@ export function createAllow(s: SyncShared) {
     }
     if (!readFailed) lastGhHostsReadCode = null;
     const host = readGhHostsGithubCom(raw);
-    const read = choice?.read ?? null;
-    const failed = read && (read.result === "not_installed" || read.result === "timeout" || read.result === "failed") ? read.result : null;
     return {
       present: Boolean(host.user || host.token),
       user: host.user,
-      allowed: Boolean(choice),
-      canAllow: Boolean(accountUserId) && (!off || GH_ALLOW_WHILE_OFF.has(off)),
-      ...(choice && read?.result === "classic_token" ? { unsupported: "classic_token" as const } : {}),
-      ...(readFailed
-        ? { readFailed: true, lastError: `${BRAND.NAME} couldn't read the GitHub CLI login file on this computer.` }
-        : choice && failed ? { lastError: GH_READ_MESSAGES[failed] } : {}),
-      ...(choice && read ? { lastReadAt: new Date(read.at).toISOString() } : {}),
+      ...(readFailed ? { readFailed: true, lastError: `${BRAND.NAME} couldn't read the GitHub CLI login file on this computer.` } : {}),
     };
   }
 
-  function ghCliMessage(gh: ProviderLoginGhCliStatus, off: ProviderLoginCaptureOffReason | null, fallback: string): string {
-    // An unreadable hosts.yml is not "not signed in".
-    if (gh.readFailed && gh.lastError) return gh.lastError;
-    if (!gh.allowed) {
-      return gh.present
-        ? `Off on this computer. Turn it on to copy this computer's GitHub CLI login for Copilot on ${BRAND.CLOUD_NAME}.`
-        : "The GitHub CLI on this computer is not signed in to github.com. Run `gh auth login`, then turn this on.";
-    }
-    if (gh.unsupported === "classic_token") return `This GitHub CLI login uses a classic token (ghp_). Copilot does not take it, so ${BRAND.NAME} does not copy it.`;
-    if (gh.lastError) return gh.lastError;
-    if (off === "all_off") return `On for this computer. Nothing leaves this computer while sign-ins for ${BRAND.CLOUD_NAME} are switched off.`;
-    return fallback;
-  }
-
-  return { allowKeychain, allowGitHubCli, keychainStatus, ghCliStatus, ghCliMessage };
+  return { allowKeychain, keychainStatus, ghCliStatus };
 }
