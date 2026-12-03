@@ -342,11 +342,6 @@ export function useCloudLanesWithoutComputer(enabled = true): WithoutState {
   );
 }
 
-/** The kept lanes currently held in the store (synchronous snapshot for click/context-menu handlers). */
-export function cloudLanesWithoutComputerNow(): readonly CloudLaneWithoutComputer[] {
-  return without.lanes;
-}
-
 /**
  * The lane without a computer a chat's binding pointed at: the chat ran on
  * that lane's former computer (its remote target carries the computer's id

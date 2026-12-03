@@ -1165,8 +1165,9 @@ export function createFederatedWebAdapter({
       // A person's connect (a click, a send) while the saved connection is
       // down or coming back: the account list may not say yet that the
       // computer went to sleep, and then it would only be dialed. Read it once.
-      const forceWakeCheck = options?.background !== true && options?.connect !== false && options?.forceWakeCheck === true;
-      if (options?.background !== true && options?.connect !== false && saved
+      const personConnect = options?.background !== true && options?.connect !== false;
+      const forceWakeCheck = personConnect && options?.forceWakeCheck === true;
+      if (personConnect && saved
         && (forceWakeCheck || manager.getClient(saved.envId)?.getStatus().state !== "connected")) {
         await accountClient.loadMachines().catch(() => undefined);
       }
@@ -1214,7 +1215,7 @@ export function createFederatedWebAdapter({
         presence === "asleep"
         || (presence === "offline" && machine.sleepState === "asleep")
         || serverComputer != null
-        || (forceWakeCheck && askedComputer != null && /^stopping$/i.test(askedComputer.status))
+        || (forceWakeCheck && askedComputer != null && askedComputer.status.toLowerCase() === "stopping")
       );
       // "Asleep" is also how an ordinary computer with a recent heartbeat
       // reads, and this browser cannot tell the two apart here: a wake that
@@ -1259,8 +1260,7 @@ export function createFederatedWebAdapter({
           ));
         };
         const isCloudMac = machine.platform === "darwin"
-          || (askedComputer != null && isCloudMacInstanceId(askedComputer.id))
-          || (serverComputer != null && isCloudMacInstanceId(serverComputer.id));
+          || (askedComputer != null && isCloudMacInstanceId(askedComputer.id));
         // A failed wake still tries the saved connection once.
         const session = asleep || woke
           ? await dialWhileWaking(connectOnce, disconnectedSince, woke ? wokenMachineConnectWaitMs(isCloudMac) : 0)

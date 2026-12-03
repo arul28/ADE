@@ -42,6 +42,16 @@ function isPlaceholderBlockBr(node: HTMLElement, root: Node): boolean {
     && node.parentNode.childNodes.length === 1;
 }
 
+/** Whether a block element starts on a new line after preceding inline content. */
+function blockNewlineBefore(node: Node, root?: Node): boolean {
+  return node !== root && isBlockElement(node) && hasPrecedingInlineContent(node);
+}
+
+/** Whether a block element contributes a trailing line break before a following sibling. */
+function blockNewlineAfter(node: Node, root?: Node): boolean {
+  return node !== root && isBlockElement(node) && node.nextSibling != null;
+}
+
 /**
  * Walk `root` and produce the draft text it represents.
  *
@@ -93,10 +103,9 @@ export function serializeComposerDom(root: Node): SerializedComposerDom {
       if (!isPlaceholderBlockBr(node, root)) parts.push("\n");
       return;
     }
-    const block = isBlockElement(node);
-    if (block && hasPrecedingInlineContent(node)) parts.push("\n");
+    if (blockNewlineBefore(node)) parts.push("\n");
     node.childNodes.forEach(visit);
-    if (block && node.nextSibling != null) parts.push("\n");
+    if (blockNewlineAfter(node)) parts.push("\n");
   };
   root.childNodes.forEach(visit);
 
@@ -162,8 +171,7 @@ export function composerCursorOffsetAt(
   let stopped = false;
   const visit = (node: Node): void => {
     if (stopped) return;
-    const block = isBlockElement(node);
-    if (block && hasPrecedingInlineContent(node)) total += 1;
+    if (blockNewlineBefore(node)) total += 1;
     if (node === container) {
       if (node.nodeType === Node.TEXT_NODE) {
         total += Math.min(offset, node.textContent?.length ?? 0);
@@ -196,7 +204,7 @@ export function composerCursorOffsetAt(
     // The block's ending newline belongs to a caret that has passed the block,
     // not to one still inside it (a partial clone used to add it too early and
     // move the caret one character right).
-    if (!stopped && block && node.nextSibling != null) total += 1;
+    if (!stopped && blockNewlineAfter(node)) total += 1;
   };
   if (container === root) {
     Array.prototype.slice.call(root.childNodes, 0, offset).forEach(visit);
@@ -219,10 +227,9 @@ function composerCursorLength(node: Node, root: Node): number {
     ) return 0;
     if (node.tagName === "BR") return isPlaceholderBlockBr(node, root) ? 0 : 1;
   }
-  const block = node !== root && isBlockElement(node);
-  let total = block && hasPrecedingInlineContent(node) ? 1 : 0;
+  let total = blockNewlineBefore(node, root) ? 1 : 0;
   node.childNodes.forEach((child) => { total += composerCursorLength(child, root); });
-  if (block && node.nextSibling != null) total += 1;
+  if (blockNewlineAfter(node, root)) total += 1;
   return total;
 }
 
@@ -300,8 +307,7 @@ export function composerPointAtCursorOffset(
       remaining -= 1;
       return;
     }
-    const block = isBlockElement(node);
-    if (block && hasPrecedingInlineContent(node)) {
+    if (blockNewlineBefore(node)) {
       if (remaining === 0) {
         found = pointAt(node, false);
         return;
@@ -316,7 +322,7 @@ export function composerPointAtCursorOffset(
     // The block's newline is the boundary after it. A caret there belongs to the
     // start of the next block's content when one follows, so an attachment
     // inserted there joins that line instead of becoming a line of its own.
-    if (!found && block && node.nextSibling != null) {
+    if (!found && blockNewlineAfter(node)) {
       if (remaining <= 1) {
         const next = node.nextSibling;
         found = isBlockElement(next)

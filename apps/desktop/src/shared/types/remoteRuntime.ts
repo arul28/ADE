@@ -571,6 +571,8 @@ export type RemoteRuntimeCapabilities = {
   machineProjects: Partial<Record<RemoteRuntimeMachineProjectCapability, boolean>>;
   /** `chat.sendMessage` recognizes a repeat of a `clientSendId`. Absent on an older brain. */
   clientSendDedupe?: boolean;
+  /** `chat.createThreadComment` recognizes a repeat of a `clientId`. Absent on an older brain. */
+  threadCommentClientDedupe?: boolean;
   /**
    * `chat.typeIntoCli` takes `when: "now"` (typed at once; older desktops'
    * terminal local line sent it) and recognizes a repeat of a

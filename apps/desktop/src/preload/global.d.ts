@@ -5451,7 +5451,7 @@ declare global {
           list: (args: CloudSavedChatsListArgs) => Promise<CloudSavedChatList | null>;
           read: (args: CloudSavedChatReadArgs) => Promise<CloudSavedChatPage | null>;
           delete: (args: CloudSavedChatDeleteArgs) => Promise<void>;
-          deleteLane?: (args: CloudSavedLaneDeleteArgs) => Promise<void>;
+          deleteLane: (args: CloudSavedLaneDeleteArgs) => Promise<void>;
           /**
            * One proof picture a saved chat cited (a still for a video), from
            * the account with no wake. By the chat's own saved copy, never the

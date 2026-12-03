@@ -3126,7 +3126,6 @@ export const SessionListPane = React.memo(function SessionListPane({
           row.machineName,
           row.machineId,
           { preventDefault: () => {}, clientX: x, clientY: y },
-          { computerGone: true },
         ),
       };
     }
@@ -3863,7 +3862,6 @@ export const SessionListPane = React.memo(function SessionListPane({
             row.machineName,
             row.machineId,
             event,
-            row.computerGone ? { computerGone: true } : undefined,
           )
           : undefined}
       >

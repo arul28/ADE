@@ -14,6 +14,7 @@
  */
 
 import { ACCOUNT_MACHINE_KEY_HEADER } from "./accountDirectory";
+import { cloudSavedChatLaneUrl } from "./cloudSavedChats";
 import {
   CLOUD_CAPSULE_UPLOAD_HEADER,
   CLOUD_CHAT_PROOF_MIME,
@@ -566,7 +567,7 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
       request<{ deleted?: boolean }>("DELETE", `${CLOUD_PATHS.chats}/${encodeURIComponent(machineKey)}/${encodeURIComponent(chatId)}`),
     /** Deletes a lane's saved chats, CLI/shell copies, capsules, Git summary and `@` menu under one machine key. */
     deleteSavedChatsForLane: (machineKey: string, laneId: string) =>
-      request<{ deleted?: number }>("DELETE", `${CLOUD_PATHS.chats}/${encodeURIComponent(machineKey)}/lanes/${encodeURIComponent(laneId)}`),
+      request<{ deleted?: number }>("DELETE", cloudSavedChatLaneUrl("", machineKey, laneId)),
     /**
      * A saved chat's proof picture (a cited picture, or a still of a cited
      * video: `source`), read with no wake. Null when none was saved, or from

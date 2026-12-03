@@ -16,7 +16,7 @@ import {
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, fail, json, pageCursorOf, pageCursorSql } from "./http";
 import { inList, projectKeysOf } from "./repositoryAddresses";
 import { openBytes, openJson, sealBytes, sealJson, userKeys, type UserKeys } from "./seal";
-import { logCloud, moveQueuedMessagesStatement, ownMachineMoveTarget, ownedComputer, type CloudEnv, type ComputerRow } from "./store";
+import { drainPages, logCloud, moveQueuedMessagesStatement, ownMachineMoveTarget, ownedComputer, type CloudEnv, type ComputerRow } from "./store";
 import { publishedStatement, storageGeneration, sweep, sweepStatement, unclaimedUpload, type SweepTarget } from "./storageSweeps";
 import { readBoundedBytes } from "../sinkUtils";
 
@@ -392,18 +392,17 @@ export async function deleteSessionCopiesForLane(env: CloudEnv, userId: string, 
   return swept.length;
 }
 
-/** Every saved CLI and shell copy of one deleted computer goes with it. Bounded in pages of 200. */
+/** Every saved CLI and shell copy of one deleted computer goes with it. Bounded in pages. */
 export async function deleteSessionCopiesForMachine(env: CloudEnv, userId: string, machineKey: string): Promise<number> {
-  let removed = 0;
-  for (;;) {
-    const rows = (await env.DB.prepare("select machine_key, session_id, r2_key from cloud_session_copies where user_id = ? and machine_key = ? limit 200")
-      .bind(userId, machineKey).all<{ machine_key: string; session_id: string; r2_key: string }>()).results ?? [];
-    if (!rows.length) return removed;
-    const swept = await deleteCopyRows(env, userId, rows, Date.now());
-    await sweep(env, swept);
-    removed += swept.length;
-    if (rows.length < 200 || swept.length === 0) return removed;
-  }
+  return drainPages(
+    async (limit) => (await env.DB.prepare("select machine_key, session_id, r2_key from cloud_session_copies where user_id = ? and machine_key = ? limit ?")
+      .bind(userId, machineKey, limit).all<{ machine_key: string; session_id: string; r2_key: string }>()).results ?? [],
+    async (rows) => {
+      const swept = await deleteCopyRows(env, userId, rows, Date.now());
+      await sweep(env, swept);
+      return swept.length;
+    },
+  );
 }
 
 /** Rows of an account deletion; the objects go with the account's whole R2 prefix (`deleteAllAccountChats`). */

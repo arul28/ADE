@@ -175,7 +175,7 @@ describe("prepareDeviceHeldForSend", () => {
 
     const pinFor = vi.fn(async () => wokePin);
     let seq = 0;
-    const create = vi.fn(async (args: { body: string; clientId?: string }, pin?: OpenProjectBinding | null) => ({
+    const create = vi.fn(async (args: { body: string; clientId?: string }, _pin?: OpenProjectBinding | null) => ({
       id: `host-${++seq}`,
       sessionId,
       messageKey: "m1",

@@ -517,6 +517,39 @@ export function parseJsonColumn<T>(text: string | null, fallback: T, where: { la
   }
 }
 
+/** Page size for bounded bulk deletes in D1. */
+export const DELETE_PAGE_SIZE = 200;
+
+/**
+ * Repeats a paged delete until no rows remain. If a non-empty page deletes
+ * nothing and rows still remain on re-read (rather than having been removed
+ * concurrently), throws so the caller knows cleanup is incomplete and can retry
+ * without silently advancing to dependent deletes.
+ */
+export async function drainPages<T>(
+  fetchPage: (limit: number) => Promise<T[]>,
+  deletePage: (rows: T[]) => Promise<number>,
+  pageSize = DELETE_PAGE_SIZE,
+): Promise<number> {
+  let total = 0;
+  for (;;) {
+    const rows = await fetchPage(pageSize);
+    if (!rows.length) return total;
+    const deleted = await deletePage(rows);
+    total += deleted;
+    if (deleted === 0) {
+      const remaining = await fetchPage(1);
+      if (remaining.length > 0) throw new Error("Paged delete made no progress while rows remained.");
+      return total;
+    }
+    if (rows.length < pageSize) {
+      const remaining = await fetchPage(1);
+      if (remaining.length === 0) return total;
+      if (deleted < rows.length) throw new Error("Paged delete left rows behind on final page.");
+    }
+  }
+}
+
 /**
  * {@link logCloud} for a failure that's ADE's to fix: the line stays local, the event name reaches Sentry.
  * `area` tags the Sentry issue (`cloud`, `cloud-referrals`, `cloud-free-plan`) so alert rules can pick one.

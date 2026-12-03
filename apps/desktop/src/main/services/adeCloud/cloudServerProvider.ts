@@ -45,7 +45,7 @@ import {
   type CloudUpdateCheck,
   type CloudStartOptions,
 } from "./cloudProvider";
-import { cloudSavedChatUrl, cloudSavedChatsUrl, type CloudSavedChatList, type CloudSavedChatPage } from "../../../shared/cloudSavedChats";
+import { cloudSavedChatLaneUrl, cloudSavedChatUrl, cloudSavedChatsUrl, type CloudSavedChatList, type CloudSavedChatPage } from "../../../shared/cloudSavedChats";
 import { markExpected } from "../../../shared/expectedError";
 import { BRAND } from "../../../shared/brand";
 import { CLOUD_LIFECYCLE_REQUEST_MS } from "../../../shared/wokenMachine";
@@ -599,7 +599,7 @@ export function createCloudServerProvider(deps: CloudServerProviderDeps): CloudP
     },
 
     async deleteSavedChatsForLane(args): Promise<void> {
-      await request("DELETE", `${CLOUD_PATHS.chats}/${encodeURIComponent(args.machineKey)}/lanes/${encodeURIComponent(args.laneId)}`);
+      await request("DELETE", cloudSavedChatLaneUrl("", args.machineKey, args.laneId));
     },
 
     async phoneState(input?: { chat?: string }): Promise<CloudPhoneState> {

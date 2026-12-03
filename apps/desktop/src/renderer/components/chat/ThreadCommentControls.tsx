@@ -12,8 +12,7 @@ import { ViewportOverlayPortal } from "../ui/ViewportOverlayHost";
 import { SmartTooltip } from "../ui/SmartTooltip";
 import { parseMessageAuthor } from "../../../shared/messageAuthor";
 import { ipcErrorMessage, isConnectionTroubleText } from "../../lib/format";
-import { rootAppStoreApi } from "../../state/appStore";
-import { isCloudPin, isSavedChatsMachineId } from "../../state/cloudSavedChats";
+import { shouldHoldThreadCommentOnDevice } from "../../state/cloudSavedChatsSync";
 import { requireChatPin } from "./chatMachinePin";
 import { useChatRuntimeScope } from "./ChatRuntimeScope";
 import {
@@ -57,24 +56,6 @@ export function threadCommentErrorText(error: unknown): string {
 /** Connection trouble is not ADE's failure to hear about: no "Report…" for it. */
 function threadCommentErrorReport(error: ThreadCommentError, surface: string) {
   return error.connection ? false : { surface };
-}
-
-/**
- * Whether comment writes for this chat must stay on this device until Send
- * carries them: the chat's cloud computer is resting, uses a synthetic saved
- * copy pin (`cloud-saved:`), or points at an offline DAEX Cloud connection.
- * Holding comments here avoids waking a sleeping cloud computer before Send.
- */
-export function shouldHoldThreadCommentOnDevice(
-  machineRests: boolean,
-  pin: OpenProjectBinding | null | undefined,
-): boolean {
-  if (machineRests) return true;
-  if (pin?.kind !== "remote") return false;
-  if (isSavedChatsMachineId(pin.targetId)) return true;
-  if (!isCloudPin(pin)) return false;
-  const slice = rootAppStoreApi.getState().crossMachineLanesByMachineId[pin.targetId];
-  return slice != null && !slice.online;
 }
 
 /**

@@ -27,7 +27,7 @@ import { lastLaneSizeIds } from "./lanesWithoutComputer";
 import { macReaches } from "./macSwitch";
 import { rewardAfterCloudChat } from "./referrals";
 import { captureCloudSafety, type CloudWaitUntil } from "./analytics";
-import { logCloud, moveQueuedMessagesStatement, ownMachineMoveTarget, ownedComputer, warnCloud, type CloudEnv } from "./store";
+import { drainPages, logCloud, moveQueuedMessagesStatement, ownMachineMoveTarget, ownedComputer, warnCloud, type CloudEnv } from "./store";
 import { digestFor, openBytes, openText, sealBytes, sealText, userKeys, type UserKeys } from "./seal";
 import { deleteCapsule, deleteCapsulesForLane, deleteCapsulesForMachine } from "./forkCapsules";
 import { deleteGitSummariesForMachineStatement, deleteGitSummaryForLaneStatement } from "./gitSummaries";
@@ -997,39 +997,34 @@ export async function deleteSavedChatsForLane(
 }
 
 /**
- * Deletes every saved chat, CLI/shell copy, fork capsule, Git summary, queued
- * message (and optionally `@` menu) saved under one deleted computer's `machineKey`.
+ * Deletes every saved chat, CLI/shell copy, fork capsule, Git summary and queued
+ * message saved under one deleted computer's `machineKey` (`@` menus are owned
+ * separately by `deleteMenusWithComputer`).
  */
 export async function deleteSavedDataForMachine(
   env: CloudEnv,
   userId: string,
   machineKey: string,
-  options: { allowMissingBucket?: boolean; includeMentionSnapshots?: boolean } = {},
 ): Promise<number> {
-  let removed = 0;
-  for (;;) {
-    const rows = (await env.DB.prepare("select chat_id from cloud_chat_copies where user_id = ? and machine_key = ? limit 200")
-      .bind(userId, machineKey).all<{ chat_id: string }>()).results ?? [];
-    if (!rows.length) break;
-    let deleted = 0;
-    for (const row of rows) {
-      if (await deleteSavedChat(env, userId, machineKey, row.chat_id, { followMove: false, keepOwnMenus: true, allowMissingBucket: options.allowMissingBucket })) {
-        deleted += 1;
+  const removed = await drainPages(
+    async (limit) => (await env.DB.prepare("select chat_id from cloud_chat_copies where user_id = ? and machine_key = ? limit ?")
+      .bind(userId, machineKey, limit).all<{ chat_id: string }>()).results ?? [],
+    async (rows) => {
+      let deleted = 0;
+      for (const row of rows) {
+        if (await deleteSavedChat(env, userId, machineKey, row.chat_id, { followMove: false, keepOwnMenus: true, allowMissingBucket: true })) {
+          deleted += 1;
+        }
       }
-    }
-    removed += deleted;
-    if (rows.length < 200 || deleted === 0) break;
-  }
+      return deleted;
+    },
+  );
   await deleteSessionCopiesForMachine(env, userId, machineKey);
   await deleteCapsulesForMachine(env, userId, machineKey);
-  const statements = [
+  await env.DB.batch([
     env.DB.prepare("delete from cloud_chat_messages where user_id = ? and machine_key = ?").bind(userId, machineKey),
     deleteGitSummariesForMachineStatement(env, userId, machineKey),
-  ];
-  if (options.includeMentionSnapshots !== false) {
-    statements.push(deleteMentionSnapshotsForMachineStatement(env, userId, machineKey));
-  }
-  await env.DB.batch(statements);
+  ]);
   return removed;
 }
 

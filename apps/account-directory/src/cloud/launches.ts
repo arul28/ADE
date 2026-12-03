@@ -2114,6 +2114,26 @@ const AFTER_STEPS_REPORT_EVERY = 60;
 /** A person's delete's after-steps, as its mark keeps them (`MacDeleteAfterSave.after`), read loosely. */
 type AfterSteps = { personDeletedLane?: unknown; laneId?: unknown; machineKey?: unknown; keepChats?: unknown };
 
+/**
+ * Records a retry mark on an already-closed computer row (`deleted_at is not null`)
+ * when `afterComputerDeleted` did not finish (for example a transient D1 or R2
+ * error deleting saved chats or `@` menus), so `finishAfterSteps` retries it on
+ * later cron ticks without re-invoking the provider's delete.
+ */
+export async function scheduleAfterDeleteRetry(
+  env: CloudEnv,
+  computer: Pick<ComputerRow, "instance_id" | "user_id">,
+  after: { personDeletedLane: boolean; laneId: string | null; machineKey: string | null; keepChats?: boolean },
+  now: number,
+): Promise<void> {
+  await env.DB.prepare(`
+    update cloud_computers
+    set mac_delete_after_save_at = coalesce(mac_delete_after_save_at, ?),
+        mac_delete_after_save_json = ?
+    where instance_id = ? and user_id = ? and deleted_at is not null
+  `).bind(now, JSON.stringify({ after }), computer.instance_id, computer.user_id).run();
+}
+
 /** Merges facts into a marked Mac's mark (`mac_delete_after_save_json`). */
 async function setMarkFacts(env: CloudEnv, computer: Pick<ComputerRow, "instance_id" | "mac_delete_after_save_at">, facts: Record<string, unknown>): Promise<void> {
   await env.DB.prepare(`

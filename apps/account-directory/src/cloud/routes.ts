@@ -21,7 +21,7 @@ import { freeRuleCharges, noteComputerNetwork, rateMilliFor, smallUsesNoHours, s
 import { pricingV3Mode, pricingV3Reaches } from "./sponsoredSwitch";
 import { readConsent, requestNetwork, sponsoredRequester } from "./sponsoredConsent";
 import { trustedHttpsOrigin } from "../trustedOrigin";
-import { cancelServerLaunch, freeModelGateOf, handleLaunchJoin, isLaunchJoinRequest, launchAutoSizeCheck, rememberLaunchSetupDisk, routeLaunches, startServerLaunch, type LaunchRouteDeps } from "./launches";
+import { cancelServerLaunch, freeModelGateOf, handleLaunchJoin, isLaunchJoinRequest, launchAutoSizeCheck, rememberLaunchSetupDisk, routeLaunches, scheduleAfterDeleteRetry, startServerLaunch, type LaunchRouteDeps } from "./launches";
 import { noteLaunchComputerUse } from "./launchComputerUse";
 import { createAnswerOf, createInProgress, type CreateComputerExtras, type CreateComputerOutcome, type ReplayOutcome } from "./createOutcome";
 import { handleMoveStart, routeMoves, type MoveRouteDeps } from "./moves";
@@ -1975,7 +1975,7 @@ export async function deleteComputerAsAsked(
       // while NoMac finishes saving its drive. Backups and @ menus wait for the sweep's
       // `afterComputerDeleted` once NoMac lets go.
       if (!keepLane && !keepChats) {
-        await deleteSavedDataWithComputer(env, computer, reason === "user", { includeMentionSnapshots: false });
+        await deleteSavedDataWithComputer(env, computer, reason === "user");
       }
       providerDeleted = true;
       waitsForMac = true;
@@ -1994,7 +1994,18 @@ export async function deleteComputerAsAsked(
       await giveBack();
     }
   }
-  if (!keepLane && !waitsForMac) await afterComputerDeleted(env, computer, reason === "user", { keepChats });
+  if (!keepLane && !waitsForMac) {
+    const afterOk = await afterComputerDeleted(env, computer, reason === "user", { keepChats });
+    if (!afterOk) {
+      await scheduleAfterDeleteRetry(env, computer, {
+        personDeletedLane: reason === "user",
+        laneId: computer.lane_id ?? null,
+        machineKey: computer.machine_key ?? null,
+        ...(keepChats ? { keepChats: true } : {}),
+      }, now).catch((error: unknown) =>
+        reportCloudFailure("cloud.after_delete_retry_schedule_failed", { instanceId: computer.instance_id, message: error instanceof Error ? error.message : "unknown" }));
+    }
+  }
   const size = cloudSizeFor(computer.type, computer.cpu, computer.memory_gb);
   // An agent's delete names its chat; a person's desktop leaves `who` unset.
   captureCloudAction(env, waitUntil, computer.user_id, { action: "delete", plan: await planIdFor(env, computer.user_id), origin: origin ?? (who ? "agent" : "person"), tier: tierOf(size) }, computer.instance_id, now);
@@ -2690,10 +2701,11 @@ function chatWakeFor(request: Request, env: CloudEnv, userId: string, provider: 
       if (!wasAwake) {
         await recordStatus(env, computer, await provider.startInstance(computer.instance_id, "chat_message"), now, "chat_message");
       }
-      // A Mac that just started drains the queue when its brain boots; calling exec while
-      // NoMac is still booting always fails with `try_again`. A running Mac (or any Linux
-      // computer, which may resume from RAM without restarting its brain) gets the exec.
-      if (!isMacRow(computer) || wasAwake) {
+      // A Mac that just started (`starting`/`waking`) drains the queue when its brain boots;
+      // calling exec while NoMac is still booting fails with `try_again`. A Mac that is already
+      // running (including one that was idle-claimed and kept its brain across `startInstance`)
+      // and any Linux computer (which may resume from RAM without restarting its brain) gets exec.
+      if (!isMacRow(computer) || isMeteredStatus(computer.status)) {
         await provider.exec(computer.instance_id, CLOUD_COMPUTER_COMMANDS.drainMessages, DRAIN_EXEC_TIMEOUT_MS);
       }
     },

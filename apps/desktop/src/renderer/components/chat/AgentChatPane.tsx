@@ -573,8 +573,9 @@ import {
   useDraftAttachmentTransfer,
 } from "./draftAttachmentTransfer";
 import { chatNoticeReducer, noticeForChat, shownChatNotice, type ChatNotice } from "./chatNotice";
-import { chatQueueMachineKey, isCloudPin, isSavedChatsMachineId, noteQueuedChatPicksSent, queuedSendSettings, savedChatComputerGone, savedChatLocation } from "../../state/cloudSavedChats";
-import { WOKEN_MACHINE_CONNECT_WAIT_MS } from "../../../shared/wokenMachine";
+import { chatQueueMachineKey, isCloudChatPin, isCloudPin, noteQueuedChatPicksSent, queuedSendSettings, savedChatComputerGone, savedChatLocation } from "../../state/cloudSavedChats";
+import { isCloudMacInstanceId } from "../../../shared/cloudMac";
+import { wokenMachineConnectWaitMs } from "../../../shared/wokenMachine";
 import { isHeldAttachmentPath, releaseHeldAttachments, releaseSentHeldAttachments } from "./heldChatAttachments";
 import {
   buildAttachmentOrdinalIds,
@@ -822,8 +823,8 @@ const workCliStartupDelayMs = 180;
 const REMOTE_PARALLEL_LAUNCH_RECOVERY_DELAY_MS = 15_000;
 /** How long a send waits for a just-saved thread comment to reach its host. */
 const THREAD_COMMENT_SAVE_SEND_WAIT_MS = 10_000;
-/** Cloud computers (Linux containers, Linux VMs, Cloud Mac VMs) may be waking while a comment saves. */
-const CLOUD_THREAD_COMMENT_SAVE_SEND_WAIT_MS = WOKEN_MACHINE_CONNECT_WAIT_MS + 60_000;
+/** Extra margin past a cloud computer's wake wait for an in-flight comment save to settle. */
+const CLOUD_THREAD_COMMENT_SAVE_SEND_MARGIN_MS = 60_000;
 /**
  * When a combined create-and-send call lost its answer, the checks of the
  * chat's machine: at once, then 3 s, 10 s and 20 s after the first (20 s in all). The
@@ -19113,10 +19114,12 @@ export function AgentChatPane({
     let chatApiPinAtSend = chatApiPin(chatPinAtSend, isBoundScopePaneRef.current);
     const chatComputerRestingAtSend = chatComputerRestingRef.current;
     const chatMachineNameAtSend = chatMachineNameRef.current;
-    const isCloudSendTarget = chatComputerRestingAtSend
-      || (chatPinAtSend?.kind === "remote" && isSavedChatsMachineId(chatPinAtSend.targetId))
-      || isCloudPin(chatPinAtSend);
+    const isCloudSendTarget = chatComputerRestingAtSend || isCloudChatPin(chatPinAtSend);
+    const isCloudMacSendTarget = chatPinAtSend?.kind === "remote"
+      && Boolean(chatPinAtSend.hostname && isCloudMacInstanceId(chatPinAtSend.hostname));
     const nativeControlsAtSendInitial = nativeControlsRef.current;
+    const attachmentDraftIdsAtSend = [...attachmentDraftIdsRef.current];
+    const compactFirstAtSend = compactFirst.sendRef.current;
     const onFreeModelAtSend = isAdeFreeModelId(composerModelIdRef.current) || isAdeFreeModelId(selectedSessionModelRef.current.modelId);
     const proofTargetAtSend = cloudAdsProofRef.current;
     // Where the hand-over below reached that machine, if it did.
@@ -19160,7 +19163,9 @@ export function AgentChatPane({
       try {
         await waitForThreadCommentSaves(
           threadCommentsSessionAtSend,
-          isCloudSendTarget ? CLOUD_THREAD_COMMENT_SAVE_SEND_WAIT_MS : THREAD_COMMENT_SAVE_SEND_WAIT_MS,
+          isCloudSendTarget
+            ? wokenMachineConnectWaitMs(isCloudMacSendTarget) + CLOUD_THREAD_COMMENT_SAVE_SEND_MARGIN_MS
+            : THREAD_COMMENT_SAVE_SEND_WAIT_MS,
         );
       } finally {
         commentWakeMark?.settle();
@@ -19358,10 +19363,9 @@ export function AgentChatPane({
     // machine: from then on the send, its retry and its put-back name them by
     // their paths there.
     let attachmentsSnapshot = attachments;
-    // The ids that go with those attachments, and everything else the send
-    // takes out of the composer: a pane that closes mid-send puts it all back
-    // in the chat's saved draft.
-    const attachmentDraftIdsAtSend = [...attachmentDraftIdsRef.current];
+    // The ids that go with those attachments (captured before any await), and
+    // everything else the send takes out of the composer: a pane that closes
+    // mid-send puts it all back in the chat's saved draft.
     const unsentRestoreAtSend: UnsentSendRestore = {
       text: draftSnapshot,
       attachments: attachmentsSnapshot,
@@ -19418,8 +19422,8 @@ export function AgentChatPane({
         setAttachments(keepEmptyArray);
         setContextAttachments(keepEmptyArray);
         clearPickedElements();
-      } else if (draftStorageKeyAtSend) {
-        try { window.localStorage.removeItem(draftStorageKeyAtSend); } catch { /* storage unavailable */ }
+      } else if (draftStorageKeyAtSend && selectedSessionId) {
+        takeSentTextFromDraft(draftStorageKeyAtSend, selectedSessionId, draftSnapshot);
       }
     }
 
@@ -19475,7 +19479,6 @@ export function AgentChatPane({
       ? nativeControlsRef.current
       : nativeControlsAtSendInitial;
     const deferredUpdate = selectedSessionId ? buildDeferredSessionUpdate(selectedSessionId, nativeControlsAtSend) : null;
-    const compactFirstAtSend = compactFirst.sendRef.current;
     try {
       // Files and comments kept on this device while the chat's computer
       // rested go to it now, before the message and before the exclusion

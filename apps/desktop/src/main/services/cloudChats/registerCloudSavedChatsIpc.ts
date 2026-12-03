@@ -22,6 +22,7 @@ import { savedChatProofResultOf } from "../../../shared/cloudSavedChats";
 import { createCloudApiClient } from "../../../shared/cloudApiClient";
 import { getSharedAccountAuthService, getSharedAccountDirectoryBaseUrl } from "../../../../../ade-cli/src/services/account/sharedAccountAuthService";
 import { cloudAccessDepsFor, cloudServerFor, DESKTOP_CLOUD_TOKEN_WAIT_MS } from "../adeCloud/cloudAccess";
+import { CloudProviderError } from "../adeCloud/cloudProvider";
 import { isTrustedAdeRendererSenderOrWarn } from "../ipc/trustedRendererSender";
 import type { Logger } from "../logging/logger";
 import { BRAND } from "../../../shared/brand";
@@ -97,14 +98,18 @@ export function registerCloudSavedChatsIpc(args: { logger: Logger }): CloudSaved
 
   ipcMain.handle(IPC.cloudSavedChatsDeleteLane, async (event, arg: CloudSavedLaneDeleteArgs): Promise<void> => {
     if (!isTrustedAdeRendererSenderOrWarn(event, logger, IPC.cloudSavedChatsDeleteLane)) return;
-    const deleted = arg?.machineKey && arg.laneId
-      ? await read(async (server) => {
-          if (!server.deleteSavedChatsForLane) return false;
-          await server.deleteSavedChatsForLane(arg);
-          return true;
-        })
-      : null;
-    if (!deleted) throw new Error("This lane's saved data can't be deleted right now.");
+    if (!arg?.machineKey || !arg.laneId) throw new Error("This lane's saved data can't be deleted right now.");
+    const server = cloudServerFor(credentials);
+    if (!server) throw new Error("This lane's saved data can't be deleted right now.");
+    try {
+      await server.deleteSavedChatsForLane(arg);
+    } catch (error) {
+      if (error instanceof CloudProviderError && error.status === 404) {
+        throw new Error("Saved lane delete route not found (404).");
+      }
+      logger.warn("cloud.saved_chats_delete_lane_failed", { error: error instanceof Error ? error.name : "unknown" });
+      throw new Error("This lane's saved data can't be deleted right now.");
+    }
   });
 
   return {

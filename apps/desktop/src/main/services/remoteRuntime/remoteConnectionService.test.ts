@@ -3549,7 +3549,10 @@ describe("uploadChatAttachment", () => {
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
-      connect: vi.fn(async (entry: RemoteRuntimeTarget) => connectResult(entry)),
+      connect: vi.fn(async (entry: RemoteRuntimeTarget) => ({
+        ...connectResult(entry),
+        capabilities: { ...connectResult(entry).capabilities, threadCommentClientDedupe: true },
+      })),
       disconnect: vi.fn(async () => undefined),
       callActionForTarget: vi.fn(async (
         _entry: RemoteRuntimeTarget,

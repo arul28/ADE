@@ -2556,6 +2556,11 @@ function spaceDictatedText(before: string, insertion: string, after: string): st
   return `${leading ? " " : ""}${insertion}${trailing ? " " : ""}`;
 }
 
+/** Normalizes Windows/legacy clipboard newlines to `\n` before DOM or textarea insertion. */
+function normalizeComposerNewlines(text: string): string {
+  return text.replace(/\r\n?/g, "\n");
+}
+
 function AgentChatComposerImpl({
   surfaceMode = "standard",
   surfaceProfile = "standard",
@@ -5484,26 +5489,6 @@ function AgentChatComposerImpl({
     richSelectionRef.current = range.cloneRange();
   }, []);
 
-  const insertTextIntoRichEditor = useCallback((text: string) => {
-    const editor = richEditorRef.current;
-    if (!editor) return;
-    const normalized = text.replace(/\r\n?/g, "\n");
-    editor.focus({ preventScroll: true });
-    const selection = window.getSelection();
-    const range = richSelectionRef.current?.cloneRange();
-    if (range && editor.contains(range.commonAncestorContainer)) {
-      selection?.removeAllRanges();
-      selection?.addRange(range);
-    }
-    suppressRichInputSyncRef.current = true;
-    try {
-      document.execCommand("insertText", false, normalized);
-    } finally {
-      suppressRichInputSyncRef.current = false;
-    }
-    syncRichDraft();
-  }, [syncRichDraft]);
-
   // Re-evaluate the plain-textarea trigger at the given caret. Typing paths
   // pass openIfNew=true; caret-move paths pass false so cursor movement can
   // close or retarget an open menu but never open one.
@@ -5992,6 +5977,54 @@ function AgentChatComposerImpl({
       removePendingImageAttachment(id);
     }
   }, [handleRemoveAttachment, removePendingImageAttachment]);
+
+  /**
+   * Inserts normalized plain text into the contentEditable editor while
+   * suppressing the synthetic `input` event from `execCommand("insertText")`,
+   * preserving attachment-chip deletion cleanup and committing one synced draft.
+   */
+  const insertRichTextQuietly = useCallback((
+    text: string,
+    options: {
+      inputType: string;
+      restoreSelection?: boolean;
+      requireEditor?: boolean;
+      after?: (normalized: string) => void;
+    },
+  ) => {
+    const editor = richEditorRef.current;
+    if (options.requireEditor && !editor) return;
+    const normalized = normalizeComposerNewlines(text);
+    if (!normalized) return;
+    if (options.restoreSelection && editor) {
+      editor.focus({ preventScroll: true });
+      const selection = window.getSelection();
+      const range = richSelectionRef.current?.cloneRange();
+      if (range && editor.contains(range.commonAncestorContainer)) {
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+      }
+    }
+    clearPromptHistory();
+    disarmAttachmentChip();
+    suppressRichInputSyncRef.current = true;
+    try {
+      document.execCommand("insertText", false, normalized);
+      if (editor) removeAttachmentsForDeletedChips(editor, options.inputType);
+      options.after?.(normalized);
+    } finally {
+      suppressRichInputSyncRef.current = false;
+    }
+    syncRichDraft();
+  }, [clearPromptHistory, disarmAttachmentChip, removeAttachmentsForDeletedChips, syncRichDraft]);
+
+  const insertTextIntoRichEditor = useCallback((text: string) => {
+    insertRichTextQuietly(text, {
+      inputType: "insertText",
+      restoreSelection: true,
+      requireEditor: true,
+    });
+  }, [insertRichTextQuietly]);
 
   const openAttachmentChipPreview = useCallback((path: string) => {
     const index = attachmentsRef.current.findIndex((entry) => entry.path === path);
@@ -7923,26 +7956,14 @@ function AgentChatComposerImpl({
 
     event.preventDefault();
     if (useRichComposer) {
-      const editor = richEditorRef.current;
-      const normalized = payload.text.replace(/\r\n?/g, "\n");
-      if (editor) {
-        editor.focus({ preventScroll: true });
-        const selection = window.getSelection();
-        const range = richSelectionRef.current?.cloneRange();
-        if (range && editor.contains(range.commonAncestorContainer)) {
-          selection?.removeAllRanges();
-          selection?.addRange(range);
-        }
-      }
-      suppressRichInputSyncRef.current = true;
-      try {
-        document.execCommand("insertText", false, normalized);
-        hydrateMentionChipsInEditor();
-        tokenizeSmartLinksInEditor({ skipSync: true });
-      } finally {
-        suppressRichInputSyncRef.current = false;
-      }
-      syncRichDraft();
+      insertRichTextQuietly(payload.text, {
+        inputType: "insertFromPaste",
+        restoreSelection: true,
+        after: () => {
+          hydrateMentionChipsInEditor();
+          tokenizeSmartLinksInEditor({ skipSync: true });
+        },
+      });
       return true;
     }
 
@@ -7950,7 +7971,7 @@ function AgentChatComposerImpl({
     if (!node) return true;
     const start = node.selectionStart ?? draft.length;
     const end = node.selectionEnd ?? start;
-    const normalized = payload.text.replace(/\r\n?/g, "\n");
+    const normalized = normalizeComposerNewlines(payload.text);
     const next = `${draft.slice(0, start)}${normalized}${draft.slice(end)}`;
     const nextCaret = start + normalized.length;
     onDraftChange(next);
@@ -7968,22 +7989,14 @@ function AgentChatComposerImpl({
    * transcript would carry its size, weight and white background along.
    */
   const insertPlainTextIntoRichEditor = (text: string) => {
-    const normalized = text.replace(/\r\n?/g, "\n");
-    if (!normalized) return;
-    const editor = richEditorRef.current;
-    clearPromptHistory();
-    disarmAttachmentChip();
-    suppressRichInputSyncRef.current = true;
-    try {
-      document.execCommand("insertText", false, normalized);
-      if (editor) removeAttachmentsForDeletedChips(editor, "insertFromPaste");
-      if (!imeComposingRef.current && findSmartLinks(normalized).length > 0) {
-        tokenizeSmartLinksInEditor({ skipSync: true });
-      }
-    } finally {
-      suppressRichInputSyncRef.current = false;
-    }
-    syncRichDraft();
+    insertRichTextQuietly(text, {
+      inputType: "insertFromPaste",
+      after: (normalized) => {
+        if (!imeComposingRef.current && findSmartLinks(normalized).length > 0) {
+          tokenizeSmartLinksInEditor({ skipSync: true });
+        }
+      },
+    });
   };
 
   const pasteAsPlainTextIntoRichEditor = (event: React.ClipboardEvent<HTMLElement>) => {
@@ -8064,10 +8077,11 @@ function AgentChatComposerImpl({
         // Let the browser perform the canonical textarea paste so clipboard
         // text keeps native selection, undo, and input-event semantics. The
         // textarea's own `onChange` consumes this flag to promote synchronously
-        // on the same paste; the microtask handles tests or platforms where a
-        // paste mutates `node.value` without firing React's `onChange`.
+        // during Chromium's paste task; a macrotask fallback (never a microtask,
+        // which runs before Chromium inserts pasted text) handles tests or
+        // platforms where paste mutates `node.value` without firing `onChange`.
         pendingSmartLinkPasteRef.current = true;
-        queueMicrotask(() => {
+        window.setTimeout(() => {
           if (!pendingSmartLinkPasteRef.current) return;
           pendingSmartLinkPasteRef.current = false;
           if (!node.isConnected) return;
@@ -8078,7 +8092,7 @@ function AgentChatComposerImpl({
           lastPlainSelectionRef.current = cursorPos;
           richPromotionCaretRef.current = cursorPos;
           setSmartLinkEditorEnabled(true);
-        });
+        }, 0);
       }
       return;
     }

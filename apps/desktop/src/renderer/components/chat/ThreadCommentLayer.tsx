@@ -26,12 +26,12 @@ import { ThreadMediaActions } from "./ThreadMediaActions";
 import {
   ThreadCommentEditor,
   ThreadCommentListItem,
-  shouldHoldThreadCommentOnDevice,
   threadCommentError,
   threadCommentErrorText,
   type ThreadCommentError,
   useThreadCommentActions,
 } from "./ThreadCommentControls";
+import { shouldHoldThreadCommentOnDevice } from "../../state/cloudSavedChatsSync";
 import {
   addLocalThreadComment,
   captureThreadCommentBaseline,

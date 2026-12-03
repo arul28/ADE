@@ -119,6 +119,16 @@ export function isCloudPin(pin: OpenProjectBinding | null | undefined): pin is E
   return pin?.kind === "remote" && isCloudConnectionTarget(pin.targetId);
 }
 
+/** Whether a pin targets a synthetic saved-chats slice (`cloud-saved:<machineKey>`). */
+export function isSavedChatsPin(pin: OpenProjectBinding | null | undefined): boolean {
+  return pin?.kind === "remote" && isSavedChatsMachineId(pin.targetId);
+}
+
+/** Whether a pin targets a DAEX Cloud chat (either a live cloud connection or a saved-chats slice). */
+export function isCloudChatPin(pin: OpenProjectBinding | null | undefined): boolean {
+  return isSavedChatsPin(pin) || isCloudPin(pin);
+}
+
 /**
  * The account key of the cloud computer behind a connection, or null. A
  * connection's own fields may not carry it (ADE Web's target has none, and
@@ -739,26 +749,41 @@ export function withSavedChatReads(
    * second connect roundtrip.
    */
   const RECENT_REACHED_PIN_TTL_MS = 15_000;
+  /** Grace window right after a fresh reach before `machineOnline` has caught up in the store. */
+  const RECENT_REACHED_PIN_GRACE_MS = 5_000;
   const recentReachedPins = new Map<string, { pin: OpenProjectBinding; at: number }>();
+  const pinCacheKey = (location: SavedChatLocation): string => [
+    location.machineKey.trim().toLowerCase(),
+    location.row.projectKey?.trim().toLowerCase() ?? "",
+    location.row.projectId?.trim() ?? "",
+    location.row.projectRoot?.trim() ?? "",
+  ].join("\u0000");
+  const rememberReachedPin = (location: SavedChatLocation, reachedPin: OpenProjectBinding): void => {
+    if (reachedPin.kind === "remote") rememberCloudConnectionTarget(reachedPin.targetId, location.machineKey);
+    recentReachedPins.set(pinCacheKey(location), { pin: reachedPin, at: Date.now() });
+  };
+  const mayWakeAndRetry = (error: unknown, repeatable: boolean): boolean => (
+    refusedBeforeSend(error)
+    || refusedForSleep(error)
+    || (repeatable && isRemoteMachineAwayError(error))
+  );
   const reachPinFor = async (
     location: SavedChatLocation,
     options?: { fresh?: boolean },
   ): Promise<OpenProjectBinding | null> => {
     if (!reach) return null;
-    const key = location.machineKey.toLowerCase();
+    const key = pinCacheKey(location);
     if (!options?.fresh) {
       const cached = recentReachedPins.get(key);
-      if (cached && Date.now() - cached.at < RECENT_REACHED_PIN_TTL_MS) {
-        if (cached.pin.kind !== "remote" || machineOnline(cached.pin.targetId) || Date.now() - cached.at < 5_000) {
+      const ageMs = cached ? Date.now() - cached.at : Number.POSITIVE_INFINITY;
+      if (cached && ageMs < RECENT_REACHED_PIN_TTL_MS) {
+        if (cached.pin.kind !== "remote" || machineOnline(cached.pin.targetId) || ageMs < RECENT_REACHED_PIN_GRACE_MS) {
           return cached.pin;
         }
       }
     }
     const reachedPin = await reach.pinFor(location);
-    if (reachedPin) {
-      if (reachedPin.kind === "remote") rememberCloudConnectionTarget(reachedPin.targetId, location.machineKey);
-      recentReachedPins.set(key, { pin: reachedPin, at: Date.now() });
-    }
+    if (reachedPin) rememberReachedPin(location, reachedPin);
     return reachedPin;
   };
   const wakeRetryOnReachedPin = async <T>(
@@ -771,17 +796,13 @@ export function withSavedChatReads(
     try {
       return await run(reachedPin);
     } catch (error) {
-      const mayGoAgain = refusedBeforeSend(error)
-        || refusedForSleep(error)
-        || (repeatable && isRemoteMachineAwayError(error));
-      if (!mayGoAgain || !reach) throw error;
-      recentReachedPins.delete(location.machineKey.toLowerCase());
+      if (!mayWakeAndRetry(error, repeatable) || !reach) throw error;
+      recentReachedPins.delete(pinCacheKey(location));
       const wokenPin = reachedPin.kind === "remote" && reach.wakeForSend
         ? await reach.wakeForSend(reachedPin, sessionId)
         : await reachPinFor(location, { fresh: true });
       if (!wokenPin) throw error;
-      if (wokenPin.kind === "remote") rememberCloudConnectionTarget(wokenPin.targetId, location.machineKey);
-      recentReachedPins.set(location.machineKey.toLowerCase(), { pin: wokenPin, at: Date.now() });
+      rememberReachedPin(location, wokenPin);
       return run(wokenPin);
     }
   };
@@ -815,10 +836,7 @@ export function withSavedChatReads(
     try {
       return await run(pin);
     } catch (error) {
-      const mayGoAgain = refusedBeforeSend(error)
-        || refusedForSleep(error)
-        || (repeatable && isRemoteMachineAwayError(error));
-      if (!mayGoAgain || !reach?.wakeForSend || !isCloudPin(pin)) throw error;
+      if (!mayWakeAndRetry(error, repeatable) || !reach?.wakeForSend || !isCloudPin(pin)) throw error;
       const wokenPin = await reach.wakeForSend(pin, sessionId);
       if (!wokenPin) throw error;
       // The woken computer's pin: the same kind of value the caller passed.

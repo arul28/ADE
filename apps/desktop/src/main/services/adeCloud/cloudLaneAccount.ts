@@ -390,11 +390,25 @@ export function createCloudLaneAccount(deps: CloudLaneAccountDeps) {
     const count = () => { chatsDeleted += 1; };
     const keys = Array.from(new Set(args.machineKeys.filter(Boolean)));
     try {
+      let liveMachineKeys: Set<string> | null = null;
+      if (keys.length > 0) {
+        try {
+          const live = await client.listInstances();
+          liveMachineKeys = new Set(
+            live
+              .map((inst) => inst.metadata[CLOUD_MACHINE_KEY_METADATA]?.toLowerCase())
+              .filter((key): key is string => Boolean(key)),
+          );
+        } catch (error) {
+          logger.warn?.("cloud.deleted_lane_live_check_failed", { laneId: args.laneId, error: getErrorMessage(error) });
+        }
+      }
       for (const machineKey of keys) {
         const deletable = (chat: CloudSavedChatRow) => chat.laneId === args.laneId && chat.computer?.state === "deleted";
         if (await clearSavedChats(client, machineKey, deletable, count)) chatsLeft = true;
-        // Also purge saved CLI/shell copies, fork capsules and Git summaries for this lane.
-        if (client.deleteSavedChatsForLane) {
+        // Also purge saved CLI/shell copies, fork capsules and Git summaries for this lane,
+        // but only once confirmed no live cloud computer holds this machine key.
+        if (liveMachineKeys != null && !liveMachineKeys.has(machineKey.toLowerCase())) {
           await client.deleteSavedChatsForLane({ machineKey, laneId: args.laneId }).catch((error: unknown) => {
             if (!(error instanceof CloudProviderError && error.status === 404)) throw error;
           });

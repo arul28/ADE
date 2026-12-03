@@ -13,6 +13,7 @@ import { COLORS, MONO_FONT } from "../lanes/laneDesignTokens";
 import { OpenInSubmenu } from "../ui/OpenInSubmenu";
 import { resolveOpenInTarget } from "../../../shared/editorTargets";
 import { BRAND } from "../../../shared/brand";
+import { CLOUD_LANE_WITHOUT_COMPUTER_DELETE_LABEL } from "../cloudLane/cloudLanesWithoutComputer";
 import { ViewportOverlayHost } from "../ui/ViewportOverlayHost";
 
 type ForeignLaneContextMenuProps = {
@@ -22,7 +23,7 @@ type ForeignLaneContextMenuProps = {
   /** False disables every action below: they all run on the owning machine. */
   online: boolean;
   /** True for a DAEX Cloud lane whose computer was deleted (kept lane or kept chats). */
-  computerGone?: boolean;
+  computerGone: boolean;
   x: number;
   y: number;
   onClose: () => void;
@@ -32,7 +33,7 @@ type ForeignLaneContextMenuProps = {
   /** History's commit graph on this lane, read from its machine. */
   onOpenHistory: () => void;
   /** Account-level delete for a DAEX Cloud lane whose computer was deleted. */
-  onDeleteLane?: (() => void) | null;
+  onDeleteLane: (() => void) | null;
 };
 
 function branchNameFromRef(ref: string | null | undefined): string {
@@ -133,7 +134,7 @@ export function ForeignLaneContextMenu({
                 style={{ ...menuItemStyle, color: COLORS.danger }}
                 onClick={onDeleteLane}
               >
-                Delete lane
+                {CLOUD_LANE_WITHOUT_COMPUTER_DELETE_LABEL}
               </HoverButton>
             ) : null}
           </>

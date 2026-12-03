@@ -30,7 +30,9 @@ import { SAVED_CHATS_MACHINE_PREFIX, cloudLaneColorOf } from "../../shared/cloud
 import { isAdeAvailable } from "../lib/adeAvailability";
 import {
   cloudConnectionMachineKey,
+  isCloudPin,
   isSavedChatsMachineId,
+  isSavedChatsPin,
   rememberCloudConnectionTarget,
   replaceCloudConnectionTargets,
   replaceSavedChatLocations,
@@ -598,11 +600,12 @@ export async function refreshCloudSavedChats(context: SavedChatsContext): Promis
     for (const [machineKey, rows] of terminalsByMachine) {
       const lowerKey = machineKey.toLowerCase();
       if (goneMachineKeys.has(lowerKey) || machineFacts.get(machineKey)?.gone) continue;
-      const connection = connectionFor(context.connections, machineKey, rows[0]!.instanceId);
+      const instanceId = rows[0]!.instanceId;
+      const connection = connectionFor(context.connections, machineKey, instanceId);
       if (liveHere(connection)) continue;
-      const box = cloudBoxes ? cloudBoxForMachine(cloudBoxes, { machineKey, hostname: rows[0]!.instanceId }) : null;
+      const box = cloudBoxes ? cloudBoxForMachine(cloudBoxes, { machineKey, hostname: instanceId }) : null;
       const isLiveLaneComputer = overviewLiveMachineKeys.has(lowerKey)
-        || adeCloudLaneComputerForMachine({ machineKey, hostname: rows[0]!.instanceId }) != null;
+        || adeCloudLaneComputerForMachine({ machineKey, hostname: instanceId }) != null;
       const isKeptWithoutComputer = overviewKeptMachineKeys.has(lowerKey)
         || rows.some((row) => row.laneId != null && overviewKeptLaneIds.has(row.laneId));
       const isCloudComputer = rows.some((row) => row.instanceId != null);
@@ -628,7 +631,7 @@ export async function refreshCloudSavedChats(context: SavedChatsContext): Promis
         targetId: machineId,
         runtimeName: machineName,
         transport: "paired",
-        ...(rows[0]!.instanceId ? { hostname: rows[0]!.instanceId } : {}),
+        ...(instanceId ? { hostname: instanceId } : {}),
         projectId: context.projectKey!,
         rootPath: "",
         displayName: savedProjectName(null, context.projectKey!),
@@ -965,4 +968,21 @@ export function savedChatAwareAgentChatApi(api: AgentChatApi): AgentChatApi {
   const wrapped = withSavedChatReads(api, window.ade?.cloud?.savedChats, machineOnline, reach);
   wrappedApis.set(api, wrapped);
   return wrapped;
+}
+
+/**
+ * Whether comment writes for this chat must stay on this device until Send
+ * carries them: the chat's cloud computer is resting, uses a synthetic saved
+ * copy pin (`cloud-saved:`), or points at an offline DAEX Cloud connection.
+ * Holding comments here avoids waking a sleeping cloud computer before Send.
+ */
+export function shouldHoldThreadCommentOnDevice(
+  machineRests: boolean,
+  pin: OpenProjectBinding | null | undefined,
+): boolean {
+  if (machineRests) return true;
+  if (isSavedChatsPin(pin)) return true;
+  if (!isCloudPin(pin)) return false;
+  const slice = rootAppStoreApi.getState().crossMachineLanesByMachineId[pin.targetId];
+  return slice != null && !slice.online;
 }

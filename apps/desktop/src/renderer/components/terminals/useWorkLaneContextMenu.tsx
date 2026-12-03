@@ -21,7 +21,7 @@ import {
   deleteCloudLaneWithoutComputer,
   DELETED_CLOUD_COMPUTER_MACHINE_ID,
 } from "../cloudLane/cloudLanesWithoutComputer";
-import { cloudLanesWithoutComputerNow } from "../cloudLane/cloudLaneStores";
+import { useCloudLanesWithoutComputer } from "../cloudLane/cloudLaneStores";
 
 type MenuState = { laneId: string; x: number; y: number };
 /**
@@ -36,7 +36,6 @@ type ForeignMenuState = {
   binding: OpenProjectBinding;
   machineName: string;
   machineId: string;
-  computerGone?: boolean;
   x: number;
   y: number;
 };
@@ -56,7 +55,6 @@ export type ForeignLaneContextTrigger = (
   machineName: string,
   machineId: string,
   e: { preventDefault: () => void; clientX: number; clientY: number },
-  options?: { computerGone?: boolean },
 ) => void;
 
 /** The behavioural half of the lane menu, minus the menu itself. */
@@ -160,9 +158,15 @@ export function useWorkLaneContextMenu(options?: {
   );
   const foreignComputerGone = useRootAppStore((state) =>
     foreignMenuState
-      ? foreignMenuState.computerGone === true
-        || state.crossMachineLanesByMachineId[foreignMenuState.machineId]?.computerGone === true
+      ? state.crossMachineLanesByMachineId[foreignMenuState.machineId]?.computerGone === true
       : false,
+  );
+  const keptCloudLanes = useCloudLanesWithoutComputer(foreignComputerGone).lanes;
+  const foreignKeptCloudLane = useMemo(
+    () => (foreignMenuState && foreignComputerGone
+      ? keptCloudLanes.find((entry) => entry.laneId === foreignMenuState.lane.id) ?? null
+      : null),
+    [foreignComputerGone, foreignMenuState, keptCloudLanes],
   );
   const lanesById = useMemo(() => {
     const map = new Map<string, (typeof lanes)[number]>();
@@ -185,7 +189,6 @@ export function useWorkLaneContextMenu(options?: {
     machineName,
     machineId,
     event,
-    triggerOptions,
   ) => {
     event.preventDefault();
     setMenuState(null);
@@ -194,7 +197,6 @@ export function useWorkLaneContextMenu(options?: {
       binding,
       machineName,
       machineId,
-      ...(triggerOptions?.computerGone ? { computerGone: true } : {}),
       x: event.clientX,
       y: event.clientY,
     });
@@ -258,14 +260,13 @@ export function useWorkLaneContextMenu(options?: {
   const deleteDeletedCloudLane = useCallback(() => {
     if (!foreignMenuState || !foreignComputerGone) return;
     const { lane } = foreignMenuState;
-    const kept = cloudLanesWithoutComputerNow().find((entry) => entry.laneId === lane.id) ?? null;
-    const row = cloudLaneWithoutComputerRowNow(lane.id, kept, lane.name);
+    const row = cloudLaneWithoutComputerRowNow(lane.id, foreignKeptCloudLane, lane.name);
     close();
     void deleteCloudLaneWithoutComputer(row);
-  }, [close, foreignComputerGone, foreignMenuState]);
-  const canDeleteForeignCloudLane = foreignMenuState != null && foreignComputerGone && canDeleteCloudLaneWithoutComputer({
-    kept: cloudLanesWithoutComputerNow().find((entry) => entry.laneId === foreignMenuState.lane.id) ?? null,
-  });
+  }, [close, foreignComputerGone, foreignKeptCloudLane, foreignMenuState]);
+  const canDeleteForeignCloudLane = foreignMenuState != null
+    && foreignComputerGone
+    && canDeleteCloudLaneWithoutComputer({ kept: foreignKeptCloudLane });
   const manageForeignLane = useCallback(() => {
     if (!foreignMenuState || !foreignMachineOnline) return;
     const { binding, lane } = foreignMenuState;

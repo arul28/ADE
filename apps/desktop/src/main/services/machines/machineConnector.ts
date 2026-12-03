@@ -182,11 +182,10 @@ export function createMachineConnector(deps: MachineConnectorDeps): MachineConne
   /** `onPaired` hears the address (or the failure) as soon as it is known, before any connect. */
   const run = async (
     key: string,
-    wantConnected: boolean,
-    background: boolean,
-    forceWakeCheck: boolean,
+    mode: { wantConnected: boolean; background: boolean; forceWakeCheck: boolean },
     onPaired: (result: MachineConnectResult) => void,
   ): Promise<MachineConnectResult> => {
+    const { wantConnected, background, forceWakeCheck } = mode;
     const known = addressFor(key);
     if (known?.kind === "this") return { ok: true, address: known };
     if (background && known?.kind === "remote" && deps.declined?.(known.targetId)) {
@@ -200,7 +199,7 @@ export function createMachineConnector(deps: MachineConnectorDeps): MachineConne
     }
     onPaired({ ok: true, address });
     let wokeExisting = false;
-    if (wantConnected && !background && forceWakeCheck && deps.wake) {
+    if (forceWakeCheck && deps.wake) {
       try {
         const wake = await deps.wake(key);
         if (wake.state === "refused") return failure(key, "unreachable", wake.message);
@@ -250,7 +249,7 @@ export function createMachineConnector(deps: MachineConnectorDeps): MachineConne
         // Any flight still here is one this call waits for, then follows.
         if (found) await found.promise;
         try {
-          const result = await run(key, wantConnected, background, forceWakeCheck, settlePaired);
+          const result = await run(key, { wantConnected, background, forceWakeCheck }, settlePaired);
           if (!result.ok) deps.logger?.warn?.("machines.connect_refused", { reason: result.reason, wantConnected, background });
           return result;
         } catch (error) {

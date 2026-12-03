@@ -10,7 +10,7 @@ import {
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, fail, json, readJson } from "./http";
 import { openBytes, sealBytes, userKeys } from "./seal";
 import { callingComputer, segmentsAfter } from "./sessionCopies";
-import { logCloud, type CloudEnv } from "./store";
+import { drainPages, logCloud, type CloudEnv } from "./store";
 import { sweep, sweepStatement, type SweepTarget } from "./storageSweeps";
 import { readBoundedBytes } from "../sinkUtils";
 
@@ -329,20 +329,19 @@ export async function deleteCapsulesForLane(env: CloudEnv, userId: string, machi
   }
 }
 
-/** Every fork capsule saved for one deleted computer goes with it. Bounded in pages of 200. */
+/** Every fork capsule saved for one deleted computer goes with it. Bounded in pages. */
 export async function deleteCapsulesForMachine(env: CloudEnv, userId: string, machineKey: string): Promise<number> {
-  let removed = 0;
-  for (;;) {
-    const rows = (await env.DB.prepare("select chat_id from cloud_fork_capsules where user_id = ? and machine_key = ? limit 200")
-      .bind(userId, machineKey).all<{ chat_id: string }>()).results ?? [];
-    if (!rows.length) return removed;
-    let deleted = 0;
-    for (const row of rows) {
-      if (await deleteCapsule(env, userId, machineKey, row.chat_id)) deleted += 1;
-    }
-    removed += deleted;
-    if (rows.length < 200 || deleted === 0) return removed;
-  }
+  return drainPages(
+    async (limit) => (await env.DB.prepare("select chat_id from cloud_fork_capsules where user_id = ? and machine_key = ? limit ?")
+      .bind(userId, machineKey, limit).all<{ chat_id: string }>()).results ?? [],
+    async (rows) => {
+      let deleted = 0;
+      for (const row of rows) {
+        if (await deleteCapsule(env, userId, machineKey, row.chat_id)) deleted += 1;
+      }
+      return deleted;
+    },
+  );
 }
 
 export function deleteAccountCapsulesStatement(env: Pick<CloudEnv, "DB">, userId: string): D1PreparedStatement {
