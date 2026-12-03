@@ -1231,6 +1231,7 @@ import {
   CrossMachineHandoffReturnRefusedError,
   createCrossMachineHandoffDestination,
   crossMachineScheduledWorkIds,
+  isSameHandoffRepository,
   type CrossMachineHandoffRecord,
 } from "./crossMachineHandoffDestination";
 import {
@@ -1664,7 +1665,7 @@ import {
   normalizeGitRemoteIdentity,
   sanitizePortableGitRemote,
 } from "../../../shared/crossMachineHandoff";
-import { gitRemoteIdentity, isSameGitRepository, resolveGithubSshAliasUrl } from "../github/githubSshAlias";
+import { gitRemoteIdentity, resolveGithubSshAliasUrl } from "../github/githubSshAlias";
 import { stripAnsi } from "../../../shared/ansiStrip";
 import type { createCtoStateService } from "../cto/ctoStateService";
 import type { CtoMemoryService } from "../cto/ctoMemoryService";
@@ -60752,6 +60753,11 @@ export function createAgentChatService(args: {
   // The destination side: batch lane imports and returns to an original chat
   // (crossMachineHandoffDestination.ts). Several of its hooks are defined
   // further below, so they are called through closures.
+  // A renamed repository's two addresses are one by this machine's copy of the
+  // account's project list (the brain's handoff transport); an embedded host
+  // without one keeps exact matching.
+  const sameRepositoryForHandoff = (localIdentity: string | null, peerIdentity: string | null): boolean =>
+    crossMachineHandoffTransport?.()?.sameRepository?.(localIdentity, peerIdentity) === true;
   const crossMachineDestination = createCrossMachineHandoffDestination<ManagedChatSession>({
     projectRoot,
     db,
@@ -60759,6 +60765,7 @@ export function createAgentChatService(args: {
     runGit,
     logger,
     localMachineKey: localCrossMachineKey,
+    sameRepository: sameRepositoryForHandoff,
     gitEnv: () => destinationGitEnv(),
     fastForwardLane: (laneArgs) => fastForwardCrossMachineHandoffLane(laneArgs),
     runLaneSetup: runCrossMachineLaneSetup,
@@ -63111,7 +63118,7 @@ export function createAgentChatService(args: {
       projectRoot,
       "The destination project does not have an origin remote.",
     );
-    if (!isSameGitRepository(origin, capsule.source.originUrl)) {
+    if (!isSameHandoffRepository(origin, capsule.source.originUrl, sameRepositoryForHandoff)) {
       throw new Error("The destination project points at a different Git repository than the source handoff.");
     }
     const branchRef = await requireGitBranch(runGit, capsule.source.branchRef, projectRoot);
