@@ -1022,9 +1022,9 @@ function pinText(id: string, rows: readonly JsonObject[]): string {
 /** The scout `ref` names by id or exact name, or null when it names none (it may be a chat's id). */
 function scoutNamedBy(bots: readonly BotSummary[], ref: string): BotSummary | null {
   const wanted = ref.trim();
+  const lowered = wanted.toLowerCase();
   if (isBotId(wanted)) return resolveScoutRef(bots, wanted);
-  const named = bots.filter((bot) => bot.name.trim().toLowerCase() === wanted.toLowerCase());
-  return named.length ? resolveScoutRef(bots, wanted) : null;
+  return bots.some((bot) => bot.name.trim().toLowerCase() === lowered) ? resolveScoutRef(bots, ref) : null;
 }
 
 /** This computer's account key, or the machine `--machine` names (key or name), from `machines.list`. */
