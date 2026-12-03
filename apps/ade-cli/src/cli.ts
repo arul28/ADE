@@ -226,6 +226,14 @@ import {
   plainLaneStartBranch,
   type LaneStart,
 } from "../../desktop/src/shared/laneStart";
+import {
+  DEFAULT_LANE_BRANCH_PATTERN,
+  isLaneBranchVarName,
+  LANE_BRANCH_ISSUE_FIELDS,
+  LANE_BRANCH_VAR_SOURCES,
+  normalizeLaneBranchFallback,
+  normalizeLaneBranchVarConfigs,
+} from "../../desktop/src/shared/laneBranchName";
 import { ARCHIVE_ITEM_KINDS, type ArchiveItemKind } from "../../desktop/src/shared/types/archive";
 import { archiveKindCountParts } from "../../desktop/src/shared/archive";
 import {
@@ -2814,12 +2822,18 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
   daex lanes create [--name <name>] [--description <text>]
                    [--from default|primary|<branch>] [--on remote|local|uncommitted] [--branch-name <branch>]
                    [--existing-branch <branch>]   (no new branch: the lane works directly on <branch>)
+                   [--branch-var <name>=<value>]...   (a value for the branch pattern's {name})
                    [--template <id>|--no-template]
                    [--linear-issue-json '{...}' [--start-chat [--no-report] --provider <p> --model <m>]]
                    [--linear-issues-json '[{...},{...}]'] [--text|--json]
 ${LANES_CLOUD_HELP}  daex lanes defaults [--text|--json]
   daex lanes defaults set [--from default|primary|<branch>] [--on remote|local] [--template <id>|--no-template]
-                         [--branch-pattern <pattern>]   (e.g. "daex/{slug}", "{user}/{slug}", "{slug}")
+                         [--branch-pattern <pattern>]   (e.g. "daex/{slug}", "{user}/{slug}", "feature/{version}_{issue}_{slug}")
+                         [--branch-var <name>=<source>[:<detail>]]...   (add or change one variable; see below)
+                         [--branch-var-remove <name>]... [--branch-vars-json '<{...}>'|--clear-branch-vars]
+                         [--branch-fallback omit|fallback-pattern] [--branch-fallback-pattern <pattern>]
+  daex lanes rename-branch <lane> <branch> [--dry-run] [--text|--json]
+                                                    Rename a lane's branch while it is unpushed, tracks nothing and has no PR
   daex lanes list | show | archive | unarchive | delete | deleted | appearance | templates | actions
 
   The project is the shell's project (ADE_PROJECT_ROOT, else the checkout you
@@ -2830,8 +2844,26 @@ ${LANES_CLOUD_HELP}  daex lanes defaults [--text|--json]
   away (best effort; the lane still works locally if the push fails), so the
   branch is ready for a PR.
 
+  Branch patterns: {slug} (the lane name, required once), {user} (git user.name),
+  and your own {variables} (lower-case letters, digits, - and _). Each variable
+  takes its value from a source:
+    --branch-var version=agent:"The release in the roadmap"   an AI fills it (the text is its instruction)
+    --branch-var kind=fixed:feat                               always "feat"
+    --branch-var issue=issue:identifier                        from the lane's issue: identifier, title-slug,
+                                                               assignee, team, cycle, milestone, label
+    --branch-var note=manual[:default]                         typed per lane (daex lanes create --branch-var note=spike)
+  --branch-vars-json sets the whole map, with every field:
+    '{"version":{"source":"agent","agentInstruction":"Look up the release in Notion","needsTools":true,
+      "allowedValues":["v1.6.0","v1.7.0"],"required":true}}'
+  needsTools: the lane's agent looks the value up with its MCP servers and renames the
+  branch as its first step (daex lanes rename-branch). An empty value is left out with
+  one separator next to it (--branch-fallback omit, the default), or the whole branch
+  uses --branch-fallback-pattern (default "daex/{slug}").
+
     $ daex lanes list --text                       List lanes and their branches (adopts new worktrees)
     $ daex lanes show <lane> --text                 Inspect one lane status
+    $ daex lanes rename-branch <lane> feature/v1.6.0_fix-login
+                                                    Rename an unpushed lane branch (agents: after filling branch variables)
     $ daex lane drift --lane <lane> --text          Check whether the worktree HEAD drifted off the lane's branch
     $ daex lane drift resolve --lane <lane> --switch-back
                                                     Restore the worktree to the lane's recorded branch (refuses if dirty)
@@ -8061,7 +8093,82 @@ function formatLaneDefaultsText(value: unknown): string {
   });
   const ref = laneStartRefLabel(start, branch);
   const scope = isRecord(snapshot.scope) ? snapshot.scope : {};
-  return `Start from: ${LANE_START_FROM_LABEL[start.from]}${branch ? ` (${branch})` : ""} on ${LANE_START_ON_LABEL[start.on]}${ref ? ` → ${ref}` : ""}\nBranch names: ${asString(defaults.branchPattern) ?? "ade/{slug}"}\nTemplate: ${asString(defaults.templateId) ?? "none"}\nSaved for: ${scope.kind === "this-computer" ? "this computer only" : `your account · ${asString(scope.repo) ?? "project"}`}`;
+  const branchVarLines = Object.entries(normalizeLaneBranchVarConfigs(defaults.branchVars)).map(([name, config]) => {
+    const detail = [
+      config.source === "issue" && config.issueField ? config.issueField : null,
+      config.agentInstruction ? `"${config.agentInstruction}"` : null,
+      config.defaultValue ? `default ${config.defaultValue}` : null,
+      config.allowedValues?.length ? `one of ${config.allowedValues.join(", ")}` : null,
+      config.needsTools ? "agent looks it up with its tools" : null,
+      config.required ? "required" : null,
+    ].filter(Boolean).join(" · ");
+    return `  {${name}}: ${config.source}${detail ? ` · ${detail}` : ""}`;
+  });
+  const fallback = isRecord(defaults.branchFallback) ? normalizeLaneBranchFallback(defaults.branchFallback) : null;
+  const branchVarsText = [
+    ...(branchVarLines.length ? ["Branch variables:", ...branchVarLines] : []),
+    ...(fallback
+      ? [`Empty variable: ${fallback.mode === "fallback-pattern" ? `use ${fallback.fallbackPattern}` : "leave it out"}`]
+      : []),
+  ];
+  return [
+    `Start from: ${LANE_START_FROM_LABEL[start.from]}${branch ? ` (${branch})` : ""} on ${LANE_START_ON_LABEL[start.on]}${ref ? ` → ${ref}` : ""}`,
+    `Branch names: ${asString(defaults.branchPattern) ?? DEFAULT_LANE_BRANCH_PATTERN}`,
+    ...branchVarsText,
+    `Template: ${asString(defaults.templateId) ?? "none"}`,
+    `Saved for: ${scope.kind === "this-computer" ? "this computer only" : `your account · ${asString(scope.repo) ?? "project"}`}`,
+  ].join("\n");
+}
+
+/**
+ * `--branch-var <name>=<source>[:<detail>]` for `lanes defaults set`: the
+ * detail is an agent's instruction, a fixed or manual default, or an issue
+ * field. Full control (needsTools, allowedValues) is `--branch-vars-json`.
+ */
+function parseBranchVarDefinition(raw: string): [string, JsonObject] {
+  const eq = raw.indexOf("=");
+  const name = (eq < 0 ? raw : raw.slice(0, eq)).trim();
+  const spec = eq < 0 ? "" : raw.slice(eq + 1).trim();
+  if (!isLaneBranchVarName(name)) {
+    throw new CliUsageError(`--branch-var needs <name>=<source>[:<detail>] with a lower-case name other than slug or user (got "${raw}").`);
+  }
+  const colon = spec.indexOf(":");
+  const source = (colon < 0 ? spec : spec.slice(0, colon)).trim();
+  const detail = colon < 0 ? "" : spec.slice(colon + 1).trim();
+  if (!(LANE_BRANCH_VAR_SOURCES as readonly string[]).includes(source)) {
+    throw new CliUsageError(`--branch-var ${name}: the source is one of ${LANE_BRANCH_VAR_SOURCES.join(", ")}.`);
+  }
+  if (source === "issue") {
+    if (!(LANE_BRANCH_ISSUE_FIELDS as readonly string[]).includes(detail)) {
+      throw new CliUsageError(`--branch-var ${name}=issue:<field>: the field is one of ${LANE_BRANCH_ISSUE_FIELDS.join(", ")}.`);
+    }
+    return [name, { source, issueField: detail }];
+  }
+  if (source === "agent") return [name, { source, ...(detail ? { agentInstruction: detail } : {}) }];
+  if (source === "fixed" && !detail) throw new CliUsageError(`--branch-var ${name}=fixed:<value> needs the value.`);
+  return [name, { source, ...(detail ? { defaultValue: detail } : {}) }];
+}
+
+/** `--branch-var <name>=<value>` for `lanes create`: the values of the pattern's variables. */
+function parseBranchVarValues(raw: readonly string[]): JsonObject | null {
+  if (!raw.length) return null;
+  const values: JsonObject = {};
+  for (const entry of raw) {
+    const eq = entry.indexOf("=");
+    const name = eq < 0 ? "" : entry.slice(0, eq).trim();
+    if (!isLaneBranchVarName(name)) throw new CliUsageError(`--branch-var needs <name>=<value> with a lower-case variable name other than slug or user (got "${entry}").`);
+    values[name] = entry.slice(eq + 1);
+  }
+  return values;
+}
+
+function formatLaneRenameBranchText(value: unknown, dryRun = false): string {
+  const result = unwrappedRecord(value);
+  const branch = asString(result.branchRef) ?? "the branch";
+  const blocked = asString(result.blocked);
+  if (blocked) return `Can't rename ${branch}: ${blocked}`;
+  if (result.renamed === true) return `Renamed the lane's branch to ${branch}.`;
+  return dryRun ? `${branch} can be renamed.` : `The lane's branch is already ${branch}.`;
 }
 
 function formatLaneCreateResultText(value: unknown): string {
@@ -8553,6 +8660,36 @@ function buildLanePlan(args: string[]): CliPlan {
     const changes = readLaneStartFlags(args);
     if (set && changes.on === "uncommitted") throw new CliUsageError("Copying uncommitted changes is picked per lane. Use --on uncommitted on `daex lanes create`, or save --on local.");
     const branchPattern = readValue(args, ["--branch-pattern"]);
+    const branchVarDefs = readRepeatedValues(args, ["--branch-var"]).map(parseBranchVarDefinition);
+    const branchVarRemovals = readRepeatedValues(args, ["--branch-var-remove"]).map((name) => name.trim());
+    const branchVarsJson = readValue(args, ["--branch-vars-json"]);
+    const clearBranchVars = readFlag(args, ["--clear-branch-vars"]);
+    const branchFallbackMode = readValue(args, ["--branch-fallback"]);
+    const branchFallbackPattern = readValue(args, ["--branch-fallback-pattern"]);
+    if (branchVarsJson != null && clearBranchVars) throw new CliUsageError("Choose --branch-vars-json or --clear-branch-vars.");
+    if ((branchVarsJson != null || clearBranchVars) && (branchVarDefs.length || branchVarRemovals.length)) {
+      throw new CliUsageError("--branch-vars-json and --clear-branch-vars replace every variable; leave out --branch-var and --branch-var-remove.");
+    }
+    if (branchFallbackMode != null && branchFallbackMode !== "omit" && branchFallbackMode !== "fallback-pattern") {
+      throw new CliUsageError("--branch-fallback must be omit or fallback-pattern.");
+    }
+    if (branchFallbackMode === "omit" && branchFallbackPattern != null) throw new CliUsageError("--branch-fallback-pattern needs --branch-fallback fallback-pattern.");
+    let replacedBranchVars: JsonObject | null | undefined;
+    if (clearBranchVars) replacedBranchVars = null;
+    if (branchVarsJson != null) {
+      const parsed = parseJson(branchVarsJson, "--branch-vars-json");
+      if (!isRecord(parsed)) throw new CliUsageError("--branch-vars-json must be an object of {name: config}.");
+      replacedBranchVars = parsed;
+    }
+    const editsBranchVars = branchVarDefs.length > 0 || branchVarRemovals.length > 0;
+    const branchFallback: JsonObject | undefined = branchFallbackMode === "omit"
+      ? { mode: "omit" }
+      : branchFallbackMode === "fallback-pattern" || branchFallbackPattern != null
+        ? { mode: "fallback-pattern", ...(branchFallbackPattern != null ? { fallbackPattern: branchFallbackPattern } : {}) }
+        : undefined;
+    if (!set && (branchVarDefs.length || branchVarRemovals.length || branchVarsJson != null || clearBranchVars || branchFallback)) {
+      throw new CliUsageError("Use `daex lanes defaults set` to change branch variables.");
+    }
     const template = readValue(args, ["--template"]);
     const noTemplate = readFlag(args, ["--no-template"]);
     if (template != null && noTemplate) throw new CliUsageError("Choose --template or --no-template.");
@@ -8565,7 +8702,21 @@ function buildLanePlan(args: string[]): CliPlan {
         ...(changes.from || changes.on ? { start: mergeLaneStart(changes, savedLaneStart(values.defaults)) } : {}),
         ...(template != null ? { templateId: template } : noTemplate ? { templateId: null } : {}),
         ...(branchPattern != null ? { branchPattern } : {}),
+        ...(replacedBranchVars !== undefined ? { branchVars: replacedBranchVars } : {}),
+        ...(branchFallback ? { branchFallback } : {}),
       };
+      if (editsBranchVars) {
+        // Laid over the saved variables, so one flag changes one variable.
+        const saved = unwrappedRecord(values.defaults).defaults;
+        const next: JsonObject = { ...(isRecord(saved) && isRecord(saved.branchVars) ? saved.branchVars : {}) };
+        for (const name of branchVarRemovals) delete next[name];
+        for (const [name, config] of branchVarDefs) {
+          const prior = isRecord(next[name]) ? next[name] as JsonObject : {};
+          // Keep the fields the shorthand can't say (needsTools, allowedValues…) when the source stays.
+          next[name] = prior.source === config.source ? { ...prior, ...config } : config;
+        }
+        patch.branchVars = Object.keys(next).length ? next : null;
+      }
       return { name: "run_ade_action", arguments: { domain: "lane", action: "setNewLaneDefaults", args: { defaults: patch } } };
     }});
     return { kind: "execute", label: "lane defaults", steps, shapeResult: values => unwrapActionEnvelope(set ? values.result : values.defaults), formatText: formatLaneDefaultsText };
@@ -8576,23 +8727,26 @@ function buildLanePlan(args: string[]): CliPlan {
     const existing = readValue(args, ["--existing-branch"]);
     const changes = readLaneStartFlags(args);
     const branchName = readValue(args, ["--branch-name"]);
+    const branchVarValues = parseBranchVarValues(readRepeatedValues(args, ["--branch-var"]));
     if (existing && (changes.from || changes.on || branchName)) throw new CliUsageError("--existing-branch cannot be combined with --from, --on, or --branch-name.");
+    if (branchVarValues && (existing || branchName)) throw new CliUsageError("--branch-var fills the branch pattern; leave out --existing-branch and --branch-name.");
     if (findFlagName(args, ["--parent", "--parent-lane", "--parent-lane-id", "--base", "--base-branch"])) throw new CliUsageError("Unsupported lane creation flag.");
     const requestedTemplateId = readValue(args, ["--template"]);
     const noTemplate = readFlag(args, ["--no-template"]);
     if (requestedTemplateId != null && noTemplate) throw new CliUsageError("Choose --template or --no-template.");
     const issuesJson = readValue(args, ["--linear-issues-json"]);
-    if (issuesJson) { const issues = parseJson(issuesJson, "--linear-issues-json"); if (!Array.isArray(issues)) throw new CliUsageError("--linear-issues-json must be an array."); return buildBatchCreateLanesFromLinearPlan([...args, ...(changes.from ? ["--from", changes.from] : []), ...(changes.on ? ["--on", changes.on] : []), ...(branchName ? ["--branch-name", branchName] : []), ...(requestedTemplateId ? ["--template", requestedTemplateId] : []), ...(noTemplate ? ["--no-template"] : [])], issues as JsonObject[]); }
+    if (issuesJson) { const issues = parseJson(issuesJson, "--linear-issues-json"); if (!Array.isArray(issues)) throw new CliUsageError("--linear-issues-json must be an array."); return buildBatchCreateLanesFromLinearPlan([...args, ...(changes.from ? ["--from", changes.from] : []), ...(changes.on ? ["--on", changes.on] : []), ...(branchName ? ["--branch-name", branchName] : []), ...(requestedTemplateId ? ["--template", requestedTemplateId] : []), ...(noTemplate ? ["--no-template"] : [])], issues as JsonObject[], branchVarValues); }
     const issueJson = readValue(args, ["--linear-issue-json"]);
     // A chat launch (any spelling), or lineage flags that only make sense with
     // one, go through the Linear chat path, which launches or refuses them.
     const wantsLinearChat = readFlag([...args], ["--start-chat", "--launch", "--start-agent"]) || Boolean(findFlagName(args, CHAT_ONLY_LINEAGE_FLAGS));
-    if (issueJson && wantsLinearChat) { const issue = parseJson(issueJson, "--linear-issue-json"); if (!isRecord(issue)) throw new CliUsageError("--linear-issue-json must be an object."); return buildCreateLaneFromLinearPlan([...args, ...(changes.from ? ["--from", changes.from] : []), ...(changes.on ? ["--on", changes.on] : []), ...(branchName ? ["--branch-name", branchName] : []), ...(requestedTemplateId ? ["--template", requestedTemplateId] : []), ...(noTemplate ? ["--no-template"] : [])], issue); }
+    if (issueJson && wantsLinearChat) { const issue = parseJson(issueJson, "--linear-issue-json"); if (!isRecord(issue)) throw new CliUsageError("--linear-issue-json must be an object."); return buildCreateLaneFromLinearPlan([...args, ...(changes.from ? ["--from", changes.from] : []), ...(changes.on ? ["--on", changes.on] : []), ...(branchName ? ["--branch-name", branchName] : []), ...(requestedTemplateId ? ["--template", requestedTemplateId] : []), ...(noTemplate ? ["--no-template"] : [])], issue, branchVarValues); }
     const parsedIssue = issueJson ? parseJson(issueJson, "--linear-issue-json") : null;
     if (issueJson && !isRecord(parsedIssue)) throw new CliUsageError("--linear-issue-json must be an object.");
     const input: JsonObject = { name: requireValue(readValue(args, ["--name"]) ?? firstPositional(args) ?? (isRecord(parsedIssue) ? asString(parsedIssue.title) ?? asString(parsedIssue.identifier) ?? asString(parsedIssue.id) : null), "name") };
     maybePut(input, "description", readValue(args, ["--description", "--desc"]));
     maybePut(input, "branchName", branchName);
+    if (branchVarValues) input.branchVars = branchVarValues;
     if (parsedIssue) input.linearIssue = parsedIssue;
     if (requestedTemplateId != null) input.templateId = requestedTemplateId;
     if (noTemplate) input.skipSetup = true;
@@ -8614,6 +8768,7 @@ function buildLanePlan(args: string[]): CliPlan {
               mode: "new",
               ...(changes.from || changes.on ? { start: mergeLaneStart(changes, null) } : {}),
               ...(branchName ? { branchName } : {}),
+              ...(branchVarValues ? { branchVars: branchVarValues as Record<string, string> } : {}),
               ...(requestedTemplateId != null ? { templateId: requestedTemplateId } : {}),
               ...(cloudLinearIssue ? { linearIssue: cloudLinearIssue } : {}),
             },
@@ -8719,6 +8874,29 @@ function buildLanePlan(args: string[]): CliPlan {
   }
   if (sub === "share" || sub === "shares") {
     return buildLaneSharePlan(args);
+  }
+  if (sub === "rename-branch") {
+    const dryRun = readFlag(args, ["--dry-run"]);
+    const laneFlag = readLaneId(args);
+    const branchFlag = readValue(args, ["--branch", "--branch-name"]);
+    const laneId = requireValue(laneFlag ?? firstPositional(args), "laneId");
+    const branchName = branchFlag ?? firstPositional(args);
+    if (!dryRun && !branchName?.trim()) throw new CliUsageError("Usage: daex lanes rename-branch <lane> <branch> [--dry-run]");
+    return {
+      kind: "execute",
+      label: "lane rename branch",
+      steps: [
+        actionStep("result", "lane", "renameBranch", {
+          laneId,
+          ...(branchName?.trim() ? { branchName: branchName.trim() } : {}),
+          ...(dryRun ? { dryRun: true } : {}),
+        }),
+      ],
+      shapeResult: (values) => unwrapActionEnvelope(values.result),
+      formatText: (value: unknown) => formatLaneRenameBranchText(value, dryRun),
+      // A refusal is an answer, not a crash, but scripts must see it.
+      exitCodeFromResult: (result) => (isRecord(result) && asString(result.blocked) ? 1 : 0),
+    };
   }
   if (sub === "rename") {
     const laneId = requireValue(
@@ -9864,7 +10042,11 @@ function buildChatCreateConfigPreview(
  */
 const CHAT_ONLY_LINEAGE_FLAGS = [...SPAWN_TYPE_FLAGS, ...NO_REPORT_FLAGS, ...CHAT_PARENT_FLAGS];
 
-function buildCreateLaneFromLinearPlan(args: string[], issue: JsonObject): CliPlan {
+function buildCreateLaneFromLinearPlan(
+  args: string[],
+  issue: JsonObject,
+  branchVars?: JsonObject | null,
+): CliPlan {
   const explicitName = readValue(args, ["--name"]);
   const derivedName =
     asString(issue.title) ??
@@ -9878,6 +10060,7 @@ function buildCreateLaneFromLinearPlan(args: string[], issue: JsonObject): CliPl
   maybePut(createInput, "description", readValue(args, ["--description", "--desc"]));
   const startFlags = readLaneStartFlags(args);
   maybePut(createInput, "branchName", readValue(args, ["--branch-name"]));
+  if (branchVars) createInput.branchVars = branchVars;
   maybePut(createInput, "templateId", readValue(args, ["--template"]));
   if (readFlag(args, ["--no-template"])) createInput.skipSetup = true;
 
@@ -10009,7 +10192,11 @@ function buildCreateLaneFromLinearPlan(args: string[], issue: JsonObject): CliPl
  * `--start-chat` is intentionally rejected here: auto-launching N agents belongs
  * to the desktop BatchLaunchModal; the CLI batch path only creates lanes.
  */
-function buildBatchCreateLanesFromLinearPlan(args: string[], issues: JsonObject[]): CliPlan {
+function buildBatchCreateLanesFromLinearPlan(
+  args: string[],
+  issues: JsonObject[],
+  branchVars?: JsonObject | null,
+): CliPlan {
   if (readFlag(args, ["--start-chat", "--launch", "--start-agent"])) {
     throw new CliUsageError(
       "Multiple issues create lanes only. Use `daex lanes create --linear-issue-json ... --start-chat` for one issue.",
@@ -10031,6 +10218,7 @@ function buildBatchCreateLanesFromLinearPlan(args: string[], issues: JsonObject[
         `Linear lane ${index + 1}`,
       linearIssue: issue,
       ...(branchName ? { branchName } : {}),
+      ...(branchVars ? { branchVars } : {}),
       ...(templateId ? { templateId } : {}),
       ...(skipSetup ? { skipSetup: true } : {}),
     };

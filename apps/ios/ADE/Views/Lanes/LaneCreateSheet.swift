@@ -70,27 +70,6 @@ func laneStartBranchChoices(_ branches: [GitBranchSummary]) -> [(name: String, b
   return choices
 }
 
-/// Why a branch name pattern can't be saved, or nil (`laneBranchPatternProblem`
-/// on the desktop). The machine also refuses a prefix that clashes with a branch.
-func laneBranchPatternProblem(_ pattern: String) -> String? {
-  let trimmed = pattern.trimmingCharacters(in: .whitespaces)
-  guard trimmed.hasSuffix("{slug}") else { return "End the pattern with {slug}, the lane name." }
-  guard trimmed.count <= 60 else { return "Keep the pattern under 60 characters." }
-  let literal = String(trimmed.dropLast("{slug}".count)).replacingOccurrences(of: "{user}", with: "user")
-  if literal.contains("{") || literal.contains("}") { return "Use only {user} and {slug} in the pattern." }
-  return nil
-}
-
-/// "ade/fix-login-bug": a pattern's prefix with `{user}` filled in, then a
-/// sample lane name.
-func laneBranchPatternExample(_ pattern: String, user: String?) -> String {
-  let prefix = String(pattern.dropLast("{slug}".count))
-  let userSlug = laneBranchSlug(user ?? "")
-  var rendered = prefix.replacingOccurrences(of: "{user}", with: userSlug.isEmpty ? "user" : userSlug)
-  while rendered.hasPrefix("/") { rendered.removeFirst() }
-  return rendered + laneBranchSlug("Fix login bug")
-}
-
 /// The lane that has `branch` checked out: the folder "Local + uncommitted"
 /// copies from, and the lane an existing branch is already open in.
 func laneHoldingBranch(_ branch: String, lanes: [LaneSummary]) -> LaneSummary? {
@@ -128,6 +107,8 @@ struct LaneCreateSheet: View {
   @State private var name = ""
   /// The branch the user typed; nil while it follows the lane name.
   @State private var editedBranchName: String?
+  /// Values typed for the branch pattern's custom variables (`{version}`).
+  @State private var typedBranchVars: [String: String] = [:]
   @State private var description = ""
   @State private var createMode: LaneCreateMode
   /// New branch: where it starts and what it brings. Pre-filled from the
@@ -239,6 +220,9 @@ struct LaneCreateSheet: View {
             }
             LaneTextField("Lane name", text: $name)
             if createMode == .newBranch {
+              if !customBranchVarNames.isEmpty {
+                branchVarFields
+              }
               LaneTextField("Branch name", text: branchNameBinding)
             }
             LaneTextField("Description", text: $description)
@@ -644,6 +628,7 @@ struct LaneCreateSheet: View {
           description: description,
           start: start,
           branchName: typedBranch?.isEmpty == false ? typedBranch : nil,
+          branchVars: typedBranchVarValues,
           targetProjectId: target?.projectId,
           targetProjectRootPath: target?.rootPath
         )
@@ -697,8 +682,106 @@ struct LaneCreateSheet: View {
   private var followedBranchName: String {
     let slug = laneBranchSlug(name)
     guard !slug.isEmpty else { return "" }
+    // A pattern with variables or text after `{slug}` renders here as the
+    // host renders it; the host still has the last word on the name.
+    if let pattern = defaults?.defaults.branchPattern, defaults?.branchPrefix != nil,
+       laneBranchPatternProblem(pattern) == nil, !isSimpleLaneBranchPattern(pattern) {
+      return renderLaneBranchPattern(
+        pattern,
+        laneName: name,
+        user: defaults?.branchUser,
+        values: resolveLaneBranchVarValues(pattern: pattern, vars: defaults?.defaults.branchVars, typed: typedBranchVars),
+        fallback: defaults?.defaults.branchFallback
+      )
+    }
     // Older hosts send no prefix and name branches `ade/<slug>-<id>` themselves.
     return (defaults?.branchPrefix ?? "ade/") + slug
+  }
+
+  /// The custom variables of the project's pattern; empty for older hosts and simple patterns.
+  private var customBranchVarNames: [String] {
+    guard defaults?.branchPrefix != nil, let pattern = defaults?.defaults.branchPattern else { return [] }
+    return extractCustomBranchVars(pattern)
+  }
+
+  /// Only what the person typed goes to the host; it fills the rest from the
+  /// saved config itself (and an agent variable left alone stays its to fill).
+  private var typedBranchVarValues: [String: String]? {
+    var out: [String: String] = [:]
+    for name in customBranchVarNames {
+      let value = acceptBranchVarValue(defaults?.defaults.branchVars?[name], typedBranchVars[name])
+      if !value.isEmpty { out[name] = value }
+    }
+    return out.isEmpty ? nil : out
+  }
+
+  /// One compact row per custom variable: a menu for a list of allowed
+  /// values, else a field. A value the config gives shows as the hint.
+  @ViewBuilder
+  private var branchVarFields: some View {
+    VStack(spacing: 6) {
+      ForEach(customBranchVarNames, id: \.self) { name in
+        let config = defaults?.defaults.branchVars?[name]
+        let saved = acceptBranchVarValue(config, config?.defaultValue)
+        HStack(spacing: 10) {
+          Text("{\(name)}")
+            .font(.system(size: 12, design: .monospaced))
+            .foregroundStyle(ADEColor.textSecondary)
+            .lineLimit(1)
+            .frame(minWidth: 72, alignment: .leading)
+          if let allowed = config?.allowedValues, !allowed.isEmpty {
+            ADEMenu {
+              Button("None") { typedBranchVars[name] = "" }
+              ForEach(allowed, id: \.self) { value in
+                Button(value) { typedBranchVars[name] = value }
+              }
+            } label: {
+              HStack(spacing: 6) {
+                let current = typedBranchVars[name]?.isEmpty == false ? typedBranchVars[name]! : saved
+                Text(current.isEmpty ? "Choose" : current)
+                  .font(.system(size: 13, design: .monospaced))
+                  .foregroundStyle(current.isEmpty ? ADEColor.textSecondary : ADEColor.textPrimary)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down")
+                  .font(.system(size: 10, weight: .semibold))
+                  .foregroundStyle(ADEColor.textSecondary)
+              }
+              .padding(.horizontal, 12)
+              .frame(minHeight: 40)
+              .frame(maxWidth: .infinity)
+              .background(ADEKit.track, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .accessibilityLabel("{\(name)}")
+          } else {
+            TextField(
+              branchVarPlaceholder(config, saved: saved),
+              text: Binding(
+                get: { typedBranchVars[name] ?? "" },
+                set: { typedBranchVars[name] = $0 }
+              )
+            )
+            .textFieldStyle(.plain)
+            .font(.system(size: 13, design: .monospaced))
+            .foregroundStyle(ADEColor.textPrimary)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled(true)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 40)
+            .background(ADEKit.track, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .accessibilityLabel("{\(name)}")
+          }
+        }
+      }
+    }
+  }
+
+  private func branchVarPlaceholder(_ config: LaneBranchVarConfig?, saved: String) -> String {
+    if !saved.isEmpty { return saved }
+    switch config?.source {
+    case "issue": return "From the issue"
+    case "agent": return "AI fills it"
+    default: return "Type a value"
+    }
   }
 
   private var canSubmit: Bool {

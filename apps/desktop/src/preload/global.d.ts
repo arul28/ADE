@@ -65,7 +65,6 @@ import type {
   StopProcessGroupArgs,
   StopProcessGroupResult,
 } from "../shared/types/machineStats";
-import type { NewLaneDefaults } from "../shared/laneStart";
 import type { UpdateTrack } from "../shared/updateTrack";
 import type { SlowLinkPreference } from "../shared/slowLinkMode";
 import type { MuseBinaryStatus } from "../shared/museBinary";
@@ -990,6 +989,9 @@ import type {
   GetLaneTemplateArgs,
   SetDefaultLaneTemplateArgs,
   NewLaneDefaultsSnapshot,
+  NewLaneDefaultsPatch,
+  ResolveLaneBranchVarsArgs,
+  ResolveLaneBranchVarsResult,
   ApplyLaneTemplateArgs,
   SaveLaneTemplateArgs,
   GetLaneDependencyStatusArgs,
@@ -2725,7 +2727,7 @@ declare global {
         ) => Promise<LaneTemplate | null>;
         getNewLaneDefaults: (pin: OpenProjectBinding) => Promise<NewLaneDefaultsSnapshot>;
         setNewLaneDefaults: (
-          args: { defaults: Partial<NewLaneDefaults> },
+          args: { defaults: NewLaneDefaultsPatch },
           pin: OpenProjectBinding,
         ) => Promise<NewLaneDefaultsSnapshot>;
         getDefaultTemplate: (pin: OpenProjectBinding) => Promise<string | null>;
@@ -2923,6 +2925,11 @@ declare global {
           args: AgentChatSuggestLaneNameArgs,
           pin: OpenProjectBinding,
         ) => Promise<AutoLaneIdentitySuggestion>;
+        /** Fill the branch pattern's custom variables with AI on the machine `pin` names. */
+        resolveBranchVars: (
+          args: ResolveLaneBranchVarsArgs,
+          pin: OpenProjectBinding,
+        ) => Promise<ResolveLaneBranchVarsResult>;
         parallelLaunchState: {
           get: (
             args: AgentChatParallelLaunchStateArgs,

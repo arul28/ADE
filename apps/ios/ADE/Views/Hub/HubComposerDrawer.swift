@@ -265,7 +265,7 @@ struct HubInlineComposer: View {
   }
 
   private var selectedLaneName: String {
-    if isAutoCreateLane { return pickedAccountCloud ? "New lane on \(Brand.cloudName)" : "Auto-create lane" }
+    if isAutoCreateLane { return pickedAccountCloud ? "New lane on \(Brand.cloudName)" : "New lane" }
     if let lane = lanesForPickedProject.first(where: { $0.id == selectedLaneId }) {
       return lane.displayName
     }
@@ -631,7 +631,7 @@ struct HubInlineComposer: View {
       HStack(spacing: 4) {
         Image(systemName: "sparkles")
           .font(.system(size: 10, weight: .semibold))
-        Text(pickedAccountCloud ? "New lane" : "Auto-create lane")
+        Text("New lane")
           .font(.system(size: 12.5, weight: .medium))
           .lineLimit(1)
       }
@@ -953,7 +953,7 @@ struct HubInlineComposer: View {
           .font(.system(size: 12, weight: .regular))
           .foregroundStyle(ADEColor.textSecondary)
           .frame(width: 22)
-        Text("Auto-create lane")
+        Text("New lane")
           .font(.system(size: 14, weight: isAutoCreateLane ? .semibold : .regular))
           .foregroundStyle(ADEColor.textPrimary)
           .frame(maxWidth: .infinity, alignment: .leading)

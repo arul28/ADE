@@ -367,6 +367,8 @@ const LONG_RUNNING_LOCAL_RUNTIME_ACTION_TIMEOUTS: ReadonlyMap<string, number> = 
   ["provider_logins.allowGitHubCli", 150_000],
   ["chat.suggestLaneNameFromPrompt", 120_000],
   ["chat.generateAutoLaneIdentity", 120_000],
+  // A `needsTools` variable runs a read-only agent task (its own limit is 3 min).
+  ["chat.resolveBranchVars", 200_000],
   // Handoff = AI brief generation (bounded at 45s) + session creation +
   // provider dispatch of the first message; the 30s default fired a false
   // timeout while the daemon-side handoff kept running to a late "surprise"

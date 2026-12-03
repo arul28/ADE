@@ -598,15 +598,21 @@ export function issueChatLaunchArgs(args: {
  * and the chat gets the issue as its context, as on any other machine. Main
  * makes a new computer for each. A CLI session can't start from a batch on
  * ADE Cloud (the window that starts it after the hand-off is the composer's).
+ *
+ * `patternNamesBranch`: the project's branch pattern has custom variables, so
+ * the lane's computer names the branch with it (as a local batch does) and
+ * the issue's own branch name is not sent. A typed branch still wins.
  */
 export function issueAdeCloudLaunchArgs(
   entry: { issue: LaunchIssue; config: BatchLaunchIssueConfig },
   ids: { launchId: string; laneId: string },
+  options: { patternNamesBranch?: boolean } = {},
 ): Omit<ChatLaunchArgs, "cloud" | "originClientId"> & { laneId: string; laneName: string } {
   const { issue, config } = entry;
+  const branchName = config.branchOverride.trim() || (options.patternNamesBranch ? "" : issue.branchName);
   const laneConfig = {
     mode: "new" as const,
-    branchName: config.branchOverride.trim() || issue.branchName,
+    ...(branchName ? { branchName } : {}),
     // The issue is a lane link on the computer too, not only the chat's context.
     ...issue.createLaneLink,
   };

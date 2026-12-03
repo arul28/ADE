@@ -17,13 +17,18 @@ import {
   LANE_BRANCH_NAME_MAX_CHARS,
   branchNameClash,
   branchNameClashMessage,
+  extractCustomBranchVars,
+  laneBranchFallbackProblem,
   laneBranchPatternProblem,
   laneBranchSlug,
+  laneBranchVarsProblem,
   looksLikeTemporaryLaneBranch,
-  renderLaneBranchName,
+  renderConfiguredLaneBranch,
   renderLaneBranchPrefix,
   sanitizeBranchName,
   temporaryLaneBranchName,
+  temporaryLaneBranchPrefix,
+  type RenderedBranchPattern,
 } from "../../../shared/laneBranchName";
 import {
   isAutoLaneTemporaryBranch,
@@ -34,6 +39,7 @@ import type {
   LaneLifecycleEvent,
   LaneLinearIssue,
   LaneType,
+  NewLaneDefaultsPatch,
   NewLaneDefaultsSnapshot,
   RenameLaneBranchArgs,
   RenameLaneBranchResult,
@@ -125,8 +131,25 @@ export function createLaneBranchNaming(deps: {
     if (!gitUserName || Date.now() - gitUserName.at >= 60_000) void readGitUserName();
     return gitUserName?.value ?? null;
   };
-  const currentBranchPrefix = async (): Promise<string> =>
-    renderLaneBranchPrefix(getNewLaneDefaultsForCreate().branchPattern, await readGitUserName());
+  /** Where an auto-create lane's placeholder starts: the pattern's fixed prefix, or `daex/`. */
+  const currentTemporaryBranchPrefix = async (): Promise<string> =>
+    temporaryLaneBranchPrefix(getNewLaneDefaultsForCreate().branchPattern, await readGitUserName());
+  /**
+   * A new lane's branch in the project's pattern: `slug` from the lane name
+   * or AI fragment, custom variables from `values` (typed or AI), then the
+   * saved config (fixed, issue fields, defaults), then the fallback rule.
+   */
+  const renderConfiguredBranch = async (
+    slug: string,
+    options: { values?: Record<string, string> | null; issue?: unknown } = {},
+  ): Promise<RenderedBranchPattern> =>
+    renderConfiguredLaneBranch({
+      defaults: getNewLaneDefaultsForCreate(),
+      slug,
+      user: await readGitUserName(),
+      issue: options.issue,
+      explicitValues: options.values,
+    });
 
   /** Plain names of every local and `origin` branch, for clash checks; [] when git can't list them. */
   const listBranchNames = async (): Promise<string[]> => {
@@ -206,9 +229,16 @@ export function createLaneBranchNaming(deps: {
     branchName?: string | null;
     autoNamedBranch?: boolean;
     linearIssue?: LaneLinearIssue | null;
+    /** Any issue the lane is for (Linear, GitHub, Jira), for `issue` variables. */
+    issue?: unknown;
+    /** Values typed for the pattern's custom variables. */
+    branchVars?: Record<string, string> | null;
   }): Promise<{ branchRef: string; temporary: boolean }> => {
     const explicitBranch = args.branchName?.trim() ?? "";
-    const linearBranch = !explicitBranch && args.linearIssue
+    // A pattern with custom variables is the project's naming rule, so it
+    // wins over Linear's own branch name; a simple pattern keeps Linear's.
+    const customPattern = extractCustomBranchVars(getNewLaneDefaultsForCreate().branchPattern).length > 0;
+    const linearBranch = !explicitBranch && args.linearIssue && !customPattern
       ? resolveLinearIssueBranchName(args.linearIssue)
       : "";
     const existing = await listBranchNames();
@@ -228,7 +258,7 @@ export function createLaneBranchNaming(deps: {
       throw new Error("Unable to allocate a unique temporary branch for the automatic lane.");
     };
     if (args.autoNamedBranch && !linearBranch && (!explicitBranch || isAutoLaneTemporaryBranch(explicitBranch))) {
-      const prefix = await currentBranchPrefix();
+      const prefix = await currentTemporaryBranchPrefix();
       // A prefix that can't make a valid ref (a stale pattern) must not fail the launch.
       const result = await placeholder(prefix);
       const valid = await runGit(["check-ref-format", "--branch", result.branchRef], { cwd: projectRoot, timeoutMs: 8_000 });
@@ -250,7 +280,8 @@ export function createLaneBranchNaming(deps: {
     // `ade/fix-login`) and so collide when the same issue or name comes back.
     // Keep the clean name when it is free (Linear's branch matching needs it),
     // otherwise add the lane's own id until the name is unused. Never hard-fail.
-    const base = linearBranch || renderLaneBranchName(await currentBranchPrefix(), args.name);
+    const base = linearBranch
+      || (await renderConfiguredBranch(args.name, { values: args.branchVars, issue: args.issue ?? args.linearIssue })).branch;
     await assertValidBranchRef(base);
     if (!branchNameClash(base, existing) && !(await remoteHasBranch(base))) return { branchRef: base, temporary: false };
     for (let len = 6; len <= 12; len += 2) {
@@ -415,6 +446,8 @@ export function createLaneBranchNaming(deps: {
     temporaryBranch: string;
     laneTitle: string;
     branchFragment: string;
+    branchVars?: Record<string, string> | null;
+    issue?: unknown;
   }): Promise<AutoLaneIdentityResult> => {
     const lane = getLaneRow(args.laneId);
     if (!lane || lane.lane_type !== "worktree") {
@@ -503,16 +536,21 @@ export function createLaneBranchNaming(deps: {
         ? args.expectedLaneName
         : args.laneTitle;
     // The user's pattern, never ADE's own default: a placeholder that kept
-    // `ade/` after naming is what users complained about.
-    const branchPrefix = await currentBranchPrefix();
+    // `ade/` after naming is what users complained about. Custom variables
+    // come from the naming call (`branchVars`), then the saved config.
+    const renderFragment = async (fragment: string): Promise<string> =>
+      (await renderConfiguredBranch(fragment, { values: args.branchVars, issue: args.issue })).branch;
+    const aiFragment = String(args.branchFragment ?? "").trim().toLowerCase();
+    const aiRef = adoptedAiTitle && aiFragment ? await renderFragment(aiFragment) : "";
     const branchFragment = resolveAppliedAutoLaneBranchFragment({
       adoptedAiTitle,
       aiBranchFragment: args.branchFragment,
       identityTitle,
-      occupied: autoIdentityBranchOccupied,
-      prefix: branchPrefix,
+      // `prefix: ""`: the check gets the bare fragment and renders it in the pattern.
+      occupied: (fragment) => (fragment === aiFragment && aiRef ? autoIdentityBranchOccupied(aiRef) : false),
+      prefix: "",
     });
-    const baseRef = sanitizeBranchName(`${branchPrefix}${branchFragment}`);
+    const baseRef = await renderFragment(branchFragment);
     const validRef = await runGit(["check-ref-format", "--branch", baseRef], {
       cwd: lane.worktree_path,
       timeoutMs: 8_000,
@@ -604,6 +642,10 @@ export function createLaneBranchNaming(deps: {
       temporaryBranch: string;
       laneTitle: string;
       branchFragment: string;
+      /** Values for the pattern's custom variables from the naming call. */
+      branchVars?: Record<string, string> | null;
+      /** The lane's issue (Linear, GitHub or Jira), for `issue` variables. */
+      issue?: unknown;
     }): Promise<AutoLaneIdentityResult> {
       if (autoLaneIdentityInFlight.has(args.laneId)) {
         const current = getLaneRow(args.laneId);
@@ -666,7 +708,7 @@ export function createLaneBranchNaming(deps: {
     getNewLaneDefaults,
 
     /** Merges the given fields into the saved defaults; fields left out keep their value. */
-    async setNewLaneDefaults(args: { defaults: Partial<NewLaneDefaults> }): Promise<NewLaneDefaultsSnapshot> {
+    async setNewLaneDefaults(args: { defaults: NewLaneDefaultsPatch }): Promise<NewLaneDefaultsSnapshot> {
       const newLaneSettings = deps.getNewLaneSettings();
       if (!newLaneSettings) throw new Error("New-lane settings aren't available on this computer.");
       // Caller input over RPC: a call with no arguments at all changes nothing
@@ -708,7 +750,19 @@ export function createLaneBranchNaming(deps: {
         }
         next.branchPattern = pattern;
       }
-      newLaneSettings.setDefaults(next, { patternPicked: patch.branchPattern !== undefined });
+      if (patch.branchVars !== undefined) {
+        const problem = laneBranchVarsProblem(patch.branchVars);
+        if (problem) throw new AdeExpectedError(problem, "user");
+      }
+      if (patch.branchFallback !== undefined) {
+        const problem = laneBranchFallbackProblem(patch.branchFallback);
+        if (problem) throw new AdeExpectedError(problem, "user");
+      }
+      newLaneSettings.setDefaults(next, {
+        patternPicked: patch.branchPattern !== undefined,
+        ...(patch.branchVars !== undefined ? { branchVars: patch.branchVars } : {}),
+        ...(patch.branchFallback !== undefined ? { branchFallback: patch.branchFallback } : {}),
+      });
       return getNewLaneDefaults();
     },
 

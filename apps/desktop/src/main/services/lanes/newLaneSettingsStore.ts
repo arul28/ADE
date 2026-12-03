@@ -2,14 +2,26 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { ACCOUNT_SCOPE_ALL, accountRepoScopeKey } from "../../../shared/accountSettingsScope";
-import { DEFAULT_LANE_BRANCH_PATTERN, LEGACY_LANE_BRANCH_PATTERN, normalizeLaneBranchPattern } from "../../../shared/laneBranchName";
+import {
+  DEFAULT_LANE_BRANCH_PATTERN,
+  LEGACY_LANE_BRANCH_PATTERN,
+  normalizeLaneBranchFallback,
+  normalizeLaneBranchPattern,
+  normalizeLaneBranchVarConfigs,
+} from "../../../shared/laneBranchName";
 import {
   DEFAULT_LANE_START,
   normalizeNewLaneDefaults,
   type NewLaneDefaults,
 } from "../../../shared/laneStart";
 import { NO_DEFAULT_LANE_TEMPLATE } from "../../../shared/types";
-import type { LaneTemplate, NewLaneSettingsScope, ProjectConfigSnapshot } from "../../../shared/types";
+import type {
+  LaneBranchFallbackConfig,
+  LaneBranchVarConfig,
+  LaneTemplate,
+  NewLaneSettingsScope,
+  ProjectConfigSnapshot,
+} from "../../../shared/types";
 import { canonicalGitOriginUrl } from "../github/githubSshAlias";
 import type { Logger } from "../logging/logger";
 import { readGitOriginUrlFromConfigOrGit } from "../projects/recentProjectSummary";
@@ -91,6 +103,11 @@ const BRANCH_PATTERN_KEY = "lanes.newLaneBranchPattern";
 // so every machine on the account reads the same answer.
 const BRANCH_PATTERN_CHOSEN_KEY = "lanes.newLaneBranchPatternChosen";
 const TEMPLATES_KEY = "lanes.templates";
+// The pattern's custom variables and the empty-variable fallback, each under
+// its own key for the same reason as the pattern: an older brain rewrites
+// `DEFAULTS_KEY` in its own shape and would drop them.
+const BRANCH_VARS_KEY = "lanes.newLaneBranchVars";
+const BRANCH_FALLBACK_KEY = "lanes.newLaneBranchFallback";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -214,6 +231,15 @@ export function createNewLaneSettingsStore(args: {
     if (raw === null || oldDefaultBranchPattern()) return null;
     return normalizeLaneBranchPattern(raw);
   };
+  /** The saved variable configs and fallback, only the parts that are set (older rows have none). */
+  const savedBranchVarFields = (): Pick<NewLaneDefaults, "branchVars" | "branchFallback"> => {
+    const vars = normalizeLaneBranchVarConfigs(read(BRANCH_VARS_KEY));
+    const fallbackRaw = read(BRANCH_FALLBACK_KEY);
+    return {
+      ...(Object.keys(vars).length ? { branchVars: vars } : {}),
+      ...(fallbackRaw && typeof fallbackRaw === "object" ? { branchFallback: normalizeLaneBranchFallback(fallbackRaw) } : {}),
+    };
+  };
 
   return {
     scope(): NewLaneSettingsScope {
@@ -229,15 +255,26 @@ export function createNewLaneSettingsStore(args: {
     getDefaults(): NewLaneDefaults {
       const stored = read(DEFAULTS_KEY);
       const defaults = stored === undefined || stored === null ? legacyDefaults() : normalizeNewLaneDefaults(stored);
-      return { ...defaults, branchPattern: savedBranchPattern() ?? DEFAULT_LANE_BRANCH_PATTERN };
+      return { ...defaults, branchPattern: savedBranchPattern() ?? DEFAULT_LANE_BRANCH_PATTERN, ...savedBranchVarFields() };
     },
 
     /**
      * `patternPicked`: the caller set the branch pattern itself (Settings, the
      * CLI), so even the pattern in effect is stored as a choice. Picking the
      * `daex/` preset after the move from `ade/` keeps it and ends the note.
+     *
+     * `branchVars` / `branchFallback`: left out keeps the saved value, null
+     * clears it. (`next.branchVars` is ignored: a save of the start carries
+     * what it read, and must not rewrite them.)
      */
-    setDefaults(next: NewLaneDefaults, options: { patternPicked?: boolean } = {}): NewLaneDefaults {
+    setDefaults(
+      next: NewLaneDefaults,
+      options: {
+        patternPicked?: boolean;
+        branchVars?: Record<string, LaneBranchVarConfig> | null;
+        branchFallback?: LaneBranchFallbackConfig | null;
+      } = {},
+    ): NewLaneDefaults {
       const normalized = normalizeNewLaneDefaults(next);
       const saved = savedBranchPattern();
       // Otherwise only a pattern that differs from the one in effect is a
@@ -254,7 +291,14 @@ export function createNewLaneSettingsStore(args: {
         write(BRANCH_PATTERN_KEY, normalized.branchPattern);
         write(BRANCH_PATTERN_CHOSEN_KEY, true);
       }
-      return { ...normalized, branchPattern: pattern ?? DEFAULT_LANE_BRANCH_PATTERN };
+      if (options.branchVars !== undefined) {
+        const vars = normalizeLaneBranchVarConfigs(options.branchVars);
+        write(BRANCH_VARS_KEY, Object.keys(vars).length ? vars : null);
+      }
+      if (options.branchFallback !== undefined) {
+        write(BRANCH_FALLBACK_KEY, options.branchFallback ? normalizeLaneBranchFallback(options.branchFallback) : null);
+      }
+      return { ...normalized, branchPattern: pattern ?? DEFAULT_LANE_BRANCH_PATTERN, ...savedBranchVarFields() };
     },
 
     /** The account copy of this project's templates; the old per-computer list until one is saved. */

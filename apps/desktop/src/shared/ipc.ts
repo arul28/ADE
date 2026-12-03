@@ -442,6 +442,7 @@ export const IPC = {
   agentChatLaunchCli: "ade.agentChat.launchCli",
   agentChatSuggestLaneName: "ade.agentChat.suggestLaneName",
   agentChatGenerateAutoLaneIdentity: "ade.agentChat.generateAutoLaneIdentity",
+  agentChatResolveBranchVars: "ade.agentChat.resolveBranchVars",
   agentChatParallelLaunchStateGet: "ade.agentChat.parallelLaunchState.get",
   agentChatParallelLaunchStateSet: "ade.agentChat.parallelLaunchState.set",
   agentChatDraftsList: "ade.agentChat.drafts.list",

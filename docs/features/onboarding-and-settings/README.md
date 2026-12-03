@@ -222,6 +222,8 @@ Renderer components are under `renderer/components/`.
 - Passwords & Secrets: `passwords/PasswordsSection.tsx`, `PasswordDialogs.tsx`
   ([Passwords & Secrets](../passwords/README.md)).
 - Lanes: `lanes/LanesSettingsPage.tsx`, `NewLaneSettingsSection.tsx`,
+  `BranchVarsEditor.tsx` (Branch names → Custom: one row per custom
+  `{variable}` with its source, and "If a variable is missing"),
   `LaneTemplatesSection.tsx`.
 - Deleted & Archived: `RecentlyDeletedSection.tsx`, `ArchiveSection.tsx`,
   `EveryCopyList.tsx`, `state/everyCopyRead.ts`.
@@ -606,7 +608,11 @@ opening a project.
 ### Agent access to settings
 
 `shared/settingsAgentAccess.ts` lists settings an agent may change (lanes, lane
-templates, agent notes, secrets); everything else is the user's. The brain
+templates, agent notes, secrets); everything else is the user's.
+`lanes-git.new-lane-branch-pattern` covers the branch pattern, its custom
+variables and the fallback (`daex lanes defaults set --branch-pattern`,
+`--branch-var`, `--branch-vars-json`, `--branch-fallback`); no variable source
+runs code, so an agent may change all of it. The brain
 enforces it: `ADE_ACTION_CTO_ONLY` on user setting writes (`USER_SETTING_WRITES`
 in `adeActions/actionPolicy.ts`) and `ownerOnlyProjectConfigChange` for an
 agent `project_config.save` touching keys outside

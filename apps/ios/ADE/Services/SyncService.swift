@@ -16351,6 +16351,9 @@ final class SyncService: ObservableObject {
     autoNamedBranch: Bool = false,
     startPoint: String? = nil,
     linearIssue: LaneLinearIssue? = nil,
+    // Values for the branch pattern's custom variables (`{version}` →
+    // `v1.6.0`), used when no branchName is sent. Older hosts ignore them.
+    branchVars: [String: String]? = nil,
     targetProjectId: String? = nil,
     targetProjectRootPath: String? = nil,
     // A path with no setup step of its own (a chat in a new lane) asks the
@@ -16383,10 +16386,23 @@ final class SyncService: ObservableObject {
     if let startPoint, !startPoint.isEmpty {
       args["startPoint"] = startPoint
     }
+    if let branchVars, !branchVars.isEmpty, args["branchName"] == nil {
+      args["branchVars"] = branchVars
+    }
     if let linearIssue {
       args["linearIssue"] = try jsonObject(from: linearIssue)
       if args["branchName"] == nil, let branchName = linearIssue.branchName, !branchName.isEmpty {
-        args["branchName"] = branchName
+        // A pattern with custom variables is the project's naming rule and
+        // wins over Linear's branch name, as on the desktop: the host renders
+        // it. Unknown defaults (offline, an older host) keep Linear's name.
+        let defaults = try? await loadNewLaneDefaults(
+          targetProjectId: targetProjectId,
+          targetProjectRootPath: targetProjectRootPath,
+          disconnectOnTimeout: false
+        )
+        if !laneBranchPatternHasCustomVars(defaults?.defaults.branchPattern) {
+          args["branchName"] = branchName
+        }
       }
     }
     return try await sendDecodableCommand(

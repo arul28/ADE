@@ -1135,6 +1135,7 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
     "steer",
     "suggestLaneNameFromPrompt",
     "generateAutoLaneIdentity",
+    "resolveBranchVars",
     "unarchiveSession",
     "updateSession",
     "regenerateSessionMetadata",
