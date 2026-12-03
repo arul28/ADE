@@ -29,6 +29,8 @@ const MACHINE_MARK = svg(
 const MCP_MARK = svg('<circle cx="12" cy="12" r="3" /><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.93 4.93l2.12 2.12m9.9 9.9 2.12 2.12m0-14.14-2.12 2.12m-9.9 9.9-2.12 2.12" />');
 // Lucide user.
 const PERSON_MARK = svg('<circle cx="12" cy="8" r="4" /><path d="M20 21a8 8 0 0 0-16 0" />');
+// A rounded robot face: the bot mark until the animal stills are wired.
+const BOT_MARK = svg('<rect x="4" y="7" width="16" height="13" rx="4" /><path d="M12 7V3" /><circle cx="9" cy="13" r="1" /><circle cx="15" cy="13" r="1" />');
 const FILE_MARK = svg(
   '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" /><path d="M14 2v6h6" />',
 );
@@ -64,6 +66,8 @@ export function mentionChipMarkSvg(kind: ComposerAtChipKind): string {
       return MCP_MARK;
     case "person":
       return PERSON_MARK;
+    case "bot":
+      return BOT_MARK;
     case "file":
       return FILE_MARK;
     default: {

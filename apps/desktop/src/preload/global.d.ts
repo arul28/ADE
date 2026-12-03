@@ -1242,6 +1242,11 @@ import type {
   SearchRebuildResult,
   AdeUsagePriceOverrides,
   FailedFrontSummary,
+  BotEvent,
+  BotMachineTarget,
+  BotRegistryParse,
+  BotRegistryWrite,
+  BotsCallRequest,
 } from "../shared/types";
 import type {
   ApiCredentialGetArgs,
@@ -1913,6 +1918,19 @@ declare global {
           request?: PersonalChatStreamEventsArgs,
           target?: PersonalChatMachineTarget | null,
         ) => Promise<PersonalChatStreamEventsResult>;
+      };
+      /**
+       * Bots (`shared/types/bots.ts`, channels `IPC.bots*`). Optional until the
+       * preload implements it (`preload.ts` is checked `satisfies Window["ade"]`).
+       * - `list`, `registryWrite`: the account's registry; no pin (account data).
+       * - `call`: acts on the bot's home; `target` is required (never the tab's machine by default).
+       * - `onEvent`: registry and status changes; returns the unsubscribe.
+       */
+      bots?: {
+        list: () => Promise<AccountSettingsResult<BotRegistryParse>>;
+        registryWrite: (write: BotRegistryWrite) => Promise<AccountSettingsResult<true>>;
+        call: <T = unknown>(request: BotsCallRequest, target: BotMachineTarget) => Promise<T>;
+        onEvent: (cb: (event: BotEvent) => void) => () => void;
       };
       keybindings: {
         get: (pin?: OpenProjectBinding | null) => Promise<KeybindingsSnapshot>;

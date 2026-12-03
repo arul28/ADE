@@ -27,6 +27,7 @@ import {
   SpinnerGap,
   Terminal as TerminalIcon,
   User,
+  Robot,
   type Icon as PhosphorIcon,
 } from "@phosphor-icons/react";
 import { composerFileSearchQuery, type ComposerTrigger } from "../../../shared/composerTriggers";
@@ -288,6 +289,7 @@ const MENTION_SECTION_ICON: Record<ChatMentionKind, PhosphorIcon> = {
   machine: Desktop,
   mcp: GearSix,
   person: User,
+  bot: Robot,
 };
 
 const MENTION_SECTION_LABEL: Record<ChatMentionKind, string> = {
@@ -298,6 +300,7 @@ const MENTION_SECTION_LABEL: Record<ChatMentionKind, string> = {
   machine: "Machines",
   mcp: "MCP servers",
   person: "People",
+  bot: BRAND.BOTS_TAB_LABEL,
 };
 
 /** The fixed section order after the best-match section leads. */

@@ -10131,6 +10131,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           machine: machines,
           mcp: [],
           person: [],
+          bot: [],
         };
         // Same shape as chatMentionService: a kind word narrows, an empty
         // query browses per kind, anything else is one best-match list.

@@ -1,5 +1,6 @@
 import { BRAND } from "../../../desktop/src/shared/brand";
 import { PRODUCT_NAME_PATTERN } from "../../../desktop/src/shared/brandNames";
+import type { RoutineEventFacts, RoutineEventFilter } from "../../../desktop/src/shared/routineEventFilter";
 
 /**
  * The ADE Cloud routes this Worker serves. Paths and response shapes only:
@@ -546,6 +547,12 @@ export type CloudInstance = {
    * client hides those controls instead of deciding itself. Absent: nothing.
    */
   unsupported?: CloudComputerAction[];
+  /**
+   * The bot this computer is home to (`CloudBotLaunchRequest`); null for any
+   * other computer. Lists show it under the bot, never as a lane computer,
+   * and never as asleep. Absent from an older server: null.
+   */
+  botId?: string | null;
 };
 
 /* ---- The DAEX Cloud Mac ---- */
@@ -2389,9 +2396,32 @@ export type CloudChatMessageRequest = {
    * Ignored when the chat's computer still exists.
    */
   sizeId?: CloudTierId | null;
-  /** `mcp`: an outside agent (ADE MCP) sent it, refused on the free plan (`outside_agent_free_plan`). Left out: a person. */
-  origin?: "person" | "agent" | "automation" | "mcp";
+  /**
+   * `mcp`: an outside agent (ADE MCP) sent it, refused on the free plan (`outside_agent_free_plan`). Left out: a person.
+   * `bot`: a chat or another bot asked a cloud bot (`botAsk` says who). Never a
+   * person's act: it backs no proof and starts no Free Models meter over (Ads
+   * invariants); its wake is checked with no message named.
+   */
+  origin?: "person" | "agent" | "automation" | "mcp" | "bot";
+  /** With `origin: "bot"`: the ask. Kept sealed with the text; given back only to the chat's computer. */
+  botAsk?: CloudBotAskEnvelope | null;
 };
+
+/**
+ * One ask of a cloud bot through the account's queue (`BotAskArgs` without
+ * the text, which is the message's). The server checks `hops` against
+ * `BOT_ASK_MAX_HOPS` and counts asks per account per day
+ * (`CLOUD_BOT_QUEUE_ASKS_PER_ACCOUNT_DAY`); the rest is the app's word.
+ */
+export type CloudBotAskEnvelope = {
+  botId: string;
+  requestId: string;
+  hops: number;
+  from: { kind: "chat" | "bot" | "cli"; sessionId: string | null; machineKey: string; botId?: string; title?: string };
+  replyTo: { machineKey: string; sessionId: string; wakeToken: string } | null;
+};
+/** Bot asks one account may queue in a day, every bot together. */
+export const CLOUD_BOT_QUEUE_ASKS_PER_ACCOUNT_DAY = 2_000;
 
 export type CloudChatQueuedMessage = {
   messageId: string;
@@ -3013,7 +3043,7 @@ export const CLOUD_LAUNCH_MAX_PROMPT_CHARS = 100_000;
  * `launch.kind`: a server or computer that predates it runs the lane alone
  * instead of refusing the launch.
  */
-export type CloudLaunchKind = "chat" | "lane" | "machine";
+export type CloudLaunchKind = "chat" | "lane" | "machine" | "bot";
 /**
  * The most an ADE app's full launch args (`CloudServerLaunchRequest.launch`)
  * may weigh, as JSON. The whole start is one request body of at most 256 KB,
@@ -3091,8 +3121,8 @@ export function cloudAutoSizeRefusalSentence(reason: CloudAutoSizeRefusal): stri
 
 export type CloudServerLaunchRequest = {
   launchId: string;
-  /** A computer with nothing on it is its own request (`CloudMachineLaunchRequest`). */
-  kind: Exclude<CloudLaunchKind, "machine">;
+  /** A computer with nothing on it is its own request (`CloudMachineLaunchRequest`), and so is a bot's (`CloudBotLaunchRequest`). */
+  kind: Exclude<CloudLaunchKind, "machine" | "bot">;
   /**
    * Linux (left out) or a DAEX Cloud Mac. Send `mac` only when the catalog
    * has `mac`. A Mac has one size: `sizeId` is still sent (any tier) and
@@ -3283,6 +3313,8 @@ export type CloudLaunchRecord = {
   endNote?: string | null;
   /** A `machine` launch's computer; null for any other kind. Absent from an older server. */
   machine?: CloudMachineLaunchFacts | null;
+  /** A `bot` launch's bot; null for any other kind. Absent from an older server. */
+  bot?: CloudBotLaunchFacts | null;
   /**
    * Someone used this launch's computer before its chat started (a terminal,
    * another chat, an outside agent's turn). The server never deletes it for
@@ -3340,6 +3372,42 @@ export type CloudMachineLaunchFacts = {
   /** The computer a move made this one for (`CloudMoveRecord`); null for a new computer. */
   movedFrom: string | null;
 };
+
+/**
+ * `POST /cloud/launches` with `kind: "bot"`: a bot's own Small computer (DAEX
+ * Scouts; `bot` in code). No repository, no lane, no chat: the computer
+ * joins, its brain's bots scope restores the bot from its account copy and
+ * writes `bots.home.<botId>`. Every plan may launch one, Free too; a bot
+ * computer counts toward the plan's `computerLimit` like any other
+ * computer (owner, 2026-12-03). One live computer per bot: a second
+ * start for a bot that has one answers that computer's launch. Unattended
+ * time is billed by the usual price rules; nothing here is a person's act.
+ * The computer carries `CLOUD_BOT_METADATA.botId` and `CLOUD_BOT_HOME_ENV`.
+ */
+export type CloudBotLaunchRequest = {
+  launchId: string;
+  kind: "bot";
+  bot: {
+    /** `BotId` (`shared/types/bots.ts`): `cto_…` or `bot_…`. */
+    botId: string;
+    /** The bot's name, for the computer's name ("<name> · DAEX Scouts" on screens). */
+    name?: string | null;
+    /** The bot's project note, when it has one: the default repository for its lanes. Nothing is cloned. */
+    projectOrigin?: string | null;
+  };
+  /** Left out: Small. */
+  sizeId?: CloudTierId;
+  channel?: CloudUpdateChannel;
+  /** Who asked: the person (default), or a bot making a bot (`BOTS_MADE_BY_BOTS_PER_DAY`). */
+  madeBy?: { kind: "person" } | { kind: "bot"; botId: string };
+};
+
+/** What a `bot` launch made. */
+export type CloudBotLaunchFacts = { botId: string; projectOrigin: string | null };
+
+/** The bot a computer is home to: its metadata key, and the env its brain reads at boot. */
+export const CLOUD_BOT_METADATA = { botId: "ade_bot_id" } as const;
+export const CLOUD_BOT_HOME_ENV = "ADE_BOT_HOME_ID";
 
 /* ---- A computer moved to the other kind, run by the server ---- */
 
@@ -4124,6 +4192,8 @@ export type CloudAutomationSummary = {
  *   PUT    /cloud/limits                         CloudAgentLimitsState   (CloudAgentLimitsUpdate; 409 `limits_changed`)
  *   GET    /cloud/account-secrets?kind=&origin=  CloudAccountSecrets   (keys only)
  *   GET    /cloud/cto?origin=                    CloudCtoCopySummary
+ *   GET    /cloud/bots/:botId/copy[?origin=]     CloudBotCopySummary   (`origin` for a `cto_` bot: its legacy copy)
+ *   GET    /cloud/bots/shelf[?origin=]           CloudBotShelf
  *   POST   /cloud/integrations/linear/query      CloudLinearQueryResult   (CloudLinearQueryRequest)
  *   POST   /cloud/integrations/jira/search       CloudJiraSearchResult   (CloudJiraSearchRequest)
  *   POST   /cloud/integrations/jira/issue        CloudJiraIssueResult   (CloudJiraIssueRequest)
@@ -4134,6 +4204,8 @@ export const CLOUD_EDGE_PATHS = {
   limits: "/cloud/limits",
   accountSecrets: "/cloud/account-secrets",
   cto: "/cloud/cto",
+  /** `GET`: the skills every bot shares and the "about you" notes (`CloudBotShelf`). */
+  botsShelf: "/cloud/bots/shelf",
   linearQuery: "/cloud/integrations/linear/query",
   jiraSearch: "/cloud/integrations/jira/search",
   jiraIssue: "/cloud/integrations/jira/issue",
@@ -4141,6 +4213,8 @@ export const CLOUD_EDGE_PATHS = {
   /** The webhook relay's read of the accounts deleted in the last day (`accountErasure.ts`). */
   internalDeletedAccounts: "/cloud/internal/deleted-accounts",
 } as const;
+/** `/cloud/bots/:botId/copy`: one bot's memory copy with no computer awake (`CloudBotCopySummary`). */
+export const cloudBotCopyPath = (botId: string): string => `/cloud/bots/${encodeURIComponent(botId)}/copy`;
 /** `/cloud/instances/:id/event-wakes`: the topics that wake this computer at rest. */
 export const cloudInstanceEventWakesPath = (instanceId: string): string =>
   `${CLOUD_PATHS.instances}/${encodeURIComponent(instanceId)}/event-wakes`;
@@ -4186,6 +4260,29 @@ export type CloudCtoCopy = {
 };
 /** `available: false`: no copy for this repository yet (its CTO home hasn't run a turn), or one this ADE can't read. */
 export type CloudCtoCopySummary = { available: boolean; copy: CloudCtoCopy | null };
+
+/**
+ * `GET /cloud/bots/:botId/copy`. A `bot_` bot's copy is the vault item
+ * `all` / `cto_copy` / `bot.<botId>`. A `cto_` bot's is its project's legacy
+ * item (`repo:<origin>` / `cto`): the caller names `origin`, and the server
+ * answers only when `ctoBotIdFor(ctoBotScopeFor({ origin }))` is `botId`
+ * (`shared/botRegistry.ts`, Worker-safe), else 400. `available: false` as for
+ * the CTO copy.
+ */
+export type CloudBotCopySummary = { botId: string; available: boolean; copy: CloudCtoCopy | null };
+
+/**
+ * `GET /cloud/bots/shelf[?origin=]`: what all of the person's bots share.
+ * `skills`: with `origin`, the untagged skills and those tagged for that
+ * repository (what a bot of that project sees); without, every skill with
+ * its tag. The how-tos stay in the vault (`skill.<name>`). `aboutYou`: the
+ * notes about the person every bot reads (`about-you`), null when none;
+ * `revision` is what a write names as its expected revision.
+ */
+export type CloudBotShelf = {
+  skills: Array<{ name: string; description: string; projectOrigin: string | null; updatedAt: string }>;
+  aboutYou: { text: string; revision: string | null; updatedAt: string } | null;
+};
 
 /**
  * Provider sign-ins carried to ADE Cloud, from the vault's `provider_login`
@@ -4241,6 +4338,21 @@ export const CLOUD_LINEAR_RENEWING_MESSAGE = "Linear is renewing its sign-in. Tr
 
 /** Topics one computer may listen to. */
 export const CLOUD_EVENT_WAKE_MAX_TOPICS = 20;
+/**
+ * Topic kinds: `linear-org:<organization id>`, `linear-account:<own user
+ * id>`, `hooks-account:<own user id>`, and `github-repo:<owner>/<name>` (a
+ * repository the account's GitHub App grants reach; for a bot computer, its
+ * project note's repository).
+ */
+export const CLOUD_EVENT_WAKE_TOPIC_KINDS = ["linear-org", "linear-account", "hooks-account", "github-repo"] as const;
+export type CloudEventWakeTopicKind = (typeof CLOUD_EVENT_WAKE_TOPIC_KINDS)[number];
+/**
+ * Event filter checks the server runs for one account in a day
+ * (`routineEventFiltersMatch` per listening computer per delivery). Past it,
+ * that account's listeners wake on every event of their topics, as with no
+ * filter: the bound caps the server's work, never a routine.
+ */
+export const CLOUD_EVENT_WAKE_FILTER_CHECKS_PER_ACCOUNT_DAY = 20_000;
 /** One event wake per computer in this long, however many deliveries arrive. */
 export const CLOUD_EVENT_WAKE_COOLDOWN_MS = 5 * 60_000;
 /** The header the webhook relay proves itself with (secret `CLOUD_EVENT_WAKE_SECRET` on both Workers). */
@@ -4250,9 +4362,21 @@ export const CLOUD_EVENT_WAKE_HEADER = "x-ade-event-wake-secret";
  * `hooks-account:<own user id>` (the webhook relay's topic names). The whole
  * list replaces the computer's; `[]` removes it.
  */
-export type CloudEventWakesRequest = { topics: string[] };
+/**
+ * `filters`: per topic, the routines' event filters
+ * (`shared/routineEventFilter.ts`, at most `ROUTINE_EVENT_FILTERS_PER_TOPIC`).
+ * The server wakes the computer for a delivery only when one of them matches
+ * its facts. A topic with no entry (or a server that predates filters) wakes
+ * on every event, as before; an entry the server cannot read counts as none.
+ */
+export type CloudEventWakesRequest = { topics: string[]; filters?: Record<string, RoutineEventFilter[]> };
 export type CloudEventWakesResult = { topics: string[] };
-export type CloudEventWakeInternalRequest = { topic: string };
+/**
+ * `facts`: the delivery's normalized facts (`clipRoutineEventFacts`, at most
+ * `ROUTINE_EVENT_FACTS_MAX_CHARS` as JSON). Left out (an older relay): every
+ * listener wakes, filter or not.
+ */
+export type CloudEventWakeInternalRequest = { topic: string; facts?: RoutineEventFacts };
 /** `subscribed: false`: no computer listens; the relay may skip this topic for a while. */
 export type CloudEventWakeInternalResult = { subscribed: boolean; woken: number };
 

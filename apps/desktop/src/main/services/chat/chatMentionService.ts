@@ -524,6 +524,8 @@ export function createChatMentionService(deps: ChatMentionServiceDeps) {
     machine: () => buildMachineCandidates(),
     mcp: () => buildMcpCandidates(),
     person: (args) => buildPersonCandidates(args),
+    // Bot rows come from the account's registry (DAEX Scouts); filled in by the bots chat-service work.
+    bot: async () => [],
   };
 
   /**
@@ -941,6 +943,8 @@ export function createChatMentionService(deps: ChatMentionServiceDeps) {
     lane: resolveLaneDetail,
     terminal: resolveTerminalDetail,
     pr: resolvePrDetail,
+    // Unresolved until the bots chat-service work adds the pointer block (`renderUnresolvedChatMentionBlock` says why).
+    bot: async () => null,
   };
 
   /**

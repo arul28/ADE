@@ -1,5 +1,5 @@
 // Grammar + send-time expansion for composer @-mentions of ADE chats, lanes,
-// terminals, pull requests, account machines, MCP servers and people. Pure and surface-agnostic on purpose: the desktop composer
+// terminals, pull requests, account machines, MCP servers, people and bots. Pure and surface-agnostic on purpose: the desktop composer
 // and iOS both serialize the same chip tokens, and the chat
 // service expands them in exactly one place (see `prepareChatMentionExpansion`
 // callers in agentChatService).
@@ -54,6 +54,7 @@ const CHAT_MENTION_TOKEN_PREFIX: Record<ChatMentionKind, string> = {
   machine: "mac",
   mcp: "mcp",
   person: "person",
+  bot: "bot",
 };
 
 // Derived from the prefix table above so the grammar has exactly one source of
@@ -143,6 +144,10 @@ const KIND_FILTER_WORDS: Record<string, ChatMentionKind> = {
   server: "mcp",
   servers: "mcp",
   people: "person",
+  bots: "bot",
+  // The copy name (`BRAND.BOT_NOUN`), so `@scout` narrows the menu too.
+  scout: "bot",
+  scouts: "bot",
 };
 
 /**
@@ -567,6 +572,9 @@ export function renderUnresolvedChatMentionBlock(
     : kind === "machine"
     ? "No machine with this id is in the DAEX account directory right now. The account may be signed out, "
       + "the directory unreachable, or the machine removed. Do not guess its state."
+    : kind === "bot"
+    ? "No bot with this id is on the DAEX account right now. It may have been deleted, or this machine "
+      + "has not read the account yet. Do not guess what it would answer."
     : kind === "pr"
       ? "No pull request with this id is tracked in the active project on this machine. "
         + "It may have been unlinked, or it belongs to another project. Do not guess its contents."

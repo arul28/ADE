@@ -4,7 +4,7 @@
 //
 // A mention is a POINTER, not an attachment: the composer inserts a chip whose
 // serialized form is `@chat:<id>` / `@lane:<id>` / `@term:<id>` / `@pr:<id>` /
-// `@mac:<id>` / `@mcp:<name>` / `@person:<source>.<id>`, and the chat service expands it into a compact `<ade-mention>`
+// `@mac:<id>` / `@mcp:<name>` / `@person:<source>.<id>` / `@bot:<botId>`, and the chat service expands it into a compact `<ade-mention>`
 // block at SEND time. The block carries identity metadata, a small
 // deterministic preview, and the exact `ade` CLI commands the agent can use to
 // read more.
@@ -12,7 +12,7 @@
 import type { PrChecksStatus, PrState } from "./prs";
 import type { McpRegistryState, McpRegistryTransport } from "../mcpRegistry";
 
-export type ChatMentionKind = "chat" | "lane" | "terminal" | "pr" | "machine" | "mcp" | "person";
+export type ChatMentionKind = "chat" | "lane" | "terminal" | "pr" | "machine" | "mcp" | "person" | "bot";
 
 /** Where a person row comes from. A new source adds a value here. */
 export type ChatMentionPersonSource = "linear" | "github";
@@ -40,6 +40,12 @@ export type ChatMentionSuggestion = {
    * there (Linear display name, GitHub login). Never an email.
    */
   person?: { source: ChatMentionPersonSource; handle: string | null } | null;
+  /**
+   * Bot rows only (the id is the `BotId`): its look, and its home as lists
+   * show it. A newer build may send an animal or colour this build does not
+   * know; draw the bot's default look then.
+   */
+  bot?: { look: { animal: string; color: string }; homeKind: "machine" | "cloud" | null } | null;
   /** MCP registry row data; contains names and status only, never secrets. */
   mcp?: {
     /** A newer brain may send a state this build does not know; render it as-is. */

@@ -305,6 +305,16 @@ export const IPC = {
   localRuntimeStreamEvents: "ade.localRuntime.streamEvents",
   personalChatsCall: "ade.personalChats.call",
   personalChatsStreamEvents: "ade.personalChats.streamEvents",
+  /**
+   * Bots (`shared/types/bots.ts`). `list` and `registryWrite` are the
+   * account's registry (account settings rows, `shared/botRegistry.ts`): no
+   * pin. `call` acts on the bot's home and always names it
+   * (`BotMachineTarget`). `event` is main to window: `BotEvent`.
+   */
+  botsList: "ade.bots.list",
+  botsRegistryWrite: "ade.bots.registryWrite",
+  botsCall: "ade.bots.call",
+  botsEvent: "ade.bots.event",
   runtimeEvent: "ade.runtime.event",
   /** Main to window: a runtime event stream ended by itself; `{ bindingKey }`. The pump re-subscribes at once. */
   runtimeEventStreamEnded: "ade.runtime.event.streamEnded",
