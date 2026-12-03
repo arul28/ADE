@@ -198,10 +198,11 @@ function ProjectIssues({ issues, machine, loading, available, retry, checkoutFor
   </section>;
 }
 
-function ProjectCtoCard({ origin }: { origin: string | null }) {
+/** The project owns the draft even if the widget moves into the overflow dialog. */
+function useProjectCtoCard(origin: string | null, shown: boolean) {
   const navigate = useNavigate();
   const bot = useCtoBot(origin);
-  const home = useBotHome(bot, Boolean(bot));
+  const home = useBotHome(bot, shown && Boolean(bot));
   const sessionId = bot?.status?.sessionId ?? null;
   const botId = bot?.id ?? null;
   const [draft, setDraft] = useState("");
@@ -220,7 +221,7 @@ function ProjectCtoCard({ origin }: { origin: string | null }) {
   }, [botId, sessionId]);
   useEffect(() => {
     setReadError(false);
-    if (!api || !sessionId || (!home.live && !home.resting)) return;
+    if (!shown || !api || !sessionId || (!home.live && !home.resting)) return;
     let cancelled = false;
     const account = accountReadStamp();
     void api.getEventHistory({ sessionId, maxEvents: 160, maxBytes: 96 * 1024 }, null as never).then(({ events, sessionFound }) => {
@@ -232,7 +233,7 @@ function ProjectCtoCard({ origin }: { origin: string | null }) {
       if (latest?.event.type === "text") setMessage({ text: latest.event.text.slice(0, 420), at: latest.timestamp });
     }, () => { if (!cancelled && isReadStillOwned(origin, account)) setReadError(true); });
     return () => { cancelled = true; };
-  }, [api, home.live, home.resting, sessionId, bot?.status?.lastReplySeq, origin, retry]);
+  }, [api, home.live, home.resting, sessionId, bot?.status?.lastReplySeq, origin, retry, shown]);
 
   async function send(event: React.FormEvent) {
     event.preventDefault();
@@ -306,6 +307,7 @@ function ProjectHome({ tab }: { tab: RepositoryTab }) {
   const [customizing, setCustomizing] = useState(false);
   const [packedWidth, setPackedWidth] = useState<number | null>(null);
   const [showCto, setShowCto] = useState(() => preference(ctoKey) !== "yes");
+  const ctoCard = useProjectCtoCard(origin, showCto);
   const machines = new Map<string, RepositoryCopy>();
   for (const copy of copies) if (!copy.isAdeCloud && (!machines.has(copy.machineId) || copy.isMain)) machines.set(copy.machineId, copy);
   const cloud = Boolean(origin && (copies.some((copy) => copy.isAdeCloud) || (bound && isAdeCloudBinding(bound))));
@@ -404,7 +406,7 @@ function ProjectHome({ tab }: { tab: RepositoryTab }) {
           </div>
         </section>;
       case "projectCto":
-        return <ProjectCtoCard origin={origin} />;
+        return ctoCard;
       default:
         return null;
     }
