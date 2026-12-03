@@ -577,9 +577,10 @@ export async function resolveToolTier(
 export async function computeApprovalDedupKey(input: {
   userId: string;
   chatSessionId: string;
-  tools: Array<{ toolSlug: string; arguments: Record<string, unknown> }>;
+  tools: Array<{ connectionId: string; toolSlug: string; arguments: Record<string, unknown> }>;
 }): Promise<string> {
   const canonical = input.tools.map((t) => ({
+    id: t.connectionId.trim(),
     s: t.toolSlug.trim().toUpperCase(),
     a: sortKeysDeep(t.arguments ?? {}),
   }));
@@ -610,7 +611,7 @@ export async function consumeApprovedApproval(
   const now = Date.now();
   const row = await db.prepare(`
     SELECT request_id FROM composio_approvals
-    WHERE user_id = ? AND dedup_key = ? AND status = 'approved' AND decision_mode = 'once' AND consumed_at IS NULL
+    WHERE user_id = ? AND dedup_key = ? AND status = 'approved' AND decision_mode IN ('once', 'always_action') AND consumed_at IS NULL
     ORDER BY resolved_at DESC LIMIT 1
   `).bind(userId, dedupKey).first<{ request_id: string }>();
   if (!row) return false;
@@ -732,12 +733,11 @@ export async function resolveApproval(
 
   const nextStatus: ComposioApprovalStatus = decision === "deny" ? "denied" : "approved";
   const decisionMode = decision === "always_allow_action" ? "always_action" : decision === "allow_once" ? "once" : null;
-  const consumedAt = decision === "always_allow_action" ? now : null;
   const res = await db.prepare(`
     UPDATE composio_approvals
-    SET status = ?, decision_mode = ?, consumed_at = COALESCE(consumed_at, ?), resolved_at = ?
+    SET status = ?, decision_mode = ?, resolved_at = ?
     WHERE request_id = ? AND user_id = ? AND status = 'pending' AND (expires_at IS NULL OR expires_at > ?)
-  `).bind(nextStatus, decisionMode, consumedAt, now, requestId, userId, now).run();
+  `).bind(nextStatus, decisionMode, now, requestId, userId, now).run();
 
   if ((res.meta?.changes ?? 0) === 1 && decision === "always_allow_action") {
     const actions = parseJsonArray<ComposioApprovalActionItem>(existing.actions_json);

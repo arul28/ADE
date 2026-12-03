@@ -5396,9 +5396,8 @@ function buildComposioAppsDomainService(runtime: AccountDomainRuntime): OpaqueSe
       }
     },
   });
-  // Warm `<adeHome>/composio-active.json` in the background on DAEX Cloud / secondary machines
-  // where desktop Settings may never be opened (throttled to at most once every 5 minutes).
-  if (signedIn()) {
+  const warmActiveCache = () => {
+    if (!signedIn()) return;
     const now = Date.now();
     const lastWarm = composioWarmSyncByHome.get(layout.adeDir) ?? 0;
     const cached = readComposioActiveCache(layout.adeDir);
@@ -5412,10 +5411,11 @@ function buildComposioAppsDomainService(runtime: AccountDomainRuntime): OpaqueSe
           });
         });
     }
-  }
+  };
   return toService(buildComposioAppsDomain({
     adeHome: layout.adeDir,
     client,
+    warmActiveCache,
     requestChatInput: runtime.agentChatService ? (input) => runtime.agentChatService!.requestChatInput(input) : null,
     wakeChatOnApproval: runtime.agentChatService
       ? async (chatSessionId, prompt) => {

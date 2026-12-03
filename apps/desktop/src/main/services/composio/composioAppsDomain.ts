@@ -43,6 +43,8 @@ export type ComposioAppsDomainDeps = {
   adeHome: string;
   client: ComposioAccountClient;
   requestChatInput: CardRequestChatInput | null;
+  /** Optional lazy background cache warmer for secondary machines / DAEX Cloud. */
+  warmActiveCache?: () => void;
   /** Wake an idle chat once a delayed (>45 s) approval card is answered. */
   wakeChatOnApproval?: (chatSessionId: string, prompt: string) => Promise<void>;
   /** Resolve a friendly label for the calling chat/bot (optional). */
@@ -359,6 +361,7 @@ export function buildComposioAppsDomain(deps: ComposioAppsDomainDeps) {
      * Enforces the 45-second bounded approval wait with delayed wake-on-approve.
      */
     async mcpCall(args?: unknown): Promise<unknown> {
+      deps.warmActiveCache?.();
       const input = args && typeof args === "object" ? args as Record<string, unknown> : {};
       const rpcBody = input.rpcBody && typeof input.rpcBody === "object"
         ? input.rpcBody as Record<string, unknown>

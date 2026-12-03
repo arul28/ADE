@@ -1764,6 +1764,8 @@ enum ADEPreviewScreen: String, CaseIterable {
   /// The connected-machines card and MACHINES rows. See
   /// `SettingsMachinesPreviewHost`.
   case settingsMachines = "settings-machines"
+  /// Settings › Integrations ("Connect apps") with fixture connected apps.
+  case settingsIntegrations = "settings-integrations"
   /// One machine's page. See `SettingsMachinesPreviewHost`.
   case settingsMachinePage = "settings-machine-page"
   /// A machine page whose last connect failed: one status, one action.
@@ -1978,6 +1980,8 @@ struct ADEPreviewScreenHost: View {
       LanesRecentlyDeletedPreviewHost()
     case .settingsMachines:
       SettingsMachinesPreviewHost()
+    case .settingsIntegrations:
+      SettingsIntegrationsPreviewHost()
     case .settingsSpendCap:
       SpendCapPreviewHost()
     case .settingsMachinePage:

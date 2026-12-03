@@ -11,7 +11,12 @@ struct SettingsIntegrationsPage: View {
   let syncService: SyncService
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   @ObservedObject private var accountGitHub = GitHubAccountConnection.shared
-  @StateObject private var composioStore = ComposioAppsStore()
+  @StateObject private var composioStore: ComposioAppsStore
+
+  init(syncService: SyncService, composioStore: ComposioAppsStore? = nil) {
+    self.syncService = syncService
+    _composioStore = StateObject(wrappedValue: composioStore ?? ComposioAppsStore())
+  }
 
   @State private var github: IntegrationSummary = .checking
   @State private var githubRepo: String?
@@ -479,7 +484,41 @@ final class ComposioAppsStore: ObservableObject {
     connections.filter { $0.toolkitSlug == slug }
   }
 
+  private var isFixture = false
+
+  #if DEBUG
+  static func previewFixture() -> ComposioAppsStore {
+    let store = ComposioAppsStore()
+    store.isFixture = true
+    store.configured = true
+    store.connections = [
+      ComposioConnectionItem(
+        id: "ca_preview_gmail_work",
+        toolkitSlug: "gmail",
+        label: "Work",
+        accountHint: "alex@acme.dev",
+        status: "active",
+        whereScope: ComposioWhereScopeDTO(mode: "everywhere", machines: []),
+        permissions: ComposioTierPolicyDTO(read: "auto", write: "ask", delete: "ask"),
+        allowedActions: ["GMAIL_CREATE_EMAIL_DRAFT"]
+      ),
+      ComposioConnectionItem(
+        id: "ca_preview_slack",
+        toolkitSlug: "slack",
+        label: "Acme HQ",
+        accountHint: "acme.slack.com",
+        status: "active",
+        whereScope: ComposioWhereScopeDTO(mode: "only", machines: ["__ade_cloud__"]),
+        permissions: ComposioTierPolicyDTO(read: "auto", write: "ask", delete: "off"),
+        allowedActions: []
+      ),
+    ]
+    return store
+  }
+  #endif
+
   func load(sync: Bool) async {
+    if isFixture { return }
     loading = true
     errorMessage = nil
     defer { loading = false }
@@ -487,6 +526,7 @@ final class ComposioAppsStore: ObservableObject {
       return
     }
     guard (200..<300).contains(status) else {
+      settingsIntegrationsLog.error("composio list failed status=\(status)")
       errorMessage = "Couldn't load connected apps (HTTP \(status))."
       return
     }
@@ -495,6 +535,7 @@ final class ComposioAppsStore: ObservableObject {
       configured = decoded.configured ?? true
       connections = decoded.connections
     } catch {
+      settingsIntegrationsLog.error("composio list decode failed: \(error.localizedDescription, privacy: .public)")
       errorMessage = "Couldn't read connected apps."
     }
     if catalogItems.isEmpty, let (catData, catStatus) = await send("GET", path: "composio/catalog"), (200..<300).contains(catStatus) {
@@ -608,6 +649,7 @@ final class ComposioAppsStore: ObservableObject {
       }
       return (data, http.statusCode)
     } catch {
+      settingsIntegrationsLog.error("composio request failed path=\(path, privacy: .public): \(error.localizedDescription, privacy: .public)")
       errorMessage = "Couldn't reach the \(Brand.name) account server."
       return nil
     }
@@ -739,7 +781,7 @@ private struct SettingsComposioAccountCard: View {
           .font(.system(size: 12))
           .foregroundStyle(ADEColor.textMuted)
         Spacer()
-        Menu {
+        ADEMenu {
           Button("Everywhere") {
             Task {
               await store.updateConnection(
@@ -830,3 +872,16 @@ private struct SettingsComposioAccountCard: View {
     }
   }
 }
+
+#if DEBUG
+struct SettingsIntegrationsPreviewHost: View {
+  @EnvironmentObject private var syncService: SyncService
+  @StateObject private var store = ComposioAppsStore.previewFixture()
+
+  var body: some View {
+    NavigationStack {
+      SettingsIntegrationsPage(syncService: syncService, composioStore: store)
+    }
+  }
+}
+#endif

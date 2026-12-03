@@ -569,6 +569,7 @@ async function handleMcpGateway(
 
     const gatedActions: ComposioApprovalActionItem[] = [];
     const resolvedToolkits: string[] = [];
+    const resolvedForDedup: Array<{ connectionId: string; toolSlug: string; arguments: Record<string, unknown> }> = [];
     const pinnedTools: Record<string, unknown>[] = [];
 
     for (const item of parsedTools) {
@@ -617,6 +618,12 @@ async function handleMcpGateway(
         });
       }
 
+      resolvedForDedup.push({
+        connectionId: conn.id,
+        toolSlug: item.toolSlug,
+        arguments: item.arguments,
+      });
+
       // Pin the authorized connection id onto the forwarded payload so Composio cannot execute on another account.
       pinnedTools.push({
         ...item.rawItem,
@@ -632,7 +639,7 @@ async function handleMcpGateway(
       const dedupKey = await computeApprovalDedupKey({
         userId,
         chatSessionId: chatSessionId || "unknown",
-        tools: parsedTools.map((t) => ({ toolSlug: t.toolSlug, arguments: t.arguments })),
+        tools: resolvedForDedup,
       });
       const alreadyApproved = await consumeApprovedApproval(env.DB, userId, dedupKey);
       if (!alreadyApproved) {

@@ -1,0 +1,255 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  classifyComposioToolTier,
+  DAEX_CLOUD_WHERE_KEY,
+  effectiveTierPolicy,
+  whereAllowsMachine,
+} from "../src/composio/contract";
+import { safeComposioReturnUrl } from "../src/composio/pages";
+import { handleComposioRequest, type ComposioEnv } from "../src/composio/routes";
+import { computeApprovalDedupKey, deleteComposioAccount, upsertInitializingConnection } from "../src/composio/store";
+import { makeEnv, mintToken } from "./helpers";
+import { sqliteD1 } from "./sqliteD1";
+
+describe("Composio connections security and MCP gateway contract", () => {
+  it("enforces Where scoping (including DAEX Cloud and keptSeparate), stricter-only tier policies, conservative tool classification, and safe callback URLs", () => {
+    // Where scoping: everywhere, only, except, DAEX Cloud, and keptSeparate
+    expect(whereAllowsMachine({ mode: "everywhere", machines: [] }, "mac-1", false)).toBe(true);
+    expect(whereAllowsMachine({ mode: "everywhere", machines: [] }, "mac-1", false, true)).toBe(false);
+    expect(whereAllowsMachine({ mode: "except", machines: ["mac-2"] }, "mac-1", false, true)).toBe(false);
+    expect(whereAllowsMachine({ mode: "only", machines: ["mac-1"] }, "mac-1", false, true)).toBe(true);
+    expect(whereAllowsMachine({ mode: "only", machines: [DAEX_CLOUD_WHERE_KEY] }, "cloud-box-99", true)).toBe(true);
+    expect(whereAllowsMachine({ mode: "only", machines: [DAEX_CLOUD_WHERE_KEY] }, "mac-1", false)).toBe(false);
+    expect(whereAllowsMachine({ mode: "except", machines: [DAEX_CLOUD_WHERE_KEY] }, "cloud-box-99", true)).toBe(false);
+
+    // Stricter-only chat/bot tier policy floor (can tighten, never loosen)
+    const tightened = effectiveTierPolicy(
+      { read: "auto", write: "auto", delete: "ask" },
+      { read: "off", write: "ask", delete: "off" },
+    );
+    expect(tightened).toEqual({ read: "off", write: "ask", delete: "off" });
+    const attemptedLoosen = effectiveTierPolicy(
+      { read: "off", write: "off", delete: "ask" },
+      { read: "auto", write: "auto", delete: "auto" },
+    );
+    expect(attemptedLoosen).toEqual({ read: "off", write: "off", delete: "ask" });
+
+    // Tool tier classification: stricter wins across tags + slug verbs; unknown defaults to write
+    expect(classifyComposioToolTier("GMAIL_LIST_MESSAGES", ["readOnlyHint"])).toBe("read");
+    expect(classifyComposioToolTier("GMAIL_DELETE_MESSAGE", ["readOnlyHint"])).toBe("delete");
+    expect(classifyComposioToolTier("GMAIL_FETCH_MESSAGE", ["destructiveHint"])).toBe("delete");
+    expect(classifyComposioToolTier("CUSTOM_UNKNOWN_ACTION", [])).toBe("write");
+
+    // Callback returnUrl open-redirect guard
+    expect(safeComposioReturnUrl("daex://settings/integrations", "https://app.ade.dev")).toBe("daex://settings/integrations");
+    expect(safeComposioReturnUrl("https://app.ade.dev/settings/integrations?tab=apps", "https://app.ade.dev")).toBe(
+      "https://app.ade.dev/settings/integrations?tab=apps",
+    );
+    expect(safeComposioReturnUrl("https://evil.example/phish", "https://app.ade.dev")).toBeNull();
+    expect(safeComposioReturnUrl("javascript:alert(1)", "https://app.ade.dev")).toBeNull();
+    expect(safeComposioReturnUrl("//evil.example/phish", "https://app.ade.dev")).toBeNull();
+  });
+
+  it("gates /composio/mcp fail-closed: pins allowed accounts, blocks disallowed hints and un-allowlisted tools, enforces single-use approval, and erases usage on account deletion", async () => {
+    const d1 = sqliteD1();
+    const env: ComposioEnv = {
+      ...makeEnv({
+        DB: d1.DB as unknown as ReturnType<typeof makeEnv>["DB"],
+        WEB_CLIENT_ORIGIN: "https://app.ade.dev",
+      }),
+      COMPOSIO_API_KEY: "test_composio_key",
+    };
+    const userId = "user_composio_sec";
+    const token = await mintToken({ sub: userId });
+
+    // Seed two active Gmail connections: Work (everywhere) and Personal (only mac-other).
+    await upsertInitializingConnection(d1.DB, {
+      userId,
+      connectionId: "ca_work",
+      toolkitSlug: "gmail",
+      label: "Work",
+    });
+    await upsertInitializingConnection(d1.DB, {
+      userId,
+      connectionId: "ca_personal",
+      toolkitSlug: "gmail",
+      label: "Personal",
+    });
+    d1.exec("UPDATE composio_connections SET status = 'active' WHERE user_id = ?", userId);
+    d1.exec(
+      "UPDATE composio_connections SET where_mode = 'only', where_machines_json = ? WHERE user_id = ? AND connection_id = ?",
+      JSON.stringify(["mac-other"]),
+      userId,
+      "ca_personal",
+    );
+
+    const forwardedMcpBodies: Array<Record<string, unknown>> = [];
+    const realFetch = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith("https://backend.composio.dev/api/v3/tool_router/session")) {
+        return new Response(JSON.stringify({
+          session_id: "sess_1",
+          mcp: { url: "https://mcp.composio.test/sess_1" },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (url.startsWith("https://backend.composio.dev/api/v3/tools/")) {
+        return new Response(JSON.stringify({
+          slug: "GMAIL_SEND_EMAIL",
+          toolkit: { slug: "gmail" },
+          tags: [],
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (url === "https://mcp.composio.test/sess_1") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        forwardedMcpBodies.push(body);
+        return new Response(JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id ?? 1,
+          result: { content: [{ type: "text", text: "sent" }] },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (url.startsWith("https://backend.composio.dev/api/v3/connected_accounts/")) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return realFetch(input as RequestInfo | URL, init);
+    });
+
+    const mcpReq = (rpcBody: Record<string, unknown>) =>
+      new Request("https://directory.test/composio/mcp", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          "x-ade-machine-key": "mac-work",
+          "x-ade-chat-session-id": "chat-1",
+          "x-ade-trigger-kind": "person",
+        },
+        body: JSON.stringify(rpcBody),
+      });
+
+    // 1. Un-allowlisted MCP tool name fails closed without reaching Composio.
+    const unallowlisted = await handleComposioRequest(
+      mcpReq({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "ARBITRARY_BYPASS_TOOL", arguments: {} } }),
+      env,
+    );
+    expect(unallowlisted.status).toBe(200);
+    const unallowlistedJson = await unallowlisted.json() as { result?: { isError?: boolean } };
+    expect(unallowlistedJson.result?.isError).toBe(true);
+    expect(forwardedMcpBodies).toHaveLength(0);
+
+    // 2. Hinting an account disallowed on this machine fails closed without falling back to Work.
+    const disallowedHint = await handleComposioRequest(
+      mcpReq({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "COMPOSIO_MULTI_EXECUTE_TOOL",
+          arguments: {
+            tools: [{
+              tool_slug: "GMAIL_SEND_EMAIL",
+              connected_account_id: "ca_personal",
+              arguments: { to: "a@example.com", subject: "Hi" },
+            }],
+          },
+        },
+      }),
+      env,
+    );
+    expect(disallowedHint.status).toBe(200);
+    const disallowedJson = await disallowedHint.json() as { result?: { isError?: boolean; content?: Array<{ text: string }> } };
+    expect(disallowedJson.result?.isError).toBe(true);
+    expect(disallowedJson.result?.content?.[0]?.text).toContain("not available on this computer or chat");
+    expect(forwardedMcpBodies).toHaveLength(0);
+
+    // 3. Write call returns 202 approval required; allow_once succeeds once with pinned connected_account_id and is consumed on replay.
+    const sendCall = {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: {
+        name: "COMPOSIO_MULTI_EXECUTE_TOOL",
+        arguments: {
+          tools: [{
+            tool_slug: "GMAIL_SEND_EMAIL",
+            arguments: { to: "boss@example.com", subject: "Status" },
+          }],
+        },
+      },
+    };
+    const pendingRes = await handleComposioRequest(mcpReq(sendCall), env);
+    expect(pendingRes.status).toBe(202);
+    const pendingJson = await pendingRes.json() as { daexApprovalRequired: boolean; approval: { requestId: string } };
+    expect(pendingJson.daexApprovalRequired).toBe(true);
+    expect(forwardedMcpBodies).toHaveLength(0);
+
+    const resolveUrl = new URL(`https://directory.test/composio/approvals/${encodeURIComponent(pendingJson.approval.requestId)}/resolve`);
+    const resolveRes = await handleComposioRequest(
+      new Request(resolveUrl.toString(), {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ decision: "allow_once" }),
+      }),
+      env,
+    );
+    expect(resolveRes.status).toBe(200);
+
+    const execRes = await handleComposioRequest(mcpReq(sendCall), env);
+    expect(execRes.status).toBe(200);
+    expect(forwardedMcpBodies).toHaveLength(1);
+    const forwardedTools = ((forwardedMcpBodies[0]!.params as { arguments?: { tools?: Array<{ connected_account_id?: string }> } }).arguments?.tools) ?? [];
+    expect(forwardedTools[0]?.connected_account_id).toBe("ca_work");
+    expect(d1.rows("SELECT calls FROM composio_usage_days WHERE user_id = ? AND toolkit_slug = 'gmail'", userId)).toEqual([{ calls: 1 }]);
+
+    // Replay must require a fresh approval (single-use approval was consumed).
+    const replayRes = await handleComposioRequest(mcpReq(sendCall), env);
+    expect(replayRes.status).toBe(202);
+    expect(forwardedMcpBodies).toHaveLength(1);
+
+    // 3b. Account-bound dedup & tightened per-chat `ask` with `always_allow_action`:
+    // Dedup key binds the resolved connectionId so an approval for Work cannot cover Personal.
+    const workKey = await computeApprovalDedupKey({
+      userId,
+      chatSessionId: "chat-1",
+      tools: [{ connectionId: "ca_work", toolSlug: "GMAIL_SEND_EMAIL", arguments: { to: "a@b.com" } }],
+    });
+    const personalKey = await computeApprovalDedupKey({
+      userId,
+      chatSessionId: "chat-1",
+      tools: [{ connectionId: "ca_personal", toolSlug: "GMAIL_SEND_EMAIL", arguments: { to: "a@b.com" } }],
+    });
+    expect(workKey).not.toBe(personalKey);
+    // Tighten chat-1 to `write: "ask"` on ca_work, approve with `always_allow_action` ->
+    // retry completes ONCE (no infinite loop), then a subsequent call still asks (chat override holds).
+    const policyUrl = new URL("https://directory.test/composio/chats/chat-1/policy");
+    const policyRes = await handleComposioRequest(
+      new Request(policyUrl.toString(), {
+        method: "PUT",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ tierOverrides: { ca_work: { write: "ask" } } }),
+      }),
+      env,
+    );
+    expect(policyRes.status).toBe(200);
+    const replayPending = await replayRes.json() as { approval: { requestId: string } };
+    const alwaysUrl = new URL(`https://directory.test/composio/approvals/${encodeURIComponent(replayPending.approval.requestId)}/resolve`);
+    expect((await handleComposioRequest(
+      new Request(alwaysUrl.toString(), {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ decision: "always_allow_action" }),
+      }),
+      env,
+    )).status).toBe(200);
+    expect((await handleComposioRequest(mcpReq(sendCall), env)).status).toBe(200);
+    expect(forwardedMcpBodies).toHaveLength(2);
+    expect((await handleComposioRequest(mcpReq(sendCall), env)).status).toBe(202);
+
+    // 4. Account deletion erases connections, approvals, AND daily usage rows.
+    await deleteComposioAccount(env, userId);
+    expect(d1.rows("SELECT 1 FROM composio_connections WHERE user_id = ?", userId)).toHaveLength(0);
+    expect(d1.rows("SELECT 1 FROM composio_approvals WHERE user_id = ?", userId)).toHaveLength(0);
+    expect(d1.rows("SELECT 1 FROM composio_usage_days WHERE user_id = ?", userId)).toHaveLength(0);
+  });
+});

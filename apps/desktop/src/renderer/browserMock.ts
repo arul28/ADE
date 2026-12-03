@@ -100,6 +100,7 @@ import { chatLaunchAlreadyStartedMessage, createChatLaunchSnapshot, toQueuedMess
 import { usageProviderAccountUrl } from "../shared/types/usage";
 import { remoteProjectBindingKey } from "../shared/projectIdentity";
 import { mcpSecretVaultKey, mcpSecretVaultKeyPrefix } from "../shared/mcpRegistry";
+import type { ComposioConnectionRecord } from "../shared/composioConnections";
 import {
   CHAT_MENTION_KINDS,
   CHAT_MENTION_MAX_PER_KIND,
@@ -7285,6 +7286,121 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           if (!server) return { ok: false as const, rejected: true as const, message: "That server is no longer in a provider's settings on this computer." };
           const { providers: _providers, ...definition } = server;
           return { ok: true as const, value: { ...definition, enabled: true } };
+        },
+      };
+    })(),
+    composioApps: (() => {
+      let connections: ComposioConnectionRecord[] = [
+        {
+          id: "ca_demo_gmail_work",
+          toolkitSlug: "gmail",
+          label: "Work",
+          accountHint: "alex@acme.dev",
+          status: "active" as const,
+          where: { mode: "everywhere" as const, machines: [] as string[] },
+          permissions: { read: "auto" as const, write: "ask" as const, delete: "ask" as const },
+          permissionMode: "tiered" as const,
+          allowedActions: ["GMAIL_CREATE_EMAIL_DRAFT"],
+          createdAt: Date.now() - 86_400_000,
+          updatedAt: Date.now() - 3_600_000,
+        },
+        {
+          id: "ca_demo_slack",
+          toolkitSlug: "slack",
+          label: "Acme HQ",
+          accountHint: "acme.slack.com",
+          status: "active" as const,
+          where: { mode: "only" as const, machines: ["__ade_cloud__"] },
+          permissions: { read: "auto" as const, write: "ask" as const, delete: "off" as const },
+          permissionMode: "tiered" as const,
+          allowedActions: [] as string[],
+          createdAt: Date.now() - 172_800_000,
+          updatedAt: Date.now() - 7_200_000,
+        },
+      ];
+      return {
+        catalog: async () => ({ items: [] }),
+        list: async () => ({ configured: true, connections: [...connections] }),
+        connect: async (args: { toolkitSlug: string; label?: string }) => {
+          const created: ComposioConnectionRecord = {
+            id: `ca_demo_${args.toolkitSlug}_${Date.now()}`,
+            toolkitSlug: args.toolkitSlug,
+            label: args.label?.trim() || args.toolkitSlug,
+            accountHint: null,
+            status: "active",
+            where: { mode: "everywhere", machines: [] },
+            permissions: { read: "auto", write: "ask", delete: "ask" },
+            permissionMode: "tiered",
+            allowedActions: [],
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          };
+          connections = [...connections, created];
+          return { connection: created, redirectUrl: "https://connect.composio.dev/demo" };
+        },
+        update: async (args: { connectionId: string; label?: string; where?: { mode: "everywhere" | "only" | "except"; machines: string[] }; permissions?: Partial<{ read: "auto" | "off"; write: "ask" | "auto" | "off"; delete: "ask" | "auto" | "off" }>; allowedActions?: string[] }) => {
+          connections = connections.map((c) => c.id === args.connectionId ? {
+            ...c,
+            ...(args.label !== undefined ? { label: args.label } : {}),
+            ...(args.where ? { where: args.where } : {}),
+            ...(args.permissions ? { permissions: { ...c.permissions, ...args.permissions } } : {}),
+            ...(args.allowedActions ? { allowedActions: args.allowedActions } : {}),
+            updatedAt: Date.now(),
+          } : c);
+          return { connection: connections.find((c) => c.id === args.connectionId) ?? connections[0]! };
+        },
+        disconnect: async (args: { connectionId: string }) => {
+          connections = connections.filter((c) => c.id !== args.connectionId);
+          return { ok: true as const, connectionId: args.connectionId };
+        },
+        getChatPolicy: async (args: { chatSessionId: string }) => ({
+          policy: { chatSessionId: args.chatSessionId, disabledConnections: [], disabledToolkits: [], tierOverrides: {}, updatedAt: 0 },
+        }),
+        setChatPolicy: async (args: { chatSessionId: string; disabledConnections?: string[]; disabledToolkits?: string[]; tierOverrides?: Record<string, Partial<{ read: "auto" | "off"; write: "ask" | "auto" | "off"; delete: "ask" | "auto" | "off" }>> }) => ({
+          policy: {
+            chatSessionId: args.chatSessionId,
+            disabledConnections: args.disabledConnections ?? [],
+            disabledToolkits: args.disabledToolkits ?? [],
+            tierOverrides: args.tierOverrides ?? {},
+            updatedAt: Date.now(),
+          },
+        }),
+        listApprovals: async () => ({ approvals: [] }),
+        resolveApproval: async (args: { requestId: string }) => ({
+          approval: {
+            requestId: args.requestId,
+            chatSessionId: "demo",
+            subjectId: null,
+            machineKey: null,
+            status: "approved" as const,
+            askedBy: null,
+            trigger: "person" as const,
+            actions: [],
+            decisionMode: "once" as const,
+            createdAt: Date.now(),
+            expiresAt: null,
+            resolvedAt: Date.now(),
+          },
+        }),
+      };
+    })(),
+    macApps: (() => {
+      const macSupported = browserMockPlatform() === "darwin";
+      const state: Record<string, { id: "messages" | "contacts" | "notes" | "reminders" | "calendar" | "mail" | "location"; supported: boolean; connected: boolean; readEnabled: boolean; writeMode: "ask" | "auto" | "off"; deleteMode: "ask" | "auto" | "off"; access: "ok" | "needs_permission" | "unsupported"; detail?: string }> = {
+        messages: { id: "messages", supported: macSupported, connected: true, readEnabled: true, writeMode: "ask", deleteMode: "off", access: macSupported ? "ok" : "unsupported" },
+        contacts: { id: "contacts", supported: macSupported, connected: true, readEnabled: true, writeMode: "off", deleteMode: "off", access: macSupported ? "ok" : "unsupported" },
+        notes: { id: "notes", supported: macSupported, connected: false, readEnabled: true, writeMode: "ask", deleteMode: "ask", access: macSupported ? "ok" : "unsupported" },
+        reminders: { id: "reminders", supported: macSupported, connected: false, readEnabled: true, writeMode: "ask", deleteMode: "ask", access: macSupported ? "ok" : "unsupported" },
+        calendar: { id: "calendar", supported: macSupported, connected: true, readEnabled: true, writeMode: "ask", deleteMode: "ask", access: macSupported ? "ok" : "unsupported" },
+        mail: { id: "mail", supported: macSupported, connected: false, readEnabled: true, writeMode: "ask", deleteMode: "off", access: macSupported ? "ok" : "unsupported" },
+        location: { id: "location", supported: macSupported, connected: false, readEnabled: true, writeMode: "off", deleteMode: "off", access: macSupported ? "ok" : "unsupported" },
+      };
+      return {
+        listStatuses: async () => Object.values(state),
+        getStatus: async (args: { id: keyof typeof state }) => state[args.id] ?? state.messages,
+        setSettings: async (args: { id: keyof typeof state; patch: Partial<typeof state.messages> }) => {
+          state[args.id] = { ...state[args.id], ...args.patch };
+          return state[args.id];
         },
       };
     })(),
