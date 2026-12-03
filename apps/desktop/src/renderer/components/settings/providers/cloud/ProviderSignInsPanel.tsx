@@ -127,6 +127,7 @@ export function ProviderSignInsPanel({
   const accountOf = (card: SignInCardModel) => where?.accounts.find((entry) => entry.keys.some((key) => card.keys.includes(key)));
   const matched = new Set(cards.map(({ card }) => accountOf(card)));
   const elsewhere = where?.accounts.filter((account) => !matched.has(account)) ?? [];
+  const accountCount = cards.length + uncopied.length + elsewhere.filter((account) => account.kind !== "key").length;
   // Nothing to show: no sign-in to offer, no account anywhere, no keyring to allow, no GitHub CLI login.
   if (!signIn && !where && !cards.length && !uncopied.length && !keychain && !ghCli && !ghCliCloudLine && !unreadableKey) return null;
 
@@ -159,7 +160,7 @@ export function ProviderSignInsPanel({
       <header className="kit-card-head">
         <UserCircle size={14} />
         Accounts
-        {cards.length + uncopied.length + elsewhere.length ? <span className="kit-card-head-count">{cards.length + uncopied.length + elsewhere.length}</span> : null}
+        {accountCount ? <span className="kit-card-head-count">{accountCount}</span> : null}
         {where ? <span style={{ marginLeft: "auto", display: "inline-flex" }}><AskComputersButton where={where} /></span> : null}
       </header>
       {signIn}

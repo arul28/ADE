@@ -221,7 +221,7 @@ function ProviderCard({
       aria: `Sign in to ${descriptor.label}`,
       run: () => (opensSheet ? ctx.actions.openSignIn(descriptor.id) : onOpen()),
     }
-    : status.state === "not-installed"
+    : status.state === "not-installed" || view.download
       ? { label: "Download", aria: `Download ${descriptor.label} for this machine`, run: startDownload }
       : status.state === "attention"
         ? { label: "Review", aria: `Review ${descriptor.label}`, run: onOpen }
@@ -287,6 +287,8 @@ type CardView = {
   chip?: string;
   /** Nothing to ask for. */
   quiet?: boolean;
+  /** Offer the download alone. */
+  download?: boolean;
 };
 
 type Everywhere = {
@@ -307,13 +309,16 @@ function cardView(descriptor: ProviderDescriptor, ctx: ProvidersViewContext, eve
     const here = everywhere.thisComputer && (savedHere || status.label === SIGNED_IN_LABEL) ? [everywhere.thisComputer] : [];
     return { status, where: { ...where, computers: [...here, ...others] } };
   }
-  if (others.length) {
-    // Its sign-in here stopped working: a real problem, beside where it still works.
-    if (savedHere && status.state === "sign-in") return { status, where: { ...where, computers: others }, chip: "Sign in again here" };
+  // Its sign-in here stopped working: a real problem, beside where it still works.
+  if (savedHere && status.state === "sign-in") {
+    return others.length ? { status, where: { ...where, computers: others }, chip: "Sign in again here" } : { status, where: null };
+  }
+  if (where.computers.length) {
     return {
       status: { ...status, state: "connected" },
-      where: { ...where, computers: others },
-      quiet: true,
+      where,
+      // Signed in here, with the tool still to download: the one thing to offer.
+      ...(savedHere && status.state === "not-installed" ? { download: true } : { quiet: true }),
       ...(status.state === "disabled" ? { chip: "Off here" } : {}),
     };
   }
@@ -523,7 +528,8 @@ function MachineProvidersSection({
     withProjectSettingsBound(call, machineName, isThisMachine), [isThisMachine, machineName]);
   // Claude and Codex can hold several local logins; the row says how many so
   // the count is visible without opening the page.
-  const accountCounts = useProviderAccountCounts();
+  const place = useProvidersPlace();
+  const accountCounts = useProviderAccountCounts(place !== "everywhere" && providerParam == null);
   const [status, setStatus] = useState<AiSettingsStatus | null>(null);
   const [projectConfigSnapshot, setProjectConfigSnapshot] = useState<ProjectConfigSnapshot | null>(null);
   const [storedProviders, setStoredProviders] = useState<string[]>([]);
@@ -1439,7 +1445,6 @@ function MachineProvidersSection({
     ? (selectedDescriptor.id as AcpSettingsProviderId)
     : null;
   // Only a page about one computer shows them.
-  const place = useProvidersPlace();
   useEffect(() => {
     if (!selectedAcpProvider || place === "everywhere") return;
     if (acpDiagnostics[selectedAcpProvider]) return;

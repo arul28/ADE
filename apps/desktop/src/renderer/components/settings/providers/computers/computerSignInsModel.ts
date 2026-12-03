@@ -424,7 +424,7 @@ export function providerAccounts({
   return {
     accounts: [...accounts.values()],
     passes,
-    passPlaces: cloud && account?.cloud.enabled && activePasses(account).length
+    passPlaces: provider === "claude" && cloud && account?.cloud.enabled && activePasses(account).length
       ? [{ computer: cloud, how: "Uses these passes", note: null, lastKnown: false }]
       : [],
     gaps: [...gaps.values()],

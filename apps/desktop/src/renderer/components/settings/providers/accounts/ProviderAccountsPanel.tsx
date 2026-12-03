@@ -374,7 +374,7 @@ export function ProviderAccountsPanel({
     <>
       <ProviderPanel
         title="Accounts"
-        count={loginCount + elsewhere.length}
+        count={loginCount + elsewhereCards.length}
         bodyStyle={{ gap: 12 }}
         lead={signIn}
         actions={

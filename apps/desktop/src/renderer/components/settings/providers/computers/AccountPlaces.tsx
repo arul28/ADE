@@ -101,8 +101,11 @@ export function AddAccountButton({ where, style, onAddHere }: { where: AccountsW
             }}
           >
             <ComputerTile computer={computer} size={22} />
-            <span className="ade-mpick-item-name" data-ph-mask="">{computerLabel(computer)}</span>
-            {computer.online ? <span aria-hidden /> : <span className="ade-onpc-menu-note">Offline</span>}
+            <span className="ade-mpick-item-name" data-ph-mask="">
+              {computerLabel(computer)}
+              {computer.online ? null : <span className="ade-onpc-menu-note"> · Offline</span>}
+            </span>
+            <span aria-hidden />
           </button>
         ))}
       </AnchoredMenu>

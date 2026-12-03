@@ -1607,8 +1607,8 @@ A blocked account (`POST /cloud/owner/block`) is read-only: GET routes in
 - A card per account picks the freshest usable copy (`cloudPlacePicks`).
 - **Where each sign-in is** (read-only): a provider's page has one Accounts
   list, each account once with the computers it is on (a click shows how it got
-  there). An account that is only on another computer has no actions there,
-  only "Open" for that computer's page. A computer's Machines page has four "On
+  there). A computer's name opens the provider on that computer. A computer's
+  Machines page has four "On
   this computer" tiles (AI sign-ins, logins, secrets, MCP servers). Each online
   computer is asked once on open and on Refresh, by its pin
   (`providerLogins.status`, Claude's and Codex's `providerInstances.list`,

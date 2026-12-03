@@ -13,7 +13,8 @@
  * (online, Windows, its own work account for Codex, Cursor and Claude, and its
  * own GitHub CLI login) and Old PC (offline for 3 days, with an OpenCode
  * sign-in it saved to the account). They replace the preview's other machines.
- * Claude, Codex and Copilot are signed in here, with a few sample models.
+ * Claude, Codex, Copilot, Cursor, Pi, Grok and Antigravity are signed in here,
+ * with a few sample models.
  */
 import type { ProviderInstance } from "../shared/types/providerInstances";
 import type {
@@ -82,10 +83,13 @@ type Local = { state: ProviderLoginLocalState; key: string | null };
 const LOCALS: Record<string, Partial<Record<ProviderLoginProvider, Local>>> = {
   [THIS_KEY]: {
     cursor: { state: "from_account", key: "cursor/macbook.default" },
-    kimi: { state: "from_account", key: "kimi/macbook.default" },
-    devin: { state: "from_account", key: "devin/macbook.default" },
     opencode: { state: "from_account", key: "opencode/old-pc.default" },
     antigravity: { state: "os_store", key: null },
+    // Set up on other computers only, and Droid nowhere.
+    kimi: { state: "not_signed_in", key: null },
+    devin: { state: "not_signed_in", key: null },
+    qwen: { state: "not_signed_in", key: null },
+    droid: { state: "not_signed_in", key: null },
   },
   mk_macbook: {
     grok: { state: "captured", key: "grok/macbook.default" },
@@ -174,6 +178,7 @@ function accountOf(provider: "claude" | "codex", email: string, plan: string): P
 const SAMPLE_MODELS: Record<string, Array<{ id: string; label: string }>> = {
   claude: [["claude-opus-5-5", "Claude Opus 5.5"], ["claude-sonnet-5-5", "Claude Sonnet 5.5"], ["claude-haiku-5-5", "Claude Haiku 5.5"]].map(([id, label]) => ({ id: id!, label: label! })),
   codex: [["gpt-6.2-sol", "GPT-6.2 Sol"], ["gpt-6.2-astra", "GPT-6.2 Astra"], ["gpt-6-luna", "GPT-6 Luna"]].map(([id, label]) => ({ id: id!, label: label! })),
+  cursor: [["gpt-6.2-sol", "GPT-6.2 Sol"], ["composer-3", "Composer 3"]].map(([id, label]) => ({ id: id!, label: label! })),
   copilot: [["gpt-6.2-sol", "GPT-6.2 Sol"], ["claude-sonnet-5-5", "Claude Sonnet 5.5"]].map(([id, label]) => ({ id: id!, label: label! })),
 };
 
@@ -226,14 +231,15 @@ export function applyBrowserMockComputerSignIns(ade: any): void {
           claude: { ...status.availableProviders?.claude, auth: { ready: true, mode: "subscription", detail: "Claude Max" } },
           codex: true,
           copilot: true,
-          ...(ONE ? {} : { cursor: true }),
+          ...(ONE ? {} : { cursor: true, pi: true, grok: true, antigravity: true }),
         },
         providerConnections: {
           ...status.providerConnections,
           codex: { ...status.providerConnections?.codex, ...signedIn, blocker: null },
           claude: { ...status.providerConnections?.claude, ...signedIn, blocker: null },
           copilot: { ...status.providerConnections?.copilot, ...signedIn, blocker: null },
-          ...(ONE ? {} : { cursor: { ...status.providerConnections?.cursor, ...signedIn, blocker: null } }),
+          ...Object.fromEntries((ONE ? [] : ["cursor", "pi", "grok", "antigravity"]).map((id) =>
+            [id, { ...status.providerConnections?.[id], provider: id, sources: [], ...signedIn, blocker: null }])),
         },
         models: { ...status.models, ...SAMPLE_MODELS },
       };
