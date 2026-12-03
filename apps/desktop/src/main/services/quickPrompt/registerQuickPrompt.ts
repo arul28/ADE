@@ -45,6 +45,8 @@ export function registerQuickPrompt(args: {
   globalStatePath: string;
   /** `quickPrompt` from the state file main read at launch. */
   savedSettings: unknown;
+  /** The installed stable app: the only one whose key may be on before the person chooses. */
+  mayBeOnByDefault: boolean;
   /** The pop-up's page: DAEX's renderer at the quick prompt route. */
   popupUrl: () => string;
   /** The project windows' web preferences (preload, isolation, launch arguments). */
@@ -77,7 +79,7 @@ export function registerQuickPrompt(args: {
     waylandDisplay: process.env.WAYLAND_DISPLAY ?? null,
   });
 
-  let settings: QuickPromptSettings = sanitizeQuickPromptSettings(args.savedSettings, platform);
+  let settings: QuickPromptSettings = sanitizeQuickPromptSettings(args.savedSettings, platform, args.mayBeOnByDefault);
   const writeSettings = (next: QuickPromptSettings): void => {
     const current = readGlobalStateForUpdate(args.globalStatePath);
     writeGlobalState(args.globalStatePath, { ...current, quickPrompt: next });
@@ -221,7 +223,7 @@ export function registerQuickPrompt(args: {
   };
   app.on("browser-window-created", onWindowCreated);
 
-  // Register at launch only when the person turned it on.
+  // Register at launch only when it is on (the person's choice, else the default).
   if (settings.enabled && support.supported) {
     hotkey.apply(settings);
     for (const win of args.projectWindows()) watchProjectWindow(win);

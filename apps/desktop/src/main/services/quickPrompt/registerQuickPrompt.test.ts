@@ -128,6 +128,7 @@ function start(saved: { enabled: boolean; accelerator: string | null }) {
     logger,
     globalStatePath: statePath,
     savedSettings: saved,
+    mayBeOnByDefault: false,
     popupUrl: () => `${RENDERER_URL}#/quick-prompt`,
     popupWebPreferences: () => ({}),
     projectWindows: () => [localWindow as never, remoteWindow as never],

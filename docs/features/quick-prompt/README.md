@@ -9,13 +9,16 @@ pasted images, and pasted links that become chips. After Send the pop-up says
 **Started** with an **Open** button; the person stays in the app they were
 in, and **Open** opens the chat in a DAEX window.
 
-It is **off on every platform** until the person turns it on in
-**Settings › Keyboard › Quick prompt**. Nothing is registered with the OS and
-no window exists before then. The suggested key is Option+Space on macOS;
-Windows gets a one-click "Use Ctrl+Shift+Space" (Windows keeps Alt+Space for
-the window menu, and Ctrl+Alt is AltGr on many layouts).
-`QUICK_PROMPT_ON_BY_DEFAULT` in `shared/quickPrompt.ts` is the rollout switch;
-a default-on key still goes through the same shape check as a saved one.
+On a Mac it is **on by default** with Option+Space, in the installed stable app
+only. Beta and source builds often run beside it, and a Mac hands one key to
+every app that asks, so there it stays off until the person turns it on. A
+person who turned it off keeps it off. On Windows it is **off** until the
+person turns it on, with a one-click "Use Ctrl+Shift+Space" (Windows keeps
+Alt+Space for the window menu, and Ctrl+Alt is AltGr on many layouts). The
+switch is in **Settings › Keyboard › Quick prompt**. While it is off, nothing
+is registered with the OS; no window exists before the first press.
+`QUICK_PROMPT_ON_BY_DEFAULT` in `shared/quickPrompt.ts` holds the defaults; a
+default key goes through the same shape check as a saved one.
 
 macOS and Windows only. Linux and the hosted web client show the card with the
 reason and no switch: the pop-up has not been built or checked on Linux
@@ -273,8 +276,8 @@ pop-up's channels only for its current page.
 
 ### The key
 
-`quickPromptHotkey.ts`: registered at launch only when the person turned the
-quick prompt on. A change asks the OS for the new key first and keeps the old
+`quickPromptHotkey.ts`: registered at launch only when the quick prompt is
+on. A change asks the OS for the new key first and keeps the old
 one if the new one is refused; the setting is saved only once the OS took the
 key, so after a refusal the old key is still the saved one. It never calls
 `unregisterAll` (the Mac desktop takeover's Escape shares the API). Quit gives
