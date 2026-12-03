@@ -70,12 +70,14 @@ export function QuickPromptBar({
   onModeChange,
   onScreenshot,
   onMenuClosed,
+  onPicking,
 }: {
   mode: QuickPromptMode;
   onModeChange: (mode: QuickPromptMode) => void;
   /** Attaches the picture to the box on screen; null while there is none. */
   onScreenshot: ((file: File) => void) | null;
   onMenuClosed: () => void;
+  onPicking: (picking: boolean) => void;
 }) {
   const [capturing, setCapturing] = useState(false);
   const capture = () => {
@@ -91,7 +93,7 @@ export function QuickPromptBar({
     <div className="pointer-events-none flex shrink-0 justify-center px-6 pt-3" data-quick-prompt-bar="">
       <div className="flex w-full max-w-[680px] items-center justify-between gap-3 px-[11px]">
         <div className={PLATE} data-quick-prompt-solid="">
-          <QuickPromptProjectMenu onClosed={onMenuClosed} />
+          <QuickPromptProjectMenu onClosed={onMenuClosed} onPicking={onPicking} />
         </div>
         <div className={cn(PLATE, "shrink-0")} data-quick-prompt-solid="">
           <div role="group" aria-label="Who to talk to" className="flex items-center gap-0.5">

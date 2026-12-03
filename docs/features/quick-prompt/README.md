@@ -102,7 +102,10 @@ Cloud. Main sees that the caller is the pop-up and binds only the pop-up's
 session (`bindQuickPromptPopup` in `main.ts`): no DAEX window changes. The
 controller keeps the pick for the next presses (`picked`, `pressTarget`) until
 the DAEX window's own project changes, or the pop-up is destroyed (10 minutes
-hidden). A "Run on" pick belongs to the project it was made in, and a box moved
+hidden). What is typed in the box goes along to the picked project
+(`draftMovedToProject`), under any draft that project already holds and never
+in its place; a press on another project shows that project's own draft. A
+"Run on" pick belongs to the project it was made in, and a box moved
 to another project takes that project's lane (`useDraftMachineRouting`).
 
 An **Open** carries the pop-up's project (`QuickPromptOpenInWindow.project`).

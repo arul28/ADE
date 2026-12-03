@@ -1767,6 +1767,8 @@ export type QuickPromptParallelLaunch = {
 export type QuickPromptDraftHost = {
   onDraftLaunched: (launch: QuickPromptDraftLaunch) => void;
   onParallelLaunched: (launch: QuickPromptParallelLaunch) => void;
+  /** True once after the person moved the box to another project: what they typed goes along. */
+  takeDraftMove: () => boolean;
   /** Lets the host attach a file to the box. */
   composerHandleRef: React.Ref<AgentChatPaneComposerHandle>;
 };
@@ -2544,6 +2546,68 @@ function composerDraftMemoryFromSnapshot(snapshot: ComposerDraftStorageSnapshot)
     mentionLabels: snapshot.mentionLabels,
     attachmentOwnerBinding: snapshot.attachmentOwnerBinding,
     updatedAt: snapshot.updatedAt,
+  };
+}
+
+function draftHasFiles(draft: ComposerDraftStorageSnapshot): boolean {
+  return draft.attachments.length + draft.iosContextItems.length
+    + draft.appControlContextItems.length + draft.builtInBrowserContextItems.length > 0;
+}
+
+function draftHasContent(draft: ComposerDraftStorageSnapshot): boolean {
+  return draft.text.trim().length > 0 || draft.contextAttachments.length > 0 || draftHasFiles(draft);
+}
+
+/**
+ * The draft of a box its person moved to another project: what they typed,
+ * under what that project's own draft already held (never in its place). Null
+ * when each project keeps its own: nothing typed, or files on both sides
+ * (their `[Image #k]` tokens and machines would mix).
+ */
+function draftMovedToProject(
+  moving: ComposerDraftStorageSnapshot,
+  own: ComposerDraftStorageSnapshot | null,
+): ComposerDraftStorageSnapshot | null {
+  if (!draftHasContent(moving) || (own && draftHasFiles(own) && draftHasFiles(moving))) return null;
+  const files = own && draftHasFiles(own) ? own : moving;
+  const ownText = own?.text.trim() ? own.text.trimEnd() : "";
+  return {
+    ...moving,
+    text: ownText && moving.text.trim() ? `${ownText}
+
+${moving.text}` : ownText || moving.text,
+    mentionLabels: { ...own?.mentionLabels, ...moving.mentionLabels },
+    attachments: files.attachments,
+    attachmentDraftIds: files.attachmentDraftIds,
+    attachmentOwnerBinding: files.attachmentOwnerBinding,
+    iosContextItems: files.iosContextItems,
+    appControlContextItems: files.appControlContextItems,
+    builtInBrowserContextItems: files.builtInBrowserContextItems,
+    contextAttachments: mergeChatContextAttachments(own?.contextAttachments ?? [], moving.contextAttachments),
+    submittedDraftTextEdit: null,
+    // A lane belongs to its project.
+    draftLaunchTargetId: own?.draftLaunchTargetId ?? null,
+    restoredFor: undefined,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/** A draft whose content went elsewhere: its model and settings stay. */
+function emptiedDraft(draft: ComposerDraftStorageSnapshot): ComposerDraftStorageSnapshot {
+  return {
+    ...draft,
+    text: "",
+    mentionLabels: {},
+    attachments: [],
+    attachmentDraftIds: [],
+    submittedDraftTextEdit: null,
+    attachmentOwnerBinding: null,
+    contextAttachments: [],
+    iosContextItems: [],
+    appControlContextItems: [],
+    builtInBrowserContextItems: [],
+    restoredFor: undefined,
+    updatedAt: new Date().toISOString(),
   };
 }
 
@@ -5046,6 +5110,8 @@ export function AgentChatPane({
   const onParallelLaunched = popupHost?.onParallelLaunched;
   const popupDraftLayout = popupHost != null;
   const composerHandleRef = hostComposerHandleRef ?? popupHost?.composerHandleRef;
+  const takeDraftMoveRef = useRef(popupHost?.takeDraftMove);
+  takeDraftMoveRef.current = popupHost?.takeDraftMove;
   // The chat API this pane talks to. A ref so every callback below reads the
   // current one without joining its dependency list; the scope a pane is given
   // does not change over its life.
@@ -14283,6 +14349,7 @@ export function AgentChatPane({
   const composerDraftTextRef = liveDraftRef;
   const prevDraftKeyRef = useRef<string | undefined>(undefined);
   const hydratedDraftScopeRef = useRef<string | null>(null);
+  const prevDraftProjectRef = useRef<{ root: string | null; storageKeys: readonly string[] } | null>(null);
   useEffect(() => {
     const draftScope = `${companionStateKey}\u0000${composerDraftStorageKeyValue}`;
     const externalReload = composerDraftExternalReloadRef.current;
@@ -14308,6 +14375,27 @@ export function AgentChatPane({
             : { text: composerDraftTextRef.current, updatedAt: previous?.updatedAt },
       );
     }
+    // Only the quick prompt's box goes from one project to another while it
+    // stays mounted. `companionStateKey` names no project, so each project's
+    // memory is put aside under its own key: one project's draft never stands
+    // in for (and is never saved over) another's.
+    const previousProject = prevDraftProjectRef.current;
+    const draftRoot = composerDraftProjectRoot ?? null;
+    prevDraftProjectRef.current = { root: draftRoot, storageKeys: composerDraftStorageKeyValues };
+    let movingDraft: ComposerDraftStorageSnapshot | null = null;
+    const changedProject = takeDraftMoveRef.current != null
+      && previousProject != null
+      && previousProject.root !== draftRoot
+      && prevDraftKeyRef.current === companionStateKey;
+    if (changedProject) {
+      const memory = draftsPerSessionRef.current;
+      if (takeDraftMoveRef.current?.()) movingDraft = latestComposerDraftSnapshotRef.current?.snapshot ?? null;
+      const left = memory.get(companionStateKey);
+      if (left) memory.set(`${previousProject.root} ${companionStateKey}`, left);
+      const own = memory.get(`${draftRoot} ${companionStateKey}`);
+      if (own) memory.set(companionStateKey, own);
+      else memory.delete(companionStateKey);
+    }
     prevDraftKeyRef.current = companionStateKey;
     // Text typed under the 350 ms write debounce is saved before the read, so
     // a re-run for this same scope (the view's data arriving while the user
@@ -14317,7 +14405,14 @@ export function AgentChatPane({
     const remembered = draftsPerSessionRef.current.get(companionStateKey);
     // A save the full storage refused leaves the saved copy older than what
     // this pane last held: the newer draft in memory wins over it.
-    const saved = storedDraft && !rememberedDraftIsNewer(remembered, storedDraft) ? storedDraft : null;
+    const own = storedDraft && !rememberedDraftIsNewer(remembered, storedDraft) ? storedDraft : null;
+    const moved = movingDraft ? draftMovedToProject(movingDraft, own) : null;
+    if (moved && movingDraft && previousProject) {
+      const emptied = emptiedDraft(movingDraft);
+      for (const storageKey of previousProject.storageKeys) writeComposerDraftSnapshot(storageKey, emptied);
+      draftsPerSessionRef.current.set(`${previousProject.root} ${companionStateKey}`, composerDraftMemoryFromSnapshot(emptied));
+    }
+    const saved = moved ?? own;
     composerDraftHydratingRef.current = true;
     composerDraftHydratingTextRef.current = saved?.text ?? null;
     if (saved) {

@@ -241,6 +241,8 @@ function QuickPromptPopup() {
   // The "Run on" pick, for the project it was made in: another project starts where its own default says.
   const boxProjectKey = useAppStore((s) => s.projectBinding?.key ?? null);
   const [machinePick, setMachinePick] = useState<{ projectKey: string | null; machineId: string | null } | null>(null);
+  // A project picked in the menu takes what is typed along; a press on another project does not.
+  const draftMovesRef = useRef(false);
   const draftMachineId = machinePick?.projectKey === boxProjectKey ? machinePick.machineId : null;
   // On screen, what a DAEX window runs while in use runs here too, and it
   // stops while the pop-up is hidden: other machines' lanes for "Run on", and
@@ -306,6 +308,7 @@ function QuickPromptPopup() {
     });
     const offHidden = bridge.onHidden(() => {
       seqRef.current = null;
+      draftMovesRef.current = false;
       setVisible(false);
       // A launch still starting, or one that failed, keeps its card: the next
       // show says how it went. One that started gives way to a fresh box.
@@ -455,6 +458,11 @@ function QuickPromptPopup() {
       }
       setView({ kind: "parallel", launch });
     },
+    takeDraftMove: () => {
+      const moves = draftMovesRef.current;
+      draftMovesRef.current = false;
+      return moves;
+    },
     composerHandleRef: chatComposerRef,
   }), [projectKey]);
 
@@ -510,6 +518,7 @@ function QuickPromptPopup() {
           mode={mode}
           onModeChange={changeMode}
           onMenuClosed={focusComposer}
+          onPicking={(picking) => { draftMovesRef.current = picking; }}
           onScreenshot={view.kind === "composer" || onCto
             ? (file) => {
                 (onCto ? ctoComposerRef : chatComposerRef).current?.attachFiles([file]);

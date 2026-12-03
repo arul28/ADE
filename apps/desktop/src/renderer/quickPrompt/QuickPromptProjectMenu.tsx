@@ -181,7 +181,11 @@ function ProjectRows({ onPick }: { onPick: (row: HomeProjectRow) => void }) {
  * The project new chats in the pop-up start in, and the menu that changes it.
  * A pick opens the project for the pop-up only: no DAEX window changes.
  */
-export function QuickPromptProjectMenu({ onClosed }: { onClosed: () => void }) {
+export function QuickPromptProjectMenu({ onClosed, onPicking }: {
+  onClosed: () => void;
+  /** True as a pick starts, false when no project opened. */
+  onPicking: (picking: boolean) => void;
+}) {
   const current = useCurrentProject();
   const [opening, setOpening] = useState<string | null>(null);
 
@@ -190,6 +194,7 @@ export function QuickPromptProjectMenu({ onClosed }: { onClosed: () => void }) {
     const bridge = window.ade.quickPrompt?.popup;
     if (!bridge || opening) return;
     setOpening(name);
+    onPicking(true);
     try {
       let failure: unknown = null;
       for (const option of picksFor(row)) {
@@ -200,6 +205,7 @@ export function QuickPromptProjectMenu({ onClosed }: { onClosed: () => void }) {
           failure ??= error;
         }
       }
+      onPicking(false);
       showToast({ tone: "error", title: QUICK_PROMPT_COPY.projectOpenFailed(name), message: plainErrorText(failure, "Try again.") });
     } finally {
       setOpening(null);
