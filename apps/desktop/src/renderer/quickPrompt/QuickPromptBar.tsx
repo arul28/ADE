@@ -16,6 +16,9 @@ const MODES: ReadonlyArray<{ mode: QuickPromptMode; label: string }> = [
 /** An opaque plate: the window is see-through, and what is behind it can be anything. */
 const PLATE = "pointer-events-auto flex min-w-0 items-center gap-0.5 rounded-full border border-fg/[0.1] bg-card p-1 shadow-[0_10px_28px_-14px_rgba(0,0,0,0.6)]";
 
+/** macOS shows its permission prompt after the screenshot call has answered. */
+const PERMISSION_PROMPT_MS = 3_000;
+
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
@@ -32,6 +35,7 @@ async function screenshotFile(): Promise<File | null> {
   // macOS's own permission prompt takes the keyboard: not a click elsewhere.
   bridge.hold(true);
   root.style.opacity = "0";
+  let holdMs = 0;
   try {
     await nextFrame();
     await nextFrame();
@@ -40,6 +44,7 @@ async function screenshotFile(): Promise<File | null> {
     const shot = await bridge.screenshot();
     if (shot.ok) return new File([new Uint8Array(shot.png)], shot.filename, { type: "image/png" });
     if (shot.reason === "permission") {
+      holdMs = PERMISSION_PROMPT_MS;
       showToast({
         id: "quick-prompt-screenshot",
         tone: "warning",
@@ -60,7 +65,7 @@ async function screenshotFile(): Promise<File | null> {
     return null;
   } finally {
     root.style.opacity = "";
-    bridge.hold(false);
+    window.setTimeout(() => bridge.hold(false), holdMs);
   }
 }
 
