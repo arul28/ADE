@@ -2050,7 +2050,7 @@ extension CloudServerClient {
 /// person reads (desktop `BOTS_SCOPE_UNSUPPORTED_PROVIDERS`). A project's CTO
 /// runs in its project runtime and is not limited by these.
 let botsScopeUnsupportedProviders: [String: String] = [
-  "opencode": "its shells don't say which chat they belong to, so its own commands would be refused",
+  "opencode": "its shell commands aren't yet proven to name the chat they come from, which a scout's own commands need",
 ]
 
 /// Whether a scout can run on `provider`: the CTO's providers, less the bots
