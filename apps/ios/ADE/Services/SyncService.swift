@@ -19119,12 +19119,25 @@ final class SyncService: ObservableObject {
     )
   }
 
+  /// An answer to a card in a chat whose ADE Cloud computer sleeps: the computer
+  /// kept the card, so it wakes first, as on desktop. A live chat waits for nothing.
+  private func wakeCloudComputerForChatAnswer(sessionId: String) async throws {
+    guard let key = chatThreadKey(for: sessionId), savedCloudChatAccountKey(forThreadKey: key) != nil else { return }
+    await wakeSavedCloudChatComputer(key)
+    guard savedCloudChatAccountKey(forThreadKey: key) != nil else { return }
+    throw NSError(domain: "ADE", code: 47, userInfo: [
+      NSLocalizedDescriptionKey: cloudWakeFailure(fleetKey: key.machineKey)
+        ?? "This chat's \(Brand.cloudName) computer didn't wake. Try your answer again.",
+    ])
+  }
+
   func approveChatSession(
     sessionId: String,
     itemId: String,
     decision: AgentChatApprovalDecision,
     responseText: String? = nil
   ) async throws {
+    try await wakeCloudComputerForChatAnswer(sessionId: sessionId)
     let scope = chatCommandScope(for: sessionId)
     _ = try await sendChatCommand(
       action: chatActionName("chat.approve", sessionId: sessionId),
@@ -19142,6 +19155,7 @@ final class SyncService: ObservableObject {
     responseText: String? = nil,
     planAction: String? = nil
   ) async throws -> AgentChatRespondToInputResult {
+    try await wakeCloudComputerForChatAnswer(sessionId: sessionId)
     let scope = chatCommandScope(for: sessionId)
     // A personal chat answers through `personalChats.respondToInput`, which
     // returns only `{ action, result }`; an older host returns `{ ok: true }`.
