@@ -57522,7 +57522,8 @@ export function createAgentChatService(args: {
       const botId = scoutIdOfThread(sessionId);
       if (!botId || seenBots.has(botId)) continue;
       const set = botServices?.get(botId) ?? null;
-      if (!set) continue;
+      // A deleted project CTO keeps its thread here but takes no reports.
+      if (!set || botRegistryNow()?.deleted.some((gone) => gone.id === botId)) continue;
       seenBots.add(botId);
       scouts.push({
         botId,

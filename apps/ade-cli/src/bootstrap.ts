@@ -471,6 +471,8 @@ import type { BotHostPort } from "../../desktop/src/main/services/chat/botHostPo
 import type { BotId } from "../../desktop/src/shared/types/bots";
 import { ctoBotScopeFor } from "../../desktop/src/shared/botRegistry";
 import { projectCtoBotId, runProjectSkillMigration, writeProjectCtoRows } from "./services/bots/botMigration";
+import { settleCtoHome } from "../../desktop/src/main/services/cto/ctoHomeAcrossAddresses";
+import { githubRepoIdentityFromOrigin } from "../../desktop/src/shared/accountProject";
 import { readOrCreateLocalDeviceId, thisMachineDisplayName } from "./services/sync/deviceRegistryService";
 import {
   noteChatDeletedForMcp,
@@ -569,6 +571,9 @@ export type AdeRuntimePaths = {
   chatTranscriptsDir: string;
   orchestratorCacheDir: string;
 };
+
+/** How long a project's open waits to learn a repository's other addresses before it makes the project's CTO. */
+const CTO_ADDRESS_WAIT_MS = 2 * 60_000;
 
 export type AdeRuntimeSyncOptions = {
   enabled?: boolean;
@@ -2530,9 +2535,13 @@ export async function createAdeRuntime(args: {
           }
         })());
     const scoutRegistryProjectId = scoutsArgs?.registryProjectId ?? syncRuntimeOptions?.registryProjectId ?? projectId;
-    const projectScoutId: BotId | null = hostsProjectScout
+    const ownScoutId: BotId | null = hostsProjectScout
       ? projectCtoBotId({ origin: scoutProjectOrigin, deviceId: scoutDeviceId, projectId: scoutRegistryProjectId })
       : null;
+    // A renamed repository's CTO goes by one id at every address. Read live:
+    // the account may name it only after this project opened.
+    const scoutIdNow = (): BotId | null => (ownScoutId ? readScoutsLink()?.registry.canonicalId(ownScoutId) ?? ownScoutId : null);
+    let projectScoutId: BotId | null = scoutIdNow();
     const scoutProjectScope = hostsProjectScout
       ? ctoBotScopeFor({ origin: scoutProjectOrigin, deviceId: scoutDeviceId, projectId: scoutRegistryProjectId })
       : null;
@@ -4081,9 +4090,16 @@ export async function createAdeRuntime(args: {
         })
       : null;
     if (ctoAccountCopy && chatServiceForCtoCopy) {
+      // Its chat and memory stay in the project's files, but a CTO the person deleted runs nothing.
+      const ctoDeleted = (): string | null => (projectScoutId && readScoutsLink()?.registry.isDeleted(projectScoutId)
+        ? `You deleted this project's CTO. Add a ${BRAND.BOT_NOUN} in ${BRAND.BOTS_TAB_LABEL} to have a new one.`
+        : null);
       chatServiceForCtoCopy.setCtoAccountCopyHooks({
-        homeGate: (ctoName) => ctoAccountCopy.homeGate(ctoName),
-        routineHoldReason: () => ctoAccountCopy.routineHoldReason(),
+        homeGate: async (ctoName) => {
+          const message = ctoDeleted();
+          return message ? { ok: false, message } : await ctoAccountCopy.homeGate(ctoName);
+        },
+        routineHoldReason: () => ctoDeleted() ?? ctoAccountCopy.routineHoldReason(),
         carriedTail: () => ctoAccountCopy.carriedTail(),
         dropCarriedTail: () => ctoAccountCopy.dropCarriedTail(),
         applyCarriedRoutines: () => ctoAccountCopy.applyCarriedRoutines(),
@@ -4102,18 +4118,39 @@ export async function createAdeRuntime(args: {
       const link = scoutsLinkAtOpen ?? readScoutsLink();
       if (link) {
         teardown.push(link.attachChatService(chatForScouts));
-        const scoutId = projectScoutId;
-        const mirrorLook = () => link.mirrorLegacyAvatar(scoutId, ctoStateService);
-        teardown.push(link.registry.onChange(mirrorLook));
+        const mirrorLook = () => { if (projectScoutId) link.mirrorLegacyAvatar(projectScoutId, ctoStateService); };
         // Its model: the account's brain row and the CTO's own pick, kept the same here.
-        const brain = link.attachBrain(scoutId, ctoStateService);
+        let brain = link.attachBrain(projectScoutId, ctoStateService);
         ctoBrainNoteRef.current = brain.noteIdentityChanged;
         teardown.push(() => {
           ctoBrainNoteRef.current = null;
           brain.stop();
         });
-        void Promise.resolve().then(async () => {
+        // The account may learn only now that this repository was renamed, and
+        // that another address's CTO is this one: the same chat goes by its id.
+        const followScoutId = () => {
+          const next = scoutIdNow();
+          if (!next || next === projectScoutId || !projectScoutSet || !botServices) return;
+          if (projectScoutId) botServices.remove(projectScoutId);
+          projectScoutSet.botId = next;
+          botServices.add(projectScoutSet);
+          projectScoutId = next;
+          brain.stop();
+          brain = link.attachBrain(next, ctoStateService);
+          ctoBrainNoteRef.current = brain.noteIdentityChanged;
+        };
+        let skillsMoved = false;
+        const carryOver = async (waitForAddresses: boolean): Promise<void> => {
+          // A DAEX Cloud computer's own folder is no project of the person's.
+          if (!scoutProjectOrigin && isAdeCloudComputer()) return;
+          // Read now, not from the minute's cache: the list may have just arrived.
+          const keys = scoutProjectScope?.startsWith("repo:") && accountAuthService.getStatus().userId
+            ? repositoryKeysOnThisComputer(scoutProjectScope, accountAuthService.getStatus().userId ?? null)
+            : null;
           const rows = await writeProjectCtoRows({
+            keys,
+            // Only GitHub addresses are ever looked up: another host has nothing to wait for.
+            waitForAddresses: waitForAddresses && githubRepoIdentityFromOrigin(scoutProjectOrigin) !== null,
             registry: link.registry,
             project: { projectId: scoutRegistryProjectId, displayName: project.displayName, origin: scoutProjectOrigin, deviceId: scoutDeviceId },
             identity: () => {
@@ -4125,11 +4162,19 @@ export async function createAdeRuntime(args: {
             thisMachine: isAdeCloudComputer() ? null : { deviceId: link.localDeviceId(), name: thisMachineDisplayName, hostname: os.hostname() },
             logger,
           });
+          accountUnread = rows.outcome === "unavailable" && rows.reason === "account_unread";
+          if (accountUnread || (rows.outcome === "unavailable" && rows.reason === "addresses_unknown")) return;
           if (rows.outcome === "deleted") return;
+          if (keys?.aliasesKnown && keys.read.length > 1 && accountSettingsStore && rows.outcome !== "unavailable") {
+            settleCtoHome(accountSettingsStore, keys);
+          }
+          followScoutId();
           if (rows.outcome === "unavailable" && rows.reason !== "refused") {
             logger.info("bots.migration_rows_skipped", { botId: rows.botId, reason: rows.reason });
           }
           mirrorLook();
+          if (skillsMoved) return;
+          skillsMoved = true;
           runProjectSkillMigration({
             projectCtoDir: path.join(paths.adeDir, "cto"),
             projectOrigin: scoutProjectOrigin,
@@ -4138,9 +4183,27 @@ export async function createAdeRuntime(args: {
             aboutYou: link.aboutYou,
             logger,
           });
-        }).catch((error: unknown) => {
-          logger.warn("bots.project_migration_failed", { error: error instanceof Error ? error.message : String(error) });
-        });
+        };
+        // One run at a time: two would each make the CTO's missing rows.
+        let accountUnread = false;
+        let carrying: Promise<void> = Promise.resolve();
+        const startCarryOver = (waitForAddresses: boolean): void => {
+          carrying = carrying.then(() => carryOver(waitForAddresses)).catch((error: unknown) => {
+            logger.warn("bots.project_migration_failed", { error: error instanceof Error ? error.message : String(error) });
+          });
+        };
+        startCarryOver(true);
+        teardown.push(link.registry.onChange(() => {
+          followScoutId();
+          mirrorLook();
+          if (accountUnread) startCarryOver(true);
+        }));
+        // A new computer learns a repository's other addresses from its first
+        // account project list; a repository GitHub won't answer for stops waiting.
+        teardown.push(onAccountProjectListChanged(() => startCarryOver(true)));
+        const stopWaiting = setTimeout(() => startCarryOver(false), CTO_ADDRESS_WAIT_MS);
+        stopWaiting.unref?.();
+        teardown.push(() => clearTimeout(stopWaiting));
       }
     }
     // A new CLI session that names no account starts where a new chat would.

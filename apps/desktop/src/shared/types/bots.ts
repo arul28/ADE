@@ -177,8 +177,23 @@ export type BotHost = { kind: "project"; projectId: string; origin: string | nul
  * has it (any spelling: readers compare through `accountRepoScopeKey`).
  * `localDeviceId` is set for a project with no origin: the one machine where
  * it exists. Null: no project.
+ *
+ * `addresses` (a project's CTO only): every address of its repository
+ * (`repo:<host>/<owner>/<name>`), when it has more than one because GitHub
+ * renamed or moved it. Written by a brain that proved them (`repositoryKeys`),
+ * so every client shows one CTO for the repository (`BotRegistryParse.merged`).
+ *
+ * `mainAt`: when the person made it the project's main scout, the one the
+ * project's sidebar shows (`projectMainScout`); null when they turned that off.
+ * Absent: a project's CTO is main until another scout is, any other scout isn't.
  */
-export type BotProjectNote = { origin: string | null; name: string; localDeviceId?: string | null } | null;
+export type BotProjectNote = {
+  origin: string | null;
+  name: string;
+  localDeviceId?: string | null;
+  addresses?: string[];
+  mainAt?: string | null;
+} | null;
 
 /** The bot's main model and effort. No account or provider-instance ids: those are per machine. */
 export type BotBrain = { modelId: string | null; reasoningEffort: string | null };
@@ -310,7 +325,7 @@ export type BotRegistryParse = {
   /** Live bots, oldest first (then by id). */
   bots: BotSummary[];
   /** Deleted bots: their ids stay taken for good. */
-  deleted: Array<{ id: BotId; deletedAt: string }>;
+  deleted: Array<{ id: BotId; deletedAt: string; /** A deleted CTO's: its project has none now. */ project?: BotProjectNote }>;
   /** Rows left out, for a log line or a diagnostics view. */
   skipped: BotRowSkip[];
   /**
@@ -318,6 +333,12 @@ export type BotRegistryParse = {
    * Absent from an older brain's answer: none pinned.
    */
   pins?: string[];
+  /**
+   * CTO ids that stand for another live CTO: a renamed repository has one CTO
+   * (the oldest), and the id of each of its other addresses names it. A CTO
+   * made at one of those addresses is left out of `bots`. Absent: none.
+   */
+  merged?: Record<BotId, BotId>;
 };
 
 /* ── Limits ── */

@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { botBadges } from "../../shared/botRegistry";
-import { BOT_ACTIVITY_MAX_CHARS, BOT_PINS_MAX, isBotId, type BotId, type BotRegistryWrite, type BotStatus, type BotSummary } from "../../shared/types/bots";
+import { botBadges, mainScoutNotes, projectMainScout } from "../../shared/botRegistry";
+import { BOT_ACTIVITY_MAX_CHARS, BOT_PINS_MAX, isBotId, type BotId, type BotProjectNote, type BotRegistryParse, type BotRegistryWrite, type BotStatus, type BotSummary } from "../../shared/types/bots";
 import { registerAccountOwnedCache } from "./accountOwnedCaches";
 import { accountReadStamp, isAccountReadCurrent } from "./accountScopedStorage";
 
@@ -36,9 +36,15 @@ type Snapshot = {
   badges: { needsYou: number; unread: number };
   /** The account's pins (`bots.pins`), in order: scout ids and `chat:<machineKey>:<sessionId>`. */
   pins: readonly string[];
+  /** CTO ids that stand for another live CTO (`BotRegistryParse.merged`). */
+  merged: Readonly<Record<BotId, BotId>>;
+  /** Deleted scouts (`BotRegistryParse.deleted`): a project whose CTO is one has none. */
+  deleted: BotRegistryParse["deleted"];
 };
 
+const EMPTY_MERGED: Readonly<Record<BotId, BotId>> = {};
 const EMPTY_IDS: readonly BotId[] = [];
+const EMPTY_DELETED: BotRegistryParse["deleted"] = [];
 const EMPTY_PINS: readonly string[] = [];
 const REFRESH_DEBOUNCE_MS = 300;
 
@@ -49,6 +55,8 @@ let snapshot: Snapshot = {
   message: null,
   badges: { needsYou: 0, unread: 0 },
   pins: EMPTY_PINS,
+  merged: EMPTY_MERGED,
+  deleted: EMPTY_DELETED,
 };
 const listeners = new Set<() => void>();
 let inFlight: Promise<void> | null = null;
@@ -156,7 +164,7 @@ async function read(): Promise<void> {
     }
     const read = result.value.pins ?? EMPTY_PINS;
     const pins = samePins(read, snapshot.pins) ? snapshot.pins : read;
-    emit({ ids, byId, load: "ready", message: null, badges: countBadges(byId), pins });
+    emit({ ids, byId, load: "ready", message: null, badges: countBadges(byId), pins, merged: result.value.merged ?? EMPTY_MERGED, deleted: result.value.deleted ?? EMPTY_DELETED });
   } catch (error) {
     if (!isAccountReadCurrent(stamp)) return;
     emit({ ...snapshot, load: snapshot.load === "ready" ? "ready" : "unavailable", message: error instanceof Error ? error.message : null });
@@ -220,7 +228,7 @@ export function refreshBots(): Promise<void> {
 
 registerAccountOwnedCache("botsStore", () => {
   queuedSends.clear();
-  emit({ ids: EMPTY_IDS, byId: new Map(), load: "idle", message: null, badges: { needsYou: 0, unread: 0 }, pins: EMPTY_PINS });
+  emit({ ids: EMPTY_IDS, byId: new Map(), load: "idle", message: null, badges: { needsYou: 0, unread: 0 }, pins: EMPTY_PINS, merged: EMPTY_MERGED, deleted: EMPTY_DELETED });
   // A mounted screen reads the new account's scouts.
   if (listeners.size > 0) scheduleRead();
 });
@@ -275,9 +283,26 @@ export function useBotFrontFacesKey(count = 3): string {
   });
 }
 
-/** One scout, or null (unknown, deleted, or not read yet). Keeps its identity while the scout is unchanged. */
+/** One scout, or null (unknown, deleted, or not read yet); a renamed repository's CTO by any of its ids. Keeps its identity while the scout is unchanged. */
 export function useBot(botId: BotId | null | undefined): BotSummary | null {
-  return useBotsSelector((state) => (botId ? state.byId.get(botId) ?? null : null));
+  return useBotsSelector((state) => (botId ? state.byId.get(state.merged[botId] ?? botId) ?? null : null));
+}
+
+/** A project's main scout (`projectMainScout`). Redraws only when the place changes hands or that scout changes. */
+export function useProjectMainScout(project: BotProjectNote): { scout: BotSummary | null; ctoDeleted: boolean; none: boolean } {
+  const key = useBotsSelector((state) => {
+    if (!project || state.load !== "ready") return "";
+    const main = projectMainScout({ bots: [...state.byId.values()], deleted: state.deleted }, project);
+    return `${main.scout?.id ?? ""}|${main.ctoDeleted ? "deleted" : ""}|${main.none ? "none" : ""}`;
+  });
+  const [id, deleted, none] = key.split("|");
+  return { scout: useBot(id || null), ctoDeleted: deleted === "deleted", none: none === "none" };
+}
+
+/** Makes a scout its project's main scout, or leaves the project with none. */
+export async function setMainScout(bot: BotSummary, main: boolean): Promise<void> {
+  const registry = { bots: [...snapshot.byId.values()], deleted: snapshot.deleted };
+  for (const write of mainScoutNotes(registry, bot, main, new Date().toISOString())) await writeBotPart(write);
 }
 
 /**
@@ -342,13 +367,15 @@ export async function writeBotPart(write: BotRegistryWrite): Promise<void> {
     if (next) {
       const byId = new Map(snapshot.byId);
       let ids = snapshot.ids;
+      let deleted = snapshot.deleted;
       if (next === "deleted") {
         byId.delete(write.botId);
         ids = snapshot.ids.filter((id) => id !== write.botId);
+        deleted = [...deleted, { id: held.id, deletedAt: new Date().toISOString(), project: held.project }];
       } else {
         byId.set(write.botId, next);
       }
-      emit({ ...snapshot, ids, byId, badges: countBadges(byId) });
+      emit({ ...snapshot, ids, byId, deleted, badges: countBadges(byId) });
     }
   }
   const result = await api.registryWrite(write);
@@ -357,7 +384,7 @@ export async function writeBotPart(write: BotRegistryWrite): Promise<void> {
       const byId = new Map(snapshot.byId);
       byId.set(held.id, held);
       const ids = snapshot.ids.includes(held.id) ? snapshot.ids : [...snapshot.ids, held.id];
-      emit({ ...snapshot, ids, byId, badges: countBadges(byId) });
+      emit({ ...snapshot, ids, byId, deleted: snapshot.deleted.filter((gone) => gone.id !== held.id), badges: countBadges(byId) });
     }
     throw new Error(result.message ?? "Couldn't save.");
   }

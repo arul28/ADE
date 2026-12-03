@@ -48,10 +48,12 @@ export type BotRegistryStore = {
   read(): BotRegistryParse;
   /** Live scouts (`read().bots`). */
   list(): BotSummary[];
-  /** One live scout, or null (unknown, or deleted). */
+  /** One live scout, or null (unknown, or deleted); a renamed repository's CTO by any of its ids. */
   get(botId: BotId): BotSummary | null;
   /** True when the scout was deleted (either tombstone). */
   isDeleted(botId: BotId): boolean;
+  /** The id a scout goes by: a renamed repository's CTO has one per address, and one of them is its own. */
+  canonicalId(botId: BotId): BotId;
   /**
    * Writes the rows, in order, one per part. Rejects with a plain sentence
    * when this brain has no account store, a row names a bad id, or the scout
@@ -62,6 +64,8 @@ export type BotRegistryStore = {
   onChange(listener: () => void): () => void;
   /** Tell the store the settings may have changed (the runtime's settings-changed path). */
   noteSettingsMayHaveChanged(): void;
+  /** Reads the account now. False when it couldn't be read: a row this cache lacks may be on the account. */
+  synced(): Promise<boolean>;
   /** False on a brain with no account settings store (`--no-sync`, signed out of every store). */
   available(): boolean;
   /** One raw account setting (any scope), or undefined when absent or removed. Never throws. */
@@ -76,6 +80,8 @@ const EMPTY: BotRegistryParse = { bots: [], deleted: [], skipped: [] };
 export function createBotRegistryStore(args: {
   /** The machine's settings store; read on every call (null on a brain with sync off). */
   settings: () => BotRegistrySettings | null;
+  /** A dev brain's own stores: they are the whole account, with nothing to read first. */
+  standalone?: boolean;
   logger?: Logger | null;
 }): BotRegistryStore {
   const logger = args.logger ?? null;
@@ -218,11 +224,20 @@ export function createBotRegistryStore(args: {
     }
   };
 
+  const canonicalId = (botId: BotId): BotId => read().merged?.[botId] ?? botId;
+
   return {
     read,
     list: () => read().bots,
-    get: (botId) => read().bots.find((bot) => bot.id === botId) ?? null,
-    isDeleted: (botId) => read().deleted.some((entry) => entry.id === botId),
+    get: (botId) => {
+      const id = canonicalId(botId);
+      return read().bots.find((bot) => bot.id === id) ?? null;
+    },
+    isDeleted: (botId) => {
+      const id = canonicalId(botId);
+      return read().deleted.some((entry) => entry.id === id);
+    },
+    canonicalId,
     write,
     onChange(listener) {
       listeners.add(listener);
@@ -234,6 +249,11 @@ export function createBotRegistryStore(args: {
     },
     noteSettingsMayHaveChanged: () => fireIfChanged(),
     available: () => args.settings() !== null,
+    synced: async () => {
+      const status = await args.settings()?.sync().catch(() => null);
+      fireIfChanged();
+      return status === "ready" || args.standalone === true;
+    },
     readSetting(scope, key) {
       try {
         return args.settings()?.get(scope, key);

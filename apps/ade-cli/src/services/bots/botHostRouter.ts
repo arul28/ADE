@@ -34,7 +34,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { AdeRuntime, BufferedEvent } from "../../bootstrap";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 import { accountRepoScopeKey } from "../../../../desktop/src/shared/accountSettingsScope";
-import { BOT_SETTING_SCOPE, botSettingKey, botLookToLegacyAvatar } from "../../../../desktop/src/shared/botRegistry";
+import { BOT_SETTING_SCOPE, botSettingKey, botLookToLegacyAvatar, ctoBotIdFor } from "../../../../desktop/src/shared/botRegistry";
 import {
   BOT_ASK_MAX_TEXT_CHARS,
   isBotId,
@@ -337,13 +337,22 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       return null;
     }
     const wantedScope = accountRepoScopeKey(bot?.project?.origin ?? null);
+    const wantedId = registry.canonicalId(botId);
     const matches = records.filter((record) => {
       if (wantedScope && accountRepoScopeKey(record.gitOriginUrl) === wantedScope) return true;
-      return projectCtoBotId({ origin: record.gitOriginUrl, deviceId, projectId: record.projectId }) === botId;
+      // A checkout at another address of a renamed repository has the same CTO.
+      const id = projectCtoBotId({ origin: record.gitOriginUrl, deviceId, projectId: record.projectId });
+      return id !== null && registry.canonicalId(id) === wantedId;
     });
     if (!matches.length) return null;
     const booted = matches.find((record) => deps.scopes.getIfBooted(record.projectId) != null);
     return booted ?? [...matches].sort((left, right) => right.lastOpenedAt - left.lastOpenedAt)[0]!;
+  };
+
+  /** A client on an older build may still name a renamed repository's CTO by another address's id. */
+  const withOwnId = <T extends { botId: BotId }>(named: T): T => {
+    const botId = registry.canonicalId(named.botId);
+    return botId === named.botId ? named : { ...named, botId };
   };
 
   const resolve = (botId: BotId): BotResolution => {
@@ -840,7 +849,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
    * policy check. `ask` answers a `BotAskResult`, never throws a refusal.
    */
   const call = async (raw: unknown, caller: BotsCallCaller): Promise<unknown> => {
-    const req = readBotsCallParams(raw);
+    const req = withOwnId(readBotsCallParams(raw));
     const refusal = botsCallRefusal(req.method, caller);
     if (refusal) throw new BotCallError(refusal.message, refusal.kind === "role" ? "role_required" : "policy_refused", refusal.kind);
     const resolution = resolve(req.botId);
@@ -907,7 +916,8 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     return answer.result;
   };
 
-  const portCall = async (req: BotsCallRequest): Promise<unknown> => {
+  const portCall = async (request: BotsCallRequest): Promise<unknown> => {
+    const req = withOwnId(request);
     const resolution = resolve(req.botId);
     switch (resolution.kind) {
       case "local": {
@@ -968,9 +978,10 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
   type Delivery = { result: BotAskResult; kept: boolean };
   const done = (result: BotAskResult): Delivery => ({ result, kept: false });
 
-  const deliver = async (input: BotAskArgs, retry: DeferredAsk | null): Promise<Delivery> => {
-    if (!isBotId(input?.botId)) return done(refusal("unknown_bot", `That isn't a ${BRAND.BOT_NOUN}'s id.`));
-    if (input.from?.botId && input.from.botId === input.botId) {
+  const deliver = async (asked: BotAskArgs, retry: DeferredAsk | null): Promise<Delivery> => {
+    if (!isBotId(asked?.botId)) return done(refusal("unknown_bot", `That isn't a ${BRAND.BOT_NOUN}'s id.`));
+    const input = withOwnId(asked);
+    if (input.from?.botId && registry.canonicalId(input.from.botId) === input.botId) {
       return done(refusal("self", `A ${BRAND.BOT_NOUN} can't ask itself. Answer it in this turn instead.`));
     }
     const resolution = resolve(input.botId);
@@ -1500,8 +1511,11 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
   const callInProject = async (project: CtoProjectTarget, actionCall: CtoRemoteActionCall): Promise<unknown> => {
     const wantedScope = accountRepoScopeKey(project.origin);
     const wantedName = project.name?.trim().toLowerCase() || null;
+    // The same repository under another of its addresses has the same CTO.
+    const ctoOf = (scope: string): BotId => registry.canonicalId(ctoBotIdFor(scope));
+    const isWantedRepo = (scope: string | null): boolean => Boolean(scope && wantedScope && (scope === wantedScope || ctoOf(scope) === ctoOf(wantedScope)));
     const records = deps.projects.list().filter((record) =>
-      wantedScope ? accountRepoScopeKey(record.gitOriginUrl) === wantedScope : Boolean(wantedName && record.displayName.trim().toLowerCase() === wantedName));
+      wantedScope ? isWantedRepo(accountRepoScopeKey(record.gitOriginUrl)) : Boolean(wantedName && record.displayName.trim().toLowerCase() === wantedName));
     const label = project.origin ?? project.name ?? "That project";
     if (!records.length) throw new Error(`${label} isn't on this computer. Name a machine where it is, or start a lane for it there.`);
     const record = records.find((entry) => deps.scopes.getIfBooted(entry.projectId) != null)
@@ -1554,9 +1568,10 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
    * events it missed (`chat.streamEvents` from its last cursor).
    */
   const subscribeChat = async (
-    botId: BotId,
+    namedId: BotId,
     listener: (event: BufferedEvent) => void,
   ): Promise<{ stop: () => void; cursor: number; epoch: string }> => {
+    const botId = registry.canonicalId(namedId);
     const resolution = resolve(botId);
     if (resolution.kind === "deleted" || resolution.kind === "unknown") {
       throw new BotCallError(`No live ${BRAND.BOT_NOUN} ${botId} is on this account.`, resolution.kind === "deleted" ? "bot_deleted" : "unknown_bot", "params");

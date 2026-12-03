@@ -24,6 +24,8 @@ struct NewBotSheet: View {
   @State private var appeared = false
   @State private var whereId: String?
   @State private var projectId = ""
+  /// The person's own choice of "main scout"; nil follows whether the project has one.
+  @State private var pickedMain: Bool?
   @State private var busy = false
   @State private var errorText: String?
   @FocusState private var nameFocused: Bool
@@ -52,6 +54,13 @@ struct NewBotSheet: View {
     return homes.first { !$0.isCloud } ?? homes.first { $0.refusal == nil }
   }
 
+  /// The picked project's main scout; a project left with none gets this one unless the person says no.
+  private var projectMain: (scout: BotSummary?, none: Bool) {
+    guard let scope = BotRegistry.accountRepoScopeKey(projects.first { $0.id == projectId }?.origin) else { return (nil, false) }
+    return BotRegistry.mainScout(ofProject: scope, in: store.registry)
+  }
+  private var isMain: Bool { pickedMain ?? projectMain.none }
+
   private var cleanName: String? { BotRegistry.normalizeName(name) }
   private var full: Bool { store.bots.count >= BotRegistry.maxPerAccount }
   private var canMake: Bool {
@@ -73,6 +82,19 @@ struct NewBotSheet: View {
             .font(.footnote)
             .foregroundStyle(ADEColor.textMuted)
             .padding(.top, 6)
+          if let project = projects.first(where: { $0.id == projectId }) {
+            Toggle(isOn: Binding(get: { isMain }, set: { pickedMain = $0 })) {
+              VStack(alignment: .leading, spacing: 2) {
+                Text("Main \(Brand.botNoun)")
+                  .foregroundStyle(ADEColor.textPrimary)
+                Text("Shows at the bottom left of \(project.name)" + (projectMain.scout.map { ", in place of \($0.name)" } ?? ""))
+                  .font(.footnote)
+                  .foregroundStyle(ADEColor.textMuted)
+              }
+            }
+            .padding(.top, 14)
+            .disabled(busy)
+          }
           if full {
             ADESettingsNotice(message: "An account can have \(BotRegistry.maxPerAccount) \(Brand.botsNoun). Delete one to make another.", tone: .warn)
               .padding(.top, 16)
@@ -218,6 +240,7 @@ struct NewBotSheet: View {
       .contentShape(Rectangle())
     }
     .disabled(busy)
+    .onChange(of: projectId) { pickedMain = nil }
     .accessibilityLabel("Project")
     .accessibilityValue(projects.first { $0.id == projectId }?.name ?? "None")
   }
@@ -243,7 +266,8 @@ struct NewBotSheet: View {
       try await store.write(BotRegistryWrite(part: .bot, botId: id, value: record.json))
       try await store.write(BotRegistryWrite(part: .home, botId: id, value: home.json))
       if let project = projects.first(where: { $0.id == projectId }) {
-        let note = BotProjectNote(origin: project.origin, name: project.name, localDeviceId: nil)
+        var note = BotProjectNote(origin: project.origin, name: project.name, localDeviceId: nil)
+        if isMain { note.mainAt = .some(record.createdAt) }
         try await store.write(BotRegistryWrite(part: .project, botId: id, value: note.json))
       }
       ADEHaptics.success()

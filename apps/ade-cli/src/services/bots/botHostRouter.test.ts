@@ -44,6 +44,7 @@ function setup(
     available: () => true,
     get: (id: BotId) => bots.get(id) ?? null,
     isDeleted: (id: BotId) => deleted.has(id),
+    canonicalId: (id: BotId) => id,
     read: () => ({ bots: [...bots.values()], deleted: [], skipped: [] }),
     onChange: () => () => {},
   };

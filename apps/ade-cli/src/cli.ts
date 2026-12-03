@@ -33799,7 +33799,11 @@ async function runServe(
       : devAccountStoresDir
         ? (devAccountStores ??= getMachineAccountStores(headlessProjectLogger, { adeDir: devAccountStoresDir }))
         : null);
-    const registry = createBotRegistryStore({ settings: () => accountStores()?.settings ?? null, logger: headlessProjectLogger });
+    const registry = createBotRegistryStore({
+      settings: () => accountStores()?.settings ?? null,
+      standalone: Boolean(devAccountStoresDir),
+      logger: headlessProjectLogger,
+    });
     const vault = () => accountStores()?.vault ?? null;
     const aboutYou = createAboutYouStore({ vault, logger: headlessProjectLogger });
     const skillShelf = createSkillShelf({ vault, logger: headlessProjectLogger });

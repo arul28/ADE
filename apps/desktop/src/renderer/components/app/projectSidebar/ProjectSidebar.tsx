@@ -30,11 +30,11 @@ import {
 import { cssZoomOf } from "../../../lib/webZoom";
 import { CtoAvatar } from "../../cto/avatar/CtoAvatar";
 import { useRememberedCtoLook } from "../../cto/ctoLook";
-import { useCtoBot } from "../../bots/avatar/botLookRegistry";
 import { BotsCluster } from "../../bots/BotsCluster";
 import { BotsTabBadge } from "../../bots/BotsTabBadge";
+import { scoutRoute, useMainScout } from "../../bots/useMainScout";
 import { BRAND } from "../../../../shared/brand";
-import { originUrlForBinding } from "../../lanes/laneMachines";
+import { botBadges } from "../../../../shared/botRegistry";
 
 export { projectSidebarTabForPath };
 
@@ -100,11 +100,13 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
   const ctoAwaitingInput = useAppStore((s) => s.ctoAttention.awaitingInput);
   // The CTO entry wears the CTO's own look (the last one its page saw here).
   const rememberedCtoLook = useRememberedCtoLook(useAppStore(selectActiveProjectStateKey));
-  // The project's CTO is a scout: its name and look are the registry's, so a
-  // rename or a new look made anywhere shows here at once.
-  const ctoBot = useCtoBot(useAppStore((s) => originUrlForBinding(s.projectBinding)));
-  const ctoLook = ctoBot?.look ?? rememberedCtoLook;
-  const ctoName = ctoBot?.name ?? null;
+  // Its place shows the project's main scout: the CTO, until the person makes
+  // another scout main. With none (a deleted CTO) the place is gone. The name
+  // and look are the registry's, so a rename made anywhere shows here at once.
+  const mainScout = useMainScout();
+  const otherMain = mainScout.scout?.kind === "bot" ? mainScout.scout : null;
+  const ctoLook = mainScout.scout?.look ?? rememberedCtoLook;
+  const ctoName = mainScout.scout?.name ?? null;
   const keybindings = useAppStore((s) => s.keybindings);
   const pathname = route.split(/[?#]/, 1)[0] || "/work";
   const activeTab = projectSidebarTabForPath(pathname);
@@ -116,7 +118,7 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
   // page, so the page keeps its width either way.
   const hidden = drawer ? !drawerOpen : hiddenByPreference && !settingsActive;
   const settingsVisible = !isWebClientMode() || WEB_CLIENT_TAB_PATHS.has("/settings");
-  const [footerRef, compactFooter] = useCompactFooter(settingsVisible ? "settings" : "");
+  const [footerRef, compactFooter] = useCompactFooter(`${settingsVisible ? "settings" : ""}${mainScout.none ? "" : ":main"}`);
   const routeKey = bindingKey ?? (projectRoot ? `local:${projectRoot}` : null);
   // The star pill is a desktop-only nudge, shown under the Work session list.
   // Only while the sidebar shows: a nudge mounted in a hidden sidebar would spend the unasked budget unseen.
@@ -305,8 +307,10 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
 
       <div ref={footerRef} className="ade-project-sidebar-footer shrink-0" data-ph-unmask="" data-compact={compactFooter ? "true" : undefined}>
         {visibleProjectSidebarTabs(PROJECT_SIDEBAR_FOOTER_TABS).map((item) => {
-          const active = activeTab === item.to;
-          const waiting = item.to === "/cto" && ctoAwaitingInput;
+          if (item.to === "/cto" && mainScout.none) return null;
+          const mainRoute = item.to === "/cto" && otherMain ? scoutRoute(otherMain.id) : null;
+          const active = !mainRoute && activeTab === item.to;
+          const waiting = item.to === "/cto" && (otherMain ? botBadges(otherMain).needsYou : ctoAwaitingInput);
           const label = item.to === "/cto" && ctoName ? ctoName : item.label;
           // CTO and History give up their labels first on a narrow sidebar.
           const iconOnly = compactFooter && item.to !== "/bots";
@@ -319,7 +323,7 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
               data-active={active ? "true" : undefined}
               aria-current={active ? "page" : undefined}
               aria-label={iconOnly ? label : undefined}
-              title={item.to === "/bots" ? BRAND.BOTS_NAME : waiting ? `${item.to === "/cto" && ctoName ? ctoName : "The CTO"} is waiting on you` : item.to === "/cto" && ctoName ? `${ctoName}, this project's CTO` : iconOnly ? label : undefined}
+              title={item.to === "/bots" ? BRAND.BOTS_NAME : waiting ? `${item.to === "/cto" && ctoName ? ctoName : "The CTO"} is waiting on you` : item.to === "/cto" && ctoName ? `${ctoName}, this project's ${otherMain ? `main ${BRAND.BOT_NOUN}` : "CTO"}` : iconOnly ? label : undefined}
               onPointerEnter={() => preloadRoute(item.to)}
               onFocus={() => preloadRoute(item.to)}
               // Pressing the open item keeps it open (CTO stays on its thread);
@@ -328,7 +332,8 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
                 // CTO and History fill the page; the drawer gets out of their way.
                 if (drawer) setProjectSidebarDrawerOpen(false);
                 if (active) return;
-                openTab(item.to);
+                if (mainRoute) goTo(mainRoute);
+                else openTab(item.to);
               })}
             >
               <span className="relative inline-flex shrink-0">

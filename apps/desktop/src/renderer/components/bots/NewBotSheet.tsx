@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Desktop } from "@phosphor-icons/react";
 import { useNavigate } from "react-router-dom";
 import { BRAND } from "../../../shared/brand";
@@ -14,14 +14,15 @@ import {
   type BotRecord,
   type BotSummary,
 } from "../../../shared/types/bots";
-import type { RecentProjectSummary } from "../../../shared/types";
-import { botsSnapshot, noteBotMade, refreshBots, useBotIds } from "../../state/botsStore";
+import { botsSnapshot, noteBotMade, refreshBots, useBotIds, useProjectMainScout } from "../../state/botsStore";
 import { retryCloudAccountRead, useCloudAccount, useCloudAccountReadFailed } from "../../state/cloudAccountStore";
 import { useAdeCloudEnabled } from "../../state/cloudAccess";
 import { ADE_CLOUD_PLAN_ANCHOR, adeCloudSettingsRoute } from "../settings/settingsHash";
+import { SettingsToggle } from "../settings/primitives";
 import { Dialog } from "../ui/dialog";
 import { cn } from "../ui/cn";
 import { BotLookEditor } from "./avatar/BotLookPicker";
+import { useBotProjectOptions } from "./botProjectOptions";
 import { useBotWhereOptions } from "./botWhereOptions";
 
 /**
@@ -34,27 +35,6 @@ import { useBotWhereOptions } from "./botWhereOptions";
  * computers is made there by its first call; one on DAEX Cloud gets its
  * computer with its first message.
  */
-
-type ProjectOption = { key: string; note: NonNullable<BotProjectNote> };
-
-function projectOptions(projects: readonly RecentProjectSummary[], localDeviceId: string | null): ProjectOption[] {
-  const seen = new Set<string>();
-  const options: ProjectOption[] = [];
-  for (const project of projects) {
-    if (project.exists === false) continue;
-    const origin = project.gitOriginUrl?.trim() || null;
-    const key = origin ? `origin:${origin.toLowerCase()}` : `local:${project.rootPath}`;
-    if (seen.has(key)) continue;
-    // A project with no origin exists on one machine only: this one.
-    if (!origin && (!localDeviceId || project.kind === "remote")) continue;
-    seen.add(key);
-    options.push({
-      key,
-      note: { origin, name: project.displayName, ...(origin ? {} : { localDeviceId }) },
-    });
-  }
-  return options;
-}
 
 /** A plain chat becoming a scout: its home is fixed to the machine it lives on. */
 export type NewBotAdopt = { machineId: string; machineKey: string | null; machineName: string; sessionId: string; title: string };
@@ -86,18 +66,11 @@ export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => 
   const [name, setName] = useState(() => (adopt ? normalizeBotName(adopt.title.slice(0, BOT_NAME_MAX_CHARS)) ?? "" : ""));
   const [pickedLook, setPickedLook] = useState<BotLook | null>(null);
   const [whereId, setWhereId] = useState<string | null>(null);
-  const [projects, setProjects] = useState<RecentProjectSummary[]>([]);
   const [projectKey, setProjectKey] = useState<string>("");
+  /** The person's own choice of "main scout"; null follows whether the project has one. */
+  const [pickedMain, setPickedMain] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    void window.ade?.project?.listRecent?.()
-      .then((rows) => { if (!cancelled) setProjects(Array.isArray(rows) ? rows : []); })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, []);
 
   // The look follows the name until the person picks one (its colour is still written, shown nowhere).
   const takenLooks = useMemo(() => [...botsSnapshot().byId.values()].map((bot) => bot.look), []);
@@ -106,7 +79,11 @@ export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => 
   // On the desktop a new scout lives on this computer unless picked otherwise; on the web, DAEX Cloud.
   const defaultWhere = whereOptions.find((option) => option.id === (web ? "cloud" : "this"))?.id ?? whereOptions[0]?.id ?? null;
   const where = whereOptions.find((option) => option.id === (whereId ?? defaultWhere)) ?? null;
-  const projectChoices = useMemo(() => projectOptions(projects, localDeviceId), [localDeviceId, projects]);
+  const projectChoices = useBotProjectOptions(localDeviceId);
+  const project = projectChoices.find((option) => option.key === projectKey)?.note ?? null;
+  // A project left with no main scout (its CTO was deleted) gets this one unless the person says no.
+  const projectMain = useProjectMainScout(project);
+  const main = pickedMain ?? projectMain.none;
   const full = count >= BOTS_MAX_PER_ACCOUNT;
   const cleanName = normalizeBotName(name);
   // A scout on DAEX Cloud gets a computer of its own: say how many of the
@@ -165,18 +142,18 @@ export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => 
     const createdAt = new Date().toISOString();
     const record: BotRecord = { v: 1, id, kind: "bot", name: cleanName, look, createdAt, createdBy: { kind: "person" }, deletedAt: null };
     const home = where.home();
-    const project = projectChoices.find((option) => option.key === projectKey)?.note ?? null;
+    const note: BotProjectNote = project && main ? { ...project, mainAt: createdAt } : project;
     try {
       const api = window.ade?.bots;
       if (!api) throw new Error(`This build can't make ${BRAND.BOTS_NOUN} yet.`);
       const wrote = await api.registryWrite({ part: "bot", botId: id, value: record });
       if (!wrote.ok) throw new Error(wrote.message ?? `Couldn't make the ${BRAND.BOT_NOUN}.`);
-      const summary: BotSummary = { ...record, project, home, brain: null, muted: false, status: null, readSeq: 0 };
+      const summary: BotSummary = { ...record, project: note, home, brain: null, muted: false, status: null, readSeq: 0 };
       noteBotMade(summary);
       const homeWrite = await api.registryWrite({ part: "home", botId: id, value: home });
       if (!homeWrite.ok) throw new Error(homeWrite.message ?? `Couldn't save where the ${BRAND.BOT_NOUN} lives.`);
-      if (project) {
-        const projectWrite = await api.registryWrite({ part: "project", botId: id, value: project });
+      if (note) {
+        const projectWrite = await api.registryWrite({ part: "project", botId: id, value: note });
         if (!projectWrite.ok) throw new Error(projectWrite.message ?? "Couldn't save its project.");
       }
       void refreshBots();
@@ -284,12 +261,24 @@ export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => 
         {adopt ? null : (
         <label className="flex flex-col gap-1.5">
           <span className="text-[11.5px] font-medium text-[var(--kit-text-2)]">Project <span className="font-normal text-[var(--kit-text-3)]">(optional)</span></span>
-          <select className="kit-input" value={projectKey} onChange={(event) => setProjectKey(event.target.value)} aria-label="Project">
+          <select className="kit-input" value={projectKey} onChange={(event) => { setProjectKey(event.target.value); setPickedMain(null); }} aria-label="Project">
             <option value="">None</option>
             {projectChoices.map((option) => <option key={option.key} value={option.key}>{option.note.name}</option>)}
           </select>
         </label>
         )}
+
+        {!adopt && project ? (
+          <div className="flex items-center gap-3">
+            <span className="min-w-0 flex-1">
+              <span className="block text-[12.5px] font-medium text-fg">{`Main ${BRAND.BOT_NOUN}`}</span>
+              <span className="block text-[11px] text-[var(--kit-text-3)]">
+                {`Shows at the bottom left of ${project.name}${projectMain.scout ? `, in place of ${projectMain.scout.name}` : ""}`}
+              </span>
+            </span>
+            <SettingsToggle label={`Main ${BRAND.BOT_NOUN} of ${project.name}`} checked={main} onChange={setPickedMain} />
+          </div>
+        ) : null}
 
         {full ? (
           <p className="text-[11.5px] text-[var(--kit-warn)]">An account can have {BOTS_MAX_PER_ACCOUNT} {BRAND.BOTS_NOUN}. Delete one to make another.</p>
