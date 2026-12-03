@@ -1218,10 +1218,10 @@ export function createFederatedWebAdapter({
       // One already on its way up (an earlier press, another device) is only waited for.
       let woke = !background && askedComputer != null && cloudComputerComingUp(askedComputer);
       let wakeFailure: string | null = null;
+      // The click clears the person's earlier Disconnect now, not at the
+      // first dial: a Disconnect pressed during the wake or the wait is then newer.
+      if (saved && (asleep || woke)) manager.acceptUserConnect(saved.envId);
       if (asleep) {
-        // The click clears the person's earlier Disconnect now, not at the
-        // first dial: a Disconnect pressed during the wake is then newer.
-        if (saved) manager.acceptUserConnect(saved.envId);
         try {
           await wakeWebCloudMachine({
             snapshot: manager.getSnapshot(),
