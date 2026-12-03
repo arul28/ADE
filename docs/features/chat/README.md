@@ -268,7 +268,11 @@ tab. Agents drive it with `daex browser …`.
   `ADE_ENABLE_TOUCH_ID_WEBAUTHN=1`). Credentials are device-bound, not iCloud
   passkeys. No Apple Passwords or arbitrary Chrome extensions.
 - Cookies stay as the site set them; a clean restart restores tab URLs only.
-- HTTP Basic/proxy auth uses a sandboxed modal; values are never stored.
+- HTTP Basic/proxy auth (`builtInBrowserAuthentication.ts`) opens a sandboxed
+  modal when the tab is shown locally and surfaces `pendingHttpAuth` to remote
+  viewers (web `RemoteBrowserTabs.tsx`, iOS `WorkToolsSheet.swift`) via
+  person-only `httpAuth` input; credentials are never stored or logged, and
+  agent actions fail fast with guidance rather than waiting or answering.
 - **Self-signed local certificates** can be trusted for local/private hosts
   only (`builtInBrowserCertificateTrust.ts`), per profile, host, port,
   fingerprint and error, via **Trust and reload**. Only trusted-renderer IPC can
@@ -279,10 +283,15 @@ tab. Agents drive it with `daex browser …`.
 
 ### Chrome identity, tab ownership, cleanup
 
-- The browser presents a clean Chrome UA and client hints
-  (`builtInBrowserChromeIdentity.ts`, tab preload `installChromeBrandHook`), so
-  Google pages work; Google sign-in may still refuse (login import is the
-  fallback).
+- The browser presents a clean Chrome UA and client hints — including in
+  dedicated and shared web workers (`builtInBrowserChromeIdentity.ts`, tab
+  preload `installChromeBrandHook`) — so Google and Turnstile pages work;
+  Google sign-in may still refuse (login import is the fallback).
+- Unfocused cross-site iframe typing and click-to-focus route through CDP
+  flattened child sessions (`builtInBrowserFocusedFrameInput.ts`,
+  `builtInBrowserPointFrameInput.ts`) so agents and remote viewers can click
+  and type into embedded checkout/captcha iframes even when the tab is
+  unfocused.
 - **Tab owners** (`browser/browserTabOwnership.ts`): you, a chat, or free. Real
   input on the visible tab, hand navigation, Attach to chat or **Keep** makes an
   agent's tab yours (`keptByPerson`).
@@ -303,10 +312,13 @@ Tabs stay on the machine that opened them. A pane pinned to another machine
 lists its lane tabs (`RemoteBrowserTabs.tsx`); picking one streams frames
 (`work_tools.readBrowserTabFrame`, ~4 fps, 6 s watch) and **Take control** sends
 input as frame fractions (`work_tools.sendBrowserTabInput`). Both are
-person-only (`ADE_ACTION_USER_ONLY`). The phone uses the same calls and may ask
-for a phone-size viewport (controller peers only; `builtInBrowserRemoteViewport.ts`).
+person-only (`ADE_ACTION_USER_ONLY`). Remote controller peers can request a
+matching viewport (`builtInBrowserRemoteViewport.ts`): phones request a
+phone-size mobile viewport, while desktop/web viewers request a non-mobile
+viewport (`mobile: false`, gated on `supportsDesktopViewport` for older hosts).
 `workTools.openBrowserTab` opens a lane's dev server from the phone (loopback
-ports the lane serves only).
+ports the lane serves only). After stopping a browser recording in a chat
+panel, the completion toast offers **Attach to chat** alongside **Reveal**.
 
 ### New tabs, presets, find, dev servers
 

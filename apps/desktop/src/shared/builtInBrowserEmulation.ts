@@ -291,13 +291,18 @@ const REMOTE_VIEWPORT_MIN = 240;
 /** Wider than an unfolded iPad is not a phone-size view any more. */
 const REMOTE_VIEWPORT_MAX_WIDTH = 1_366;
 const REMOTE_VIEWPORT_MAX_HEIGHT = 2_000;
+/** A desktop or web viewer's stage: up to a 4K screen. */
+const REMOTE_DESKTOP_VIEWPORT_MAX_WIDTH = 3_840;
+const REMOTE_DESKTOP_VIEWPORT_MAX_HEIGHT = 2_160;
 /** From this width the viewer is a tablet, and the page is told it is an iPad. */
 const REMOTE_VIEWPORT_TABLET_WIDTH = 700;
 
 /**
  * The viewport a remote viewer asked for, or null for none (or one too small
  * to mean anything). Crosses the bridge from the brain, so every field is
- * checked and clamped here.
+ * checked and clamped here. `mobile: false` (a desktop or web viewer) keeps
+ * its flag and gets desktop bounds; anything else is a phone or tablet, as
+ * older phones send it.
  */
 export function normalizeBuiltInBrowserRemoteViewport(value: unknown): BuiltInBrowserRemoteViewport | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -306,6 +311,14 @@ export function normalizeBuiltInBrowserRemoteViewport(value: unknown): BuiltInBr
   const height = finiteOrNull(record.height);
   if (width == null || height == null || width < REMOTE_VIEWPORT_MIN || height < REMOTE_VIEWPORT_MIN) return null;
   const scale = finiteOrNull(record.deviceScaleFactor);
+  if (record.mobile === false) {
+    return {
+      width: Math.round(Math.min(width, REMOTE_DESKTOP_VIEWPORT_MAX_WIDTH)),
+      height: Math.round(Math.min(height, REMOTE_DESKTOP_VIEWPORT_MAX_HEIGHT)),
+      deviceScaleFactor: scale != null && scale > 0 ? clampNumber(scale, 1, 3) : 1,
+      mobile: false,
+    };
+  }
   return {
     width: Math.round(Math.min(width, REMOTE_VIEWPORT_MAX_WIDTH)),
     height: Math.round(Math.min(height, REMOTE_VIEWPORT_MAX_HEIGHT)),
@@ -316,11 +329,25 @@ export function normalizeBuiltInBrowserRemoteViewport(value: unknown): BuiltInBr
 }
 
 /**
- * The device emulation a remote viewer's viewport stands for: a touch phone
- * (or tablet, when wide) at exactly that size, labelled so the person at the
- * desktop knows why the tab looks like a phone.
+ * The device emulation a remote viewer's viewport stands for, labelled so the
+ * person at the desktop knows why the tab looks that way:
+ * - a phone (or a tablet, when wide): a touch device at exactly that size;
+ * - a desktop or web viewer (`mobile: false`): the viewer's size as a desktop
+ *   page, with no touch and the desktop's own user agent (`userAgent: null`).
  */
 export function builtInBrowserRemoteViewportEmulation(viewport: BuiltInBrowserRemoteViewport): BuiltInBrowserEmulationState {
+  if (viewport.mobile === false) {
+    return {
+      presetId: "responsive",
+      label: `Remote view · ${viewport.width}×${viewport.height}`,
+      width: viewport.width,
+      height: viewport.height,
+      deviceScaleFactor: viewport.deviceScaleFactor,
+      mobile: false,
+      hasTouch: false,
+      userAgent: null,
+    };
+  }
   const tablet = viewport.width >= REMOTE_VIEWPORT_TABLET_WIDTH;
   return {
     presetId: "responsive",

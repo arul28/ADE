@@ -27,6 +27,7 @@ import type {
   LinuxDesktopHostFacts,
   WindowsDesktopStatus,
 } from "./macDesktop";
+import type { BuiltInBrowserHttpAuthChallenge } from "./builtInBrowser";
 import { BRAND } from "../brand";
 
 /**
@@ -160,6 +161,12 @@ export type WorkToolsBrowserTab = {
    * the lane looks stalled.
    */
   handoffReason: string | null;
+  /**
+   * An HTTP sign-in the page waits on, so a list can say "Sign-in needed".
+   * The sign-in form itself comes with the tab's frame
+   * (`BuiltInBrowserRemoteTabFrame.pendingHttpAuth`). Absent on an older host.
+   */
+  pendingHttpAuth?: BuiltInBrowserHttpAuthChallenge | null;
 };
 
 /**

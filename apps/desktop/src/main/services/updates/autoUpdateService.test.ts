@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { createRequire } from "node:module";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -6,6 +7,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { CancellationToken } from "builder-util-runtime";
 import { ElectronHttpExecutor } from "electron-updater/out/electronHttpExecutor";
+import { DebUpdater } from "electron-updater/out/DebUpdater";
 import { createAutoUpdateService } from "./autoUpdateService";
 import { checkTrackSwitch } from "./trackSwitchGuard";
 import { deferToRunningWindowsInstall, takeWindowsInstallProgressReport, takeWindowsLaunchRequest } from "./windowsInstallProgress";
@@ -3913,3 +3915,138 @@ describe("track switch guard", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });
+
+// electron-updater's DebUpdater runs pkexec and dpkg through spawnSync, which
+// froze the window for the whole polkit prompt and install. The fake dpkg
+// below finishes only once a timer on the main event loop releases it, so a
+// blocked main thread makes it give up and the install fail.
+describe.skipIf(process.platform === "win32")("background .deb install", () => {
+  type Tools = { dpkg: string; "apt-get": string };
+  const tempDirs: string[] = [];
+
+  function makeTempDir(prefix: string): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  function setup(tools: Tools) {
+    const dir = makeTempDir("ade-deb-install-");
+    const bin = path.join(dir, "bin");
+    fs.mkdirSync(bin);
+    const scripts: Record<string, string> = {
+      pkexec: '[ "$1" = --disable-internal-agent ] && shift\nexec "$@"',
+      ...tools,
+    };
+    for (const [name, script] of Object.entries(scripts)) {
+      fs.writeFileSync(path.join(bin, name), `#!/bin/bash\n${script}\n`, { mode: 0o755 });
+    }
+    vi.stubEnv("PATH", `${bin}:${process.env.PATH ?? ""}`);
+    vi.stubEnv("ELECTRON_BUILDER_LINUX_PACKAGE_MANAGER", "");
+    const app = { version: "1.0.0", name: "DAEX", relaunch: vi.fn(), quit: vi.fn(), onQuit: vi.fn() };
+    const updater = new DebUpdater(null, app as never);
+    const debPath = path.join(dir, "daex_1.0.1_amd64.deb");
+    Object.assign(updater, {
+      downloadedUpdateHelper: { file: debPath, downloadedFileInfo: { isAdminRightsRequired: false } },
+    });
+    const autoUpdate = createAutoUpdateService({
+      logger: makeLogger(),
+      currentVersion: "1.0.0",
+      globalStatePath: path.join(dir, "global-state.json"),
+      updater: updater as never,
+      platform: "linux",
+      autoCheckEnabled: false,
+      autoApplyEnabled: false,
+    });
+    const service = updater as unknown as {
+      installDebInBackground: () => Promise<void>;
+      install: (isSilent: boolean, isForceRunAfter: boolean) => boolean;
+    };
+    return { dir, app, debPath, service, autoUpdate };
+  }
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not load electron-updater at construction on Linux with the default updater", () => {
+    // Reading a DebUpdater field on the lazy updater loaded electron-updater on
+    // every Linux launch, before the first window.
+    const nodeRequire = createRequire(import.meta.url);
+    const electronUpdaterMain = nodeRequire.resolve("electron-updater");
+    delete nodeRequire.cache[electronUpdaterMain];
+    const dir = makeTempDir("ade-deb-lazy-");
+    const autoUpdate = createAutoUpdateService({
+      logger: makeLogger(),
+      currentVersion: "1.0.0",
+      globalStatePath: path.join(dir, "global-state.json"),
+      platform: "linux",
+      autoCheckEnabled: false,
+      autoApplyEnabled: false,
+    });
+    try {
+      expect(nodeRequire.cache[electronUpdaterMain]).toBeUndefined();
+    } finally {
+      autoUpdate.dispose();
+    }
+  });
+
+  it("keeps the main thread free while dpkg installs, then only relaunches", async () => {
+    const dir = makeTempDir("ade-deb-signal-");
+    const started = path.join(dir, "started");
+    const released = path.join(dir, "released");
+    const runs = path.join(dir, "runs");
+    const { app, debPath, service, autoUpdate } = setup({
+      dpkg: [
+        `echo "$@" >> '${runs}'`,
+        `touch '${started}'`,
+        `for _ in $(seq 100); do [ -f '${released}' ] && exit 0; sleep 0.1; done`,
+        "exit 1",
+      ].join("\n"),
+      "apt-get": "exit 1",
+    });
+    const release = setInterval(() => {
+      if (fs.existsSync(started)) fs.writeFileSync(released, "");
+    }, 20);
+    try {
+      await service.installDebInBackground();
+    } finally {
+      clearInterval(release);
+      autoUpdate.dispose();
+    }
+
+    expect(fs.readFileSync(runs, "utf8").trim()).toBe(`-i ${debPath}`);
+    expect(service.install(true, true)).toBe(true);
+    expect(app.relaunch).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(runs, "utf8").trim().split("\n")).toHaveLength(1);
+  });
+
+  it.each([
+    { name: "falls back to apt-get -f when dpkg fails", aptExit: 0 },
+    { name: "rejects when dpkg and the apt-get fallback both fail", aptExit: 1 },
+  ])("$name", async ({ aptExit }) => {
+    const dir = makeTempDir("ade-deb-signal-");
+    const aptRuns = path.join(dir, "apt-runs");
+    const { app, service, autoUpdate } = setup({
+      dpkg: "echo 'dependency problems' >&2\nexit 1",
+      "apt-get": `echo "$@" >> '${aptRuns}'\nexit ${aptExit}`,
+    });
+
+    try {
+      const result = service.installDebInBackground();
+      if (aptExit === 0) {
+        await result;
+      } else {
+        await expect(result).rejects.toThrow(/exited with code 1/);
+      }
+      expect(fs.readFileSync(aptRuns, "utf8").trim()).toBe("install -f -y");
+      expect(app.relaunch).not.toHaveBeenCalled();
+    } finally {
+      autoUpdate.dispose();
+    }
+  });
+});
+

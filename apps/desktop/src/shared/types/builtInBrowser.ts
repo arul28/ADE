@@ -139,6 +139,41 @@ export type BuiltInBrowserTrustedCertificatesResult = {
   certificates: BuiltInBrowserTrustedCertificate[];
 };
 
+/**
+ * An HTTP sign-in a page waits on (a 401 or 407 with `WWW-Authenticate`).
+ * Never holds credentials: the person's answer goes straight to Chromium.
+ */
+export type BuiltInBrowserHttpAuthChallenge = {
+  /** Names this one challenge; an answer for another id is refused. */
+  id: string;
+  /** The request's address. */
+  url: string;
+  /** `https://host:port` of the request, or null for a URL with no web origin. */
+  origin: string | null;
+  host: string;
+  port: number;
+  /** What the server calls the protected area, or null when it names none. */
+  realm: string | null;
+  /** `basic`, `digest`, `ntlm`, … as Chromium reports it. */
+  scheme: string;
+  /** A proxy, not the site, asks for the sign-in. */
+  isProxy: boolean;
+  requestedAt: string;
+};
+
+/**
+ * What asks for an HTTP sign-in, worded the same on every surface (the
+ * desktop's sign-in window, a viewer's form, an agent's error, the CLI):
+ * `proxy host:port` for a proxy, otherwise the request's origin.
+ */
+export function httpAuthChallengeTarget(
+  challenge: Pick<BuiltInBrowserHttpAuthChallenge, "isProxy" | "origin" | "host" | "port">,
+): string {
+  const hostPort = challenge.port ? `${challenge.host}:${challenge.port}` : challenge.host;
+  if (challenge.isProxy) return `proxy ${hostPort}`;
+  return challenge.origin ?? hostPort;
+}
+
 export type BuiltInBrowserTab = {
   id: string;
   url: string | null;
@@ -232,6 +267,12 @@ keptByPerson?: boolean;
    * reads "you own this tab".
    */
   handoff: BuiltInBrowserTabHandoff | null;
+  /**
+   * An HTTP sign-in (Basic or Digest auth, or a proxy) the page waits on, or
+   * null. Only a person answers it, from this desktop or from a viewer on
+   * another machine. Absent on an older desktop, which reads as null.
+   */
+  pendingHttpAuth?: BuiltInBrowserHttpAuthChallenge | null;
   /**
    * Present only on an identity-scoped read (`ade browser status` from an
    * agent): the tab has no owner, or its owner's lease lapsed, so it is free.
@@ -2082,6 +2123,18 @@ export type BuiltInBrowserRemoteTabFrame = {
    * has DevTools open). Null when it is applied or still being applied.
    */
   viewportNote?: string | null;
+  /**
+   * An HTTP sign-in the page waits on. The viewer shows a sign-in form and
+   * answers with an `httpAuth` input event. Absent on an older desktop.
+   */
+  pendingHttpAuth?: BuiltInBrowserHttpAuthChallenge | null;
+  /**
+   * This machine honors `viewport.mobile: false` (a desktop page at the
+   * viewer's size). Absent on an older machine, which reads any viewport as a
+   * phone or tablet, so a desktop or web viewer sends one only once a frame
+   * says this is true.
+   */
+  supportsDesktopViewport?: boolean;
 };
 
 /**
@@ -2093,6 +2146,12 @@ export type BuiltInBrowserRemoteViewport = {
   width: number;
   height: number;
   deviceScaleFactor: number;
+  /**
+   * `false`: a desktop or web viewer. The page lays out at the viewer's size
+   * as a desktop page (no touch, the desktop's own user agent). Absent or
+   * `true`: a phone or tablet, as older phones send it.
+   */
+  mobile?: boolean;
 };
 
 /**
@@ -2103,7 +2162,15 @@ export type BuiltInBrowserRemoteInputEvent =
   | { type: "click"; x: number; y: number }
   | { type: "scroll"; x: number; y: number; deltaY: number }
   | { type: "key"; key: string }
-  | { type: "text"; text: string };
+  | { type: "text"; text: string }
+  /**
+   * The answer to the tab's pending HTTP sign-in (`pendingHttpAuth`).
+   * `challengeId` must name the pending challenge; a stale id is refused.
+   * Without `cancel`, `username` and `password` go to Chromium and are never
+   * stored or logged.
+   */
+  | { type: "httpAuth"; challengeId: string; cancel: true }
+  | { type: "httpAuth"; challengeId: string; cancel?: false; username: string; password: string };
 
 export type BuiltInBrowserPreviewStreamResult = {
   tabId: string;

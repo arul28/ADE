@@ -10,7 +10,7 @@
  * no observation bytes, no network log, no screenshot, no page content, and no
  * way to act on a tab — is what a phone mirroring the pane has no use for.
  */
-import type { BuiltInBrowserAgentPresence } from "./builtInBrowser";
+import type { BuiltInBrowserAgentPresence, BuiltInBrowserHttpAuthChallenge } from "./builtInBrowser";
 
 export type BuiltInBrowserRuntimeTabStatus = {
   id: string;
@@ -27,6 +27,8 @@ export type BuiltInBrowserRuntimeTabStatus = {
       chatSessionId: string | null;
     };
   } | null;
+  /** An HTTP sign-in the page waits on (no credentials). Absent on an older desktop. */
+  pendingHttpAuth?: BuiltInBrowserHttpAuthChallenge | null;
 };
 
 export type BuiltInBrowserRuntimeStatus = {

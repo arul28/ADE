@@ -449,6 +449,7 @@ import { DEFAULT_BUILT_IN_BROWSER_HANDOFF_TIMEOUT_MS } from "../../desktop/src/m
 import {
   BUILT_IN_BROWSER_APPROVAL_PENDING_CODE,
   BUILT_IN_BROWSER_APPROVAL_WAIT_MS,
+  httpAuthChallengeTarget,
   parseBuiltInBrowserApprovalPending,
 } from "../../desktop/src/shared/types/builtInBrowser";
 import { parseLinearGraphQLInput } from "../../desktop/src/main/services/cto/linearGraphQLInput";
@@ -41105,13 +41106,27 @@ function formatBrowserStatus(value: unknown): string {
   };
   const signInForTab = (tab: Record<string, unknown>): string => {
     const profile = asString(tab.isolatedProfile);
-    return profile ? `isolated "${profile}"` : "shared";
+    const base = profile ? `isolated "${profile}"` : "shared";
+    return isRecord(tab.pendingHttpAuth) ? `${base} (sign-in needed)` : base;
   };
   // A failed main-frame load shows as a plain white page, which a screenshot
   // cannot explain; the status names the failure instead.
   const loadFailureForTab = (tab: Record<string, unknown> | null | undefined): string | null => {
     const failure = isRecord(tab?.loadError) ? tab.loadError : null;
     return failure ? asString(failure.description) ?? "the page did not load" : null;
+  };
+  // An HTTP sign-in (Basic auth) the page waits on: only a person answers it.
+  const httpSignInForTab = (tab: Record<string, unknown> | null | undefined): string | null => {
+    const challenge = isRecord(tab?.pendingHttpAuth) ? tab.pendingHttpAuth : null;
+    if (!challenge) return null;
+    const target = httpAuthChallengeTarget({
+      isProxy: challenge.isProxy === true,
+      origin: asString(challenge.origin) ?? null,
+      host: asString(challenge.host) ?? "this page",
+      port: typeof challenge.port === "number" ? challenge.port : 0,
+    });
+    const realm = asString(challenge.realm);
+    return `${target}${realm ? ` (realm "${realm}")` : ""} waits for a person to sign in; ask the user, or open another page to cancel`;
   };
   // `close` says whose tab it closed, so a close of another chat's tab is
   // never silent.
@@ -41141,14 +41156,26 @@ function formatBrowserStatus(value: unknown): string {
         ["title", targetTab?.title],
         ["loading", targetTab?.isLoading ?? targetTab?.loading],
         ["load failed", loadFailureForTab(targetTab)],
+        ["sign-in needed", httpSignInForTab(targetTab)],
         ["owner", targetTab ? ownerForTab(targetTab) : null],
         ["sign-in", targetTab ? signInForTab(targetTab) : null],
         ["other tabs", otherTabs > 0 ? `${otherTabs} (daex browser status lists them)` : null],
-      ]),
+      ], ["sign-in needed"]),
     ].join("\n");
   }
   const route = isRecord(status.route) ? status.route : null;
   const showMachines = tabs.some((tab) => isRecord(tab.machine));
+  const pendingSignInSummaries = ownTabs
+    .map((tab) => {
+      const note = httpSignInForTab(tab);
+      if (!note) return null;
+      const tabId = asString(tab.id);
+      return tabId && tabId !== activeTabId ? `${tabId}: ${note}` : note;
+    })
+    .filter((entry): entry is string => entry !== null);
+  const signInNeededSummary = pendingSignInSummaries.length > 0
+    ? pendingSignInSummaries.join("; ")
+    : null;
   return [
     ...(closedLine ? [closedLine, ""] : []),
     renderKeyValues(`${BRAND.NAME} browser`, [
@@ -41164,6 +41191,7 @@ function formatBrowserStatus(value: unknown): string {
       ["title", status.title],
       ["loading", status.isLoading ?? status.loading],
       ["load failed", loadFailureForTab(ownTabs.find((tab) => asString(tab.id) === activeTabId))],
+      ["sign-in needed", signInNeededSummary],
       ["back", status.canGoBack],
       ["forward", status.canGoForward],
       ["inspecting", status.isInspecting ?? status.inspecting],
@@ -41171,7 +41199,7 @@ function formatBrowserStatus(value: unknown): string {
       ["active tab owner lane", status.ownerLaneId],
       ["active tab owner chat", status.ownerChatSessionId],
       ["active tab owner claimed", status.ownerClaimedAt],
-    ], ["route", "isolated tabs", "--tab commands", "fallback", "tabs"]),
+    ], ["route", "isolated tabs", "--tab commands", "fallback", "tabs", "sign-in needed"]),
     "",
     renderTable(
       ["active", "tab", ...(showMachines ? ["machine"] : []), "owner", "opened by", "sign-in", "title", "url"],

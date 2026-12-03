@@ -348,6 +348,7 @@ import type {
   ProviderInstanceSetSettingsArgs,
   ProviderInstanceSettings,
   BuiltInBrowserRemoteInputEvent,
+  BuiltInBrowserRemoteViewport,
   BuiltInBrowserRemoteTabFrame,
   FailedFrontSummary,
 } from "../shared/types";
@@ -15999,7 +16000,7 @@ const adeBridge = {
      * and the frames stop. Null when that machine has no such tab.
      */
     readBrowserTabFrame: async (
-      args: { tabId: string; maxWidth?: number | null },
+      args: { tabId: string; maxWidth?: number | null; viewport?: BuiltInBrowserRemoteViewport | null },
       pin?: OpenProjectBinding | null,
     ): Promise<BuiltInBrowserRemoteTabFrame | null> => {
       const runtime = await callPinnedOrBoundRuntimeActionIfBound<BuiltInBrowserRemoteTabFrame | null>(pin,
@@ -16009,7 +16010,7 @@ const adeBridge = {
       );
       return runtime.handled ? runtime.result : null;
     },
-    /** A person's click, scroll or typing into that tab (Take control). */
+    /** A person's click, scroll or typing into that tab (Take control), or the answer to its HTTP sign-in. */
     sendBrowserTabInput: async (
       args: { tabId: string; event: BuiltInBrowserRemoteInputEvent },
       pin?: OpenProjectBinding | null,

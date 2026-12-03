@@ -509,6 +509,7 @@ export function startBuiltInBrowserDesktopBridgeServer(args: {
               },
             }
             : null,
+          pendingHttpAuth: tab.pendingHttpAuth ?? null,
         })),
       };
       return runtimeStatus;

@@ -94,7 +94,10 @@ function loadErrorCodeOf(error: unknown): number | null {
  *   the page did not move and the caller is told why;
  * - returns for any other net error (DNS, a refused localhost). The
  *   did-fail-load listener has recorded it on the tab, so the caller reads the
- *   tab's status instead of catching a rejected call.
+ *   tab's status instead of catching a rejected call;
+ * - returns as soon as the page asks for an HTTP sign-in
+ *   (`noteHttpAuthRequested`): the load waits on a person now, and the tab's
+ *   status names the sign-in (`pendingHttpAuth`).
  *
  * `onLoadSettled` runs whenever the tab's status may have changed under the
  * caller.
@@ -103,31 +106,46 @@ export function createUrlLoader(deps: { logger: () => Logger | null; onLoadSettl
   load: (wc: WebContents, url: string) => Promise<void>;
   /** The agent guard cancelled this tab's navigation to `origin`, pending the user's approval. */
   noteHeldForApproval: (wc: WebContents, origin: string) => void;
+  /** The tab's page asks for an HTTP sign-in: a load waiting on it returns now. */
+  noteHttpAuthRequested: (wc: WebContents) => void;
 } {
   const heldForApproval = new WeakMap<WebContents, string>();
+  const authWaiters = new WeakMap<WebContents, Set<() => void>>();
   const load = async (wc: WebContents, url: string): Promise<void> => {
     if (!isAllowedNavigationUrl(url)) {
       throw new Error(`Unsupported browser URL: ${urlForBrowserLog(url) ?? "not a valid URL"}`);
     }
     heldForApproval.delete(wc);
-    const loading = wc.loadURL(url);
     let budgetTimer: NodeJS.Timeout | null = null;
     const budgetElapsed = new Promise<"budget">((resolve) => {
       budgetTimer = setTimeout(() => resolve("budget"), BROWSER_LOAD_WAIT_BUDGET_MS);
       budgetTimer.unref?.();
     });
+    // Registered before the load starts: a challenge fires before `loadURL` settles.
+    // The executor runs at once, so the no-op is replaced before anything can call it.
+    let authWaiter: () => void = () => {};
+    const authRequested = new Promise<"auth">((resolve) => {
+      authWaiter = () => resolve("auth");
+    });
+    const waiters = authWaiters.get(wc) ?? new Set<() => void>();
+    authWaiters.set(wc, waiters);
+    waiters.add(authWaiter);
+    const loading = wc.loadURL(url);
     try {
-      const outcome = await Promise.race([loading.then(() => "loaded" as const), budgetElapsed]);
+      const outcome = await Promise.race([loading.then(() => "loaded" as const), budgetElapsed, authRequested]);
+      if (outcome === "loaded") return;
       if (outcome === "budget") {
         deps.logger()?.warn("built_in_browser.load_still_running", {
           origin: urlForBrowserLog(url),
           waitedMs: BROWSER_LOAD_WAIT_BUDGET_MS,
         });
-        // The late outcome is the tab's business now; it must not become an
-        // unhandled rejection.
-        loading.catch(() => undefined).finally(() => deps.onLoadSettled());
-        deps.onLoadSettled();
+      } else {
+        deps.logger()?.info("built_in_browser.load_waits_on_http_auth", { origin: urlForBrowserLog(url) });
       }
+      // The late outcome is the tab's business now; it must not become an
+      // unhandled rejection.
+      loading.catch(() => undefined).finally(() => deps.onLoadSettled());
+      deps.onLoadSettled();
     } catch (error) {
       const errorCode = loadErrorCodeOf(error);
       if (errorCode == null) throw error;
@@ -144,7 +162,16 @@ export function createUrlLoader(deps: { logger: () => Logger | null; onLoadSettl
       deps.onLoadSettled();
     } finally {
       if (budgetTimer) clearTimeout(budgetTimer);
+      waiters.delete(authWaiter);
     }
   };
-  return { load, noteHeldForApproval: (wc, origin) => { heldForApproval.set(wc, origin); } };
+  return {
+    load,
+    noteHeldForApproval: (wc, origin) => { heldForApproval.set(wc, origin); },
+    noteHttpAuthRequested: (wc) => {
+      const waiting = authWaiters.get(wc);
+      if (!waiting) return;
+      for (const waiter of [...waiting]) waiter();
+    },
+  };
 }

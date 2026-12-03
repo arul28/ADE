@@ -121,7 +121,12 @@ import {
   createProjectHealthService,
   createProjectHealthTurnStateReader,
 } from "./services/projects/projectHealth/projectHealthService";
-import { augmentProcessPathWithShellAndKnownCliDirs, setPathEnvValue } from "../../desktop/src/main/services/ai/cliExecutableResolver";
+import {
+  applyShellConfigEnv,
+  augmentProcessPathWithShellAndKnownCliDirs,
+  readCachedShellConfigEnv,
+  setPathEnvValue,
+} from "../../desktop/src/main/services/ai/cliExecutableResolver";
 import { resolveAdeLayout } from "../../desktop/src/shared/adeLayout";
 import { createAgentChatService, flushAllQueuedTranscriptWrites, listMachineProviderAccountChatLoad, writeSessionLinearIssueContextFile } from "../../desktop/src/main/services/chat/agentChatService";
 import { waitForPiSdkCredentialWrites } from "../../desktop/src/main/services/chat/piSdkPool";
@@ -1023,6 +1028,12 @@ export function createHeadlessAdeCliAgentEnv(
     timeoutMs: 1_000,
   });
   if (nextPath) setPathEnvValue(next, nextPath);
+  applyShellConfigEnv({
+    target: next,
+    launchEnv: baseEnv,
+    shellEnv: readCachedShellConfigEnv({ env: next }),
+    applied: {},
+  });
   const cliEntry = options.cliEntry === undefined ? resolveCurrentAdeCliEntry() : options.cliEntry;
   if (cliEntry) {
     const shim = ensureAdeCliShim(cliEntry, options.brain ?? resolveAdeCliShimBrain(process.env));
