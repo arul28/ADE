@@ -27,8 +27,8 @@
 import { BRAND } from "../../../../desktop/src/shared/brand";
 import type { SyncRemoteCommandAction, SyncRemoteCommandDescriptor } from "../../../../desktop/src/shared/types";
 import { BOTS_CALL_READ_METHODS, type BotsCallCaller } from "../../../../desktop/src/main/services/adeActions/actionPolicy";
-import { readBotRegistryWrite } from "../../../../desktop/src/main/services/bots/botRegistryWrites";
-import { isBotId, type BotEvent, type BotId, type BotRegistryParse, type BotRegistryWrite } from "../../../../desktop/src/shared/types/bots";
+import { readBotRegistryChange } from "../../../../desktop/src/main/services/bots/botRegistryWrites";
+import { isBotId, type BotEvent, type BotId, type BotRegistryParse, type BotRegistryChange } from "../../../../desktop/src/shared/types/bots";
 import type { SyncMacDesktopStreamSubscribeResult } from "../../../../desktop/src/shared/types/sync";
 import type { MacDesktopSyncStreamSink } from "../../../../desktop/src/main/services/macDesktop/macDesktopSyncStream";
 
@@ -49,7 +49,7 @@ export type BotsSyncHost = {
   list(): BotRegistryParse;
   available(): boolean;
   call(raw: unknown, caller: BotsCallCaller): Promise<unknown>;
-  writeRegistry(writes: BotRegistryWrite[]): Promise<void>;
+  writeRegistry(writes: BotRegistryChange[]): Promise<void>;
   /** A plain chat here made a scout (`bots.adoptChat`). */
   adoptChat?(raw: unknown, caller: BotsCallCaller): Promise<unknown>;
   /** The router's events (`bots_event`); returns the stop. */
@@ -199,7 +199,8 @@ export async function runBotsRemoteCommand(
     if (!host.adoptChat) throw new Error(`${BRAND.NAME} on this computer is too old to make a chat a ${BRAND.BOT_NOUN}. Update it, then try again.`);
     return await host.adoptChat(payload, { role: "cto", userClient: true, remoteBrain: false });
   }
-  const write = readBotRegistryWrite("write" in payload ? payload.write : payload);
+  // A scout's part, or the account's pins (no scout id).
+  const write = readBotRegistryChange("write" in payload ? payload.write : payload);
   await host.writeRegistry([write]);
   return { ok: true };
 }

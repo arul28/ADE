@@ -9594,7 +9594,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
       return {
         list: async () => ({ ok: true as const, value: parseBotRows(rows) }),
         // `?mockNoAdopt`: a build whose brain has no "Make this a scout" yet.
-        adoptChat: browserMockFlag("mockNoAdopt") ? undefined : async (args: { target: BotMachineTarget; sessionId: string; name: string; look: BotLook }) => {
+        adoptChat: browserMockFlag("mockNoAdopt") ? undefined : async (args: { target: BotMachineTarget; sessionId: string; name: string; look?: BotLook | null }) => {
           await new Promise((resolve) => setTimeout(resolve, 300));
           const chats = browserMockPersonalChats;
           const index = chats.findIndex((chat) => chat.sessionId === args.sessionId);
@@ -9609,7 +9609,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           put(botSettingKey("home", id), { kind: "machine", deviceId: "browser-mock-device", name: THIS_MACHINE_NAME, chosenAt: updatedAt });
           put(botSettingKey("status", id), { v: 1, homeDeviceId: "browser-mock-device", sessionId: args.sessionId, lastReplySeq: 1, lastReplyAt: updatedAt, needsYou: false, needsYouSince: null, working: false, activity: null, updatedAt });
           emit({ kind: "registry" });
-          return { botId: id };
+          return { botId: id, sessionId: args.sessionId };
         },
         registryWrite: async (write: BotRegistryChange) => {
           const updatedAt = new Date().toISOString();

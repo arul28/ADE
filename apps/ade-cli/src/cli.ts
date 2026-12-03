@@ -33855,7 +33855,7 @@ async function runServe(
         available: () => registry.available(),
         call: router.call,
         adoptChat: router.adoptChat,
-        writeRegistry: (writes: import("../../desktop/src/shared/types/bots").BotRegistryWrite[]) => registry.write(writes),
+        writeRegistry: (writes: import("../../desktop/src/shared/types/bots").BotRegistryChange[]) => registry.write(writes),
         subscribe: linked.subscribe,
         chatTarget: linked.chatTarget,
         screen: (botId: import("../../desktop/src/shared/types/bots").BotId) => botsScope.screenHost(botId),

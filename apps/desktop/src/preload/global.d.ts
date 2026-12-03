@@ -1952,15 +1952,18 @@ declare global {
         call: <T = unknown>(request: BotsCallRequest, target: BotMachineTarget) => Promise<T>;
         /**
          * Makes a plain chat a scout on the machine it lives on (`target`): the
-         * chat and its history become the scout's chat. Absent until that
-         * build lands; callers say the machine needs an update.
+         * chat and its history become the scout's chat, under a new chat id
+         * (`sessionId`; the plain chat goes to Recently deleted). Absent only
+         * in the browser preview's "no adopt" mode; a machine whose brain is
+         * older answers that it needs an update.
          */
         adoptChat?: (args: {
           target: BotMachineTarget;
           sessionId: string;
           name: string;
-          look: BotLook;
-        }) => Promise<{ botId: BotId }>;
+          /** The look picked in the sheet; none gives the default a new scout gets. */
+          look?: BotLook | null;
+        }) => Promise<{ botId: BotId; sessionId: string }>;
         onEvent: (cb: (event: BotEvent) => void) => () => void;
         /**
          * One scout's chat events pushed from its home (`target`), each a
