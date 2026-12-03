@@ -13,7 +13,7 @@ export default function BetaAnnouncement({ close }: AnnouncementPageProps) {
       headline="Get new features first."
       sentence="Switch to Beta in Settings › General for a new build every few hours. Same projects, same chats."
       action={{ tipId: "beta-track", label: "Switch to Beta" }}
-      picture={{ src: picture, alt: "The version number, and the Update track set to Beta" }}
+      picture={{ src: picture, width: 1464, height: 656, alt: "The version number, and the Update track set to Beta" }}
     />
   );
 }

@@ -9,7 +9,7 @@ export default function SubagentsAnnouncement({ close }: AnnouncementPageProps) 
     <WhatsNewFeature
       close={close}
       place={{ icon: <UsersThree size={17} weight="fill" />, name: "Subagents" }}
-      headline="Any model can be your subagent."
+      headline="Orchestrate across all your providers."
       sentence="Type @ in a chat and pick models from any provider. Each one works in this lane and reports back."
       action={{ tipId: "at-menu", label: "Try @" }}
       picture={{ src: picture, alt: "One message that starts three subagents on three models, and their finished work" }}

@@ -127,6 +127,9 @@ html[data-motion="reduced"] .ade-whats-new-glow > span::before { animation: none
 .ade-whats-new-loading {
   height: clamp(400px, calc(86vh - 130px), 570px);
 }
+@media (max-width: 900px) {
+  .ade-whats-new-loading { height: clamp(400px, calc(90vh - 110px), 760px); }
+}
 
 .ade-whats-new-foot {
   display: flex;

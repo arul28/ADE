@@ -9,9 +9,9 @@ export default function BackupModelsAnnouncement({ close }: AnnouncementPageProp
       close={close}
       place={{ icon: <LinkSimple size={17} weight="fill" />, name: "Work" }}
       headline="A limit no longer stops a chat."
-      sentence={"Give a chat backup models. When one runs out, the chat moves to the next and keeps going."}
+      sentence="Line up backup models. When one runs out, the chat moves to the next, then goes back when the first one resets."
       action={{ tipId: "backup-models", label: "Show me where" }}
-      picture={{ src: picture, alt: "A chat on Claude Sonnet with GPT and Claude Haiku as its backups" }}
+      picture={{ src: picture, alt: "A fallback chain: Claude Sonnet first, then GPT and Claude Haiku as backups" }}
     />
   );
 }

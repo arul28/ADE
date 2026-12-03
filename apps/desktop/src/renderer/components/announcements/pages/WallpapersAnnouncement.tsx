@@ -12,7 +12,7 @@ export default function WallpapersAnnouncement({ close }: AnnouncementPageProps)
       headline="Wallpapers made for your screen."
       sentence="Pick one, or shuffle a new one each launch, in Settings › Appearance."
       action={{ tipId: "themes", label: "Pick a background" }}
-      picture={{ src: picture, alt: "Four wallpapers: a lake at night, pink blossom, the Alps and a valley in the clouds" }}
+      picture={{ src: picture, alt: "A new chat over a wallpaper of green hills below snowy mountains" }}
     />
   );
 }

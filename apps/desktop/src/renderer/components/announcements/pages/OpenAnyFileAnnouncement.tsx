@@ -13,7 +13,7 @@ export default function OpenAnyFileAnnouncement({ close }: AnnouncementPageProps
       headline={`Docs, sheets and decks open in ${BRAND.NAME}.`}
       sentence="Word, Excel, PowerPoint and diagrams open in Files the way they look."
       action={{ tipId: "files", label: "Open Files" }}
-      picture={{ src: picture, alt: "A Word launch plan open in front of a spreadsheet" }}
+      picture={{ src: picture, width: 1060, height: 922, alt: "A Word launch plan open in Files" }}
     />
   );
 }

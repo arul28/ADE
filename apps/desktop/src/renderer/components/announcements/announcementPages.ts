@@ -63,8 +63,29 @@ function lazyPage(importPage: () => Promise<PageModule>): Pick<AnnouncementPageD
  * Retired ids, never to be reused: a stored "seen" mark for one stays in the
  * account's seen map and matches no page, so it does nothing.
  * - `daex-rename` (the rename page, removed 2026-12-02).
+ * - `cto-v2`, `chats-every-machine`, `phone-pull-requests` (replaced 2026-12-03).
  */
 export const ANNOUNCEMENT_PAGES: readonly AnnouncementPageDef[] = [
+  {
+    id: "cloud-mac",
+    added: "2026-12-03",
+    title: "Your own cloud Mac",
+    available: () => cloudMacOfferOf(cloudAccountNow()) !== null,
+    ...lazyPage(() => import("./pages/CloudMacAnnouncement")),
+  },
+  {
+    id: "scouts",
+    added: "2026-12-03",
+    title: BRAND.BOTS_NAME,
+    ...lazyPage(() => import("./pages/ScoutsAnnouncement")),
+  },
+  {
+    id: "cloud-iphone",
+    added: "2026-12-03",
+    title: "An iPhone in the cloud",
+    available: () => cloudAccountNow()?.phone?.access === "on",
+    ...lazyPage(() => import("./pages/CloudIphoneAnnouncement")),
+  },
   {
     id: "free-models",
     added: "2026-12-03",
@@ -73,11 +94,10 @@ export const ANNOUNCEMENT_PAGES: readonly AnnouncementPageDef[] = [
     ...lazyPage(() => import("./pages/FreeModelsAnnouncement")),
   },
   {
-    id: "cloud-mac",
+    id: "ade-cloud",
     added: "2026-12-03",
-    title: "A Mac in the cloud",
-    available: () => cloudMacOfferOf(cloudAccountNow()) !== null,
-    ...lazyPage(() => import("./pages/CloudMacAnnouncement")),
+    title: "Free Linux in the cloud",
+    ...lazyPage(() => import("./pages/AdeCloudAnnouncement")),
   },
   {
     id: "backup-models",
@@ -86,40 +106,58 @@ export const ANNOUNCEMENT_PAGES: readonly AnnouncementPageDef[] = [
     ...lazyPage(() => import("./pages/BackupModelsAnnouncement")),
   },
   {
-    id: "ade-cloud",
-    added: "2026-11-18",
-    title: BRAND.CLOUD_NAME,
-    ...lazyPage(() => import("./pages/AdeCloudAnnouncement")),
-  },
-  {
-    id: "passwords",
-    added: "2026-11-18",
-    title: "Passwords & Secrets",
-    ...lazyPage(() => import("./pages/PasswordsAnnouncement")),
-  },
-  {
-    id: "cto-v2",
-    added: "2026-11-18",
-    title: "A CTO that remembers",
-    ...lazyPage(() => import("./pages/CtoAnnouncement")),
+    id: "across-computers",
+    added: "2026-12-03",
+    title: "One chat, every computer",
+    ...lazyPage(() => import("./pages/AcrossComputersAnnouncement")),
   },
   {
     id: "subagents-any-model",
-    added: "2026-11-04",
-    title: "Subagents on any model",
+    added: "2026-12-03",
+    title: "Subagents on every provider",
     ...lazyPage(() => import("./pages/SubagentsAnnouncement")),
   },
   {
     id: "integrations-page",
-    added: "2026-11-04",
-    title: "Every integration on one page",
+    added: "2026-12-03",
+    title: "200+ apps for your agents",
     ...lazyPage(() => import("./pages/IntegrationsAnnouncement")),
   },
   {
     id: "custom-harnesses",
-    added: "2026-11-04",
-    title: "Any harness on your plan",
+    added: "2026-12-03",
+    title: "Custom harnesses",
     ...lazyPage(() => import("./pages/CustomHarnessAnnouncement")),
+  },
+  {
+    id: "manage-provider-accounts",
+    added: "2026-12-03",
+    title: "All your AI accounts",
+    ...lazyPage(() => import("./pages/ProviderAccountsAnnouncement")),
+  },
+  {
+    id: "passwords",
+    added: "2026-12-03",
+    title: "Passwords & Secrets",
+    ...lazyPage(() => import("./pages/PasswordsAnnouncement")),
+  },
+  {
+    id: "daex-mcp",
+    added: "2026-12-03",
+    title: `${BRAND.NAME} MCP`,
+    ...lazyPage(() => import("./pages/DaexMcpAnnouncement")),
+  },
+  {
+    id: "phone-app",
+    added: "2026-12-03",
+    title: "The iPhone app",
+    ...lazyPage(() => import("./pages/PhoneAppAnnouncement")),
+  },
+  {
+    id: "windows-desktop",
+    added: "2026-12-03",
+    title: "Agents use their own screen",
+    ...lazyPage(() => import("./pages/WindowsDesktopAnnouncement")),
   },
   {
     id: "media-comments",
@@ -132,12 +170,6 @@ export const ANNOUNCEMENT_PAGES: readonly AnnouncementPageDef[] = [
     added: "2026-11-04",
     title: BRAND.BETA_NAME,
     ...lazyPage(() => import("./pages/BetaAnnouncement")),
-  },
-  {
-    id: "manage-provider-accounts",
-    added: "2026-10-28",
-    title: "Accounts on every computer",
-    ...lazyPage(() => import("./pages/ProviderAccountsAnnouncement")),
   },
   {
     id: "side-chats",
@@ -165,18 +197,6 @@ export const ANNOUNCEMENT_PAGES: readonly AnnouncementPageDef[] = [
     ...lazyPage(() => import("./pages/OpenAnyFileAnnouncement")),
   },
   {
-    id: "chats-every-machine",
-    added: "2026-10-27",
-    title: "Every machine's chats",
-    ...lazyPage(() => import("./pages/ChatsEveryMachineAnnouncement")),
-  },
-  {
-    id: "phone-pull-requests",
-    added: "2026-10-27",
-    title: "Pull requests on your phone",
-    ...lazyPage(() => import("./pages/PhonePullRequestsAnnouncement")),
-  },
-  {
     id: "wallpapers",
     added: "2026-10-27",
     title: "Wallpapers for your screen",
@@ -193,11 +213,5 @@ export const ANNOUNCEMENT_PAGES: readonly AnnouncementPageDef[] = [
     added: "2026-10-21",
     title: "The simulator on your iPhone",
     ...lazyPage(() => import("./pages/PhoneSimulatorAnnouncement")),
-  },
-  {
-    id: "windows-desktop",
-    added: "2026-10-21",
-    title: "Windows and Linux for agents",
-    ...lazyPage(() => import("./pages/WindowsDesktopAnnouncement")),
   },
 ];

@@ -15,7 +15,6 @@ import {
   Cloud,
   CloudArrowUp,
   CornersOut,
-  Crown,
   DesktopTower,
   DeviceMobile,
   DeviceMobileCamera,
@@ -81,7 +80,7 @@ import { isSettingAvailable, settingsEntryById, settingsRouteFor } from "../comp
 import { musicActions } from "../components/music/musicStore";
 import { musicTabAvailable } from "../components/music/musicTab";
 import { onDraftPage } from "../components/onboarding/tour/onboardingTourSteps";
-import type { GoToDestination } from "../components/onboarding/spotlight/useGoTo";
+import { isMachineRoute, type GoToDestination } from "../components/onboarding/spotlight/useGoTo";
 import {
   anchorSelector,
   settingsCardSelector,
@@ -94,7 +93,7 @@ import awakeShot from "../components/onboarding/tips/assets/awake.webp";
 import betaShot from "../components/onboarding/tips/assets/beta-track.webp";
 import cloudMacShot from "../components/onboarding/tips/assets/cloud-mac.webp";
 import commentsShot from "../components/onboarding/tips/assets/comments.webp";
-import ctoShot from "../components/onboarding/tips/assets/cto.webp";
+import scoutsShot from "../components/onboarding/tips/assets/scouts.webp";
 import filesShot from "../components/onboarding/tips/assets/files.webp";
 import freeModelsShot from "../components/onboarding/tips/assets/free-models.webp";
 import gridShot from "../components/onboarding/tips/assets/grid.webp";
@@ -457,14 +456,10 @@ const TIP_LIST = [
 
   // Project brain
   {
-    id: "cto", group: "brain", icon: Crown, title: "CTO",
-    size: "screen", shot: { src: ctoShot, alt: "The CTO" },
-    sentence: `One CTO for each project. It remembers what you tell it, runs work on a schedule, and lives on any of your computers, or on ${BRAND.CLOUD_NAME} with a paid plan.`,
-    action: page(
-      "/cto",
-      spot("composer", "Tell your CTO something to remember, or give it something to do every morning."),
-      spot("cto-home", "Pick where your CTO lives first, then tell it something to remember."),
-    ),
+    id: "cto", group: "brain", icon: Robot, title: BRAND.BOTS_NAME,
+    size: "screen", shot: { src: scoutsShot, alt: "A research scout answering in its chat" },
+    sentence: `Helpers that remember what you tell them, work on a schedule and live on the computer you pick. Every project gets its own CTO.`,
+    action: page("/bots", spot("new-scout", `Make a ${BRAND.BOT_NOUN} here, or open your project's CTO below.`)),
   },
   {
     id: "automations", group: "brain", icon: Lightning, title: "Automations",
@@ -987,7 +982,7 @@ export function runTipAction(action: AdeTipAction, goTo: (destination: GoToDesti
     }));
     return;
   }
-  if (place.to !== "home" && !hasProject) {
+  if (place.to !== "home" && !hasProject && !isMachineRoute(place.to)) {
     goTo("home");
     showSpotlight({ spots: OPEN_PROJECT_SPOTS });
     return;

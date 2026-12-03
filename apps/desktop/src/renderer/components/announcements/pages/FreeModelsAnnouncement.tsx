@@ -10,9 +10,9 @@ export default function FreeModelsAnnouncement({ close }: AnnouncementPageProps)
       close={close}
       place={{ icon: <Sparkle size={17} weight="fill" color="#10b981" />, name: `${BRAND.NAME} Free Models` }}
       headline="Chat for free."
-      sentence={"Pick DeepSeek or GLM and start, with no AI account or key. Ads pay for it."}
+      sentence="Pick DeepSeek or GLM and start, with no AI account or key. Ads pay for it."
       action={{ tipId: "free-models", label: "Try it in a new chat" }}
-      picture={{ src: picture, alt: "A message ready to send, with DeepSeek V4.1 Flash picked from the free models" }}
+      picture={{ src: picture, alt: "The model picker of a new chat, open on the free models" }}
     />
   );
 }

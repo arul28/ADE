@@ -38,8 +38,10 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
+  gap: 5px;
+  min-width: 32px;
   height: 32px;
+  padding: 0 6px;
   border-radius: 9px;
   color: var(--color-fg);
   background: color-mix(in srgb, var(--color-fg) 8%, transparent);
@@ -105,16 +107,31 @@ video.ade-wnf-plate {
   height: auto;
 }
 
-/* A narrow window: the words above, the picture below. */
+/*
+ * A narrow window: the words above with the button beside the headline, and the
+ * picture below as large as it fits. A taller page than the wide one makes the
+ * room (announcements.css matches it while a page loads).
+ */
 @media (max-width: 900px) {
   .ade-wnf {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
-    row-gap: 24px;
+    row-gap: 18px;
     align-items: start;
-    padding: 64px 32px 16px;
+    height: clamp(400px, calc(90vh - 110px), 760px);
+    padding: 56px 28px 12px;
   }
-  .ade-wnf-headline { font-size: 28px; }
+  .ade-wnf-text {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 20px;
+    align-items: center;
+  }
+  .ade-wnf-place,
+  .ade-wnf-sentence { grid-column: 1 / -1; }
+  .ade-wnf-headline { margin-top: 12px; font-size: 26px; }
+  .ade-wnf-sentence { margin-top: 8px; line-height: 1.45; grid-row: 3; }
+  .ade-wnf-action.kit-btn { margin-top: 12px; grid-row: 2; grid-column: 2; }
 }
 
 @keyframes ade-wnf-in {

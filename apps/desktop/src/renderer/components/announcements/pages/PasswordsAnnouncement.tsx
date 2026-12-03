@@ -3,7 +3,6 @@ import type { AnnouncementPageProps } from "../announcementPages";
 import { WhatsNewFeature } from "./WhatsNewFeature";
 import picture from "./assets/passwords.webp";
 
-/** Passwords & Secrets: logins, codes, passkeys and keys that agents use but never see. */
 export default function PasswordsAnnouncement({ close }: AnnouncementPageProps) {
   return (
     <WhatsNewFeature
@@ -12,7 +11,7 @@ export default function PasswordsAnnouncement({ close }: AnnouncementPageProps) 
       headline="Logins your agents can use."
       sentence="Save logins, 2FA codes, passkeys and API keys, encrypted on your account. Agents use them without ever seeing them."
       action={{ tipId: "secrets", label: "Open Passwords & Secrets" }}
-      picture={{ src: picture, alt: "A saved GitHub login with its password hidden and a live 2FA code" }}
+      picture={{ src: picture, width: 1600, height: 974, alt: "A saved GitHub login with its password hidden and a live 2FA code" }}
     />
   );
 }
