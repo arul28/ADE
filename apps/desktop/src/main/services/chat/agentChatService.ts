@@ -5343,8 +5343,8 @@ function validateSessionReadyForTurn(managed: ManagedChatSession): { ready: true
   return { ready: true };
 }
 
-/** A model step this soon after a card opened can still be the step that raised it. */
-const PAST_OPEN_CARD_MS = 5_000;
+/** A model step this soon after a provider's card opened can still be the step that raised it. */
+const CARD_STEP_MS = 5_000;
 
 /**
  * Whether anything is waiting on an answer. The cheap size check.
@@ -7048,8 +7048,8 @@ type ManagedChatSession = {
   /** See `PersistedChatState.historyGeneration`. Absent means 1. */
   historyGeneration?: number;
   lastActivityTimestamp: number;
-  /** When the newest card opened, and the model's newest step (`worksPastOpenCard`). */
-  lastCardOpenedAt?: number;
+  /** Until when a step can be the one that raised the newest card, and the model's newest step (`worksPastOpenCard`). */
+  cardStepEndsAt?: number;
   lastModelStepAt?: number;
   /**
    * Work the current turn still has open (a running command, tool call,
@@ -30205,8 +30205,12 @@ export function createAgentChatService(args: {
       }
     }
     managed.lastActivityTimestamp = Date.now();
-    if (event.type === "approval_request") managed.lastCardOpenedAt = managed.lastActivityTimestamp;
-    else if (
+    if (event.type === "approval_request") {
+      // A `daex` command raises a native card while it runs, so its own step is
+      // already out: any step after it is new work.
+      const request = (event.detail as { request?: PendingInputRequest } | null | undefined)?.request;
+      managed.cardStepEndsAt = managed.lastActivityTimestamp + (readNativeInputCard(request) ? 0 : CARD_STEP_MS);
+    } else if (
       event.type === "text" || event.type === "reasoning" || event.type === "tool_call"
       // A command's start, not the output of one already running.
       || (event.type === "command" && event.status === "running" && !event.output)
@@ -83887,7 +83891,7 @@ export function createAgentChatService(args: {
    */
   const worksPastOpenCard = (managed: ManagedChatSession): boolean =>
     managed.session.status === "active"
-    && (managed.lastModelStepAt ?? 0) - (managed.lastCardOpenedAt ?? 0) > PAST_OPEN_CARD_MS;
+    && (managed.lastModelStepAt ?? 0) > (managed.cardStepEndsAt ?? 0);
 
   /**
    * Every chat with work in hand, for the cloud busy list (`decideCloudBusy`):

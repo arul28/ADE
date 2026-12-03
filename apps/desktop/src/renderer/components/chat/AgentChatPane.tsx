@@ -17960,10 +17960,10 @@ export function AgentChatPane({
     setInlineApprovalError((current) => (
       current?.sessionId === selectedSessionId && current.itemId === itemId ? null : current
     ));
-    // A card with nothing typed in it closes at once, and the chat shows the
-    // agent at work. One that holds an answer stays until the answer is in, so
-    // a failure loses nothing; so does an accepted card that does its own work
-    // (a sign-in, a removal).
+    // A closed card (what was typed in it is dropped) and a plain yes go at
+    // once, and the chat shows the agent at work. A card that sends an answer
+    // stays until the answer is in, so a failure loses nothing; so does an
+    // accepted card that does its own work (a sign-in, a removal).
     const closesAtOnce = !planAction && !answers && !responseText?.trim()
       && (decision === "decline" || decision === "cancel" || !options?.inlineError);
     let reportClosed: (went: boolean) => void = () => {};
