@@ -178,7 +178,6 @@ func workUserMessageLinks(_ text: String, lookup: WorkThreadEntityLookup, attach
   let attributed = workChipAttributedMessage(
     text,
     chipForeground: ADEColor.textPrimary,
-    chipBackground: .clear,
     lookup: lookup,
     attachments: attachments
   )
@@ -193,7 +192,7 @@ extension WorkMarkdownBlockKind {
     case .paragraph(let text), .heading(_, let text): return [text]
     case .list(let items): return items.map(\.text)
     case .blockquote(let lines): return lines
-    case .table(let headers, let rows): return headers + rows.flatMap { $0 }
+    case .table(let headers, let rows, _): return headers + rows.flatMap { $0 }
     case .code, .rule, .proofCitation, .proofCompare: return []
     }
   }

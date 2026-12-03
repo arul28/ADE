@@ -717,7 +717,7 @@ struct WorkChatMessageBubble: View, Equatable {
         // The CTO answers mid-task input on its own, so its thread shows no
         // delivery receipts; only a send that actually failed is worth a word.
         if isLastPiece, let deliveryBadge,
-           accentHexOverride == nil || deliveryBadge == .sendFailed || deliveryBadge == .steerFailed {
+           accentHexOverride == nil || deliveryBadge == .sendFailed || deliveryBadge == .steerFailed || deliveryBadge == .stoppedUnread {
           WorkDeliveryBadge(state: deliveryBadge)
             .frame(maxWidth: maxBubbleWidth, alignment: .trailing)
         }
@@ -884,35 +884,59 @@ func workChipNavigationURL(_ chip: WorkChip) -> URL? {
   }
 }
 
-/// Glyph + label, the compact form the desktop's `ChipText` draws.
-func workChipInlineLabel(_ chip: WorkChip) -> String {
-  "\(chip.glyph) \(chip.label)"
+/// Glyph + label, the compact form the desktop's `ChipText` draws. A skill
+/// (`/quality`) and a commit hash are their own mark, so they take no glyph.
+func workChipInlineLabel(_ chip: WorkChip, label: String? = nil) -> String {
+  let text = label ?? chip.label
+  switch chip.kind {
+  case .skill, .commit: return text
+  default: return "\(chip.glyph) \(text)"
+  }
 }
 
-/// One chip as a styled, tappable run: glyph + label. A lane or chat this
-/// device knows shows its real name (not "Lane b7ffb312"), a lane takes its own
-/// colour, and a running or waiting chat carries a live dot. The desktop's dot
-/// pulses; a `Text` run cannot animate, so this one is steady.
+/// The colour a chip's text takes in a reply: its kind's hue (the desktop's
+/// `--chip-hue` in `chipStyles.css`), or a lane's own colour, blended toward
+/// the text colour in light and dark alike. Kinds with no hue read as text.
+func workChipInk(_ chip: WorkChip, facts: WorkThreadEntityFacts?) -> Color {
+  let hue: UIColor
+  if let lane = LaneColorPalette.color(forHex: facts?.colorHex) {
+    hue = UIColor(lane)
+  } else {
+    switch chip.kind {
+    case .skill: hue = UIColor(red: 0xA7 / 255, green: 0x8B / 255, blue: 0xFA / 255, alpha: 1)
+    case .pullRequest, .issue, .repository, .actionsRun: hue = UIColor(red: 0x58 / 255, green: 0xA6 / 255, blue: 0xFF / 255, alpha: 1)
+    case .webPage, .browserTab: hue = UIColor(red: 0x38 / 255, green: 0xBD / 255, blue: 0xF8 / 255, alpha: 1)
+    case .linearIssue: hue = UIColor(red: 0x7C / 255, green: 0x85 / 255, blue: 0xF2 / 255, alpha: 1)
+    case .chat, .machine, .mcp: hue = UIColor(red: 0x2D / 255, green: 0xD4 / 255, blue: 0xBF / 255, alpha: 1)
+    default: return ADEColor.textPrimary
+    }
+  }
+  let text = UIColor(ADEColor.textPrimary)
+  // Re-blended per trait, so light mode darkens the hue as dark mode lightens it.
+  return Color(UIColor { traits in
+    workBlendColors(hue.resolvedColor(with: traits), text.resolvedColor(with: traits), 0.42)
+  })
+}
+
+/// One chip as a styled, tappable run: glyph + label, no fill (the desktop's
+/// quiet look). A lane or chat this device knows shows its real name (not
+/// "Lane b7ffb312"), and a running or waiting chat carries a live dot. The
+/// desktop's dot pulses; a `Text` run cannot animate, so this one is steady.
+/// `foreground` nil leaves the run to the surrounding text colour.
 func workChipPill(
   _ chip: WorkChip,
   facts: WorkThreadEntityFacts?,
-  foreground: Color,
-  background: Color,
+  foreground: Color?,
   font: Font? = nil,
   emphasized: Bool = false
 ) -> AttributedString {
   let factLabel = facts?.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
   let label = factLabel.isEmpty ? chip.label : factLabel
-  let laneColor = LaneColorPalette.color(forHex: facts?.colorHex)
-  let fill = laneColor.map { $0.opacity(0.2) } ?? background
-
-  var pill = AttributedString("\(chip.glyph) \(label)")
-  pill.foregroundColor = laneColor.map { workMixColors($0, Color.white, 0.38) } ?? foreground
-  pill.backgroundColor = fill
+  var pill = AttributedString(workChipInlineLabel(chip, label: label))
+  if let foreground { pill.foregroundColor = foreground }
   if let live = facts?.live {
     var dot = AttributedString(" ●")
     dot.foregroundColor = live == .running ? ADEColor.success : ADEColor.warning
-    dot.backgroundColor = fill
     pill.append(dot)
   }
   if let font { pill.font = font }
@@ -951,7 +975,6 @@ func workOpenChipURL(_ url: URL) -> OpenURLAction.Result {
 func workChipAttributedMessage(
   _ text: String,
   chipForeground: Color,
-  chipBackground: Color,
   lookup: WorkThreadEntityLookup = .empty,
   limit: Int = WorkChipDetector.defaultLimit,
   attachments: [AgentChatFileRef]? = nil
@@ -967,8 +990,8 @@ func workChipAttributedMessage(
           chip,
           facts: lookup.facts(for: chip),
           foreground: chipForeground,
-          background: chipBackground,
-          font: WorkChatTypography.chip
+          // Semibold: on the bubble a chip is set apart by weight, not a fill.
+          font: .footnote.weight(.semibold)
         )
       )
     }
@@ -1076,7 +1099,6 @@ struct WorkChipMessageText: View {
   /// against these; with none, every such token stays text.
   var attachments: [AgentChatFileRef] = []
   var foreground: Color = .white
-  var chipBackground: Color = Color.white.opacity(0.22)
   /// Lane names, colours and chat titles for the chips. Republishes only when
   /// one of those changes.
   @ObservedObject private var entities = WorkThreadEntityDirectory.shared
@@ -1100,8 +1122,7 @@ struct WorkChipMessageText: View {
         WorkChipMessageThumbnailText(
           text: text,
           attachments: attachments,
-          foreground: foreground,
-          chipBackground: chipBackground
+          foreground: foreground
         )
         .environment(\.openURL, chipOpenURLAction)
       } else if mayContainChip {
@@ -1109,7 +1130,6 @@ struct WorkChipMessageText: View {
           workChipAttributedMessage(
             text,
             chipForeground: foreground,
-            chipBackground: chipBackground,
             lookup: entities.lookup,
             attachments: attachments.isEmpty ? nil : attachments
           )
@@ -1231,7 +1251,6 @@ private struct WorkChipMessageThumbnailText: View {
   let text: String
   let attachments: [AgentChatFileRef]
   let foreground: Color
-  let chipBackground: Color
   @ObservedObject private var thumbnails = WorkChatAttachmentThumbnailStore.shared
 
   var body: some View {
@@ -1245,13 +1264,11 @@ private struct WorkChipMessageThumbnailText: View {
            let thumbnail = thumbnails.inlineThumbnail(forPath: ref.path) {
           var label = AttributedString(" \(chip.label)")
           label.foregroundColor = foreground
-          label.backgroundColor = chipBackground
           label.font = .body.weight(.semibold)
           composed = Text("\(composed)\(Text(Image(uiImage: thumbnail)).baselineOffset(-2))\(Text(label))")
         } else {
           var pill = AttributedString(workChipInlineLabel(chip))
           pill.foregroundColor = foreground
-          pill.backgroundColor = chipBackground
           pill.font = .body.weight(.semibold)
           if let url = workChipNavigationURL(chip) {
             pill.link = url
@@ -1287,18 +1304,21 @@ struct WorkAssistantMonospacedPreview: View {
 /// colors against the dark trait so the violet base stays consistent.
 func workMixColors(_ base: Color, _ other: Color, _ fraction: Double) -> Color {
   let traits = UITraitCollection(userInterfaceStyle: .dark)
-  let a = UIColor(base).resolvedColor(with: traits)
-  let b = UIColor(other).resolvedColor(with: traits)
+  return Color(workBlendColors(
+    UIColor(base).resolvedColor(with: traits),
+    UIColor(other).resolvedColor(with: traits),
+    fraction
+  ))
+}
+
+/// `workMixColors` on two resolved colours; `fraction` is the weight of `other`.
+func workBlendColors(_ a: UIColor, _ b: UIColor, _ fraction: Double) -> UIColor {
   var (ar, ag, ab, aa): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
   var (br, bg, bb, ba): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
   a.getRed(&ar, green: &ag, blue: &ab, alpha: &aa)
   b.getRed(&br, green: &bg, blue: &bb, alpha: &ba)
   let t = CGFloat(max(0, min(1, fraction)))
-  return Color(
-    red: Double(ar + (br - ar) * t),
-    green: Double(ag + (bg - ag) * t),
-    blue: Double(ab + (bb - ab) * t)
-  )
+  return UIColor(red: ar + (br - ar) * t, green: ag + (bg - ag) * t, blue: ab + (bb - ab) * t, alpha: 1)
 }
 
 /// Ceiling on the text an accessibility label carries for one message.
@@ -2429,7 +2449,7 @@ private struct WorkChatAccentHexOverrideKey: EnvironmentKey {
 
 struct WorkDeliveryBadge: View {
   enum State: Equatable {
-    case sending, steering, steered, sentAfterTurn, notSteered, steerFailed, sendFailed
+    case sending, steering, steered, sentAfterTurn, notSteered, stoppedUnread, steerFailed, sendFailed
 
     var label: String {
       switch self {
@@ -2438,6 +2458,7 @@ struct WorkDeliveryBadge: View {
       case .steered: return "Steered"
       case .sentAfterTurn: return "Sent after turn"
       case .notSteered: return "Not steered — turn ended first"
+      case .stoppedUnread: return "Stopped before the agent read it"
       case .steerFailed: return "Steer failed"
       case .sendFailed: return "Couldn't send"
       }
@@ -2448,7 +2469,7 @@ struct WorkDeliveryBadge: View {
       case .sending: return "arrow.up.circle"
       case .steering, .steered, .notSteered, .steerFailed: return "steeringwheel"
       case .sentAfterTurn: return "clock"
-      case .sendFailed: return "exclamationmark.triangle"
+      case .stoppedUnread, .sendFailed: return "exclamationmark.triangle"
       }
     }
 
@@ -2458,7 +2479,7 @@ struct WorkDeliveryBadge: View {
       case .steering: return ADEColor.accent
       case .steered: return ADEColor.textMuted
       case .sentAfterTurn: return ADEColor.textMuted
-      case .notSteered: return ADEColor.warning
+      case .notSteered, .stoppedUnread: return ADEColor.warning
       case .steerFailed, .sendFailed: return ADEColor.warning
       }
     }
@@ -2621,7 +2642,8 @@ func workDeliveryBadgeState(
   case "queued": return nil
   case "accepted": return .steering
   case "processed": return .steered
-  case "unprocessed": return .notSteered
+  case "unprocessed":
+    return steerId?.isEmpty == false ? .notSteered : .stoppedUnread
   case "delivered":
     return steerId?.isEmpty == false ? .sentAfterTurn : nil
   case "inline":
@@ -2652,7 +2674,10 @@ extension View {
     reaction: WorkAssistantReactionInfo? = nil,
     onReact: (@MainActor (String) -> Void)? = nil
   ) -> some View {
-    adeContextMenu {
+    // A table block's copy items join this menu (`WorkMessageTextMenuItems`),
+    // so the table puts no second menu over the reply's.
+    environment(\.workMarkdownTableCopyInHostMenu, block.map(workMarkdownBlockIsTable) ?? false)
+    .adeContextMenu {
       // The CTO thread: the long press that copies also reacts.
       if let onReact {
         WorkAssistantReactionPicker(current: reaction?.emoji, onPick: onReact)

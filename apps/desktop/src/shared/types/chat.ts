@@ -1270,7 +1270,12 @@ export type AgentChatPlanStep = {
   cancelled?: true;
 };
 
-export type CodexPlanState = "active" | "delta" | "updated" | "complete";
+/**
+ * `interrupted`: the turn stopped (Stop, a failure, the process ending) while
+ * the plan was still streaming. The text is the partial plan; it is no longer
+ * live and was never proposed for approval.
+ */
+export type CodexPlanState = "active" | "delta" | "updated" | "complete" | "interrupted";
 
 export type CodexWebSearchAction = {
   type: string;
@@ -3244,6 +3249,36 @@ export type AgentChatEventHistoryPage = {
    * one (personal and cross-project quick looks).
    */
   historyGeneration?: number;
+  /**
+   * Byte offset just past the page's last row: the next NEWER page's
+   * `afterOffset`. Set only on an answer to `aroundSequence` or `afterOffset`
+   * (see {@link AgentChatEventHistoryPageArgs}). A host that predates them
+   * omits it and answers with the plain older page before `beforeOffset`, so
+   * a client tells the two apart by this field.
+   */
+  endOffset?: number;
+  /** Whole rows exist past `endOffset`. Set with `endOffset`. */
+  hasNewer?: boolean;
+};
+
+/**
+ * One history page request. Exactly one direction applies, in this order:
+ *
+ * - `aroundSequence`: a bounded window around the row with that persisted
+ *   sequence, read without paging from the tail. The answer's
+ *   `startOffset`/`hasMore` page older and `endOffset`/`hasNewer` page newer.
+ * - `afterOffset`: the page of rows starting at that byte offset (newer).
+ * - otherwise the page of rows ending before `beforeOffset` (older).
+ *
+ * Send `beforeOffset` with every request: a host that predates the first two
+ * ignores them and answers the older page before it.
+ */
+export type AgentChatEventHistoryPageArgs = {
+  sessionId: string;
+  beforeOffset: number;
+  maxBytes?: number;
+  aroundSequence?: number;
+  afterOffset?: number;
 };
 
 /**
@@ -6439,6 +6474,20 @@ export function cursorSessionRunsInCloud(session: {
 } | null | undefined): boolean {
   if (session?.provider !== "cursor") return false;
   return (session.cursorRuntime ?? (session.cursorCloudAgentId ? "cloud" : "local")) === "cloud";
+}
+
+/**
+ * Whether a session in continuity recovery gets a fresh provider thread in
+ * the same chat instead of a "(recovered)" copy: the CTO, which is one chat
+ * per project. A CTO on Cursor Cloud keeps its cloud agent and gets no refresh.
+ */
+export function ctoRecoversContinuityInPlace(session: {
+  identityKey?: string | null;
+  provider?: string | null;
+  cursorRuntime?: string | null;
+  cursorCloudAgentId?: string | null;
+} | null | undefined): boolean {
+  return session?.identityKey === "cto" && !cursorSessionRunsInCloud(session);
 }
 
 const QUEUE_ONLY_ACTIVE_TURN_MODES: readonly ActiveTurnSendMode[] = ["queue"];

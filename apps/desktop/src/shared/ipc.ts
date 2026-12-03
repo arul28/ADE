@@ -1219,6 +1219,7 @@ export const IPC = {
   accountPairMachineProgress: "account:pairMachineProgress",
   accountGetLocalMachineIdentity: "ade.account.getLocalMachineIdentity",
   accountRemoveMachine: "ade.account.removeMachine",
+  accountWipeMachine: "ade.account.wipeMachine",
   /** "Forget": hide an account machine from the list on every device; it stays signed in. */
   accountForgetMachine: "ade.account.forgetMachine",
   /** "Show again": list a forgotten machine again. */

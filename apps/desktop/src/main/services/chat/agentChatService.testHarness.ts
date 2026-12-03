@@ -166,6 +166,8 @@ const mockState = vi.hoisted(() => ({
   codexTurnCounter: 0,
   openCodeSessionCounter: 0,
   openCodeForkCalls: [] as Array<{ id: string }>,
+  /** Session ids the fake OpenCode server no longer has, as after its store lost them. */
+  openCodeMissingSessionIds: new Set<string>(),
   openCodeSessions: new Map<string, {
     events: any[];
     waiters: Array<() => void>;
@@ -186,6 +188,16 @@ const mockState = vi.hoisted(() => ({
   openCodeEnvironmentCalls: [] as Array<{ sessionID: string; variables: Record<string, string> }>,
   /** Commands the mocked OpenCode server lists (`command.list`), by bare name. */
   openCodeCommands: [] as string[],
+  /** Skills the mocked OpenCode server lists (`skill.list`). */
+  openCodeSkills: [] as Array<{ id: string; name: string; description?: string; path?: string }>,
+  /** Set: `skill.list` fails with it (an OpenCode server older than `skill.list`). */
+  openCodeSkillListError: null as Error | null,
+  /**
+   * The newest mocked OpenCode server's client and event stream, so a test
+   * can hold or fail one call, or publish an event. Not reset between tests:
+   * the server pool keeps a server across them.
+   */
+  openCodeServer: null as null | { client: any; publish: (event: any) => void },
   /** v2 `session.prompt` calls outside a running turn (no `delivery`), in call order. */
   openCodePromptCalls: [] as Array<{ sessionID: string; text?: string; delivery?: string }>,
   /** v2 `session.command` calls, in call order. */
@@ -559,7 +571,7 @@ vi.mock("@opencode/client", () => ({
         return info;
       };
       const findSession = (sessionID: string): any => {
-        const info = sessions.get(sessionID);
+        const info = mockState.openCodeMissingSessionIds.has(sessionID) ? undefined : sessions.get(sessionID);
         if (!info) throw Object.assign(new Error("Session not found"), { _tag: "SessionNotFoundError" });
         return info;
       };
@@ -588,6 +600,12 @@ vi.mock("@opencode/client", () => ({
         },
         message: { list: vi.fn(async () => ({ data: [] })) },
         command: { list: vi.fn(async () => ({ data: mockState.openCodeCommands.map((name) => ({ name })) })) },
+        skill: {
+          list: vi.fn(async () => {
+            if (mockState.openCodeSkillListError) throw mockState.openCodeSkillListError;
+            return { data: mockState.openCodeSkills.map((skill) => ({ content: "", path: "", ...skill })) };
+          }),
+        },
         mcp: { list: vi.fn(async () => ({ data: [] })) },
         permission: { reply: vi.fn(async () => ({ data: {} })) },
         question: { reply: vi.fn(async () => ({ data: {} })), reject: vi.fn(async () => ({ data: {} })) },
@@ -638,6 +656,7 @@ vi.mock("@opencode/client", () => ({
           },
         },
       };
+      mockState.openCodeServer = { client, publish };
       return client;
     }),
   },
@@ -1263,7 +1282,7 @@ import { mapPermissionToClaude, mapPermissionToCodex } from "./permissionMapping
 import { acquireCursorSdkConnection, releaseCursorSdkConnection } from "./cursorSdkPool";
 import {
   CODEX_REPLAY_MAX_CHARS,
-  CROSS_PROVIDER_REPLAY_HEADER,
+  COMPACT_REPLAY_HEADER,
 } from "./crossProviderReplayFork";
 import { acquireDroidSdkConnection } from "./droidSdkPool";
 import { clearCursorCliModelsCache, probeCursorSdkModelDiscovery } from "./cursorModelsDiscovery";
@@ -2390,10 +2409,13 @@ beforeEach(() => {
   mockState.openCodeSessionCounter = 0;
   mockState.openCodeForkCalls = [];
   mockState.openCodeSessions.clear();
+  mockState.openCodeMissingSessionIds.clear();
   mockState.openCodePromptAsyncBarrier = null;
   mockState.openCodeV2SteerCalls = [];
   mockState.openCodeEnvironmentCalls = [];
   mockState.openCodeCommands = [];
+  mockState.openCodeSkills = [];
+  mockState.openCodeSkillListError = null;
   mockState.openCodePromptCalls = [];
   mockState.openCodeCommandCalls = [];
   mockState.openCodePromptError = null;
@@ -2621,7 +2643,7 @@ export {
   CLAUDE_MUTATING_BUILTIN_TOOLS,
   CLAUDE_READ_ONLY_TOOLS,
   CODEX_REPLAY_MAX_CHARS,
-  CROSS_PROVIDER_REPLAY_HEADER,
+  COMPACT_REPLAY_HEADER,
   CURSOR_SILENCE_WATCHDOG_TRIP_MS,
   EventEmitter,
   HOST_TOOL_APPROVAL_NAMES,

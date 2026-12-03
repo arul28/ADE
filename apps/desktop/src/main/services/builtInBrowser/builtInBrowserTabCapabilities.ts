@@ -548,6 +548,11 @@ export function createBuiltInBrowserTabCapabilities(deps: BuiltInBrowserTabCapab
         userAgent: next.userAgent,
         ...(userAgentMetadata ? { userAgentMetadata } : {}),
       }).catch(() => {});
+    } else {
+      // No user agent of its own (a desktop-size view): the desktop's own UA,
+      // even when a phone view's UA was on the tab a moment ago. An empty
+      // string is Chromium's reset, as above.
+      await sendDebuggerCommand(wc, "Emulation.setUserAgentOverride", { userAgent: "" }).catch(() => {});
     }
   };
 

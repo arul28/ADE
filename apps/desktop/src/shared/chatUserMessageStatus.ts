@@ -52,13 +52,21 @@ export function describeUserMessageStatus(event: UserMessageEvent): UserMessageS
         : { kind: "send_failed", label: "Couldn't send", tone: "error", icon: "warning" };
     }
     case "unprocessed":
-      return {
-        kind: "steer_unprocessed",
-        label: "Not steered — turn ended first",
-        tone: "warning",
-        icon: "steer",
-        title: "The turn finished before the agent read this message.",
-      };
+      return isSteer
+        ? {
+          kind: "steer_unprocessed",
+          label: "Not steered — turn ended first",
+          tone: "warning",
+          icon: "steer",
+          title: "The turn finished before the agent read this message.",
+        }
+        : {
+          kind: "steer_unprocessed",
+          label: "Stopped before the agent read it",
+          tone: "warning",
+          icon: "warning",
+          title: "Stopped before the agent read this message.",
+        };
     case "inline":
       return {
         kind: "steered",

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BuiltInBrowserEmulationState } from "../../../shared/types/builtInBrowser";
+import { normalizeBuiltInBrowserRemoteViewport } from "../../../shared/builtInBrowserEmulation";
 import { createRemoteViewport } from "./builtInBrowserRemoteViewport";
 import type { BrowserTabState } from "./builtInBrowserService";
 
@@ -11,6 +12,7 @@ import type { BrowserTabState } from "./builtInBrowserService";
 */
 
 const PHONE = { width: 390, height: 700, deviceScaleFactor: 3 };
+const DESKTOP = { width: 1_200, height: 760, deviceScaleFactor: 2, mobile: false };
 const PRESET = { presetId: "iphone-17", label: "iPhone 17", width: 402, height: 874 } as BuiltInBrowserEmulationState;
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -19,7 +21,7 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
   return { promise, resolve };
 }
 
-function setup() {
+function setup(options: { onScreen?: () => boolean } = {}) {
   let destroyed = false;
   const tab = {
     id: "tab-1",
@@ -38,6 +40,7 @@ function setup() {
     logger: () => null,
     tabById: (tabId) => (tabId === tab.id && !destroyed ? tab : null),
     isWatched: () => watched,
+    ...(options.onScreen ? { isTabOnScreen: options.onScreen } : {}),
     acquireDebuggerHold: async (target, owner) => { target.debuggerHolds.add(owner); },
     releaseDebuggerHold: (target, owner) => { target.debuggerHolds.delete(owner); },
     sendEmulationCommands: (_target, next) => {
@@ -119,3 +122,67 @@ describe("remote viewport (phone size)", () => {
     expect(viewport.sync(tab, PHONE)).toMatchObject({ viewportApplied: false });
   });
 });
+
+describe("remote viewport (desktop or web viewer)", () => {
+  it.each([
+    {
+      name: "a desktop viewer keeps desktop bounds and its flag",
+      input: { width: 3_000, height: 1_800, deviceScaleFactor: 2, mobile: false },
+      expected: { width: 3_000, height: 1_800, deviceScaleFactor: 2, mobile: false },
+    },
+    {
+      name: "a desktop viewer is clamped to a 4K screen and scale 1–3",
+      input: { width: 9_000, height: 9_000, deviceScaleFactor: 8, mobile: false },
+      expected: { width: 3_840, height: 2_160, deviceScaleFactor: 3, mobile: false },
+    },
+    {
+      name: "a desktop viewer with no scale is scale 1",
+      input: { width: 800, height: 600, mobile: false },
+      expected: { width: 800, height: 600, deviceScaleFactor: 1, mobile: false },
+    },
+    {
+      name: "an older phone (no flag) stays a phone, clamped to tablet bounds",
+      input: { width: 3_000, height: 1_800, deviceScaleFactor: 2 },
+      expected: { width: 1_366, height: 1_800, deviceScaleFactor: 2 },
+    },
+    { name: "too small to lay out is none", input: { width: 200, height: 600, mobile: false }, expected: null },
+  ])("normalizes: $name", ({ input, expected }) => {
+    expect(normalizeBuiltInBrowserRemoteViewport(input)).toEqual(expected);
+  });
+
+  it("lays the page out at the viewer's size as a desktop page: no touch, the desktop's own user agent", async () => {
+    const { tab, viewport, sends, settle } = setup();
+    expect(viewport.sync(tab, DESKTOP)).toMatchObject({ viewportNote: null });
+    await new Promise((done) => setImmediate(done));
+    expect(sends[0]?.next).toMatchObject({ width: 1_200, height: 760, mobile: false, hasTouch: false, userAgent: null });
+    await settle();
+    expect(tab.emulation).toMatchObject({ label: "Remote view · 1200×760", mobile: false });
+    expect(viewport.sync(tab, DESKTOP)).toEqual({ viewportApplied: true, viewportNote: null });
+  });
+
+  it("switches between a phone viewer and a desktop viewer of the same size", async () => {
+    const { tab, viewport, sends, settle } = setup();
+    const size = { width: 800, height: 900, deviceScaleFactor: 2 };
+    viewport.sync(tab, size);
+    await settle();
+    expect(tab.emulation).toMatchObject({ mobile: true, hasTouch: true });
+    viewport.sync(tab, { ...size, mobile: false });
+    await new Promise((done) => setImmediate(done));
+    expect(sends.at(-1)?.next).toMatchObject({ mobile: false, hasTouch: false, userAgent: null });
+    await settle();
+    expect(tab.emulation).toMatchObject({ mobile: false, hasTouch: false, userAgent: null });
+  });
+
+  it("yields to the person at the desktop the moment the tab is on screen there", async () => {
+    let onScreen = false;
+    const { tab, viewport, settle } = setup({ onScreen: () => onScreen });
+    viewport.sync(tab, DESKTOP);
+    await settle();
+    expect(tab.emulation?.width).toBe(1_200);
+    onScreen = true;
+    expect(viewport.sync(tab, DESKTOP)).toMatchObject({ viewportApplied: false, viewportNote: expect.stringContaining("desktop") });
+    await settle();
+    expect(tab.emulation).toBeNull();
+  });
+});
+

@@ -839,15 +839,11 @@ struct WorkSessionListRow: View {
   var autoHandoffRuleCount: Int? = nil
   var onHandoff: (TerminalSessionSummary, WorkSessionHandoffIntent) -> Void = { _, _ in }
 
-  /// Observed so the muted glyph and menu label re-render the moment a mute
-  /// flips anywhere (this menu, the open chat's header menu, settings).
-  @ObservedObject private var pushNotificationService = PushNotificationService.shared
-
-  /// Mute only applies to chat sessions.
-  fileprivate var isMuted: Bool {
-    isChatSession(session)
-      && pushNotificationService.isSessionMuted(session.id)
-  }
+  /// Whether this chat's alerts are muted, handed down by the list. The list
+  /// observes `PushNotificationService` once and passes the answer, so the
+  /// service's other published state (permission, relay status, diagnostics)
+  /// never invalidates every row. Only chats can be muted.
+  var isMuted: Bool = false
 
   fileprivate var canonicalPhase: CanonicalSessionPhase {
     workCanonicalSessionState(session: session, summary: chatSummary).phase
@@ -1456,10 +1452,10 @@ struct WorkSessionListRow: View {
 /// the Duo's rail, the iPad toolbar). Only the list offers Select, the way
 /// into multi-select.
 struct WorkSessionActionsMenuContent: View {
+  /// Carries `isMuted` from whoever observes the mute state (the Work list,
+  /// or the open chat), so this menu observes nothing itself.
   let row: WorkSessionListRow
   var includesSelect: Bool
-  /// Observed here too: the Mute item's label follows a mute flipped anywhere.
-  @ObservedObject private var pushNotificationService = PushNotificationService.shared
 
   var body: some View {
     let status = normalizedWorkChatSessionStatus(session: row.session, summary: row.chatSummary)
@@ -1839,6 +1835,83 @@ struct WorkProviderBareLogo: View {
         .foregroundStyle(ADEColor.isDeepChatAccent(tint) ? ADEColor.textPrimary : tint)
         .frame(width: size, height: size)
     }
+  }
+}
+
+/// Most provider marks a row's handoff stack draws (desktop
+/// `MAX_VISIBLE_MODEL_HANDOFF_LOGOS`).
+let workMaxVisibleModelHandoffLogos = 4
+
+/// The providers a chat ran on, in handoff order and ending with the one it
+/// runs on now, the last `maxCount` of them. Consecutive repeats collapse to
+/// one. Empty for a chat that never handed off; the row then draws its one
+/// mark. Mirrors desktop `modelHandoffProviderSequence` (`SessionCard.tsx`),
+/// comparing providers by family so `claude` and `claude-chat` are one.
+func workModelHandoffProviderSequence(
+  history: [AgentChatModelHandoffEntry]?,
+  currentProvider: String?,
+  maxCount: Int = workMaxVisibleModelHandoffLogos
+) -> [String] {
+  guard let history, let first = history.first else { return [] }
+  func family(_ provider: String) -> String? {
+    let trimmed = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? nil : providerFamilyKey(trimmed)
+  }
+  var providers: [String] = []
+  func append(_ provider: String) {
+    guard let key = family(provider), key != providers.last else { return }
+    providers.append(key)
+  }
+  append(first.fromProvider)
+  for handoff in history {
+    append(handoff.toProvider)
+  }
+  if let currentProvider {
+    append(currentProvider)
+  }
+  return Array(providers.suffix(max(1, maxCount)))
+}
+
+/// A handed-off chat's providers as one overlapped mark: the current provider
+/// in full on the right, each earlier one a dimmed sliver to its left (T3
+/// Code #44794, desktop `SessionProviderLogoStack`). The marks are line art, so
+/// plain overlap turns them to mush and SwiftUI has no cheap cutout: each
+/// earlier mark is clipped to its first few points instead. Flat, no
+/// materials, cheap in a scrolling list.
+struct WorkProviderLogoStack: View {
+  /// Oldest first, current last; two or more.
+  let providers: [String]
+  /// The current provider's tint (its row tint).
+  let tint: Color
+  let size: CGFloat
+
+  /// Each earlier mark shows this much, with a 1pt gap before the next.
+  private var sliver: CGFloat { max(5, (size * 0.3).rounded()) }
+
+  var body: some View {
+    HStack(spacing: 1) {
+      ForEach(Array(providers.dropLast().enumerated()), id: \.offset) { _, provider in
+        WorkProviderBareLogo(
+          provider: provider,
+          fallbackSymbol: providerIcon(provider),
+          tint: providerTint(provider),
+          size: size
+        )
+        .frame(width: sliver, height: size, alignment: .leading)
+        .clipped()
+        .opacity(0.55)
+      }
+      if let current = providers.last {
+        WorkProviderBareLogo(
+          provider: current,
+          fallbackSymbol: providerIcon(current),
+          tint: tint,
+          size: size
+        )
+      }
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("Model handoff history: \(providers.map(providerLabel).joined(separator: ", "))")
   }
 }
 

@@ -302,7 +302,7 @@ import {
   USER_SCROLL_UP_REPIN_HOLD_MS,
 } from "./chatListScrollAnchoring";
 import { BackgroundJobRunRow } from "./BackgroundJobRunRow";
-import { ThinkingIndicator } from "../ui/ThinkingIndicator";
+import { ThinkingIndicator, type DaexActivityKind } from "../ui/ThinkingIndicator";
 import { ScheduledWorkChips, ScheduledWorkLine, WakeChainChip, WakeChainRow } from "./ScheduledWorkLine";
 import { SCHEDULED_WORK_PENDING_STATUSES } from "../../../shared/chatScheduledWork";
 import { applyWakeChains, foldIdsByHiddenRowKey, foldScheduledWorkRows, insertNewSinceDivider, moveScheduledWorkToTurnEnds } from "./chatScheduledWorkRows";
@@ -2287,39 +2287,109 @@ export function formatElapsedSeconds(totalSeconds: number): string {
   return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
 }
 
+const SUBAGENT_TOOL_RE = /(?:^|[._:/-])(agent|task|subagent|spawn_?agent|spawn_?chat|spawn_?worker|invoke_?subagent|delegate)(?:$|[._:/-])/;
+const SEARCH_TOOL_RE = /(grep|glob|ripgrep|find_by_name|find_files|search|list_dir|list_files)/;
+const WEB_TOOL_RE = /(web_?search|web_?fetch|search_web|fetch_url|read_url|browser)/;
+const EXEC_TOOL_RE = /(?:^|[._:/-])(bash|shell|exec|exec_command|run_command|terminal)(?:$|[._:/-])/;
+const WRITE_TOOL_RE = /(?:^|[._:/-])(edit|edit_file|write|write_file|write_to_file|replace_file_content|multi_replace_file_content|search_replace|apply_?patch|apply_diff|notebook_edit)(?:$|[._:/-])/;
+const READ_TOOL_RE = /(?:^|[._:/-])(read|read_file|view_file|cat|open_file)(?:$|[._:/-])/;
+
+function activityKindFromRunningTool(entries: readonly ChatWorkLogEntry[]): DaexActivityKind | null {
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index]!;
+    if (entry.status !== "running") continue;
+    if (entry.entryKind === "command") return "command";
+    if (entry.entryKind === "web_search") return "web_searching";
+    if (entry.entryKind === "file_change") return "editing";
+    if (entry.entryKind !== "tool" || !entry.toolName) continue;
+    const raw = entry.toolName.trim();
+    const lower = raw.toLowerCase();
+    const meta = getToolMeta(raw);
+    if (
+      SUBAGENT_TOOL_RE.test(lower)
+      || meta.label === "Spawn Agent"
+      || meta.label === "Spawn"
+      || meta.label === "Delegate"
+      || meta.label === "Delegate Batch"
+    ) {
+      return "subagent";
+    }
+    if (meta.category === "web" || WEB_TOOL_RE.test(lower)) return "web_searching";
+    if (meta.category === "write" || meta.label === "Patch" || WRITE_TOOL_RE.test(lower)) return "editing";
+    if (SEARCH_TOOL_RE.test(lower)) return "searching";
+    if (meta.category === "exec" || meta.label === "Shell" || EXEC_TOOL_RE.test(lower)) return "command";
+    if (meta.category === "read" || READ_TOOL_RE.test(lower)) return "reading";
+  }
+  return null;
+}
+
 /**
- * A new working label shows once it has held this long. A model that thinks
- * for a moment before each tool call flipped the line between "Thinking" and
- * the tool's label on every step; a state shorter than this keeps the label
- * already shown.
+ * Semantic DAEX æ-morph state for the live working indicator. Works across all
+ * providers by combining typed `activity` events with the newest running tool
+ * entry when a provider only emits generic `tool_calling` or `working`.
+ */
+export function resolveWorkingIndicatorKind(
+  activity: string | null,
+  activeToolEntries: readonly ChatWorkLogEntry[] = [],
+  options?: { waking?: boolean; retrying?: boolean },
+): DaexActivityKind {
+  if (options?.retrying) return "retrying";
+  if (options?.waking) return "working";
+  switch (activity) {
+    case "thinking":
+      return "thinking";
+    case "searching":
+      return "searching";
+    case "web_searching":
+      return "web_searching";
+    case "editing_file":
+      return "editing";
+    case "running_command":
+      return "command";
+    case "reading":
+      return "reading";
+    case "spawning_agent":
+      return "subagent";
+    default:
+      return activityKindFromRunningTool(activeToolEntries) ?? "working";
+  }
+}
+
+/**
+ * A new working label/glyph shows once it has held this long. A model that
+ * thinks for a moment before each tool call flipped the line between "Thinking"
+ * and the tool's label on every step; a state shorter than this keeps the
+ * status already shown so neither label nor glyph flickers.
  */
 const WORKING_LABEL_STEADY_MS = 300;
-/** The longest the shown label stays behind a label that keeps changing faster than that. */
+/** The longest the shown status stays behind one that keeps changing faster than that. */
 const WORKING_LABEL_MAX_HOLD_MS = 1_000;
 
-function useSteadyWorkingLabel(label: string | null): string | null {
-  const [shown, setShown] = useState(label);
-  // When the shown label first fell behind the current one.
+function useSteadyWorkingStatus(
+  label: string | null,
+  kind: DaexActivityKind,
+): { label: string | null; kind: DaexActivityKind } {
+  const [shown, setShown] = useState<{ label: string | null; kind: DaexActivityKind }>({ label, kind });
+  // When the shown status first fell behind the current one.
   const behindSinceRef = useRef<number | null>(null);
   useEffect(() => {
-    if (label === shown) {
+    if (label === shown.label && kind === shown.kind) {
       behindSinceRef.current = null;
       return;
     }
     const now = performance.now();
     behindSinceRef.current ??= now;
     const untilMaxHold = Math.max(0, behindSinceRef.current + WORKING_LABEL_MAX_HOLD_MS - now);
-    const timer = setTimeout(() => setShown(label), Math.min(WORKING_LABEL_STEADY_MS, untilMaxHold));
+    const timer = setTimeout(() => setShown({ label, kind }), Math.min(WORKING_LABEL_STEADY_MS, untilMaxHold));
     return () => clearTimeout(timer);
-  }, [label, shown]);
+  }, [label, kind, shown.label, shown.kind]);
   return shown;
 }
 
 /**
- * The single, calm "model is working" indicator (replaces the prior tangle of
- * shimmer-text / emerald + violet dot variants). Three violet pulses + a
- * concise verb + a self-ticking elapsed timer that mutates textContent via a
- * ref — no per-second React commit.
+ * The single, calm "model is working" indicator: the DAEX æ-morph glyph for the
+ * current activity + a concise sheened verb + a self-ticking elapsed timer that
+ * mutates textContent via a ref — no per-second React commit.
  *
  * Elapsed is anchored to the turn's real start timestamp (wall clock), so
  * leaving the chat and coming back keeps the true elapsed instead of resetting
@@ -2327,6 +2397,7 @@ function useSteadyWorkingLabel(label: string | null): string | null {
  */
 function WorkingIndicator({
   activity,
+  activityKind,
   startedAt,
   toolEntries,
   replyWritesScene,
@@ -2336,6 +2407,7 @@ function WorkingIndicator({
   sessionId,
 }: {
   activity: string | null;
+  activityKind: DaexActivityKind;
   startedAt: number | null;
   toolEntries: ChatWorkLogEntry[];
   /** The reply has started its own scene fence, whose box now stands in for the draft. */
@@ -2348,7 +2420,7 @@ function WorkingIndicator({
   const timerRef = useRef<HTMLSpanElement | null>(null);
   const startMsRef = useRef<number | null>(null);
   const [activityOpen, setActivityOpen] = useState(false);
-  const steadyActivity = useSteadyWorkingLabel(activity);
+  const steadyStatus = useSteadyWorkingStatus(activity, activityKind);
   const hasToolActivity = toolEntries.length > 0;
   // The status line swaps between a bare <span> and an expander <button> the
   // moment the turn's first tool entry lands, which makes React unmount and
@@ -2383,7 +2455,11 @@ function WorkingIndicator({
   }, [toolEntries, replyWritesScene]);
   const status = (
     <span className="inline-flex min-w-0 items-center gap-2 font-sans text-[length:calc(var(--chat-font-size)*12/14)]">
-      <ThinkingIndicator label={steadyActivity ?? "Working"} className="text-violet-300/80" />
+      <ThinkingIndicator
+        label={steadyStatus.label ?? "Working"}
+        activity={steadyStatus.kind}
+        className="text-violet-300/80"
+      />
       <span className="shrink-0 text-fg/28" aria-hidden>·</span>
       <span className="shrink-0 text-fg/38">
         working for <span ref={attachTimer} className="tabular-nums">0s</span>
@@ -6618,6 +6694,8 @@ type PendingFoldAnchor = {
 
 type PendingChatEventAnchor = {
   event: number;
+  /** The owner was asked for a window around the event (`onJumpToHistoryEvent`); asked once. */
+  jumpRequested: boolean;
   loadRequests: number;
   waitingForOlderHistory: boolean;
   sawOlderHistoryLoading: boolean;
@@ -6662,6 +6740,65 @@ function writeTranscriptCollapseCache(
 
 /** How far back from the tail we look for the streaming text row. */
 const PACED_TEXT_ROW_SCAN_DEPTH = 8;
+
+/**
+ * The quiet slot at one end of a paged transcript: earlier messages above,
+ * newer ones below a window detached from the tail. Healthy paging shows
+ * nothing in a fixed-height slot; a load still running after 400 ms fades in
+ * a note, and the slot stays opaque for 300 ms after it so the next step of
+ * the same walk shows it again at once. A latched failure offers a retry. The
+ * height is constant either way, so the transcript never shifts.
+ */
+function HistoryPagingSlot({
+  label,
+  loading,
+  error,
+  onRetry,
+  sentinelRef,
+}: {
+  label: "earlier" | "newer";
+  loading: boolean;
+  error: string | null;
+  onRetry?: () => void;
+  sentinelRef?: React.Ref<HTMLDivElement>;
+}) {
+  const loadingText = `loading ${label} messages…`;
+  return (
+    <div
+      ref={sentinelRef}
+      className="flex h-7 shrink-0 items-center justify-center font-sans text-[11px] text-fg/45"
+      role="status"
+      aria-live="polite"
+    >
+      {error ? (
+        <button
+          type="button"
+          onClick={() => onRetry?.()}
+          disabled={loading}
+          className="rounded px-2 py-0.5 text-fg/55 transition-colors hover:bg-fg/[0.05] hover:text-fg/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
+          aria-label={loading ? `Loading ${label} messages` : `Retry loading ${label} messages`}
+          aria-busy={loading}
+          title={error}
+        >
+          {loading ? loadingText : `couldn’t load ${label} messages · retry`}
+        </button>
+      ) : (
+        // Kept mounted so its opacity outlives a gap of a frame or two.
+        // Hidden from screen readers: the background fill loads pages all
+        // along, and each one would be read out.
+        <span
+          aria-hidden="true"
+          style={{
+            opacity: loading ? 1 : 0,
+            transition: `opacity 150ms ease-out ${loading ? 400 : 300}ms`,
+          }}
+        >
+          {loading ? loadingText : null}
+        </span>
+      )}
+    </div>
+  );
+}
 
 function AgentChatMessageListMain({
   events,
@@ -6720,6 +6857,11 @@ function AgentChatMessageListMain({
   autoFillOlderHistory = true,
   onRetryOlderHistory,
   onReturnToLatest,
+  hasNewerHistory = false,
+  loadingNewerHistory = false,
+  newerHistoryError = null,
+  onLoadNewerHistory,
+  onJumpToHistoryEvent,
   scrollToRowKeyRequest,
   unreadSince = null,
   scrollToPromptHistoryRequest,
@@ -6863,6 +7005,29 @@ function AgentChatMessageListMain({
   onRetryOlderHistory?: () => void;
   /** Called when a detached historical window returns to the live transcript tail. */
   onReturnToLatest?: () => void;
+  /**
+   * The rows end before the live tail: the window was detached to show older
+   * history (a jump to an old event), and newer pages lie below it. Reaching
+   * the bottom pages them in (`onLoadNewerHistory`) instead of following the
+   * tail; "Jump to latest" still goes straight to the tail.
+   */
+  hasNewerHistory?: boolean;
+  /** True while a newer page is being fetched. */
+  loadingNewerHistory?: boolean;
+  /** Retryable error from the most recent newer-history request. */
+  newerHistoryError?: string | null;
+  /**
+   * Called when the reader nears the bottom of a window with newer history.
+   * `fill`: find asked for the whole chat; the owner refuses a page that would
+   * drop rows from the window's top to stay under the resident cap.
+   */
+  onLoadNewerHistory?: (options?: { fill?: boolean }) => void;
+  /**
+   * Go to the event with this sequence when the rows lack it: the owner reads
+   * a window around it in one request instead of paging back from the tail.
+   * Without it, an anchored jump pages older history until the event shows.
+   */
+  onJumpToHistoryEvent?: (eventSeq: number) => void;
   /** Imperative jump to a row key: reveals the folds hiding it, then scrolls to it. */
   scrollToRowKeyRequest?: { key: string; requestId: number } | null;
   /**
@@ -7135,6 +7300,45 @@ function AgentChatMessageListMain({
     loadingOlderHistoryRef.current = loadingOlderHistory;
     olderHistoryErrorRef.current = olderHistoryError;
   }, [onLoadOlderHistory, hasOlderHistory, loadingOlderHistory, olderHistoryError]);
+  // The same for newer pages below a detached window. Written during render:
+  // the layout effects below read them in the commit that detached the window.
+  const hasNewerHistoryRef = useRef(hasNewerHistory);
+  hasNewerHistoryRef.current = hasNewerHistory;
+  const newerHistoryBlockedRef = useRef(false);
+  newerHistoryBlockedRef.current = loadingNewerHistory || Boolean(newerHistoryError);
+  const onLoadNewerHistoryRef = useRef(onLoadNewerHistory);
+  onLoadNewerHistoryRef.current = onLoadNewerHistory;
+  // A window that ends before the live tail has no bottom to follow. Let go
+  // before the bottom-pin effects below run in the commit that detached it,
+  // so they do not pull the reader to the window's end.
+  useLayoutEffect(() => {
+    if (!hasNewerHistory || !stickToBottomRef.current) return;
+    stickToBottomRef.current = false;
+    setStickToBottom(false);
+  }, [hasNewerHistory]);
+  /**
+   * Find asked for the whole chat while the window was detached: page newer
+   * wherever the reader is, as fill pages. Disarmed when the reader scrolls
+   * down on their own (noteReaderScrollDirection): their pages may trim.
+   */
+  const newerFillArmedRef = useRef(false);
+  if (!hasNewerHistory) newerFillArmedRef.current = false;
+  /**
+   * Page newer history in anywhere while find fills the chat, else once the
+   * reader is within two viewports of the window's end. A fill page never
+   * drops rows from the window's top (matches find counted); the reader's
+   * own page may.
+   */
+  const maybeRequestNewerHistory = useCallback((el: HTMLDivElement | null) => {
+    if (!hasNewerHistoryRef.current || newerHistoryBlockedRef.current) return;
+    if (newerFillArmedRef.current) {
+      onLoadNewerHistoryRef.current?.({ fill: true });
+      return;
+    }
+    const nearEnd = el != null
+      && el.scrollHeight - el.scrollTop - el.clientHeight <= resolveOlderHistoryPrefetchTriggerPx(el.clientHeight);
+    if (nearEnd) onLoadNewerHistoryRef.current?.();
+  }, []);
 
   /**
    * Ask for the next older page when the reader is within the prefetch runway.
@@ -7263,6 +7467,13 @@ function AgentChatMessageListMain({
     if (root.scrollTop > resolveOlderHistoryPrefetchTriggerPx(root.clientHeight)) return;
     maybeRequestOlderHistory(root.scrollTop, eventsHeadRef.current === olderLoadStartHeadRef.current ? "walk" : "auto");
   }, [loadingOlderHistory, hasOlderHistory, olderHistoryError, maybeRequestOlderHistory]);
+
+  // Newer pages chain while the reader waits within the runway at the window's
+  // end: when one lands, when the window detaches, or after a retry clears.
+  useEffect(() => {
+    if (!hasNewerHistory || loadingNewerHistory || newerHistoryError) return;
+    maybeRequestNewerHistory(scrollRef.current);
+  }, [hasNewerHistory, loadingNewerHistory, newerHistoryError, maybeRequestNewerHistory, events]);
 
   // Backfill: page the rest of the transcript in during idle time, one page
   // per idle slot, so older turns are already resident before the reader
@@ -8750,26 +8961,34 @@ function AgentChatMessageListMain({
   const scrollToRowKeyRef = useRef(scrollToRowKey);
   scrollToRowKeyRef.current = scrollToRowKey;
   const revealRowForFind = useCallback((rowKey: string) => scrollToRowKeyRef.current(rowKey), []);
-  const findSnapshotRef = useRef<ChatFindSourceSnapshot>({ rows: [], excludedKeys: new Set(), hasOlderHistory: false });
+  const findSnapshotRef = useRef<ChatFindSourceSnapshot>({ rows: [], excludedKeys: new Set(), hasUnloadedHistory: false });
   const findListenersRef = useRef(new Set<() => void>());
+  // Find counts what is loaded: the older history above, and below a window
+  // detached from the tail, the newer history down to it.
+  const requestCompleteHistory = useCallback(() => {
+    armOlderHistoryBackfill();
+    if (!hasNewerHistoryRef.current || newerFillArmedRef.current) return;
+    newerFillArmedRef.current = true;
+    maybeRequestNewerHistory(scrollRef.current);
+  }, [armOlderHistoryBackfill, maybeRequestNewerHistory]);
   const findSource = useMemo<ChatFindSource>(() => ({
-    requestCompleteHistory: armOlderHistoryBackfill,
+    requestCompleteHistory,
     get: () => findSnapshotRef.current,
     subscribe: (listener) => {
       findListenersRef.current.add(listener);
       return () => findListenersRef.current.delete(listener);
     },
-  }), [armOlderHistoryBackfill]);
+  }), [requestCompleteHistory]);
   useEffect(() => {
     findSnapshotRef.current = {
       rows: presentedRows,
       excludedKeys: answerKeyByDuplicateKeyRef.current.size
         ? new Set(answerKeyByDuplicateKeyRef.current.keys())
         : EMPTY_FIND_EXCLUDED_KEYS,
-      hasOlderHistory,
+      hasUnloadedHistory: hasOlderHistory || hasNewerHistory,
     };
     for (const listener of findListenersRef.current) listener();
-  }, [presentedRows, turnFolds, hasOlderHistory]);
+  }, [presentedRows, turnFolds, hasOlderHistory, hasNewerHistory]);
 
   useEffect(() => {
     if (!scrollToRowKeyRequest?.key) return;
@@ -8849,6 +9068,7 @@ function AgentChatMessageListMain({
       if (consumed?.event == null) return;
       pending = {
         event: consumed.event,
+        jumpRequested: false,
         loadRequests: 0,
         waitingForOlderHistory: false,
         sawOlderHistoryLoading: false,
@@ -8874,7 +9094,7 @@ function AgentChatMessageListMain({
       events,
       groupedRows: presentedRows,
       anchorEvent: pending.event,
-      hasFullHistory: !hasOlderHistory,
+      hasFullHistory: !hasOlderHistory && !hasNewerHistory,
     });
     const anchoredKey = presentedIndex >= 0 ? (presentedRows[presentedIndex]?.key ?? null) : null;
     const presentedKey = anchoredKey ? (answerKeyByDuplicateKeyRef.current.get(anchoredKey) ?? anchoredKey) : null;
@@ -8891,6 +9111,19 @@ function AgentChatMessageListMain({
       return;
     }
 
+    // One request for a window around the event, wherever it is: paging back
+    // page by page could never reach a hit past the resident cap. Once that
+    // landed without the row (an older host, a chat with no sequences), page
+    // older as before.
+    if (!pending.jumpRequested && onJumpToHistoryEvent && (hasOlderHistory || hasNewerHistory)) {
+      if (loadingOlderHistory) return;
+      pending.jumpRequested = true;
+      pending.waitingForOlderHistory = true;
+      pending.sawOlderHistoryLoading = false;
+      pending.lastEventsLength = events.length;
+      onJumpToHistoryEvent(pending.event);
+      return;
+    }
     if (!hasOlderHistory) {
       pendingChatEventAnchorRef.current = null;
       return;
@@ -8913,8 +9146,10 @@ function AgentChatMessageListMain({
     presentedRows,
     revealTurnFoldRow,
     hasOlderHistory,
+    hasNewerHistory,
     loadingOlderHistory,
     onLoadOlderHistory,
+    onJumpToHistoryEvent,
     location.key,
     location.search,
     highlightRow,
@@ -9203,7 +9438,7 @@ function AgentChatMessageListMain({
     // folding on its own never re-sticks a reader who scrolled up.
     if (!pending.wasStuck && !pending.fromToggle) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distanceFromBottom <= STICK_RESUME_THRESHOLD_PX) {
+    if (distanceFromBottom <= STICK_RESUME_THRESHOLD_PX && !hasNewerHistoryRef.current) {
       stickToBottomRef.current = true;
       setStickToBottom(true);
       if (!pending.wasStuck) {
@@ -9485,12 +9720,14 @@ function AgentChatMessageListMain({
     const scrollUpAt = userScrollUpAtRef.current;
     const repinHeld = scrollUpAt != null && performance.now() - scrollUpAt < USER_SCROLL_UP_REPIN_HOLD_MS;
     const stickToBottomBefore = stickToBottomRef.current;
-    const nextStick = shouldStickToBottomAfterScroll({
+    // The end of a window with newer history below is not the tail: page on.
+    const nextStick = !hasNewerHistoryRef.current && shouldStickToBottomAfterScroll({
       distanceFromBottom,
       wasStuckToBottom: stickToBottomBefore,
       scrolledDown,
       repinHeld,
     });
+    if (hasNewerHistoryRef.current && scrolledDown) maybeRequestNewerHistory(target);
     if (nextStick !== stickToBottomRef.current) {
       stickToBottomRef.current = nextStick;
       setStickToBottom(nextStick);
@@ -9546,11 +9783,14 @@ function AgentChatMessageListMain({
     // A scrollbar drag upward (wheel, keys and touch arm through the scroll direction).
     if (readerPointerHeldRef.current && target.scrollTop < previousScrollTop - 0.5) armOlderHistoryBackfill();
     maybeRequestOlderHistory(target.scrollTop, "reader");
-  }, [armOlderHistoryBackfill, captureScrollMemory, commitPinnedScrollTop, markDetachAnchor, maybeRequestOlderHistory, onReturnToLatest, pinScrollToBottomNow, scrollToBottomSoon, sessionId]);
+  }, [armOlderHistoryBackfill, captureScrollMemory, commitPinnedScrollTop, markDetachAnchor, maybeRequestNewerHistory, maybeRequestOlderHistory, onReturnToLatest, pinScrollToBottomNow, scrollToBottomSoon, sessionId]);
 
   /** The reader scrolled up (true) or down (false): starts or ends the re-pin hold. */
   const noteReaderScrollDirection = useCallback((up: boolean) => {
     userScrollUpAtRef.current = up ? performance.now() : null;
+    // Reading down on their own: the reader's pages, not find's fill, load
+    // what is below.
+    if (!up) newerFillArmedRef.current = false;
     if (up) {
       releaseBottomStickinessForUserScroll();
       armOlderHistoryBackfill();
@@ -9973,6 +10213,11 @@ function AgentChatMessageListMain({
       transcriptToolActivity.activeFileEntries,
       transcriptToolActivity.activeEntries,
     );
+  const workingActivityKind = resolveWorkingIndicatorKind(
+    latestActivity?.activity ?? null,
+    wakingIndicator ? EMPTY_WORK_LOG_ENTRIES : transcriptToolActivity.activeEntries,
+    { waking: wakingIndicator || Boolean(agentSetupWait), retrying: Boolean(activeProviderRetryActivity) },
+  );
   const streamingIndicator = liveTurnIndicator || wakingIndicator ? (
     <motion.div
       className="w-fit max-w-[var(--chat-content-width,52rem)] pt-3 pb-2"
@@ -9994,6 +10239,7 @@ function AgentChatMessageListMain({
       ) : (
         <WorkingIndicator
           activity={workingActivity}
+          activityKind={workingActivityKind}
           startedAt={wakingIndicator ? wakingSinceMs : activeTurnStartedAt}
           toolEntries={wakingIndicator ? EMPTY_WORK_LOG_ENTRIES : transcriptToolActivity.activeEntries}
           replyWritesScene={activeTurnReplyWritesScene}
@@ -10020,9 +10266,21 @@ function AgentChatMessageListMain({
     </div>
   ) : null;
 
-  // Jump-to-latest pill is only meaningful during an active turn — if nothing
-  // is streaming there's no "latest" to catch up to.
-  const showJumpToLatest = !stickToBottom && !sessionEnded;
+  // The end of a window detached from the tail: newer pages load here as the
+  // reader nears it, like the older history slot at the top. The live rows
+  // (stream, proof, turn divider) belong to the tail, not to this window, so
+  // they wait for it.
+  const newerHistorySlot = (
+    <HistoryPagingSlot
+      label="newer"
+      loading={loadingNewerHistory}
+      error={newerHistoryError}
+      onRetry={onLoadNewerHistory}
+    />
+  );
+  // Jump-to-latest is only meaningful while something streams below the
+  // reader; a window detached from the tail always offers the way back to it.
+  const showJumpToLatest = hasNewerHistory || (!stickToBottom && !sessionEnded);
 
   return (
     <ChatWorkspacePathProvider value={workspacePaths}>
@@ -10067,48 +10325,16 @@ function AgentChatMessageListMain({
           {hasOlderHistory ? (
             /* Older history backfills silently: the IntersectionObserver on this
                sentinel (and the underfill effect) page it in without ever asking
-               the reader to do anything, so the healthy path renders a quiet
-               fixed-height slot. A load still running after 400 ms (a reader
-               at the top waits on it, e.g. a remote chat's walk to the rows
-               above a trimmed window) fades in a note. It goes when the load
-               ends, but the next step of the same walk shows it again at once
-               (the slot stays opaque for 300 ms). A latched failure earns a
-               retry. The height is constant either way, so toggling never
-               shifts the transcript.
-               Unmounts entirely once the head of the transcript is reached. */
-            <div
-              ref={olderHistorySentinelRef}
-              className="flex h-7 shrink-0 items-center justify-center font-sans text-[11px] text-fg/45"
-              role="status"
-              aria-live="polite"
-            >
-              {olderHistoryError ? (
-                <button
-                  type="button"
-                  onClick={onRetryOlderHistory}
-                  disabled={loadingOlderHistory}
-                  className="rounded px-2 py-0.5 text-fg/55 transition-colors hover:bg-fg/[0.05] hover:text-fg/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60"
-                  aria-label={loadingOlderHistory ? "Loading earlier messages" : "Retry loading earlier messages"}
-                  aria-busy={loadingOlderHistory}
-                  title={olderHistoryError}
-                >
-                  {loadingOlderHistory ? "loading earlier messages…" : "couldn’t load earlier messages · retry"}
-                </button>
-              ) : (
-                // Kept mounted so its opacity outlives a gap of a frame or two.
-                // Hidden from screen readers: the background fill loads pages
-                // all along, and each one would be read out.
-                <span
-                  aria-hidden="true"
-                  style={{
-                    opacity: loadingOlderHistory ? 1 : 0,
-                    transition: `opacity 150ms ease-out ${loadingOlderHistory ? 400 : 300}ms`,
-                  }}
-                >
-                  {loadingOlderHistory ? "loading earlier messages…" : null}
-                </span>
-              )}
-            </div>
+               the reader to do anything (a remote chat's walk to the rows above
+               a trimmed window may show its note). Unmounts entirely once the
+               head of the transcript is reached. */
+            <HistoryPagingSlot
+              label="earlier"
+              loading={loadingOlderHistory}
+              error={olderHistoryError}
+              onRetry={onRetryOlderHistory}
+              sentinelRef={olderHistorySentinelRef}
+            />
           ) : null}
           {/* Proof with no following turn completion is a chronological tail
               row, not the old permanently pinned footer. */}
@@ -10132,19 +10358,27 @@ function AgentChatMessageListMain({
                 {/* Bottom spacer fills remaining scroll area */}
                 <div style={{ height: bottomSpacerHeight }} aria-hidden />
               </div>
-              {trailingProof}
+              {hasNewerHistory ? newerHistorySlot : trailingProof}
               {trailing}
-              {streamingIndicator}
-              {turnDivider}
+              {hasNewerHistory ? null : (
+                <>
+                  {streamingIndicator}
+                  {turnDivider}
+                </>
+              )}
             </div>
           ) : (
             /* ── Non-virtualized path: render all rows (small conversation) ── */
             <div className="flex min-w-0 max-w-full flex-col gap-[length:var(--chat-row-gap)]">
               {groupedRows.map((envelope, index) => renderRow(envelope, index, false))}
-              {trailingProof}
+              {hasNewerHistory ? newerHistorySlot : trailingProof}
               {trailing}
-              {streamingIndicator}
-              {turnDivider}
+              {hasNewerHistory ? null : (
+                <>
+                  {streamingIndicator}
+                  {turnDivider}
+                </>
+              )}
             </div>
           )}
         </div>

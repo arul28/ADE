@@ -216,7 +216,13 @@ The phone sends `mobileChatSlimV1`; the host applies
 - `ADEUITests/WorkChatScrollBenchUITests.swift` is the acceptance test.
 - **Messages render whole**; "Open full response" (`WorkOutputViewerScreen`) is a
   searchable reader. Boxed renderers clip and open the viewer. **Copy is always
-  the full content.**
+  the full content.** Markdown tables offer long-press copy as Markdown, aligned
+  text, or image (`WorkMarkdownTableFormatter.swift`, `adeContextMenu` with a
+  pre-measured pixel cap); settled `markdown`/`md` code fences toggle between
+  rendered Preview and Code (depth-1 cap). Approval cards highlight invisible or
+  non-printable Unicode characters as named runs (`WorkApprovalText.swift`).
+  Work rows show an overlapped provider logo stack when a chat has handoff
+  history (`WorkSessionRowCard.swift`).
 - **Long replies cost O(tail)**: streaming markdown and highlighting reuse a
   stable prefix; block ids are positional; caches drop on memory warnings.
 - Startup diagnostic cards fold into one row (`foldingWorkDiagnosticCards`).

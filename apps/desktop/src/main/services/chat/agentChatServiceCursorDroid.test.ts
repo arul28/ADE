@@ -21,6 +21,7 @@ import {
 } from "./agentChatService.testHarness";
 import { describe, expect, it, test, vi } from "vitest";
 import { QUESTION_DECLINED_MODEL_MESSAGE } from "../../../shared/pendingInputAnswers";
+import { CURSOR_SDK_INLINE_MCP_OMITTED_EVENT } from "./cursorSdkProtocol";
 
 describe("createAgentChatService", () => {
   it("returns a failed Cursor Task transcript by call id when no agent id exists", async () => {
@@ -119,6 +120,47 @@ describe("createAgentChatService", () => {
     await runTurn("Stored login.");
     await runTurn("Stored login again.");
     expect(usageRequests()).toHaveLength(1);
+  });
+
+  it("names the inline MCP servers a Cursor team policy blocked once, and skips them on later sends", async () => {
+    process.env.CURSOR_API_KEY = "cursor-test-key";
+    const events: AgentChatEventEnvelope[] = [];
+    const { service } = createService({
+      onEvent: (event: AgentChatEventEnvelope) => events.push(event),
+    });
+    const session = await service.createSession({
+      laneId: "lane-1",
+      provider: "cursor",
+      model: "composer-2",
+      modelId: "cursor/composer-2",
+    });
+    const runTurn = async (text: string) => {
+      const doneCount = events.filter((event) => event.event.type === "done").length;
+      await service.sendMessage({ sessionId: session.id, text }, { awaitDispatch: true });
+      await waitForCondition(
+        () => events.filter((event) => event.event.type === "done").length > doneCount,
+        "Cursor turn done",
+      );
+    };
+    // The worker's report once a turn started without the blocked server. A
+    // worker that started over finds the block again and reports it again.
+    mockState.onCursorSendPrompt = (pooled) => {
+      pooled.bridge.onEvent(
+        { type: CURSOR_SDK_INLINE_MCP_OMITTED_EVENT, servers: ["daex-cto"] },
+        { runtime: "local" },
+      );
+    };
+
+    await runTurn("First.");
+    await runTurn("Second.");
+
+    const notices = events.filter((event) =>
+      event.event.type === "system_notice"
+      && event.event.noticeKind === "warning"
+      && event.event.message.includes("daex-cto"));
+    expect(notices).toHaveLength(1);
+    expect(mockState.cursorSdkSendCalls[0]).not.toHaveProperty("skipInlineMcpServers");
+    expect(mockState.cursorSdkSendCalls[1]).toEqual(expect.objectContaining({ skipInlineMcpServers: ["daex-cto"] }));
   });
 
   it("renders Cursor SDK private plan control blocks without exposing them as chat text", async () => {

@@ -1,11 +1,11 @@
-import React, { useCallback, useContext, useMemo, useRef } from "react";
+import React, { useCallback, useContext, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { remarkCachedParse } from "./remarkCachedParse";
 import { remarkBareAdeLinks } from "./remarkBareAdeLinks";
 import { remarkBareLinkSuffix } from "./remarkBareLinkSuffix";
-import { FileCode } from "@phosphor-icons/react";
+import { Checks, Code, CopySimple, Eye, FileCode } from "@phosphor-icons/react";
 
 import { openFence, SCENE_FENCE_LANGUAGE, sceneScopeKeyFor } from "../../../shared/chatScene";
 import { MermaidDiagram } from "../shared/MermaidDiagram";
@@ -26,6 +26,10 @@ import {
   type WorkspacePathLocation,
 } from "./chatWorkspacePaths";
 import { HighlightedCode } from "./CodeHighlighter";
+import { MarkdownTableFrame } from "./MarkdownTable";
+import { CODE_BLOCK_ACTION_BUTTON_CLASS, CODE_BLOCK_ACTION_BUTTON_STYLE } from "./codeBlockActionButton";
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import { showToast } from "../app/toast/toastStore";
 import { keepWindowsPathBackslashes, normalizeMathDelimiters } from "./chatMath";
 import { MathFormula } from "./MathFormula";
 import { ProofCitationFigure, ProofCompareFigure } from "./ChatProofCitation";
@@ -43,15 +47,15 @@ import {
   useThreadEntityLookup,
 } from "./threadEntities";
 
-// File links read as code that happens to be clickable: a quiet tint, the
-// file glyph, and an underline only on hover. A border plus an underline plus
-// a glyph on every path made a dense paragraph look like a form.
+// File links read as code that happens to be clickable: the file glyph, and
+// a tint and underline only on hover, like the chips (`chipStyles.css`). A
+// border plus an underline plus a glyph on every path looked like a form.
 const PATH_LINK_BASE =
   "inline-flex max-w-full cursor-pointer items-baseline gap-1 whitespace-normal [overflow-wrap:anywhere] rounded-md align-baseline"
   + " decoration-1 underline-offset-[3px] transition-colors hover:underline focus-visible:outline-none focus-visible:ring-1";
 const PATH_LINK_TONE = {
-  neutral: "bg-(color:--chat-ink)/[0.06] text-(color:--chat-ink)/88 decoration-(color:--chat-ink)/40 hover:bg-(color:--chat-ink)/[0.1] hover:text-(color:--chat-ink) focus-visible:ring-(color:--chat-ink)/30",
-  accent: "bg-sky-400/[0.08] text-sky-200/95 decoration-sky-300/45 hover:bg-sky-400/[0.14] hover:text-sky-100 focus-visible:ring-sky-300/40 [[data-theme=light]_&]:text-fg [[data-theme=light]_&]:hover:text-fg",
+  neutral: "text-(color:--chat-ink)/88 decoration-(color:--chat-ink)/40 hover:bg-(color:--chat-ink)/[0.1] hover:text-(color:--chat-ink) focus-visible:ring-(color:--chat-ink)/30",
+  accent: "text-sky-200/95 decoration-sky-300/45 hover:bg-sky-400/[0.14] hover:text-sky-100 focus-visible:ring-sky-300/40 [[data-theme=light]_&]:text-fg [[data-theme=light]_&]:hover:text-fg",
 } as const;
 
 function WorkspacePathLink({
@@ -205,6 +209,106 @@ function ScopedChatInlineMedia({ src, alt, onOpen }: { src: string; alt: string;
   return <ChatInlineMedia src={src} alt={alt} pin={scope.pin} laneId={scope.laneId} onOpen={onOpen} />;
 }
 
+/** A `markdown` / `md` fence, which a settled reply can show rendered. */
+const MARKDOWN_FENCE_LANGUAGE = /^(?:markdown|md)$/i;
+
+/**
+ * A Markdown fence in an agent reply, with a Code / Preview toggle. It opens
+ * as code and stays code while its turn streams: half a document previews as
+ * the wrong one. Copy always copies the fence's source, in either view.
+ *
+ * The preview renders through `MarkdownBlock` with fence previews off, so a
+ * Markdown fence inside the preview is drawn as code and nesting stops at one
+ * level.
+ */
+function MarkdownFenceBlock({
+  code,
+  streaming,
+  onOpenWorkspacePath,
+}: {
+  code: string;
+  streaming: boolean;
+  onOpenWorkspacePath?: (path: string | WorkspacePathLocation) => void;
+}) {
+  const [preview, setPreview] = useState(false);
+  const rendered = preview && !streaming;
+  const source = code.replace(/\n$/, "");
+  const label = rendered ? "Show Markdown source" : "Show rendered Markdown";
+  return (
+    <div className="my-3" data-markdown-fence="">
+      <div
+        className="flex h-6 items-center justify-between gap-2 ps-1"
+        // Controls, not reply text: a thread comment's quote must not read "Preview".
+        data-thread-comment-ignore=""
+      >
+        <span className="font-mono text-[10px] text-(color:--chat-ink)/45">markdown</span>
+        {streaming ? null : (
+          <button
+            type="button"
+            className={CODE_BLOCK_ACTION_BUTTON_CLASS}
+            style={CODE_BLOCK_ACTION_BUTTON_STYLE}
+            onClick={() => setPreview((value) => !value)}
+            aria-pressed={rendered}
+            aria-label={label}
+            title={label}
+          >
+            {rendered ? <Code size={10} weight="regular" /> : <Eye size={10} weight="regular" />}
+            <span>{rendered ? "Code" : "Preview"}</span>
+          </button>
+        )}
+      </div>
+      {rendered ? (
+        <MarkdownFencePreview source={source} onOpenWorkspacePath={onOpenWorkspacePath} />
+      ) : (
+        // The fence's own row carries the gap above; the code block keeps the one below.
+        <div className="[&>div]:mt-1 [&>div]:mb-0">
+          <HighlightedCode code={code} language="markdown" />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MarkdownFencePreview({
+  source,
+  onOpenWorkspacePath,
+}: {
+  source: string;
+  onOpenWorkspacePath?: (path: string | WorkspacePathLocation) => void;
+}) {
+  const { copy, copied } = useCopyToClipboard();
+  return (
+    <div
+      data-markdown-fence-preview=""
+      className="group/code relative mt-1 rounded-[10px] border border-[color:var(--chat-code-border)] px-4 py-3"
+    >
+      <button
+        type="button"
+        data-thread-comment-ignore=""
+        className={`${CODE_BLOCK_ACTION_BUTTON_CLASS} absolute right-2 top-2 z-10 opacity-0 group-hover/code:opacity-100 group-focus-within/code:opacity-100 [@media(hover:none)]:opacity-100`}
+        style={CODE_BLOCK_ACTION_BUTTON_STYLE}
+        onClick={() => {
+          void copy(source).then((ok) => {
+            if (ok) return;
+            showToast({
+              tone: "error",
+              title: "Couldn't copy the Markdown",
+              message: "The clipboard didn't take it. Click the window and try again.",
+              report: { surface: "chat_markdown_fence_copy", code: "chat_markdown_fence_copy_failed" },
+            });
+          });
+        }}
+        title={copied ? "Copied" : "Copy code"}
+        aria-label={copied ? "Copied" : "Copy code"}
+      >
+        {copied ? <Checks size={10} weight="bold" /> : <CopySimple size={10} weight="regular" />}
+        <span>{copied ? "Copied" : "Copy"}</span>
+      </button>
+      <MarkdownBlock markdown={source} onOpenWorkspacePath={onOpenWorkspacePath} markdownFencePreview={false} />
+    </div>
+  );
+}
+
 const MarkdownBody = React.memo(function MarkdownBody({
   markdown,
   components,
@@ -248,6 +352,7 @@ export const MarkdownBlock = React.memo(function MarkdownBlock({
   sceneScopeKey,
   sceneLive,
   runnableCode = false,
+  markdownFencePreview = true,
   tone,
 }: {
   markdown: string;
@@ -289,6 +394,12 @@ export const MarkdownBlock = React.memo(function MarkdownBlock({
    */
   runnableCode?: boolean;
   /**
+   * Offer a Code / Preview toggle on `markdown` / `md` fences (agent replies;
+   * never a user's own message or reasoning). The preview turns it off for
+   * the body it renders, so previews never nest.
+   */
+  markdownFencePreview?: boolean;
+  /**
    * `thought`: reasoning text (Thought rows, the live thinking block). Smaller
    * and muted, and a thematic break draws as a paragraph gap rather than a
    * rule: reasoning fragments are joined with `---`
@@ -302,6 +413,7 @@ export const MarkdownBlock = React.memo(function MarkdownBlock({
 }) {
   const thought = tone === "thought";
   const bubble = tone === "bubble";
+  const previewMarkdownFences = markdownFencePreview && !thought && !bubble;
   // This component knows both halves of "still arriving", so it answers the
   // question once instead of handing the frame two flags to combine. Fence
   // state is read over the WHOLE body — settled prose plus the growing tail —
@@ -381,9 +493,12 @@ export const MarkdownBlock = React.memo(function MarkdownBlock({
   const openFenceTail = useMemo(() => (tailMarkdown ? streamingOpenCodeFence(tailMarkdown) : null), [tailMarkdown]);
 
   const components: MarkdownComponents = useMemo(() => ({
-    ...(thought
-      ? { hr: () => <div aria-hidden data-thought-fragment-gap="" className="h-[0.6lh]" /> }
-      : {}),
+    // The `prose-hr:` classes below never applied (no typography plugin), so a
+    // divider sat flush against the text above and below it, drawn in full
+    // text colour. It gets its room and a faint rule here.
+    hr: thought
+      ? () => <div aria-hidden data-thought-fragment-gap="" className="h-[0.6lh]" />
+      : () => <hr className="my-5 border-0 border-t border-(color:--chat-ink)/[0.1]" />,
     p: ({ children, node }) => (
       paragraphHasProofCitation(node as MarkdownNode | undefined)
         ? <div data-proof-citation-paragraph="" className="my-3">{children}</div>
@@ -436,9 +551,12 @@ export const MarkdownBlock = React.memo(function MarkdownBlock({
       </blockquote>
     ),
     table: ({ children }) => (
-      <div className="chat-table-scroll my-4 overflow-x-auto rounded-xl border border-(color:--chat-ink)/[0.06] bg-(color:--chat-table-bg) shadow-[inset_0_1px_0_rgba(255,255,255,0.02)]">
+      <MarkdownTableFrame
+        className="my-4"
+        scrollClassName="chat-table-scroll overflow-x-auto rounded-xl border border-(color:--chat-ink)/[0.06] bg-(color:--chat-table-bg) shadow-[inset_0_1px_0_rgba(255,255,255,0.02)]"
+      >
         <table className={`${RTL_TABLE_FOLLOWS_FIRST_CELL_CLASS} min-w-full border-separate border-spacing-0 text-[length:calc(var(--chat-font-size)*12/14)]`}>{children}</table>
-      </div>
+      </MarkdownTableFrame>
     ),
     thead: ({ children, node: _, ...props }) => <thead className="bg-(color:--chat-ink)/[0.04]" {...props}>{children}</thead>,
     tbody: ({ children, node: _, ...props }) => <tbody {...props}>{children}</tbody>,
@@ -516,6 +634,9 @@ export const MarkdownBlock = React.memo(function MarkdownBlock({
             renderCode={(code) => <HighlightedCode code={code} language="mermaid" />}
           />
         );
+      }
+      if (isBlock && previewMarkdownFences && MARKDOWN_FENCE_LANGUAGE.test(language)) {
+        return <MarkdownFenceBlock code={text} streaming={Boolean(sceneLive)} onOpenWorkspacePath={onOpenWorkspacePath} />;
       }
       return isBlock ? (
         <HighlightedCode code={text} language={language} runnable={runnableCode && !sceneLive && !bubble && !thought} />
@@ -602,7 +723,7 @@ export const MarkdownBlock = React.memo(function MarkdownBlock({
         </a>
       );
     },
-  }), [sceneScopeKey, sceneAnswer, neu, openWorkspacePath, sceneLive, sceneStreaming, streamingMermaidBody, bubble, thought, onLinkContextMenu, runnableCode]);
+  }), [sceneScopeKey, sceneAnswer, neu, openWorkspacePath, sceneLive, sceneStreaming, streamingMermaidBody, bubble, thought, onLinkContextMenu, runnableCode, previewMarkdownFences, onOpenWorkspacePath]);
 
   return (
     <div

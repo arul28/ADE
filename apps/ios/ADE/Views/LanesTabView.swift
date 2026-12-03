@@ -369,6 +369,8 @@ struct LanesTabView: View, Equatable {
         }
       }
       .cloudLaneActionsHost()
+      // A lane's share sheet, asked from the lane page inside this sheet.
+      .laneShareSheetHost()
     }
     .sheet(isPresented: $batchManagePresented) {
       LaneBatchManageSheet(

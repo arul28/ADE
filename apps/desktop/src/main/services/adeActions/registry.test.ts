@@ -596,6 +596,13 @@ describe("runtime domain services behind the allowlist", () => {
       maxBytes: 4_096,
     });
 
+    // A window around an event, and the newer page after an offset, reach the
+    // chat's machine with their cursors (and the older cursor an older host reads).
+    await chat.getChatEventHistoryPage?.({ sessionId: "chat-1", beforeOffset: 4096, aroundSequence: "77" });
+    expect(getChatEventHistoryPage).toHaveBeenLastCalledWith("chat-1", { beforeOffset: 4096, aroundSequence: 77 });
+    await chat.getChatEventHistoryPage?.({ sessionId: "chat-1", beforeOffset: 0, afterOffset: 8192, maxBytes: 4096 });
+    expect(getChatEventHistoryPage).toHaveBeenLastCalledWith("chat-1", { beforeOffset: 0, maxBytes: 4096, afterOffset: 8192 });
+
     await expect(chat.sendMessage?.({
       sessionId: " chat-1 ",
       text: "next",

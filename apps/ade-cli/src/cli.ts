@@ -111,7 +111,11 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { CURSOR_HOOK_RUNNER_COMMAND, runCursorHookScript } from "../../desktop/src/main/services/chat/cursorSdkHooks";
-import { SDK_WORKER_COMMANDS, type SdkWorkerName } from "../../desktop/src/main/services/chat/sdkWorkerProcess";
+import {
+  extendSdkWorkerConnectAttemptTimeout,
+  SDK_WORKER_COMMANDS,
+  type SdkWorkerName,
+} from "../../desktop/src/main/services/chat/sdkWorkerProcess";
 import { PROXY_HEALTH_PROBE_COMMAND, probeProxyHealthOnce } from "./services/proxy/cliProxyApiSupervisor";
 import { computeRuntimeBuildHash, computeRuntimeBuildStamp } from "./services/runtime/runtimeBuildIdentity";
 import YAML from "yaml";
@@ -445,6 +449,7 @@ import { DEFAULT_BUILT_IN_BROWSER_HANDOFF_TIMEOUT_MS } from "../../desktop/src/m
 import {
   BUILT_IN_BROWSER_APPROVAL_PENDING_CODE,
   BUILT_IN_BROWSER_APPROVAL_WAIT_MS,
+  httpAuthChallengeTarget,
   parseBuiltInBrowserApprovalPending,
 } from "../../desktop/src/shared/types/builtInBrowser";
 import { parseLinearGraphQLInput } from "../../desktop/src/main/services/cto/linearGraphQLInput";
@@ -766,6 +771,15 @@ import {
   syncAccountAnalyticsIdentity,
 } from "./services/account/accountAuthService";
 import { getSharedAccountAttestationConfig, getSharedAccountAuthService, getSharedAccountDirectoryBaseUrl, setAccountConfigRootSkip } from "./services/account/sharedAccountAuthService";
+import {
+  finishMachineWipe,
+  otherDaexHomesOnThisComputer,
+  postMachineWipeReceipt,
+  runMachineWipe,
+  systemCommandRunner,
+  watchMachineWipeReceipt,
+  wipeUserHome,
+} from "./services/account/machineWipe";
 import { createRemoteProviderSignIn, type ClaudePassRunner } from "./services/account/remoteProviderSignIn";
 import { startCloudBootLaunch, takeCloudLaunch } from "./services/account/cloudBootLaunch";
 import { createProviderReady } from "./services/account/cloudLaunchSignInWait";
@@ -857,6 +871,7 @@ import {
 } from "./services/runtime/brainHeartbeat";
 import { publishServedRuntimeSocket } from "./services/runtime/adeCliShim";
 import { type CliGlobalValueFlag, isCliGlobalValueFlag, looksLikeSocketPathOverride } from "./lib/cliGlobalArgs";
+import { helpFlagBeforeTerminator, terminatorIndex } from "./cliHelpFlag";
 import { ADE_BANNER } from "./help/banner";
 import { IOS_SIMULATOR_HELP_ALIASES, IOS_SIMULATOR_SUBCOMMAND_HELP } from "./help/appleHelp";
 import { DEVICES_HELP } from "./help/devicesHelp";
@@ -866,7 +881,7 @@ import { createHelpCatalog, filterHelpTextForScope } from "./help/catalog";
 import { remoteCommandAvailability } from "./services/remoteMcp/remoteMcpCommandPolicy";
 import { isSyntheticCallerId, syntheticCallerId } from "../../desktop/src/shared/syntheticCallerId";
 import { formatProofDuration, hasDrawerOwner, proofIdleCutLabel } from "../../desktop/src/shared/proofProvenance";
-import { ADE_DIR_NAMES, hasAdeDirIn, resolveLaneAdeDir, resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
+import { ADE_DIR_NAMES, defaultHomeSpellings, hasAdeDirIn, resolveLaneAdeDir, resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
 
 /** The catalogue's names for the `mcp servers` help, wrapped to fit the terminal's usual width. */
 function catalogueNameLines(): string {
@@ -6319,33 +6334,14 @@ export function standalonePositionals(
  *
  * Every reader of the terminator goes through here — positionals, the
  * app-control trailing command and the help fence — so one argv cannot mean
- * two different things depending on which reader looked at it first.
+ * two different things depending on which reader looked at it first. The
+ * rule itself is in cliHelpFlag.ts, which plan mode's read-only check reads too.
  */
 function firstTerminatorIndex(
   args: string[],
   carriers: ValueCarrierFlags = VALUE_CARRIER_FLAGS,
 ): number {
-  let previousTokenWasValueCarrier = false;
-  for (let index = 0; index < args.length; index += 1) {
-    const token = args[index]!;
-    if (token === "--") {
-      if (previousTokenWasValueCarrier) {
-        previousTokenWasValueCarrier = false;
-        continue;
-      }
-      return index;
-    }
-    if (token.startsWith("-")) {
-      const flagName = token.includes("=")
-        ? token.slice(0, token.indexOf("="))
-        : token;
-      previousTokenWasValueCarrier =
-        !token.includes("=") && carriers.has(flagName);
-      continue;
-    }
-    previousTokenWasValueCarrier = false;
-  }
-  return -1;
+  return terminatorIndex(args, carriers);
 }
 
 export function takeArgsAfterTerminator(
@@ -25674,16 +25670,9 @@ export function hasHelpFlag(
   args: string[],
   carriers: ValueCarrierFlags = VALUE_CARRIER_FLAGS,
 ): boolean {
-  const terminatorIndex = firstTerminatorIndex(args, carriers);
-  const searchable =
-    terminatorIndex >= 0 ? args.slice(0, terminatorIndex) : args;
-  // Help wins over any value: this scan does not skip the token after a
-  // value-carrying flag, so `ios-sim launch --device --help` prints help
-  // instead of launching a device literally named "--help". (`readValue`
-  // itself does NOT reject a "-" value — only `readCommandTextValue` does — so
-  // the rule has to live here.) `--flag=--help` and a `--help` fenced past the
-  // terminator are the two ways to pass the literal string.
-  return searchable.some((token) => token === "--help" || token === "-h");
+  // Help wins over any value (`readValue` itself does NOT reject a "-" value,
+  // only `readCommandTextValue` does, so the rule has to live there).
+  return helpFlagBeforeTerminator(args, carriers);
 }
 
 /**
@@ -31787,6 +31776,51 @@ async function runServe(
     repositoryKeys: (own) => repositoryKeysOnThisComputer(own, machineAccountStoresForRecords().accountUserId()),
   });
   const localDeviceIdPath = path.join(layout.secretsDir, "sync-device-id");
+  // After a "Sign out and wipe" (`machineWipe.ts`): sweep once more before any
+  // project opens, and send a receipt the last brain could not. One failed
+  // read when this computer was never wiped.
+  if (!embedded) {
+    const wipeResumeDeps: Parameters<typeof finishMachineWipe>[0] = {
+      adeHome: layout.adeDir,
+      platform: process.platform,
+      projectRoots: () => new ProjectRegistry(layout).list().map((project) => project.rootPath),
+      prepareCarriedSignInRemoval: async () => {
+        const [{ setOpenCodeCredentialWriter }, { createOpenCodeCarryWriter }] = await Promise.all([
+          import("../../desktop/src/main/services/providerLogins/providerLoginApply"),
+          import("../../desktop/src/main/services/opencode/openCodeCarryWriter"),
+        ]);
+        setOpenCodeCredentialWriter(createOpenCodeCarryWriter(headlessProjectLogger));
+      },
+      sendReceipt: (receipt, gaps) => postMachineWipeReceipt(receipt, gaps),
+      userHome: wipeUserHome(),
+      otherDaexHomes: () => otherDaexHomesOnThisComputer(layout.adeDir, wipeUserHome(), [...defaultHomeSpellings(null), ...defaultHomeSpellings("alpha")]),
+      run: systemCommandRunner,
+      logger: headlessProjectLogger,
+    };
+    const wipeResume = await finishMachineWipe(wipeResumeDeps).catch((error: unknown) => {
+      headlessProjectLogger.warn("account.machine_wipe_resume_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      // Unknown state: never start DAEX over a home the next start may sweep.
+      return "blocked" as const;
+    });
+    // The wipe swept but could not record it: DAEX must not run over a home
+    // the next start would sweep again. A home it cannot write is unusable anyway.
+    if (wipeResume === "unsaved") {
+      headlessProjectLogger.error("account.machine_wipe_resume_unsaved", {});
+      throw new Error(`${BRAND.NAME} could not record that this computer's wipe finished, so it did not start. Check that ${layout.adeDir} can be written, then start ${BRAND.NAME} again.`);
+    }
+    // A full sweep is still owed: anything DAEX wrote now would be removed by it.
+    if (wipeResume === "blocked") {
+      headlessProjectLogger.error("account.machine_wipe_resume_blocked", {});
+      throw new Error(`${BRAND.NAME} is still wiping this computer and could not read part of ${layout.adeDir} (the folder itself, projects.json or provider-logins). Make it readable, or remove the file it cannot read, then start ${BRAND.NAME} again.`);
+    }
+    // The receipt waits for the desktop app's cleanup, which may come long
+    // after this start: send it when the marker changes (no timer).
+    if (wipeResume === "pending") {
+      watchMachineWipeReceipt(layout.adeDir, () => finishMachineWipe(wipeResumeDeps), headlessProjectLogger);
+    }
+  }
   // `--profile` was read at the top of the function, before the identity notes.
   const projectRegistry = new ProjectRegistry(layout);
   projectRegistry.setFolderReadSkip((projectId) => projectOpenStrikes.blocked(projectId) !== null);
@@ -32993,6 +33027,8 @@ async function runServe(
   // handler verifies PINs against these and the RPC surface below mutates the
   // same instances, so both see the same in-memory state.
   const brainMachineSyncStores = resolveBrainMachineSyncStores(layout.secretsDir);
+  /** Told when a pairing is dropped for a wiped computer (`onPublished` below). */
+  const droppedDeviceListeners = new Set<(deviceId: string) => void>();
   // Same file the per-scope sync services read; another store instance is fine
   // because every read reloads the file. The path doubles as the machine-wide
   // key for the shared relay tunnel client, so a projectless brain and a later
@@ -33272,6 +33308,10 @@ async function runServe(
   sharedSyncListener?.setFallbackConnectionHandler(
     createBrainProjectActionsSyncHandler({
       logger: headlessProjectLogger,
+      subscribeDroppedDevices: (listener) => {
+        droppedDeviceListeners.add(listener);
+        return () => droppedDeviceListeners.delete(listener);
+      },
       onRemoteUse: noteSyncRemoteUse,
       // A lane share guest goes to its project's host (the router set below).
       routeLaneShareGuest: async (handoff) => (await sharedSyncListener?.routeLaneShareGuest(handoff)) ?? false,
@@ -35668,6 +35708,7 @@ async function runServe(
         return status;
       },
     };
+    let machineWipeStarted = false;
     const startAccountMachinePublisher = (): void => {
       if (accountMachinePublisher) return;
       accountMachinePublisher = createBrainAccountMachinePublisherService({
@@ -35737,6 +35778,54 @@ async function runServe(
         // list out of it, like every other account store.
         onPublished: (event) => {
           if (syncEnabled) getAccountProjectSync().afterHeartbeat(event);
+          // A computer this account signed out and wiped may still hold a
+          // pairing with this one. Drop it, and close it if it is connected.
+          for (const deviceId of event.wipedDeviceIds) {
+            const paired = brainMachineSyncStores.pairingStore.hasPairingRecord(deviceId);
+            if (paired) brainMachineSyncStores.pairingStore.revoke(deviceId);
+            // The projectless ingress: its sockets never reread the store, and
+            // it remembers every id so a hello in flight cannot pair it again.
+            for (const listener of droppedDeviceListeners) listener(deviceId);
+            if (!paired) continue;
+            void activeSyncHostScopeWithoutBooting()
+              .then((scope) => scope?.runtime.syncService?.forgetDevice(deviceId))
+              .catch((error: unknown) => {
+                // The stored pairing is gone already; only the live close failed.
+                headlessProjectLogger.warn("account.wiped_device_close_failed", {
+                  deviceId,
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              });
+            headlessProjectLogger.info("account.wiped_device_pairing_dropped", { deviceId });
+          }
+        },
+        // Another computer of the account asked this one to sign out and wipe
+        // its DAEX data. The server already revoked it; this removes what it
+        // holds, then stops the brain so nothing writes again.
+        onWipeRequested: (wipe) => {
+          // Once per brain: a publisher rebuilt on a sync-host handoff can see
+          // the same refusal again while the first wipe still runs.
+          if (machineWipeStarted) return;
+          machineWipeStarted = true;
+          void runMachineWipe({
+            adeHome: layout.adeDir,
+            platform: process.platform,
+            projectRoots: () => projectRegistry.list().map((project) => project.rootPath),
+            signReceipt: wipe.signReceipt,
+            signOut: () => brainAccountAuthService.signOut(),
+            sendReceipt: (receipt, gaps) => postMachineWipeReceipt(receipt, gaps),
+      userHome: wipeUserHome(),
+      otherDaexHomes: () => otherDaexHomesOnThisComputer(layout.adeDir, wipeUserHome(), [...defaultHomeSpellings(null), ...defaultHomeSpellings("alpha")]),
+            run: systemCommandRunner,
+            logger: headlessProjectLogger,
+          }, wipe).catch((error: unknown) => {
+            headlessProjectLogger.warn("account.machine_wipe_failed", {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }).finally(() => {
+            finish({ requested: true });
+            setTimeout(() => process.exit(0), 10_000).unref();
+          });
         },
         captureAnalytics: (input) => {
           brainProductAnalytics.captureInternal(input);
@@ -41102,13 +41191,27 @@ function formatBrowserStatus(value: unknown): string {
   };
   const signInForTab = (tab: Record<string, unknown>): string => {
     const profile = asString(tab.isolatedProfile);
-    return profile ? `isolated "${profile}"` : "shared";
+    const base = profile ? `isolated "${profile}"` : "shared";
+    return isRecord(tab.pendingHttpAuth) ? `${base} (sign-in needed)` : base;
   };
   // A failed main-frame load shows as a plain white page, which a screenshot
   // cannot explain; the status names the failure instead.
   const loadFailureForTab = (tab: Record<string, unknown> | null | undefined): string | null => {
     const failure = isRecord(tab?.loadError) ? tab.loadError : null;
     return failure ? asString(failure.description) ?? "the page did not load" : null;
+  };
+  // An HTTP sign-in (Basic auth) the page waits on: only a person answers it.
+  const httpSignInForTab = (tab: Record<string, unknown> | null | undefined): string | null => {
+    const challenge = isRecord(tab?.pendingHttpAuth) ? tab.pendingHttpAuth : null;
+    if (!challenge) return null;
+    const target = httpAuthChallengeTarget({
+      isProxy: challenge.isProxy === true,
+      origin: asString(challenge.origin) ?? null,
+      host: asString(challenge.host) ?? "this page",
+      port: typeof challenge.port === "number" ? challenge.port : 0,
+    });
+    const realm = asString(challenge.realm);
+    return `${target}${realm ? ` (realm "${realm}")` : ""} waits for a person to sign in; ask the user, or open another page to cancel`;
   };
   // `close` says whose tab it closed, so a close of another chat's tab is
   // never silent.
@@ -41138,14 +41241,26 @@ function formatBrowserStatus(value: unknown): string {
         ["title", targetTab?.title],
         ["loading", targetTab?.isLoading ?? targetTab?.loading],
         ["load failed", loadFailureForTab(targetTab)],
+        ["sign-in needed", httpSignInForTab(targetTab)],
         ["owner", targetTab ? ownerForTab(targetTab) : null],
         ["sign-in", targetTab ? signInForTab(targetTab) : null],
         ["other tabs", otherTabs > 0 ? `${otherTabs} (daex browser status lists them)` : null],
-      ]),
+      ], ["sign-in needed"]),
     ].join("\n");
   }
   const route = isRecord(status.route) ? status.route : null;
   const showMachines = tabs.some((tab) => isRecord(tab.machine));
+  const pendingSignInSummaries = ownTabs
+    .map((tab) => {
+      const note = httpSignInForTab(tab);
+      if (!note) return null;
+      const tabId = asString(tab.id);
+      return tabId && tabId !== activeTabId ? `${tabId}: ${note}` : note;
+    })
+    .filter((entry): entry is string => entry !== null);
+  const signInNeededSummary = pendingSignInSummaries.length > 0
+    ? pendingSignInSummaries.join("; ")
+    : null;
   return [
     ...(closedLine ? [closedLine, ""] : []),
     renderKeyValues(`${BRAND.NAME} browser`, [
@@ -41161,6 +41276,7 @@ function formatBrowserStatus(value: unknown): string {
       ["title", status.title],
       ["loading", status.isLoading ?? status.loading],
       ["load failed", loadFailureForTab(ownTabs.find((tab) => asString(tab.id) === activeTabId))],
+      ["sign-in needed", signInNeededSummary],
       ["back", status.canGoBack],
       ["forward", status.canGoForward],
       ["inspecting", status.isInspecting ?? status.inspecting],
@@ -41168,7 +41284,7 @@ function formatBrowserStatus(value: unknown): string {
       ["active tab owner lane", status.ownerLaneId],
       ["active tab owner chat", status.ownerChatSessionId],
       ["active tab owner claimed", status.ownerClaimedAt],
-    ], ["route", "isolated tabs", "--tab commands", "fallback", "tabs"]),
+    ], ["route", "isolated tabs", "--tab commands", "fallback", "tabs", "sign-in needed"]),
     "",
     renderTable(
       ["active", "tab", ...(showMachines ? ["machine"] : []), "owner", "opened by", "sign-in", "title", "url"],
@@ -46211,6 +46327,8 @@ async function runParsedCli(
       return { output: "", exitCode: 0 };
     }
     if (plan.kind === "sdk-worker") {
+      // Before the worker opens any connection: a SEA spawn takes no Node flags.
+      extendSdkWorkerConnectAttemptTimeout();
       // Each worker module serves its IPC channel as soon as it loads.
       await SDK_WORKER_MODULES[plan.worker]();
       await new Promise<void>((resolve) => {

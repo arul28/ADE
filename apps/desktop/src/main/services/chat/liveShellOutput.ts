@@ -10,6 +10,8 @@
  * replace and a finished call's output never lands after the chunks.
  */
 
+import { isHighSurrogate, tailTextAtCodePoint } from "../../../shared/codePointText";
+
 /** How much of a running shell call's joined output the mapper keeps. */
 export const LIVE_SHELL_OUTPUT_MAX_CHARS = 64_000;
 
@@ -25,7 +27,7 @@ export type LiveShellOutput = { text: string; length: number; overflowed: boolea
 export function appendLiveShellOutput(previous: LiveShellOutput | undefined, delta: string): LiveShellOutput {
   const joined = `${previous?.text ?? ""}${delta}`;
   return {
-    text: joined.slice(-LIVE_SHELL_OUTPUT_MAX_CHARS),
+    text: tailTextAtCodePoint(joined, LIVE_SHELL_OUTPUT_MAX_CHARS),
     length: (previous?.length ?? 0) + delta.length,
     overflowed: previous?.overflowed === true || joined.length > LIVE_SHELL_OUTPUT_MAX_CHARS,
   };
@@ -49,8 +51,12 @@ export function liveShellOutputChunks(delta: string, live: LiveShellOutput | und
   if (!live || delta.length < length) return [delta];
   if (!live.overflowed) return [delta.startsWith(live.text) ? `${live.text}${delta}` : delta];
   const pieces: string[] = [];
-  for (let at = 0; at < delta.length; at += LIVE_SHELL_OUTPUT_MAX_CHARS) {
-    pieces.push(delta.slice(at, at + LIVE_SHELL_OUTPUT_MAX_CHARS));
+  for (let at = 0; at < delta.length; ) {
+    let end = Math.min(delta.length, at + LIVE_SHELL_OUTPUT_MAX_CHARS);
+    // Never end a piece between an emoji's two halves.
+    if (end < delta.length && end - 1 > at && isHighSurrogate(delta.charCodeAt(end - 1))) end -= 1;
+    pieces.push(delta.slice(at, end));
+    at = end;
   }
   return pieces;
 }

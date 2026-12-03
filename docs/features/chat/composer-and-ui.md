@@ -15,7 +15,7 @@ Unqualified files are in `apps/desktop/src/renderer/components/chat/`.
 | `AgentChatPane.tsx` | Top-level pane: IPC, session state, presentation, launches, panels, draft state (`ade.chat.composerDraft.v1`), unread divider (`ade.chat.lastViewed.v1:<sessionId>`), history-miss handling, view cache (128 MB / 32 MB per chat), active-turn stall recovery (10 s). |
 | `ChatRuntimeScope.tsx` | Which machine this chat is on: `useChatRuntimeScope()` (`pin`, `binding`, lane, `isRemote`, `machineName`, `online`, `machineRests`). ESLint bans tab-store reads of `projectBinding` / `lanes` / `project.rootPath` in `components/chat/**`. `chatRunsOnThisComputer(scope)` hides this-computer actions on a foreign chat. |
 | `AgentChatComposer.tsx`, `ChatComposerShell.tsx` | The composer: input, attachments, model and permission controls, menus, drafts, pending input, send/stop menus. |
-| `AgentChatMessageList.tsx`, `chatCardPrimitives.tsx` | Virtualized list, `WorkingIndicator`, `ChatInfoHostContext`. |
+| `AgentChatMessageList.tsx`, `chatCardPrimitives.tsx`, `components/ui/ThinkingIndicator.tsx`, `components/ui/daexActivityGlyph.ts` | Virtualized list, `WorkingIndicator` (DAEX æ-morph activity glyphs across 10 semantic states), `ChatInfoHostContext`. |
 | `ChatSurfaceShell.tsx`, `chatComposerOverlayInset.tsx`, `ChatJumpToLatestPill.tsx` | Floating header/body/footer (opaque, no `backdrop-filter`); composer height written to DOM styles, never React state. |
 | `useDraftMachineRouting.ts`, `draftAttachmentTransfer.ts` | Draft machine selection, lane remap on machine switch, attachment transfer between machines. |
 | `launch/`, `renderer/state/chatLaunchStore.ts`, `state/useChatLaunchSync.ts`, `renderer/lib/draftLaunchJobs.ts` | New-lane launches (brain-owned) and renderer-owned launch chains. |
@@ -27,22 +27,24 @@ Unqualified files are in `apps/desktop/src/renderer/components/chat/`.
 | `chatSendStarts.ts`, `useComposerSendStart.ts` | A send this window made that the transcript does not show started yet (a slow machine, a DAEX Cloud computer waking for it): the composer and transcript show it starting until its first turn mark, its own failure, a Stop or its time limit. |
 | `fallbackChain/` (`FallbackChainEditor.tsx`, `FallbackChainMark.tsx`, `fallbackChainPresentation.ts`) | A chat's fallback chain: the editor (session menu, usage-limit chip) and the composer mark ([chain doc](README.md#fallback-chain-per-chat)). |
 | `ChatCommandMenu.tsx`, `shared/composerTriggers.ts` | `/`, `@`, `#` menus and trigger detection (iOS mirrors). |
-| `shared/chips.ts`, `composerChipDom.ts`, `ChipText.tsx`, `ChipHoverCard.tsx`, `chipPreviewStore.ts`, `shared/composerClipboard.ts`, `shared/__fixtures__/chipCases.json` | The one chip model, DOM serialization, rendering, hover cards, clipboard, iOS parity fixture. |
+| `shared/chips.ts`, `composerChipDom.ts`, `ChipText.tsx`, `chipStyles.css`, `ChipHoverCard.tsx`, `chipPreviewStore.ts`, `shared/composerClipboard.ts`, `shared/__fixtures__/chipCases.json` | The one chip model, DOM serialization, rendering, hover cards, clipboard, iOS parity fixture. |
 | `shared/smartLinks.ts`, `main/services/chat/smartLinkPreviewService.ts` | Smart links and previews (SSRF-checked, cached). |
 | `ChatAttachmentTray.tsx`, `chatAttachmentStaging.ts`, `heldChatAttachments.ts`, `deviceHeldSend.ts`, `renderer/lib/attachmentImage.ts`, `shared/attachmentLabels.ts`, `shared/chatAttachmentLimits.ts`, `shared/chatAttachmentStagingFs.ts`, `shared/pastedTextAttachment.ts` | Attachments end to end. |
+| `ChatAttachmentPreviewModal.tsx`, `ImageAnnotator.tsx`, `ImageAnnotatorMarks.tsx`, `imageAnnotationEngine.ts`, `imageAnnotationRaster.ts`, `chatAttachmentAnnotationTypes.ts`, `draftAttachmentAnnotation.ts`, `draftAttachmentSources.ts`, `composerPendingAttachmentChip.ts` | Image preview popup and the lazy-loaded annotator: marks and hit-testing (engine), redaction and the flattened PNG (raster), staging the result to the chat's machine, kept originals for **Revert to original**, stable-ID composer chips. |
 | `components/shared/ModelPicker/`, `components/shared/PermissionModePicker.tsx`, `components/shared/BlockedAction.tsx` | Model picker, permission pill, blocked-action reasons. |
-| `AskQuestionComposer.tsx`, `QuestionReceipts.tsx`, `PendingInputStack.tsx`, `shared/pendingInputAnswers.ts`, `pendingInput.ts` | Pending input. `pendingInput.ts` is the **only** pending-input derivation. |
+| `AskQuestionComposer.tsx`, `QuestionReceipts.tsx`, `PendingInputStack.tsx`, `ApprovalText.tsx`, `shared/approvalText.ts`, `shared/pendingInputAnswers.ts`, `pendingInput.ts` | Pending input and visible hidden-Unicode rendering on approval cards. `pendingInput.ts` is the **only** pending-input derivation. |
 | `ChatSubagentsPanel.tsx`, `ChatActionsDrawerPanel.tsx`, `ChatSourcesPanel.tsx`, `ChatTaskListCard.tsx`, `shared/chatScheduledWork.ts` | Chat Info, actions drawer, sources, task list, schedules. |
 | `ChatFileChangesPanel.tsx`, `RewindFilesConfirmDialog.tsx`, `rewindFilesPreview.ts` | File changes and rewind. |
 | `ChatTerminalDrawer.tsx`, `ChatCodeBlockRun.tsx`, `ChatGitToolbar.tsx`, `ChatPrPane.tsx`, `ChatPrInlineCreator.tsx` | Terminal drawer, run-code-block, git strip, PR tool. |
 | `ChatComputerUsePanel.tsx`, `ChatAppControlPanel.tsx`, `ChatIosSimulatorPanel.tsx`, `ChatBuiltInBrowserPanel.tsx` | Proof drawer and Work tool panels; every call uses the chat's `runtimePin`. |
 | `chatSessionRetention.ts`, `chatCompanionUiState.ts`, `chatPromptHistory.ts`, `ChatUserMinimap.tsx` | Retained subscriptions, per-chat pane state, prompt history, minimap. |
-| `chatMarkdownBlock.tsx`, `chatMarkdown.tsx`, `threadEntities.tsx`, `AssistantTextBody.tsx`, `textReveal.ts`, `useRevealedText.ts`, `chatWorkspacePaths.tsx` | Markdown rendering, thread entities, paced reveal, workspace paths. |
+| `chatMarkdownBlock.tsx`, `chatMarkdown.tsx`, `MarkdownTable.tsx`, `tableClipboard.ts`, `tablePng.ts`, `threadEntities.tsx`, `AssistantTextBody.tsx`, `textReveal.ts`, `useRevealedText.ts`, `chatWorkspacePaths.tsx` | Markdown rendering (including settled `markdown`/`md` fence Code/Preview toggle, depth-1 cap), hover/focus table copy (GFM Markdown, aligned text, PNG), thread entities, paced reveal, workspace paths. |
 | `CodexVoice.tsx`, `VoiceSessionCard.tsx`, `main/services/chat/codexVoice*.ts`, `shared/codexVoice.ts` | Voice conversations. |
 | `VoiceDictationButton.tsx`, `renderer/services/globalVoiceRecorder.ts`, `main/services/transcription/*` | Dictation (local Parakeet model). |
 | `chatSurfaceTheme.ts` | `chatAccentForRenderedChat`. |
 | `renderer/components/app/cloudAgents/`, `main/services/chat/cloudAgentsService.ts` | Devin Cloud / Cursor Cloud panels and service. |
 | `apps/ios/ADE/Views/Work/Work*.swift` | iOS composer, pending-input strip, drafts, chips. |
+| `apps/ios/ADE/Views/Work/WorkDraftAttachmentRestore.swift`, `apps/ios/ADE/Views/Work/WorkImageAnnotatorSheet.swift` | iOS ordered draft attachment restore by stable ID; PencilKit markup sheet for draft images. |
 
 ## Gotchas
 
@@ -277,7 +279,29 @@ lane. Contract: `shared/types/chatLaunch.ts`; words: `shared/chatLaunch.ts`.
   this device under `ade-held:<id>/<name>` (`heldChatAttachments.ts`, ≤ 64 MB in
   memory). The send copies them first (`prepareDeviceHeldForSend`); a failed
   copy sends nothing and restores text and files. A send with files always goes
-  direct, never through the account queue.
+  direct, never through the account queue. On desktop, held files persist in
+  IndexedDB so a reload keeps them; an account change clears them
+  (`registerAccountOwnedCache`). The hosted web client keeps them in memory
+  only.
+- **Stable draft IDs.** Each inline attachment chip carries its draft ID
+  (`data-composer-attachment-id`; the path when no ID is known), so removing
+  or reordering a file never re-points another chip. Draft snapshots save an
+  `attachmentOrdinalIds` map (ordinal → ID) and restore chips to the right
+  files. An upload still in flight keeps a serialized placeholder in the draft,
+  which is stripped before send.
+- **Annotate.** The shared image preview popup has an **Annotate** action that
+  lazy-loads `ImageAnnotator`: Pen, Highlighter, Arrow, Rectangle, Ellipse,
+  Text, Numbered callouts, Blur to hide (an opaque, source-independent mosaic
+  redaction), Crop and Eraser, with Undo/Redo and single-key tool shortcuts
+  (D, H, A, R, O, T, N, B, C, E; Cmd/Ctrl+Z, Ctrl+Y, Cmd/Ctrl+Enter to save,
+  Esc to cancel). Saving flattens to PNG and stages it to the chat's target
+  machine by pin, replacing the draft attachment. The original bytes are kept
+  by draft ID (`draftAttachmentSources.ts`) for **Revert to original**, and
+  cleared on send, removal or account change.
+- **iOS** restores draft attachments per ref in order by stable ID; a ref it
+  cannot resolve (offline, cancelled) stays in the draft rather than being
+  dropped. Draft image previews open a native PencilKit markup sheet
+  (`PKCanvasView` + `PKToolPicker`, `WorkImageAnnotatorSheet.swift`).
 - Parallel launches cap at `PARALLEL_CHAT_MAX_ATTACHMENTS` (12).
 
 ### Attachment handling
@@ -657,6 +681,19 @@ web chips. A `Chip` carries a canonical `token` and a display `label`.
 - Folders are chips (pointers), never attachments.
 - iOS ports the model and is held to `shared/__fixtures__/chipCases.json` (the
   `test-ios` CI gate watches that folder).
+
+### How a chip looks
+
+`chipStyles.css` is the one look for the transcript and the composer, keyed on
+`data-chip-kind` (the composer's DOM-built chips set it too). A chip is its
+coloured text and icon at rest; the tint and border show on hover and focus.
+Its negative block margin keeps a line of chips as tall as a line of text. The
+colour names the kind: GitHub blue for PRs, issues and runs, violet monospace
+for skills, teal for chats, machines and MCP servers, plain monospace for repo
+things (files, commits, branches), the lane's own colour for a lane. On the
+user's bubble every chip is white. The rules sit in Tailwind's `components`
+layer, so a utility on a chip still wins. iOS mirrors it in `workChipInk`
+(`WorkChatHeaderAndMessageViews.swift`).
 
 ### Model chips
 

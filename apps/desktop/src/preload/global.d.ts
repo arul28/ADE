@@ -415,6 +415,7 @@ import type {
   AutoLaneIdentitySuggestion,
   AgentChatEventEnvelope,
   AgentChatEventHistoryPage,
+  AgentChatEventHistoryPageArgs,
   AgentChatEventHistorySnapshot,
   AgentChatGetSummaryArgs,
   AgentChatHandoffArgs,
@@ -1179,6 +1180,9 @@ import type {
   BuiltInBrowserNetworkLogArgs,
   BuiltInBrowserNetworkLoggingResult,
   BuiltInBrowserNetworkLogResult,
+  BuiltInBrowserRemoteInputEvent,
+  BuiltInBrowserRemoteTabFrame,
+  BuiltInBrowserRemoteViewport,
   BuiltInBrowserSetDevToolsArgs,
   BuiltInBrowserSetEmulationArgs,
   BuiltInBrowserSetNetworkLoggingArgs,
@@ -3403,11 +3407,7 @@ declare global {
           pin: OpenProjectBinding,
         ) => Promise<AgentChatEventHistorySnapshot>;
         getEventHistoryPage: (
-          args: {
-            sessionId: string;
-            beforeOffset: number;
-            maxBytes?: number;
-          },
+          args: AgentChatEventHistoryPageArgs,
           pin: OpenProjectBinding,
         ) => Promise<AgentChatEventHistoryPage>;
         /**
@@ -5290,6 +5290,7 @@ declare global {
         ) => () => void;
         /** "Remove from account": the machine leaves the list and is signed out. */
         removeMachine: (machineKey: string) => Promise<AdeAccountMachineRemovalResult>;
+        wipeMachine: (machineKey: string) => Promise<AdeAccountMachineRemovalResult>;
         /**
          * "Forget": hide a machine from the account's list on every device; it
          * stays signed in. Account-wide, so no pin. Optional: older preloads lack it.
@@ -5851,14 +5852,22 @@ declare global {
           observationPath: string,
           pin: OpenProjectBinding,
         ) => Promise<WorkToolsObservationPreview | null>;
-        /** A browser tab's newest frame on the pinned machine; renews a short watch there. */
+        /**
+         * A browser tab's newest frame on the pinned machine; renews a short
+         * watch there. `viewport`: lay the page out at the viewer's size while
+         * it watches (an older machine ignores it).
+         */
         readBrowserTabFrame: (
-          args: { tabId: string; maxWidth?: number | null },
+          args: {
+            tabId: string;
+            maxWidth?: number | null;
+            viewport?: BuiltInBrowserRemoteViewport | null;
+          },
           pin?: OpenProjectBinding | null,
-        ) => Promise<import("../shared/types").BuiltInBrowserRemoteTabFrame | null>;
-        /** A person's click, scroll or typing into that tab (Take control). */
+        ) => Promise<BuiltInBrowserRemoteTabFrame | null>;
+        /** A person's click, scroll or typing into that tab (Take control), or the answer to its HTTP sign-in. */
         sendBrowserTabInput: (
-          args: { tabId: string; event: import("../shared/types").BuiltInBrowserRemoteInputEvent },
+          args: { tabId: string; event: BuiltInBrowserRemoteInputEvent },
           pin?: OpenProjectBinding | null,
         ) => Promise<{ ok: boolean }>;
         /** Dev servers on the lane's machine, for the Browser on any machine. */

@@ -473,6 +473,7 @@ function summarizeBrowser(
       recording: tab.recording,
       active: tab.id === status.activeTabId,
       handoffReason: trimmedOrNull(tab.handoff?.reason),
+      pendingHttpAuth: tab.pendingHttpAuth ?? null,
     }));
   return {
     activeTabId: tabs.some((tab) => tab.active) ? status.activeTabId : null,

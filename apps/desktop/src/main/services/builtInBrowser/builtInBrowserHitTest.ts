@@ -65,7 +65,7 @@ type CdpFrameTreeResponse = {
 };
 
 type CdpDescribeNodeResponse = {
-  node?: { frameId?: string; contentDocument?: unknown };
+  node?: { nodeName?: string; frameId?: string; contentDocument?: unknown };
 };
 
 type CdpAttachToTargetResponse = {
@@ -518,4 +518,298 @@ export function createBrowserFrameInspector(deps: BrowserFrameInspectorDeps) {
   };
 
   return { start, stop, handleDebuggerMessage, viewportPointForBinding };
+}
+
+/**
+ * The cross-site `<iframe>` holding the document's focus, past open shadow
+ * roots and same-site frames; null when focus is in a document this session
+ * can read. Run in each session on the way down.
+ */
+const FOCUSED_CROSS_SITE_FRAME_EXPRESSION = String.raw`(() => {
+  let doc = document;
+  for (let depth = 0; depth < 20 && doc; depth += 1) {
+    let active = doc.activeElement;
+    while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
+    if (!active || (active.tagName !== "IFRAME" && active.tagName !== "FRAME")) return null;
+    let inner = null;
+    try {
+      inner = active.contentDocument;
+    } catch (error) {
+      inner = null;
+    }
+    if (!inner) return active;
+    doc = inner;
+  }
+  return null;
+})()`;
+
+/** How long finding the focused frame may take before input goes to the tab's own session, as before. */
+export const FOCUSED_FRAME_ROUTE_DEADLINE_MS = 1_500;
+
+export const FOCUSED_FRAME_GONE_MESSAGE =
+  "The frame that had the page's focus went away before it took this input. Check the page before retrying.";
+
+function isFrameGoneError(error: unknown): boolean {
+  const message = errorMessage(error);
+  // Chromium says "No session with given id", "No target with given id found", "Target closed".
+  return /session|target|frame/i.test(message) && /not found|given id|closed|detached|gone|destroyed/i.test(message);
+}
+
+export type BrowserFocusedFrameInputDeps = {
+  sendDebuggerCommand: SendDebuggerCommand;
+  logger: () => Logger | null;
+};
+
+async function detachSessions(sendDebuggerCommand: SendDebuggerCommand, wc: WebContents, sessionIds: string[]): Promise<void> {
+  for (const sessionId of sessionIds.slice().reverse()) {
+    await sendDebuggerCommand(wc, "Target.detachFromTarget", { sessionId }).catch(() => {});
+  }
+}
+
+/**
+ * Run a frame search under `FOCUSED_FRAME_ROUTE_DEADLINE_MS`. A search that
+ * fails or misses the deadline answers null (the tab's own session); one that
+ * attaches after the deadline sees `abandoned()` and detaches what it attached.
+ */
+async function searchFrameWithinDeadline<T>(
+  search: (abandoned: () => boolean) => Promise<T | null>,
+  logger: () => Logger | null,
+  eventPrefix: string,
+): Promise<T | null> {
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const deadline = new Promise<null>((resolveDeadline) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      resolveDeadline(null);
+    }, FOCUSED_FRAME_ROUTE_DEADLINE_MS);
+  });
+  try {
+    const found = await Promise.race([
+      search(() => timedOut).catch((error) => {
+        logger()?.warn(`${eventPrefix}_failed`, { err: errorMessage(error) });
+        return null;
+      }),
+      deadline,
+    ]);
+    if (timedOut) logger()?.warn(`${eventPrefix}_timed_out`, { deadlineMs: FOCUSED_FRAME_ROUTE_DEADLINE_MS });
+    return timedOut ? null : found;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Key and text input for an unfocused tab whose focus is inside a cross-site
+ * iframe (Stripe card fields, embedded SSO, reCAPTCHA).
+ *
+ * The tab's own debugger session delivers `Input.insertText` and
+ * `Input.dispatchKeyEvent` through the browser's focused frame, which a tab
+ * DAEX never focuses (the person may be typing in the chat) does not have
+ * inside a cross-site frame, so the input is dropped. That frame's own
+ * flattened session delivers it to the frame itself. Focus is followed level
+ * by level (`Runtime.evaluate`, then `DOM.describeNode` for the frame id,
+ * which is the cross-site frame's target id), the deepest frame session takes
+ * the input, and every session attached here is detached afterwards.
+ *
+ * A focused tab, focus in a readable document, a frame with no target of its
+ * own, or a search that misses the deadline all send on the tab's own session,
+ * exactly as before. A frame that goes away mid-input fails the action with a
+ * clear error and is never retried on the tab's session, so the rest of the
+ * text never lands in another document.
+ */
+export function createBrowserFocusedFrameInput(deps: BrowserFocusedFrameInputDeps) {
+  const { sendDebuggerCommand, logger } = deps;
+
+  /** Attach down to the session of the frame holding focus. Every attached session is pushed to `attached`. */
+  const locate = async (wc: WebContents, attached: string[], abandoned: () => boolean): Promise<string | null> => {
+    let sessionId: string | undefined;
+    for (let depth = 0; depth < MAX_FRAME_DEPTH; depth += 1) {
+      const evaluated = await sendDebuggerCommand<CdpEvaluateObjectResponse>(wc, "Runtime.evaluate", {
+        expression: FOCUSED_CROSS_SITE_FRAME_EXPRESSION,
+        returnByValue: false,
+        silent: true,
+      }, sessionId);
+      const objectId = evaluated.exceptionDetails ? undefined : evaluated.result?.objectId;
+      if (!objectId) return sessionId ?? null;
+      const described = await sendDebuggerCommand<CdpDescribeNodeResponse>(wc, "DOM.describeNode", { objectId }, sessionId)
+        .finally(() => {
+          void sendDebuggerCommand(wc, "Runtime.releaseObject", { objectId }, sessionId).catch(() => {});
+        });
+      const frameId = described.node?.frameId;
+      // No frame id: nothing to route to; the tab's session is the best answer.
+      if (!frameId || abandoned()) return sessionId ?? null;
+      const child = await sendDebuggerCommand<CdpAttachToTargetResponse>(wc, "Target.attachToTarget", {
+        targetId: frameId,
+        flatten: true,
+      }).catch(() => null);
+      // A frame in the same process (a sandboxed one) has no target of its own.
+      if (!child?.sessionId) return sessionId ?? null;
+      if (abandoned()) {
+        // Attached after the deadline, once the caller's cleanup has run.
+        await sendDebuggerCommand(wc, "Target.detachFromTarget", { sessionId: child.sessionId }).catch(() => {});
+        return null;
+      }
+      attached.push(child.sessionId);
+      sessionId = child.sessionId;
+    }
+    return sessionId ?? null;
+  };
+
+  /**
+   * Run `send` with the session that should take key and text input: a
+   * cross-site frame's when an unfocused tab's focus is inside one, otherwise
+   * undefined (the tab's own). Hold the tab's debugger around this call.
+   */
+  const withInputSession = async <T>(wc: WebContents, send: (sessionId: string | undefined) => Promise<T>): Promise<T> => {
+    const focused = typeof wc.isFocused === "function" ? wc.isFocused() : false;
+    if (focused) return send(undefined);
+    const attached: string[] = [];
+    try {
+      const sessionId = await searchFrameWithinDeadline(
+        (abandoned) => locate(wc, attached, abandoned),
+        logger,
+        "built_in_browser.focused_frame_route",
+      );
+      if (!sessionId) return await send(undefined);
+      try {
+        return await send(sessionId);
+      } catch (error) {
+        if (isFrameGoneError(error)) throw new Error(FOCUSED_FRAME_GONE_MESSAGE);
+        throw error;
+      }
+    } finally {
+      // A search that missed the deadline detaches what it attaches later itself.
+      await detachSessions(sendDebuggerCommand, wc, attached);
+    }
+  };
+
+  return { withInputSession };
+}
+
+export const POINT_FRAME_GONE_MESSAGE =
+  "The frame under the click went away before it took the click. Check the page before retrying.";
+
+/** A cross-site frame's own session, and the click point in that frame's viewport pixels. */
+export type BrowserPointFrameTarget = {
+  sessionId: string;
+  point: BrowserViewportPoint;
+};
+
+/** Whether a frame-local point falls in the frame's content box; the owner's border and padding belong to the page. */
+function insideFrameContent(local: BrowserViewportPoint, box: CdpBoxModelResponse, transform: FrameTransform): boolean {
+  const content = box.model?.content;
+  if (!Array.isArray(content) || content.length < 8) return false;
+  const farCorner = parentToFramePoint({ x: finiteOrZero(content[4]), y: finiteOrZero(content[5]) }, transform);
+  return local.x >= 0 && local.y >= 0 && local.x < farCorner.x && local.y < farCorner.y;
+}
+
+/**
+ * Mouse input for an unfocused tab at a point over a cross-site iframe.
+ *
+ * Chromium picks a pointer event's frame by hit-testing what the window
+ * composites, so on a tab the window does not show (or does not focus), a
+ * click sent to the tab's own session lands on the outer page and never
+ * reaches the cross-site frame: its field stays unfocused and typing goes
+ * nowhere. That frame's own flattened session takes the event at
+ * frame-local coordinates, focuses what it hits, and moves the outer
+ * document's focus onto the `<iframe>`, so later typing follows it through
+ * `createBrowserFocusedFrameInput`.
+ *
+ * The point is walked down level by level (`DOM.getNodeForLocation`, then
+ * `DOM.describeNode` for the frame id, which is the cross-site frame's target
+ * id), mapped into each frame through its drawn transform (scroll, CSS
+ * transforms, border and padding), and the deepest frame session takes the
+ * click. Every session attached here is detached afterwards.
+ *
+ * A focused tab, a point over no cross-site frame (or over its border), a
+ * frame with no target of its own, or a search that misses the deadline all
+ * send on the tab's own session, exactly as before. A frame that goes away
+ * mid-click fails the action with a clear error and is never retried on the
+ * tab's session.
+ */
+export function createBrowserPointFrameInput(deps: BrowserFocusedFrameInputDeps) {
+  const { sendDebuggerCommand, logger } = deps;
+
+  /** Attach down to the session of the deepest cross-site frame under `point`. Every attached session is pushed to `attached`. */
+  const locate = async (
+    wc: WebContents,
+    point: BrowserViewportPoint,
+    attached: string[],
+    abandoned: () => boolean,
+  ): Promise<BrowserPointFrameTarget | null> => {
+    let sessionId: string | undefined;
+    let local = point;
+    for (let depth = 0; depth < MAX_FRAME_DEPTH; depth += 1) {
+      if (sessionId) await sendDebuggerCommand(wc, "DOM.enable", {}, sessionId);
+      const metrics = await sendDebuggerCommand<CdpLayoutMetricsResponse>(wc, "Page.getLayoutMetrics", {}, sessionId);
+      // The lookup takes document pixels; the event and the box model use the viewport.
+      const hit = await sendDebuggerCommand<CdpGetNodeForLocationResponse>(wc, "DOM.getNodeForLocation", {
+        x: Math.round(local.x + finiteOrZero(metrics.cssLayoutViewport?.pageX)),
+        y: Math.round(local.y + finiteOrZero(metrics.cssLayoutViewport?.pageY)),
+        includeUserAgentShadowDOM: true,
+        ignorePointerEventsNone: false,
+      }, sessionId);
+      const backendNodeId = hit.backendNodeId;
+      if (!backendNodeId) break;
+      const owner = (await sendDebuggerCommand<CdpDescribeNodeResponse>(wc, "DOM.describeNode", { backendNodeId }, sessionId)).node;
+      // Only a frame element hosts another frame; a document's root element names the frame it is already in.
+      const isFrameOwner = owner?.nodeName === "IFRAME" || owner?.nodeName === "FRAME";
+      // A same-renderer frame is readable here and was already hit-tested through.
+      if (!isFrameOwner || !owner.frameId || owner.contentDocument) break;
+      const box = await sendDebuggerCommand<CdpBoxModelResponse>(wc, "DOM.getBoxModel", { backendNodeId }, sessionId);
+      const transform = frameTransformFromBox(box);
+      const inner = parentToFramePoint(local, transform);
+      if (!insideFrameContent(inner, box, transform) || abandoned()) break;
+      const child = await sendDebuggerCommand<CdpAttachToTargetResponse>(wc, "Target.attachToTarget", {
+        targetId: owner.frameId,
+        flatten: true,
+      }).catch(() => null);
+      // A frame in the same process (a sandboxed one) has no target of its own.
+      if (!child?.sessionId) break;
+      if (abandoned()) {
+        // Attached after the deadline, once the caller's cleanup has run.
+        await sendDebuggerCommand(wc, "Target.detachFromTarget", { sessionId: child.sessionId }).catch(() => {});
+        return null;
+      }
+      attached.push(child.sessionId);
+      sessionId = child.sessionId;
+      local = inner;
+    }
+    return sessionId ? { sessionId, point: local } : null;
+  };
+
+  /**
+   * Run `send` with where a click at `point` (the tab's viewport pixels)
+   * should go: the deepest cross-site frame under it when the tab is
+   * unfocused, otherwise null (the tab's own session, at `point`). Hold the
+   * tab's debugger around this call.
+   */
+  const withPointSession = async <T>(
+    wc: WebContents,
+    point: BrowserViewportPoint,
+    send: (target: BrowserPointFrameTarget | null) => Promise<T>,
+  ): Promise<T> => {
+    const focused = typeof wc.isFocused === "function" ? wc.isFocused() : false;
+    if (focused) return send(null);
+    const attached: string[] = [];
+    try {
+      const target = await searchFrameWithinDeadline(
+        (abandoned) => locate(wc, point, attached, abandoned),
+        logger,
+        "built_in_browser.point_frame_route",
+      );
+      if (!target) return await send(null);
+      try {
+        return await send(target);
+      } catch (error) {
+        if (isFrameGoneError(error)) throw new Error(POINT_FRAME_GONE_MESSAGE);
+        throw error;
+      }
+    } finally {
+      await detachSessions(sendDebuggerCommand, wc, attached);
+    }
+  };
+
+  return { withPointSession };
 }

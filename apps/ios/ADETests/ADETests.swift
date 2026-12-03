@@ -6118,6 +6118,52 @@ final class ADETests: XCTestCase {
     XCTAssertNil(workModelHandoffProviders(fromDetail: "claude|codex|extra"))
   }
 
+  /// A handed-off row's provider stack: handoff order, consecutive repeats
+  /// collapsed, the current provider last, at most four (desktop
+  /// `modelHandoffProviderSequence`); lenient about the history it decodes.
+  func testModelHandoffProviderSequenceForRowStack() throws {
+    func entry(_ from: String, _ to: String) -> AgentChatModelHandoffEntry {
+      AgentChatModelHandoffEntry(fromProvider: from, toProvider: to)
+    }
+    let cases: [(history: [AgentChatModelHandoffEntry]?, current: String?, expected: [String])] = [
+      (nil, "claude", []),
+      ([], "claude", []),
+      ([entry("codex", "claude")], "claude-chat", ["codex", "claude"]),
+      ([entry("codex", "claude"), entry("claude", "codex")], "codex", ["codex", "claude", "codex"]),
+      // The current provider joins when the last handoff did not reach it yet.
+      ([entry("codex", "claude")], "cursor", ["codex", "claude", "cursor"]),
+      // Same-provider moves (a model change) add nothing.
+      ([entry("claude", "claude"), entry("claude", "codex")], nil, ["claude", "codex"]),
+      // The last four.
+      (
+        [entry("pi", "codex"), entry("codex", "claude"), entry("claude", "cursor"), entry("cursor", "droid")],
+        "droid",
+        ["codex", "claude", "cursor", "droid"]
+      ),
+    ]
+    for testCase in cases {
+      XCTAssertEqual(
+        workModelHandoffProviderSequence(history: testCase.history, currentProvider: testCase.current),
+        testCase.expected,
+        "\(String(describing: testCase.history)) -> \(String(describing: testCase.current))"
+      )
+    }
+
+    let json = Data("""
+    {"id":"s1","laneId":"l1","laneName":"main","tracked":true,"pinned":false,"title":"t","status":"running",
+     "startedAt":"2026-12-01T00:00:00Z","transcriptPath":"/t","runtimeState":"running","toolType":"claude-chat",
+     "modelHandoffHistory":[{"fromProvider":"codex","toProvider":"claude","toModelId":"anthropic/claude-opus-5"}]}
+    """.utf8)
+    let session = try JSONDecoder().decode(TerminalSessionSummary.self, from: json)
+    XCTAssertEqual(session.modelHandoffHistory, [AgentChatModelHandoffEntry(fromProvider: "codex", toProvider: "claude", toModelId: "anthropic/claude-opus-5")])
+
+    // A history this build cannot read drops the stack, never the row.
+    let malformed = Data(String(decoding: json, as: UTF8.self)
+      .replacingOccurrences(of: "\"fromProvider\":\"codex\"", with: "\"fromProvider\":7").utf8)
+    let tolerant = try JSONDecoder().decode(TerminalSessionSummary.self, from: malformed)
+    XCTAssertNil(tolerant.modelHandoffHistory)
+  }
+
   /// The new-chat header sheds branding, then the usage carousel, then the
   /// action chips as the scroll area shrinks. Shrinking is unconditional: only
   /// growing back pays the hysteresis, so a keyboard opening must collapse the
@@ -21351,7 +21397,7 @@ final class ADETests: XCTestCase {
     | Ship | done |  |
     """)
 
-    guard case .table(let headers, let rows) = blocks.first?.kind else {
+    guard case .table(let headers, let rows, _) = blocks.first?.kind else {
       return XCTFail("Expected markdown table block.")
     }
     XCTAssertEqual(headers, ["Name", "Status", "Owner"])
@@ -23455,12 +23501,17 @@ final class ADETests: XCTestCase {
       .steered
     )
     XCTAssertEqual(
-      workDeliveryBadgeState(deliveryState: "unprocessed", processed: false),
+      workDeliveryBadgeState(deliveryState: "unprocessed", processed: false, steerId: "steer-1"),
       .notSteered
+    )
+    XCTAssertEqual(
+      workDeliveryBadgeState(deliveryState: "unprocessed", processed: false),
+      .stoppedUnread
     )
     XCTAssertEqual(WorkDeliveryBadge.State.steering.label, "Steering…")
     XCTAssertEqual(WorkDeliveryBadge.State.steered.label, "Steered")
     XCTAssertEqual(WorkDeliveryBadge.State.notSteered.label, "Not steered — turn ended first")
+    XCTAssertEqual(WorkDeliveryBadge.State.stoppedUnread.label, "Stopped before the agent read it")
   }
 
   func testProviderNeutralRecoveryFeedbackDoesNotAssumeCodex() {
@@ -23489,6 +23540,12 @@ final class ADETests: XCTestCase {
     let presentation = WorkActivityIndicator.derivePresentation(from: transcript)
     XCTAssertEqual(presentation?.label, "Grepping")
     XCTAssertEqual(presentation?.detail, "apps/ios")
+    XCTAssertEqual(presentation?.kind, .searching)
+    XCTAssertEqual(WorkActivityIndicator.activityKind(forTool: "search_replace"), .editing)
+    XCTAssertEqual(WorkActivityIndicator.activityKind(forTool: "ApplyPatch"), .editing)
+    XCTAssertEqual(WorkActivityIndicator.activityKind(forTool: "Create"), .editing)
+    XCTAssertEqual(WorkActivityIndicator.activityKind(forTool: "SpawnAgent"), .subagent)
+    XCTAssertEqual(WorkActivityIndicator.activityKind(forTool: "spawn_worker"), .subagent)
   }
 
   func testWorkActivityIndicatorFallsBackToWorkingForActiveStatus() {

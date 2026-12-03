@@ -7744,6 +7744,10 @@ struct TerminalSessionSummary: Codable, Identifiable, Equatable {
   var crossMachineHandoff: AgentChatCrossMachineHandoffRecord? = nil
   /// Batch move awaiting approval in this caller chat. Older hosts omit it.
   var crossMachineBatchApproval: AgentChatCrossMachineBatchMoveApproval? = nil
+  /// Completed model/provider moves of a DAEX chat, oldest first (desktop
+  /// `TerminalSessionSummary.modelHandoffHistory`). Drives the row's stack of
+  /// provider marks. Older hosts omit it.
+  var modelHandoffHistory: [AgentChatModelHandoffEntry]? = nil
   /// The tools this session is using (desktop `TerminalSessionSummary.toolUse`,
   /// kept by the brain that runs it). Older hosts omit it: no marks.
   var toolUse: [SessionToolUse]? = nil
@@ -7826,6 +7830,7 @@ struct TerminalSessionSummary: Codable, Identifiable, Equatable {
       lhs.claudeTag == rhs.claudeTag,
       lhs.crossMachineHandoff == rhs.crossMachineHandoff,
       lhs.crossMachineBatchApproval == rhs.crossMachineBatchApproval,
+      lhs.modelHandoffHistory == rhs.modelHandoffHistory,
       lhs.toolUse == rhs.toolUse,
       lhs.currentTurnStartedAt == rhs.currentTurnStartedAt,
       lhs.launchRail == rhs.launchRail
@@ -7892,6 +7897,7 @@ extension TerminalSessionSummary {
     case claudeTag
     case crossMachineHandoff
     case crossMachineBatchApproval
+    case modelHandoffHistory
     case toolUse
     case currentTurnStartedAt
   }
@@ -7957,10 +7963,20 @@ extension TerminalSessionSummary {
     claudeTag = try? container.decodeIfPresent(String.self, forKey: .claudeTag)
     crossMachineHandoff = try? container.decodeIfPresent(AgentChatCrossMachineHandoffRecord.self, forKey: .crossMachineHandoff)
     crossMachineBatchApproval = try? container.decodeIfPresent(AgentChatCrossMachineBatchMoveApproval.self, forKey: .crossMachineBatchApproval)
+    // Tolerant: an entry this build cannot read drops the stack, never the row.
+    modelHandoffHistory = try? container.decodeIfPresent([AgentChatModelHandoffEntry].self, forKey: .modelHandoffHistory)
     // Tolerant like the decorations above: a mark this build cannot read drops the marks, never the row.
     toolUse = try? container.decodeIfPresent([SessionToolUse].self, forKey: .toolUse)
     currentTurnStartedAt = try? container.decodeIfPresent(String.self, forKey: .currentTurnStartedAt)
   }
+}
+
+/// One completed model/provider move of a chat (desktop `AgentChatModelHandoff`).
+struct AgentChatModelHandoffEntry: Codable, Equatable {
+  var fromProvider: String
+  var toProvider: String
+  var fromModelId: String? = nil
+  var toModelId: String? = nil
 }
 
 struct GitHubPrStackMembership: Codable, Equatable {
@@ -9947,6 +9963,39 @@ struct WorkToolsBrowserTab: Codable, Identifiable, Equatable {
   /// the sign-in has to happen in the real browser, so the phone can only say
   /// that the lane is waiting on it.
   var handoffReason: String?
+  /// An HTTP sign-in (Basic auth) the page waits on. Nil from an older host.
+  var pendingHttpAuth: WorkToolsHttpAuthChallenge?
+}
+
+/// An HTTP sign-in (Basic or Digest auth, or a proxy) a desktop browser tab
+/// waits on. Holds no credentials. `id` names this one challenge: the answer
+/// (`WorkToolsBrowserTabInputEvent.httpAuth`) must carry it, and the desktop
+/// refuses an answer for an older one. The host also sends `requestedAt`;
+/// nothing here shows it, so it is not decoded.
+struct WorkToolsHttpAuthChallenge: Codable, Equatable, Identifiable {
+  var id: String
+  var url: String
+  var origin: String?
+  var host: String
+  var port: Int
+  var realm: String?
+  var scheme: String
+  var isProxy: Bool
+
+  /// What the sign-in is for, as a person reads it: the site's host, or the proxy.
+  var target: String {
+    if isProxy { return "the proxy \(host)" }
+    if let origin, let parsed = URL(string: origin), let originHost = parsed.host {
+      if let port = parsed.port { return "\(originHost):\(port)" }
+      return originHost
+    }
+    return host
+  }
+
+  /// A site (not a proxy) on plain HTTP: the password would cross the network in the clear.
+  var isInsecure: Bool {
+    !isProxy && url.lowercased().hasPrefix("http:")
+  }
 }
 
 /// A screenshot the desktop already wrote to disk. `path` is opaque: it is
@@ -10013,6 +10062,9 @@ struct WorkToolsBrowserTabFrame: Codable, Equatable {
   /// for phone size (the tab has its own device setting, someone is looking at
   /// it there, it records). A sentence to show as is.
   var viewportNote: String?
+  /// An HTTP sign-in the page waits on. The phone shows a sign-in sheet and
+  /// answers with `WorkToolsBrowserTabInputEvent.httpAuth`. Nil from an older host.
+  var pendingHttpAuth: WorkToolsHttpAuthChallenge?
 }
 
 /// The phone's picture of a tab, in points, and the screen scale. Sent with
@@ -10062,6 +10114,11 @@ enum WorkToolsBrowserTabInputEvent: Equatable {
   /// One of Enter, Backspace, Tab, Delete, Up, Down, Left, Right.
   case key(String)
   case text(String)
+  /// The answer to the tab's pending HTTP sign-in (`challengeId`). The desktop
+  /// passes the credentials to the page and never stores or logs them.
+  case httpAuth(challengeId: String, username: String, password: String)
+  /// Cancels the tab's pending HTTP sign-in: the page shows what the site sends without one.
+  case cancelHttpAuth(challengeId: String)
 
   var payload: [String: Any] {
     switch self {
@@ -10073,6 +10130,10 @@ enum WorkToolsBrowserTabInputEvent: Equatable {
       return ["type": "key", "key": key]
     case .text(let text):
       return ["type": "text", "text": text]
+    case .httpAuth(let challengeId, let username, let password):
+      return ["type": "httpAuth", "challengeId": challengeId, "username": username, "password": password]
+    case .cancelHttpAuth(let challengeId):
+      return ["type": "httpAuth", "challengeId": challengeId, "cancel": true]
     }
   }
 }

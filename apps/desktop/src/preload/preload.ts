@@ -348,6 +348,7 @@ import type {
   ProviderInstanceSetSettingsArgs,
   ProviderInstanceSettings,
   BuiltInBrowserRemoteInputEvent,
+  BuiltInBrowserRemoteViewport,
   BuiltInBrowserRemoteTabFrame,
   FailedFrontSummary,
 } from "../shared/types";
@@ -818,6 +819,7 @@ import type {
   AutoLaneIdentitySuggestion,
   AgentChatEventEnvelope,
   AgentChatEventHistoryPage,
+  AgentChatEventHistoryPageArgs,
   AgentChatEventHistorySnapshot,
   AgentChatGetSummaryArgs,
   AgentChatHandoffArgs,
@@ -11063,17 +11065,15 @@ const adeBridge = {
       return ipcRenderer.invoke(IPC.agentChatGetEventHistory, args);
     },
     getEventHistoryPage: async (
-      args: {
-        sessionId: string;
-        beforeOffset: number;
-        maxBytes?: number;
-      },
+      args: AgentChatEventHistoryPageArgs,
       pin?: OpenProjectBinding | null,
     ): Promise<AgentChatEventHistoryPage> => {
       const historyPageArgs = {
         sessionId: args.sessionId,
         beforeOffset: args.beforeOffset,
         ...(args.maxBytes != null ? { maxBytes: args.maxBytes } : {}),
+        ...(args.aroundSequence != null ? { aroundSequence: args.aroundSequence } : {}),
+        ...(args.afterOffset != null ? { afterOffset: args.afterOffset } : {}),
       };
       if (pin) {
         return callPinnedRuntimeAction<AgentChatEventHistoryPage>(pin, "chat", "getChatEventHistoryPage", {
@@ -11100,7 +11100,7 @@ const adeBridge = {
           unavailable: true,
         };
       }
-      return ipcRenderer.invoke(IPC.agentChatGetEventHistoryPage, args);
+      return ipcRenderer.invoke(IPC.agentChatGetEventHistoryPage, historyPageArgs);
     },
     /**
      * The chat's goal, every provider with goals: one runtime action per
@@ -15056,6 +15056,8 @@ const adeBridge = {
     },
     removeMachine: (machineKey: string): Promise<AdeAccountMachineRemovalResult> =>
       ipcRenderer.invoke(IPC.accountRemoveMachine, { machineKey }),
+    wipeMachine: (machineKey: string): Promise<AdeAccountMachineRemovalResult> =>
+      ipcRenderer.invoke(IPC.accountWipeMachine, { machineKey }),
     // Account calls: one account-wide answer, so no pin.
     forgetMachine: (machineKey: string): Promise<AdeAccountMachineForgetResult> =>
       ipcRenderer.invoke(IPC.accountForgetMachine, { machineKey }),
@@ -16000,7 +16002,7 @@ const adeBridge = {
      * and the frames stop. Null when that machine has no such tab.
      */
     readBrowserTabFrame: async (
-      args: { tabId: string; maxWidth?: number | null },
+      args: { tabId: string; maxWidth?: number | null; viewport?: BuiltInBrowserRemoteViewport | null },
       pin?: OpenProjectBinding | null,
     ): Promise<BuiltInBrowserRemoteTabFrame | null> => {
       const runtime = await callPinnedOrBoundRuntimeActionIfBound<BuiltInBrowserRemoteTabFrame | null>(pin,
@@ -16010,7 +16012,7 @@ const adeBridge = {
       );
       return runtime.handled ? runtime.result : null;
     },
-    /** A person's click, scroll or typing into that tab (Take control). */
+    /** A person's click, scroll or typing into that tab (Take control), or the answer to its HTTP sign-in. */
     sendBrowserTabInput: async (
       args: { tabId: string; event: BuiltInBrowserRemoteInputEvent },
       pin?: OpenProjectBinding | null,

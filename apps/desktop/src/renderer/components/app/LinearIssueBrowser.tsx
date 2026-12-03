@@ -47,6 +47,7 @@ import { useLinearListKeyboard } from "./linear/useLinearListKeyboard";
 import { useLinearBrowserData } from "./linear/useLinearBrowserData";
 import { useLinearCheckedIssues } from "./linear/useLinearCheckedIssues";
 import { useLinearIssueDetails } from "./linear/useLinearIssueDetails";
+import { useIntentTarget } from "../../hooks/useIntentTarget";
 import { useLinearRailScope } from "./linear/useLinearRailScope";
 import {
   READY_STATE_TYPES,
@@ -319,7 +320,9 @@ export function LinearIssueBrowser({
     onOpened: openIssueInWindow,
     onEdited: bumpCounts,
   });
-  const { externalIssue, detailIssues, openIssueById, fetchIssueDetail, resetDetails, refreshDetails } = details;
+  const { externalIssue, detailIssues, openIssueById, fetchIssueDetail, prefetchIssueDetail, resetDetails, refreshDetails } = details;
+  // Resting on a row reads its detail into the cache the selection reads.
+  const setRowIntent = useIntentTarget(prefetchIssueDetail);
 
   // Breadcrumb and rail team: the team when the workspace has one.
   const teams = quickView?.teams ?? [];
@@ -782,6 +785,7 @@ export function LinearIssueBrowser({
         onToggleCheck={handleRowCheck}
         onToggleChildren={toggleChildren}
         onSelect={handleRowSelect}
+        onIntent={setRowIntent}
       />
     )
   );

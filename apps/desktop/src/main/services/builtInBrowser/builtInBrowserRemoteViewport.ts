@@ -1,8 +1,11 @@
 /*
-  Phone size. A remote viewer that sends its picture size (`viewport`) gets
-  the page laid out at it: a touch-device emulation through the same
-  debugger-held override a device preset uses, labelled "Phone view" so the
-  person at the desktop knows why. It is the viewer's, never the desktop's:
+  Viewer size. A remote viewer that sends its picture size (`viewport`) gets
+  the page laid out at it, through the same debugger-held override a device
+  preset uses: a phone or tablet as a touch device ("Phone view"), and a
+  desktop or web viewer (`mobile: false`) as a desktop page at the viewer's
+  size ("Remote view"), so its picture fills the stage without letterboxing.
+  The label tells the person at the desktop why. It is the viewer's, never
+  the desktop's:
 
   - It is never put over an emulation someone else set, and a `setEmulation`
     while it is on (the toolbar's device control, an agent's `emulate`)
@@ -10,9 +13,9 @@
   - It yields while the person at the desktop has the tab in front of them,
     or while the tab records, has DevTools open or is mid sign-in.
   - It comes off when the watch lapses, or when reads keep arriving without
-    a viewport (the phone switched to desktop size). Two viewers can watch
-    one tab, so a read without a viewport clears it only once no read with
-    one has arrived for a moment.
+    a viewport (an older viewer). Two viewers can watch one tab, so a read
+    without a viewport clears it only once no read with one has arrived for
+    a moment.
 
   Only this code clears it: a slot's `applied` is the exact state object it
   put on the tab, and a tab whose `emulation` is any other object is not its
@@ -28,12 +31,12 @@ import type { Logger } from "../logging/logger";
 import { errorMessage } from "./builtInBrowserConstants";
 import type { BrowserDebuggerHoldOwner, BrowserTabState } from "./builtInBrowserService";
 
-/** How long a read with a viewport keeps phone size on against reads without one. */
+/** How long a read with a viewport keeps the viewer's size on against reads without one. */
 const REMOTE_VIEWPORT_HOLD_MS = 2_000;
 /** A release that keeps losing to new reads gives up after this many rounds. */
 const RELEASE_ROUNDS = 3;
 
-/** One tab's phone-size state. */
+/** One tab's viewer-size state. */
 type RemoteViewportSlot = {
   /** The emulation this code put on the tab, by identity; null when none. */
   applied: BuiltInBrowserEmulationState | null;
@@ -45,7 +48,7 @@ type RemoteViewportSlot = {
   drain: Promise<void> | null;
   /** When a read last asked for a viewport. */
   askedAt: number;
-  /** Someone set the tab's size during this watch: phone size stays off until it ends. */
+  /** Someone set the tab's size during this watch: the viewer's size stays off until it ends. */
   yielded: boolean;
   /** Phone size could not be put on the tab (no debugger): not retried until the watch ends. */
   failed: boolean;
@@ -97,7 +100,7 @@ export function createRemoteViewport(deps: RemoteViewportDeps) {
     Boolean(slot.applied && tab.emulation === slot.applied)
   );
 
-  /** Where the tab's phone size is heading: pending, else in flight, else applied. */
+  /** Where the tab's viewer size is heading: pending, else in flight, else applied. */
   const heading = (slot: RemoteViewportSlot): BuiltInBrowserEmulationState | null => {
     if (slot.pending !== undefined) return slot.pending;
     if (slot.inFlight !== undefined) return slot.inFlight;
@@ -112,10 +115,12 @@ export function createRemoteViewport(deps: RemoteViewportDeps) {
     && a.width === b.width
     && a.height === b.height
     && a.deviceScaleFactor === b.deviceScaleFactor
+    && a.mobile === b.mobile
+    && a.hasTouch === b.hasTouch
     && a.userAgent === b.userAgent,
   );
 
-  /** Why the tab keeps its own size for a remote viewer, as a sentence; null when phone size may apply. */
+  /** Why the tab keeps its own size for a remote viewer, as a sentence; null when the viewer's size may apply. */
   function blocker(tab: BrowserTabState, slot: RemoteViewportSlot): string | null {
     if (slot.yielded) return "The tab's size was changed on the desktop, so it stays at that size.";
     if (tab.emulation && !owns(tab, slot)) {
@@ -125,7 +130,7 @@ export function createRemoteViewport(deps: RemoteViewportDeps) {
     if (tab.recording || tab.recordingStarting) return "The tab is being recorded, so it keeps the recording's size.";
     if (tab.devToolsMode !== null) return "DevTools is open on this tab, so it keeps its own size.";
     if (tab.handoff) return "Someone is signing in on this tab, so it keeps its own size.";
-    if (slot.failed) return "The desktop couldn't lay this tab out at phone size.";
+    if (slot.failed) return "The desktop couldn't lay this tab out at your screen's size.";
     return null;
   }
 
@@ -195,7 +200,7 @@ export function createRemoteViewport(deps: RemoteViewportDeps) {
         if (!deps.isWatched(tab.id) || blocker(tab, slot)) {
           // The watch lapsed, or the desktop took the tab (on screen, a
           // recording, DevTools), while this was on its way: back to the
-          // tab's own size rather than leave a phone layout nobody watches.
+          // tab's own size rather than leave a viewer layout nobody watches.
           slot.applied = null;
           if (ours && tab.emulation === ours) tab.emulation = null;
           await clearOverride(tab);
@@ -225,7 +230,7 @@ export function createRemoteViewport(deps: RemoteViewportDeps) {
       });
       if (next && isLive(tab, slot) && !owns(tab, slot)) {
         slot.failed = true;
-        // A half-applied phone size: let the tab go back to its own.
+        // A half-applied viewer size: let the tab go back to its own.
         if (!tab.emulation && tab.debuggerHolds.has("emulation")) deps.releaseDebuggerHold(tab, "emulation");
       }
       return;
@@ -235,7 +240,7 @@ export function createRemoteViewport(deps: RemoteViewportDeps) {
 
   return {
     /**
-     * One remote read: lay the tab out at `viewport` (or start taking phone
+     * One remote read: lay the tab out at `viewport` (or start taking the viewer's
      * size off, for a read without one), and say whether it is on.
      */
     sync(tab: BrowserTabState, viewport: BuiltInBrowserRemoteViewport | null): RemoteViewportAnswer {
@@ -260,7 +265,7 @@ export function createRemoteViewport(deps: RemoteViewportDeps) {
       };
     },
 
-    /** The watch on a tab ended: its phone size comes off, and the next watch starts fresh. */
+    /** The watch on a tab ended: its viewer size comes off, and the next watch starts fresh. */
     end(tabId: string): void {
       const slot = slots.get(tabId);
       if (!slot) return;
@@ -275,7 +280,7 @@ export function createRemoteViewport(deps: RemoteViewportDeps) {
       }
     },
 
-    /** Someone else set the tab's size: forget phone size for the rest of this watch. */
+    /** Someone else set the tab's size: forget the viewer's size for the rest of this watch. */
     yieldTo(tabId: string): void {
       const slot = slots.get(tabId);
       const hadOne = Boolean(slot && heading(slot));
@@ -287,7 +292,7 @@ export function createRemoteViewport(deps: RemoteViewportDeps) {
     },
 
     /**
-     * Take phone size off now and wait until it is off, before something that
+     * Take the viewer's size off now and wait until it is off, before something that
      * needs the tab's own layout (a recording's first frame, DevTools, a
      * sign-in). The caller has already made the tab blocked, or opens it
      * right after, so a read meanwhile does not put it back.

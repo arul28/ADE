@@ -76,8 +76,13 @@ function installAdeMediaHook(): void {
  * so this adds it to `brands` and to the high-entropy `brands` and
  * `fullVersionList`, with Chromium's version. Nothing else changes, and a page
  * without `userAgentData` (an insecure origin) is left alone, as in Chrome.
+ *
+ * The UA carries Chrome's reduced version (`Chrome/152.0.0.0`), so a list
+ * built from scratch takes its full version from `engineFullVersion` (this
+ * Chromium's build, the one `Sec-CH-UA-Full-Version-List` sends) whenever the
+ * UA's major is this engine's; a custom UA of another version keeps its own.
  */
-function installChromeBrandHook(): void {
+function installChromeBrandHook(engineFullVersion: string | null): void {
   type Brand = { brand: string; version: string };
   const w = window as Window & { NavigatorUAData?: { prototype: object } };
   const proto = w.NavigatorUAData?.prototype as {
@@ -90,13 +95,17 @@ function installChromeBrandHook(): void {
     const brands = list as Brand[];
     // Read at use, not at install: a device preset changes the UA later, and a
     // non-Chrome one (Safari on iPhone and iPad) must keep its own list.
-    const fullVersion = /Chrome\/(\d+(?:\.\d+)*)/.exec(navigator.userAgent)?.[1] ?? null;
-    if (!fullVersion) return brands;
+    const uaVersion = /Chrome\/(\d+(?:\.\d+)*)/.exec(navigator.userAgent)?.[1] ?? null;
+    if (!uaVersion) return brands;
+    const major = uaVersion.split(".")[0]!;
+    const fullVersion = engineFullVersion && engineFullVersion.split(".")[0] === major
+      ? engineFullVersion
+      : uaVersion;
     if (brands.some((entry) => entry?.brand === "Google Chrome")) return brands;
     const chromium = brands.find((entry) => entry?.brand === "Chromium");
     if (!chromium) {
       // An overridden UA can leave the list empty; build Chrome's own.
-      const version = full ? fullVersion : fullVersion.split(".")[0]!;
+      const version = full ? fullVersion : major;
       return Object.freeze([
         { brand: "Not?A_Brand", version: full ? "24.0.0.0" : "24" },
         { brand: "Chromium", version },
@@ -140,7 +149,10 @@ try {
   // A page where the main world is not reachable: Now Playing falls back to the page's media elements.
 }
 try {
-  contextBridge.executeInMainWorld({ func: installChromeBrandHook });
+  const engineFullVersion = typeof process !== "undefined" && typeof process.versions?.chrome === "string"
+    ? process.versions.chrome
+    : null;
+  contextBridge.executeInMainWorld({ func: installChromeBrandHook, args: [engineFullVersion] });
 } catch {
   // Main world unreachable: the request headers still carry Chrome's identity.
 }

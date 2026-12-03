@@ -2131,6 +2131,34 @@ export function createPrService({
   /** One shell-created PR is checked once at a time, however many events name it. */
   const shellPrLinksInFlight = new Map<string, Promise<ShellPrLinkResult>>();
 
+  const sameRepoName = (a: GitHubRepoRef, b: GitHubRepoRef): boolean =>
+    a.owner.toLowerCase() === b.owner.toLowerCase()
+    && a.name.toLowerCase() === b.name.toLowerCase();
+
+  /**
+   * Whether two names point at one GitHub repo. A renamed or transferred repo
+   * keeps working through GitHub's redirect, so an old origin URL (arul28/ADE)
+   * names the same repo as GitHub's current name (arul28/DAEX). Names that
+   * differ are looked up on GitHub; a failed lookup keeps the names as given.
+   */
+  const isSameRepoAfterRenames = async (a: GitHubRepoRef, b: GitHubRepoRef): Promise<boolean> => {
+    if (sameRepoName(a, b)) return true;
+    const currentName = async (ref: GitHubRepoRef): Promise<GitHubRepoRef> => {
+      try {
+        const current = await githubService.getRepository(ref.owner, ref.name);
+        return { owner: current.owner, name: current.name };
+      } catch (error) {
+        logger.warn("prs.repo_current_name_lookup_failed", {
+          repo: `${ref.owner}/${ref.name}`,
+          error: getErrorMessage(error),
+        });
+        return ref;
+      }
+    };
+    const [currentA, currentB] = await Promise.all([currentName(a), currentName(b)]);
+    return sameRepoName(currentA, currentB);
+  };
+
   /** The lane chat a shell command ran in and this project's repository, or why there is none. */
   const resolveShellChatLane = async (rawSessionId: string): Promise<
     | { sessionId: string; lane: LaneSummary; repo: GitHubRepoRef; sameRepo: (owner: unknown, name: unknown) => boolean }
@@ -3154,6 +3182,9 @@ export function createPrService({
       || "";
     return owner && name ? { owner, name } : null;
   };
+  // Compares names on purpose. With an origin that still names a renamed repo,
+  // this refuses the PRs read through it, which keeps the auto-link and backfill
+  // from saving a second row beside one saved under the repo's current name.
   const rawPullHasSameRepoHead = (rawPr: any, repo: GitHubRepoRef): boolean => {
     const owner = rawPullHeadOwner(rawPr);
     const name = rawPullHeadRepoName(rawPr);
@@ -5096,13 +5127,7 @@ export function createPrService({
       blockingConflict: block,
       blockingConflicts: [block],
     });
-    if (
-      projectRepo
-      && (
-        projectRepo.owner.toLowerCase() !== repo.owner.toLowerCase()
-        || projectRepo.name.toLowerCase() !== repo.name.toLowerCase()
-      )
-    ) {
+    if (projectRepo && !(await isSameRepoAfterRenames(projectRepo, repo))) {
       return finishEarly(createLaneFromPrBranchBlock(
         "project_repo_mismatch",
         `This project's GitHub remote is ${projectRepo.owner}/${projectRepo.name}, but the request targets ${repo.owner}/${repo.name}. Open the matching project before creating a lane from this PR.`,
@@ -5148,7 +5173,12 @@ export function createPrService({
       blockingConflicts: block ? [block] : [],
     });
 
-    const existingPr = getLiveRowForRepoPr(repo.owner, repo.name, githubPrNumber);
+    // After a rename, rows saved through the old origin name still carry it, and
+    // the check above already proved both names point at this one repo.
+    const existingPr = getLiveRowForRepoPr(repo.owner, repo.name, githubPrNumber)
+      ?? (projectRepo && !sameRepoName(projectRepo, repo)
+        ? getLiveRowForRepoPr(projectRepo.owner, projectRepo.name, githubPrNumber)
+        : null);
     if (existingPr) {
       const lane = (await laneService.list({ includeArchived: true, includeStatus: false }))
         .find((entry) => entry.id === existingPr.lane_id);
@@ -8363,10 +8393,7 @@ export function createPrService({
     // without this a PR from an unrelated repo whose head is `fix/typo` would
     // force-delete *this* project's `fix/typo`, locally and on the remote.
     const projectRepo = await githubService.getRepoOrThrow();
-    if (
-      target.repo.owner.toLowerCase() !== projectRepo.owner.toLowerCase()
-      || target.repo.name.toLowerCase() !== projectRepo.name.toLowerCase()
-    ) {
+    if (!(await isSameRepoAfterRenames(target.repo, projectRepo))) {
       throw new Error("Branch cleanup only works on pull requests in this project's repository.");
     }
     let state = row?.state ?? "";

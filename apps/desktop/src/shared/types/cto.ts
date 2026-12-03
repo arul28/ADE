@@ -1,3 +1,4 @@
+import type { AgentChatCopilotAutoTier, AgentChatCopilotContextTier } from "./chat";
 import type { ModelId, OnboardingDetectionResult } from "./core";
 import type {
   LinearCatalogLabel,
@@ -74,6 +75,18 @@ export type CtoModelPreferences = {
    * Moving accounts keeps the CTO's one thread (`switchAccount`).
    */
   instanceId?: string | null;
+  /**
+   * Copilot only: the context window the CTO runs on, for a model whose
+   * catalog offers a long tier. Absent means Copilot's default window. The
+   * runtime drops it to the default on a model that has no long tier.
+   */
+  copilotContextTier?: AgentChatCopilotContextTier;
+  /**
+   * Copilot Auto only: the Fusion profile (Standard, High, Max) or
+   * Intelligence the CTO runs Auto on. Absent means Copilot's default. A tier
+   * the account's plan refuses is not kept (the thread stays on what runs).
+   */
+  copilotAutoTier?: AgentChatCopilotAutoTier;
 };
 
 /* ── Look and personality ── */

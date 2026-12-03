@@ -17,6 +17,7 @@ checked on 2026-11-29 without a sign-in. Re-verify when the pin moves.
 | `…/acpDialects/antigravitySessionUpdates.ts` | Tool-call fixes: edit paths and hunks, new-file text, command output. |
 | `…/acpDialects/antigravitySessionLog.ts` | Read-only, bounded reader of the SQLite session log. |
 | `…/acpDialects/antigravityChildWork.ts` | Background subagents read from the logs. |
+| `…/acpDialects/antigravitySubagentTranscript.ts` | A subagent's transcript (thinking, replies, tools) from its own log. |
 | `apps/desktop/src/main/services/chat/acpHost/fixtures/antigravity.initialize.json` | Captured `initialize` (1.5.20). |
 | `apps/desktop/src/main/services/chat/acpHost/acpScratchDirs.ts` | Per-launch temp dirs. |
 | `apps/desktop/src/main/services/externalSessions/discoverAntigravity.ts`, `externalSessions/events/antigravity.ts` | Import of past agy conversations. |
@@ -89,8 +90,13 @@ checked on 2026-11-29 without a sign-in. Re-verify when the pin moves.
   session/load" (1.5.19, 1.5.20), so DAEX tries `session/load` once; its
   -32002 (gone, or since 1.5.20 "belongs to another app", a different
   `--app-data-dir` such as the desktop app's) opens a new session with the
-  earlier turns summarized and a notice in the chat. DAEX never passes
-  `--app-data-dir`, so its own chats are never "another app's".
+  earlier turns summarized and a notice in the chat. So does a load agy fails
+  with -32603, and a load during which agy exits: the new session then opens
+  on a fresh process, once, and the chat stores its id instead of the dead
+  one. Those two fallbacks are Antigravity's own (`loadFailureOpensNewSession`
+  on its dialect); other ACP providers keep the stored session and fail the
+  open. DAEX never passes `--app-data-dir`, so its own chats are never
+  "another app's".
 - Images and embedded context; no audio.
 - `_meta.antigravity.systemPrompt.append` carries DAEX's lane guidance on every
   `session/new`, `resume` and `load` (`systemPromptMeta`).
@@ -164,9 +170,9 @@ strings; not used).
 
 | Capability | `agy acp` | agy TUI / headless | Python SDK 0.1.24 | DAEX now |
 |---|---|---|---|---|
-| Mid-turn steer | A second `session/prompt` steers the running turn (1.5.0); refused while the turn waits on an answer | Typed prompts queue behind the turn | None: `send` waits out the turn; `automated_trigger` injects a system message | Concurrent prompt (`midTurnMessage`, `style: "prompt"`), unchecked live |
+| Mid-turn steer | A second `session/prompt` steers the running turn (1.5.0); refused while the turn waits on an answer | Typed prompts queue behind the turn | None: `send` waits out the turn; `automated_trigger` injects a system message | Concurrent prompt (`midTurnMessage`, `style: "prompt"`); the turn follows the steer to its end (live, 1.5.20) |
 | Native skills | Workspace folders (`additionalDirectories`) are scanned for `.agents/skills`; skills list in `/` | `--add-dir`, same scan | `skills_paths`, `inline_skills`, per-subagent skills | Shim folder on `session/new` and `--add-dir` in terminals |
-| Subagents | Only their tool calls that need approval; Cancel/close stops them all (1.5.10) | `/agents` list, `k` stop, `@<name> msg` | Steps carry `trajectory_id` / `parent_trajectory_id` (child transcript); no stop or message input | Cards from agy's logs (unchanged) |
+| Subagents | Only their tool calls that need approval; Cancel/close stops them all (1.5.10) | `/agents` list, `k` stop, `@<name> msg` | Steps carry `trajectory_id` / `parent_trajectory_id` (child transcript); no stop or message input | Cards and child transcripts from agy's logs |
 | Goals | `/goal <objective>` as a prompt; the reply ends with `<!-- GOAL_COMPLETE -->` or `<!-- GOAL_CANCELLED -->` | Same; a new `/goal` replaces the old | No goal API | Set, edit, clear (a stop request); markers settle it |
 | MCP | stdio only (no `mcpCapabilities`) | `mcp_config.json`: stdio and Streamable HTTP (`serverUrl`); no SSE | stdio and Streamable HTTP | stdio only (unchanged) |
 | Plan approval | `plan` mode; plan review goes through `exit_plan_mode` | Same | Policies and hooks | Plan mode (unchanged) |
@@ -218,7 +224,10 @@ before each prompt and reads only the newest new step after it
   output past about 10 KB becomes a note naming the file that holds all of it.
   DAEX's stored transcript bounds tool results as for every provider.
 - `ask_question` ends the turn; DAEX raises a question card from the tool call
-  (`dialect.asyncQuestions`) and sends the answer as the next message.
+  (`dialect.asyncQuestions`), every question in the call's order, and sends
+  the answer as the next message. A multi-select's own answer is the card's
+  free text on the same step. DAEX advertises no ACP elicitation, so agy's
+  elicitation form (`qN` / `qN_other` fields) never reaches it.
 
 ### Skills, steering and goals
 
@@ -231,9 +240,16 @@ before each prompt and reads only the newest new step after it
   directories; this session's are not added to its configuration", so a chat
   that joins a lane process started without the folder may not get it.
 - **Steering.** A message sent during a turn goes as a second `session/prompt`
-  (`dialect.midTurnMessage`). agy refuses one while the turn waits on a
-  permission or question answer; DAEX then sends it after the turn and stops
-  trying for that chat.
+  (`dialect.midTurnMessage`). The steer takes the turn over: agy answers the
+  running prompt `end_turn` at once, with no usage, and the work and reply
+  that follow end with the steer's own answer, which carries the whole
+  turn's usage (1.5.20, checked live 2026-12-02). So the turn ends only when
+  every prompt sent into it has answered, and its usage is the last answer's
+  (`followSteers` in `acpSession.ts`). Ending at the first answer cut the
+  turn short and left the rest of it (text, tools, the finished state) outside
+  any turn. agy refuses a steer while the turn waits on a permission or
+  question answer; DAEX then sends it after the turn and stops trying for
+  that chat.
 - **Goals.** `/goal <objective>` sets or replaces the goal. Clear sends
   `ANTIGRAVITY_GOAL_STOP_MESSAGE` (agy's documented way to cancel). agy's goal
   prompt makes the model end with `<!-- GOAL_COMPLETE -->` or
@@ -275,8 +291,11 @@ So DAEX reads the logs for subagent cards only (`dialect.backgroundWork`,
 `antigravityChildWork.ts`):
 
 - At turn end, each launch in the new steps becomes a subagent card (child id in
-  the launch's result), and a child that already reported settles its card. A
-  subagent the turn waited for shows its card already finished. The card is
+  the launch's result), and a child that already reported settles its card
+  once its own log is done: it ends on a finished reply, or stays unchanged for
+  one poll (30 s at most), since agy can write the child's closing reply just
+  after its result. A subagent the turn waited for shows its card already
+  finished. The card is
   titled with the launch's `Role` ("Secret Word Reader"); its prompt stays on
   the parent's `invoke_subagent` row.
 - While a child is open (and for 90 s after one settles), a 2 s poll reads the
@@ -285,6 +304,14 @@ So DAEX reads the logs for subagent cards only (`dialect.backgroundWork`,
   read from the log, since ACP already carried them.
 - An open child keeps the chat from idling out. A child silent for 30 min, or
   every open child when agy exits, is reported stopped.
+- A card's transcript is the child's own log (`dialect.storedSubagentTranscript`,
+  `antigravitySubagentTranscript.ts`): the parent's task and later messages,
+  its thinking, replies, tool calls and results (a tool still running shows
+  its call only). It is read from the file on the chat's machine each time
+  the drawer asks, so it is the same while the child runs, after it ended, and
+  with agy's process closed. Only a subagent's log is served (its first step is
+  its parent's message); the newest steps up to 4 MB are read, and a longer
+  log says its start is cut.
 - A daemon command still running when the turn ends (its `run_command` step
   left at status 2, flipped to 3 in place when it ends, verified 1.5.19) also
   keeps the chat from idling out: the idle close sends `session/close`, which

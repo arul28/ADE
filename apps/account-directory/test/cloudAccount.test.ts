@@ -1361,6 +1361,7 @@ describe("ADE Cloud account", () => {
       // The account's own desktop, a removed one, and the computer's logs and daily usage.
       harness.insert("machines", { user_id: OWNER, machine_key: "key-desk", name: "Studio", reachable_endpoints: "[\"10.0.0.2\"]", last_seen_at: NOW - DAY });
       harness.insert("revoked_machines", { user_id: OWNER, machine_key: "key-old", device_id: "dev-old", revoked_at: NOW - DAY });
+      harness.insert("machine_wipes", { user_id: OWNER, machine_key: "key-old", device_id: "dev-old", name: "Old laptop", nonce: "n", requested_at: NOW - DAY });
       harness.insert("cloud_power_log", { instance_id: INSTANCE, user_id: OWNER, action: "wake", reason: "user", created_at: NOW - HOUR });
       harness.insert("cloud_computer_days", { instance_id: INSTANCE, day: "2026-01-01", user_id: OWNER, multiplier_milli: 1000, metered_ms: HOUR });
       harness.insert("cloud_disk_days", { user_id: OWNER, day: "2026-01-01", peak_gb: 20, plan_gb: 20 });

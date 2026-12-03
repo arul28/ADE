@@ -20,6 +20,14 @@ Database and files:
   `pruneRowsInBatches`.
 - `apps/desktop/src/main/services/state/durableFile.ts` — atomic writes, one
   `.lkg` backup, validated recovery reads.
+- `apps/desktop/src/main/services/logging/logger.ts` — desktop file logger with
+  copy-truncate staging and retry backoff so Windows locked-file rotation never
+  drops writes or truncates `.1`.
+- `apps/ade-cli/src/services/credentials/credentialStore.ts`,
+  `credentialStoreQuarantine.ts` — `ElectronSafeStorageCredentialStore` sets
+  aside an undecryptable store once on key loss in packaged builds (never in
+  dev or custom `ADE_DESKTOP_USER_DATA_PATH` builds) so new sign-ins recover
+  without deleting the original ciphertext.
 - `apps/desktop/src/main/services/chat/threadPointerLedger.ts`,
   `providerResumeClassifier.ts`, `agentChatService.ts` — chat continuity.
 

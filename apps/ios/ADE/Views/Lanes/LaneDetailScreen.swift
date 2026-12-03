@@ -112,6 +112,8 @@ struct LaneDetailScreen: View {
     .onChange(of: detail != nil) { _, loaded in
       if loaded { openTiming.mark("laneDetail.content") }
     }
+    // "Share lane…" or "Manage sharing…": the lane machine's list, read at most once a minute.
+    .laneShareStatusRefresh(laneId: currentSnapshot.lane.laneType == "primary" ? nil : laneId, sync: syncService)
     .task {
       syncService.announceLaneOpen(laneId: laneId)
       let openingKey = laneDetailProjectionReloadKey
@@ -406,6 +408,13 @@ struct LaneDetailScreen: View {
     canRunLiveActions && currentSnapshot.lane.laneType != "primary" && currentSnapshot.lane.archivedAt == nil
   }
 
+  /// The lane's share sheet target, when the phone may share it: a lane (not
+  /// the main checkout), not archived, on a computer that takes shares.
+  private var shareTarget: LaneShareTarget? {
+    guard syncService.canShareLane(currentSnapshot.lane, focusedLive: canRunLiveActions) else { return nil }
+    return syncService.laneShareTarget(laneId: laneId, laneName: currentSnapshot.lane.displayName)
+  }
+
   /// `LaneDuoDetailLayout` over this screen's state: the dashboard, and the
   /// git column (banners, then the git pane or a diff in its place).
   private var duoBody: some View {
@@ -425,6 +434,10 @@ struct LaneDetailScreen: View {
       onCopyBranchLink: copyBranchLink,
       // A lane moves only with its chats, so a lane with none has no item.
       onMove: canRunLiveActions && !laneMoveChats(detail?.chatSessions ?? []).isEmpty ? { movePresented = true } : nil,
+      onShare: shareTarget.map { target in { LaneSharePresenter.shared.present(target, fromMenu: true) } },
+      isShared: shareTarget.map { target in
+        LaneShareStatusStore.shared.shares(laneId: target.laneId, on: target.machine, sync: syncService).contains(where: \.isLive)
+      } ?? false,
       forcesGit: inlineDiffRequest != nil
     ) {
       LaneDuoDashboard(

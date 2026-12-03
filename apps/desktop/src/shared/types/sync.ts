@@ -3553,6 +3553,13 @@ export type SyncRemoteCommandAction =
   | "cloud.previewKeptLaneRestore"
   | "cloud.restoreKeptLane"
   | "cloud.getKeptLaneRestore"
+  // The owner's lane sharing for lanes of this machine (the phone's share sheet
+  // and Settings › Sharing). `list` is a read; the rest need a controlling device.
+  | "laneShare.list"
+  | "laneShare.create"
+  | "laneShare.updateRights"
+  | "laneShare.revoke"
+  | "laneShare.resendInvite"
   | "providerLogins.status"
   | "providerLogins.captureNow"
   | "providerLogins.use"

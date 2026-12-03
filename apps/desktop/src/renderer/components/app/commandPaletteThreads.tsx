@@ -64,6 +64,7 @@ import {
 import { cn } from "../ui/cn";
 import { highlightRanges, highlightTitle } from "./commandPaletteSearch";
 import { clipCaption, paletteCaption } from "./commandPaletteMarks";
+import { usePaletteRowSelected, type PaletteSelection } from "./CommandPaletteRows";
 import { laneDisplayName, sessionLaneDisplayName } from "../../../shared/laneDisplayName";
 
 /**
@@ -477,12 +478,11 @@ function ThreadGlyph({ session }: { session: TerminalSessionSummary }) {
 export const ThreadResultRow = React.memo(function ThreadResultRow({
   entry,
   query,
-  contentHit,
+  contentHit = null,
   index,
-  isSelected,
+  selection,
   isCurrent,
   projectName,
-  onHover,
   onActivate,
   matchFields = [],
   onAction,
@@ -492,16 +492,20 @@ export const ThreadResultRow = React.memo(function ThreadResultRow({
   /** A backend transcript hit that promoted this cached Work row. */
   contentHit?: SearchResultItem | null;
   index: number;
-  isSelected: boolean;
+  /** The palette's highlight; the row re-renders only when it gains or loses it. */
+  selection: PaletteSelection;
   /** The session currently open in the Work tab — annotated, never hidden. */
   isCurrent: boolean;
   projectName: string | null;
-  onHover: (index: number) => void;
-  /** Takes the whole entry — foreign rows need the machine binding to route. */
-  onActivate: (entry: ThreadIndexEntry) => void;
+  /**
+   * Takes the whole entry (foreign rows need the machine binding to route) and
+   * the row's content hit, so one stable handler serves every row.
+   */
+  onActivate: (entry: ThreadIndexEntry, contentHit: SearchResultItem | null) => void;
   matchFields?: ThreadMatchField[];
   onAction?: (entry: ThreadIndexEntry, action: ThreadRowAction) => void;
 }) {
+  const isSelected = usePaletteRowSelected(selection, index);
   const { session } = entry;
   const status = threadStatusPresentation(session, Date.now(), entry.subagentBusy);
   const canonical = canonicalInputFromSummary(session);
@@ -557,8 +561,8 @@ export const ThreadResultRow = React.memo(function ThreadResultRow({
           type="button"
           data-cmd-item
           className="flex w-full items-center gap-2.5 px-3 py-2 text-left"
-          onMouseEnter={() => onHover(index)}
-          onClick={() => onActivate(entry)}
+          onMouseEnter={() => selection.set(index)}
+          onClick={() => onActivate(entry, contentHit)}
         >
           <span
             className={cn(

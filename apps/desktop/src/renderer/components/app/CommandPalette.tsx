@@ -1,6 +1,7 @@
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -94,11 +95,12 @@ import {
   useThreadIndex,
   type ThreadIndexEntry,
 } from "./commandPaletteThreads";
+import { settingsPaletteCaption } from "./commandPaletteMarks";
 import {
-  CommandPaletteGlyph,
-  paletteCaption,
-  settingsPaletteCaption,
-} from "./commandPaletteMarks";
+  PaletteCommandRow,
+  PaletteSelectionScroller,
+  usePaletteSelection,
+} from "./CommandPaletteRows";
 import {
   buildWorkResults,
   buildWorkToolCommands,
@@ -404,7 +406,10 @@ export function CommandPalette({
   const [filterMenuKey, setFilterMenuKey] = useState<WorkFilterMenuKey | null>(
     null,
   );
-  const [selectedIdx, setSelectedIdx] = useState(0);
+  // The highlighted row lives outside this component's state, so a hover or an
+  // arrow key re-renders only the two rows it moves between.
+  const selection = usePaletteSelection();
+  const setSelectedIdx = selection.set;
   const [browseInput, setBrowseInput] = useState(
     defaultBrowseInput(project?.rootPath),
   );
@@ -586,7 +591,7 @@ export function CommandPalette({
     commitShownPlace();
     setMode("project-browse");
     setQ("");
-    setSelectedIdx(0);
+    selection.setQuietly(0);
     const location = activeProjectLocation;
     const locationKey = locationKeyFor(
       location.kind === "remote" ? location.targetId : null,
@@ -642,7 +647,7 @@ export function CommandPalette({
       setMode("default");
       setQ("");
       setFilterMenuKey(null);
-      setSelectedIdx(0);
+      selection.setQuietly(0);
       setBrowseError(null);
       setBrowseLoading(false);
       setOpenProjectPending(false);
@@ -680,9 +685,15 @@ export function CommandPalette({
     setMode("default");
     setQ("");
     setFilterMenuKey(null);
-    setSelectedIdx(0);
+    // Written here so this render reads row 0; the rows still mounted from the
+    // last open (a reopen during the close animation) hear it in the layout
+    // effect below, since a store notification here would update them mid-render.
+    selection.setQuietly(0);
     setBrowseError(null);
   }
+  useLayoutEffect(() => {
+    if (open) selection.notify();
+  }, [intent, open, selection]);
 
   useEffect(() => {
     if (!open || mode !== "project-browse") return;
@@ -1511,6 +1522,7 @@ export function CommandPalette({
 
   useEffect(() => {
     if (mode !== "default") return;
+    const selectedIdx = selection.get();
     if (totalFlat === 0) {
       if (selectedIdx !== 0) setSelectedIdx(0);
       return;
@@ -1518,7 +1530,7 @@ export function CommandPalette({
     if (selectedIdx >= totalFlat) {
       setSelectedIdx(Math.max(0, totalFlat - 1));
     }
-  }, [mode, selectedIdx, totalFlat]);
+  }, [mode, selection, setSelectedIdx, totalFlat]);
 
   useEffect(() => {
     if (!open || mode !== "project-browse") {
@@ -1634,13 +1646,11 @@ export function CommandPalette({
     }
   }, []);
 
+  // The default list's highlight is scrolled by `PaletteSelectionScroller`.
   useEffect(() => {
-    if (mode === "default") {
-      scrollToSelected(selectedIdx);
-      return;
-    }
+    if (mode === "default") return;
     scrollToSelected(browseSelectedIdx);
-  }, [browseSelectedIdx, mode, scrollToSelected, selectedIdx]);
+  }, [browseSelectedIdx, mode, scrollToSelected]);
 
   const runCommand = useCallback(
     (command: Command) => {
@@ -2014,10 +2024,10 @@ export function CommandPalette({
       }
       if (event.key === "Enter") {
         event.preventDefault();
-        activateFlat(selectedIdx);
+        activateFlat(selection.get());
       }
     },
-    [activateFlat, selectedIdx, totalFlat],
+    [activateFlat, selection, setSelectedIdx, totalFlat],
   );
 
   const handleBrowseKeyDown = useCallback(
@@ -2875,6 +2885,11 @@ export function CommandPalette({
                         )
                       ) : (
                         <ul ref={listRef} className="py-2">
+                          <PaletteSelectionScroller
+                            selection={selection}
+                            active={mode === "default"}
+                            scrollTo={scrollToSelected}
+                          />
                           {(() => {
                             // Each builder is handed the flat index of its own
                             // first row and derives every row index from it, so
@@ -2899,10 +2914,7 @@ export function CommandPalette({
                                                 item={result.item}
                                                 query={entityQuery}
                                                 index={index}
-                                                isSelected={
-                                                  index === selectedIdx
-                                                }
-                                                onHover={setSelectedIdx}
+                                                selection={selection}
                                                 onActivate={activateResult}
                                               />
                                             );
@@ -2914,9 +2926,9 @@ export function CommandPalette({
                                               }
                                               entry={result.match.entry}
                                               query={trimmedQuery}
-                                              contentHit={result.contentHit}
+                                              contentHit={result.contentHit ?? null}
                                               index={index}
-                                              isSelected={index === selectedIdx}
+                                              selection={selection}
                                               isCurrent={
                                                 result.match.entry.session
                                                   .id === activeSessionId
@@ -2927,8 +2939,7 @@ export function CommandPalette({
                                               matchFields={
                                                 result.match.matchFields
                                               }
-                                              onHover={setSelectedIdx}
-                                              onActivate={(entry) => activateThreadResult(entry, result.contentHit)}
+                                              onActivate={activateThreadResult}
                                               onAction={handleThreadAction}
                                             />
                                           );
@@ -2960,54 +2971,15 @@ export function CommandPalette({
                                     {group.label}
                                   </div>
                                   <ul>
-                                    {group.items.map((command, itemIndex) => {
-                                      const index =
-                                        (groupStarts[groupIndex] ?? startIndex) +
-                                        itemIndex;
-                                      const isSelected = index === selectedIdx;
-                                      return (
-                                        <li key={command.id}>
-                                          <button
-                                            type="button"
-                                            data-cmd-item
-                                            className={cn(
-                                              "mx-2 flex w-[calc(100%-1rem)] items-center gap-3 rounded-lg border border-transparent px-2.5 py-2 text-left transition-colors",
-                                              isSelected
-                                                ? "bg-fg/[0.06]"
-                                                : "hover:bg-fg/[0.04]",
-                                            )}
-                                            onMouseEnter={() =>
-                                              setSelectedIdx(index)
-                                            }
-                                            onClick={() => runCommand(command)}
-                                          >
-                                            <CommandPaletteGlyph id={command.id} />
-                                            <div className="min-w-0 flex-1">
-                                              <div className="truncate text-sm font-medium text-[var(--color-fg)]">
-                                                {command.title}
-                                              </div>
-                                              {command.hint ? (
-                                                <div className="mt-0.5 truncate text-xs text-[var(--color-muted-fg)]">
-                                                  {paletteCaption(command.hint)}
-                                                </div>
-                                              ) : null}
-                                            </div>
-                                            <div className="flex items-center gap-2">
-                                              {command.shortcut ? (
-                                                <span className="hidden rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-[10px] font-mono text-[var(--color-muted-fg)] sm:inline-flex">
-                                                  {command.shortcut}
-                                                </span>
-                                              ) : null}
-                                              <ArrowRight
-                                                size={14}
-                                                weight="regular"
-                                                className="text-[var(--color-muted-fg)]"
-                                              />
-                                            </div>
-                                          </button>
-                                        </li>
-                                      );
-                                    })}
+                                    {group.items.map((command, itemIndex) => (
+                                      <PaletteCommandRow
+                                        key={command.id}
+                                        command={command}
+                                        index={(groupStarts[groupIndex] ?? startIndex) + itemIndex}
+                                        selection={selection}
+                                        onRun={runCommand}
+                                      />
+                                    ))}
                                   </ul>
                                 </li>
                               ));
@@ -3056,8 +3028,7 @@ export function CommandPalette({
                                               item={item}
                                               query={entityQuery}
                                               index={index}
-                                              isSelected={index === selectedIdx}
-                                              onHover={setSelectedIdx}
+                                              selection={selection}
                                               onActivate={activateResult}
                                             />
                                           );
@@ -3068,11 +3039,7 @@ export function CommandPalette({
                                             kind={section.kind}
                                             hiddenCount={hiddenCount}
                                             index={start + visible.length}
-                                            isSelected={
-                                              start + visible.length ===
-                                              selectedIdx
-                                            }
-                                            onHover={setSelectedIdx}
+                                            selection={selection}
                                             onToggle={toggleExpandKind}
                                           />
                                         ) : null}

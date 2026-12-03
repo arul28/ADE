@@ -31,6 +31,7 @@ export const ipcChannelRedactionMap: Record<string, ReadonlySet<string>> = {
   [IPC.accountPairMachine]: new Set(["machineKey"]),
   [IPC.accountRenameMachine]: new Set(["machineKey", "customName"]),
   [IPC.accountRemoveMachine]: new Set(["machineKey"]),
+  [IPC.accountWipeMachine]: new Set(["machineKey"]),
   [IPC.accountForgetMachine]: new Set(["machineKey"]),
   [IPC.accountUnforgetMachine]: new Set(["machineKey"]),
   // A phone's name is the person's own text, like a computer's.

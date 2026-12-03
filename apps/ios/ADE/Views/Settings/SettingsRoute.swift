@@ -22,6 +22,10 @@ enum SettingsRoute: String, CaseIterable, Identifiable, Hashable {
   case notifications
   case appearance
   case lanes
+  /// The lanes of the open project this account shares with other people,
+  /// from every live computer with the project (the desktop's Sharing page,
+  /// for the open project: each computer answers for its own lanes).
+  case sharing
   /// What agents may spend on the open project (the desktop's Project ›
   /// Agents page; the spend cap follows the account, so the phone edits it).
   case agents
@@ -44,6 +48,7 @@ enum SettingsRoute: String, CaseIterable, Identifiable, Hashable {
     case .notifications: return "Notifications"
     case .appearance: return "Appearance"
     case .lanes: return "Lanes"
+    case .sharing: return "Sharing"
     case .agents: return "Agents"
     case .deletedArchived: return "Deleted & Archived"
     case .machines: return "Machines"
@@ -63,6 +68,7 @@ enum SettingsRoute: String, CaseIterable, Identifiable, Hashable {
     case .notifications: return "What \(Brand.name) tells you about running work, and where."
     case .appearance: return "How \(Brand.name) looks on this \(UIDevice.current.model)."
     case .lanes: return "How new lanes start in this project."
+    case .sharing: return "Lanes of this project you share with other people, on every computer."
     case .agents: return "What agents may spend on this project, on every computer."
     case .deletedArchived: return "Lanes and chats you deleted or archived, on every computer."
     case .advanced: return "How this phone reaches its machine, delivery checks, and this build."
@@ -81,6 +87,7 @@ enum SettingsRoute: String, CaseIterable, Identifiable, Hashable {
     case .notifications: return "bell"
     case .appearance: return "circle.lefthalf.filled"
     case .lanes: return "arrow.triangle.branch"
+    case .sharing: return "person.2"
     case .agents: return "dollarsign.circle"
     case .deletedArchived: return "clock.arrow.circlepath"
     case .machines: return "desktopcomputer"
@@ -101,6 +108,7 @@ enum SettingsRoute: String, CaseIterable, Identifiable, Hashable {
     case .notifications: return .red
     case .appearance: return .teal
     case .lanes: return .amber
+    case .sharing: return .violet
     case .agents: return .green
     case .deletedArchived: return .orange
     case .machines: return .pink
@@ -113,7 +121,7 @@ enum SettingsRoute: String, CaseIterable, Identifiable, Hashable {
     case .machines, .general: return .overview
     case .account, .usage: return .you
     case .chat, .providers, .integrations, .adeCloud, .notifications, .appearance: return .app
-    case .lanes, .agents, .deletedArchived: return .project
+    case .lanes, .sharing, .agents, .deletedArchived: return .project
     case .advanced: return .system
     }
   }

@@ -20,6 +20,8 @@
 import { ADE_CLI_COMMAND_NAMES, ADE_CLI_NAME_SOURCE } from "../../../shared/cliCommandNames";
 import { ENV_NAME_PREFIX_SOURCE } from "../../../shared/envAliases";
 import { ADE_DIR_NAME_PATTERN } from "../../../shared/adeDirNames";
+import { argvAlwaysShowsHelp } from "../../../../../ade-cli/src/cliHelpFlag";
+import { looksLikeSocketPathOverride } from "../../../../../ade-cli/src/lib/cliGlobalArgs";
 
 export type ReadOnlyShellDialect = "bash" | "powershell";
 
@@ -81,7 +83,8 @@ const GH_API_WRITING_OPTIONS = /^(-X|--method|-f|-F|--field|--raw-field|--input)
 
 /**
  * ADE CLI reads: `<group> <verb>` (`<group> <sub> <verb>` for `github`).
- * Every `--help` is a read too. Anything not listed (comment, set-state, create,
+ * A help request is a read too, where the CLI itself reads it as help
+ * (`argvAlwaysShowsHelp`). Anything not listed (comment, set-state, create,
  * send, run, ...) is refused.
  */
 const READ_ONLY_ADE: ReadonlySet<string> = new Set([
@@ -125,8 +128,13 @@ const ADE_READ_ANY_ARGS: ReadonlySet<string> = new Set(["help", "search"]);
 const ADE_READ_BARE: ReadonlySet<string> = new Set(["status", "doctor", "health", "devices"]);
 /** Groups that take a second word (`github issue`) before the verb. */
 const ADE_NESTED_GROUPS: ReadonlySet<string> = new Set(["github"]);
-/** ADE global options that take a value, skipped before the group. */
-const ADE_GLOBAL_VALUE_OPTIONS: ReadonlySet<string> = new Set(["--project-root", "--workspace-root", "--socket"]);
+/**
+ * ADE global options that always take the next word, skipped before the
+ * group. The CLI reads them there; elsewhere most families do not, so after
+ * the group they are ordinary options. (`--socket` takes the next word only
+ * when it reads as a socket path.)
+ */
+const ADE_GLOBAL_VALUE_OPTIONS: ReadonlySet<string> = new Set(["--project-root", "--workspace-root"]);
 
 /**
  * Options that turn a reader into a writer or a runner: `git diff --output`,
@@ -335,11 +343,18 @@ function programName(word: Word | undefined, trustedDirs?: RegExp): string | nul
 }
 
 function adeCommandIsReadOnly(args: string[]): boolean {
-  if (args.includes("--help")) return true;
+  if (argvAlwaysShowsHelp(args)) return true;
   const positionals: string[] = [];
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i]!;
-    if (ADE_GLOBAL_VALUE_OPTIONS.has(arg)) {
+    if (positionals.length === 0 && ADE_GLOBAL_VALUE_OPTIONS.has(arg)) {
+      i += 1;
+      continue;
+    }
+    // Bare, `--socket` is the default socket and the next word is the group;
+    // the CLI takes that word as the path only when it reads as one.
+    if (positionals.length === 0 && arg === "--socket") {
+      if (!looksLikeSocketPathOverride(args[i + 1] ?? "")) return false;
       i += 1;
       continue;
     }

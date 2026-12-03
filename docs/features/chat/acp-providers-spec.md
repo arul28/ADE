@@ -12,6 +12,7 @@ pinned CLI when a pin moves.
 |---|---|
 | `apps/desktop/src/main/services/chat/acpHost/acpConnection.ts` | Spawn, process-tree kill, NDJSON JSON-RPC over stdio (stdout decoded across chunks; last unterminated line handled on exit). |
 | `…/acpHost/acpSession.ts`, `acpSessionPool.ts` | Session lifecycle; pooling keyed `{provider, cwd, env}` with idle TTL and a generation counter. |
+| `…/acpHost/acpMidTurn.ts` | A message sent into a running turn, in the dialect's style (`prompt`, `ext`, `drain`); a `prompt`-style steer holds the turn open until it answers. |
 | `…/acpHost/acpEventTranslator.ts` | `session/update` → `AgentChatEvent`. |
 | `…/acpHost/acpPermissionBridge.ts` | `session/request_permission` → DAEX approval cards. |
 | `…/acpHost/acpRuntimeCoordinator.ts` | Mode/model/effort after every session entry. |
@@ -39,6 +40,14 @@ pinned CLI when a pin moves.
   synthesize when missing.
 - **Suppress `session/load` replay** when DAEX has the transcript; prefer
   `session/resume` when advertised.
+- **A stored session the agent says it has not got opens a new one** (with
+  the earlier turns summarized and a notice): -32002 on the rejoin, for every
+  dialect. A dialect that sets `loadFailureOpensNewSession` (only Antigravity)
+  also gives the id up on -32603 from `session/load` or the agent's process
+  exiting during the rejoin. That last opens the new session on a fresh
+  process, once; its failure fails the open, and the dead id is never tried
+  again (`openAcpSession`). Every other dialect (Devin Cloud's sessions are
+  paid, remote work) keeps the stored id and fails the open with the error.
 - **Cancel is decided once, client-side,** when the `session/prompt` result
   arrives (DAEX's cancel, a `cancelled` stopReason, or `isInterrupted()`). A Stop
   during turn-end telemetry finds `AcpSession.turnAnswered` true and sends no
@@ -378,7 +387,8 @@ Checks:
   `cognition.ai/*` `_meta` capabilities. DAEX uses `midTurnPrompts`: an
   inline steer is a concurrent `session/prompt` that Devin folds into the
   running turn and answers with it (`midTurnMessage`, as Devin's SDK
-  `postMessage` does; not yet checked in a signed-in turn). DAEX's bundled
+  `postMessage` does; not yet checked in a signed-in turn). A turn ends
+  only once every prompt sent into it has answered, as agy needs. DAEX's bundled
   skills ride `session/new` `additionalDirectories` (the lane's skill shim):
   Devin loads the folder's `.agents/skills` and lists each skill as a
   `/<name>` command. Rename, share and mention types are unused.

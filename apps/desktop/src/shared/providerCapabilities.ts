@@ -1290,10 +1290,12 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
       },
       subagents: {
         level: "partial",
-        via: "agy's conversation logs, read for `invoke_subagent` children (`antigravityChildWork.ts`)",
-        gap: "Read from agy's log files, not a protocol event; no child transcript, stop or message.",
+        via:
+          "agy's conversation logs, read for `invoke_subagent` children (`antigravityChildWork.ts`); a child's "
+          + "thinking, replies and tools from its own log (`antigravitySubagentTranscript.ts`)",
+        gap: "Read from agy's log files, not a protocol event; no stop or message to a child.",
         canList: true,
-        canViewFullTranscript: false,
+        canViewFullTranscript: true,
         statsFields: ["durationMs"],
         kinds: ["subagent"],
         hasRichMetadata: false,

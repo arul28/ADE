@@ -97,7 +97,10 @@ import { projectAttachmentsDir } from "../../../../desktop/src/shared/chatAttach
 import { assertCursorCloudRenameAllowed } from "../../../../desktop/src/shared/cursorCloudNaming";
 import type { AttachmentUploadRegistry, AttachmentUploadTicket } from "./attachmentUploadService";
 import type { SyncPairingRecord } from "./syncPairingStore";
-import { parseCodedErrorMessage } from "../../../../desktop/src/shared/codedError";
+import { codedError, encodeCodedErrorMessage, parseCodedErrorMessage } from "../../../../desktop/src/shared/codedError";
+import { carryExpected } from "../../../../desktop/src/shared/expectedError";
+import { LaneShareError } from "./laneShareError";
+import type { LaneShareHostService } from "./laneShareHostService";
 import { cloudMoveSendRefusal, isSyncMachineWork, isSyncTurnStart } from "../power/cloudMoveMark";
 import { cloudFreezeRefusalError } from "../power/cloudDeleteFreeze";
 import { resolveMachineAdeDir } from "../projects/machineLayout";
@@ -714,6 +717,12 @@ type SyncRemoteCommandServiceArgs = {
    * runtime's action registry, since the runtime is built a little later.
    */
   cloudPhoneActions?: () => Record<string, unknown> | null;
+  /**
+   * The owner's lane sharing for this project's lanes on this machine (the
+   * `lane_share` service the desktop reaches through its runtime pin), for
+   * the phone's share sheet and Settings › Sharing. Null: no sync service.
+   */
+  laneShareService?: LaneShareHostService | null;
   cloudAgentsService?: CloudAgentsService | null;
   personalChatScope?: Pick<PersonalChatScopeContract, "call" | "streamEvents">;
   ctoStateService?: ReturnType<typeof createCtoStateService> | null;
@@ -5906,9 +5915,15 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
     // rows with `sequence < beforeSequence`, taking precedence over the byte
     // cursor. Advertised as the `chatHistoryPageBySequence` hello feature.
     const beforeSequence = historyPageBeforeSequence(payload.beforeSequence);
+    // A window around one event (a search hit), or the newer page from a byte
+    // cursor. A host that predates them ignores both and answers the older page.
+    const aroundSequence = historyPageBeforeSequence(payload.aroundSequence);
+    const afterOffset = historyPageBeforeSequence(payload.afterOffset);
     return await agentChatService.getChatEventHistoryPage(sessionId, {
       beforeOffset,
       ...(beforeSequence != null ? { beforeSequence } : {}),
+      ...(aroundSequence != null ? { aroundSequence } : {}),
+      ...(afterOffset != null ? { afterOffset } : {}),
       ...(maxBytes != null ? { maxBytes } : {}),
       ...(context.signal ? { signal: context.signal } : {}),
     });
@@ -6163,7 +6178,10 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
 
 }
 
-/** A `beforeSequence` history cursor: a non-negative integer, else absent. */
+/**
+ * A history page cursor (`beforeSequence`, `aroundSequence`, `afterOffset`):
+ * a non-negative integer, else absent.
+ */
 export function historyPageBeforeSequence(value: unknown): number | null {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
 }
@@ -9208,6 +9226,53 @@ export function createSyncRemoteCommandService(args: SyncRemoteCommandServiceArg
     register(`providerLogins.${method}`, { viewerAllowed: false, controllerAllowed: true, queueable: false }, async (payload) =>
       await providerLogins[method](payload), "runtime");
   }
+
+  // The owner's lane sharing on the phone: the same `lane_share` service and
+  // errors the desktop's runtime action gives, for this project's lanes on
+  // this machine. A sync command comes from the person's own paired device
+  // (an agent never reaches sync commands), so the caller is the person, as
+  // the desktop app's own calls are. `list` is a read; a create, a change of
+  // rights, a resend and a stop need a controlling device and are never
+  // replayed from a queue. Never on a lane share guest's allow-list
+  // (`isLaneShareGuestCommand`): a guest cannot share the owner's lane.
+  const laneShareCall = async <T>(call: (service: LaneShareHostService) => Promise<T>): Promise<T> => {
+    const service = args.laneShareService;
+    if (!service) throw new Error("Lane sharing is not available on this computer. Turn on sync here.");
+    try {
+      return await call(service);
+    } catch (error) {
+      if (error instanceof LaneShareError) {
+        // The code a client acts on (`wireCode`), as the runtime action sends it.
+        throw carryExpected(error, codedError(encodeCodedErrorMessage(error.wireCode, error.message), error.wireCode));
+      }
+      throw error;
+    }
+  };
+  register("laneShare.list", { viewerAllowed: true }, async (payload) =>
+    await laneShareCall((service) => service.list({ scope: payload.scope })));
+  register("laneShare.create", { viewerAllowed: false, controllerAllowed: true, queueable: false }, async (payload) =>
+    await laneShareCall((service) => service.create({
+      laneId: payload.laneId,
+      receiverEmail: payload.receiverEmail,
+      rights: payload.rights,
+      endsAt: payload.endsAt,
+      confirmHighRisk: payload.confirmHighRisk,
+    }, "person")));
+  register("laneShare.updateRights", { viewerAllowed: false, controllerAllowed: true, queueable: false }, async (payload) =>
+    await laneShareCall((service) => service.updateRights({
+      grantId: payload.grantId,
+      rights: payload.rights,
+      endsAt: payload.endsAt,
+      confirmHighRisk: payload.confirmHighRisk,
+    }, "person")));
+  register("laneShare.revoke", { viewerAllowed: false, controllerAllowed: true, queueable: false }, async (payload) =>
+    await laneShareCall((service) => service.revoke({
+      grantId: payload.grantId,
+      laneId: payload.laneId,
+      receiverEmail: payload.receiverEmail,
+    }, "person")));
+  register("laneShare.resendInvite", { viewerAllowed: false, controllerAllowed: true, queueable: false }, async (payload) =>
+    await laneShareCall((service) => service.resendInvite({ grantId: payload.grantId }, "person")));
 
   register("account.getMachineInventory", { viewerAllowed: true }, async (payload) => {
     const machineKey = asTrimmedString(payload.machineKey);

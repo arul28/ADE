@@ -17,6 +17,7 @@ import { retainUnresolvedApprovalRequests } from "../../../shared/chatPendingInp
 import { steerNoticeResolvesSteer } from "../../../shared/steerOrder";
 import { isSteerDeliveringNotice } from "../../../shared/chatTranscript";
 import { isQueuedSteer } from "../../../shared/chatUserMessageStatus";
+import type { DerivedRuntimeState } from "./chatRuntimeState";
 
 const chatEventResidentSizeCache = new WeakMap<AgentChatEventEnvelope, number>();
 
@@ -420,13 +421,273 @@ export function mergeOlderChatHistoryPageWithCap(args: {
   maxEvents: number;
   maxBytes?: number;
   dedupeAll?: boolean;
-}): { events: AgentChatEventEnvelope[]; hitResidentCap: boolean } {
+}): {
+  events: AgentChatEventEnvelope[];
+  hitResidentCap: boolean;
+  /**
+   * After a capped merge: where the newest rows it dropped start in the
+   * transcript (`newerHistoryCursorAfterTailTrim`), so a detached window can
+   * page back down to them; null when that is not known.
+   */
+  droppedNewerCursor: number | null;
+} {
   const merged = prependOlderChatHistoryPage(args.older, args.existing, args.dedupeAll);
   const events = trimChatEventHistoryFromStart(merged, args.maxEvents, args.maxBytes);
+  const hitResidentCap = events.length < merged.length;
   return {
     events,
-    hitResidentCap: events.length < merged.length,
+    hitResidentCap,
+    droppedNewerCursor: hitResidentCap ? newerHistoryCursorAfterTailTrim(merged, events) : null,
   };
+}
+
+/**
+ * The transcript byte offset of each row a window or newer page brought in
+ * (the host's `envelopeStartOffsets`). A window detached from the live tail
+ * keeps its cursors exact across trims with them: a trim that drops rows
+ * moves the cursor to the first dropped row, never past a row nobody saw.
+ */
+const chatHistoryRowOffsets = new WeakMap<AgentChatEventEnvelope, number>();
+
+/** Note where each of `events` starts in the transcript (aligned arrays only). */
+export function noteChatHistoryRowOffsets(
+  events: readonly AgentChatEventEnvelope[],
+  offsets: readonly number[] | undefined,
+): void {
+  if (!offsets || offsets.length !== events.length) return;
+  for (let index = 0; index < events.length; index += 1) {
+    const offset = offsets[index];
+    if (typeof offset === "number" && Number.isFinite(offset)) chatHistoryRowOffsets.set(events[index]!, offset);
+  }
+}
+
+/** The older-history cursor of a window whose head a trim dropped: its oldest row's offset, or null when unknown. */
+function olderCursorForWindowHead(events: readonly AgentChatEventEnvelope[]): number | null {
+  const head = olderPageBound(events);
+  if (!head) return null;
+  return chatHistoryRowOffsets.get(head) ?? null;
+}
+
+/**
+ * The newer-history cursor of a window whose newest rows a trim dropped
+ * (`trimmed` keeps the row objects of `untrimmed` it held): the first
+ * dropped row's offset. When that row has no known offset (a live-tail row),
+ * the offset of the last kept row before it: a newer page from there reads
+ * kept rows again (the merge dedupes them), but it never skips a dropped row.
+ * Null when nothing was dropped or no position is known.
+ * Approvals the trim kept are not dropped rows.
+ */
+export function newerHistoryCursorAfterTailTrim(
+  untrimmed: readonly AgentChatEventEnvelope[],
+  trimmed: readonly AgentChatEventEnvelope[],
+): number | null {
+  const kept = new Set(trimmed);
+  let lastKnown: number | null = null;
+  for (const entry of untrimmed) {
+    const offset = chatHistoryRowOffsets.get(entry);
+    if (!kept.has(entry)) return offset ?? lastKnown;
+    if (offset !== undefined) lastKnown = offset;
+  }
+  return null;
+}
+
+/** A host's answer to `aroundSequence` or `afterOffset`. */
+export type ChatHistoryWindowPage = Pick<
+  AgentChatEventHistoryPage,
+  "events" | "startOffset" | "hasMore" | "envelopeStartOffsets"
+> & { endOffset: number; hasNewer: boolean };
+
+/** The page answers the window or newer request it was sent for (a host before them omits `endOffset`). */
+export function isChatHistoryWindowPage(page: AgentChatEventHistoryPage): page is AgentChatEventHistoryPage & ChatHistoryWindowPage {
+  return typeof page.endOffset === "number" && Number.isFinite(page.endOffset) && page.savedCopy !== true;
+}
+
+/**
+ * What a jump to an event outside the held rows leaves the pane with, from
+ * the host's window around it (`aroundSequence`).
+ *
+ * - `join`: the window reaches the held rows, so it goes above them as an
+ *   older page (`mergeOlderChatHistoryPageWithCap`, every row deduped), and
+ *   the view stays on the live tail. A window that reached the transcript's
+ *   end always joins: everything between it and the held rows is in it.
+ * - `rejoin`: the view was already detached, and the window reaches the end
+ *   of the transcript. It replaces the slice, and the live rows buffered
+ *   meanwhile go below it (the live merge dedupes the rows both hold).
+ * - `detach`: the window ends before the held rows. It replaces them, with a
+ *   gap below it to the live tail; `newerCursor` pages across that gap.
+ *
+ * `heldOlderCursor` is where the held rows start in the transcript (the
+ * pane's older-history cursor); null when unknown, which never joins.
+ */
+export function planChatHistoryWindowJump(args: {
+  window: ChatHistoryWindowPage;
+  held: AgentChatEventEnvelope[];
+  heldOlderCursor: number | null | undefined;
+  /** The held rows are a detached slice, not the live tail. */
+  heldDetached: boolean;
+  buffered?: readonly AgentChatEventEnvelope[];
+  maxEvents: number;
+  maxBytes: number;
+}): {
+  kind: "join" | "rejoin" | "detach";
+  events: AgentChatEventEnvelope[];
+  olderCursor: number;
+  newerCursor: number | null;
+  /** A join that went over the resident cap kept its oldest rows (see `mergeOlderChatHistoryPageWithCap`). */
+  hitResidentCap: boolean;
+} {
+  const { window, held } = args;
+  noteChatHistoryRowOffsets(window.events, window.envelopeStartOffsets);
+  const windowOlderCursor = window.hasMore && window.startOffset > 0 ? window.startOffset : 0;
+  const heldCursor = args.heldOlderCursor;
+  const heldByteCursor = typeof heldCursor === "number" && heldCursor > 0 && savedCopyPartOf(heldCursor) == null
+    ? heldCursor
+    : null;
+  const reachesHeld = !window.hasNewer || (heldByteCursor != null && window.endOffset >= heldByteCursor);
+  if (!args.heldDetached && held.length > 0 && reachesHeld) {
+    const { events, hitResidentCap, droppedNewerCursor } = mergeOlderChatHistoryPageWithCap({
+      older: window.events,
+      existing: held,
+      maxEvents: args.maxEvents,
+      maxBytes: args.maxBytes,
+      dedupeAll: true,
+    });
+    // Never a newer position than the one held: a window that is not older
+    // than the held rows (no sequences to find) only re-read them.
+    const olderCursor = windowOlderCursor > 0 && heldByteCursor != null
+      ? Math.min(windowOlderCursor, heldByteCursor)
+      : windowOlderCursor;
+    return {
+      kind: "join",
+      events,
+      olderCursor,
+      // A capped join dropped the newest rows: the view leaves the tail as an
+      // older page at the cap does, and pages down to them from here.
+      newerCursor: hitResidentCap ? (droppedNewerCursor ?? olderCursor) : null,
+      hitResidentCap,
+    };
+  }
+  if (!window.hasNewer) {
+    const buffered = args.heldDetached ? (args.buffered ?? []) : held;
+    const merged = buffered.length ? mergeAgentChatLiveEvents(window.events, buffered) : window.events;
+    const events = trimChatEventHistory(merged, args.maxEvents, args.maxBytes);
+    return {
+      kind: "rejoin",
+      events,
+      olderCursor: events.length < merged.length ? (olderCursorForWindowHead(events) ?? windowOlderCursor) : windowOlderCursor,
+      newerCursor: null,
+      hitResidentCap: false,
+    };
+  }
+  const events = trimChatEventHistoryFromStart(window.events, args.maxEvents, args.maxBytes);
+  return {
+    kind: "detach",
+    events,
+    olderCursor: windowOlderCursor,
+    // A window over the caps keeps its oldest rows; newer paging starts at
+    // the first row it dropped, not past them.
+    newerCursor: events.length < window.events.length
+      ? (newerHistoryCursorAfterTailTrim(window.events, events) ?? window.startOffset)
+      : window.endOffset,
+    hitResidentCap: false,
+  };
+}
+
+/**
+ * A newer page appended below a detached window (`afterOffset`). The live
+ * merge places it, so a tool call sent twice across the seam folds as it does
+ * live. While more is left, the window keeps its newest rows within the caps
+ * and its older cursor moves to the oldest row it still holds. The page that
+ * reaches the transcript's end rejoins the live tail: the live rows buffered
+ * while the window was detached go below it, and the window is the live tail
+ * again (`rejoined`).
+ */
+export function appendNewerChatHistoryPage(args: {
+  page: ChatHistoryWindowPage;
+  held: AgentChatEventEnvelope[];
+  buffered?: readonly AgentChatEventEnvelope[];
+  heldOlderCursor: number | null | undefined;
+  maxEvents: number;
+  maxBytes: number;
+}): {
+  events: AgentChatEventEnvelope[];
+  rejoined: boolean;
+  newerCursor: number | null;
+  olderCursor: number | null;
+  trimmedHead: boolean;
+} {
+  const { page } = args;
+  noteChatHistoryRowOffsets(page.events, page.envelopeStartOffsets);
+  const appended = mergeAgentChatLiveEvents(args.held, page.events);
+  const rejoined = !page.hasNewer;
+  const merged = rejoined && args.buffered?.length ? mergeAgentChatLiveEvents(appended, args.buffered) : appended;
+  const events = trimChatEventHistory(merged, args.maxEvents, args.maxBytes);
+  const trimmedHead = events.length < merged.length;
+  return {
+    events,
+    rejoined,
+    newerCursor: rejoined ? null : page.endOffset,
+    olderCursor: trimmedHead ? olderCursorForWindowHead(events) : (args.heldOlderCursor ?? null),
+    trimmedHead,
+  };
+}
+
+/**
+ * The rows of the live window `held` that its open state needs, in order: the
+ * last turn status, the requests nobody answered yet (with the rows that
+ * swept them), and the queued steers (with the queue rows that order or
+ * restore them). A view that detaches from the tail starts its live buffer
+ * with these rows, so the composer keeps the cards and the steer queue while
+ * the reader is in old history. On rejoin they dedupe against the transcript.
+ */
+export function detachedLiveBufferSeed(
+  held: readonly AgentChatEventEnvelope[],
+  state: Pick<DerivedRuntimeState, "pendingInputs" | "pendingSteers">,
+): AgentChatEventEnvelope[] {
+  const pendingItemIds = new Set(state.pendingInputs.map((entry) => entry.itemId));
+  const pendingTurnIds = new Set(state.pendingInputs.map((entry) => entry.request.turnId ?? null));
+  const steerIds = new Set(state.pendingSteers.map((entry) => entry.steerId));
+  let lastTurnStatusIndex = -1;
+  let lastReorderIndex = -1;
+  const recoveryIndexes: number[] = [];
+  held.forEach(({ event }, index) => {
+    if (event.type === "status" || event.type === "done") lastTurnStatusIndex = index;
+    else if (event.type === "queue_reordered") lastReorderIndex = index;
+    else if (event.type === "queue_recovery" && event.state === "restored") {
+      const restored = event.restoredSteers ?? [];
+      if (!restored.some((steer) => steerIds.has(steer.steerId))) return;
+      recoveryIndexes.push(index);
+      // A steer this row restores that later settled needs its settling rows.
+      for (const steer of restored) steerIds.add(steer.steerId);
+    }
+  });
+  if (!steerIds.size) lastReorderIndex = -1;
+  const keep = new Set<number>(recoveryIndexes);
+  if (lastTurnStatusIndex >= 0) keep.add(lastTurnStatusIndex);
+  if (lastReorderIndex >= 0) keep.add(lastReorderIndex);
+  held.forEach(({ event }, index) => {
+    switch (event.type) {
+      case "approval_request":
+      case "structured_question":
+      case "tool_result":
+      case "command":
+      case "file_change":
+        if (pendingItemIds.has(event.itemId)) keep.add(index);
+        break;
+      case "done":
+        // A done row can sweep a request: it stays so the card's state holds.
+        if (pendingItemIds.size && (event.status !== "completed" || pendingTurnIds.has(event.turnId))) keep.add(index);
+        break;
+      case "user_message":
+      case "system_notice":
+      case "command_lifecycle":
+        if (event.steerId && steerIds.has(event.steerId)) keep.add(index);
+        break;
+      default:
+        break;
+    }
+  });
+  return held.filter((_, index) => keep.has(index));
 }
 
 export function resolveSnapshotHistoryCursor(snapshot: {

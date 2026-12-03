@@ -201,7 +201,17 @@ export function useDraftAttachmentTransfer(args: {
   scopeKey: string;
   scopeReady: boolean;
   attachments: AgentChatFileRef[];
+  /**
+   * Sets the list. Give one that renumbers the draft's `[Image #k]` tokens
+   * with it, so a file left behind takes its token along and the rest keep
+   * pointing at their own attachment.
+   */
   setAttachments: Dispatch<SetStateAction<AgentChatFileRef[]>>;
+  /**
+   * Puts each moved attachment (by its old path) in place, keeping its stable
+   * draft id and its spot in the list and the text.
+   */
+  replaceAttachmentPaths: (moved: ReadonlyMap<string, AgentChatFileRef>) => void;
   attachmentOwnerBindingRef: MutableRefObject<OpenProjectBinding | null>;
   getLinkedVisualAttachmentPaths: () => ReadonlySet<string>;
   visualContextCount: number;
@@ -218,6 +228,7 @@ export function useDraftAttachmentTransfer(args: {
     scopeReady,
     attachments,
     setAttachments,
+    replaceAttachmentPaths,
     attachmentOwnerBindingRef,
     getLinkedVisualAttachmentPaths,
     visualContextCount,
@@ -319,7 +330,11 @@ export function useDraftAttachmentTransfer(args: {
     transferSequenceRef.current = transferSequence;
     setBlockedReason(null);
     setPending(movableAttachments.length > 0);
-    setAttachments([...portableAttachments, ...movableAttachments]);
+    // What stays keeps its order: `[Image #k]` tokens are positional, so a
+    // reordered list would point them at other pictures. The same objects
+    // keep their draft ids.
+    const staying = new Set<AgentChatFileRef>([...portableAttachments, ...movableAttachments]);
+    setAttachments(attachments.filter((attachment) => staying.has(attachment)));
     clearVisualContext();
 
     // A file picked on one machine is not on the other: a status, not a failure.
@@ -374,9 +389,7 @@ export function useDraftAttachmentTransfer(args: {
           transferred[index]!,
         ]),
       );
-      setAttachments((currentAttachments) => currentAttachments.map(
-        (attachment) => transferredPaths.get(attachment.path) ?? attachment,
-      ));
+      replaceAttachmentPaths(transferredPaths);
       attachmentOwnerMachineIdRef.current = currentMachine.id;
       attachmentOwnerBindingRef.current = currentMachine.binding;
       setPending(false);
@@ -398,6 +411,7 @@ export function useDraftAttachmentTransfer(args: {
     enabled,
     getLinkedVisualAttachmentPaths,
     machine,
+    replaceAttachmentPaths,
     scopeReady,
     scopeKey,
     setAttachments,
