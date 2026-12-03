@@ -14191,10 +14191,6 @@ export function AgentChatPane({
   // just before Quit came back with its old text at the next launch.
   useSaveBeforeQuit(flushPendingComposerDraftWrite);
 
-  // A pane that closes while a send is still in doubt (its machine dropped,
-  // say) stops checking for it. A send that has not shown up goes back in its
-  // chat's saved draft, with its attachments and context, so reopening the
-  // chat finds it, unless a newer draft is already there.
   /** Takes text its chat now has out of that chat's draft: the box, or the saved draft once the pane shows another chat. */
   const takeSentTextFromDraft = useCallback((storageKey: string, chatId: string, sent: string) => {
     if (composerDraftStorageKeyRef.current === storageKey) {
@@ -14206,12 +14202,19 @@ export function AgentChatPane({
     }
     flushPendingComposerDraftWrite();
     const saved = readComposerDraftSnapshot(storageKey, initialNativeControls);
-    if (!saved || stripPendingAttachmentTokens(saved.text) !== sent) return;
-    const next = { ...saved, text: draftTextLeftAfterSend(saved.text, sent), updatedAt: new Date().toISOString() };
-    writeComposerDraftSnapshot(storageKey, next);
-    draftsPerSessionRef.current.set(chatId, composerDraftMemoryFromSnapshot(next));
+    // Full storage refuses saves: the newest words can be in memory only.
+    const remembered = draftsPerSessionRef.current.get(chatId);
+    const newest = remembered && (!saved || rememberedDraftIsNewer(remembered, saved)) ? remembered : saved;
+    if (!newest || stripPendingAttachmentTokens(newest.text) !== sent) return;
+    const left = { text: draftTextLeftAfterSend(newest.text, sent), updatedAt: new Date().toISOString() };
+    if (saved) writeComposerDraftSnapshot(storageKey, { ...saved, ...left });
+    draftsPerSessionRef.current.set(chatId, { ...(newest === saved ? composerDraftMemoryFromSnapshot(saved) : remembered), ...left });
   }, [draftStore, flushPendingComposerDraftWrite, initialNativeControls]);
 
+  // A pane that closes while a send is still in doubt (its machine dropped,
+  // say) stops checking for it. A send that has not shown up goes back in its
+  // chat's saved draft, with its attachments and context, so reopening the
+  // chat finds it, unless a newer draft is already there.
   const putUnsentSendInSavedDraft = useCallback((storageKey: string, restore: UnsentSendRestore, clientSendId?: string | null) => {
     // A send a pane already saw in its chat is delivered: its words never go
     // back, or the next Enter sends them a second time.
