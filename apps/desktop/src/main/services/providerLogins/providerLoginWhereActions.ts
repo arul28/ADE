@@ -155,8 +155,16 @@ export function createWhereActions(s: SyncShared, parts: WhereParts) {
       if (!args.replace) {
         return { result: "other_account", otherAccount: label, message: `${nameOf(provider)} on this computer is signed in to ${label ?? "another account"}, and it holds one account at a time.` };
       }
-      const off = await turnOff(at, provider, keysOfAccount(vault, state, provider, current), args.evenIfInUse);
+      const before = keysOfAccount(vault, state, provider, current);
+      const off = await turnOff(at, provider, before, args.evenIfInUse);
       if (off.result !== "done") return off;
+      const switched = await turnOn(at, provider, key, keys, args);
+      if (switched.result !== "failed" && switched.result !== "sign_in_there") return switched;
+      // The account that was here comes back.
+      const back = await turnOn(at, provider, current, before, args);
+      return back.result === "done" || back.result === "finishing" ? switched : failed(
+        `${nameOf(provider)} couldn't switch accounts, and ${label ?? "the account it used"} is signed out on this computer now. Sign in again there.`,
+      );
     }
     const told = await setWhere(vault, keys, { machine: machine.machineKey, on: true });
     if (told !== "ok") return failed(WHERE_FAILED[told]);

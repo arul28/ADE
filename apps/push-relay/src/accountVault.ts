@@ -763,6 +763,11 @@ const MAX_WHERE_ITEMS = 50;
 /** Another writer can win the row between the read and the write this many times; then the caller tries again. */
 const WHERE_WRITE_TRIES = 5;
 
+/** The stored row a JSON `{ scope, kind, key, was }` entry was made from, unchanged since. */
+const SAME_ROW = (row: string, item: string): string =>
+  `${row}.deleted = 0 and ${row}.scope_key = json_extract(${item}.value, '$.scope') and ${row}.item_kind = json_extract(${item}.value, '$.kind')
+    and ${row}.item_key = json_extract(${item}.value, '$.key') and ${row}.updated_at = json_extract(${item}.value, '$.was')`;
+
 type WhereChange =
   /** One computer (a machine key, or DAEX Cloud's) on or off. */
   | { machine: string; on: boolean }
@@ -782,8 +787,8 @@ function nextWhere(current: WhereScope | null, change: { machine: string; on: bo
 /**
  * `PUT vault/where` `{ items: [{scope, kind, key}], machine, on }` or
  * `{ items, end: true }`: which computers these rows are for. One statement
- * per row, only while the row is still the one read, so two computers that
- * change it at once both land. The last writer stays the row's writer: a
+ * changes every row, only while each is still the one read: all of them change
+ * or none does, and two computers that change them at once both land. The last writer stays the row's writer: a
  * change of where is never "a newer value" that beats its owner's renewal.
  */
 async function handleWhereWrite(request: Request, env: VaultEnv, userId: string): Promise<Response> {
@@ -810,30 +815,36 @@ async function handleWhereWrite(request: Request, env: VaultEnv, userId: string)
     if (!scope || kind !== "provider_login" || !key) return json({ ok: false, error: "invalid item" }, { status: 400 });
     refs.push({ scope, kind, key });
   }
-  let changed = 0;
-  for (const ref of refs) {
-    for (let attempt = 0; ; attempt += 1) {
+  for (let attempt = 0; attempt < WHERE_WRITE_TRIES; attempt += 1) {
+    const writes = new Map<string, { scope: string; kind: string; key: string; was: string; where: string }>();
+    for (const ref of refs) {
       const row = await readVaultRow(env, userId, ref);
-      if (!row || row.deleted) break;
+      if (!row || row.deleted) continue;
       const current = storedWhere(row.where_scope);
       const next: WhereScope | null = "end" in change ? { mode: "only", machines: [] } : nextWhere(current, change);
-      if (!next) break;
+      if (!next) continue;
       if (next.machines.length > MAX_WHERE_MACHINES) return json({ ok: false, error: "invalid where" }, { status: 400 });
-      if (!("end" in change) && JSON.stringify(next) === JSON.stringify(current)) break;
-      const at = new Date().toISOString();
-      const result = await env.DB.prepare(`
-        update account_vault_items
-        set where_scope = ?, where_at = ?, updated_at = ${NEXT_UPDATED_AT}${"end" in change ? ", deleted = 1, ciphertext = '', refresh_owner = null" : ""}
-        where user_id = ? and scope_key = ? and item_kind = ? and item_key = ? and deleted = 0 and updated_at = ?
-      `).bind(JSON.stringify(next), at, at, at, userId, ref.scope, ref.kind, ref.key, row.updated_at).run();
-      if ((result.meta?.changes ?? 0) > 0) {
-        changed += 1;
-        break;
-      }
-      if (attempt + 1 >= WHERE_WRITE_TRIES) return json({ ok: false, error: "the sign-in changed at the same time", code: "stale" }, { status: 409 });
+      const where = JSON.stringify(next);
+      if (!("end" in change) && where === JSON.stringify(current)) continue;
+      writes.set(`${ref.scope} ${ref.kind} ${ref.key}`, { ...ref, was: row.updated_at, where });
     }
+    if (!writes.size) return json({ ok: true, changed: 0 });
+    const items = JSON.stringify([...writes.values()]);
+    const at = new Date().toISOString();
+    const result = await env.DB.prepare(`
+      update account_vault_items
+      set where_scope = json_extract(item.value, '$.where'), where_at = ?, updated_at = ${NEXT_UPDATED_AT}${"end" in change ? ", deleted = 1, ciphertext = '', refresh_owner = null" : ""}
+      from json_each(?) as item
+      where user_id = ? and ${SAME_ROW("account_vault_items", "item")}
+        and (
+          select count(*) from json_each(?) as other join account_vault_items as row
+          where row.user_id = ? and ${SAME_ROW("row", "other")}
+        ) = ?
+    `).bind(at, at, at, items, userId, items, userId, writes.size).run();
+    const changed = result.meta?.changes ?? 0;
+    if (changed > 0) return json({ ok: true, changed });
   }
-  return json({ ok: true, changed });
+  return json({ ok: false, error: "the sign-in changed at the same time", code: "stale" }, { status: 409 });
 }
 
 /**

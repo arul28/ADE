@@ -523,6 +523,30 @@ describe("provider login renewal: the owner renews, nobody else overwrites", () 
     await vi.waitFor(() => expect(copies.filter((file) => fs.existsSync(file))).toEqual([]));
   });
 
+  it("keeps the account a computer has when the one it should switch to can't sign in there", async () => {
+    const relay = makeRelay();
+    const signInToCursor = (home: string, email: string, expiresInMs: number) => {
+      const file = path.join(home, ".cursor", "sdk", "auth.json");
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ apiKey: `key-${email}`, apiKeyExpiresAtMs: Date.now() + expiresInMs, email }));
+      const seconds = (Date.now() - 10_000) / 1000;
+      fs.utimesSync(file, seconds, seconds);
+      return file;
+    };
+    const a = await makeComputer("a", { relay, device: "device-a", machineKey: "machine-a", cloud: false });
+    const b = await makeComputer("b", { relay, device: "device-b", machineKey: "machine-b", cloud: false });
+    const onA = signInToCursor(a.home, "works@example.test", 240 * HOUR);
+    signInToCursor(b.home, "ended@example.test", -HOUR);
+    for (const computer of [a, b, a]) {
+      await computer.sync.pass();
+      await computer.vault.sync();
+    }
+    const ended = [...relay.rows.values()].find((row) => row.value?.includes("ended@example.test"))!.key;
+    const status = await a.sync.setOnComputer({ provider: "cursor", key: ended, on: true, replace: true });
+    expect(status.change?.result).toBe("sign_in_there");
+    expect(fs.readFileSync(onA, "utf8")).toContain("works@example.test");
+  });
+
   it("lets only the owner renew and push, and keeps a non-owner's newer-looking copy off the owner's", async () => {
     const relay = makeRelay();
     let renewed!: () => void;

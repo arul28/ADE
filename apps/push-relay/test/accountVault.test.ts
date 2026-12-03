@@ -584,6 +584,30 @@ describe("account vault", () => {
     expect(await gets(from("laptop"))).toBe(true);
   });
 
+  it("changes every copy of an account together, or none while another writer keeps winning one of them", async () => {
+    const copies = ["aaaaaaaaaaaa", "bbbbbbbbbbbb"].map((origin) => ({ scope: "all", kind: "provider_login", key: `codex/${origin}.base`, value: origin }));
+    await put(copies);
+    const real = env.DB;
+    const turnOff = async (races: number) => {
+      env.DB = {
+        prepare: (sql: string) => {
+          if (sql.includes("set where_scope") && races-- > 0) {
+            raw.prepare("update account_vault_items set updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', updated_at, '+0.001 seconds') where item_key = 'codex/bbbbbbbbbbbb.base'").run();
+          }
+          return real.prepare(sql);
+        },
+      } as unknown as typeof real;
+      const answer = await call("PUT", "/attention/account/vault/where", {
+        items: copies.map(({ scope, kind, key }) => ({ scope, kind, key })), machine: "laptop", on: false,
+      });
+      env.DB = real;
+      const changed = raw.prepare("select where_scope from account_vault_items").all().filter((row) => (row as { where_scope: unknown }).where_scope != null);
+      return [answer.status, changed.length];
+    };
+    expect(await turnOff(99)).toEqual([409, 0]);
+    expect(await turnOff(1)).toEqual([200, 2]);
+  });
+
   it("does not answer routes that are not its own", async () => {
     const url = new URL("https://relay.test/attention/account/settings");
     const response = await handleAccountVaultRoute(
