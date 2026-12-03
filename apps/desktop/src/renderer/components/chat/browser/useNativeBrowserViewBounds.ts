@@ -15,6 +15,7 @@ import {
 } from "../../../lib/workSidebarBrowserResize";
 import { FLOATS_OVER_BROWSER_ATTR } from "../../ui/overlayState";
 import { publishBrowserPageRect } from "../../app/toast/cornerNoticeDock";
+import { logRendererDebugEvent } from "../../../lib/debugLog";
 import type { BrowserFrame } from "./browserPanelTypes";
 
 /**
@@ -394,6 +395,8 @@ export function useNativeBrowserViewBounds({
       return;
     }
     lastReassertAtRef.current = window.performance.now();
+    // Each one is a hide this pane did not ask for; the log says how often.
+    logRendererDebugEvent("built_in_browser.view_reasserted");
     reportBounds(undefined, { force: true });
   }, [enabled, reportBounds, surfaceRef]);
   const reassertIfHiddenRef = useRef(reassertIfHidden);

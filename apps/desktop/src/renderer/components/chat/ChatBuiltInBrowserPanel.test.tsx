@@ -681,6 +681,25 @@ describe("ChatBuiltInBrowserPanel", () => {
         REMOTE_PIN,
       );
     });
+
+    // An address on one of this window's own forwards loads the remote port
+    // behind it, so that port is the one a person is asked about, never the
+    // meaningless forward port.
+    (api as unknown as { describeOwnForward: unknown }).describeOwnForward = vi.fn(async ({ url }: { url: string }) => (
+      new URL(url).port === "52413"
+        ? { machineKey: "target-studio", machineLabel: "Mac Studio", remotePort: 3000, remoteOrigin: "http://localhost:3000", localPort: 52413, localOrigin: "http://127.0.0.1:52413" }
+        : null
+    ));
+    api.emitRemoteRequest({
+      requestId: "bbr-forward",
+      url: "http://127.0.0.1:52413/settings",
+      laneId: "lane-1",
+      chatSessionId: "chat-1",
+      openPanel: true,
+      requestedAt: "2026-09-07T00:00:01.000Z",
+    });
+    expect(await screen.findByText("Agent wants to reach port 3000 on Mac Studio")).toBeTruthy();
+    expect(screen.queryByText("Agent wants to reach port 52413 on Mac Studio")).toBeNull();
   });
 
   it("ignores a forwarded open addressed to a different chat", async () => {
@@ -842,6 +861,51 @@ describe("ChatBuiltInBrowserPanel", () => {
         tabCollection: "personal",
       }), null);
     });
+  });
+
+  it("puts the page back when something outside the pane hid it, and never fights its own hide", async () => {
+    const { api, emit } = installBrowserApi();
+    render(<ChatBuiltInBrowserPanel sessionId="chat-1" />);
+    await waitFor(() => {
+      expect(api.setBounds).toHaveBeenCalledWith(expect.objectContaining({ visible: true }), null);
+    });
+    // The pane's own start-up placements settle first, so each count below is
+    // only the answer to the status that preceded it.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+
+    // The pane's own hide (a splitter drag): main saying "hidden" is its
+    // answer to the pane, not a hide to undo.
+    window.dispatchEvent(new Event(ADE_WORK_SIDEBAR_BROWSER_RESIZE_START_EVENT));
+    await waitFor(() => {
+      expect(api.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ visible: false }), null);
+    });
+    const hiddenAt = api.setBounds.mock.calls.length;
+    emit({ type: "status", status: statusWith({ visible: false }) });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(api.setBounds.mock.calls.slice(hiddenAt).map(([bounds]) => (bounds as { visible: boolean }).visible))
+      .not.toContain(true);
+    window.dispatchEvent(new Event(ADE_WORK_SIDEBAR_BROWSER_RESIZE_END_EVENT));
+    await waitFor(() => {
+      expect(api.setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ visible: true }), null);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    });
+
+    // Another surface hid the view (the Work pane's own hide on a reconnect)
+    // and main says so. The pane's placement did not change, so without the
+    // re-send nothing ever sent it again and the page stayed blank.
+    const sentBefore = api.setBounds.mock.calls.length;
+    emit({ type: "status", status: statusWith({ visible: false }) });
+    await waitFor(() => expect(api.setBounds.mock.calls.length).toBeGreaterThan(sentBefore));
+    expect(api.setBounds).toHaveBeenLastCalledWith(
+      expect.objectContaining({ width: 640, height: 360, visible: true }),
+      null,
+    );
   });
 
   it("temporarily hides the browser while the Work sidebar splitter is being dragged", async () => {
