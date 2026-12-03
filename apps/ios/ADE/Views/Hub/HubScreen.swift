@@ -173,7 +173,7 @@ struct HubScreen: View {
     hubIsActive && scenePhase == .active && account.identity != nil
       && !syncService.hubIsCoveredBySheet && !syncService.settingsPresented
       && !syncService.attentionDrawerPresented
-      && !composerExpanded && !selecting && !addProjectSheetPresented
+      && !composerExpanded && !selecting && !addProjectSheetPresented && !personalChatsPresented
       && locationTarget == nil && removalTarget == nil
   }
 
