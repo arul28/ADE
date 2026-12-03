@@ -832,34 +832,50 @@ export class RemoteConnectionService {
       ]
       : []);
     let removedCredentials: ReturnType<DesktopPairedMachineStore["removeAll"]> = [];
-    try {
-      // Inside the try: an unreadable file must not skip the teardown below.
-      if (forgetAll) for (const target of this.registry.list()) removedTargetIds.add(target.id);
-      const removedTargets = forgetAll
-        ? this.registry.removeAll()
-        : currentOwnerUserId ? this.registry.pruneAccountOwned(currentOwnerUserId) : [];
-      for (const target of removedTargets) removedTargetIds.add(target.id);
-      removedCredentials = forgetAll
-        ? this.pairedStore.removeAll()
-        : currentOwnerUserId ? this.pairedStore.pruneAccountOwned(currentOwnerUserId) : [];
-      const removedCredentialIds = new Set<string>();
-      for (const credentials of removedCredentials) {
-        removedCredentialIds.add(credentials.hostIdentity.deviceId);
-        if (credentials.machineKey) removedCredentialIds.add(credentials.machineKey);
+    // Each step runs even when the one before it threw: a target file that
+    // cannot be written must not keep the pairing secrets, or the reverse.
+    // The first error is thrown after the teardown.
+    const errors: unknown[] = [];
+    const attempt = (step: () => void) => {
+      try {
+        step();
+      } catch (error) {
+        errors.push(error);
       }
-
+    };
+    try {
+      attempt(() => {
+        if (forgetAll) for (const target of this.registry.list()) removedTargetIds.add(target.id);
+        const removedTargets = forgetAll
+          ? this.registry.removeAll()
+          : currentOwnerUserId ? this.registry.pruneAccountOwned(currentOwnerUserId) : [];
+        for (const target of removedTargets) removedTargetIds.add(target.id);
+      });
+      attempt(() => {
+        removedCredentials = forgetAll
+          ? this.pairedStore.removeAll()
+          : currentOwnerUserId ? this.pairedStore.pruneAccountOwned(currentOwnerUserId) : [];
+      });
       // Recover safely from a partial historical write where credentials carry
       // account provenance but their target does not. A target without its paired
       // secret is neither usable nor local trust and must disappear with it.
-      for (const target of this.registry.list()) {
-        const reference = target.pairedMachine;
-        if (
-          !reference
-          || (!removedCredentialIds.has(reference.hostIdentity)
-            && !(reference.machineKey && removedCredentialIds.has(reference.machineKey)))
-        ) continue;
-        if (this.registry.remove(target.id)) removedTargetIds.add(target.id);
-      }
+      attempt(() => {
+        const removedCredentialIds = new Set<string>();
+        for (const credentials of removedCredentials) {
+          removedCredentialIds.add(credentials.hostIdentity.deviceId);
+          if (credentials.machineKey) removedCredentialIds.add(credentials.machineKey);
+        }
+        if (removedCredentialIds.size === 0) return;
+        for (const target of this.registry.list()) {
+          const reference = target.pairedMachine;
+          if (
+            !reference
+            || (!removedCredentialIds.has(reference.hostIdentity)
+              && !(reference.machineKey && removedCredentialIds.has(reference.machineKey)))
+          ) continue;
+          if (this.registry.remove(target.id)) removedTargetIds.add(target.id);
+        }
+      });
     } finally {
       for (const targetId of removedTargetIds) {
         this.bumpDisconnectGeneration(targetId);
@@ -879,6 +895,10 @@ export class RemoteConnectionService {
         this.personFixAccountByTargetId.delete(targetId);
         this.personFixReleasedFailureByTargetId.delete(targetId);
       }
+    }
+    if (errors.length > 0) {
+      if (removedTargetIds.size > 0) this.emit();
+      throw errors[0];
     }
     for (const targetId of disconnectedRelayTargetIds) {
       if (removedTargetIds.has(targetId)) continue;

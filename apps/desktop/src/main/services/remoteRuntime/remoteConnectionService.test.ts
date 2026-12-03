@@ -1384,7 +1384,7 @@ describe("RemoteConnectionService", () => {
       list: vi.fn(() => targets),
       get: vi.fn((id: string) => targets.find((entry) => entry.id === id) ?? null),
       update: vi.fn((_id: string, patch: Partial<RemoteRuntimeTarget>) => ({ ...live, ...patch })),
-      removeAll: vi.fn(() => []),
+      removeAll: vi.fn((): RemoteRuntimeTarget[] => { throw new Error("disk full"); }),
       remove: vi.fn(),
     } as unknown as RemoteTargetRegistry;
     const pool = {
@@ -1400,7 +1400,7 @@ describe("RemoteConnectionService", () => {
     } as unknown as RemoteConnectionPool;
     const pairedStore = {
       pruneAccountOwned: vi.fn(() => []),
-      removeAll: vi.fn(() => { throw new Error("disk full"); }),
+      removeAll: vi.fn(() => []),
     };
     const service = new RemoteConnectionService(registry, pool, {}, pairedStore as any);
     await service.connect(live.id, { explicit: true });
@@ -1412,6 +1412,8 @@ describe("RemoteConnectionService", () => {
     expect(() => service.reconcileAccountOwnership(null, { signedOut: true })).toThrow("disk full");
 
     expect(pool.disconnect).toHaveBeenCalledWith(live.id);
+    // The target file's failed write never keeps the pairing secrets.
+    expect(pairedStore.removeAll).toHaveBeenCalledOnce();
   });
 
   it("keeps snapshot pure when a target disappears outside a service command", async () => {

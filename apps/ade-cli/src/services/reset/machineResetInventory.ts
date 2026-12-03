@@ -340,9 +340,13 @@ export function realPath(target: string): string {
   }
 }
 
-export function inventoryLanes(deps: MachineResetDeps, rootPath: string, adeDir: string): MachineResetLane[] {
+/**
+ * The project's lanes, or null when git could not list them: that is not "no
+ * lanes", and the reset must then leave the lane folders where they are.
+ */
+export function inventoryLanes(deps: MachineResetDeps, rootPath: string, adeDir: string): MachineResetLane[] | null {
   const lines = gitLines(deps, rootPath, ["worktree", "list", "--porcelain"]);
-  if (!lines) return [];
+  if (!lines) return null;
   const realAdeDir = realPath(adeDir);
   const lanes: MachineResetLane[] = [];
   let current: { path: string; branch: string | null; head: string | null } | null = null;
@@ -405,7 +409,7 @@ function inventoryProjects(deps: MachineResetDeps, roots: string[], adeHomes: st
       exists: projectExists,
       adeDir,
       isGitRepo,
-      lanes: projectExists && isGitRepo ? inventoryLanes(deps, rootPath, adeDir) : [],
+      lanes: projectExists && isGitRepo ? inventoryLanes(deps, rootPath, adeDir) ?? [] : [],
     }];
   });
 }
