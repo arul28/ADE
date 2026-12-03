@@ -2156,6 +2156,23 @@ function browserMockFirstRun(): boolean {
 }
 
 /**
+ * `?mockTour=<step id>` starts the guided tour on that step (`finish` for its
+ * closing card). Add `&mockNoChats` for a new person's empty project.
+ */
+function seedBrowserMockTour(): void {
+  try {
+    const step = new URLSearchParams(window.location.search).get("mockTour");
+    if (!step) return;
+    // The prompt box keeps the question across reloads, so the tour must remember it wrote one.
+    const firstChatFilled = window.localStorage.getItem(ONBOARDING_PROGRESS_STORAGE_KEY)?.includes("firstChatFilled") === true;
+    const onboarding: OnboardingProgress = { startedAt: Date.now(), tour: { step, ...(firstChatFilled ? { firstChatFilled: true as const } : {}) }, hints: {} };
+    window.localStorage.setItem(ONBOARDING_PROGRESS_STORAGE_KEY, JSON.stringify(onboarding));
+  } catch {
+    // Preview-only state; storage can be unavailable.
+  }
+}
+
+/**
  * Situational suggestion previews (tier 3 of onboarding). A card needs its
  * signal and waits out a shared cooldown, so the preview can stage them:
  *
@@ -6938,6 +6955,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
   };
 
   seedBrowserMockSuggestions();
+  seedBrowserMockTour();
   const mockActivityItems = browserMockActivityItems();
 
   (window as any).ade = {

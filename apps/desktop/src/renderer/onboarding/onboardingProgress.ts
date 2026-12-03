@@ -49,6 +49,8 @@ export type OnboardingTourProgress = {
   /** The step the tour is on (a `TourStepId`); unknown ids restart at the first step. */
   step?: string;
   completedAt?: number;
+  /** The tour wrote its first question into a new chat's prompt box. Never again on this computer: the draft keeps it. */
+  firstChatFilled?: true;
 };
 
 export type OnboardingProgress = {
@@ -89,6 +91,7 @@ function parseProgress(stored: unknown): OnboardingProgress {
     tour: {
       step: typeof rawTour.step === "string" && rawTour.step ? rawTour.step : undefined,
       completedAt: finiteNumber(rawTour.completedAt),
+      ...(rawTour.firstChatFilled === true ? { firstChatFilled: true as const } : {}),
     },
     hints,
   };
@@ -174,6 +177,13 @@ export function showMeAroundAgain(): void {
 export function setTourStep(step: string): void {
   update((draft) => {
     draft.tour = { ...draft.tour, step };
+  });
+}
+
+/** The tour wrote its first question into a prompt box. */
+export function markFirstChatFilled(): void {
+  update((draft) => {
+    draft.tour = { ...draft.tour, firstChatFilled: true };
   });
 }
 

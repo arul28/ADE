@@ -9,6 +9,7 @@ import {
   FolderSimple,
   Plus,
   X,
+  GithubLogo,
 } from "@phosphor-icons/react";
 import {
   EXTERNAL_SESSION_PROVIDER_LABELS,
@@ -23,6 +24,7 @@ import { extractError, relativeWhen } from "../../lib/format";
 import { arePathsEqual } from "../../lib/pathUtils";
 import { RECENT_PROJECTS_CHANGED_EVENT } from "../../lib/recentProjectsEvents";
 import { chatImportKey, queueChatImports } from "../../onboarding/pendingChatImports";
+import { requestAddProject } from "../../state/addProjectRequest";
 import { useAppStore } from "../../state/appStore";
 import { ProviderLogo } from "../shared/ProviderLogos";
 import { AdeQrCode } from "../ui/AdeQrCode";
@@ -80,8 +82,8 @@ export function FirstRunWelcome({
         <em>One</em> app that runs <span className="ade-fr-everywhere">everywhere</span>.
       </h1>
       <p className="ade-fr-lede">
-        Run Claude, Codex, Cursor and more side by side, each chat in its own lane, on every computer
-        and phone you sign in to.
+        Run Claude, Codex, Cursor and more side by side, from your computer or your phone. No subscription
+        yet? Start with a free model.
       </p>
       <ul className="ade-fr-providers" aria-label={`Coding agents ${BRAND.NAME} runs`}>
         {agents.map((agent, index) => (
@@ -159,8 +161,8 @@ function folderCandidate(rootPath: string): OnboardingProjectCandidate {
   };
 }
 
-/** What setup added: every root, in the order shown. */
-export type FirstRunResult = { rootPaths: string[] };
+/** What setup added: every root, in the order shown. `fromGithub`: open Home's Add project window next. */
+export type FirstRunResult = { rootPaths: string[]; fromGithub?: boolean };
 
 /**
  * Adds the chosen projects to this computer's recent projects and queues the
@@ -192,15 +194,26 @@ export async function addFirstRunProjects(
 }
 
 /**
- * Where setup lands: ADE's own start, never a project. With no project open
- * (a first run) that is Home, whose recent projects already list what setup
- * added, so nothing more happens here. A replay over an open project keeps it
- * open and adds the new ones as tabs beside it, unopened.
+ * Where setup lands. A first run opens the project worked on last, where the
+ * guided tour starts with a first message ready to send; with none added it
+ * stays on Home. A replay over an open project keeps it open and adds the new
+ * ones as tabs beside it, unopened. "Open a project from GitHub" goes to Home
+ * and its Add project window instead.
  */
 export function showFirstRunProjects(result: FirstRunResult): void {
-  if (!result.rootPaths.length) return;
   const store = useAppStore.getState();
-  if (!store.project) return;
+  if (result.fromGithub) {
+    if (store.project) store.openNewTab();
+    requestAddProject();
+    return;
+  }
+  const first = result.rootPaths[0];
+  if (!first) return;
+  if (!store.project) {
+    // A project that can't open says so itself; Home stays, with it in the list.
+    void store.switchProjectToPath(first).catch(() => undefined);
+    return;
+  }
   store.setOpenProjectTabRoots((current) => [
     ...current,
     ...result.rootPaths.filter((rootPath) => !current.some((open) => arePathsEqual(open, rootPath))),
@@ -384,15 +397,16 @@ export function FirstRunProjects({
     if (!target.inAde) setSelected((current) => new Set(current).add(target.rootPath));
   }, [discovery]);
 
-  const finish = useCallback(async () => {
+  const finish = useCallback(async (fromGithub = false) => {
+    const next = fromGithub ? { fromGithub } : {};
     if (!chosen.length && !importingInAde.length) {
-      onDone({ rootPaths: [] });
+      onDone({ rootPaths: [], ...next });
       return;
     }
     setBusy(true);
     setError(null);
     try {
-      onDone(await addFirstRunProjects([...chosen, ...importingInAde], importing, excluded));
+      onDone({ ...(await addFirstRunProjects([...chosen, ...importingInAde], importing, excluded)), ...next });
     } catch (cause) {
       setError({ message: extractError(cause), kind: "failure" });
       setBusy(false);
@@ -413,8 +427,7 @@ export function FirstRunProjects({
         <span className="ade-fr-eyebrow">{machineName ? `Set up ${machineName}` : "Set up this computer"}</span>
         <h1 className="ade-fr-title">Bring your projects in</h1>
         <p className="ade-fr-sub">
-          Projects your coding agents have worked in. Their worktrees open as lanes, and you can bring their
-          recent chats along when each one opens.
+          {BRAND.NAME} found these on this computer. Pick the ones you want to work on. You can bring their recent chats too.
         </p>
       </header>
 
@@ -465,10 +478,16 @@ export function FirstRunProjects({
           ) : null}
         </div>
 
-        <button type="button" className="ade-fr-add" onClick={() => void addFolder()} disabled={busy}>
-          <Plus size={13} weight="bold" />
-          Add another folder
-        </button>
+        <div className="ade-fr-adds">
+          <button type="button" className="ade-fr-add" onClick={() => void addFolder()} disabled={busy}>
+            <Plus size={13} weight="bold" />
+            Add another folder
+          </button>
+          <button type="button" className="ade-fr-add" onClick={() => void finish(true)} disabled={busy}>
+            <GithubLogo size={14} />
+            Open a project from GitHub
+          </button>
+        </div>
       </section>
 
       <DevicesStrip onExpandQr={openQr} />

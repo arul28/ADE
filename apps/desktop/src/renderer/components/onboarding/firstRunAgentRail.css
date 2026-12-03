@@ -210,6 +210,29 @@
     6px 10px 12px rgba(0, 0, 0, 0.42);
 }
 
+/* Each agent's name, level under the charms so they read as one row. */
+.ade-fr-rail-names {
+  position: relative;
+  height: 18px;
+  margin: -6px 0 10px;
+}
+
+.ade-fr-rail-names span {
+  position: absolute;
+  overflow: hidden;
+  font-size: 11.5px;
+  line-height: 18px;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--gate-text-2);
+  transition: color 160ms ease;
+}
+
+.ade-fr-rail-names span[data-front="true"] {
+  color: var(--color-fg);
+}
+
 /* Under the rail: the faced agent on its provider-page banner. */
 .ade-fr-rail-caption {
   position: relative;
