@@ -4910,8 +4910,17 @@ export function createMultiProjectRpcRequestHandler(
         return deleted ? { found: false, deleted } : { found: false };
       }
       if (scope.kind === "personal") return { found: true, scope: { kind: "personal" } };
-      // A scout's chat: reached by `bots.call` on this machine, not by a project.
-      if (scope.kind === "bots") return { found: true, scope: { kind: "bots" } };
+      // A scout's chat: reached through its scout (`bots.route`), not by a project.
+      // The scout is named from its status row, which its home brain writes.
+      if (scope.kind === "bots") {
+        let botId: string | null = null;
+        try {
+          botId = options.bots?.list().bots.find((bot) => bot.status?.sessionId === sessionId)?.id ?? null;
+        } catch {
+          // An unreadable registry only leaves the scout unnamed.
+        }
+        return { found: true, scope: { kind: "bots", botId } };
+      }
       const record = projectRegistry.list().find((entry) => entry.projectId === scope.projectId);
       // Archived only when the project is already running here: never a boot.
       // A failed read leaves `archived` out, so the other machine keeps its copy.

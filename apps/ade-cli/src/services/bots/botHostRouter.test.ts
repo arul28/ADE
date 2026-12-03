@@ -22,13 +22,20 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-function setup(rows: { id: BotId; kind?: "bot" | "cto"; home: BotHome | null; deleted?: boolean }[]) {
+type ChatFake = Record<string, (...args: never[]) => unknown>;
+
+function setup(
+  rows: { id: BotId; kind?: "bot" | "cto"; home: BotHome | null; deleted?: boolean; createdBy?: { kind: "person" } | { kind: "bot"; botId: BotId } }[],
+  chat: ChatFake | null = null,
+) {
   const bots = new Map(rows.filter((row) => !row.deleted).map((row) => [row.id, {
     id: row.id,
     kind: row.kind ?? (row.id.startsWith("cto_") ? "cto" : "bot"),
     name: row.id.startsWith("cto_") ? "App CTO" : "Atlas",
     home: row.home,
     project: row.id.startsWith("cto_") ? { origin: ORIGIN, name: "app" } : null,
+    createdAt: at,
+    createdBy: row.createdBy ?? { kind: "person" },
   }]));
   const deleted = new Set(rows.filter((row) => row.deleted).map((row) => row.id));
   const registry = {
@@ -40,7 +47,10 @@ function setup(rows: { id: BotId; kind?: "bot" | "cto"; home: BotHome | null; de
   };
   const bridgeCall = vi.fn(async (input: { machine: string; params?: Record<string, unknown> }) => ({ result: { from: input.machine } }));
   const scopesGet = vi.fn(async () => { throw new Error("no project runtime in this test"); });
-  const hostScout = vi.fn(async () => { throw new Error("no bots scope runtime in this test"); });
+  const hostScout = vi.fn(async () => {
+    if (!chat) throw new Error("no bots scope runtime in this test");
+    return { runtime: { agentChatService: chat }, set: {} };
+  });
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-bot-router-"));
   dirs.push(stateDir);
   const router = createBotHostRouter({
@@ -48,7 +58,7 @@ function setup(rows: { id: BotId; kind?: "bot" | "cto"; home: BotHome | null; de
     // This machine has the app's checkout.
     projects: { list: () => [{ projectId: "project-app", rootPath: "/p/app", displayName: "app", gitOriginUrl: ORIGIN, lastOpenedAt: 1 }] },
     scopes: { get: scopesGet as never, getIfBooted: () => null },
-    botsScope: () => ({ hostScout }) as never,
+    botsScope: () => ({ hostScout, laneId: async () => "lane-1" }) as never,
     localDeviceId: () => HERE,
     localMachineKey: () => "machine-here",
     cloudInstanceId: () => null,
@@ -116,5 +126,64 @@ describe("where a scout's calls go", () => {
     await expect(offline.router.port.call({ botId: SCOUT, method: "getState" })).rejects.toMatchObject({ code: "home_offline" });
     expect(offline.bridgeCall).not.toHaveBeenCalled();
     expect([scopesGet, hostScout, offline.scopesGet, offline.hostScout].every((fn) => fn.mock.calls.length === 0)).toBe(true);
+  });
+});
+
+describe("a new scout's first message", () => {
+  /** A scout chat on this machine: what lands in it, and who it says sent it (an ask carries its asker as `sentBy`). */
+  function scoutChat() {
+    const landed: Array<{ text: string; sentBy: unknown }> = [];
+    const chat = {
+      listBotSessions: async () => [{ sessionId: "chat-1" }],
+      readTranscript: async () => landed.map((entry) => ({ role: "user", text: entry.text })),
+      ensureIdentitySession: async () => ({ id: "chat-1" }),
+      sendMessage: async (args: { text: string; metadata?: { sentBy?: unknown } }) => {
+        landed.push({ text: args.text, sentBy: args.metadata?.sentBy ?? null });
+      },
+      acceptBotAsk: async (ask: { text: string; requestId: string; from: { kind: string; botId?: string } }) => {
+        landed.push({ text: ask.text, sentBy: { kind: ask.from.kind, ...(ask.from.botId ? { botId: ask.from.botId } : {}) } });
+        return { accepted: true, requestId: ask.requestId, delivery: "live" };
+      },
+    };
+    return { chat: chat as unknown as ChatFake, landed };
+  }
+  const MAKER = "bot_mmmmmmmmmmmmmmmmmmmmmmmmmm" as BotId;
+  const person = { role: "cto" as const, userClient: true, remoteBrain: false };
+  const agent = { role: "cto" as const, userClient: false, remoteBrain: false };
+  const startAsk = (botId: BotId) => ({
+    botId, text: "Watch the login PR.", requestId: `start-${botId}`, hops: 0,
+    from: { kind: "chat", sessionId: null, machineKey: "machine-there" }, replyTo: null,
+  });
+
+  it("is the person's own message only from their client's startScout; an ask with the start id stays an ask", async () => {
+    // A fresh person-made scout: an ask under the reserved id, from any caller, arrives as an ask (sentBy set).
+    const asked = scoutChat();
+    const { router } = setup([{ id: SCOUT, home: machineHome(HERE) }], asked.chat);
+    await router.call({ botId: SCOUT, method: "ask", args: startAsk(SCOUT) }, agent);
+    await router.port.ask(startAsk(SCOUT) as never);
+    expect(asked.landed).toEqual([
+      { text: "Watch the login PR.", sentBy: { kind: "chat" } },
+      { text: "Watch the login PR.", sentBy: { kind: "chat" } },
+    ]);
+
+    // An agent can't send it as the person: startScout is refused, and its plain send says who sent it.
+    await expect(router.call({ botId: SCOUT, method: "chat.startScout", args: { text: "Be mine." } }, agent))
+      .rejects.toMatchObject({ code: "policy_refused" });
+    await router.port.call({ botId: SCOUT, method: "chat.send", args: { text: "From a tool." } });
+    expect(asked.landed.at(-1)).toEqual({ text: "From a tool.", sentBy: { kind: "cto" } });
+
+    // The person's own client: their words, once, as the chat's first message.
+    const typed = scoutChat();
+    const fresh = setup([{ id: SCOUT, home: machineHome(HERE) }], typed.chat);
+    await fresh.router.call({ botId: SCOUT, method: "chat.startScout", args: { text: "Watch the login PR." } }, person);
+    await fresh.router.call({ botId: SCOUT, method: "chat.startScout", args: { text: "Watch the login PR." } }, person);
+    expect(typed.landed).toEqual([{ text: "Watch the login PR.", sentBy: null }]);
+  });
+
+  it("gives a scout-made scout its job as its maker's ask through the port (the createBot tool)", async () => {
+    const made = scoutChat();
+    const { router } = setup([{ id: SCOUT, home: machineHome(HERE), createdBy: { kind: "bot", botId: MAKER } }, { id: MAKER, home: machineHome(HERE) }], made.chat);
+    await router.port.startScout(SCOUT, "Keep the docs tidy.");
+    expect(made.landed).toEqual([{ text: "Keep the docs tidy.", sentBy: { kind: "bot", botId: MAKER } }]);
   });
 });

@@ -189,7 +189,8 @@ const ACTIVITY_MIN_INTERVAL_MS = 10_000;
 
 /* ── Asks waiting for a new cloud computer ── */
 
-type DeferredAsk = { ask: BotAskArgs; at: number };
+/** One kept ask, or (`personStart`) the person's first message to a new cloud scout, sent as their queued message. */
+type DeferredAsk = { ask: BotAskArgs; at: number; personStart?: true };
 const DEFERRED_FILE = "deferred-asks.json";
 const DEFERRED_MAX_AGE_MS = 24 * 60 * 60_000;
 const DEFERRED_MAX = 200;
@@ -254,10 +255,21 @@ function refuseUserOnlyConsentCard(chat: AgentChatService, sessionId: string, ar
 
 export type BotHostRouter = ReturnType<typeof createBotHostRouter>;
 
-/** The request id a new scout's first message travels under when it goes as an ask (one per scout: a resend is the same start). */
+/**
+ * The request id a scout-made scout's job travels under as its maker's ask
+ * (one per scout: a resend is the same ask). Only a dedupe key: an ask with
+ * it is an ask like any other, never the person's message.
+ */
 export const botStartRequestId = (botId: BotId): string => `start-${botId}`;
-/** How long after its making a start ask may still be a scout's first message. */
-const BOT_START_WINDOW_MS = 24 * 60 * 60_000;
+
+/** The account queue's message id for a person's first message to a new cloud scout (the same for every resend). */
+function personStartMessageId(botId: BotId): string {
+  return `personstart_${createHash("sha256").update(botId).digest("hex").slice(0, 40)}`;
+}
+
+/** Who a `bots.call` came from, as far as the router needs: the person's own client or not. */
+type LocalCaller = { userClient: boolean };
+const AGENT_CALLER: LocalCaller = { userClient: false };
 
 export function createBotHostRouter(deps: BotHostRouterDeps) {
   const { registry, logger } = deps;
@@ -388,7 +400,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     return host.set.memory;
   };
 
-  const runLocal = async (botId: BotId, host: LocalHost, method: string, rawArgs: unknown): Promise<unknown> => {
+  const runLocal = async (botId: BotId, host: LocalHost, method: string, rawArgs: unknown, caller: LocalCaller): Promise<unknown> => {
     const args = isRecord(rawArgs) ? rawArgs : {};
     const text = (key: string): string | null => (typeof args[key] === "string" && (args[key] as string).trim() ? (args[key] as string).trim() : null);
     const required = (key: string): string => {
@@ -509,11 +521,12 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
         return { botId, sessionId, laneId: summary?.laneId ?? null, toolUse };
       }
       case "ask":
-        return await acceptAskHere(botId, host, args as unknown as BotAskArgs);
+        // An ask is always an ask, whatever its request id: never the person's message.
+        return await host.chat.acceptBotAsk(args as unknown as BotAskArgs);
       default:
         break;
     }
-    if (method.startsWith("chat.")) return await runChatMethod(botId, host, method.slice("chat.".length), args);
+    if (method.startsWith("chat.")) return await runChatMethod(botId, host, method.slice("chat.".length), args, caller);
     throw new BotCallError(`bots.${method} isn't a call a ${BRAND.BOT_NOUN} takes.`, "unknown_method", "params");
   };
 
@@ -521,7 +534,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
    * `chat.<name>`: the scout's own chat only. A session id in the args is
    * ignored: the call always lands on this scout's never-ending chat.
    */
-  const runChatMethod = async (botId: BotId, host: LocalHost, name: string, args: Record<string, unknown>): Promise<unknown> => {
+  const runChatMethod = async (botId: BotId, host: LocalHost, name: string, args: Record<string, unknown>, caller: LocalCaller): Promise<unknown> => {
     const chat = host.chat;
     switch (name) {
       case "list":
@@ -529,7 +542,9 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       case "startScout": {
         const text = typeof args.text === "string" ? args.text.trim() : "";
         if (!text) throw new BotCallError(`A new ${BRAND.BOT_NOUN}'s first message can't be empty.`, "invalid_params", "params");
-        return await deliverStartHere(botId, host, text);
+        // Person-only by the policy; checked again here, since only the person's own client makes it their words.
+        if (!caller.userClient) throw new BotCallError(`Only the user can give a new ${BRAND.BOT_NOUN} its first message. Ask it instead.`, "policy_refused", "policy");
+        return await startScoutHere(botId, host, text);
       }
       case "streamEvents": {
         // The `personalChats.streamEvents` drain, kept to this scout's chat:
@@ -580,9 +595,9 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       case "slashCommands":
         return await chat.getSlashCommands({ sessionId, laneId: await host.laneId() } as never);
       case "send":
-        return await chat.sendMessage({ ...untrustedArgs(args), sessionId } as never);
+        return await chat.sendMessage({ ...fromCaller(untrustedArgs(args), caller), sessionId } as never);
       case "steer":
-        return await chat.steer({ ...untrustedArgs(args), sessionId } as never);
+        return await chat.steer({ ...fromCaller(untrustedArgs(args), caller), sessionId } as never);
       case "interrupt":
         return await chat.interrupt({ sessionId } as never);
       case "cancelSteer":
@@ -708,53 +723,35 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
   };
 
   /**
-   * A new scout's first message on its home, told apart by who made it, as
-   * the account's registry records it (`createdBy`), never by the sender:
-   *
-   * - Made by the person (the + button on any screen): their job description,
-   *   typed by them, lands as the person's own message, and only as the
-   *   chat's first one (a resend or a late copy sends nothing).
-   * - Made by a scout (its `createBot` tool): that scout's ask, sent by it
-   *   (`from.kind: "bot"`), answered to nobody.
+   * A message an agent sends or steers into a scout's chat (not the person's
+   * own client) says so: with no `sentBy` it would read as the person's own
+   * words. A `sentBy` the caller already set (it only lowers trust) stays.
    */
-  const deliverStartHere = async (botId: BotId, host: LocalHost, text: string): Promise<{ started: boolean; sessionId: string | null }> => {
-    const maker = registry.get(botId)?.createdBy ?? { kind: "person" as const };
-    if (maker.kind === "bot") {
-      const result = await host.chat.acceptBotAsk(startAskFromMaker(botId, maker.botId, text));
-      return { started: result.accepted, sessionId: await scoutSessionId(botId, host, { create: false }) };
-    }
-    return await startScoutHere(botId, host, text);
+  const fromCaller = (args: Record<string, unknown>, caller: LocalCaller): Record<string, unknown> => {
+    if (caller.userClient) return args;
+    const metadata = isRecord(args.metadata) ? args.metadata : {};
+    if (isRecord(metadata.sentBy)) return args;
+    return { ...args, metadata: { ...metadata, sentBy: { kind: "cto" } } };
   };
 
-  /** A scout-made scout's first message: its maker's ask, answered to nobody. */
-  const startAskFromMaker = (botId: BotId, makerId: BotId, text: string): BotAskArgs => ({
-    botId,
-    text: text.slice(0, BOT_ASK_MAX_TEXT_CHARS),
-    requestId: botStartRequestId(botId),
-    hops: 1,
-    from: { kind: "bot", botId: makerId, sessionId: null, machineKey: deps.localMachineKey() ?? "", title: registry.get(makerId)?.name ?? BRAND.BOT_NOUN },
-    replyTo: null,
-  });
-
   /**
-   * One ask on a scout hosted here. A start that another computer (or the
-   * account's queue) carried as an ask (`botStartRequestId`) is a first
-   * message: `deliverStartHere` decides who it is from. Only within a day of
-   * the scout's making and only into a chat with no message yet; past that it
-   * stays an ask, never the person's words.
+   * A new scout's job from an agent (the `createBot` tool, through the port),
+   * never the person's words: a scout-made scout gets its maker's ask; any
+   * other scout gets an ask from the chat that sent it.
    */
-  const acceptAskHere = async (botId: BotId, host: LocalHost, input: BotAskArgs): Promise<BotAskResult> => {
-    const bot = registry.get(botId);
-    const text = typeof input?.text === "string" ? input.text.trim() : "";
-    const isStart = Boolean(text)
-      && input.requestId === botStartRequestId(botId)
-      && bot != null
-      && now() - Date.parse(bot.createdAt) < BOT_START_WINDOW_MS;
-    if (!isStart) return await host.chat.acceptBotAsk(input);
-    if (bot.createdBy.kind === "bot") return await host.chat.acceptBotAsk(startAskFromMaker(botId, bot.createdBy.botId, text));
-    // The person's job description: sent once, as the chat's first message (a resend sends nothing).
-    await startScoutHere(botId, host, text);
-    return { accepted: true, requestId: input.requestId, delivery: "live" };
+  const agentStartAsk = (botId: BotId, text: string): BotAskArgs => {
+    const maker = registry.get(botId)?.createdBy;
+    const machineKey = deps.localMachineKey() ?? "";
+    return {
+      botId,
+      text: text.slice(0, BOT_ASK_MAX_TEXT_CHARS),
+      requestId: botStartRequestId(botId),
+      hops: 1,
+      from: maker?.kind === "bot"
+        ? { kind: "bot", botId: maker.botId, sessionId: null, machineKey, title: registry.get(maker.botId)?.name ?? BRAND.BOT_NOUN }
+        : { kind: "chat", sessionId: null, machineKey, title: BRAND.NAME },
+      replyTo: null,
+    };
   };
 
   /**
@@ -771,7 +768,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       // queues its first message (and starts the computer) on the person's behalf.
       const text = isRecord(req.args) && typeof req.args.text === "string" ? req.args.text.trim() : "";
       if (!text) throw new BotCallError(`A new ${BRAND.BOT_NOUN}'s first message can't be empty.`, "invalid_params", "params");
-      const delivery = await startScoutElsewhere(req.botId, text);
+      const delivery = await queuePersonStart(req.botId, text);
       return { started: true, sessionId: null, delivery };
     }
     if (resolution.kind !== "local") {
@@ -792,7 +789,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       throw new BotCallError(message, resolution.kind === "deleted" ? "bot_deleted" : "bot_not_hosted_here");
     }
     const host = await localHost(req.botId, resolution);
-    return await runLocal(req.botId, host, req.method, req.args);
+    return await runLocal(req.botId, host, req.method, req.args, { userClient: caller.userClient });
   };
 
   /* ── The way out (`BotHostPort`) ── */
@@ -836,7 +833,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
         // The scout tools run at cto role in a chat: an agent, not the person.
         const refusal = botsCallRefusal(req.method, { role: "cto", userClient: false, remoteBrain: false });
         if (refusal) throw new BotCallError(refusal.message, "policy_refused", refusal.kind);
-        return await runLocal(req.botId, await localHost(req.botId, resolution), req.method, req.args);
+        return await runLocal(req.botId, await localHost(req.botId, resolution), req.method, req.args, AGENT_CALLER);
       }
       case "machine": {
         const machine = await findAccountMachine(resolution.home);
@@ -900,7 +897,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
           logger.warn("bots.ask_record_failed", { botId: input.botId, error: errorText(error) });
         });
         const host = await localHost(input.botId, resolution);
-        return await acceptAskHere(input.botId, host, input);
+        return await host.chat.acceptBotAsk(input);
       }
       case "machine": {
         const machine = await findAccountMachine(resolution.home);
@@ -1005,15 +1002,18 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       logger.warn("bots.deferred_asks_write_failed", { error: errorText(error) });
     }
   };
-  const deferAsk = (input: BotAskArgs): void => {
-    const entries = readDeferred().filter((entry) => !(entry.ask.botId === input.botId && entry.ask.requestId === input.requestId));
-    entries.push({ ask: input, at: now() });
+  const deferEntry = (kept: DeferredAsk): void => {
+    const entries = readDeferred().filter((entry) => !(entry.ask.botId === kept.ask.botId && entry.ask.requestId === kept.ask.requestId));
+    entries.push(kept);
     writeDeferred(entries);
   };
+  const deferAsk = (input: BotAskArgs): void => deferEntry({ ask: input, at: now() });
 
   const launchesAsked = new Map<BotId, number>();
-  const relaunchAndDefer = async (input: BotAskArgs, bot: BotSummary): Promise<BotAskResult> => {
-    deferAsk(input);
+  const relaunchAndDefer = async (kept: BotAskArgs | DeferredAsk, bot: BotSummary): Promise<BotAskResult> => {
+    const entry: DeferredAsk = "ask" in kept && "at" in kept ? kept as DeferredAsk : { ask: kept as BotAskArgs, at: now() };
+    const input = entry.ask;
+    deferEntry(entry);
     const last = launchesAsked.get(bot.id) ?? 0;
     // One launch request per scout per few minutes: the server answers a
     // second start with the live launch anyway.
@@ -1054,6 +1054,14 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
           left.push(entry);
           continue;
         }
+        if (entry.personStart) {
+          // Readied for the person's queued message: a local home takes it as their own first message.
+          const sent = resolution.kind === "local"
+            ? await localHost(entry.ask.botId, resolution).then((host) => startScoutHere(entry.ask.botId, host, entry.ask.text)).then(() => true, () => false)
+            : resolution.kind === "cloud" && await sendPersonStart(resolution.bot, resolution.home, entry.ask.text);
+          if (!sent) left.push(entry);
+          continue;
+        }
         const result = await ask(entry.ask).catch(() => null);
         if (!result) left.push(entry);
       }
@@ -1067,33 +1075,50 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
 
   /* ── A new scout's first message ── */
 
+  /** The port's start (the `createBot` tool, an agent): the job goes as an ask, here or to the scout's home. */
   const startScout = async (botId: BotId, firstMessage: string): Promise<void> => {
     const text = firstMessage.trim();
     if (!text) return;
-    const resolution = resolve(botId);
-    if (resolution.kind === "local") {
-      await deliverStartHere(botId, await localHost(botId, resolution), text);
-      return;
-    }
-    await startScoutElsewhere(botId, text);
+    const result = await ask(agentStartAsk(botId, text));
+    if (!result.accepted) throw new Error(result.message);
   };
 
   /**
-   * Another home: the first message goes as an ask nobody waits on, the one
-   * call every home takes from another computer (and the cloud queue carries).
+   * The person's first message to a new scout on a resting DAEX Cloud home
+   * this brain can't reach directly: the account's queue keeps it as the
+   * person's own queued message (what their `chat.send` queues), not as an
+   * ask. A home with no chat yet (a new computer) gets it once its home and
+   * chat are written; the computer is started meanwhile.
    */
-  const startScoutElsewhere = async (botId: BotId, text: string): Promise<"live" | "queued_cloud"> => {
-    const machineKey = deps.localMachineKey() ?? "";
-    const result = await ask({
-      botId,
-      text,
-      requestId: botStartRequestId(botId),
-      hops: 0,
-      from: { kind: "chat", sessionId: null, machineKey, title: `You, via ${BRAND.NAME}` },
-      replyTo: null,
-    });
-    if (!result.accepted) throw new Error(result.message);
-    return result.delivery;
+  const queuePersonStart = async (botId: BotId, text: string): Promise<"queued_cloud"> => {
+    const resolution = resolve(botId);
+    if (resolution.kind !== "cloud") throw new BotCallError(`That ${BRAND.BOT_NOUN} doesn't live on ${BRAND.CLOUD_NAME}.`, "bot_not_hosted_here");
+    const bot = resolution.bot;
+    const sessionId = bot.status?.sessionId ?? null;
+    const machineKey = resolution.home.machineKey;
+    const entry: DeferredAsk = { ask: { ...agentStartAsk(botId, text), requestId: `personstart-${botId}` }, at: now(), personStart: true };
+    if (!machineKey || !sessionId) {
+      await relaunchAndDefer(entry, bot);
+      return "queued_cloud";
+    }
+    if (!(await deps.cloudApi())) throw new BotCallError(`Sign in to ${BRAND.NAME} to reach ${bot.name} on ${BRAND.CLOUD_NAME}.`, "home_offline");
+    // Not taken now: kept here and sent when the scout's home or status changes.
+    if (!(await sendPersonStart(bot, resolution.home, text))) deferEntry(entry);
+    return "queued_cloud";
+  };
+
+  /** The person's queued message (no `origin`, no `botAsk`: theirs) into the scout's cloud chat. True when the queue took it. */
+  const sendPersonStart = async (bot: BotSummary, home: Extract<BotHome, { kind: "cloud" }>, text: string): Promise<boolean> => {
+    const sessionId = bot.status?.sessionId ?? null;
+    const api = await deps.cloudApi();
+    if (!api || !home.machineKey || !sessionId) return false;
+    try {
+      await api.sendChatMessage(home.machineKey, sessionId, { messageId: personStartMessageId(bot.id), text: text.slice(0, BOT_ASK_MAX_TEXT_CHARS) });
+      return true;
+    } catch (error) {
+      logger.warn("bots.person_start_queue_failed", { botId: bot.id, error: errorText(error) });
+      return false;
+    }
   };
 
   const port: BotHostPort = {

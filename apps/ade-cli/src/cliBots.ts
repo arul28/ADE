@@ -51,7 +51,7 @@ import {
 
 export const SCOUTS_SUBCOMMANDS = [
   "list", "ls", "show", "create", "new", "rename", "look", "project", "brain", "model", "home", "move",
-  "mute", "unmute", "delete", "rm", "ask", "send", "status",
+  "mute", "unmute", "delete", "rm", "ask", "send", "status", "chat",
 ] as const;
 
 export const SCOUTS_HELP_BODY = `  ${BRAND.BOTS_NAME}: the person's permanent helpers, each with a name and a face.
@@ -63,7 +63,8 @@ export const SCOUTS_HELP_BODY = `  ${BRAND.BOTS_NAME}: the person's permanent he
     $ daex scouts status <id|name> --text            Working, waiting on you, and its home now
     $ daex scouts ask <id|name> --text "…" [--wait]  Ask it something; the answer comes back
                                                      into your chat, or here with --wait
-    $ daex scouts send <id|name> --text "…"          A message as the person (a terminal only)
+    $ daex scouts send <id|name> --text "…"          A message into its chat, marked as not the person's own
+    $ daex scouts chat <id|name> read|status|pending  Its chat; also send|steer|interrupt --text "…"
     $ daex scouts create --name "…" [--animal <a>] [--home this|<machine>|cloud]
         [--project <repo|name>] [--job "…"]          Make one (the person's terminal only)
     $ daex scouts rename <id|name> --name "…"
@@ -76,6 +77,8 @@ export const SCOUTS_HELP_BODY = `  ${BRAND.BOTS_NAME}: the person's permanent he
 
   A name that two ${BRAND.BOTS_NOUN} share is refused; use the id.
   \`show\` prints the ${BRAND.BOT_NOUN}'s chat id, so \`daex chat read <chat>\` works on it.
+  A first message that reads as the person's own comes only from the person, in ${BRAND.NAME}:
+  \`create --job\` sends the job as an ask from this terminal.
   Writes need the person's terminal. Inside a chat, a ${BRAND.BOT_NOUN} uses its own tools
   (createBot, updateBot), and only when the person asked.
   Animals: ${BOT_ANIMALS.join(", ")}.
@@ -144,6 +147,7 @@ function scoutRow(bot: BotSummary): JsonObject {
     effort: bot.brain?.reasoningEffort ?? null,
     muted: bot.muted,
     status: statusWord(bot),
+    activity: bot.status?.working ? bot.status.activity ?? null : null,
     chatSessionId: bot.status?.sessionId ?? null,
     createdAt: bot.createdAt,
     createdBy: bot.createdBy,
@@ -296,7 +300,7 @@ function buildListPlan(): CliPlan {
           `  ${row.name}`,
           `${row.id}`,
           `${row.homeName}`,
-          `${row.status}${row.muted ? ", muted" : ""}`,
+          `${row.status}${row.activity ? `: ${row.activity}` : ""}${row.muted ? ", muted" : ""}`,
           ...(row.project ? [`project ${row.project}`] : []),
         ].join("  ·  ")),
       ].join("\n");
@@ -367,6 +371,7 @@ function buildStatusPlan(args: string[]): CliPlan {
         home: homeText(bot.home),
         status: statusWord(bot),
         working: bot.status?.working ?? false,
+        activity: bot.status?.working ? bot.status.activity ?? null : null,
         needsYou: bot.status?.needsYou ?? false,
         needsYouSince: bot.status?.needsYouSince ?? null,
         lastReplyAt: bot.status?.lastReplyAt ?? null,
@@ -379,6 +384,7 @@ function buildStatusPlan(args: string[]): CliPlan {
       const row = isRecord(result) ? result : {};
       return renderKeyValues(`${BRAND.BOT_NOUN} ${row.name}`, [
         ["status", `${row.status}${row.muted ? ", muted" : ""}`],
+        ["doing", row.activity],
         ["home", row.home],
         ["waiting since", row.needsYouSince],
         ["last reply", row.lastReplyAt],
@@ -427,7 +433,8 @@ function buildCreatePlan(args: string[]): CliPlan {
       registryStep("project", "registryWrite", () => ({ write: { part: "project", botId: id, value: project ? projectNoteOf(project) : null } })),
       registryStep("home", "registryWrite", (values) => ({ write: { part: "home", botId: id, value: homeFrom(home, values, at) } })),
       ...(job
-        ? [{ key: "job", method: "bots.route", params: { botId: id, method: "chat.startScout", args: { text: job } }, optional: true } satisfies InvocationStep]
+        // An ask from this terminal: only the person's own client gives a new scout a first message as theirs.
+        ? [{ key: "job", method: "bots.ask", params: { botId: id, text: job, requestId: `cli-job-${id}` }, optional: true } satisfies InvocationStep]
         : []),
     ],
     shapeResult: (values) => {
@@ -435,7 +442,8 @@ function buildCreatePlan(args: string[]): CliPlan {
         const error = failedStep(values[key]);
         if (error) writeRefusalHint(new Error(error));
       }
-      const jobError = failedStep(values.job);
+      const jobError = failedStep(values.job)
+        ?? (isRecord(values.job) && values.job.accepted === false ? asString(values.job.message) ?? asString(values.job.reason) ?? "refused" : null);
       return {
         id,
         name,
@@ -444,7 +452,7 @@ function buildCreatePlan(args: string[]): CliPlan {
         ...(job ? { jobSent: !jobError, ...(jobError ? { jobError } : {}) } : {}),
         next: job && !jobError
           ? `It has its job. daex scouts show ${id} prints its chat id.`
-          : `Give it its job: daex scouts send ${id} --text "…".`,
+          : `Give it its job: daex scouts ask ${id} --text "…".`,
       };
     },
     formatText: (result) => {
@@ -798,6 +806,68 @@ function buildSendPlan(args: string[]): CliPlan {
   };
 }
 
+/* ── Its chat (`daex chat …` on a scout's chat id lands here, cliChatLocate.ts) ── */
+
+const CHAT_VERBS: Record<string, { method: string; write: boolean; formatter?: "chat-read" | "chat-summary" | "chat-pending-inputs" }> = {
+  read: { method: "chat.read", write: false, formatter: "chat-read" },
+  messages: { method: "chat.read", write: false, formatter: "chat-read" },
+  transcript: { method: "chat.read", write: false, formatter: "chat-read" },
+  status: { method: "chat.getSummary", write: false, formatter: "chat-summary" },
+  show: { method: "chat.getSummary", write: false, formatter: "chat-summary" },
+  pending: { method: "chat.pendingInputs", write: false, formatter: "chat-pending-inputs" },
+  "pending-inputs": { method: "chat.pendingInputs", write: false, formatter: "chat-pending-inputs" },
+  send: { method: "chat.send", write: true },
+  message: { method: "chat.send", write: true },
+  tell: { method: "chat.send", write: true },
+  steer: { method: "chat.steer", write: true },
+  interrupt: { method: "chat.interrupt", write: true },
+  stop: { method: "chat.interrupt", write: true },
+};
+
+function buildChatPlan(args: string[]): CliPlan {
+  const ref = args[0] && !args[0].startsWith("-") ? args.shift()! : null;
+  if (!ref) throw new CliUsageError(`scouts chat needs a ${BRAND.BOT_NOUN}: its id or its name.`);
+  const verbWord = args[0] && !args[0].startsWith("-") ? args.shift()!.toLowerCase() : "read";
+  const verb = CHAT_VERBS[verbWord];
+  if (!verb) {
+    throw new CliUsageError(
+      `A ${BRAND.BOT_NOUN}'s chat takes ${[...new Set(Object.keys(CHAT_VERBS))].join(", ")}; got '${verbWord}'. `
+      + `To give it work and get the answer back, use \`daex scouts ask ${ref} --text "…"\`.`,
+    );
+  }
+  let methodArgs: JsonObject = {};
+  if (verb.method === "chat.read") {
+    const rawLimit = Number(readValue(args, ["--limit"]) ?? 50);
+    const since = readValue(args, ["--since"]);
+    methodArgs = { limit: Number.isFinite(rawLimit) ? rawLimit : 50, ...(since ? { since } : {}) };
+  } else if (verb.method === "chat.send" || verb.method === "chat.steer") {
+    const text = (readValue(args, ["--text", "--message"]) ?? args.filter((arg) => !arg.startsWith("-")).join(" ")).trim();
+    if (!text) throw new CliUsageError(`scouts chat ${verbWord} needs --text "…".`);
+    methodArgs = { text, ...(verb.method === "chat.send" ? { clientSendId: `cli-${randomUUID()}` } : {}) };
+  }
+  return {
+    kind: "execute",
+    label: `scouts chat ${verbWord}`,
+    ...(verb.write ? WRITE_PLAN : READ_PLAN),
+    ...(verb.formatter ? { formatter: verb.formatter } : {}),
+    steps: [listStep, { ...routeStep("result", ref, verb.method, () => methodArgs), optional: true }],
+    shapeResult: (values) => {
+      const bot = resolveScoutRef(registryOf(values.list).bots, ref);
+      const error = failedStep(values.result);
+      if (error && verb.write) writeRefusalHint(new Error(error));
+      if (error) throw new CliToolError(error, { botId: bot.id });
+      if (verb.write) return { id: bot.id, name: bot.name, done: true, message: `Done: ${verbWord} to ${bot.name}.` };
+      if (verb.method === "chat.pendingInputs") {
+        const listed = values.result;
+        const requests = Array.isArray(listed) ? listed : isRecord(listed) && Array.isArray(listed.requests) ? listed.requests : [];
+        return { sessionId: bot.status?.sessionId ?? null, requests };
+      }
+      return values.result as JsonObject;
+    },
+    ...(verb.write ? { formatText: (result: unknown) => (isRecord(result) ? String(result.message) : "") } : {}),
+  };
+}
+
 /* ── The family ── */
 
 export function buildScoutsPlan(args: string[], helpText: string): CliPlan {
@@ -836,6 +906,8 @@ export function buildScoutsPlan(args: string[], helpText: string): CliPlan {
       return buildAskPlan(args);
     case "send":
       return buildSendPlan(args);
+    case "chat":
+      return buildChatPlan(args);
     case "help":
       return { kind: "help", text: helpText };
     default:

@@ -82,6 +82,7 @@ import {
   formatChatLocate,
   locateChatOnAccount,
   routedToLocation,
+  routedToScout,
   restingCloudChatLocation,
   type ChatLocateReport,
 } from "./cliChatLocate";
@@ -17347,6 +17348,16 @@ async function runChatHereThenElsewhere(
     );
   }
   const match = report.matches[0];
+  // A scout's chat: through its scout, which this brain sends to the scout's home.
+  if (match?.scope.kind === "bots") {
+    if (!match.scope.botId) {
+      throw new CliUsageError(
+        `Chat ${sessionId} is a ${BRAND.BOT_NOUN}'s chat on ${match.machineName}. Find which with \`daex scouts list --text\`, then use \`daex scouts chat <id> …\`.`,
+      );
+    }
+    process.stderr.write(`· ${BRAND.BOT_NOUN} ${match.scope.botId}\n`);
+    return await runParsedCli(routedToScout(parsed, match.scope.botId, sessionId));
+  }
   if (match && !match.isThisMachine && match.machineKey) {
     process.stderr.write(`· on ${match.machineName}\n`);
     return await runOnMachine(routedToLocation(parsed, match));
