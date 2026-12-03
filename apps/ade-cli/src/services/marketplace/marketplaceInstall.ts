@@ -4,6 +4,7 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { loadNodeSqlite, openReadOnlyDatabase } from "../../../../desktop/src/main/services/projects/readOnlySqlite";
 import { accountRepoScopeKey } from "../../../../desktop/src/shared/accountSettingsScope";
+import { bundledAgentSkillNamed } from "../../../../desktop/src/shared/agentSkillRoots";
 import { canonicalGitOriginUrl } from "../../../../desktop/src/main/services/github/githubSshAlias";
 import { readGitConfigOriginUrl } from "../../../../desktop/src/main/services/projects/recentProjectSummary";
 import { adeHomeDir } from "../../../../desktop/src/main/services/skills/cursorAgentSkillShim";
@@ -42,7 +43,8 @@ export function marketplaceInstallRoot(env?: NodeJS.ProcessEnv): string {
   return path.join(adeHomeDir(env), "marketplace");
 }
 
-function projectScope(start: string): string | null {
+function projectScope(start: string | null): string | null {
+  if (!start) return null;
   let folder = path.resolve(start);
   for (;;) {
     const pointer = gitCommonDirOf(folder) ?? readGitDirPointer(folder);
@@ -57,7 +59,7 @@ function projectScope(start: string): string | null {
   }
 }
 
-export function marketplaceInstallScope(destination: MarketplaceDestination, cwd: string): string {
+export function marketplaceInstallScope(destination: MarketplaceDestination, cwd: string | null): string {
   if (destination !== "project") return destination;
   const scope = projectScope(cwd);
   if (!scope) throw new Error("Choose a Git project for this marketplace installation.");
@@ -122,20 +124,21 @@ function transaction<T>(root: string, work: (db: DatabaseSync) => T): T {
   }
 }
 
-export function marketplaceInstallations(root: string, cwd: string): MarketplaceInstallation[] {
+export function marketplaceInstallations(root: string, cwd: string | null): MarketplaceInstallation[] {
   const db = openDb(root, true);
   if (!db) return [];
   try {
     const scope = projectScope(cwd);
     return (db.prepare("SELECT * FROM pins WHERE scope IN (?, ?, 'library') ORDER BY key, scope")
-      .all(scope ?? "", scope ? "all" : "") as PinRow[]).map(readPin);
+      .all(scope ?? "", "all") as PinRow[]).map(readPin);
   } finally {
     db.close();
   }
 }
 
-function effectivePins(root: string, cwd: string): Map<string, MarketplaceInstallation> {
+function effectivePins(root: string, cwd: string | null): Map<string, MarketplaceInstallation> {
   const result = new Map<string, MarketplaceInstallation>();
+  if (!cwd || !fs.existsSync(path.join(root, "library.sqlite")) || !projectScope(cwd)) return result;
   for (const pin of marketplaceInstallations(root, cwd)) {
     if (pin.scope !== "library") result.set(pin.key, pin);
   }
@@ -145,13 +148,16 @@ function effectivePins(root: string, cwd: string): Map<string, MarketplaceInstal
 export function installedMarketplaceSkillRoots(root: string, cwd: string): string[] {
   const result: string[] = [];
   for (const { enabled, current } of effectivePins(root, cwd).values()) {
-    if (enabled && current.type === "skill") result.push(path.join(root, "versions", current.directory));
+    if (enabled && current.type === "skill" && !bundledAgentSkillNamed(current.name)) result.push(path.join(root, "versions", current.directory));
   }
   return result;
 }
 
-export function readInstalledMarketplaceItem(root: string, cwd: string, key: string): { pin: MarketplaceInstallation; content: Buffer } {
-  const pin = effectivePins(root, cwd).get(key) ?? marketplaceInstallations(root, cwd).find((item) => item.key === key && item.scope === "library");
+export function readInstalledMarketplaceItem(root: string, cwd: string | null, key: string, scope?: string): { pin: MarketplaceInstallation; content: Buffer } {
+  const pins = marketplaceInstallations(root, cwd);
+  const pin = scope == null
+    ? effectivePins(root, cwd).get(key) ?? pins.find((item) => item.key === key && item.scope === "library")
+    : pins.find((item) => item.key === key && item.scope === scope);
   if (!pin?.enabled) throw new Error("This marketplace item is not installed and enabled here.");
   const { directory, primaryFile, type, name } = pin.current;
   const itemDir = path.join(root, "versions", directory);
@@ -166,6 +172,7 @@ export function reviewMarketplaceInstall(args: {
   scope: string;
 }) {
   const { root, source, commit, item, scope } = args;
+  if (item.item.type === "skill" && bundledAgentSkillNamed(item.name)) throw new Error("This item uses a reserved DAEX skill name.");
   const key = hash([source.url, source.folder, item.item.id]);
   const db = openDb(root, true);
   let installed: MarketplaceInstallation | null = null;
@@ -258,6 +265,7 @@ export async function applyMarketplaceInstall(root: string, review: ReviewedInst
   const skill = item.item.type === "skill";
   const itemDir = skill ? path.join(staging, item.name) : staging;
   let retained = false;
+  let replaced = false;
   try {
     for (const [relative, bytes] of contents) {
       const file = path.join(itemDir, relative);
@@ -270,17 +278,19 @@ export async function applyMarketplaceInstall(root: string, review: ReviewedInst
       if (JSON.stringify(previous) !== JSON.stringify(review.installed)) {
         throw new Error("The installed revision changed. Review it again before applying an update.");
       }
+      db.prepare("DELETE FROM install_reviews WHERE id = ?").run(approval);
+      if (previous?.current.commit === commit && previous.current.digest === item.digest) return previous;
       const current: InstalledRevision = {
         source, commit, digest: item.digest, path: item.item.path, id: item.item.id, type: item.item.type, name: item.name,
         directory: path.basename(staging), primaryFile: skill ? "SKILL.md" : path.posix.basename(item.item.path),
       };
-      const next = { key, scope, enabled: true, current, previous: previous?.current ?? null };
+      const next = { key, scope, enabled: previous?.enabled ?? true, current, previous: previous?.current ?? null };
       write(db, next);
-      db.prepare("DELETE FROM install_reviews WHERE id = ?").run(approval);
+      replaced = true;
       return next;
     });
-    retained = true;
-    removeUnusedVersions(root, [review.installed?.previous?.directory]);
+    retained = replaced;
+    if (replaced) removeUnusedVersions(root, [review.installed?.previous?.directory]);
     return pin;
   } finally {
     if (!retained) await fs.promises.rm(staging, { recursive: true, force: true });
@@ -289,25 +299,32 @@ export async function applyMarketplaceInstall(root: string, review: ReviewedInst
 
 export function changeMarketplaceInstall(
   root: string, key: string, scope: string, operation: "enable" | "disable" | "rollback" | "uninstall",
+  libraryVersion?: string, transfer?: { expectedVersion: string; publish: () => void },
 ): MarketplaceInstallation | null {
   if (!fs.existsSync(path.join(root, "library.sqlite"))) throw new Error("No marketplace items are installed.");
   const { result, unused } = transaction(root, (db) => {
     const ownPin = lookup(db, key, scope);
+    if (transfer && ownPin?.current.directory !== transfer.expectedVersion) throw new Error("The installed revision changed. The original pin was kept.");
     const inherited = scope.startsWith("repo:") || scope.startsWith("local:") ? lookup(db, key, "all") : null;
     const library = operation === "enable" && scope !== "library" ? lookup(db, key, "library") : null;
-    const existing = ownPin ?? inherited ?? library;
+    if (libraryVersion != null && (!library?.enabled || library.current.directory !== libraryVersion)) {
+      throw new Error("The library revision changed. Refresh the library and choose it again.");
+    }
+    const existing = (libraryVersion != null ? library : null) ?? ownPin ?? inherited ?? library;
     if (!existing) throw new Error("No installation matches that key and destination.");
     if (operation === "uninstall") {
       if (!ownPin) throw new Error("This item is inherited from all projects. Disable it here to opt out.");
       db.prepare("DELETE FROM pins WHERE key = ? AND scope = ?").run(key, scope);
+      transfer?.publish();
       return { result: null, unused: [ownPin.current.directory, ownPin.previous?.directory] };
     }
     if (operation === "rollback" && (!ownPin || !ownPin.previous)) throw new Error("There is no previous revision for this destination.");
+    const replacesPin = libraryVersion != null && ownPin && ownPin.current.directory !== libraryVersion;
     const next = operation === "rollback" && ownPin?.previous
       ? { ...ownPin, current: ownPin.previous, previous: ownPin.current }
-      : { ...existing, scope, enabled: operation === "enable", previous: ownPin?.previous ?? null };
+      : { ...existing, scope, enabled: operation === "enable", previous: replacesPin ? ownPin.current : ownPin?.previous ?? null };
     write(db, next);
-    return { result: next, unused: [] };
+    return { result: next, unused: replacesPin ? [ownPin.previous?.directory] : [] };
   });
   removeUnusedVersions(root, unused);
   return result;

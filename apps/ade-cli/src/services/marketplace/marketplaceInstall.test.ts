@@ -55,6 +55,19 @@ describe("marketplace install approval and activation", () => {
     await expect(applyMarketplaceInstall(root, version.review, version.contents, approval)).rejects.toThrow(/review/i);
   });
 
+  it("enables the reviewed library revision instead of an inherited or previously disabled pin", async () => {
+    const { root, revision } = await revisions();
+    const inherited = await revision("Version A");
+    const newer = await revision("Version B", "library");
+    const all = await applyMarketplaceInstall(root, inherited.review, inherited.contents, issueMarketplaceReview(root, inherited.review));
+    const library = await applyMarketplaceInstall(root, newer.review, newer.contents, issueMarketplaceReview(root, newer.review));
+    const scope = "repo:github.com/example/project";
+    changeMarketplaceInstall(root, all.key, scope, "disable");
+    expect(() => changeMarketplaceInstall(root, library.key, scope, "enable", "stale")).toThrow(/revision changed/i);
+    const enabled = changeMarketplaceInstall(root, library.key, scope, "enable", library.current.directory);
+    expect(enabled).toMatchObject({ enabled: true, current: { commit: library.current.commit }, previous: { commit: all.current.commit } });
+  });
+
   it("keeps the previous version when staging fails and rejects competing approvals", async () => {
     const { root, revision } = await revisions();
     const first = await revision("First version", "library");
@@ -79,7 +92,13 @@ describe("marketplace install approval and activation", () => {
     await expect(fs.stat(abandoned)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(fs.stat(active)).resolves.toBeDefined();
     await expect(applyMarketplaceInstall(root, next.review, next.contents, competing)).rejects.toThrow(/revision changed/i);
+    changeMarketplaceInstall(root, firstPin.key, "library", "disable");
+    const sameRevision = await revision("Second version", "library");
+    const reinstalled = await applyMarketplaceInstall(root, sameRevision.review, sameRevision.contents, issueMarketplaceReview(root, sameRevision.review));
+    expect(reinstalled.enabled).toBe(false);
+    expect(reinstalled.previous?.commit).toBe(firstPin.current.commit);
     changeMarketplaceInstall(root, firstPin.key, "library", "rollback");
+    changeMarketplaceInstall(root, firstPin.key, "library", "enable");
     expect(readInstalledMarketplaceItem(root, root, firstPin.key).content.toString()).toBe("First version");
   });
 });

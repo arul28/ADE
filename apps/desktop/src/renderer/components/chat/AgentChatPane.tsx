@@ -13,7 +13,7 @@ import { useServeRemoteBrowserCalls } from "../../lib/remoteBrowserCallHost";
 import { MUSE_LOGIN_COMMAND, PROVIDER_DISPLAY_NAME } from "../../../shared/providers";
 import { captureError } from "../../../shared/sentry/capture";
 import { CloneToMachineDialog } from "../projects/CloneToMachineDialog";
-import { Suspense, lazy, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
+import { Suspense, lazy, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { compactFirstOffer } from "../../../shared/compactFirst";
 import { isSteerNoLongerQueuedError } from "../../../shared/steerOrder";
 import { latestCompactionKeyOf, useCompactFirst } from "./useCompactFirst";
@@ -309,7 +309,7 @@ import {
 } from "../../state/cloudSavedChatsSync";
 import { ThreadEntityProvider } from "./threadEntities";
 import { useSessionLifecyclePillVisible } from "../work/useSessionLifecycleSnapshot";
-import { listedProjectLanesNow, useForeignSessionLaneId, useLanesForPin, useMachineEntryForBinding } from "../../state/crossMachineLanes";
+import { CloudViewsShownContext, listedProjectLanesNow, useForeignSessionLaneId, useLanesForPin, useMachineEntryForBinding } from "../../state/crossMachineLanes";
 import { remoteConnectionMarkNow, useReadRetryOnReconnect, useRemoteConnectionMark, useRemoteTargetReconnecting } from "../../state/projectMachines";
 import { machineIsCloudResting } from "../../state/cloudRestingRows";
 import { resolveAdeCloudDraftModelIds, useCloudModelCatalog } from "../../state/cloudModelCatalog";
@@ -7108,6 +7108,7 @@ export function AgentChatPane({
     setComposerCaretToEndRequest((current) => current + 1);
   }, [clearPromptSuggestionForSession, selectedSessionId, updateComposerDraft]);
   const handleInsertDraft = useLatestCallback(insertComposerDraft);
+  const draftPaneShown = useContext(CloudViewsShownContext);
   const handleSetDraft = useLatestCallback(replaceComposerDraft);
 
   /**
@@ -13671,6 +13672,7 @@ export function AgentChatPane({
     const onInsertDraft = (event: Event) => {
       const detail = composerDetail(event);
       if (!detail || typeof detail.text !== "string") return;
+      if (!draftPaneShown && detail.queuedHandoff === true) return;
       const queued = typeof detail.sessionId === "string"
         ? takeAgentChatDraftHandoff({ sessionId: detail.sessionId })
         : typeof detail.draftTargetId === "string"
@@ -13729,6 +13731,7 @@ export function AgentChatPane({
     addIosElementContext,
     clearPromptSuggestionForSession,
     draftContextTargetId,
+    draftPaneShown,
     forceDraft,
     insertComposerDraft,
   ]);
@@ -13772,15 +13775,6 @@ export function AgentChatPane({
       return true;
     });
   }, [forceDraft]);
-
-  useEffect(() => {
-    const pending = selectedSessionId
-      ? takeAgentChatDraftHandoff({ sessionId: selectedSessionId })
-      : forceDraft && draftContextTargetId
-        ? takeAgentChatDraftHandoff({ draftTargetId: draftContextTargetId })
-        : null;
-    if (pending) insertComposerDraft(pending);
-  }, [draftContextTargetId, forceDraft, insertComposerDraft, selectedSessionId]);
 
   /** A toast about a chat this pane no longer shows, with the way back to it. */
   const toastForOtherChat = useCallback((chatId: string | null, title: string, message: string) => {
@@ -14613,6 +14607,18 @@ export function AgentChatPane({
       if (next !== saved) writeComposerDraftSnapshot(storageKey, next);
     }
   }, [composerDraftStorageKeyValues, draftStore, flushPendingComposerDraftWrite, initialNativeControls, setAttachmentsWithIds, setContextAttachments, setDraft]);
+
+  // The destination can mount after Settings opens it. Restore its own draft
+  // first so the handoff appends to it instead of being overwritten by hydration.
+  useEffect(() => {
+    if (!draftPaneShown) return;
+    const pending = selectedSessionId
+      ? takeAgentChatDraftHandoff({ sessionId: selectedSessionId })
+      : forceDraft && draftContextTargetId
+        ? takeAgentChatDraftHandoff({ draftTargetId: draftContextTargetId })
+        : null;
+    if (pending) insertComposerDraft(pending);
+  }, [draftContextTargetId, draftPaneShown, forceDraft, insertComposerDraft, selectedSessionId]);
   useEffect(() => {
     if (!composerSessionId) return;
     for (const [identityKey, send] of unconfirmedSendsFor(composerSessionId)) {

@@ -1,5 +1,6 @@
 import { checkPerson } from "../passwords/personCheck";
 import { readSavedUpdateTrack } from "../../../../../ade-cli/src/services/runtime/updateTrackStore";
+import type { MarketplaceRequest } from "../../../shared/marketplace";
 import {
   resolveContinueAfterRestart,
   writeSavedContinueAfterRestart,
@@ -3491,6 +3492,13 @@ export function registerIpc({
   ): Promise<ComputerUseOwnerSnapshotArgs> => args;
 
   handle(IPC.appPing, async () => "pong" as const);
+  handle(IPC.marketplaceRequest, async (event, request: MarketplaceRequest) => {
+    const windowId = BrowserWindow.fromWebContents(event.sender)?.id ?? null;
+    const binding = getWindowSession?.(windowId)?.binding;
+    const projectRoot = binding?.kind === "local" ? binding.rootPath : null;
+    const { runMarketplaceSettingsRequest } = await import("../../../../../ade-cli/src/services/marketplace/marketplaceSettingsService");
+    return runMarketplaceSettingsRequest(request, projectRoot, (location) => shell.trashItem(location));
+  });
 
   // Dock badge = the LOUD attention tier only (sessions deterministically
   // waiting on the user). The renderer's attention rollup pushes count

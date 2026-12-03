@@ -50,6 +50,7 @@ export const IPC = {
   appListOnboardingProjectChats: "ade.app.listOnboardingProjectChats",
   appResolveOnboardingFolder: "ade.app.resolveOnboardingFolder",
   appGetLaunchGateState: "ade.app.getLaunchGateState",
+  marketplaceRequest: "ade.marketplace.request",
   appResolveLaunchGate: "ade.app.resolveLaunchGate",
   appSetWindowProjectTabs: "ade.app.setWindowProjectTabs",
   appSetWindowRepositoryTabs: "ade.app.setWindowRepositoryTabs",

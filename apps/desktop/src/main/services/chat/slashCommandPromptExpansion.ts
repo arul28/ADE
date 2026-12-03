@@ -21,6 +21,7 @@ export type SlashCommandExpansionContext = {
    * means the process environment, which is the machine's default account.
    */
   env?: NodeJS.ProcessEnv;
+  includeMarketplace?: boolean;
 };
 
 /**
@@ -79,7 +80,7 @@ export function resolveProviderSlashCommandPrompt(
   if (native) return native;
 
   const adePrompt = (): string | null =>
-    resolveClaudeSlashCommandInvocation(context.cwd, context.trimmedInput)?.promptText ?? null;
+    resolveClaudeSlashCommandInvocation(context.cwd, context.trimmedInput, context.includeMarketplace)?.promptText ?? null;
 
   switch (context.provider) {
     case "codex":

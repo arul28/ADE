@@ -1,4 +1,5 @@
 import type { SlowLinkPreference } from "../shared/slowLinkMode";
+import type { MarketplaceRequest, MarketplaceResult } from "../shared/marketplace";
 import type { ProviderMachineSettingsSnapshot, ProviderMachineSettingsUpdate, ProviderMachineSettingsUpdateResult } from "../shared/providerMachineSettings";
 import type { ClientUpdateGateState } from "../shared/clientUpdateGate";
 import type { CtoAccountCopyStatus, CtoAdoptAccountCopyArgs, CtoAdoptAccountCopyResult } from "../shared/ctoAccountCopy";
@@ -5955,6 +5956,7 @@ ipcRenderer.on(IPC.quickPromptStatusChanged, (_event, status: import("../shared/
 // most of all — is a compile error instead of a renderer that silently talks to
 // the wrong machine.
 const adeBridge = {
+  marketplaceRequest: (request: MarketplaceRequest): Promise<MarketplaceResult> => ipcRenderer.invoke(IPC.marketplaceRequest, request),
   analytics: {
     capture: async (
       input: Omit<ProductAnalyticsCapture, "surface">,

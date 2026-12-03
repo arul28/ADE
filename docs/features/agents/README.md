@@ -226,6 +226,46 @@ The isolated OpenCode server rebuilds its environment and so sets
   [Chat](../chat/README.md), [Agent routing](../chat/agent-routing.md),
   [Tool system](../chat/tool-system.md).
 
+## Marketplace
+
+On desktop, **Settings → Marketplace** opens **Browse** with items from every saved
+Git catalog. Each card shows a title and description. Focus or hover for details.
+**Review** shows formatted skill instructions, prompt text, a theme window with
+its palette, or a custom provider’s harness and model. **Source** shows the
+original files. **Quick install** opens a compact destination and source approval.
+**Manage marketplaces** searches, adds, refreshes and removes sources and
+shows their README and manifest at the displayed Git revision. **Library** shows installed items. Review the publisher, commit, license, item files and
+destination. Each install or update requires a separate approval. The
+installed library shows its pins and offers enable, disable, rollback and
+uninstall. **Skills in this project** identifies repository skills, personal
+folders, Marketplace items and bundled skills.
+
+Use **Open as draft** on a prompt to place it in the project's composer for
+editing. **Apply theme** uses the same theme parser as Appearance. Imported
+themes appear in Appearance, where they can be changed or removed.
+
+**Custom providers** combine a harness with a model source. Select **Configure**
+on a built-in combination or an installed provider template to open the Custom
+provider editor. Review the model and reasoning options and bind any missing
+sign-in or key. Saving adds the provider to Settings → Providers. It can be
+edited or removed there independently of the downloaded template. Catalog
+authors can use a Providers export as the file for a `custom-provider` item.
+
+### Repository and global skills
+
+In **Settings → Marketplace → Skills**, switch between Repository, Global and
+Marketplace to see skill folders on this computer. Open a skill to read its
+instructions and inspect its files. Choose Repository or Global as the destination.
+**Copy** keeps both folders and their reference files. Each copy can then change
+independently. **Move** transfers the skill and removes the original. Review the
+source and destination paths before confirming. An existing folder is never overwritten. Deleting a folder sends it to the system Trash. Moving
+a Marketplace pin materializes its files before removing that particular pin.
+
+The manager reads portable `SKILL.md` folders, including references, in the
+standard `.agents`, DAEX, Claude, Codex, Cursor, OpenCode, Droid, Copilot and Pi
+locations. Linked folders are read-only. A provider’s own chat and terminal
+still determine which locations it loads.
+
 ## Marketplace CLI
 
 Run `daex skill marketplace browse --text` to see the public catalog pinned to
@@ -252,8 +292,12 @@ project opts that project out. Changing a project's selection does not change
 other projects' pins.
 
 Enabled skills appear in `daex skill list` and `daex skill show` through the
-existing CLI catalog. A skill in the repository takes precedence when names
-collide. `daex skill marketplace show <key>` includes the text of an installed
+existing CLI catalog. Repository skills, personal folders and bundled skills
+take precedence when names collide. In supported chats, a newly started
+provider discovers the enabled skills on the computer where the chat runs.
+The Marketplace never fetches Git during chat startup. To review a supporting
+text file, use `inspect --ref <commit> --file <path>`.
+`daex skill marketplace show <key>` includes the text of an installed
 prompt or theme. A prompt can be pasted into the composer and edited before
 sending. Save theme content as JSON and import it under **Settings → Appearance
 → Theme files**.

@@ -1561,9 +1561,11 @@ import {
   codexSkillsForCwd,
   codexSkillsListParams,
   existingAgentSkillRoots,
+  marketplaceAgentSkillRoots,
   waitForCodexSkillCount,
   withoutAgentSkills,
   withoutAgentSkillsEnv,
+  withMarketplaceAgentSkillsEnv,
   type CodexSkillsListResponse,
 } from "../skills/agentSkillRuntimeService";
 import {
@@ -15344,11 +15346,13 @@ export function createAgentChatService(args: {
    * personal chat sees the catalog without the lane-only skills; every other
    * chat, `embedded` personal ones included, sees exactly what it always did.
    */
-  const agentSkillRootEnvFor = (managed: ManagedChatSession): NodeJS.ProcessEnv => (
-    adeSkillCatalogFor(managed.session) === "assistant"
-      ? withoutAgentSkillsEnv(agentSkillRootEnv(), PERSONAL_LANE_ONLY_AGENT_SKILLS)
-      : agentSkillRootEnv()
-  );
+  const agentSkillRootEnvFor = (managed: ManagedChatSession): NodeJS.ProcessEnv => {
+    const env = agentSkillRootEnv();
+    const catalog = adeSkillCatalogFor(managed.session);
+    if (catalog === "none") return env;
+    const scoped = withMarketplaceAgentSkillsEnv(env, managed.laneWorktreePath);
+    return catalog === "assistant" ? withoutAgentSkillsEnv(scoped, PERSONAL_LANE_ONLY_AGENT_SKILLS) : scoped;
+  };
 
   /**
    * Where this chat's `ade chat activity|note|ask` reports go, or null when it
@@ -15501,6 +15505,9 @@ export function createAgentChatService(args: {
     // assistant catalog: ADE's skills minus the lane-only ones.
     if (adeSkillCatalogFor(managed.session) === "assistant") {
       Object.assign(env, withoutAgentSkillsEnv(env, PERSONAL_LANE_ONLY_AGENT_SKILLS));
+    }
+    if (adeSkillCatalogFor(managed.session) !== "none") {
+      Object.assign(env, withMarketplaceAgentSkillsEnv(env, managed.laneWorktreePath));
     }
     if (args.embeddedProviderLoginsIsolated === true && args.machineAdeHome?.trim()) {
       Object.assign(env, embeddedProviderLoginEnv(managed.session.provider, args.machineAdeHome) ?? {});
@@ -23082,7 +23089,7 @@ export function createAgentChatService(args: {
     // from its prompt's skill roots instead (docs/features/personal-chats).
     const openCodeAgentSkillRoots = isPersonalSession(managed.session)
       ? []
-      : existingAgentSkillRoots(agentSkillRootEnv());
+      : existingAgentSkillRoots(agentSkillRootEnvFor(managed));
     logSkillDelivery(managed, {
       mechanism: "opencode-skill-paths",
       rootCount: openCodeAgentSkillRoots.length,
@@ -41527,7 +41534,7 @@ export function createAgentChatService(args: {
     resolveManagedClaudeOutputStyle(managed);
     const projectSlashCommands = (() => {
       try {
-        return discoverClaudeSlashCommands(managed.laneWorktreePath)
+        return discoverClaudeSlashCommands(managed.laneWorktreePath, adeSkillCatalogFor(managed.session) !== "none")
           .filter(isDispatchableClaudeSdkSlashCommand)
           // `disable-model-invocation` is the author saying the model must not
           // reach for this one. Listing it here would be ADE handing the model
@@ -54749,7 +54756,7 @@ export function createAgentChatService(args: {
   } => {
     const projectSlashCommands = (() => {
       try {
-        return discoverClaudeSlashCommands(laneWorktreePath)
+        return discoverClaudeSlashCommands(laneWorktreePath, adeSkillCatalogFor(session) !== "none")
           .filter(isDispatchableClaudeSdkSlashCommand)
           // See the twin in `buildClaudeBackgroundSystemPrompt`: a skill that
           // declares `disable-model-invocation` must not be advertised to the
@@ -66054,6 +66061,7 @@ export function createAgentChatService(args: {
       trimmedInput: trimmed,
       slashCommand: extractLeadingSlashCommand(trimmed),
       harnessCommandNames: harnessSlashCommandNames(managed),
+      includeMarketplace: adeSkillCatalogFor(managed.session) !== "none",
       env: sessionProviderLookupEnv(managed),
     });
   };
@@ -72304,7 +72312,10 @@ export function createAgentChatService(args: {
         ...(managed.session.strictMcpConfig === true ? { strictMcp: true } : {}),
         // This machine's choice (Settings › Providers › Copilot), read at open.
         imageGeneration: readProviderMachineSettings().copilotImageGeneration,
-        skillDirectories: isPersonalSession(managed.session) ? [] : adePromptAgentSkillRoots({ cwd: managed.laneWorktreePath }),
+        skillDirectories: isPersonalSession(managed.session) ? [] : [
+          ...adePromptAgentSkillRoots({ cwd: managed.laneWorktreePath }),
+          ...marketplaceAgentSkillRoots(managed.laneWorktreePath),
+        ],
         // The system message is Copilot's persistent instruction channel, so
         // the session lineage rides here too and no turn repeats the guidance.
         systemMessage: isPersonalSession(managed.session)
@@ -91505,8 +91516,9 @@ export function createAgentChatService(args: {
       if (laneWorktreePath && filePath.startsWith(laneWorktreePath)) return "project";
       return "user";
     };
+    const includeMarketplace = !managed || adeSkillCatalogFor(managed.session) !== "none";
     const claudeCommandFiles = async (): Promise<AgentChatSlashCommand[]> =>
-      (await discoverClaudeSlashCommandsAsync(laneWorktreePath))
+      (await discoverClaudeSlashCommandsAsync(laneWorktreePath, includeMarketplace))
         .filter(isDispatchableClaudeSdkSlashCommand)
         .map((cmd) => ({
           name: cmd.name,
@@ -91572,7 +91584,7 @@ export function createAgentChatService(args: {
     }
 
     if (provider === "cursor") {
-      const cursorCommands: AgentChatSlashCommand[] = (await discoverCursorSlashCommandsAsync(laneWorktreePath))
+      const cursorCommands: AgentChatSlashCommand[] = (await discoverCursorSlashCommandsAsync(laneWorktreePath, includeMarketplace))
         .map((cmd) => ({
           name: cmd.name,
           description: cmd.description,
