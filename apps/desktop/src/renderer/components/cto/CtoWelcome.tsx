@@ -1,6 +1,7 @@
 import React from "react";
 import type { ProviderFamily } from "../../../shared/modelRegistry";
-import type { CtoAvatarLook, OpenProjectBinding } from "../../../shared/types";
+import type { OpenProjectBinding } from "../../../shared/types";
+import type { CtoDrawnLook } from "./ctoLook";
 import { ModelPicker } from "../shared/ModelPicker/ModelPicker";
 import { familyToolProvider, ProviderToolGate } from "../shared/ModelPicker/ProviderToolGate";
 import { TechnicalDetailsFold } from "../app/errorSurfaceKit";
@@ -26,7 +27,7 @@ export function CtoWelcome({
   onPick,
   onOpenProviderSettings,
 }: {
-  look: CtoAvatarLook;
+  look: CtoDrawnLook;
   name: string;
   availableModelIds: string[];
   loadingModels: boolean;

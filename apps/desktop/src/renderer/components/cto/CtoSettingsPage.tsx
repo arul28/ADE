@@ -102,6 +102,11 @@ import {
 } from "./useCtoModelOptions";
 import { CtoContextWindowRow, CtoFusionProfileRow } from "./CtoCopilotRows";
 import { BRAND } from "../../../shared/brand";
+import type { BotLook, BotSummary } from "../../../shared/types/bots";
+import { botLookToLegacyAvatar } from "../../../shared/botRegistry";
+import { BotLookPreview, BotLookRows } from "../bots/avatar/BotLookPicker";
+import { writeBotLook } from "../bots/avatar/botLookRegistry";
+import { ctoLookAccent, type CtoDrawnLook } from "./ctoLook";
 
 export type CtoSettingsSection = "look" | "brain" | "memory" | "routines" | "instructions";
 
@@ -113,6 +118,13 @@ export type CtoIdentityPatch = Partial<Pick<
 
 export type CtoSettingsPageProps = {
   active?: boolean;
+  /**
+   * The CTO carried over to a scout (from the account's scout registry). With
+   * it, Look picks an animal and a colour; without it, the old shape kit.
+   */
+  bot?: BotSummary | null;
+  /** The scout lives on DAEX Cloud: it has no offline look to preview. */
+  cloudHome?: boolean;
   pin: OpenProjectBinding | null;
   identity: CtoIdentity | null;
   sessionId: string | null;
@@ -261,14 +273,65 @@ const TILE_GRID: React.CSSProperties = {
   marginTop: 10,
 };
 
+/**
+ * An animal look's save: the scout's registry record first (what every
+ * client draws), then the old avatar mapped from it, so an older client that
+ * draws only shapes shows the nearest shape and colour, and the page accent
+ * follows. Queued like the other Look changes.
+ */
+function useQueuedBotLookSave(bot: BotSummary | null | undefined, queueIdentity: (patch: CtoIdentityPatch) => void, baseAvatar: CtoAvatarLook | null | undefined) {
+  const timerRef = useRef<number | null>(null);
+  const pendingRef = useRef<BotLook | null>(null);
+  const botRef = useRef(bot);
+  botRef.current = bot;
+  const { state, flash, fail } = useSavedFlash();
+  const flush = useCallback(async () => {
+    timerRef.current = null;
+    const look = pendingRef.current;
+    const current = botRef.current;
+    pendingRef.current = null;
+    if (!look || !current) return;
+    try {
+      await writeBotLook(current, look);
+      flash();
+    } catch (err) {
+      fail(ipcErrorMessage(err) || "Couldn't save.");
+    }
+  }, [fail, flash]);
+  const save = useCallback((look: BotLook) => {
+    pendingRef.current = look;
+    queueIdentity({ avatar: botLookToLegacyAvatar(look, baseAvatar) });
+    if (timerRef.current != null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => void flush(), LOOK_SAVE_DELAY_MS);
+  }, [baseAvatar, flush, queueIdentity]);
+  useEffect(() => () => {
+    if (timerRef.current != null) {
+      window.clearTimeout(timerRef.current);
+      void flush();
+    }
+  }, [flush]);
+  return { save, state };
+}
+
 function LookPane({
   identity,
+  bot,
+  cloudHome,
   onIdentityChange,
 }: {
   identity: CtoIdentity | null;
+  bot?: BotSummary | null;
+  cloudHome?: boolean;
   onIdentityChange: CtoSettingsPageProps["onIdentityChange"];
 }) {
   const { queue, state: saveState, isPending } = useQueuedIdentitySave(onIdentityChange);
+  const botSave = useQueuedBotLookSave(bot, queue, identity?.avatar);
+  const [botLook, setBotLook] = useState<BotLook | null>(bot?.look ?? null);
+  const botLookKey = bot ? `${bot.look.animal}:${bot.look.color}` : "";
+  useEffect(() => {
+    setBotLook(bot?.look ?? null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the look's values
+  }, [botLookKey]);
   const [look, setLook] = useState<CtoAvatarLook>(() => resolveCtoAvatarLook(identity?.avatar));
   const [name, setName] = useState(identity?.name ?? "");
   const [personality, setPersonality] = useState<CtoPersonality>(identity?.personality ?? "focused");
@@ -309,8 +372,11 @@ function LookPane({
         group={CTO_SETTINGS_GROUP}
         anchor="cto.look"
         title="Look"
-        actions={<SavedFlash state={saveState} />}
+        actions={<SavedFlash state={botLook && botSave.state.kind !== "idle" ? botSave.state : saveState} />}
       >
+        {botLook ? (
+          <BotLookPreview look={botLook} name={displayName} canBeOffline={!cloudHome} />
+        ) : (
         <div
           className="flex flex-col items-center gap-4 rounded-[var(--radius-lg)] border border-[var(--kit-panel-edge)] px-4 pb-4 pt-8"
           style={{
@@ -339,6 +405,7 @@ function LookPane({
             ))}
           </div>
         </div>
+        )}
 
         <ModernRows>
           <ModernRow
@@ -360,6 +427,16 @@ function LookPane({
               />
             }
           />
+          {botLook ? (
+            <BotLookRows
+              look={botLook}
+              onChange={(next) => {
+                setBotLook(next);
+                botSave.save(next);
+              }}
+            />
+          ) : (
+          <>
           <ModernRow title="Shape">
             <div style={TILE_GRID} role="group" aria-label="Shape">
               {CTO_AVATAR_SHAPES.map((shape) => (
@@ -433,6 +510,8 @@ function LookPane({
               />
             }
           />
+          </>
+          )}
         </ModernRows>
       </ModernSection>
 
@@ -851,7 +930,8 @@ export function CtoSettingsPage(props: CtoSettingsPageProps) {
   const { active = true, pin, identity, sessionId, initialSection = "look", onBack, onIdentityChange } = props;
   const [section, setSection] = useState<CtoSettingsSection>(initialSection);
   const hasProjectSidebar = useHasProjectSidebar();
-  const look = useMemo(() => resolveCtoAvatarLook(identity?.avatar), [identity?.avatar]);
+  const legacyLook = useMemo(() => resolveCtoAvatarLook(identity?.avatar), [identity?.avatar]);
+  const look: CtoDrawnLook = props.bot?.look ?? legacyLook;
   const name = identity?.name?.trim() || "CTO";
 
   useEffect(() => { setSection(initialSection); }, [initialSection]);
@@ -891,7 +971,7 @@ export function CtoSettingsPage(props: CtoSettingsPageProps) {
             >
               <span
                 className="flex h-4 w-4 shrink-0 items-center justify-center"
-                style={{ color: selected ? look.color : "var(--kit-text-3)" }}
+                style={{ color: selected ? ctoLookAccent(look) : "var(--kit-text-3)" }}
               >
                 {entry.icon}
               </span>
@@ -906,7 +986,7 @@ export function CtoSettingsPage(props: CtoSettingsPageProps) {
   const pane = (() => {
     switch (section) {
       case "look":
-        return <LookPane identity={identity} onIdentityChange={onIdentityChange} />;
+        return <LookPane identity={identity} bot={props.bot} cloudHome={props.cloudHome} onIdentityChange={onIdentityChange} />;
       case "brain":
         return <BrainPane {...props} name={name} />;
       case "memory":

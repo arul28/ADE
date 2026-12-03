@@ -269,6 +269,22 @@ sentences, answer first, no headings, no narration or closing offers.
 thinking, waiting, asleep, happy, error (`deriveCtoAvatarState()`; happy and error
 are 1.4 s blips), and motion modes `static`, `lazy` (default), `live`.
 
+A CTO carried over to a scout has an animal look (`BotLook` in its registry
+record, read through `window.ade.bots`). Then every CTO surface (pill, side
+panel, calm-chat working line, sidebar entry, Settings › Look, welcome, home
+chooser) draws the scout's `BotAvatar` (`components/bots/avatar/`) instead of
+the kit; the kit stays only for a stored look with no animal, or a build with
+no `bots` preload. `CtoAvatar` dispatches on the look
+(`ctoStateOnBotAvatar`): working and thinking play the thinking loop, waiting
+the signature move, happy done, error failed; idle and asleep are the still.
+Asleep shows the dimmed offline still only for a machine home that cannot be
+reached, never for a home on DAEX Cloud. The page provides the look and the
+home through `CtoLookProvider` (`botLook`, `cloudHome`, `homeOffline`), so the
+working line needs no props of its own. With an animal look, Settings › Look
+offers Animal and Colour (written to the registry with `writeBotLook`); Shape,
+Eyes and Energy go. The iPhone draws the same avatar with
+`Views/Bots/BotAvatarView.swift`.
+
 ### Fallback chain
 
 The CTO's backups are its chat's fallback chain, the same engine and editor as

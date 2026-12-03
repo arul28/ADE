@@ -1,0 +1,242 @@
+/*
+ * The scout avatar (`BotAvatar.tsx`). Rules that keep it cheap:
+ * - A playing state is one sheet `<img>` in a clipped window, stepped by a
+ *   `transform` keyframe with `step-end` timing: compositor only, no layout,
+ *   paint or filter per frame. A loop (infinite) changes 16-18 times a second,
+ *   so the app's step clock drives it (`lib/steppedLoopClock.ts`).
+ * - Nothing at 24 px and under animates (`data-tier="still"`).
+ * - The colour is a soft disc behind the full-size animal; ears and antlers
+ *   may cross its edge.
+ * - Reduced motion (the system's or DAEX's own) shows the still only.
+ */
+
+.bot-av {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+  /* Disc strength: dark pages. Light pages restate them below. */
+  --bot-av-disc-in: 30%;
+  --bot-av-disc-out: 11%;
+  --bot-av-disc-edge: 34%;
+}
+
+[data-theme="light"] .bot-av {
+  --bot-av-disc-in: 24%;
+  --bot-av-disc-out: 8%;
+  --bot-av-disc-edge: 40%;
+}
+
+.bot-av-body {
+  position: absolute;
+  inset: 0;
+  display: block;
+}
+
+/*
+ * Above 24 px the art leaves room around the head (the done hop rises 8%),
+ * so the head fills about 70% of the frame. The disc is a little wider than
+ * the head and sits a little low like the heads: its colour shows round
+ * every face, and big ears, antlers and tufts still cross its edge.
+ */
+.bot-av-disc {
+  position: absolute;
+  inset: 9% 8% 7%;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 50% 42%,
+    color-mix(in srgb, var(--bot-av-color) var(--bot-av-disc-in), transparent),
+    color-mix(in srgb, var(--bot-av-color) var(--bot-av-disc-out), transparent) 72%
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bot-av-color) var(--bot-av-disc-edge), transparent);
+  pointer-events: none;
+}
+
+/* Small: a flat tint and a firmer edge, so the colour still reads at 16-24 px. */
+.bot-av[data-tier="still"] .bot-av-disc {
+  inset: 4%;
+  background: color-mix(in srgb, var(--bot-av-color) var(--bot-av-disc-in), transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--bot-av-color) 55%, transparent);
+}
+
+.bot-av-still,
+.bot-av-sheet {
+  display: block;
+  max-width: none;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.bot-av-still {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.bot-av-window {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  /* Up only once its first frame is (the animationstart swap). */
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.bot-av[data-shown="true"] .bot-av-window {
+  visibility: visible;
+}
+
+.bot-av[data-shown="true"] .bot-av-still {
+  visibility: hidden;
+}
+
+.bot-av-sheet {
+  position: absolute;
+  left: 0;
+  top: 0;
+  will-change: transform;
+}
+
+.bot-av-sheet[data-grid="6x6"] {
+  width: 600%;
+  height: 600%;
+}
+
+.bot-av-sheet[data-grid="8x4"] {
+  width: 800%;
+  height: 400%;
+}
+
+.bot-av-sheet[data-grid="6x6"][data-run="loop"] {
+  animation: bot-av-grid-6x6 2s step-end infinite;
+}
+
+.bot-av-sheet[data-grid="6x6"][data-run="once"] {
+  animation: bot-av-grid-6x6 2s step-end 1 forwards;
+}
+
+.bot-av-sheet[data-grid="8x4"][data-run="loop"] {
+  animation: bot-av-grid-8x4 2s step-end infinite;
+}
+
+.bot-av-sheet[data-grid="8x4"][data-run="once"] {
+  animation: bot-av-grid-8x4 2s step-end 1 forwards;
+}
+
+/* A machine home that cannot be reached: dimmed, still. */
+.bot-av[data-offline="true"] .bot-av-still {
+  opacity: 0.5;
+  filter: saturate(0.35);
+}
+
+.bot-av[data-offline="true"] .bot-av-disc {
+  opacity: 0.45;
+}
+
+/* Birth: the still scales in (then the signature move plays once). Delete: it fades. */
+.bot-av[data-entrance="birth"] .bot-av-body {
+  animation: bot-av-birth 460ms cubic-bezier(0.2, 0.9, 0.3, 1.25) both;
+}
+
+.bot-av[data-exit="true"] .bot-av-body {
+  animation: bot-av-exit 280ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+@keyframes bot-av-birth {
+  from { transform: scale(0.35); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+
+@keyframes bot-av-exit {
+  from { transform: scale(1); opacity: 1; }
+  to { transform: scale(0.8); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bot-av-window { display: none; }
+  .bot-av[data-shown="true"] .bot-av-still { visibility: visible; }
+  .bot-av-body { animation: none !important; }
+  .bot-av[data-exit="true"] .bot-av-body { opacity: 0; }
+}
+
+[data-motion="reduced"] .bot-av-window { display: none; }
+[data-motion="reduced"] .bot-av[data-shown="true"] .bot-av-still { visibility: visible; }
+[data-motion="reduced"] .bot-av-body { animation: none !important; }
+[data-motion="reduced"] .bot-av[data-exit="true"] .bot-av-body { opacity: 0; }
+
+/* One keyframe drives both axes, so frames never drift. Generated: frame i at i/N. */
+@keyframes bot-av-grid-6x6 {
+  0% { transform: translate3d(0, 0, 0); }
+  2.7778% { transform: translate3d(-16.6667%, 0, 0); }
+  5.5556% { transform: translate3d(-33.3333%, 0, 0); }
+  8.3333% { transform: translate3d(-50%, 0, 0); }
+  11.1111% { transform: translate3d(-66.6667%, 0, 0); }
+  13.8889% { transform: translate3d(-83.3333%, 0, 0); }
+  16.6667% { transform: translate3d(0, -16.6667%, 0); }
+  19.4444% { transform: translate3d(-16.6667%, -16.6667%, 0); }
+  22.2222% { transform: translate3d(-33.3333%, -16.6667%, 0); }
+  25% { transform: translate3d(-50%, -16.6667%, 0); }
+  27.7778% { transform: translate3d(-66.6667%, -16.6667%, 0); }
+  30.5556% { transform: translate3d(-83.3333%, -16.6667%, 0); }
+  33.3333% { transform: translate3d(0, -33.3333%, 0); }
+  36.1111% { transform: translate3d(-16.6667%, -33.3333%, 0); }
+  38.8889% { transform: translate3d(-33.3333%, -33.3333%, 0); }
+  41.6667% { transform: translate3d(-50%, -33.3333%, 0); }
+  44.4444% { transform: translate3d(-66.6667%, -33.3333%, 0); }
+  47.2222% { transform: translate3d(-83.3333%, -33.3333%, 0); }
+  50% { transform: translate3d(0, -50%, 0); }
+  52.7778% { transform: translate3d(-16.6667%, -50%, 0); }
+  55.5556% { transform: translate3d(-33.3333%, -50%, 0); }
+  58.3333% { transform: translate3d(-50%, -50%, 0); }
+  61.1111% { transform: translate3d(-66.6667%, -50%, 0); }
+  63.8889% { transform: translate3d(-83.3333%, -50%, 0); }
+  66.6667% { transform: translate3d(0, -66.6667%, 0); }
+  69.4444% { transform: translate3d(-16.6667%, -66.6667%, 0); }
+  72.2222% { transform: translate3d(-33.3333%, -66.6667%, 0); }
+  75% { transform: translate3d(-50%, -66.6667%, 0); }
+  77.7778% { transform: translate3d(-66.6667%, -66.6667%, 0); }
+  80.5556% { transform: translate3d(-83.3333%, -66.6667%, 0); }
+  83.3333% { transform: translate3d(0, -83.3333%, 0); }
+  86.1111% { transform: translate3d(-16.6667%, -83.3333%, 0); }
+  88.8889% { transform: translate3d(-33.3333%, -83.3333%, 0); }
+  91.6667% { transform: translate3d(-50%, -83.3333%, 0); }
+  94.4444% { transform: translate3d(-66.6667%, -83.3333%, 0); }
+  97.2222% { transform: translate3d(-83.3333%, -83.3333%, 0); }
+}
+
+@keyframes bot-av-grid-8x4 {
+  0% { transform: translate3d(0, 0, 0); }
+  3.125% { transform: translate3d(-12.5%, 0, 0); }
+  6.25% { transform: translate3d(-25%, 0, 0); }
+  9.375% { transform: translate3d(-37.5%, 0, 0); }
+  12.5% { transform: translate3d(-50%, 0, 0); }
+  15.625% { transform: translate3d(-62.5%, 0, 0); }
+  18.75% { transform: translate3d(-75%, 0, 0); }
+  21.875% { transform: translate3d(-87.5%, 0, 0); }
+  25% { transform: translate3d(0, -25%, 0); }
+  28.125% { transform: translate3d(-12.5%, -25%, 0); }
+  31.25% { transform: translate3d(-25%, -25%, 0); }
+  34.375% { transform: translate3d(-37.5%, -25%, 0); }
+  37.5% { transform: translate3d(-50%, -25%, 0); }
+  40.625% { transform: translate3d(-62.5%, -25%, 0); }
+  43.75% { transform: translate3d(-75%, -25%, 0); }
+  46.875% { transform: translate3d(-87.5%, -25%, 0); }
+  50% { transform: translate3d(0, -50%, 0); }
+  53.125% { transform: translate3d(-12.5%, -50%, 0); }
+  56.25% { transform: translate3d(-25%, -50%, 0); }
+  59.375% { transform: translate3d(-37.5%, -50%, 0); }
+  62.5% { transform: translate3d(-50%, -50%, 0); }
+  65.625% { transform: translate3d(-62.5%, -50%, 0); }
+  68.75% { transform: translate3d(-75%, -50%, 0); }
+  71.875% { transform: translate3d(-87.5%, -50%, 0); }
+  75% { transform: translate3d(0, -75%, 0); }
+  78.125% { transform: translate3d(-12.5%, -75%, 0); }
+  81.25% { transform: translate3d(-25%, -75%, 0); }
+  84.375% { transform: translate3d(-37.5%, -75%, 0); }
+  87.5% { transform: translate3d(-50%, -75%, 0); }
+  90.625% { transform: translate3d(-62.5%, -75%, 0); }
+  93.75% { transform: translate3d(-75%, -75%, 0); }
+  96.875% { transform: translate3d(-87.5%, -75%, 0); }
+}

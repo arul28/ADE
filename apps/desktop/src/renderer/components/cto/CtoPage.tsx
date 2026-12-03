@@ -28,7 +28,9 @@ import { CtoSettingsPage, type CtoIdentityPatch, type CtoSettingsSection } from 
 import { resolveModelSelection, useCtoModelOptions } from "./useCtoModelOptions";
 import { CtoAvatar, deriveCtoAvatarState, useCtoAvatarState } from "./avatar/CtoAvatar";
 import { resolveCtoAvatarLook } from "./avatar/ctoAvatarLook";
-import { CtoLookProvider, rememberCtoLook } from "./ctoLook";
+import { CtoLookProvider, rememberCtoLook, type CtoDrawnLook } from "./ctoLook";
+import { useCtoBot } from "../bots/avatar/botLookRegistry";
+import { botColorById } from "../../../shared/types/bots";
 import { CtoHeaderPill } from "./CtoHeaderPill";
 import { CtoSidePanel, type CtoPanelTab } from "./CtoSidePanel";
 import { CtoWelcome } from "./CtoWelcome";
@@ -205,12 +207,23 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
   const [copyName, setCopyName] = useState<string | null>(null);
   const ctoDisplayName = ctoIdentity?.name?.trim() || copyName || "CTO";
   const look = useMemo(() => resolveCtoAvatarLook(ctoIdentity?.avatar ?? null), [ctoIdentity?.avatar]);
-  const accent = look.color;
+  // The CTO carried over to a scout: its animal look, from the account's scout
+  // registry. Until it has one (an older build, not carried over yet) the old
+  // shape look draws.
+  const ctoBot = useCtoBot(ctoHome.origin);
+  const botLook = ctoBot?.look ?? null;
+  const drawnLook = useMemo<CtoDrawnLook>(
+    () => botLook ?? look,
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the look's values
+    [botLook?.animal, botLook?.color, look],
+  );
+  const accent = botLook ? botColorById(botLook.color).legacyHex : look.color;
+  const homeOnCloud = ctoHome.cloudInstanceId != null || ctoBot?.home?.kind === "cloud";
 
   // The sidebar's CTO entry wears the same look, from the first frame next launch.
   useEffect(() => {
-    if (ctoIdentity) rememberCtoLook(scopeKey, look);
-  }, [ctoIdentity, look, scopeKey]);
+    if (ctoIdentity) rememberCtoLook(scopeKey, look, botLook);
+  }, [ctoIdentity, look, botLook, scopeKey]);
 
   useEffect(() => {
     setPanelOpenState(readCtoPanelOpen(scopeKey));
@@ -679,8 +692,8 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
   });
 
   const greeting = useMemo(
-    () => (ctoSessionId ? <CtoGreeting look={look} name={ctoDisplayName} sessionId={ctoSessionId} /> : null),
-    [ctoDisplayName, ctoSessionId, look],
+    () => (ctoSessionId ? <CtoGreeting look={drawnLook} name={ctoDisplayName} sessionId={ctoSessionId} /> : null),
+    [ctoDisplayName, ctoSessionId, drawnLook],
   );
 
   /* ── Render ── */
@@ -748,7 +761,7 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
 
   const panel = (sheet: boolean) => (
     <CtoSidePanel
-      look={look}
+      look={drawnLook}
       name={ctoDisplayName}
       statusPhrase={statusPhrase ?? "Idle"}
       avatarState={avatarState}
@@ -782,11 +795,11 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
   const renderStage = (): React.ReactNode => {
     switch (stage) {
       case "bridgeMissing":
-        return <CtoStateCard look={look} name={ctoDisplayName} avatar="error" status={`Reopen ${BRAND.NAME} to reconnect`} tone="crit" />;
+        return <CtoStateCard look={drawnLook} name={ctoDisplayName} avatar="error" status={`Reopen ${BRAND.NAME} to reconnect`} tone="crit" />;
       case "chooser":
         return (
           <CtoHomeChooser
-            look={look}
+            look={drawnLook}
             name={ctoDisplayName}
             machines={ctoHome.machines}
             current={ctoHome.status === "choose" ? null : ctoHome.home}
@@ -801,11 +814,11 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
           />
         );
       case "loading":
-        return <CtoStateCard look={look} name={ctoDisplayName} avatar="thinking" status="Waking up…" />;
+        return <CtoStateCard look={drawnLook} name={ctoDisplayName} avatar="thinking" status="Waking up…" />;
       case "cloudGone":
         return (
           <CtoStateCard
-            look={look}
+            look={drawnLook}
             name={ctoDisplayName}
             avatar="asleep"
             status={`Its ${BRAND.CLOUD_NAME} computer is gone`}
@@ -824,7 +837,7 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
       case "cloudAsleep":
         return (
           <CtoStateCard
-            look={look}
+            look={drawnLook}
             name={ctoDisplayName}
             avatar="asleep"
             status={waking ? "Waking up…" : `Asleep on ${BRAND.CLOUD_NAME}`}
@@ -837,7 +850,7 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
       case "away":
         return (
           <CtoStateCard
-            look={look}
+            look={drawnLook}
             name={ctoDisplayName}
             avatar="asleep"
             status={`Away on ${ctoHome.homeName ?? "another machine"}`}
@@ -851,7 +864,7 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
       case "welcome":
         return (
           <CtoWelcome
-            look={look}
+            look={drawnLook}
             name={ctoDisplayName}
             availableModelIds={availableModelIds}
             loadingModels={loadingModels}
@@ -892,7 +905,7 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
       case "error":
         return (
           <CtoStateCard
-            look={look}
+            look={drawnLook}
             name={ctoDisplayName}
             avatar="error"
             status="Couldn't wake up"
@@ -910,12 +923,12 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
           />
         );
       case "waking":
-        return <CtoStateCard look={look} name={ctoDisplayName} avatar="thinking" status="Waking up…" />;
+        return <CtoStateCard look={drawnLook} name={ctoDisplayName} avatar="thinking" status="Waking up…" />;
     }
   };
 
   return (
-    <CtoLookProvider look={look}>
+    <CtoLookProvider look={look} botLook={botLook} cloudHome={homeOnCloud} homeOffline={offline}>
     <div
       ref={pageRef}
       className="ade-cto-page"
@@ -924,7 +937,7 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
     >
       <div className="ade-cto-main">
         <CtoHeaderPill
-          look={look}
+          look={drawnLook}
           name={ctoDisplayName}
           statusPhrase={statusPhrase}
           avatarState={avatarState}
@@ -945,6 +958,8 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
           <div className="ade-cto-settings">
             <CtoSettingsPage
               active={active}
+              bot={ctoBot}
+              cloudHome={homeOnCloud}
               pin={ctoPin}
               identity={ctoIdentity}
               sessionId={ctoSessionId}
@@ -1018,7 +1033,7 @@ function CtoStateCard({
   secondaryAction,
   below = null,
 }: {
-  look: ReturnType<typeof resolveCtoAvatarLook>;
+  look: CtoDrawnLook;
   name: string;
   avatar: CtoAvatarState;
   status: string;

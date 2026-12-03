@@ -1867,6 +1867,8 @@ enum ADEPreviewScreen: String, CaseIterable {
   case ctoSettingsMemory = "cto-settings-memory"
   case ctoSettingsRoutines = "cto-settings-routines"
   case ctoOffline = "cto-offline"
+  /// A scout's avatar: the twelve animals at 24, 40 and 120 pt, and one playing each clip. See `BotAvatarView.swift`.
+  case botAvatar = "bot-avatar"
   /// The launch update gate: the phone's cover (App Store, TestFlight) and a
   /// machine's card (from the phone, too old, ADE Cloud). See `UpdateGateViews.swift`.
   case updateGatePhone = "update-gate-phone"
@@ -2254,6 +2256,8 @@ struct ADEPreviewScreenHost: View {
     case .ctoAvatar, .ctoWelcome, .ctoThread, .ctoSpawns, .ctoProfile, .ctoProfileLibrary,
          .ctoSettingsLook, .ctoSettingsBrain, .ctoSettingsMemory, .ctoSettingsRoutines, .ctoOffline:
       CtoPreviewHost(screen: screen)
+    case .botAvatar:
+      BotAvatarPreviewScreen()
     case .updateGatePhone:
       PhoneUpdateGatePreviewHost()
     case .updateGatePhoneTestFlight:

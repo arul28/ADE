@@ -357,6 +357,7 @@
 		H10000000000000000000001 /* CtoRootScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = H10000000000000000000010 /* CtoRootScreen.swift */; };
 		H10000000000000000000002 /* CtoSessionDestinationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = H10000000000000000000011 /* CtoSessionDestinationView.swift */; };
 		H10000000000000000000005 /* CtoAvatarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = H10000000000000000000014 /* CtoAvatarView.swift */; };
+		B07A00000000000000000001 /* BotAvatarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07A00000000000000000002 /* BotAvatarView.swift */; };
 		H10000000000000000000006 /* CtoSettingsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = H10000000000000000000015 /* CtoSettingsScreen.swift */; };
 		C1AE00000000000000B00091 /* CtoMemoryEditors.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1AE00000000000000A00091 /* CtoMemoryEditors.swift */; };
 		H10000000000000000000040 /* CtoBrainPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = H10000000000000000000030 /* CtoBrainPage.swift */; };
@@ -995,6 +996,7 @@
 		D10000000000000000000F01 /* WorkLaneOrder.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkLaneOrder.swift; path = ADE/Views/Work/WorkLaneOrder.swift; sourceTree = "<group>"; };
 		H10000000000000000000010 /* CtoRootScreen.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CtoRootScreen.swift; path = ADE/Views/Cto/CtoRootScreen.swift; sourceTree = "<group>"; };
 		H10000000000000000000011 /* CtoSessionDestinationView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CtoSessionDestinationView.swift; path = ADE/Views/Cto/CtoSessionDestinationView.swift; sourceTree = "<group>"; };
+		B07A00000000000000000002 /* BotAvatarView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = BotAvatarView.swift; path = ADE/Views/Bots/BotAvatarView.swift; sourceTree = "<group>"; };
 		H10000000000000000000014 /* CtoAvatarView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CtoAvatarView.swift; path = ADE/Views/Cto/CtoAvatarView.swift; sourceTree = "<group>"; };
 		C1AE00000000000000A00091 /* CtoMemoryEditors.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CtoMemoryEditors.swift; path = ADE/Views/Cto/CtoMemoryEditors.swift; sourceTree = "<group>"; };
 		H10000000000000000000015 /* CtoSettingsScreen.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CtoSettingsScreen.swift; path = ADE/Views/Cto/CtoSettingsScreen.swift; sourceTree = "<group>"; };
@@ -1514,6 +1516,7 @@
 				D10000000000000000000021 /* Work */,
 				DU0000000000000000000GRP /* Duo */,
 				H10000000000000000000020 /* Cto */,
+				B07A00000000000000000003 /* Bots */,
 				D2000000000000000000009F /* Linear */,
 				D2A00000000000000000CA /* CursorCloud */,
 				A37A0000000000000000C001 /* Cloud */,
@@ -1633,6 +1636,14 @@
 				D2000000000000000000004E /* FilesSearchScreen.swift */,
 			);
 			name = Files;
+			sourceTree = "<group>";
+		};
+		B07A00000000000000000003 /* Bots */ = {
+			isa = PBXGroup;
+			children = (
+				B07A00000000000000000002 /* BotAvatarView.swift */,
+			);
+			name = Bots;
 			sourceTree = "<group>";
 		};
 		H10000000000000000000020 /* Cto */ = {
@@ -3018,6 +3029,7 @@
 				H10000000000000000000001 /* CtoRootScreen.swift in Sources */,
 				H10000000000000000000002 /* CtoSessionDestinationView.swift in Sources */,
 				H10000000000000000000005 /* CtoAvatarView.swift in Sources */,
+				B07A00000000000000000001 /* BotAvatarView.swift in Sources */,
 				H10000000000000000000006 /* CtoSettingsScreen.swift in Sources */,
 				C1AE00000000000000B00091 /* CtoMemoryEditors.swift in Sources */,
 				H10000000000000000000040 /* CtoBrainPage.swift in Sources */,
