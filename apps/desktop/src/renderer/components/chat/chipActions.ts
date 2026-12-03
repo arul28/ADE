@@ -30,6 +30,7 @@ import { chatMachineId, chatSettingsMachineId, openChatDeeplinkTarget } from "./
 import { openPrInChatToolsPane } from "./chatPrPaneRequests";
 import { canHostVisitingPr, githubVisitingPrId, openVisitingPr } from "./chatVisitingPrs";
 import { findPrOnOtherMachines, githubReaderPins, readGitHubPr } from "./chatPrLocator";
+import { githubPullFromUrl, openPrInProjectOrGitHub, openScoutTranscriptLink, repoOfChatBinding } from "./chatPrProjectOpen";
 import { laneDisplayName } from "../../../shared/laneDisplayName";
 import type { ChatWorkspacePathOpener } from "./chatWorkspacePaths";
 import type { MachineFacts } from "./useMachineFacts";
@@ -50,6 +51,13 @@ export type ChipActionContext = {
   machineResting?: boolean;
   /** Opens the chip's own card with its menu; a machine chip's click. */
   openMenu: () => void;
+  /**
+   * A scout's chat (`ChipPrOpensInProjectContext`): no PR tool beside it, so a
+   * PR opens on its project's PRs tab, else on GitHub.
+   */
+  prOpensInProject?: boolean;
+  /** The chat is on the Scouts tab, where no browser pane is on screen. */
+  onScoutsTab?: boolean;
 };
 
 function mentionOf(chip: Chip, kind: string): string | null {
@@ -70,8 +78,8 @@ function pullRequestTarget(chip: Chip, prTarget: DeeplinkPrTarget | null): PullR
     return { number: target.prNumber, owner: target.repoOwner ?? null, repo: target.repoName ?? null };
   }
   if (source.origin === "url") {
-    const match = source.url.match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)(?:[/?#].*)?$/i);
-    if (match) return { owner: match[1]!, repo: match[2]!.replace(/\.git$/i, ""), number: Number(match[3]) };
+    const pull = githubPullFromUrl(source.url);
+    if (pull) return { owner: pull.repo.owner, repo: pull.repo.repo, number: pull.number };
   }
   if (prTarget) {
     return { number: prTarget.prNumber, owner: prTarget.repoOwner ?? null, repo: prTarget.repoName ?? null };
@@ -230,6 +238,14 @@ export function openChipTarget(chip: Chip, context: ChipActionContext): void {
   const source = chip.source;
 
   const pr = pullRequestTarget(chip, context.prTarget);
+  if (pr && context.prOpensInProject) {
+    // A bare `#123` names no repository: the scout's own project's.
+    const repo = pr.owner && pr.repo ? { owner: pr.owner, repo: pr.repo } : repoOfChatBinding(scope.binding);
+    if (repo) {
+      openPrInProjectOrGitHub(repo, pr.number);
+      return;
+    }
+  }
   if (pr) {
     // Unknown here: a link goes to GitHub, an `ade://pr` / bare `#123` keeps its
     // own route (which also tells an issue number from a PR number).
@@ -281,7 +297,8 @@ export function openChipTarget(chip: Chip, context: ChipActionContext): void {
     return;
   }
   if (source.origin === "url") {
-    openLinkFromUi(source.url, null, { runtimePin: scope.pin });
+    if (context.prOpensInProject) openScoutTranscriptLink(source.url, { onScoutsTab: context.onScoutsTab === true, runtimePin: scope.pin });
+    else openLinkFromUi(source.url, null, { runtimePin: scope.pin });
     return;
   }
   if (source.origin === "path") {

@@ -4047,7 +4047,36 @@ function getMockChatTranscriptEvents(sessionId: string): any[] {
     ...browserMockSponsoredTurnEvents(sessionId),
     ...browserMockCtoSpawnEvents(sessionId, BROWSER_MOCK_CTO_SPAWNS),
     ...browserMockScoutReplyEvents(sessionId),
+    ...browserMockScoutPrLinkEvents(sessionId),
     ...(browserMockSentEvents.get(sessionId) ?? []),
+  ];
+}
+
+/**
+ * `?mockScoutPrLinks`: the project's CTO scout ends on a reply listing PRs as
+ * links: one the project has a row for, one it has none for, and one of a
+ * repository with no copy (GitHub).
+ */
+const BROWSER_MOCK_SCOUT_PR_LINKS = browserMockFlag("mockScoutPrLinks");
+// Fixed at load: each history read must return the same rows, or they draw twice.
+const BROWSER_MOCK_SCOUT_PR_LINKS_AT = Date.now() - 60_000;
+function browserMockScoutPrLinkEvents(sessionId: string): any[] {
+  if (!BROWSER_MOCK_SCOUT_PR_LINKS || !["mock-cto-session", `${BROWSER_MOCK_BOT_IDS.cto}-chat`].includes(sessionId)) return [];
+  const at = (offsetMs: number) => new Date(BROWSER_MOCK_SCOUT_PR_LINKS_AT + offsetMs).toISOString();
+  const turnId = "mock-scout-pr-links";
+  return [
+    { sessionId, timestamp: at(0), event: { type: "user_message", text: "Which PRs are waiting on review?", turnId } },
+    {
+      sessionId,
+      timestamp: at(20_000),
+      event: {
+        type: "text",
+        turnId,
+        itemId: "mock-scout-pr-links-text",
+        text: "Three are open:\n\n- [#191](https://github.com/acme/ade/pull/191) checkout flow\n- [#2907](https://github.com/acme/ade/pull/2907) from another contributor\n- [#5](https://github.com/elsewhere/tools/pull/5) in a repository you have no copy of",
+      },
+    },
+    { sessionId, timestamp: at(21_000), event: { type: "done", turnId, status: "completed", model: "opus" } },
   ];
 }
 
@@ -7866,7 +7895,11 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
       onNavigate: () => () => {},
       onNavigationPending: () => () => {},
       onNavigationFailed: () => () => {},
-      openExternal: resolvedArg(undefined),
+      // The preview opens nothing outside; it says what the app would have opened.
+      openExternal: async (url: string) => {
+        void import("./components/app/toast/toastStore").then(({ showToast }) =>
+          showToast({ title: "Opens in your browser", message: url, tone: "info" }));
+      },
       revealPath: resolvedArg(undefined),
       writeClipboardText: async (text: string): Promise<void> => {
         const writeText = window.navigator.clipboard?.writeText;
@@ -8147,7 +8180,11 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         ? [{ rootPath: MOCK_PROJECT.rootPath, displayName: MOCK_PROJECT.displayName, lastOpenedAt: new Date().toISOString(), exists: true, kind: "local" as const, gitOriginUrl: BUILTIN_MOCK_PROJECT.gitRemoteUrl }, ...BROWSER_MOCK_RECENT_PROJECTS]
         : BROWSER_MOCK_RECENT_PROJECTS),
       listThisComputer: resolved([]),
-      findForRepo: resolved(null),
+      // The preview's own project answers for its repository (a PR link opens it).
+      findForRepo: async (args: { repoOwner: string; repoName: string }) =>
+        `https://github.com/${args.repoOwner}/${args.repoName}`.toLowerCase() === BUILTIN_MOCK_PROJECT.gitRemoteUrl.toLowerCase()
+          ? { rootPath: MOCK_PROJECT.rootPath, displayName: MOCK_PROJECT.displayName }
+          : null,
       closeCurrent: resolved(undefined),
       resolveIcon: resolvedArg({
         dataUrl: null,

@@ -115,6 +115,7 @@ import {
   type FoldedMessageSource,
 } from "./userMessageBody";
 import { ChatFindLayer } from "./ChatFindLayer";
+import { ChipPrOpensInProjectContext } from "./chatPrProjectOpen";
 import type { ChatFindSource, ChatFindSourceSnapshot } from "./useChatFindIndex";
 import type { ChatThreadComment } from "../../../shared/threadComments";
 import {
@@ -10325,6 +10326,7 @@ function AgentChatMessageListMain({
   const showJumpToLatest = hasNewerHistory || (!stickToBottom && !sessionEnded);
 
   return (
+    <ChipPrOpensInProjectContext.Provider value={ctoSurface}>
     <ChatWorkspacePathProvider value={workspacePaths}>
     <ProofCitationProvider artifacts={proofArtifacts} allowLocalArtifactProtocol={allowLocalProofArtifactProtocol}>
     <SceneAnswerContext.Provider value={sceneAnswers}>
@@ -10460,6 +10462,7 @@ function AgentChatMessageListMain({
     </SceneAnswerContext.Provider>
     </ProofCitationProvider>
     </ChatWorkspacePathProvider>
+    </ChipPrOpensInProjectContext.Provider>
   );
 }
 

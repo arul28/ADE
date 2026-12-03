@@ -21,7 +21,7 @@
 //   - **Hover cards.** A pointer chip (`#1237`, a lane id, a chat id, `ADE-431`)
 //     answers "what is this" on hover instead of sending you to another tab.
 
-import { useMemo, useRef, useState, type CSSProperties } from "react";
+import { useContext, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   GitBranch,
   GearSix,
@@ -54,6 +54,8 @@ import { useMentionChipResolution } from "./mentionChipLabels";
 import { getFileIcon } from "../files/filePresentation";
 import { buildChipMenuEntries } from "./chipMenu";
 import { chipMenuExtras, isChipActionable, openChipTarget, type ChipActionContext } from "./chipActions";
+import { ChipPrOpensInProjectContext } from "./chatPrProjectOpen";
+import { useChatPaneScope } from "./agentChatApi";
 import { useChatMachineWake } from "./useChatMachineWake";
 import { useMachineFacts } from "./useMachineFacts";
 import { isComputerSettingsEntry, settingsEntryById, settingsEntryLabelPath, settingUnavailableReason } from "../settings/settingsManifest";
@@ -286,6 +288,8 @@ export function TranscriptChip({ chip }: { chip: Chip }) {
 
   const scoped = useChipScopeSources();
   const chatScope = useChatRuntimeScope();
+  const prOpensInProject = useContext(ChipPrOpensInProjectContext);
+  const onScoutsTab = useChatPaneScope()?.kind === "bot";
   const openWorkspacePath = useChatWorkspacePathOpener();
   const facts = useChipFacts(chip, scoped);
   // `@pr:` / `@mac:` chips carry only an id; resolve "#1319 title" / the
@@ -315,6 +319,8 @@ export function TranscriptChip({ chip }: { chip: Chip }) {
     machineFacts: machineFacts ?? null,
     machineResting: chatMachine.resting,
     openMenu: () => openMenuRef.current(),
+    prOpensInProject,
+    onScoutsTab,
   };
   const actionable = isChipActionable(chip, actionContext);
   const open = () => openChipTarget(chip, actionContext);
