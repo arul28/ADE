@@ -663,7 +663,7 @@ describe("cross-machine move orchestrator", () => {
     // OpenCode can't auto-accept edits: it steps down to ask, never up.
     { model: "ollama/llama-3.3", level: "auto-edit", fields: { opencodePermissionMode: "edit", permissionMode: "default" }, label: "ask before changes" },
     // An ACP provider (Kimi) that can't auto-accept edits steps down too.
-    { model: "moonshot/k3", level: "auto-edit", fields: { acpPermissionMode: "default", permissionMode: "default" }, label: "ask before changes" },
+    { model: "moonshot/k3", level: "auto-edit", fields: { acpPermissionMode: "default", opencodePermissionMode: "edit", permissionMode: "default" }, label: "ask before changes" },
   ])("an agent's self move to $model runs at the chat's own $level level without approval", async ({ model, level, fields, label }) => {
     const h = createHarness({ permissionLevel: level });
     // Everything an agent could ask for to widen its access is dropped.

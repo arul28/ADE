@@ -311,11 +311,15 @@ bypassPermissions`; `auto` uses the SDK's automatic gate. Changes mid-session vi
 
 ### Codex
 
-- Approval policy `untrusted | on-request | on-failure | never` (type);
+- Approval policy `untrusted | on-request | on-failure | auto-review | never` (type);
   sandbox `read-only | workspace-write | danger-full-access`;
   `config-toml` defers both to `.codex/config.toml`. Each Codex interface
   accepts a different policy set (`shared/codexApprovalPolicy.ts`); the
-  app-server refuses `on-failure`, so it becomes `on-request`.
+  app-server refuses `on-failure`, so it becomes `on-request`. `auto-review` is
+  DAEX's word for Auto: it goes out as `on-request` plus
+  `approvalsReviewer: "auto_review"`. Leaving Auto sets the thread's reviewer
+  back to `user`, unless the person's Codex config chose `auto_review`
+  (`codexTurnReviewerArgs`).
 - **Network** is on in every chat mode (`sandboxPolicy.networkAccess: true`,
   `codexTurnSandboxPolicy`) and in terminal Default/Edit; terminal Plan stays
   offline.
@@ -473,8 +477,8 @@ With `mcp` on, the worker adds `createMcpExtension()`,
 ### Muse
 
 Muse approval modes map from the ladder (`MUSE_BY_LEVEL`): plan →
-`denyUnmatched` (plus DAEX plan guidance), ask → `promptUnmatched`, auto-edit →
-`onRequest`, full-auto → `allowAll`.
+`denyUnmatched` (plus DAEX plan guidance), ask → `promptUnmatched`, auto-edit
+and auto → `onRequest`, full-auto → `allowAll`.
 
 Plan mode for Droid and Muse is read from the provider's own fields, not from
 the generic `permissionMode` beside them (`droidSessionInPlanMode`,
@@ -511,7 +515,7 @@ create.
 
 ### The permission ladder
 
-`shared/permissionLadder.ts` maps four levels onto every family so a family
+`shared/permissionLadder.ts` maps five levels onto every family so a family
 switch keeps the user's level.
 
 | Level | Claude | Codex | OpenCode | Droid | ACP | Cursor | Muse | Copilot |
@@ -519,22 +523,45 @@ switch keeps the user's level.
 | `plan` | `plan` | `untrusted` + `read-only` | `plan` | `read-only` | `plan` | `ask` | `denyUnmatched` | `plan` |
 | `ask` | `default` | `on-request` + `workspace-write` | `edit` | `auto-low` | `default` | `agent` | `promptUnmatched` | `ask` |
 | `auto-edit` | `acceptEdits` | — | — | `auto-medium` | `auto-edit` | — | `onRequest` | `auto-edit` |
+| `auto` | `auto` | `auto-review` + `workspace-write` | — | — | `auto` | — | `onRequest` | `assisted` |
 | `full-auto` | `bypassPermissions` | `never` + `danger-full-access` | `full-auto` | `auto-high` | `yolo` | `full-auto` | `allowAll` | `full-auto` |
 
 - A miss resolves to the nearest **lower** rung (`downgraded: true`). Codex has
   no auto-edit rung (`on-failure` was removed by Codex).
 - The ladder only picks where an **unvisited** family starts; exact per-family
-  choices are remembered (Droid restores `agi`). Copilot `assisted` reads as
-  `auto-edit`.
+  choices are remembered (Droid restores `agi`).
 - New chats: the desktop composer and batch/Linear launchers start on
   `full-auto` (`defaultNativeControls`) unless the lane remembers a config;
   ask-first launches use `askFirstNativeControls`; chats with no controls take
   `resolveChatConfig` (full access when the project sets nothing; Droid lets
-  `settings.json` decide). A subagent with no mode inherits its parent.
+  `settings.json` decide). An agent's subagent with no mode inherits a parent in
+  Auto or Full access.
 - **Keep the ladder separate from `AgentChatPermissionMode`** (`plan | default |
-  edit | full-auto`, what `daex --permission-mode` and saved sessions speak).
+  edit | auto | full-auto`, what `daex --permission-mode` and saved sessions speak).
   There `edit` is the cautious tier (Droid `auto-low`). Do not "fix" it; the
   ceiling (`clampGenericPermissionMode`) reads `edit` as `auto-edit`.
+
+### Auto
+
+`--permissions auto` hands a chat's requests to the provider's own reviewer: it
+runs what it judges safe and asks about (or refuses) the rest.
+`PROVIDER_AUTO_PERMISSION` (`providerCapabilityTables.ts`) is the gate.
+
+| Provider | Auto in a chat |
+|---|---|
+| Claude | `auto` |
+| Codex | Auto-review, in the workspace-write sandbox |
+| Cursor | Agent mode, which always runs Cursor's Auto-review |
+| Muse | `onRequest` |
+| Qwen, Grok | `auto` |
+| Kimi | Kimi's `yolo`, which still asks before dangerous commands |
+| Copilot | Assisted; Ask where the plan lacks it |
+| Devin | Smart |
+| Antigravity | `auto`; Gemini Enterprise accounts do not offer it |
+| Droid, OpenCode, Pi | none |
+
+Droid, OpenCode and Pi refuse the word at the CLI. Where it is only carried
+over (a handoff, a synced default), they run the level below, never more.
 
 ### Full access has no limits
 
@@ -574,6 +601,10 @@ An agent never gives a chat more freedom than its own, and a spawned chat
 `sessionPermissionLevel` reads, `permissionCeilingClamp` /
 `permissionFieldsForLevel` write. Unreadable parent/caller = `ask`; unreadable
 child (Codex `config-toml`) = above any ceiling.
+
+Cursor's Agent mode and Muse's `onRequest` each cover two levels. A chat a
+person started in one may start Auto workers (`sessionGrantLevel`); a chat an
+agent started may not.
 
 - `runtimeActor` is stamped by `adeRpcServer` (`stampChatRuntimeActor`) on
   create/update/handoff/headless/launch calls from any non-user caller

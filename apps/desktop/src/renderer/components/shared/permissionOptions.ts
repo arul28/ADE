@@ -174,6 +174,15 @@ export function getPermissionOptions(opts: {
         safety: "semi-auto",
       },
       {
+        value: "auto",
+        label: "Auto",
+        shortDesc: "Codex's reviewer answers for you",
+        detail: "Workspace-write sandbox, with Codex's own reviewer answering the requests that would stop and ask you. It allows low-risk work and refuses the rest.",
+        allows: ["File reads", "File writes & patches inside the workspace", "Shell commands in workspace-write sandbox", "Network access"],
+        gates: ["Requests Codex's reviewer refuses"],
+        safety: "semi-auto",
+      },
+      {
         value: "plan",
         label: "Plan mode",
         shortDesc: "Safe read-only browsing",

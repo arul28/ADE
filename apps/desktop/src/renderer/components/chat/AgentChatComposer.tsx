@@ -181,7 +181,6 @@ import {
 } from "./composerEffortFrame";
 import { useModelRecents } from "../shared/ModelPicker/useModelRecents";
 import type { CursorCloudServiceTier } from "../../../shared/types/config";
-import { getPermissionOptions, type PermissionOption } from "../shared/permissionOptions";
 import { ContextUsageDial } from "./usage/ContextUsageDial";
 import { resolveContextCompactControl } from "../../../shared/contextCompaction";
 import type { ContextUsageViewModel } from "./usage/contextUsageModel";
@@ -342,7 +341,7 @@ import {
 } from "./chatAttachmentStaging";
 import {
   CLAUDE_MODE_OPTIONS,
-  codexPermissionPickerOption,
+  CODEX_PERMISSION_OPTIONS,
   COPILOT_PERMISSION_OPTIONS,
   cursorPermissionPickerOption,
   DEVIN_CHAT_PERMISSION_OPTIONS,
@@ -355,7 +354,10 @@ import {
   type MusePermissionPickerValue,
 } from "../shared/permissionModePickerOptions";
 import {
+  codexPolicyForPreset,
+  codexPresetFromControls,
   devinModeFromControls,
+  openCodeModeForProvider,
   openCodePermissionModeForDevin,
   openCodePermissionModeForPi,
   piPermissionModeFromControls,
@@ -1723,19 +1725,6 @@ function ComposerOverflowMenu({
 }
 
 
-
-function resolveCodexPermissionPreset(args: {
-  codexApprovalPolicy?: AgentChatCodexApprovalPolicy;
-  codexSandbox?: AgentChatCodexSandbox;
-  codexConfigSource?: AgentChatCodexConfigSource;
-}): CodexPermissionPreset {
-  if (args.codexConfigSource === "config-toml") return "config-toml";
-  if (args.codexApprovalPolicy === "untrusted" && args.codexSandbox === "workspace-write") return "edit";
-  if ((args.codexApprovalPolicy === "on-request" || args.codexApprovalPolicy === "on-failure") && args.codexSandbox === "workspace-write") return "default";
-  if ((args.codexApprovalPolicy === "on-request" || args.codexApprovalPolicy === "untrusted") && args.codexSandbox === "read-only") return "plan";
-  if (args.codexApprovalPolicy === "never" && args.codexSandbox === "danger-full-access") return "full-auto";
-  return "custom";
-}
 
 function resolveCursorModeOption(snapshot: AgentChatCursorModeSnapshot | null | undefined): AgentChatCursorConfigOption | null {
   if (!snapshot?.configOptions?.length) return null;
@@ -6943,59 +6932,16 @@ function AgentChatComposerImpl({
   const claudeSelectionMode = cpmUse === "plan" || im === "plan"
     ? "plan"
     : cpmUse ?? "default";
-  const codexPreset = resolveCodexPermissionPreset({
+  const codexPreset = codexPresetFromControls({
     codexApprovalPolicy: capUse,
     codexSandbox: csUse,
     codexConfigSource: ccsUse,
   });
-  const codexPresetOptions = useMemo(
-    () => getPermissionOptions({ family: "openai", isCliWrapped: true })
-      .filter((option) => option.value === "default" || option.value === "edit" || option.value === "plan" || option.value === "full-auto" || option.value === "config-toml"),
-    [],
-  );
   const applyCodexPreset = useCallback((preset: Exclude<CodexPermissionPreset, "custom">) => {
-    let next: {
-      codexApprovalPolicy: AgentChatCodexApprovalPolicy;
-      codexSandbox: AgentChatCodexSandbox;
-      codexConfigSource: AgentChatCodexConfigSource;
-    };
-    switch (preset) {
-      case "default":
-        next = {
-          codexApprovalPolicy: "on-request",
-          codexSandbox: "workspace-write",
-          codexConfigSource: "flags",
-        };
-        break;
-      case "plan":
-        next = {
-          codexApprovalPolicy: "on-request",
-          codexSandbox: "read-only",
-          codexConfigSource: "flags",
-        };
-        break;
-      case "edit":
-        next = {
-          codexApprovalPolicy: "untrusted",
-          codexSandbox: "workspace-write",
-          codexConfigSource: "flags",
-        };
-        break;
-      case "config-toml":
-        next = {
-          codexApprovalPolicy: codexApprovalPolicy ?? "on-request",
-          codexSandbox: codexSandbox ?? "workspace-write",
-          codexConfigSource: "config-toml",
-        };
-        break;
-      default:
-        next = {
-          codexApprovalPolicy: "never",
-          codexSandbox: "danger-full-access",
-          codexConfigSource: "flags",
-        };
-        break;
-    }
+    const next = codexPolicyForPreset(preset, {
+      codexApprovalPolicy: codexApprovalPolicy ?? "on-request",
+      codexSandbox: codexSandbox ?? "workspace-write",
+    });
 
     if (parallelControlSlot) {
       parallelControlSlot.onCodexPresetChange(next);
@@ -7026,6 +6972,7 @@ function AgentChatComposerImpl({
       "untrusted": "Untrusted",
       "on-request": "On request",
       "on-failure": "On failure (legacy)",
+      "auto-review": "Auto review",
       "never": "Never",
     }[capUse ?? "on-request"];
     const sandboxLabel = {
@@ -7130,7 +7077,7 @@ function AgentChatComposerImpl({
     }
 
     if (sp === "codex") {
-      const codexModeOptions = codexPresetOptions.map(codexPermissionPickerOption);
+      const codexModeOptions = CODEX_PERMISSION_OPTIONS;
       const codexCustomOption: PermissionModePickerOption<CodexPermissionPreset> = {
         value: "custom",
         label: "Custom",
@@ -7244,7 +7191,7 @@ function AgentChatComposerImpl({
     return (
       <PermissionModePicker
         ariaLabel={`${providerDisplayLabel(sp, "OpenCode")} permission mode`}
-        selectedValue={opmUse ?? "edit"}
+        selectedValue={openCodeModeForProvider(sp, opmUse ?? "edit")}
         options={withoutPlanning(openCodePermissionOptionsFor(sp))}
         title={nativeLockTitle} disabled={nativeControlsDisabled || (!onOpenCodePermissionModeChange && !parallelControlSlot)}
         onSelect={permissionAppliers.opencode}
@@ -7254,7 +7201,6 @@ function AgentChatComposerImpl({
     claudeSelectionMode,
     applyCodexPreset,
     codexPreset,
-    codexPresetOptions,
     codexCustomSummary,
     nativeControlsDisabled,
     nativeLockTitle,

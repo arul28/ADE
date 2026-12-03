@@ -234,6 +234,7 @@ import type { ComposerPrSuggestion } from "./ChatCommandMenu";
 import { useReasoningByFamily } from "../shared/ModelPicker/useReasoningByFamily";
 import { resolveDisplayedReasoningEffort } from "../shared/ModelPicker/ReasoningEffortPicker";
 import {
+  acpPickerModeForLevel,
   permissionLevelForFamily,
   resolvePermissionLevel,
   type PermissionLadderFamily,
@@ -725,7 +726,11 @@ import {
   applyUnifiedPermissionToNativeControls,
   cliNativeModeFields,
   cliPermissionModeForProvider,
+  codexPolicyForPreset,
+  type CodexPermissionPreset,
+  codexPresetFromControls,
   defaultNativeControls,
+  openCodeModeForProvider,
   openCodePermissionModeForDevin,
   openCodePermissionModeForPi,
   summarizeNativeControls as summarizeNativeLaunchControls,
@@ -2998,60 +3003,6 @@ function buildFallbackCursorModeSnapshot(modeId: string | null | undefined): Non
   };
 }
 
-type HandoffCodexPreset = "default" | "edit" | "plan" | "full-auto" | "config-toml" | "custom";
-
-function resolveHandoffCodexPreset(controls: {
-  codexApprovalPolicy?: AgentChatCodexApprovalPolicy;
-  codexSandbox?: AgentChatCodexSandbox;
-  codexConfigSource?: AgentChatCodexConfigSource;
-}): HandoffCodexPreset {
-  if (controls.codexConfigSource === "config-toml") return "config-toml";
-  if (controls.codexApprovalPolicy === "untrusted" && controls.codexSandbox === "workspace-write") return "edit";
-  if ((controls.codexApprovalPolicy === "on-request" || controls.codexApprovalPolicy === "on-failure") && controls.codexSandbox === "workspace-write") return "default";
-  if ((controls.codexApprovalPolicy === "on-request" || controls.codexApprovalPolicy === "untrusted") && controls.codexSandbox === "read-only") return "plan";
-  if (controls.codexApprovalPolicy === "never" && controls.codexSandbox === "danger-full-access") return "full-auto";
-  return "custom";
-}
-
-function handoffApplyCodexPreset(
-  preset: "default" | "edit" | "plan" | "full-auto" | "config-toml",
-  fallbacks: { cap: AgentChatCodexApprovalPolicy; sandbox: AgentChatCodexSandbox },
-): Pick<NativeControlState, "codexApprovalPolicy" | "codexSandbox" | "codexConfigSource"> {
-  if (preset === "default") {
-    return {
-      codexApprovalPolicy: "on-request",
-      codexSandbox: "workspace-write",
-      codexConfigSource: "flags",
-    };
-  }
-  if (preset === "edit") {
-    return {
-      codexApprovalPolicy: "untrusted",
-      codexSandbox: "workspace-write",
-      codexConfigSource: "flags",
-    };
-  }
-  if (preset === "plan") {
-    return {
-      codexApprovalPolicy: "on-request",
-      codexSandbox: "read-only",
-      codexConfigSource: "flags",
-    };
-  }
-  if (preset === "config-toml") {
-    return {
-      codexApprovalPolicy: fallbacks.cap,
-      codexSandbox: fallbacks.sandbox,
-      codexConfigSource: "config-toml",
-    };
-  }
-  return {
-    codexApprovalPolicy: "never",
-    codexSandbox: "danger-full-access",
-    codexConfigSource: "flags",
-  };
-}
-
 function clampHandoffReasoningToModel(current: string | null, descriptor: ModelDescriptor | null): string | null {
   if (!descriptor) return null;
   if (!descriptor.capabilities?.reasoning) return null;
@@ -3125,8 +3076,9 @@ function handoffPermissionOptions<Value extends string>(
   }));
 }
 
-const HANDOFF_CODEX_MODES: Array<{ value: "default" | "plan" | "full-auto" | "config-toml"; label: string; detail: string }> = [
+const HANDOFF_CODEX_MODES: Array<{ value: "default" | "auto" | "plan" | "full-auto" | "config-toml"; label: string; detail: string }> = [
   { value: "default", label: "Default", detail: "Writes, and asks on risky steps" },
+  { value: "auto", label: "Auto", detail: "Codex's reviewer answers for you" },
   { value: "plan", label: "Plan", detail: "Read only, and asks" },
   { value: "full-auto", label: "Full auto", detail: "No prompts" },
   { value: "config-toml", label: "Config", detail: "Use codex config.toml" },
@@ -3645,10 +3597,10 @@ function knownSessionModelId(known: SessionModelRef, sessionId: string): string 
 
 const INTERACTION_MODES: readonly AgentChatInteractionMode[] = ["default", "plan"];
 const CLAUDE_PERMISSION_MODES: readonly AgentChatClaudePermissionMode[] = ["default", "auto", "plan", "acceptEdits", "bypassPermissions"];
-const CODEX_APPROVAL_POLICIES: readonly AgentChatCodexApprovalPolicy[] = ["untrusted", "on-request", "never"];
+const CODEX_APPROVAL_POLICIES: readonly AgentChatCodexApprovalPolicy[] = ["untrusted", "on-request", "auto-review", "never"];
 const CODEX_SANDBOXES: readonly AgentChatCodexSandbox[] = ["read-only", "workspace-write", "danger-full-access"];
 const CODEX_CONFIG_SOURCES: readonly AgentChatCodexConfigSource[] = ["flags", "config-toml"];
-const OPENCODE_PERMISSION_MODES: readonly AgentChatOpenCodePermissionMode[] = ["plan", "edit", "full-auto", "config-toml"];
+const OPENCODE_PERMISSION_MODES: readonly AgentChatOpenCodePermissionMode[] = ["plan", "edit", "auto", "full-auto", "config-toml"];
 const DROID_PERMISSION_MODES: readonly AgentChatDroidPermissionMode[] = ["read-only", "auto-low", "auto-medium", "auto-high"];
 const MUSE_PERMISSION_MODES: readonly AgentChatMusePermissionMode[] = AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES;
 const EXECUTION_MODES: readonly AgentChatExecutionMode[] = ["focused", "parallel", "subagents", "teams"];
@@ -3680,45 +3632,6 @@ function legacyPermissionModeToClaudePermissionMode(
   if (mode === "plan") return "plan";
   if (mode === "default") return "default";
   return undefined;
-}
-
-function codexControlsFromPermissionMode(
-  mode: AgentChatPermissionMode | undefined,
-  fallbacks: NativeControlState,
-): Pick<NativeControlState, "codexApprovalPolicy" | "codexSandbox" | "codexConfigSource"> {
-  if (mode === "config-toml") {
-    return {
-      codexApprovalPolicy: fallbacks.codexApprovalPolicy,
-      codexSandbox: fallbacks.codexSandbox,
-      codexConfigSource: "config-toml",
-    };
-  }
-  if (mode === "full-auto") {
-    return {
-      codexApprovalPolicy: "never",
-      codexSandbox: "danger-full-access",
-      codexConfigSource: "flags",
-    };
-  }
-  if (mode === "plan") {
-    return {
-      codexApprovalPolicy: "on-request",
-      codexSandbox: "read-only",
-      codexConfigSource: "flags",
-    };
-  }
-  if (mode === "edit") {
-    return {
-      codexApprovalPolicy: "untrusted",
-      codexSandbox: "workspace-write",
-      codexConfigSource: "flags",
-    };
-  }
-  return {
-    codexApprovalPolicy: "on-request",
-    codexSandbox: "workspace-write",
-    codexConfigSource: "flags",
-  };
 }
 
 /**
@@ -3816,7 +3729,7 @@ function nativeControlsFromLaunchSource(
   source: Partial<LaunchConfigSessionSource>,
   defaults: NativeControlState,
 ): NativeControlState {
-  const codexFallbacks = codexControlsFromPermissionMode(source.permissionMode, defaults);
+  const codexFallbacks = codexPolicyForPreset(source.permissionMode ?? "default", defaults);
   const cursorModeWasExplicitlyCleared = source.cursorModeId === null;
   const cursorSnapshotValues = cursorModeWasExplicitlyCleared
     ? {}
@@ -9594,14 +9507,14 @@ export function AgentChatPane({
   }, [handoffTargetProvider, handoffNativeControlState]);
   const handoffCodexPermissionPreset = useMemo(
     () =>
-      resolveHandoffCodexPreset({
+      codexPresetFromControls({
         codexApprovalPolicy: handoffCodexApprovalPolicy,
         codexSandbox: handoffCodexSandbox,
         codexConfigSource: handoffCodexConfigSource,
       }),
     [handoffCodexApprovalPolicy, handoffCodexSandbox, handoffCodexConfigSource],
   );
-  const handoffCodexSelectValue: "default" | "edit" | "plan" | "full-auto" | "config-toml" =
+  const handoffCodexSelectValue: Exclude<CodexPermissionPreset, "custom"> =
     handoffCodexPermissionPreset === "custom" ? "default" : handoffCodexPermissionPreset;
   const handoffBlocked = turnActive || selectedSessionAwaitingInput || handoffBusy;
   // The cross-machine modal picks its own destination model, so derive its
@@ -12016,7 +11929,7 @@ export function AgentChatPane({
       // hold defaults or an older choice. Carry the source level to every other
       // family, so a Full auto chat hands off as Full auto to any model.
       if (activeLadderFamily) {
-        const resolved = resolvePermissionLevel(permissionLevelForFamily(activeLadderFamily, {
+        const sourceLevel = permissionLevelForFamily(activeLadderFamily, {
           claudePermissionMode,
           codexApprovalPolicy,
           codexSandbox,
@@ -12024,14 +11937,16 @@ export function AgentChatPane({
           droidPermissionMode,
           musePermissionMode,
           cursorModeId,
-        }));
+        });
+        const resolved = resolvePermissionLevel(sourceLevel);
         if (activeLadderFamily !== "claude") setHandoffClaudePermissionMode(resolved.claudePermissionMode);
         if (activeLadderFamily !== "codex") {
           setHandoffCodexApprovalPolicy(resolved.codexApprovalPolicy);
           setHandoffCodexSandbox(resolved.codexSandbox);
         }
         if (activeLadderFamily !== "opencode" && activeLadderFamily !== "acp") {
-          setHandoffOpenCodePermissionMode(resolved.opencodePermissionMode);
+          // An ACP target shares this control; an OpenCode one reads Auto as Edit.
+          setHandoffOpenCodePermissionMode(acpPickerModeForLevel(sourceLevel));
         }
         if (activeLadderFamily !== "droid") setHandoffDroidPermissionMode(resolved.droidPermissionMode);
         if (activeLadderFamily !== "muse") setHandoffMusePermissionMode(resolved.musePermissionMode);
@@ -14150,9 +14065,10 @@ export function AgentChatPane({
         break;
       case "acp":
         // ACP providers take their level through the shared in-process mode,
-        // which OpenCode's control already owns on this surface.
-        nativeControlsRef.current = { ...nativeControlsRef.current, opencodePermissionMode: resolved.opencodePermissionMode };
-        setOpenCodePermissionMode(resolved.opencodePermissionMode);
+        // which OpenCode's control already owns on this surface. It also has
+        // the agents' own Auto, which OpenCode's table steps down.
+        nativeControlsRef.current = { ...nativeControlsRef.current, opencodePermissionMode: acpPickerModeForLevel(level) };
+        setOpenCodePermissionMode(acpPickerModeForLevel(level));
         break;
     }
   }, [
@@ -22924,9 +22840,9 @@ export function AgentChatPane({
               ? { title: "This chat uses a custom policy; pick a standard mode to apply it to the new chat." }
               : {})}
             onSelect={(next) => {
-              const updated = handoffApplyCodexPreset(next, {
-                cap: handoffCodexApprovalPolicy,
-                sandbox: handoffCodexSandbox,
+              const updated = codexPolicyForPreset(next, {
+                codexApprovalPolicy: handoffCodexApprovalPolicy,
+                codexSandbox: handoffCodexSandbox,
               });
               setHandoffCodexApprovalPolicy(updated.codexApprovalPolicy);
               setHandoffCodexSandbox(updated.codexSandbox);
@@ -22969,7 +22885,7 @@ export function AgentChatPane({
       {handoffTargetProvider === "opencode" ? (
         <PermissionModePicker
           ariaLabel="OpenCode permission mode for handoff"
-          selectedValue={handoffOpenCodePermissionMode}
+          selectedValue={openCodeModeForProvider("opencode", handoffOpenCodePermissionMode)}
           options={handoffPermissionOptions(HANDOFF_OPENCODE_MODES)}
           onSelect={(value) => setHandoffOpenCodePermissionMode(value)}
         />

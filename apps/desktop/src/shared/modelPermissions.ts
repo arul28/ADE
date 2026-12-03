@@ -17,7 +17,7 @@
 // the `ade chat create` / `ade chat handoff` flags accept.
 
 import { CURSOR_AVAILABLE_MODE_IDS, formatCursorModeLabel } from "./cursorModes";
-import { isProfileProvider, offersConfigFilePermissionMode } from "./providerCapabilities";
+import { isProfileProvider, offersAutoInOpenCodeWords, offersConfigFilePermissionMode } from "./providerCapabilities";
 import {
   AGENT_CHAT_DEVIN_CHAT_PERMISSION_MODE_VALUES,
   AGENT_CHAT_DEVIN_PERMISSION_MODE_DETAILS,
@@ -47,6 +47,7 @@ const CLAUDE_OPTIONS: ModelPermissionOption[] = [
 
 const CODEX_OPTIONS: ModelPermissionOption[] = [
   { value: "default", label: "Default" },
+  { value: "auto", label: "Auto" },
   { value: "edit", label: "Edit" },
   { value: "plan", label: "Plan" },
   { value: "full-auto", label: "Full auto" },
@@ -60,6 +61,13 @@ const OPENCODE_OPTIONS: ModelPermissionOption[] = [
   { value: "config-toml", label: "Config" },
 ];
 const OPENCODE_OPTIONS_WITHOUT_CONFIG = OPENCODE_OPTIONS.filter((option) => option.value !== "config-toml");
+/** Qwen, Kimi, Grok and Antigravity: OpenCode's words plus their own reviewer. */
+const ACP_OPTIONS: ModelPermissionOption[] = [
+  { value: "plan", label: "Plan" },
+  { value: "edit", label: "Edit" },
+  { value: "auto", label: "Auto" },
+  { value: "full-auto", label: "Full auto" },
+];
 
 /**
  * Pi's four tiers, as the generic words its backend reads from `permissionMode`
@@ -280,6 +288,7 @@ export function modelPermissionOptions(provider: string | null | undefined): Mod
   if (p === "muse") return MUSE_OPTIONS;
   if (p === "devin") return DEVIN_OPTIONS;
   if (p === "pi") return PI_OPTIONS;
+  if (offersAutoInOpenCodeWords(p)) return ACP_OPTIONS;
   // "Config" only where the profile records a config-files mode.
   return !p || offersConfigFilePermissionMode(p) || !isProfileProvider(p)
     ? OPENCODE_OPTIONS
@@ -326,7 +335,7 @@ export function legacyPermissionToNative(provider: string | null | undefined, le
     }
   }
   if (p === "codex") {
-    return isModelPermissionValue("codex", legacy) ? legacy : legacy === "auto" ? "default" : null;
+    return isModelPermissionValue("codex", legacy) ? legacy : null;
   }
   if (p === "cursor") {
     switch (legacy) {
@@ -348,8 +357,9 @@ export function legacyPermissionToNative(provider: string | null | undefined, le
   if (p === "muse") return musePermissionModeFromLegacyPermissionMode(legacy) ?? null;
   if (p === "devin") return devinPermissionModeFromLegacyPermissionMode(legacy, "chat") ?? null;
   if (p === "pi") return piPermissionModeFromGeneric(legacy) ?? null;
-  // OpenCode / ACP tail: `default` and `auto` both mean the cautious
-  // editing tier; `edit` is that tier's native name.
+  // OpenCode / ACP tail: `default` means the cautious editing tier, whose
+  // native name is `edit`. So does `auto` where there is no reviewer.
+  if (legacy === "auto" && offersAutoInOpenCodeWords(p)) return "auto";
   switch (legacy) {
     case "plan": return "plan";
     case "edit": return "edit";
