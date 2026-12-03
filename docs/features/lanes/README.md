@@ -115,22 +115,60 @@ from before patterns sends no pattern and names branches `ade/`. Until the renam
 wrote the then-default `ade/{slug}`, so a stored `ade/{slug}` counts as the old
 default (follows `daex/`) unless the account also holds
 `lanes.newLaneBranchPatternChosen`, which a pick on a current version writes.
-A save of only the start or template stores no pattern. `{slug}` must
-come last; `{user}` is git `user.name`, slugged.
+A save of only the start or template stores no pattern. `{slug}` (the
+lane name) appears exactly once; `{user}` is git `user.name`, slugged.
+Patterns are at most 120 characters.
+
+**Custom variables.** A pattern may use up to 8 of its own `{name}` tokens
+(`feature/{version}_{issue}_{slug}`). `NewLaneDefaults.branchVars` says
+where each value comes from (`LaneBranchVarConfig`): `manual` (typed per
+lane, `CreateLaneArgs.branchVars`, `daex lanes create --branch-var`),
+`fixed`, `issue` (a field of the lane's Linear, GitHub or Jira issue) or
+`agent` (an AI fills it; `allowedValues` hold it to a list). No source runs a
+command, so agents may change the whole config
+(`lanes-git.new-lane-branch-pattern` is in `AGENT_CAN_CHANGE`). An empty
+value is left out with one separator next to it, or, with
+`branchFallback: { mode: "fallback-pattern" }`, the whole branch uses the
+fallback pattern (default `daex/{slug}`). `shared/laneBranchName.ts`
+(`renderBranchPattern`, `resolveDeterministicBranchVars`,
+`sanitizeBranchVarValue`) gives the same answer in the dialog's preview and
+on the brain. A pattern with custom variables wins over a Linear issue's own
+branch name.
+
+- `branchVars` and `branchFallback` have keys of their own
+  (`lanes.newLaneBranchVars`, `lanes.newLaneBranchFallback`), because an
+  older brain rewrites `lanes.newLaneDefaults` in its own shape. An older
+  brain does not know custom patterns: it reads one as the default
+  `daex/{slug}` and refuses to save one.
+- **Auto-create.** The one naming call (`generateAutoLaneIdentity`) also fills
+  the `agent` variables (JSON schema `enum` from `allowedValues`). A variable
+  with `needsTools` is the lane agent's first step: the launch puts a
+  `<daex-branch-naming>` block in front of the opening message (the person
+  sees only their prompt; every provider gets it as part of the first user
+  turn), naming the pattern and `daex lanes rename-branch <laneId> <branch>`.
+  Meanwhile the branch gets an interim name from the values known.
+- **Auto-fill** (`agentChat.resolveBranchVars`, chat domain, a read; sync
+  `chat.resolveBranchVars`): one fast tool-less call, or with `needsTools` a
+  read-only one-shot task with the provider's tools and MCP servers. No model
+  available is an answer with `error`, never a throw.
 
 Auto-create lanes start on a placeholder `<prefix><8 hex>` marked with git
 config `branch.<name>.adeautolane` (`daex/<8 hex>` and `ade/<8 hex>` count as
 placeholders without the marker; clients still send `ade/<8 hex>` for older
 brains, which rename by that exact name), then the AI rename gives
-`<prefix><title slug>` only while the branch is unpushed and has no PR.
+`<prefix><title slug>` only while the branch is unpushed and has no PR. With
+custom variables the placeholder's prefix is the fixed folder in front of the
+first variable (`feature/<8 hex>`), else `daex/`.
 **Rename branch…** (`lane.renameBranch`) has the same limits.
 
 ### New-lane defaults
 
 Stored per account and repository (on this computer when the repo has no
 remote): start, branch pattern, template. `daex lanes defaults --text` shows
-them; `daex lanes defaults set --from <branch>` / `--branch-pattern` change
-them. `daex lanes create` from an agent shell uses the shell's project
+them; `daex lanes defaults set --from <branch>` / `--branch-pattern` /
+`--branch-var <name>=<source>[:<detail>]` / `--branch-vars-json` /
+`--branch-fallback` change them. `daex lanes rename-branch <lane> <branch>`
+renames an unpushed lane branch. `daex lanes create` from an agent shell uses the shell's project
 (`ADE_PROJECT_ROOT`) unless `--project-root` is given, and pushes the new branch
 with upstream tracking, best effort.
 

@@ -447,7 +447,8 @@ export function useAdeCloudComposer(input: {
     const autoRow = input.selectorLanes.find((lane) => isAutoCreateLaneOptionId(lane.id))
       ?? (AUTO_CREATE_LANE_OPTION as RoutedDraftLane);
     return [
-      input.newLaneConfig ? { ...autoRow, name: input.newLaneConfig.name, detail: "New" } : { ...autoRow, detail: null },
+      // A recipe with only a start picked (the lane capsule's start menu) keeps the row's name.
+      input.newLaneConfig?.name.trim() ? { ...autoRow, name: input.newLaneConfig.name, detail: "New" } : { ...autoRow, detail: null },
       ...draft.projectLanes.map((lane) => ({ id: lane.laneId, name: lane.laneName } as RoutedDraftLane)),
     ];
   }, [draft.projectLanes, input.selectorLanes, input.newLaneConfig]);

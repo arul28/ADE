@@ -1918,6 +1918,24 @@ import {
   type SessionMetadataConversationEntry,
 } from "./sessionNaming";
 import { createSessionMetadataRegenerator, type SessionMetadataRunOptions } from "./sessionMetadataService";
+import {
+  autoLaneIdentityWithBranchVarsJsonSchema,
+  BRANCH_VARS_SYSTEM_PROMPT,
+  branchVarsJsonSchema,
+  branchVarsNeedTools,
+  buildBranchVarsPrompt,
+  buildIdentityBranchVarsAddendum,
+  parseBranchVarsOutput,
+  toolBranchVarsFor,
+} from "../lanes/laneBranchVarResolver";
+import {
+  extractCustomBranchVars,
+  laneBranchPatternProblem,
+  normalizeLaneBranchVarConfigs,
+  renderBranchPattern,
+  resolveDeterministicBranchVars,
+} from "../../../shared/laneBranchName";
+import type { LaneBranchVarConfig, ResolveLaneBranchVarsArgs, ResolveLaneBranchVarsResult } from "../../../shared/types/lanes";
 import { createStatusLineStaleRegen } from "./statusLineStaleCheck";
 import { isSelfHostedModelRef } from "./selfHostedModel";
 import {
@@ -22935,6 +22953,44 @@ export function createAgentChatService(args: {
     let selectedModelId: string | null = null;
     let attemptCount = 0;
 
+    // The pattern's custom variables (`feature/{version}_{slug}`): this one
+    // fast, tool-less call fills those an AI can answer from the request; a
+    // value that needs tools (`needsTools`) is the lane agent's first step
+    // (`buildBranchNamingDirective`, sent by the launch), and the branch gets
+    // a clean interim name here.
+    let branchNaming: {
+      vars: Record<string, LaneBranchVarConfig>;
+      aiVars: string[];
+      toolVars: string[];
+      values: Record<string, string>;
+      addendum: string;
+    } | null = null;
+    try {
+      const defaults = laneService.getNewLaneDefaults().defaults;
+      if (extractCustomBranchVars(defaults.branchPattern).length) {
+        const vars = defaults.branchVars ?? {};
+        const issue = sourceLaneId ? (await laneService.getSummary(sourceLaneId).catch(() => null))?.linearIssue ?? null : null;
+        const resolved = resolveDeterministicBranchVars({ pattern: defaults.branchPattern, vars, issue });
+        const toolVars = toolBranchVarsFor({ pattern: defaults.branchPattern, vars });
+        const aiVars = resolved.agentVars.filter((name) => !toolVars.includes(name));
+        branchNaming = {
+          vars,
+          aiVars,
+          toolVars,
+          values: resolved.values,
+          addendum: aiVars.length
+            ? buildIdentityBranchVarsAddendum({ pattern: defaults.branchPattern, names: aiVars, vars, issue, knownValues: resolved.values })
+            : "",
+        };
+      }
+    } catch (error) {
+      logger.warn("agent_chat.auto_lane_branch_vars_unavailable", {
+        laneId: sourceLaneId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    let aiBranchVars: Record<string, string> = {};
+
     let cwd = projectRoot;
     try {
       ({ laneWorktreePath: cwd } = resolveLaneLaunchContext({
@@ -22977,21 +23033,33 @@ export function createAgentChatService(args: {
 
           // Naming runs in the background, but it still must not walk the whole
           // registry when everything is down.
-          const attempt = await runNamingAcrossProviders<{ laneTitle: string; branchFragment: string }>(candidateModelIds, {
+          const withBranchVars = Boolean(branchNaming?.aiVars.length);
+          const attempt = await runNamingAcrossProviders<{
+            identity: { laneTitle: string; branchFragment: string };
+            branchVars: Record<string, string>;
+          }>(candidateModelIds, {
             run: async (descriptor) => {
               const result = await runSessionIntelligencePrompt({
                 cwd,
                 modelId: descriptor.id,
-                systemPrompt: LANE_NAME_FROM_PROMPT_SYSTEM_PROMPT,
+                systemPrompt: withBranchVars
+                  ? `${LANE_NAME_FROM_PROMPT_SYSTEM_PROMPT}\n${branchNaming!.addendum}`
+                  : LANE_NAME_FROM_PROMPT_SYSTEM_PROMPT,
                 prompt: `Opening request:\n${cutTextAtCodePoint(prompt, 2000)}`,
                 imagePaths,
-                jsonSchema: AUTO_LANE_IDENTITY_JSON_SCHEMA,
+                jsonSchema: withBranchVars
+                  ? autoLaneIdentityWithBranchVarsJsonSchema(AUTO_LANE_IDENTITY_JSON_SCHEMA, branchNaming!.aiVars, branchNaming!.vars)
+                  : AUTO_LANE_IDENTITY_JSON_SCHEMA,
                 taskType: "session_title",
                 providerAccount: namingAccount,
               });
-              const parsed = parseAutoLaneIdentity(result.structuredOutput ?? result.text);
+              const raw = result.structuredOutput ?? result.text;
+              const parsed = parseAutoLaneIdentity(raw);
               if (!parsed || (!parsed.laneTitle && !parsed.branchFragment)) return null;
-              return resolveCoherentAutoLaneIdentity(parsed, fallback);
+              return {
+                identity: resolveCoherentAutoLaneIdentity(parsed, fallback),
+                branchVars: withBranchVars ? parseBranchVarsOutput(raw, branchNaming!.aiVars, branchNaming!.vars).values : {},
+              };
             },
             onFailure: ({ descriptor, provider, providerLevelFailure, error }) => {
               logger.warn("agent_chat.suggest_lane_name_failed", {
@@ -23009,7 +23077,8 @@ export function createAgentChatService(args: {
           attemptCount = attempt.attemptCount;
           selectedModelId = attempt.selectedModelId;
           if (attempt.result) {
-            identity = attempt.result;
+            identity = attempt.result.identity;
+            aiBranchVars = attempt.result.branchVars;
             source = "ai";
           }
       }
@@ -23029,6 +23098,7 @@ export function createAgentChatService(args: {
         temporaryBranch,
         laneTitle: identity.laneTitle,
         branchFragment: identity.branchFragment,
+        ...(branchNaming ? { branchVars: { ...branchNaming.values, ...aiBranchVars } } : {}),
       })
       : {
         laneRenameOutcome: "skipped" as const,
@@ -23045,8 +23115,134 @@ export function createAgentChatService(args: {
       laneRenameOutcome: mutation.laneRenameOutcome,
       branchRenameOutcome: mutation.branchRenameOutcome,
       reason: mutation.reason ?? null,
+      ...(branchNaming
+        ? {
+          branchVarCount: branchNaming.aiVars.length + branchNaming.toolVars.length,
+          branchVarsFilled: Object.keys(aiBranchVars).length,
+          branchVarsForAgent: branchNaming.toolVars.length,
+        }
+        : {}),
     });
     return { ...identity, source, ...mutation };
+  };
+
+  /**
+   * Fill the branch pattern's custom variables with AI, for the New lane
+   * dialog's "Auto-fill" and `daex`. Typed, fixed and issue values need
+   * no model. Variables marked `needsTools` run as a short read-only task
+   * with the provider's tools and MCP servers; the rest as one fast
+   * tool-less call. No model available is an answer, never a throw.
+   */
+  const resolveBranchVars = async (args: ResolveLaneBranchVarsArgs): Promise<ResolveLaneBranchVarsResult> => {
+    const promptHint = String(args?.promptHint ?? "").trim();
+    const laneId = typeof args?.laneId === "string" ? args.laneId.trim() : "";
+    const snapshot = laneService.getNewLaneDefaults();
+    const requestedPattern = typeof args?.pattern === "string" ? args.pattern.trim() : "";
+    if (requestedPattern) {
+      const problem = laneBranchPatternProblem(requestedPattern);
+      if (problem) throw new AdeExpectedError(problem, "user");
+    }
+    const pattern = requestedPattern || snapshot.defaults.branchPattern;
+    const vars = args?.vars ? normalizeLaneBranchVarConfigs(args.vars) : snapshot.defaults.branchVars ?? {};
+    const knownValues: Record<string, string> = {};
+    if (args?.knownValues && typeof args.knownValues === "object") {
+      for (const [name, value] of Object.entries(args.knownValues)) {
+        if (typeof value === "string" && value.trim()) knownValues[name] = value;
+      }
+    }
+    let issue: unknown = args?.issue ?? null;
+    if (!issue && laneId) issue = (await laneService.getSummary(laneId).catch(() => null))?.linearIssue ?? null;
+    const resolved = resolveDeterministicBranchVars({ pattern, vars, issue, explicitValues: knownValues });
+    const finish = (
+      values: Record<string, string>,
+      source: ResolveLaneBranchVarsResult["source"],
+      extra: { notes?: string | null; error?: string | null } = {},
+    ): ResolveLaneBranchVarsResult => {
+      const rendered = renderBranchPattern({
+        pattern,
+        slug: promptHint || "lane",
+        user: snapshot.branchUser ?? null,
+        values,
+        vars,
+        fallback: snapshot.defaults.branchFallback,
+      });
+      return { values, missingVars: rendered.missingVars, branchPreview: rendered.branch, source, ...extra };
+    };
+    const aiVars = resolved.agentVars;
+    if (!aiVars.length) return finish(resolved.values, "deterministic");
+    if (!promptHint) return finish(resolved.values, "deterministic", { error: "Describe the lane first, so the AI knows what to fill in." });
+
+    let cwd = projectRoot;
+    if (laneId) {
+      try {
+        ({ laneWorktreePath: cwd } = resolveLaneLaunchContext({ laneService, projectRoot, laneId, purpose: "fill branch variables" }));
+      } catch {
+        cwd = projectRoot;
+      }
+    }
+    const needsTools = branchVarsNeedTools(aiVars, vars);
+    const prompt = buildBranchVarsPrompt({ pattern, names: aiVars, vars, promptHint, issue, knownValues: resolved.values });
+    const jsonSchema = branchVarsJsonSchema(aiVars, vars);
+    try {
+      const auth = await detectAuth();
+      const availableModels = getRegistryModels(auth).filter((descriptor) => !descriptor.deprecated);
+      const candidateModelIds = sessionHelperModelIds({
+        helper: "lane_name",
+        availableModels,
+        sessionModel: String(args?.modelId ?? "").trim(),
+      });
+      if (!candidateModelIds.length) {
+        return finish(resolved.values, "unavailable", { error: "No AI model is available. Sign in to a provider, or type the values." });
+      }
+      const attempt = await runNamingAcrossProviders<{ values: Record<string, string>; notes: string | null }>(candidateModelIds, {
+        run: async (descriptor) => {
+          const result = needsTools
+            // Tools and MCP servers stay on (no `backgroundUtility`), read-only.
+            ? await aiIntegrationService.executeTask({
+              feature: "terminal_summaries",
+              taskType: "session_title",
+              cwd,
+              prompt,
+              systemPrompt: BRANCH_VARS_SYSTEM_PROMPT,
+              model: descriptor.id,
+              jsonSchema,
+              timeoutMs: 180_000,
+              permissionMode: "read-only",
+              oneShot: true,
+            })
+            : await runSessionIntelligencePrompt({
+              cwd,
+              modelId: descriptor.id,
+              systemPrompt: BRANCH_VARS_SYSTEM_PROMPT,
+              prompt,
+              jsonSchema,
+              taskType: "session_title",
+            });
+          const parsed = parseBranchVarsOutput(result.structuredOutput ?? result.text, aiVars, vars);
+          return Object.keys(parsed.values).length || parsed.notes ? parsed : null;
+        },
+        onFailure: ({ descriptor, provider, providerLevelFailure, error }) => {
+          logger.warn("agent_chat.resolve_branch_vars_failed", {
+            laneId: laneId || null,
+            modelId: descriptor.id,
+            provider,
+            providerLevelFailure,
+            needsTools,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        },
+      });
+      if (!attempt.result) {
+        return finish(resolved.values, "unavailable", { error: "The AI couldn't fill the branch variables. Type them, or try again." });
+      }
+      return finish({ ...resolved.values, ...attempt.result.values }, "ai", { notes: attempt.result.notes });
+    } catch (error) {
+      logger.warn("agent_chat.resolve_branch_vars_unavailable", {
+        laneId: laneId || null,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return finish(resolved.values, "unavailable", { error: "No AI model is available. Sign in to a provider, or type the values." });
+    }
   };
 
   // Compatibility surface for chat/terminal title callers. Auto-created lanes
@@ -95182,6 +95378,7 @@ ${schedule.prompt}`
       pickNewSessionAccount(provider, modelId, "cli.account_balance_pick"),
     suggestLaneNameFromPrompt,
     generateAutoLaneIdentity,
+    resolveBranchVars,
     handoffSession,
     startSideChat,
     endSideChat,

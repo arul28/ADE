@@ -61,7 +61,6 @@ import type {
 } from "../shared/types/machineStats";
 import type { RendererMemorySnapshot } from "../shared/types/rendererMemory";
 import type { HostReachabilityReport } from "../shared/connectionDiagnosis";
-import type { NewLaneDefaults } from "../shared/laneStart";
 import { resolveAppVersionFromArgv, resolveUpdateTrackFromArgv, type UpdateTrack } from "../shared/updateTrack";
 import type {
   ProjectMoveAttention,
@@ -1078,7 +1077,10 @@ import type {
   LaneTemplate,
   GetLaneTemplateArgs,
   SetDefaultLaneTemplateArgs,
+  NewLaneDefaultsPatch,
   NewLaneDefaultsSnapshot,
+  ResolveLaneBranchVarsArgs,
+  ResolveLaneBranchVarsResult,
   ApplyLaneTemplateArgs,
   SaveLaneTemplateArgs,
   GetLaneDependencyStatusArgs,
@@ -8869,7 +8871,7 @@ const adeBridge = {
         ipcRenderer.invoke(IPC.lanesGetNewLaneDefaults),
       ),
     setNewLaneDefaults: async (
-      args: { defaults: Partial<NewLaneDefaults> },
+      args: { defaults: NewLaneDefaultsPatch },
       pin?: OpenProjectBinding | null,
     ): Promise<NewLaneDefaultsSnapshot> =>
       callPinnedOrBoundRuntimeActionOr<NewLaneDefaultsSnapshot>(pin, "lane", "setNewLaneDefaults", { args }, () =>
@@ -9769,6 +9771,18 @@ const adeBridge = {
             { args },
             () => ipcRenderer.invoke(IPC.agentChatGenerateAutoLaneIdentity, args),
           ),
+    /**
+     * Fill the branch pattern's custom variables (`{version}`) with AI on the
+     * lane's machine: "Auto-fill" in the New lane dialog. Never throws for
+     * a missing model; the result's `error` says so.
+     */
+    resolveBranchVars: async (
+      args: ResolveLaneBranchVarsArgs,
+      pin?: OpenProjectBinding | null,
+    ): Promise<ResolveLaneBranchVarsResult> =>
+      callPinnedOrBoundRuntimeActionOr<ResolveLaneBranchVarsResult>(pin, "chat", "resolveBranchVars", { args }, () =>
+        ipcRenderer.invoke(IPC.agentChatResolveBranchVars, args),
+      ),
     parallelLaunchState: {
       get: async (
         args: AgentChatParallelLaunchStateArgs,

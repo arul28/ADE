@@ -204,7 +204,7 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
       "getCrossMachineBatchMove", "crossMachineBatchSourceChanged",
       "previewCrossMachineHandoff", "resolveSmartLinkPreview", "resolveSmartLinkImage", "resolveSourceFavicons",
       "readTranscript", "readTranscriptPage", "readToolOutput", "suggestLaneNameFromPrompt",
-      "generateAutoLaneIdentity", "listDeletedChats", "getDeletedChatDetail", "getDeviceSources",
+      "generateAutoLaneIdentity", "resolveBranchVars", "listDeletedChats", "getDeletedChatDetail", "getDeviceSources",
       "getRootFullAccess", "getFallbackChain",
     ],
     write: [
@@ -919,6 +919,8 @@ const UNREPLAYED_READS = new Set<string>([
   "chat.waitFor",
   "chat.suggestLaneNameFromPrompt",
   "chat.generateAutoLaneIdentity",
+  // Calls a model, and with `needsTools` a read-only agent task of minutes.
+  "chat.resolveBranchVars",
   "conflicts.scanRebaseNeeds",
   "file.blame",
   "storage.cleanupPreview",

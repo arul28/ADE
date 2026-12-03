@@ -157,6 +157,14 @@ Wordmark, composer, a **launch shelf** (`DraftMachinePicker`, a compact
 - A machine switch inside one draft copies local images and keeps image URLs;
   other files and machine-bound context are removed with a notice. A pending or
   failed transfer blocks send.
+- **Configure a new lane** opens the New lane dialog in `configure-for-chat`
+  mode (`CreateLaneDialogHost`): nothing is created; its recipe rides the
+  launch as `ChatLaunchLaneConfig`, including `branchVars` (values for the
+  branch pattern's custom `{variables}`, typed or filled by **Auto-fill**,
+  which runs `agentChat.resolveBranchVars` on the lane's machine). An agent
+  variable left empty stays the lane agent's to fill. The dialog's quiet
+  **Change naming pattern…** link closes it and opens Settings › Lanes › New
+  lanes › Branch names (`lanes-git.new-lane-branch-pattern`).
 - Shelf chrome is `.ade-chat-launch-shelf` in `renderer/index.css`. Keep its
   margin and padding in that CSS rule (Tailwind arbitrary values with CSS vars
   can silently fail).

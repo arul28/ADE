@@ -70,25 +70,230 @@ func laneStartBranchChoices(_ branches: [GitBranchSummary]) -> [(name: String, b
   return choices
 }
 
+// MARK: - Branch patterns (mirror of `shared/laneBranchName.ts`)
+
+/// One piece of a branch pattern: fixed text, `{slug}`, `{user}`, or a custom `{name}`.
+enum LaneBranchPatternPart: Equatable {
+  case text(String)
+  case slug
+  case user
+  case variable(String)
+}
+
+/// `[a-z][a-z0-9_-]*`: the shape of every `{token}` name.
+private func isLaneBranchVarName(_ name: String) -> Bool {
+  guard let first = name.unicodeScalars.first, ("a"..."z").contains(first) else { return false }
+  return name.unicodeScalars.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "_" || $0 == "-" }
+}
+
+/// The pattern split into text and `{tokens}`, or nil when a brace or a name is malformed.
+func parseLaneBranchPattern(_ pattern: String) -> [LaneBranchPatternPart]? {
+  var parts: [LaneBranchPatternPart] = []
+  var rest = Substring(pattern)
+  while !rest.isEmpty {
+    let open = rest.firstIndex(of: "{")
+    let close = rest.firstIndex(of: "}")
+    guard let open else {
+      if close != nil { return nil }
+      parts.append(.text(String(rest)))
+      break
+    }
+    if let close, close < open { return nil }
+    if open > rest.startIndex { parts.append(.text(String(rest[rest.startIndex..<open]))) }
+    guard let close else { return nil }
+    let name = String(rest[rest.index(after: open)..<close])
+    guard isLaneBranchVarName(name) else { return nil }
+    parts.append(name == "slug" ? .slug : name == "user" ? .user : .variable(name))
+    rest = rest[rest.index(after: close)...]
+  }
+  return parts
+}
+
+/// The custom variables a pattern uses, in order, once each (never `slug` or `user`).
+func extractCustomBranchVars(_ pattern: String) -> [String] {
+  var names: [String] = []
+  for part in parseLaneBranchPattern(pattern.trimmingCharacters(in: .whitespaces)) ?? [] {
+    if case .variable(let name) = part, !names.contains(name) { names.append(name) }
+  }
+  return names
+}
+
+/// Only `{user}` before a final `{slug}`: its prefix names every branch, and
+/// the host's `branchPrefix` says it all.
+func isSimpleLaneBranchPattern(_ pattern: String) -> Bool {
+  guard let parts = parseLaneBranchPattern(pattern.trimmingCharacters(in: .whitespaces)) else { return false }
+  return parts.last == .slug
+    && parts.filter({ $0 == .slug }).count == 1
+    && !parts.contains(where: { if case .variable = $0 { return true } else { return false } })
+}
+
+/// Fixed pattern text git and every OS take as part of a branch name.
+private func laneBranchPatternTextIsClean(_ text: String) -> Bool {
+  let refused = CharacterSet(charactersIn: "\\~^:?*[]<>\"| \t\n").union(.controlCharacters)
+  if text.unicodeScalars.contains(where: { refused.contains($0) }) { return false }
+  if text.contains("..") || text.contains("@{") || text.contains("//") { return false }
+  if text.hasPrefix("/") || text.hasPrefix("-") || text.hasPrefix(".") { return false }
+  if text.hasSuffix("/") || text.hasSuffix(".") || text.hasSuffix(".lock") { return false }
+  return !text.split(separator: "/").contains { $0.hasPrefix(".") || $0.hasSuffix(".lock") }
+}
+
 /// Why a branch name pattern can't be saved, or nil (`laneBranchPatternProblem`
 /// on the desktop). The machine also refuses a prefix that clashes with a branch.
 func laneBranchPatternProblem(_ pattern: String) -> String? {
   let trimmed = pattern.trimmingCharacters(in: .whitespaces)
-  guard trimmed.hasSuffix("{slug}") else { return "End the pattern with {slug}, the lane name." }
-  guard trimmed.count <= 60 else { return "Keep the pattern under 60 characters." }
-  let literal = String(trimmed.dropLast("{slug}".count)).replacingOccurrences(of: "{user}", with: "user")
-  if literal.contains("{") || literal.contains("}") { return "Use only {user} and {slug} in the pattern." }
-  return nil
+  if trimmed.isEmpty { return "Enter a pattern with {slug}, the lane name." }
+  guard trimmed.count <= 120 else { return "Keep the pattern under 120 characters." }
+  guard let parts = parseLaneBranchPattern(trimmed) else {
+    return "Write each variable as {name}: lower-case letters, digits, - and _, starting with a letter."
+  }
+  let slugs = parts.filter { $0 == .slug }.count
+  if slugs == 0 { return "Put {slug}, the lane name, in the pattern." }
+  if slugs > 1 { return "Use {slug} only once in the pattern." }
+  if extractCustomBranchVars(trimmed).count > 8 { return "Use at most 8 variables in the pattern." }
+  let sample = parts.map { part -> String in
+    switch part {
+    case .text(let text): return text
+    case .slug: return "x"
+    case .user: return "user"
+    case .variable: return "v"
+    }
+  }.joined()
+  return laneBranchPatternTextIsClean(sample) ? nil : "The pattern has characters a branch name can't contain."
 }
 
-/// "ade/fix-login-bug": a pattern's prefix with `{user}` filled in, then a
-/// sample lane name.
-func laneBranchPatternExample(_ pattern: String, user: String?) -> String {
-  let prefix = String(pattern.dropLast("{slug}".count))
-  let userSlug = laneBranchSlug(user ?? "")
-  var rendered = prefix.replacingOccurrences(of: "{user}", with: userSlug.isEmpty ? "user" : userSlug)
-  while rendered.hasPrefix("/") { rendered.removeFirst() }
-  return rendered + laneBranchSlug("Fix login bug")
+/// One variable's value as it goes into a branch name: lower case, `[a-z0-9._-]`,
+/// at most 40 characters (`sanitizeBranchVarValue` on the desktop).
+func sanitizeBranchVarValue(_ value: String?) -> String {
+  let folded = (value ?? "").folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).lowercased()
+  var out = ""
+  var pendingDash = false
+  for scalar in folded.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars {
+    let keep = ("a"..."z").contains(scalar) || ("0"..."9").contains(scalar) || scalar == "." || scalar == "_" || scalar == "-"
+    if keep {
+      if pendingDash { out.append("-") }
+      pendingDash = false
+      out.unicodeScalars.append(scalar)
+    } else {
+      pendingDash = true
+    }
+  }
+  while out.contains("..") { out = out.replacingOccurrences(of: "..", with: "-") }
+  while out.contains("--") { out = out.replacingOccurrences(of: "--", with: "-") }
+  let ends = CharacterSet(charactersIn: ".-")
+  out = out.trimmingCharacters(in: ends)
+  if out.hasSuffix(".lock") { out = String(out.dropLast(5)).trimmingCharacters(in: ends) }
+  return String(out.prefix(40)).trimmingCharacters(in: ends)
+}
+
+/// The value a variable takes from the person: sanitized, and empty when it is
+/// not one of the variable's allowed values.
+func acceptBranchVarValue(_ config: LaneBranchVarConfig?, _ raw: String?) -> String {
+  let value = sanitizeBranchVarValue(raw)
+  guard !value.isEmpty else { return "" }
+  let allowed = config?.allowedValues ?? []
+  return allowed.isEmpty || allowed.contains(where: { sanitizeBranchVarValue($0) == value }) ? value : ""
+}
+
+/// Every custom variable's value with no AI: a typed value, else the config's
+/// default (fixed, manual, and agent and issue until something fills them).
+func resolveLaneBranchVarValues(
+  pattern: String,
+  vars: [String: LaneBranchVarConfig]?,
+  typed: [String: String]
+) -> [String: String] {
+  var values: [String: String] = [:]
+  for name in extractCustomBranchVars(pattern) {
+    let config = vars?[name]
+    let value = acceptBranchVarValue(config, typed[name]).nonEmpty ?? acceptBranchVarValue(config, config?.defaultValue)
+    if !value.isEmpty { values[name] = value }
+  }
+  return values
+}
+
+private let laneBranchSeparators = CharacterSet(charactersIn: "-_./")
+
+/// The pattern rendered, an empty variable taking one separator next to it with it.
+private func renderLaneBranchParts(
+  _ parts: [LaneBranchPatternPart],
+  slug: String,
+  userSlug: String,
+  values: [String: String]
+) -> String {
+  var out = ""
+  var collapse = false
+  for part in parts {
+    var text: String
+    switch part {
+    case .text(let value): text = value
+    case .slug: text = slug
+    case .user: text = userSlug
+    case .variable(let name):
+      text = values[name] ?? ""
+      if text.isEmpty {
+        collapse = true
+        continue
+      }
+    }
+    if collapse, case .text = part {
+      let lead = String(text.unicodeScalars.prefix { laneBranchSeparators.contains($0) })
+      let trailCount = out.unicodeScalars.reversed().prefix { laneBranchSeparators.contains($0) }.count
+      let trail = String(out.unicodeScalars.suffix(trailCount))
+      if !lead.isEmpty && out.isEmpty {
+        text = String(text.dropFirst(lead.count))
+      } else if !lead.isEmpty && !trail.isEmpty {
+        // `/` is a folder and outranks `_` or `-`.
+        let keep = trail.contains("/") || lead.contains("/") ? "/" : trail
+        out = String(out.dropLast(trail.count)) + keep
+        text = String(text.dropFirst(lead.count))
+      }
+    }
+    collapse = false
+    out += text
+  }
+  if collapse {
+    while let last = out.unicodeScalars.last, laneBranchSeparators.contains(last) { out.unicodeScalars.removeLast() }
+  }
+  while out.hasPrefix("/") { out.removeFirst() }
+  return out
+}
+
+/// A new lane's branch from the project's pattern (`renderBranchPattern` on the
+/// desktop): the lane name as `{slug}`, the variables' values, the fallback.
+func renderLaneBranchPattern(
+  _ pattern: String,
+  laneName: String,
+  user: String?,
+  values: [String: String],
+  fallback: LaneBranchFallbackConfig? = nil
+) -> String {
+  let slug = laneBranchSlug(laneName).nonEmpty ?? "lane"
+  let userSlug = laneBranchSlug(user ?? "").nonEmpty ?? "user"
+  let trimmed = pattern.trimmingCharacters(in: .whitespaces)
+  let usable = laneBranchPatternProblem(trimmed) == nil ? trimmed : "daex/{slug}"
+  let missing = extractCustomBranchVars(usable).contains { (values[$0] ?? "").isEmpty }
+  var source = usable
+  if missing, fallback?.mode == "fallback-pattern" {
+    let fallbackPattern = fallback?.fallbackPattern?.trimmingCharacters(in: .whitespaces) ?? ""
+    source = !fallbackPattern.isEmpty && laneBranchPatternProblem(fallbackPattern) == nil ? fallbackPattern : "daex/{slug}"
+  }
+  let rendered = renderLaneBranchParts(parseLaneBranchPattern(source) ?? [], slug: slug, userSlug: userSlug, values: values)
+  return String(rendered.prefix(100)).trimmingCharacters(in: laneBranchSeparators.union(.whitespaces))
+}
+
+/// "ade/fix-login-bug": the branch a pattern gives a sample lane name, with a
+/// believable value for each custom variable.
+func laneBranchPatternExample(_ pattern: String, user: String?, vars: [String: LaneBranchVarConfig]? = nil) -> String {
+  var values = resolveLaneBranchVarValues(pattern: pattern, vars: vars, typed: [:])
+  for name in extractCustomBranchVars(pattern) where values[name] == nil {
+    values[name] = sanitizeBranchVarValue(vars?[name]?.allowedValues?.first).nonEmpty
+      ?? (name.contains("version") || name.contains("release") ? "v1.6.0" : name.contains("issue") ? "eng-123" : name)
+  }
+  return renderLaneBranchPattern(pattern, laneName: "Fix login bug", user: user, values: values)
+}
+
+private extension String {
+  /// Nil for an empty string, for `??` chains.
+  var nonEmpty: String? { isEmpty ? nil : self }
 }
 
 /// The lane that has `branch` checked out: the folder "Local + uncommitted"
@@ -128,6 +333,8 @@ struct LaneCreateSheet: View {
   @State private var name = ""
   /// The branch the user typed; nil while it follows the lane name.
   @State private var editedBranchName: String?
+  /// Values typed for the branch pattern's custom variables (`{version}`).
+  @State private var typedBranchVars: [String: String] = [:]
   @State private var description = ""
   @State private var createMode: LaneCreateMode
   /// New branch: where it starts and what it brings. Pre-filled from the
@@ -239,6 +446,9 @@ struct LaneCreateSheet: View {
             }
             LaneTextField("Lane name", text: $name)
             if createMode == .newBranch {
+              if !customBranchVarNames.isEmpty {
+                branchVarFields
+              }
               LaneTextField("Branch name", text: branchNameBinding)
             }
             LaneTextField("Description", text: $description)
@@ -644,6 +854,7 @@ struct LaneCreateSheet: View {
           description: description,
           start: start,
           branchName: typedBranch?.isEmpty == false ? typedBranch : nil,
+          branchVars: typedBranchVarValues,
           targetProjectId: target?.projectId,
           targetProjectRootPath: target?.rootPath
         )
@@ -697,8 +908,106 @@ struct LaneCreateSheet: View {
   private var followedBranchName: String {
     let slug = laneBranchSlug(name)
     guard !slug.isEmpty else { return "" }
+    // A pattern with variables or text after `{slug}` renders here as the
+    // host renders it; the host still has the last word on the name.
+    if let pattern = defaults?.defaults.branchPattern, defaults?.branchPrefix != nil,
+       laneBranchPatternProblem(pattern) == nil, !isSimpleLaneBranchPattern(pattern) {
+      return renderLaneBranchPattern(
+        pattern,
+        laneName: name,
+        user: defaults?.branchUser,
+        values: resolveLaneBranchVarValues(pattern: pattern, vars: defaults?.defaults.branchVars, typed: typedBranchVars),
+        fallback: defaults?.defaults.branchFallback
+      )
+    }
     // Older hosts send no prefix and name branches `ade/<slug>-<id>` themselves.
     return (defaults?.branchPrefix ?? "ade/") + slug
+  }
+
+  /// The custom variables of the project's pattern; empty for older hosts and simple patterns.
+  private var customBranchVarNames: [String] {
+    guard defaults?.branchPrefix != nil, let pattern = defaults?.defaults.branchPattern else { return [] }
+    return extractCustomBranchVars(pattern)
+  }
+
+  /// Only what the person typed goes to the host; it fills the rest from the
+  /// saved config itself (and an agent variable left alone stays its to fill).
+  private var typedBranchVarValues: [String: String]? {
+    var out: [String: String] = [:]
+    for name in customBranchVarNames {
+      let value = acceptBranchVarValue(defaults?.defaults.branchVars?[name], typedBranchVars[name])
+      if !value.isEmpty { out[name] = value }
+    }
+    return out.isEmpty ? nil : out
+  }
+
+  /// One compact row per custom variable: a menu for a list of allowed
+  /// values, else a field. A value the config gives shows as the hint.
+  @ViewBuilder
+  private var branchVarFields: some View {
+    VStack(spacing: 6) {
+      ForEach(customBranchVarNames, id: \.self) { name in
+        let config = defaults?.defaults.branchVars?[name]
+        let saved = acceptBranchVarValue(config, config?.defaultValue)
+        HStack(spacing: 10) {
+          Text("{\(name)}")
+            .font(.system(size: 12, design: .monospaced))
+            .foregroundStyle(ADEColor.textSecondary)
+            .lineLimit(1)
+            .frame(minWidth: 72, alignment: .leading)
+          if let allowed = config?.allowedValues, !allowed.isEmpty {
+            Menu {
+              Button("None") { typedBranchVars[name] = "" }
+              ForEach(allowed, id: \.self) { value in
+                Button(value) { typedBranchVars[name] = value }
+              }
+            } label: {
+              HStack(spacing: 6) {
+                let current = typedBranchVars[name]?.isEmpty == false ? typedBranchVars[name]! : saved
+                Text(current.isEmpty ? "Choose" : current)
+                  .font(.system(size: 13, design: .monospaced))
+                  .foregroundStyle(current.isEmpty ? ADEColor.textSecondary : ADEColor.textPrimary)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down")
+                  .font(.system(size: 10, weight: .semibold))
+                  .foregroundStyle(ADEColor.textSecondary)
+              }
+              .padding(.horizontal, 12)
+              .frame(minHeight: 40)
+              .frame(maxWidth: .infinity)
+              .background(ADEKit.track, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .accessibilityLabel("{\(name)}")
+          } else {
+            TextField(
+              branchVarPlaceholder(config, saved: saved),
+              text: Binding(
+                get: { typedBranchVars[name] ?? "" },
+                set: { typedBranchVars[name] = $0 }
+              )
+            )
+            .textFieldStyle(.plain)
+            .font(.system(size: 13, design: .monospaced))
+            .foregroundStyle(ADEColor.textPrimary)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled(true)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 40)
+            .background(ADEKit.track, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .accessibilityLabel("{\(name)}")
+          }
+        }
+      }
+    }
+  }
+
+  private func branchVarPlaceholder(_ config: LaneBranchVarConfig?, saved: String) -> String {
+    if !saved.isEmpty { return saved }
+    switch config?.source {
+    case "issue": return "From the issue"
+    case "agent": return "AI fills it"
+    default: return "Type a value"
+    }
   }
 
   private var canSubmit: Bool {

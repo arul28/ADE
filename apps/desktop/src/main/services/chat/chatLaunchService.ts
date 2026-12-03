@@ -59,6 +59,8 @@ import { cloudLaneRestoreInstalled, prepareCloudLaneBranch, restoreCloudLaneWork
 import { createLaneSetupTranscriptCard, type LaneSetupCardState } from "./chatLaunchTranscriptCard";
 import { isDiskFullText, isLaneSetupOutOfMemoryText, LANE_SETUP_NO_ROOM_TO_SAVE_ERROR } from "../../../shared/types/storage";
 import { cloudAutoSizeSentence } from "../../../../../account-directory/src/cloud/contract";
+import { buildBranchNamingDirective, toolBranchVarsFor } from "../lanes/laneBranchVarResolver";
+import { resolveDeterministicBranchVars } from "../../../shared/laneBranchName";
 import { BRAND } from "../../../shared/brand";
 
 /**
@@ -81,6 +83,8 @@ type LaneServiceLike = {
       branchName?: string;
       /** The brain names a placeholder branch that the lane's AI naming replaces. */
       autoNamedBranch?: boolean;
+      /** Values for the branch pattern's custom variables. */
+      branchVars?: Record<string, string> | null;
       /** Bound to the new lane the same way a manual create binds it. */
       linearIssue?: LaneLinearIssue | null;
       /** Linked to the new lane, so its pull request names the issue. */
@@ -819,6 +823,7 @@ export function createChatLaunchService(deps: ChatLaunchServiceDeps) {
           ...(config?.branchName
             ? { branchName: config.branchName }
             : laneIsAutoNamed(record) ? { autoNamedBranch: true } : {}),
+          ...(!config?.branchName && config?.branchVars ? { branchVars: config.branchVars } : {}),
           ...(start ? { start } : {}),
           ...(config?.linearIssue ? { linearIssue: config.linearIssue } : {}),
           ...(config?.githubIssue ? { githubIssue: config.githubIssue } : {}),
@@ -1168,6 +1173,48 @@ export function createChatLaunchService(deps: ChatLaunchServiceDeps) {
     if (await openingMessageLanded(record.snapshot.sessionId!)) adoptStartedChat(record);
   };
 
+  /**
+   * The opening message with the branch-naming first step in front, when the
+   * project's branch pattern has a variable only the lane's agent can look up
+   * with its tools (`needsTools`). The person still sees only their prompt.
+   * Every provider gets it the same way: it is part of the first user turn.
+   */
+  const withBranchNamingDirective = <T extends Pick<AgentChatSendArgs, "text" | "displayText">>(record: LaunchRecord, message: T): T => {
+    // Only a lane this launch made, on its own placeholder branch.
+    if (!record.snapshot.laneCreated || !laneIsAutoNamed(record) || record.laneConfig?.branchName) return message;
+    try {
+      const defaults = deps.laneService.getNewLaneDefaults?.()?.defaults;
+      if (!defaults) return message;
+      const toolVars = toolBranchVarsFor({
+        pattern: defaults.branchPattern,
+        vars: defaults.branchVars,
+        explicitValues: record.laneConfig?.branchVars ?? null,
+      });
+      if (!toolVars.length) return message;
+      const issue = record.laneConfig?.linearIssue ?? record.laneConfig?.githubIssue ?? record.laneConfig?.jiraIssue ?? null;
+      const known = resolveDeterministicBranchVars({
+        pattern: defaults.branchPattern,
+        vars: defaults.branchVars,
+        issue,
+        explicitValues: record.laneConfig?.branchVars ?? null,
+      }).values;
+      const directive = buildBranchNamingDirective({
+        laneId: record.snapshot.laneId,
+        laneName: record.snapshot.laneName,
+        pattern: defaults.branchPattern,
+        vars: defaults.branchVars,
+        fallback: defaults.branchFallback,
+        toolVars,
+        knownValues: known,
+        issue,
+      });
+      return { ...message, text: `${directive}\n\n${message.text}`, displayText: message.displayText ?? message.text };
+    } catch (error) {
+      logger.warn("chat_launch.branch_naming_directive_failed", { launchId: record.snapshot.launchId, error: getErrorMessage(error) });
+      return message;
+    }
+  };
+
   const runChatAgentStage = async (record: LaunchRecord): Promise<void> => {
     const chat = record.chat;
     if (!chat) throw new Error("Chat launch is missing its chat arguments.");
@@ -1196,7 +1243,7 @@ export function createChatLaunchService(deps: ChatLaunchServiceDeps) {
     }
     if (!record.messageSent) {
       transcriptCard.arm(record);
-      await deps.agentChatService.sendMessage({ ...chat.message, sessionId });
+      await deps.agentChatService.sendMessage({ ...withBranchNamingDirective(record, chat.message), sessionId });
       record.messageSent = true;
     }
     record.snapshot.agentStarted = true;

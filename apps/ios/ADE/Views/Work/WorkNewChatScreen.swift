@@ -759,6 +759,10 @@ struct WorkNewChatScreen: View {
   /// `HubComposerDrawer`'s destination-picker focus restore).
   @State private var composerFocused: Bool = false
   @State private var composerFocusedBeforeLaneSheet: Bool = false
+  /// Where "New lane" starts ("from origin/main"), read the first time the
+  /// lane sheet opens, never on page load.
+  @State private var newLaneStartDetail: String?
+  @State private var newLaneStartDetailRequested = false
   /// The selection the screen opened on, so the host's launch defaults only
   /// replace it while the user has not picked anything here yet.
   private let openingSelection: WorkComposerPreferences.Selection
@@ -908,7 +912,7 @@ struct WorkNewChatScreen: View {
     )
   }
 
-  /// Whether the synthetic "Auto-create lane" entry is the current selection.
+  /// Whether the synthetic "New lane" entry is the current selection.
   var isAutoCreateLane: Bool {
     selectedLaneId == workAutoCreateLaneSentinelId
   }
@@ -1728,7 +1732,8 @@ struct WorkNewChatScreen: View {
             lanes: visibleLanes,
             selectedLaneId: $selectedLaneId,
             onMenuPresentationChange: handleLaneSheetPresentation,
-            floatingGlass: true
+            floatingGlass: true,
+            newLaneStartDetail: newLaneStartDetail
           )
         }
       }
@@ -2180,9 +2185,30 @@ struct WorkNewChatScreen: View {
     if presented {
       composerFocusedBeforeLaneSheet = composerFocused
       composerFocused = false
+      loadNewLaneStartDetailIfNeeded()
     } else if composerFocusedBeforeLaneSheet {
       composerFocusedBeforeLaneSheet = false
       composerFocused = true
+    }
+  }
+
+  /// The project's new-lane start, read once per page and only while the host
+  /// answers. A slow answer never drops the connection: the line is a hint.
+  private func loadNewLaneStartDetailIfNeeded() {
+    guard !newLaneStartDetailRequested, syncService.canSendLiveRequests() else { return }
+    newLaneStartDetailRequested = true
+    Task { @MainActor in
+      let snapshot = try? await syncService.loadNewLaneDefaults(
+        targetProjectId: activeProjectId,
+        targetProjectRootPath: activeProjectRootPath,
+        disconnectOnTimeout: false
+      )
+      if let snapshot {
+        newLaneStartDetail = workNewLaneStartDetail(snapshot)
+      } else {
+        // Ask again on the next open.
+        newLaneStartDetailRequested = false
+      }
     }
   }
 

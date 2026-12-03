@@ -43,6 +43,25 @@ export type PiInstallation = {
 };
 
 
+export type PiModelPrice = { inputPricePer1M: number; outputPricePer1M?: number };
+
+/**
+ * A Pi model's base price from its catalog `cost` (pi-ai `ModelCost`, USD per
+ * million tokens; `calculateCost` divides by 1e6). Null for no price or a zero
+ * price: a subscription or local provider reports 0 for every model, which
+ * says nothing about which one costs less.
+ */
+function piModelPrice(cost: unknown): PiModelPrice | null {
+  const record = runtimeRecord(cost);
+  const input = record?.input;
+  if (typeof input !== "number" || !Number.isFinite(input) || input <= 0) return null;
+  const output = record?.output;
+  return {
+    inputPricePer1M: input,
+    ...(typeof output === "number" && Number.isFinite(output) && output >= 0 ? { outputPricePer1M: output } : {}),
+  };
+}
+
 export type PiProfileInventory = {
   installed: boolean;
   sdkAvailable: boolean;
@@ -63,6 +82,11 @@ export type PiProfileInventory = {
    * Only Pi's live runtime knows them, so a profile-file reading has none.
    */
   modelThinkingLevels?: Record<string, string[]>;
+  /**
+   * Pi's catalog price per model (USD per million tokens), keyed like
+   * `availableModelIds`. Only Pi's live runtime reports it.
+   */
+  modelPrices?: Record<string, PiModelPrice>;
   stale: boolean;
   authFileDetected: boolean;
   modelsFileDetected: boolean;
@@ -430,11 +454,13 @@ export function piModelDescriptorsFromInventory(inventory: PiProfileInventory) {
     if (!decoded) return [];
     const provider = providersById.get(decoded.providerId);
     const reasoningTiers = piReasoningTiers(inventory.modelThinkingLevels?.[modelId]);
+    const price = inventory.modelPrices?.[modelId];
     return [createDynamicPiModelDescriptor(decoded.providerId, decoded.modelId, {
       profileId: decoded.profileId,
       displayName: `${provider?.name ?? decoded.providerId} / ${decoded.modelId}`,
       ...(provider?.authMethods.length ? { authTypes: provider.authMethods } : {}),
       ...(reasoningTiers ? { reasoningTiers, capabilities: { reasoning: reasoningTiers.length > 0 } } : {}),
+      ...(price ?? {}),
       // Pi's chat accent, so a Pi model reads as Pi wherever the per-model
       // colour is used instead of the provider accent.
       color: "#181C25",
@@ -466,6 +492,7 @@ export async function probePiProfileInventory(
     const availableModels = acquired.pooled.ready?.availableModels ?? [];
     const availableCounts = new Map<string, number>();
     const modelThinkingLevels: Record<string, string[]> = {};
+    const modelPrices: Record<string, PiModelPrice> = {};
     const availableModelIds = availableModels.flatMap((model) => {
       const record = runtimeRecord(model);
       const providerId = nonEmpty(record?.provider);
@@ -476,6 +503,8 @@ export async function probePiProfileInventory(
       if (Array.isArray(record?.thinkingLevels)) {
         modelThinkingLevels[registryId] = record.thinkingLevels.filter((level): level is string => typeof level === "string");
       }
+      const price = piModelPrice(record?.cost);
+      if (price) modelPrices[registryId] = price;
       return [registryId];
     });
     const runtimeAuth = await acquired.pooled.requestAuth().catch(() => []);
@@ -548,6 +577,7 @@ export async function probePiProfileInventory(
       providers: [...providersById.values()].sort((a, b) => a.name.localeCompare(b.name)),
       availableModelIds: [...new Set(availableModelIds)].sort(),
       ...(Object.keys(modelThinkingLevels).length ? { modelThinkingLevels } : {}),
+      ...(Object.keys(modelPrices).length ? { modelPrices } : {}),
       stale: false,
       authFileDetected: fallback.authFileDetected,
       modelsFileDetected: fallback.modelsFileDetected,

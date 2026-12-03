@@ -1671,6 +1671,17 @@ export type LaneDeleteTeardownDeps = {
   };
 };
 
+/** `CreateLaneArgs.branchVars` from any caller: string values under valid names only. */
+function normalizeCreateBranchVars(value: unknown): Record<string, string> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const out: Record<string, string> = {};
+  for (const [name, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (!/^[a-z][a-z0-9_-]*$/u.test(name) || typeof raw !== "string" || !raw.trim()) continue;
+    out[name] = raw.trim().slice(0, 200);
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 export function createLaneService({
   db,
   projectRoot,
@@ -4443,6 +4454,7 @@ export function createLaneService({
     folder?: string;
     branchName?: string | null;
     autoNamedBranch?: boolean;
+    branchVars?: Record<string, string> | null;
     linearIssue?: LaneLinearIssue | null;
     githubIssue?: LaneGitHubIssue | null;
     jiraIssue?: LaneJiraIssue | null;
@@ -4457,6 +4469,8 @@ export function createLaneService({
       branchName: args.branchName,
       autoNamedBranch: args.autoNamedBranch,
       linearIssue: args.linearIssue,
+      issue: args.linearIssue ?? args.githubIssue ?? args.jiraIssue ?? null,
+      branchVars: args.branchVars,
     });
     const worktreePath = path.join(worktreesDir, laneWorktreeFolderName(args.name, laneId));
 
@@ -7578,6 +7592,7 @@ export function createLaneService({
         start,
         branchName,
         autoNamedBranch,
+        branchVars,
         startPoint,
         linearIssue,
         githubIssue,
@@ -7606,6 +7621,7 @@ export function createLaneService({
             startPoint: resolvedHead,
             branchName,
             autoNamedBranch,
+            branchVars: normalizeCreateBranchVars(branchVars),
             ...issuesAndCreator,
           }, runtimeOptions);
           if (!runtimeOptions.origin) markFeatureFound("lanes");
@@ -7671,6 +7687,7 @@ export function createLaneService({
           startPoint: resolved.startSha,
           branchName,
           autoNamedBranch,
+          branchVars: normalizeCreateBranchVars(branchVars),
           ...issuesAndCreator,
         }, runtimeOptions);
 

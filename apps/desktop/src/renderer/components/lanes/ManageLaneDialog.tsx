@@ -37,6 +37,7 @@ import type {
 } from "../../../shared/types";
 import { DELETED_LANE_KEEP_DAYS } from "../../../shared/laneCleanup";
 import { LaneDialogShell } from "./LaneDialogShell";
+import { MenuSettingsFooter } from "../ui/MenuSettingsFooter";
 import { LinearMark } from "./linearBrand";
 import { showToast } from "../app/toast/toastStore";
 import { INPUT_CLASS_NAME } from "./laneDialogTokens";
@@ -896,7 +897,7 @@ export function ManageLaneDialog({
                           disabled={reclaimBusy || laneActionBusy}
                           className="mt-0.5"
                         />
-                        <span>Discard uncommitted changes in this lane. {BRAND.NAME} keeps a copy for {DELETED_LANE_KEEP_DAYS} days in Settings › Deleted & Archived.</span>
+                        <span>Discard uncommitted changes in this lane. {BRAND.NAME} keeps a copy for {DELETED_LANE_KEEP_DAYS} days in{" "}<DeletedLanesLink onBeforeNavigate={() => onOpenChange(false)} />.</span>
                       </label>
                     ) : null}
                     <label className="mt-3 block text-[11px] text-muted-fg/80">
@@ -999,7 +1000,7 @@ export function ManageLaneDialog({
                     {isBatch
                       ? `Also delete ${dirtyLanes.length === 1 ? "the lane" : `the ${dirtyLanes.length} lanes`} with uncommitted work: ${dirtyLanes.map((lane) => lane.name).join(", ")}`
                       : "Force delete: remove the uncommitted work too"}
-                    <span className="block text-muted-fg/50">{BRAND.NAME} keeps a copy for {DELETED_LANE_KEEP_DAYS} days. Restore it from Settings › Deleted & Archived.</span>
+                    <span className="block text-muted-fg/50">{BRAND.NAME} keeps a copy for {DELETED_LANE_KEEP_DAYS} days. Restore it from{" "}<DeletedLanesLink onBeforeNavigate={() => onOpenChange(false)} />.</span>
                   </span>
                 </label>
               )}
@@ -1067,6 +1068,20 @@ export function ManageLaneDialog({
  * (the computer goes), no Force delete. The delete itself warns once, only
  * when work on the computer isn't on GitHub.
  */
+/** "Settings › Deleted & Archived" in a sentence: a link where this window can open it, plain text where not. */
+function DeletedLanesLink({ onBeforeNavigate }: { onBeforeNavigate: () => void }) {
+  const text = "Settings › Deleted & Archived";
+  return (
+    <MenuSettingsFooter
+      variant="inline"
+      entryId="storage.recentlyDeleted"
+      label={text}
+      onBeforeNavigate={onBeforeNavigate}
+      fallback={text}
+    />
+  );
+}
+
 function CloudLaneDeleteNote({ count }: { count: number }) {
   const one = count === 1;
   return (

@@ -546,6 +546,11 @@ const TOOL_SPECS: ToolSpec[] = [
         description: { type: "string" },
         start: { type: "object", required: ["from", "on"], additionalProperties: false, properties: { from: { type: "string", enum: ["default", "primary", "branch"] }, branch: { type: "string" }, on: { type: "string", enum: ["remote", "local", "uncommitted"] } } },
         branchName: { type: "string" },
+        branchVars: {
+          type: "object",
+          description: "Values for the project's branch pattern variables, e.g. {\"version\":\"v1.6.0\"}. Ignored with branchName.",
+          additionalProperties: { type: "string" },
+        },
         linearIssue: LINEAR_ISSUE_TOOL_SCHEMA,
         ...NEW_LANE_SETUP_TOOL_PROPERTIES
       }
@@ -8635,11 +8640,16 @@ async function runTool(args: {
       linearIssue = parseLaneLinearIssue(toolArgs.linearIssue);
     }
 
+    const branchVars = toolArgs.branchVars && typeof toolArgs.branchVars === "object" && !Array.isArray(toolArgs.branchVars)
+      ? Object.fromEntries(Object.entries(toolArgs.branchVars as Record<string, unknown>)
+        .filter((entry): entry is [string, string] => typeof entry[1] === "string"))
+      : null;
     const lane = await runtime.laneService.create({
       name: nameArg,
       ...(description ? { description } : {}),
       ...(start ? { start } : {}),
       ...(branchName ? { branchName } : {}),
+      ...(branchVars && Object.keys(branchVars).length ? { branchVars } : {}),
       ...(linearIssue ? { linearIssue } : {}),
       createdBy: await callerLaneCreator(runtime, session),
     });

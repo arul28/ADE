@@ -169,5 +169,65 @@ describe("OpenCode provider inventory", () => {
         fs.rmSync(tempDir, { recursive: true, force: true });
       }
     });
+
+    // OpenCode's `ModelCost.input` is USD per million tokens, the unit of
+    // `inputPricePer1M`; a background helper picks the cheapest model by it.
+    it("copies each model's base price per million tokens, and none for a free, zero-priced or deprecated model", async () => {
+      vi.useFakeTimers();
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-opencode-price-"));
+      __setOpenCodeInventoryPersistencePathForTests(path.join(tempDir, "inventory.json"));
+      const rate = (input: number, output: number, tier?: number) => ({
+        ...(tier ? { tier: { type: "context", size: tier } } : {}),
+        input,
+        output,
+        cache: { read: 0, write: 0 },
+      });
+      const model = (providerID: string, id: string, cost: unknown[], status = "active") =>
+        ({ id, providerID, name: id, variants: [], cost, status });
+      serverMock.lease = {
+        key: "shared",
+        url: "http://127.0.0.1:1",
+        password: "x",
+        startedAt: Date.now() - 60_000,
+        isAlive: () => true,
+        listen: () => () => {},
+        updateConfig: () => {},
+        release: () => {},
+        client: {
+          plugin: { list: async () => ({ data: [{ id: "builtin" }] }) },
+          integration: { list: async () => ({ data: [] }) },
+          provider: {
+            list: async () => ({
+              data: [{ id: "anthropic", name: "Anthropic" }, { id: "github-copilot", name: "Copilot" }, { id: "opencode", name: "OpenCode Zen" }],
+            }),
+          },
+          model: {
+            list: async () => ({
+              data: [
+                model("anthropic", "claude-sonnet-5-5", [rate(6, 30, 200_000), rate(3, 15)]),
+                model("anthropic", "claude-haiku-3", [rate(0.25, 1.25)], "deprecated"),
+                model("github-copilot", "claude-opus-5-5", [rate(0, 0)]),
+                model("opencode", "seaglass-alpha-free", [rate(0.5, 1)]),
+              ],
+            }),
+          },
+        },
+      };
+      const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+      try {
+        const probe = probeOpenCodeProviderInventory({ projectRoot: path.join(tempDir, "project"), projectConfig: {}, logger: logger as never, force: true });
+        await vi.runAllTimersAsync();
+        const result = await probe;
+        const prices = Object.fromEntries(result.descriptors.map((d) => [d.providerModelId, [d.inputPricePer1M, d.outputPricePer1M]]));
+        expect(prices).toEqual({
+          "anthropic/claude-sonnet-5-5": [3, 15],
+          "anthropic/claude-haiku-3": [undefined, undefined],
+          "github-copilot/claude-opus-5-5": [undefined, undefined],
+          "opencode/seaglass-alpha-free": [undefined, undefined],
+        });
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 });

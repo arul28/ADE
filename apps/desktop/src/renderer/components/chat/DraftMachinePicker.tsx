@@ -5,6 +5,7 @@ import { useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "reac
 import { DevinLogo } from "../shared/ProviderLogos";
 import { CloudMark } from "../remoteTargets/cloudBrand";
 import { cn } from "../ui/cn";
+import { MenuSettingsFooter } from "../ui/MenuSettingsFooter";
 import { MENU_ITEM_CLASS, MENU_SCROLL_CLASS, POPOVER_SURFACE_CLASS } from "../ui/paneMenuTokens";
 import { usePortalContainer } from "../ui/portalContainer";
 import { SmartTooltip } from "../ui/SmartTooltip";
@@ -112,6 +113,7 @@ export function DraftMachinePicker({
   autoPickUnavailableReason = null,
   menuLabel = null,
   onPointerClose,
+  showSettingsFooter = true,
 }: {
   machines: readonly DraftMachineOption[];
   selectedMachineId: string | null;
@@ -151,6 +153,8 @@ export function DraftMachinePicker({
    * the person works (the prompt box); without it focus stays where it is.
    */
   onPointerClose?: () => void;
+  /** A "Manage computers…" row at the foot of the menu. Off where Settings cannot open over the host. */
+  showSettingsFooter?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   // The last input in the open menu was the pointer: closing then keeps focus where it is.
@@ -416,6 +420,9 @@ export function DraftMachinePicker({
               );
             })}
           </DropdownMenu.RadioGroup>
+          {showSettingsFooter ? (
+            <MenuSettingsFooter variant="dropdown" entryId="account.computers" label="Manage computers…" />
+          ) : null}
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>

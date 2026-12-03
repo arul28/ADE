@@ -36,7 +36,7 @@ import {
   type RenderCache,
 } from "../../lib/stableIdentity";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowBendUpRight, ArrowLeft, CaretDown, CircleNotch, ClockCountdown, CloudArrowUp, Desktop, DeviceMobile, DownloadSimple, GitDiff, GitFork, Hourglass, Lightning, Plus, Terminal, Trash, TreeStructure, Warning, X } from "@phosphor-icons/react";
+import { ArrowBendUpRight, ArrowLeft, CircleNotch, ClockCountdown, CloudArrowUp, Desktop, DeviceMobile, DownloadSimple, GitDiff, GitFork, Hourglass, Lightning, Plus, Terminal, Trash, TreeStructure, Warning, X } from "@phosphor-icons/react";
 import { proofDrawerFocus, type ProofDrawerFocus } from "../../../shared/proofDrawerModel";
 import { providerSupportsPerTaskStop } from "../../../shared/chatStopModes";
 import {
@@ -503,7 +503,7 @@ import {
   CreateLaneDialogHost,
   type NewLaneDraftConfig,
 } from "../lanes/CreateLaneDialogHost";
-import { peekNewLaneDefaultsCached, useNewLaneDefaults } from "../../lib/newLaneDefaultsCache";
+import { peekNewLaneDefaultsCached, saveNewLaneDefaults, useNewLaneDefaults } from "../../lib/newLaneDefaultsCache";
 import { describeAutoCreateStart } from "../lanes/laneStartOptions";
 import { autoLaneMachine, originUrlForBinding } from "../lanes/laneMachines";
 import { draftCloneRowTargetId, useDraftMachineSetup } from "./useDraftMachineSetup";
@@ -537,7 +537,10 @@ import { ADE_CLOUD_NAME } from "../remoteTargets/cloudBrand";
 import { autoPickSummary } from "../lanes/machineLoadText";
 import { useMachinePlacement } from "../lanes/useMachinePlacement";
 import { chatLaunchLaneStart } from "../../../shared/chatLaunch";
-import { DEFAULT_LANE_START } from "../../../shared/laneStart";
+import { DEFAULT_LANE_START, isSavableDefaultLaneStart, plainLaneStartBranch, sameLaneStart, type LaneStart } from "../../../shared/laneStart";
+import { DraftLaneStartPopover, DraftLaneStartText } from "./DraftLaneStartPopover";
+import { DevinCloudMenu } from "./DevinCloudMenu";
+import { MenuSettingsFooter, openSettingsLink, settingsLinkTarget } from "../ui/MenuSettingsFooter";
 import {
   LaneCombobox,
   isAutoCreateLaneOptionId,
@@ -606,8 +609,6 @@ import { isAddressedToThisDesktop } from "../../lib/desktopClient";
 import { openCloudAgentsPanel } from "../../lib/cloudAgentsEvents";
 import {
   DEVIN_CLOUD_DEFAULT_VERSION,
-  DEVIN_CLOUD_PLATFORMS,
-  DEVIN_CLOUD_VERSIONS,
   devinCloudVersionLabel,
 } from "../../../shared/devinCloud";
 import {
@@ -1692,6 +1693,13 @@ function chatLaunchLaneConfigFromDraft(config: NewLaneDraftConfig): ChatLaunchLa
   return recipe.mode === "new" && !name.trim() ? { ...recipe, autoName: true } : recipe;
 }
 
+
+/** The lane menu's one-line definition of the row under the pointer or the arrow keys. */
+function describeDraftLaneRow(row: { isAutoCreate: boolean; isPrimary: boolean }): string {
+  if (row.isAutoCreate) return "A new branch and folder, so agents never collide.";
+  if (row.isPrimary) return "Your project folder, on the branch checked out now.";
+  return "Keep working in this lane's folder and branch.";
+}
 
 /**
  * What a host may put into the pane's composer (`composerHandleRef`).
@@ -6467,7 +6475,8 @@ export function AgentChatPane({
       icon: <Lightning size={18} weight="duotone" />,
     });
     if (!confirmed) return;
-    goTo("/settings?tab=chat#fast-mode");
+    // The manifest route, so the card can move without stranding this link.
+    goTo(settingsRouteFor("chat.fast-mode") as `/${string}`);
     showSpotlight({
       spots: [{ selector: settingsCardSelector("fast-mode"), label: "Turn on Fast mode here" }],
       waitMs: 5_000,
@@ -20662,6 +20671,51 @@ export function AgentChatPane({
   // A cloud lane lives on its cloud: Devin Cloud lists only Devin Cloud lanes,
   // Cursor Cloud only Cursor Cloud lanes, and a real machine only its own.
   const draftShelfCloudFilter: CloudLaneProvider | null = cursorCloudMode ? "cursor" : devinCloudMode ? "devin" : null;
+  // "New lane"'s start, shown in the lane capsule's right zone: this draft's
+  // own pick (held on the recipe, sent with the launch, never saved), else the
+  // project's default. A cloud lane (DAEX Cloud, Cursor Cloud, Devin Cloud) is
+  // made from what is pushed, so its start is always the remote copy.
+  const draftLaneStartPin = draftExecutionBinding ?? projectBinding ?? null;
+  const draftLaneStartOverride = draftNewLaneConfig?.mode === "new" ? draftNewLaneConfig.start ?? null : null;
+  const draftLaneStart = draftLaneStartOverride ?? newLaneDefaultsSnapshot?.defaults.start ?? DEFAULT_LANE_START;
+  const draftLaneStartOverridden = draftLaneStartOverride != null
+    && !(newLaneDefaultsSnapshot && sameLaneStart(draftLaneStartOverride, newLaneDefaultsSnapshot.defaults.start));
+  const draftLaneStartRemoteOnly = adeCloudMode || cursorCloudMode || devinCloudMode;
+  const draftLaneStartOverrideDetail = draftLaneStartOverride && newLaneDefaultsSnapshot
+    ? describeAutoCreateStart({
+      ...newLaneDefaultsSnapshot,
+      defaults: { ...newLaneDefaultsSnapshot.defaults, start: draftLaneStartOverride },
+    })
+    : null;
+  const handleDraftLaneStartChange = useCallback((start: LaneStart) => {
+    const current = draftNewLaneConfigRef.current;
+    // Rides the recipe, so every send path (here, another machine, a cloud) takes it.
+    handleNewLaneConfigured(current ? { ...current, mode: "new", start } : { name: "", mode: "new", start });
+  }, [draftNewLaneConfigRef, handleNewLaneConfigured]);
+  const handleDraftLaneStartMakeDefault = useCallback(() => {
+    const start = draftNewLaneConfigRef.current?.start ?? null;
+    if (!start || !isSavableDefaultLaneStart(start)) return;
+    if (!draftLaneStartPin) {
+      setError({ message: "Connect a computer that has this project to save the default.", kind: "status" });
+      return;
+    }
+    void saveNewLaneDefaults({ projectRoot, pin: draftLaneStartPin, defaults: { start } })
+      .then(() => {
+        // The pick is the default now: a recipe that held nothing else goes.
+        const current = draftNewLaneConfigRef.current;
+        if (current && !current.name.trim() && Object.keys(current).every((key) => key === "name" || key === "mode" || key === "start")) {
+          clearNewLaneConfig();
+        }
+      })
+      .catch((saveError: unknown) => setError({ message: errorMessage(saveError), kind: "status" }));
+  }, [clearNewLaneConfig, draftLaneStartPin, draftNewLaneConfigRef, projectRoot]);
+  // "More options…" and the list's "+" open the New lane dialog on this draft's pick.
+  const newLaneDialogPrefill = useMemo(() => {
+    const name = draftNewLaneConfig?.name.trim() ?? "";
+    if (!name && !draftLaneStartOverride) return null;
+    return { ...(name ? { name } : {}), ...(draftLaneStartOverride ? { start: draftLaneStartOverride } : {}) };
+  }, [draftLaneStartOverride, draftNewLaneConfig]);
+  const openNewLaneDialog = useCallback(() => setNewLaneDialogOpen(true), [setNewLaneDialogOpen]);
   const laneCloudById = useMemo(() => {
     const map = new Map<string, CloudLaneProvider | null>();
     for (const lane of lanes) map.set(lane.id, laneCloudProvider(lane));
@@ -20670,18 +20724,16 @@ export function AgentChatPane({
   const draftShelfLanes = useMemo(() => {
     const scoped = draftLaneSelectorLanes.filter((lane) =>
       isAutoCreateLaneOptionId(lane.id) || (laneCloudById.get(lane.id) ?? null) === draftShelfCloudFilter);
-    return draftNewLaneConfig
-      ? scoped.map((lane) => (
-        isAutoCreateLaneOptionId(lane.id)
-          ? { ...lane, name: draftNewLaneConfig.name, detail: "New" }
-          : lane
-      ))
-      : scoped.map((lane) => (
-        isAutoCreateLaneOptionId(lane.id) && draftShelfCloudFilter
-          ? { ...lane, name: "New cloud lane" }
-          : lane
-      ));
-  }, [draftLaneSelectorLanes, draftNewLaneConfig, draftShelfCloudFilter, laneCloudById]);
+    // A recipe with only a start picked (the capsule's start menu) keeps the
+    // row's name; its note says where this draft's lane starts instead.
+    const configuredName = draftNewLaneConfig?.name.trim() ?? "";
+    return scoped.map((lane) => {
+      if (!isAutoCreateLaneOptionId(lane.id)) return lane;
+      if (configuredName) return { ...lane, name: configuredName, detail: "New" };
+      const named = draftShelfCloudFilter ? { ...lane, name: "New cloud lane" } : lane;
+      return draftLaneStartOverrideDetail ? { ...named, detail: draftLaneStartOverrideDetail } : named;
+    });
+  }, [draftLaneSelectorLanes, draftLaneStartOverrideDetail, draftNewLaneConfig, draftShelfCloudFilter, laneCloudById]);
   const draftShelfLaneValue = draftLaunchTargetIsAutoCreate
     ? AUTO_CREATE_LANE_OPTION.id
     : (laneId ?? "");
@@ -20746,6 +20798,47 @@ export function AgentChatPane({
     if (!isAutoCreateLaneOptionId(nextLaneId)) clearNewLaneConfig();
     handleDraftLaneSelectionChange(nextLaneId);
   }, [clearNewLaneConfig, handleDraftLaneSelectionChange, workDraftProjectStateKey]);
+  // The control beside the shelf's lane trigger, only for "New lane": where
+  // it starts, one click to change it for this draft (Cursor Cloud and Devin
+  // Cloud make their lane here first, so they take a start too). A recipe that
+  // opens an existing branch names that branch as plain text. A lane that
+  // exists shows nothing more: its name is the whole control.
+  const draftLaneTargetIsNew = adeCloudMode ? !adeCloudSelectedLane : draftLaunchTargetIsAutoCreate;
+  let draftLaneStartZone: React.ReactNode = null;
+  if (draftLaneTargetIsNew && draftNewLaneConfig?.mode === "existing") {
+    draftLaneStartZone = <DraftLaneStartText label={plainLaneStartBranch(draftNewLaneConfig.branchRef)} />;
+  } else if (draftLaneTargetIsNew) {
+    draftLaneStartZone = (
+      <DraftLaneStartPopover
+        pin={draftLaneStartPin}
+        start={draftLaneStart}
+        snapshot={newLaneDefaultsSnapshot}
+        overridden={draftLaneStartOverridden}
+        onChange={handleDraftLaneStartChange}
+        onMakeDefault={handleDraftLaneStartMakeDefault}
+        remoteOnly={draftLaneStartRemoteOnly}
+        onMoreOptions={openNewLaneDialog}
+      />
+    );
+  }
+  const renderDraftLaneMenuFooter = useCallback((close: () => void) => (
+    <MenuSettingsFooter
+      entryId="lanes-git.new-lane-start"
+      label="New lane defaults…"
+      pin={draftLaneStartPin}
+      onBeforeNavigate={close}
+    />
+  ), [draftLaneStartPin]);
+  // The New lane dialog's settings links go where Settings shows that card,
+  // and close the dialog (Templates closes it itself).
+  const newLaneTemplatesLinkAvailable = settingsLinkTarget("lanes-git.lane-templates") != null;
+  const openNewLaneTemplatesSettings = useCallback(() => {
+    openSettingsLink("lanes-git.lane-templates", { pin: draftLaneStartPin });
+  }, [draftLaneStartPin]);
+  const openNewLaneLinearSettings = useCallback(() => {
+    setNewLaneDialogOpen(false);
+    if (!openSettingsLink("integrations.linear", { pin: draftLaneStartPin })) openLinearSettings();
+  }, [draftLaneStartPin, openLinearSettings, setNewLaneDialogOpen]);
   // Switching machines keeps the lane only when it lives there; otherwise the
   // draft falls back to a new lane on the chosen machine.
   const keepLaneOnMachine = useCallback((cloud: CloudLaneProvider | null) => {
@@ -25293,12 +25386,13 @@ export function AgentChatPane({
                                 lanes={adeCloudMode ? adeCloudShelfLanes : draftShelfLanes}
                                 value={adeCloudMode ? (adeCloudSelectedLane?.laneId ?? AUTO_CREATE_LANE_OPTION.id) : draftShelfLaneValue}
                                 onChange={handleShelfLaneChange}
-                                onCreateLane={() => setNewLaneDialogOpen(true)}
+                                onCreateLane={openNewLaneDialog}
+                                secondaryZone={draftLaneStartZone}
+                                describeRow={describeDraftLaneRow}
+                                footer={renderDraftLaneMenuFooter}
                                 onboardingAnchor="lane-picker"
-                                variant="pill"
-                                // Matches the 28px control height the composer
-                                // pills directly above the shelf already use.
-                                size="compact"
+                                // Borderless, like `This computer ▾` beside it.
+                                variant="ghost"
                                 // A machine whose lanes have not been read yet
                                 // has no lane to show — say so rather than
                                 // leaving the previous machine's lane on screen.
@@ -25334,53 +25428,17 @@ export function AgentChatPane({
                                 />
                               ) : null}
                               {devinCloudMode && !parallelChatMode ? (
-                                <div className="flex shrink-0 items-center gap-1.5">
-                                  <label
-                                    className="relative flex h-7 items-center gap-1 rounded-full border border-sky-400/20 bg-sky-400/[0.06] pl-2.5 pr-6 font-sans text-[11px] text-sky-100/90 transition-colors hover:border-sky-300/35"
-                                    title="The model Devin Cloud runs this session on"
-                                  >
-                                    <span className="text-sky-200/55">Model</span>
-                                    <span className="font-medium">
-                                      {DEVIN_CLOUD_VERSIONS.find((option) => option.value === devinCloudVersionSel)?.label ?? devinCloudVersionSel}
-                                    </span>
-                                    <CaretDown size={9} weight="bold" className="pointer-events-none absolute right-2 text-sky-200/55" />
-                                    <select
-                                      aria-label="Devin Cloud model"
-                                      value={devinCloudVersionSel}
-                                      onChange={(event) => setDevinCloudVersionSel(event.target.value)}
-                                      className="absolute inset-0 cursor-pointer opacity-0"
-                                    >
-                                      {DEVIN_CLOUD_VERSIONS.map((option) => (
-                                        <option key={option.value} value={option.value}>
-                                          {option.badge ? `${option.label} · ${option.badge}` : option.label} — {option.description}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </label>
-                                  <label
-                                    className="relative flex h-7 items-center gap-1 rounded-full border border-fg/[0.08] bg-fg/[0.03] pl-2.5 pr-6 font-sans text-[11px] text-fg/75 transition-colors hover:border-fg/20"
-                                    title="The operating system of Devin's VM"
-                                  >
-                                    <span className="text-fg/45">VM</span>
-                                    <span className="font-medium">
-                                      {DEVIN_CLOUD_PLATFORMS.find((option) => option.value === devinCloudPlatformSel)?.label ?? "Ubuntu"}
-                                    </span>
-                                    <CaretDown size={9} weight="bold" className="pointer-events-none absolute right-2 text-fg/45" />
-                                    <select
-                                      aria-label="Devin Cloud VM"
-                                      value={devinCloudPlatformSel}
-                                      onChange={(event) => setDevinCloudPlatformSel(event.target.value)}
-                                      className="absolute inset-0 cursor-pointer opacity-0"
-                                    >
-                                      {DEVIN_CLOUD_PLATFORMS.map((option) => (
-                                        <option key={option.value} value={option.value}>{option.label}</option>
-                                      ))}
-                                    </select>
-                                  </label>
-                                </div>
+                                <DevinCloudMenu
+                                  version={devinCloudVersionSel}
+                                  onVersionChange={setDevinCloudVersionSel}
+                                  platform={devinCloudPlatformSel}
+                                  onPlatformChange={setDevinCloudPlatformSel}
+                                />
                               ) : null}
-                              {/* Shell and Import act on a lane on this machine: not on ADE Cloud. */}
-                              {!adeCloudMode && (onOpenShellSession || onImportedSession) ? (
+                              {/* Shell and Import act on a lane folder on a computer: not on
+                                  DAEX Cloud, Cursor Cloud or Devin Cloud, whose lanes run on a
+                                  cloud VM. */}
+                              {!adeCloudMode && !cursorCloudMode && !devinCloudMode && (onOpenShellSession || onImportedSession) ? (
                                 <div className="ml-auto flex shrink-0 items-center gap-1">
                                   {onOpenShellSession ? (
                                     <SmartTooltip
@@ -25526,12 +25584,15 @@ export function AgentChatPane({
         />
       ) : null}
       {/* The lane picker's "+": configure a new lane now; it is created when
-          the chat is sent, exactly like "Auto-create lane". */}
+          the chat is sent, exactly like "New lane". */}
       <CreateLaneDialogHost
         open={newLaneDialogOpen}
         onOpenChange={setNewLaneDialogOpen}
         behavior="configure-for-chat"
+        prefill={newLaneDialogPrefill}
         onConfigured={handleNewLaneConfigured}
+        onNavigateToTemplates={newLaneTemplatesLinkAvailable ? openNewLaneTemplatesSettings : undefined}
+        onOpenLinearSettings={openNewLaneLinearSettings}
         // A draft bound for ADE Cloud: no machine row, the size takes its place.
         adeCloudTierId={adeCloudMode ? adeCloud.tierId : null}
         onChooseAdeCloudTier={adeCloud.chooseTier}

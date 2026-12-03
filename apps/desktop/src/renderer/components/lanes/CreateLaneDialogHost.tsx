@@ -3,7 +3,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { selectActiveProjectRoot, selectActiveProjectStateKey, useAppStore, useAppStoreApi } from "../../state/appStore";
 import { useLaneMachineChoice } from "./useLaneMachineChoice";
 import { ADE_CLOUD_MACHINE_ID } from "./useAdeCloudLaneTarget";
-import type { CreateLaneAdeCloud } from "./CreateLaneDialog";
+import type { CreateLaneAdeCloud, CreateLaneBranchVars } from "./CreateLaneDialog";
 import { cloudLaneStartBlock } from "../../../shared/cloudLaneLaunch";
 import type { CloudTierId } from "../../../shared/cloudTiers";
 import { adeCloudLaunchProblem, adeCloudStartBranchReady, startAdeCloudLaunch } from "../chat/launch/adeCloudLaunch";
@@ -15,7 +15,16 @@ import { startSourceBranch } from "./laneStartOptions";
 import { loadLaneStartMenuData } from "./useLaneStartMenuData";
 import { getNewLaneDefaultsCached, saveNewLaneDefaults } from "../../lib/newLaneDefaultsCache";
 import { linearIssueLaneName, resolveLinearIssueBranchName } from "../../../shared/linearIssueBranch";
-import { branchNameProblem, renderLaneBranchName, renderLaneBranchPrefix } from "../../../shared/laneBranchName";
+import {
+  acceptBranchVarValue,
+  branchNameProblem,
+  extractCustomBranchVars,
+  isSimpleLaneBranchPattern,
+  renderBranchPattern,
+  renderLaneBranchName,
+  renderLaneBranchPrefix,
+  resolveDeterministicBranchVars,
+} from "../../../shared/laneBranchName";
 import { dismissToast, READABLE_TOAST_DURATION_MS, showToast } from "../app/toast/toastStore";
 import { openConnectionsPanel } from "../../lib/connectionsPanel";
 import {
@@ -39,6 +48,7 @@ import type {
   BranchPullRequest,
   ChatLaunchLaneConfig,
   CreateLaneArgs,
+  LaneBranchVarConfig,
   LaneEnvInitProgress,
   LaneLinearIssue,
   LaneSummary,
@@ -73,6 +83,8 @@ export type CreateLanePrefill = {
   name?: string;
   /** Pre-connect a Linear issue. */
   linearIssue?: LaneLinearIssue | null;
+  /** Start the form on this start instead of the project's default (the composer's per-draft pick). */
+  start?: LaneStart | null;
 };
 
 /* ---------------------------------------------------------------------------
@@ -346,6 +358,10 @@ function runDetachedLaneCreate(params: DetachedCreateParams): void {
 }
 
 const NO_MACHINES: LaneMachineOption[] = [];
+const NO_BRANCH_VARS: Record<string, LaneBranchVarConfig> = {};
+
+type BranchVarsAiState = { running: boolean; error: string | null; notes: string | null };
+const BRANCH_VARS_AI_IDLE: BranchVarsAiState = { running: false, error: null, notes: null };
 
 /**
  * The ref a new ADE Cloud computer can check out: a fresh clone has only the
@@ -452,6 +468,12 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
   const [createSelectedColor, setCreateSelectedColor] = useState<string | null>(null);
   const [createSelectedLinearIssue, setCreateSelectedLinearIssue] = useState<LaneLinearIssue | null>(null);
   const createLinearIssueAutoNameRef = useRef<string | null>(null);
+  // Values the person typed (or "Auto-fill" filled) for the pattern's
+  // custom variables. Anything not here follows the saved config and the issue.
+  const [typedBranchVars, setTypedBranchVars] = useState<Record<string, string>>({});
+  const [branchVarsAi, setBranchVarsAi] = useState<BranchVarsAiState>(BRANCH_VARS_AI_IDLE);
+  // A newer run, a close, or a reset makes an answer still on its way stale.
+  const branchVarsAiSeqRef = useRef(0);
 
   /* -------------------------------------------------------------------------
    * Machine selection.
@@ -543,6 +565,9 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
     resetLaneEmoji();
     setCreateSelectedLinearIssue(null);
     createLinearIssueAutoNameRef.current = null;
+    setTypedBranchVars({});
+    branchVarsAiSeqRef.current += 1;
+    setBranchVarsAi(BRANCH_VARS_AI_IDLE);
     setPickedMachineId("");
     setPinnedLanes(null);
   }, [resetLaneEmoji, setPickedMachineId]);
@@ -552,16 +577,55 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
     laneNameChangedEmoji();
   }, [laneNameChangedEmoji]);
 
+  // The pattern's custom variables (`{version}`): typed values win, then the
+  // saved config (fixed values, defaults) and the attached issue's fields, the
+  // same way the lane's machine resolves them.
+  const branchPattern = newLaneDefaults?.defaults.branchPattern ?? "";
+  const branchVarConfigs = newLaneDefaults?.defaults.branchVars ?? NO_BRANCH_VARS;
+  const customBranchVarNames = useMemo(() => extractCustomBranchVars(branchPattern), [branchPattern]);
+  const resolvedBranchVars = useMemo(
+    () => resolveDeterministicBranchVars({
+      pattern: branchPattern,
+      vars: branchVarConfigs,
+      issue: createSelectedLinearIssue,
+      explicitValues: typedBranchVars,
+    }),
+    [branchPattern, branchVarConfigs, createSelectedLinearIssue, typedBranchVars],
+  );
+  // Only what the person gave goes to the machine; it derives the rest itself,
+  // and an agent variable left alone stays the lane agent's to fill.
+  const typedBranchVarValues = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const name of customBranchVarNames) {
+      const value = acceptBranchVarValue(branchVarConfigs[name], typedBranchVars[name]);
+      if (value) out[name] = value;
+    }
+    return Object.keys(out).length ? out : null;
+  }, [branchVarConfigs, customBranchVarNames, typedBranchVars]);
+
   // What the branch is called while it follows: an issue keeps its own branch
-  // name; otherwise the project's pattern, rendered on the lane's machine.
+  // name unless the pattern has custom variables (then the pattern is the
+  // project's rule); otherwise the project's pattern, rendered on the lane's machine.
   const followedBranchName = useMemo(() => {
-    if (createSelectedLinearIssue) return resolveLinearIssueBranchName(createSelectedLinearIssue);
+    if (createSelectedLinearIssue && customBranchVarNames.length === 0) {
+      return resolveLinearIssueBranchName(createSelectedLinearIssue);
+    }
     const name = createLaneName.trim();
     if (!name) return "";
+    if (branchPattern && !isSimpleLaneBranchPattern(branchPattern)) {
+      return renderBranchPattern({
+        pattern: branchPattern,
+        slug: name,
+        user: newLaneDefaults?.branchUser ?? null,
+        values: resolvedBranchVars.values,
+        vars: branchVarConfigs,
+        fallback: newLaneDefaults?.defaults.branchFallback ?? null,
+      }).branch;
+    }
     const prefix = newLaneDefaults?.branchPrefix
-      ?? renderLaneBranchPrefix(newLaneDefaults?.defaults.branchPattern ?? "", newLaneDefaults?.branchUser ?? null);
+      ?? renderLaneBranchPrefix(branchPattern, newLaneDefaults?.branchUser ?? null);
     return renderLaneBranchName(prefix, name);
-  }, [createLaneName, createSelectedLinearIssue, newLaneDefaults]);
+  }, [branchPattern, branchVarConfigs, createLaneName, createSelectedLinearIssue, customBranchVarNames.length, newLaneDefaults, resolvedBranchVars.values]);
   const createBranchName = editedBranchName ?? followedBranchName;
   const handleSetCreateBranchName = useCallback((value: string) => {
     // Cleared: follow the name again.
@@ -680,6 +744,9 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
     resetLaneEmoji();
     setCreateSelectedLinearIssue(null);
     createLinearIssueAutoNameRef.current = null;
+    setTypedBranchVars({});
+    branchVarsAiSeqRef.current += 1;
+    setBranchVarsAi(BRANCH_VARS_AI_IDLE);
     setCreateError(null);
     setPickedMachineId("");
     // Form data starts on the tab's machine; picking another machine reloads it
@@ -689,7 +756,9 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
     // Apply caller prefill after resetting to defaults.
     if (prefillInput?.name) setCreateLaneName(prefillInput.name.trim());
     if (prefillInput?.linearIssue) handleSetCreateLinearIssue(prefillInput.linearIssue);
-  }, [boundLanes, handleSetCreateLinearIssue, loadMachineData, resetLaneEmoji, setPickedMachineId]);
+    // Counts as the person's pick, so the defaults read cannot replace it.
+    if (prefillInput?.start) handleSetCreateStart(prefillInput.start);
+  }, [boundLanes, handleSetCreateLinearIssue, handleSetCreateStart, loadMachineData, resetLaneEmoji, setPickedMachineId]);
 
   // Prepare on open; reset on close. `open` is the single source of truth, so
   // any external trigger (deeplink, button, dialog bus, Work-tab pane) that sets
@@ -884,6 +953,7 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
           ? (adeCloudFixed ? cloudBranchRef(createImportBranch, formBranches) : createImportBranch)
           : "",
         ...(typedBranch ? { branchName: typedBranch } : {}),
+        ...(createMode === "new" && !typedBranch && typedBranchVarValues ? { branchVars: typedBranchVarValues } : {}),
         templateId: selectedTemplateId || null,
         color: createSelectedColor,
         linearIssue: createSelectedLinearIssue,
@@ -928,7 +998,7 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
           : {
             mode: "new" as const,
             start: createStart,
-            ...(typedBranch ? { branchName: typedBranch } : {}),
+            ...(typedBranch ? { branchName: typedBranch } : typedBranchVarValues ? { branchVars: typedBranchVarValues } : {}),
             templateId: selectedTemplateId || null,
             color: createSelectedColor,
             linearIssue: createSelectedLinearIssue,
@@ -996,6 +1066,8 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
     const issueBranchName = createSelectedLinearIssue
       ? resolveLinearIssueBranchName(createSelectedLinearIssue)
       : null;
+    // A pattern with custom variables names the branch, issue or not.
+    const patternNamesBranch = customBranchVarNames.length > 0;
     // The form is checked: the rest runs in the background. Everything it
     // needs is captured here, before the reset clears the form.
     const params: DetachedCreateParams = {
@@ -1009,10 +1081,11 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
             ...(createSelectedLinearIssue && issueBranchName
               ? {
                 linearIssue: { ...createSelectedLinearIssue, branchName: issueBranchName },
-                branchName: issueBranchName,
+                ...(patternNamesBranch ? {} : { branchName: issueBranchName }),
               }
               : {}),
             ...(typedBranch ? { branchName: typedBranch } : {}),
+            ...(!typedBranch && patternNamesBranch && typedBranchVarValues ? { branchVars: typedBranchVarValues } : {}),
           },
         },
       color: createSelectedColor,
@@ -1053,6 +1126,8 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
     tabStore,
     refreshLanes,
     validateLaneFormExtras,
+    customBranchVarNames.length,
+    typedBranchVarValues,
     selectedMachineId,
     machineTargets,
     adeCloudPicked,
@@ -1073,6 +1148,89 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
       submittingRef.current = false;
     }
   }, [submitCreate]);
+
+  const handleSetBranchVar = useCallback((name: string, value: string) => {
+    setTypedBranchVars((current) => ({ ...current, [name]: value }));
+  }, []);
+
+  /**
+   * "Auto-fill": the lane's machine fills the variables from the lane
+   * name, the issue and each variable's instruction. The answer lands in the
+   * fields, so the person sees and can change it before creating; a value
+   * they typed is never replaced.
+   */
+  const handleAutoFillBranchVars = useCallback(async (hint?: string) => {
+    const resolve = window.ade.agentChat?.resolveBranchVars;
+    const pin = targetPinRef.current ?? readerPinRef.current;
+    if (typeof resolve !== "function" || !pin) {
+      setBranchVarsAi({ running: false, error: "Connect a computer that has this project to auto-fill these.", notes: null });
+      return;
+    }
+    const seq = ++branchVarsAiSeqRef.current;
+    setBranchVarsAi({ running: true, error: null, notes: null });
+    try {
+      const result = await resolve({
+        promptHint: hint?.trim() || createLaneName.trim() || createSelectedLinearIssue?.title || "",
+        issue: createSelectedLinearIssue,
+        pattern: branchPattern || null,
+        vars: branchVarConfigs,
+        knownValues: typedBranchVarValues,
+      }, pin);
+      if (branchVarsAiSeqRef.current !== seq) return;
+      if (result.source === "unavailable") {
+        setBranchVarsAi({ running: false, error: result.error || `${BRAND.NAME} couldn't reach an AI model to fill these.`, notes: null });
+        return;
+      }
+      setTypedBranchVars((current) => {
+        const next = { ...current };
+        for (const [name, value] of Object.entries(result.values ?? {})) {
+          // A typed value stays; a value the config already gives stays live (it follows the issue).
+          if (current[name]?.trim() || value === resolvedBranchVars.values[name]) continue;
+          next[name] = value;
+        }
+        return next;
+      });
+      setBranchVarsAi({ running: false, error: null, notes: result.notes?.trim() || "Auto-filled. Edit any value before you create." });
+    } catch (error) {
+      if (branchVarsAiSeqRef.current !== seq) return;
+      setBranchVarsAi({ running: false, error: errorMessage(error, `${BRAND.NAME} couldn't auto-fill these.`), notes: null });
+    }
+  }, [branchPattern, branchVarConfigs, createLaneName, createSelectedLinearIssue, resolvedBranchVars.values, targetPinRef, typedBranchVarValues]);
+
+  const branchVarsForDialog = useMemo<CreateLaneBranchVars | null>(() => {
+    if (customBranchVarNames.length === 0) return null;
+    return {
+      fields: customBranchVarNames.map((name) => {
+        const typed = typedBranchVars[name];
+        return {
+          name,
+          config: branchVarConfigs[name],
+          value: typed !== undefined ? typed : resolvedBranchVars.values[name] ?? "",
+          auto: typed === undefined,
+        };
+      }),
+      missingVars: resolvedBranchVars.missingVars,
+      requiredMissing: resolvedBranchVars.requiredMissing,
+      onChange: handleSetBranchVar,
+      ai: typeof window.ade.agentChat?.resolveBranchVars === "function"
+        ? {
+          ...branchVarsAi,
+          needsHint: !createLaneName.trim() && !createSelectedLinearIssue,
+          onRun: (hint?: string) => void handleAutoFillBranchVars(hint),
+        }
+        : null,
+    };
+  }, [
+    branchVarConfigs,
+    branchVarsAi,
+    createLaneName,
+    createSelectedLinearIssue,
+    customBranchVarNames,
+    handleAutoFillBranchVars,
+    handleSetBranchVar,
+    resolvedBranchVars,
+    typedBranchVars,
+  ]);
 
   return (
     <CreateLaneDialog
@@ -1120,6 +1278,7 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
       onNavigateToTemplates={onNavigateToTemplates}
       selectedMachineId={selectedMachineId}
       adeCloud={adeCloudDialog}
+      branchVars={branchVarsForDialog}
     />
   );
 });
