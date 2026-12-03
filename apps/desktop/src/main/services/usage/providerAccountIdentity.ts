@@ -33,6 +33,8 @@ export type ProviderAccountIdentity = {
   email?: string;
   /** Subscription label, e.g. "ChatGPT Pro" / "Claude Max". Absent when unknown. */
   plan?: string;
+  /** Codex only: the ChatGPT workspace. One email can have several. */
+  id?: string;
 };
 
 /**
@@ -215,7 +217,8 @@ export async function readCodexAccount(
   // claim set is still needed here for the OpenAI plan claim.
   const email = decodeJwtEmail(idToken);
   const plan = formatCodexPlan(auth?.chatgpt_plan_type);
-  return { ...(email ? { email } : {}), ...(plan ? { plan } : {}) };
+  const id = typeof tokens.account_id === "string" ? tokens.account_id.trim() : "";
+  return { ...(email ? { email } : {}), ...(plan ? { plan } : {}), ...(id ? { id } : {}) };
 }
 
 /**

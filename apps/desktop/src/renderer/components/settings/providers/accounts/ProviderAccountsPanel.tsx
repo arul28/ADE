@@ -53,7 +53,7 @@ import { claudePassKeyOfAccountId, isClaudePassAccountId } from "../../../../../
 import { BRAND } from "../../../../../shared/brand";
 import { AccountPlaces, AccountRows, AddAccountButton, AskComputersButton, type AccountsWhere } from "../computers/AccountPlaces";
 import { ElsewhereAccountCard } from "./ElsewhereAccountCard";
-import { instanceAccountId } from "../computers/computerSignInsModel";
+import { accountOfInstance } from "../computers/computerSignInsModel";
 
 export const SMART_BALANCE_HINT =
   "On: each new chat goes to the account furthest behind the pace needed to use its weekly room before it resets, after counting the chats already running there, so no account's room expires unused and no account is stacked with more work than it can finish. A chat that hits a usage limit moves to another account that still has room. Off: new chats use the account marked New chats. Click an account to use it.";
@@ -355,7 +355,7 @@ export function ProviderAccountsPanel({
   /** The account of each card, as the computers list names it. A pass is DAEX Cloud's, not a computer's login. */
   const whereOf = new Map(where
     ? instances.flatMap((instance) => {
-        const account = isClaudePassAccountId(instance.id) ? null : where.accounts.find((entry) => entry.id === instanceAccountId(instance, where.computerId));
+        const account = isClaudePassAccountId(instance.id) ? null : accountOfInstance(where.accounts, instance, where.computerId);
         return account ? [[instance.id, account] as const] : [];
       })
     : []);

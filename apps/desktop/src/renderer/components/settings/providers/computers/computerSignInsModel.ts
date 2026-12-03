@@ -131,8 +131,12 @@ function inSentence(name: string): string {
   return name === "This computer" ? "this computer" : name;
 }
 
-function emailId(email: string): string {
-  return `email:${email.trim().toLowerCase()}`;
+/**
+ * The same account: equal ids, or one of them is the email alone. A Codex
+ * account is its email and its workspace, which an older DAEX doesn't give.
+ */
+function sameAccountId(a: string, b: string): boolean {
+  return a === b || a.startsWith(`${b}\u0000`) || b.startsWith(`${a}\u0000`);
 }
 
 function signInName(signIn: Pick<ProviderLoginSignIn, "provider" | "slot" | "account">): string | null {
@@ -143,10 +147,9 @@ function signInName(signIn: Pick<ProviderLoginSignIn, "provider" | "slot" | "acc
   return id && signIn.provider !== "codex" ? id : null;
 }
 
-/** One account per place: its email, else the provider's own id, else this copy alone. */
+/** One account per place, else this copy alone. */
 function signInId(signIn: ProviderLoginSignIn): string {
-  const email = signIn.account?.email?.trim();
-  const identity = email ? emailId(email) : accountIdentityOf(signIn.provider, signIn.account) ?? `key:${signIn.key}`;
+  const identity = accountIdentityOf(signIn.provider, signIn.account) ?? `key:${signIn.key}`;
   return isProviderInstanceProvider(signIn.provider) ? identity : `${cloudChoiceKey(signIn.provider, signIn.slot)}|${identity}`;
 }
 
@@ -170,10 +173,16 @@ function heldSignIn(signIn: ProviderLoginSignIn, how: string, note: string | nul
   };
 }
 
-/** The account an entry of the Accounts panel is, as these rows name it. */
-export function instanceAccountId(instance: ProviderInstance, computerId: string): string {
-  const email = instance.account?.email?.trim();
-  return email ? emailId(email) : `instance:${computerId}:${instance.id}`;
+function instanceAccountId(instance: ProviderInstance, computerId: string): string {
+  const { email = null, id = null } = instance.account ?? {};
+  return accountIdentityOf(instance.provider, { email, id }) ?? `instance:${computerId}:${instance.id}`;
+}
+
+/** The account an entry of the Accounts panel is; undefined when it is none of these. */
+export function accountOfInstance(accounts: readonly ProviderAccount[], instance: ProviderInstance, computerId: string): ProviderAccount | undefined {
+  const id = instanceAccountId(instance, computerId);
+  return accounts.find((account) => account.id === id)
+    ?? accounts.find((account) => sameAccountId(account.id, id) && account.places.some((place) => place.computer.id === computerId));
 }
 
 // ── One computer ─────────────────────────────────────────────────────────
@@ -231,17 +240,20 @@ function instanceRow(
   const held = new Map<string, HeldAccount>();
   for (const instance of instances) {
     if (instance.provider !== provider || !(instance.signedIn || instance.loginBroken === true)) continue;
-    const id = instanceAccountId(instance, computer.id);
+    const read = instanceAccountId(instance, computer.id);
+    const own = base != null && sameAccountId(base.id, read) ? base : null;
+    // The longer of the two names the workspace too.
+    const id = own && own.id.length > read.length ? own.id : read;
     if (held.has(id)) continue;
     held.set(id, {
       id,
       kind: "account",
       name: instance.account?.email?.trim() || null,
       group: null,
-      keys: base?.id === id ? base.keys : [],
+      keys: own?.keys ?? [],
       // Only the computer's own login is ever copied; every other account was signed in there.
-      how: base?.id === id ? base.how : SIGNED_IN_HERE,
-      note: instance.loginBroken === true && !instance.signedIn ? "Needs a new sign-in." : base?.id === id ? base.note : null,
+      how: own?.how ?? SIGNED_IN_HERE,
+      note: instance.loginBroken === true && !instance.signedIn ? "Needs a new sign-in." : own?.note ?? null,
     });
   }
   return { computer, held: [...held.values()], gap: held.size ? null : gap("Not signed in"), lastKnown: false };
@@ -356,11 +368,18 @@ export function providerAccounts({
 }): ProviderAccounts {
   const rows = computers.map((computer) =>
     computerRow(provider, computer, reads.get(computer.id) ?? { state: "loading" }, account, names, now));
+  const ids = new Set([...rows.flatMap((row) => row.held.map((held) => held.id)), ...signInsOf(account, provider).map(signInId)]);
+  // An email with no workspace is the one account of that email; with several, it is its own row.
+  const accountId = (id: string): string => {
+    const longer = [...ids].filter((other) => other !== id && other.startsWith(`${id}\u0000`));
+    return longer.length === 1 ? longer[0]! : id;
+  };
   const accounts = new Map<string, ProviderAccount>();
   const add = (held: HeldAccount, place: AccountPlace) => {
-    const known = accounts.get(held.id);
+    const id = accountId(held.id);
+    const known = accounts.get(id);
     if (!known) {
-      accounts.set(held.id, { id: held.id, kind: held.kind, title: accountTitle(held, place.computer), group: held.group, keys: [...held.keys], places: [place] });
+      accounts.set(id, { id, kind: held.kind, title: accountTitle(held, place.computer), group: held.group, keys: [...held.keys], places: [place] });
       return;
     }
     known.keys.push(...held.keys.filter((key) => !known.keys.includes(key)));
