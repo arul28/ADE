@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -5,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { inspectMarketplaceItem } from "./marketplaceCatalog";
 import { normalizeMarketplaceSource } from "./marketplaceGit";
 import {
-  applyMarketplaceInstall, changeMarketplaceInstall, issueMarketplaceReview, readInstalledMarketplaceItem, reviewMarketplaceInstall,
+  applyMarketplaceInstall, changeMarketplaceInstall, issueMarketplaceReview, marketplaceInstallScope, readInstalledMarketplaceItem, reviewMarketplaceInstall,
 } from "./marketplaceInstall";
 
 const scratch: string[] = [];
@@ -30,6 +31,17 @@ async function revisions() {
 }
 
 describe("marketplace install approval and activation", () => {
+  it("scopes a checkout whose Git directory is separate independently of its parent repo", async () => {
+    const { root } = await revisions();
+    execFileSync("git", ["init", "--quiet", root]);
+    const checkout = path.join(root, "child");
+    execFileSync("git", ["init", "--quiet", "--separate-git-dir", path.join(root, "child.git"), checkout]);
+    const nested = path.join(checkout, "nested");
+    await fs.mkdir(nested);
+    expect(marketplaceInstallScope("project", checkout)).not.toBe(marketplaceInstallScope("project", root));
+    expect(marketplaceInstallScope("project", nested)).toBe(marketplaceInstallScope("project", checkout));
+  });
+
   it("consumes a review once and rejects it for a different destination or revision", async () => {
     const { root, revision } = await revisions();
     const version = await revision("First version");

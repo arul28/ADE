@@ -47048,7 +47048,10 @@ async function runParsedCli(
         const rest = [...plan.rest, parsed.options.text ? "--text" : "--json"];
         if (rest[0] === "marketplace") {
           const { runMarketplaceCommand } = await import("./commands/marketplace");
-          return await runMarketplaceCommand(rest.slice(1), parsed.options.projectRoot ?? process.cwd());
+          const root = parsed.options.projectRoot != null || process.env.ADE_PROJECT_ROOT?.trim()
+            ? resolveRoots(parsed.options).projectRoot
+            : process.cwd();
+          return await runMarketplaceCommand(rest.slice(1), root);
         }
         const result = runSkillCommand(rest);
         return { output: result.output, exitCode: result.exitCode };

@@ -7,7 +7,8 @@ import { accountRepoScopeKey } from "../../../../desktop/src/shared/accountSetti
 import { canonicalGitOriginUrl } from "../../../../desktop/src/main/services/github/githubSshAlias";
 import { readGitConfigOriginUrl } from "../../../../desktop/src/main/services/projects/recentProjectSummary";
 import { adeHomeDir } from "../../../../desktop/src/main/services/skills/cursorAgentSkillShim";
-import { gitCommonDirOf } from "../projects/projectRoots";
+import { pathKey } from "../../../../desktop/src/main/services/shared/pathCompare";
+import { gitCommonDirOf, readGitDirPointer } from "../projects/projectRoots";
 import type { MarketplaceItemPreview } from "./marketplaceCatalog";
 import type { MarketplaceSource } from "./marketplaceGit";
 
@@ -44,10 +45,11 @@ export function marketplaceInstallRoot(env?: NodeJS.ProcessEnv): string {
 function projectScope(start: string): string | null {
   let folder = path.resolve(start);
   for (;;) {
-    const gitDir = gitCommonDirOf(folder);
+    const pointer = gitCommonDirOf(folder) ?? readGitDirPointer(folder);
+    const gitDir = pointer && fs.statSync(path.join(pointer, "HEAD"), { throwIfNoEntry: false })?.isFile() ? pointer : null;
     if (gitDir) {
       const origin = accountRepoScopeKey(canonicalGitOriginUrl(readGitConfigOriginUrl(folder)));
-      return origin ?? `local:${hash(fs.realpathSync(gitDir))}`;
+      return origin ?? `local:${hash(pathKey(fs.realpathSync.native(gitDir)))}`;
     }
     const parent = path.dirname(folder);
     if (parent === folder) return null;
