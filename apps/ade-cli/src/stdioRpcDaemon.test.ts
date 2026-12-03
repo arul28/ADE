@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { resolveMachineAdeLayout } from "./services/projects/machineLayout";
 import { createFileLogger } from "../../desktop/src/main/services/logging/logger";
 import { BRAIN_CONNECTION_LOST_CODE } from "../../desktop/src/shared/brainConnectionLoss";
+import { ctoBotIdFor, ctoBotScopeFor } from "../../desktop/src/shared/botRegistry";
 
 type JsonRpcResponse = {
   id?: number;
@@ -651,7 +652,71 @@ describe("ade rpc --stdio daemon bridge", () => {
     }
   }, DAEMON_TEST_TIMEOUT_MS);
 
-  /**
+/**
+   * The brain looks for scouts homed on this machine while it starts. A throw
+   * there once kept every machine with a newly homed project scout offline
+   * (1.2.138-beta.40), so this is a real start with that account data cached.
+   */
+  it("starts with its scouts when a project's scout was just homed on this machine", async () => {
+    const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+    const adeHome = fs.mkdtempSync(path.join(os.tmpdir(), "ade-scout-start-"));
+    const origin = "https://github.com/example-org/repro.git";
+    const botId = ctoBotIdFor(ctoBotScopeFor({ origin })!);
+    const deviceId = "11111111-1111-4111-8111-111111111111";
+    const at = new Date().toISOString();
+    const rows = {
+      bot: { v: 1, id: botId, kind: "cto", name: "Repro CTO", look: { animal: "fox", color: "violet", skin: "natural" }, createdAt: at, createdBy: { kind: "person" } },
+      project: { origin, name: "repro" },
+      home: { kind: "machine", deviceId, name: "This computer", hostname: null, chosenAt: at },
+    };
+    const settings = Object.fromEntries(Object.entries(rows).map(([part, value]) => [
+      `all\u0000bots.${part}.${botId}`,
+      { value, updatedAt: at, changedAt: at, writerDeviceId: deviceId },
+    ]));
+    const layout = resolveMachineAdeLayout({ ...environmentWithoutAde(), ADE_HOME: adeHome });
+    fs.mkdirSync(layout.secretsDir, { recursive: true });
+    fs.writeFileSync(path.join(layout.secretsDir, "sync-device-id"), deviceId);
+    fs.writeFileSync(path.join(adeHome, "projects.json"), JSON.stringify({
+      version: 1,
+      projects: [{ projectId: "project_repro", rootPath: adeHome, displayName: "repro", gitOriginUrl: origin, addedAt: 1, lastOpenedAt: 1 }],
+    }));
+    // A dev brain's account stores are in a folder named by its own pid, so it seeds them as it starts.
+    const cache = JSON.stringify({ version: 1, seqCounter: 1, accountUserId: null, cursor: null, pending: [], settings });
+    const seed = path.join(adeHome, "seed.cjs");
+    fs.writeFileSync(seed, `
+      if (process.argv.includes("serve")) {
+        const dir = require("node:path").join(${JSON.stringify(adeHome)}, "dev-account-stores", String(process.pid));
+        require("node:fs").mkdirSync(dir, { recursive: true });
+        require("node:fs").writeFileSync(require("node:path").join(dir, "account-settings.json"), ${JSON.stringify(cache)});
+      }`);
+    const child = startServeProcess({
+      cliPath: path.join(packageRoot, "src", "cli.ts"),
+      cwd: packageRoot,
+      socketPath: layout.socketPath,
+      env: {
+        ...environmentWithoutAde(),
+        ADE_HOME: adeHome,
+        ADE_DEFAULT_ROLE: "cto",
+        ADE_DEV_ACCOUNT_STORES: "1",
+        NODE_OPTIONS: withTsxNodeOptions(`--require ${JSON.stringify(seed)}`),
+      },
+    });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => { stderr += chunk.toString("utf8"); });
+    try {
+      const exited = new Promise<never>((_resolve, reject) => {
+        child.once("exit", (code) => reject(new Error(`The brain exited with ${code}. stderr=${stderr}`)));
+      });
+      exited.catch(() => {});
+      await Promise.race([waitForSocket(layout.socketPath), exited]);
+      // Up, and not by leaving its scouts out, or this one scout (the fallbacks when they can't start).
+      expect(stderr).not.toMatch(/bots\.(start|left_computer_resolve)_failed/);
+    } finally {
+      child.kill();
+    }
+  }, DAEMON_TEST_TIMEOUT_MS);
+
+    /**
    * A remote desktop reaches a machine's brain only through this proxy
    * (`ade --socket … rpc --stdio` over SSH). The brain's typed answers cross
    * it whole, and a brain that drops the socket under pending calls reads as
