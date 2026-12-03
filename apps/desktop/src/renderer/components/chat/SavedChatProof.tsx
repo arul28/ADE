@@ -22,19 +22,25 @@ export type SavedChatProofState =
   | { status: "none" }
   | { status: "ready"; proof: CloudSavedChatProofResult };
 
-/** What answered, by saved copy and artifact. A "none" is asked again after `NONE_KEPT_MS`: a later rest may save it. */
-const answers = new Map<string, { at: number; proof: CloudSavedChatProofResult | null }>();
+/**
+ * What answered, by saved copy and artifact. A "none" is asked again after
+ * `NONE_KEPT_MS` (a later save may add it), and at once once the computer
+ * rests or wakes (`tag`): the computer saves a cited picture a few seconds
+ * after the turn, so a "none" read while it was awake is no answer for its rest.
+ */
+const answers = new Map<string, { at: number; proof: CloudSavedChatProofResult | null; tag: ReachTag }>();
+type ReachTag = "up" | "rest";
 const pending = new Map<string, Promise<CloudSavedChatProofResult | null>>();
 const NONE_KEPT_MS = 5 * 60_000;
 /** The pictures kept in memory, as data URL characters (about 40 MiB). The oldest go first. */
 const KEPT_CHARS = 40 * 1024 * 1024;
 let keptChars = 0;
 
-function remember(key: string, proof: CloudSavedChatProofResult | null): void {
+function remember(key: string, proof: CloudSavedChatProofResult | null, tag: ReachTag): void {
   const old = answers.get(key);
   if (old?.proof) keptChars -= old.proof.dataUrl.length;
   answers.delete(key);
-  answers.set(key, { at: Date.now(), proof });
+  answers.set(key, { at: Date.now(), proof, tag });
   if (proof) keptChars += proof.dataUrl.length;
   for (const [oldest, entry] of answers) {
     if (keptChars <= KEPT_CHARS || oldest === key) break;
@@ -43,10 +49,10 @@ function remember(key: string, proof: CloudSavedChatProofResult | null): void {
   }
 }
 
-function cached(key: string): { proof: CloudSavedChatProofResult | null } | null {
+function cached(key: string, tag: ReachTag): { proof: CloudSavedChatProofResult | null } | null {
   const entry = answers.get(key);
   if (!entry) return null;
-  if (!entry.proof && Date.now() - entry.at > NONE_KEPT_MS) return null;
+  if (!entry.proof && (entry.tag !== tag || Date.now() - entry.at > NONE_KEPT_MS)) return null;
   return entry;
 }
 
@@ -72,13 +78,14 @@ export function useSavedChatProof(artifactId: string, wanted: boolean): SavedCha
   const machineKey = location?.readMachineKey ?? (asked ? machine.cloudMachineKey ?? null : null);
   const chatId = location?.chatId ?? (asked ? sessionId : null);
   const key = machineKey && chatId && readProof ? `${machineKey}\0${chatId}\0${artifactId}` : null;
-  const [answer, setAnswer] = useState<{ key: string; proof: CloudSavedChatProofResult | null } | null>(null);
+  const tag: ReachTag = reach == null ? "up" : "rest";
+  const [answer, setAnswer] = useState<{ key: string; tag: ReachTag; proof: CloudSavedChatProofResult | null } | null>(null);
 
   useEffect(() => {
     if (!key || !machineKey || !chatId || !readProof) return;
-    const known = cached(key);
+    const known = cached(key, tag);
     if (known) {
-      setAnswer({ key, proof: known.proof });
+      setAnswer({ key, tag, proof: known.proof });
       return;
     }
     let cancelled = false;
@@ -88,7 +95,7 @@ export function useSavedChatProof(artifactId: string, wanted: boolean): SavedCha
       // nothing now and is asked again the next time the citation shows.
       request = readProof({ machineKey, chatId, artifactId })
         .then((proof) => {
-          remember(key, proof);
+          remember(key, proof, tag);
           return proof;
         }, (error: unknown) => {
           console.warn("[cloud] reading a saved proof failed", error instanceof Error ? error.message : String(error));
@@ -98,15 +105,15 @@ export function useSavedChatProof(artifactId: string, wanted: boolean): SavedCha
       pending.set(key, request);
     }
     void request.then((proof) => {
-      if (!cancelled) setAnswer({ key, proof });
+      if (!cancelled) setAnswer({ key, tag, proof });
     });
     return () => {
       cancelled = true;
     };
-  }, [artifactId, chatId, key, machineKey, readProof]);
+  }, [artifactId, chatId, key, machineKey, readProof, tag]);
 
   if (!key) return { status: "off" };
-  const known = answer?.key === key ? answer : cached(key);
+  const known = answer?.key === key && (answer.proof || answer.tag === tag) ? answer : cached(key, tag);
   if (!known) return { status: "loading" };
   return known.proof ? { status: "ready", proof: known.proof } : { status: "none" };
 }
@@ -158,7 +165,7 @@ export function SavedProofPicture({ proof, label, compact = false, onWake }: {
           <span className="absolute inset-0 flex items-center justify-center bg-black/30">
             <Button type="button" variant="outline" size="sm" casing="sentence" disabled={reach === "waking"} onClick={onWake}>
               {reach === "waking" ? <SpinnerGap size={14} className="animate-spin" aria-hidden /> : <Play size={14} weight="fill" aria-hidden />}
-              {reach === "waking" ? (machine.mac ? "Starting…" : "Waking…") : machine.mac ? "Start to play" : "Wake to play"}
+              {reach === "waking" ? (machine.mac ? "Starting…" : "Waking…") : reach == null ? "Play" : machine.mac ? "Start to play" : "Wake to play"}
             </Button>
           </span>
         ) : null}

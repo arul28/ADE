@@ -18242,8 +18242,11 @@ export function AgentChatPane({
     // (it then read "Auto" and ran on the provider's default). A chat with
     // no level yet takes the one the control shows, the model's default,
     // so what runs is what the person sees.
-    const sessionEffort = selectedSession?.reasoningEffort ?? null;
-    const sendEffort = reasoningEffort ?? (sessionEffort === null ? effectiveReasoningEffort : null);
+    // Only this chat's own summary can say it has no level: one still
+    // loading (or another chat's) must not let the default overwrite it.
+    const summaryLoaded = selectedSession?.sessionId === sessionId;
+    const sessionEffort = summaryLoaded ? selectedSession?.reasoningEffort ?? null : null;
+    const sendEffort = reasoningEffort ?? (summaryLoaded && sessionEffort === null ? effectiveReasoningEffort : null);
     const reasoningChanged = sendEffort !== null && (
       whole
       || sessionEffort !== sendEffort

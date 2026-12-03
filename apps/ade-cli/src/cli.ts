@@ -34806,7 +34806,7 @@ async function runServe(
         citedProofTimer = null;
         const chatIds = [...citedProofChats];
         citedProofChats.clear();
-        void restSave.saveProof({ chatIds, budgetMs: 120_000 });
+        void restSave.saveProof({ chatIds, budgetMs: 60_000 });
       }, 3_000);
       citedProofTimer.unref?.();
     });

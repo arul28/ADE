@@ -311,16 +311,24 @@ export function CitedProofSlot({ artifactId, caption, compact, fallback }: {
   const savedShown = saved.status === "ready" && !(saved.proof.source === "video" && reach == null);
   const state = useCitedProofArtifact(artifactId, !(saved.status === "loading" || savedShown));
   if (fallback != null && state.status !== "ready") return <>{fallback}</>;
-  if (savedShown && saved.status === "ready") {
+  // Shown first, or (a video while the computer is awake) when the live read failed.
+  if (saved.status === "ready" && (savedShown || state.status === "unreadable")) {
     const label = caption?.trim() || (saved.proof.source === "video" ? "Video proof" : "Proof");
     const retry = state.status === "unreadable" ? state.retry : () => undefined;
+    // Marked as the live picture is, so Comment works on it too; it has no file path to attach.
+    const mediaAttributes = threadMediaAttributes({
+      kind: saved.proof.source === "video" ? "video" : "image",
+      source: `ade-proof://${artifactId}`,
+      label,
+      attachPath: null,
+    });
     return (
-      <span data-proof-citation={artifactId} className="block min-w-0">
+      <span data-proof-citation={artifactId} className="block min-w-0" {...mediaAttributes}>
         <SavedProofPicture
           proof={saved.proof}
           label={label}
           compact={compact}
-          onWake={reach === "asleep" || reach === "waking" ? () => void machine.wakeThen(retry, { pressed: true }) : null}
+          onWake={reach === "asleep" || reach === "waking" ? () => void machine.wakeThen(retry, { pressed: true }) : reach == null && state.status === "unreadable" ? retry : null}
         />
         {caption?.trim() ? (
           <span className="mt-1.5 block min-w-0 font-sans text-[length:calc(var(--chat-font-size)*11.5/14)] not-italic leading-5 text-fg/70">

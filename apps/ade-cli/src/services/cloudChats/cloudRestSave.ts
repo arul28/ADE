@@ -1082,6 +1082,8 @@ export function createCloudRestSave(deps: CloudRestSaveDeps): CloudRestSave {
     return report;
   };
 
+  /** Saves asked for and not started: a cited-proof save stops for them between files. */
+  let savesWaiting = 0;
   const runProof = async (chatIds: readonly string[], deadline: number): Promise<number> => {
     const api = await deps.api().catch(() => null);
     const machineKey = deps.machineKey();
@@ -1096,7 +1098,8 @@ export function createCloudRestSave(deps: CloudRestSaveDeps): CloudRestSave {
       machineKey,
       instanceId,
       deadline,
-      idle: () => true,
+      // A save before a rest or a stop never waits behind this one past the file in hand.
+      idle: () => savesWaiting === 0,
       findFfmpeg: deps.proofFfmpeg ?? findProofFfmpeg,
       logger,
       onlyChats: new Set(chatIds),
@@ -1112,7 +1115,11 @@ export function createCloudRestSave(deps: CloudRestSaveDeps): CloudRestSave {
     save: (options) => {
       // The caller's budget starts now, not when an earlier save ends (the server's exec has its own limit).
       const deadline = Date.now() + Math.max(5_000, options.budgetMs);
-      const next = queue.catch(() => undefined).then(() => run(options, deadline));
+      savesWaiting += 1;
+      const next = queue.catch(() => undefined).then(() => {
+        savesWaiting -= 1;
+        return run(options, deadline);
+      });
       queue = next;
       return next;
     },
