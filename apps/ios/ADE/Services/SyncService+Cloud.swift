@@ -1862,6 +1862,10 @@ extension SyncService {
       if !entry.chats.contains(where: { $0.id == row.chatId }) {
         let activity = nonEmptyTrimmed(row.lastActivityAt)
           ?? ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: row.updatedAt / 1000))
+        // It waits on the person's answer, which wakes its computer. A deleted
+        // computer took that card with it: the turn was stopped.
+        let waiting = row.status == "waiting"
+        let computerExists = waiting && cloudServerInstances.contains { $0.machineKey == row.machineKey }
         // A subagent chat files under its parent chat, as on the computer.
         let parent = nonEmptyTrimmed(row.parentChatId)
         entry.chats.append(RemoteRosterChat(
@@ -1875,10 +1879,12 @@ extension SyncService {
           toolType: nonEmptyTrimmed(row.toolType) ?? "claude-chat",
           status: .idle,
           lastActivityAt: activity,
-          // As on desktop: a turn its computer's sleep or delete cut reads
-          // Stopped, and a turn that died on an error reads Failed.
+          // As on desktop: a chat that waits on the person reads Needs you, a
+          // turn its computer's sleep or delete cut reads Stopped, and a turn
+          // that died on an error reads Failed.
+          attentionRequestedAt: computerExists ? activity : nil,
           lastTurnFailedAt: row.status == "failed" ? activity : nil,
-          stoppedForRest: row.status == "interrupted" ? true : nil,
+          stoppedForRest: row.status == "interrupted" || (waiting && !computerExists) ? true : nil,
           savedSettings: row.settings
         ))
       }

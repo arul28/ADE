@@ -24,7 +24,7 @@ import type {
   AgentChatSessionSummary,
   AgentChatUpdateSessionArgs,
 } from "../../shared/types/chat";
-import { SAVED_CHAT_STOPPED_STATUS, cloudLaneColorOf, savedChatSettingsSummaryFields, savedChatsMachineKey, type CloudSavedChatPage, type CloudSavedChatRow } from "../../shared/cloudSavedChats";
+import { SAVED_CHAT_STOPPED_STATUS, SAVED_CHAT_WAITING_STATUS, cloudLaneColorOf, savedChatSettingsSummaryFields, savedChatsMachineKey, type CloudSavedChatPage, type CloudSavedChatRow } from "../../shared/cloudSavedChats";
 import { REMOTE_TARGET_NOT_FOUND_MESSAGE } from "../../shared/types/remoteRuntime";
 import { isRemoteCallNotSentError, isRemoteMachineAwayError } from "../../shared/runtimeErrors";
 import type { LaneSummary } from "../../shared/types/lanes";
@@ -177,8 +177,11 @@ export function savedChatComputerGone(pin: OpenProjectBinding | null | undefined
 }
 
 /** The synthetic row for a chat on a computer not currently connected. */
-export function savedChatSession(row: CloudSavedChatRow): TerminalSessionSummary {
+export function savedChatSession(row: CloudSavedChatRow, computerGone = false): TerminalSessionSummary {
   const activity = row.lastActivityAt ?? new Date(row.updatedAt).toISOString();
+  // A deleted computer took its card with it: that turn was stopped.
+  const waiting = row.status === SAVED_CHAT_WAITING_STATUS;
+  const stopped = row.status === SAVED_CHAT_STOPPED_STATUS || (waiting && computerGone);
   return {
     id: row.chatId,
     laneId: row.laneId ?? "unknown",
@@ -192,7 +195,7 @@ export function savedChatSession(row: CloudSavedChatRow): TerminalSessionSummary
     // Its computer stopped the running turn to sleep, stop or be deleted: the
     // row reads Stopped (the stopped phase), as that turn reads in the chat,
     // not Done.
-    status: row.status === SAVED_CHAT_STOPPED_STATUS ? "disposed" : "completed",
+    status: stopped ? "disposed" : "completed",
     startedAt: activity,
     endedAt: activity,
     exitCode: null,
@@ -205,6 +208,8 @@ export function savedChatSession(row: CloudSavedChatRow): TerminalSessionSummary
     resumeCommand: null,
     runtimeState: "idle",
     cloudSavedCopy: true,
+    // It waits on the person's answer, which wakes its computer: Needs you, as live.
+    ...(waiting && !computerGone ? { attentionSource: "provider_structured" as const } : {}),
     // Its computer saved it after a turn that died on an error: Failed, as live.
     ...(row.status === "failed" ? { lastTurnFailedAt: activity } : {}),
     // A chat another chat started nests under it in Work, as it does live.
@@ -859,7 +864,7 @@ export function withSavedChatReads(
       if (accessUnsaved || picksChangeAccessLevel(location?.row ?? { provider: null }, picks)) throw error;
     }
   };
-  const savedReads: Pick<AgentChatApi, "getEventHistory" | "getEventHistoryPage" | "getSummary" | "send" | "steer" | "updateSession" | "delete"> = {
+  const savedReads: Pick<AgentChatApi, "getEventHistory" | "getEventHistoryPage" | "getSummary" | "send" | "steer" | "respondToInput" | "updateSession" | "delete"> = {
     getEventHistory: async (args, pin) => {
       const saved = async (location: SavedChatLocation) => {
         const page = await bridge.read({ machineKey: location.readMachineKey, chatId: location.chatId }).catch(logSavedChatReadFailure);
@@ -959,6 +964,9 @@ export function withSavedChatReads(
     // A message typed while a turn reads running. It names the turn it may
     // join, so after the wake it goes in once or is refused, never twice.
     steer: async (args, pin) => wakeOnRefusal(pin, args.sessionId, (callPin) => api.steer(args, callPin)),
+    // An answer to a card in a saved copy wakes the chat's computer, which
+    // kept the card. It goes once: a second answer finds no card.
+    respondToInput: async (args, pin) => forSend(args.sessionId, pin, (callPin) => api.respondToInput(args, callPin), false),
     delete: async (args, pin) => {
       const location = locate(args.sessionId, pin);
       if (location?.computerGone) {
@@ -973,14 +981,19 @@ export function withSavedChatReads(
    * chat's computer by its machine key, as `send` goes there, else with the
    * pin as it is, a computer that refused it or lost its answer woken first.
    */
-  const forSend: ChatSendReach = async (sessionId, pin, run) => {
+  const forSend = async <P extends OpenProjectBinding | null | undefined, T>(
+    sessionId: string,
+    pin: P,
+    run: (pin: P | OpenProjectBinding) => Promise<T>,
+    repeatable = true,
+  ): Promise<T> => {
     const location = locate(sessionId, pin);
     if (location?.computerGone) throw new Error(SAVED_CHAT_COMPUTER_GONE_MESSAGE);
     if (location && reach && (isSavedChatsMachineId(location.machineId) || isCloudConnectionTarget(location.machineId))) {
       const reachedPin = await reach.pinFor(location);
       if (reachedPin) return run(reachedPin);
     }
-    return wakeOnRefusal(pin, sessionId, run, true);
+    return wakeOnRefusal(pin, sessionId, run, repeatable);
   };
   // Not `{ ...api, ...savedReads }`: the web client's chat API is a Proxy with
   // no own keys (`webclient/adapter/federated.ts`), so a spread copied nothing

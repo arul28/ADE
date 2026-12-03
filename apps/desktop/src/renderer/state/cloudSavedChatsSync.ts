@@ -420,7 +420,7 @@ export async function refreshCloudSavedChats(context: SavedChatsContext): Promis
         const name = row.laneId ? laneNow.get(row.laneId)?.trim() : null;
         return name && name !== row.laneName ? { ...row, laneName: name } : row;
       };
-      const sessions = rows.map((row) => savedChatSession(current(row)));
+      const sessions = rows.map((row) => savedChatSession(current(row), gone));
       const retained = (previous?.sessions ?? []).filter((session) => !session.cloudSavedCopy && !rows.some((row) => row.chatId === session.id));
       // A deleted computer's lanes are only its chats: a lane none of them is on
       // any more (its chats were deleted) leaves, instead of staying for good.

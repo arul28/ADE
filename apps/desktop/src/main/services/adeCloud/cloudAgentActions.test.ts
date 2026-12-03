@@ -259,6 +259,33 @@ describe("ADE Cloud agent actions: approvals", () => {
     expect((starts[0]!.args.cloud as { os?: string }).os).toBe(os);
   });
 
+  // Nobody watches a cloud lane an agent starts: its chat must not stop at a prompt its starter never had.
+  // A level the starter named stays, and a starter that asks first gives nothing more.
+  it.each([
+    ["a full-auto chat's cloud chat runs at full auto", "full-auto", {}, { permissionMode: "full-auto", claudePermissionMode: "bypassPermissions" }],
+    ["the access it names stays", "full-auto", { permissionMode: "plan" }, { permissionMode: "plan", claudePermissionMode: undefined }],
+    ["a chat that asks first gives no more than the default", "ask", {}, { permissionMode: undefined, claudePermissionMode: undefined }],
+  ] as const)("%s", async (_label, level, named, expected) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2031-03-03T12:00:00Z"));
+    try {
+      const { actions, starts } = setup({ level, answer: "yes" });
+      const launch = {
+        ...laneLaunchArgs.launch,
+        kind: "chat",
+        prompt: "Fix it",
+        chat: { create: { provider: "claude", model: "claude-opus-5-5", ...named }, message: { text: "Fix it" } },
+      };
+
+      await actions.lane_launch!({ ...laneLaunchArgs, launch, approval: agent } as never);
+
+      const { create } = (starts[0]!.args as unknown as { chat: { create: Record<string, unknown> } }).chat;
+      expect({ permissionMode: create.permissionMode, claudePermissionMode: create.claudePermissionMode }).toEqual(expected);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("parallel new lanes by full-auto agents stay within the day's limit, counted on top of the account's", async () => {
     // Two made today on another machine, a limit of three: one more, not three.
     const { actions, ran } = setup({ level: "full-auto", madeToday: 2 });

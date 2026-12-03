@@ -84,7 +84,7 @@ import {
   type CloudReferralSummary,
   CLOUD_SPONSORED_NEED_MAX_CHARS,
 } from "../../../shared/adeCloud";
-import type { PermissionLevel } from "../../../shared/permissionLadder";
+import { permissionFieldsForLevel, SESSION_PERMISSION_FIELDS, type PermissionLevel } from "../../../shared/permissionLadder";
 import { getErrorMessage } from "../shared/utils";
 import type { CloudLogger, CloudProvider } from "./cloudProvider";
 import type { CloudApiClient } from "../../../shared/cloudApiClient";
@@ -100,7 +100,7 @@ import { CLOUD_TIER_IDS, cloudTier, cloudTierOfMachine, cloudTierOfShape, cloudT
 import { cloudCreditScaleOf, cloudUnitWords } from "../../../shared/cloudUnitWords";
 import { CLOUD_MAC_NAME, cloudMacOfferOf, cloudMacProviderRefusal, cloudMacRateText } from "../../../shared/cloudMac";
 import { cloudLaneLaunchStartRefusal, cloudLaneStartBlock, type CloudLaneLaunchStatus } from "../../../shared/cloudLaneLaunch";
-import type { ChatLaunchArgs } from "../../../shared/types";
+import type { ChatLaunchArgs, ChatLaunchChatArgs } from "../../../shared/types";
 import { CLOUD_AUTO_SIZE } from "../../../../../account-directory/src/cloud/contract";
 import type { AdeCardPayload } from "../../../shared/adeCard";
 import { cloudJoinApprovalWaitText } from "../../../shared/cloudLaneLife";
@@ -285,6 +285,20 @@ const agentNewComputersToday = (listed: number): number => Math.max(listed, made
 /** Where a person starts a lane on ADE Cloud when the caller has no chat to ask in. */
 const CLOUD_LANE_PERSON_PLACE =
   `Start it in the ${BRAND.NAME} app (pick ${BRAND.CLOUD_NAME} under Run on in a new chat), or ask for it in a ${BRAND.NAME} chat, where ${BRAND.NAME} can ask you.`;
+
+/**
+ * A chat a full-auto chat starts on DAEX Cloud with no access mode named runs
+ * at full auto too, as its subagent here would. The default asks before each
+ * command: nobody watches that computer, so it slept at its first prompt.
+ */
+function withCallerAccess(
+  create: ChatLaunchChatArgs["create"],
+  callerLevel: PermissionLevel | null,
+): ChatLaunchChatArgs["create"] {
+  if (callerLevel !== "full-auto") return create;
+  if (SESSION_PERMISSION_FIELDS.some((field) => create[field] != null) || create.cursorConfigValues != null) return create;
+  return { ...create, permissionMode: "full-auto", ...permissionFieldsForLevel(create.provider, "full-auto") };
+}
 
 export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
   const logger = deps.logger ?? {};
@@ -924,8 +938,11 @@ export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
       const sizeId = sizeDefaulted ? readDefaultTier() ?? "small" : askedSize;
       if (!isCloudTierId(sizeId)) throw new Error(`Pick a size: ${CLOUD_TIER_IDS.join(", ")}.`);
       const approval = readApproval(args);
+      const chatSessionId = approval.by === "agent" ? approval.chatSessionId : null;
+      const callerLevel = chatSessionId ? (await deps.approvals?.permissionLevel(chatSessionId)) ?? null : null;
       const launch: ChatLaunchArgs = {
         ...asked,
+        ...(asked.chat?.create ? { chat: { ...asked.chat, create: withCallerAccess(asked.chat.create, callerLevel) } } : {}),
         cloud: { sizeId, sizeChoice: sizeDefaulted ? "default" : "picked", ...(mac ? { os: "mac" as const } : {}) },
         // Who makes the lane, from the runtime's word on the caller, never the
         // caller's own; the cloud computer's brain records it on the lane.
@@ -938,14 +955,13 @@ export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
       const laneOnly = launch.kind === "lane";
       const host = deps.laneLaunch?.() ?? null;
       if (!host) throw new Error(`This ${BRAND.NAME} can't start a lane on ${BRAND.CLOUD_NAME}. Use the ${BRAND.NAME} app, or the daex command where ${BRAND.NAME} runs in the background.`);
-      const chatSessionId = approval.by === "agent" ? approval.chatSessionId : null;
       const launchId = typeof launch.launchId === "string" ? launch.launchId.trim().toLowerCase() : "";
       const existing = launchId ? await host.status(launchId) : null;
       const startArgs = {
         args: launch,
         originUrl: text(args, "originUrl") ?? deps.projectOriginUrl?.() ?? null,
         madeByChat: madeByChat(approval),
-        caller: { chatSessionId, permissionLevel: chatSessionId ? (await deps.approvals?.permissionLevel(chatSessionId)) ?? null : null },
+        caller: { chatSessionId, permissionLevel: callerLevel },
       };
       // The same id on a launch that failed before its computer's brain took
       // it is a retry, and the server may make it a new computer: it passes

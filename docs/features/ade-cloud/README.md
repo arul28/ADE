@@ -335,6 +335,8 @@ server with `ADE_ACCOUNT_DIRECTORY_URL`.
 
 - Each copy is sealed with the account's key (`seal.ts`); only the account's
   computers write, every read checks the owner.
+- A chat is marked for its copy when its first turn starts, so one whose first
+  turn still waits on the person has a copy too.
 - The computer writes copies before it rests (`cloudRestSave.ts`: idle step,
   `daex cloud prepare-stop`, `daex cloud save-for-rest`), redacted, skipping
   unchanged ones. Provider history in capsules is redacted string by string so
@@ -1977,7 +1979,11 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   live approval card with it, a chat waiting on the person holds the Mac up
   for 15 minutes from the start of the wait (`waiting_on_person`,
   `CLOUD_MAC_WAITING_ON_PERSON_GRACE_MS`), then it stops as usual. A Linux
-  sleep keeps the card in memory.
+  sleep keeps the card in memory: the saved row reads Needs you (status
+  `waiting`), the saved copy shows the card, and the answer wakes the computer.
+- **A chat an agent starts on a new cloud lane** has nobody to answer its
+  prompts, so a full-auto chat's one runs at full auto too unless the command
+  names a mode (`withCallerAccess`).
 - **Typing** in a cloud chat sends `chat.warmupModel` (`sdkOnly`) at most every
   30 s (`CLOUD_TYPING_PING_MS`); it keeps an awake computer awake (within 20
   minutes of real work, `CLOUD_TYPING_KEEPS_AWAKE_MS`) but never wakes one.
