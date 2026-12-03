@@ -110,8 +110,9 @@ const CONTROL_ABILITY = {
   pinch: "pinch",
 } as const satisfies Readonly<Record<string, CloudPhoneAbility>>;
 
-/** The ability a `control` call needs, if any: a launch with a value passes it as env values (`launchEnv`). */
+/** The ability a `control` call needs, if any: a launch with a value passes it as env values (`launchEnv`); a Duo's half-open fold, `foldBook`. */
 export function cloudPhoneControlAbility(action: string, value: unknown): CloudPhoneAbility | undefined {
+  if (action === "fold") return typeof value === "string" && value.toLowerCase() === "book" ? "foldBook" : undefined;
   if (Object.hasOwn(CONTROL_ABILITY, action)) return CONTROL_ABILITY[action as keyof typeof CONTROL_ABILITY];
   return action === "launch" && value ? "launchEnv" : undefined;
 }

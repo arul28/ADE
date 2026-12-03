@@ -163,6 +163,7 @@ const INSTEAD: Readonly<Record<CloudPhoneAbility, string>> = {
   shake: "call the shake handler from a debug launch argument",
   orientation: "check the landscape layout in a SwiftUI preview (#Preview(traits: .landscapeLeft)) or on an iPad",
   pinch: "use the app's own zoom buttons or a double tap",
+  foldBook: "fold it open (daex apple fold open) for the inner screen flat",
 };
 
 /** "a Mac's simulator ...; or ...": what to try instead of `lacking`, with its limits. */

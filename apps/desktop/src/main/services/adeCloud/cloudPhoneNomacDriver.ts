@@ -66,7 +66,9 @@ const TOOL_WAIT_MS = 15 * 60_000;
  * one still running says to call job_status again (or job_cancel). The job id
  * is read with any quoting, so a reworded hint still follows the job.
  */
-const JOB_PATTERN = /job_status\W{0,8}\{?\s*["']?job_id["']?\s*[:=]\s*["']([A-Za-z0-9_.:-]+)["']/;
+const JOB_PATTERN = /Next:\s*job_status\W{0,8}\{?\s*["']?job_id["']?\s*[:=]\s*["']([A-Za-z0-9_.:-]+)["']/;
+/** The tools whose answer can hand over a long job; any other answer (an app's logs) is passed on as it is. */
+const JOB_TOOLS = new Set(["app_run", "tests_run", "app_control"]);
 const STILL_RUNNING = /\bjob_status again\b|\bor job_cancel\b/i;
 const FILE_LINK = /https:\/\/nomac\.app\/api\/v1\/simulator\/files\/[A-Za-z0-9_.-]+/g;
 
@@ -216,7 +218,7 @@ export function createNomacDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
     if (answer.status !== 200 || !answer.body?.result) throw failureOf(answer, doing);
     let result = answerOf(answer.body);
     // A long build answers with a job; job_status waits up to 40 s a call.
-    let job = JOB_PATTERN.exec(result.text)?.[1] ?? null;
+    let job = JOB_TOOLS.has(name) ? JOB_PATTERN.exec(result.text)?.[1] ?? null : null;
     while (job) {
       if (Date.now() >= by) throw new CloudPhoneError(`${doing} is still running after 15 minutes.`, "tool_timeout");
       // job_status is a tool call too: one that runs past 45 s is read back like any other.

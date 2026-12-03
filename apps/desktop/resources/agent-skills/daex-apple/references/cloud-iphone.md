@@ -39,7 +39,7 @@ The rest depends on which kind of phone it is:
 | `shake` | `control shake` | no | yes |
 | `orientation` | `control orientation landscape\|portrait` | no | yes |
 | `pinch` | `daex apple pinch 2 --label "Map"`, step `pinch @x,y 0.5` | no | yes |
-| Duo `fold book` (half open) | `daex apple fold book` | yes | no (closed and open only) |
+| `foldBook` (a Duo half open) | `daex apple fold book` | yes | no (closed and open only) |
 | Key chords and arrows | `daex apple key k --cmd`, `key left` | its own answer | yes |
 | `snapshot --full` | the whole tree | a file link | elements off the screen too, marked `offscreen` |
 | Builds | `launch` | on the phone itself (minutes count) | before the phone starts (a failed build costs no minutes) |

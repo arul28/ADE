@@ -534,7 +534,7 @@ function textOf(call: Call, value: unknown): string {
     const phone = isRecord(value.phone) ? value.phone : null;
     const minutes = isRecord(value.minutes) ? ` · credits for about ${value.minutes.left} min left this period` : "";
     const duo = asString(phone?.device) === "iphone-duo"
-      ? "It is an iPhone Duo and boots closed, on its outer screen: daex apple fold open (or book) uses the inner one, daex apple fold closed goes back; read the screen again after a fold, its size changes.\n"
+      ? "It is an iPhone Duo and boots closed, on its outer screen: daex apple fold open uses the inner one (fold book half open, on a phone that does it), daex apple fold closed goes back; read the screen again after a fold, its size changes.\n"
       : "";
     return `${BRAND.CLOUD_NAME} iPhone ${asString(phone?.state) ?? "ready"} (${asString(phone?.device) ?? "iphone"})${minutes}\n`
       + duo

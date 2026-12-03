@@ -23255,7 +23255,7 @@ ${change}`;
   }
   // The usual order, never a promise: the server decides each start (an overdue plan gets Free's rules, and Revyl
   // can be off or past the plan's allowance), so the plan read here can't say where the next phone lands.
-  return `Cloud iPhone provider: Auto. A new cloud iPhone usually starts on NoMac; paid plans go to Revyl when NoMac is busy or when a command needs what only Revyl does (perf, shake, rotate, pinch). ${BRAND.CLI} apple status names the provider of each phone this period.
+  return `Cloud iPhone provider: Auto. A new cloud iPhone usually starts on NoMac; paid plans can go to Revyl when NoMac is busy or a command needs what only Revyl does (perf, shake, rotate, pinch), while Revyl can start and the monthly allowance lasts. ${BRAND.CLI} apple status names the provider of each phone this period.
 ${change}`;
 }
 
