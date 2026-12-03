@@ -2053,17 +2053,21 @@ survive a restart. A move back resumes it unless:
 
 - the account, preset, key, Pi profile or worktree changed;
 - the history was rewritten since (an edit or rerun of a turn, a rewind);
-- it already fills more than 80% of the new model's window;
+- it already fills more than 80% of the new model's window, or the turns it
+  missed would not all fit in the room it leaves;
 - it is both cold (past its cache lifetime) and over 100k tokens, where
   re-reading it at full price costs more than a compact replay. A signed-in
   Codex thread never goes cold.
 
-Cloud agents (Cursor Cloud, Devin Cloud), a thread under continuity recovery
-and a Claude thread never written to are not kept.
+A move back that names no account returns to the account the kept thread
+lives in, while that account is still signed in. Cloud agents (Cursor Cloud,
+Devin Cloud), a thread under continuity recovery and a Claude thread never
+written to are not kept.
 
 **Every resume is confirmed.** OpenCode, Droid and the ACP agents open an
 empty session when they cannot reopen a saved one, without an error. Before
-the first send after a resume uses the thread, `confirmParkedThreadResume`
+the first send after a move back, or after another model on the same
+provider, uses the thread, `confirmParkedThreadResume`
 compares the session the provider really opened with the kept one; on a
 mismatch it replaces the missed turns with a compact replay of the whole chat.
 Codex, Claude and Pi fail loudly on a failed resume and take their own

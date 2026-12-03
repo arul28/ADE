@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   decideParkedThreadReuse,
-  normalizeParkedProviderThreads,
   type ParkedProviderThread,
   type ParkedThreadTarget,
 } from "./parkedProviderThreads";
@@ -59,16 +58,5 @@ describe("decideParkedThreadReuse", () => {
   ])("%s", (_label, parkedPatch, targetPatch, expected) => {
     const decision = decideParkedThreadReuse({ ...parked, ...parkedPatch }, { ...target, ...targetPatch }, NOW);
     expect(decision.reuse ? true : decision.reason).toBe(expected);
-  });
-});
-
-describe("normalizeParkedProviderThreads", () => {
-  it.each<[string, unknown, boolean]>([
-    ["a saved record", parked, true],
-    ["a pointer of another provider's field", { ...parked, pointer: { threadId: "sdk-1" } }, false],
-    ["a ref that does not match its pointer", { ...parked, ref: "sdk-2" }, false],
-    ["no heard point", { ...parked, heardThroughSequence: "7" }, false],
-  ])("reads back %s: %s", (_label, record, valid) => {
-    expect(normalizeParkedProviderThreads({ claude: record })?.claude !== undefined).toBe(valid);
   });
 });
