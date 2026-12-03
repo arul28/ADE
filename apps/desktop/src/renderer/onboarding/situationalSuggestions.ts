@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { ADE_SUGGESTIONS, isSuggestionId, type AdeSuggestionId } from "./adeTipsSuggestions";
+import type { OnboardingProgressRecord, SuggestionAnswer } from "../../shared/onboardingProgressRecord";
 import { createLocalStore, finiteNumber, storedRecord } from "./localStore";
 import { isTourOpen, onboardingSettledBeforeThisLaunch, subscribeOnboardingProgress } from "./onboardingProgress";
 import {
@@ -44,8 +45,9 @@ import {
  * days); a suggestion answers a real signal, so it is not held back (except by
  * the day's gap in the account's first week), but it spends the budget.
  *
- * Stored per computer in this renderer's localStorage; only the tips already
- * offered or tried follow the account (`onboardingSync.ts`). Only ids, signal
+ * Stored in this renderer's localStorage. The tips already offered or tried,
+ * each kind's answer and "Turn off" follow the account (`onboardingSync.ts`);
+ * what showed, and a project's own "Don't suggest again", stay on this computer. Only ids, signal
  * keys and times are stored.
  */
 
@@ -66,18 +68,16 @@ const TIP_CARD_GAP_MS = 2 * 24 * 3_600_000;
 /** No tip card within half an hour of a suggestion. */
 const TIP_AFTER_SUGGESTION_MS = 30 * 60_000;
 
-type KindState = {
-  off?: "never" | "done";
-  snoozedUntil?: number;
-};
+type KindState = SuggestionAnswer;
 
 type TipCardState = {
   /** When the recent tip cards showed (the last week's, newest last). */
   shownAt: number[];
   /** Tip ids that showed as a card or were tried from ADE Tips: never offered again. */
   done: string[];
-  /** "Turn off" in ADE Tips. */
+  /** "Turn off" in ADE Tips, and when that was last chosen (0: never, on from the start). */
   off: boolean;
+  offAt: number;
 };
 
 export type SuggestionsState = {
@@ -95,7 +95,7 @@ export const EMPTY_SUGGESTIONS_STATE: SuggestionsState = {
   kinds: {},
   shown: {},
   neverScopes: [],
-  tips: { shownAt: [], done: [], off: false },
+  tips: { shownAt: [], done: [], off: false, offAt: 0 },
 };
 
 const shownKey = (id: AdeSuggestionId, signalKey: string) => `${id}\u0000${signalKey}`;
@@ -127,6 +127,7 @@ function parseState(stored: unknown): SuggestionsState {
       : [],
     done: strings(rawTips.done),
     off: rawTips.off === true,
+    offAt: finiteNumber(rawTips.offAt) ?? 0,
   };
   return {
     lastShownAt: finiteNumber(record.lastShownAt) ?? 0,
@@ -394,7 +395,33 @@ export function tipCardsOff(): boolean {
 }
 
 export function setTipCardsOff(off: boolean): void {
-  updateTips({ off });
+  updateTips({ off, offAt: Date.now() });
+}
+
+/** What follows the account besides the tips done: each kind's answer, and whether tip cards are off. */
+export function suggestionAnswersRecord(): Pick<OnboardingProgressRecord, "suggestions" | "tipCards"> {
+  const { kinds, tips } = state();
+  return {
+    ...(Object.keys(kinds).length ? { suggestions: kinds as Record<string, SuggestionAnswer> } : {}),
+    // Turned off before the choice had a time: it counts as made now, so the account learns it.
+    ...(tips.off || tips.offAt ? { tipCards: { off: tips.off, at: tips.offAt || Date.now() } } : {}),
+  };
+}
+
+/** Takes the account's copy, already merged with this computer's (`replace`: another account signed in here). */
+export function adoptSuggestionAnswers(
+  record: Pick<OnboardingProgressRecord, "suggestions" | "tipCards">,
+  { replace = false }: { replace?: boolean } = {},
+): void {
+  const current = state();
+  const kinds: SuggestionsState["kinds"] = replace ? {} : { ...current.kinds };
+  for (const [id, answer] of Object.entries(record.suggestions ?? {})) {
+    if (isSuggestionId(id)) kinds[id] = answer;
+  }
+  const { off, at } = record.tipCards ?? (replace ? { off: false, at: 0 } : { off: current.tips.off, at: current.tips.offAt });
+  const next = { ...current, kinds, tips: { ...current.tips, off, offAt: at } };
+  // A write wakes the next sync pass: only for a real change.
+  if (JSON.stringify(next) !== JSON.stringify(current)) write(next);
 }
 
 /** The user tried this tip (from a card, ADE Tips or the Home widget): never offer it as a card. */

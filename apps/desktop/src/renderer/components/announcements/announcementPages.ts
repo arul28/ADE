@@ -1,5 +1,8 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from "react";
 import { BRAND } from "../../../shared/brand";
+import { cloudMacOfferOf } from "../../../shared/cloudMac";
+import { cloudAccountNow } from "../../state/cloudAccountStore";
+import { musicTabAvailable } from "../music/musicTab";
 
 /**
  * The "What's new" catalogue: one entry per feature page. Add an entry when a
@@ -33,6 +36,8 @@ export type AnnouncementPageDef = {
   added: string;
   /** Names the page for assistive tech and the page dots. */
   title: string;
+  /** Whether this account on this computer can use it (default: yes). Asked each time, never kept. */
+  available?: () => boolean;
   Page: LazyExoticComponent<ComponentType<AnnouncementPageProps>>;
   /** Fetches the page's code ahead of showing it; `Page` then renders without waiting. */
   load: () => Promise<unknown>;
@@ -60,6 +65,26 @@ function lazyPage(importPage: () => Promise<PageModule>): Pick<AnnouncementPageD
  * - `daex-rename` (the rename page, removed 2026-12-02).
  */
 export const ANNOUNCEMENT_PAGES: readonly AnnouncementPageDef[] = [
+  {
+    id: "free-models",
+    added: "2026-12-03",
+    title: "Free models",
+    available: () => cloudAccountNow()?.freeModels?.available === true,
+    ...lazyPage(() => import("./pages/FreeModelsAnnouncement")),
+  },
+  {
+    id: "cloud-mac",
+    added: "2026-12-03",
+    title: "A Mac in the cloud",
+    available: () => cloudMacOfferOf(cloudAccountNow()) !== null,
+    ...lazyPage(() => import("./pages/CloudMacAnnouncement")),
+  },
+  {
+    id: "backup-models",
+    added: "2026-12-03",
+    title: "Backup models",
+    ...lazyPage(() => import("./pages/BackupModelsAnnouncement")),
+  },
   {
     id: "ade-cloud",
     added: "2026-11-18",
@@ -130,6 +155,7 @@ export const ANNOUNCEMENT_PAGES: readonly AnnouncementPageDef[] = [
     id: "music",
     added: "2026-10-27",
     title: "Apple Music and Spotify",
+    available: musicTabAvailable,
     ...lazyPage(() => import("./pages/MusicAnnouncement")),
   },
   {

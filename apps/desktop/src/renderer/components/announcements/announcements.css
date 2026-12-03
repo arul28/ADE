@@ -163,6 +163,37 @@ html[data-motion="reduced"] .ade-whats-new-glow > span::before { animation: none
   outline-offset: 2px;
 }
 
+/* Many pages (Help › What's new): a strip of names that scrolls sideways. */
+.ade-whats-new-dots[data-named="true"] {
+  flex: 1 1 0;
+  min-width: 0;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  mask-image: linear-gradient(to right, transparent, #000 18px, #000 calc(100% - 28px), transparent);
+  padding-inline: 14px 28px;
+  margin-left: -14px;
+}
+
+.ade-whats-new-dots[data-named="true"] .ade-whats-new-dot {
+  flex: none;
+  width: auto;
+  height: 26px;
+  padding: 0 10px;
+  background: transparent;
+  color: var(--color-muted-fg);
+  font-size: 12px;
+  white-space: nowrap;
+  transition: background-color 160ms ease, color 160ms ease;
+}
+
+.ade-whats-new-dots[data-named="true"] .ade-whats-new-dot:hover { color: var(--color-fg); }
+
+.ade-whats-new-dots[data-named="true"] .ade-whats-new-dot[data-active="true"] {
+  background: color-mix(in srgb, var(--color-fg) 12%, transparent);
+  color: var(--color-fg);
+}
+
 .ade-whats-new-buttons {
   display: inline-flex;
   align-items: center;

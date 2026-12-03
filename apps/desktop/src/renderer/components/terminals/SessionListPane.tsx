@@ -4362,6 +4362,7 @@ export const SessionListPane = React.memo(function SessionListPane({
               onClick={openCommandPalette}
               aria-label="Search chats and commands"
               data-testid="work-sidebar-search"
+              data-onboarding-anchor="search"
             >
               <MagnifyingGlass size={12} aria-hidden />
               <span className="ade-session-list-toolbar-search-label min-w-0 flex-1 truncate text-left">Search</span>

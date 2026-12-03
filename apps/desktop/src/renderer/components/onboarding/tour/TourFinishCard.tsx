@@ -117,7 +117,7 @@ export function TourFinishCard({
   }, [onDone]);
 
   if (blocked) return null;
-  const { cloudCredits, freeModels, iphone, locked, paid } = offers;
+  const { cloudCredits, freeModels, freeModelsLocked, iphone, locked, paid } = offers;
   return (
     <>
       {helpButton ? <HelpRing button={helpButton} /> : null}
@@ -130,11 +130,11 @@ export function TourFinishCard({
             </button>
           </div>
           <h2 id={titleId} className="ade-tour-finish-title">
-            {paid ? `${BRAND.NAME} gives you more than an app` : `Free with ${BRAND.NAME}`}
+            {paid ? "Included with your plan" : `Free with ${BRAND.NAME}`}
           </h2>
           <ul className="ade-tour-offers">
             {freeModels ? (
-              <li>
+              <li data-locked={freeModelsLocked ? "true" : undefined}>
                 <span className="ade-tour-offer-art" data-art="models" aria-hidden>
                   {ADE_FREE_MODELS.slice(0, 2).map((model) => (
                     <span key={model.id} className="ade-tour-offer-chip">
@@ -143,7 +143,10 @@ export function TourFinishCard({
                     </span>
                   ))}
                 </span>
-                <b>{BRAND.NAME} Free Models</b>
+                <b>
+                  {BRAND.NAME} Free Models
+                  {freeModelsLocked ? <LockSimple size={11} weight="fill" aria-label="Locked" /> : null}
+                </b>
                 <span>Chat with an agent for free. No subscription needed, because ads pay for it.</span>
               </li>
             ) : null}

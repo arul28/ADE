@@ -377,7 +377,7 @@ function cliItems(status: Awaited<ReturnType<typeof window.ade.adeCli.getStatus>
   return [{
     id: "ade-cli",
     severity: "warning",
-    title: "Agents can't find the ade command",
+    title: `Agents can't find the ${BRAND.CLI} command`,
     detail: status.nextAction ?? status.message,
     where: THIS_MACHINE_NAME,
     route: settingsRouteFor("general.ade-cli"),

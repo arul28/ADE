@@ -64,6 +64,8 @@ function addedAt(page: AnnouncementPageDef): number {
   return Number.isFinite(time) ? time : 0;
 }
 
+const availableHere = (page: AnnouncementPageDef) => page.available?.() ?? true;
+
 /** Newest first; pages added the same day keep catalogue order. */
 function newestFirst(pages: readonly AnnouncementPageDef[]): AnnouncementPageDef[] {
   return pages
@@ -83,6 +85,7 @@ export function dueAnnouncements(
 ): AnnouncementPageDef[] {
   return newestFirst(ANNOUNCEMENT_PAGES)
     .filter((page) => seen[page.id] === undefined
+      && availableHere(page)
       && now - addedAt(page) <= FRESH_MS
       && (createdAt == null || addedAt(page) >= createdAt))
     .slice(0, PAGES_PER_SHOWING);
@@ -90,7 +93,7 @@ export function dueAnnouncements(
 
 /** Every page, newest first, for Help › What's new. */
 export function allAnnouncements(): AnnouncementPageDef[] {
-  return newestFirst(ANNOUNCEMENT_PAGES);
+  return newestFirst(ANNOUNCEMENT_PAGES).filter(availableHere);
 }
 
 /** Whether a project may show pages now: none were shown in the last day (after an update counts). */

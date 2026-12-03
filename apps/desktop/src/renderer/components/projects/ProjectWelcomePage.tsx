@@ -16,6 +16,7 @@ import {
   SlidersHorizontal,
   Trash,
 } from "@phosphor-icons/react";
+import { HelpMenu } from "../onboarding/HelpMenu";
 import { cloneTargetFor, projectMenuSections } from "./projectMenuEntries";
 import {
   ContextMenu,
@@ -931,6 +932,7 @@ export function ProjectWelcomePage() {
               >
                 <SlidersHorizontal size={15} aria-hidden />
               </button>
+              <HelpMenu className="ade-home-action ade-home-customize" iconSize={16} />
             </>
           )}
         />

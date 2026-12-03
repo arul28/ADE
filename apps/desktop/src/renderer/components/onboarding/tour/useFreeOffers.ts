@@ -28,6 +28,8 @@ export type FreeOffers = {
   /** "500 free credits a month", or null when there is no number to promise. */
   cloudCredits: string | null;
   freeModels: boolean;
+  /** The same GitHub rule that holds the free credits can hold the models too. */
+  freeModelsLocked: boolean;
   iphone: boolean;
   /** On a paid plan nothing here is "free": the card says it comes with the plan. */
   paid: boolean;
@@ -84,6 +86,7 @@ function freeOffersOf(
   return {
     cloudCredits: amount,
     freeModels: account?.freeModels?.available === true,
+    freeModelsLocked: account?.freeModels?.locked != null,
     iphone: account?.phone?.access === "on",
     paid,
     locked,

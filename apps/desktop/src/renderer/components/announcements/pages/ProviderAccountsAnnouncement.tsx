@@ -9,7 +9,7 @@ export default function ProviderAccountsAnnouncement({ close }: AnnouncementPage
       close={close}
       place={{ icon: <UserCircle size={17} weight="fill" />, name: "Providers" }}
       headline="Every account, in full detail."
-      sentence="Add accounts, check their usage, and see what a new chat starts with, in Settings › Providers."
+      sentence="Add accounts and check their usage, in Settings › Providers."
       action={{ tipId: "another-account", label: "Open Providers" }}
       media={{
         kind: "images",

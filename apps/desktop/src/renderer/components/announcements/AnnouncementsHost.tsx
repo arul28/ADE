@@ -366,6 +366,13 @@ function useGlowColors(): CSSProperties {
   }, [customThemes, mode, scenePalette, themeId]);
 }
 
+/** More pages than this are listed by name. */
+const NAMED_PAGES_FROM = 6;
+
+function keepInView(node: HTMLButtonElement | null): void {
+  node?.scrollIntoView({ block: "nearest", inline: "center" });
+}
+
 type ModalItem = { key: string; title: string; page: AnnouncementPageDef | null };
 
 function AnnouncementsModal({
@@ -447,7 +454,12 @@ function AnnouncementsModal({
         footer={(
           <div className="ade-whats-new-foot">
             {items.length > 1 ? (
-              <div className="ade-whats-new-dots" aria-label={`Page ${index + 1} of ${items.length}`}>
+              <div
+                className="ade-whats-new-dots"
+                // From Help there is a page for every feature: they go by name, not as a row of dots.
+                data-named={items.length > NAMED_PAGES_FROM ? "true" : undefined}
+                aria-label={`Page ${index + 1} of ${items.length}`}
+              >
                 {items.map((entry, entryIndex) => (
                   <button
                     key={entry.key}
@@ -456,8 +468,11 @@ function AnnouncementsModal({
                     data-active={entryIndex === index ? "true" : undefined}
                     aria-label={entry.title}
                     aria-current={entryIndex === index ? "step" : undefined}
+                    ref={entryIndex === index ? keepInView : undefined}
                     onClick={() => setIndex(entryIndex)}
-                  />
+                  >
+                    {items.length > NAMED_PAGES_FROM ? entry.title : null}
+                  </button>
                 ))}
               </div>
             ) : (

@@ -4,6 +4,7 @@ import { parseChatMentions } from "../../../../shared/chatMentions";
 import { looksLikeSecret } from "../../../../shared/secretText";
 import { findSmartLinks } from "../../../../shared/smartLinks";
 import { markSuggestionDone } from "../../../onboarding/situationalSuggestions";
+import { noteMessageMoments } from "../../../onboarding/tipMoments";
 import { cacheScopePin } from "../../../lib/tabBindingKey";
 
 /**
@@ -120,6 +121,7 @@ export function noteChatSendForSuggestions(
   if (text.includes("@") && parseChatMentions(text).some((mention) => mention.kind === "machine")) {
     markSuggestionDone("machine-mention");
   }
+  noteMessageMoments(text);
   const patch: Partial<ChatSendSignals> = {};
   if (looksLikeSecret(text.length > SECRET_SCAN_MAX_CHARS ? text.slice(0, SECRET_SCAN_MAX_CHARS) : text)) {
     patch.secretSeq = signals.secretSeq + 1;

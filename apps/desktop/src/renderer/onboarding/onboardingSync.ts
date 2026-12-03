@@ -14,7 +14,14 @@ import {
   replaceOnboardingProgressRecord,
   subscribeOnboardingProgress,
 } from "./onboardingProgress";
-import { adoptDoneTipIds, doneTipIds, replaceDoneTipIds, subscribeTipProgress } from "./situationalSuggestions";
+import {
+  adoptDoneTipIds,
+  adoptSuggestionAnswers,
+  doneTipIds,
+  replaceDoneTipIds,
+  subscribeTipProgress,
+  suggestionAnswersRecord,
+} from "./situationalSuggestions";
 import {
   adoptLastUnaskedAt,
   lastUnaskedAt,
@@ -26,7 +33,8 @@ import {
 /**
  * Keeps onboarding on the account (`onboarding.progress`, account-wide), so
  * the desktop, ADE Web and every other computer agree on it: the tour,
- * the hints, the tips already offered, and the shared unasked budget.
+ * the hints, the tips already offered, the answers to suggestions, and the
+ * shared unasked budget.
  *
  * A pass reads the account's copy, combines it with this computer's
  * (`mergeOnboardingProgressRecords`: answers only move forward), takes the
@@ -48,7 +56,7 @@ const PASS_TIMEOUT_MS = 6_000;
 const LOCAL_CHANGE_DELAY_MS = 1_500;
 
 function localRecord(): OnboardingProgressRecord {
-  const record = onboardingProgressRecord();
+  const record: OnboardingProgressRecord = { ...onboardingProgressRecord(), ...suggestionAnswersRecord() };
   const tips = [...doneTipIds()];
   if (tips.length) record.tipsDone = tips;
   const last = lastUnaskedAt();
@@ -59,12 +67,14 @@ function localRecord(): OnboardingProgressRecord {
 function adopt(merged: OnboardingProgressRecord): void {
   adoptOnboardingProgressRecord(merged);
   if (merged.tipsDone?.length) adoptDoneTipIds(merged.tipsDone);
+  adoptSuggestionAnswers(merged);
   adoptLastUnaskedAt(merged.lastUnaskedAt);
 }
 
 function replaceWith(record: OnboardingProgressRecord): void {
   replaceOnboardingProgressRecord(record);
   replaceDoneTipIds(record.tipsDone ?? []);
+  adoptSuggestionAnswers(record, { replace: true });
   replaceLastUnaskedAt(record.lastUnaskedAt);
 }
 
