@@ -171,8 +171,8 @@ so Windows and Linux use it too. `daex devices` lists it only when the account
 has it; otherwise `use ios@cloud` says why: not on this account yet, or this
 machine's DAEX is too old for it (then the person updates DAEX; don't look for
 another cause). It spends
-the account's DAEX Cloud credits (`daex apple status --text` prints the current
-rate and minutes left); a Mac of the person's
+the account's DAEX Cloud credits (`daex cloud status --text` prints the current
+rate; `daex apple status --text` shows minutes left); a Mac of the person's
 (`ios@<Mac>`) spends none, so prefer one that is listed.
 On a DAEX Cloud Mac there is no `ios@cloud`: that Mac runs the simulator itself, so use `daex apple` as it is.
 
@@ -197,7 +197,7 @@ landscape|portrait` where the phone has them.
 
 ### Spend as little as the work needs
 
-The phone spends the account's credits at the rate shown in `daex apple status --text`
+The phone spends the account's credits at the rate shown in `daex cloud status --text`
 from the moment it starts until it
 stops, in whole minutes rounded up per phone, idle minutes included. Most of
 what an agent spends there is waiting: a phone left up through a build, or

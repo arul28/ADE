@@ -43,13 +43,13 @@ daex_pick() {
   [ -n "$home_version" ] || return 0
   if [ "$(daex_newest "$daex_running_version" "$home_version")" = "$home_version" ]; then
     daex_bin=$daex_home_ade daex_runtime=$daex_home_runtime daex_running_version=$home_version
+    if [ ! -e "$ADE_HOME/bin/daex" ] && [ ! -L "$ADE_HOME/bin/daex" ]; then
+      ln -s ade "$ADE_HOME/bin/daex" 2>/dev/null || true
+    fi
   fi
   return 0
 }
 daex_pick
-if [ "$daex_bin" = "$daex_home_ade" ] && [ ! -e "$ADE_HOME/bin/daex" ] && [ ! -L "$ADE_HOME/bin/daex" ]; then
-  ln -s ade "$ADE_HOME/bin/daex" 2>/dev/null || true
-fi
 export ADE_RUNTIME_ROOT="$daex_runtime"
 export ADE_RUNTIME_NODE_MODULES="$daex_runtime/node_modules"
 export NODE_PATH="$daex_runtime/node_modules"

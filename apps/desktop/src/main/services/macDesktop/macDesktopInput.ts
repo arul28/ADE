@@ -26,6 +26,7 @@ import { MAC_DESKTOP_ANONYMOUS_HOLDER_ID } from "./macDesktopLeaseFlow";
 import {
   MAC_DESKTOP_INPUT_LEASE_REQUIRED_CODE,
   MAC_DESKTOP_OBSERVATION_ELEMENT_LIMIT,
+  MAC_DESKTOP_UNSUPPORTED_PLATFORM_CODE,
   MAC_DESKTOP_USER_HAS_CONTROL_CODE,
   isMacDesktopInputMode,
   WINDOWS_DESKTOP_MAX_TYPED_CHARS,
@@ -161,7 +162,7 @@ export type MacDesktopInputDeps = {
    * DAEX Cloud Mac: grants real input to the acting caller and pushes the lease
    * to the Mac driver without asking the user, while still respecting human takeover.
    */
-  takeCloudMacLease?: ((laneId: string, holderId: string) => Promise<void>) | null;
+  takeCloudMacLease: (laneId: string, holderId: string) => Promise<void>;
   /**
    * Windows shared seat: the user's consent to the shared seat covers real
    * input for this lane, so the acting chat takes the lane's lease here rather
@@ -483,7 +484,7 @@ export function createMacDesktopInput(deps: MacDesktopInputDeps) {
       await deps.takeSharedSeatLease(laneId, holderId);
     }
     if (seat === "mac" && deps.isCloudMac && !controllerId?.trim()) {
-      await deps.takeCloudMacLease?.(laneId, holderId);
+      await deps.takeCloudMacLease(laneId, holderId);
     }
     assertRealInputAllowed(laneId, holderId);
   };
@@ -566,6 +567,7 @@ export function createMacDesktopInput(deps: MacDesktopInputDeps) {
     deps.assertPermission("accessibility");
     const holderId = inputHolderId(args);
     const onMacSeat = seatOf(laneId, display) === "mac";
+    const realInputNeedsNoCard = !onMacSeat || Boolean(deps.isCloudMac);
     if (args.mode === "real") {
       await authorizeRealInput(laneId, display, holderId, args.controllerId);
       // A synthetic event posted without Accessibility is dropped by macOS
@@ -671,7 +673,7 @@ export function createMacDesktopInput(deps: MacDesktopInputDeps) {
         before: resolvedAgainst,
         ...actionShape(args.payload),
         lease: leases.checkRealInput({ laneId, holderId }),
-        realInputNeedsNoCard: !onMacSeat,
+        realInputNeedsNoCard,
       });
       if (!refused) throw failure;
       const code = (failure as { code?: unknown }).code;
@@ -731,7 +733,7 @@ export function createMacDesktopInput(deps: MacDesktopInputDeps) {
       before: resolvedAgainst,
       ...actionShape(args.payload),
       lease: leases.checkRealInput({ laneId, holderId }),
-      realInputNeedsNoCard: !onMacSeat || Boolean(deps.isCloudMac),
+      realInputNeedsNoCard,
       backgroundAvailable: onMacSeat,
     }) ?? (args.action === "drag"
       ? macDesktopWindowDragNextStep({
@@ -1078,6 +1080,12 @@ export function createMacDesktopInput(deps: MacDesktopInputDeps) {
      */
     async move(args: MacDesktopMoveArgs): Promise<MacDesktopInputResult> {
       const laneId = args.laneId.trim();
+      if (!args.controllerId?.trim() && seatOf(laneId) === "windows-shared") {
+        throw deps.serviceError(
+          MAC_DESKTOP_UNSUPPORTED_PLATFORM_CODE,
+          "Pointer hover/move is not supported on the Windows shared desktop (it never moves the user's shared pointer). Use a private Windows seat (`daex screen start`) or click/type instead.",
+        );
+      }
       const origin = args.local === true ? deps.requireDisplay(laneId).origin ?? { x: 0, y: 0 } : { x: 0, y: 0 };
       const point = { x: args.x + origin.x, y: args.y + origin.y };
       return await runAction({

@@ -4174,7 +4174,8 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
   Real input (hover/move, --real, or a cross-app drag): a Windows private seat,
   a Linux screen, and a DAEX Cloud Mac need no lease. A local Mac and the
   Windows shared seat do: on a local Mac run \`daex screen lease --reason "<why>"\`
-  once per chat; on the shared seat the user's yes covers it.
+  once per chat; on the Windows shared seat the user's yes covers clicks/drags
+  (hover/move is not supported on the Windows shared desktop).
 
   Capture:
     $ daex screen screenshot --out shot.png --text  Capture without filing proof

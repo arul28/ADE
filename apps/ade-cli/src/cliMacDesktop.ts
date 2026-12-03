@@ -170,9 +170,15 @@ export function requireMacDesktopBrainCapability(
  * points are moved to global here, with the origin from that status, and the
  * marker is dropped.
  */
-export function globalizeMacDesktopLocalPoints(payload: JsonObject, statusValue: unknown): JsonObject {
+export function globalizeMacDesktopLocalPoints(
+  payload: JsonObject,
+  statusValue: unknown,
+  trustedCapability: string | null = "target.local",
+): JsonObject {
   const status = macDesktopStatusOf(statusValue);
-  if (Array.isArray(status.capabilities) && status.capabilities.includes("target.local")) return payload;
+  if (trustedCapability && Array.isArray(status.capabilities) && status.capabilities.includes(trustedCapability)) {
+    return payload;
+  }
   const display = status.display;
   const origin = isRecord(display) && isRecord(display.origin) ? display.origin : null;
   const ox = typeof origin?.x === "number" ? origin.x : null;
@@ -196,29 +202,6 @@ export function globalizeMacDesktopLocalPoints(payload: JsonObject, statusValue:
     ...(isRecord(shifted.from) ? { from: shift(shifted.from) } : {}),
     ...(isRecord(shifted.to) ? { to: shift(shifted.to) } : {}),
   };
-}
-
-/**
- * Always resolves display-local `--local` coordinates for `screen move`/`hover`
- * using the display origin from status, so it works even against older brains
- * that advertise `target.local` for click/scroll/drag but not `move`.
- */
-function globalizeMacDesktopLocalMove(payload: JsonObject, statusValue: unknown): JsonObject {
-  const status = unwrapActionEnvelope(statusValue);
-  const display = isRecord(status) ? status.display : null;
-  const origin = isRecord(display) && isRecord(display.origin) ? display.origin : null;
-  const ox = typeof origin?.x === "number" ? origin.x : null;
-  const oy = typeof origin?.y === "number" ? origin.y : null;
-  if (ox == null || oy == null) {
-    throw new CliToolError(
-      "--local needs the lane display's position, and this lane has no display (or the brain did not report one). Start it first (daex screen start --text), or pass global points without --local.",
-      { flag: "--local" },
-    );
-  }
-  const { local: _local, ...rest } = payload;
-  return typeof rest.x === "number" && typeof rest.y === "number"
-    ? { ...rest, x: rest.x + ox, y: rest.y + oy }
-    : rest;
 }
 
 /** Marks a point target as display-local; a handle or text target is unchanged. */
@@ -650,7 +633,8 @@ export function buildMacDesktopPlan(args: string[]): CliPlan {
       silent: false,
     };
     return movePayload.local === true
-      ? desktopActionAfterStatus("screen move", "move", movePayload, "mac-desktop-action", globalizeMacDesktopLocalMove)
+      ? desktopActionAfterStatus("screen move", "move", movePayload, "mac-desktop-action", (payload, status) =>
+        globalizeMacDesktopLocalPoints(payload, status, null))
       : desktopAction("screen move", "move", movePayload, "mac-desktop-action");
   }
   if (sub === "wait" || sub === "wait-for") {

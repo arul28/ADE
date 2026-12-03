@@ -22,6 +22,7 @@ import {
 } from "../../../shared/types/macDesktop";
 import type {
   DesktopSeatProvider,
+  MacDesktopErrorCode,
   MacDesktopEventPayload,
   MacDesktopLeaseRefusalOutcome,
   MacDesktopLeaseRequestArgs,
@@ -203,8 +204,54 @@ export function createMacDesktopLeaseFlow(deps: MacDesktopLeaseFlowDeps) {
     }
   }
 
+  async function grantAndPushAgentLease(
+    laneId: string,
+    holderId: string,
+    options: { awaitPush: boolean },
+  ) {
+    const decision = deps.leases.grantToAgent({
+      laneId,
+      holder: "agent",
+      holderId,
+      holderLabel: null,
+    });
+    if (!decision.ok) return decision;
+    if (options.awaitPush) await pushLease(laneId, decision.lease);
+    else void pushLease(laneId, decision.lease);
+    deps.emit({ type: "lease-changed", laneId, lease: decision.lease });
+    return decision;
+  }
+
+  function heldLeaseResult(decision: { code: MacDesktopErrorCode; lease: MacDesktopLeaseState | null }): MacDesktopLeaseRequestResult {
+    return {
+      granted: false,
+      code: decision.code,
+      lease: decision.lease,
+      outcome: "held",
+      message: decision.code === MAC_DESKTOP_USER_HAS_CONTROL_CODE
+        ? "The user has control of this screen right now. Wait until they give it back, then ask again."
+        : "Another holder has real input on this screen right now. Ask again when it is released.",
+    };
+  }
+
   return {
     pushLease,
+
+    /**
+     * DAEX Cloud Mac: the lane owns the whole Mac and there is no local human
+     * pointer, so real input needs no approval card — grant and push the lease
+     * to the Mac driver immediately while still respecting a viewer takeover.
+     */
+    async takeCloudMacLease(laneId: string, holderId: string): Promise<void> {
+      const current = deps.leases.checkRealInput({ laneId, holderId });
+      if (current.ok) return;
+      if (current.code === MAC_DESKTOP_USER_HAS_CONTROL_CODE) {
+        throw serviceError(current.code, current.message);
+      }
+      deps.leases.approveChat(laneId, holderId);
+      const decision = await grantAndPushAgentLease(laneId, holderId, { awaitPush: true });
+      if (!decision.ok) throw serviceError(decision.code, decision.message);
+    },
 
     async requestInputLease(args: MacDesktopLeaseRequestArgs): Promise<MacDesktopLeaseRequestResult> {
       const laneId = args.laneId.trim();
@@ -229,25 +276,8 @@ export function createMacDesktopLeaseFlow(deps: MacDesktopLeaseFlowDeps) {
       if (deps.isCloudMac) {
         const holderId = chatSessionId || MAC_DESKTOP_ANONYMOUS_HOLDER_ID;
         deps.leases.approveChat(laneId, holderId);
-        const decision = deps.leases.grantToAgent({
-          laneId,
-          holder: "agent",
-          holderId,
-          holderLabel: null,
-        });
-        if (!decision.ok) {
-          return {
-            granted: false,
-            code: decision.code,
-            lease: decision.lease,
-            outcome: "held",
-            message: decision.code === MAC_DESKTOP_USER_HAS_CONTROL_CODE
-              ? "The user has control of this screen right now. Wait until they give it back, then ask again."
-              : "Another holder has real input on this screen right now. Ask again when it is released.",
-          };
-        }
-        await pushLease(laneId, decision.lease);
-        deps.emit({ type: "lease-changed", laneId, lease: decision.lease });
+        const decision = await grantAndPushAgentLease(laneId, holderId, { awaitPush: true });
+        if (!decision.ok) return heldLeaseResult(decision);
         return {
           granted: true,
           code: null,
@@ -272,39 +302,22 @@ export function createMacDesktopLeaseFlow(deps: MacDesktopLeaseFlowDeps) {
           message: "This lane's private Windows screen has its own pointer and keyboard; real input needs no lease here.",
         };
       }
-      const grantNow = (): MacDesktopLeaseRequestResult => {
-        const decision = deps.leases.grantToAgent({
-          laneId,
-          holder: "agent",
-          holderId: chatSessionId,
-          holderLabel: null,
-        });
-        if (!decision.ok) {
-          return {
-            granted: false,
-            code: decision.code,
-            lease: decision.lease,
-            outcome: "held",
-            message: decision.code === MAC_DESKTOP_USER_HAS_CONTROL_CODE
-              ? "The user has control of this screen right now. Wait until they give it back, then ask again."
-              : "Another holder has real input on this screen right now. Ask again when it is released.",
-          };
-        }
-        void pushLease(laneId, decision.lease);
-        deps.emit({ type: "lease-changed", laneId, lease: decision.lease });
+      const grantNow = async (): Promise<MacDesktopLeaseRequestResult> => {
+        const decision = await grantAndPushAgentLease(laneId, chatSessionId, { awaitPush: false });
+        if (!decision.ok) return heldLeaseResult(decision);
         return { granted: true, code: null, lease: decision.lease, outcome: "granted" };
       };
 
       // Asked once per chat, for the chat's whole life. A second request is a
       // silent re-grant rather than a second card in the user's face.
-      if (deps.leases.isChatApproved(laneId, chatSessionId)) return grantNow();
+      if (deps.leases.isChatApproved(laneId, chatSessionId)) return await grantNow();
       // A shared seat exists only after the user consented to it for this lane,
       // and that consent is the permission this card would ask for again. It
       // covers the chats of that lane, never a caller with no chat.
       if (seatMode === "shared") {
         if (chatSessionId === MAC_DESKTOP_ANONYMOUS_HOLDER_ID) return noChat();
         deps.leases.approveChat(laneId, chatSessionId);
-        return grantNow();
+        return await grantNow();
       }
 
       // An automation's synthetic holder (`automation:<ruleId>`) is not a chat,

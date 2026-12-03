@@ -24,7 +24,6 @@ import {
   MAC_DESKTOP_DEFAULT_RESOLUTION,
   MAC_DESKTOP_IDLE_RELEASE_MS,
   MAC_DESKTOP_MACOS_ONLY_MESSAGE,
-  MAC_DESKTOP_USER_HAS_CONTROL_CODE,
   LANE_SCREEN_LINUX_UNSUPPORTED_MESSAGE,
   LINUX_DESKTOP_ENCODER_REQUIREMENT,
   MAC_DESKTOP_RESOLUTION_PRESETS,
@@ -734,6 +733,23 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
   /** "Mac Desktop" / "Windows Desktop", for the sentences this file writes. */
   const productName = desktopProductName(seatPlatform);
 
+  const leaseFlow = createMacDesktopLeaseFlow({
+    logger: deps.logger,
+    isDarwin: seatSupported,
+    leases,
+    emit,
+    requireDisplay: (laneId) => {
+      requireDisplay(laneId);
+    },
+    activeProvider,
+    ...(deps.requestChatInput ? { requestChatInput: deps.requestChatInput } : {}),
+    platform: seatPlatform,
+    isCloudMac: isCloudMacSeat,
+    seatModeOf: (laneId) => ownership.getDisplay(laneId)?.seatMode ?? null,
+    serviceError: (code, message) => new MacDesktopError(code, message),
+  });
+  const pushLease = leaseFlow.pushLease;
+
   const windowsOps = createWindowsDesktopOperations({
     platform: seatPlatform,
     assertSupported,
@@ -742,40 +758,15 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
     lastStatus: () => lastWindowsDesktopStatus,
     ownership,
     leases,
-    pushLease: (laneId, lease) => leaseFlow.pushLease(laneId, lease),
+    pushLease,
   });
-
-  /**
-   * DAEX Cloud Mac: the lane owns the whole Mac and there is no local human
-   * pointer, so real input needs no approval card — grant and push the lease
-   * to the Mac driver immediately while still respecting a viewer takeover.
-   */
-  const takeCloudMacLease = async (laneId: string, holderId: string): Promise<void> => {
-    const current = leases.checkRealInput({ laneId, holderId });
-    if (current.ok) return;
-    if (current.code === MAC_DESKTOP_USER_HAS_CONTROL_CODE) {
-      throw new MacDesktopError(current.code, current.message);
-    }
-    leases.approveChat(laneId, holderId);
-    const decision = leases.grantToAgent({
-      laneId,
-      holder: "agent",
-      holderId,
-      holderLabel: null,
-    });
-    if (!decision.ok) {
-      throw new MacDesktopError(decision.code, decision.message);
-    }
-    await leaseFlow.pushLease(laneId, decision.lease);
-    emit({ type: "lease-changed", laneId, lease: decision.lease });
-  };
 
   const input = createMacDesktopInput({
     now,
     logger: deps.logger,
     platform: seatPlatform,
     isCloudMac: isCloudMacSeat,
-    takeCloudMacLease,
+    takeCloudMacLease: leaseFlow.takeCloudMacLease,
     takeSharedSeatLease: windowsOps.takeSharedSeatLease,
     emit,
     ensureProvider,
@@ -810,23 +801,6 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
     ownership,
     appControlLaneForProcess: deps.appControlLaneForProcess ?? null,
   });
-
-  const leaseFlow = createMacDesktopLeaseFlow({
-    logger: deps.logger,
-    isDarwin: seatSupported,
-    leases,
-    emit,
-    requireDisplay: (laneId) => {
-      requireDisplay(laneId);
-    },
-    activeProvider,
-    ...(deps.requestChatInput ? { requestChatInput: deps.requestChatInput } : {}),
-    platform: seatPlatform,
-    isCloudMac: isCloudMacSeat,
-    seatModeOf: (laneId) => ownership.getDisplay(laneId)?.seatMode ?? null,
-    serviceError: (code, message) => new MacDesktopError(code, message),
-  });
-  const pushLease = leaseFlow.pushLease;
 
   // -------------------------------------------------------------------------
   // The driver

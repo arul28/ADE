@@ -5325,9 +5325,11 @@ export function createIosSimulatorService(args: CreateIosSimulatorServiceArgs) {
       currentStep = "open-simulator";
       const openSimulatorInForeground = shouldOpenSimulatorAppForLaunch(launchArgs.keepSimulatorInBackground);
       if (openSimulatorInForeground) {
-        emitLaunchProgress(launchId, "open-simulator", "running", "Opening Simulator.app...", null, { deviceUdid: device.udid });
-        spawnProcess("open", ["-a", "Simulator"], { detached: true, stdio: "ignore" }).unref();
-        emitLaunchProgress(launchId, "open-simulator", "complete", "Simulator.app is visible.", null, { deviceUdid: device.udid });
+        const simulatorAppPath = findSimulatorApp();
+        const simulatorAppName = simulatorAppPath ? path.basename(simulatorAppPath) : "Simulator.app";
+        emitLaunchProgress(launchId, "open-simulator", "running", `Opening ${simulatorAppName}...`, null, { deviceUdid: device.udid });
+        spawnProcess("open", ["-a", simulatorAppPath ?? "Simulator"], { detached: true, stdio: "ignore" }).unref();
+        emitLaunchProgress(launchId, "open-simulator", "complete", `${simulatorAppName} is visible.`, null, { deviceUdid: device.udid });
       } else {
         emitLaunchProgress(launchId, "open-simulator", "skipped", `Simulator.app was not opened: the device runs inside ${BRAND.NAME}.`, null, { deviceUdid: device.udid });
       }
@@ -5841,7 +5843,7 @@ export function createIosSimulatorService(args: CreateIosSimulatorServiceArgs) {
   ): Promise<IosScreenSnapshot> => {
     const hitX = snapshotArgs.x == null ? null : normalizeCoordinate(snapshotArgs.x, "x");
     const hitY = snapshotArgs.y == null ? null : normalizeCoordinate(snapshotArgs.y, "y");
-    const shot = await captureScreenshot(
+    let shot = await captureScreenshot(
       { deviceUdid: snapshotArgs.deviceUdid ?? runtime.activeSession?.deviceUdid },
       projectRoot,
       runtime,
@@ -5879,17 +5881,37 @@ export function createIosSimulatorService(args: CreateIosSimulatorServiceArgs) {
     let accessibilityScreen: IosInspectableScreen | null = null;
     try {
       // Freshly booted simulators can take a moment after app launch before
-      // accessibilityd answers `ax-describe`; retry once when empty or unavailable.
+      // accessibilityd answers `ax-describe`; retry once on transient errors
+      // when the helper itself is present and compatible.
+      const canRetryAccessibility = (error: unknown): boolean => {
+        if (inspectorElements.length > 0) return false;
+        if (!helperToolInfo().present || helperClient?.refusedProtocol() != null) return false;
+        if (error instanceof SimHelperError && (error.code === "unknown-command" || error.code === "unsupported")) {
+          return false;
+        }
+        return true;
+      };
       let accessibilityRead: Awaited<ReturnType<typeof readAccessibilityElements>>;
       try {
         accessibilityRead = await readAccessibilityElements(shot.deviceUdid);
-        if (accessibilityRead.elements.length === 0 && inspectorElements.length === 0) {
-          await new Promise((resolve) => setTimeout(resolve, 1_000));
-          accessibilityRead = await readAccessibilityElements(shot.deviceUdid);
-        }
       } catch (firstError) {
-        if (inspectorElements.length > 0) throw firstError;
+        if (!canRetryAccessibility(firstError)) throw firstError;
+        args.logger.debug("apple.snapshot_ax_retry", {
+          deviceUdid: shot.deviceUdid,
+          error: firstError instanceof Error ? firstError.message : String(firstError),
+        });
         await new Promise((resolve) => setTimeout(resolve, 1_000));
+        // Refresh the screenshot after the warm-up delay so image and elements match the same frame.
+        shot = await captureScreenshot(
+          { deviceUdid: shot.deviceUdid },
+          projectRoot,
+          runtime,
+        );
+        providers[0] = {
+          source: "screenshot",
+          available: true,
+          generatedAt: shot.capturedAt,
+        };
         accessibilityRead = await readAccessibilityElements(shot.deviceUdid);
       }
       const rawAccessibilityElements = accessibilityRead.elements;

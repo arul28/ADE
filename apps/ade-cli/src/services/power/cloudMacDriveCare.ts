@@ -41,6 +41,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { removeTreeOffProcess } from "../../../../desktop/src/main/services/shared/removeTreeOffProcess";
 import { parseDerivedDataInfoPlist } from "../../../../desktop/src/main/services/ios/xcodeDerivedData";
+import { ADE_DIR_NAMES, isAdeDirName } from "../../../../desktop/src/shared/adeDirNames";
 
 /** Stage A starts below this share of the drive free (the storage guard warns at 15% too). */
 export const STAGE_A_START_FREE = 0.15;
@@ -337,21 +338,36 @@ export function createCloudMacDriveCare(options: {
   };
 
   /**
-   * Matches DAEX's own per-worktree / per-project iOS Simulator DerivedData
-   * directory (`<repo>/.{ade,daex}/cache/ios-simulator/DerivedData` or a direct
-   * child inside it) under `~/drive/src/`.
+   * Matches ONLY DAEX's own per-repo or per-worktree iOS Simulator DerivedData
+   * directory under `~/drive/src/` (`<repo>` or `<org>/<repo>`, optionally
+   * `(.ade|.daex)/worktrees/<name>`, then `(.ade|.daex)/cache/ios-simulator/DerivedData`,
+   * or one direct child of `DerivedData` other than `SourcePackages`).
    */
   const isDaexIosDerivedDataPath = (driveReal: string, real: string): boolean => {
     const srcReal = path.join(driveReal, "src");
     if (realOrNull(srcReal) !== srcReal || !real.startsWith(`${srcReal}${path.sep}`)) return false;
     const rel = real.slice(srcReal.length + 1).split(path.sep);
-    // Match `.../( .ade | .daex )/cache/ios-simulator/DerivedData` (or inside it).
-    for (let i = 0; i + 3 < rel.length; i += 1) {
+    const matchTail = (idx: number): boolean => {
       if (
-        (rel[i] === ".ade" || rel[i] === ".daex")
-        && rel[i + 1] === "cache"
-        && rel[i + 2] === "ios-simulator"
-        && rel[i + 3] === "DerivedData"
+        idx + 3 >= rel.length
+        || !isAdeDirName(rel[idx] ?? "")
+        || rel[idx + 1] !== "cache"
+        || rel[idx + 2] !== "ios-simulator"
+        || rel[idx + 3] !== "DerivedData"
+      ) {
+        return false;
+      }
+      if (rel.length === idx + 4) return true;
+      return rel.length === idx + 5 && rel[idx + 4] !== "SourcePackages";
+    };
+    for (const repoDepth of [1, 2]) {
+      if (matchTail(repoDepth)) return true;
+      if (
+        rel.length > repoDepth + 3
+        && isAdeDirName(rel[repoDepth] ?? "")
+        && rel[repoDepth + 1] === "worktrees"
+        && Boolean(rel[repoDepth + 2])
+        && matchTail(repoDepth + 3)
       ) {
         return true;
       }
@@ -405,20 +421,24 @@ export function createCloudMacDriveCare(options: {
     return { current, others };
   };
 
+  /** Repo roots under `~/drive/src/` (one level `<repo>` or two `<org>/<repo>`). */
+  const srcRepoDirs = (): string[] => {
+    const top = childDirs(path.join(drive, "src"));
+    return [...top, ...top.flatMap(childDirs)];
+  };
+
   /** DAEX's own per-repo / per-worktree iOS Simulator DerivedData directories under `~/drive/src/`. */
   const daexIosDerivedDataRoots = (): string[] => {
-    const src = path.join(drive, "src");
-    const repoRoots = [...childDirs(src), ...childDirs(src).flatMap(childDirs)];
     const candidates = new Set<string>();
     const collectFrom = (root: string) => {
-      for (const dot of [".daex", ".ade"]) {
+      for (const dot of ADE_DIR_NAMES) {
         const dd = path.join(root, dot, "cache", "ios-simulator", "DerivedData");
         if (fs.existsSync(dd)) candidates.add(dd);
       }
     };
-    for (const repo of repoRoots) {
+    for (const repo of srcRepoDirs()) {
       collectFrom(repo);
-      for (const dot of [".daex", ".ade"]) {
+      for (const dot of ADE_DIR_NAMES) {
         for (const worktree of childDirs(path.join(repo, dot, "worktrees"))) {
           collectFrom(worktree);
         }
@@ -500,8 +520,7 @@ export function createCloudMacDriveCare(options: {
       family: "git",
       // Compaction only: loose objects into packs, small packs into one. Nothing unreachable goes.
       command: async () => {
-        const src = path.join(drive, "src");
-        const repos = [...childDirs(src), ...childDirs(src).flatMap(childDirs)].filter((dir) => {
+        const repos = srcRepoDirs().filter((dir) => {
           try {
             return fs.lstatSync(path.join(dir, ".git")).isDirectory() && !fs.existsSync(path.join(dir, ".git", "index.lock"));
           } catch {

@@ -157,24 +157,28 @@ export function describeDesktopSeat(
   if (status.platform !== "win32") {
     const mode = display?.mode ?? null;
     const cloudMac = status.cloudMac === true;
+    let seatDescription: string | null = null;
+    let realInputSentence: string | null = null;
+    if (display) {
+      if (mode === "offscreen-region") {
+        seatDescription = cloudMac
+          ? `off-screen region on this ${BRAND.CLOUD_NAME} Mac`
+          : "off-screen region of the user's main display (this Mac has no virtual display)";
+      } else {
+        seatDescription = cloudMac
+          ? `a private virtual display on this ${BRAND.CLOUD_NAME} Mac; this lane owns the whole Mac and its pointer`
+          : "a private virtual display on this Mac; the user's screen and pointer are not touched by accessibility actions";
+      }
+      realInputSentence = cloudMac
+        ? `allowed — no lease needed on a ${BRAND.CLOUD_NAME} Mac`
+        : "needs the user's lease (daex screen lease)";
+    }
     return {
       product,
       seat: mode === "virtual" ? "virtual-display" : mode === "offscreen-region" ? "offscreen-region" : null,
-      seatDescription: !display
-        ? null
-        : mode === "offscreen-region"
-          ? cloudMac
-            ? `off-screen region on this ${BRAND.CLOUD_NAME} Mac`
-            : "off-screen region of the user's main display (this Mac has no virtual display)"
-          : cloudMac
-            ? `a private virtual display on this ${BRAND.CLOUD_NAME} Mac; this lane owns the whole Mac and its pointer`
-            : "a private virtual display on this Mac; the user's screen and pointer are not touched by accessibility actions",
+      seatDescription,
       realInputNeedsLease: !cloudMac,
-      realInputSentence: !display
-        ? null
-        : cloudMac
-          ? `allowed — no lease needed on a ${BRAND.CLOUD_NAME} Mac`
-          : "needs the user's lease (daex screen lease)",
+      realInputSentence,
       privateAvailable: null,
       privateUnavailable: null,
       heldBy: null,
