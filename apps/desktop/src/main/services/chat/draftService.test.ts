@@ -19,6 +19,8 @@ import {
   MAX_DRAFT_TEXT_CHARS,
   MAX_DRAFTS,
   MAX_SCHEDULED_DRAFTS,
+  nextScheduledDraftFireAt,
+  nextWakeableDraftFireAt,
   setDraftStatus,
   setDraftStatusIfSending,
   updateDraft,
@@ -394,6 +396,25 @@ describe("draftService", () => {
       );
       expect(stored?.status).toBe("sent");
       expect(stored?.fired_at).toBeTruthy();
+    });
+
+    // A sleeping DAEX Cloud computer is woken and kept awake by the wake time. A send that
+    // waits on another machine, or keeps failing long past due, must not hold it up for good;
+    // the scheduler still retries both while the computer is awake.
+    it("leaves moved-away and long-overdue sends out of the wake time, never out of the retry time", () => {
+      const nowMs = Date.now();
+      const held = createDraft(db, { text: "held", schedule: schedule({ scheduledAt: new Date(nowMs + 60_000).toISOString() }) });
+      const stuck = createDraft(db, { text: "stuck", schedule: schedule({ scheduledAt: new Date(nowMs + 120_000).toISOString() }) });
+      const later = createDraft(db, { text: "later", schedule: schedule({ scheduledAt: new Date(nowMs + 3_600_000).toISOString() }) });
+      setDraftStatus(db, held.id, { status: "scheduled", moveAwayHeldAt: new Date(nowMs).toISOString() });
+      const stuckAt = nowMs - 11 * 60_000;
+      setDraftStatus(db, stuck.id, { status: "scheduled", scheduledAt: new Date(stuckAt).toISOString() });
+
+      expect(nextScheduledDraftFireAt(db, null)).toBe(stuckAt);
+      expect(nextWakeableDraftFireAt(db, null, nowMs)).toBe(Date.parse(later.scheduledAt!));
+      // Just due (a retry within the window) still counts.
+      setDraftStatus(db, stuck.id, { status: "scheduled", scheduledAt: new Date(nowMs - 60_000).toISOString() });
+      expect(nextWakeableDraftFireAt(db, null, nowMs)).toBe(nowMs - 60_000);
     });
 
     it("keeps a cross-machine pause through retries and clears it after delivery", () => {

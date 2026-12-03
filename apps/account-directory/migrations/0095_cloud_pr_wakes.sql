@@ -7,13 +7,22 @@
 --
 -- The computer sends its whole list at each rest
 -- (`PUT /cloud/instances/:id/pr-wakes`). `head_sha`, `pr_updated_at`,
--- `pr_state`, `check_digest`, `checks_done` and `checks_failed` are the
--- baseline a change is read against; `etag` and `checks_etag` are GitHub's
--- answers to send back. `checks_pending` is the computer's own word that the
+-- `pr_state`, `check_digest`, `checks_done`, `checks_failed` and
+-- `failed_checks` (the failed checks' names, sorted, as JSON: `run:<name>`,
+-- `status:<context>`) are the baseline a change is read against; `etag`,
+-- `checks_etag` (one per page of check runs, a line each) and `status_etag`
+-- (the head's commit statuses) are GitHub's answers to send back. `checks_pending` is the computer's own word that the
 -- head's checks still ran at rest (null: it didn't say). `next_check_at` is
 -- when the cron reads it next (a minute on, later after a refusal or a rate
--- limit). `last_woken_at` (0: never) holds one wake per computer per
--- `CLOUD_PR_WAKE_COOLDOWN_MS`. `updated_at` is the computer's last send.
+-- limit). `unreadable` is 1 once the account's GitHub App sign-in couldn't
+-- read it (gone, moved, refused, or no usable sign-in): the computer is woken
+-- once to read it with its own `gh`, and its next send answers
+-- `serverWatched: false` so it keeps its own timed wake. `updated_at` is the
+-- computer's last send.
+--
+-- `cloud_pr_wake_state` holds one wake per computer per
+-- `CLOUD_PR_WAKE_COOLDOWN_MS` (`last_woken_at`), apart from the list, so a new
+-- list never resets it; the claim is one upsert, as `cloud_event_wake_state`.
 -- Additive only: apply before the Worker that reads it.
 create table if not exists cloud_pr_wakes (
   instance_id text not null,
@@ -28,13 +37,15 @@ create table if not exists cloud_pr_wakes (
   checks_done integer,
   checks_failed integer,
   checks_pending integer,
+  failed_checks text,
   etag text,
   checks_etag text,
+  status_etag text,
   comments_count integer,
   reviews_count integer,
   last_checked_at integer,
   next_check_at integer not null default 0,
-  last_woken_at integer not null default 0,
+  unreadable integer not null default 0,
   updated_at integer not null,
   primary key (instance_id, repo_owner, repo_name, pr_number)
 );
@@ -43,3 +54,11 @@ create table if not exists cloud_pr_wakes (
 create index if not exists cloud_pr_wakes_due on cloud_pr_wakes (next_check_at);
 -- A computer's rows (the idle cleanup's guard, a delete) and an account's (its deletion).
 create index if not exists cloud_pr_wakes_owner on cloud_pr_wakes (user_id, instance_id);
+
+create table if not exists cloud_pr_wake_state (
+  instance_id text primary key,
+  user_id text not null,
+  last_woken_at integer not null
+);
+-- An account's deletion.
+create index if not exists cloud_pr_wake_state_user on cloud_pr_wake_state (user_id);

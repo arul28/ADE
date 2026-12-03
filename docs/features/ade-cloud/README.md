@@ -2181,9 +2181,15 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   Each is a `timed_wake` power row (`woke`, `awake`, `gave_up_capped`,
   `gave_up_unreachable`). The next timer is the soonest of every project's and
   the personal chats' scheduled work, scheduled sends (drafts), automation
-  crons, chat waits' deadlines and chat notify webhooks' retries
-  (`readMachineNextScheduledWakeAt`). A timer due within 5 minutes (6 on a
-  Mac, so it never stops just to start again) keeps it awake. Woken
+  crons, chat waits' deadlines, chat notify webhooks' retries and PR watches'
+  deadlines (Ship's review-bot grace, the no-CI warning, a merge notice to
+  retry) (`readMachineNextScheduledWakeAt`). A timer due within 5 minutes (6 on a
+  Mac, so it never stops just to start again) keeps it awake. A timer more
+  than 10 minutes past due is stuck, and it does not keep the computer awake
+  (`CLOUD_OVERDUE_TIMER_IGNORE_MS`). A scheduled send held because its chat
+  moved to another machine, or one more than 10 minutes past due, is not part
+  of the next timer (`nextWakeableDraftFireAt`). Both still go when the
+  computer is awake. Woken
   (`onWoke`), the computer re-arms all of them from the wall clock
   (`rearmMachineTimersAfterWake`: overdue sends go at once) and reads every
   watched PR (`prWatchService.evaluate({ force: true })`), because timers
@@ -2194,10 +2200,15 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   one row per PR, at most 20, with the head, last change and whether CI still
   runs). The server polls them with ETags (`prWakes.ts`) and wakes the
   computer on news. The whole list goes at every rest, and `[]` once when
-  none are left. `serverWatched: false` (no GitHub App sign-in), an older
-  server or a failed send leaves the computer to wake itself: the sleep goes
-  with a timed wake 3 minutes after the rest while CI runs (10 minutes
-  otherwise, and always on a Mac).
+  none are left. If the computer cannot read a project's watches, it sends
+  nothing, and the server keeps its last list. `serverWatched: false` (no
+  GitHub App sign-in), an older server, a failed send or a failed read leaves
+  the computer to wake itself (`cloudRestWake.ts`). On Linux, the sleep goes
+  with a timed wake 3 minutes after the rest while CI runs, and 10 minutes
+  after it otherwise. On a Mac, the wake is always 30 minutes after the rest,
+  because each wake starts a new Mac session. A watch with a repository the
+  server would refuse is left out of the list; a head that is no commit id
+  goes as none.
 - **Event wakes**: the computer lists topics (`PUT
   /cloud/instances/:id/event-wakes`: a Linear organization it is connected to, a
   Linear agent account, the account's webhooks); the relay reports events
@@ -2207,7 +2218,9 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   computer (Linux or Mac) starts that computer and delivers the report once it
   is up (`deliverWake`, `agentMachineBridge.ts`). An offline machine that is
   no cloud computer, or a start the account refuses, leaves the report in the
-  outbox to try again. `daex chat send` and `daex chat message` to a chat on a
+  outbox to try again. The outbox delivers to each machine in order, and to
+  different machines at the same time: a Mac that takes minutes to start
+  delays only the reports for that Mac (`crossScopeChats.ts`). `daex chat send` and `daex chat message` to a chat on a
   sleeping cloud computer wake it the same way; a read does not.
 
 Both are use: they bill credits and restart the idle-cleanup clock.

@@ -145,7 +145,7 @@ describe("cloud timed wakes", () => {
     expect(await put.json()).toEqual({ ok: true, wakeAt: at - CLOUD_MAC_WAKE_LEAD_MS });
     expect(CLOUD_MAC_WAKE_LEAD_MS).toBeGreaterThan(CLOUD_WAKE_LEAD_MS);
     const starts: Array<[string, string, number]> = [];
-    const wakeMac = async (row: { user_id: string; instance_id: string }, now: number) => {
+    const wakeMac = async (row: { user_id: string; instance_id: string }, now: number): Promise<MacTimedWakeOutcome> => {
       starts.push([row.user_id, row.instance_id, now]);
       return "woken";
     };

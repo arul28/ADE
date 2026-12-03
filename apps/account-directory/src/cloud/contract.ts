@@ -4260,6 +4260,11 @@ export type CloudEventWakeInternalRequest = { topic: string };
 /** `subscribed: false`: no computer listens; the relay may skip this topic for a while. */
 export type CloudEventWakeInternalResult = { subscribed: boolean; woken: number };
 
+/** How early the account server wakes a sleeping Linux cloud computer before a timed wake (`cloudWake.ts`). */
+export const CLOUD_WAKE_LEAD_MS = 2 * 60_000;
+/** How early the account server starts a stopped DAEX Cloud Mac before a timed wake (`cloudWake.ts`). */
+export const CLOUD_MAC_WAKE_LEAD_MS = 4 * 60_000;
+
 /** Pull requests one computer may have the server watch while it rests. */
 export const CLOUD_PR_WAKE_MAX_PER_COMPUTER = 20;
 /** One pull request wake per computer in this long, however many of its pull requests change. */

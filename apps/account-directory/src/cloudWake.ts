@@ -1,6 +1,7 @@
 import { authenticate, type CallerTokenEnv } from "./callerToken";
-import { CLOUD_INSTANCE_ID } from "./cloud/contract";
-import { AWAKE_COMPUTER_CAP } from "./cloud/plans";
+import { CLOUD_INSTANCE_ID, CLOUD_MAC_WAKE_LEAD_MS, CLOUD_WAKE_LEAD_MS } from "./cloud/contract";
+import { RETRIED_WAKE_OUTCOMES, type EventWakeOutcome } from "./cloud/eventWakes";
+import { AWAKE_COMPUTER_CAP, isMacRow } from "./cloud/plans";
 import { AWAKE_CAP_COUNT_SQL, PENDING_TIMEOUT_MS, logCloud, reportCloudFailure } from "./cloud/store";
 import { readBoundedJson } from "./sinkUtils";
 
@@ -28,10 +29,8 @@ import { readBoundedJson } from "./sinkUtils";
  */
 
 export const CLOUD_WAKE_PATH = "/cloud/wake";
-/** Woken this early, so the machine's ADE is back (about 7 s) before its timer is due. */
-export const CLOUD_WAKE_LEAD_MS = 2 * 60_000;
-/** A Mac boots in 1 to 3 minutes, so it starts this early. */
-export const CLOUD_MAC_WAKE_LEAD_MS = 4 * 60_000;
+/** A Linux computer is woken `CLOUD_WAKE_LEAD_MS` early (its DAEX is back in about 7 s); a Mac boots in 1 to 3 minutes, so `CLOUD_MAC_WAKE_LEAD_MS`. */
+export { CLOUD_MAC_WAKE_LEAD_MS, CLOUD_WAKE_LEAD_MS };
 /** The `wake_url` of a Mac's row: it has no address, the cron starts it through the provider. */
 const MAC_WAKE_URL = "";
 /** Further out than this is refused; the machine sends a nearer time when it next sleeps. */
@@ -82,7 +81,7 @@ export async function handleCloudWakeRequest(
   // A Mac wakes with no address and a Linux computer only with its own: never the other way round.
   const owned = await env.DB.prepare("select provider from cloud_computers where user_id = ? and instance_id = ? and deleted_at is null")
     .bind(caller.userId, instanceId).first<{ provider: string | null }>();
-  const mac = owned?.provider === "nomac";
+  const mac = isMacRow(owned);
   if (mac ? url !== MAC_WAKE_URL : !WAKE_URL.test(url)) return json({ error: "bad_request" }, 400);
   const count = await env.DB.prepare("select count(*) as n from cloud_wakes where user_id = ? and instance_id != ?")
     .bind(caller.userId, instanceId).first<{ n: number }>();
@@ -96,18 +95,30 @@ export async function handleCloudWakeRequest(
 }
 
 /** What the tick did with one timed wake, as the power log keeps it (`timed_wake`). */
-type TimedWakeOutcome = "woke" | "awake" | "gave_up_capped" | "gave_up_unreachable" | "gave_up_refused";
+export type TimedWakeOutcome = "woke" | "awake" | "gave_up_capped" | "gave_up_unreachable" | "gave_up_refused";
 
 /**
- * What starting a Mac for a timed wake did (`routes.ts` `macTimedWake`):
- * `woken`, `awake` (nothing to do), `gone` (no such computer), `failed`, or
- * `refused:<code>` (the checks of a person's wake said no).
+ * What starting a Mac for a timed wake did (`routes.ts` `macTimedWake`): an
+ * `EventWakeOutcome`, or `gone` (no such Mac).
  */
-export type MacTimedWakeOutcome = string;
+export type MacTimedWakeOutcome = EventWakeOutcome | "gone";
 export type MacTimedWake = (row: { user_id: string; instance_id: string }, now: number) => Promise<MacTimedWakeOutcome>;
 
-/** A Mac refusal that can pass: the wake is tried again each minute until `GIVE_UP_AFTER_MS`. */
-const MAC_RETRIED: ReadonlySet<string> = new Set(["failed", "refused:too_many_awake"]);
+/**
+ * How a Mac's timed wake settles, or null to try again next tick. A wake that
+ * can pass (`RETRIED_WAKE_OUTCOMES`) is tried each minute until `pastTime`
+ * (`GIVE_UP_AFTER_MS` past its time); any other refusal (gone, blocked, out
+ * of credits, deleting, the Mac switch off) can't do better on a later tick.
+ */
+export function macWakeSettlement(outcome: MacTimedWakeOutcome, pastTime: boolean): TimedWakeOutcome | null {
+  if (outcome === "woken") return "woke";
+  if (outcome === "awake") return "awake";
+  if (RETRIED_WAKE_OUTCOMES.has(outcome)) {
+    if (!pastTime) return null;
+    return outcome === "refused:too_many_awake" ? "gave_up_capped" : "gave_up_unreachable";
+  }
+  return outcome === "gone" ? "gave_up_unreachable" : "gave_up_refused";
+}
 
 /**
  * One `cloud_power_log` row per timed wake the tick settled, so a wake for a
@@ -198,16 +209,11 @@ export async function runCloudWakes(
       const outcome = await wakeMacRow(row, now, options.wakeMac);
       if (outcome === "woken") woken += 1;
       else if (outcome !== "awake") failed += 1;
-      const pastTime = now - row.wake_at > GIVE_UP_AFTER_MS;
-      if (outcome === "woken" || outcome === "awake") await settle(row, outcome === "woken" ? "woke" : "awake");
-      else if (outcome === "refused:too_many_awake" && pastTime) await settle(row, "gave_up_capped");
-      else if (MAC_RETRIED.has(outcome)) {
-        if (pastTime) await settle(row, "gave_up_unreachable");
-      } else {
-        // Gone, blocked, out of credits, deleting, the Mac switch off: a later tick can't do better.
+      const settlement = macWakeSettlement(outcome, now - row.wake_at > GIVE_UP_AFTER_MS);
+      if (settlement === "gave_up_refused" || (settlement === "gave_up_unreachable" && outcome === "gone")) {
         logCloud("cloud.timed_wake_refused", { userId: row.user_id, instanceId: row.instance_id, outcome });
-        await settle(row, outcome === "gone" ? "gave_up_unreachable" : "gave_up_refused");
       }
+      if (settlement) await settle(row, settlement);
       return;
     }
     let reached = false;

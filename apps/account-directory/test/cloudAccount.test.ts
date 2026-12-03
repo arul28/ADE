@@ -13760,6 +13760,13 @@ describe("a DAEX Cloud Mac's reads", () => {
     // Already starting: the cron's start finds nothing to do and settles it.
     await runCloudWakes(harness.env, { now: at - 4 * MINUTE, wakeMac: macTimedWake(harness.env) });
     expect(harness.rows("select reason from cloud_power_log where instance_id = ? and action = 'timed_wake'", MAC)).toEqual([{ reason: "awake" }]);
+    // A Mac that failed can't be started by a later tick either: dropped at once, never tried each minute.
+    harness.exec("update cloud_computers set status = 'failed' where instance_id = ?", MAC);
+    expect((await harness.send(OWNER, "PUT", "/cloud/wake", { instanceId: MAC, at })).status).toBe(200);
+    await runCloudWakes(harness.env, { now: at - 4 * MINUTE, wakeMac: macTimedWake(harness.env) });
+    expect(harness.rows("select reason from cloud_power_log where instance_id = ? and action = 'timed_wake' order by rowid", MAC)).toEqual([{ reason: "awake" }, { reason: "gave_up_refused" }]);
+    expect(harness.rows("select 1 from cloud_wakes where instance_id = ?", MAC)).toEqual([]);
+    harness.exec("update cloud_computers set status = 'starting' where instance_id = ?", MAC);
 
     harness.exec("update cloud_settings set value = 'off' where key = 'mac_computers'");
     expect((await harness.send(OWNER, "PUT", "/cloud/wake", { instanceId: MAC, at })).status).toBe(409);

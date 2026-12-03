@@ -10,8 +10,13 @@ export type DraftSchedulerTimerApi = {
 export type DraftSchedulerOptions = {
   /** Armed sends that are due on this machine, oldest fire time first. */
   dueNow: (nowMs: number) => DraftEntry[];
-  /** The soonest pending fire time this machine still has to wake for. */
+  /** The soonest pending fire time this machine still has to fire, retries included. */
   nextFireAt: (nowMs: number) => number | null;
+  /**
+   * The soonest fire time worth waking a sleeping computer for, for
+   * `nextWakeAt()`. Left out, `nextFireAt` is used.
+   */
+  wakeAt?: (nowMs: number) => number | null;
   deliver: (draft: DraftEntry) => Promise<DraftDeliveryOutcome>;
   /** Persist the outcome. Must be durable before the next tick arms. */
   onOutcome: (draft: DraftEntry, outcome: DraftDeliveryOutcome) => void | Promise<void>;
@@ -42,7 +47,7 @@ export type DraftScheduler = {
    * epoch, possibly in the past for a send still due), or null when there is
    * none, the scheduler is stopped, or the read failed.
    */
-  nextFireAt(): number | null;
+  nextWakeAt(): number | null;
 };
 
 const DEFAULT_RETRY_DELAY_MS = 60_000;
@@ -68,6 +73,8 @@ export function createDraftScheduler(options: DraftSchedulerOptions): DraftSched
   let handle: unknown = null;
   let stopped = false;
   let ticking = false;
+  /** A wake arrived mid-tick: what came due while frozen is read again once that tick ends. */
+  let pendingFreezeRearm = false;
 
   const clearTimer = () => {
     if (handle == null) return;
@@ -145,7 +152,13 @@ export function createDraftScheduler(options: DraftSchedulerOptions): DraftSched
       }
     } finally {
       ticking = false;
-      arm();
+      if (pendingFreezeRearm && !stopped) {
+        pendingFreezeRearm = false;
+        void tick();
+      } else {
+        pendingFreezeRearm = false;
+        arm();
+      }
     }
   };
 
@@ -168,13 +181,17 @@ export function createDraftScheduler(options: DraftSchedulerOptions): DraftSched
     },
     rearmAfterFreeze: () => {
       if (stopped) return;
-      // A tick already running re-arms from its own finally.
+      // A tick already running read what was due before the wake: it ticks again when it ends.
+      if (ticking) {
+        pendingFreezeRearm = true;
+        return;
+      }
       void tick();
     },
-    nextFireAt: () => {
+    nextWakeAt: () => {
       if (stopped) return null;
       try {
-        return options.nextFireAt(now());
+        return (options.wakeAt ?? options.nextFireAt)(now());
       } catch (error) {
         options.logger.warn("draft.scheduler_next_fire_read_failed", {
           message: error instanceof Error ? error.message : String(error),

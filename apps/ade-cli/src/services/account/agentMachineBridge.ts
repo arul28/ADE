@@ -509,6 +509,38 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
     }
   };
 
+  /**
+   * Connects to a machine, starting a sleeping cloud computer first when the
+   * call `mayWake`. The account still lists a cloud computer online for a few
+   * minutes after it falls asleep, so the first dial can time out: it is
+   * started then, once, and dialed again. A call that may not wake asks
+   * `refuseIfAsleep` (which throws to refuse) before it fails. Null when the
+   * machine is offline and nothing started it.
+   */
+  const acquireWaking = async (
+    target: AdeAccountMachine,
+    args: {
+      mayWake: boolean;
+      wake: (machine: AdeAccountMachine) => Promise<AdeAccountMachine | null>;
+      refuseIfAsleep?: (machine: AdeAccountMachine) => Promise<void>;
+    },
+  ): Promise<{ machine: AdeAccountMachine; entry: Awaited<ReturnType<typeof pool.acquire>> } | null> => {
+    const woke = !target.online && args.mayWake ? await args.wake(target) : null;
+    const machine = woke ?? target;
+    if (!machine.online) {
+      if (!args.mayWake) await args.refuseIfAsleep?.(machine);
+      return null;
+    }
+    try {
+      return { machine, entry: woke ? await acquireWokenMachine(machine) : await pool.acquire(machine) };
+    } catch (error) {
+      if (!woke && !args.mayWake) await args.refuseIfAsleep?.(machine);
+      const late = woke || !args.mayWake ? null : await args.wake(machine);
+      if (!late) throw error;
+      return { machine: late, entry: await acquireWokenMachine(late) };
+    }
+  };
+
   const assertForwardable = (method: string, params: Record<string, unknown>): void => {
     if (!FORWARDABLE_METHODS.has(method)) {
       throw new Error(`${method} can't run on another machine from here.`);
@@ -620,32 +652,21 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
     const method = input.method.trim();
     const params = isRecord(input.params) ? { ...input.params } : {};
     assertForwardable(method, params);
-    let machine = await pool.selectMachine(input.machine);
-    picked?.(machine.machineKey);
-    if (pool.isThisMachine(machine)) throw new MachineIsLocalError(machineName(machine));
+    const selected = await pool.selectMachine(input.machine);
+    picked?.(selected.machineKey);
+    if (pool.isThisMachine(selected)) throw new MachineIsLocalError(machineName(selected));
     // Only work asked of it starts a sleeping cloud computer; a read says it is asleep.
-    const mayWake = input.wake ?? machineCallStartsComputer(method, params);
-    const asleep = () => new MachineAsleepError(machineName(machine), input.wake === false ? "no_wake" : "read");
-    const woke = !machine.online && mayWake ? await wakeIfSleepingCloudMachine(machine, input.onWakeProgress) : null;
-    if (woke) machine = woke;
-    if (!machine.online) {
-      if (!mayWake && await asleepForUse(machine)) throw asleep();
-      throw new MachineOfflineError(machineName(machine), lastSeen(machine));
-    }
-
-    let entry: Awaited<ReturnType<typeof pool.acquire>>;
-    try {
-      entry = woke ? await acquireWokenMachine(machine) : await pool.acquire(machine);
-    } catch (error) {
-      // The account still lists a cloud machine online for a few minutes after
-      // it falls asleep, so the first dial times out. Wake it then, once, when
-      // the call may start it; otherwise say it is asleep.
-      if (!woke && !mayWake && await asleepForUse(machine)) throw asleep();
-      const late = woke || !mayWake ? null : await wakeIfSleepingCloudMachine(machine, input.onWakeProgress);
-      if (!late) throw error;
-      machine = late;
-      entry = await acquireWokenMachine(machine);
-    }
+    const acquired = await acquireWaking(selected, {
+      mayWake: input.wake ?? machineCallStartsComputer(method, params),
+      wake: (target) => wakeIfSleepingCloudMachine(target, input.onWakeProgress),
+      refuseIfAsleep: async (target) => {
+        if (await asleepForUse(target)) {
+          throw new MachineAsleepError(machineName(target), input.wake === false ? "no_wake" : "read");
+        }
+      },
+    });
+    if (!acquired) throw new MachineOfflineError(machineName(selected), lastSeen(selected));
+    const { machine, entry } = acquired;
     let project: RemoteProjectRecord | null = null;
     let records: RemoteProjectRecord[] = [];
     // A checkout under another address of the repository is picked only on a
@@ -843,24 +864,15 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
     machineKey: string,
     payload: unknown,
   ): Promise<ExternalWakeDeliveryResult> => {
-    let machine = await pool.selectMachine(machineKey);
-    const wakeFailed = (error: unknown): null => {
-      options.logger?.warn("agent_cross_machine.wake_delivery_start_failed", { machineKey, error: errorMessage(error) });
-      return null;
-    };
-    const woke = machine.online ? null : await wakeIfSleepingCloudMachine(machine).catch(wakeFailed);
-    if (woke) machine = woke;
-    if (!machine.online) return "failed";
-    let entry: Awaited<ReturnType<typeof pool.acquire>>;
-    try {
-      entry = woke ? await acquireWokenMachine(machine) : await pool.acquire(machine);
-    } catch (error) {
-      // The account still lists a cloud computer online for a few minutes after it falls asleep.
-      const late = woke ? null : await wakeIfSleepingCloudMachine(machine).catch(wakeFailed);
-      if (!late) throw error;
-      machine = late;
-      entry = await acquireWokenMachine(machine);
-    }
+    const acquired = await acquireWaking(await pool.selectMachine(machineKey), {
+      mayWake: true,
+      wake: (target) => wakeIfSleepingCloudMachine(target).catch((error: unknown) => {
+        options.logger?.warn("agent_cross_machine.wake_delivery_start_failed", { machineKey, error: errorMessage(error) });
+        return null;
+      }),
+    });
+    if (!acquired) return "failed";
+    const { machine, entry } = acquired;
     const notice = isRecord(payload) && isRecord(payload.wake) ? payload.wake.notice : undefined;
     if (notice !== undefined && entry.capabilities?.externalWakeNotices !== true) {
       options.logger?.info("agent_cross_machine.wake_notice_skipped", {

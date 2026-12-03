@@ -1018,12 +1018,16 @@ describe("automationService integration", () => {
       billingCode: "auto:release-ade",
       actions: [],
     });
+    let configReadFails = false;
     const projectConfigService = {
-      get: () => ({
-        trust: { sharedHash: "", localHash: "" },
-        local: { automations: [rule] },
-        effective: { automations: [rule], providerMode: "guest" },
-      }),
+      get: () => {
+        if (configReadFails) throw new Error("config busy");
+        return {
+          trust: { sharedHash: "", localHash: "" },
+          local: { automations: [rule] },
+          effective: { automations: [rule], providerMode: "guest" },
+        };
+      },
     } as any;
     const laneService = {
       list: vi.fn(async () => [{
@@ -1105,6 +1109,13 @@ describe("automationService integration", () => {
       await vi.waitFor(() => {
         expect(agentChatService.createSession).toHaveBeenCalledTimes(2);
       });
+
+      // A config that can't be read at the wake leaves the armed task running.
+      configReadFails = true;
+      service.rearmSchedulesAfterFreeze();
+      configReadFails = false;
+      expect(stops[1]).not.toHaveBeenCalled();
+      expect(callbacks).toHaveLength(2);
 
       // After a freeze the cron task is scheduled again from the wall clock,
       // and the new task still runs the rule.

@@ -49,12 +49,10 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import type {
   CloudGitChangedFile,
   CloudGitSummaryInput,
-  CloudPrWatchInput,
   CloudSaveForRestReport,
   CloudSessionRowInput,
 } from "../../../../account-directory/src/cloud/contract";
 import {
-  CLOUD_PR_WAKE_MAX_PER_COMPUTER,
   CLOUD_CAPSULE_MAX_BYTES,
   CLOUD_CAPSULE_MAX_PART_BYTES,
   CLOUD_GIT_MAX_CHANGED,
@@ -72,7 +70,8 @@ import { isTrackedAgentCliToolType, type TerminalSessionSummary } from "../../..
 import { readGitOriginUrl } from "../../../../desktop/src/main/services/projects/recentProjectSummary";
 import { redactSecrets } from "../../../../desktop/src/main/services/shared/utils";
 import type { AdeRuntime } from "../../bootstrap";
-import type { PrWatchRestSnapshot } from "../../../../desktop/src/main/services/prs/prWatchService";
+import { restPrWakeWatches } from "../power/cloudRestWake";
+import { readRuntimePrWatchSnapshots } from "../runtime/runtimeWorkSummary";
 import {
   CROSS_MACHINE_FORK_MAIN_MAX_UNCOMPRESSED,
   CROSS_MACHINE_FORK_SIDEFILES_MAX_UNCOMPRESSED,
@@ -147,15 +146,13 @@ export type CloudRestSaveDeps = {
   /** Every lane on the computer for its backup (`cloudLaneBackup.ts`). Left out, no backup is made. */
   backupLanes?: () => Promise<{ complete: boolean; lanes: BackupLane[] }>;
   /**
-   * After each save's PR wake step: how many PRs this computer waits on,
-   * whether CI is still running on any, and whether the server watches them
-   * while it rests. `serverWatched: false` (no GitHub App sign-in, an older
-   * server, or a failed send) leaves the computer to wake itself for them.
+   * After each save's PR wake step: whether the server watches this
+   * computer's PRs while it rests. False (no GitHub App sign-in, an older
+   * server, a failed send, or a watch list that could not be read) leaves the
+   * computer to wake itself for them.
    */
-  onPrWakesSynced?: (status: CloudPrWakesSyncStatus) => void;
+  onPrWakesSynced?: (serverWatched: boolean) => void;
 };
-
-export type CloudPrWakesSyncStatus = { activeCount: number; checksPending: boolean; serverWatched: boolean };
 
 export type CloudRestSave = {
   /** One save. Saves run one after another, never two at once. */
@@ -537,51 +534,6 @@ export function eventWakeTopics(runtimes: readonly AdeRuntime[], userId: string 
     }
   }
   return [...topics].sort().slice(0, MAX_EVENT_WAKE_TOPICS);
-}
-
-const timeOf = (at: string | null | undefined): number => {
-  const parsed = at ? Date.parse(at) : Number.NaN;
-  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
-};
-
-/**
- * The PRs a resting computer hands to the server (`CloudPrWatchInput`): one
- * per PR however many chats watch it, with CI pending when any watch still
- * waits on it, the newest `updatedAt`, and the head SHA seen with it (the
- * other's when that one has none). At most
- * {@link CLOUD_PR_WAKE_MAX_PER_COMPUTER}: PRs waiting on CI first, then the
- * most recently changed.
- */
-export function restPrWakeWatches(snapshots: readonly PrWatchRestSnapshot[]): CloudPrWatchInput[] {
-  const byPr = new Map<string, CloudPrWatchInput>();
-  for (const snapshot of snapshots) {
-    if (!snapshot.repoOwner || !snapshot.repoName || !Number.isInteger(snapshot.githubPrNumber) || snapshot.githubPrNumber <= 0) continue;
-    const key = `${snapshot.repoOwner.toLowerCase()}/${snapshot.repoName.toLowerCase()}#${snapshot.githubPrNumber}`;
-    const next: CloudPrWatchInput = {
-      repoOwner: snapshot.repoOwner,
-      repoName: snapshot.repoName,
-      prNumber: snapshot.githubPrNumber,
-      headSha: snapshot.headSha?.trim() || null,
-      updatedAt: snapshot.updatedAt?.trim() || null,
-      checksPending: snapshot.checksPending,
-    };
-    const seen = byPr.get(key);
-    if (!seen) {
-      byPr.set(key, next);
-      continue;
-    }
-    const [newer, older] = timeOf(next.updatedAt) > timeOf(seen.updatedAt) ? [next, seen] : [seen, next];
-    byPr.set(key, {
-      ...newer,
-      headSha: newer.headSha ?? older.headSha ?? null,
-      checksPending: Boolean(seen.checksPending || next.checksPending),
-    });
-  }
-  return [...byPr.values()]
-    .sort((a, b) => Number(Boolean(b.checksPending)) - Number(Boolean(a.checksPending))
-      || timeOf(b.updatedAt) - timeOf(a.updatedAt)
-      || `${a.repoOwner}/${a.repoName}#${a.prNumber}`.localeCompare(`${b.repoOwner}/${b.repoName}#${b.prNumber}`))
-    .slice(0, CLOUD_PR_WAKE_MAX_PER_COMPUTER);
 }
 
 /** Runs `tasks` at most `limit` at a time; a task started after `deadline` is skipped. */
@@ -1075,33 +1027,34 @@ export function createCloudRestSave(deps: CloudRestSaveDeps): CloudRestSave {
     // server's baseline (head, last change, CI pending) is what this computer saw last; an
     // empty list goes once, to clear the server's.
     if (idle()) {
-      const watches = restPrWakeWatches(runtimes.flatMap((runtime) => {
-        try {
-          return runtime.prWatchService?.listActiveWatchSnapshots?.() ?? [];
-        } catch {
-          return [];
-        }
-      }));
+      const reads = runtimes.map((runtime) => readRuntimePrWatchSnapshots(runtime, logger));
+      const { watches, capped } = restPrWakeWatches(reads.flatMap((read) => read.watches));
+      const timeLeft = () => deadline - Date.now();
       let serverWatched = false;
-      if (watches.length > 0 || state.prWakes !== 0) {
+      if (reads.some((read) => read.failed)) {
+        // A part of the list is unknown: sending the rest would drop the server's rows
+        // for the PRs that could not be read. The server keeps its last list; the
+        // computer wakes itself for what it can read until the next rest sends a whole one.
+        logger.warn("cloud.rest_save_pr_wakes_skipped", { watches: watches.length, reason: "read_failed" });
+      } else if ((watches.length > 0 || state.prWakes !== 0) && timeLeft() <= 0) {
+        // Out of time: the server keeps its last list and the computer wakes itself.
+        logger.warn("cloud.rest_save_pr_wakes_skipped", { watches: watches.length, reason: "out_of_time" });
+      } else if (watches.length > 0 || state.prWakes !== 0) {
         try {
           // An older server (null) has no PR wakes: the computer keeps its own timed wake.
-          const answer = await api.setPrWakes(instanceId, watches);
+          const answer = await api.setPrWakes(instanceId, watches, { timeoutMs: timeLeft() });
           state.prWakes = watches.length;
-          serverWatched = watches.length > 0 && answer?.serverWatched === true;
+          // Past the server's limit some PRs went unsent: the computer keeps its own wake for them.
+          serverWatched = watches.length > 0 && !capped && answer?.serverWatched === true;
         } catch (error) {
           state.prWakes = null;
           logger.warn("cloud.rest_save_pr_wakes_failed", { watches: watches.length, error: errorText(error) });
         }
       }
       try {
-        deps.onPrWakesSynced?.({
-          activeCount: watches.length,
-          checksPending: watches.some((watch) => watch.checksPending === true),
-          serverWatched,
-        });
-      } catch {
-        // A listener never breaks the save.
+        deps.onPrWakesSynced?.(serverWatched);
+      } catch (error) {
+        logger.warn("cloud.rest_save_pr_wakes_listener_failed", { error: errorText(error) });
       }
     }
     // A terminal gone from the list no longer needs its mark.

@@ -498,8 +498,8 @@ minutes early (a DAEX Cloud Mac four minutes early, for its boot).
   claimed in the last 20 minutes, wakes each at most once in 5 minutes under
   the normal wake checks, and answers `{subscribed, woken}`.
 
-**Pull request wakes** (`src/cloud/prWakes.ts`, migration `0094`,
-`cloud_pr_wakes`). A resting computer (Linux or Mac) with a pull request it
+**Pull request wakes** (`src/cloud/prWakes.ts`, migration `0095`,
+`cloud_pr_wakes` and `cloud_pr_wake_state`). A resting computer (Linux or Mac) with a pull request it
 waits on (`daex prs watch`, `daex prs ship`) is not woken every few minutes
 to poll GitHub. The server reads the pull request for it instead.
 
@@ -507,25 +507,46 @@ to poll GitHub. The server reads the pull request for it instead.
   at most 20, each `{repoOwner, repoName, prNumber, headSha?, updatedAt?,
   checksPending?}`. `[]` clears it. Another account's computer answers 404.
   The answer is `{watches, serverWatched}`: `serverWatched: false` means the
-  account has no usable GitHub App sign-in, and the computer keeps its own
-  timed wake. A pull request sent again with the same head and update time
-  keeps the server's ETags and check results.
-- The minute cron reads due rows of sleeping or stopped computers (25 a tick,
-  oldest first, 30 s of GitHub time a tick), with the account's GitHub App
-  token (`serveToken`). Two reads each, both with `If-None-Match`, so an
-  unchanged pull request is a 304 that uses no rate limit:
-  `GET /repos/:o/:r/pulls/:n` and `GET /repos/:o/:r/commits/:head/check-runs`.
+  account has no usable GitHub App sign-in, or one of the pull requests is
+  one the sign-in can't read, and the computer keeps its own timed wake. A
+  pull request sent again with the same head and update time keeps the
+  server's ETags and check results, unless the computer says its checks run
+  again (`checksPending: true`) after the server read them done or no longer
+  running: a rerun on the same head, read again from scratch so its end wakes
+  the computer. One the sign-in couldn't read stays so.
+- The minute cron reads due rows of sleeping or stopped computers (100 a
+  tick: each account's oldest first, then each one's next, so one account
+  can't crowd out another; after 30 s a tick starts no new row, and a row
+  already being read finishes), with the account's GitHub App token
+  (`serveToken`). Three reads each, all with `If-None-Match`, so an
+  unchanged pull request is 304s that use no rate limit:
+  `GET /repos/:o/:r/pulls/:n`, `GET /repos/:o/:r/commits/:head/check-runs`
+  (every page up to 5, 500 runs, each page with its own ETag) and
+  `GET /repos/:o/:r/commits/:head/status` (CI that reports commit statuses).
+  Check runs and statuses are one set of checks: when one changed and the
+  other answered 304, the other is read again whole.
 - It wakes the computer (`eventWakeComputer`, reason `pr_wake`) for a new
-  head, a newer `updated_at`, a close or merge, all checks done, or a new
-  failed check. A check that only moves on does not wake it. On the first
-  read, checks the computer said were pending at rest (`checksPending: true`)
-  that are now done or failed wake it at once. One wake per computer per 90
-  s, claimed in one statement. A wake that failed, or met the awake cap,
-  keeps the change and tries again after that.
-- 404 or 410 drops the row; 401 or 403 waits an hour; a rate limit (429, or
-  403 with no requests left) holds every row of the account until GitHub's
-  time. A row the computer hasn't sent again in 30 days is dropped. A
-  computer with rows is not idle (`idleCleanup.ts`). The token and the
+  head, a newer `updated_at`, a close or merge, all checks done, or a check
+  failed that hadn't (by name, `run:<name>` or `status:<context>`, so one
+  check recovering while another fails still counts). A check that only
+  moves on does not wake it. On the first read, checks the computer said
+  were pending at rest (`checksPending: true`) that are now done or failed
+  wake it at once. More than 500 check runs on a head are never read as all
+  done. One wake per computer per 90 s, claimed in one upsert on
+  `cloud_pr_wake_state` (a new list never resets it), and only while the row
+  read is still the computer's latest send. A wake that failed, met the awake
+  cap, met an idle cleanup's delete claim, or lost the claim to an
+  overlapping tick keeps the change and tries again after that; a refusal
+  (the provider's 4xx, a failed computer, no credits) does not.
+- A pull request the sign-in can't read (404, 410, a redirect for a moved
+  repository, 401 or 403, or an account with no usable sign-in) is marked
+  `unreadable` and read again hourly, and the computer is woken once when
+  that starts: it reads the pull request with its own `gh` (dropping it if
+  it is gone), and its next send answers `serverWatched: false`. A rate limit
+  (429, or 403 with no requests left) holds every row of the account until
+  GitHub's time (`Retry-After` counted from the answer, or
+  `x-ratelimit-reset`; at least a minute, at most 2 hours). A row the computer hasn't sent again in 30 days is dropped.
+  A computer with an open pull request row is not idle (`idleCleanup.ts`). The token and the
   repository names are never logged.
 
 ## ADE Cloud account

@@ -179,11 +179,15 @@ describe("draftScheduler", () => {
     const timers = fakeTimers();
     let nowMs = 1_000_000;
     let due: DraftEntry[] = [];
+    let hold: Promise<void> | null = null;
     const scheduler = createDraftScheduler({
       dueNow: () => due,
       nextFireAt: () => 1_030_000,
-      deliver: async () => ({ status: "sent", firedAt: "x" }),
-      onOutcome: (entry) => { outcomes.push(entry.id); due = []; },
+      deliver: async () => {
+        await hold;
+        return { status: "sent", firedAt: "x" };
+      },
+      onOutcome: (entry) => { outcomes.push(entry.id); due = due.filter((row) => row.id !== entry.id); },
       timers: timers.api,
       now: () => nowMs,
       retryDelayMs: 60_000,
@@ -195,11 +199,22 @@ describe("draftScheduler", () => {
     // The machine slept past the fire time; its armed timer has not run.
     nowMs = 2_000_000;
     due = [draft("a")];
-    expect(scheduler.nextFireAt()).toBe(1_030_000);
+    expect(scheduler.nextWakeAt()).toBe(1_030_000);
     scheduler.rearmAfterFreeze();
     await vi.waitFor(() => expect(outcomes).toEqual(["a"]));
+
+    // A wake that lands mid-tick: that tick read what was due before it, so
+    // the rows due at the wake go right after it, not a retry delay later.
+    let release!: () => void;
+    hold = new Promise((resolve) => { release = resolve; });
+    due = [draft("b")];
+    void scheduler.runDueNow();
+    due = [draft("b"), draft("c")];
+    scheduler.rearmAfterFreeze();
+    release();
+    await vi.waitFor(() => expect(outcomes).toEqual(["a", "b", "c"]));
     scheduler.stop();
-    expect(scheduler.nextFireAt()).toBeNull();
+    expect(scheduler.nextWakeAt()).toBeNull();
   });
 
   it("reports no next fire time when the read fails", () => {
@@ -211,7 +226,7 @@ describe("draftScheduler", () => {
       timers: fakeTimers().api,
       logger,
     });
-    expect(scheduler.nextFireAt()).toBeNull();
+    expect(scheduler.nextWakeAt()).toBeNull();
   });
 
   it("keeps going when one row blows up", async () => {

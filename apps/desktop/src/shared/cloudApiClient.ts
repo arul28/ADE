@@ -829,11 +829,13 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
      * for it (the whole list; `[]` removes it). `serverWatched: false` means
      * the account has no usable GitHub App sign-in, so the computer keeps its
      * own timed wake for them. Null: no such computer (or an older server).
+     * `options.timeoutMs` shortens the request's own limit (a computer going to rest).
      */
-    setPrWakes: (instanceId: string, watches: CloudPrWatchInput[]) =>
+    setPrWakes: (instanceId: string, watches: CloudPrWatchInput[], options: { timeoutMs?: number } = {}) =>
       orNullOn404(() => request<CloudPrWakesResult>("PUT", cloudInstancePrWakesPath(instanceId), {
         body: { watches } satisfies CloudPrWakesRequest,
         headers: { [CLOUD_INSTANCE_HEADER]: instanceId },
+        timeoutMs: Math.max(1, Math.min(timeoutMs, options.timeoutMs ?? Infinity)),
       })),
   };
 }

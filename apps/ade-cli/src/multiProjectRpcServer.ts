@@ -112,7 +112,7 @@ import type { SessionToolUseDesktopKind, SessionToolUseTool } from "../../deskto
 import type { AndroidEmulatorEvent } from "../../desktop/src/shared/types/androidEmulator";
 import type { AndroidMachineSettingsService } from "../../desktop/src/main/services/android/androidMachineSettingsService";
 import { PersonalChatScope } from "./services/personalChats/personalChatScope";
-import { readRuntimeBusyFacts, summarizeRuntimeActivity, summarizeRuntimeUpdateImpact } from "./services/runtime/runtimeWorkSummary";
+import { readRuntimeBusyFacts, readRuntimePrWatchSnapshots, summarizeRuntimeActivity, summarizeRuntimeUpdateImpact } from "./services/runtime/runtimeWorkSummary";
 import type { CloudBusyFacts } from "./services/power/cloudKeepAwake";
 import { readSessionToolTypeFromDisk } from "./services/sync/rosterBuilder";
 import { resolveAdeLayout } from "../../desktop/src/shared/adeLayout";
@@ -667,19 +667,26 @@ export async function readMachineBusyFacts(args: BootedRuntimeSources & {
 }
 
 /** A read that must never throw: one broken source never hides the others' timers. */
-function readTimerOrNull(read: () => number | null | undefined): number | null {
+function readTimerOrNull(runtime: AdeRuntime, source: string, read: () => number | null | undefined): number | null {
   try {
     const at = read();
     return typeof at === "number" && Number.isFinite(at) ? at : null;
-  } catch {
+  } catch (error) {
+    runtime.logger?.warn("cloud.timer_read_failed", {
+      source,
+      projectId: runtime.projectId,
+      error: error instanceof Error ? error.message : String(error),
+    });
     return null;
   }
 }
 
 /**
  * A runtime's timers, in epoch ms: scheduled chat wake-ups, automation
- * crons, scheduled sends (drafts), chat waits' deadlines and chat notify
- * webhooks' retries. Each fires on this machine, so each needs it awake.
+ * crons, scheduled sends (drafts), chat waits' deadlines, chat notify
+ * webhooks' retries and PR watches' own deadlines (Ship's review-bot grace,
+ * the no-CI warning, a merge notice to retry). Each fires on this machine, so
+ * each needs it awake.
  */
 async function scheduledWakeTimesOf(runtime: AdeRuntime): Promise<number[]> {
   const chat = runtime.agentChatService;
@@ -696,9 +703,10 @@ async function scheduledWakeTimesOf(runtime: AdeRuntime): Promise<number[]> {
       ...items.filter((item) => item.status === "scheduled").map((item) => item.nextRunAt),
       ...rules.filter((rule) => rule.enabled !== false).map((rule) => rule.nextRunAt),
     ].map((at) => (at ? Date.parse(at) : Number.NaN)),
-    readTimerOrNull(() => chat?.nextScheduledDraftAt?.()),
-    readTimerOrNull(() => chat?.nextChatWaitExpiryAt?.()),
-    readTimerOrNull(() => chat?.nextChatWebhookWakeAt?.()),
+    readTimerOrNull(runtime, "scheduled_draft", () => chat?.nextScheduledDraftAt?.()),
+    readTimerOrNull(runtime, "chat_wait", () => chat?.nextChatWaitExpiryAt?.()),
+    readTimerOrNull(runtime, "chat_webhook", () => chat?.nextChatWebhookWakeAt?.()),
+    readTimerOrNull(runtime, "pr_watch", () => runtime.prWatchService?.nextDeadlineAt?.()),
   ].filter((at): at is number => typeof at === "number" && Number.isFinite(at));
 }
 
@@ -726,15 +734,13 @@ export async function readMachineNextScheduledWakeAt(args: BootedRuntimeSources 
  * this brain has booted, for a resting DAEX Cloud computer to hand to the
  * account server. Personal chats run no PR watches.
  */
-export async function readMachineActivePrWatches(args: BootedRuntimeSources): Promise<PrWatchRestSnapshot[]> {
-  const parts = await mapBootedProjectRuntimes(args, (runtime) => {
-    try {
-      return runtime.prWatchService?.listActiveWatchSnapshots?.() ?? [];
-    } catch {
-      return [];
-    }
-  });
-  return parts.flat();
+export async function readMachineActivePrWatches(args: BootedRuntimeSources): Promise<{
+  watches: PrWatchRestSnapshot[];
+  /** A project's watches could not be read: the list is then unknown, not complete. */
+  failed: boolean;
+}> {
+  const parts = await mapBootedProjectRuntimes(args, (runtime) => readRuntimePrWatchSnapshots(runtime));
+  return { watches: parts.flatMap((part) => part.watches), failed: parts.some((part) => part.failed) };
 }
 
 /**
@@ -750,22 +756,29 @@ export async function rearmMachineTimersAfterWake(args: BootedRuntimeSources & {
 }): Promise<void> {
   // Each service on its own: one that fails never holds the others back.
   const rearm = async (runtime: AdeRuntime): Promise<void> => {
+    const warn = (source: string, error: unknown): void => {
+      runtime.logger?.warn("cloud.wake_rearm_failed", {
+        source,
+        projectId: runtime.projectId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    };
     try {
       // Scheduled work, scheduled sends (overdue ones go now), chat waits and notify webhooks.
       await runtime.agentChatService?.rearmScheduledWorkAfterFreeze?.();
-    } catch {
-      // One project's chats never hold the others back; the next timer re-arms it.
+    } catch (error) {
+      warn("chat_timers", error);
     }
     try {
       runtime.automationService?.rearmSchedulesAfterFreeze?.();
-    } catch {
-      // The automation's own next tick re-arms it.
+    } catch (error) {
+      warn("automations", error);
     }
     try {
       // A PR may have changed while the computer slept: read every watched one now.
       await runtime.prWatchService?.evaluate?.({ force: true });
-    } catch {
-      // The watch's own poll reads it again.
+    } catch (error) {
+      warn("pr_watch", error);
     }
   };
   // The personal chats' lookup never holds the projects back.

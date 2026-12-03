@@ -37,7 +37,14 @@ import {
 } from "./suspendGapDetector";
 import { createBrainKeepAwakeService } from "./brainKeepAwakeService";
 import {
+  CLOUD_MAC_PR_WATCH_REST_WAKE_MS,
+  CLOUD_PR_WATCH_REST_WAKE_MS,
+  CLOUD_PR_WATCH_REST_WAKE_PENDING_MS,
+  prWatchRestWakeAfterMs,
+} from "./cloudRestWake";
+import {
   CLOUD_MAC_WAITING_ON_PERSON_GRACE_MS,
+  CLOUD_OVERDUE_TIMER_IGNORE_MS,
   cloudBusyHolds,
   cloudKeepAwakePaths,
   createCloudKeepAwake,
@@ -1178,6 +1185,38 @@ describe("cloud timed wakes and holds on a Mac and Linux", () => {
       clock += minute;
       await keepAwake.tick();
       expect(sent.slice(1)).toEqual([{ instanceId, clear: true }]);
+    } finally {
+      keepAwake.dispose();
+    }
+  });
+
+  // A timer that stays past due (a send that keeps retrying, from any source)
+  // must not keep a paid computer up for good; one just due still fires first.
+  it("keeps the computer up for a timer just due, and lets it sleep past one stuck long overdue", async () => {
+    let clock = 1_000_000;
+    let nextWakeAt = clock - minute;
+    const asked: number[] = [];
+    const keepAwake = createCloudKeepAwake({
+      env: { ADE_CLOUD_INSTANCE_ID: MAC },
+      adeHome: home,
+      intervalMs: minute,
+      now: () => clock,
+      readBusy: async () => ({ busy: false, reasons: [], nextWakeAt }),
+      requestIdleSleep: async () => {
+        asked.push(clock);
+      },
+    });
+    const reasons = () => (JSON.parse(fs.readFileSync(cloudKeepAwakePaths(home).state, "utf8")) as { reasons: string[] }).reasons;
+    try {
+      await keepAwake.tick();
+      expect(reasons()).toContain("schedule");
+      nextWakeAt = clock - CLOUD_OVERDUE_TIMER_IGNORE_MS - minute;
+      for (let i = 0; i < 6 && asked.length === 0; i += 1) {
+        clock += minute;
+        await keepAwake.tick();
+      }
+      expect(reasons()).not.toContain("schedule");
+      expect(asked).toHaveLength(1);
     } finally {
       keepAwake.dispose();
     }
@@ -2573,5 +2612,22 @@ describe("cloud Mac drive care", () => {
 
     expect(started != null).toBe(runs);
     await started;
+  });
+});
+
+describe("prWatchRestWakeAfterMs", () => {
+  const running = [{ checksPending: true }];
+  const quiet = [{ checksPending: false }];
+  // A list that could not be read is unknown, not empty: the computer must not sleep unwatched.
+  it.each([
+    ["no watches", { watches: [], serverWatched: false, onMac: false }, null],
+    ["the server watches them", { watches: running, serverWatched: true, onMac: false }, null],
+    ["CI running", { watches: running, serverWatched: false, onMac: false }, CLOUD_PR_WATCH_REST_WAKE_PENDING_MS],
+    ["no CI running", { watches: quiet, serverWatched: false, onMac: false }, CLOUD_PR_WATCH_REST_WAKE_MS],
+    ["on a Mac", { watches: running, serverWatched: false, onMac: true }, CLOUD_MAC_PR_WATCH_REST_WAKE_MS],
+    ["a failed read with nothing read", { watches: [], readFailed: true, serverWatched: false, onMac: false }, CLOUD_PR_WATCH_REST_WAKE_MS],
+    ["a failed read on a Mac", { watches: [], readFailed: true, serverWatched: false, onMac: true }, CLOUD_MAC_PR_WATCH_REST_WAKE_MS],
+  ])("%s", (_label, args, expected) => {
+    expect(prWatchRestWakeAfterMs(args)).toBe(expected);
   });
 });

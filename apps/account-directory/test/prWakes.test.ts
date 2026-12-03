@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it } from "vitest";
 import { CLOUD_PR_WAKE_COOLDOWN_MS, CLOUD_PR_WAKE_MAX_AGE_MS, CLOUD_PR_WAKE_MAX_PER_COMPUTER } from "../src/cloud/contract";
-import type { EventWakeOutcome } from "../src/cloud/eventWakes";
+import type { EventWakeOutcome, RestingComputerWake } from "../src/cloud/eventWakes";
 import { routePrWakeSubscription, runCloudPrWakes, type PrWakeEnv } from "../src/cloud/prWakes";
-import type { ComputerRow } from "../src/cloud/store";
 import { grantAad, seal, tokenKey } from "../src/githubApp/seal";
 import { sqliteD1 } from "./sqliteD1";
 
@@ -12,10 +11,14 @@ import { sqliteD1 } from "./sqliteD1";
  * GitHub by the minute cron, and the computer is woken only when one changed
  * in a way it acts on. What a caller depends on: an unchanged pull request
  * (a 304) never wakes and never spends a wake; a new head, a newer update, a
- * close or merge, finished checks or a new failed check wake it at once, one
- * wake per computer per cooldown; checks that finished while the computer
+ * close or merge, finished checks (check runs on every page, and commit
+ * statuses) or a check failing that hadn't wake it at once, one wake per
+ * computer per cooldown, and a lost claim keeps the change; a rerun on the
+ * same head wakes it when it ends; checks that finished while the computer
  * went to rest still wake it; an awake computer costs no GitHub read; Linux
- * and Mac computers wake through the same call. Runs the migrations' real SQL
+ * and Mac computers wake through the same call; a pull request the sign-in
+ * can't read wakes the computer once and its next send says the server
+ * doesn't watch it. Runs the migrations' real SQL
  * on SQLite with a fake GitHub.
  */
 
@@ -33,8 +36,12 @@ const SHA_B = "b".repeat(40);
 const headOf = (prNumber: number): string => (prNumber === 7 ? SHA_A : String(prNumber % 10).repeat(40));
 const UPDATED = "2026-12-02T11:00:00Z";
 
-type Run = { id: number; status: string; conclusion: string | null };
-type FakePr = { state: "open" | "closed"; merged: boolean; sha: string; updatedAt: string; comments: number; reviewComments: number; runs: Run[]; status?: number; headers?: Record<string, string> };
+type Run = { id: number; name?: string; status: string; conclusion: string | null };
+type CommitStatus = { context: string; state: "pending" | "success" | "failure" | "error" };
+type FakePr = {
+  state: "open" | "closed"; merged: boolean; sha: string; updatedAt: string; comments: number; reviewComments: number; runs: Run[];
+  commitStatuses?: CommitStatus[]; totalCount?: number; status?: number; headers?: Record<string, string>;
+};
 
 let db: ReturnType<typeof sqliteD1>;
 let env: PrWakeEnv;
@@ -42,31 +49,39 @@ let prs: Map<string, FakePr>;
 let calls: Array<{ path: string; ifNoneMatch: string | null; auth: string | null }>;
 let woken: Array<{ instanceId: string; provider: string | null; now: number }>;
 let wakeAnswer: EventWakeOutcome;
+/** Runs at each GitHub read, before the answer: what another tick or the computer does meanwhile. */
+let onRead: ((path: string) => void) | null;
 
 /** A GitHub that answers 304 for the ETag of what it would send, so only a real change costs a 200. */
 const github = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(String(input));
   const headers = new Headers(init?.headers);
   calls.push({ path: `${url.pathname}${url.search}`, ifNoneMatch: headers.get("if-none-match"), auth: headers.get("authorization") });
+  onRead?.(url.pathname);
   const pull = /^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)$/.exec(url.pathname);
-  const checks = /^\/repos\/([^/]+)\/([^/]+)\/commits\/([0-9a-f]+)\/check-runs$/.exec(url.pathname);
-  const pr = prs.get(pull ? `${pull[1]}/${pull[2]}#${pull[3]}` : checks ? [...prs.entries()].find(([key, value]) => key.startsWith(`${checks[1]}/${checks[2]}#`) && value.sha === checks[3])?.[0] ?? "" : "");
+  const commit = /^\/repos\/([^/]+)\/([^/]+)\/commits\/([0-9a-f]+)\/(check-runs|status)$/.exec(url.pathname);
+  const pr = prs.get(pull ? `${pull[1]}/${pull[2]}#${pull[3]}` : commit ? [...prs.entries()].find(([key, value]) => key.startsWith(`${commit[1]}/${commit[2]}#`) && value.sha === commit[3])?.[0] ?? "" : "");
   if (!pr) return new Response("{}", { status: 404 });
   if (pr.status) return new Response("{}", { status: pr.status, headers: pr.headers });
+  const page = Number(url.searchParams.get("page") ?? 1);
+  const statuses = pr.commitStatuses ?? [];
   const body = pull
     ? { state: pr.state, merged: pr.merged, merged_at: pr.merged ? UPDATED : null, updated_at: pr.updatedAt, head: { sha: pr.sha }, comments: pr.comments, review_comments: pr.reviewComments, draft: false, mergeable_state: "clean" }
-    : { total_count: pr.runs.length, check_runs: pr.runs };
+    : commit![4] === "status"
+      ? { state: statuses.some((status) => status.state !== "success") ? "pending" : "success", total_count: statuses.length, statuses }
+      : { total_count: pr.totalCount ?? pr.runs.length, check_runs: pr.runs.slice((page - 1) * 100, page * 100) };
   const etag = `"${createHash("sha1").update(JSON.stringify(body)).digest("hex")}"`;
   if (headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers: { etag } });
   return new Response(JSON.stringify(body), { status: 200, headers: { etag } });
 }) as unknown as typeof fetch;
 
-const wake = async (computer: ComputerRow, now: number): Promise<EventWakeOutcome> => {
-  woken.push({ instanceId: computer.instance_id, provider: computer.provider ?? null, now });
+const wake: RestingComputerWake = async (row, now) => {
+  const provider = db.rows("select provider from cloud_computers where instance_id = ?", row.instance_id)[0]?.provider as string | null;
+  woken.push({ instanceId: row.instance_id, provider, now });
   return wakeAnswer;
 };
 
-const tick = (now: number) => runCloudPrWakes(env, wake, { now, fetchImpl: github });
+const tick = (now: number, clock: () => number = () => now) => runCloudPrWakes(env, wake, { now, fetchImpl: github, clock });
 
 function seedComputer(instanceId: string, kind: "linux" | "mac", status = "sleeping", userId = OWNER): void {
   db.exec(`
@@ -93,7 +108,7 @@ function put(instanceId: string, body: unknown, userId = OWNER, method = "PUT"):
 
 const openPr = (extra: Partial<FakePr> = {}): FakePr => ({ state: "open", merged: false, sha: SHA_A, updatedAt: UPDATED, comments: 0, reviewComments: 0, runs: [{ id: 1, status: "in_progress", conclusion: null }, { id: 2, status: "queued", conclusion: null }], ...extra });
 const watch = (extra: Record<string, unknown> = {}) => ({ repoOwner: "Acme", repoName: "web", prNumber: 7, headSha: headOf(typeof extra.prNumber === "number" ? extra.prNumber : 7), updatedAt: UPDATED, ...extra });
-const rows = () => db.rows("select instance_id, repo_owner, repo_name, pr_number, head_sha, pr_state, checks_done, checks_failed, last_woken_at from cloud_pr_wakes order by instance_id, pr_number");
+const rows = () => db.rows("select instance_id, repo_owner, repo_name, pr_number, head_sha, pr_state, checks_done, checks_failed, unreadable from cloud_pr_wakes order by instance_id, pr_number");
 
 beforeEach(() => {
   db = sqliteD1();
@@ -102,6 +117,7 @@ beforeEach(() => {
   calls = [];
   woken = [];
   wakeAnswer = "woken";
+  onRead = null;
   seedComputer(LINUX, "linux");
   seedComputer(MAC, "mac", "stopped");
 });
@@ -175,13 +191,14 @@ describe("the pull request wake cron", () => {
     expect(calls.map((call) => [call.path, call.auth])).toEqual([
       ["/repos/acme/web/pulls/7", "Bearer token-user_owner"],
       [`/repos/acme/web/commits/${SHA_A}/check-runs?per_page=100`, "Bearer token-user_owner"],
+      [`/repos/acme/web/commits/${SHA_A}/status?per_page=100`, "Bearer token-user_owner"],
     ]);
     calls = [];
     // Not due again within the minute.
     await tick(NOW + 30_000);
     expect(calls).toEqual([]);
     await tick(NOW + MINUTE);
-    expect(calls.map((call) => call.ifNoneMatch != null)).toEqual([true, true]);
+    expect(calls.map((call) => call.ifNoneMatch != null)).toEqual([true, true, true]);
     expect(woken).toEqual([]);
   });
 
@@ -192,6 +209,7 @@ describe("the pull request wake cron", () => {
     ["a merge", (pr) => { pr.state = "closed"; pr.merged = true; }],
     ["all checks done", (pr) => { pr.runs = pr.runs.map((run) => ({ ...run, status: "completed", conclusion: "success" })); }],
     ["a new failed check", (pr) => { pr.runs = [{ id: 1, status: "completed", conclusion: "failure" }, { id: 2, status: "queued", conclusion: null }]; }],
+    ["a failed commit status", (pr) => { pr.commitStatuses = [{ context: "ci/legacy", state: "error" }]; }],
   ])("%s wakes the computer once, Linux and Mac alike", async (_label, change) => {
     prs.set("acme/web#8", openPr({ sha: headOf(8) }));
     await put(LINUX, { watches: [watch()] });
@@ -218,8 +236,8 @@ describe("the pull request wake cron", () => {
     prs.set("acme/web#9", openPr({ sha: headOf(9) }));
     done(prs.get("acme/web#7")!);
     done(prs.get("acme/web#8")!);
-    // #7: pending at rest, done before the first read. #8: the computer said nothing. #9: pending, and a check moves on.
-    await put(LINUX, { watches: [watch({ checksPending: true })] });
+    // #7: pending at rest (its head not yet known), done before the first read. #8: the computer said nothing. #9: pending, and a check moves on.
+    await put(LINUX, { watches: [watch({ checksPending: true, headSha: null })] });
     await put(MAC, { watches: [watch({ prNumber: 8 }), watch({ prNumber: 9, checksPending: true })] });
     await tick(NOW);
     expect(woken.map((wake) => wake.instanceId)).toEqual([LINUX]);
@@ -227,6 +245,11 @@ describe("the pull request wake cron", () => {
     woken = [];
     prs.get("acme/web#9")!.runs = [{ id: 1, status: "completed", conclusion: "success" }, { id: 2, status: "in_progress", conclusion: null }];
     await tick(NOW + MINUTE);
+    expect(woken).toEqual([]);
+    // More checks than one read returns: the first 100 done is not all done.
+    done(prs.get("acme/web#9")!);
+    prs.get("acme/web#9")!.totalCount = 150;
+    await tick(NOW + 2 * MINUTE);
     expect(woken).toEqual([]);
   });
 
@@ -258,49 +281,154 @@ describe("the pull request wake cron", () => {
     expect(calls).toEqual([]);
   });
 
-  it("a wake that failed keeps the change, and tries again after the cooldown", async () => {
+  it.each<[EventWakeOutcome, boolean]>([
+    ["failed", true],
+    ["refused:too_many_awake", true],
+    ["refused:computer_deleting", true],
+    ["refused:out_of_hours", false],
+  ])("a wake answered %s keeps the change and tries again after the cooldown: %s", async (answer, retried) => {
     await put(LINUX, { watches: [watch()] });
     await tick(NOW);
     prs.get("acme/web#7")!.updatedAt = "2026-12-02T12:30:00Z";
-    wakeAnswer = "failed";
+    wakeAnswer = answer;
     await tick(NOW + MINUTE);
     wakeAnswer = "woken";
     await tick(NOW + 2 * MINUTE);
     expect(woken).toHaveLength(1);
     await tick(NOW + MINUTE + CLOUD_PR_WAKE_COOLDOWN_MS + 1);
-    expect(woken).toHaveLength(2);
+    expect(woken).toHaveLength(retried ? 2 : 1);
   });
 
-  it.each<[string, Partial<FakePr>, (now: number) => void]>([
-    ["a pull request GitHub no longer has is dropped", { status: 404 }, () => {
-      expect(rows()).toEqual([]);
-    }],
-    ["a refused sign-in waits an hour", { status: 401 }, (now) => {
-      expect(db.rows("select next_check_at from cloud_pr_wakes")[0]!.next_check_at).toBe(now + 60 * MINUTE);
-    }],
-    ["a rate limit holds every pull request of the account until GitHub's time", { status: 429, headers: { "retry-after": "600" } }, (now) => {
-      expect(db.rows("select next_check_at from cloud_pr_wakes").map((row) => row.next_check_at)).toEqual([now + 10 * MINUTE, now + 10 * MINUTE]);
-    }],
-  ])("%s, and wakes nothing", async (_label, answer, expectRows) => {
+  it("a wake slot an overlapping tick took first keeps the change; a list the computer sent meanwhile stands as sent", async () => {
+    await put(LINUX, { watches: [watch()] });
+    await tick(NOW);
+    prs.get("acme/web#7")!.updatedAt = "2026-12-02T12:30:00Z";
+    // Another tick claims the computer's wake while this one reads (and its wake doesn't go through).
+    onRead = () => db.exec("insert or replace into cloud_pr_wake_state (instance_id, user_id, last_woken_at) values (?, ?, ?)", LINUX, OWNER, NOW + MINUTE);
+    await tick(NOW + MINUTE);
+    onRead = null;
+    expect(woken).toEqual([]);
+    await tick(NOW + 2 * MINUTE + CLOUD_PR_WAKE_COOLDOWN_MS + 1);
+    expect(woken).toHaveLength(1);
+
+    // The computer sends its list again while a tick reads: no wake, and the tick writes nothing over it.
+    db.exec("update cloud_computers set status = 'sleeping'");
+    woken = [];
+    prs.get("acme/web#7")!.updatedAt = "2026-12-02T12:40:00Z";
+    const later = NOW + 10 * MINUTE;
+    onRead = () => db.exec("update cloud_pr_wakes set updated_at = ?, next_check_at = 0", later);
+    await tick(later);
+    onRead = null;
+    expect(woken).toEqual([]);
+    expect(db.rows("select pr_updated_at, updated_at, next_check_at from cloud_pr_wakes")).toEqual([{ pr_updated_at: "2026-12-02T12:30:00Z", updated_at: later, next_check_at: 0 }]);
+    // Nor does a read GitHub failed put off the list sent meanwhile.
+    prs.get("acme/web#7")!.status = 502;
+    onRead = () => db.exec("update cloud_pr_wakes set updated_at = ?, next_check_at = 0", later + 1);
+    await tick(later + MINUTE);
+    expect(db.rows("select next_check_at from cloud_pr_wakes")).toEqual([{ next_check_at: 0 }]);
+  });
+
+  it.each<[string, Record<string, string>, (answeredAt: number) => number]>([
+    ["a Retry-After, counted from the answer", { "retry-after": "600" }, (at) => at + 10 * MINUTE],
+    ["a reset past an hour, never cut short", { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String((NOW + 65 * MINUTE) / 1000) }, () => NOW + 65 * MINUTE],
+  ])("a rate limit holds every pull request of the account until GitHub's time, and wakes nothing: %s", async (_label, headers, until) => {
     prs.set("acme/web#8", openPr({ sha: headOf(8) }));
     await put(LINUX, { watches: [watch()] });
     await put(MAC, { watches: [watch({ prNumber: 8 })] });
-    Object.assign(prs.get("acme/web#7")!, answer);
-    Object.assign(prs.get("acme/web#8")!, answer);
-    await tick(NOW);
+    for (const pr of prs.values()) Object.assign(pr, { status: headers["retry-after"] ? 429 : 403, headers });
+    // GitHub answers 20 s into the tick.
+    await tick(NOW, () => NOW + 20_000);
     expect(woken).toEqual([]);
-    expectRows(NOW);
+    expect(db.rows("select next_check_at from cloud_pr_wakes").map((row) => row.next_check_at)).toEqual([until(NOW + 20_000), until(NOW + 20_000)]);
   });
 
-  it("an account with no usable sign-in, or a watch a month old, costs no GitHub read", async () => {
-    db.exec("delete from github_app_grants");
+  it("commit statuses count with check runs: a pending status is not done, its success is", async () => {
+    // CI that reports only commit statuses.
+    prs.set("acme/web#7", openPr({ runs: [], commitStatuses: [{ context: "ci/build", state: "success" }, { context: "ci/test", state: "pending" }] }));
     await put(LINUX, { watches: [watch()] });
     await tick(NOW);
-    expect(calls).toEqual([]);
-    expect(rows()).toHaveLength(1);
+    prs.get("acme/web#7")!.commitStatuses = [{ context: "ci/build", state: "success" }, { context: "ci/test", state: "success" }];
+    await tick(NOW + MINUTE);
+    expect(woken).toHaveLength(1);
 
-    await connectGithub(OWNER);
-    db.exec("update cloud_pr_wakes set updated_at = ?, next_check_at = 0", NOW - CLOUD_PR_WAKE_MAX_AGE_MS - 1);
+    // Check runs done but a status still pending: not done. The status changing alone is read whole.
+    db.exec("update cloud_computers set status = 'sleeping'");
+    woken = [];
+    prs.set("acme/web#8", openPr({ sha: headOf(8), runs: [{ id: 1, status: "completed", conclusion: "success" }], commitStatuses: [{ context: "ci/test", state: "pending" }] }));
+    await put(MAC, { watches: [watch({ prNumber: 8 })] });
+    const t = NOW + MINUTE + CLOUD_PR_WAKE_COOLDOWN_MS + 1;
+    await tick(t);
+    expect(woken).toEqual([]);
+    prs.get("acme/web#8")!.commitStatuses = [{ context: "ci/test", state: "success" }];
+    await tick(t + MINUTE);
+    expect(woken.map((wake) => wake.instanceId)).toEqual([MAC]);
+  });
+
+  it("check runs past the first page are read: a pending or failed run on page 2 counts", async () => {
+    const many = (last: Run): Run[] => [...Array.from({ length: 149 }, (_, n) => ({ id: n + 1, name: `job ${n + 1}`, status: "completed", conclusion: "success" })), last];
+    prs.set("acme/web#7", openPr({ runs: many({ id: 150, name: "job 150", status: "in_progress", conclusion: null }) }));
+    await put(LINUX, { watches: [watch()] });
+    await tick(NOW);
+    expect(calls.map((call) => call.path)).toContain(`/repos/acme/web/commits/${SHA_A}/check-runs?per_page=100&page=2`);
+    // Only page 2 changes: still read, and a failure there wakes.
+    prs.get("acme/web#7")!.runs = many({ id: 150, name: "job 150", status: "completed", conclusion: "failure" });
+    await tick(NOW + MINUTE);
+    expect(woken).toHaveLength(1);
+  });
+
+  it("a check failing while another recovers wakes, though the count of failures is the same", async () => {
+    prs.set("acme/web#7", openPr({ runs: [
+      { id: 1, name: "lint", status: "completed", conclusion: "failure" },
+      { id: 2, name: "test", status: "in_progress", conclusion: null },
+      { id: 3, name: "e2e", status: "queued", conclusion: null },
+    ] }));
+    await put(LINUX, { watches: [watch()] });
+    await tick(NOW);
+    expect(woken).toEqual([]);
+    prs.get("acme/web#7")!.runs = [
+      { id: 4, name: "lint", status: "completed", conclusion: "success" },
+      { id: 2, name: "test", status: "completed", conclusion: "failure" },
+      { id: 3, name: "e2e", status: "queued", conclusion: null },
+    ];
+    await tick(NOW + MINUTE);
+    expect(woken).toHaveLength(1);
+  });
+
+  it("a rerun of the checks on the same head wakes the computer when it ends", async () => {
+    const finished = (id: number, conclusion: string): Run[] => [{ id, name: "test", status: "completed", conclusion }];
+    prs.set("acme/web#7", openPr({ runs: finished(1, "failure") }));
+    await put(LINUX, { watches: [watch()] });
+    await tick(NOW);
+    // Woken, the computer reruns the failed check and rests, saying checks run again; the rerun ends before the next read.
+    await put(LINUX, { watches: [watch({ checksPending: true })] });
+    prs.get("acme/web#7")!.runs = finished(2, "success");
+    await tick(NOW + MINUTE);
+    expect(woken).toHaveLength(1);
+  });
+
+  it.each<[string, () => void]>([
+    ["gone (404)", () => Object.assign(prs.get("acme/web#7")!, { status: 404 })],
+    ["refused (403)", () => Object.assign(prs.get("acme/web#7")!, { status: 403 })],
+    ["moved (a redirect)", () => Object.assign(prs.get("acme/web#7")!, { status: 301, headers: { location: `${GH_API}/repositories/1/pulls/7` } })],
+    ["no usable sign-in", () => db.exec("update github_app_grants set state = 'needs_reauth'")],
+  ])("a pull request the sign-in can't read, %s, wakes the computer once, and its next send keeps its own wake", async (_label, arrange) => {
+    await put(LINUX, { watches: [watch()] });
+    arrange();
+    await tick(NOW);
+    expect(woken.map((wake) => wake.instanceId)).toEqual([LINUX]);
+    expect(db.rows("select unreadable, next_check_at from cloud_pr_wakes")).toEqual([{ unreadable: 1, next_check_at: NOW + 60 * MINUTE }]);
+    // Asleep again: read hourly, never woken again for it.
+    db.exec("update cloud_computers set status = 'sleeping'");
+    await tick(NOW + 60 * MINUTE);
+    expect(woken).toHaveLength(1);
+    // The computer sends its list at rest: still unreadable, so the server doesn't watch it.
+    expect(await (await put(LINUX, { watches: [watch()] })).json()).toEqual({ watches: 1, serverWatched: false });
+    expect(rows()[0]!.unreadable).toBe(1);
+  });
+
+  it("a watch the computer hasn't sent in a month is dropped, with no GitHub read", async () => {
+    await put(LINUX, { watches: [watch()] });
+    db.exec("update cloud_pr_wakes set updated_at = ?", NOW - CLOUD_PR_WAKE_MAX_AGE_MS - 1);
     await tick(NOW);
     expect(calls).toEqual([]);
     expect(rows()).toEqual([]);

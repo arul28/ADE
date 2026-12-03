@@ -308,15 +308,23 @@ export function createChatWaitRegistry(deps: ChatWaitRegistryDeps) {
     }
   };
 
+  /** The chat a waiter's result goes to: the send's target, else the chat that waits. */
+  const deliverToOf = (waiter: ChatWaiter): string | null | undefined =>
+    waiter.action.kind === "send" ? waiter.action.sessionId : waiter.callerSessionId;
+  /** This brain fires the waiter: its chat neither moved to another machine nor runs on another brain. */
+  const firesHere = (waiter: ChatWaiter): boolean => {
+    const deliverTo = deliverToOf(waiter);
+    return !deliverTo || (!deps.getMovedAwayTarget?.(deliverTo) && !deps.ownedByAnotherBrain(deliverTo));
+  };
+
   const checkOnce = async (): Promise<void> => {
     if (waiters.length === 0) return;
     const nowMs = Date.now();
     const due: Array<{ waiter: ChatWaiter; outcome: "matched" | "expired" }> = [];
     const notices: UserWaitNotice[] = [];
     for (const waiter of [...waiters]) {
-      const deliverTo = waiter.action.kind === "send" ? waiter.action.sessionId : waiter.callerSessionId;
-      if (deliverTo && deps.getMovedAwayTarget?.(deliverTo)) continue;
-      if (deliverTo && deps.ownedByAnotherBrain(deliverTo)) continue;
+      if (!firesHere(waiter)) continue;
+      const deliverTo = deliverToOf(waiter);
       // A text queued for a tracked agent CLI is always due (see
       // `isAgentCliSession`): only `wakeDeferred` below holds it.
       const cliText = isQueuedCliTextWaiter(waiter) && deps.isAgentCliSession?.(waiter.action.sessionId) === true;
@@ -625,9 +633,7 @@ export function createChatWaitRegistry(deps: ChatWaitRegistryDeps) {
     nextExpiryAt(): number | null {
       let soonest: number | null = null;
       for (const waiter of waiters) {
-        const deliverTo = waiter.action.kind === "send" ? waiter.action.sessionId : waiter.callerSessionId;
-        if (deliverTo && deps.getMovedAwayTarget?.(deliverTo)) continue;
-        if (deliverTo && deps.ownedByAnotherBrain(deliverTo)) continue;
+        if (!firesHere(waiter)) continue;
         const expiresAtMs = Date.parse(waiter.expiresAt);
         if (!Number.isFinite(expiresAtMs)) continue;
         if (soonest == null || expiresAtMs < soonest) soonest = expiresAtMs;

@@ -32,7 +32,7 @@ import { routeAccountSignIns } from "./accountSignIns";
 import { routeAccountSecrets } from "./accountSecrets";
 import { routeCtoCopy } from "./ctoCopy";
 import { handleDeletedAccountsList, isDeletedAccountsListRequest } from "../accountErasure";
-import { handleInternalEventWake, isInternalEventWakeRequest, routeEventWakeSubscription, type EventWakeComputer, type EventWakeOutcome } from "./eventWakes";
+import { handleInternalEventWake, isInternalEventWakeRequest, routeEventWakeSubscription, type EventWakeOutcome, type RestingComputerWake } from "./eventWakes";
 import { routePrWakeSubscription } from "./prWakes";
 import { routeJiraIssue, routeJiraSearch, routeLinearQuery } from "./integrations";
 import { routeCloudLimits } from "./limits";
@@ -722,31 +722,45 @@ async function eventWakeComputer(env: CloudEnv, computer: ComputerRow, now: numb
   return "woken";
 }
 
-/** The pull request wakes' wake (`runCloudPrWakes`): an event wake under its own reason. */
-export function prWakeComputer(env: CloudEnv): EventWakeComputer {
-  return (computer, now) => eventWakeComputer(env, computer, now, "pr_wake");
-}
-
 /**
- * A Mac's timed wake (`runCloudWakes`): the computer read fresh, `awake` when
- * it already runs, else an event wake under `timed_wake`. A provider refusal
- * (the Mac switch off, no credits at NoMac's start) is `refused:<code>`; any
- * other throw is `failed`, tried again next tick.
+ * A wake the server makes on its own of one resting computer, read fresh:
+ * `gone` when it isn't there (or isn't a Mac, with `requireMac`), `awake`
+ * when it already runs or starts, `refused:computer_unavailable` when it
+ * failed or is still being made (a later try can't do better), else an event
+ * wake under `reason`. A provider refusal (4xx but 429: the Mac switch off,
+ * no credits at NoMac's start) is `refused:<code>`, so a caller drops it
+ * instead of trying again; any other throw is `failed`, tried again later.
  */
-export function macTimedWake(env: CloudEnv): MacTimedWake {
-  return async (row, now) => {
-    const computer = await ownedComputer(env, row.user_id, row.instance_id);
-    if (!computer || !isMacRow(computer)) return "gone";
-    if (isMeteredStatus(computer.status) || computer.status === "starting") return "awake";
-    try {
-      return await eventWakeComputer(env, computer, now, "timed_wake");
-    } catch (error) {
-      if (error instanceof CloudProviderError && error.status < 500 && error.status !== 0 && error.status !== 429) return `refused:${error.code}`;
-      throw error;
-    }
-  };
+async function wakeRestingComputer(
+  env: CloudEnv,
+  userId: string,
+  instanceId: string,
+  now: number,
+  reason: "pr_wake" | "timed_wake",
+  options: { requireMac?: boolean } = {},
+): Promise<EventWakeOutcome | "gone"> {
+  const computer = await ownedComputer(env, userId, instanceId);
+  if (!computer || (options.requireMac && !isMacRow(computer))) return "gone";
+  if (computer.status === "failed" || computer.status === "provisioning") return "refused:computer_unavailable";
+  if (computer.status !== "sleeping" && computer.status !== "stopped") return "awake";
+  try {
+    return await eventWakeComputer(env, computer, now, reason);
+  } catch (error) {
+    if (error instanceof CloudProviderError && error.status >= 400 && error.status < 500 && error.status !== 429) return `refused:${error.code}`;
+    reportCloudFailure("cloud.resting_wake_failed", { instanceId, reason, error: error instanceof Error ? error.name : "unknown" });
+    return "failed";
+  }
 }
 
+/** The pull request wakes' wake (`runCloudPrWakes`): Linux or Mac, under `pr_wake`. */
+export function prWakeComputer(env: CloudEnv): RestingComputerWake {
+  return (row, now) => wakeRestingComputer(env, row.user_id, row.instance_id, now, "pr_wake");
+}
+
+/** A Mac's timed wake (`runCloudWakes`), under `timed_wake`. */
+export function macTimedWake(env: CloudEnv): MacTimedWake {
+  return (row, now) => wakeRestingComputer(env, row.user_id, row.instance_id, now, "timed_wake", { requireMac: true });
+}
 
 async function markGone(env: CloudEnv, computer: ComputerRow, now: number): Promise<void> {
   await env.DB.batch(goneFromProviderStatements(env, computer, now));

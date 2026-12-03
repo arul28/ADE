@@ -194,6 +194,9 @@ export function createChatWebhookRegistry(deps: {
   const changedHere = new Set<string>();
   const checksHook = (hook: StoredChatWebhook): boolean =>
     deps.runsHere(hook.sessionId) || (hook.deliveries.length > 0 && !deps.ownedElsewhere(hook.sessionId));
+  /** A webhook still open whose end, when its time runs out, this brain reports. */
+  const reportsEndHere = (hook: StoredChatWebhook): boolean =>
+    !hook.endReason && !deps.ownedElsewhere(hook.sessionId);
   let fileCheckedAt = 0;
   /** Another brain wrote the file since this one last looked (checked at most once a second). */
   const fileChanged = (): boolean => {
@@ -344,7 +347,7 @@ export function createChatWebhookRegistry(deps: {
       extendedSinceWrite = false;
       // A webhook whose time ran out tells its receiver once; the brain that may post for its chat queues it.
       for (const hook of hooks) {
-        if (!hook.endReason && Date.parse(hook.expiresAt) <= now() && !deps.ownedElsewhere(hook.sessionId)) {
+        if (reportsEndHere(hook) && Date.parse(hook.expiresAt) <= now()) {
           end(hook, "expired");
           changed = true;
         }
@@ -513,7 +516,7 @@ export function createChatWebhookRegistry(deps: {
         if (hook.deliveries.length > 0 && checksHook(hook)) {
           for (const delivery of hook.deliveries) consider(delivery.nextAt);
         }
-        if (!hook.endReason && !deps.ownedElsewhere(hook.sessionId)) consider(Date.parse(hook.expiresAt));
+        if (reportsEndHere(hook)) consider(Date.parse(hook.expiresAt));
       }
       return soonest;
     },

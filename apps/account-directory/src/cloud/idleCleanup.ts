@@ -372,8 +372,9 @@ async function sendStepEmail(
  * (`cloud_wakes`) or a pull request the server watches (`cloud_pr_wakes`).
  * Either is use to come, so the idle cleanup leaves the computer alone.
  */
-const bookedWakeSql = (alias: string): string => `(exists (select 1 from cloud_wakes tw where tw.user_id = ${alias}.user_id and tw.instance_id = ${alias}.instance_id)
-  or exists (select 1 from cloud_pr_wakes pw where pw.user_id = ${alias}.user_id and pw.instance_id = ${alias}.instance_id))`;
+const bookedWakeSql = (userCol: string, instanceCol: string): string => `(exists (select 1 from cloud_wakes tw where tw.user_id = ${userCol} and tw.instance_id = ${instanceCol})
+  or exists (select 1 from cloud_pr_wakes pw where pw.user_id = ${userCol} and pw.instance_id = ${instanceCol} and pw.pr_state = 'open'))`;
+const bookedWakeOf = (alias: string): string => bookedWakeSql(`${alias}.user_id`, `${alias}.instance_id`);
 
 /**
  * The claim's guard: the row and the account still as the tick read them
@@ -384,7 +385,7 @@ const bookedWakeSql = (alias: string): string => `(exists (select 1 from cloud_w
 function stillIdleGuard(computer: ComputerRow, account: AccountRow): { sql: string; binds: unknown[] } {
   return {
     sql: `awake_since is null and last_awake_at is ? and idle_kept_at is ?
-      and not ${bookedWakeSql("cloud_computers")}
+      and not ${bookedWakeOf("cloud_computers")}
       and coalesce((select hours_restored_at from cloud_accounts a where a.user_id = cloud_computers.user_id), 0) = ?`,
     binds: [computer.last_awake_at ?? null, computer.idle_kept_at ?? null, account.hours_restored_at ?? 0],
   };
@@ -504,7 +505,7 @@ async function clearMovedPast(env: CloudEnv, waitUntil: CloudWaitUntil, now: num
       and (c.idle_claimed_at is null or c.idle_claimed_at < ?)
       and (coalesce(c.last_awake_at, c.created_at) > coalesce(c.idle_warned_at, c.idle_held_at)
         or coalesce(a.hours_restored_at, 0) > coalesce(c.idle_warned_at, c.idle_held_at)
-        or ${bookedWakeSql("c")})
+        or ${bookedWakeOf("c")})
   `).bind(now - CLAIM_STALE_MS).all<{ instance_id: string; user_id: string; idle_warned_at: number | null; idle_held_at: number | null; plan: "free" | "paid"; stripe_status: string | null; paid_plan: AccountRow["paid_plan"]; how: "used" | "hours_back" | "scheduled" }>()).results ?? [];
   for (const row of rows) {
     const cleared = await env.DB.prepare(`
@@ -531,7 +532,7 @@ export async function runIdleCleanup(env: CloudEnv, provider: CloudProvider, now
   const candidates = ((await env.DB.prepare(`
     select * from cloud_computers c
     where c.deleted_at is null and c.awake_since is null and coalesce(c.last_awake_at, c.created_at) <= ?
-      and not ${bookedWakeSql("c")}
+      and not ${bookedWakeOf("c")}
   `).bind(now - MIN_IDLE_TO_WARN_MS).all<ComputerRow>()).results ?? []).filter((computer) => !isPendingId(computer.instance_id));
   if (candidates.length === 0) return;
   const byUser = groupByUser(candidates);
@@ -585,14 +586,12 @@ const inMoveOrUpdate = (computer: ComputerRow, movingSources: Set<string>): bool
 
 /**
  * Whether the computer has a wake booked: a timed wake-up (a chat's scheduled
- * wake-up, an automation's schedule) or a pull request the server watches for
- * it (`prWakes.ts`, dropped after a month without a rest that sends it again).
+ * wake-up, an automation's schedule) or an open pull request the server watches
+ * for it (`prWakes.ts`, dropped after a month without a rest that sends it again).
  */
-async function hasTimedWake(env: CloudEnv, computer: Pick<ComputerRow, "instance_id" | "user_id">): Promise<boolean> {
-  const row = await env.DB.prepare(`
-    select 1 as n where exists (select 1 from cloud_wakes where user_id = ? and instance_id = ?)
-      or exists (select 1 from cloud_pr_wakes where user_id = ? and instance_id = ?)
-  `).bind(computer.user_id, computer.instance_id, computer.user_id, computer.instance_id).first<{ n: number }>();
+async function hasBookedWake(env: CloudEnv, computer: Pick<ComputerRow, "instance_id" | "user_id">): Promise<boolean> {
+  const row = await env.DB.prepare(`select 1 as n where ${bookedWakeSql("?1", "?2")}`)
+    .bind(computer.user_id, computer.instance_id).first<{ n: number }>();
   return row != null;
 }
 
@@ -603,7 +602,7 @@ async function freshDue(env: CloudEnv, instanceId: string, now: number): Promise
   const [account, owned, scheduled] = await Promise.all([
     env.DB.prepare("select * from cloud_accounts where user_id = ? and deleted_at is null").bind(computer.user_id).first<AccountRow>(),
     env.DB.prepare("select * from cloud_computers where user_id = ? and deleted_at is null").bind(computer.user_id).all<ComputerRow>(),
-    hasTimedWake(env, computer),
+    hasBookedWake(env, computer),
   ]);
   if (!account) return null;
   if (inMoveOrUpdate(computer, movingSourcesOf(owned.results ?? []))) return null;
@@ -647,7 +646,7 @@ async function cameBack(env: CloudEnv, fresh: Fresh): Promise<CameBack | null> {
       .first<Pick<ComputerRow, "last_awake_at" | "last_active_at" | "idle_claimed_at" | "idle_kept_at" | "deleted_at">>(),
     env.DB.prepare("select hours_restored_at, deleted_at from cloud_accounts where user_id = ?").bind(fresh.account.user_id)
       .first<Pick<AccountRow, "hours_restored_at" | "deleted_at">>(),
-    hasTimedWake(env, fresh.computer),
+    hasBookedWake(env, fresh.computer),
   ]);
   if (!row || row.deleted_at != null || !account || account.deleted_at != null) return "deleted";
   if ((row.last_awake_at ?? null) !== (fresh.computer.last_awake_at ?? null)) return "used";
@@ -673,7 +672,7 @@ async function claimDelete(env: CloudEnv, fresh: Fresh, now: number): Promise<bo
       and last_awake_at is ? and idle_kept_at is ?
       and (last_active_at is null or last_active_at <= idle_claimed_at)
       and backup_rest_at is not null and backup_report_state = 'current'
-      and not ${bookedWakeSql("cloud_computers")}
+      and not ${bookedWakeOf("cloud_computers")}
       and exists (select 1 from cloud_accounts a where a.user_id = cloud_computers.user_id and a.deleted_at is null and a.hours_restored_at is ?)
   `).bind(now, computer.instance_id, now, now - CLAIM_STALE_MS, computer.last_awake_at ?? null, computer.idle_kept_at ?? null, account.hours_restored_at ?? null).run();
   return (claimed.meta?.changes ?? 0) === 1;

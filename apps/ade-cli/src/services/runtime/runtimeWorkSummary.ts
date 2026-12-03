@@ -6,6 +6,7 @@ import { isTrackedAgentCliToolType } from "../../../../desktop/src/shared/types"
 import { isChatToolType } from "../../../../desktop/src/shared/sessionSpawnNesting";
 import type { AdeRuntime } from "../../bootstrap";
 import type { CloudBusyFacts } from "../power/cloudKeepAwake";
+import type { PrWatchRestSnapshot } from "../../../../desktop/src/main/services/prs/prWatchService";
 
 // What one ADE runtime is doing right now, read from memory: the activity a
 // keep-awake or idle check needs, and what a restart for an update would stop.
@@ -62,6 +63,25 @@ export function readRuntimeBusyFacts(runtime: AdeRuntime): Pick<CloudBusyFacts, 
     ...(laneSetups > 0 ? { laneSetups } : {}),
     ...(watchedTerminals > 0 ? { watchedTerminals } : {}),
   };
+}
+
+/**
+ * The live PR watches of one runtime, for a resting DAEX Cloud computer.
+ * `failed` when the read threw: the list is then unknown, not empty.
+ */
+export function readRuntimePrWatchSnapshots(
+  runtime: AdeRuntime,
+  logger?: { warn: (event: string, meta?: Record<string, unknown>) => void } | null,
+): { watches: PrWatchRestSnapshot[]; failed: boolean } {
+  try {
+    return { watches: runtime.prWatchService?.listActiveWatchSnapshots?.() ?? [], failed: false };
+  } catch (error) {
+    (logger ?? runtime.logger)?.warn("cloud.pr_watch_read_failed", {
+      projectId: runtime.projectId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { watches: [], failed: true };
+  }
 }
 
 /** The label a personal chat carries where a project chat names its project. */

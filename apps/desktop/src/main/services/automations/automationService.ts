@@ -1742,6 +1742,17 @@ export function createAutomationService({
 
   const runQueuesByAutomationId = new Map<string, Promise<AutomationRun | null>>();
   const scheduleTasks = new Map<string, CronTask>();
+  /** Stops every cron task and forgets it. */
+  const stopScheduleTasks = (): void => {
+    for (const task of scheduleTasks.values()) {
+      try {
+        task.stop();
+      } catch {
+        // ignore
+      }
+    }
+    scheduleTasks.clear();
+  };
   const fileWatchers = new Map<string, TreeWatcher>();
   const fileChangeDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   let scheduledCleanupTimer: NodeJS.Timeout | null = null;
@@ -5522,9 +5533,10 @@ export function createAutomationService({
   };
 
   const warnedActiveHoursZones = new Set<string>();
-  const syncFromConfig = () => {
+  const syncFromConfig = () => syncFromRules(listRunnableRules());
+  /** Arms the schedules, watchers and ingress of rules already read from the config. */
+  const syncFromRules = (rules: AutomationRule[]) => {
     triggerFamilies = null;
-    const rules = listRunnableRules();
     const desired = new Set<string>();
     for (const rule of rules) {
       if (!rule.enabled) continue;
@@ -6746,16 +6758,11 @@ export function createAutomationService({
      * clock and not from a timer that was frozen with the machine.
      */
     rearmSchedulesAfterFreeze(): void {
-      for (const task of scheduleTasks.values()) {
-        try {
-          task.stop();
-        } catch {
-          // ignore
-        }
-      }
-      scheduleTasks.clear();
       try {
-        syncFromConfig();
+        // Read first: a config that can't be read now leaves the running tasks armed.
+        const rules = listRunnableRules();
+        stopScheduleTasks();
+        syncFromRules(rules);
       } catch (error) {
         logger.warn("automations.schedule.rearm_failed", {
           error: error instanceof Error ? error.message : String(error),
@@ -6768,14 +6775,7 @@ export function createAutomationService({
         clearInterval(scheduledCleanupTimer);
         scheduledCleanupTimer = null;
       }
-      for (const task of scheduleTasks.values()) {
-        try {
-          task.stop();
-        } catch {
-          // ignore
-        }
-      }
-      scheduleTasks.clear();
+      stopScheduleTasks();
       for (const watcher of fileWatchers.values()) {
         void watcher.close().catch(() => {});
       }

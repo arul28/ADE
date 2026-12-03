@@ -531,6 +531,7 @@ changes. Sources: `shared/prWatch.ts`, `prChatWatchStore.ts`,
 - **Work row**: `activePrWatch` on the session summary makes a resting watched chat read as running with liveness `pr_watch` (blue **Shipping**). Needs-you, live turns, failures and limits outrank it. iOS mirrors it in `WorkSessionCanonicalState.swift`.
 - **Stops** on merge/close (one last wake), turn-off, archive/delete, or GitHub confirming the PR or access is gone. Transient failures leave it armed.
 - **Machine-local**: both tables are excluded from CRR sync, so only the machine running the watch wakes the chat.
+- **DAEX Cloud sleep/wake**: before a DAEX Cloud computer (Linux or Mac) sleeps, its brain sends live watches to `PUT /cloud/instances/:id/pr-wakes` so the account server polls GitHub with ETags and wakes the computer on news (or the computer arms a timed fallback wake when server watching is unavailable); on wake, `prWatchService.evaluate({ force: true })` reads every watched PR at once, and `prWatchService.nextDeadlineAt()` keeps timed wakes armed for Ship's 12-minute grace, the 10-minute no-CI warning, and undelivered terminal wakes. See [DAEX Cloud → Timed wakes and event wakes](../ade-cloud/README.md#timed-wakes-and-event-wakes).
 
 ## Overview (triage layout)
 

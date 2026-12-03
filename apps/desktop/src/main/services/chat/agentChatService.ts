@@ -130,6 +130,7 @@ import {
   listDraftAttachmentPaths,
   listDueScheduledDrafts,
   nextScheduledDraftFireAt,
+  nextWakeableDraftFireAt,
   releaseStaleSendingDrafts,
   setDraftStatus,
   setDraftStatusIfSending,
@@ -92969,6 +92970,11 @@ ${schedule.prompt}`
       const store = draftDb();
       return store ? nextScheduledDraftFireAt(store, localDraftMachineKey()) : null;
     },
+    // Moved-away and stuck sends still retry while awake, but never keep a cloud computer up.
+    wakeAt: (nowMs) => {
+      const store = draftDb();
+      return store ? nextWakeableDraftFireAt(store, localDraftMachineKey(), nowMs) : null;
+    },
     deliver: async (entry) => {
       const store = draftDb();
       // Claim before sending: only the runtime whose flip matched a row
@@ -94026,7 +94032,7 @@ ${schedule.prompt}`
     refreshScheduledWork,
     rearmScheduledWorkAfterFreeze,
     /** This machine's soonest scheduled send (ms since the epoch), so a sleeping computer wakes for it. */
-    nextScheduledDraftAt: (): number | null => draftScheduler.nextFireAt(),
+    nextScheduledDraftAt: (): number | null => draftScheduler.nextWakeAt(),
     /** The soonest deadline of a chat wait this brain fires (ms since the epoch). */
     nextChatWaitExpiryAt: (): number | null => chatWaitRegistry.nextExpiryAt(),
     /** When this brain next posts a chat webhook: a queued retry or an end (ms since the epoch). */
