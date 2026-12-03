@@ -153,6 +153,16 @@ describe("buildRendererCspPolicy", () => {
     expect(imgTokens).not.toContain("https://storage.googleapis.com");
     expect(imgTokens).not.toContain("https://storage.googleapis.com/");
   });
+
+  it("allows Composio app logos without allowing arbitrary Composio images", () => {
+    const policy = buildRendererCspPolicy(false);
+    const imgSrc = policy.split("; ").find((directive) => directive.startsWith("img-src "));
+    const imgTokens = imgSrc?.split(/\s+/).slice(1) ?? [];
+
+    expect(imgTokens).toContain("https://logos.composio.dev");
+    expect(imgTokens).not.toContain("https://composio.dev");
+    expect(imgTokens).not.toContain("https://*.composio.dev");
+  });
 });
 
 describe("shouldApplyRendererCsp", () => {
