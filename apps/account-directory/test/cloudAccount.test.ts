@@ -8314,6 +8314,9 @@ describe("DAEX Scouts: a bot's cloud computer", () => {
     expect((await send("p-1")).status).toBe(201);
     const drained = await (await harness.send(OWNER, "GET", `/cloud/instances/${INSTANCE}/messages`)).json() as { messages: Array<Row> };
     expect(drained.messages).toEqual([expect.objectContaining({ messageId: "p-1", chatId: "chat-new" })]);
+    // A saved shell there takes no message, as everywhere else.
+    expect((await harness.send(OWNER, "PUT", "/cloud/sessions/key-a/sh-1", { instanceId: INSTANCE, format: "text", text: "$ ready\n", row: { kind: "shell", toolType: "shell" } })).status).toBe(200);
+    expect((await harness.send(OWNER, "POST", "/cloud/chats/key-a/sh-1/messages", { messageId: "p-s", text: "Hi." })).status).toBe(404);
     // Gone, or another account's: nothing to queue on.
     expect((await harness.send(OTHER, "POST", "/cloud/chats/key-a/chat-new/messages", { messageId: "p-2", text: "Hi." })).status).toBe(404);
     harness.exec("update cloud_computers set deleted_at = ?, status = 'deleted' where instance_id = ?", NOW, INSTANCE);

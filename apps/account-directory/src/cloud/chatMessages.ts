@@ -505,15 +505,17 @@ async function movedChatTarget(env: CloudEnv, userId: string, machineKey: string
  * made (`cloud_bot_computers.launched`): a new scout's chat has had no turn,
  * so nothing is saved until its first message, which the person's computer
  * keeps for it and sends here (`queuePersonStart`). The computer finds the
- * chat by its id. A person's general computer (a CTO home) is never one.
+ * chat by its id. A person's general computer (a CTO home) is never one,
+ * and a saved shell's id stays refused, as in `movedChatTarget`.
  */
 async function scoutChatTarget(env: CloudEnv, userId: string, machineKey: string, chatId: string): Promise<QueueTarget | null> {
   const computer = await env.DB.prepare(`
     select c.machine_key, c.instance_id from cloud_computers c
       join cloud_bot_computers b on b.instance_id = c.instance_id and b.user_id = c.user_id and b.launched = 1
     where c.user_id = ? and lower(c.machine_key) = lower(?) and c.deleted_at is null and c.mac_delete_after_save_at is null
+      and not exists (select 1 from cloud_session_copies s where s.user_id = ? and s.session_id = ?)
     order by c.created_at desc limit 1
-  `).bind(userId, machineKey).first<{ machine_key: string; instance_id: string }>();
+  `).bind(userId, machineKey, userId, chatId).first<{ machine_key: string; instance_id: string }>();
   if (!computer) return null;
   return {
     kind: "chat",
