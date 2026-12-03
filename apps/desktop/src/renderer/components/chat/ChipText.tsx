@@ -98,7 +98,7 @@ function SettingPathLabel({ parts }: { parts: string[] }) {
   const last = parts[parts.length - 1];
   const middle = parts.slice(1, -1).join(" › ");
   return (
-    <span className="flex min-w-0 items-baseline">
+    <span className="ade-chip-label flex min-w-0 items-baseline">
       <span className="shrink-0 whitespace-pre">{first} › </span>
       <span className="min-w-[1.5em] shrink-[4] truncate">{middle}</span>
       <span className="shrink-0 whitespace-pre"> › </span>

@@ -181,6 +181,29 @@ export const ThinkingIndicator = memo(function ThinkingIndicator({
   useLayoutEffect(() => {
     if (!resting) alignLoopsToBeat(rootRef.current);
   }, [resting, label, activity]);
+  // The label's box glides to each new label's width (CSS `width` transition),
+  // so the text after the indicator (the elapsed timer) slides once instead of
+  // jumping on every swap. The width is set in em so a chat font-size change
+  // scales it with the text.
+  const boxRef = useRef<HTMLSpanElement>(null);
+  const textRef = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const box = boxRef.current;
+    const text = textRef.current;
+    if (!box || !text) return;
+    // Not laid out (a hidden pane): let the box size itself until it is.
+    if (text.scrollWidth === 0) {
+      box.style.width = "";
+      return;
+    }
+    const fontSize = Number.parseFloat(getComputedStyle(box).fontSize) || 14;
+    const nextEm = (text.scrollWidth + 1) / fontSize;
+    const nextWidth = `${nextEm}em`;
+    if (box.style.width === nextWidth) return;
+    // While it grows, the new label is clipped, not shown as "Calling to…".
+    if (box.style.width && Number.parseFloat(box.style.width) < nextEm) box.dataset.growing = "true";
+    box.style.width = nextWidth;
+  }, [label]);
   return (
     <span
       ref={rootRef}
@@ -190,10 +213,18 @@ export const ThinkingIndicator = memo(function ThinkingIndicator({
       data-loop-clock="off"
     >
       <ActivityGlyphStrip activity={activity} resting={resting} />
-      <span key={label} className="ade-thinking-label relative min-w-0 truncate font-medium">
-        {label}
-        {/* The bright copy is the window's `::before` (`content: attr(data-label)`), so the label's text is in the DOM once. */}
-        <span className="ade-thinking-sheen-window" data-label={label} aria-hidden />
+      <span
+        ref={boxRef}
+        className="ade-thinking-label-box min-w-0"
+        onTransitionEnd={(event) => {
+          if (event.propertyName === "width") delete event.currentTarget.dataset.growing;
+        }}
+      >
+        <span ref={textRef} key={label} className="ade-thinking-label relative inline-block max-w-full truncate align-top font-medium">
+          {label}
+          {/* The bright copy is the window's `::before` (`content: attr(data-label)`), so the label's text is in the DOM once. */}
+          <span className="ade-thinking-sheen-window" data-label={label} aria-hidden />
+        </span>
       </span>
     </span>
   );
