@@ -42,6 +42,7 @@ import { CloudProviderError } from "./cloudProvider";
 import {
   CLOUD_PHONE_AGENT_ACTIONS,
   CLOUD_PHONE_DEVICES,
+  CLOUD_PHONE_FOLDS,
   CLOUD_PHONE_MAX_MINUTES,
   cloudPhoneActionAbility,
   cloudPhoneControlAbility,
@@ -171,11 +172,12 @@ const EARLY_STOP_WAIT_MS = 30_000;
 
 /**
  * The held phone can't do what a command needs. Never swapped for another
- * (its app's state and minutes would go), and no restart hint: a new phone
- * starts by the server's fixed order, not by what a command needs.
+ * (its app's state and minutes would go): the agent decides. A new phone
+ * goes where the need can be done (the server's `routeForNeeds`), when the
+ * plan allows it; the server's own refusal says when it doesn't.
  */
 const lacksSentence = (ability: CloudPhoneAbility): string =>
-  `This cloud iPhone can't ${CLOUD_PHONE_ABILITY_WORDS[ability]}.`;
+  `This cloud iPhone can't ${CLOUD_PHONE_ABILITY_WORDS[ability]}. To get one that can, ${BRAND.CLI} apple stop, then run the command again: the new phone starts where it can be done if this plan has one (${BRAND.CLI} apple status lists what a new phone on this plan can do).`;
 
 /** A cloud iPhone's status without who runs it: agents and people see abilities, never a provider. */
 const withoutProvider = (phone: CloudPhoneSummary | null): CloudPhoneStatusView["phone"] => {
@@ -303,6 +305,8 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
       minutes: start.minutes,
       checkedAt: 0,
       points: start.points ?? null,
+      // A Duo boots closed, on its outer screen (both providers).
+      ...(start.phone.device === "iphone-duo" ? { fold: "closed" as const } : {}),
       // A server from before Revyl names none: NoMac.
       ...(start.provider === "revyl"
         ? { provider: "revyl" as const }
@@ -445,7 +449,7 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
     chatSessionId: string | null,
     run: (phone: Held, driver: CloudPhoneDriver) => Promise<T>,
     need?: CloudPhoneAbility,
-    build: { builds?: readonly CloudPhoneBuildNeed[]; missing?: { phoneId: string; need: CloudPhoneBuildNeed }; account?: string | null } = {},
+    build: { builds?: readonly CloudPhoneBuildNeed[]; missing?: { phoneId: string; need: CloudPhoneBuildNeed }; account?: string | null; device?: CloudPhoneDevice } = {},
   ): Promise<T> {
     const needs = need ? [need] : [];
     const phone = await ensure({ chatSessionId, needs, ...build });
@@ -458,7 +462,7 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
       if (held === phone) held = null;
       // Only for the account the command began under: after a switch, never on the new account's phone.
       // The report went with the first start: never twice.
-      const fresh = await ensure({ chatSessionId, needs, builds: build.builds ?? [], account: phone.account });
+      const fresh = await ensure({ chatSessionId, needs, builds: build.builds ?? [], account: phone.account, ...(build.device ? { device: build.device } : {}) });
       noteHolder(fresh, chatSessionId);
       noteChatPhone(chatSessionId, fresh.phoneId);
       return await run(fresh, driverOf(fresh));
@@ -797,14 +801,18 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
         return !needed || abilities.includes(needed);
       });
       const chatUse = chatUseOf(state, cloudPhoneCallerChat(args));
-      return { ...state, phone: withoutProvider(state.phone), abilities, lacks: state.access === "on" ? lacks : [], capabilities, supported: state.access === "on", reason, lastActivityAt, chatSessionId, ...(chatUse ? { chatUse } : {}) };
+      // A Duo's posture as this brain last folded it (it boots closed); null for any other model.
+      const fold = state.phone && state.phone.state !== "ended" && state.phone.device === "iphone-duo"
+        ? (held?.phoneId === state.phone.id ? held.fold : liveRun?.phoneId === state.phone.id ? liveRun.phone.fold : undefined) ?? "closed"
+        : null;
+      return { ...state, fold, phone: withoutProvider(state.phone), abilities, lacks: state.access === "on" ? lacks : [], capabilities, supported: state.access === "on", reason, lastActivityAt, chatSessionId, ...(chatUse ? { chatUse } : {}) };
     },
 
     /** Starts the account's phone (or answers the live one); `needs`: abilities it must have (`CLOUD_PHONE_ABILITIES`). */
     async start(args: { device?: unknown; needs?: unknown } | null | undefined): Promise<{ phone: CloudPhoneStatusView["phone"]; minutes: CloudPhoneMinutes; abilities: CloudPhoneAbility[] }> {
       const device = args?.device;
       if (device !== undefined && !isCloudPhoneDevice(device)) {
-        throw new CloudPhoneError(`device is ${CLOUD_PHONE_DEVICES.join(", ")}.`, "bad_request");
+        throw new CloudPhoneError(`device is one of the cloud iPhone's models: ${CLOUD_PHONE_DEVICES.join(", ")}.`, "bad_request");
       }
       const asked = Array.isArray(args?.needs) ? args.needs : typeof args?.needs === "string" ? args.needs.split(/[,\s]+/).filter(Boolean) : [];
       if (!asked.every(isCloudPhoneAbility)) throw new CloudPhoneError(`needs is a list of ${CLOUD_PHONE_ABILITIES.join(", ")}.`, "bad_request");
@@ -971,16 +979,18 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
     },
 
     /** The screen as text: one element per line, with its label and center in points. */
-    async look(args: { find?: unknown; screenshot?: unknown } | null | undefined): Promise<CloudPhoneToolAnswer> {
+    async look(args: { find?: unknown; screenshot?: unknown; full?: unknown } | null | undefined): Promise<CloudPhoneToolAnswer> {
       const find = textArg(args?.find, "find", 200);
-      return withPhone(cloudPhoneCallerChat(args), (phone, driver) => driver.look(phone, { ...(find ? { find } : {}), screenshot: args?.screenshot === true }));
+      return withPhone(cloudPhoneCallerChat(args), (phone, driver) => driver.look(phone, { ...(find ? { find } : {}), screenshot: args?.screenshot === true, ...(args?.full === true ? { full: true } : {}) }));
     },
 
     /** Steps in `look`'s words: `tap "Sign In"`, `fill #email a@b.c`, `swipe up`, `wait "Welcome" 10`, `home`. */
     async act(args: { steps?: unknown } | null | undefined): Promise<CloudPhoneToolAnswer> {
       const steps = Array.isArray(args?.steps) ? args.steps.filter((step): step is string => typeof step === "string" && step.trim().length > 0) : [];
       if (!steps.length || steps.length > 50) throw new CloudPhoneError("steps is a list of 1 to 50 steps, e.g. [\"tap \\\"Sign In\\\"\"].", "bad_request");
-      return withPhone(cloudPhoneCallerChat(args), (phone, driver) => driver.act(phone, steps));
+      // A pinch needs a phone that does multi-touch.
+      const need = steps.some((step) => /^\s*pinch\b/i.test(step)) ? "pinch" as const : undefined;
+      return withPhone(cloudPhoneCallerChat(args), (phone, driver) => driver.act(phone, steps), need);
     },
 
     /**
@@ -1149,13 +1159,17 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
       const value = textArg(args?.value, "value") ?? (tokens.length ? tokens.join(" ") : undefined);
       const app = textArg(args?.app, "app", 300);
       const need = cloudPhoneControlAbility(action, value ?? env);
+      if (action === "fold" && !(CLOUD_PHONE_FOLDS as readonly string[]).includes((value ?? "").toLowerCase())) {
+        throw new CloudPhoneError(`fold is ${CLOUD_PHONE_FOLDS.join(", ")} (an iPhone Duo).`, "bad_request");
+      }
       return withPhone(cloudPhoneCallerChat(args), (phone, driver) => driver.control(phone, {
         action,
         ...(value !== undefined ? { value } : {}),
         ...(app ? { app } : {}),
         ...(tokens.length ? { args: tokens } : {}),
         ...(env ? { env } : {}),
-      }), need);
+        // A fold with no phone up starts a Duo; on a phone of another model the start says to stop it first.
+      }), need, action === "fold" ? { device: "iphone-duo" } : {});
     },
 
     async logs(args: { app?: unknown; since?: unknown; grep?: unknown; waitFor?: unknown; crashes?: unknown } | null | undefined): Promise<CloudPhoneToolAnswer> {

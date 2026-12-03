@@ -12,6 +12,7 @@
  */
 
 import fs from "node:fs";
+import { PNG } from "pngjs";
 import { CLOUD_PHONE_PROVIDERS, withoutPhoneProviderNames, type CloudPhoneBuildNeed } from "../../../../../account-directory/src/cloud/contract";
 import {
   CloudPhoneError,
@@ -26,7 +27,7 @@ import {
   type CloudPhoneRunInput,
   type CloudPhoneToolAnswer,
 } from "./cloudPhoneDriver";
-import { findElement, readTarget, screenOf, screenText, stepWords, targetWords, type Screen, type StepTarget } from "./cloudPhoneScreenText";
+import { SWIPE_TO_PORTRAIT, findElement, readTarget, screenOf, screenText, stepWords, targetWords, toPortrait, type Screen, type StepTarget } from "./cloudPhoneScreenText";
 import { BRAND } from "../../../shared/brand";
 
 type Raw = { status: number; type: string | null; body: Buffer };
@@ -63,14 +64,64 @@ const LOG_LINES = 200;
 
 /** Calls that only read, so a gateway error may be tried again. */
 const SAFE_TO_REPEAT = new Set(["proxy.hierarchy", "proxy.screenshot", "proxy.health", "proxy.device_logs", "proxy.performance_metrics", "build.status", "build.logs"]);
-/** `key` step names as Revyl's keys. */
-const KEYS: Record<string, string> = { return: "ENTER", enter: "ENTER", escape: "ESCAPE", delete: "BACKSPACE", backspace: "BACKSPACE", tab: "TAB", space: "SPACE" };
+/**
+ * `key` step names as Revyl's keys (its CLI's `ParseDeviceKey`): a bare
+ * Return and Delete go as `ENTER` and `BACKSPACE`, every other key and any
+ * chord by its own name (`Escape`, `ArrowLeft`, `Meta+K` as key `k` with
+ * modifier `meta`).
+ */
+const KEYS: Record<string, string> = {
+  return: "Enter", enter: "Enter", escape: "Escape", esc: "Escape", delete: "Backspace", backspace: "Backspace", tab: "Tab", space: "Space",
+  up: "ArrowUp", down: "ArrowDown", left: "ArrowLeft", right: "ArrowRight", home: "Home", end: "End", pageup: "PageUp", pagedown: "PageDown",
+};
+const MODIFIERS: Record<string, string> = { cmd: "meta", command: "meta", meta: "meta", shift: "shift", alt: "alt", option: "alt", opt: "alt", ctrl: "ctrl", control: "ctrl" };
+
+/** `return`, `left`, `cmd+k`, `shift+tab` as Revyl's key call, or why not. */
+function keyCall(words: string): { key: string; modifiers?: string[] } | string {
+  const parts = words.toLowerCase().split("+").map((part) => part.trim()).filter(Boolean);
+  const last = parts.pop() ?? "";
+  const modifiers = [...new Set(parts.map((part) => MODIFIERS[part] ?? ""))];
+  if (modifiers.includes("") ) return `${words} has a modifier this phone doesn't know (cmd, shift, alt, ctrl)`;
+  const named = KEYS[last] ?? (modifiers.length && /^[a-z0-9]$/.test(last) ? last : null);
+  if (!named) return "key is return, escape, delete, tab, space, up, down, left, right, home, end, pageup or pagedown, or a chord such as cmd+k";
+  if (!modifiers.length) return { key: named === "Enter" ? "ENTER" : named === "Backspace" ? "BACKSPACE" : named };
+  return { key: named, modifiers };
+}
 /** `scroll down` shows what is below: the finger moves up. */
 const SCROLL_SWIPE: Record<string, string> = { down: "up", up: "down", left: "right", right: "left" };
 const DIRECTIONS = new Set(["up", "down", "left", "right"]);
 
 /** The `orientation` control's values (Revyl refuses its exact landscape sides on an iPhone). */
 const ORIENTATIONS = new Set(["portrait", "landscape"]);
+/** A Duo's postures as Revyl folds them; it has no half-open book. */
+const FOLDS: Readonly<Record<string, "folded" | "unfolded">> = { closed: "folded", open: "unfolded" };
+
+/**
+ * A screenshot of a landscape phone that came back as its portrait frame with
+ * the page turned inside it (Revyl's, seen 2026-12-03: 1206x2622 for an
+ * 874x402 screen), turned upright: the page's top is the frame's right edge,
+ * so the frame turns a quarter counterclockwise. Any other picture is as it is.
+ */
+export function uprightScreenshot(png: Buffer, landscape: boolean): Buffer {
+  if (!landscape) return png;
+  const source = PNG.sync.read(png);
+  if (source.width >= source.height) return png;
+  const { width, height, data } = source;
+  const out = new PNG({ width: height, height: width });
+  // Out (x, y) is source (width - 1 - y, x).
+  for (let y = 0; y < width; y += 1) {
+    const from = width - 1 - y;
+    for (let x = 0; x < height; x += 1) {
+      const src = (x * width + from) * 4;
+      const dst = (y * height + x) * 4;
+      out.data[dst] = data[src]!;
+      out.data[dst + 1] = data[src + 1]!;
+      out.data[dst + 2] = data[src + 2]!;
+      out.data[dst + 3] = data[src + 3]!;
+    }
+  }
+  return PNG.sync.write(out);
+}
 /** `perf` samples for this long by default. */
 const PERF_SECONDS = 5;
 /** One read of the performance capture takes this many samples at most (two a second). */
@@ -192,7 +243,7 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
     return parseJson(raw) ?? {};
   }
 
-  async function readScreen(phone: CloudPhoneHeld, cmd?: Command): Promise<Screen> {
+  async function readScreen(phone: CloudPhoneHeld, cmd?: Command, full = false): Promise<Screen> {
     const raw = await call(phone, "proxy.hierarchy", undefined, { cmd });
     if (raw.status >= 400) {
       const { code, message } = refusalOf(raw);
@@ -217,9 +268,11 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
       }
     }
     if (!parsed || typeof parsed !== "object") throw unreadable();
-    const screen = screenOf(parsed, phone.points);
-    // The size a read reports is the size now (a rotation swaps it): later gestures aim by it.
+    const screen = screenOf(parsed, phone.points, { full });
+    // The size a read reports is the size now (a rotation or a fold changes it): later gestures aim by it,
+    // and a turned tree's points go back to the phone's portrait input (`toPortrait`).
     if (screen.width && screen.height) phone.points = { width: screen.width, height: screen.height };
+    phone.turned = screen.turned;
     return screen;
   }
 
@@ -231,12 +284,43 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
     const encoded = body ? [body.screenshot, body.image, body.data, body.png].find((value): value is string => typeof value === "string") : null;
     const bytes = encoded ? Buffer.from(encoded.replace(/^data:image\/\w+;base64,/, ""), "base64") : raw.body;
     if (bytes.length < 8 || bytes.readUInt32BE(0) !== 0x89504e47) throw new CloudPhoneError("The cloud iPhone did not answer with a screenshot.", "no_screenshot");
-    return bytes;
+    // Landscape (the last read's size, or one read now): the picture upright, as the screen's points are.
+    const size = phone.points ?? await readScreen(phone).catch(() => null);
+    try {
+      return uprightScreenshot(bytes, Boolean(size && size.width > size.height));
+    } catch (error) {
+      ctx.logger?.warn?.("cloud_phone.screenshot_turn_failed", { error: error instanceof Error ? error.message : String(error) });
+      return bytes;
+    }
   }
 
-  /** A device action; its own failure is a sentence, never a throw. */
+  /**
+   * A device action; its own failure is a sentence, never a throw. Points and
+   * a swipe's direction are the screen's own (as a read shows them): on a
+   * landscape phone whose input is in its portrait space they are turned
+   * there first, read once when not known yet.
+   */
   async function act(phone: CloudPhoneHeld, name: string, body: Record<string, unknown> = {}, cmd?: Command): Promise<string | null> {
-    return actionFailure(await call(phone, `proxy.${name}`, body, { cmd, timeoutMs: name === "install" ? SLOW_CALL_MS : undefined }));
+    const aimed = "x" in body || "start_x" in body;
+    if (aimed && phone.turned === undefined) {
+      await readScreen(phone, cmd).catch((error: unknown) => {
+        if (error instanceof CloudPhoneGoneError) throw error;
+      });
+    }
+    const turned = aimed ? phone.turned : null;
+    let sent = body;
+    if (turned) {
+      sent = { ...body };
+      for (const [x, y] of [["x", "y"], ["start_x", "start_y"], ["end_x", "end_y"]] as const) {
+        if (typeof body[x] !== "number" || typeof body[y] !== "number") continue;
+        const point = toPortrait({ x: body[x] as number, y: body[y] as number }, turned);
+        sent[x] = point.x;
+        sent[y] = point.y;
+      }
+      if (typeof body.direction === "string") sent.direction = SWIPE_TO_PORTRAIT[body.direction] ?? body.direction;
+    }
+    const slow = name === "install" || name === "set_fold_state" || name === "uninstall_app";
+    return actionFailure(await call(phone, `proxy.${name}`, sent, { cmd, timeoutMs: slow ? SLOW_CALL_MS : undefined }));
   }
 
   /** Where a step's element is: a point, or the element found on the screen. */
@@ -296,8 +380,16 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
         return act(phone, "input", { x: at.x, y: at.y, text: textOf(1), clear_first: true }, cmd);
       }
       case "key": {
-        const key = KEYS[(rest[0]?.word ?? "").toLowerCase()];
-        return key ? act(phone, "key", { key }, cmd) : "key is return, escape, delete, tab or space";
+        const key = keyCall(rest[0]?.word ?? "");
+        return typeof key === "string" ? key : act(phone, "key", key, cmd);
+      }
+      case "pinch": {
+        // `pinch "Map" 2`, `pinch @200,400 0.5`: above 1 zooms in, below 1 out.
+        const at = await targetPoint();
+        if (typeof at === "string") return at;
+        const scale = Number(rest[1]?.word);
+        if (!Number.isFinite(scale) || scale <= 0 || scale > 10) return "pinch takes an element or @x,y and a scale (2 zooms in, 0.5 out)";
+        return act(phone, "pinch", { x: at.x, y: at.y, scale, duration_ms: 300 }, cmd);
       }
       case "swipe":
       case "scroll": {
@@ -346,7 +438,7 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
         return waitFor(phone, target, Number.isFinite(seconds) ? seconds : 10, verb === "gone", cmd);
       }
       default:
-        return `${JSON.stringify(verb)} isn't a step (tap, hold, type, fill, key, swipe, scroll, set, back, home, wait, gone)`;
+        return `${JSON.stringify(verb)} isn't a step (tap, hold, type, fill, key, swipe, scroll, set, pinch, back, home, wait, gone)`;
     }
   }
 
@@ -606,7 +698,7 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
     },
 
     async look(phone, input) {
-      const screen = await readScreen(phone, command());
+      const screen = await readScreen(phone, command(), input.full === true);
       const answer = textAnswer(screenText(screen, input.find));
       if (input.screenshot) answer.images.push({ mimeType: "image/png", data: (await screenshotPng(phone)).toString("base64") });
       return answer;
@@ -704,11 +796,12 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
           return done(await act(phone, "set_appearance", { appearance: mode }, command()), `Appearance is ${mode}`);
         }
         case "text_size": {
-          if (!value) return textAnswer("text_size is a size (xs … xxxl, ax-m … ax-xxxl) or a scale from 0.5 to 2.", true);
-          const scale = Number(value);
-          const size = value.toLowerCase();
-          // Revyl takes short codes; the Mac's names (`simctl ui content_size`, as `ade apple content-size` documents) map onto them.
-          return done(await act(phone, "set_font_size", { scale: Number.isFinite(scale) ? scale : (CONTENT_SIZE_CODES[size] ?? size) }, command()), `Text size is ${value}`);
+          // An iPhone takes a content size code alone (Revyl: "Each platform refuses the other's form"); the Mac's
+          // names (`simctl ui content_size`, as `ade apple content-size` documents) map onto them.
+          const size = (value ?? "").toLowerCase();
+          const code = CONTENT_SIZE_CODES[size] ?? (Object.values(CONTENT_SIZE_CODES).includes(size) ? size : null);
+          if (!code) return textAnswer("text_size on this cloud iPhone is a content size code: xs, s, m, l (the default), xl, xxl, xxxl, ax-m, ax-l, ax-xl, ax-xxl or ax-xxxl (or the Mac's names, such as accessibility-large). No code is exactly 200%: ax-l is about 194% for body text, ax-xl about 235%.", true);
+          return done(await act(phone, "set_font_size", { scale: code }, command()), `Text size is ${code}`);
         }
         case "push": {
           const id = needApp();
@@ -738,12 +831,34 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
           const turn = (value ?? "").toLowerCase();
           if (!ORIENTATIONS.has(turn)) return textAnswer("orientation is portrait or landscape.", true);
           const turned = await act(phone, "set_orientation", { orientation: turn }, command());
-          // The screen's width and height swap: the next gesture reads them again.
+          // The screen's width and height swap: the next gesture (and screenshot) reads them again.
           phone.points = null;
+          phone.turned = undefined;
           return done(turned, `The phone is ${turn}`);
         }
+        case "fold": {
+          const pose = (value ?? "").toLowerCase();
+          if (pose === "book") return textAnswer("This cloud iPhone folds closed or open only (no half-open book posture). daex apple fold open shows the inner screen.", true);
+          const state = FOLDS[pose];
+          if (!state) return textAnswer("fold is closed or open.", true);
+          if (phone.device !== "iphone-duo") return textAnswer(`Only an iPhone Duo folds, and this cloud iPhone is ${phone.device}. daex apple stop, then daex apple start --device iphone-duo.`, true);
+          // Never repeated: Revyl answers once the device confirmed it, and an unconfirmed fold is read, not sent again.
+          const failure = await act(phone, "set_fold_state", { fold_state: state }, command());
+          phone.points = null;
+          phone.turned = undefined;
+          if (failure) return done(failure, `Folding the phone ${pose}`);
+          phone.fold = pose as "closed" | "open";
+          const screen = await readScreen(phone).catch(() => null);
+          const size = screen ? ` The screen is ${screen.width}x${screen.height} points now: read it again before you tap by points.` : "";
+          return textAnswer(`The iPhone Duo is ${pose}: the ${pose === "closed" ? "outer" : "inner"} screen is in use.${size}`);
+        }
+        case "uninstall": {
+          const id = needApp();
+          if (!id) return textAnswer("uninstall needs the app's bundle id (--app).", true);
+          return done(await act(phone, "uninstall_app", { bundle_id: id }, command()), `Uninstalled ${id}`);
+        }
         default:
-          return textAnswer(`${action} isn't a cloud iPhone control (launch, terminate, open_url, location, push, appearance, text_size, grant, revoke, reset_permissions, shake, orientation).`, true);
+          return textAnswer(`${action} isn't a control this cloud iPhone does (launch, terminate, uninstall, open_url, location, push, appearance, text_size, grant, revoke, reset_permissions, shake, orientation, fold).`, true);
       }
     },
 
@@ -804,7 +919,8 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
         if (body.success === false || typeof body.recording_id !== "string") {
           return { answer: textAnswer(`Starting a recording failed: ${typeof body.error === "string" ? withoutPhoneProviderNames(body.error) : "the phone refused it"}.`, true), video: null };
         }
-        return { answer: textAnswer("Recording. Stop it with ade apple record stop."), video: null };
+        // Revyl ends a recording by itself after 3 minutes or about 160 MiB (a busy screen reaches that in about one).
+        return { answer: textAnswer("Recording. Stop it with daex apple record stop. This cloud iPhone ends a recording by itself after 3 minutes (sooner on a busy screen, at about 160 MB); record stop then saves what it has, so keep a take short."), video: null };
       }
       // The server knows the running recording's id (Revyl names it only at its start).
       const raw = await call(phone, "proxy.stop_screen_recording", {}, { cmd: command(), timeoutMs: SLOW_CALL_MS });

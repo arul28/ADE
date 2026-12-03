@@ -12,6 +12,12 @@
  * (`cloud_phone_beta.provider`, set from a beta app's toggle,
  * `POST /cloud/phone/provider`): only that one, never another quietly.
  *
+ * A start that needs an ability (`needs`) or a model only some providers have
+ * goes to one that has it (`routeForNeeds`, owner 2026-12-03, bringing back
+ * #2451's routing by need): NoMac when it can, else Revyl, on a paid plan
+ * only and within the same per-period Revyl limit. Free is refused with what
+ * a paid plan does and what it can try instead, never a dead end.
+ *
  * A start that names build tools its project needs (`builds`) leaves out a
  * provider found without one in the last day (`buildGaps`), so a Metal app
  * goes where Metal builds. When that leaves the plan nothing, it is told why
@@ -19,6 +25,7 @@
  */
 import {
   CLOUD_PHONE_ABILITY_WORDS,
+  CLOUD_PHONE_PROVIDER_DEVICES,
   CLOUD_PHONE_BUILD_GAP_MS,
   CLOUD_PHONE_BUILD_NEED_WORDS,
   CLOUD_PHONE_PROVIDER_ABILITIES,
@@ -26,6 +33,7 @@ import {
   isCloudPhoneProvider,
   type CloudPhoneAbility,
   type CloudPhoneBuildNeed,
+  type CloudPhoneDevice,
   type CloudPhoneProvider,
 } from "./contract";
 import { fail } from "./http";
@@ -62,7 +70,7 @@ export const abilityWords = (abilities: readonly CloudPhoneAbility[]): string =>
  * plan's (no fallback) with the paid plans' line, a paid plan's past its
  * Revyl limit without it.
  */
-export type PhoneRoute = { order: CloudPhoneProvider[]; reason: "choice" | "default"; busy: "free" | "paid" | null };
+export type PhoneRoute = { order: CloudPhoneProvider[]; reason: "choice" | "default" | "need"; busy: "free" | "paid" | null };
 
 /** A phone NoMac turned away with no fallback left: on Free, with the plan that has one. */
 export const phoneBusy = (plan: "free" | "paid" = "free"): Response =>
@@ -133,6 +141,98 @@ export function routeOf(
   const busy = free ? "free" : revylOpen ? null : "paid";
   if (!order.length) return busy ? phoneBusy(busy) : unavailable();
   return { order, reason: "default", busy };
+}
+
+/** Whether a provider's phone can do all of `needs` and be `device`. */
+const canDo = (provider: CloudPhoneProvider, needs: readonly CloudPhoneAbility[], device: CloudPhoneDevice | undefined): boolean =>
+  cloudPhoneLacks(provider, needs).length === 0 && (!device || CLOUD_PHONE_PROVIDER_DEVICES[provider].includes(device));
+
+/**
+ * What else to try when a cloud iPhone can't do an ability, after "Meanwhile":
+ * the Mac's simulator does all of them; these name the cheaper ways.
+ */
+const INSTEAD: Readonly<Record<CloudPhoneAbility, string>> = {
+  tests: "run the tests on a Mac (daex apple test there) or in CI",
+  perf: "profile on a Mac with Instruments",
+  uninstall: "install a fresh build over it, or start a new phone (each starts clean)",
+  storekit: "test purchases on a Mac with the .storekit file",
+  locale: "launch the app with -AppleLanguages (en) -AppleLocale en_US after -- to read it in another language",
+  timezone: "pass the time zone to the app as a launch argument it reads",
+  statusBar: "crop the status bar out of the screenshot",
+  launchEnv: "pass the values as launch arguments after -- (the app reads them from UserDefaults)",
+  shake: "call the shake handler from a debug launch argument",
+  orientation: "check the landscape layout in a SwiftUI preview (#Preview(traits: .landscapeLeft)) or on an iPad",
+  pinch: "use the app's own zoom buttons or a double tap",
+};
+
+/** "a Mac's simulator ...; or ...": what to try instead of `lacking`, with its limits. */
+function insteadWords(lacking: readonly CloudPhoneAbility[]): string {
+  const ways = [...new Set(lacking.map((ability) => INSTEAD[ability]))];
+  return `Meanwhile: a Mac's simulator does all of it (daex devices use ios@<Mac> when the account has a Mac; daex machines list --projects --text lists them); or ${ways.join("; or ")}.`;
+}
+
+/**
+ * The route for a start that needs abilities or a model: only providers that
+ * can do the whole start, NoMac first. A paid plan reaches Revyl for what only
+ * it does while its Revyl limit lasts (`revylOpen`); Free never does, and is
+ * told what a paid plan's iPhone does and what it can try instead
+ * (402 `phone_needs_paid`). A tester's pick is theirs: refused when it can't.
+ * Never names a provider.
+ */
+export function routeForNeeds(
+  env: CloudEnv,
+  route: PhoneRoute,
+  { needs, device, free, revylOpen, drives }: { needs: readonly CloudPhoneAbility[]; device?: CloudPhoneDevice; free: boolean; revylOpen: boolean; drives: (provider: CloudPhoneProvider) => boolean },
+): PhoneRoute | Response {
+  if (!needs.length && !device) return route;
+  const what = needs.length ? abilityWords(needs) : "";
+  const model = device ? `be an ${device}` : "";
+  const asked = [what, model].filter(Boolean).join(" and ");
+  if (route.reason === "choice") {
+    const picked = route.order[0]!;
+    if (canDo(picked, needs, device)) return route;
+    return fail("phone_lacks", `The cloud iPhone you picked for testing can't ${asked}. Pick Auto (daex cloud phone-provider auto) to get one that can.`, 409);
+  }
+  if (route.order.every((provider) => canDo(provider, needs, device)) && route.order.length) return route;
+  const startable = PROVIDER_ORDER.filter((provider) => PHONE_PROVIDERS[provider].canStart(env) && drives(provider));
+  const capable = startable.filter((provider) => canDo(provider, needs, device));
+  if (!capable.length) {
+    // No one phone does it all: each part on its own phone.
+    const parts = startable.map((provider) => cloudPhoneLacks(provider, needs)).filter((lacking) => lacking.length);
+    const lacking = parts.length ? parts.reduce((least, next) => (next.length < least.length ? next : least)) : needs;
+    return fail("phone_lacks", `No DAEX Cloud iPhone can ${asked} at once. Do it in two goes: leave out what needs ${abilityWords(lacking)}, and do that on its own phone (daex apple stop, then run it again). ${insteadWords(lacking)}`, 409);
+  }
+  if (free) {
+    if (capable.includes("nomac")) return { ...route, order: ["nomac"] };
+    const lacking = cloudPhoneLacks("nomac", needs);
+    return fail(
+      "phone_needs_paid",
+      `This needs a cloud iPhone that can ${asked}. On the Free plan the DAEX Cloud iPhone can't; the paid plans' can (pick one in Settings › DAEX Cloud). ${insteadWords(lacking)} The Free plan's iPhone still does everything else (daex apple status lists it).`,
+      402,
+    );
+  }
+  const order = capable.filter((provider) => provider !== "revyl" || revylOpen);
+  if (!order.length) {
+    const lacking = cloudPhoneLacks("nomac", needs);
+    return fail("phone_busy", `The DAEX Cloud iPhone that can ${asked} is busy for this account right now. Try again later. ${insteadWords(lacking)}`, 503);
+  }
+  // A paid start that goes past NoMac for a need: a refusal there is the provider's own answer, never the busy one.
+  return { order, reason: order[0] === route.order[0] ? route.reason : "need", busy: order.includes("nomac") ? route.busy : null };
+}
+
+/**
+ * With no phone running, what a new phone can do on this plan beyond the
+ * route's first when a start needs it (`onRequest`), and what only a paid
+ * plan's can (`paidOnly`). A tester's pick never moves: both empty.
+ */
+export function abilitiesByRequest(env: CloudEnv, picked: CloudPhoneProvider | null, free: boolean): { onRequest: CloudPhoneAbility[]; paidOnly: CloudPhoneAbility[] } {
+  if (picked) return { onRequest: [], paidOnly: [] };
+  const first = nextAbilities(env, null);
+  const startable = PROVIDER_ORDER.filter((provider) => PHONE_PROVIDERS[provider].canStart(env));
+  const beyond = (providers: readonly CloudPhoneProvider[]): CloudPhoneAbility[] =>
+    [...new Set(providers.flatMap((provider) => CLOUD_PHONE_PROVIDER_ABILITIES[provider]))].filter((ability) => !first.includes(ability));
+  const paid = beyond(startable);
+  return free ? { onRequest: beyond(startable.filter((provider) => provider === "nomac")), paidOnly: paid } : { onRequest: paid, paidOnly: [] };
 }
 
 /** What the account's next phone can do beyond the basics: the first provider its route tries. */

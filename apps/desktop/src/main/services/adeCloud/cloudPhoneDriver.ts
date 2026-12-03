@@ -15,6 +15,7 @@
 import {
   withoutPhoneProviderNames,
   type CloudPhoneBuildNeed,
+  type CloudPhoneFold,
   type CloudPhoneMinutes,
   type CloudPhoneProvider,
 } from "../../../../../account-directory/src/cloud/contract";
@@ -32,6 +33,14 @@ export type CloudPhoneHeld = {
   account: string | null;
   /** The screen in points, when the provider said. */
   points: { width: number; height: number } | null;
+  /** A Duo's posture as this brain last folded it (it boots `closed`); absent for other models. */
+  fold?: CloudPhoneFold;
+  /**
+   * Revyl in landscape reads and takes input in the phone's portrait space
+   * (only its root says landscape): the portrait width to turn points by, null
+   * upright, absent until a read says (`cloudPhoneScreenText.ts`).
+   */
+  turned?: { portraitWidth: number } | null;
 } & (
   /** NoMac: a token for this phone alone, and NoMac's REST base it calls. */
   | { provider: "nomac"; token: string; apiBase: string }
@@ -136,7 +145,8 @@ export type CloudPhoneDriver = {
   /** One cheap call the provider counts as use: `gone` when the phone (or this token) is no longer there. */
   keepAlive(phone: CloudPhoneHeld): Promise<"alive" | "gone">;
   /** The screen as text: one element per line, `kind "label" #id state @x,y` in points. */
-  look(phone: CloudPhoneHeld, input: { find?: string; screenshot?: boolean }): Promise<CloudPhoneToolAnswer>;
+  /** `full`: the whole tree (NoMac saves it to a file link; Revyl lists elements off the screen too). */
+  look(phone: CloudPhoneHeld, input: { find?: string; screenshot?: boolean; full?: boolean }): Promise<CloudPhoneToolAnswer>;
   /** Steps in `look`'s words. */
   act(phone: CloudPhoneHeld, steps: string[]): Promise<CloudPhoneToolAnswer>;
   /** A full-size PNG of the screen, and the provider's link to it (empty when there is none). */

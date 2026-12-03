@@ -9,6 +9,7 @@ import {
   isCloudPhoneDevice,
   type CloudPhoneAbility,
   type CloudPhoneDevice,
+  type CloudPhoneFold,
   type CloudPhoneProviderChoice,
   type CloudPhoneState,
   type CloudPhoneView,
@@ -16,6 +17,7 @@ import {
 
 /** `CloudPhoneView` is `cloud_phone.view`: a link that shows the live phone, for this account only. */
 export { CLOUD_PHONE_DEVICES, isCloudPhoneDevice, type CloudPhoneDevice, type CloudPhoneView };
+export { CLOUD_PHONE_FOLDS, CLOUD_PHONE_PROVIDER_FOLDS, type CloudPhoneFold } from "../../../account-directory/src/cloud/contract";
 /** A tester's pick of who runs their phones (`POST /cloud/phone/provider`): account-level, never a pin. */
 export { CLOUD_PHONE_PROVIDER_CHOICES, type CloudPhoneProviderChoice, type CloudPhoneProviderChoiceAnswer } from "../../../account-directory/src/cloud/contract";
 
@@ -71,6 +73,8 @@ export const CLOUD_PHONE_MAX_MINUTES = 120;
 export const CLOUD_PHONE_MODELS: Readonly<Record<CloudPhoneDevice, { points: { width: number; height: number }; deviceTypeName: string; label: string }>> = {
   iphone: { points: { width: 402, height: 874 }, deviceTypeName: "iPhone 17 Pro", label: "iPhone 17 Pro" },
   "iphone-pro-max": { points: { width: 440, height: 956 }, deviceTypeName: "iPhone 17 Pro Max", label: "iPhone 17 Pro Max" },
+  // Boots closed, on its outer screen; folded open the inner screen is landscape-wide (`daex apple fold`).
+  "iphone-duo": { points: { width: 466, height: 678 }, deviceTypeName: "iPhone Duo", label: "iPhone Duo" },
   ipad: { points: { width: 834, height: 1210 }, deviceTypeName: "iPad Pro 11-inch (M5)", label: "iPad Pro 11-inch" },
 };
 
@@ -103,6 +107,7 @@ const CONTROL_ABILITY = {
   status_bar: "statusBar",
   shake: "shake",
   orientation: "orientation",
+  pinch: "pinch",
 } as const satisfies Readonly<Record<string, CloudPhoneAbility>>;
 
 /** The ability a `control` call needs, if any: a launch with a value passes it as env values (`launchEnv`). */
@@ -147,4 +152,11 @@ export type CloudPhoneStatusView = Omit<CloudPhoneState, "phone"> & {
    * a floor. Absent when the chat drove none.
    */
   chatUse?: { minutes: number; seconds: number; phones: number; partial?: boolean };
+  /**
+   * A live iPhone Duo's posture as this brain last folded it (`closed`: the
+   * outer screen; `book` or `open`: the inner one). A Duo boots closed. Null
+   * for any other model, and absent from an older brain. A fold made from
+   * the viewer or another machine shows only after this brain's next fold.
+   */
+  fold?: CloudPhoneFold | null;
 };

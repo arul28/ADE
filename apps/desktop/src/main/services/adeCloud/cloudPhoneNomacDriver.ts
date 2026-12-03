@@ -34,23 +34,18 @@ import { BRAND } from "../../../shared/brand";
  */
 const launchWord = (word: string): string => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`);
 
-/** The env values one build takes (`launchEnv` in NoMac's published `simulator-use`: "env takes up to 20 variables"). */
-const NOMAC_ENV_MAX = 20;
-
 /**
  * A build's env values as this phone's build takes them: `KEY=VALUE` pairs
- * split by spaces, so no value can hold a space (its own limit; a launch
- * argument can, in quotes), and at most `NOMAC_ENV_MAX` of them. Either is
- * refused with a sentence before anything goes up; text that isn't
- * `KEY=VALUE` at all goes as it is, for the phone's own answer.
+ * split by spaces (simulator-use's README: `env: "API_URL=… MODE=test"`), so
+ * no value can hold a space (a launch argument can, in quotes). One with a
+ * space is refused with a sentence before anything goes up; text that isn't
+ * `KEY=VALUE` at all goes as it is, for the phone's own answer. (Its docs set
+ * no count limit since 2026-12; the 20 DAEX once held them to is gone.)
  */
 function phoneEnv(text: string): { env: string } | { refused: CloudPhoneToolAnswer } {
   const values = envValues(text);
   const names = Object.keys(values);
   if (!names.length) return { env: text };
-  if (names.length > NOMAC_ENV_MAX) {
-    return { refused: textAnswer(`This cloud iPhone takes at most ${NOMAC_ENV_MAX} env values with a build, and this launch has ${names.length}. Pass the rest as launch arguments (the app reads them from UserDefaults).`, true) };
-  }
   const spaced = names.filter((name) => /\s/.test(values[name] ?? ""));
   if (spaced.length) {
     return {
@@ -66,8 +61,13 @@ function phoneEnv(text: string): { env: string } | { refused: CloudPhoneToolAnsw
 const CALL_POLL_MS = 1_000;
 /** A tool call or a build job is given this long before ADE stops waiting. */
 const TOOL_WAIT_MS = 15 * 60_000;
-const JOB_PATTERN = /Next: job_status \{job_id: "([^"]+)"\}/;
-const STILL_RUNNING = /Next: job_status again, or job_cancel\./;
+/**
+ * A long build's answer names its job (`Next: job_status {job_id: "…"}`), and
+ * one still running says to call job_status again (or job_cancel). The job id
+ * is read with any quoting, so a reworded hint still follows the job.
+ */
+const JOB_PATTERN = /job_status\W{0,8}\{?\s*["']?job_id["']?\s*[:=]\s*["']([A-Za-z0-9_.:-]+)["']/;
+const STILL_RUNNING = /\bjob_status again\b|\bor job_cancel\b/i;
 const FILE_LINK = /https:\/\/nomac\.app\/api\/v1\/simulator\/files\/[A-Za-z0-9_.-]+/g;
 
 type NomacAnswer = { status: number; body: Record<string, unknown> | null };
@@ -278,7 +278,7 @@ export function createNomacDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
     },
 
     look(phone, input) {
-      return tool(phone, "ui_look", { ...(input.find ? { find: input.find } : {}), ...(input.screenshot ? { screenshot: true } : {}) }, "Reading the screen");
+      return tool(phone, "ui_look", { ...(input.find ? { find: input.find } : {}), ...(input.screenshot ? { screenshot: true } : {}), ...(input.full ? { full: true } : {}) }, "Reading the screen");
     },
 
     act(phone, steps) {
@@ -314,6 +314,15 @@ export function createNomacDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
     },
 
     async control(phone, input) {
+      // A Duo's fold is `device_use` with `fold`, which answers once that screen is in use (simulator-use's README).
+      if (input.action === "fold") {
+        const pose = (input.value ?? "").toLowerCase();
+        if (pose !== "closed" && pose !== "book" && pose !== "open") return textAnswer("fold is closed, book or open.", true);
+        if (phone.device !== "iphone-duo") return textAnswer(`Only an iPhone Duo folds, and this cloud iPhone is ${phone.device}. ${BRAND.CLI} apple stop, then ${BRAND.CLI} apple start --device iphone-duo.`, true);
+        const answer = await tool(phone, "device_use", { fold: pose }, "Folding the phone");
+        if (!answer.failed) phone.fold = pose;
+        return answer;
+      }
       // This phone's launch of an installed app takes launch arguments and no env values: said, never dropped quietly.
       // Its build sets them, and every later launch of the app keeps them (`ade apple launch --env`).
       if (input.env) {
