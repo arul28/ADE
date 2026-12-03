@@ -4144,6 +4144,12 @@ export async function createAdeRuntime(args: {
         // The account may learn only now that this repository was renamed, and
         // that another address's CTO is this one: the same chat goes by its id.
         const followScoutId = () => {
+          // It can also learn that the CTO lives in this repository's other folder: this one then saves no model for it.
+          if (ctoInOtherFolder()) {
+            ctoBrainNoteRef.current = null;
+            brain.stop();
+            return;
+          }
           const next = scoutIdNow();
           if (!next || next === projectScoutId || !projectScoutSet || !botServices) return;
           if (projectScoutId) botServices.remove(projectScoutId);

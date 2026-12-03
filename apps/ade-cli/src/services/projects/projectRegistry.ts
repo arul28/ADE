@@ -394,7 +394,7 @@ export class ProjectRegistry {
   /** `raw` is the file's text, normalized again without another read while `identity` holds. */
   private readCache: { identity: string; at: number; raw: string | null; file: ProjectRegistryFile } | null = null;
   /** Projects whose folder `list()` must not read (refused as too slow to open). */
-  private folderReadSkip: (projectId: ProjectId) => boolean = () => false;
+  private folderReadSkip: (projectId: ProjectId, rootPath: string) => boolean = () => false;
 
   constructor(
     layout: MachineAdeLayout = resolveMachineAdeLayout(),
@@ -422,14 +422,14 @@ export class ProjectRegistry {
     // Each record reads its origin from the project's git config (mtime-cached);
     // a refused project's folder is not read, and keeps its saved origin.
     return this.read().projects.map((record) =>
-      withCanonicalOrigin(record, { readFolder: !this.folderReadSkip(record.projectId) }));
+      withCanonicalOrigin(record, { readFolder: !this.folderReadSkip(record.projectId, record.rootPath) }));
   }
 
   /**
    * Name the projects whose folder `list()` must not read: the brain's open
    * refusals (`projectOpenStrikes.ts`), since `list()` runs on its thread.
    */
-  setFolderReadSkip(skip: (projectId: ProjectId) => boolean): void {
+  setFolderReadSkip(skip: (projectId: ProjectId, rootPath: string) => boolean): void {
     this.folderReadSkip = skip;
   }
 
@@ -600,7 +600,7 @@ export class ProjectRegistry {
         // origin it has now.
         if (link.gitOriginUrl != null) {
           // A folder the brain refuses to open (a hung drive) is not read here either.
-          const now = normalizeGitRemoteIdentity(withCanonicalOrigin(record, { readFolder: !this.folderReadSkip(record.projectId) }).gitOriginUrl);
+          const now = normalizeGitRemoteIdentity(withCanonicalOrigin(record, { readFolder: !this.folderReadSkip(record.projectId, record.rootPath) }).gitOriginUrl);
           if (now && now !== normalizeGitRemoteIdentity(link.gitOriginUrl)) continue;
         }
         const next: ProjectRecord = { ...record };

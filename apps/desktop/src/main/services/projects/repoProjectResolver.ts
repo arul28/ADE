@@ -122,22 +122,27 @@ export async function findRecentProjectForRepo(
     if (remoteUrl) candidates.push({ project, remoteUrl, slug: parseGithubRemoteUrl(remoteUrl) });
   }
 
-  const match = (project: RecentProjectSummary): ProjectFindForRepoResult => ({
-    rootPath: project.rootPath,
-    displayName: project.displayName,
-  });
-  // A plain GitHub origin answers from the file alone. Only when none matches
-  // does an origin that is not plainly GitHub cost an `ssh -G` alias lookup.
-  const matches = candidates.filter(({ slug }) => isSameGithubRepo(slug, targetSlug));
-  const found = matches.find(({ project }) => project.isMain) ?? matches.find(({ slug }) => githubRepoSlugsEqual(slug, targetSlug)) ?? matches[0];
-  if (found) return match(found.project);
-  // Concurrent, so several alias origins cost one lookup's time, not the sum.
-  const aliased = candidates.filter((candidate) => !candidate.slug);
-  const resolved = await Promise.all(aliased.map(({ remoteUrl }) => resolveGithubRemoteRepo(remoteUrl)));
-  const index = resolved.findIndex((slug) => githubRepoSlugsEqual(slug, targetSlug));
-  if (index >= 0) return match(aliased[index]!.project);
+  const found = await pickRepoFolder(candidates.map(({ project, remoteUrl, slug }) => ({ item: project, isMain: project.isMain, remoteUrl, slug })), targetSlug);
+  return found ? { rootPath: found.rootPath, displayName: found.displayName } : null;
+}
 
-  return null;
+/**
+ * The folder of `target` among `entries`: its main folder, else one at exactly
+ * that address, else any. A plain GitHub origin answers from its text. An
+ * origin that is not plainly GitHub costs an `ssh -G` alias lookup, so one is
+ * looked up only when no plain one matches or when it may be the main folder.
+ */
+async function pickRepoFolder<T>(
+  entries: ReadonlyArray<{ item: T; isMain?: boolean; remoteUrl: string; slug: GithubRepoSlug | null }>,
+  target: GithubRepoSlug,
+): Promise<T | null> {
+  const plain = entries.filter(({ slug }) => isSameGithubRepo(slug, target));
+  const found = plain.find(({ isMain }) => isMain) ?? plain.find(({ slug }) => githubRepoSlugsEqual(slug, target)) ?? plain[0];
+  const aliased = found?.isMain ? [] : entries.filter(({ slug, isMain }) => !slug && (!found || isMain));
+  // Concurrent, so several alias origins cost one lookup's time, not the sum.
+  const resolved = await Promise.all(aliased.map(({ remoteUrl }) => resolveGithubRemoteRepo(remoteUrl)));
+  const index = resolved.findIndex((slug) => isSameGithubRepo(slug, target));
+  return (index >= 0 ? aliased[index] : found)?.item ?? null;
 }
 
 /** A copy of a project on another machine of the account, as this app knows it. */
@@ -169,16 +174,15 @@ export async function findProjectCopyOnMachineForRepo(
   const withOrigin = copies
     .map((copy) => ({ copy, origin: typeof copy.gitOriginUrl === "string" ? copy.gitOriginUrl.trim() : "" }))
     .filter((entry) => entry.origin);
-  const result = (copy: RepoProjectCopyOnMachine): ProjectFindForRepoResult => ({
-    rootPath: copy.rootPath,
-    displayName: copy.displayName,
-    remote: { targetId: copy.targetId, projectId: copy.projectId, machineName: copy.machineName },
-  });
-  const matches = withOrigin.filter(({ origin }) => isSameGithubRepo(parseGithubRemoteUrl(origin), targetSlug));
-  const found = matches.find(({ copy }) => copy.isMain) ?? matches[0];
-  if (found) return result(found.copy);
-  const aliased = withOrigin.filter(({ origin }) => !parseGithubRemoteUrl(origin));
-  const resolved = await Promise.all(aliased.map(({ origin }) => resolveGithubRemoteRepo(origin)));
-  const index = resolved.findIndex((slug) => githubRepoSlugsEqual(slug, targetSlug));
-  return index >= 0 ? result(aliased[index]!.copy) : null;
+  const found = await pickRepoFolder(
+    withOrigin.map(({ copy, origin }) => ({ item: copy, isMain: copy.isMain, remoteUrl: origin, slug: parseGithubRemoteUrl(origin) })),
+    targetSlug,
+  );
+  return found
+    ? {
+        rootPath: found.rootPath,
+        displayName: found.displayName,
+        remote: { targetId: found.targetId, projectId: found.projectId, machineName: found.machineName },
+      }
+    : null;
 }

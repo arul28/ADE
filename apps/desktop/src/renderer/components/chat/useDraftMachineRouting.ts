@@ -1,3 +1,4 @@
+import { useAccountProjectList } from "../../state/accountProjectListStore";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { remoteProjectBindingKey } from "../../../shared/projectIdentity";
 import type {
@@ -218,6 +219,9 @@ export function useDraftMachineRouting({
 
   // ADE Cloud computers are named by their lane, so the rows follow the index as it is read.
   const cloudIndex = useAdeCloudLaneComputers();
+  // A machine's copy can be at another address of a renamed repository: the
+  // rows follow the account's list, or they offer to clone what is there.
+  const accountProjects = useAccountProjectList();
   /** Every connected machine, with or without this repository. */
   const derivedMachineOptions = useMemo<LaneMachineOption[]>(() => {
     if (!enabled) return [];
@@ -284,6 +288,7 @@ export function useDraftMachineRouting({
       ...options.filter((option) => !option.isBound),
     ];
   }, [
+    accountProjects,
     cloudIndex,
     connectionSnapshot,
     enabled,

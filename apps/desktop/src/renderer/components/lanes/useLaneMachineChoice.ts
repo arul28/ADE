@@ -1,3 +1,4 @@
+import { useAccountProjectList } from "../../state/accountProjectListStore";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { LaneSummary, OpenProjectBinding, RecentProjectSummary } from "../../../shared/types";
 import { remoteProjectBindingKey } from "../../../shared/projectIdentity";
@@ -148,6 +149,8 @@ export function useLaneMachineChoice(open: boolean, options: { savedOs?: boolean
 
   // A lane's own ADE Cloud computer is never a place for a new lane (one lane per computer).
   const { computers: adeCloudLaneComputers } = useAdeCloudLaneComputers();
+  // A machine's copy can be at another address of a renamed repository.
+  const accountProjects = useAccountProjectList();
   const baseMachines = useMemo(
     () =>
       withoutAdeCloudLaneComputers(deriveLaneMachineOptions({
@@ -159,7 +162,7 @@ export function useLaneMachineChoice(open: boolean, options: { savedOs?: boolean
         localProjectRoots: openProjectTabRoots,
         ...(localProjects ? { localProjects } : {}),
       }), adeCloudLaneComputers),
-    [adeCloudLaneComputers, boundProject, boundTargetId, localProjects, openProjectTabRoots, remoteSnapshot, repoOriginUrl],
+    [accountProjects, adeCloudLaneComputers, boundProject, boundTargetId, localProjects, openProjectTabRoots, remoteSnapshot, repoOriginUrl],
   );
   // Stats and preferences for "Least loaded", read while the dialog is open.
   const machines = useMachinePlacement(baseMachines, open);
