@@ -45,7 +45,7 @@ export type ChatMentionSuggestion = {
    * show it. A newer build may send an animal or colour this build does not
    * know; draw the bot's default look then.
    */
-  bot?: { look: { animal: string; color: string }; homeKind: "machine" | "cloud" | null } | null;
+  bot?: { look: { animal: string; color: string; skin?: string }; homeKind: "machine" | "cloud" | null } | null;
   /** MCP registry row data; contains names and status only, never secrets. */
   mcp?: {
     /** A newer brain may send a state this build does not know; render it as-is. */
