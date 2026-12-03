@@ -285,8 +285,10 @@ describe("RemoteConnectionService", () => {
         runtimeBinaryVersion: null,
         lastConnectedAt: null,
       })),
+      removeAll: vi.fn(() => []),
     } as unknown as RemoteTargetRegistry;
     const pool = {
+      disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
       onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
@@ -297,6 +299,8 @@ describe("RemoteConnectionService", () => {
     const pairedStore = {
       pairWithMachine: vi.fn(async () => savedCredentials),
       save: vi.fn((value) => value),
+      remove: vi.fn(),
+      removeAll: vi.fn(() => []),
     };
     const service = new RemoteConnectionService(
       registry,
@@ -327,6 +331,18 @@ describe("RemoteConnectionService", () => {
     expect(registry.save).toHaveBeenCalledWith(expect.objectContaining({
       accountOwnerUserId: null,
     }));
+
+    // A sign-out that lands while a pairing waits on the machine: the pairing
+    // saves no machine and takes back the credentials the store just wrote.
+    let finishPairing!: (value: typeof savedCredentials) => void;
+    pairedStore.pairWithMachine.mockImplementationOnce(() => new Promise((resolve) => { finishPairing = resolve; }));
+    const pairing = service.pairWithMachine({ input, pin: "123456", deviceName: "Laptop" });
+    await vi.waitFor(() => expect(pairedStore.pairWithMachine).toHaveBeenCalledTimes(2));
+    service.reconcileAccountOwnership(null, { signedOut: true });
+    finishPairing(savedCredentials);
+    await expect(pairing).rejects.toThrow("signed out while pairing");
+    expect(pairedStore.remove).toHaveBeenCalledWith("relay-host");
+    expect(registry.save).toHaveBeenCalledTimes(1);
   });
 
   it("upgrades a discovered ADE sync machine to a paired-first target", () => {
