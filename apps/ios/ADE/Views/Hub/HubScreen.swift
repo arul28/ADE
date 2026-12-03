@@ -181,6 +181,10 @@ struct HubScreen: View {
   private func openWhatsNewIfDue() async {
     guard whatsNewCanOpen else { return }
     try? await Task.sleep(for: .seconds(3))
+    // Some pages depend on the account: give a slow read a little longer.
+    for _ in 0..<7 where AccountCloudStore.shared.account == nil && !syncService.cloudServerReadFinished {
+      try? await Task.sleep(for: .seconds(1))
+    }
     guard !Task.isCancelled, whatsNewCanOpen else { return }
     let due = WhatsNewSeen.due()
     guard !due.isEmpty else { return }

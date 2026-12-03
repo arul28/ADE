@@ -1,5 +1,6 @@
 import { ADE_WELCOME_VIDEO_REPLAY_EVENT } from "../../shared/welcomeVideo";
 import type { OnboardingHintAnswer, OnboardingProgressRecord } from "../../shared/onboardingProgressRecord";
+import { subscribeWindowFocus } from "../lib/windowFocus";
 import { createLocalStore, finiteNumber, storedRecord } from "./localStore";
 
 /**
@@ -131,6 +132,18 @@ export function readOnboardingProgress(now = Date.now()): OnboardingProgress {
   if (lapsed?.from !== stored) lapsed = { from: stored, value: { ...stored, skippedAt } };
   return lapsed.value;
 }
+
+/** The stored progress whose lapse was announced. */
+let announcedLapse: OnboardingProgress | null = null;
+
+// The lapse comes with the clock, not a write: a window left open across it
+// tells its screens once, when the person comes back to it or leaves it.
+subscribeWindowFocus(() => {
+  const stored = store.get();
+  if (announcedLapse === stored || tourLapsedAt(stored, Date.now()) === undefined) return;
+  announcedLapse = stored;
+  store.notify();
+});
 
 function writeOnboardingProgress(next: OnboardingProgress): void {
   store.set(next);
