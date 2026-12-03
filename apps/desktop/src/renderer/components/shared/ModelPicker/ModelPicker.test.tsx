@@ -10,6 +10,7 @@ import {
   type ModelDescriptor,
 } from "../../../../shared/modelRegistry";
 import type { AgentChatModelCatalog } from "../../../../shared/types";
+import { resolveAdeCloudDraftModelIds } from "../../../state/cloudModelCatalog";
 
 vi.mock("@lobehub/icons", () => {
   const brand = () => {
@@ -2584,6 +2585,92 @@ describe("ModelPicker", () => {
       await waitFor(() => {
         expect(modelCatalog).toHaveBeenCalledWith({ mode: "refresh-stale", refreshProvider: "copilot" });
       });
+    });
+
+    it("keeps DAEX Cloud Antigravity models selectable when constrained even if the local catalog differs", async () => {
+      const user = userEvent.setup();
+      const cloudCatalog = {
+        version: "v1",
+        providers: [
+          { provider: "claude", label: "Claude", remoteSignIn: "url_paste" as const, defaultModelId: SONNET.id, models: [{ id: SONNET.id, displayName: SONNET.displayName, reasoningTiers: [], defaultReasoningEffort: null, fast: false }] },
+          { provider: "cursor", label: "Cursor", remoteSignIn: "api_key" as const, defaultModelId: "cursor/auto", models: [{ id: "cursor/auto", displayName: "Auto", reasoningTiers: [], defaultReasoningEffort: null, fast: false }] },
+          { provider: "pi", label: "Pi", remoteSignIn: "api_key" as const, defaultModelId: null, models: [] },
+          // Simulates an older account-directory deploy where Antigravity had no static models.
+          { provider: "antigravity", label: "Antigravity", remoteSignIn: "desktop" as const, defaultModelId: null, models: [] },
+        ],
+      };
+      const fallbackOnly = resolveAdeCloudDraftModelIds(cloudCatalog, [], ["antigravity/gemini-4-neon"]);
+      expect(fallbackOnly).toEqual([SONNET.id, "cursor/auto", "antigravity/gemini-4-neon"]);
+      const livePreferred = resolveAdeCloudDraftModelIds(
+        cloudCatalog,
+        [
+          "antigravity/gemini-4-neon",
+          "antigravity/gemini-4-carbon",
+          "pi/default/openrouter/gpt-5",
+          "pi/default/ollama/llama-3.3",
+          "ollama/llama-3.3",
+        ],
+        ["antigravity/gemini-4-neon"],
+      );
+      expect(livePreferred).toEqual([
+        SONNET.id,
+        "cursor/auto",
+        "pi/default/openrouter/gpt-5",
+        "antigravity/gemini-4-neon",
+        "antigravity/gemini-4-carbon",
+      ]);
+
+      // Local runtime catalog reports a different Antigravity model; a constrained DAEX Cloud picker keeps its allow-list.
+      const modelCatalog = vi.fn(async (): Promise<AgentChatModelCatalog> => ({
+        groups: [{
+          key: "antigravity",
+          displayName: "Antigravity",
+          providers: [{
+            key: "antigravity",
+            displayName: "Antigravity",
+            badgeColor: "#3186FF",
+            modelCount: 1,
+            subsections: [{
+              key: "antigravity",
+              label: "Antigravity",
+              models: [{
+                id: "antigravity/other-local-model",
+                runtimeModelId: "other-local-model",
+                provider: "antigravity",
+                providerKey: "antigravity",
+                groupKey: "antigravity",
+                displayName: "Other Local Model",
+                isDefault: true,
+                isAvailable: true,
+                supportsReasoning: false,
+                supportsTools: true,
+              }],
+            }],
+          }],
+        }],
+        stale: false,
+        fetchedAt: "2026-12-03T00:00:00.000Z",
+      }));
+      (globalThis.window as unknown as { ade?: Record<string, unknown> }).ade = {
+        ...((globalThis.window as unknown as { ade?: Record<string, unknown> }).ade ?? {}),
+        agentChat: { modelCatalog },
+      };
+
+      const { onChange } = renderPicker({
+        models: [],
+        availableModelIds: livePreferred,
+        constrainToAvailableModelIds: true,
+        providerAuthStatus: { anthropic: "ok", antigravity: "ok" },
+        providerRuntimeMissing: {},
+      });
+
+      await user.click(screen.getByRole("button", { name: /Select model/i }));
+      await user.click(screen.getByRole("tab", { name: /^Antigravity$/i }));
+      const row = await findModelRow("antigravity/gemini-4-neon");
+      expect(row).toBeTruthy();
+      expect(screen.queryByText(/Sign in to Antigravity/i)).toBeNull();
+      await user.click(row);
+      expect(onChange).toHaveBeenCalledWith("antigravity/gemini-4-neon");
     });
   });
 

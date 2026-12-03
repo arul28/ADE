@@ -514,18 +514,22 @@ export const ModelPicker = memo(function ModelPicker({
       if (!normalizedValue) return "";
       return constrainedAvailable.has(normalizedValue) ? normalizedValue : "";
     })();
+    const selectorModels = mergeSelectorModels(
+      availableModelIds,
+      selectedValue,
+      filter,
+      constrainToAvailableModelIds ? "available-only" : catalogMode,
+      catalogScopeKey,
+    );
+    // A constrained picker (DAEX Cloud, Cursor Cloud, fallback chain) owns its
+    // exact allow-list: another machine's local runtime catalog must never
+    // filter those rows out.
+    if (constrainToAvailableModelIds) return selectorModels;
     const fallbackModels = filterFallbackModelsToRuntimeCatalog(
-      mergeSelectorModels(
-        availableModelIds,
-        selectedValue,
-        filter,
-        constrainToAvailableModelIds ? "available-only" : catalogMode,
-        catalogScopeKey,
-      ),
+      selectorModels,
       catalogModels.models,
     );
     if (catalogModels.models.length === 0) return fallbackModels;
-    if (constrainToAvailableModelIds) return fallbackModels;
     const merged = new Map<string, ModelDescriptor>();
     for (const model of fallbackModels) merged.set(model.id, model);
     for (const model of catalogModels.models) merged.set(model.id, model);

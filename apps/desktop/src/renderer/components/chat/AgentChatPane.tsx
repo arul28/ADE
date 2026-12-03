@@ -185,6 +185,7 @@ import {
   getLocalProviderDefaultEndpoint,
   getModelById,
   getRuntimeModelRefForDescriptor,
+  listModelDescriptorsForProvider,
   modelSupportsFastMode,
   modelSupportsUltrafast,
   parseLocalProviderFromModelId,
@@ -310,7 +311,7 @@ import { useSessionLifecyclePillVisible } from "../work/useSessionLifecycleSnaps
 import { listedProjectLanesNow, useForeignSessionLaneId, useLanesForPin, useMachineEntryForBinding } from "../../state/crossMachineLanes";
 import { remoteConnectionMarkNow, useReadRetryOnReconnect, useRemoteConnectionMark, useRemoteTargetReconnecting } from "../../state/projectMachines";
 import { machineIsCloudResting } from "../../state/cloudRestingRows";
-import { useCloudModelCatalog } from "../../state/cloudModelCatalog";
+import { resolveAdeCloudDraftModelIds, useCloudModelCatalog } from "../../state/cloudModelCatalog";
 import { isWebRuntimePinUnroutableError } from "../../webclient/adapter/runtimePinGuard";
 import {
   CHAT_HISTORY_BACKFILL_PAGE_MAX_BYTES,
@@ -20730,25 +20731,39 @@ export function AgentChatPane({
   adeCloudAccountRef.current = adeCloud.account;
   // A new chat on ADE Cloud lists the models ADE Cloud runs (`GET /cloud/models`,
   // account-level), not the models of a computer that may not be online.
+  // Antigravity's login is carried from a person's own computer, so its live
+  // runtime list leads when present and curated fallback rows cover an older
+  // `/cloud/models` response that returned no Antigravity rows.
   const adeCloudModelCatalog = useCloudModelCatalog(adeCloudMode && showDraftLaunchControls && !selectedSessionId).catalog;
   const adeCloudModelIds = useMemo<string[] | null>(() => {
     if (!adeCloudModelCatalog) return null;
-    const ids = adeCloudModelCatalog.providers.flatMap((provider) => provider.models.map((model) => model.id));
-    return ids.length > 0 ? filterCursorModelIdsForDraftKind([...new Set(ids)], workDraftKind, modelCatalogScopeKey) : null;
-  }, [adeCloudModelCatalog, modelCatalogScopeKey, workDraftKind]);
+    // Reference `runtimeCatalogVersion` so an ACP catalog load or picker Refresh
+    // updates the Antigravity rows in place.
+    void runtimeCatalogVersion;
+    const antigravityFallbackIds = listModelDescriptorsForProvider("antigravity")
+      .filter((descriptor) => !descriptor.deprecated)
+      .map((descriptor) => descriptor.id);
+    const ids = resolveAdeCloudDraftModelIds(
+      adeCloudModelCatalog,
+      runtimeCatalogModelIds(modelCatalogScopeKey),
+      antigravityFallbackIds,
+    );
+    return ids.length > 0 ? filterCursorModelIdsForDraftKind(ids, workDraftKind, modelCatalogScopeKey) : null;
+  }, [adeCloudModelCatalog, modelCatalogScopeKey, runtimeCatalogVersion, workDraftKind]);
   // ADE Cloud signs a provider in on its own computer (a pass the account
   // keeps, or the setup card's sign-in step), so the sign-ins of the tab's
   // machine, which may be offline, don't gate the picker: every provider ADE
   // Cloud lists is one to pick, and a click selects its model.
   const adeCloudProviderAuthStatus = useMemo<Partial<Record<ProviderFamily, "ok">> | null>(() => {
     if (!adeCloudModelIds) return null;
+    void runtimeCatalogVersion;
     const status: Partial<Record<ProviderFamily, "ok">> = {};
     for (const id of adeCloudModelIds) {
       const descriptor = resolveScopedModelDescriptor(id, modelCatalogScopeKey);
       if (descriptor) status[isPiRoutedModel(descriptor) ? "pi" : descriptor.family] = "ok";
     }
     return Object.keys(status).length > 0 ? status : null;
-  }, [adeCloudModelIds, modelCatalogScopeKey]);
+  }, [adeCloudModelIds, modelCatalogScopeKey, runtimeCatalogVersion]);
   const adeCloudIndex = adeCloud.index;
   // Every ADE Cloud computer (a lane's, a CTO home, one made without a lane)
   // is part of ADE Cloud, not a computer to pick: ADE Cloud is one Run on

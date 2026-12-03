@@ -1436,6 +1436,149 @@ export const MODEL_REGISTRY: ModelDescriptor[] = [
     previewTier: true,
   },
 
+  // ---- Antigravity (CLI-wrapped via `agy`, ACP, preview) ----
+  // Offline and DAEX Cloud fallback rows; live ACP discovery replaces them
+  // once `agy acp` has reported the account's catalog. Only models whose
+  // effort ladder is verified carry `reasoningTiers`: `agy` drops a model
+  // given an effort it does not accept.
+  {
+    id: "antigravity/gemini-4-neon",
+    shortId: "antigravity-gemini-4-neon",
+    aliases: ["antigravity-gemini-4-neon"],
+    displayName: "Gemini 4 Neon",
+    family: "antigravity",
+    authTypes: ["cli-subscription"],
+    contextWindow: 200_000,
+    maxOutputTokens: 32_000,
+    capabilities: ALL_CAPS,
+    reasoningTiers: ["low", "medium", "high", "xhigh"],
+    color: "#3186FF",
+    providerRoute: "antigravity-acp",
+    providerModelId: "gemini-4-neon",
+    cliCommand: "antigravity",
+    isCliWrapped: true,
+    previewTier: true,
+  },
+  {
+    id: "antigravity/gemini-4-carbon",
+    shortId: "antigravity-gemini-4-carbon",
+    aliases: ["antigravity-gemini-4-carbon"],
+    displayName: "Gemini 4 Carbon",
+    family: "antigravity",
+    authTypes: ["cli-subscription"],
+    contextWindow: 200_000,
+    maxOutputTokens: 32_000,
+    capabilities: NO_REASONING,
+    color: "#3186FF",
+    providerRoute: "antigravity-acp",
+    providerModelId: "gemini-4-carbon",
+    cliCommand: "antigravity",
+    isCliWrapped: true,
+    previewTier: true,
+  },
+  {
+    id: "antigravity/gemini-4-hydrogen",
+    shortId: "antigravity-gemini-4-hydrogen",
+    aliases: ["antigravity-gemini-4-hydrogen"],
+    displayName: "Gemini 4 Hydrogen",
+    family: "antigravity",
+    authTypes: ["cli-subscription"],
+    contextWindow: 200_000,
+    maxOutputTokens: 32_000,
+    capabilities: NO_REASONING,
+    color: "#3186FF",
+    providerRoute: "antigravity-acp",
+    providerModelId: "gemini-4-hydrogen",
+    cliCommand: "antigravity",
+    isCliWrapped: true,
+    previewTier: true,
+  },
+  {
+    id: "antigravity/gemini-pro-orchestrator-neon",
+    shortId: "antigravity-orchestrator-neon",
+    aliases: ["antigravity-orchestrator-neon"],
+    displayName: "Orchestrator (Neon)",
+    family: "antigravity",
+    authTypes: ["cli-subscription"],
+    contextWindow: 200_000,
+    maxOutputTokens: 32_000,
+    capabilities: NO_REASONING,
+    color: "#3186FF",
+    providerRoute: "antigravity-acp",
+    providerModelId: "gemini-pro-orchestrator-neon",
+    cliCommand: "antigravity",
+    isCliWrapped: true,
+    previewTier: true,
+  },
+  {
+    id: "antigravity/gemini-pro-orchestrator",
+    shortId: "antigravity-orchestrator-carbon",
+    aliases: ["antigravity-orchestrator-carbon"],
+    displayName: "Orchestrator (Carbon)",
+    family: "antigravity",
+    authTypes: ["cli-subscription"],
+    contextWindow: 200_000,
+    maxOutputTokens: 32_000,
+    capabilities: NO_REASONING,
+    color: "#3186FF",
+    providerRoute: "antigravity-acp",
+    providerModelId: "gemini-pro-orchestrator",
+    cliCommand: "antigravity",
+    isCliWrapped: true,
+    previewTier: true,
+  },
+  {
+    id: "antigravity/gemini-pro-orchestrator-argon",
+    shortId: "antigravity-orchestrator-argon",
+    aliases: ["antigravity-orchestrator-argon"],
+    displayName: "Orchestrator (Argon)",
+    family: "antigravity",
+    authTypes: ["cli-subscription"],
+    contextWindow: 200_000,
+    maxOutputTokens: 32_000,
+    capabilities: NO_REASONING,
+    color: "#3186FF",
+    providerRoute: "antigravity-acp",
+    providerModelId: "gemini-pro-orchestrator-argon",
+    cliCommand: "antigravity",
+    isCliWrapped: true,
+    previewTier: true,
+  },
+  {
+    id: "antigravity/claude-opus-5-5",
+    shortId: "antigravity-claude-opus-5-5",
+    aliases: ["antigravity-claude-opus-5-5"],
+    displayName: "Claude Opus 5.5",
+    family: "antigravity",
+    authTypes: ["cli-subscription"],
+    contextWindow: 200_000,
+    maxOutputTokens: 32_000,
+    capabilities: NO_REASONING,
+    color: "#3186FF",
+    providerRoute: "antigravity-acp",
+    providerModelId: "claude-opus-5-5",
+    cliCommand: "antigravity",
+    isCliWrapped: true,
+    previewTier: true,
+  },
+  {
+    id: "antigravity/claude-sonnet-5-5",
+    shortId: "antigravity-claude-sonnet-5-5",
+    aliases: ["antigravity-claude-sonnet-5-5"],
+    displayName: "Claude Sonnet 5.5",
+    family: "antigravity",
+    authTypes: ["cli-subscription"],
+    contextWindow: 200_000,
+    maxOutputTokens: 32_000,
+    capabilities: NO_REASONING,
+    color: "#3186FF",
+    providerRoute: "antigravity-acp",
+    providerModelId: "claude-sonnet-5-5",
+    cliCommand: "antigravity",
+    isCliWrapped: true,
+    previewTier: true,
+  },
+
   // ---- Cursor SDK models: discovered at runtime via @cursor/sdk (see cursorModelsDiscovery + getResolvedAvailableModels) ----
 
   // ---- Local (Ollama) ----
@@ -1603,7 +1746,14 @@ function rebuildIndexes() {
   bySdkModelId = new Map<string, ModelDescriptor>();
   for (const m of MODEL_REGISTRY) {
     curatedById.set(m.id, m);
-    bySdkModelId.set(m.providerModelId, m);
+    // Runtimes share wire ids (e.g. Claude and Antigravity both run `claude-opus-5-5`);
+    // never let an unpriced ACP row overwrite a priced row in `bySdkModelId`.
+    const existing = bySdkModelId.get(m.providerModelId);
+    const hasPrice = m.inputPricePer1M != null && m.outputPricePer1M != null;
+    const existingHasPrice = existing?.inputPricePer1M != null && existing?.outputPricePer1M != null;
+    if (!existing || hasPrice || !existingHasPrice) {
+      bySdkModelId.set(m.providerModelId, m);
+    }
   }
   rebuildCuratedAcpLiveRows();
 }
@@ -2525,9 +2675,10 @@ const ACP_GROUP_METADATA: Record<
     color: "#2563EB",
     previewTier: true,
   },
-  // Antigravity has no curated rows: every model comes from the signed-in
-  // account through ACP. Its own family keeps the ids (`antigravity/<id>`)
-  // apart from the Gemini rows OpenCode and Cursor carry under `google`.
+  // Antigravity's curated rows are the offline and DAEX Cloud fallback until
+  // live ACP discovery reports the account's catalog. Its own family keeps the
+  // ids (`antigravity/<id>`) apart from the Gemini rows OpenCode and Cursor
+  // carry under `google`.
   antigravity: {
     family: "antigravity",
     providerRoute: "antigravity-acp",
@@ -3018,6 +3169,11 @@ export function createDynamicCursorCliModelDescriptor(
     typeof cliDisplayName === "string" && cliDisplayName.trim().length
       ? cliDisplayName.trim()
       : formatCursorSdkFallbackDisplayName(providerModelId);
+  // Cursor's universal `auto` router runs in both SDK chats and the CLI; give
+  // it both flags when no live discovery has tagged it yet so DAEX Cloud and
+  // offline pickers do not filter `cursor/auto` out.
+  const cursorAvailability = options?.cursorAvailability
+    ?? (providerModelId.trim().toLowerCase() === "auto" ? { cli: true, sdk: true } : undefined);
   return {
     id,
     shortId: providerModelId,
@@ -3037,7 +3193,7 @@ export function createDynamicCursorCliModelDescriptor(
     ...(options?.reasoningTiers?.length ? { reasoningTiers: [...options.reasoningTiers] } : {}),
     ...(options?.serviceTiers?.length ? { serviceTiers: [...options.serviceTiers] } : {}),
     ...(options?.aliases?.length ? { aliases: [...options.aliases] } : {}),
-    ...(options?.cursorAvailability ? { cursorAvailability: { ...options.cursorAvailability } } : {}),
+    ...(cursorAvailability ? { cursorAvailability: { ...cursorAvailability } } : {}),
     ...(options?.cursorCliVariants?.length ? { cursorCliVariants: options.cursorCliVariants.map((variant) => ({ ...variant })) } : {}),
     ...(options?.cursorMaxModeOnly ? { cursorMaxModeOnly: true } : {}),
     isCliWrapped: false,

@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { CloudModelCatalog } from "../../shared/accountCloudLaunches";
+import { decodePiRegistryId } from "../../shared/modelRegistry";
 import { isAdeAvailable } from "../lib/adeAvailability";
 import { BRAND } from "../../shared/brand";
 
@@ -99,4 +100,70 @@ export function defaultCloudModel(catalog: CloudModelCatalog | null): CloudModel
     ?? first?.models[0]?.id
     ?? null;
   return first && modelId ? { provider: first.provider, modelId } : null;
+}
+
+/** Runtime-discovered prefixes whose carried/API-key models can extend `/cloud/models` on desktop. */
+const CLOUD_RUNTIME_UNION_PREFIXES: Readonly<Record<string, string>> = {
+  cursor: "cursor/",
+  droid: "droid/",
+  copilot: "github-copilot/",
+  grok: "xai/",
+  devin: "devin/",
+  kimi: "moonshot/",
+};
+
+const LOCAL_ONLY_PI_PROVIDERS = new Set(["ollama", "lmstudio"]);
+
+function isCloudEligiblePiRuntimeModelId(id: string): boolean {
+  const decoded = decodePiRegistryId(id);
+  if (!decoded) return false;
+  return !LOCAL_ONLY_PI_PROVIDERS.has(decoded.providerId.trim().toLowerCase());
+}
+
+/**
+ * Model ids a new DAEX Cloud draft may pick from.
+ *
+ * Every provider in `GET /cloud/models` contributes its listed ids:
+ * - Antigravity on DAEX Cloud runs on the Google sign-in carried from the
+ *   person's own computer, so when this computer's runtime catalog has live
+ *   `antigravity/*` models those lead (so account-specific models and picker
+ *   Refresh work at once); otherwise `GET /cloud/models` leads, falling back
+ *   to this build's curated Antigravity rows when an older account-directory
+ *   deploy returned none.
+ * - Pi (`pi/*`, excluding local Ollama/LM Studio providers) and the other
+ *   live-catalog cloud providers (Cursor, Droid, Copilot, Grok, Devin, Kimi)
+ *   union their runtime-discovered models with `GET /cloud/models` so desktop
+ *   drafts see the account's full live list instead of only fallback rows.
+ */
+export function resolveAdeCloudDraftModelIds(
+  catalog: CloudModelCatalog | null | undefined,
+  runtimeModelIds: readonly string[] = [],
+  antigravityFallbackIds: readonly string[] = [],
+): string[] {
+  if (!catalog) return [];
+  const normalizedRuntimeIds = runtimeModelIds.map((id) => id.trim()).filter(Boolean);
+  const liveAntigravityIds = normalizedRuntimeIds.filter((id) => id.startsWith("antigravity/"));
+  const ids: string[] = [];
+  for (const provider of catalog.providers) {
+    if (provider.provider === "antigravity") {
+      if (liveAntigravityIds.length > 0) {
+        ids.push(...liveAntigravityIds);
+      } else if (provider.models.length > 0) {
+        ids.push(...provider.models.map((model) => model.id));
+      } else {
+        ids.push(...antigravityFallbackIds);
+      }
+      continue;
+    }
+    ids.push(...provider.models.map((model) => model.id));
+    if (provider.provider === "pi") {
+      ids.push(...normalizedRuntimeIds.filter(isCloudEligiblePiRuntimeModelId));
+      continue;
+    }
+    const unionPrefix = CLOUD_RUNTIME_UNION_PREFIXES[provider.provider];
+    if (unionPrefix) {
+      ids.push(...normalizedRuntimeIds.filter((id) => id.startsWith(unionPrefix)));
+    }
+  }
+  return [...new Set(ids)];
 }
