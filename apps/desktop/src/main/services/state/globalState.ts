@@ -123,6 +123,11 @@ export type AdeCliAutoInstall = {
 
 export type GlobalState = {
   lastProjectRoot?: string;
+  /**
+   * When this app last dropped every remote recent for a real sign-out; a
+   * newer `machines-forgotten-at.json` means one happened while it was closed.
+   */
+  remoteRecentsForgottenAt?: number;
   lastRemoteProjectBinding?: Extract<OpenProjectBinding, { kind: "remote" }> & {
     updatedAt?: string;
   };

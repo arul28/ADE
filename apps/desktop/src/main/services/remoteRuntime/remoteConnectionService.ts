@@ -553,6 +553,8 @@ export class RemoteConnectionService {
   private readonly manuallyDisconnectedTargetIds = new Set<string>();
   /** With `explicitConnectOnly`: machines the person connected in this app. */
   private readonly explicitlyConnectedTargetIds = new Set<string>();
+  /** Bumped by every real sign-out; a pairing in flight then saves nothing. */
+  private signOutGeneration = 0;
   private readonly automaticReconnectFailuresByTargetId = new Map<
     string,
     number
@@ -821,6 +823,7 @@ export class RemoteConnectionService {
       currentOwnerUserId,
     ) ?? [];
     const forgetAll = !currentOwnerUserId && options.signedOut === true;
+    if (forgetAll) this.signOutGeneration += 1;
     // A real sign-out forgets every machine. Gather what this process knows
     // before any write: the brain may have emptied the shared files first, and
     // a write that fails below must not skip the teardown.
@@ -1175,6 +1178,7 @@ export class RemoteConnectionService {
     args: RemoteRuntimePairWithMachineArgs,
   ): Promise<RemoteRuntimePairWithMachineResult> {
     const parsed = parseRemoteRuntimePairingInput(args.input);
+    const signOutGenerationAtStart = this.signOutGeneration;
     let paired: DesktopPairedMachineCredentials | null = null;
     let relayAuthError: PairedRuntimeRelayAuthRequiredError | null = null;
     const failures: string[] = [];
@@ -1218,6 +1222,12 @@ export class RemoteConnectionService {
     if (!paired) {
       if (relayAuthError) throw relayAuthError;
       throw new Error(`Could not pair with the ${BRAND.NAME} machine. ${failures.join("; ")}`);
+    }
+    // Signed out while this pairing ran: the sign-out forgot every machine,
+    // so the credentials the store just saved go too, and no target is saved.
+    if (this.signOutGeneration !== signOutGenerationAtStart) {
+      this.pairedStore.remove(paired.hostIdentity.deviceId);
+      throw new Error("You signed out while pairing. Pair again to connect.");
     }
     paired = this.pairedStore.save({
       ...paired,
