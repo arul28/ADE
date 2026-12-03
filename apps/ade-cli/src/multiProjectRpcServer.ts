@@ -5426,7 +5426,7 @@ export function createMultiProjectRpcRequestHandler(
     }
     if (
       actionDomain === "chat"
-      && (actionName === "readTranscript" || actionName === "readTranscriptPage")
+      && (actionName === "readTranscript" || actionName === "readTranscriptPage" || actionName === "readToolOutput")
       && typeof actionArgs.sessionId === "string"
       && actionArgs.sessionId.trim()
     ) {

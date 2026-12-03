@@ -1118,6 +1118,7 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
     "createSessionAndSend",
     "readTranscript",
     "readTranscriptPage",
+    "readToolOutput",
     "setClaudeOutputStyle",
     "setParallelLaunchState",
     "cancelScheduledWork",

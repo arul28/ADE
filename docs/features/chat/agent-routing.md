@@ -19,6 +19,7 @@ Paths are under `apps/desktop/src/`.
 | `main/services/chat/identitySessionPolicy.ts` | CTO permission pin and lane resolution. |
 | `main/services/chat/crossProviderReplayFork.ts`, `claudeReplayOverflowRecovery.ts` | Replays for provider switches and forks (compact, missed turns, budget); Claude overflow retry. |
 | `main/services/chat/parkedProviderThreads.ts` | [Kept provider threads](README.md#switching-models-and-providers): what a move keeps, when a move back may resume it. |
+| `main/services/chat/chatToolResultLookup.ts` | Stored tool results by row id (the phone's "Show full result") and by transcript sequence (`daex chat read --tool`). |
 | `main/services/chat/providerThreadContinuity.ts` | Which provider thread a chat talks to; staged prompt sections. |
 | `main/services/chat/sessionTurnHealth.ts` | Durable turn health reducers. |
 | `main/services/chat/servedModelMismatch.ts` | `isServedModelMismatch`, `isServedRouteMismatch`. |
@@ -712,9 +713,13 @@ picker, `daex chat update --model`, a fallback chain move):
 `crossProviderReplayFork.ts`: 3 chars per token, hold back max(32k tokens, 15%
 of window), cap at 60%. Dropped turns produce a notice; the first user message
 always stays ahead of the newest turns. A streamed answer replays as one entry,
-a command as its settled row, and tool calls, file changes and attachments as
-one line each. Every replay DAEX stages now is compact: no tool output, and a
-note naming `daex chat read <id> --page` for turns a trim left out. Missed
+a command as its settled row, and tool calls (a call's last row before its
+result), file changes and attachments as one line each. Every replay DAEX
+stages now is compact: no tool output, a `#n` on each tool or command line
+whose output `daex chat read <id> --tool <n>` reads back
+(`chat.readToolOutput`), and a note naming `daex chat read <id> --page` for
+turns a trim left out. Codex and Copilot take a resumed thread's missed turns
+as native history instead (`thread/inject_items`, `importConversation`). Missed
 turns for a resumed thread fit in the room that thread leaves (unknown size
 counts as 80% full); a long message that later trims a staged replay logs
 `agent_chat.turn_replay_trimmed`. Claude-only overflow

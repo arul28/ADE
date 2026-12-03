@@ -7420,7 +7420,7 @@ async function runTool(args: {
         : [];
     }
 
-    if (domain === "chat" && (action === "readTranscript" || action === "readTranscriptPage")) {
+    if (domain === "chat" && (action === "readTranscript" || action === "readTranscriptPage" || action === "readToolOutput")) {
       const chatArgs = requireObjectArgsForScopedAdeAction(
         domain,
         action,

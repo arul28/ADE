@@ -2048,12 +2048,19 @@ the next model gets depends on where it lands:
 | Back, but the kept thread may not be resumed | New thread | A compact replay of the whole chat |
 
 **Compact replay** (`crossProviderReplayFork.ts`, `detail: "compact"`): every
-message word for word, one line per tool call (`[tool call: Read]
-file_path=…`, `[command failed (exit 1): npm test]`), no tool output, and a
+message word for word, one line per tool call (`[tool call: Read #16]
+file_path=…`, `[command failed (exit 1) #42: npm test]`), no tool output, and a
 note that turns a trim left out can be read with `daex chat read <id> --page`.
 On 448 real chats it was about 83% smaller than the old full replay, and a
 trim to fit dropped far fewer of the person's own messages. Tool output is
-stale by the time another model reads it; the model re-reads files instead.
+stale by the time another model reads it; the model re-reads files, or reads
+one call's stored output back with `daex chat read <id> --tool <n>`, where `n`
+is the `#n` on its line (the call's transcript sequence; only a line whose
+call has output gets one). `chat.readToolOutput` scans the transcript
+backwards (48 MB at most, `chatToolResultLookup.ts`) and returns the stored
+row, cut to `--max-chars` (default 20,000) from the start. A call written as
+more than one row before its result (Claude writes one with no arguments as
+it starts) replays once, as its last row.
 The full renderer is kept for counting import turns and for fitting replays
 saved before this change.
 
@@ -2085,6 +2092,18 @@ compares the session the provider really opened with the kept one; on a
 mismatch it replaces the missed turns with a compact replay of the whole chat.
 Codex, Claude and Pi fail loudly on a failed resume and take their own
 recovery path.
+
+**Native insert.** Codex and Copilot can add earlier messages to a session's
+history without running the model, so a confirmed resume puts the missed
+turns there as real user and assistant messages instead of as text in front
+of the person's message: Codex through `thread/inject_items`, Copilot through
+`importConversation` (`pendingMissedTurnsRange` records which turns, and the
+staged text is dropped only once the provider accepts them; any failure sends
+the text as before). Copilot echoes each imported message as a live event;
+its bridge drops those by exact text (`CopilotRuntime.importedEchoes`). Pi,
+Droid, Claude and OpenCode can append only user-role text, which gives the
+model nothing the text does not, and Cursor, Muse and the ACP agents have no
+way to append history, so they keep the text.
 
 **Providers.** All 13 chat providers go through the same switch path. Claude,
 Codex and Cursor already kept their thread on a same-provider switch;
