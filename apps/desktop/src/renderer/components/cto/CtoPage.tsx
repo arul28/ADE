@@ -107,8 +107,10 @@ function useContainerWidth(): [React.RefCallback<HTMLDivElement>, number] {
   return [ref, width];
 }
 
-export function CtoPage({ active = true, composerHandleRef }: {
+export function CtoPage({ active = true, inPopup = false, composerHandleRef }: {
   active?: boolean;
+  /** In the quick prompt: the side panel covers the thread there, so it starts closed and its state is not saved. */
+  inPopup?: boolean;
   /** Lets a host (the quick prompt) attach a file to the thread's composer. */
   composerHandleRef?: React.Ref<AgentChatPaneComposerHandle>;
 } = {}) {
@@ -195,7 +197,7 @@ export function CtoPage({ active = true, composerHandleRef }: {
   const [switchingModel, setSwitchingModel] = useState(false);
   /** A model was just picked from the welcome: hold it while the avatar wakes. */
   const [welcomeWaking, setWelcomeWaking] = useState(false);
-  const [panelOpen, setPanelOpenState] = useState(() => readCtoPanelOpen(scopeKey));
+  const [panelOpen, setPanelOpenState] = useState(() => !inPopup && readCtoPanelOpen(scopeKey));
   const [panelTab, setPanelTab] = useState<CtoPanelTab>("activity");
   const [pageRef, pageWidth] = useContainerWidth();
 
@@ -217,12 +219,12 @@ export function CtoPage({ active = true, composerHandleRef }: {
   }, [ctoIdentity, look, scopeKey]);
 
   useEffect(() => {
-    setPanelOpenState(readCtoPanelOpen(scopeKey));
-  }, [scopeKey]);
+    setPanelOpenState(!inPopup && readCtoPanelOpen(scopeKey));
+  }, [inPopup, scopeKey]);
   const setPanelOpen = useCallback((open: boolean) => {
     setPanelOpenState(open);
-    writeCtoPanelOpen(scopeKey, open);
-  }, [scopeKey]);
+    if (!inPopup) writeCtoPanelOpen(scopeKey, open);
+  }, [inPopup, scopeKey]);
 
   const currentModelId = session?.modelId
     ?? ctoIdentity?.modelPreferences?.modelId

@@ -523,7 +523,7 @@ function QuickPromptPopup() {
             {...(onCto ? { "data-quick-prompt-cto": "" } : {})}
           >
             <Suspense fallback={null}>
-              <CtoPage active={visible && onCto} composerHandleRef={ctoComposerRef} />
+              <CtoPage active={visible && onCto} inPopup composerHandleRef={ctoComposerRef} />
             </Suspense>
           </div>
         </div>
