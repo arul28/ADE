@@ -36,6 +36,7 @@ enum BotsPreviewData {
     var name: String
     var animal: BotAnimal
     var color: BotColorID
+    var skin: BotSkinID = .natural
     var home: [String: Any]
     var project: String?
     var seq: Int
@@ -53,9 +54,9 @@ enum BotsPreviewData {
     let cloudHome: [String: Any] = ["kind": "cloud", "instanceId": NSNull(), "deviceId": NSNull(), "machineKey": NSNull(), "chosenAt": iso(minutesAgo: 9_000)]
     return [
       Spec(id: ctoId, kind: "cto", name: "Nova", animal: .owl, color: .indigo, home: studioHome, project: "ADE", seq: 12, read: 12, working: true, minutesAgo: 3, activity: "Started a lane for the login fix"),
-      Spec(id: releaseId, kind: "bot", name: "Release Scout", animal: .fox, color: .orange, home: cloudHome, project: "ADE", seq: 4, read: 3, needsYou: true, minutesAgo: 14),
+      Spec(id: releaseId, kind: "bot", name: "Release Scout", animal: .fox, color: .orange, skin: .hue180, home: cloudHome, project: "ADE", seq: 4, read: 3, needsYou: true, minutesAgo: 14),
       Spec(id: docsId, kind: "bot", name: "Docs Scout", animal: .koala, color: .teal, home: airHome, project: "ADE", seq: 2, read: 2, minutesAgo: 180),
-      Spec(id: triageId, kind: "bot", name: "Triage Scout", animal: .frog, color: .emerald, home: cloudHome, project: nil, seq: 9, read: 6, minutesAgo: 22),
+      Spec(id: triageId, kind: "bot", name: "Triage Scout", animal: .frog, color: .emerald, skin: .hue240, home: cloudHome, project: nil, seq: 9, read: 6, minutesAgo: 22),
       Spec(id: depsId, kind: "bot", name: "Deps Scout", animal: .bear, color: .amber, home: studioHome, project: "ADE", seq: 5, read: 2, muted: true, minutesAgo: 60),
     ]
   }
@@ -68,7 +69,7 @@ enum BotsPreviewData {
       }
       row("bot", [
         "v": 1, "id": spec.id, "kind": spec.kind, "name": spec.name,
-        "look": ["animal": spec.animal.rawValue, "color": spec.color.rawValue],
+        "look": BotLook(animal: spec.animal, color: spec.color, skin: spec.skin).record,
         "createdAt": iso(minutesAgo: Double(10_000 - index)),
         "createdBy": ["kind": "person"],
       ] as [String: Any])
@@ -196,8 +197,10 @@ struct BotsListPreviewScreen: View {
 }
 
 struct NewBotPreviewScreen: View {
+  var lookOpen = false
+
   var body: some View {
-    NewBotSheet(store: BotsStore.shared, onMade: { _ in }, fixtureHomes: BotsPreviewData.homeChoices, fixtureProjects: BotsPreviewData.projectChoices)
+    NewBotSheet(store: BotsStore.shared, onMade: { _ in }, fixtureHomes: BotsPreviewData.homeChoices, fixtureProjects: BotsPreviewData.projectChoices, fixtureLookOpen: lookOpen)
       .onAppear { BotsPreviewData.loadStore() }
   }
 }

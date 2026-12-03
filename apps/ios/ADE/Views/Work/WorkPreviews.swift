@@ -1875,6 +1875,7 @@ enum ADEPreviewScreen: String, CaseIterable {
   /// The Scouts tab while the person's own computer (the focused one) is off.
   case botsListOwnOff = "bots-list-own-off"
   case botsNew = "bots-new"
+  case botsNewLook = "bots-new-look"
   case botScreen = "bot-screen"
   case botScreenOffline = "bot-screen-offline"
   case botScreenFirst = "bot-screen-first"
@@ -2282,6 +2283,8 @@ struct ADEPreviewScreenHost: View {
       BotsListPreviewScreen(ownComputerOff: true)
     case .botsNew:
       NewBotPreviewScreen()
+    case .botsNewLook:
+      NewBotPreviewScreen(lookOpen: true)
     case .botScreen:
       BotScreenPreviewScreen(variant: .chat)
     case .botScreenOffline:

@@ -30,6 +30,8 @@ struct NewBotSheet: View {
   /// Fixture choices for the preview screens; nil reads this phone's state.
   var fixtureHomes: [BotHomeChoice]? = nil
   var fixtureProjects: [BotProjectChoice]? = nil
+  /// Opens the look picker at once (the `bots-new-look` preview screen).
+  var fixtureLookOpen = false
 
   private var look: BotLook {
     if let pickedLook { return pickedLook }
@@ -106,7 +108,10 @@ struct NewBotSheet: View {
         }
       }
       .interactiveDismissDisabled(busy)
-      .onAppear { nameFocused = fixtureHomes == nil }
+      .onAppear {
+        nameFocused = fixtureHomes == nil
+        if fixtureLookOpen { lookOpen = true }
+      }
     }
   }
 
@@ -249,9 +254,10 @@ struct NewBotSheet: View {
   }
 }
 
-/// The twelve animals (desktop `BotLookRows`). A scout's colour is kept in its
-/// record but shown nowhere, so there is no colour row. The tiles are stills:
-/// nothing here plays at rest.
+/// The twelve animals and the six skins (desktop `BotLookRows`). A scout's
+/// colour is kept in its record but shown nowhere, so there is no colour row.
+/// The animal tiles show the art as drawn; the skin swatches show the scout's
+/// own animal in each skin. Every tile is a still: nothing here plays at rest.
 struct BotLookPicker: View {
   @Binding var look: BotLook
 
@@ -264,10 +270,11 @@ struct BotLookPicker: View {
         ForEach(BotAnimal.allCases) { animal in
           let selected = look.animal == animal
           Button {
-            look = BotLook(animal: animal, color: look.color)
+            look = BotLook(animal: animal, color: look.color, skin: look.skin)
             ADEHaptics.light()
           } label: {
             VStack(spacing: 4) {
+              // The animal as drawn: the skin row below shows it in each skin.
               BotAvatarView(look: BotLook(animal: animal, color: look.color), size: 44, state: .still)
               Text(animal.label)
                 .font(.caption2.weight(selected ? .semibold : .regular))
@@ -276,21 +283,49 @@ struct BotLookPicker: View {
                 .minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity, minHeight: 72)
-            .background(
-              RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(selected ? ADEColor.accent.opacity(0.12) : ADEKit.track.opacity(0.6))
-            )
-            .overlay(
-              RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(selected ? ADEColor.accent.opacity(0.7) : .clear, lineWidth: 1.5)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .modifier(BotLookTile(selected: selected))
           }
           .buttonStyle(.plain)
           .accessibilityLabel(animal.label)
           .accessibilityAddTraits(selected ? .isSelected : [])
         }
       }
+      CtoSectionTitle(title: "Skin")
+      // Six swatches, no names: each is this scout's own animal in that skin.
+      HStack(spacing: 8) {
+        ForEach(BotSkinID.allCases) { skin in
+          let selected = look.skin == skin
+          Button {
+            look = BotLook(animal: look.animal, color: look.color, skin: skin)
+            ADEHaptics.light()
+          } label: {
+            BotAvatarView(look: BotLook(animal: look.animal, color: look.color, skin: skin), size: 40, state: .still)
+              .frame(maxWidth: .infinity, minHeight: 56)
+              .modifier(BotLookTile(selected: selected))
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(skin.label)
+          .accessibilityAddTraits(selected ? .isSelected : [])
+        }
+      }
     }
+  }
+}
+
+/// A picker tile: the accent tint and ring when it is the one chosen.
+private struct BotLookTile: ViewModifier {
+  let selected: Bool
+
+  func body(content: Content) -> some View {
+    content
+      .background(
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .fill(selected ? ADEColor.accent.opacity(0.12) : ADEKit.track.opacity(0.6))
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .strokeBorder(selected ? ADEColor.accent.opacity(0.7) : .clear, lineWidth: 1.5)
+      )
+      .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
   }
 }

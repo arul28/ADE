@@ -4799,6 +4799,7 @@ struct AgentChatEventEnvelope: Decodable, Identifiable, Equatable {
     private struct BotLookFields: Decodable {
       var animal: String?
       var color: String?
+      var skin: String?
     }
 
     private struct BotSender: Decodable {
@@ -4893,7 +4894,7 @@ struct AgentChatEventEnvelope: Decodable, Identifiable, Equatable {
         }
         if let reply = try? metadata.decodeIfPresent(BotSender.self, forKey: MetadataKey("botReply")),
            let botId = nonEmptyTrimmed(reply.botId) {
-          metadataBotAuthor = WorkBotAuthor(botId: botId, name: reply.name, animal: reply.look?.animal, color: reply.look?.color, reply: true)
+          metadataBotAuthor = WorkBotAuthor(botId: botId, name: reply.name, animal: reply.look?.animal, color: reply.look?.color, skin: reply.look?.skin, reply: true)
         } else if let sender = try? metadata.decodeIfPresent(BotSender.self, forKey: MetadataKey("sentBy")),
                   sender.kind == "bot", let botId = nonEmptyTrimmed(sender.botId) {
           metadataBotAuthor = WorkBotAuthor(botId: botId, name: sender.name, animal: nil, color: nil, reply: false)
@@ -5550,15 +5551,17 @@ struct WorkBotAuthor: Equatable, Hashable {
   var displayName: String
   var animal: String?
   var color: String?
+  var skin: String?
   /// Its answer to an ask this chat made (`botReply`), not a scout asking.
   var reply: Bool
 
-  init(botId: String, name: String?, animal: String?, color: String?, reply: Bool) {
+  init(botId: String, name: String?, animal: String?, color: String?, skin: String? = nil, reply: Bool) {
     self.botId = botId
     let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     displayName = trimmed.isEmpty ? botId : trimmed
     self.animal = animal
     self.color = color
+    self.skin = skin
     self.reply = reply
   }
 
@@ -5566,7 +5569,7 @@ struct WorkBotAuthor: Equatable, Hashable {
   init?(metadata: [String: Any]) {
     if let reply = metadata["botReply"] as? [String: Any], let botId = nonEmptyTrimmed(reply["botId"] as? String) {
       let look = reply["look"] as? [String: Any]
-      self.init(botId: botId, name: reply["name"] as? String, animal: look?["animal"] as? String, color: look?["color"] as? String, reply: true)
+      self.init(botId: botId, name: reply["name"] as? String, animal: look?["animal"] as? String, color: look?["color"] as? String, skin: look?["skin"] as? String, reply: true)
       return
     }
     if let sender = metadata["sentBy"] as? [String: Any], sender["kind"] as? String == "bot",

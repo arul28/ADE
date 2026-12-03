@@ -2887,7 +2887,7 @@ struct WorkBotMessageRow: View {
   /// The look the host saved with the row, else the registry's, else the one its id gives.
   private var look: BotLook {
     if author.animal != nil || author.color != nil {
-      return BotLook(animal: author.animal, color: author.color, seed: author.botId)
+      return BotLook(animal: author.animal, color: author.color, skin: author.skin, seed: author.botId)
     }
     return bots.bot(author.botId)?.look ?? defaultBotLookFor(author.botId)
   }

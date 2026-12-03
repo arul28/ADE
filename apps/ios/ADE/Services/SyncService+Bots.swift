@@ -58,7 +58,7 @@ struct BotRecord: Hashable {
       "id": id,
       "kind": kind.rawValue,
       "name": name,
-      "look": ["animal": look.animal.rawValue, "color": look.color.rawValue],
+      "look": look.record,
       "createdAt": createdAt,
       "createdBy": createdBy.json,
     ]
@@ -458,7 +458,7 @@ enum BotRegistry {
       id: id,
       kind: kind,
       name: name,
-      look: BotLook(animal: lookObject?["animal"] as? String, color: lookObject?["color"] as? String, seed: id),
+      look: BotLook(animal: lookObject?["animal"] as? String, color: lookObject?["color"] as? String, skin: lookObject?["skin"] as? String, seed: id),
       personality: personality,
       createdAt: createdAt,
       createdBy: createdBy,
