@@ -34795,13 +34795,18 @@ async function runServe(
     const { providerLoginSync } = await import("../../desktop/src/main/services/providerLogins/providerLoginSync");
     await providerLoginSync()?.pass(null);
   };
+  // The runtime a queued message's chat runs in: a project's, or the bots
+  // scope's for a scout's chat (`scouts.projectId`, never a registered project).
+  const cloudChatRuntime = async (projectId: string) => (scouts && projectId === scouts.projectId
+    ? await scouts.botsScope.runtimeForDelivery()
+    : (await scopeRegistry.get(projectId)).runtime);
   // Sends one message to a chat; the same `clientSendId` makes a retry safe.
   const sendCloudChatMessage = async (
     projectId: string,
     sessionId: string,
     message: { text: string; clientSendId: string; attachments?: Array<{ path: string; type: "image" | "file" }>; compactFirst?: boolean },
   ) => {
-    const chat = (await scopeRegistry.get(projectId)).runtime.agentChatService;
+    const chat = (await cloudChatRuntime(projectId)).agentChatService;
     if (!chat) throw new Error(`This ${BRAND.NAME} runtime has no chats.`);
     await chat.sendMessage({
       sessionId,
@@ -34814,7 +34819,7 @@ async function runServe(
   // A queued message waits until the chat's running turn is over (an event wait, at most 30 minutes).
   // A tracked agent CLI takes a queued message at its prompt, held for a running turn.
   const typeIntoCloudCli = async (projectId: string, sessionId: string, message: { text: string; clientMessageId: string }) => {
-    const chat = (await scopeRegistry.get(projectId)).runtime.agentChatService;
+    const chat = (await cloudChatRuntime(projectId)).agentChatService;
     if (!chat) throw new Error(`This ${BRAND.NAME} runtime has no chats.`);
     const typed = await chat.typeIntoAgentCliWhenFree({
       sessionId,
@@ -34825,7 +34830,7 @@ async function runServe(
     return typed.outcome;
   };
   const waitCloudChatIdle = async (projectId: string, sessionId: string) => {
-    const chat = (await scopeRegistry.get(projectId)).runtime.agentChatService;
+    const chat = (await cloudChatRuntime(projectId)).agentChatService;
     if (!chat) return false;
     const { waitForChatIdleByEvents } = await import("./services/cloudChats/chatIdleWait");
     return await waitForChatIdleByEvents(chat, sessionId);
@@ -34833,7 +34838,7 @@ async function runServe(
   // The settings picked with a queued message or a fork-continue, applied before the message goes
   // (`cloudChatSessionUpdate`). A failure throws; `applyPickedChatSettings` decides whether the message still goes.
   const applyCloudChatSettings: ApplyChatSettings = async (projectId, sessionId, settings) => {
-    const chat = (await scopeRegistry.get(projectId)).runtime.agentChatService;
+    const chat = (await cloudChatRuntime(projectId)).agentChatService;
     if (!chat) throw new Error("this computer has no chats running");
     const update = cloudChatSessionUpdate(sessionId, settings, await chat.getSessionSummary(sessionId).catch(() => null));
     if (update) await chat.updateSession(update);
@@ -35088,14 +35093,22 @@ async function runServe(
           const scope = await scopeRegistry.get(record.projectId).catch(() => null);
           if (scope?.runtime.sessionService.get(message.chatId)) return { projectId: record.projectId, rootPath: record.rootPath };
         }
+        // A scout's chat (the person's first message to a cloud scout, `sendPersonStart`)
+        // lives in the bots scope. It is booted only for a chat a scout here owns.
+        if (scouts) {
+          const booted = await scouts.botsScope.bootedRuntime();
+          const ownsChat = scouts.syncHost.list().bots.some((bot) => bot.status?.sessionId === message.chatId);
+          const runtime = booted ?? (ownsChat ? await scouts.botsScope.runtimeForDelivery().catch(() => null) : null);
+          if (runtime?.sessionService.get(message.chatId)) return { projectId: scouts.projectId, rootPath: scouts.botsStateRoot };
+        }
         return null;
       },
       chatProvider: async (projectId, sessionId) => {
-        const chat = (await scopeRegistry.get(projectId)).runtime.agentChatService;
+        const chat = (await cloudChatRuntime(projectId)).agentChatService;
         return (await chat?.getSessionSummary(sessionId).catch(() => null))?.provider ?? null;
       },
       chatModelId: async (projectId, sessionId) => {
-        const chat = (await scopeRegistry.get(projectId)).runtime.agentChatService;
+        const chat = (await cloudChatRuntime(projectId)).agentChatService;
         return (await chat?.getSessionSummary(sessionId).catch(() => null))?.modelId ?? null;
       },
       waitForChatIdle: waitCloudChatIdle,
@@ -35103,7 +35116,7 @@ async function runServe(
       applyChatSettings: applyCloudChatSettings,
       // A tracked agent CLI takes the message at its prompt; a sleep keeps its process, a cold restart does not.
       sessionKind: async (projectId, sessionId) => {
-        const { runtime } = await scopeRegistry.get(projectId);
+        const runtime = await cloudChatRuntime(projectId);
         const row = runtime.sessionService.get(sessionId);
         const { isTrackedAgentCliToolType } = await import("../../desktop/src/shared/types/sessions");
         if (!row?.tracked || !isTrackedAgentCliToolType(row.toolType)) return "chat";

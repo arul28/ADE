@@ -196,7 +196,7 @@ struct NewBotSheet: View {
   }
 
   private var projectPicker: some View {
-    Menu {
+    ADEMenu {
       Picker("Project", selection: $projectId) {
         Text("None").tag("")
         ForEach(projects) { project in
