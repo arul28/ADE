@@ -174,7 +174,7 @@ import {
   type QuietInfo,
 } from "./chatQuietWatchdog";
 import { readClaudeWorkflowAgentMessages } from "./claudeWorkflowTranscript";
-import { isQuestionShapedPendingInput, pendingInputIsLatestWork, pickedOptionsAllow, readPendingInputRecord } from "./pendingInputRecovery";
+import { answerAfterRestartMessage, isQuestionShapedPendingInput, pendingInputIsLatestWork, pickedOptionsAllow, readPendingInputRecord } from "./pendingInputRecovery";
 import { sessionApprovalGrantKey } from "./sessionApprovalGrants";
 import {
   discoverClaudePluginPaths,
@@ -1125,6 +1125,7 @@ import {
   sanitizeAnswersForTranscript,
 } from "../../../shared/pendingInputAnswers";
 import { readProjectSecretRequestCard } from "../../../shared/projectSecretRequest";
+import { readNativeInputCard } from "../../../shared/nativeInputCards";
 import { describePendingInputForAgent, pendingInputIsAnswerable, pendingInputItemId as pendingInputRequestItemId } from "../../../shared/pendingInputCommand";
 import { retainUnresolvedApprovalRequests } from "../../../shared/chatPendingInputRetention";
 import {
@@ -5342,6 +5343,9 @@ function validateSessionReadyForTurn(managed: ManagedChatSession): { ready: true
   return { ready: true };
 }
 
+/** A model step this soon after a provider's card opened can still be the step that raised it. */
+const CARD_STEP_MS = 5_000;
+
 /**
  * Whether anything is waiting on an answer. The cheap size check.
  *
@@ -7044,6 +7048,9 @@ type ManagedChatSession = {
   /** See `PersistedChatState.historyGeneration`. Absent means 1. */
   historyGeneration?: number;
   lastActivityTimestamp: number;
+  /** Until when a step can be the one that raised the newest card, and the model's newest step (`worksPastOpenCard`). */
+  cardStepEndsAt?: number;
+  lastModelStepAt?: number;
   /**
    * Work the current turn still has open (a running command, tool call,
    * foreground subagent, or approval), folded from every emitted event with the
@@ -30198,6 +30205,16 @@ export function createAgentChatService(args: {
       }
     }
     managed.lastActivityTimestamp = Date.now();
+    if (event.type === "approval_request") {
+      // A `daex` command raises a native card while it runs, so its own step is
+      // already out: any step after it is new work.
+      const request = (event.detail as { request?: PendingInputRequest } | null | undefined)?.request;
+      managed.cardStepEndsAt = managed.lastActivityTimestamp + (readNativeInputCard(request) ? 0 : CARD_STEP_MS);
+    } else if (
+      event.type === "text" || event.type === "reasoning" || event.type === "tool_call"
+      // A command's start, not the output of one already running.
+      || (event.type === "command" && event.status === "running" && !event.output)
+    ) managed.lastModelStepAt = managed.lastActivityTimestamp;
     chatWaits?.signal(managed.session.id);
     chatWebhooks?.signal(managed.session.id, event);
     observeCtoStall?.(managed.session.id);
@@ -83868,6 +83885,15 @@ export function createAgentChatService(args: {
   };
 
   /**
+   * The agent went on working after its newest card opened: it asked in the
+   * background (`daex secrets request`). Only the model's own next steps count,
+   * never the output of a step that was already running.
+   */
+  const worksPastOpenCard = (managed: ManagedChatSession): boolean =>
+    managed.session.status === "active"
+    && (managed.lastModelStepAt ?? 0) > (managed.cardStepEndsAt ?? 0);
+
+  /**
    * Every chat with work in hand, for the cloud busy list (`decideCloudBusy`):
    * whether it is stopped waiting on a person, and when it last moved.
    */
@@ -83875,9 +83901,10 @@ export function createAgentChatService(args: {
     const facts: Array<{ waitingOnPerson: boolean; lastActivityAt: number; automation: boolean }> = [];
     for (const managed of managedSessions.values()) {
       if (managed.closed || managed.deleted) continue;
-      const waitingOnPerson = hasLivePendingInput(managed);
+      const cardOpen = hasLivePendingInput(managed);
+      const waitingOnPerson = cardOpen && !worksPastOpenCard(managed);
       if (
-        !waitingOnPerson
+        !cardOpen
         && managed.session.status !== "active"
         && !hasRuntimeActiveWorkload(managed.runtime)
         && !turnDiffSummariesInFlight.has(managed.session.id)
@@ -85795,7 +85822,8 @@ export function createAgentChatService(args: {
    * re-offered question instead of a dead end. Approvals, plans and
    * elicitations are not re-routed — "Approve and implement" is not prose, and
    * the tool call behind it is long gone — so they keep the old settle. One
-   * exception: a tool approval a restart cut off continues the chat.
+   * exception: an answer to a card whose turn a restart cut off continues the
+   * chat, also a no.
    */
   const settleUnclaimedPendingInput = async (
     managed: ManagedChatSession,
@@ -85893,41 +85921,53 @@ export function createAgentChatService(args: {
     const connectMethodId = Array.isArray(connectMethodAnswer) ? connectMethodAnswer[0] : connectMethodAnswer;
     const connectAnswered = connectCard ? connectMethod(connectCard.provider, typeof connectMethodId === "string" ? connectMethodId : null) : null;
     const connectSignedIn = connectAnswered != null && isSelfRunConnectMethod(connectAnswered);
-    // A tool approval whose turn a hard stop cut off (a DAEX Cloud Mac stops
-    // while a card waits; a brain crashes). A clean shutdown closes the card
-    // and the chat continues by itself, but here the restart held
-    // the chat's own continue for this answer, so a yes continues it, once.
-    // The agent asks again for what it still may not do.
+    // A card whose turn a hard stop cut off (a DAEX Cloud computer stops while
+    // it waits; a brain crashes). A clean shutdown closes the card and the chat
+    // continues by itself, but here the restart held the chat's own continue
+    // for this answer, so the answer continues it, once, as it does in a chat
+    // that never stopped. A `cancel` stops a turn, and a plan has its own answers.
     if (
-      accepted
-      && managed.awaitingInputAtLoad === true
+      managed.awaitingInputAtLoad === true
       && resolvedAs === null
       && latestWork
-      && (request?.kind === "approval" || request?.kind === "permissions")
+      && request
       && !request.subagent
-      && !secretCard && !connectCard && !mcpServerCard
-      && pickedOptionsAllow(request, answer?.answers)
+      && request.kind !== "plan_approval"
+      && decision !== "cancel"
     ) {
+      const toolApproval = (request.kind === "approval" || request.kind === "permissions") && !readNativeInputCard(request);
+      const outcome = toolApproval
+        ? accepted && pickedOptionsAllow(request, answer?.answers) ? "allowed" : "declined"
+        : !accepted || isQuestionShapedPendingInput(request) ? "declined"
+          : connectSignedIn ? "signed_in" : "not_saved";
       managed.awaitingInputAtLoad = false;
       const sent = await messageSession({
         sessionId,
-        text: `I allowed what you asked for, but ${BRAND.NAME} restarted before my answer reached you. Run it again and go on.`,
+        text: answerAfterRestartMessage(request, outcome),
         kind: "auto",
       }).then(() => true, (error: unknown) => {
         managed.awaitingInputAtLoad = true;
-        logger.warn("agent_chat.approval_continue_failed", { sessionId, itemId, error: error instanceof Error ? error.message : String(error) });
+        logger.warn("agent_chat.answer_continue_failed", { sessionId, itemId, error: error instanceof Error ? error.message : String(error) });
         return false;
       });
       if (!sent) {
         // The card stays open, so the person can answer it again.
         throw new Error(`${BRAND.NAME} restarted while this waited, and the chat could not go on. Try again.`);
       }
-      logger.info("agent_chat.approval_continued_after_restart", { sessionId, itemId, provider: managed.session.provider });
-      emitPendingInputResolved(managed, { itemId, decision, turnId: request.turnId ?? null, questions: [] });
+      logger.info("agent_chat.answer_continued_after_restart", { sessionId, itemId, outcome, provider: managed.session.provider });
+      emitPendingInputResolved(managed, {
+        itemId,
+        // An acceptance nothing acted on is not recorded as one.
+        decision: outcome === "not_saved" ? "cancel" : outcome === "declined" ? "decline" : decision,
+        turnId: request.turnId ?? null,
+        questions: [],
+      });
       emitChatEvent(managed, {
         type: "system_notice",
         noticeKind: "info",
-        message: `${BRAND.NAME} restarted while this waited, so it told the agent to go on.`,
+        message: outcome === "not_saved"
+          ? `${BRAND.NAME} restarted while this waited, so nothing was saved. The agent was told to ask again.`
+          : `${BRAND.NAME} restarted while this waited, so it told the agent to go on.`,
       });
       persistChatState(managed);
       return;

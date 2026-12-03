@@ -6463,6 +6463,12 @@ describe("ADE Cloud without a computer", () => {
       expect((await putProof(WEBP, { headers: { "x-ade-proof-source": "video", "content-type": "text/html" }, path: proofPath("c1", "rec-1") })).status).toBe(200);
       const still = await harness.send(OWNER, "GET", proofPath("c1", "rec-1"));
       expect([still.headers.get("content-type"), still.headers.get("x-ade-proof-source")]).toEqual(["image/webp", "video"]);
+      // Another chat that quotes the picture reads it too; its own copy never holds it.
+      seedComputer(harness, { instance_id: SECOND, machine_key: "key-b" });
+      expect((await savePart(SECOND, "key-b", 1, "{}\n")).status).toBe(200);
+      const quoted = await harness.send(OWNER, "GET", "/cloud/chats/key-b/c1/proof/shot-1");
+      expect(quoted.status).toBe(200);
+      expect(new Uint8Array(await quoted.arrayBuffer())).toEqual(PNG);
       // The chat's delete takes its proof with it.
       expect(await (await harness.send(OWNER, "DELETE", "/cloud/chats/key-a/c1")).json()).toEqual({ deleted: true });
       expect((await harness.send(OWNER, "GET", proofPath())).status).toBe(404);

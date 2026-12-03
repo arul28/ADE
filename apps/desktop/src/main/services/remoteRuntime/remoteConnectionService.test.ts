@@ -2391,7 +2391,7 @@ describe("RemoteConnectionService", () => {
     // A person's write (from a window, `wakeCause: "user"`) wakes it and goes through.
     await service.callAction(computer.id, "project-1", { domain: "lane", action: "create" }, { wakeCause: "user" });
     expect(wakeForUse).toHaveBeenCalledTimes(1);
-    expect(wakeForUse).toHaveBeenLastCalledWith(computer, undefined);
+    expect(wakeForUse).toHaveBeenLastCalledWith(computer, { notConnected: true });
     expect(service.snapshot().connections[0]?.state).toBe("connected");
     await read();
 
@@ -2411,13 +2411,13 @@ describe("RemoteConnectionService", () => {
       action: "createSessionAndSend",
       args: { create: { sessionId: "chat-1" }, message, inputOrigin: { clientId: "window-1" } },
     });
-    expect(wakeForUse).toHaveBeenLastCalledWith(computer, { adProof: { chatId: "chat-1", messageId: "send-1" } });
+    expect(wakeForUse).toHaveBeenLastCalledWith(computer, { adProof: { chatId: "chat-1", messageId: "send-1" }, notConnected: true });
     await sleepAgain();
     await service.callAction(computer.id, "project-1", { domain: "chat", action: "sendMessage", args: { sessionId: "chat-1", ...message, inputOrigin: { clientId: "window-1" } } });
-    expect(wakeForUse).toHaveBeenLastCalledWith(computer, { adProof: { chatId: "chat-1", messageId: "send-1" } });
+    expect(wakeForUse).toHaveBeenLastCalledWith(computer, { adProof: { chatId: "chat-1", messageId: "send-1" }, notConnected: true });
     await sleepAgain();
     await service.callAction(computer.id, "project-1", { domain: "chat", action: "sendMessage", args: { sessionId: "chat-1", ...message } });
-    expect(wakeForUse).toHaveBeenLastCalledWith(computer, { cause: "machine_call" });
+    expect(wakeForUse).toHaveBeenLastCalledWith(computer, { cause: "machine_call", notConnected: true });
     expect(wakeForUse).toHaveBeenCalledTimes(4);
 
     // Asleep again, then woken by another device: the write still goes through.

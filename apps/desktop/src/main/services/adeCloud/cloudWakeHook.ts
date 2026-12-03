@@ -15,11 +15,14 @@ import type { WokeForUse } from "../../../shared/wokenMachine";
  * agent's pinned write, DAEX's own call); the power log says so, nothing else.
  * `onStarting`: told as the start request goes out (with whether it starts a
  * Mac), before the request answers, so a connect can size its wait.
+ * `notConnected`: no link to it is open, so one that came up a moment ago is
+ * waited for too.
  */
 export type CloudWakeUse = {
   adProof?: { chatId: string; messageId: string } | null;
   cause?: "machine_call";
   onStarting?: (start: { mac: boolean }) => void;
+  notConnected?: boolean;
 };
 
 type WakeForUse = (target: RemoteRuntimeTarget, use?: CloudWakeUse) => Promise<WokeForUse>;

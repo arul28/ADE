@@ -1,5 +1,6 @@
 import type { AgentChatEventEnvelope, PendingInputRequest } from "../../../shared/types/chat";
 import { readPendingInputRequest } from "../../../shared/pendingInputRequest";
+import { BRAND } from "../../../shared/brand";
 import { readMcpServerRequestCard } from "../../../shared/mcpServerRequest";
 
 export type PendingInputRecord = {
@@ -88,6 +89,27 @@ export function pickedOptionsAllow(
     const option = options.find((candidate) => candidate.value === picked || candidate.label === picked);
     return /^(always )?(allow|accept|approve|proceed|yes)/i.test(option?.label ?? "");
   });
+}
+
+/**
+ * What the agent is told when the person answers a card its restart cut off.
+ * Never holds a typed answer: it may be a secret.
+ * - `signed_in`: the card's browser sign-in finished on its own.
+ * - `not_saved`: only the card's asker saves the answer, and it is gone.
+ */
+export function answerAfterRestartMessage(
+  request: PendingInputRequest,
+  outcome: "allowed" | "declined" | "signed_in" | "not_saved",
+): string {
+  const restarted = `${BRAND.NAME} restarted before my answer reached you.`;
+  if (outcome === "allowed") return `I allowed what you asked for, but ${restarted} Run it again and go on.`;
+  const title = request.title?.trim();
+  const card = title ? `your "${title}" card` : "your last card";
+  if (outcome === "signed_in") return `I finished ${card}, but ${restarted} Go on.`;
+  if (outcome === "not_saved") return `I answered ${card}, but ${restarted} Nothing was saved. Ask again if you still need it, and go on.`;
+  return isQuestionShapedPendingInput(request)
+    ? `I closed ${card} without an answer. Don't pick one for me: say in plain text what you need and why, then wait for my reply.`
+    : `I said no to ${card}. Don't ask for it again; go on without it.`;
 }
 
 /**
