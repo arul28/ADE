@@ -357,6 +357,14 @@
 		H10000000000000000000001 /* CtoRootScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = H10000000000000000000010 /* CtoRootScreen.swift */; };
 		H10000000000000000000002 /* CtoSessionDestinationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = H10000000000000000000011 /* CtoSessionDestinationView.swift */; };
 		H10000000000000000000005 /* CtoAvatarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = H10000000000000000000014 /* CtoAvatarView.swift */; };
+		B07A00000000000000000001 /* BotAvatarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07A00000000000000000002 /* BotAvatarView.swift */; };
+		B07A0000000000000000001D /* BotRegistryIdTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07A0000000000000000001E /* BotRegistryIdTests.swift */; };
+		B07A0000000000000000001B /* SyncService+Bots.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07A0000000000000000001C /* SyncService+Bots.swift */; };
+		B07A00000000000000000019 /* BotsPreviews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07A0000000000000000001A /* BotsPreviews.swift */; };
+		B07A00000000000000000017 /* BotSettingsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07A00000000000000000018 /* BotSettingsScreen.swift */; };
+		B07A00000000000000000015 /* BotScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07A00000000000000000016 /* BotScreen.swift */; };
+		B07A00000000000000000013 /* NewBotSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07A00000000000000000014 /* NewBotSheet.swift */; };
+		B07A00000000000000000011 /* BotsListSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = B07A00000000000000000012 /* BotsListSection.swift */; };
 		H10000000000000000000006 /* CtoSettingsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = H10000000000000000000015 /* CtoSettingsScreen.swift */; };
 		C1AE00000000000000B00091 /* CtoMemoryEditors.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1AE00000000000000A00091 /* CtoMemoryEditors.swift */; };
 		H10000000000000000000040 /* CtoBrainPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = H10000000000000000000030 /* CtoBrainPage.swift */; };
@@ -995,6 +1003,14 @@
 		D10000000000000000000F01 /* WorkLaneOrder.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkLaneOrder.swift; path = ADE/Views/Work/WorkLaneOrder.swift; sourceTree = "<group>"; };
 		H10000000000000000000010 /* CtoRootScreen.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CtoRootScreen.swift; path = ADE/Views/Cto/CtoRootScreen.swift; sourceTree = "<group>"; };
 		H10000000000000000000011 /* CtoSessionDestinationView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CtoSessionDestinationView.swift; path = ADE/Views/Cto/CtoSessionDestinationView.swift; sourceTree = "<group>"; };
+		B07A00000000000000000002 /* BotAvatarView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = BotAvatarView.swift; path = ADE/Views/Bots/BotAvatarView.swift; sourceTree = "<group>"; };
+		B07A0000000000000000001E /* BotRegistryIdTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = BotRegistryIdTests.swift; path = ADETests/BotRegistryIdTests.swift; sourceTree = "<group>"; };
+		B07A0000000000000000001C /* SyncService+Bots.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = "SyncService+Bots.swift"; path = "ADE/Services/SyncService+Bots.swift"; sourceTree = "<group>"; };
+		B07A0000000000000000001A /* BotsPreviews.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = BotsPreviews.swift; path = ADE/Views/Bots/BotsPreviews.swift; sourceTree = "<group>"; };
+		B07A00000000000000000018 /* BotSettingsScreen.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = BotSettingsScreen.swift; path = ADE/Views/Bots/BotSettingsScreen.swift; sourceTree = "<group>"; };
+		B07A00000000000000000016 /* BotScreen.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = BotScreen.swift; path = ADE/Views/Bots/BotScreen.swift; sourceTree = "<group>"; };
+		B07A00000000000000000014 /* NewBotSheet.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = NewBotSheet.swift; path = ADE/Views/Bots/NewBotSheet.swift; sourceTree = "<group>"; };
+		B07A00000000000000000012 /* BotsListSection.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = BotsListSection.swift; path = ADE/Views/Bots/BotsListSection.swift; sourceTree = "<group>"; };
 		H10000000000000000000014 /* CtoAvatarView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CtoAvatarView.swift; path = ADE/Views/Cto/CtoAvatarView.swift; sourceTree = "<group>"; };
 		C1AE00000000000000A00091 /* CtoMemoryEditors.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CtoMemoryEditors.swift; path = ADE/Views/Cto/CtoMemoryEditors.swift; sourceTree = "<group>"; };
 		H10000000000000000000015 /* CtoSettingsScreen.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CtoSettingsScreen.swift; path = ADE/Views/Cto/CtoSettingsScreen.swift; sourceTree = "<group>"; };
@@ -1514,6 +1530,7 @@
 				D10000000000000000000021 /* Work */,
 				DU0000000000000000000GRP /* Duo */,
 				H10000000000000000000020 /* Cto */,
+				B07A00000000000000000003 /* Bots */,
 				D2000000000000000000009F /* Linear */,
 				D2A00000000000000000CA /* CursorCloud */,
 				A37A0000000000000000C001 /* Cloud */,
@@ -1633,6 +1650,19 @@
 				D2000000000000000000004E /* FilesSearchScreen.swift */,
 			);
 			name = Files;
+			sourceTree = "<group>";
+		};
+		B07A00000000000000000003 /* Bots */ = {
+			isa = PBXGroup;
+			children = (
+				B07A00000000000000000002 /* BotAvatarView.swift */,
+				B07A0000000000000000001A /* BotsPreviews.swift */,
+				B07A00000000000000000018 /* BotSettingsScreen.swift */,
+				B07A00000000000000000016 /* BotScreen.swift */,
+				B07A00000000000000000014 /* NewBotSheet.swift */,
+				B07A00000000000000000012 /* BotsListSection.swift */,
+			);
+			name = Bots;
 			sourceTree = "<group>";
 		};
 		H10000000000000000000020 /* Cto */ = {
@@ -1921,6 +1951,7 @@
 				D1000000000000000000AB0D /* SyncService+AppleDevice.swift */,
 				D2000000000000000000AD03 /* SyncService+AndroidDevice.swift */,
 				D20000000000000000000F33 /* SyncService+CtoHome.swift */,
+				B07A0000000000000000001C /* SyncService+Bots.swift */,
 				B70000000000000000000001 /* SyncRecoveryPolicy.swift */,
 				B7000000000000000000009A /* PendingSessionSettleStates.swift */,
 				B7000000000000000000009E /* PendingAttentionClearStates.swift */,
@@ -2154,6 +2185,7 @@
 				DB000000000000000000UI01 /* WorkChatScrollBenchUITests.swift */,
 				DCF01D0000000000000003 /* WorkComposerFoldUITests.swift */,
 				AC8000000000000000000002 /* ProjectHostRecoveryTests.swift */,
+				B07A0000000000000000001E /* BotRegistryIdTests.swift */,
 				AD0000000000000000000A06 /* AccountEmailAuthFlowTests.swift */,
 				B70000000000000000000003 /* SyncRecoveryPolicyTests.swift */,
 				B7000000000000000000001F /* PairedHostCredentialStateTests.swift */,
@@ -2620,6 +2652,7 @@
 				E1000000000000000000AB0D /* SyncService+AppleDevice.swift in Sources */,
 				E2000000000000000000AD03 /* SyncService+AndroidDevice.swift in Sources */,
 				E20000000000000000000F33 /* SyncService+CtoHome.swift in Sources */,
+				B07A0000000000000000001B /* SyncService+Bots.swift in Sources */,
 				F10000000000000000000101 /* ChatToolResultCache.swift in Sources */,
 				C5B000000000000000000001 /* MobileTrustResetPolicy.swift in Sources */,
 				C5B00000000000000000001F /* PairedHostCredentialState.swift in Sources */,
@@ -3018,6 +3051,12 @@
 				H10000000000000000000001 /* CtoRootScreen.swift in Sources */,
 				H10000000000000000000002 /* CtoSessionDestinationView.swift in Sources */,
 				H10000000000000000000005 /* CtoAvatarView.swift in Sources */,
+				B07A00000000000000000001 /* BotAvatarView.swift in Sources */,
+				B07A00000000000000000019 /* BotsPreviews.swift in Sources */,
+				B07A00000000000000000017 /* BotSettingsScreen.swift in Sources */,
+				B07A00000000000000000015 /* BotScreen.swift in Sources */,
+				B07A00000000000000000013 /* NewBotSheet.swift in Sources */,
+				B07A00000000000000000011 /* BotsListSection.swift in Sources */,
 				H10000000000000000000006 /* CtoSettingsScreen.swift in Sources */,
 				C1AE00000000000000B00091 /* CtoMemoryEditors.swift in Sources */,
 				H10000000000000000000040 /* CtoBrainPage.swift in Sources */,
@@ -3052,6 +3091,7 @@
 			files = (
 				7B70BE6839672E5D2D006B28 /* ADETests.swift in Sources */,
 				AC8100000000000000000002 /* ProjectHostRecoveryTests.swift in Sources */,
+				B07A0000000000000000001D /* BotRegistryIdTests.swift in Sources */,
 				AD0000000000000000000B06 /* AccountEmailAuthFlowTests.swift in Sources */,
 				B70000000000000000000004 /* SyncRecoveryPolicyTests.swift in Sources */,
 				B7000000000000000000002F /* PairedHostCredentialStateTests.swift in Sources */,

@@ -93,24 +93,29 @@ export function MacDesktopStopConfirmHost() {
  * `${action}?`, and the pane's own Stop reads the same two strings, so the two
  * places that stop a screen cannot describe it differently.
  */
-export const STOP_CONFIRM_COPY: Record<DesktopSeatKind, { action: string; consequence: string }> = {
-  linux: {
-    action: "Stop Linux Desktop",
-    consequence: "The lane's screen closes, and the apps open on it quit, even with unsaved work.",
-  },
-  mac: {
-    action: "Stop Mac Desktop",
-    consequence: "Apps this lane opened quit, even with unsaved work. Windows you moved here go back to your main screen.",
-  },
-  "windows-private": {
-    action: "Stop the private Windows screen",
-    consequence: "The private screen signs out, and apps this lane opened there close, even with unsaved work.",
-  },
-  "windows-shared": {
-    action: "Stop using your main Windows desktop",
-    consequence: "The agent stops working on your desktop, and windows it moved off-screen come back.",
-  },
-};
+export function stopConfirmCopyFor(owner: string): Record<DesktopSeatKind, { action: string; consequence: string }> {
+  return {
+    linux: {
+      action: "Stop Linux Desktop",
+      consequence: `The ${owner}'s screen closes, and the apps open on it quit, even with unsaved work.`,
+    },
+    mac: {
+      action: "Stop Mac Desktop",
+      consequence: `Apps this ${owner} opened quit, even with unsaved work. Windows you moved here go back to your main screen.`,
+    },
+    "windows-private": {
+      action: "Stop the private Windows screen",
+      consequence: `The private screen signs out, and apps this ${owner} opened there close, even with unsaved work.`,
+    },
+    "windows-shared": {
+      action: "Stop using your main Windows desktop",
+      consequence: "The agent stops working on your desktop, and windows it moved off-screen come back.",
+    },
+  };
+}
+
+/** A lane's screen (`stopConfirmCopyFor` names another owner, as a scout's screen does). */
+export const STOP_CONFIRM_COPY = stopConfirmCopyFor("lane");
 
 const KEEP_RUNNING_HINT = "Keep it running if the agent still needs it.";
 

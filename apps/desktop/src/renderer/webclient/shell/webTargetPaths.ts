@@ -7,7 +7,7 @@
 // a route, so only the signed-in workspace imports this.
 // ---------------------------------------------------------------------------
 
-import { INVITE_SETTINGS_ENTRY_ID, type DeeplinkTarget } from "../../../shared/deeplinks";
+import { INVITE_SETTINGS_ENTRY_ID, botRoutePath, type DeeplinkTarget } from "../../../shared/deeplinks";
 import { openPlaceById } from "../../../shared/openPlaces";
 import { settingsRouteFor } from "../../../shared/settingsManifest";
 
@@ -62,6 +62,9 @@ export function targetToWebPath(target: DeeplinkTarget): string {
     case "lane-share":
       params.set("grant", target.grantId);
       return withQuery("/shared", params);
+    case "bot":
+      // The Scouts page's route for one scout (account data: no machine needed).
+      return botRoutePath(target.botId);
     case "automation-run":
       // The web client has no run history (its Automations page shows only
       // webhooks), so a run with a chat opens that chat, as the phone does.

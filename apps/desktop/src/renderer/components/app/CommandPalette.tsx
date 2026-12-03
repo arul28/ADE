@@ -831,6 +831,22 @@ export function CommandPalette({
           ]
         : []),
       {
+        id: "go-bots",
+        title: `Go to ${BRAND.BOTS_TAB_LABEL}`,
+        hint: `Your ${BRAND.BOTS_NOUN} and chats with no project`,
+        keywords: [BRAND.BOTS_NOUN, BRAND.BOT_NOUN, "bots", "chats", "agents"],
+        group: "Navigation",
+        run: () => navigate("/bots"),
+      },
+      {
+        id: "new-bot",
+        title: `New ${BRAND.BOT_NOUN}`,
+        hint: `Make a ${BRAND.BOT_NOUN} that keeps one chat and its own memory`,
+        keywords: [BRAND.BOT_NOUN, "bot", "create", "agent"],
+        group: "Navigation",
+        run: () => navigate("/bots?new=1"),
+      },
+      {
         id: "go-cto",
         title: "Go to CTO",
         hint: "Project CTO and Linear",

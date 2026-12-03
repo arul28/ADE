@@ -618,6 +618,7 @@ final class WorkComposerTriggerDetectorTests: XCTestCase {
     case .adeLink: return "ade_link"
     case .machine: return "machine"
     case .mcp: return "mcp"
+    case .bot: return "bot"
     case .image: return "image"
     case .setting: return "setting"
     case .place: return "place"

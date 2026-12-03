@@ -69,7 +69,7 @@ import type {
   AgentChatFallbackChainState,
   AgentChatFallbackChainView,
 } from "../../../shared/chatFallbackChain";
-import { getModelById } from "../../../shared/modelRegistry";
+import { getModelById, type ProviderFamily } from "../../../shared/modelRegistry";
 import { FallbackChainEditor } from "../chat/fallbackChain/FallbackChainEditor";
 import { fallbackChainMarkModel } from "../chat/fallbackChain/fallbackChainPresentation";
 import { confirmDialog } from "../ui/dialog/confirm";
@@ -102,8 +102,24 @@ import {
 } from "./useCtoModelOptions";
 import { CtoContextWindowRow, CtoFusionProfileRow } from "./CtoCopilotRows";
 import { BRAND } from "../../../shared/brand";
+import type { BotLook, BotSummary } from "../../../shared/types/bots";
+import { botLookToLegacyAvatar } from "../../../shared/botRegistry";
+import { BotLookEditor } from "../bots/avatar/BotLookPicker";
+import { writeBotLook } from "../bots/avatar/botLookRegistry";
+import { ctoLookAccent, type CtoDrawnLook } from "./ctoLook";
+import { useCtoHomeBridge } from "./ctoHomeBridge";
 
 export type CtoSettingsSection = "look" | "brain" | "memory" | "routines" | "instructions";
+
+/** A section a scout's settings add after the CTO's own (Project, Notifications, Delete). */
+export type CtoSettingsExtraSection = {
+  id: string;
+  label: string;
+  icon: React.ReactNode;
+  render: () => React.ReactNode;
+  /** Drawn in the danger colour (Delete). */
+  danger?: boolean;
+};
 
 /** The identity fields this page writes. */
 export type CtoIdentityPatch = Partial<Pick<
@@ -113,6 +129,11 @@ export type CtoIdentityPatch = Partial<Pick<
 
 export type CtoSettingsPageProps = {
   active?: boolean;
+  /**
+   * The CTO carried over to a scout (from the account's scout registry). With
+   * it, Look picks an animal and its colour (skin); without it, the old shape kit.
+   */
+  bot?: BotSummary | null;
   pin: OpenProjectBinding | null;
   identity: CtoIdentity | null;
   sessionId: string | null;
@@ -124,6 +145,12 @@ export type CtoSettingsPageProps = {
   /** The thread's Copilot Auto (Fusion) profile; null when unset or not on Copilot. */
   currentAutoTier?: AgentChatCopilotAutoTier | null;
   availableModelIds: string[];
+  /**
+   * The machine the models run on, when it is not the one `pin` names (a
+   * scout's home): its sign-ins and the catalog bucket its models were parsed
+   * into. Its picker lists only those models and offers no sign-in here.
+   */
+  modelPickerScope?: { providerAuthStatus: Partial<Record<ProviderFamily, "ok">>; catalogScopeKey: string } | null;
   loadingModels: boolean;
   switchingModel: boolean;
   onModelChange: (modelId: string, reasoningEffort: string | null) => void | Promise<void>;
@@ -143,8 +170,24 @@ export type CtoSettingsPageProps = {
   onIdentityChange: (patch: CtoIdentityPatch) => Promise<void>;
   crossMachineAvailable?: boolean;
   home?: { machineName: string; onChange: () => void } | null;
-  initialSection?: CtoSettingsSection;
+  initialSection?: CtoSettingsSection | string;
   onBack: () => void;
+  /**
+   * The name to show and edit (a scout's registry name). Absent: the
+   * identity's. A rename still goes through `onIdentityChange({ name })`.
+   */
+  name?: string | null;
+  /** Sections after the CTO's own, in order. */
+  extraSections?: readonly CtoSettingsExtraSection[];
+  /**
+   * Replaces a built-in section's pane while it cannot be shown live (a
+   * scout's resting DAEX Cloud home is waking). Undefined: the normal pane.
+   */
+  paneOverride?: (section: CtoSettingsSection) => React.ReactNode | undefined;
+  /** No fallback chain editor (a scout's chat is not reached by a pin). */
+  hideFallbackChain?: boolean;
+  /** Called when the section changes (a scout's settings route follows it). */
+  onSectionChange?: (section: string) => void;
 };
 
 const SHAPE_LABELS: Record<CtoAvatarShape, string> = {
@@ -261,16 +304,69 @@ const TILE_GRID: React.CSSProperties = {
   marginTop: 10,
 };
 
+/**
+ * An animal look's save: the scout's registry record first (what every
+ * client draws), then the old avatar mapped from it, so an older client that
+ * draws only shapes shows the nearest shape and colour, and the page accent
+ * follows. Queued like the other Look changes.
+ */
+function useQueuedBotLookSave(bot: BotSummary | null | undefined, queueIdentity: (patch: CtoIdentityPatch) => void, baseAvatar: CtoAvatarLook | null | undefined) {
+  const timerRef = useRef<number | null>(null);
+  const pendingRef = useRef<BotLook | null>(null);
+  const botRef = useRef(bot);
+  botRef.current = bot;
+  const { state, flash, fail } = useSavedFlash();
+  const flush = useCallback(async () => {
+    timerRef.current = null;
+    const look = pendingRef.current;
+    const current = botRef.current;
+    pendingRef.current = null;
+    if (!look || !current) return;
+    try {
+      await writeBotLook(current, look);
+      flash();
+    } catch (err) {
+      fail(ipcErrorMessage(err) || "Couldn't save.");
+    }
+  }, [fail, flash]);
+  const save = useCallback((look: BotLook) => {
+    pendingRef.current = look;
+    queueIdentity({ avatar: botLookToLegacyAvatar(look, baseAvatar) });
+    if (timerRef.current != null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => void flush(), LOOK_SAVE_DELAY_MS);
+  }, [baseAvatar, flush, queueIdentity]);
+  useEffect(() => () => {
+    if (timerRef.current != null) {
+      window.clearTimeout(timerRef.current);
+      void flush();
+    }
+  }, [flush]);
+  return { save, state };
+}
+
 function LookPane({
   identity,
+  bot,
+  nameOverride,
   onIdentityChange,
 }: {
   identity: CtoIdentity | null;
+  bot?: BotSummary | null;
+  /** A scout's registry name: shown and followed instead of the identity's. */
+  nameOverride?: string | null;
   onIdentityChange: CtoSettingsPageProps["onIdentityChange"];
 }) {
+  const storedName = nameOverride ?? identity?.name ?? "";
   const { queue, state: saveState, isPending } = useQueuedIdentitySave(onIdentityChange);
+  const botSave = useQueuedBotLookSave(bot, queue, identity?.avatar);
+  const [botLook, setBotLook] = useState<BotLook | null>(bot?.look ?? null);
+  const botLookKey = bot ? `${bot.look.animal}:${bot.look.color}:${bot.look.skin ?? "natural"}` : "";
+  useEffect(() => {
+    setBotLook(bot?.look ?? null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the look's values
+  }, [botLookKey]);
   const [look, setLook] = useState<CtoAvatarLook>(() => resolveCtoAvatarLook(identity?.avatar));
-  const [name, setName] = useState(identity?.name ?? "");
+  const [name, setName] = useState(storedName);
   const [personality, setPersonality] = useState<CtoPersonality>(identity?.personality ?? "focused");
   const isSwatch = CTO_AVATAR_SWATCHES.some((swatch) => swatch.color === look.color);
   const [hexDraft, setHexDraft] = useState(isSwatch ? "" : look.color);
@@ -284,9 +380,9 @@ function LookPane({
     const next = resolveCtoAvatarLook(identity?.avatar);
     setLook(next);
     setPersonality(identity?.personality ?? "focused");
-    setName((current) => (document.activeElement?.id === "cto-name" ? current : identity?.name ?? ""));
+    setName((current) => (document.activeElement?.id === "cto-name" ? current : storedName));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the identity's values
-  }, [avatarKey, identity?.personality, identity?.name]);
+  }, [avatarKey, identity?.personality, storedName]);
 
   // The two once-only states hand back to idle after they play.
   useEffect(() => {
@@ -301,7 +397,7 @@ function LookPane({
     queue({ avatar: next });
   };
 
-  const displayName = name.trim() || "CTO";
+  const displayName = name.trim() || (nameOverride != null ? BRAND.BOT_NOUN : "CTO");
 
   return (
     <ModernPage>
@@ -309,8 +405,27 @@ function LookPane({
         group={CTO_SETTINGS_GROUP}
         anchor="cto.look"
         title="Look"
-        actions={<SavedFlash state={saveState} />}
+        actions={<SavedFlash state={botLook && botSave.state.kind !== "idle" ? botSave.state : saveState} />}
       >
+        {botLook ? (
+          <BotLookEditor
+            look={botLook}
+            onChange={(next) => {
+              setBotLook(next);
+              botSave.save(next);
+            }}
+            name={name}
+            onNameChange={(next) => {
+              setName(next);
+              const trimmed = next.trim();
+              if (trimmed) queue({ name: trimmed });
+            }}
+            namePlaceholder={nameOverride != null ? BRAND.BOT_NOUN : "CTO"}
+            nameMaxLength={40}
+            nameInputId="cto-name"
+          />
+        ) : (
+        <>
         <div
           className="flex flex-col items-center gap-4 rounded-[var(--radius-lg)] border border-[var(--kit-panel-edge)] px-4 pb-4 pt-8"
           style={{
@@ -434,6 +549,8 @@ function LookPane({
             }
           />
         </ModernRows>
+        </>
+        )}
       </ModernSection>
 
       <ModernSection
@@ -490,6 +607,7 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
     currentContextTier = null,
     currentAutoTier = null,
     availableModelIds,
+    modelPickerScope = null,
     loadingModels,
     switchingModel,
     onModelChange,
@@ -539,6 +657,7 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
       ? `${chainSteps} backup${chainSteps === 1 ? "" : "s"} · on ${chainModel.label}`
       : `${chainSteps} backup${chainSteps === 1 ? "" : "s"}`;
   const chainEditable = Boolean(pin && sessionId && window.ade?.agentChat);
+  const homeBridge = useCtoHomeBridge(pin);
 
   /**
    * A new main model changes the CTO chat's model, which removes its fallback
@@ -582,10 +701,10 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
   };
 
   const runRefresh = async () => {
-    if (!pin || !window.ade?.cto) return;
+    if (!homeBridge) return;
     setRefresh({ kind: "busy" });
     try {
-      const result = await window.ade.cto.refreshContext(pin);
+      const result = await homeBridge.refreshContext();
       if (result && result.refreshed === false) {
         setRefresh({ kind: "error", message: result.reason || "Not refreshed" });
         return;
@@ -641,7 +760,14 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
                   onFastModeChange={fastModeAllowed && onFastModeChange ? (next) => void onFastModeChange(next) : undefined}
                   fastModeAllowed={fastModeAllowed}
                   onChange={(modelId) => void changeMainModel(modelId, mainReasoningEffort)}
-                  onOpenSignIn={onOpenProviderSettings}
+                  {...(modelPickerScope
+                    ? {
+                        providerAuthStatus: modelPickerScope.providerAuthStatus,
+                        providerRuntimeMissing: {},
+                        catalogScopeKey: modelPickerScope.catalogScopeKey,
+                        constrainToAvailableModelIds: true,
+                      }
+                    : { onOpenSignIn: onOpenProviderSettings })}
                 />
                 {mainModelId ? (
                   <ReasoningEffortPicker
@@ -690,6 +816,7 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
         </ModernRows>
       </ModernSection>
 
+      {props.hideFallbackChain ? null : (
       <ModernSection
         group={CTO_SETTINGS_GROUP}
         anchor="cto.brain.fallbacks"
@@ -719,6 +846,7 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
           />
         </ModernRows>
       </ModernSection>
+      )}
       {chainEditorOpen && pin && sessionId && window.ade?.agentChat ? (
         <FallbackChainEditor
           key={`${pin.key}:${sessionId}`}
@@ -747,7 +875,7 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
                   type="button"
                   className="kit-btn"
                   data-size="sm"
-                  disabled={!pin || !sessionId || refresh.kind === "busy"}
+                  disabled={!homeBridge || !sessionId || refresh.kind === "busy"}
                   onClick={() => void runRefresh()}
                 >
                   <ArrowsClockwise size={12} />
@@ -848,20 +976,26 @@ function InstructionsPane({
 /* ── Page ── */
 
 export function CtoSettingsPage(props: CtoSettingsPageProps) {
-  const { active = true, pin, identity, sessionId, initialSection = "look", onBack, onIdentityChange } = props;
-  const [section, setSection] = useState<CtoSettingsSection>(initialSection);
+  const { active = true, pin, identity, sessionId, initialSection = "look", onBack, onIdentityChange, extraSections, paneOverride, onSectionChange } = props;
+  const [section, setSectionState] = useState<string>(initialSection);
+  const setSection = useCallback((next: string) => {
+    setSectionState(next);
+    onSectionChange?.(next);
+  }, [onSectionChange]);
   const hasProjectSidebar = useHasProjectSidebar();
-  const look = useMemo(() => resolveCtoAvatarLook(identity?.avatar), [identity?.avatar]);
-  const name = identity?.name?.trim() || "CTO";
+  const legacyLook = useMemo(() => resolveCtoAvatarLook(identity?.avatar), [identity?.avatar]);
+  const look: CtoDrawnLook = props.bot?.look ?? legacyLook;
+  const name = props.name?.trim() || identity?.name?.trim() || "CTO";
 
-  useEffect(() => { setSection(initialSection); }, [initialSection]);
+  useEffect(() => { setSectionState(initialSection); }, [initialSection]);
 
-  const entries: ReadonlyArray<{ id: CtoSettingsSection; label: string; icon: React.ReactNode }> = [
+  const entries: ReadonlyArray<{ id: string; label: string; icon: React.ReactNode; danger?: boolean }> = [
     { id: "look", label: "Look", icon: <CtoAvatar look={look} state="idle" size={16} motion="static" /> },
     { id: "brain", label: "Brain", icon: <Brain size={15} /> },
     { id: "memory", label: "Memory", icon: <Notebook size={15} /> },
     { id: "routines", label: "Routines", icon: <ArrowsClockwise size={15} /> },
     { id: "instructions", label: "Instructions", icon: <Scroll size={15} /> },
+    ...(extraSections ?? []).map((extra) => ({ id: extra.id, label: extra.label, icon: extra.icon, danger: extra.danger })),
   ];
 
   const rail = (
@@ -888,10 +1022,11 @@ export function CtoSettingsPage(props: CtoSettingsPageProps) {
                 "flex items-center gap-2.5 rounded-lg px-2.5 py-[7px] text-left text-[12.5px] outline-none transition-colors focus-visible:ring-1 focus-visible:ring-[var(--cto-accent-line)]",
                 selected ? "bg-[var(--kit-active)] font-semibold text-fg" : "font-medium text-[var(--kit-text-2)] hover:bg-[var(--kit-hover)] hover:text-fg",
               )}
+              style={entry.danger ? { color: "var(--kit-crit)" } : undefined}
             >
               <span
                 className="flex h-4 w-4 shrink-0 items-center justify-center"
-                style={{ color: selected ? look.color : "var(--kit-text-3)" }}
+                style={{ color: entry.danger ? "var(--kit-crit)" : selected ? ctoLookAccent(look) : "var(--kit-text-3)" }}
               >
                 {entry.icon}
               </span>
@@ -904,9 +1039,13 @@ export function CtoSettingsPage(props: CtoSettingsPageProps) {
   );
 
   const pane = (() => {
+    const extra = extraSections?.find((entry) => entry.id === section);
+    if (extra) return <ModernPage>{extra.render()}</ModernPage>;
+    const override = paneOverride?.(section as CtoSettingsSection);
+    if (override !== undefined) return <ModernPage>{override}</ModernPage>;
     switch (section) {
       case "look":
-        return <LookPane identity={identity} onIdentityChange={onIdentityChange} />;
+        return <LookPane identity={identity} bot={props.bot} nameOverride={props.name} onIdentityChange={onIdentityChange} />;
       case "brain":
         return <BrainPane {...props} name={name} />;
       case "memory":
@@ -936,8 +1075,8 @@ export function CtoSettingsPage(props: CtoSettingsPageProps) {
       className="flex min-h-0 flex-1"
       data-testid="cto-settings-page"
       style={{
-        ["--cto-accent" as string]: look.color,
-        ["--cto-accent-line" as string]: `color-mix(in srgb, ${look.color} 40%, transparent)`,
+        ["--cto-accent" as string]: ctoLookAccent(look),
+        ["--cto-accent-line" as string]: `color-mix(in srgb, ${ctoLookAccent(look)} 40%, transparent)`,
       }}
     >
       {hasProjectSidebar ? (

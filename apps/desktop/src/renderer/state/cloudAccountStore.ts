@@ -41,6 +41,19 @@ let fed = false;
 let timer: number | null = null;
 let offStatus: (() => void) | null = null;
 const listeners = new Set<() => void>();
+/**
+ * The last read answered with no account while none is known (a failed call,
+ * a blip, no access): the account is unknown, not "no plan". A surface that
+ * must know the plan before it acts (the new-scout sheet's computer limit)
+ * says so with Retry instead of waiting forever.
+ */
+let readFailed = false;
+
+function setReadFailed(next: boolean): void {
+  if (next === readFailed) return;
+  readFailed = next;
+  for (const listener of listeners) listener();
+}
 
 function publish(next: CloudAccountState | null): void {
   if (next === account) return;
@@ -79,9 +92,13 @@ function subscribeRoutedParents(listener: () => void): () => void {
  */
 function take(result: CloudMachinesResult | null | undefined): void {
   lastAccountAt = Date.now();
-  if (!result) return;
+  if (!result) {
+    setReadFailed(account == null);
+    return;
+  }
   if (result.state === "not_connected" || result.state === "access_refused") publish(null);
   else if (result.state === "ok" && result.account) publish(result.account);
+  setReadFailed(account == null);
 }
 
 /** A read of the computer list answered (from `useCloudMachines`): its account is the newest. */
@@ -231,6 +248,7 @@ function read(): void {
     () => {
       // A failed call still counts as this period's read: the next try is in 5 minutes.
       lastAccountAt = Date.now();
+      if (current === generation) setReadFailed(account == null);
     },
   ).finally(() => {
     reading = false;
@@ -272,6 +290,7 @@ function subscribe(listener: () => void): () => void {
 function forget(): void {
   generation += 1;
   readAgain = false;
+  readFailed = false;
   publish(null);
 }
 
@@ -320,6 +339,23 @@ const notPriced = () => false;
 export function useCloudAccountPhonePriced(active = true): boolean {
   const enabled = useAdeCloudEnabled() && active;
   return useSyncExternalStore(enabled ? subscribe : noop, enabled ? phonePriced : notPriced, notPriced);
+}
+
+const readFailedSnapshot = () => readFailed;
+
+/**
+ * Whether the account read failed with no account known (`readFailed`). False
+ * while a first read is still running: the caller shows "reading" then.
+ */
+export function useCloudAccountReadFailed(active = true): boolean {
+  const enabled = useAdeCloudEnabled(active) && active;
+  return useSyncExternalStore(enabled ? subscribe : noop, enabled ? readFailedSnapshot : notPriced, notPriced);
+}
+
+/** Retry for a surface showing `useCloudAccountReadFailed`: one list read now (only while something watches). */
+export function retryCloudAccountRead(): void {
+  setReadFailed(false);
+  read();
 }
 
 /** A chat's moment read of the account (`useCloudRoutedParent`): at most one a minute in this window, and none within a minute of any read. */

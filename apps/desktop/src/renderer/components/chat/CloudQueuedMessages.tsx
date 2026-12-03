@@ -68,6 +68,9 @@ export function cloudQueuedMessageEnvelope(
 /** Takes a queued message back (the pane's `useAdeCloudChatQueue().cancel`). Null: the list shows no Cancel. */
 export const CloudQueuedBubbleContext = createContext<((messageId: string) => Promise<void>) | null>(null);
 
+/** A word under a waiting bubble for what it waits on ("On its way" for a scout's resting home). Null: none. */
+export const CloudQueuedBubbleNoteContext = createContext<string | null>(null);
+
 /**
  * The line under a queued bubble: a quiet Cancel while it waits, and what it
  * waits for when that is not the computer (its own sign-in, or an earlier
@@ -76,6 +79,7 @@ export const CloudQueuedBubbleContext = createContext<((messageId: string) => Pr
  */
 export function CloudQueuedBubbleStatus({ event }: { event: Extract<AgentChatEvent, { type: "user_message" }> }) {
   const cancel = useContext(CloudQueuedBubbleContext);
+  const note = useContext(CloudQueuedBubbleNoteContext);
   const facts = cloudQueuedBubbleFacts(event);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -87,11 +91,12 @@ export function CloudQueuedBubbleStatus({ event }: { event: Extract<AgentChatEve
       </div>
     );
   }
-  if (facts.state !== "queued" || (!cancel && !facts.heldBySignIn)) return null;
+  if (facts.state !== "queued" || (!cancel && !facts.heldBySignIn && !note)) return null;
   return (
     <div className="mt-1 flex max-w-[82%] items-center justify-end gap-2 px-1 font-sans text-[length:calc(var(--chat-font-size)*10.5/14)] leading-4 text-fg/45" data-testid="cloud-queued-bubble-status">
       {error ? <span className="min-w-0 truncate text-amber-200/80" title={error}>{error}</span> : null}
       {!error && facts.heldBySignIn ? <span className="min-w-0 truncate text-amber-200/80">Waits for a sign-in on the computer</span> : null}
+      {!error && !facts.heldBySignIn && note ? <span className="min-w-0 truncate" data-testid="cloud-queued-bubble-note">{note}</span> : null}
       {cancel ? (
         <button
           type="button"

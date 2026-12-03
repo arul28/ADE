@@ -87,16 +87,16 @@ struct HubHeaderRow<Title: View>: View {
       )
       .accessibilityHint("Opens the Activity drawer.")
     icon(
-      "bubble.left.and.bubble.right",
+      BotsIconArt.symbolToken,
       tier: tier,
       badge: actions.chatsAvailable ? actions.chatsAttentionCount : 0,
       action: actions.onOpenChats
     )
     .disabled(!actions.chatsAvailable)
     .accessibilityLabel(actions.chatsAttentionCount > 0
-      ? "Chats, \(actions.chatsAttentionCount) awaiting input"
-      : "Chats")
-    .accessibilityHint("Opens conversations that are not linked to a project.")
+      ? "\(Brand.botsTabLabel), \(actions.chatsAttentionCount) need attention"
+      : Brand.botsTabLabel)
+    .accessibilityHint("Opens your \(Brand.botsNoun) and the chats that aren't linked to a project.")
     icon("gearshape", tier: tier, action: actions.onOpenSettings)
       .accessibilityLabel("Settings")
   }
@@ -109,7 +109,13 @@ struct HubHeaderRow<Title: View>: View {
 
   private func icon(_ symbol: String, tier: HubHeaderTier, badge: Int = 0, action: @escaping () -> Void) -> some View {
     Button(action: action) {
-      Image(systemName: symbol)
+      Group {
+        if symbol == BotsIconArt.symbolToken {
+          BotsGlyph(cluster: true, size: tier.glyphSize)
+        } else {
+          Image(systemName: symbol)
+        }
+      }
         .font(.system(size: tier.glyphSize, weight: .regular))
         // The tier fits at `iconWidth` (`ViewThatFits` measures the ideal);
         // laid out, each icon grows into the spare width up to `iconMaxWidth`.

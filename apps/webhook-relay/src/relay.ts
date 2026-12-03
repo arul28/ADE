@@ -46,6 +46,8 @@ import {
   handleListLinearEvents,
 } from "./linearEvents";
 import { handleCursorRegister, handleCursorWebhook, handleListCursorEvents } from "./cursorEvents";
+import { githubEventFacts, githubRepoTopic, wakeCloudComputersForTopics } from "./cloudEventWakes";
+import { runAfterResponse } from "./linearAgentCore";
 
 export type { RelayEnv } from "./shared";
 export { verifyAccountToken } from "./auth";
@@ -1424,7 +1426,7 @@ async function notifyRepoEvents(env: RelayEnv, repoFullName: string): Promise<vo
   if (!response.ok) throw new Error(`Repo events Durable Object returned HTTP ${response.status}`);
 }
 
-async function handleGitHubWebhook(request: Request, env: RelayEnv, projectId: string): Promise<Response> {
+async function handleGitHubWebhook(request: Request, env: RelayEnv, projectId: string, ctx?: ExecutionContext): Promise<Response> {
   if (request.method !== "POST") return text("method not allowed", 405);
   const webhookSecret = String(env.GITHUB_WEBHOOK_SECRET ?? "").trim();
   if (!webhookSecret) return json({ ok: false, error: "GitHub webhook secret is not configured" }, { status: 503 });
@@ -1509,6 +1511,13 @@ async function handleGitHubWebhook(request: Request, env: RelayEnv, projectId: s
   await updateAppRepositoryStatus(env, githubEvent, payload, receivedAt);
 
   await pruneOldEvents(env);
+
+  // A resting cloud computer listening to this repository holds no socket: the account directory wakes it,
+  // only when one of its routines wants these facts. After the response: GitHub waits 10 s at most.
+  const repoTopic = githubRepoTopic(repoFullName);
+  if (repoTopic) {
+    await runAfterResponse(ctx, () => wakeCloudComputersForTopics(env, [{ topic: repoTopic, facts: githubEventFacts(githubEvent, payload) }]));
+  }
 
   return json({ ok: true, duplicate: false, eventId }, { status: 202 });
 }
@@ -2154,6 +2163,6 @@ export async function handleRequest(request: Request, env: RelayEnv, ctx?: Execu
 
   const route = routeProject(url.pathname);
   if (!route?.projectId) return text("not found", 404);
-  if (route.action === "webhook") return await handleGitHubWebhook(request, env, route.projectId);
+  if (route.action === "webhook") return await handleGitHubWebhook(request, env, route.projectId, ctx);
   return await handleListEvents(request, env, route.projectId);
 }

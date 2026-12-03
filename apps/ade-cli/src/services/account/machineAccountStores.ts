@@ -33,8 +33,17 @@ export type MachineAccountStores = {
   accountUserId: () => string | null;
 };
 
-export function getMachineAccountStores(logger: StoreLogger): MachineAccountStores {
-  const layout = resolveMachineAdeLayout();
+export function getMachineAccountStores(
+  logger: StoreLogger,
+  /**
+   * `adeDir`: where the stores keep their files, when not the machine's ADE
+   * home: a dev brain's `ADE_DEV_ACCOUNT_STORES=1` folder, the same one its
+   * project runtimes open (one shared instance per folder).
+   */
+  options?: { adeDir?: string | null },
+): MachineAccountStores {
+  const machineLayout = resolveMachineAdeLayout();
+  const layout = options?.adeDir ? { ...machineLayout, adeDir: options.adeDir } : machineLayout;
   const accountAuth = () => getSharedAccountAuthService({ secretsDir: layout.secretsDir });
   const accountUserId = (): string | null => {
     const status = accountAuth().getStatus();

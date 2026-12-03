@@ -272,6 +272,44 @@ describe("account settings store", () => {
     expect(ownDelete.body).toMatchObject({ ok: true, deleted: true });
   });
 
+  it("holds an account to its scouts cap in the write itself, counting only live scouts", async () => {
+    const scoutId = (n: number) => `bot_${String(n).padStart(26, "0")}`;
+    const scout = (n: number, extra: Record<string, unknown> = {}) =>
+      ({ scope: "all", key: `bots.bot.${scoutId(n)}`, value: { v: 1, id: scoutId(n), name: `Scout ${n}`, ...extra } });
+    // 49 live (two with a `deletedAt` clients read as live), plus one deleted by its record and one by its deleted row: neither counts.
+    expect((await put([...Array.from({ length: 47 }, (_, n) => scout(n)), scout(47, { deletedAt: 1 }), scout(48, { deletedAt: "  " })])).status).toBe(200);
+    expect((await put([
+      scout(90, { deletedAt: "2026-12-01T00:00:00.000Z" }),
+      scout(91),
+      { scope: "all", key: `bots.deleted.${scoutId(91)}`, value: { v: 1, deletedAt: "2026-12-01T00:00:00.000Z" } },
+    ])).status).toBe(200);
+
+    // Two new scouts in one write at 49 (two clients at once): the first takes the last place, the second is refused.
+    const raced = await call("PUT", "/attention/account/settings", {
+      itemResults: true,
+      sentAt: new Date().toISOString(),
+      settings: [scout(60), scout(61)],
+    });
+    expect(raced.body).toMatchObject({ ok: true, written: 1, results: [{ status: "written" }, { status: "rejected", reason: "scouts_limit" }] });
+
+    // At the cap: an older client's new scout gets the sentence, and nothing is stored.
+    const refused = await put([scout(62)]);
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({ ok: false, code: "scouts_limit", error: expect.stringContaining("50 scouts") });
+    const keys = raw.prepare("select setting_key from account_settings where setting_key in (?, ?)").all(`bots.bot.${scoutId(61)}` as never, `bots.bot.${scoutId(62)}` as never);
+    expect(keys).toEqual([]);
+
+    // Editing a scout, deleting one, and other settings still land at the cap; a delete frees a place.
+    expect((await put([scout(3, { name: "Renamed" }), { scope: "all", key: "appearance.theme", value: "dark" }])).status).toBe(200);
+    expect((await put([scout(4, { deletedAt: "2026-12-02T00:00:00.000Z" })])).status).toBe(200);
+    expect((await put([scout(62)])).status).toBe(200);
+
+    // Back at the cap, neither brings a deleted scout back as a 51st: its record
+    // (deleted by `deletedAt` alone) written live again, or removing its deleted row.
+    expect((await put([scout(4)])).status).toBe(409);
+    expect((await call("DELETE", `/attention/account/settings/all/bots.deleted.${scoutId(91)}`)).status).toBe(409);
+  });
+
   it("rejects a key that carries structure and a value that is too large", async () => {
     expect((await put([{ scope: "all", key: "../etc/passwd", value: 1 }])).status).toBe(400);
     expect((await put([{ scope: "all", key: "a b", value: 1 }])).status).toBe(400);

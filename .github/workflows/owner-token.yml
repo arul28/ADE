@@ -1,0 +1,72 @@
+name: Rotate the owner token
+
+# Makes a new CLOUD_OWNER_TOKEN for the production account server (the key
+# `scripts/cloud-owner.mjs`, the account test tool, sends) and hands it back
+# only to whoever asked: encrypted to the RSA public key given as input, as a
+# one-day artifact. The value is never printed. The old token stops working.
+#
+# An agent with no token runs this, decrypts the artifact with its own private
+# key and saves the value straight into DAEX secrets:
+# docs/features/ade-cloud/account-test-tool.md, "No token yet".
+
+on:
+  workflow_dispatch:
+    inputs:
+      public_key:
+        description: "Base64 of an RSA public key (PEM): openssl rsa -pubout ... | base64 -w0"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: owner-token
+  cancel-in-progress: false
+
+jobs:
+  rotate:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Read the public key
+        env:
+          PUBLIC_KEY_B64: ${{ inputs.public_key }}
+        run: |
+          printf %s "$PUBLIC_KEY_B64" | base64 -d > "$RUNNER_TEMP/requester.pem"
+          openssl pkey -pubin -in "$RUNNER_TEMP/requester.pem" -noout
+      - run: npm ci
+      - name: Set a new token on the production Worker
+        run: |
+          token="$(openssl rand -hex 32)"
+          echo "::add-mask::$token"
+          printf %s "$token" > "$RUNNER_TEMP/token"
+          cd apps/account-directory
+          printf %s "$token" | npx wrangler secret put CLOUD_OWNER_TOKEN --env production
+      - name: Check the server takes it
+        run: |
+          token="$(cat "$RUNNER_TEMP/token")"
+          # 401 is the old token still in place, 503 no token at all; anything else is the new one answering.
+          for attempt in $(seq 1 20); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' -X POST https://account.ade-app.dev/cloud/owner/settings \
+              -H "authorization: Bearer $token" -H 'content-type: application/json' -d '{}')"
+            if [ "$code" != 401 ] && [ "$code" != 503 ] && [ "$code" != 000 ]; then echo "Owner route answered $code with the new token."; exit 0; fi
+            sleep 6
+          done
+          echo "The server still refuses the new token (last answer $code)."; exit 1
+      - name: Encrypt it for the requester
+        run: |
+          openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/requester.pem" \
+            -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 \
+            -in "$RUNNER_TEMP/token" -out "$RUNNER_TEMP/owner-token.enc"
+          rm -f "$RUNNER_TEMP/token"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: owner-token
+          path: ${{ runner.temp }}/owner-token.enc
+          retention-days: 1

@@ -99,7 +99,7 @@ const applePanel = loadOnUse(() => import("../apple/AppleDevicePane").then((m) =
 const cloudIphonePanel = loadOnUse(() => import("../apple/CloudIphonePanel").then((m) => m.CloudIphonePanel));
 const androidPanel = loadOnUse(() => import("../android/AndroidDevicePane").then((m) => m.AndroidDevicePane));
 const desktopPanel = loadOnUse(() => import("../chat/ChatMacDesktopPanel").then((m) => m.ChatMacDesktopPanel));
-const prPanel = loadOnUse(() => import("../chat/ChatPrPane").then((m) => m.ChatPrPane));
+const prPanel = loadOnUse(() => import("../chat/ChatPrToolPane").then((m) => m.ChatPrToolPane));
 const issuesPanel = loadOnUse(() => import("../issues/IssuesToolPanel").then((m) => m.IssuesToolPanel));
 const sideChatPanel = loadOnUse(() => import("../chat/SideChatToolPanel").then((m) => m.SideChatToolPanel));
 const ChatTerminalDrawer = terminalPanel.Panel;
@@ -110,7 +110,7 @@ const AppleDevicePane = applePanel.Panel;
 const CloudIphonePanel = cloudIphonePanel.Panel;
 const AndroidDevicePane = androidPanel.Panel;
 const ChatMacDesktopPanel = desktopPanel.Panel;
-const ChatPrPane = prPanel.Panel;
+const ChatPrToolPane = prPanel.Panel;
 const IssuesToolPanel = issuesPanel.Panel;
 const SideChatToolPanel = sideChatPanel.Panel;
 
@@ -182,6 +182,13 @@ export type WorkToolPanelProps = {
   onResumeEndedSession: () => void;
   onToolChange: (tool: WorkSidebarTab | null) => void;
   onClose: () => void;
+  /**
+   * The desktop panes only, from a scout's Computer tab. `bot`: the screen is
+   * the scout's own (`laneId` is its id), not a lane's; `lane`: a CTO's lane screen.
+   * A scout's own screen says scout and offers no Start; either way
+   * `onDisplayChange` hears the display come or go. Absent everywhere else.
+   */
+  desktopOwner?: { kind: "lane" | "bot"; onDisplayChange?: (present: boolean) => void };
 };
 
 function useWorkToolMountScope(runtimePin: OpenProjectBinding | null): string {
@@ -959,6 +966,8 @@ function WorkDesktopTool({ tool, ...props }: WorkToolPanelProps & { tool: Deskto
           sessionId={panelSessionId}
           runtimePin={runtimePin}
           hostPlatform={toolContext.hostPlatform ?? null}
+          owner={props.desktopOwner?.kind}
+          onDisplayChange={props.desktopOwner?.onDisplayChange}
         />
       </NativePanelFrame>
     );
@@ -1010,13 +1019,12 @@ function WorkPrTool({
   if (!laneId) return <NoLaneEmptyLine />;
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
-      <ChatPrPane
+      <ChatPrToolPane
         laneId={laneId}
         branchName={activeLane?.branchRef ?? null}
         sessionTitle={activeSession?.title ?? null}
         sessionId={panelSessionId}
         runtimePin={runtimePin}
-        variant="tools"
       />
     </div>
   );

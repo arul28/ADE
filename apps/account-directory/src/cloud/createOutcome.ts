@@ -36,6 +36,12 @@ export type CreateComputerExtras = {
   adProof?: FirstMessageProof;
   /** The server launcher's Mac lane (`os: "mac"`): the only create that may make a Mac. */
   mac?: boolean;
+  /**
+   * The bot the new computer is home to: set only by the `bot` launch
+   * (`handleBotStart`). A client's metadata never names one
+   * (`CLOUD_BOT_METADATA` is dropped from it).
+   */
+  bot?: { botId: string; projectOrigin: string | null };
 };
 
 export const createInProgress = () => fail("create_in_progress", "DAEX Cloud is still making this computer. Try again in a moment.", 409);

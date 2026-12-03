@@ -29,7 +29,7 @@ export type WebChatsMachinePicker = {
   /** Target id of the machine the Chats surface addresses: where a new chat runs. */
   targetId: string | null;
   /** Every connected machine by target id: the Chats rail lists all of their chats. */
-  liveMachines: Array<{ id: string; name: string }>;
+  liveMachines: Array<{ id: string; name: string; machineKey: string | null }>;
 };
 
 function entryTargetIds(machine: WebMachineEntry): string[] {
@@ -75,16 +75,16 @@ export function useWebChatsMachines(): WebChatsMachinePicker | null {
     const current = targetId
       ? machines.find((machine) => entryTargetIds(machine).includes(targetId)) ?? null
       : null;
-    const liveMachines: Array<{ id: string; name: string }> = [];
+    const liveMachines: Array<{ id: string; name: string; machineKey: string | null }> = [];
     for (const machine of machines) {
       const liveTargetId = machine.status === "live" ? machine.session?.targetId : null;
       if (liveTargetId && !liveMachines.some((entry) => entry.id === liveTargetId)) {
-        liveMachines.push({ id: liveTargetId, name: machine.name });
+        liveMachines.push({ id: liveTargetId, name: machine.name, machineKey: machine.accountMachine?.machineKey ?? null });
       }
     }
     // The addressed machine is connected even before its row reads "live".
     if (targetId && current && !liveMachines.some((entry) => entry.id === targetId)) {
-      liveMachines.unshift({ id: targetId, name: current.name });
+      liveMachines.unshift({ id: targetId, name: current.name, machineKey: current.accountMachine?.machineKey ?? null });
     }
     return {
       machineId: current?.key ?? null,

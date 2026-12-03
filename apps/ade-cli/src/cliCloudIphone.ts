@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { proofCitationMarkdown } from "../../desktop/src/shared/proofCitation";
 import { CLOUD_PHONE_BUILD_TIMEOUT_MS, CLOUD_PHONE_CALL_TIMEOUT_MS, CLOUD_PHONE_IDLE_SECONDS, CLOUD_PHONE_MAX_MINUTES } from "../../desktop/src/shared/cloudPhone";
-import { CLOUD_PHONE_ABILITIES, CLOUD_PHONE_ABILITY_WORDS, cloudPhoneAbilitiesOf } from "../../account-directory/src/cloud/contract";
+import { CLOUD_PHONE_ABILITIES, CLOUD_PHONE_ABILITY_WORDS, CLOUD_PHONE_DEVICES, CLOUD_PHONE_FOLDS, cloudPhoneAbilitiesOf, isCloudPhoneDevice } from "../../account-directory/src/cloud/contract";
 import {
   CLI_COMMAND_ALIASES,
   CliToolError,
@@ -32,8 +32,10 @@ import { BRAND } from "../../desktop/src/shared/brand";
    label; a build uploads this checkout and builds it with Xcode there, so a
    Windows or Linux machine builds and runs an iPhone app.
 
-   Verbs a cloud phone has no answer for (iPad windows, the Duo, leases,
-   device settings) say so instead of guessing.
+   Verbs a cloud phone has no answer for (iPad windows, leases, simulator
+   management) and Mac-only flags (`--device-type`, `--udid`, …) say so
+   instead of guessing or being dropped. The Duo folds closed, book or open
+   (`fold`), as the Mac's does.
    ────────────────────────────────────────────────────────────────────────── */
 
 /**
@@ -124,7 +126,18 @@ function proofOwners(): JsonObject {
   return { ...(chatSessionId ? { chatSessionId } : {}), ...(laneId ? { laneId } : {}) };
 }
 
-const KEY_STEPS: Readonly<Record<string, string>> = { return: "return", enter: "return", escape: "escape", esc: "escape", delete: "delete", backspace: "delete", tab: "tab", space: "space" };
+const KEY_STEPS: Readonly<Record<string, string>> = {
+  return: "return", enter: "return", escape: "escape", esc: "escape", delete: "delete", backspace: "delete", tab: "tab", space: "space",
+  up: "up", down: "down", left: "left", right: "right", home: "home", end: "end", pageup: "pageup", pagedown: "pagedown",
+};
+/** `--cmd`, `--shift`, `--alt`, `--ctrl` as a chord's words (`cmd+shift+k`). */
+const KEY_MODIFIERS = ["--cmd", "--shift", "--alt", "--ctrl"] as const;
+
+/** The cloud iPhone's models, as one sentence names them. */
+const MODELS_WORDS = `${CLOUD_PHONE_DEVICES.join(", ")} (iPhone 17 Pro, its Pro Max, the foldable iPhone Duo, and an iPad Pro)`;
+
+/** `start`'s own flags; a Mac's (`--device-type`, `--runtime`, `--udid`, …) are refused by name, never dropped. */
+const START_FLAGS = new Set(["--device", "--needs"]);
 const DIRECTIONS = new Set(["up", "down", "left", "right"]);
 
 /** An app already on the phone, started with its launch arguments (after `--`, one token each) and `--env` values. */
@@ -203,7 +216,15 @@ function testsCall(args: Args): Call {
 const VERBS: Readonly<Record<string, (args: Args, verb: string) => Call>> = {
   status: () => ({ action: "getStatus", args: {}, timeoutMs: 20_000, label: "cloud iPhone status" }),
   start: (args) => {
+    const foreign = [...args.flags.keys()].filter((name) => !START_FLAGS.has(name));
+    if (foreign.length || args.words.length) {
+      const named = foreign.length ? foreign.join(", ") : args.words.join(" ");
+      throw new CliToolError(`daex apple start on the ${BRAND.CLOUD_NAME} iPhone takes --device <model> only (${named} is a Mac simulator's). The models: ${MODELS_WORDS}. For any other simulator, use a Mac: daex devices use ios@<Mac>.`, { verb: "start" });
+    }
     const device = flag(args, "--device");
+    if (device !== null && !isCloudPhoneDevice(device)) {
+      throw new CliToolError(`daex apple start --device takes one of the ${BRAND.CLOUD_NAME} iPhone's models: ${MODELS_WORDS}. For any other simulator, use a Mac: daex devices use ios@<Mac>.`, { verb: "start" });
+    }
     // Old scripts pass --needs: still sent (the brain refuses a phone that lacks one), never a way to pick a phone.
     const needs = (flag(args, "--needs") ?? "").split(/[,\s]+/).filter(Boolean);
     return { action: "start", args: { ...(device ? { device } : {}), ...(needs.length ? { needs } : {}) }, timeoutMs: CLOUD_PHONE_CALL_TIMEOUT_MS, label: "start the cloud iPhone" };
@@ -211,7 +232,7 @@ const VERBS: Readonly<Record<string, (args: Args, verb: string) => Call>> = {
   stop: () => ({ action: "stop", args: {}, timeoutMs: 30_000, label: "stop the cloud iPhone" }),
   snapshot: (args) => {
     const find = flag(args, "--find");
-    return { action: "look", args: { ...(find ? { find } : {}) }, timeoutMs: CLOUD_PHONE_CALL_TIMEOUT_MS, label: "read the screen" };
+    return { action: "look", args: { ...(find ? { find } : {}), ...(args.flags.has("--full") ? { full: true } : {}) }, timeoutMs: CLOUD_PHONE_CALL_TIMEOUT_MS, label: "read the screen" };
   },
   // Which app is in front: the screen text's first line names it.
   foreground: () => ({ action: "look", args: {}, timeoutMs: CLOUD_PHONE_CALL_TIMEOUT_MS, label: "the app in front", format: foregroundText }),
@@ -230,11 +251,23 @@ const VERBS: Readonly<Record<string, (args: Args, verb: string) => Call>> = {
     return act(args.flags.has("--submit") ? [`type ${quoted(text)}`, "key return"] : [`type ${quoted(text)}`], "type");
   },
   key: (args, verb) => {
-    const key = KEY_STEPS[(args.words[0] ?? "").toLowerCase()];
-    if (!key || args.flags.has("--cmd") || args.flags.has("--shift") || args.flags.has("--alt") || args.flags.has("--ctrl")) {
-      throw new CliToolError(`The ${BRAND.CLOUD_NAME} iPhone presses return, escape, delete, tab and space (no shortcuts). Type text with daex apple type.`, { verb });
+    const word = (args.words[0] ?? "").toLowerCase();
+    const modifiers = KEY_MODIFIERS.filter((name) => args.flags.has(name)).map((name) => name.slice(2));
+    // A letter or digit goes only in a chord (`daex apple key k --cmd`).
+    const key = KEY_STEPS[word] ?? (modifiers.length && /^[a-z0-9]$/.test(word) ? word : null);
+    if (!key) {
+      throw new CliToolError(`The ${BRAND.CLOUD_NAME} iPhone presses return, escape, delete, tab, space, up, down, left, right, home, end, pageup and pagedown, and with --cmd, --shift, --alt or --ctrl a chord (daex apple key k --cmd) where the phone does chords. Type text with daex apple type.`, { verb });
     }
-    return act([`key ${key}`], "key");
+    return act([`key ${[...modifiers, key].join("+")}`], "key");
+  },
+  pinch: (args, verb) => {
+    // `pinch 2 --label "Map"` or `pinch 0.5 200 400`: above 1 zooms in, below 1 out.
+    const [scaleWord, ...rest] = args.words;
+    const scale = Number(scaleWord);
+    if (!Number.isFinite(scale) || scale <= 0 || scale > 10) throw new CliUsageError("daex apple pinch <scale> [--label \"<element>\" | <x> <y>]: 2 zooms in, 0.5 out (a cloud iPhone that does multi-touch).");
+    const at = flag(args, "--label") || flag(args, "--id") ? target(args, verb) : rest.length >= 2 ? point({ ...args, words: rest }, verb) : null;
+    if (!at) throw new CliUsageError("daex apple pinch <scale> --label \"<element>\" (or <x> <y> in points).");
+    return act([`pinch ${at} ${scale}`], "pinch");
   },
   swipe: swipeCall,
   scroll: swipeCall,
@@ -290,6 +323,21 @@ const VERBS: Readonly<Record<string, (args: Args, verb: string) => Call>> = {
     if (!size) throw new CliUsageError("daex apple content-size <xs … xxxl, ax-m … ax-xxxl, or a scale from 0.5 to 2>");
     return { action: "control", args: { action: "text_size", value: size }, timeoutMs: CLOUD_PHONE_CALL_TIMEOUT_MS, label: "text size" };
   },
+  uninstall: (args) => {
+    const app = flag(args, "--bundle-id") ?? flag(args, "--app");
+    if (!app) throw new CliUsageError("daex apple uninstall --bundle-id <id>");
+    return { action: "control", args: { action: "uninstall", app }, timeoutMs: CLOUD_PHONE_CALL_TIMEOUT_MS, label: "uninstall" };
+  },
+  // The Mac's `fold` verb: closed, book or open (laptop and tent are hinge angles only a Mac's Duo takes).
+  fold: (args, verb) => {
+    const pose = (args.words[0] ?? "").toLowerCase();
+    if (!(CLOUD_PHONE_FOLDS as readonly string[]).includes(pose)) {
+      throw new CliToolError(`daex apple fold on the ${BRAND.CLOUD_NAME} iPhone Duo takes ${CLOUD_PHONE_FOLDS.join(", ")}${pose ? ` (${pose} and hinge angles are a Mac simulator's: daex devices use ios@<Mac>)` : ""}. Some cloud iPhone Duos fold only closed and open.`, { verb });
+    }
+    return { action: "control", args: { action: "fold", value: pose }, timeoutMs: CLOUD_PHONE_CALL_TIMEOUT_MS, label: `fold ${pose}` };
+  },
+  // Which screen of a Duo is in use, from the status (never starts a phone).
+  posture: () => ({ action: "getStatus", args: {}, timeoutMs: 20_000, label: "posture", format: postureText }),
   terminate: (args) => {
     const app = flag(args, "--bundle-id");
     return { action: "control", args: { action: "terminate", ...(app ? { app } : {}) }, timeoutMs: CLOUD_PHONE_CALL_TIMEOUT_MS, label: "terminate" };
@@ -345,6 +393,20 @@ const VERBS: Readonly<Record<string, (args: Args, verb: string) => Call>> = {
 /** `show` never gets here: `runCli` opens the chat's tools pane on this machine, which shows the chat's device. */
 const SHOW_VERB = "show";
 
+/** `posture`: a live Duo's fold and the screen it uses. */
+function postureText(value: Record<string, unknown>): string {
+  const phone = isRecord(value.phone) && value.phone.state !== "ended" ? value.phone : null;
+  if (!phone) return `No ${BRAND.CLOUD_NAME} iPhone is running. daex apple start --device iphone-duo starts a Duo (it boots closed).\n`;
+  const fold = asString(value.fold);
+  if (!fold) return `This ${BRAND.CLOUD_NAME} iPhone is ${asString(phone.device) ?? "an iPhone"}, which doesn't fold (daex apple start --device iphone-duo is the foldable one).\n`;
+  return `${foldWords(fold)}\n`;
+}
+
+/** "closed: the outer screen is in use", as this machine last folded it. */
+function foldWords(fold: string): string {
+  return `iPhone Duo ${fold}: the ${fold === "closed" ? "outer" : "inner"} screen is in use (as this machine last folded it; a fold from the viewer or another machine shows after the next daex apple fold).`;
+}
+
 /** `foreground`: the app `look`'s first line names. */
 function foregroundText(value: Record<string, unknown>): string {
   const first = (asString(value.text) ?? "").split("\n").find((line) => line.trim()) ?? "";
@@ -357,13 +419,22 @@ function foregroundText(value: Record<string, unknown>): string {
  * beyond the basics, in words. A start does not pick a phone by them (the
  * server's order does), so nothing here promises one that can.
  */
-export function cloudPhoneAbilityLines(value: { abilities?: unknown; lacks?: unknown }, running: boolean): string {
+export function cloudPhoneAbilityLines(value: { abilities?: unknown; lacks?: unknown; onRequest?: unknown; paidOnly?: unknown }, running: boolean): string {
   if (!Array.isArray(value.abilities)) return ""; // an older account server says nothing about abilities
   const can = cloudPhoneAbilitiesOf(value.abilities);
-  const cannot = Array.isArray(value.lacks) ? cloudPhoneAbilitiesOf(value.lacks) : CLOUD_PHONE_ABILITIES.filter((ability) => !can.includes(ability));
   const words = (list: readonly (typeof CLOUD_PHONE_ABILITIES)[number][]) => list.map((ability) => (CLOUD_PHONE_ABILITY_WORDS[ability] === ability ? ability : `${CLOUD_PHONE_ABILITY_WORDS[ability]} (${ability})`)).join("; ");
+  // With none running: what a start that needs it gets on this plan (it goes to a phone that can), and what only a paid plan's does.
+  const onRequest = !running && Array.isArray(value.onRequest) ? cloudPhoneAbilitiesOf(value.onRequest).filter((ability) => !can.includes(ability)) : [];
+  const paidOnly = !running && Array.isArray(value.paidOnly) ? cloudPhoneAbilitiesOf(value.paidOnly).filter((ability) => !can.includes(ability) && !onRequest.includes(ability)) : [];
+  const cannot = (Array.isArray(value.lacks) ? cloudPhoneAbilitiesOf(value.lacks) : CLOUD_PHONE_ABILITIES.filter((ability) => !can.includes(ability)))
+    .filter((ability) => !onRequest.includes(ability) && !paidOnly.includes(ability));
   const subject = running ? "This cloud iPhone" : "A new cloud iPhone";
-  return `${can.length ? `${subject} can also: ${words(can)}\n` : ""}${cannot.length ? `${subject} can't: ${words(cannot)}\n` : ""}`;
+  return [
+    can.length ? `${subject} can also: ${words(can)}\n` : "",
+    onRequest.length ? `When a command needs it, a new cloud iPhone can: ${words(onRequest)} (it starts on a phone that can; that phone can't do some of the above, and one already running is never swapped: daex apple stop first)\n` : "",
+    paidOnly.length ? `Only a paid plan's cloud iPhone can: ${words(paidOnly)} (on Free a command that needs it is refused with what to try instead)\n` : "",
+    cannot.length ? `${subject} can't: ${words(cannot)}\n` : "",
+  ].join("");
 }
 
 /** How a phone of `recent` ended, as a person reads it. */
@@ -446,8 +517,9 @@ function textOf(call: Call, value: unknown): string {
   if (action === "getStatus") {
     const minutes = isRecord(value.minutes) ? ` · credits for about ${value.minutes.left} min left this period` : "";
     const idle = `${CLOUD_PHONE_IDLE_SECONDS / 60} minutes`;
+    const fold = asString(value.fold);
     const phone = isRecord(value.phone)
-      ? `phone: ${asString(value.phone.state)} (${asString(value.phone.device)}). It counts minutes until it stops: daex apple stop when done, or it stops by itself after ${idle} with no input (those ${idle} count too).`
+      ? `phone: ${asString(value.phone.state)} (${asString(value.phone.device)}).${fold ? ` ${foldWords(fold)}` : ""} It counts minutes until it stops: daex apple stop when done, or it stops by itself after ${idle} with no input (those ${idle} count too).`
       : "phone: off. Any daex apple command starts it, reads like snapshot too, and it counts minutes from then until it stops.";
     return value.access === "on"
       ? `${BRAND.CLOUD_NAME} iPhone · on${minutes}\n${phone}\n${chatUseLine(value.chatUse)}${recentLines(value.recent)}${toolchainLines(value.toolchains, isRecord(value.phone))}capabilities: ${Array.isArray(value.capabilities) ? value.capabilities.join(", ") : ""}\n${cloudPhoneAbilityLines(value, isRecord(value.phone) && value.phone.state !== "ended")}`
@@ -461,7 +533,11 @@ function textOf(call: Call, value: unknown): string {
   if (action === "start") {
     const phone = isRecord(value.phone) ? value.phone : null;
     const minutes = isRecord(value.minutes) ? ` · credits for about ${value.minutes.left} min left this period` : "";
+    const duo = asString(phone?.device) === "iphone-duo"
+      ? "It is an iPhone Duo and boots closed, on its outer screen: daex apple fold open uses the inner one (fold book half open, on a phone that does it), daex apple fold closed goes back; read the screen again after a fold, its size changes.\n"
+      : "";
     return `${BRAND.CLOUD_NAME} iPhone ${asString(phone?.state) ?? "ready"} (${asString(phone?.device) ?? "iphone"})${minutes}\n`
+      + duo
       + cloudPhoneAbilityLines({ abilities: value.abilities }, true)
       + `It counts minutes until it stops. Run daex apple stop when you are done: by itself it stops only after ${CLOUD_PHONE_IDLE_SECONDS / 60} minutes with no command or input (those minutes count too), or after ${CLOUD_PHONE_MAX_MINUTES / 60} hours. The next command starts a new one.\n`;
   }

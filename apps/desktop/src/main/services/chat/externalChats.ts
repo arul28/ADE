@@ -26,15 +26,19 @@ import type { AgentChatSpawnCompletion } from "../../../shared/types/chat";
 import { writeFileAtomic } from "../state/durableFile";
 import { cutTextAtCodePoint } from "../../../shared/codePointText";
 
-/** Where a chat on THIS machine lives, so a wake can find it without a scan. */
-export type ExternalChatScope = { kind: "project"; projectId: string } | { kind: "personal" };
+/**
+ * Where a chat on THIS machine lives, so a wake can find it without a scan:
+ * a project, the personal chats, or the DAEX Scouts scope (the scouts this
+ * machine hosts outside any project, one chat each).
+ */
+export type ExternalChatScope = { kind: "project"; projectId: string } | { kind: "personal" } | { kind: "bots" };
 
 export function sameExternalChatScope(
   left: ExternalChatScope | null | undefined,
   right: ExternalChatScope | null | undefined,
 ): boolean {
   if (!left || !right) return !left && !right;
-  if (left.kind === "personal" || right.kind === "personal") return left.kind === right.kind;
+  if (left.kind !== "project" || right.kind !== "project") return left.kind === right.kind;
   return left.projectId === right.projectId;
 }
 
@@ -42,6 +46,7 @@ export function readExternalChatScope(value: unknown): ExternalChatScope | null 
   if (!value || typeof value !== "object") return null;
   const record = value as Record<string, unknown>;
   if (record.kind === "personal") return { kind: "personal" };
+  if (record.kind === "bots") return { kind: "bots" };
   if (record.kind === "project" && typeof record.projectId === "string" && record.projectId.trim()) {
     return { kind: "project", projectId: record.projectId.trim() };
   }

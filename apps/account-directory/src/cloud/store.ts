@@ -2,7 +2,7 @@ import * as Sentry from "@sentry/cloudflare";
 import { phoneCreditMilliAtSql } from "./credits";
 import type { CallerTokenEnv } from "../callerToken";
 import { cloudflareTransientKindOfText } from "../cloudflareTransient";
-import { CLOUD_INTEGRATION_REQUESTS_PER_MINUTE, CLOUD_LAUNCH_JOIN_TTL_MS, type CloudExtraDiskState, type CloudHoursState, type CloudInstance, type CloudPlanId } from "./contract";
+import { CLOUD_BOT_QUEUE_ASKS_PER_ACCOUNT_DAY, CLOUD_EVENT_WAKE_FILTER_CHECKS_PER_ACCOUNT_DAY, CLOUD_INTEGRATION_REQUESTS_PER_MINUTE, CLOUD_LAUNCH_JOIN_TTL_MS, type CloudExtraDiskState, type CloudHoursState, type CloudInstance, type CloudPlanId } from "./contract";
 import { readClerkUser, type CloudEmailEnv } from "./email";
 import {
   CLOUD_PLANS,
@@ -221,6 +221,14 @@ export type ComputerRow = {
   lane_name?: string | null;
   lane_project_origin?: string | null;
   lane_branch?: string | null;
+  /**
+   * The bot this computer is home to (migration 0096, `botComputers.ts`): from a `bot` launch's
+   * metadata, or a CTO home computer's (`ade_cto_home`). One live computer per bot and account.
+   * Kept in `cloud_bot_computers`, not on the row: set only on rows read through `withBotLinks`.
+   */
+  bot_id?: string | null;
+  /** That bot's project note when the computer was made (a `github-repo` event topic may name only it). */
+  bot_project_origin?: string | null;
   /** `freed`, `inactive`, `idle_cleanup` or `plan_limit` while a delete that keeps the lane runs: closing the row writes the lane's row. */
   lane_keep_reason?: string | null;
   /** Use facts (migration 0022, `diskUsage.ts`): the last disk measure, as JSON, and when it was taken. */
@@ -439,6 +447,8 @@ const REQUESTS_PER_MINUTE = {
   free_models_slowed: 2,
   /** ADE Free Models' answer and "this chat is open" notes: a few per open chat and minute. */
   free_models_seen: 60,
+  /** A bot's copy and the shared shelf (`GET /cloud/bots/...`): each is up to 51 vault reads at the push relay. */
+  bot_reads: 60,
 } as const;
 
 /** Requests one account may make in an hour, per bucket (`takeRequest`). */
@@ -451,31 +461,44 @@ const REQUESTS_PER_HOUR = {
   sponsored_consent: 20,
 } as const;
 
-export type CloudRequestBucket = keyof typeof REQUESTS_PER_MINUTE | keyof typeof REQUESTS_PER_HOUR;
+/** Counts one account may run in a UTC day, per bucket (`takeRequest`). */
+const REQUESTS_PER_DAY = {
+  /** Bot asks queued for a cloud bot (`origin: "bot"`, `chatMessages.ts`), every bot of the account together. */
+  bot_queue_asks: CLOUD_BOT_QUEUE_ASKS_PER_ACCOUNT_DAY,
+  /** Event filter checks (`eventWakes.ts`): one per listening computer per delivery; past it, listeners wake unfiltered. */
+  event_filter_checks: CLOUD_EVENT_WAKE_FILTER_CHECKS_PER_ACCOUNT_DAY,
+} as const;
+
+export type CloudRequestBucket = keyof typeof REQUESTS_PER_MINUTE | keyof typeof REQUESTS_PER_HOUR | keyof typeof REQUESTS_PER_DAY;
 
 const requestLimitOf = (bucket: CloudRequestBucket): { limit: number; windowMs: number } =>
-  bucket in REQUESTS_PER_HOUR
-    ? { limit: REQUESTS_PER_HOUR[bucket as keyof typeof REQUESTS_PER_HOUR], windowMs: 60 * 60_000 }
-    : { limit: REQUESTS_PER_MINUTE[bucket as keyof typeof REQUESTS_PER_MINUTE], windowMs: 60_000 };
+  bucket in REQUESTS_PER_DAY
+    ? { limit: REQUESTS_PER_DAY[bucket as keyof typeof REQUESTS_PER_DAY], windowMs: 24 * 60 * 60_000 }
+    : bucket in REQUESTS_PER_HOUR
+      ? { limit: REQUESTS_PER_HOUR[bucket as keyof typeof REQUESTS_PER_HOUR], windowMs: 60 * 60_000 }
+      : { limit: REQUESTS_PER_MINUTE[bucket as keyof typeof REQUESTS_PER_MINUTE], windowMs: 60_000 };
 
 /**
- * Counts one request against the account's minute (or hour) for `bucket`.
- * True when it is within the bucket's limit. One row per account and bucket
+ * Counts `amount` requests (one by default) against the account's minute,
+ * hour or day for `bucket`, in one upsert. True when the count, with these,
+ * is within the bucket's limit. One row per account and bucket
  * (`cloud_request_windows`); a new window resets it.
  */
-export async function takeRequest(env: CloudDb, userId: string, bucket: CloudRequestBucket, now: number): Promise<boolean> {
+export async function takeRequest(env: CloudDb, userId: string, bucket: CloudRequestBucket, now: number, amount = 1): Promise<boolean> {
   const { limit, windowMs } = requestLimitOf(bucket);
+  const add = Math.max(1, Math.floor(amount));
   const windowStart = Math.floor(now / windowMs) * windowMs;
   const row = await env.DB.prepare(`
-    insert into cloud_request_windows (user_id, bucket, window_start, count) values (?, ?, ?, 1)
+    insert into cloud_request_windows (user_id, bucket, window_start, count) values (?, ?, ?, ?)
     on conflict (user_id, bucket) do update set
-      count = case when cloud_request_windows.window_start = excluded.window_start then cloud_request_windows.count + 1 else 1 end,
+      count = case when cloud_request_windows.window_start = excluded.window_start then cloud_request_windows.count + excluded.count else excluded.count end,
       window_start = excluded.window_start
     returning count
-  `).bind(userId, bucket, windowStart).first<{ count: number }>();
-  if ((row?.count ?? 1) <= limit) return true;
+  `).bind(userId, bucket, windowStart, add).first<{ count: number }>();
+  const count = row?.count ?? add;
+  if (count <= limit) return true;
   // Once a window per bucket, at the first refused request.
-  if (row?.count === limit + 1) logCloud("cloud.rate_limited", { bucket });
+  if (count - add < limit + 1) logCloud("cloud.rate_limited", { bucket });
   return false;
 }
 
@@ -597,9 +620,39 @@ export async function writeSetting(env: CloudEnv, key: string, value: string, no
 
 /* ---- Computers ---- */
 
+/**
+ * Puts each computer's bot link (`cloud_bot_computers`, migration 0096, `botComputers.ts`) on its row as
+ * `bot_id` / `bot_project_origin`, in one read. Never as columns of a whole-row read: `cloud_computers` is
+ * at 99 columns, and D1 refuses a result past 100 (`too many columns in result set`).
+ */
+export async function withBotLinks<T extends Pick<ComputerRow, "instance_id"> & Partial<Pick<ComputerRow, "bot_id" | "bot_project_origin">>>(
+  env: CloudDb,
+  rows: T[],
+): Promise<T[]> {
+  if (rows.length === 0) return rows;
+  const links = (await env.DB.prepare("select instance_id, bot_id, bot_project_origin from cloud_bot_computers where instance_id in (select value from json_each(?))")
+    .bind(JSON.stringify([...new Set(rows.map((row) => row.instance_id))])).all<{ instance_id: string; bot_id: string; bot_project_origin: string | null }>()).results ?? [];
+  const byId = new Map(links.map((link) => [link.instance_id, link]));
+  for (const row of rows) {
+    const link = byId.get(row.instance_id);
+    row.bot_id = link?.bot_id ?? null;
+    row.bot_project_origin = link?.bot_project_origin ?? null;
+  }
+  return rows;
+}
+
+/** `withBotLinks` for one row, or none. */
+export async function withBotLink<T extends Pick<ComputerRow, "instance_id"> & Partial<Pick<ComputerRow, "bot_id" | "bot_project_origin">>>(
+  env: CloudDb,
+  row: T | null,
+): Promise<T | null> {
+  if (row) await withBotLinks(env, [row]);
+  return row;
+}
+
 export async function ownedComputer(env: CloudEnv, userId: string, instanceId: string): Promise<ComputerRow | null> {
-  return env.DB.prepare("select * from cloud_computers where instance_id = ? and user_id = ? and deleted_at is null")
-    .bind(instanceId, userId).first<ComputerRow>();
+  return await withBotLink(env, await env.DB.prepare("select * from cloud_computers where instance_id = ? and user_id = ? and deleted_at is null")
+    .bind(instanceId, userId).first<ComputerRow>());
 }
 
 /**
@@ -706,7 +759,7 @@ export function handOverQueuedMessagesStatements(
 export async function listComputers(env: CloudDb, userId: string): Promise<ComputerRow[]> {
   const rows = await env.DB.prepare("select * from cloud_computers where user_id = ? and deleted_at is null")
     .bind(userId).all<ComputerRow>();
-  return rows.results ?? [];
+  return await withBotLinks(env, rows.results ?? []);
 }
 
 /**
@@ -1005,7 +1058,7 @@ export function markDeletedStatements(env: CloudDb, computer: ComputerRow, now: 
   computer.free_wake_started_at = null;
   computer.free_wake_until = null;
   computer.deleted_at = now;
-  // The disk breakdown, the lane's work (branch names, pull request state), the lane's facts, the
+  // The disk breakdown, the lane's work (branch names, pull request state), the lane's facts, a bot's project note, the
   // ignored file names and the backup report (lane names) go with the computer.
   statements.push(env.DB.prepare(`
     update cloud_computers set deleted_at = coalesce(deleted_at, ?), awake_since = null, free_wake_started_at = null, free_wake_until = null, status = 'deleted', status_changed_at = ?, disk_usage_json = null, lane_work_json = null,
@@ -1014,6 +1067,7 @@ export function markDeletedStatements(env: CloudDb, computer: ComputerRow, now: 
       backup_report_id = null, backup_report_state = null, backup_report_at = null, backup_problems_json = null, backup_rest_at = null
     where instance_id = ?
   `).bind(now, now, computer.instance_id));
+  statements.push(env.DB.prepare("update cloud_bot_computers set bot_project_origin = null where instance_id = ?").bind(computer.instance_id));
   // Its unfinished launch ends too, or the web and phone list it as running for good.
   // Not a Retry in flight ('retrying'): that launch is getting a new computer.
   statements.push(env.DB.prepare(`
@@ -1214,6 +1268,13 @@ export function adoptionStatements(
       lane.laneId, lane.laneName, lane.projectOrigin, lane.branch,
       pendingId, instance.id,
     ),
+    // Its bot link follows it, only when the update above moved the row (the reservation's id is gone, the real one is there).
+    env.DB.prepare(`
+      update cloud_bot_computers set instance_id = ?
+      where instance_id = ? and exists (select 1 from cloud_computers where instance_id = ?)
+        and not exists (select 1 from cloud_computers where instance_id = ?)
+        and not exists (select 1 from cloud_bot_computers where instance_id = ?)
+    `).bind(instance.id, pendingId, instance.id, pendingId, instance.id),
     // An adoption that learns the machine key after the account's machine
     // row exists names that row here (the registration names a row made
     // later, and the tick only names on a key it hasn't seen).

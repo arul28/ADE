@@ -134,6 +134,18 @@ export type ChatMacDesktopPanelProps = {
    * the host cannot be reached, so a Linux host never reads "Mac Desktop".
    */
   hostPlatform?: NodeJS.Platform | null;
+  /**
+   * Who owns the screen, for the pane's words and its Start. Default `lane`:
+   * the person's Start makes the lane's screen. `bot` is a scout's own screen
+   * (`laneId` is its id): only the scout starts it, from its chat, so the off
+   * screen offers no Start and the words say scout.
+   */
+  owner?: "lane" | "bot";
+  /**
+   * Called when the display comes or goes (a Stop here, or the host ending
+   * it), so a caller's own summary of the screen can read it again.
+   */
+  onDisplayChange?: (present: boolean) => void;
 };
 
 export function useMacDesktopPanelController({
@@ -143,6 +155,8 @@ export function useMacDesktopPanelController({
   runtimePin,
   desktopTool = "mac-desktop",
   hostPlatform = null,
+  owner = "lane",
+  onDisplayChange,
 }: ChatMacDesktopPanelProps) {
   /**
    * The hosted web client: the same pane, over the sync socket.
@@ -307,6 +321,17 @@ export function useMacDesktopPanelController({
   );
 
   const display: MacDesktopDisplay | null = status?.display ?? null;
+  // Only a change is reported: the first answer is what the caller already read.
+  const displayPresent = status == null ? null : display != null;
+  const lastDisplayPresent = useRef<boolean | null>(null);
+  const onDisplayChangeRef = useRef(onDisplayChange);
+  onDisplayChangeRef.current = onDisplayChange;
+  useEffect(() => {
+    if (displayPresent == null) return;
+    const before = lastDisplayPresent.current;
+    lastDisplayPresent.current = displayPresent;
+    if (before != null && before !== displayPresent) onDisplayChangeRef.current?.(displayPresent);
+  }, [displayPresent]);
   // The one seat answer: the pane's controls and the takeover gesture both
   // read it. The host's own platform, else what the Work tab knows. A Windows
   // seat is shared (Mode B) only while a display runs.
@@ -1082,6 +1107,7 @@ export function useMacDesktopPanelController({
   return {
     desktopTool,
     hostPlatform,
+    owner,
     seatKind,
     laneId, laneName, sessionId, runtimePin, machineFacts,
     status, setStatus, statusError, setStatusError, readError, unconfirmed, refreshStatus, stopDisplay, stopping,

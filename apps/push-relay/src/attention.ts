@@ -40,7 +40,7 @@ import {
   type ParsedAttentionItem,
 } from "./attentionShared";
 import { deliverAccountLiveActivity } from "./liveActivity";
-import { ACCOUNT_NOTIFY_LIMIT_PER_HOUR, checkAccountNotifyQuota } from "./spendGuards";
+import { ACCOUNT_NEEDS_YOU_NOTIFY_LIMIT_PER_HOUR, ACCOUNT_NOTIFY_LIMIT_PER_HOUR, checkAccountNotifyQuota } from "./spendGuards";
 export {
   inspectAttentionAuthConfiguration,
   type AttentionAuthConfigurationStatus,
@@ -4056,6 +4056,12 @@ type CustomNotificationRequest = {
   deepLink: string | null;
   machineKey: string | null;
   projectSettingsKey: string | null;
+  /**
+   * Optional, from a DAEX scout's home: `needs_you` is filtered by the "needs
+   * you" setting and counted in its own hourly bound; `message` by "agent
+   * message". None (every older caller): a message, as before.
+   */
+  kind: "needs_you" | "message" | null;
 };
 
 function parseCustomNotification(
@@ -4102,7 +4108,12 @@ function parseCustomNotification(
   if (payload.projectSettingsKey != null && !projectSettingsKey) {
     return { error: "invalid project settings key" };
   }
-  return { title, body, deepLink, machineKey, projectSettingsKey };
+  let kind: CustomNotificationRequest["kind"] = null;
+  if (payload.kind !== undefined && payload.kind !== null) {
+    if (payload.kind !== "needs_you" && payload.kind !== "message") return { error: "kind must be needs_you or message" };
+    kind = payload.kind;
+  }
+  return { title, body, deepLink, machineKey, projectSettingsKey, kind };
 }
 
 /**
@@ -4114,7 +4125,13 @@ function parseCustomNotification(
  * machine (when the caller names its machine), and Hide previews, which keeps
  * only the title on the lock screen. The relay adds nothing to the text. At
  * most `ACCOUNT_NOTIFY_LIMIT_PER_HOUR` are admitted per account per hour
- * window; past that it answers 429 with `retryAfterSeconds`.
+ * window; past that it answers 429 with `retryAfterSeconds`. Always the
+ * `active` interruption level, so Focus and Sleep hold it.
+ *
+ * An optional `kind` (a DAEX scout's home sends it): `needs_you` follows the
+ * "needs you" setting and has its own bound (`ACCOUNT_NEEDS_YOU_NOTIFY_LIMIT_PER_HOUR`),
+ * so other notifications never starve it; `message`, or no kind, follows
+ * "agent message" and the shared bound.
  */
 async function handleCustomNotification(
   request: Request,
@@ -4136,13 +4153,14 @@ async function handleCustomNotification(
   }
   // Counted before the fan-out, so a burst of parallel calls cannot all slip
   // under the cap while the first one is still sending.
-  const quota = await checkAccountNotifyQuota(env, userId);
+  const needsYou = parsed.kind === "needs_you";
+  const quota = await checkAccountNotifyQuota(env, userId, needsYou ? "needs_you" : "shared");
   if (!quota.allowed) {
     return json(
       {
         ok: false,
         error: "rate limited",
-        limit: ACCOUNT_NOTIFY_LIMIT_PER_HOUR,
+        limit: needsYou ? ACCOUNT_NEEDS_YOU_NOTIFY_LIMIT_PER_HOUR : ACCOUNT_NOTIFY_LIMIT_PER_HOUR,
         retryAfterSeconds: quota.retryAfterSeconds,
       },
       { status: 429, headers: { "retry-after": String(quota.retryAfterSeconds) } },
@@ -4186,7 +4204,7 @@ async function handleCustomNotification(
       !notificationsEnabled
       || override.quietHoursWindows.some((window) => quietWindowActive(window, nowMs))
       || effectiveEventPolicy(
-        "agent_message",
+        needsYou ? "agent_needs_you" : "agent_message",
         isRecord(override.eventPolicies) ? override.eventPolicies : {},
         override,
       ) !== "notify"

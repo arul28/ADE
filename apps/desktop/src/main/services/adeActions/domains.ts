@@ -27,6 +27,7 @@ export const ADE_ACTION_DOMAIN_NAMES = [
   "automation_planner",
   "cto_state",
   "cto_memory",
+  "bots",
   "session",
   "operation",
   "ade_project",

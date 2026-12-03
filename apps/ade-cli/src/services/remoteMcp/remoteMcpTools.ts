@@ -1011,6 +1011,46 @@ export const TYPED_TOOLS: readonly TypedTool[] = [
       return { argv: ["usage", "limits", ...(provider.value ? ["--provider", provider.value] : []), "--json"] };
     },
   },
+  // result: { scouts: [{ id, name, homeName, project, model, status, muted, chatSessionId }] }
+  {
+    name: "bots_list",
+    title: "List scouts",
+    description: "The person's scouts: permanent helpers on the account (not lanes or subagents).",
+    machineWide: true,
+    properties: {},
+    build: () => ({ argv: ["scouts", "list", "--json"] }),
+    shape: (value) => ({
+      scouts: records(value, ["scouts"]).map((scout) => pick(scout, ["id", "name", "homeName", "project", "model", "status", "muted", "chatSessionId"])),
+    }),
+    next: (result) => {
+      const count = isRecord(result) && Array.isArray(result.scouts) ? result.scouts.length : 0;
+      return count ? "Ask one with bots_ask (its id). Only the person makes or deletes scouts." : "No scouts yet; the person makes them in DAEX.";
+    },
+  },
+  // result: { botId, name, state: "answered"|"timed_out"|"refused", answer, message? }
+  {
+    name: "bots_ask",
+    title: "Ask a scout",
+    description: "Asks a scout and waits for its answer (up to 10 minutes).",
+    machineWide: true,
+    write: true,
+    properties: {
+      bot: { type: "string", description: "Its id (or unique name) from bots_list." },
+      text: { type: "string", description: "The question, complete on its own: it sees nothing else." },
+    },
+    required: ["bot", "text"],
+    build: (input) => {
+      const bot = word(input, "bot");
+      if ("error" in bot) return bot;
+      const question = text(input, "text");
+      if (!question) return { error: "Pass `text`." };
+      return { argv: ["scouts", "ask", bot.value, freeText("--text", question), "--wait", "--json"] };
+    },
+    okExitCodes: [1],
+    timeoutMs: () => 11 * 60_000,
+    shape: (value) => pick(isRecord(value) ? value : {}, ["botId", "name", "state", "answer", "message"]),
+    next: (result) => (isRecord(result) && result.state === "timed_out" ? "It is still working; its answer will be in its chat (bots_list shows its chat id)." : null),
+  },
   // result: { items: [{ sessionId, title, laneId, lane, model, kind: "question"|"approval"|"plan"|"ask",
   //           requestId: string|null, text, detail?, questions?: [{ id, question, header?, options?: [{ label,
   //           description?, recommended? }], multiSelect?, optionsOnly?, secret? }], since, link }] }

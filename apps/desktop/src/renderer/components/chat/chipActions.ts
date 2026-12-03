@@ -28,6 +28,8 @@ import type { ContextMenuEntry } from "../ui/ContextMenu";
 import type { ChatRuntimeScope } from "./ChatRuntimeScope";
 import { chatMachineId, chatSettingsMachineId, openChatDeeplinkTarget } from "./chatDeeplinks";
 import { openPrInChatToolsPane } from "./chatPrPaneRequests";
+import { canHostVisitingPr, openVisitingPr } from "./chatVisitingPrs";
+import { laneDisplayName } from "../../../shared/laneDisplayName";
 import type { ChatWorkspacePathOpener } from "./chatWorkspacePaths";
 import type { MachineFacts } from "./useMachineFacts";
 import { BRAND } from "../../../shared/brand";
@@ -77,9 +79,11 @@ function pullRequestTarget(chip: Chip, prTarget: DeeplinkPrTarget | null): PullR
 }
 
 /**
- * A PR opens where it is being worked on: the chat linked to it (this chat when
- * it sits in the PR's lane, else the lane's most recent chat) with the PR in its
- * tools pane; else ADE's PR page; else GitHub.
+ * A PR opens without taking the person out of the chat they are reading: this
+ * chat's PR in its own PR tool, and another lane's PR as a visiting tab in the
+ * same tool (`chatVisitingPrs`), with a button to that lane's chat. A chat whose
+ * PR tool is not on screen (another page, a side chat) opens the lane's most
+ * recent chat with the PR; with no chat there, DAEX's PR page; else GitHub.
  */
 async function openPullRequest(
   target: PullRequestChipTarget,
@@ -107,10 +111,23 @@ async function openPullRequest(
   const lane = context.lanes?.find((row) => row.id === pr.laneId) ?? null;
   if (lane) {
     const chats = (context.sessions ?? []).filter((row) => row.laneId === lane.id && !row.ptyId);
-    const session = scope.sessionId && scope.laneId === lane.id
-      ? { id: scope.sessionId }
-      : [...chats].sort((a, b) =>
-        Date.parse(b.lastActivityAt ?? b.startedAt) - Date.parse(a.lastActivityAt ?? a.startedAt))[0] ?? null;
+    const latestChat = [...chats].sort((a, b) =>
+      Date.parse(b.lastActivityAt ?? b.startedAt) - Date.parse(a.lastActivityAt ?? a.startedAt))[0] ?? null;
+    if (scope.sessionId && scope.laneId !== lane.id && canHostVisitingPr(scope.sessionId)) {
+      // Another lane's PR: a tab in THIS chat's PR tool, on this chat's machine.
+      openVisitingPr(scope.sessionId, {
+        prId: pr.id,
+        prNumber: pr.githubPrNumber,
+        laneId: lane.id,
+        laneName: laneDisplayName(lane),
+        ownerSessionId: latestChat?.id ?? null,
+        ownerTitle: latestChat?.title?.trim() || null,
+        pinKey: scope.binding?.key ?? null,
+      });
+      requestWorkTool("pr");
+      return;
+    }
+    const session = scope.sessionId && scope.laneId === lane.id ? { id: scope.sessionId } : latestChat;
     if (session) {
       if (session.id !== scope.sessionId) navigateToAppTarget({ kind: "chat", sessionId: session.id, laneId: lane.id });
       openPrInChatToolsPane({ laneId: lane.id, sessionId: session.id, prId: pr.id });

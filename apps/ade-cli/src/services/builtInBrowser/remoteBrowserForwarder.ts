@@ -221,6 +221,8 @@ export function createRemoteBrowserForwarder(args: {
   machineName?: (() => string | null) | null;
   /** Chat titles and lane names for the owners `ade browser status` lists. */
   describeOwners?: DescribeOwners | null;
+  /** What to do here when no desktop takes an open (the machine's own screen). */
+  noDesktopNextStep?: ((url: string) => string | null) | null;
 }): RemoteBrowserForwarder {
   const thisMachineName = (): string => stringOrNull(args.machineName?.()) ?? hostMachineName();
   const pending = new Map<string, PendingRequest>();
@@ -417,6 +419,7 @@ export function createRemoteBrowserForwarder(args: {
       ...(ack?.awaitingApproval === true ? { awaitingApproval: true } : {}),
       desktopLabel: ack?.desktopLabel ?? null,
       reason: ack?.reason ?? null,
+      ...(ack?.accepted === true ? {} : { nextStep: args.noDesktopNextStep?.(request.url) ?? null }),
     };
   }
 

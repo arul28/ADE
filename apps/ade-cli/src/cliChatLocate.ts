@@ -20,6 +20,7 @@ import {
   type SocketJsonRpcClient,
 } from "./cli";
 import { BRAND } from "../../desktop/src/shared/brand";
+import { isBotId } from "../../desktop/src/shared/types/bots";
 
 /* ──────────────────────────────────────────────────────────────────────────
    WHERE A CHAT LIVES — a chat id given without `--machine`.
@@ -54,7 +55,9 @@ const CACHE_TTL_MS = 24 * 60 * 60_000;
 
 export type ChatLocationScope =
   | { kind: "project"; projectId: string; name: string | null; rootPath: string | null }
-  | { kind: "personal" };
+  | { kind: "personal" }
+  /** A scout's chat (DAEX Scouts). `botId` is null when the brain that has it could not name the scout. */
+  | { kind: "bots"; botId: string | null };
 
 export type ChatLocation = {
   machineKey: string | null;
@@ -151,6 +154,10 @@ function readScope(value: unknown): ChatLocationScope | null {
   if (!isRecord(value) || value.found !== true || !isRecord(value.scope)) return null;
   const scope = value.scope;
   if (scope.kind === "personal") return { kind: "personal" };
+  if (scope.kind === "bots") {
+    const botId = asString(scope.botId);
+    return { kind: "bots", botId: botId && isBotId(botId) ? botId : null };
+  }
   const projectId = asString(scope.projectId);
   if (scope.kind !== "project" || !projectId) return null;
   return { kind: "project", projectId, name: asString(scope.name), rootPath: asString(scope.rootPath) };
@@ -411,8 +418,44 @@ export function routedToLocation(parsed: ParsedCli, location: ChatLocation): Par
   };
 }
 
+/**
+ * A chat command for a scout's chat, as `daex scouts chat <scout> <verb> …`:
+ * the scout's chat lives in no project, and the brain's router sends the call
+ * to the scout's home, wherever that is (`bots.route`), so the command runs
+ * on this machine with no `--machine`. The session id is dropped: the scout
+ * names its own chat.
+ */
+export function routedToScout(parsed: ParsedCli, botId: string, sessionId: string): ParsedCli {
+  const args = parsed.command.slice(1);
+  const sub = firstPositional(args) ?? "";
+  const rest: string[] = [];
+  let droppedSub = false;
+  let droppedId = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const token = args[index]!;
+    if (!droppedSub && token === sub) { droppedSub = true; continue; }
+    if (!droppedId && (token === "--session" || token === "--session-id") && args[index + 1] === sessionId) {
+      droppedId = true;
+      index += 1;
+      continue;
+    }
+    if (!droppedId && (token === sessionId || token === `--session=${sessionId}` || token === `--session-id=${sessionId}`)) {
+      droppedId = true;
+      continue;
+    }
+    rest.push(token);
+  }
+  return {
+    command: ["scouts", "chat", botId, sub, ...rest.filter((token) => token !== "--personal")],
+    options: { ...parsed.options, machine: null, machineProject: null },
+  };
+}
+
 /** The `ade chat read` that reaches the chat where it is: its machine, and its project or personal scope. */
 function readCommandFor(sessionId: string, location: ChatLocation): string {
+  if (location.scope.kind === "bots") {
+    return location.scope.botId ? `daex scouts chat ${location.scope.botId} read` : "daex scouts list";
+  }
   const words = ["ade", "chat", "read", sessionId];
   if (!location.isThisMachine) words.push("--machine", JSON.stringify(location.machineName));
   if (location.scope.kind === "personal") words.push("--personal");
@@ -431,6 +474,7 @@ export function chatLocateValue(report: ChatLocateReport): JsonObject {
     project: only?.scope.kind === "project" ? { projectId: only.scope.projectId, name: only.scope.name } : null,
     deleted: report.matches.length ? null : report.deleted,
     personal: only?.scope.kind === "personal",
+    scout: only?.scope.kind === "bots" ? { botId: only.scope.botId } : null,
     matches: report.matches.map((match) => ({
       machine: match.machineName,
       key: match.machineKey,
@@ -484,7 +528,10 @@ export function formatChatLocate(value: unknown): string {
     ["machine", "project", "next"],
     matches.map((match) => {
       const scope = isRecord(match.scope) ? match.scope : {};
-      return [match.machine, scope.kind === "personal" ? "(personal)" : scope.name ?? scope.projectId ?? "", record.read ?? ""];
+      const where = scope.kind === "personal"
+        ? "(personal)"
+        : scope.kind === "bots" ? `(${BRAND.BOT_NOUN}${scope.botId ? ` ${String(scope.botId)}` : ""})` : scope.name ?? scope.projectId ?? "";
+      return [match.machine, where, record.read ?? ""];
     }),
     `${BRAND.NAME} chat location`,
     { fullColumns: ["next"] },

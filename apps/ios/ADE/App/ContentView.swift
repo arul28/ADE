@@ -18,7 +18,8 @@ private enum RootTab: String, Hashable, CaseIterable, Identifiable {
     case .lanes: return "Lanes"
     case .prs: return "PRs"
     case .files: return "Files"
-    case .cto: return "CTO"
+    // The Scouts tab (code keeps `cto`: saved selections and deep links name it).
+    case .cto: return Brand.botsTabLabel
     }
   }
 
@@ -28,12 +29,12 @@ private enum RootTab: String, Hashable, CaseIterable, Identifiable {
     case .lanes: return "square.stack.3d.up"
     case .prs: return "arrow.triangle.pull"
     case .files: return "doc.text"
-    case .cto: return "brain"
+    case .cto: return BotsIconArt.symbolToken
     }
   }
 
-  /// The sync domain whose rows this tab lists. The CTO tab lists nothing the
-  /// machine's project services own, so it has none.
+  /// The sync domain whose rows this tab lists. The Scouts tab lists nothing
+  /// the machine's project services own, so it has none.
   var syncDomain: SyncDomain? {
     switch self {
     case .work: return .work
@@ -56,6 +57,7 @@ private enum RootTab: String, Hashable, CaseIterable, Identifiable {
 }
 
 struct ContentView: View {
+  @ObservedObject private var bots = BotsStore.shared
   /// `SyncService`, observed through the menu-safe publisher: every screen's
   /// menus sit under the root (see `SyncMenuSafePublisher`).
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
@@ -153,6 +155,9 @@ struct ContentView: View {
           selectedTab = .prs
         }
       }
+      // `daex://bot/<id>` with a project open: the Scouts tab (its list opens the scout).
+      .onChange(of: bots.openRequest?.id) { _, _ in openScoutsForLink() }
+      .onAppear { openScoutsForLink() }
       .modifier(WorkSessionNavigationModifier(syncService: syncService, selectedTab: $selectedTab))
       // The inner display's edge bar carries the tabs (Views/Duo/DuoShell.swift):
       // this keeps its items, badges and selection in step with the root.
@@ -162,6 +167,13 @@ struct ContentView: View {
         selectedTab: $selectedTab
       ))
       .duoAppNavigationRoot()
+  }
+
+  private func openScoutsForLink() {
+    guard bots.openRequest?.target == .projectTab else { return }
+    bots.openRequest = nil
+    syncService.closeProjectHub()
+    if selectedTab != .cto { selectedTab = .cto }
   }
 
   private var rootWithChrome: some View {
@@ -432,26 +444,24 @@ struct ContentView: View {
     }
   }
 
+  /// The Scouts tab: every scout, then the plain project-less chats.
   private var ctoTab: some TabContent<RootTab> {
     Tab(value: RootTab.cto) {
-      CtoRootScreen(isTabActive: selectedTab == .cto)
-        .adeRootTabBarVisibility()
+      NavigationStack {
+        PersonalChatsScreen(onClose: { syncService.showProjectHub() }, scouts: true)
+      }
+      .adeRootTabBarVisibility()
     } label: {
-      // Not an SF Symbol: `CtoMark` is the SAME drawing the desktop rail
-      // uses, bundled as a template asset. `Label(_:image:)` keeps this row's
-      // structure identical to the other four — a custom `icon:` closure with
-      // modifiers on the label drew the sidebar row inset from its neighbours.
-      Label("CTO", image: "CtoMark")
+      Label { Text(Brand.botsTabLabel) } icon: { Image(uiImage: BotsIconArt.cluster(size: 16)) }
     }
-    // A count badge, like Work's, so the sidebar draws the standard marker
-    // rather than a bare glyph. The CTO chat is excluded from every session
-    // roster, so it cannot borrow the Work badge above — a question from the
-    // CTO would otherwise surface nowhere on the phone.
-    .badge(syncService.ctoAttention.isAwaitingInput ? 1 : 0)
-    // The waiting state also has to be spoken: the row's label is "CTO", and
-    // the badge is not part of what VoiceOver reads.
+    // Scouts with "needs you" or an unread reply (mute drops only unread).
+    .badge(scoutsTabBadge(bots: bots, sync: syncService))
+    // The badge is not part of what VoiceOver reads. It counts unread
+    // replies too, so it says "need attention", not "need you".
     .accessibilityLabel(
-      syncService.ctoAttention.isAwaitingInput ? "CTO, waiting on you" : "CTO"
+      scoutsTabBadge(bots: bots, sync: syncService) > 0
+        ? "\(Brand.botsTabLabel), \(scoutsTabBadge(bots: bots, sync: syncService)) need attention"
+        : Brand.botsTabLabel
     )
   }
 }
@@ -651,7 +661,21 @@ private struct TopPromptBanner: View {
 /// windows the phone opens from its top bar. Selecting routes the way the
 /// phone's own controls do. Only the outer display shows the tab bar, so this
 /// is inert there (`DuoAppTabsToolbar` draws nothing in compact).
+/// The Scouts tab's count: scouts with "needs you" or an unread reply, and
+/// the open project's CTO while it waits on the person without a scout
+/// record that already says so.
+@MainActor
+private func scoutsTabBadge(bots: BotsStore, sync: SyncService) -> Int {
+  var count = bots.attentionCount
+  if sync.ctoAttention.isAwaitingInput {
+    let ctoNeedsYou = sync.activeProjectCtoBotId.flatMap { bots.bot($0) }?.badges.needsYou == true
+    if !ctoNeedsYou { count += 1 }
+  }
+  return count
+}
+
 private struct DuoAppNavigationSync: ViewModifier {
+  @ObservedObject private var bots = BotsStore.shared
   let syncService: SyncService
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   @ObservedObject var drawer: ActivityDrawerModel
@@ -664,8 +688,8 @@ private struct DuoAppNavigationSync: ViewModifier {
       var item = DuoAppTabItem(
         id: tab.rawValue,
         title: tab.title,
-        systemImage: tab == .cto ? nil : tab.symbol,
-        assetImage: tab == .cto ? "CtoMark" : nil,
+        systemImage: tab.symbol,
+        assetImage: nil,
         isEnabled: hasProject
       )
       switch tab {
@@ -673,8 +697,9 @@ private struct DuoAppNavigationSync: ViewModifier {
         item.badge = syncService.awaitingInputSessionsCount
         item.badgeNoun = "need you"
       case .cto:
-        item.badge = syncService.ctoAttention.isAwaitingInput ? 1 : 0
-        item.badgeNoun = "waiting"
+        item.badge = scoutsTabBadge(bots: bots, sync: syncService)
+        // It counts unread replies too, so not "need you".
+        item.badgeNoun = "need attention"
       default:
         break
       }

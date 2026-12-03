@@ -364,7 +364,7 @@ export type ServerGitCheck = { ok: true } | { ok: false; code: "git_credential_m
  * no repository to ask about). `unknown`: the App was asked and didn't answer
  * clearly. Never throws.
  */
-async function githubAppRepoAccess(env: GithubAppEnv, userId: string, origin: string): Promise<"ok" | "not_installed" | "not_connected" | "unknown" | "off"> {
+export async function githubAppRepoAccess(env: GithubAppEnv, userId: string, origin: string): Promise<"ok" | "not_installed" | "not_connected" | "unknown" | "off"> {
   const [, owner, repo] = origin.split("/");
   if (!owner || !repo) return "off";
   try {

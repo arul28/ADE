@@ -19,6 +19,7 @@ import {
   accountRefusalResult,
   accountWriteResults,
   buildAccountPageQuery,
+  changesOf,
   countAndGuard,
   decodePathSegment,
   isRecord,
@@ -53,6 +54,81 @@ const MAX_SETTINGS_PER_WRITE = 200;
 export const MAX_SETTINGS_PER_READ = 1_000;
 
 const MAX_SETTING_KEY_LENGTH = 200;
+
+/**
+ * DAEX Scouts (`bot` in code): the most live scouts one account may have
+ * (`BOTS_MAX_PER_ACCOUNT`, `apps/desktop/src/shared/types/bots.ts`; keep the
+ * two the same). The registry is account settings rows in scope `all`
+ * (`shared/botRegistry.ts`): a scout is `bots.bot.<id>`, and it is deleted
+ * when its record carries `deletedAt` or a `bots.deleted.<id>` row exists.
+ * Clients check the cap first for a quick sentence; this is the bound two
+ * clients creating at once cannot both pass (`liveScoutGuardSql`).
+ */
+export const MAX_LIVE_SCOUTS_PER_ACCOUNT = 50;
+const SCOUT_SCOPE = "all";
+const SCOUT_RECORD_PREFIX = "bots.bot.";
+const SCOUT_DELETED_PREFIX = "bots.deleted.";
+/** The refusal a write that would add a scout past the cap gets, as an item reason and as the batch's error. */
+export const SCOUTS_LIMIT_SENTENCE = `Your account has ${MAX_LIVE_SCOUTS_PER_ACCOUNT} scouts, the most it can have. Delete one to make another.`;
+export const SCOUTS_LIMIT_CODE = "scouts_limit";
+
+/**
+ * A scout record deleted by its own `deletedAt`. Clients read any string with
+ * a non-space character as deleted (`botRegistry.ts`); this reads one with a
+ * letter or digit (a timestamp has them), never more than clients do, so a
+ * record the server counts as gone is gone for every client too. Anything
+ * else (a number, `true`, spaces) is a live scout.
+ */
+const SCOUT_DELETED_AT_MARK = /[0-9A-Za-z]/;
+const scoutRecordDeletedSql = (alias: string): string =>
+  // `coalesce`: with no `deletedAt` both sides are null, and `not null` would leave a live record out.
+  `coalesce(json_type(${alias}.value_json, '$.deletedAt') = 'text' and json_extract(${alias}.value_json, '$.deletedAt') glob '*[0-9A-Za-z]*', 0)`;
+
+/** A write of a live scout record: the only kind that can add a scout. */
+function isLiveScoutWrite(write: ParsedWrite): boolean {
+  if (write.scope !== SCOUT_SCOPE || !write.key.startsWith(SCOUT_RECORD_PREFIX)) return false;
+  let value: unknown;
+  try {
+    value = JSON.parse(write.valueJson);
+  } catch {
+    return false;
+  }
+  const deletedAt = isRecord(value) ? value.deletedAt : undefined;
+  return !(typeof deletedAt === "string" && SCOUT_DELETED_AT_MARK.test(deletedAt));
+}
+
+/** The binds of `LIVE_SCOUT_GUARD_SQL` for one write. */
+const liveScoutGuardBinds = (userId: string, write: ParsedWrite): unknown[] => [
+  userId, write.scope, write.key,
+  userId, write.scope, `${SCOUT_DELETED_PREFIX}${write.key.slice(SCOUT_RECORD_PREFIX.length)}`,
+  userId, write.scope, MAX_LIVE_SCOUTS_PER_ACCOUNT,
+];
+
+/**
+ * The `where` of a live scout record's insert, in the same statement: the key
+ * is a live scout already (an edit, never a new scout), the scout has a
+ * `bots.deleted.<id>` row (gone for good, whatever its record says), or the
+ * account's live scouts are under the cap. A deleted record written live
+ * again counts as a new scout. Binds: `liveScoutGuardBinds`. The range on
+ * `setting_key` is the primary key's (`bots.bot/` follows every `bots.bot.` key).
+ */
+const LIVE_SCOUT_GUARD_SQL = `
+  exists (
+    select 1 from account_settings e
+    where e.user_id = ? and e.scope_key = ? and e.setting_key = ? and e.deleted = 0 and not ${scoutRecordDeletedSql("e")}
+  )
+  or exists (select 1 from account_settings t where t.user_id = ? and t.scope_key = ? and t.setting_key = ? and t.deleted = 0)
+  or (
+    select count(*) from account_settings b
+    where b.user_id = ? and b.scope_key = ? and b.deleted = 0
+      and b.setting_key >= '${SCOUT_RECORD_PREFIX}' and b.setting_key < 'bots.bot/'
+      and not ${scoutRecordDeletedSql("b")}
+      and not exists (
+        select 1 from account_settings d
+        where d.user_id = b.user_id and d.scope_key = b.scope_key and d.deleted = 0
+          and d.setting_key = '${SCOUT_DELETED_PREFIX}' || substr(b.setting_key, ${SCOUT_RECORD_PREFIX.length + 1})
+      )
+  ) < ?`;
 
 /** The tiebreak columns after `updated_at`: the rest of the primary key. */
 const SETTING_KEY_COLUMNS = ["scope_key", "setting_key"];
@@ -275,12 +351,18 @@ async function handleWrite(
   // corrected by the request's own `sentAt`), refused per item, unless this
   // same device wrote the stored row: its own earlier write may still have
   // been in flight. (No `deviceId`: `= null` is never true, so the full check holds.)
+  //
+  // A live scout record that would add a scout past the cap writes nothing:
+  // its count is in the insert's own `where` (one statement), so two clients
+  // creating at once can't both pass it (`LIVE_SCOUT_GUARD_SQL`).
   const updatedAt = new Date(clock.nowMs).toISOString();
-  const outcomes = await env.DB.batch(parsed.map((write) => env.DB.prepare(`
+  const scoutGuarded = parsed.map(isLiveScoutWrite);
+  const outcomes = await env.DB.batch(parsed.map((write, index) => env.DB.prepare(`
     insert into account_settings(
       user_id, scope_key, setting_key, value_json, updated_at, changed_at, writer_device_id, deleted
     )
-    values (?, ?, ?, ?, ?, ?, ?, 0)
+    select ?, ?, ?, ?, ?, ?, ?, 0
+    where ${scoutGuarded[index] ? LIVE_SCOUT_GUARD_SQL : "1"}
     on conflict(user_id, scope_key, setting_key) do update set
       value_json = excluded.value_json,
       updated_at = excluded.updated_at,
@@ -296,17 +378,46 @@ async function handleWrite(
     updatedAt,
     write.changedAt,
     writerDeviceId,
+    ...(scoutGuarded[index] ? liveScoutGuardBinds(userId, write) : []),
     staleWriteThreshold(clock, itemResults ? write.writtenAt : null),
     writerDeviceId,
   )));
 
-  if (!itemResults) return json({ ok: true, written: parsed.length, updatedAt });
+  // A guarded write that changed nothing was the cap's when no row is behind
+  // it, or when the guard still fails (a stale edit of a live scout passes it).
+  const overCap = new Set<number>();
+  for (const [index, write] of parsed.entries()) {
+    if (!scoutGuarded[index] || changesOf(outcomes[index]) > 0) continue;
+    const stored = await readSettingRow(env, userId, write.scope, write.key);
+    const guardHolds = stored
+      ? await env.DB.prepare(`select (${LIVE_SCOUT_GUARD_SQL}) as ok`).bind(...liveScoutGuardBinds(userId, write)).first<{ ok: number }>()
+      : null;
+    if (!guardHolds?.ok) overCap.add(index);
+  }
+
+  if (!itemResults) {
+    if (overCap.size) {
+      return json(
+        { ok: false, error: SCOUTS_LIMIT_SENTENCE, code: SCOUTS_LIMIT_CODE, index: [...overCap][0] },
+        { status: 409 },
+      );
+    }
+    return json({ ok: true, written: parsed.length, updatedAt });
+  }
 
   const { results, written } = await accountWriteResults(verdicts, outcomes, async (write): Promise<AccountSettingRow | null> => {
     const row = await readSettingRow(env, userId, write.scope, write.key);
     return row ? rowToSetting(row) : null;
   });
-  return json({ ok: true, written, updatedAt: written > 0 ? updatedAt : null, results });
+  // The cap's refusal is the item's own, never a stale row to adopt.
+  let parsedIndex = 0;
+  const answered = verdicts.map((verdict, index) => {
+    if (!verdict.ok) return results[index]!;
+    const capped = overCap.has(parsedIndex);
+    parsedIndex += 1;
+    return capped ? { status: "rejected" as const, reason: SCOUTS_LIMIT_CODE } : results[index]!;
+  });
+  return json({ ok: true, written, updatedAt: written > 0 ? updatedAt : null, results: answered });
 }
 
 /**
@@ -328,6 +439,11 @@ async function handleDelete(
   const key = parseSettingKey(keyRaw);
   if (!scope || !key) {
     return json({ ok: false, error: "invalid setting" }, { status: 400 });
+  }
+  // A scout's `bots.deleted.<id>` row is its delete for good: removing it would
+  // bring back a record the scouts cap no longer counts.
+  if (scope === SCOUT_SCOPE && key.startsWith(SCOUT_DELETED_PREFIX)) {
+    return json({ ok: false, error: "A deleted scout stays deleted.", code: "scout_deleted" }, { status: 409 });
   }
   const clock = writeClock(url.searchParams.get("sentAt"));
   const threshold = staleWriteThreshold(clock, url.searchParams.get("writtenAt"));

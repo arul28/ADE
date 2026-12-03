@@ -8,6 +8,7 @@ import {
   Robot,
   Terminal,
 } from "@phosphor-icons/react";
+import { BRAND } from "../../../../shared/brand";
 import type { KeybindingsSnapshot } from "../../../../shared/types";
 import { getEffectiveBinding } from "../../../lib/keybindings";
 import { isMac } from "../../../lib/platform";
@@ -38,6 +39,8 @@ export const PROJECT_SIDEBAR_TABS: ProjectSidebarTab[] = [
 export const PROJECT_SIDEBAR_FOOTER_TABS: ProjectSidebarTab[] = [
   { to: "/cto", label: "CTO", icon: Robot },
   { to: "/history", label: "History", icon: HourglassSimple },
+  // DAEX Scouts: drawn as the person's own scouts (`BotsCluster`), not this icon.
+  { to: "/bots", label: BRAND.BOTS_TAB_LABEL, icon: Robot },
 ];
 
 export const PROJECT_SIDEBAR_TOGGLE_KEYBINDING = { id: "shell.sidebar.toggle", fallback: "Mod+B" };

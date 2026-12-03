@@ -65,6 +65,7 @@ import {
   isCloudPhoneDevice,
   isCloudPhoneProvider,
   type CloudAccountPhone,
+  type CloudPhoneAbility,
   type CloudPhoneAccess,
   type CloudPhoneChatUse,
   type CloudPhoneDevice,
@@ -85,7 +86,7 @@ import { forgetNomacLabel, nomacSignatureValid, phoneLabelFor, sessionOf, userId
 import { LIVE_STATES, isoMs, sentryCode, type PhoneRead, type PhoneSession, type PhoneWhere } from "./phoneProvider";
 import { forgetRevylAccount } from "./phoneRevyl";
 import { isRevylBuildAction, routeRevylBuild, type RevylBuildEnd } from "./phoneRevylBuild";
-import { PHONE_PROVIDERS, abilityWords, buildGaps, clientDrives, heldToUnsureStart, nextAbilities, pickedProviderOf, recordBuildGap, revylLimitEndsAt, revylLimitMicros, revylMinutesLeft, revylSpentMicros, routeForBuilds, routeOf, startOnRoute, type PhoneRoute } from "./phoneRoute";
+import { PHONE_PROVIDERS, abilitiesByRequest, abilityWords, buildGaps, clientDrives, heldToUnsureStart, nextAbilities, pickedProviderOf, recordBuildGap, revylLimitEndsAt, revylLimitMicros, revylMinutesLeft, revylSpentMicros, routeForBuilds, routeForNeeds, routeOf, startOnRoute, type PhoneRoute } from "./phoneRoute";
 import { phoneViewerPage } from "./phoneViewerPage";
 import { CLOUD_PHONE_MAX_MINUTES } from "../../../desktop/src/shared/cloudPhone";
 import { warnHours } from "./hoursWarnings";
@@ -729,6 +730,7 @@ export async function routePhone(request: Request, path: string, env: CloudEnv, 
       phone: context.live ? summaryOfSession(context.live.session, context.live.stopNotice) : null,
       recent: recentPhonesOf(context.rows, now, choice !== null),
       abilities: context.live ? [...CLOUD_PHONE_PROVIDER_ABILITIES[context.live.where.provider]] : nextAbilities(env, picked),
+      ...(context.live ? {} : abilitiesByRequest(env, picked, accountRules(context.account) === "free")),
       toolchains: await toolchainsOf(env, context, picked, now),
       ...(chat && CLOUD_PHONE_CHAT_ID_PATTERN.test(chat) ? { chatUse: await chatUseOf(env, userId, chat, context.rows, now) } : {}),
     } satisfies CloudPhoneState);
@@ -799,6 +801,7 @@ const refusalCode = async (answer: Response): Promise<string> =>
 async function routeOfStart(
   env: CloudEnv, userId: string, context: PhoneContext, plan: ReturnType<typeof planIdOf>, picked: CloudPhoneProvider | null, free: boolean,
   drives: (provider: CloudPhoneProvider) => boolean, now: number,
+  wanted: { needs: readonly CloudPhoneAbility[]; device?: CloudPhoneDevice } = { needs: [] },
 ): Promise<{ route: PhoneRoute; revylLeft: number | null } | Response> {
   const revylLeft = free || picked ? null : revylMinutesLeft(
     revylLimitMicros(CLOUD_PLANS[plan].priceUsd),
@@ -806,7 +809,10 @@ async function routeOfStart(
   );
   if (revylLeft === 0) logCloud("cloud.phone_revyl_limit", { userId, plan });
   const route = routeOf(env, { picked, free, revylOpen: revylLeft !== 0 }, drives);
-  return route instanceof Response ? route : { route, revylLeft };
+  if (route instanceof Response) return route;
+  // What the start needs picks among the providers that can do it (`routeForNeeds`).
+  const needed = routeForNeeds(env, route, { ...wanted, free, revylOpen: revylLeft !== 0, drives });
+  return needed instanceof Response ? needed : { route: needed, revylLeft };
 }
 
 /**
@@ -868,10 +874,13 @@ async function startPhone(request: Request, env: CloudEnv, userId: string, now: 
   // A running phone keeps its provider: one that can't do what this start needs is never swapped quietly.
   const lacked = session && body.attach !== true ? cloudPhoneLacks(provider, needs) : [];
   if (lacked.length) {
-    return fail("phone_lacks", `Your running DAEX Cloud iPhone can't ${abilityWords(lacked)}. Stop it first, then start a new one.`, 409);
+    // Whether a new phone could: Free's paid-only need says so now, not after a stop.
+    const next = await routeOfStart(env, userId, context, plan, picked, free, drives, now, { needs });
+    if (next instanceof Response) return next;
+    return fail("phone_lacks", `Your running DAEX Cloud iPhone can't ${abilityWords(lacked)}. Stop it (daex apple stop), then run the command again: a new one that can starts.`, 409);
   }
   if (session && device && session.device && session.device !== device) {
-    return fail("phone_running", `Your DAEX Cloud iPhone is already running as ${session.device}. Stop it first to start a ${device}.`, 409);
+    return fail("phone_running", `Your DAEX Cloud iPhone is already running as ${session.device}. Stop it first (daex apple stop) to start an ${device}.`, 409);
   }
   // The live phone's provider can't build what this start needs (a tester's pick stays theirs): swapped for one that
   // can, but only once a start may go there; a refusal leaves the live phone as it is.
@@ -913,8 +922,13 @@ async function startPhone(request: Request, env: CloudEnv, userId: string, now: 
       return fail("phone_unavailable", "Your DAEX Cloud iPhone isn't answering right now. Try again in a moment, or stop it first.", 503);
     }
     const minutes = Math.min(CLOUD_PHONE_MAX_MINUTES, allowedMinutes(context.usage));
-    const planned = await routeOfStart(env, userId, context, plan, picked, free, drives, now);
-    if (planned instanceof Response) return planned;
+    const planned = await routeOfStart(env, userId, context, plan, picked, free, drives, now, { needs, ...(device ? { device } : {}) });
+    if (planned instanceof Response) {
+      const code = await refusalCode(planned);
+      logCloud("cloud.phone_start_refused", { userId, code, ...(needs.length ? { needs } : {}), ...(device ? { device } : {}) });
+      captureCloudPhone(env, waitUntil, userId, { step: "refused", plan, reason: code }, code, now);
+      return planned;
+    }
     const { revylLeft } = planned;
     // A project's build tool one provider lacks: the route goes where it builds, or the person is told why not.
     const routed = routeForBuilds(env, planned.route, { builds, gapped, needs, free, drives });
@@ -940,14 +954,13 @@ async function startPhone(request: Request, env: CloudEnv, userId: string, now: 
         logCloud("cloud.phone_start_refused", { userId, code: "phone_start_unsure", provider: held?.phone_start_unsure ?? null });
         return route;
       }
-      // Needs never pick the provider: the route's first must do them all, and a fallback that can't is
-      // left out, so no billed phone starts that can't do what was asked.
-      const lacking = cloudPhoneLacks(route.order[0], needs);
-      if (lacking.length) {
-        logCloud("cloud.phone_start_refused", { userId, code: "phone_lacks", needs: lacking, provider: route.order[0] });
-        return fail("phone_lacks", `The DAEX Cloud iPhone can't ${abilityWords(lacking)}.`, 409);
-      }
+      // The route holds only providers that do all the needs (`routeForNeeds`); a held route (a lost start's
+      // provider) may not: no billed phone starts that can't do what was asked.
       route.order = route.order.filter((provider) => cloudPhoneLacks(provider, needs).length === 0);
+      if (!route.order.length) {
+        logCloud("cloud.phone_start_refused", { userId, code: "phone_start_unsure", needs });
+        return fail("phone_unavailable", "Your last DAEX Cloud iPhone start didn't finish answering, and that phone may still be coming up. Try again in a few minutes.", 503);
+      }
       // A start that finished between this request's read and its claim: its phone is the answer next time.
       const another = await env.DB.prepare("select 1 from cloud_phones where user_id = ? and state = 'live' limit 1").bind(userId).first();
       if (another) return startingElsewhere();

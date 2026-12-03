@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { CheckCircle, Circle, CircleNotch, Cloud, Desktop, HardDrives, Info, XCircle } from "@phosphor-icons/react";
-import type { CtoAvatarLook } from "../../../shared/types";
+import type { CtoDrawnLook } from "./ctoLook";
 import type { CtoCloudHomeSnapshot } from "../../../shared/ctoCloudHome";
 import { useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
 import type { ProjectMachine } from "../../state/projectMachines";
@@ -87,7 +87,7 @@ export function CtoHomeChooser({
   onChoose,
   onCancel,
 }: {
-  look: CtoAvatarLook;
+  look: CtoDrawnLook;
   name: string;
   machines: readonly ProjectMachine[];
   /** The present home, when changing it. Null on first run. */

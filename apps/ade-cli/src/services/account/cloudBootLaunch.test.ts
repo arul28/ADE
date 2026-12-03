@@ -83,6 +83,7 @@ describe("runCloudBootLaunch: a machine launch", () => {
   let reportFails: number;
   let launchState: string;
   let setUps: number;
+  let launchKind: string;
 
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-boot-launch-"));
@@ -91,11 +92,12 @@ describe("runCloudBootLaunch: a machine launch", () => {
     reportFails = 0;
     launchState = "joined";
     setUps = 0;
+    launchKind = "machine";
   });
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
   const api = {
-    launchStatus: async () => ({ launchId: LAUNCH, kind: "machine", state: launchState, request: null, stages: [] }),
+    launchStatus: async () => ({ launchId: LAUNCH, kind: launchKind, state: launchState, request: null, stages: [] }),
     reportLaunchStages: async (_launchId: string, update: CloudLaunchStagesUpdate) => {
       if (reportFails > 0) {
         reportFails -= 1;
@@ -129,7 +131,9 @@ describe("runCloudBootLaunch: a machine launch", () => {
 
   const doneReport = { state: "done", stages: [expect.objectContaining({ id: "computer", status: "done" }), expect.objectContaining({ id: "join", status: "done" })] };
 
-  it("signed in, it reports the launch done with nothing set up, and a restart sends nothing again", async () => {
+  // A scout's own computer has no lane either: left joining, the minute cron would fail the launch and delete it.
+  it.each(["machine", "bot"])("signed in, a %s launch reports done with nothing set up, and a restart sends nothing again", async (kind) => {
+    launchKind = kind;
     await boot();
     expect(reports).toEqual([doneReport]);
     expect(setUps).toBe(0);

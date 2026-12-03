@@ -15,6 +15,7 @@ import type { AccountSettingRow } from "../../../shared/types/accountSettings";
 import { relayBaseUrl } from "./attention";
 import { forwardSignalToSentry } from "../../../shared/sentry/logBridge";
 import { BRAND } from "../../../shared/brand";
+import { BOTS_LIMIT_CODE, BOTS_LIMIT_SENTENCE } from "../../../main/services/bots/botRegistryWrites";
 
 function loginStatus(state: BrowserAccountState): "pending" | "signed_in" | "expired" {
   if (browserAccountIsSignedIn(state)) return "signed_in";
@@ -168,8 +169,13 @@ export function createAccountSettingsNamespace(
   const brainServesSeen = () => Boolean(infra?.commands.hasAction("announcements.getSeen"));
   const changed = new Set<() => void>();
 
-  /** One relay call with the account token; null when signed out or it failed. */
-  const relay = async (method: "GET" | "PUT" | "DELETE", path: string, body?: unknown): Promise<Record<string, unknown> | null> => {
+  /** One relay call with the account token; null when signed out or it failed. `onRefused` hears a 409's `code`. */
+  const relay = async (
+    method: "GET" | "PUT" | "DELETE",
+    path: string,
+    body?: unknown,
+    onRefused?: (code: string) => void,
+  ): Promise<Record<string, unknown> | null> => {
     if (!accountClient) return null;
     const lease = accountClient.captureSessionLease();
     if (!lease) return null;
@@ -195,6 +201,10 @@ export function createAccountSettingsNamespace(
       // No response: the session changed during the call, which is not a failure.
       if (!response) return null;
       if (!response.ok) {
+        if (response.status === 409 && onRefused) {
+          const refusal = await response.json().catch(() => null) as Record<string, unknown> | null;
+          if (typeof refusal?.code === "string") onRefused(refusal.code);
+        }
         reportRelayFailure(method, response.status);
         return null;
       }
@@ -275,11 +285,16 @@ export function createAccountSettingsNamespace(
           return unavailable;
         }
       }
+      const refusal: { code: string | null } = { code: null };
       const answer = await relay("PUT", "/attention/account/settings", {
         deviceId: WEB_SETTINGS_DEVICE_ID,
         sentAt: new Date().toISOString(),
         settings: [{ scope: args.scope, key: args.key, value: args.value, changedAt: new Date().toISOString() }],
+      }, (code) => {
+        refusal.code = code;
       });
+      // A new scout past the account's cap: the desktop's own sentence, never "didn't load".
+      if (!answer && refusal.code === BOTS_LIMIT_CODE) return { ok: false as const, rejected: true as const, message: BOTS_LIMIT_SENTENCE };
       if (!answer) return unavailable;
       notify();
       return { ok: true as const, value: null };

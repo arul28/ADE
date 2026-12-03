@@ -1,6 +1,7 @@
 import { useEffect, useReducer } from "react";
 import type { AgentChatEventEnvelope, OpenProjectBinding } from "../../../shared/types";
 import { ctoStepWords } from "../chat/cto/ctoToolWords";
+import { useCtoHomeBridge, type CtoHomeBridge } from "./ctoHomeBridge";
 
 export type CtoLiveState = {
   turnActive: boolean;
@@ -91,15 +92,24 @@ const LIVE_EVENT_TYPES: ReadonlySet<string> = new Set([
  * `pin` (the CTO's home), and the effect is keyed on `pin.key`, so a rebuilt
  * pin for the same machine does not resubscribe.
  */
-export function useCtoLiveState(sessionId: string | null, pin: OpenProjectBinding | null, active: boolean): CtoLiveState {
+export function useCtoLiveState(
+  sessionId: string | null,
+  pin: OpenProjectBinding | null,
+  active: boolean,
+  /** A scout page's bridge, for the page itself (its provider sits below it). */
+  bridgeOverride?: CtoHomeBridge | null,
+): CtoLiveState {
   const [state, dispatch] = useReducer(reduce, IDLE);
-  const pinKey = pin?.key ?? null;
+  // The home's bridge: the project CTO's pin, or a scout's home under a scout page.
+  const contextHome = useCtoHomeBridge(pin);
+  const home = bridgeOverride !== undefined ? bridgeOverride : contextHome;
+  const homeKey = home?.key ?? null;
 
   useEffect(() => {
     dispatch({ type: "reset" });
-    if (!active || !sessionId || !pin) return;
+    if (!active || !sessionId || !home) return;
     let cancelled = false;
-    void window.ade?.agentChat?.getSummary?.({ sessionId }, pin)
+    void home.getSummary({ sessionId })
       .then((summary) => {
         if (cancelled || !summary) return;
         dispatch({
@@ -109,17 +119,17 @@ export function useCtoLiveState(sessionId: string | null, pin: OpenProjectBindin
         });
       })
       .catch(() => {});
-    const unsubscribe = window.ade?.agentChat?.onEvent?.((envelope) => {
+    const unsubscribe = home.onEvent((envelope) => {
       if (envelope.sessionId !== sessionId || !LIVE_EVENT_TYPES.has(envelope.event.type)) return;
       dispatch({ type: "event", envelope });
-    }, pin);
+    });
     return () => {
       cancelled = true;
       unsubscribe?.();
     };
     // Keyed on the pin's key, not the object (a rebuilt pin restarts nothing).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, pinKey, sessionId]);
+  }, [active, homeKey, sessionId]);
 
   return state;
 }

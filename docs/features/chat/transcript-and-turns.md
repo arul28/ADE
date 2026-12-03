@@ -58,6 +58,31 @@ so chats survive restarts.
 - **`tailStartOffset > 0` does not mean older history.** Gate on
   `hasOlderHistory`.
 
+## Completion chime (desktop)
+
+With a sound picked in Settings (`agentTurnCompletionSound`), a live `done`
+chimes when it completed or failed (Activity alerts on a failure), never when
+it was interrupted, `quiet` or a `subagent`'s (unless that chat is open in a
+pane). Rules in `renderer/lib/turnChime.ts`.
+
+- **Who hears it.** The chat pane, for the chat it shows (any machine, by its
+  pin); and the app-wide listeners already running in every window: the tab
+  copy's chats (`useAppWideSessionAttention`) and the CTO's home machine
+  (`useCtoAttention`). No new subscription, timer or poll. A chat on a machine
+  no window is bound to chimes only while a pane shows it.
+- **One sound.** Every caller asks desktop main (`app.claimTurnChime`,
+  `main/services/attention/turnChimeArbiter.ts`) with `sessionId:turnId`. The
+  first ask decides; turns ending within 1.5 s of a played chime stay silent,
+  across windows. "Only in the background" refuses while any window is
+  focused.
+- **Not Activity's signal.** Activity's "Agent finishes" (`agent_completed`)
+  leaves out the CTO (the push publisher drops identity chats), reaches a
+  window only through the 15 s account snapshot, which a hidden window stops
+  and a signed-out one never gets, and is ambient by default.
+- **Web client and iPhone.** The web client keeps the pane-only chime
+  (completed turns, the tab's own focus). iPhone has no completion chime; its
+  sounds are push notification sounds, set by Activity sounds.
+
 ## Event envelope
 
 `AgentChatEventEnvelope` = `{ sessionId, timestamp, event, sequence?,
@@ -106,7 +131,7 @@ Read `AgentChatEvent` in `shared/types/chat.ts` for fields. Notes per type:
 | `file_change`, `command` | File writes; shell commands with output, exit code, duration. |
 | `plan` | Steps write the chat's task list; a Codex plan-mode proposal (no steps, `streamingText`) keeps its own card; no steps and no text clears the list. |
 | `approval_request`, `structured_question`, `pending_input_resolved` | Pending input; the last is hidden and clears UI state. |
-| `status`, `done` | Turn lifecycle; `done` has model, usage, cost, `terminalReason`, Claude provenance. A non-completed `done` clears non-question pending inputs. |
+| `status`, `done` | Turn lifecycle; `done` has model, usage, cost, `terminalReason`, Claude provenance. A non-completed `done` clears non-question pending inputs. The brain stamps `quiet` (a CTO turn ended with `noReply`, a reaction only, or the hidden review) and `subagent` (the chat's `spawnKind` is `subagent`) at commit, for the completion chime below. |
 | `error` | `errorInfo.presentation` (`{ title, body, nextAction?, technicalDetail? }` from `chatErrorPresentation.ts`) is the card copy on every surface; raw provider text goes in `technicalDetail`. Codex duplicate terminal errors collapse to one row. |
 | `activity` | Ephemeral, hidden. Provider retry/reconnect progress is live-only `activity` and leaves no row when it succeeds. |
 | `todo_update` | Whole task-list snapshot. |

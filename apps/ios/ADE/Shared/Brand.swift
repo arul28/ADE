@@ -29,6 +29,16 @@ public enum Brand {
     public static let legacyDomain = "ade-app.dev"
     public static let cloudName = "\(name) Cloud"
     public static let betaName = "\(name) Beta"
+    /// The bots feature (code says `bot`; copy says scout). Views read these
+    /// and never write the word themselves. A project's automatic one is still
+    /// named "<Project> CTO". Mirrors `BRAND.BOTS_NAME`, `BOTS_TAB_LABEL`,
+    /// `BOT_NOUN` and `BOTS_NOUN`.
+    public static let botsName = "\(name) Scouts"
+    /// The tab label.
+    public static let botsTabLabel = "Scouts"
+    /// One of them, in running text: "a scout". Capitalise at a sentence start.
+    public static let botNoun = "scout"
+    public static let botsNoun = "scouts"
 
     /// Every deep link scheme the app registers (`CFBundleURLSchemes`) and its
     /// parsers accept: `ade`, `daex`, and the Beta app's `ade-beta` and

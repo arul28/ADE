@@ -1140,6 +1140,12 @@ export function createForeignChatTranscriptResolver(args: {
   projectRegistry: ForeignChatProjectRegistry;
   /** A project refused as too slow to open: its transcripts are not stat'd here. */
   isOpenBlocked?: (projectId: string) => boolean;
+  /**
+   * The DAEX Scouts scope (its runtime's own project id and state folder):
+   * its scouts' chats are served like a registered project's. Null until the
+   * scouts host is built, or with no scouts host.
+   */
+  botsScope?: () => { projectId: string; rootPath: string } | null;
 }): SyncForeignChatTranscriptResolver {
   return {
     resolveTranscriptPath: ({ projectId, projectRootPath, sessionId }) => {
@@ -1148,23 +1154,31 @@ export function createForeignChatTranscriptResolver(args: {
 
       const requestedProjectId = typeof projectId === "string" ? projectId.trim() : "";
       const requestedRootPath = normalizePath(projectRootPath);
-      const records = args.projectRegistry.list();
-      const byId = requestedProjectId
-        ? records.find((entry) => entry.projectId === requestedProjectId)
-        : undefined;
-      // Platform path identity: case-folded on Windows and macOS, so a root
-      // spelled with different casing still names the registered project.
-      const byRoot = requestedRootPath
-        ? records.find((entry) => pathsEqual(entry.rootPath, requestedRootPath))
-        : undefined;
-      // Both selectors given: the project the id names must live at that
-      // root, or a request for one project could be answered from another's
-      // transcripts.
-      if (byId && requestedRootPath && !pathsEqual(byId.rootPath, requestedRootPath)) return null;
-      const record = byId ?? byRoot;
-      if (!record || args.isOpenBlocked?.(record.projectId)) return null;
+      const bots = requestedProjectId ? args.botsScope?.() ?? null : null;
+      let rootPath: string;
+      if (bots && requestedProjectId === bots.projectId) {
+        if (requestedRootPath && !pathsEqual(bots.rootPath, requestedRootPath)) return null;
+        rootPath = bots.rootPath;
+      } else {
+        const records = args.projectRegistry.list();
+        const byId = requestedProjectId
+          ? records.find((entry) => entry.projectId === requestedProjectId)
+          : undefined;
+        // Platform path identity: case-folded on Windows and macOS, so a root
+        // spelled with different casing still names the registered project.
+        const byRoot = requestedRootPath
+          ? records.find((entry) => pathsEqual(entry.rootPath, requestedRootPath))
+          : undefined;
+        // Both selectors given: the project the id names must live at that
+        // root, or a request for one project could be answered from another's
+        // transcripts.
+        if (byId && requestedRootPath && !pathsEqual(byId.rootPath, requestedRootPath)) return null;
+        const record = byId ?? byRoot;
+        if (!record || args.isOpenBlocked?.(record.projectId)) return null;
+        rootPath = record.rootPath;
+      }
 
-      const layout = resolveAdeLayout(record.rootPath);
+      const layout = resolveAdeLayout(rootPath);
       const chatTranscriptsDir = path.resolve(layout.chatTranscriptsDir);
       const legacyTranscriptsDir = path.resolve(layout.transcriptsDir);
       // Mirror the chat service's candidate order: the dedicated chat dir

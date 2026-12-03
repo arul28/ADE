@@ -10,6 +10,7 @@ import type {
 import { formatDate, ipcErrorMessage } from "../../lib/format";
 import { cn } from "../ui/cn";
 import { CtoEmptyLine } from "./ctoSettingsUi";
+import { useCtoHomeBridge } from "./ctoHomeBridge";
 
 type Filter = "all" | "note" | "fact" | "discovery" | "story";
 
@@ -81,8 +82,9 @@ export function CtoArchiveList({
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<Record<number, string>>({});
-  const pinRef = useRef(pin);
-  pinRef.current = pin;
+  const bridge = useCtoHomeBridge(pin);
+  const bridgeRef = useRef(bridge);
+  bridgeRef.current = bridge;
   /** Drops an answer to an older query, filter or machine. */
   const generationRef = useRef(0);
 
@@ -91,17 +93,16 @@ export function CtoArchiveList({
   const requestKey = `${query.trim()}|${kindsKey}`;
 
   const load = useCallback(async (before?: number) => {
-    const target = pinRef.current;
-    const bridge = window.ade?.cto;
-    if (!target || !bridge?.searchMemoryArchive) return;
+    const home = bridgeRef.current;
+    if (!home) return;
     const generation = before ? generationRef.current : ++generationRef.current;
     try {
-      const next = await bridge.searchMemoryArchive({
+      const next = await home.searchMemoryArchive({
         ...(query.trim() ? { query: query.trim() } : {}),
         ...(kindsKey ? { kinds: kindsKey.split(",") as CtoArchiveKind[] } : {}),
         limit: PAGE_SIZE,
         ...(before ? { before } : {}),
-      }, target);
+      });
       if (generation !== generationRef.current) return;
       setPage((current) => (before && current ? { ...next, entries: [...current.entries, ...next.entries] } : next));
       if (!before) setPageKey(requestKey);
@@ -117,7 +118,7 @@ export function CtoArchiveList({
     return () => window.clearTimeout(timer);
     // Keyed on the pin's key: a rebuilt pin for the same machine reloads nothing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [load, pin?.key, refreshKey]);
+  }, [load, bridge?.key, refreshKey]);
 
   const recall = async (entry: CtoArchiveEntry) => {
     setBusyId(entry.id);
@@ -138,14 +139,13 @@ export function CtoArchiveList({
       setExpanded(({ [entry.id]: _closed, ...rest }) => rest);
       return;
     }
-    const target = pinRef.current;
-    const bridge = window.ade?.cto;
-    if (!target || !entry.truncated || !bridge?.searchMemoryArchive) {
+    const home = bridgeRef.current;
+    if (!home || !entry.truncated) {
       setExpanded((current) => ({ ...current, [entry.id]: entry.text }));
       return;
     }
     try {
-      const full = await bridge.searchMemoryArchive({ id: entry.id }, target);
+      const full = await home.searchMemoryArchive({ id: entry.id });
       setExpanded((current) => ({ ...current, [entry.id]: full.entries[0]?.text ?? entry.text }));
     } catch (err) {
       setError(ipcErrorMessage(err) || "Couldn't open that version.");

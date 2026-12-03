@@ -1,5 +1,8 @@
 import { BRAND } from "../../../desktop/src/shared/brand";
 import { PRODUCT_NAME_PATTERN } from "../../../desktop/src/shared/brandNames";
+import type { RoutineEventFacts, RoutineEventFilter } from "../../../desktop/src/shared/routineEventFilter";
+import type { SessionToolUse } from "../../../desktop/src/shared/sessionToolUse";
+import type { BotCopyModels } from "../../../desktop/src/shared/botRestingCopy";
 
 /**
  * The ADE Cloud routes this Worker serves. Paths and response shapes only:
@@ -546,6 +549,12 @@ export type CloudInstance = {
    * client hides those controls instead of deciding itself. Absent: nothing.
    */
   unsupported?: CloudComputerAction[];
+  /**
+   * The bot this computer is home to (`CloudBotLaunchRequest`); null for any
+   * other computer. Lists show it under the bot, never as a lane computer,
+   * and never as asleep. Absent from an older server: null.
+   */
+  botId?: string | null;
 };
 
 /* ---- The DAEX Cloud Mac ---- */
@@ -2163,6 +2172,8 @@ export const CLOUD_BLOCKED_READ_ROUTES = [
   "/cloud/projects/overview",
   "/cloud/cto",
   "/cloud/backups",
+  /** A bot's memory copy and the shared shelf (reads only). */
+  "/cloud/bots",
 ] as const;
 
 /* ---- Wakes ---- */
@@ -2389,9 +2400,32 @@ export type CloudChatMessageRequest = {
    * Ignored when the chat's computer still exists.
    */
   sizeId?: CloudTierId | null;
-  /** `mcp`: an outside agent (ADE MCP) sent it, refused on the free plan (`outside_agent_free_plan`). Left out: a person. */
-  origin?: "person" | "agent" | "automation" | "mcp";
+  /**
+   * `mcp`: an outside agent (ADE MCP) sent it, refused on the free plan (`outside_agent_free_plan`). Left out: a person.
+   * `bot`: a chat or another bot asked a cloud bot (`botAsk` says who). Never a
+   * person's act: it backs no proof and starts no Free Models meter over (Ads
+   * invariants); its wake is checked with no message named.
+   */
+  origin?: "person" | "agent" | "automation" | "mcp" | "bot";
+  /** With `origin: "bot"`: the ask. Kept sealed with the text; given back only to the chat's computer. */
+  botAsk?: CloudBotAskEnvelope | null;
 };
+
+/**
+ * One ask of a cloud bot through the account's queue (`BotAskArgs` without
+ * the text, which is the message's). The server checks `hops` against
+ * `BOT_ASK_MAX_HOPS` and counts asks per account per day
+ * (`CLOUD_BOT_QUEUE_ASKS_PER_ACCOUNT_DAY`); the rest is the app's word.
+ */
+export type CloudBotAskEnvelope = {
+  botId: string;
+  requestId: string;
+  hops: number;
+  from: { kind: "chat" | "bot" | "cli"; sessionId: string | null; machineKey: string; botId?: string; title?: string };
+  replyTo: { machineKey: string; sessionId: string; wakeToken: string } | null;
+};
+/** Bot asks one account may queue in a day, every bot together. */
+export const CLOUD_BOT_QUEUE_ASKS_PER_ACCOUNT_DAY = 2_000;
 
 export type CloudChatQueuedMessage = {
   messageId: string;
@@ -2435,6 +2469,9 @@ export type CloudComputerQueuedMessage = CloudChatQueuedMessage & {
   targetKind?: "chat" | "cli";
   /** The chat settings picked with the message, applied before it is sent. Older servers leave it out. */
   settings?: CloudChatMessageSettings | null;
+  /** `bot`: a bot ask (`botAsk` names who asked and where the answer goes). Left out: a person's message, or an older server. */
+  origin?: "bot";
+  botAsk?: CloudBotAskEnvelope | null;
 };
 
 /** `PUT /cloud/instances/:id/messages/:msg`, from the computer that claimed it. */
@@ -3026,7 +3063,7 @@ export const CLOUD_LAUNCH_MAX_PROMPT_CHARS = 100_000;
  * `launch.kind`: a server or computer that predates it runs the lane alone
  * instead of refusing the launch.
  */
-export type CloudLaunchKind = "chat" | "lane" | "machine";
+export type CloudLaunchKind = "chat" | "lane" | "machine" | "bot";
 /**
  * The most an ADE app's full launch args (`CloudServerLaunchRequest.launch`)
  * may weigh, as JSON. The whole start is one request body of at most 256 KB,
@@ -3104,8 +3141,8 @@ export function cloudAutoSizeRefusalSentence(reason: CloudAutoSizeRefusal): stri
 
 export type CloudServerLaunchRequest = {
   launchId: string;
-  /** A computer with nothing on it is its own request (`CloudMachineLaunchRequest`). */
-  kind: Exclude<CloudLaunchKind, "machine">;
+  /** A computer with nothing on it is its own request (`CloudMachineLaunchRequest`), and so is a bot's (`CloudBotLaunchRequest`). */
+  kind: Exclude<CloudLaunchKind, "machine" | "bot">;
   /**
    * Linux (left out) or a DAEX Cloud Mac. Send `mac` only when the catalog
    * has `mac`. A Mac has one size: `sizeId` is still sent (any tier) and
@@ -3296,6 +3333,8 @@ export type CloudLaunchRecord = {
   endNote?: string | null;
   /** A `machine` launch's computer; null for any other kind. Absent from an older server. */
   machine?: CloudMachineLaunchFacts | null;
+  /** A `bot` launch's bot; null for any other kind. Absent from an older server. */
+  bot?: CloudBotLaunchFacts | null;
   /**
    * Someone used this launch's computer before its chat started (a terminal,
    * another chat, an outside agent's turn). The server never deletes it for
@@ -3353,6 +3392,70 @@ export type CloudMachineLaunchFacts = {
   /** The computer a move made this one for (`CloudMoveRecord`); null for a new computer. */
   movedFrom: string | null;
 };
+
+/**
+ * `POST /cloud/launches` with `kind: "bot"`: a bot's own Small computer (DAEX
+ * Scouts; `bot` in code). No repository, no lane, no chat: the computer
+ * joins, its brain's bots scope restores the bot from its account copy and
+ * writes `bots.home.<botId>`. Every plan may launch one, Free too; a bot
+ * computer counts toward the plan's `computerLimit` like any other
+ * computer (owner, 2026-12-03). One live computer per bot: a second
+ * start for a bot that has one answers that computer's launch. Unattended
+ * time is billed by the usual price rules; nothing here is a person's act.
+ * The computer carries `CLOUD_BOT_METADATA.botId` and `CLOUD_BOT_HOME_ENV`.
+ */
+export type CloudBotLaunchRequest = {
+  launchId: string;
+  kind: "bot";
+  bot: {
+    /** `BotId` (`shared/types/bots.ts`): `cto_…` or `bot_…`. */
+    botId: string;
+    /** The bot's name, for the computer's name ("<name> · DAEX Scouts" on screens). */
+    name?: string | null;
+    /** The bot's project note, when it has one: the default repository for its lanes. Nothing is cloned. */
+    projectOrigin?: string | null;
+  };
+  /** Left out: Small. */
+  sizeId?: CloudTierId;
+  channel?: CloudUpdateChannel;
+  /** Who asked: the person (default), or a bot making a bot (`BOTS_MADE_BY_BOTS_PER_DAY`). */
+  madeBy?: { kind: "person" } | { kind: "bot"; botId: string };
+};
+
+/** What a `bot` launch made. */
+export type CloudBotLaunchFacts = { botId: string; projectOrigin: string | null };
+
+/**
+ * The bot a computer is home to: its metadata keys (the server's alone,
+ * written for a `bot` launch; a client's are dropped), and the env its brain
+ * reads at boot. A CTO home computer made before bots (metadata
+ * `ade_cto_home` and `CLOUD_LANE_METADATA.projectOrigin`) is the bot
+ * `ctoBotIdFor(ctoBotScopeFor({ origin }))`: the server records that id on
+ * the computer the first time it reads the metadata.
+ */
+export const CLOUD_BOT_METADATA = { botId: "ade_bot_id", projectOrigin: "ade_bot_project_origin" } as const;
+/** A CTO home computer's metadata flag (`ctoCloudHomeService.ts`), from before bots. */
+export const CLOUD_CTO_HOME_METADATA = "ade_cto_home";
+/**
+ * 409: no bot computer yet: `CLOUD_BOT_LAUNCH_MIN_VERSION_SETTING` is unset
+ * (ADE Cloud's image predates bots). Nothing was made.
+ */
+export const CLOUD_BOT_LAUNCH_UNAVAILABLE_CODE = "bot_launch_unavailable";
+/** The server setting that opens bot launches: the oldest DAEX a bot computer may run. */
+export const CLOUD_BOT_LAUNCH_MIN_VERSION_SETTING = "bot_launch_min_version";
+/**
+ * 409 on a `bot` ask (`origin: "bot"`) to a chat whose computer is gone or is
+ * not that bot's: nothing was stored. Start the bot's computer
+ * (`kind: "bot"`), then ask again.
+ */
+export const CLOUD_BOT_COMPUTER_GONE_CODE = "bot_computer_gone";
+/**
+ * 409 on a create that would give a bot a second live computer: one computer
+ * per bot. Only a `bot` launch names a bot (a client's `CLOUD_BOT_METADATA`
+ * is dropped), and it never answers this: it answers the bot's live launch.
+ */
+export const CLOUD_BOT_HAS_COMPUTER_CODE = "bot_has_computer";
+export const CLOUD_BOT_HOME_ENV = "ADE_BOT_HOME_ID";
 
 /* ---- A computer moved to the other kind, run by the server ---- */
 
@@ -4137,6 +4240,8 @@ export type CloudAutomationSummary = {
  *   PUT    /cloud/limits                         CloudAgentLimitsState   (CloudAgentLimitsUpdate; 409 `limits_changed`)
  *   GET    /cloud/account-secrets?kind=&origin=  CloudAccountSecrets   (keys only)
  *   GET    /cloud/cto?origin=                    CloudCtoCopySummary
+ *   GET    /cloud/bots/:botId/copy[?origin=]     CloudBotCopySummary   (`origin` for a `cto_` bot: its legacy copy)
+ *   GET    /cloud/bots/shelf[?origin=]           CloudBotShelf
  *   POST   /cloud/integrations/linear/query      CloudLinearQueryResult   (CloudLinearQueryRequest)
  *   POST   /cloud/integrations/jira/search       CloudJiraSearchResult   (CloudJiraSearchRequest)
  *   POST   /cloud/integrations/jira/issue        CloudJiraIssueResult   (CloudJiraIssueRequest)
@@ -4148,6 +4253,8 @@ export const CLOUD_EDGE_PATHS = {
   limits: "/cloud/limits",
   accountSecrets: "/cloud/account-secrets",
   cto: "/cloud/cto",
+  /** `GET`: the skills every bot shares and the "about you" notes (`CloudBotShelf`). */
+  botsShelf: "/cloud/bots/shelf",
   linearQuery: "/cloud/integrations/linear/query",
   jiraSearch: "/cloud/integrations/jira/search",
   jiraIssue: "/cloud/integrations/jira/issue",
@@ -4155,6 +4262,8 @@ export const CLOUD_EDGE_PATHS = {
   /** The webhook relay's read of the accounts deleted in the last day (`accountErasure.ts`). */
   internalDeletedAccounts: "/cloud/internal/deleted-accounts",
 } as const;
+/** `/cloud/bots/:botId/copy`: one bot's memory copy with no computer awake (`CloudBotCopySummary`). */
+export const cloudBotCopyPath = (botId: string): string => `/cloud/bots/${encodeURIComponent(botId)}/copy`;
 /** `/cloud/instances/:id/event-wakes`: the topics that wake this computer at rest. */
 export const cloudInstanceEventWakesPath = (instanceId: string): string =>
   `${CLOUD_PATHS.instances}/${encodeURIComponent(instanceId)}/event-wakes`;
@@ -4200,9 +4309,55 @@ export type CloudCtoCopy = {
   tail: string;
   tailTruncated: boolean;
   story: { summary: string; coveredThrough: string | null } | null;
+  /**
+   * DAEX Scouts on DAEX Cloud (`shared/botRestingCopy.ts`): the tools the
+   * scout had open at this save, and its home's model list for the Brain
+   * picker, so screens show both while the computer rests. A record of the
+   * last save, never live. Absent from older copies and servers.
+   */
+  toolUse?: SessionToolUse[];
+  models?: BotCopyModels | null;
 };
 /** `available: false`: no copy for this repository yet (its CTO home hasn't run a turn), or one this ADE can't read. */
 export type CloudCtoCopySummary = { available: boolean; copy: CloudCtoCopy | null };
+
+/**
+ * `GET /cloud/bots/:botId/copy`. A `bot_` bot's copy is the vault item
+ * `all` / `cto_copy` / `bot.<botId>`. A `cto_` bot's is its project's legacy
+ * item (`repo:<origin>` / `cto`): the caller names `origin`, and the server
+ * answers only when `ctoBotIdFor(ctoBotScopeFor({ origin }))` is `botId`
+ * (`shared/botRegistry.ts`, Worker-safe), else 400. `available: false` as for
+ * the CTO copy.
+ */
+export type CloudBotCopySummary = { botId: string; available: boolean; copy: CloudCtoCopy | null };
+
+/**
+ * `GET /cloud/bots/shelf[?origin=]`: what all of the person's bots share.
+ * `skills`: with `origin`, the untagged skills and those tagged for that
+ * repository (what a bot of that project sees); without, every skill with
+ * its tag. The how-tos stay in the vault (`skill.<name>`). `aboutYou`: the
+ * notes about the person every bot reads (`about-you`), null when none;
+ * `revision` is what a write names as its expected revision.
+ */
+export type CloudBotShelf = {
+  skills: Array<{ name: string; description: string; projectOrigin: string | null; updatedAt: string }>;
+  aboutYou: { text: string; revision: string | null; updatedAt: string } | null;
+};
+/**
+ * Where the shelf lives in the account vault (scope `all`, kind `cto_copy`):
+ * `about-you` holds `{ text }` (or the plain text); `skill.<name>` holds
+ * `{ text, description?, projectOrigin? }`. Either may be `gz1:`-packed as the
+ * CTO copy is. A skill name is `CLOUD_BOT_SKILL_NAME_PATTERN`.
+ */
+export const CLOUD_BOT_SHELF_VAULT = {
+  scope: "all",
+  kind: "cto_copy",
+  aboutYouKey: "about-you",
+  skillKeyPrefix: "skill.",
+} as const;
+export const CLOUD_BOT_SKILL_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+/** Skills the shelf read opens at most (each is one vault read). */
+export const CLOUD_BOT_SHELF_MAX_SKILLS = 50;
 
 /**
  * Provider sign-ins carried to ADE Cloud, from the vault's `provider_login`
@@ -4258,6 +4413,21 @@ export const CLOUD_LINEAR_RENEWING_MESSAGE = "Linear is renewing its sign-in. Tr
 
 /** Topics one computer may listen to. */
 export const CLOUD_EVENT_WAKE_MAX_TOPICS = 20;
+/**
+ * Topic kinds: `linear-org:<organization id>`, `linear-account:<own user
+ * id>`, `hooks-account:<own user id>`, and `github-repo:<owner>/<name>` (a
+ * repository the account's GitHub App grants reach; for a bot computer, its
+ * project note's repository).
+ */
+export const CLOUD_EVENT_WAKE_TOPIC_KINDS = ["linear-org", "linear-account", "hooks-account", "github-repo"] as const;
+export type CloudEventWakeTopicKind = (typeof CLOUD_EVENT_WAKE_TOPIC_KINDS)[number];
+/**
+ * Event filter checks the server runs for one account in a day
+ * (`routineEventFiltersMatch` per listening computer per delivery). Past it,
+ * that account's listeners wake on every event of their topics, as with no
+ * filter: the bound caps the server's work, never a routine.
+ */
+export const CLOUD_EVENT_WAKE_FILTER_CHECKS_PER_ACCOUNT_DAY = 20_000;
 /** One event wake per computer in this long, however many deliveries arrive. */
 export const CLOUD_EVENT_WAKE_COOLDOWN_MS = 5 * 60_000;
 /** The header the webhook relay proves itself with (secret `CLOUD_EVENT_WAKE_SECRET` on both Workers). */
@@ -4267,9 +4437,24 @@ export const CLOUD_EVENT_WAKE_HEADER = "x-ade-event-wake-secret";
  * `hooks-account:<own user id>` (the webhook relay's topic names). The whole
  * list replaces the computer's; `[]` removes it.
  */
-export type CloudEventWakesRequest = { topics: string[] };
+/**
+ * `filters`: per topic, the routines' event filters
+ * (`shared/routineEventFilter.ts`, at most `ROUTINE_EVENT_FILTERS_PER_TOPIC`).
+ * The server wakes the computer for a delivery only when one of them matches
+ * its facts. A topic with no entry (or a server that predates filters) wakes
+ * on every event, as before; an entry the server cannot read counts as none.
+ */
+export type CloudEventWakesRequest = { topics: string[]; filters?: Record<string, RoutineEventFilter[]> };
 export type CloudEventWakesResult = { topics: string[] };
-export type CloudEventWakeInternalRequest = { topic: string };
+/**
+ * `facts`: the delivery's normalized facts (`clipRoutineEventFacts`, at most
+ * `ROUTINE_EVENT_FACTS_MAX_CHARS` as JSON each). A list when one delivery is
+ * several events (a Linear issue created with labels): a listener wakes when
+ * any of them matches. At most `CLOUD_EVENT_WAKE_MAX_FACTS`. Left out (an
+ * older relay): every listener wakes, filter or not.
+ */
+export const CLOUD_EVENT_WAKE_MAX_FACTS = 4;
+export type CloudEventWakeInternalRequest = { topic: string; facts?: RoutineEventFacts | RoutineEventFacts[] };
 /** `subscribed: false`: no computer listens; the relay may skip this topic for a while. */
 export type CloudEventWakeInternalResult = { subscribed: boolean; woken: number };
 
@@ -4318,7 +4503,8 @@ export type CloudPrWakesResult = { watches: number; serverWatched: boolean };
 /**
  * Who runs the phones: NoMac or Revyl. Every ADE surface drives either the
  * same way; the server picks for each start (NoMac first, Revyl second and
- * only on a paid plan, or a tester's own pick) and every phone keeps its own.
+ * only on a paid plan, Revyl first for a paid start that needs what only it
+ * does, or a tester's own pick) and every phone keeps its own.
  */
 export const CLOUD_PHONE_PROVIDERS = ["nomac", "revyl"] as const;
 export type CloudPhoneProvider = (typeof CLOUD_PHONE_PROVIDERS)[number];
@@ -4337,19 +4523,43 @@ export type CloudPhoneProviderChoiceAnswer = { ok: true; provider: CloudPhonePro
 
 /**
  * What a cloud iPhone can do beyond what every one does (its screen as text,
- * steps, screenshots, builds, installs, controls, logs, recordings). Each
- * provider has some of these; people and agents see only these names and
- * never the provider's. A start never picks its provider by them (NoMac
- * first, then Revyl), and the brain refuses one the live phone lacks.
+ * steps, screenshots, builds, installs, controls, logs, recordings, and a
+ * Duo's fold closed or open). Each provider has some of these; people and
+ * agents see only these names and never the provider's. A start that needs
+ * one goes to a provider that has it (`routeForNeeds`): NoMac first when it
+ * can, Revyl when only it can, which a paid plan may use and Free may not;
+ * the brain refuses a command the live phone can't do.
  */
-export const CLOUD_PHONE_ABILITIES = ["tests", "perf", "uninstall", "storekit", "locale", "timezone", "statusBar", "launchEnv", "shake", "orientation"] as const;
+export const CLOUD_PHONE_ABILITIES = ["tests", "perf", "uninstall", "storekit", "locale", "timezone", "statusBar", "launchEnv", "shake", "orientation", "pinch", "foldBook"] as const;
 export type CloudPhoneAbility = (typeof CLOUD_PHONE_ABILITIES)[number];
 export const isCloudPhoneAbility = (value: unknown): value is CloudPhoneAbility => (CLOUD_PHONE_ABILITIES as readonly unknown[]).includes(value);
 
 /** Each provider's abilities. The one place that says what runs where. */
 export const CLOUD_PHONE_PROVIDER_ABILITIES: Readonly<Record<CloudPhoneProvider, readonly CloudPhoneAbility[]>> = {
-  nomac: ["tests", "uninstall", "storekit", "locale", "timezone", "statusBar", "launchEnv"],
-  revyl: ["perf", "shake", "orientation", "launchEnv"],
+  nomac: ["tests", "uninstall", "storekit", "locale", "timezone", "statusBar", "launchEnv", "foldBook"],
+  revyl: ["perf", "shake", "orientation", "launchEnv", "uninstall", "pinch"],
+};
+
+/**
+ * The models each provider runs (`CLOUD_PHONE_DEVICES`). A start for a model
+ * only one provider runs goes there, as a need does. Both run all of them
+ * today (the Duo: NoMac's `iphone-duo`, Revyl's "iPhone Duo" on iOS 27.1).
+ */
+export const CLOUD_PHONE_PROVIDER_DEVICES: Readonly<Record<CloudPhoneProvider, readonly CloudPhoneDevice[]>> = {
+  nomac: ["iphone", "iphone-pro-max", "iphone-duo", "ipad"],
+  revyl: ["iphone", "iphone-pro-max", "iphone-duo", "ipad"],
+};
+
+/**
+ * A Duo's postures each provider folds it to: `closed` (the outer screen),
+ * `book` (half open, the inner screen) and `open` (flat, the inner screen).
+ * Revyl folds only folded or unfolded.
+ */
+export const CLOUD_PHONE_FOLDS = ["closed", "book", "open"] as const;
+export type CloudPhoneFold = (typeof CLOUD_PHONE_FOLDS)[number];
+export const CLOUD_PHONE_PROVIDER_FOLDS: Readonly<Record<CloudPhoneProvider, readonly CloudPhoneFold[]>> = {
+  nomac: ["closed", "book", "open"],
+  revyl: ["closed", "open"],
 };
 
 /** What of `needs` the provider's phone can't do. */
@@ -4368,6 +4578,8 @@ export const CLOUD_PHONE_ABILITY_WORDS: Readonly<Record<CloudPhoneAbility, strin
   launchEnv: "pass launch arguments and env values to an app it launches",
   shake: "shake",
   orientation: "rotate",
+  pinch: "pinch to zoom",
+  foldBook: "fold an iPhone Duo half open (book)",
 };
 
 /**
@@ -4411,7 +4623,7 @@ export const CLOUD_PHONE_BUILD_NEED_WORDS: Readonly<Record<CloudPhoneBuildNeed, 
 export const CLOUD_PHONE_BUILD_GAP_MS = 24 * 60 * 60_000;
 
 /** The phone models a cloud iPhone can be (ADE's names; each provider maps them to its own). */
-export const CLOUD_PHONE_DEVICES = ["iphone", "iphone-pro-max", "ipad"] as const;
+export const CLOUD_PHONE_DEVICES = ["iphone", "iphone-pro-max", "iphone-duo", "ipad"] as const;
 export type CloudPhoneDevice = (typeof CLOUD_PHONE_DEVICES)[number];
 export const isCloudPhoneDevice = (value: unknown): value is CloudPhoneDevice => (CLOUD_PHONE_DEVICES as readonly unknown[]).includes(value);
 
@@ -4476,6 +4688,15 @@ export type CloudPhoneState = {
    * the next start's first provider can do. Absent from an older server.
    */
   abilities?: CloudPhoneAbility[];
+  /**
+   * With no phone running: what else a new phone can do on this plan when a
+   * start (or the command that starts it) needs it, beyond `abilities`
+   * (`routeForNeeds` sends it to a phone that can). Absent from an older
+   * server, and for a tester's pick (which never moves).
+   */
+  onRequest?: CloudPhoneAbility[];
+  /** With no phone running: what only a paid plan's phone can do (Free's start that needs one is refused). Absent as `onRequest`. */
+  paidOnly?: CloudPhoneAbility[];
   /**
    * What builds use: the live phone's, or each stop of the route a new phone
    * would take, first one first (a project with Metal shaders moves past one

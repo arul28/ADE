@@ -237,6 +237,7 @@ function buildCommandFamilyVerbs(): ReadonlyMap<string, ReadonlySet<string>> {
   add(["chat scheduled-work"], SCHEDULED_WORK_OPERATIONS);
   add(["chat deleted"], words("list ls reopen restore undo remove rm delete"));
   add(["drafts"], words("list create schedule update delete rm now show"));
+  add(["scouts", "scout", "bots", "bot"], words("list ls show create new rename look project brain model home move mute unmute delete rm ask send status"));
   // Every verb `buildLinearPlan` dispatches on.
   add(["linear"], [...words(`
     attach attach-issue attach-linear-issue detach detach-issue detach-linear-issue issues attached my-issues

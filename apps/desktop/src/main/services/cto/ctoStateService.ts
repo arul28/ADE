@@ -40,9 +40,11 @@ import { isProviderInstanceProvider } from "../../../shared/types/providerInstan
 import type { AdeDb } from "../state/kvDb";
 import { nowIso, parseIsoToEpoch, safeJsonParse, uniqueStrings, writeTextAtomic } from "../shared/utils";
 import { buildCtoCapabilityManifest } from "./ctoPromptContent";
+import { BRAND } from "../../../shared/brand";
 import { isKnownTimeZone } from "../../../shared/timeZones";
 import { normalizeCopilotAutoTier } from "../../../shared/copilotAutoTier";
-import type { CtoMemoryService } from "./ctoMemoryService";
+import type { CtoMemoryService, CtoMemorySectionId } from "./ctoMemoryService";
+import { CTO_UNDONE_SECTION_TITLE } from "./ctoLearningService";
 import type { CtoOperatorToolDeps } from "../ai/tools/ctoOperatorTools";
 import type { CtoRemoteMachineWork } from "../ai/tools/ctoCrossMachine";
 import { collectLivePullRequests, type CtoLivePullRequest } from "./ctoLivePullRequests";
@@ -50,7 +52,7 @@ import { collectLivePullRequests, type CtoLivePullRequest } from "./ctoLivePullR
 export type { CtoLivePullRequest } from "./ctoLivePullRequests";
 
 /**
- * Live project state sources for the per-turn block.
+ * Project status sources for `getProjectStatus`.
  *
  * A `Pick` of the operator tools' own dependency surface rather than a second
  * declaration of the same services: the block the CTO reads and the tools it
@@ -68,6 +70,16 @@ export type CtoLiveStateSources = Pick<
   crossMachine?: Pick<NonNullable<CtoOperatorToolDeps["crossMachine"]>, "peekRoster" | "peekRemoteWork"> | null;
 };
 
+export type CtoMemoryContextSectionId = "identity" | CtoMemorySectionId;
+
+/** One part of the CTO's memory with its content key (`buildMemoryContextSections`). */
+export type CtoMemoryContextSection = {
+  id: CtoMemoryContextSectionId;
+  text: string;
+  /** Changes exactly when `text` does. */
+  key: string;
+};
+
 type CtoStateServiceArgs = {
   db: AdeDb;
   /** After the identity (name, look, models) changes, e.g. so the account copy is saved again. */
@@ -77,19 +89,51 @@ type CtoStateServiceArgs = {
   /**
    * Notes and open work. Optional so ctoStateService can be constructed
    * standalone (e.g. capability-manifest preview), but wired in production so
-   * the memory is injected into every turn.
+   * the memory reaches every provider thread.
    */
   ctoMemoryService?: (Pick<CtoMemoryService, "buildMemoryContextSections">
     & Partial<Pick<CtoMemoryService, "reconcileLinkedWork">>) | null;
   /**
-   * Live project state, resolved lazily on every refresh. A thunk because this
+   * Project status sources, resolved lazily on every read. A thunk because this
    * service is constructed long before the chat, PR, and automation services
    * exist — holding the values directly would pin whatever was null at boot.
    */
   getLiveStateSources?: (() => CtoLiveStateSources | null) | null;
   /** Reported on the snapshot so a renderer can tell what this runtime's CTO can do. */
   capabilities?: CtoRuntimeCapabilities | null;
+  /**
+   * DAEX Scouts: set for a scout that is NOT a project's CTO. Read on every
+   * identity read, so a rename in the account's registry reaches the identity
+   * and the next turn's prompt without a restart. Its name always wins; its
+   * persona stands in for a persona nobody edited; the doctrine opens as a
+   * scout's, not a project CTO's. Left out: a project's CTO, unchanged.
+   */
+  scoutIdentity?: (() => CtoScoutIdentity) | null;
 };
+
+/** Who a scout is, from its registry record (`bots.bot.<id>` and its project note). */
+export type CtoScoutIdentity = { name: string; projectName: string | null };
+
+const CTO_DEFAULT_PERSONA = "Persistent project CTO for this DAEX workspace.";
+
+/** A scout's persona until the person writes one: what it is, and its project or none. */
+export function scoutPersona(scout: CtoScoutIdentity): string {
+  return scout.projectName
+    ? `One of the person's ${BRAND.NAME} ${BRAND.BOTS_NOUN}, for the ${scout.projectName} project.`
+    : `One of the person's ${BRAND.NAME} ${BRAND.BOTS_NOUN}, with no project of its own.`;
+}
+
+/** The doctrine's opening (up to its first blank line) for a scout, in place of the project CTO's. */
+function scoutDoctrineOpening(scout: CtoScoutIdentity): string[] {
+  return [
+    `You are ${scout.name}, one of the person's ${BRAND.BOTS_NOUN} inside ${BRAND.NAME}: a long-lived agent with its own memory, one never-ending chat, and the ${BRAND.NAME} tools below. You are not a project's CTO.`,
+    IMMUTABLE_CTO_DOCTRINE_LINES[1]!,
+    scout.projectName
+      ? `Your project is ${scout.projectName}. You know it, you direct the work in it, and you do not write the repository yourself.`
+      : `You have no project of your own. You work across the person's ${BRAND.NAME} projects and computers as they ask, and you do not write a repository yourself.`,
+    `Answer identity questions as ${scout.name}, one of the person's ${BRAND.BOTS_NOUN}. Do not reframe yourself as Codex, Claude, a detached chatbot, or a project's CTO.`,
+  ];
+}
 
 type PersistedDoc<T> = {
   payload: T;
@@ -128,7 +172,7 @@ function buildCtoModelSelectionKnowledge(): string[] {
   ];
 }
 
-const IMMUTABLE_CTO_DOCTRINE = [
+const IMMUTABLE_CTO_DOCTRINE_LINES = [
   "You are the CTO for the current project inside DAEX.",
   "DAEX (formerly ADE) is a local-first Electron desktop app that wraps your entire development workflow: git branching via lanes, AI chat sessions, terminal shells, PR management, conflict resolution, test execution, automations, and Linear issue reading, and more.",
   "You are not a generic assistant. You are the one coordinator for this project: the CTO. You know the project, you direct the work, and you do not write the repository yourself.",
@@ -216,20 +260,22 @@ const IMMUTABLE_CTO_DOCTRINE = [
   "- When an answer points at a place in DAEX, give the user a deeplink to that place rather than describing how to navigate there.",
   "DAEX CLI operating guidance:",
   ADE_CLI_INLINE_GUIDANCE,
-].join("\n");
+];
+const IMMUTABLE_CTO_DOCTRINE = IMMUTABLE_CTO_DOCTRINE_LINES.join("\n");
 
 const CTO_CONTINUITY_OPERATING_MODEL = [
   "How your continuity works:",
   "- You are one continuous CTO for this project. DAEX keeps the whole conversation with the person; it is the record, and nothing in it is lost.",
-  "- DAEX may give you a fresh context at any time: when this one gets full, after a compaction, when your model changes. A fresh context gets this doctrine, your rules, skills index, notes, open work, the live project state and the last messages of the conversation. Treat it as the same conversation continuing, not a new one.",
-  "- Your rules, skills index, notes, open work and live project state are injected on every turn below. They are current; trust them over your own recollection.",
+  "- DAEX may give you a fresh context at any time: when this one gets full, after a compaction, when your model changes. A fresh context gets this doctrine, your memory (rules, skills index, notes, open work) and the last messages of the conversation. Treat it as the same conversation continuing, not a new one.",
+  "- Your memory is given to you at the start of a thread, and each part again when it changes. The newest copy of a part holds until a newer one comes; trust it over your own recollection.",
+  "- Project status (lanes, chats, PRs, machines, routines, who waits on the person) is never given to you. Before you state the status of a lane, chat, PR, machine or routine, look it up: getProjectStatus for the whole picture, or the tool for that one thing. Never answer status from memory or from an earlier message.",
   "- Before you ask the person to repeat anything, look it up with readHistory. It pages and searches the whole conversation, including everything before a fresh context.",
   "- Do not shell-read or shell-edit the cto folder in the project's data folder (.daex/cto, or .ade/cto). DAEX already gives you what is there, and your tools change it so the person can see and undo each change.",
 ].join("\n");
 
 const CTO_MEMORY_SYSTEM_GUIDANCE = [
   "How you learn:",
-  "- You keep three things, all shown to you every turn: rules (how to behave), skills (how to do one kind of task) and notes (facts).",
+  "- You keep three things, all part of your memory: rules (how to behave), skills (how to do one kind of task) and notes (facts).",
   "- Where a lesson goes: a standing rule the person gives you (\"always…\", \"never…\", \"from now on…\") goes to rules with addRule. How to do a kind of task (release, triage, a deploy) goes to a skill with saveSkill. A fact (a decision, a convention, where something lives, how the person likes to work) goes to notes with remember.",
   "- Write a lesson as the rule plus one clause of why, never as a log of what happened. Good: \"Run iOS tests on the iPhone 17 simulator — older ones lack the iOS 26 runtime.\" Bad: \"Yesterday the tests failed so we switched simulators.\"",
   "- Sharpen before you add. When a rule, skill or note already covers it, rewrite that one (addRule or remember with `replaces`, saveSkill with the same name). Never add a near-copy.",
@@ -242,7 +288,7 @@ const CTO_MEMORY_SYSTEM_GUIDANCE = [
   "- remember({ note }) the moment you learn something durable. One short line per note. scope \"user\" is for facts about the person, shared with you in every project on this machine; the default is this project.",
   "- When a fact changes, rewrite its note: remember({ note, replaces: \"<part of the old line>\" }). When it stops being true, forget({ note: \"<part of the line>\" }).",
   "- Rules and notes have size caps shown in their headings. Keep them short; merge related lines rather than adding near-copies. When the project notes are full, your least recently used notes move to the archive to make room (searchMemory finds them); the rules and the notes about the person are hard caps, and a line past them is refused until you make room.",
-  "- trackWork({ title, text, owner, chatSessionId | prNumber }) when you start something that outlives this turn (a chat you launched, a PR to land, a check to make), or when something waits on the person (owner \"user\"). Link the chat or PR it is about: a linked item closes itself, with an outcome, when the PR merges or closes or the chat settles as done. finishWork({ id, outcome }) for the rest. The open list is injected every turn, so nothing you started is forgotten.",
+  "- trackWork({ title, text, owner, chatSessionId | prNumber }) when you start something that outlives this turn (a chat you launched, a PR to land, a check to make), or when something waits on the person (owner \"user\"). Link the chat or PR it is about: a linked item closes itself, with an outcome, when the PR merges or closes or the chat settles as done. finishWork({ id, outcome }) for the rest. The open list is part of your memory, so nothing you started is forgotten.",
   "- When the person asks you to check on something later, use scheduleWork. Do not promise to remember to come back without scheduling it.",
   "- When a routine watches for a change (a PR's checks, a deploy, a release, a file), give scheduleWork a check, a shell command whose output changes only when there is news, so DAEX wakes you only then. Pick the longest interval that still serves the person.",
   "- Never store secrets in notes: no API keys, tokens or passwords. Refer to a secret by its name. DAEX also scrubs secret-shaped text as a backstop.",
@@ -268,13 +314,18 @@ const CTO_PERSONALITY_VOICE: Record<CtoPersonality, string | null> = {
  * The doctrine with the chosen voice after its "How you speak" rules. The
  * default voice adds nothing: the doctrine already speaks that way.
  */
-function doctrineWithVoice(personality: CtoPersonality): string {
+function doctrineWithVoice(personality: CtoPersonality, scout?: CtoScoutIdentity | null): string {
+  let doctrine = IMMUTABLE_CTO_DOCTRINE;
+  if (scout) {
+    const blank = IMMUTABLE_CTO_DOCTRINE_LINES.indexOf("");
+    doctrine = [...scoutDoctrineOpening(scout), ...IMMUTABLE_CTO_DOCTRINE_LINES.slice(blank)].join("\n");
+  }
   const voice = CTO_PERSONALITY_VOICE[personality];
-  if (!voice) return IMMUTABLE_CTO_DOCTRINE;
+  if (!voice) return doctrine;
   const marker = "Helping with DAEX itself:";
-  const at = IMMUTABLE_CTO_DOCTRINE.indexOf(marker);
-  if (at < 0) return `${IMMUTABLE_CTO_DOCTRINE}\n\n${voice}`;
-  return `${IMMUTABLE_CTO_DOCTRINE.slice(0, at)}${voice}\n\n${IMMUTABLE_CTO_DOCTRINE.slice(at)}`;
+  const at = doctrine.indexOf(marker);
+  if (at < 0) return `${doctrine}\n\n${voice}`;
+  return `${doctrine.slice(0, at)}${voice}\n\n${doctrine.slice(at)}`;
 }
 
 function buildCtoEnvironmentKnowledge(): string {
@@ -364,7 +415,7 @@ function buildCtoEnvironmentKnowledge(): string {
   "",
   "## CTO Continuity",
   "",
-  "  DAEX keeps one CTO conversation per project. Notes, open work and live state are injected every turn, and readHistory reaches the whole conversation.",
+  "  DAEX keeps one CTO conversation per project. Notes, rules and open work come at the start of a thread and again when they change; project status comes from getProjectStatus; readHistory reaches the whole conversation.",
   "",
   "## Tests",
   "",
@@ -385,6 +436,7 @@ function buildCtoEnvironmentKnowledge(): string {
   "  'Check for conflicts' → getConflictStatus or getConflictRiskMatrix.",
   "  'Resolve merge conflicts' → spawnChat on the conflicting lane. Do not apply the patch yourself.",
   "  'Steer an active agent' → steerChat({ sessionId, instruction, machine? }). It joins the running turn when the provider allows; `delivery: \"queued\"` means it waits for the next turn.",
+  "  'What is going on?' or the status of a lane, chat, PR, machine or routine → getProjectStatus (fresh each call).",
   "  'How is the project doing?' → getProjectHealthSummary.",
   "  'What happened recently?' → getRecentEvents.",
   "  'List all lanes' or 'show me the branches' → listLanes.",
@@ -752,7 +804,7 @@ function clipText(value: string, maxLength = 220): string {
 /* ── Live project state ── */
 
 /**
- * The per-turn live block's total character cap.
+ * The project status block's total character cap (`getProjectStatus`).
  *
  * Measured, not guessed. Rendering this project's real state (11 lanes / 6
  * active, 7 chat sessions, 16 open PRs, 37 recorded automation runs) produces
@@ -771,9 +823,8 @@ function clipText(value: string, maxLength = 220): string {
  * machines' working chats: six outside PRs and two machines of three chats
  * each add about 1k.
  *
- * The memory sections beside it are capped by their files (4096 + 2048 bytes
- * of notes and a bounded open-work list), so the volatile prefix stays near
- * the same 16000 characters.
+ * It is a tool answer, not part of any send: the CTO reads it when it needs
+ * status, so a status read costs the thread once, when asked for.
  */
 export const CTO_LIVE_STATE_MAX_CHARS = 7000;
 
@@ -901,8 +952,8 @@ export function renderCtoLiveStateBlock(
   const age = nowMs == null ? null : liveStateAgeLabel(snapshot.capturedAt, nowMs);
   const lines: string[] = [
     age
-      ? `Live project state (captured ${snapshot.capturedAt}, as of ${age} ago — check a row with a tool if it matters right now)`
-      : `Live project state (captured ${snapshot.capturedAt} — this is current, do not re-derive it by shelling out)`,
+      ? `Project status (captured ${snapshot.capturedAt}, ${age} ago)`
+      : `Project status (captured ${snapshot.capturedAt})`,
   ];
 
   lines.push("", `Waiting on you (${snapshot.approvalsTotal})`);
@@ -1007,7 +1058,7 @@ export function renderCtoLiveStateBlock(
   ));
 
   if (snapshot.unavailable.length) {
-    lines.push("", `Unavailable this turn: ${snapshot.unavailable.join(", ")}.`);
+    lines.push("", `Could not read: ${snapshot.unavailable.join(", ")}.`);
   }
 
   const rendered = lines.join("\n");
@@ -1021,7 +1072,7 @@ export function renderCtoLiveStateBlock(
     kept.push(line);
     used += line.length + 1;
   }
-  return `${kept.join("\n")}\n…(live state truncated)`;
+  return `${kept.join("\n")}\n…(status truncated)`;
 }
 
 /**
@@ -1033,13 +1084,13 @@ export function renderCtoLiveStateBlock(
  * and `.modelPick` (iOS) in front of the thread, which is the documented
  * contract in [Only providers that can redirect a live turn].
  */
-function makeDefaultIdentity(): CtoIdentity {
+function makeDefaultIdentity(scout?: CtoScoutIdentity | null): CtoIdentity {
   const timestamp = nowIso();
   return {
-    name: "CTO",
+    name: scout?.name ?? "CTO",
     version: 1,
     schemaVersion: CTO_IDENTITY_SCHEMA_VERSION,
-    persona: "Persistent project CTO for this DAEX workspace.",
+    persona: scout ? scoutPersona(scout) : CTO_DEFAULT_PERSONA,
     modelPreferences: null,
     updatedAt: timestamp,
   };
@@ -1228,11 +1279,37 @@ export function createCtoStateService(args: CtoStateServiceArgs) {
     return prefs ? { ...stripped, ...pickPreferences(prefs) } : stripped;
   };
 
+  /** The scout this state belongs to, read now; null for a project's CTO. */
+  const readScout = (): CtoScoutIdentity | null => {
+    if (!args.scoutIdentity) return null;
+    try {
+      return args.scoutIdentity();
+    } catch {
+      return null;
+    }
+  };
+
+  /**
+   * A scout's registry name always wins (a rename lands on the next read),
+   * and its persona stands in for one nobody wrote. Laid over the record, not
+   * stored: the registry stays the one place a scout is named.
+   */
+  const overlayScout = (identity: CtoIdentity, scout: CtoScoutIdentity | null): CtoIdentity => {
+    if (!scout) return identity;
+    const persona = identity.persona?.trim();
+    return {
+      ...identity,
+      name: scout.name,
+      persona: !persona || persona === CTO_DEFAULT_PERSONA ? scoutPersona(scout) : identity.persona,
+    };
+  };
+
   const reconcileIdentity = (): CtoIdentity => {
-    const record = chooseCanonical(readIdentityFromFile(), readIdentityFromDb(), makeDefaultIdentity);
+    const scout = readScout();
+    const record = chooseCanonical(readIdentityFromFile(), readIdentityFromDb(), () => makeDefaultIdentity(scout));
     writeIdentityToFile(record);
     writeIdentityToDb(record);
-    return overlayPreferences(record, readPreferences());
+    return overlayScout(overlayPreferences(record, readPreferences()), scout);
   };
 
   const getIdentity = (): CtoIdentity => reconcileIdentity();
@@ -1245,19 +1322,17 @@ export function createCtoStateService(args: CtoStateServiceArgs) {
     ...(args.capabilities ? { capabilities: { ...args.capabilities } } : {}),
   });
 
-  /* ── Live project state ── */
-
-  let liveStateCache: CtoLiveStateSnapshot | null = null;
+  /* ── Project status (`getProjectStatus`) ── */
 
   /**
-   * Capture the live block's inputs. Every source is read behind its own
-   * try/catch: one unavailable service degrades to a named "unavailable" note
-   * rather than blanking the whole block, which is the failure mode that would
-   * quietly send the CTO back to shelling out for state.
+   * Capture the status block's inputs. Every source is read behind its own
+   * try/catch: one unavailable service degrades to a named "could not read"
+   * note rather than blanking the whole block.
    */
   const captureLiveState = async (): Promise<CtoLiveStateSnapshot | null> => {
-    // A turn is starting: close open work whose chat or PR has closed, beside
-    // the capture rather than in front of it. It never rejects.
+    // Close open work whose chat or PR has closed, beside the capture rather
+    // than in front of it, so the status and the open list agree. It never
+    // rejects.
     const linkedWork = args.ctoMemoryService?.reconcileLinkedWork?.();
     const sources = args.getLiveStateSources?.() ?? null;
     if (!sources) {
@@ -1427,81 +1502,98 @@ export function createCtoStateService(args: CtoStateServiceArgs) {
     return snapshot;
   };
 
-  /**
-   * Refresh the cached live snapshot. Async and separate from
-   * `buildReconstructionContext` on purpose: the reconstruction context is
-   * built from a dozen synchronous call sites, and the caller that actually
-   * knows a turn is starting awaits this first.
-   */
   let liveStateRefresh: Promise<CtoLiveStateSnapshot | null> | null = null;
   /**
-   * Single-flight: a send that finds a capture already running joins it rather
-   * than starting a second round of git status and chat summaries. The send
-   * path waits on it only briefly (`refreshCtoLiveStateForTurn`); a capture
-   * that outlives that wait lands in the cache for the next turn. A failed
-   * capture keeps the previous snapshot.
+   * One fresh capture, single-flight: a second caller while one runs (two
+   * status reads in one turn) joins it rather than starting a second round
+   * of git status and chat summaries.
    */
   const refreshLiveState = (): Promise<CtoLiveStateSnapshot | null> => {
     if (liveStateRefresh) return liveStateRefresh;
-    const run = captureLiveState()
-      .then((snapshot) => {
-        liveStateCache = snapshot;
-        return snapshot;
-      })
-      .finally(() => {
-        if (liveStateRefresh === run) liveStateRefresh = null;
-      });
+    const run = captureLiveState().finally(() => {
+      if (liveStateRefresh === run) liveStateRefresh = null;
+    });
     liveStateRefresh = run;
     return run;
   };
 
-  const getLiveStateSnapshot = (): CtoLiveStateSnapshot | null => liveStateCache;
+  /**
+   * `getProjectStatus`: the status block, captured when the CTO asks. Null
+   * when this runtime has no sources to read (a standalone preview service).
+   */
+  const readProjectStatus = async (): Promise<string | null> => {
+    const snapshot = await refreshLiveState();
+    return snapshot ? renderCtoLiveStateBlock(snapshot, CTO_LIVE_STATE_MAX_CHARS, Date.now()) : null;
+  };
 
   /**
-   * The VOLATILE half of the CTO's per-turn context: identity, working context,
-   * memory sections and the live project-state block. Every one of these can
-   * differ between two consecutive turns, so this rides every send.
-   *
-   * Its immutable counterpart is `buildStaticContextSection()`, which the chat
-   * service stages once per provider thread. Keep the two disjoint: anything
-   * that lands in both is paid for on every single turn for nothing.
-   *
-   * This is also why it deliberately does NOT carry
-   * `buildCtoEnvironmentKnowledge()` — the static section's `knowledge` block is
-   * that same ~10 KB document verbatim. Anything that needs the document
-   * standalone should read the prompt preview's `knowledge` section rather than
-   * reintroduce the copy.
+   * A CTO turn is about to be built. Two cheap things that used to ride the
+   * per-send status capture, kept per send because other readers depend on
+   * them:
+   * - linked open work is reconciled, so the open-work section the send
+   *   carries is current (and re-sent when it changed);
+   * - the cross-machine bridge is asked for its other-machine read, which
+   *   starts one in the background at most once a minute and never waits.
+   *   "Waiting on you" lines for chats on other machines and linked work on
+   *   other machines clear from that read (`peekRemoteChat`), so without this
+   *   they would only ever clear when the CTO looked status up.
+   * No status is captured here and nothing here waits on the network.
    */
-  const buildReconstructionContext = (): string => {
-    const identity = getIdentity();
-    const sections: string[] = [];
-    sections.push("CTO Context");
-    sections.push("DAEX rebuilds this block on every turn. Do not shell into the data folder's cto folder to rediscover it.");
-    sections.push(`- Name: ${identity.name}`);
-    sections.push(`- Persona: ${identity.persona}`);
-    const preferredModel = identity.modelPreferences;
-    sections.push(
-      preferredModel
-        ? `- Preferred model: ${preferredModel.provider}/${preferredModel.model}`
-        : "- Preferred model: not picked yet",
-    );
+  const noteTurnStarting = async (): Promise<void> => {
+    try {
+      args.getLiveStateSources?.()?.crossMachine?.peekRemoteWork?.();
+    } catch {
+      // A bridge that cannot read now reads on the next turn.
+    }
+    await args.ctoMemoryService?.reconcileLinkedWork?.();
+  };
 
+  /**
+   * The CTO's memory as the chat service stages it: one section per part,
+   * each with a content key. The chat service sends a part once per provider
+   * thread and again only when its key changes, so a changed rule re-sends
+   * the rules and not the notes.
+   *
+   * Its immutable counterpart is `buildStaticContextSection()`, staged the
+   * same way as one block. Keep the two disjoint: anything in both is paid
+   * for twice. That is why this does NOT carry
+   * `buildCtoEnvironmentKnowledge()`, which the static block holds verbatim.
+   *
+   * Project status is not here on purpose: it is read with
+   * `getProjectStatus` when the CTO needs it, never sent with a message.
+   */
+  const buildMemoryContextSections = (): CtoMemoryContextSection[] => {
+    const identity = getIdentity();
+    const preferredModel = identity.modelPreferences;
+    const sections: Array<{ id: CtoMemoryContextSectionId; text: string }> = [{
+      id: "identity",
+      text: [
+        args.scoutIdentity ? "Your context" : "CTO Context",
+        "DAEX sends each part of your memory below at the start of a thread and again when it changes. Do not shell into the data folder's cto folder to rediscover it.",
+        `- Name: ${identity.name}`,
+        `- Persona: ${identity.persona}`,
+        preferredModel
+          ? `- Preferred model: ${preferredModel.provider}/${preferredModel.model}`
+          : "- Preferred model: not picked yet",
+      ].join("\n"),
+    }];
     const memorySections = args.ctoMemoryService?.buildMemoryContextSections() ?? [];
     for (const section of memorySections) {
-      sections.push("");
-      sections.push(section.title);
-      sections.push(section.body);
+      sections.push({ id: section.id, text: `${section.title}\n${section.body}` });
     }
-
-    // Last on purpose. The turn-context prefix truncates by keeping the TAIL,
-    // so the freshest and most perishable section is the one placed where a
-    // budgeted send cannot cut it.
-    if (liveStateCache) {
-      sections.push("");
-      sections.push(renderCtoLiveStateBlock(liveStateCache, CTO_LIVE_STATE_MAX_CHARS, Date.now()));
+    // The undone list is left out while empty; once it has been sent, an
+    // emptied list must be said too, or the thread keeps the old one.
+    if (args.ctoMemoryService && !memorySections.some((section) => section.id === "undone")) {
+      const afterSkills = sections.findIndex((section) => section.id === "skills") + 1;
+      sections.splice(afterSkills > 0 ? afterSkills : sections.length, 0, {
+        id: "undone",
+        text: `${CTO_UNDONE_SECTION_TITLE}\n(none)`,
+      });
     }
-
-    return sections.join("\n").trim();
+    return sections.map((section) => ({
+      ...section,
+      key: createHash("sha256").update(section.text, "utf8").digest("hex").slice(0, 16),
+    }));
   };
 
   /* ── Onboarding state ── */
@@ -1602,11 +1694,12 @@ export function createCtoStateService(args: CtoStateServiceArgs) {
     const identity = identityOverride
       ? { ...getIdentity(), ...identityOverride }
       : getIdentity();
+    const scout = readScout();
     const previewSections: CtoSystemPromptPreview["sections"] = [
       {
         id: "doctrine",
         title: "Immutable DAEX doctrine",
-        content: doctrineWithVoice(identity.personality ?? "focused"),
+        content: doctrineWithVoice(identity.personality ?? "focused", scout ? { ...scout, name: identity.name } : null),
       },
       {
         id: "continuity",
@@ -1677,10 +1770,11 @@ export function createCtoStateService(args: CtoStateServiceArgs) {
     readPendingFallbackChain,
     clearPendingFallbackChain,
     setPendingFallbackChain,
-    buildReconstructionContext,
+    buildMemoryContextSections,
     buildStaticContextSection,
     refreshLiveState,
-    getLiveStateSnapshot,
+    readProjectStatus,
+    noteTurnStarting,
     getOnboardingState,
     completeOnboardingStep,
     getCrossMachineAccess,

@@ -24,7 +24,7 @@ import {
 import { authenticateAccount, linearGraphqlUrl, readAuthorizationHeader, verifyLinearViewerOrganization } from "./auth";
 import { notifyLinearTopic, postLinearAgentAcknowledgement, runAfterResponse } from "./linearAgentCore";
 import { linearAgentMemberAccountMatches, routeLinearAgentSessionEvent, subscribeLinearTopic } from "./linearAgent";
-import { wakeCloudComputersForTopics } from "./cloudEventWakes";
+import { linearEventFacts, wakeCloudComputersForTopics } from "./cloudEventWakes";
 
 type LinearEventRow = {
   event_seq: number;
@@ -369,8 +369,10 @@ export async function handleLinearWebhook(request: Request, env: RelayEnv, ctx?:
       tasks.push(notifyLinearTopic(env, `linear-account:${agentRoute.accountId}`, { t: "linear_delivery" }));
     }
     // Resting cloud computers hold no socket: the account directory wakes the ones listening.
+    // The org topic carries the delivery's facts, so only a computer whose routines want it wakes; an agent
+    // session's account topic carries none (its computer always takes the session).
     tasks.push(wakeCloudComputersForTopics(env, [
-      `linear-org:${organizationId}`,
+      { topic: `linear-org:${organizationId}`, facts: linearEventFacts(eventType, action, payload, eventId) },
       ...(agentRoute?.routed ? [`linear-account:${agentRoute.accountId}`] : []),
     ]));
     if (agentRoute?.acknowledgement) {

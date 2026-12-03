@@ -1,0 +1,450 @@
+{
+  "schemaVersion": 1,
+  "about": "DAEX Scouts avatar art (bot in code). Trimmed from the art hand-off manifest; botSprites.ts reads it. The same files ship in the iPhone app (Assets.xcassets/Bots).",
+  "stills": {
+    "still192": {
+      "folder": "stills-192",
+      "size": 192,
+      "decodedRgbaBytes": 147456,
+      "note": "Frame 0 of every sheet, aligned: the rest picture above 24 px."
+    },
+    "still48": {
+      "folder": "stills-48",
+      "size": 48,
+      "decodedRgbaBytes": 9216,
+      "note": "Tight crop for 24 px and under. Never animates."
+    }
+  },
+  "tiers": {
+    "96": {
+      "folder": "sheets-96",
+      "frameSize": 96,
+      "frameCount": 32,
+      "cols": 8,
+      "rows": 4,
+      "fps": 16,
+      "atlasWidth": 768,
+      "atlasHeight": 384,
+      "decodedRgbaBytes": 1179648
+    },
+    "160": {
+      "folder": "sheets-160",
+      "frameSize": 160,
+      "frameCount": 36,
+      "cols": 6,
+      "rows": 6,
+      "fps": 18,
+      "atlasWidth": 960,
+      "atlasHeight": 960,
+      "decodedRgbaBytes": 3686400
+    }
+  },
+  "states": {
+    "idle": {
+      "file": "idle",
+      "loop": true,
+      "restFrame": 0,
+      "durationSeconds": 2.0
+    },
+    "signature": {
+      "file": "sig",
+      "loop": false,
+      "restFrame": 0,
+      "durationSeconds": 2.0
+    },
+    "thinking": {
+      "file": "thinking",
+      "loop": true,
+      "restFrame": 0,
+      "durationSeconds": 2.0
+    },
+    "done": {
+      "file": "done",
+      "loop": false,
+      "restFrame": 0,
+      "durationSeconds": 2.0
+    },
+    "failed": {
+      "file": "failed",
+      "loop": false,
+      "restFrame": 0,
+      "durationSeconds": 2.0
+    }
+  },
+  "playbackPolicy": {
+    "staticAtOrBelowPx": 24,
+    "tileTierRangePx": [
+      25,
+      64
+    ],
+    "profileTierMinPx": 65,
+    "maxConcurrentEarnedAnimations": 1,
+    "lazyLoadAndDropOnRest": true,
+    "reducedMotionForcesStaticStill": true,
+    "birthBehavior": "Scale aligned192 still in, then play 'sig' once.",
+    "deleteBehavior": "Fade aligned192 still out (no spritesheet needed)."
+  },
+  "totalBytes": 9676316,
+  "animals": {
+    "lion": {
+      "name": "Lion",
+      "signatureMove": "Mini Roar",
+      "bytes": {
+        "still192": 4608,
+        "still48": 2398,
+        "sheets": {
+          "idle": {
+            "96": 48658,
+            "160": 96108
+          },
+          "sig": {
+            "96": 59426,
+            "160": 117432
+          },
+          "thinking": {
+            "96": 57212,
+            "160": 114282
+          },
+          "done": {
+            "96": 62168,
+            "160": 120502
+          },
+          "failed": {
+            "96": 56334,
+            "160": 110210
+          }
+        }
+      }
+    },
+    "dog": {
+      "name": "Dog",
+      "signatureMove": "Curious Head Tilt",
+      "bytes": {
+        "still192": 3408,
+        "still48": 1918,
+        "sheets": {
+          "idle": {
+            "96": 45494,
+            "160": 82764
+          },
+          "sig": {
+            "96": 44132,
+            "160": 82116
+          },
+          "thinking": {
+            "96": 45214,
+            "160": 85228
+          },
+          "done": {
+            "96": 50360,
+            "160": 95112
+          },
+          "failed": {
+            "96": 46598,
+            "160": 85078
+          }
+        }
+      }
+    },
+    "monkey": {
+      "name": "Monkey",
+      "signatureMove": "Ear Pop & Wink",
+      "bytes": {
+        "still192": 4140,
+        "still48": 1318,
+        "sheets": {
+          "idle": {
+            "96": 43544,
+            "160": 86446
+          },
+          "sig": {
+            "96": 55388,
+            "160": 108392
+          },
+          "thinking": {
+            "96": 51884,
+            "160": 103060
+          },
+          "done": {
+            "96": 55218,
+            "160": 107374
+          },
+          "failed": {
+            "96": 53898,
+            "160": 105238
+          }
+        }
+      }
+    },
+    "bunny": {
+      "name": "Bunny",
+      "signatureMove": "Ear Flop & Spring",
+      "bytes": {
+        "still192": 3654,
+        "still48": 1626,
+        "sheets": {
+          "idle": {
+            "96": 53486,
+            "160": 95992
+          },
+          "sig": {
+            "96": 52170,
+            "160": 92022
+          },
+          "thinking": {
+            "96": 51098,
+            "160": 91398
+          },
+          "done": {
+            "96": 55036,
+            "160": 99276
+          },
+          "failed": {
+            "96": 52544,
+            "160": 94554
+          }
+        }
+      }
+    },
+    "cat": {
+      "name": "Cat",
+      "signatureMove": "Slow Blink & Chin Lift",
+      "bytes": {
+        "still192": 4694,
+        "still48": 1674,
+        "sheets": {
+          "idle": {
+            "96": 51918,
+            "160": 101484
+          },
+          "sig": {
+            "96": 57070,
+            "160": 108018
+          },
+          "thinking": {
+            "96": 63264,
+            "160": 120986
+          },
+          "done": {
+            "96": 64602,
+            "160": 120708
+          },
+          "failed": {
+            "96": 66018,
+            "160": 125202
+          }
+        }
+      }
+    },
+    "bear": {
+      "name": "Bear",
+      "signatureMove": "Cozy Double Nod",
+      "bytes": {
+        "still192": 4646,
+        "still48": 1520,
+        "sheets": {
+          "idle": {
+            "96": 47550,
+            "160": 94148
+          },
+          "sig": {
+            "96": 61682,
+            "160": 116106
+          },
+          "thinking": {
+            "96": 60324,
+            "160": 114446
+          },
+          "done": {
+            "96": 64410,
+            "160": 122964
+          },
+          "failed": {
+            "96": 61846,
+            "160": 116966
+          }
+        }
+      }
+    },
+    "fox": {
+      "name": "Fox",
+      "signatureMove": "Ear Flick & Side Glance",
+      "bytes": {
+        "still192": 4210,
+        "still48": 1708,
+        "sheets": {
+          "idle": {
+            "96": 44784,
+            "160": 87264
+          },
+          "sig": {
+            "96": 49320,
+            "160": 95500
+          },
+          "thinking": {
+            "96": 53710,
+            "160": 102996
+          },
+          "done": {
+            "96": 53456,
+            "160": 104140
+          },
+          "failed": {
+            "96": 54026,
+            "160": 104638
+          }
+        }
+      }
+    },
+    "owl": {
+      "name": "Owl",
+      "signatureMove": "Curious Head Cock",
+      "bytes": {
+        "still192": 4832,
+        "still48": 1810,
+        "sheets": {
+          "idle": {
+            "96": 52170,
+            "160": 105818
+          },
+          "sig": {
+            "96": 61302,
+            "160": 122566
+          },
+          "thinking": {
+            "96": 61134,
+            "160": 126188
+          },
+          "done": {
+            "96": 64356,
+            "160": 128920
+          },
+          "failed": {
+            "96": 62806,
+            "160": 125502
+          }
+        }
+      }
+    },
+    "frog": {
+      "name": "Frog",
+      "signatureMove": "Cheek Puff & Hop",
+      "bytes": {
+        "still192": 4040,
+        "still48": 1624,
+        "sheets": {
+          "idle": {
+            "96": 49916,
+            "160": 90304
+          },
+          "sig": {
+            "96": 55316,
+            "160": 100338
+          },
+          "thinking": {
+            "96": 49902,
+            "160": 89620
+          },
+          "done": {
+            "96": 57020,
+            "160": 99222
+          },
+          "failed": {
+            "96": 50616,
+            "160": 88914
+          }
+        }
+      }
+    },
+    "deer": {
+      "name": "Deer",
+      "signatureMove": "Polite Antler Bow",
+      "bytes": {
+        "still192": 4516,
+        "still48": 1766,
+        "sheets": {
+          "idle": {
+            "96": 45216,
+            "160": 93686
+          },
+          "sig": {
+            "96": 61208,
+            "160": 118198
+          },
+          "thinking": {
+            "96": 57758,
+            "160": 114176
+          },
+          "done": {
+            "96": 58010,
+            "160": 116156
+          },
+          "failed": {
+            "96": 57292,
+            "160": 114052
+          }
+        }
+      }
+    },
+    "koala": {
+      "name": "Koala",
+      "signatureMove": "Playful Ear Wiggle",
+      "bytes": {
+        "still192": 3694,
+        "still48": 1310,
+        "sheets": {
+          "idle": {
+            "96": 39372,
+            "160": 75372
+          },
+          "sig": {
+            "96": 54684,
+            "160": 102714
+          },
+          "thinking": {
+            "96": 51782,
+            "160": 96338
+          },
+          "done": {
+            "96": 53164,
+            "160": 99724
+          },
+          "failed": {
+            "96": 52772,
+            "160": 98984
+          }
+        }
+      }
+    },
+    "penguin": {
+      "name": "Penguin",
+      "signatureMove": "Waddle & Flipper Flap",
+      "bytes": {
+        "still192": 4608,
+        "still48": 1752,
+        "sheets": {
+          "idle": {
+            "96": 59142,
+            "160": 117254
+          },
+          "sig": {
+            "96": 63880,
+            "160": 127244
+          },
+          "thinking": {
+            "96": 56984,
+            "160": 114408
+          },
+          "done": {
+            "96": 61192,
+            "160": 121560
+          },
+          "failed": {
+            "96": 59960,
+            "160": 118638
+          }
+        }
+      }
+    }
+  }
+}

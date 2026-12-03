@@ -142,6 +142,7 @@ import {
   registerRemoteWorkDeviceCheck,
   withRemoteWorkLaneResolvers,
 } from "../remoteWork/remoteWorkCopyService";
+import { isBotId } from "../../../shared/types/bots";
 import {
   installLinuxDesktopPackages,
   linuxDesktopInstallCommand,
@@ -318,6 +319,11 @@ export type MacDesktopRuntimeService = MacDesktopServiceApi & {
    * call that needs the helper starts it again. Host-local.
    */
   releaseIdleDriver(): boolean;
+  /**
+   * Stops the owner's screen now when nothing on it is in use (no window, no
+   * viewer, no recording, no lease). A scout's turn ending calls it.
+   */
+  releaseIfUnused(laneId: string): Promise<{ released: boolean }>;
   /**
    * The lane whose display holds this process's windows, or null. App Control
    * asks before it attaches, so one lane cannot drive an app another lane
@@ -1431,10 +1437,11 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
   const isIdle = (laneId: string, atMs: number): boolean => {
     const display = ownership.getDisplay(laneId);
     if (!display) return false;
-    // A screen a chat on another machine opened (its work copy's lane) has no
-    // person here to close what it left open, so open windows only lengthen
-    // its idle window. Stopping it quits only the apps that chat opened.
-    const workCopy = isRemoteWorkLaneId(laneId);
+    // A screen a chat on another machine opened (its work copy's lane), or a
+    // scout's own screen (owned by its id), has no person here to close what
+    // it left open, so open windows only lengthen its idle window. Stopping it
+    // quits only the apps that owner opened.
+    const workCopy = isRemoteWorkLaneId(laneId) || isBotId(laneId);
     if (display.windowCount > 0 && !workCopy) return false;
     if (streamServer.clientCount(laneId) > 0) return false;
     if (recordings.get(laneId)?.running) return false;
@@ -2062,6 +2069,38 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
   }
 
   return Object.assign(api, {
+    /**
+     * Stops the owner's screen now when nothing on it is in use: no window
+     * open, nobody watching, no recording, no input lease. A scout's turn
+     * ending calls it; a screen with a window still open (a page left for the
+     * person) stays, under the idle window. Queued like any stop and checked
+     * again when its turn comes, so a start that ran first keeps the screen.
+     */
+    async releaseIfUnused(laneId: string): Promise<{ released: boolean }> {
+      const trimmed = laneId?.trim();
+      if (!trimmed || !seatSupported || disposed) return { released: false };
+      const unused = (): boolean => {
+        const display = ownership.getDisplay(trimmed);
+        return Boolean(display)
+          && display!.windowCount === 0
+          && streamServer.clientCount(trimmed) === 0
+          && !recordings.get(trimmed)?.running
+          && leases.get(trimmed) == null;
+      };
+      if (!unused()) return { released: false };
+      const result = await runLifecycle(trimmed, "stop", async () => {
+        if (!unused()) return { destroyed: false };
+        return await destroyDisplay(trimmed, "idle");
+      }).catch((error: unknown) => {
+        deps.logger.debug("mac_desktop.release_if_unused_failed", {
+          laneId: trimmed,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return { destroyed: false };
+      });
+      return { released: result.destroyed };
+    },
+
     /**
      * Stops the screen helper while nothing uses it: no lane screen, no input
      * lease, no screen start or stop queued, no long Windows operation, and no

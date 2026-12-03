@@ -7869,6 +7869,20 @@ describe("custom notifications", () => {
       }, { env });
       expect(await muted.json()).toMatchObject({ ok: true, delivered: 0, skipped: 4 });
       expect(sent).toHaveLength(2);
+
+      // A scout's `kind` picks the setting: with agent messages off, a plain
+      // notification (no kind) and a scout's notice stay quiet, while its
+      // "needs you" follows the "needs you" setting.
+      database.native.prepare("update attention_preferences set payload_json = ? where user_id = ?").run(JSON.stringify({
+        account: { eventPolicyDefaultsVersion: 3, eventPolicies: { agent_message: "off", agent_needs_you: "notify" } },
+        devices: { "phone-off": { deviceDeliveryEnabled: false } },
+      }), userId);
+      const send = async (body: Record<string, unknown>) =>
+        await (await accountRoute(database, userId, "POST", "/attention/account/notify", body, { env })).json();
+      expect(await send({ title: "Plain" })).toMatchObject({ ok: true, delivered: 0, skipped: 4 });
+      expect(await send({ title: "Atlas", body: "PR #12 is green", kind: "message" })).toMatchObject({ ok: true, delivered: 0 });
+      expect(await send({ title: "Atlas", body: "Needs you to go on.", kind: "needs_you" })).toMatchObject({ ok: true, delivered: 3, skipped: 1 });
+      expect(sent.at(-1)?.payload).toMatchObject({ aps: { "interruption-level": "active" } });
     } finally {
       database.close();
       vi.unstubAllGlobals();
@@ -7926,6 +7940,7 @@ describe("custom notifications", () => {
         { title: "x".repeat(65) },
         { title: "ok", body: "y".repeat(161) },
         { title: "ok", deepLink: "https://example.com/phish" },
+        { title: "ok", kind: "time_sensitive" },
       ]) {
         expect((await notify(bad)).status).toBe(400);
       }
@@ -7940,6 +7955,15 @@ describe("custom notifications", () => {
       expect(limited.headers.get("retry-after")).toBe(String(40 * 60));
       expect(await limited.json()).toMatchObject({ ok: false, retryAfterSeconds: 40 * 60 });
       expect(sent).toHaveLength(60);
+
+      // A scout's "needs you" has its own bound: the used-up 60 never starve it.
+      for (let index = 0; index < 30; index += 1) {
+        expect((await notify({ title: "Atlas", kind: "needs_you" })).status).toBe(200);
+      }
+      const needsLimited = await notify({ title: "Atlas", kind: "needs_you" });
+      expect(needsLimited.status).toBe(429);
+      expect(await needsLimited.json()).toMatchObject({ ok: false, limit: 30 });
+      expect(sent).toHaveLength(90);
 
       // Pruning after a quiet spell must not reopen the hour early.
       vi.setSystemTime(new Date("2026-07-28T12:40:00.000Z"));

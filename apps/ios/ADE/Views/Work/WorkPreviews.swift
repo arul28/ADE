@@ -1869,6 +1869,31 @@ enum ADEPreviewScreen: String, CaseIterable {
   case ctoSettingsMemory = "cto-settings-memory"
   case ctoSettingsRoutines = "cto-settings-routines"
   case ctoOffline = "cto-offline"
+  /// A scout's avatar: the twelve animals at 24, 40 and 120 pt, and one playing each clip. See `BotAvatarView.swift`.
+  case botAvatar = "bot-avatar"
+  /// The Scouts tab and a scout's screens over fixture rows. See `BotsPreviews.swift`.
+  case botsList = "bots-list"
+  case botsListEmpty = "bots-list-empty"
+  /// The Scouts tab while the person's own computer (the focused one) is off.
+  case botsListOwnOff = "bots-list-own-off"
+  case botsNew = "bots-new"
+  case botsNewLook = "bots-new-look"
+  /// "Make this a scout" on a plain chat, and the machine's refusal.
+  case botsMakeScout = "bots-make-scout"
+  case botsMakeScoutRefused = "bots-make-scout-refused"
+  case botScreen = "bot-screen"
+  case botScreenOffline = "bot-screen-offline"
+  case botScreenFirst = "bot-screen-first"
+  case botProfileComputer = "bot-profile-computer"
+  case botProfileComputerResting = "bot-profile-computer-resting"
+  case botProfileApps = "bot-profile-apps"
+  case botProfileActivity = "bot-profile-activity"
+  case botSettings = "bot-settings"
+  case botSettingsLook = "bot-settings-look"
+  case botSettingsBrain = "bot-settings-brain"
+  case botSettingsMemory = "bot-settings-memory"
+  case botSettingsComputer = "bot-settings-computer"
+  case botSettingsOffline = "bot-settings-offline"
   /// The launch update gate: the phone's cover (App Store, TestFlight) and a
   /// machine's card (from the phone, too old, ADE Cloud). See `UpdateGateViews.swift`.
   case updateGatePhone = "update-gate-phone"
@@ -2258,6 +2283,48 @@ struct ADEPreviewScreenHost: View {
     case .ctoAvatar, .ctoWelcome, .ctoThread, .ctoSpawns, .ctoProfile, .ctoProfileLibrary,
          .ctoSettingsLook, .ctoSettingsBrain, .ctoSettingsMemory, .ctoSettingsRoutines, .ctoOffline:
       CtoPreviewHost(screen: screen)
+    case .botAvatar:
+      BotAvatarPreviewScreen()
+    case .botsList:
+      BotsListPreviewScreen()
+    case .botsListEmpty:
+      BotsListPreviewScreen(empty: true)
+    case .botsListOwnOff:
+      BotsListPreviewScreen(ownComputerOff: true)
+    case .botsNew:
+      NewBotPreviewScreen()
+    case .botsNewLook:
+      NewBotPreviewScreen(lookOpen: true)
+    case .botsMakeScout:
+      MakeScoutPreviewScreen()
+    case .botsMakeScoutRefused:
+      MakeScoutPreviewScreen(refusal: "That chat is working. Wait for its turn to end, then make it a \(Brand.botNoun).")
+    case .botScreen:
+      BotScreenPreviewScreen(variant: .chat)
+    case .botScreenOffline:
+      BotScreenPreviewScreen(variant: .offline)
+    case .botScreenFirst:
+      BotScreenPreviewScreen(variant: .firstMessage)
+    case .botProfileComputer:
+      BotScreenPreviewScreen(variant: .profileComputer)
+    case .botProfileComputerResting:
+      BotScreenPreviewScreen(variant: .profileComputerResting)
+    case .botProfileApps:
+      BotScreenPreviewScreen(variant: .profileApps)
+    case .botProfileActivity:
+      BotScreenPreviewScreen(variant: .profileActivity)
+    case .botSettings:
+      BotSettingsPreviewScreen()
+    case .botSettingsLook:
+      BotSettingsPreviewScreen(route: .look)
+    case .botSettingsBrain:
+      BotSettingsPreviewScreen(route: .brain)
+    case .botSettingsMemory:
+      BotSettingsPreviewScreen(route: .memory)
+    case .botSettingsComputer:
+      BotSettingsPreviewScreen(route: .home)
+    case .botSettingsOffline:
+      BotSettingsPreviewScreen(route: .memory, offline: true)
     case .updateGatePhone:
       PhoneUpdateGatePreviewHost()
     case .updateGatePhoneTestFlight:

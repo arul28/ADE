@@ -171,6 +171,13 @@ final class MachineConnection {
   }
 
   var isLive: Bool { phase == .live && socket != nil }
+
+  /// This link as a scout chat stream needs it; nil while not live. Every
+  /// socket bumps `generation`, so a reconnect reads as a new link.
+  var botChatLink: BotChatLink? {
+    guard isLive else { return nil }
+    return BotChatLink(machineKey: machineKey, generation: generation, chatStreaming: supportsChatStreaming, chatLogV2: supportsChatLogV2)
+  }
   var isRunning: Bool { runTask != nil }
 
   func updateProfile(_ profile: HostConnectionProfile) {
@@ -601,6 +608,12 @@ final class MachineConnection {
       let delta = await machineConnectionDecodeOffMain(payload, as: RemoteRosterDeltaPayload.self)
       guard let delta, generation == frameGeneration else { return }
       applyRosterDelta(delta)
+    case "chat_subscribe" where BotChatStreams.shared.claims(payload, machineKey: machineKey),
+         "chat_event" where BotChatStreams.shared.claims(payload, machineKey: machineKey):
+      // A scout's chat: its stream owns the answer and the rows.
+      await BotChatStreams.shared.receive(type: pre.type, payload: payload, machineKey: machineKey, generation: frameGeneration)
+    case "bots_event":
+      BotsStore.shared.handleEvent(payload)
     case "chat_subscribe":
       await handleChatSnapshot(payload, generation: frameGeneration)
     case "chat_event":
@@ -814,11 +827,12 @@ final class MachineConnection {
   }
 
   func supportsAction(_ action: String) -> Bool {
-    commandDescriptorsByAction[action] != nil
+    commandDescriptorsByAction[botsCallBaseAction(action)] != nil
   }
 
+  /// A scout chat's action (`bots.call:<id>:<method>`) is checked as `bots.call`.
   func commandDescriptor(for action: String) -> SyncRemoteCommandDescriptor? {
-    commandDescriptorsByAction[action]
+    commandDescriptorsByAction[botsCallBaseAction(action)]
   }
 
   // MARK: - Heartbeat
@@ -1128,6 +1142,8 @@ final class MachineConnection {
   }
 
   private func restoreChatSubscriptions() {
+    // Open scout chats subscribe on the new socket themselves (`chatScope: "bot"`).
+    BotChatStreams.shared.linksChanged()
     guard supportsChatStreaming else { return }
     for sessionId in chatScopes.keys.sorted() {
       sendChatSubscribe(sessionId: sessionId, requestSnapshot: false)

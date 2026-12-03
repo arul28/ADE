@@ -62,6 +62,8 @@ export async function deleteCloudAccount(
   await env.DB.batch([
     env.DB.prepare("delete from cloud_event_wakes where user_id = ?").bind(userId),
     env.DB.prepare("delete from cloud_linear_orgs where user_id = ?").bind(userId),
+    // The repositories checked for its computers' `github-repo` topics.
+    env.DB.prepare("delete from cloud_github_repo_checks where user_id = ?").bind(userId),
     env.DB.prepare("delete from cloud_event_wake_state where user_id = ?").bind(userId),
     // The pull requests the server watched for its computers at rest (repository names and numbers).
     env.DB.prepare("delete from cloud_pr_wakes where user_id = ?").bind(userId),
@@ -224,6 +226,8 @@ export async function forgetDeletedAccountComputers(env: Pick<CloudEnv, "DB">, u
     // `or ignore` only keeps a clash from failing the whole deletion.
     env.DB.prepare("update or ignore cloud_account_days set user_id = ? where user_id = ?").bind(gone, userId),
     env.DB.prepare("delete from cloud_account_days where user_id = ?").bind(userId),
+    // A deleted computer's bot link (`cloud_bot_computers`) goes: it holds the account ID, and only a live computer's counts.
+    env.DB.prepare("delete from cloud_bot_computers where user_id = ? and instance_id not in (" + liveComputers + ")").bind(userId, userId),
     // Last: the day rows above tell the live computers by the account ID.
     env.DB.prepare(`
       update cloud_computers set user_id = ?, name = null, machine_key = null, request_id = null, moving_from = null,

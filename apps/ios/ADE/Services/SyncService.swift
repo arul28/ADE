@@ -4089,6 +4089,8 @@ struct SyncCrossProjectChatScope: Equatable {
 enum SyncChatCommandScope: Equatable {
   case foreignProject(projectId: String?, projectRootPath: String?)
   case personal
+  /// A scout's never-ending chat (`bots.call` to its home; SyncService+Bots.swift).
+  case bot(botId: String)
 }
 
 extension SyncService: TerminalStreamTransport {}
@@ -15670,6 +15672,43 @@ final class SyncService: ObservableObject {
     }
   }
 
+  /// Marks a scout's chat. Its reads and sends become `bots.call` to the
+  /// scout's home (`homeFleetKey`), never the tab's machine; its stream is
+  /// `BotChatStreams` (the home's live scouts scope, else `bots.call`).
+  func setBotChatScope(sessionId: String, botId: String, homeFleetKey: String) {
+    let trimmedSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmedSessionId.isEmpty else { return }
+    chatCommandScopeBySession[trimmedSessionId] = .bot(botId: botId)
+    viewOwnedRemoteChatIds.insert(trimmedSessionId)
+    remoteMachineChatsBySession[trimmedSessionId] = SyncRemoteMachineChat(
+      machineKey: homeFleetKey,
+      projectId: "",
+      rootPath: ""
+    )
+  }
+
+  /// The focused machine's link as a scout chat stream needs it; nil while
+  /// it can't take a request.
+  var focusedBotChatLink: BotChatLink? {
+    guard let machineKey = focusedMachineKey, canSendLiveRequests() else { return nil }
+    return BotChatLink(
+      machineKey: machineKey,
+      generation: connectionGeneration,
+      chatStreaming: supportsChatStreaming,
+      chatLogV2: supportsChatLogV2
+    )
+  }
+
+  func sendFocusedBotChatEnvelope(type: String, payload: [String: Any]) -> Bool {
+    sendEnvelope(type: type, requestId: nil, payload: payload)
+  }
+
+  /// The scout whose chat this is, or nil.
+  func botChatId(for sessionId: String) -> String? {
+    guard case let .bot(botId) = chatCommandScopeBySession[sessionId.trimmingCharacters(in: .whitespacesAndNewlines)] else { return nil }
+    return botId
+  }
+
   func noteChatDestinationAppeared(sessionId: String) {
     visibleChatDestinationCounts[sessionId, default: 0] += 1
   }
@@ -15728,6 +15767,10 @@ final class SyncService: ObservableObject {
   }
 
   func chatActionName(_ projectAction: String, sessionId: String) -> String {
+    // A scout's chat: one `bots.call` on its home (rewritten in `sendCommand`).
+    if let botId = botChatId(for: sessionId), projectAction.hasPrefix("chat.") {
+      return "\(botsCallPseudoActionPrefix)\(botId):\(botsChatMethod(for: projectAction))"
+    }
     guard isPersonalChatScope(sessionId: sessionId), projectAction.hasPrefix("chat.") else {
       return projectAction
     }
@@ -15799,6 +15842,9 @@ final class SyncService: ObservableObject {
   /// merely desired): events are flowing into its thread engine right now.
   func chatSubscriptionIsLive(sessionId: String) -> Bool {
     let trimmedSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+    if botChatId(for: trimmedSessionId) != nil {
+      return BotChatStreams.shared.isOpen(trimmedSessionId)
+    }
     if isRemoteMachineChat(sessionId: trimmedSessionId) {
       return remoteChatConnection(for: trimmedSessionId)?.chatSubscriptionIsLive(trimmedSessionId) == true
     }
@@ -15819,6 +15865,16 @@ final class SyncService: ObservableObject {
   ) -> Bool {
     let trimmedSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmedSessionId.isEmpty else { return false }
+    if let botId = botChatId(for: trimmedSessionId) {
+      // A scout's chat: a resting cloud scout shows its saved copy (an
+      // account read), and the scout chat reader follows it once it is live.
+      if let key = chatThreadKey(for: trimmedSessionId),
+         let accountKey = savedCloudChatAccountKey(forThreadKey: key) {
+        AccountCloudStore.shared.loadSavedTranscript(key: key, accountMachineKey: accountKey, using: self)
+      }
+      BotChatStreams.shared.open(sessionId: trimmedSessionId, botId: botId, sync: self, requestSnapshot: requestSnapshot)
+      return true
+    }
     if let remote = routedRemoteMachineChat(trimmedSessionId) {
       // An ADE Cloud chat whose computer has no live link: show the saved
       // copy now. A paired computer's subscription below streams it once it
@@ -15898,6 +15954,10 @@ final class SyncService: ObservableObject {
   func retainChatEventSubscription(sessionId: String) {
     let trimmedSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmedSessionId.isEmpty else { return }
+    if let botId = botChatId(for: trimmedSessionId) {
+      BotChatStreams.shared.open(sessionId: trimmedSessionId, botId: botId, sync: self, requestSnapshot: false)
+      return
+    }
     // A chat on another machine never joins the focused socket's
     // subscriptions: a reconnect would subscribe it on the wrong machine.
     if let remote = routedRemoteMachineChat(trimmedSessionId) {
@@ -15929,6 +15989,7 @@ final class SyncService: ObservableObject {
 
   func isFullChatEventSnapshotPending(sessionId: String) -> Bool {
     let trimmedSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+    if botChatId(for: trimmedSessionId) != nil { return false }
     if isRemoteMachineChat(sessionId: trimmedSessionId) {
       return remoteChatConnection(for: trimmedSessionId)?.pendingSnapshotSessionIds.contains(trimmedSessionId) == true
     }
@@ -15945,6 +16006,7 @@ final class SyncService: ObservableObject {
   /// transcript, so a dropped subscribe can no longer read as "no messages".
   func isFullChatEventSnapshotStalled(sessionId: String) -> Bool {
     let trimmedSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+    if botChatId(for: trimmedSessionId) != nil { return BotChatStreams.shared.isStalled(trimmedSessionId) }
     if isRemoteMachineChat(sessionId: trimmedSessionId) {
       return remoteChatConnection(for: trimmedSessionId)?.stalledChatSessionIds.contains(trimmedSessionId) == true
     }
@@ -15957,6 +16019,10 @@ final class SyncService: ObservableObject {
   func retryFullChatEventSnapshot(sessionId: String) async {
     let trimmedSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmedSessionId.isEmpty else { return }
+    if let botId = botChatId(for: trimmedSessionId) {
+      BotChatStreams.shared.open(sessionId: trimmedSessionId, botId: botId, sync: self, requestSnapshot: true)
+      return
+    }
     if isRemoteMachineChat(sessionId: trimmedSessionId) {
       remoteChatConnection(for: trimmedSessionId)?.requestChatSnapshot(sessionId: trimmedSessionId)
       return
@@ -16049,6 +16115,10 @@ final class SyncService: ObservableObject {
   func unsubscribeFromChatEvents(sessionId: String) async throws {
     let trimmedSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmedSessionId.isEmpty else { return }
+    if botChatId(for: trimmedSessionId) != nil {
+      BotChatStreams.shared.close(sessionId: trimmedSessionId)
+      return
+    }
     if let remote = routedRemoteMachineChat(trimmedSessionId) {
       machineFleet?.connection(for: remote.machineKey)?.unsubscribeChat(sessionId: trimmedSessionId)
       return
@@ -16065,6 +16135,10 @@ final class SyncService: ObservableObject {
     delayNanoseconds: UInt64 = 120_000_000_000
   ) {
     let trimmedSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+    if botChatId(for: trimmedSessionId) != nil {
+      BotChatStreams.shared.close(sessionId: trimmedSessionId)
+      return
+    }
     if let remote = routedRemoteMachineChat(trimmedSessionId) {
       // The engine keeps the thread on disk and resumes from its durable
       // sequence, so a chat on another machine unsubscribes at once.
@@ -20026,6 +20100,24 @@ final class SyncService: ObservableObject {
     macDesktopStreamEndedHandlers[subscriptionId] = onEnded
   }
 
+  /// The same registration for a stream that is not a lane's (a scout's own
+  /// screen): `machineKey` is the machine whose socket carries the records,
+  /// nil or the focused machine for the focused socket.
+  func registerMacDesktopStream(
+    machineKey: String?,
+    subscriptionId: String,
+    onRecord: @escaping (MacDesktopStreamRecord) -> Void,
+    onEnded: @escaping (MacDesktopStreamEnded) -> Void
+  ) {
+    if let machineKey, machineKey != focusedMachineKey {
+      macDesktopStreamMachineKeys[subscriptionId] = machineKey
+    } else {
+      macDesktopStreamMachineKeys.removeValue(forKey: subscriptionId)
+    }
+    macDesktopStreamRecordHandlers[subscriptionId] = onRecord
+    macDesktopStreamEndedHandlers[subscriptionId] = onEnded
+  }
+
   func unregisterMacDesktopStream(subscriptionId: String) {
     macDesktopStreamMachineKeys.removeValue(forKey: subscriptionId)
     macDesktopStreamRecordHandlers.removeValue(forKey: subscriptionId)
@@ -21439,7 +21531,7 @@ final class SyncService: ObservableObject {
   }
 
   func commandDescriptor(for action: String) -> SyncRemoteCommandDescriptor? {
-    remoteCommandDescriptorsByAction[action]
+    remoteCommandDescriptorsByAction[botsCallBaseAction(action)]
   }
 
   private func commandPolicy(for action: String) -> SyncRemoteCommandPolicy? {
@@ -25600,6 +25692,14 @@ final class SyncService: ObservableObject {
     case "command_result", "file_response", "terminal_snapshot", "terminal_history", "chat_history",
          "chat_tool_result":
       resolve(requestId: requestId, result: .success(payload))
+    case "chat_subscribe" where BotChatStreams.shared.claims(payload, machineKey: focusedMachineKey),
+         "chat_event" where BotChatStreams.shared.claims(payload, machineKey: focusedMachineKey):
+      // A scout's chat: its stream owns the answer and the rows.
+      if let machineKey = focusedMachineKey {
+        await BotChatStreams.shared.receive(type: type, payload: payload, machineKey: machineKey, generation: generation)
+      }
+    case "bots_event":
+      BotsStore.shared.handleEvent(payload)
     case "chat_subscribe":
       if supportsChatStreaming,
          let dict = payload as? [String: Any] {
@@ -27398,6 +27498,24 @@ final class SyncService: ObservableObject {
     /// throws, and it is never put in the queue.
     queueWhenOffline: Bool = true
   ) async throws -> Any {
+    // A scout chat's action (`chatActionName`): one `bots.call` on the
+    // scout's home, which the caller's target already names. Never queued.
+    if let call = botsCallParsePseudoAction(action) {
+      return try await sendCommand(
+        action: "bots.call",
+        args: ["botId": call.botId, "method": call.method, "args": rawArgs],
+        disconnectOnTimeout: disconnectOnTimeout,
+        timeoutMessage: timeoutMessage,
+        timeoutNanoseconds: timeoutNanoseconds,
+        targetProjectId: rawTargetProjectId,
+        targetProjectRootPath: rawTargetProjectRootPath,
+        fallbackToActiveProjectScope: fallbackToActiveProjectScope,
+        attemptedLiveFailurePolicy: .preserveForManualRetry,
+        keepsProjectForRuntimeAction: keepsProjectForRuntimeAction,
+        commandId: requestedCommandId,
+        queueWhenOffline: false
+      )
+    }
     let targetProjectId: String?
     let targetProjectRootPath: String?
     let args: [String: Any]
@@ -27565,6 +27683,8 @@ final class SyncService: ObservableObject {
   }
 
   private func restoreChatEventSubscriptions() {
+    // Open scout chats subscribe on the new socket themselves (`chatScope: "bot"`).
+    BotChatStreams.shared.linksChanged()
     guard canSendLiveRequests(), supportsChatStreaming else { return }
     for sessionId in subscribedChatSessionIds.sorted() {
       // The hello carried this resume and the host ran it.
@@ -30795,7 +30915,7 @@ extension SyncService: ChatThreadTransport {
     else { return nil }
     let scope: ChatThreadScope
     switch chatCommandScopeBySession[trimmedSessionId] {
-    case .personal:
+    case .personal, .bot:
       scope = .personal
     case .foreignProject(let projectId, let projectRootPath):
       scope = .crossProject(projectId: projectId ?? "", rootPath: projectRootPath ?? "")
@@ -30902,6 +31022,9 @@ extension SyncService: ChatThreadTransport {
   ) async throws -> ChatThreadOlderPageInput {
     if let accountKey = savedCloudChatAccountKey(forThreadKey: key) {
       return try await AccountCloudStore.shared.olderSavedPage(key: key, accountMachineKey: accountKey, request: request, using: self)
+    }
+    if botChatId(for: key.sessionId) != nil {
+      return try await BotChatStreams.shared.fetchOlderPage(sessionId: key.sessionId, request: request, sync: self)
     }
     if let connection = fleetConnection(forThreadKey: key) {
       return try await connection.fetchOlderPage(sessionId: key.sessionId, request: request)
