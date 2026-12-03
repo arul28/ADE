@@ -509,6 +509,17 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     group: "Overview",
   },
 
+  {
+    id: "general.portable-settings",
+    label: "Import settings and export settings",
+    keywords: ["backup", "preferences", "file", "portable", "restore"],
+    tab: "general",
+    anchor: "portable-settings",
+    scope: "machine",
+    web: "browser",
+    group: "General",
+  },
+
   // ── General › ADE, and System → Advanced ─────────────────────────────────
   {
     id: "general.background-service",
