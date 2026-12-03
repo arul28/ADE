@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowLeft, ArrowSquareOut, SpinnerGap } from "@phosphor-icons/react";
+import { ArrowLeft, ArrowSquareOut, ChatCircle, SpinnerGap } from "@phosphor-icons/react";
 import { BRAND } from "../../../shared/brand";
 import type { AgentChatSessionSummary, OpenProjectBinding } from "../../../shared/types";
 import type { BotId } from "../../../shared/types/bots";
@@ -9,6 +9,9 @@ import { useBot } from "../../state/botsStore";
 import { navigateToAppTarget } from "../../lib/openExternal";
 import { showToast } from "../app/toast/toastStore";
 import { AgentChatPane } from "../chat/AgentChatPane";
+import { BOT_PAGE_ACCENT } from "../cto/ctoLook";
+import "../cto/ctoPage.css";
+import { ProviderLogo } from "../shared/ProviderLogos";
 import { BotAvatar } from "./avatar/BotAvatar";
 import { listBotChildren } from "./botAgentChatApi";
 import { readBotChild, rememberBotChildren } from "./botChildChats";
@@ -81,7 +84,7 @@ export function BotChildChatPage({ botId, sessionId }: { botId: BotId; sessionId
   if (!bot) return null;
   const title = summary?.title?.trim() || null;
   const projectName = pin?.displayName?.trim() || bot.project?.name?.trim() || null;
-  const where = projectName ? `Viewing a chat in ${projectName}` : `Viewing a chat ${bot.name} started`;
+  const where = projectName ? `in ${projectName}` : `started by ${bot.name}`;
 
   const openInWork = () => {
     if (!pin || opening) return;
@@ -98,34 +101,45 @@ export function BotChildChatPage({ botId, sessionId }: { botId: BotId; sessionId
   };
 
   return (
-    <div className="ade-bot-child" data-testid="bot-child-chat">
-      <div className="ade-bot-viewing-bar" role="region" aria-label="Viewing a scout's chat">
+    <div
+      className="ade-cto-page ade-bot-child"
+      style={{ "--cto-accent": BOT_PAGE_ACCENT } as React.CSSProperties}
+      data-testid="bot-child-chat"
+    >
+      {/* The scout page's header, kept: same grid, height and centred pill, so
+          nothing moves going from the scout to its chat and back. */}
+      <div className="ade-cto-header ade-bot-viewing-bar" role="region" aria-label="Viewing a scout's chat">
         <button
           type="button"
-          className="ade-bot-viewing-back"
+          className="ade-bot-viewing-btn ade-bot-viewing-back"
           onClick={() => navigate(botPath(botId))}
+          aria-label={`Back to ${bot.name}`}
           title={`Back to ${bot.name}`}
         >
-          <ArrowLeft size={13} weight="bold" aria-hidden />
+          <ArrowLeft size={13} aria-hidden />
           <BotAvatar look={bot.look} size={18} />
-          <span>Back to {bot.name}</span>
+          <span className="ade-bot-viewing-btn-label">{bot.name}</span>
         </button>
-        <div className="ade-bot-viewing-text">
-          <span className="ade-bot-viewing-title" title={title ?? undefined}>{title ?? "Loading the chat…"}</span>
-          <span className="ade-bot-viewing-where">{where}</span>
+        <div className="ade-cto-pill ade-bot-viewing-pill" title={title ? `${title}${projectName ? `, in ${projectName}` : ""}` : undefined}>
+          <span className="ade-bot-viewing-mark" aria-hidden>
+            {summary?.provider ? <ProviderLogo family={summary.provider} size={14} /> : <ChatCircle size={13} />}
+          </span>
+          <span className="ade-cto-pill-name ade-bot-viewing-title">{title ?? "Loading the chat…"}</span>
+          <span className="ade-cto-pill-status ade-bot-viewing-where">{where}</span>
         </div>
         {pin ? (
           <button
             type="button"
-            className="ade-bot-viewing-open"
+            className="ade-bot-viewing-btn ade-bot-viewing-open"
             onClick={openInWork}
             disabled={opening}
+            aria-label={projectName ? `Open this chat in ${projectName}'s Work tab` : "Open this chat in its project's Work tab"}
             title={projectName ? `Open this chat in ${projectName}'s Work tab` : "Open this chat in its project's Work tab"}
           >
+            <span className="ade-bot-viewing-btn-label">Open in Work</span>
             {opening ? <SpinnerGap size={13} className="animate-spin" aria-hidden /> : <ArrowSquareOut size={13} aria-hidden />}
-            <span>Open in Work</span>
           </button>
-        ) : null}
+        ) : <span />}
       </div>
       <div className="ade-bot-child-pane">
         {pin ? (

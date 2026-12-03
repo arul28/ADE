@@ -195,11 +195,13 @@ project copy on its home (`useBotHomeProjectPin`, the runtime the scout runs
 in), not the project-less chats page, which cannot see a project's chats: that
 page showed "New chat" and a blank pane for up to a minute while it retried
 "not found". The title and first draw come from the summary the Activity list
-already read (`botChildChats.ts`, memory only, the account's). A slim bar on
-top says where you are: Back to the scout (same scroll, through the tab's
-memory) and Open in Work, which brings that same project copy (local or on
-another machine) to the front and opens the chat in its Work tab. Other scouts'
-chats, and a CTO whose copy does not answer within 5 s, use the old page. The
+already read (`botChildChats.ts`, memory only, the account's). Its header is
+the scout page's own (`.ade-cto-header`, same height and wash): a pill
+centred on the column reads "<title> in <project>", with Back to the scout
+(same scroll, through the tab's memory) at the left and Open in Work at the
+right, which brings that same project copy (local or on another machine) to
+the front and opens the chat in its Work tab. Other scouts' chats, and a CTO
+whose copy does not answer within 5 s, use the old page. The
 iPhone lists these chats in Now without opening them.
 
 The new-scout sheet, with DAEX Cloud picked, says how many of the plan's cloud
