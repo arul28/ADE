@@ -89,7 +89,7 @@ export function QuickPromptBar({
   };
   return (
     <div className="pointer-events-none flex shrink-0 justify-center px-6 pt-3" data-quick-prompt-bar="">
-      <div className="flex w-full max-w-[680px] items-center justify-between gap-3">
+      <div className="flex w-full max-w-[680px] items-center justify-between gap-3 px-[11px]">
         <div className={PLATE} data-quick-prompt-solid="">
           <QuickPromptProjectMenu onClosed={onMenuClosed} />
         </div>
