@@ -15,6 +15,8 @@ import {
   PROVIDER_LOGIN_ACTIONS,
   PROVIDER_LOGIN_PERSON_ACTIONS,
 } from "../../../shared/types/providerLogins";
+import { LANE_SHARE_DEFAULT_RIGHTS_KEY, LANE_SHARE_PERSON_ONLY_MESSAGE } from "../../../shared/laneShareRights";
+import { PASSWORDS_CLOUD_SETTING_KEY } from "../../../shared/types/passwords";
 import type { AdeActionDomain } from "./domains";
 import { BRAND } from "../../../shared/brand";
 
@@ -507,6 +509,29 @@ export const ADE_ACTION_USER_ONLY: Partial<Record<AdeActionDomain, readonly stri
 
 export function isUserOnlyAdeAction(domain: AdeActionDomain, action: string): boolean {
   return ADE_ACTION_USER_ONLY[domain]?.includes(action) ?? false;
+}
+
+/**
+ * Account settings only the person changes: the start rights of every new lane
+ * share (an agent that raised them would widen the next share a person makes
+ * without looking), and whether DAEX Cloud computers use the account's Passwords.
+ */
+const PERSON_ONLY_ACCOUNT_SETTINGS: ReadonlySet<string> = new Set([LANE_SHARE_DEFAULT_RIGHTS_KEY, PASSWORDS_CLOUD_SETTING_KEY]);
+
+/** Why a caller that is not the person may not make this `account_settings` write, or null when it may. */
+export function personOnlyAccountSettingRefusal(
+  domain: AdeActionDomain,
+  action: string,
+  argsList: readonly unknown[] | null | undefined,
+): { kind: "args" | "policy"; message: string } | null {
+  if (domain !== "account_settings" || (action !== "set" && action !== "remove")) return null;
+  // The store reads (scope, key, …) in place and turns any key into text, so a
+  // key that isn't text can't be compared.
+  const key = argsList?.[1];
+  if (typeof key !== "string") {
+    return { kind: "args", message: `Action 'account_settings.${action}' takes a list of arguments: the scope, then the setting's key as text.` };
+  }
+  return PERSON_ONLY_ACCOUNT_SETTINGS.has(key.trim()) ? { kind: "policy", message: LANE_SHARE_PERSON_ONLY_MESSAGE } : null;
 }
 
 /**

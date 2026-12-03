@@ -19,7 +19,7 @@ import { SHEET_MAX_FRAMES } from "../../desktop/src/main/services/demoVideo/shee
 import { resolveStoredProofFile } from "../../desktop/src/main/services/prs/prBodyProofStaging";
 import { QUESTION_DECLINED_MODEL_MESSAGE, answersForModel } from "../../desktop/src/shared/pendingInputAnswers";
 import { THREAD_COMMENT_ACTION_NAMES } from "../../desktop/src/shared/threadComments";
-import { LANE_SHARE_DEFAULT_RIGHTS_KEY, LANE_SHARE_PERSON_ONLY_MESSAGE } from "../../desktop/src/shared/laneShareRights";
+import { personOnlyAccountSettingRefusal } from "../../desktop/src/main/services/adeActions/actionPolicy";
 import { ownerOnlyProjectConfigChange } from "../../desktop/src/shared/settingsAgentAccess";
 import { CLAUDE_PLUGIN_UI_ACTION_NAMES } from "../../desktop/src/shared/claudePluginUi";
 import { COPILOT_SHELL_AUTH_ACTION_NAMES } from "../../desktop/src/shared/copilotShellAuth";
@@ -7199,17 +7199,12 @@ async function runTool(args: {
         "Only the user can change whether the CTO reaches other machines (Settings › CTO).",
       );
     }
-    if (
-      domain === "account_settings"
-      && (action === "set" || action === "remove")
-      && typeof argsList?.[1] === "string"
-      && argsList[1].trim() === LANE_SHARE_DEFAULT_RIGHTS_KEY
-      && !mayUseUserOnlyActions(session)
-    ) {
-      // The start rights of every new lane share (Settings › Sharing) are the
-      // person's: an agent that raised them would widen the next share a
-      // person makes without looking.
-      throw new JsonRpcError(JsonRpcErrorCode.policyDenied, LANE_SHARE_PERSON_ONLY_MESSAGE);
+    const settingRefusal = mayUseUserOnlyActions(session) ? null : personOnlyAccountSettingRefusal(domain, action, argsList);
+    if (settingRefusal) {
+      throw new JsonRpcError(
+        settingRefusal.kind === "args" ? JsonRpcErrorCode.invalidParams : JsonRpcErrorCode.policyDenied,
+        settingRefusal.message,
+      );
     }
     if (domain === "project_config" && action === "save" && !userAtControls) {
       // An agent may change the setup of the work (tests, automations, lane

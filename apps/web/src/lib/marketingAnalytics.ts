@@ -20,6 +20,7 @@ export const MARKETING_SCREENS = {
   /** `/pricing`: ADE Cloud's plans. */
   PRICING: "pricing",
   PRIVACY: "privacy",
+  SECURITY: "security",
   TERMS: "terms",
   NOT_FOUND: "not_found",
 } as const;
@@ -196,6 +197,7 @@ const SCREEN_BY_PATH: Readonly<Record<string, MarketingScreen | null>> = Object.
   "/pair": MARKETING_SCREENS.PAIR,
   "/pricing": MARKETING_SCREENS.PRICING,
   "/privacy": MARKETING_SCREENS.PRIVACY,
+  "/security": MARKETING_SCREENS.SECURITY,
   "/terms": MARKETING_SCREENS.TERMS,
   "/_og": null,
 });

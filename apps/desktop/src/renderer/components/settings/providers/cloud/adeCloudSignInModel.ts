@@ -410,6 +410,9 @@ export function signInCardBucket(signIn: Pick<ProviderLoginSignIn, "key" | "prov
 /** An ADE Cloud computer's hostname: its 10-character instance id ("abam1ttq26"). */
 const CLOUD_INSTANCE_HOSTNAME = /^[a-z0-9]{10}$/;
 
+/** A computer that isn't in the account any more, in a sentence. */
+export const GONE_COMPUTER_NAME = "another computer";
+
 /**
  * The name of the computer a sign-in came from. A cloud computer named itself
  * by its instance id before it said "ADE Cloud"; the account's list knows a

@@ -12,6 +12,7 @@ import {
   inspectAttentionAuthConfiguration,
   relayAccountKeysForClerkUser,
   verifyAttentionBearerToken,
+  type AttentionBearer,
 } from "./attentionAuth";
 import {
   accountChangeMarks,
@@ -744,6 +745,10 @@ function legacyMachineDeliveryPurgeStatements(
   ];
 }
 
+/** `attention_revoked_machines.sign_out`: 1 for a removed computer, 2 for a deleted DAEX Cloud computer. Both sign the key out; only the first asks for tokens issued since. */
+const SIGNED_OUT = 1;
+const SIGNED_OUT_CLOUD = 2;
+
 /**
  * Retire everything one machine owns on an account in a single revision:
  * tombstone + delete its items, drop its presence link, and release the
@@ -762,8 +767,9 @@ function legacyMachineDeliveryPurgeStatements(
  *
  * `signOut` (the directory's "Remove from account") also marks the key signed
  * out, so the vault, settings and passwords refuse a request naming it in
- * `X-ADE-Machine-Key`. A later plain purge never clears the mark; only the
- * directory's re-pair (which deletes the row) does.
+ * `X-ADE-Machine-Key`, and (unless it was a deleted DAEX Cloud computer,
+ * `"cloud"`) ask for a token issued since. A later plain purge never clears the
+ * mark; only the directory's re-pair (which deletes the row) does.
  */
 async function purgeAccountMachineActivity(
   env: AttentionRelayEnv,
@@ -772,7 +778,7 @@ async function purgeAccountMachineActivity(
     machineKey: string;
     now: string;
     revoke: boolean;
-    signOut?: boolean;
+    signOut?: boolean | "cloud";
   },
 ): Promise<AccountMachinePurgeResult> {
   const removedItemsRow = await env.DB.prepare(`
@@ -796,7 +802,7 @@ async function purgeAccountMachineActivity(
       on conflict(user_id, machine_key) do update set
         revoked_at = excluded.revoked_at,
         sign_out = max(attention_revoked_machines.sign_out, excluded.sign_out)
-    `).bind(args.userId, args.machineKey, args.now, args.signOut ? 1 : 0));
+    `).bind(args.userId, args.machineKey, args.now, args.signOut === "cloud" ? SIGNED_OUT_CLOUD : args.signOut ? SIGNED_OUT : 0));
     statements.push(...legacyMachineDeliveryPurgeStatements(env, args.machineKey));
   }
   const revision = await commitAttentionRevision(
@@ -827,29 +833,55 @@ async function purgeAccountMachineActivity(
 }
 
 /**
- * The refusal for a request whose `X-ADE-Machine-Key` names a computer the
- * account removed and signed out, or null. No header, no read: one point
- * lookup on the primary key otherwise.
+ * The refusal for a settings, vault or passwords request from a computer the
+ * account removed and signed out, or null. One read of the account's
+ * signed-out rows (a range of the primary key; nearly always empty):
+ *
+ * - `X-ADE-Machine-Key` (sent by DAEX computers) names a removed computer:
+ *   `403 machine_signed_out`, which signs that computer out.
+ * - The access token was issued before the account's latest removal
+ *   (`SIGNED_OUT`): `401 account_token_stale`, with or without the header. A
+ *   token renewed since is accepted. The brain, the web client and the iPhone
+ *   renew theirs on a 401; the desktop and the CLI send the token the brain
+ *   last renewed.
  */
 async function refuseSignedOutMachine(
   request: Request,
   env: AttentionRelayEnv,
   userId: string,
+  tokenIssuedAtMs: number | null,
 ): Promise<Response | null> {
-  const machineKey = request.headers.get("x-ade-machine-key")?.trim() ?? "";
-  if (!machineKey || machineKey.length > 128) return null;
+  const header = request.headers.get("x-ade-machine-key")?.trim() ?? "";
+  const machineKey = header && header.length <= 128 ? header : null;
   const row = await env.DB
-    .prepare("select revoked_at from attention_revoked_machines where user_id = ? and machine_key = ? and sign_out = 1")
-    .bind(userId, machineKey)
-    .first<{ revoked_at: string }>();
-  if (!row) return null;
-  const revokedAt = Date.parse(row.revoked_at);
+    .prepare(`
+      select
+        max(case when machine_key = ? then revoked_at end) as named_revoked_at,
+        max(case when sign_out = ${SIGNED_OUT} then revoked_at end) as latest_revoked_at
+      from attention_revoked_machines
+      where user_id = ? and sign_out > 0
+    `)
+    .bind(machineKey, userId)
+    .first<{ named_revoked_at: string | null; latest_revoked_at: string | null }>();
+  if (row?.named_revoked_at) {
+    const revokedAt = Date.parse(row.named_revoked_at);
+    return json({
+      ok: false,
+      error: "This computer was removed from your account and signed out. Sign in again to use it.",
+      code: "machine_signed_out",
+      revokedAt: Number.isFinite(revokedAt) ? revokedAt : null,
+    }, { status: 403 });
+  }
+  const latestRemovalMs = row?.latest_revoked_at ? Date.parse(row.latest_revoked_at) : Number.NaN;
+  if (!Number.isFinite(latestRemovalMs)) return null;
+  // `iat` is whole seconds: a token from the removal's own second passes.
+  if (tokenIssuedAtMs !== null && tokenIssuedAtMs + 1000 > latestRemovalMs) return null;
   return json({
     ok: false,
-    error: "This computer was removed from your account and signed out. Sign in again to use it.",
-    code: "machine_signed_out",
-    revokedAt: Number.isFinite(revokedAt) ? revokedAt : null,
-  }, { status: 403 });
+    error: "account token rejected",
+    code: "account_token_stale",
+    recovery: "Refresh the DAEX account session and try again.",
+  }, { status: 401 });
 }
 
 async function accountMachineRevokedAt(
@@ -1696,7 +1728,7 @@ export function assertDirectoryProvenance(
 async function authorizedUser(
   request: Request,
   env: AttentionRelayEnv,
-): Promise<{ userId: string } | { response: Response }> {
+): Promise<AttentionBearer | { response: Response }> {
   const configuration = inspectAttentionAuthConfiguration(env);
   if (!configuration.configured) {
     return {
@@ -1711,9 +1743,9 @@ async function authorizedUser(
       ),
     };
   }
-  let userId: string | null;
+  let bearer: AttentionBearer | null;
   try {
-    userId = await verifyAttentionBearerToken(request, env);
+    bearer = await verifyAttentionBearerToken(request, env);
   } catch (error) {
     if (error instanceof AttentionAuthVerificationUnavailableError) {
       return {
@@ -1730,8 +1762,8 @@ async function authorizedUser(
     }
     throw error;
   }
-  return userId
-    ? { userId }
+  return bearer
+    ? bearer
     : {
         response: json(
           {
@@ -4362,7 +4394,8 @@ async function handleAccountMachineRemoval(
   }
   // The directory's three variants: `?revoke=0` ("Forget": Activity out, the
   // machine stays signed in and unblocked), `?signOut=1` ("Remove from
-  // account": blocked and signed out) and `?block=1` ("Sign out and wipe"
+  // account": blocked and signed out; `&cloud=1` for a deleted DAEX Cloud
+  // computer) and `?block=1` ("Sign out and wipe"
   // before the wipe is done: blocked, not yet signed out, so the computer
   // still collects its wipe). Each changes what a machine may do, so each
   // needs directory provenance; the plain purge keeps working for the clients
@@ -4379,7 +4412,13 @@ async function handleAccountMachineRemoval(
     const now = new Date().toISOString();
     const revoke = signOut || block;
     // The directory checked that this account holds the key before asking.
-    const purge = await purgeAccountMachineActivity(env, { userId, machineKey, now, revoke, signOut });
+    const purge = await purgeAccountMachineActivity(env, {
+      userId,
+      machineKey,
+      now,
+      revoke,
+      signOut: signOut && url.searchParams.get("cloud") === "1" ? "cloud" : signOut,
+    });
     return json({
       ok: true,
       machineKey,
@@ -4474,6 +4513,9 @@ export async function handleDirectoryAccountPurge(
   if (parts.length === 4 && parts[3] === "notify" && request.method === "POST") {
     return await handleDirectoryAccountNotify(request, env, decodePathSegment(parts[2]));
   }
+  if (parts.length === 5 && parts[3] === "machines" && request.method === "DELETE") {
+    return await handleDirectoryMachineSignOut(request, env, decodePathSegment(parts[2]), decodePathSegment(parts[4]));
+  }
   if (parts.length !== 3 || request.method !== "DELETE") return attentionRouteNotFound();
   const provenance = assertDirectoryProvenance(request, env);
   if ("response" in provenance) return provenance.response;
@@ -4521,6 +4563,35 @@ export async function handleDirectoryAccountPurge(
       .reduce((sum, result) => sum + (result?.meta?.changes ?? 0), 0),
   ]));
   return json({ ok: true, ...counts });
+}
+
+/**
+ * `DELETE /directory/accounts/<userId>/machines/<key>`: a wiped computer's
+ * receipt reached the directory. Its key was blocked when the wipe was asked
+ * for (`?block=1`); it is signed out now, as a removed one is. Only a key that
+ * is still blocked changes, so one paired again meanwhile stays. Directory
+ * provenance is the only credential: the receipt has no account token.
+ */
+async function handleDirectoryMachineSignOut(
+  request: Request,
+  env: AttentionRelayEnv,
+  clerkUserIdRaw: string | null,
+  machineKeyRaw: string | null,
+): Promise<Response> {
+  const provenance = assertDirectoryProvenance(request, env);
+  if ("response" in provenance) return provenance.response;
+  const clerkUserId = requiredString(clerkUserIdRaw, 256);
+  const machineKey = requiredString(machineKeyRaw, 128);
+  if (!clerkUserId || !machineKey) return json({ ok: false, error: "invalid machine" }, { status: 400 });
+  const accountKeys = await relayAccountKeysForClerkUser(env, clerkUserId);
+  if (accountKeys.length === 0) return json({ ok: false, error: "account sign-in is not configured" }, { status: 503 });
+  const now = new Date().toISOString();
+  await env.DB.batch(accountKeys.map((accountKey) =>
+    env.DB.prepare(`
+      update attention_revoked_machines set revoked_at = ?, sign_out = ${SIGNED_OUT}
+      where user_id = ? and machine_key = ?
+    `).bind(now, accountKey, machineKey)));
+  return json({ ok: true, machineKey });
 }
 
 /**
@@ -5082,14 +5153,16 @@ async function handleAuthorizedAttentionAccountRequest(
   env: AttentionRelayEnv,
   url: URL,
   userId: string,
+  /** When the verified bearer was issued (`iat`, epoch ms); null when it names none. */
+  tokenIssuedAtMs: number | null,
 ): Promise<Response | null> {
   const parts = url.pathname.split("/").filter(Boolean);
   if (parts[0] !== "attention" || parts[1] !== "account") return null;
   const route = parts.slice(2);
   // A computer the account removed is signed out of the routes that hold the
-  // account's secrets and settings (`X-ADE-Machine-Key`, sent by DAEX builds).
+  // account's secrets and settings (`refuseSignedOutMachine`).
   if (route[0] === "settings" || route[0] === "vault" || route[0] === "passwords") {
-    const signedOut = await refuseSignedOutMachine(request, env, userId);
+    const signedOut = await refuseSignedOutMachine(request, env, userId, tokenIssuedAtMs);
     if (signedOut) return signedOut;
   }
   // Account settings own their own module: they share this Worker's auth and
@@ -5253,6 +5326,7 @@ export async function handleAttentionAccountRequest(
     env,
     url,
     account.userId,
+    account.issuedAtMs,
   );
 }
 

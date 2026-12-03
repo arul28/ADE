@@ -166,6 +166,7 @@ function makeService(options: {
   ingestArtifacts?: (request: ComputerUseArtifactIngestionRequest) => ComputerUseArtifactIngestionResult;
   captureAnalytics?: (properties: { action: "mac_desktop"; outcome: "started" | "agent_drove" | "recorded" }) => void;
   requestChatInput?: MacDesktopRequestChatInput;
+  isCloudMac?: boolean;
   /** Replaces the fake demo engine; `[]` is a host with none. */
   demoEngines?: DemoEngine[];
 } = {}) {
@@ -193,6 +194,7 @@ function makeService(options: {
     ...(options.ingestArtifacts ? { ingestArtifacts: options.ingestArtifacts } : {}),
     ...(options.captureAnalytics ? { captureAnalytics: options.captureAnalytics } : {}),
     ...(options.requestChatInput ? { requestChatInput: options.requestChatInput } : {}),
+    ...(options.isCloudMac != null ? { isCloudMac: options.isCloudMac } : {}),
     demoEngines: { engines: () => options.demoEngines ?? [demoEngine] },
     onEvent: (event) => events.push(event),
     createDriverClient: () => driver as unknown as MacDesktopDriverClient,
@@ -1425,6 +1427,55 @@ describe("macDesktopService real input and the lease", () => {
     expect(driver.calls.some((call) => call.op === MAC_DESKTOP_DRIVER_OPS.observe)).toBe(true);
     expect(events.some((event) => event.type === "observation")).toBe(true);
     expect(result.observation).not.toBeNull();
+    service.dispose();
+  });
+
+  it("allows real input and hover without a user card on a DAEX Cloud Mac, while still honouring human takeover", async () => {
+    const driver = createFakeDriver();
+    const requestChatInput = vi.fn();
+    const { service } = makeService({ driver, isCloudMac: true, requestChatInput });
+    await service.start({ laneId: "lane-1" });
+
+    const status = await service.getStatus({ laneId: "lane-1" });
+    expect(status.cloudMac).toBe(true);
+    expect(status.seat?.realInputNeedsLease).toBe(false);
+
+    // Real pointer move (hover) auto-grants and pushes the lease to the driver with no card.
+    const moved = await service.move({
+      laneId: "lane-1",
+      x: 200,
+      y: 120,
+      silent: false,
+      chatSessionId: "chat-cloud-1",
+    });
+    expect(moved.ok).toBe(true);
+    expect(moved.observation).not.toBeNull();
+    expect(requestChatInput).not.toHaveBeenCalled();
+    expect(driver.calls.some((call) => call.op === MAC_DESKTOP_DRIVER_OPS.setLease)).toBe(true);
+    expect(driver.calls.find((call) => call.op === MAC_DESKTOP_DRIVER_OPS.input)?.payload).toMatchObject({
+      command: "move",
+      mode: "real",
+      lease: { holderId: "chat-cloud-1" },
+    });
+
+    // Explicit requestInputLease also succeeds immediately as not_required with no card.
+    const lease = await service.requestInputLease({
+      laneId: "lane-1",
+      chatSessionId: "chat-cloud-1",
+      reason: "hover",
+    });
+    expect(lease).toMatchObject({ granted: true, notRequired: true, outcome: "not_required" });
+    expect(requestChatInput).not.toHaveBeenCalled();
+
+    // A remote viewer taking control still blocks agent real input.
+    await service.takeControl({ laneId: "lane-1", controllerId: "web:viewer-1" });
+    await expect(service.move({
+      laneId: "lane-1",
+      x: 210,
+      y: 130,
+      silent: false,
+      chatSessionId: "chat-cloud-1",
+    })).rejects.toMatchObject({ code: "MAC_DESKTOP_USER_HAS_CONTROL" });
     service.dispose();
   });
 

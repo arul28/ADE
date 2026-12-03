@@ -211,6 +211,7 @@ import { MOCK_STREAM_URL, createMockAndroidEmulator } from "./browserMockAndroid
 import { applyBrowserMockCloud } from "./browserMockCloud";
 import { applyBrowserMockProjectMove } from "./browserMockProjectMove";
 import { applyBrowserMockProviderLogins } from "./browserMockProviderLogins";
+import { applyBrowserMockComputerSignIns } from "./browserMockComputerSignIns";
 import { browserMockCtoSpawnEvents } from "./browserMockCtoSpawns";
 
 import type { AdeAccountMachine, AdeAccountMachineWipe } from "../shared/types/account";
@@ -12697,6 +12698,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
   // `?mockUpdateGate=`: this build, or Studio Mac, below the owner's minimum.
   applyBrowserMockUpdateGate((window as any).ade, { lanes: MOCK_LANES, sessions: MOCK_SESSIONS });
   applyBrowserMockProviderLogins((window as any).ade); // `?mockSignIns=`: ADE Cloud sign-ins
+  applyBrowserMockComputerSignIns((window as any).ade); // `?mockWhere=`: sign-ins on each computer
   applyBrowserMockCloud((window as any).ade); // `?mockCloud=`: the ADE Cloud dashboard
   applyBrowserMockRestingScoutChat((window as any).ade);
   applyBrowserMockProjectMove((window as any).ade); // `?mockProjectMove=`: Rename folder… and Move project…

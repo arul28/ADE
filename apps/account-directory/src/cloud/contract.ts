@@ -2584,6 +2584,19 @@ export const CLOUD_BACKUP_MAX_ACCOUNT_BYTES = 1024 * 1024 * 1024;
 export const CLOUD_BACKUP_TOO_LARGE_SENTENCE = `This lane's work that isn't on GitHub is over ${CLOUD_BACKUP_MAX_BYTES / (1024 * 1024)} MB, so DAEX can't save it. Push it to GitHub, or remove large files that git doesn't ignore. The computer is kept until then.`;
 /** Said when the account's backups are over `CLOUD_BACKUP_MAX_ACCOUNT_BYTES`. */
 export const CLOUD_BACKUP_ACCOUNT_FULL_SENTENCE = `This account's saved lane work is over ${CLOUD_BACKUP_MAX_ACCOUNT_BYTES / (1024 * 1024 * 1024)} GB, so DAEX can't save more. Push lanes to GitHub or delete lanes you don't need. The computer is kept until then.`;
+/**
+ * What lane backups are, for people: Settings › DAEX Cloud on the desktop and
+ * the web (`CloudSavedLaneWorkCard`) and the website's /security page say these
+ * same sentences. Backups are always on, so this is how people learn of them.
+ * Every fact here is the code's: change both together.
+ */
+export const CLOUD_BACKUP_ABOUT_SENTENCES: readonly string[] = [
+  "Before a DAEX Cloud computer rests, DAEX saves each lane's work that isn't on GitHub yet: commits you haven't pushed, plus uncommitted changes and new files that git doesn't ignore.",
+  "Files git ignores, such as an ignored .env, are not saved.",
+  "Saved work is kept in DAEX's storage, encrypted at rest. It is not end-to-end encrypted: DAEX's servers can open it so they can give it back to you.",
+  `Each lane can save up to ${CLOUD_BACKUP_MAX_BYTES / (1024 * 1024)} MB, and your account up to ${CLOUD_BACKUP_MAX_ACCOUNT_BYTES / (1024 * 1024 * 1024)} GB. Work over that is not saved, and its computer is kept instead.`,
+  "Saved work stays until the lane's work is all on GitHub, or until you delete it or its lane. Push your work to GitHub and there is nothing to save.",
+];
 /** The one sentence a cleanup gives when a lane has no current backup. */
 export const CLOUD_BACKUP_NOT_SAVED_SENTENCE = "DAEX couldn't save this lane's work.";
 /** A resting computer whose ADE has not saved lane work yet (it rested before an update): kept until its next rest saves it. */

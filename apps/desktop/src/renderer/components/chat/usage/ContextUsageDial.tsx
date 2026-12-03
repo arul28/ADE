@@ -12,7 +12,11 @@ import { SmartTooltip, type SmartTooltipContent } from "../../ui/SmartTooltip";
 import { cn } from "../../ui/cn";
 import { formatContextTokens, type ContextUsageViewModel } from "./contextUsageModel";
 import { fixedFrameOf, fixedRect, fixedViewport } from "../../../lib/webZoom";
+import { chatSettingsMachineId } from "../chatDeeplinks";
+import { useChatRuntimeScope } from "../ChatRuntimeScope";
 import { alignLoopsToBeat } from "../../../lib/workBeat";
+import { isAdeCloudComputer } from "../../../state/adeCloudLaneIndex";
+import { THIS_MACHINE_ID } from "../../../../shared/machineIdentity";
 import { BRAND } from "../../../../shared/brand";
 
 /**
@@ -174,6 +178,13 @@ export function ContextUsageDial({
   onCompact?: () => void;
 }) {
   const inRouter = useInRouterContext();
+  const chatScope = useChatRuntimeScope();
+  // DAEX Cloud's providers have no compaction setting: open This computer's.
+  const compactionSetting = () => {
+    const { binding } = chatScope;
+    const onCloud = binding?.kind === "remote" && isAdeCloudComputer({ hostname: binding.hostname, targetId: binding.targetId });
+    return settingsRouteFor(`agents.provider.${usage.provider}`, onCloud ? THIS_MACHINE_ID : chatSettingsMachineId(chatScope));
+  };
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState({ left: 0, bottom: 0 });
   const panelRef = useRef<HTMLDivElement>(null);
@@ -301,8 +312,8 @@ export function ContextUsageDial({
         {/* Only providers ADE can configure have a compaction setting to open. */}
         {providerSupportsManualCompact(usage.provider)
           ? inRouter
-            ? <Link to={settingsRouteFor(`agents.provider.${usage.provider}`)} onClick={() => setOpen(false)}>Provider compaction setting</Link>
-            : <a href={settingsRouteFor(`agents.provider.${usage.provider}`)} onClick={() => setOpen(false)}>Provider compaction setting</a>
+            ? <Link to={compactionSetting()} onClick={() => setOpen(false)}>Provider compaction setting</Link>
+            : <a href={compactionSetting()} onClick={() => setOpen(false)}>Provider compaction setting</a>
           : null}
       </div>
     </HeaderSheet>

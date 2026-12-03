@@ -88,6 +88,27 @@ export function accountLimitRow(
 }
 
 /**
+ * The usage of an account signed in only on another computer, from that
+ * computer's reading in this one's snapshot, and when it was read. Read-only:
+ * its resets are used on a computer that has the account. Null with no reading.
+ */
+export function elsewhereLimitRow(
+  snapshot: UsageSnapshot | null,
+  provider: ProviderInstanceProvider,
+  email: string,
+  nowMs: number,
+): { row: AccountLimitRow; readAt: number | null } | null {
+  const key = email.trim().toLowerCase();
+  const account = (snapshot?.accounts ?? []).find((entry) =>
+    entry.provider === provider && entry.notSignedInHere === true && entry.email?.trim().toLowerCase() === key);
+  if (!account) return null;
+  const readAt = Date.parse(account.readingFrom?.checkedAt ?? "");
+  const { notSignedInHere: _here, readingFrom: _from, resetCredits: _credits, ...own } = account;
+  const row = buildAccountRows(provider, (snapshot?.windows ?? []).filter((window) => window.accountId === account.id), poolAccounts([own]), nowMs)[0];
+  return row ? { row, readAt: Number.isFinite(readAt) ? readAt : null } : null;
+}
+
+/**
  * `5h NN% · wk NN%` for one instance.
  *
  * A window with no `accountId` belongs to the provider's only account, which is

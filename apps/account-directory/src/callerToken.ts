@@ -194,6 +194,8 @@ export type CallerAuthenticationResult =
     userId: string;
     /** Proven-recent interactive sign-in; the only thing `pairing` is honored on. */
     freshInteractiveAuthentication: boolean;
+    /** When this access token was issued (`iat`, epoch ms); null when it names none. */
+    tokenIssuedAtMs: number | null;
   }
   | { ok: false; reason: CallerTokenFailureReason };
 
@@ -209,6 +211,7 @@ export async function authenticate(
       ok: true,
       userId: payload.sub as string,
       freshInteractiveAuthentication: hasFreshInteractiveAuthentication(payload, Date.now()),
+      tokenIssuedAtMs: typeof payload.iat === "number" && Number.isFinite(payload.iat) ? payload.iat * 1_000 : null,
     };
   } catch (error) {
     // Return only a fixed classification, never JOSE details or token claims.

@@ -174,7 +174,7 @@ import {
   type QuietInfo,
 } from "./chatQuietWatchdog";
 import { readClaudeWorkflowAgentMessages } from "./claudeWorkflowTranscript";
-import { isQuestionShapedPendingInput, readPendingInputRecord } from "./pendingInputRecovery";
+import { isQuestionShapedPendingInput, pendingInputIsLatestWork, pickedOptionsAllow, readPendingInputRecord } from "./pendingInputRecovery";
 import { sessionApprovalGrantKey } from "./sessionApprovalGrants";
 import {
   discoverClaudePluginPaths,
@@ -85790,7 +85790,8 @@ export function createAgentChatService(args: {
    * card open and makes the composer put the typed answer back, which is a
    * re-offered question instead of a dead end. Approvals, plans and
    * elicitations are not re-routed — "Approve and implement" is not prose, and
-   * the tool call behind it is long gone — so they keep the old settle.
+   * the tool call behind it is long gone — so they keep the old settle. One
+   * exception: a tool approval a restart cut off continues the chat.
    */
   const settleUnclaimedPendingInput = async (
     managed: ManagedChatSession,
@@ -85802,9 +85803,12 @@ export function createAgentChatService(args: {
     },
   ): Promise<void> => {
     const sessionId = managed.session.id;
-    const { request, resolvedAs } = await getChatEventHistory(sessionId, { maxEvents: 512 })
-      .then((history) => readPendingInputRecord(history.events, itemId))
-      .catch(() => ({ request: null, resolvedAs: null }));
+    const { request, resolvedAs, latestWork } = await getChatEventHistory(sessionId, { maxEvents: 512 })
+      .then((history) => ({
+        ...readPendingInputRecord(history.events, itemId),
+        latestWork: pendingInputIsLatestWork(history.events, itemId),
+      }))
+      .catch(() => ({ request: null, resolvedAs: null, latestWork: false }));
     if (resolvedAs === "accepted") {
       // One gesture can still send two responses for one card (a click racing
       // a keypress). The first one delivered; this one must not overwrite its
@@ -85885,6 +85889,45 @@ export function createAgentChatService(args: {
     const connectMethodId = Array.isArray(connectMethodAnswer) ? connectMethodAnswer[0] : connectMethodAnswer;
     const connectAnswered = connectCard ? connectMethod(connectCard.provider, typeof connectMethodId === "string" ? connectMethodId : null) : null;
     const connectSignedIn = connectAnswered != null && isSelfRunConnectMethod(connectAnswered);
+    // A tool approval whose turn a hard stop cut off (a DAEX Cloud Mac stops
+    // while a card waits; a brain crashes). A clean shutdown closes the card
+    // and the chat continues by itself, but here the restart held
+    // the chat's own continue for this answer, so a yes continues it, once.
+    // The agent asks again for what it still may not do.
+    if (
+      accepted
+      && managed.awaitingInputAtLoad === true
+      && resolvedAs === null
+      && latestWork
+      && (request?.kind === "approval" || request?.kind === "permissions")
+      && !request.subagent
+      && !secretCard && !connectCard && !mcpServerCard
+      && pickedOptionsAllow(request, answer?.answers)
+    ) {
+      managed.awaitingInputAtLoad = false;
+      const sent = await messageSession({
+        sessionId,
+        text: `I allowed what you asked for, but ${BRAND.NAME} restarted before my answer reached you. Run it again and go on.`,
+        kind: "auto",
+      }).then(() => true, (error: unknown) => {
+        managed.awaitingInputAtLoad = true;
+        logger.warn("agent_chat.approval_continue_failed", { sessionId, itemId, error: error instanceof Error ? error.message : String(error) });
+        return false;
+      });
+      if (!sent) {
+        // The card stays open, so the person can answer it again.
+        throw new Error(`${BRAND.NAME} restarted while this waited, and the chat could not go on. Try again.`);
+      }
+      logger.info("agent_chat.approval_continued_after_restart", { sessionId, itemId, provider: managed.session.provider });
+      emitPendingInputResolved(managed, { itemId, decision, turnId: request.turnId ?? null, questions: [] });
+      emitChatEvent(managed, {
+        type: "system_notice",
+        noticeKind: "info",
+        message: `${BRAND.NAME} restarted while this waited, so it told the agent to go on.`,
+      });
+      persistChatState(managed);
+      return;
+    }
     settleDeadPendingInput(
       managed,
       itemId,

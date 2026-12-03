@@ -13457,16 +13457,21 @@ const adeBridge = {
    * fill in main may read one).
    */
   passwords: {
-    status: (args: Record<string, never> = {}): Promise<PasswordsStatus> =>
-      callPasswords<PasswordsStatus>("status", args),
+    /**
+     * This computer's Passwords, or with `pin` another computer's, read through
+     * its machine route (Settings › Machines › that computer's "On this
+     * computer"). Summaries only, never a value.
+     */
+    status: (args: Record<string, never> = {}, pin?: OpenProjectBinding | null): Promise<PasswordsStatus> =>
+      pin ? callPinnedRuntimeAction<PasswordsStatus>(pin, "passwords", "status", { args: { ...args } }) : callPasswords<PasswordsStatus>("status", args),
     setEnabled: (args: { enabled: boolean }): Promise<PasswordsStatus> =>
       callPasswords<PasswordsStatus>("setEnabled", args),
     setCloudEnabled: (args: { enabled: boolean }): Promise<PasswordsStatus> =>
       callPasswords<PasswordsStatus>("setCloudEnabled", args),
     reset: (args: { confirm: "reset" }): Promise<PasswordsStatus> =>
       callPasswords<PasswordsStatus>("reset", args),
-    list: (args: Record<string, never> = {}): Promise<PasswordItemSummary[]> =>
-      callPasswords<PasswordItemSummary[]>("list", args),
+    list: (args: Record<string, never> = {}, pin?: OpenProjectBinding | null): Promise<PasswordItemSummary[]> =>
+      pin ? callPinnedRuntimeAction<PasswordItemSummary[]>(pin, "passwords", "list", { args: { ...args } }) : callPasswords<PasswordItemSummary[]>("list", args),
     /** The machine's recorded uses (site, who, chat, when), newest first. Never a value. */
     activity: (args: Record<string, never> = {}): Promise<PasswordUseRecord[]> =>
       callPasswords<PasswordUseRecord[]>("activity", args),

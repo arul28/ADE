@@ -2898,7 +2898,8 @@ export function createIosSimulatorService(args: CreateIosSimulatorServiceArgs) {
         run: (file, commandArgs, options) => run(file, commandArgs, options),
         spawnLogStream: (deviceUdid, predicate) => spawnLogStreamProcess(deviceUdid, predicate),
         openSimulatorApp: () => {
-          spawnProcess("open", ["-g", "-a", "Simulator"], { detached: true, stdio: "ignore" }).unref();
+          const appPath = findSimulatorApp();
+          spawnProcess("open", ["-g", "-a", appPath ?? "Simulator"], { detached: true, stdio: "ignore" }).unref();
         },
         resolveDevice: (deviceUdid) => resolveDevice(deviceUdid, runtime),
         resolveControlDeviceUdid: (deviceUdid) => resolveControlDeviceUdid(deviceUdid, runtime),
@@ -4137,10 +4138,17 @@ export function createIosSimulatorService(args: CreateIosSimulatorServiceArgs) {
     const cached = simulatorAppCache;
     if (cached && Date.now() - cached.checkedAt < TOOL_STATUS_CACHE_MS) return cached.path;
     const developerDir = process.env.DEVELOPER_DIR?.trim();
+    const xcodeContentsDir = developerDir && path.basename(developerDir) === "Developer"
+      ? path.dirname(developerDir)
+      : null;
     const candidates = [
       developerDir ? path.join(developerDir, "Applications", "Simulator.app") : null,
+      xcodeContentsDir ? path.join(xcodeContentsDir, "Applications", "DeviceHub.app") : null,
       "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app",
+      // Xcode 27+ replaced Simulator.app with DeviceHub.app under Xcode.app/Contents/Applications.
+      "/Applications/Xcode.app/Contents/Applications/DeviceHub.app",
       "/Applications/Simulator.app",
+      "/Applications/DeviceHub.app",
     ].filter((candidate): candidate is string => Boolean(candidate));
     const found = candidates.find((candidate) => {
       try {
@@ -4184,9 +4192,9 @@ export function createIosSimulatorService(args: CreateIosSimulatorServiceArgs) {
         name: "simulator_window",
         available: Boolean(simulatorAppPath),
         detail: simulatorAppPath
-          ? `Simulator.app found at ${simulatorAppPath}.`
+          ? `${path.basename(simulatorAppPath)} found at ${simulatorAppPath}.`
           : isDarwin
-            ? "Simulator.app was not found. Install Xcode, then run xcode-select --install."
+            ? "Simulator.app / DeviceHub.app was not found. Install Xcode, then run xcode-select --install."
             : "Simulator window mirroring is only available on macOS.",
         installHint: isDarwin ? INSTALL_HINT_XCODE : "iOS Simulator control requires macOS.",
       },
@@ -5317,9 +5325,11 @@ export function createIosSimulatorService(args: CreateIosSimulatorServiceArgs) {
       currentStep = "open-simulator";
       const openSimulatorInForeground = shouldOpenSimulatorAppForLaunch(launchArgs.keepSimulatorInBackground);
       if (openSimulatorInForeground) {
-        emitLaunchProgress(launchId, "open-simulator", "running", "Opening Simulator.app...", null, { deviceUdid: device.udid });
-        spawnProcess("open", ["-a", "Simulator"], { detached: true, stdio: "ignore" }).unref();
-        emitLaunchProgress(launchId, "open-simulator", "complete", "Simulator.app is visible.", null, { deviceUdid: device.udid });
+        const simulatorAppPath = findSimulatorApp();
+        const simulatorAppName = simulatorAppPath ? path.basename(simulatorAppPath) : "Simulator.app";
+        emitLaunchProgress(launchId, "open-simulator", "running", `Opening ${simulatorAppName}...`, null, { deviceUdid: device.udid });
+        spawnProcess("open", ["-a", simulatorAppPath ?? "Simulator"], { detached: true, stdio: "ignore" }).unref();
+        emitLaunchProgress(launchId, "open-simulator", "complete", `${simulatorAppName} is visible.`, null, { deviceUdid: device.udid });
       } else {
         emitLaunchProgress(launchId, "open-simulator", "skipped", `Simulator.app was not opened: the device runs inside ${BRAND.NAME}.`, null, { deviceUdid: device.udid });
       }
@@ -5833,7 +5843,7 @@ export function createIosSimulatorService(args: CreateIosSimulatorServiceArgs) {
   ): Promise<IosScreenSnapshot> => {
     const hitX = snapshotArgs.x == null ? null : normalizeCoordinate(snapshotArgs.x, "x");
     const hitY = snapshotArgs.y == null ? null : normalizeCoordinate(snapshotArgs.y, "y");
-    const shot = await captureScreenshot(
+    let shot = await captureScreenshot(
       { deviceUdid: snapshotArgs.deviceUdid ?? runtime.activeSession?.deviceUdid },
       projectRoot,
       runtime,
@@ -5870,7 +5880,48 @@ export function createIosSimulatorService(args: CreateIosSimulatorServiceArgs) {
     let accessibilityElements: IosScreenElement[] = [];
     let accessibilityScreen: IosInspectableScreen | null = null;
     try {
-      const accessibilityRead = await readAccessibilityElements(shot.deviceUdid);
+      // Freshly booted simulators can take a moment after app launch before
+      // accessibilityd answers `ax-describe` (either throwing transiently or
+      // returning an empty tree); retry once when the helper is healthy and
+      // refresh the screenshot so image and elements match the same frame.
+      const helperHealthy = () => !disposed && inspectorElements.length === 0
+        && helperToolInfo().present && helperClient?.refusedProtocol() == null;
+      const canRetryAccessibilityError = (error: unknown): boolean => {
+        if (!helperHealthy()) return false;
+        if (error instanceof SimHelperError && (error.code === "unknown-command" || error.code === "unsupported")) {
+          return false;
+        }
+        return true;
+      };
+      const retryAccessibilityAfterWarmup = async (reason: string): Promise<Awaited<ReturnType<typeof readAccessibilityElements>>> => {
+        args.logger.debug("apple.snapshot_ax_retry", { deviceUdid: shot.deviceUdid, reason });
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        if (disposed) throw new Error("iOS simulator service has been disposed.");
+        shot = await captureScreenshot(
+          { deviceUdid: shot.deviceUdid },
+          projectRoot,
+          runtime,
+        );
+        if (disposed) throw new Error("iOS simulator service has been disposed.");
+        providers[0] = {
+          source: "screenshot",
+          available: true,
+          generatedAt: shot.capturedAt,
+        };
+        return await readAccessibilityElements(shot.deviceUdid);
+      };
+      const accessibilityRead = await (async () => {
+        let retryReason: string | null = null;
+        try {
+          const initial = await readAccessibilityElements(shot.deviceUdid);
+          if (initial.elements.length > 0 || !helperHealthy()) return initial;
+          retryReason = "empty_tree";
+        } catch (firstError) {
+          if (!canRetryAccessibilityError(firstError)) throw firstError;
+          retryReason = firstError instanceof Error ? firstError.message : String(firstError);
+        }
+        return await retryAccessibilityAfterWarmup(retryReason);
+      })();
       const rawAccessibilityElements = accessibilityRead.elements;
       // The live stream knows the point size of the screen on show; with no
       // stream the device type's profile gives the scale.

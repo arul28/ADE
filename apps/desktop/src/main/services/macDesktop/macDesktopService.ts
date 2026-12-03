@@ -133,6 +133,7 @@ import {
   type MacDesktopDriverClientFactory,
 } from "./macDesktopSeatProvider";
 import { createMacDesktopStreaming } from "./macDesktopStreaming";
+import { isAdeCloudMac } from "../adeCloud/cloudComputerRules";
 import { createMacDesktopWindows } from "./macDesktopWindows";
 import { createWindowsDesktopOperations } from "../windowsDesktop/windowsDesktopOperations";
 import {
@@ -273,6 +274,8 @@ export type MacDesktopServiceDeps = {
   writeSetting?: ((key: string, value: unknown) => void) | null;
   /** True when the ADE window asking is on this Mac. Defaults to true. */
   hostIsLocal?: (() => boolean) | null;
+  /** Test seam: override DAEX Cloud Mac detection (defaults to `isAdeCloudMac()`). */
+  isCloudMac?: boolean | null;
   /**
    * The app name macOS puts in its permission UI. Defaults to the shown
    * name of `ADE_DESKTOP_APP_NAME`, then DAEX. Test seam only.
@@ -423,6 +426,7 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
    */
   const seatPlatform = seatAdapter.platform;
   const isMacSeat = seatAdapter.id === "mac-virtual-display";
+  const isCloudMacSeat = isMacSeat && Boolean(deps.isCloudMac ?? isAdeCloudMac());
   const isWindowsSeat = seatPlatform === "win32";
   const isLinuxSeat = seatPlatform === "linux";
   const seatSupported = platform === seatPlatform;
@@ -735,6 +739,23 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
   /** "Mac Desktop" / "Windows Desktop", for the sentences this file writes. */
   const productName = desktopProductName(seatPlatform);
 
+  const leaseFlow = createMacDesktopLeaseFlow({
+    logger: deps.logger,
+    isDarwin: seatSupported,
+    leases,
+    emit,
+    requireDisplay: (laneId) => {
+      requireDisplay(laneId);
+    },
+    activeProvider,
+    ...(deps.requestChatInput ? { requestChatInput: deps.requestChatInput } : {}),
+    platform: seatPlatform,
+    isCloudMac: isCloudMacSeat,
+    seatModeOf: (laneId) => ownership.getDisplay(laneId)?.seatMode ?? null,
+    serviceError: (code, message) => new MacDesktopError(code, message),
+  });
+  const pushLease = leaseFlow.pushLease;
+
   const windowsOps = createWindowsDesktopOperations({
     platform: seatPlatform,
     assertSupported,
@@ -743,13 +764,15 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
     lastStatus: () => lastWindowsDesktopStatus,
     ownership,
     leases,
-    pushLease: (laneId, lease) => leaseFlow.pushLease(laneId, lease),
+    pushLease,
   });
 
   const input = createMacDesktopInput({
     now,
     logger: deps.logger,
     platform: seatPlatform,
+    isCloudMac: isCloudMacSeat,
+    takeCloudMacLease: leaseFlow.takeCloudMacLease,
     takeSharedSeatLease: windowsOps.takeSharedSeatLease,
     emit,
     ensureProvider,
@@ -784,22 +807,6 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
     ownership,
     appControlLaneForProcess: deps.appControlLaneForProcess ?? null,
   });
-
-  const leaseFlow = createMacDesktopLeaseFlow({
-    logger: deps.logger,
-    isDarwin: seatSupported,
-    leases,
-    emit,
-    requireDisplay: (laneId) => {
-      requireDisplay(laneId);
-    },
-    activeProvider,
-    ...(deps.requestChatInput ? { requestChatInput: deps.requestChatInput } : {}),
-    platform: seatPlatform,
-    seatModeOf: (laneId) => ownership.getDisplay(laneId)?.seatMode ?? null,
-    serviceError: (code, message) => new MacDesktopError(code, message),
-  });
-  const pushLease = leaseFlow.pushLease;
 
   // -------------------------------------------------------------------------
   // The driver
@@ -1122,6 +1129,7 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
       signing: signingState(),
       windowsDesktop: windowsOps.withOperation(await readWindowsDesktopStatus()),
       ...(isLinuxSeat ? { linuxDesktop: linuxDesktopStatusFacts() } : {}),
+      ...(isCloudMacSeat ? { cloudMac: true } : {}),
     };
     // `open.newInstance` is the Mac driver's alone: the Windows and Linux
     // seats would drop `--new-instance` without a word.

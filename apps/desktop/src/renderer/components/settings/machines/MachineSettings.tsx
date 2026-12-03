@@ -36,6 +36,7 @@ import type { useThisComputerFacts } from "./useThisComputerFacts";
 import { MachineCapabilitiesArea, MachinePreferenceRow } from "./machineSeams";
 import { MachineMemoryPanel } from "../../machineStress/MachineMemoryPanel";
 import { MachineWorkCopies } from "./MachineWorkCopies";
+import { MachineOnThisComputer } from "./MachineOnThisComputer";
 import { plainErrorText } from "../../../lib/plainError";
 import { BRAND } from "../../../../shared/brand";
 
@@ -93,6 +94,9 @@ export function MachineSettings({
 
   return (
     <div className="ade-mx-groups">
+      {/* What it has: AI sign-ins, logins and passkeys, secrets, MCP servers (read-only). */}
+      <MachineOnThisComputer scope={scope} machine={machine} />
+
       <MachineGroup title="Updates">
         <MachineRow icon={<ArrowsClockwise size={14} />} title="Version"
           control={machine ? <SingleMachineUpdateRow machine={machine} name={name} /> : <RowValue>Unknown</RowValue>} />
@@ -103,8 +107,8 @@ export function MachineSettings({
       <MachineGroup title="Chats and agents">
         <MachineRow
           icon={<Brain size={14} />}
-          title="Providers"
-          value="Sign-ins and models"
+          title="AI tools"
+          value="Sign-ins, versions and settings"
           control={machineSectionAvailable("machine", scope) ? <RowLink onClick={() => openMachine(scope.machineId, "agents")} /> : elsewhere}
         />
         <ContinueRow scope={machineRowScope} reach={machineReach} />

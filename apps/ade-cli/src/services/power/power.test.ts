@@ -2601,6 +2601,20 @@ describe("cloud Mac drive care", () => {
     }).toEqual({ current: true, earlier: true });
   });
 
+  it("stage B cleans DAEX per-worktree ios-simulator DerivedData while keeping SourcePackages and repo sources", async () => {
+    vi.mocked(fs.statfsSync).mockReturnValue({ ...LOW, bavail: 400_000, bfree: 400_000 } as never);
+    const dd = path.join(drive, "src", "app", ".daex", "worktrees", "lane-1", ".daex", "cache", "ios-simulator", "DerivedData");
+    put(path.join(dd, "Build", "Products", "App.app", "bin"));
+    put(path.join(dd, "SourcePackages", "checkouts", "Pkg", "Package.swift"));
+
+    const report = await care().check([]);
+
+    expect(report?.stage).toBe("B");
+    expect(fs.existsSync(path.join(dd, "Build"))).toBe(false);
+    expect(fs.existsSync(path.join(dd, "SourcePackages", "checkouts", "Pkg", "Package.swift"))).toBe(true);
+    expect(fs.existsSync(path.join(drive, "src", "app", "App.xcodeproj", "project.pbxproj"))).toBe(true);
+  });
+
   it.each<[string, string[], boolean, { minutesAgo: number; held: boolean } | null]>([
     ["a drive with room", [], false, null],
     ["a setup in progress", ["setup"], false, null],

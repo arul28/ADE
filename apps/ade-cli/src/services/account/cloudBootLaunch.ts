@@ -1316,9 +1316,9 @@ export function startCloudBootLaunch(launchEnv: { launchId: string; joinCode: st
         return base
           ? createCloudApiClient({
               baseUrl: base,
-              accessToken: async () => {
+              accessToken: async (options) => {
                 if (!account.getStatus().signedIn) return null;
-                return await account.getAccessToken().catch((error: unknown) => {
+                return await account.getAccessToken(options).catch((error: unknown) => {
                   logger.warn("cloud_boot_launch.token_failed", { error: errorText(error) });
                   return null;
                 });

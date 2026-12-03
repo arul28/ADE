@@ -14,19 +14,22 @@
  * popover's `UsageAccountRow` (email, pace pill, reset credit, meters), so the
  * two surfaces draw one account the same way.
  *
+ * With `where` (the provider page), each card also names the computers its
+ * account is on, and the accounts that are only on other computers follow as
+ * cards with no actions: every action here runs on the page's machine.
+ *
  * The routing switches are gated on the fact that makes them meaningful —
  * smart balance on there being more than one account, auto-start on the
  * provider reporting a five-hour window — because an inert switch still reads
  * as a promise.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowsClockwise, Plus, Question } from "@phosphor-icons/react";
+import { ArrowsClockwise } from "@phosphor-icons/react";
 import { COLORS, SANS_FONT, outlineButton } from "../../../lanes/laneDesignTokens";
 import { ProviderPanel } from "../../providerSectionPrimitives";
 import { SettingsToggle } from "../../primitives/SettingsControls";
 import { confirmDialog } from "../../../ui/dialog";
 import { Banner } from "../../../ui/notice/Banner";
-import { AnchoredTooltip } from "../../../ui/AnchoredTooltip";
 import { useUsageSnapshot } from "../../../usage/useUsageSnapshot";
 import { usePrefersReducedMotion } from "../../../../hooks/usePrefersReducedMotion";
 import {
@@ -37,85 +40,25 @@ import {
   type ProviderInstanceProvider,
 } from "../../../../../shared/types/providerInstances";
 import { accountLimitRow, accountSignedOut, providerOffersAutoStart } from "./accountPresentation";
+import { HintDot } from "./HintDot";
 import { AccountCard, type CardState, type ClaudeAccountSettingPatch, type RowMenuAction } from "./AccountCard";
 import { useAccountSignInSheet } from "../AccountSignInSheet";
 import { pinnedProviderInstances, useProviderInstances } from "./useProviderInstances";
-import { useSettingsMachineScope } from "../../SettingsMachineScope";
+import { useProvidersPlace, useSettingsMachineScope } from "../../SettingsMachineScope";
 import { checkProviderSignIn } from "../../../../lib/providerSignInCheck";
 import { providerActionMessage } from "../providerErrorMessage";
 import { CompactionSettings } from "../CompactionSettings";
 import { AdeCloudPassLink, passAccountLine, passAccountTitle, useComputerPassRows } from "../cloud/passAccounts";
 import { claudePassKeyOfAccountId, isClaudePassAccountId } from "../../../../../shared/types/providerLogins";
 import { BRAND } from "../../../../../shared/brand";
+import { AccountPlaces, AccountRows, AddAccountButton, AskComputersButton, type AccountsWhere } from "../computers/AccountPlaces";
+import { ElsewhereAccountCard } from "./ElsewhereAccountCard";
+import { accountOfInstance, countedAccounts } from "../computers/computerSignInsModel";
 
 export const SMART_BALANCE_HINT =
   "On: each new chat goes to the account furthest behind the pace needed to use its weekly room before it resets, after counting the chats already running there, so no account's room expires unused and no account is stacked with more work than it can finish. A chat that hits a usage limit moves to another account that still has room. Off: new chats use the account marked New chats. Click an account to use it.";
 const AUTO_START_HINT =
   `When a 5-hour window ends, ${BRAND.NAME} sends one tiny request on the cheapest model so the next window starts right away. Each request is logged with its cost.`;
-
-const HINT_TOOLTIP_WIDTH = 280;
-
-/** A (?) that explains a switch without spending a line of the panel on it. */
-function HintDot({ label, text }: { label: string; text: string }) {
-  const [open, setOpen] = useState(false);
-  const anchorRef = useRef<HTMLSpanElement | null>(null);
-  // Portalled and placed against the window, so neither the panel's overflow nor
-  // the window edge can cut off the sentence it exists to show.
-  const show = useCallback(() => setOpen(true), []);
-
-  return (
-    <span ref={anchorRef} style={{ display: "inline-flex" }}>
-      <button
-        type="button"
-        aria-label={`About ${label}`}
-        title={text}
-        onMouseEnter={show}
-        onMouseLeave={() => setOpen(false)}
-        onFocus={show}
-        onBlur={() => setOpen(false)}
-        style={{
-          display: "inline-flex",
-          alignItems: "center",
-          justifyContent: "center",
-          width: 16,
-          height: 16,
-          padding: 0,
-          border: "none",
-          borderRadius: 999,
-          background: "transparent",
-          color: COLORS.textDim,
-          cursor: "help",
-        }}
-      >
-        <Question size={12} />
-      </button>
-      {open ? (
-        <AnchoredTooltip
-          open
-          triggerRef={anchorRef}
-          side="bottom"
-          remeasureKey={text}
-          onDismiss={() => setOpen(false)}
-          style={{
-            pointerEvents: "none",
-            width: HINT_TOOLTIP_WIDTH,
-            padding: "9px 11px",
-            fontSize: 11,
-            fontFamily: SANS_FONT,
-            lineHeight: 1.5,
-            color: COLORS.textSecondary,
-            background: COLORS.cardBgSolid,
-            border: `1px solid ${COLORS.outlineBorder}`,
-            borderRadius: 8,
-            boxShadow: "0 12px 32px -18px rgba(0,0,0,0.85)",
-          }}
-        >
-          {text}
-        </AnchoredTooltip>
-      ) : null}
-    </span>
-  );
-}
 
 /** One routing switch in the strip: switch, name, (?). */
 export function RoutingSwitch({
@@ -184,12 +127,22 @@ function useElementWidth(ref: React.RefObject<HTMLElement | null>): number {
 export function ProviderAccountsPanel({
   provider,
   providerLabel,
+  signIn = null,
+  where = null,
+  onAddOpened = null,
 }: {
   provider: ProviderInstanceProvider;
   providerLabel: string;
+  /** The provider's own sign-in on the page's machine. Never folded: it can hold an open sheet. */
+  signIn?: React.ReactNode;
+  /** The computers each account is on. */
+  where?: AccountsWhere | null;
+  /** Set when the link here asks to add an account: the sheet opens once, then this runs. */
+  onAddOpened?: (() => void) | null;
 }) {
   // Accounts belong to the machine the Settings page is showing.
   const { pin } = useSettingsMachineScope();
+  const place = useProvidersPlace();
   const { instances, settings, loading, bridgeMissing, error, reload, saveSettings } =
     useProviderInstances(provider);
   // The usage numbers come from the same machine as the accounts.
@@ -212,7 +165,6 @@ export function ProviderAccountsPanel({
   const errorRef = useRef<HTMLDivElement | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const gridWidth = useElementWidth(gridRef);
-  const columns = balancedColumns(instances.length, gridWidth);
 
   // A copy of another account's login is a card, not an account: it adds no
   // quota, so it neither counts in the header nor makes balancing meaningful.
@@ -225,6 +177,12 @@ export function ProviderAccountsPanel({
   // A cloud computer holds each Claude pass as an account; their state comes from its own status, read only then.
   const hasPassAccounts = provider === "claude" && instances.some((instance) => isClaudePassAccountId(instance.id));
   const passRows = useComputerPassRows(hasPassAccounts, pin);
+
+  useEffect(() => {
+    if (!onAddOpened || loading || bridgeMissing) return;
+    openSheet({ existing: null });
+    onAddOpened();
+  }, [bridgeMissing, loading, onAddOpened, openSheet]);
 
   const run = useCallback(
     async (work: () => Promise<unknown>) => {
@@ -385,24 +343,51 @@ export function ProviderAccountsPanel({
 
   // No bridge means no accounts to talk about. The page is still complete
   // without this panel, so it says nothing rather than apologising.
-  if (bridgeMissing) return null;
+  if (bridgeMissing) {
+    return signIn || where ? (
+      <ProviderPanel title="Accounts" lead={signIn} actions={where ? <AskComputersButton where={where} /> : null}>
+        {where ? <AccountRows provider={provider} accounts={where.accounts} where={where} /> : null}
+      </ProviderPanel>
+    ) : null;
+  }
 
   const shownError = actionError ?? error;
+  /** The account of each card, as the computers list names it. A pass is DAEX Cloud's, not a computer's login. */
+  const whereOf = new Map(where
+    ? instances.flatMap((instance) => {
+        const account = isClaudePassAccountId(instance.id) ? null : accountOfInstance(where.accounts, instance, where.computerId);
+        return account ? [[instance.id, account] as const] : [];
+      })
+    : []);
+  const carded = new Set(whereOf.values());
+  const elsewhere = !where || (loading && instances.length === 0)
+    ? []
+    : where.accounts.filter((account) => !carded.has(account)
+      && (!account.named || !account.places.length || account.places.some((entry) => entry.computer.id !== where.computerId)));
+  // A card shows an account's usage; a saved key, a copy in the account alone and a sign-in that names nobody are slim rows.
+  const elsewhereCards = elsewhere.filter((account) => account.kind === "account" && account.named && account.places.length > 0);
+  const elsewhereRows = elsewhere.filter((account) => !elsewhereCards.includes(account));
+  const columns = balancedColumns(instances.length + elsewhereCards.length, gridWidth);
+  const titles = where?.accounts.map((account) => account.title) ?? [];
+  /** Usage is kept per email, so two accounts with one email have none to show apart. */
+  const usageEmail = (title: string) => (title.includes("@") && titles.filter((entry) => entry === title).length === 1 ? title : null);
 
   return (
     <>
       <ProviderPanel
         title="Accounts"
-        count={loginCount}
+        count={where ? countedAccounts(where.accounts).length : loginCount}
         bodyStyle={{ gap: 12 }}
+        lead={signIn}
         actions={
-          <button
-            type="button"
-            style={outlineButton({ height: 26, padding: "0 10px", fontSize: 12 })}
-            onClick={() => openSheet({ existing: null })}
-          >
-            <Plus size={11} weight="bold" /> Add account
-          </button>
+          <>
+            {where ? <AskComputersButton where={where} /> : null}
+            <AddAccountButton
+              where={where}
+              style={outlineButton({ height: 26, padding: "0 10px", fontSize: 12 })}
+              onAddHere={() => openSheet({ existing: null })}
+            />
+          </>
         }
       >
         {shownError ? (
@@ -428,6 +413,9 @@ export function ProviderAccountsPanel({
               background: COLORS.recessedBg,
             }}
           >
+            {place === "everywhere" ? (
+              <span style={{ fontSize: 12, fontFamily: SANS_FONT, color: COLORS.textMuted }}>On this computer:</span>
+            ) : null}
             {showSmartBalance ? (
               <RoutingSwitch
                 label="Smart balance"
@@ -515,6 +503,9 @@ export function ProviderAccountsPanel({
                 onAction={onAction}
                 onSignIn={(target) => openSheet({ existing: target })}
                 replacedNote={replacedNote}
+                places={state.kind !== "copy" && whereOf.has(instance.id)
+                  ? <AccountPlaces provider={provider} account={providerAccountName(instance)} places={whereOf.get(instance.id)!.places} />
+                  : null}
                 pass={isClaudePassAccountId(instance.id)
                   ? {
                     title: passAccountTitle(passRows.get(claudePassKeyOfAccountId(instance.id) ?? ""), nowMs),
@@ -524,7 +515,21 @@ export function ProviderAccountsPanel({
               />
             );
           })}
+          {elsewhereCards.map((account) => (
+            <ElsewhereAccountCard
+              key={account.id}
+              provider={provider}
+              name={account.title}
+              email={usageEmail(account.title)}
+              snapshot={snapshot}
+              places={<AccountPlaces provider={provider} account={account.title} places={account.places} />}
+              nowMs={nowMs}
+              reducedMotion={reducedMotion}
+            />
+          ))}
         </div>
+
+        {where ? <AccountRows provider={provider} accounts={elsewhereRows} where={where} /> : null}
       </ProviderPanel>
 
       {/* Outside the panel: a folded panel must still open its own sheet. */}

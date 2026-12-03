@@ -599,7 +599,8 @@ the confirm and toast helpers); iOS mirrors it in `AccountMachineActionCopy`
   `DELETE /account/machines/:key` records a revocation (`revoked_machines`,
   `reason = 'removed'`, `sign_out = 1`) before deleting the row, drops its
   project copies and lane index, clears any forget marker, purges its Activity
-  at the push relay (`?signOut=1`, which also blocks it there), and ends that
+  at the push relay (`?signOut=1`, which also blocks it there; a deleted
+  DAEX Cloud computer's key adds `&cloud=1`), and ends that
   key's sign-in at Clerk: the server keeps what it needs to end a removed
   computer's sign-in (`machine_grants`, sealed with `MACHINE_GRANT_SEAL_KEY`,
   `src/machineGrants.ts`), and a Clerk call that fails is retried by the
@@ -790,7 +791,7 @@ decides; the computers only carry it out.
 Provider CLIs' own sign-ins (`~/.claude`, `~/.codex`, …), repositories, git
 data and lane worktrees are never touched. What is not covered: until the
 receipt, the computer's Clerk sign-in stays valid (its grants end only then,
-and an access token already issued lives out its hour). Account routes keyed
+and an access token already issued lives out its day). Account routes keyed
 only by user (vault, settings, DAEX Cloud) still answer it until then;
 everything keyed by machine refuses it at once. A wipe that never completes
 leaves the grants in place; Remove ends them at once.

@@ -123,7 +123,7 @@ export const LINUX_DESKTOP_SETUP_USER_STEP =
   "Linux Desktop setup installs the lane screen's system packages on that machine, and only its user can run it. Ask the user to run `daex screen setup --allow-prompt` from a trusted DAEX client, or to run the `install with` line `daex screen status --text` prints. An agent cannot do this step.";
 
 export function describeDesktopSeat(
-  status: Pick<MacDesktopStatus, "supported" | "display" | "windowsDesktop" | "linuxDesktop"> & {
+  status: Pick<MacDesktopStatus, "supported" | "display" | "windowsDesktop" | "linuxDesktop" | "cloudMac"> & {
     /** A host platform string; a reply from an older runtime carries it as plain text. */
     platform: string | null | undefined;
     displayMode?: MacDesktopDisplayMode;
@@ -156,16 +156,29 @@ export function describeDesktopSeat(
   }
   if (status.platform !== "win32") {
     const mode = display?.mode ?? null;
+    const cloudMac = status.cloudMac === true;
+    let seatDescription: string | null = null;
+    let realInputSentence: string | null = null;
+    if (display) {
+      if (mode === "offscreen-region") {
+        seatDescription = cloudMac
+          ? `off-screen region on this ${BRAND.CLOUD_NAME} Mac`
+          : "off-screen region of the user's main display (this Mac has no virtual display)";
+      } else {
+        seatDescription = cloudMac
+          ? `a private virtual display on this ${BRAND.CLOUD_NAME} Mac; this lane owns the whole Mac and its pointer`
+          : "a private virtual display on this Mac; the user's screen and pointer are not touched by accessibility actions";
+      }
+      realInputSentence = cloudMac
+        ? `allowed — no lease needed on a ${BRAND.CLOUD_NAME} Mac`
+        : "needs the user's lease (daex screen lease)";
+    }
     return {
       product,
       seat: mode === "virtual" ? "virtual-display" : mode === "offscreen-region" ? "offscreen-region" : null,
-      seatDescription: !display
-        ? null
-        : mode === "offscreen-region"
-          ? "off-screen region of the user's main display (this Mac has no virtual display)"
-          : "a private virtual display on this Mac; the user's screen and pointer are not touched by accessibility actions",
-      realInputNeedsLease: true,
-      realInputSentence: display ? "needs the user's lease (daex screen lease)" : null,
+      seatDescription,
+      realInputNeedsLease: !cloudMac,
+      realInputSentence,
       privateAvailable: null,
       privateUnavailable: null,
       heldBy: null,

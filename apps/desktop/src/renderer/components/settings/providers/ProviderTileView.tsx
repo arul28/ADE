@@ -62,6 +62,8 @@ export function ProviderTileView({
   chipLabel,
   chipTone,
   facts,
+  places,
+  count,
   accent,
   onOpen,
   action,
@@ -72,10 +74,15 @@ export function ProviderTileView({
   descriptor: ProviderDescriptor;
   /** Drives the tile's dim and fact colour (`data-state`). */
   state: string;
-  chipLabel: string;
+  /** Null: no chip. */
+  chipLabel: string | null;
   chipTone: string | undefined;
   /** At most two short lines; the first one only when there is one. */
   facts: readonly ProviderTileFact[];
+  /** The computers it is signed in on, under the facts. */
+  places?: React.ReactNode;
+  /** Beside the name ("3 accounts"). */
+  count?: string | null;
   /** `--pvl-accent`: the provider's brand colour. */
   accent: string;
   /** Opens the provider's page. Without it the tile is not a button. */
@@ -97,14 +104,14 @@ export function ProviderTileView({
             {descriptor.label}
           </span>
           {descriptor.preview ? <PreviewChip /> : null}
+          {count ? <span className="ade-pvl-count">{count}</span> : null}
         </span>
         {facts.map((fact, index) => (
           <span key={index} className="ade-pvl-fact" data-tone={fact.tone} data-whole={fact.whole || undefined} title={fact.text}>{fact.text}</span>
         ))}
+        {places}
       </span>
-      <span className="kit-tag ade-pvl-chip" data-tone={chipTone}>
-        {chipLabel}
-      </span>
+      {chipLabel ? <span className="kit-tag ade-pvl-chip" data-tone={chipTone}>{chipLabel}</span> : null}
     </>
   );
 

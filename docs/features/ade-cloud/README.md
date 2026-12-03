@@ -225,7 +225,12 @@ NoMac, everything else to Agent 37. Contract shapes: `CloudMacOffer`,
 - **Updates and the screen.** Each session's start brings a Mac's DAEX to
   its channel's newest build before the brain starts (forward only, bounded,
   `ADE_MIN_VERSION` as the floor), and grants the brain Screen Recording and
-  Accessibility, so `daex screen` drives the Mac's own screen. A brain of a
+  Accessibility, so `daex screen` drives the Mac's own screen (including real
+  pointer input and `daex screen hover` without a user approval card, while
+  still respecting viewer takeovers). A stop keeps `~/drive` (repositories,
+  chats, build caches); Simulator devices on `/` do not survive a stop, and
+  `cloudMacDriveCare` cleans both Xcode's DerivedData and DAEX's per-worktree
+  `ios-simulator/DerivedData` under `~/drive/src/`. A brain of a
   later release brings an older drive's scripts to its own. Details:
   `infra/ade-cloud-mac/README.md`.
 - **Commands and `--machine` calls.** A Mac takes minutes to start, longer
@@ -335,6 +340,8 @@ server with `ADE_ACCOUNT_DIRECTORY_URL`.
 
 - Each copy is sealed with the account's key (`seal.ts`); only the account's
   computers write, every read checks the owner.
+- A chat is marked for its copy when its first turn starts, so one whose first
+  turn still waits on the person has a copy too.
 - The computer writes copies before it rests (`cloudRestSave.ts`: idle step,
   `daex cloud prepare-stop`, `daex cloud save-for-rest`), redacted, skipping
   unchanged ones. Provider history in capsules is redacted string by string so
@@ -569,6 +576,13 @@ a private index) is saved as a `git bundle` (exact restore) and a binary patch
   unless the lane has its own diverging work.
 - **Get this lane's work** (`CloudLaneSavedWork.tsx`): download the patch, or on
   desktop open it as a new `ade-saved/...` branch.
+- **What people are told**: backups are always on, with no switch. The **Saved
+  lane work** card in Settings › DAEX Cloud (desktop and web) always shows,
+  with or without saved work, and says what is saved, that ignored files are
+  not, where it is kept and that DAEX's servers can open it, the caps, how long
+  it stays, and to push to GitHub. The words are `CLOUD_BACKUP_ABOUT_SENTENCES`
+  (`contract.ts`), which the website's `/security` page also uses; change them
+  with the code they describe.
 - Sealed with the account key (encryption at rest, not end to end). Git LFS and
   submodule changes can't travel (that lane fails its backup and the computer is
   kept). Caps: 50 MB a lane, 1 GB an account.
@@ -1598,6 +1612,16 @@ A blocked account (`POST /cloud/owner/block`) is read-only: GET routes in
   access-only copy; the computer that signed in renews ahead of expiry (it
   makes OpenCode renew by loading an empty folder; checked on 2.0.29 and 2.4.2).
 - A card per account picks the freshest usable copy (`cloudPlacePicks`).
+- **Where each sign-in is** (read-only): a provider's page has one Accounts
+  list, each account once with the computers it is on (a click shows how it got
+  there). A computer's name opens the provider on that computer. A computer's
+  Machines page has four "On
+  this computer" tiles (AI sign-ins, logins, secrets, MCP servers). Each online
+  computer is asked once on open and on Refresh, by its pin
+  (`providerLogins.status`, Claude's and Codex's `providerInstances.list`,
+  `passwords.status`/`list`); what DAEX Cloud has comes from the account's answer
+  and never wakes a cloud computer; an offline computer shows only what the
+  account kept from it, called that (`settings/providers/computers/`).
 
 ### Git on a cloud computer
 
@@ -2001,7 +2025,15 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   live approval card with it, a chat waiting on the person holds the Mac up
   for 15 minutes from the start of the wait (`waiting_on_person`,
   `CLOUD_MAC_WAITING_ON_PERSON_GRACE_MS`), then it stops as usual. A Linux
-  sleep keeps the card in memory.
+  sleep keeps the card in memory: the saved row reads Needs you (status
+  `waiting`), the saved copy shows the card, and the answer wakes the computer.
+- **A card whose session died with its computer** (a Mac that stopped, a crash)
+  has nothing waiting on it. For a tool approval, a yes tells the agent to go
+  on, and it asks again for what it may not do. Any provider, any computer
+  (`settleUnclaimedPendingInput`).
+- **A chat an agent starts on a new cloud lane** has nobody to answer its
+  prompts, so an Auto or full-auto chat's one runs at that level too unless the
+  command names a mode (`withCallerAccess`).
 - **Typing** in a cloud chat sends `chat.warmupModel` (`sdkOnly`) at most every
   30 s (`CLOUD_TYPING_PING_MS`); it keeps an awake computer awake (within 20
   minutes of real work, `CLOUD_TYPING_KEEPS_AWAKE_MS`) but never wakes one.

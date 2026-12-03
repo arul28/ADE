@@ -722,9 +722,10 @@ export type MacDesktopDragArgs = MacDesktopControllerArgs & MacDesktopSilentArgs
  */
 export type MacDesktopMoveArgs = MacDesktopControllerArgs & MacDesktopSilentArgs & {
   laneId: string;
-  /** Global screen point, the same plane `MacDesktopElement.frame` uses. */
+  /** Global screen point, or display-local when `local` is true. */
   x: number;
   y: number;
+  local?: boolean | null;
   chatSessionId?: string | null;
 };
 
@@ -1148,6 +1149,8 @@ export type MacDesktopStatus = {
   windowsDesktop?: WindowsDesktopStatus | null;
   /** Linux only: missing system packages and the command that installs them. */
   linuxDesktop?: LinuxDesktopHostFacts | null;
+  /** True when the host is a DAEX Cloud Mac (dedicated to one lane; real input needs no user card). */
+  cloudMac?: boolean;
   /**
    * What an agent needs to read first: which product and seat this is, whether
    * real input needs the lease, and the exact next command when something
@@ -1179,8 +1182,10 @@ export type MacDesktopStatus = {
  *   points by the brain from the lane display's origin. Every seat. The CLI
  *   sends `local: true` when the brain says this, and converts `--local`
  *   itself only for a brain that does not.
+ * - `move.local`: display-local `x/y` (`local: true`) on `macDesktop.move`,
+ *   converted to global points by the brain from the live display origin.
  */
-export const MAC_DESKTOP_BRAIN_CAPABILITIES = ["open.newInstance", "proof.plain", "target.local"] as const;
+export const MAC_DESKTOP_BRAIN_CAPABILITIES = ["open.newInstance", "proof.plain", "target.local", "move.local"] as const;
 export type MacDesktopBrainCapability = (typeof MAC_DESKTOP_BRAIN_CAPABILITIES)[number];
 
 /** The host-aware summary at the top of `ade screen status`. */

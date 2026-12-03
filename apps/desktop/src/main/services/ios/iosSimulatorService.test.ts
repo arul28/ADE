@@ -836,7 +836,11 @@ describe("iosSimulatorService Simulator.app launch visibility", () => {
         keepSimulatorInBackground: false,
       });
       expect(session.keepSimulatorInBackground).toBe(false);
-      expect(spawnMock).toHaveBeenCalledWith("open", ["-a", "Simulator"], { detached: true, stdio: "ignore" });
+      expect(spawnMock).toHaveBeenCalledWith(
+        "open",
+        ["-a", expect.stringMatching(/(?:Simulator(?:\.app)?|DeviceHub\.app)$/)],
+        { detached: true, stdio: "ignore" },
+      );
       expect(spawnMock.mock.calls.some(([command]) => command === "osascript")).toBe(false);
     } finally {
       service.dispose();

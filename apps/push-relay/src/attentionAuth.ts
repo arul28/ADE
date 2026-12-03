@@ -142,10 +142,16 @@ export async function relayAccountKeysForClerkUser(env: AttentionAuthEnv, clerkU
   return await Promise.all(configuredClerkVerifiers(env).map((config) => relayAccountKey(config.issuer, subject)));
 }
 
+/**
+ * A verified account bearer: the relay's account key, and when the token was
+ * issued (epoch ms, from `iat`; null when the token names none).
+ */
+export type AttentionBearer = { userId: string; issuedAtMs: number | null };
+
 export async function verifyAttentionBearerToken(
   request: Request,
   env: AttentionAuthEnv,
-): Promise<string | null> {
+): Promise<AttentionBearer | null> {
   const match = (request.headers.get("authorization") ?? "").match(/^Bearer\s+(\S+)\s*$/i);
   const token = match?.[1];
   if (!token) return null;
@@ -186,7 +192,10 @@ export async function verifyAttentionBearerToken(
     ) {
       return null;
     }
-    return await relayAccountKey(config.issuer, subject);
+    const issuedAtMs = typeof payload.iat === "number" && Number.isFinite(payload.iat)
+      ? payload.iat * 1000
+      : null;
+    return { userId: await relayAccountKey(config.issuer, subject), issuedAtMs };
   } catch (error) {
     if (
       error instanceof TypeError

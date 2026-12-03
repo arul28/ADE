@@ -99,7 +99,7 @@ export function cloudMacPricePerMinute<T extends { rateMilli: number; otherRateM
 /** What a Mac's stop keeps and loses, in short sentences from the offer's numbers (the computer menu's "What stays when it stops"). */
 export function cloudMacStopText(offer: Pick<CloudMacOffer, "stopAfterIdleMinutes" | "driveGb">): string {
   const minutes = offer.stopAfterIdleMinutes === 1 ? "1 minute" : `${offer.stopAfterIdleMinutes} minutes`;
-  return `The Mac stops ${minutes} after work stops. It keeps its ${offer.driveGb} GB drive: the lane, its chats, build caches and Simulator data. Programs installed outside the drive and running servers do not stay.`;
+  return `The Mac stops ${minutes} after work stops. It keeps its ${offer.driveGb} GB drive: the lane, its chats, project files and build caches. Simulator devices, programs installed outside the drive and running servers do not stay.`;
 }
 
 /** Minutes as "1 h 40 min", "45 min", "20 h", "0 min", rounded down. */

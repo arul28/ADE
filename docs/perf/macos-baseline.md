@@ -3402,6 +3402,22 @@ No timer, poll or subscription is added. A machine route's first call starts
 the computer's personal-chat runtime when nothing has started it yet (the
 first-open row); the brain's start warms it otherwise.
 
+#### Every computer's accounts on one page (2026-12-03)
+
+Bridge calls one page makes when it opens, background calls left out. Browser
+preview on Windows (`?mockSignIns=on&mockWhere=1`: This computer, two online
+computers, one offline), before at `58c046941`. Timings were not measured (no
+macOS display).
+
+| Page | Before | After | Ceiling |
+| --- | --- | --- | --- |
+| Providers list | 7 | 12: two calls to each online computer | 8, and two for each online computer |
+| Codex / Claude / Cursor | 18 / 19 / 13 | 16 / 16 / 12 | 19 / 19 / 13 |
+| Codex on one other computer | 18 | 13, that computer only | 18 |
+
+The list's calls to other computers never block it: This computer's cards show
+first, and a page opened again shows the last answers while it asks again.
+
 ### Providers through This computer's machine route (Cloud 9, 2026-11-14)
 
 Dev app (own socket, sync off) on `ade/cloud-9-machine` against main at

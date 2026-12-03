@@ -1030,7 +1030,7 @@ export function markDeletedStatements(env: CloudDb, computer: ComputerRow, now: 
   // The disk breakdown, the lane's work (branch names, pull request state), the lane's facts, a bot's project note, the
   // ignored file names and the backup report (lane names) go with the computer.
   statements.push(env.DB.prepare(`
-    update cloud_computers set deleted_at = ?, awake_since = null, free_wake_started_at = null, free_wake_until = null, status = 'deleted', status_changed_at = ?, disk_usage_json = null, lane_work_json = null,
+    update cloud_computers set deleted_at = coalesce(deleted_at, ?), awake_since = null, free_wake_started_at = null, free_wake_until = null, status = 'deleted', status_changed_at = ?, disk_usage_json = null, lane_work_json = null,
       lane_id = null, lane_name = null, lane_project_origin = null, lane_branch = null, lane_keep_reason = null, bot_project_origin = null,
       idle_held_reason = null, ignored_files_json = null,
       backup_report_id = null, backup_report_state = null, backup_report_at = null, backup_problems_json = null, backup_rest_at = null

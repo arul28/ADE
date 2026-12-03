@@ -40,8 +40,9 @@ export const MAX_REFRESH_TOKEN_CHARS = 4_096;
 export const MAX_GRANTS_PER_MACHINE = 10;
 /** One revoke call is held this long, so the cron and a request never both send it. */
 const REVOKE_LEASE_MS = 2 * 60_000;
+const DAY_MS = 24 * 60 * 60_000;
 /** Waits between failed revokes; the last repeats. */
-const REVOKE_BACKOFF_MS = [60_000, 5 * 60_000, 30 * 60_000, 2 * 60 * 60_000, 12 * 60 * 60_000, 24 * 60 * 60_000];
+const REVOKE_BACKOFF_MS = [60_000, 5 * 60_000, 30 * 60_000, 2 * 60 * 60_000, 12 * 60 * 60_000, DAY_MS];
 /** After this many failed calls a grant stops being retried and is reported once. */
 const MAX_REVOKE_ATTEMPTS = 12;
 /** Grants the minute cron revokes per tick. */
@@ -91,28 +92,74 @@ export function requestMachineKey(request: Request): string | null {
   return value && value.length <= MAX_MACHINE_KEY_CHARS ? value : null;
 }
 
+/** A token issued before the account's latest removal, on a route that holds secrets: renew it and retry. */
+export const ACCOUNT_TOKEN_STALE_CODE = "account_token_stale";
+
 /**
- * The refusal for a request whose `X-ADE-Machine-Key` names a computer that
- * was removed from this account (`revoked_machines.sign_out = 1`), or null.
- * No header, no read. Call it right after the bearer is verified.
+ * The 401 that asks the caller to renew its token (`ACCOUNT_TOKEN_STALE_CODE`).
+ * The brain, the web client and the iPhone renew theirs and retry. The desktop
+ * and the CLI send the token the brain last renewed, so they pass once the
+ * brain has renewed it.
+ */
+export function accountTokenStaleResponse(): Response {
+  return json({
+    error: "Your DAEX sign-in needs a refresh. Try again.",
+    code: ACCOUNT_TOKEN_STALE_CODE,
+  }, { status: 401 });
+}
+
+/**
+ * The refusal for a request from a computer that was removed from this
+ * account (`revoked_machines.sign_out = 1`), or null. Call it right after the
+ * bearer is verified.
+ *
+ * - `X-ADE-Machine-Key` names a removed computer: `403 machine_signed_out`.
+ *   Without `secrets`, no header means no read.
+ * - `secrets` (routes that hold secrets or hand out credentials): the access
+ *   token was issued before the account's latest removal, with or without the
+ *   header: `401 account_token_stale`. A token renewed since is accepted.
+ *   Deleting a DAEX Cloud computer is no removal here: idle cleanup does it
+ *   too, with nobody at the account's other computers.
+ *
+ * One query: the named key is one primary-key read, and the cloud computers
+ * deleted in the day before a removal are read only when that removal is newer
+ * than the token.
  */
 export async function refuseSignedOutMachine(
   request: Request,
   userId: string,
   env: Pick<MachineGrantEnv, "DB">,
+  secrets?: { tokenIssuedAtMs: number | null },
 ): Promise<Response | null> {
   const machineKey = requestMachineKey(request);
-  if (!machineKey) return null;
-  const row = await env.DB.prepare(
-    "select revoked_at from revoked_machines where user_id = ? and machine_key = ? and sign_out = 1",
-  ).bind(userId, machineKey).first<{ revoked_at: number }>();
-  if (!row) return null;
-  logCloud("directory.signed_out_refused", { machineKeyPrefix: machineKey.slice(0, 8), path: new URL(request.url).pathname.split("/").slice(0, 3).join("/") });
-  return json({
-    error: "This computer was removed from your account and signed out. Sign in again to use it.",
-    code: MACHINE_SIGNED_OUT_CODE,
-    revokedAt: row.revoked_at,
-  }, { status: 403 });
+  if (!machineKey && !secrets) return null;
+  // `iat` is whole seconds: a token from the removal's own second passes.
+  const staleFrom = !secrets ? null : secrets.tokenIssuedAtMs === null ? 0 : secrets.tokenIssuedAtMs + 1_000;
+  // A key that went on a cloud computer's row only after its removal still counts as removed (`deleted_at`).
+  const row = await env.DB.prepare(`
+    select
+      (select revoked_at from revoked_machines where user_id = ?1 and machine_key = ?2 and sign_out = 1) as revoked_at,
+      case when ?3 is not null then exists (
+        select 1 from revoked_machines r
+         where r.user_id = ?1 and r.sign_out = 1 and r.revoked_at >= ?3
+           and not exists (
+             select 1 from cloud_computers c
+              where c.user_id = ?1 and c.deleted_at between r.revoked_at - ${DAY_MS} and r.revoked_at and lower(c.machine_key) = lower(r.machine_key)
+           )
+      ) else 0 end as stale
+  `).bind(userId, machineKey, staleFrom).first<{ revoked_at: number | null; stale: number }>();
+  const path = new URL(request.url).pathname.split("/").slice(0, 3).join("/");
+  if (machineKey && row?.revoked_at != null) {
+    logCloud("directory.signed_out_refused", { machineKeyPrefix: machineKey.slice(0, 8), path });
+    return json({
+      error: "This computer was removed from your account and signed out. Sign in again to use it.",
+      code: MACHINE_SIGNED_OUT_CODE,
+      revokedAt: row.revoked_at,
+    }, { status: 403 });
+  }
+  if (!row?.stale) return null;
+  logCloud("directory.stale_token_refused", { path });
+  return accountTokenStaleResponse();
 }
 
 /**

@@ -14,6 +14,7 @@ import {
   isAllowedAdeAction,
   isMachineScopedAdeAction,
   isUserOnlyAdeAction,
+  personOnlyAccountSettingRefusal,
   type AdeMachineScopedDomain,
 } from "../../../../desktop/src/main/services/adeActions/actionPolicy";
 import { ACTION_NOT_CALLABLE_CODE, encodeCodedErrorMessage } from "../../../../desktop/src/shared/codedError";
@@ -87,6 +88,13 @@ export async function runMachineAccountAction(
   if (thisDesktopOnly && !localDesktop) throw new JsonRpcError(JsonRpcErrorCode.policyDenied, thisDesktopOnly);
   if (isUserOnlyAdeAction(domain, action) && !localDesktop) {
     throw new JsonRpcError(JsonRpcErrorCode.policyDenied, `${domain}.${action} is limited to the ${BRAND.NAME} desktop app on this computer.`);
+  }
+  const settingRefusal = localDesktop ? null : personOnlyAccountSettingRefusal(domain, action, Array.isArray(params.argsList) ? params.argsList : null);
+  if (settingRefusal) {
+    throw new JsonRpcError(
+      settingRefusal.kind === "args" ? JsonRpcErrorCode.invalidParams : JsonRpcErrorCode.policyDenied,
+      settingRefusal.message,
+    );
   }
   // Only the local desktop reaches the restricted machine vault.
   if (domain === "account_vault" && !localDesktop) {

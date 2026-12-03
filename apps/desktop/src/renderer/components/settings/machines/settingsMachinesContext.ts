@@ -20,6 +20,15 @@ export function settingsMachineNames(
   })));
 }
 
+/** One provider's page on a computer. */
+export type ProviderPageLink = {
+  provider?: string;
+  /** Where Back returns to; the computer's own page without it. */
+  from?: "provider" | "tools";
+  /** Opens its sign-in for another account at once. */
+  addAccount?: boolean;
+};
+
 /**
  * The machines Settings already reads (`useProjectMachines` in the settings
  * page), handed to the pages that list them (General, Machines) so they do
@@ -31,8 +40,8 @@ export type SettingsMachinesValue = {
   thisMachineName: string | null;
   /** What each machine is called in a list (`settingsMachineNames`), by machine id. */
   machineNames: ReadonlyMap<string, string>;
-  /** Opens a page about one machine: its Machines page, or Providers on it. */
-  openMachine: (machineId: string, tab?: "machines" | "agents" | "android" | "apple") => void;
+  /** Opens a page about one machine: its Machines page, or its AI tools (one of them with `provider`). */
+  openMachine: (machineId: string, tab?: "machines" | "agents" | "android" | "apple", page?: ProviderPageLink) => void;
   /** Opens another Settings page, at a card when `anchor` is given. */
   openTab: (tab: string, anchor?: string) => void;
 };

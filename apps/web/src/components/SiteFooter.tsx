@@ -112,6 +112,9 @@ export function SiteFooter() {
             <Link className="focus-ring rounded-md hover:text-fg" to="/privacy">
               Privacy
             </Link>
+            <Link className="focus-ring rounded-md hover:text-fg" to="/security">
+              Security
+            </Link>
             <Link className="focus-ring rounded-md hover:text-fg" to="/terms">
               Terms
             </Link>

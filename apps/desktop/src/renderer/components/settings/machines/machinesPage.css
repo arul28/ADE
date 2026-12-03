@@ -288,7 +288,7 @@
 }
 
 /* A machine picker: a tile, a name and a caret. In a page title it takes the
-   title's size and sits on the title's line ("Providers on [machine ▾]"). */
+   title's size and sits on the title's line ("Android on [machine ▾]"). */
 .ade-mpick-trigger {
   display: inline-flex;
   align-items: center;
@@ -355,20 +355,6 @@
   white-space: nowrap;
 }
 .ade-mpick-item > svg {
-  color: var(--color-accent);
-}
-/* Providers' picker: a rule, then ADE Cloud, which is not a machine. */
-.ade-mpick-rule {
-  height: 1px;
-  margin: 5px 4px;
-  background: var(--color-border);
-}
-.ade-mpick-cloud {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--color-accent) 16%, transparent);
   color: var(--color-accent);
 }
 

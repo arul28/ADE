@@ -58,6 +58,39 @@ export function readPendingInputRecord(
 }
 
 /**
+ * Whether nothing ran in the chat since this card: no message and no turn. An
+ * old card in a chat that went on must never start it again.
+ */
+export function pendingInputIsLatestWork(events: readonly AgentChatEventEnvelope[], itemId: string): boolean {
+  let latest = false;
+  for (const { event } of events) {
+    if (event.type === "approval_request") {
+      const recorded = readRecord(readRecord(event.detail)?.request);
+      if (event.itemId === itemId || recorded?.itemId === itemId) latest = true;
+    } else if (event.type === "user_message" || (event.type === "status" && event.turnStatus === "started")) {
+      latest = false;
+    }
+  }
+  return latest;
+}
+
+/**
+ * Whether the options picked on an approval card allow it. A phone answers
+ * with `accept` plus the option it chose, which can be Deny, and each provider
+ * names its own options. An option this does not know allows nothing.
+ */
+export function pickedOptionsAllow(
+  request: PendingInputRequest,
+  answers: Readonly<Record<string, string | string[]>> | null | undefined,
+): boolean {
+  const options = [...(request.options ?? []), ...(request.questions ?? []).flatMap((question) => question.options ?? [])];
+  return Object.values(answers ?? {}).flat().every((picked) => {
+    const option = options.find((candidate) => candidate.value === picked || candidate.label === picked);
+    return /^(always )?(allow|accept|approve|proceed|yes)/i.test(option?.label ?? "");
+  });
+}
+
+/**
  * Question shapes whose answer is prose a model can simply read.
  *
  * A secret question is excluded even though it is a question: its answer

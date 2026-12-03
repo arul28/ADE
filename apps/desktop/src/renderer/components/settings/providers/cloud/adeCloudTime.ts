@@ -33,6 +33,11 @@ export function dayText(ms: number, now: number): string {
   return shortDate(ms, now);
 }
 
+/** "Nov 12, 2:42 PM", "today, 2:42 PM". */
+export function dayAndTimeText(ms: number, now: number): string {
+  return `${dayText(ms, now)}, ${new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
+}
+
 /** "3 days", "1 day", "0 days": the count after "Ends in". */
 export function endsInDaysText(days: number): string {
   const count = Math.max(0, Math.round(days));
