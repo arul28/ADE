@@ -21,6 +21,7 @@
  * how it gets one. Without `--wait`, from a chat, the answer arrives in that
  * chat as a message.
  */
+import { sameRepositoryHere } from "./services/projects/accountProjectAliases";
 import { botBrainRefusal } from "../../desktop/src/shared/botBrain";
 import { getModelById, resolveModelAlias } from "../../desktop/src/shared/modelRegistry";
 import { randomUUID } from "node:crypto";
@@ -317,7 +318,7 @@ function assertHomeHasProject(bot: BotSummary, home: BotHome, choice: HomeChoice
   if (choice.kind === "this") {
     const local = unwrapAnswer(values.localProjects);
     if (failedStep(values.localProjects) || !Array.isArray(local)) return;
-    if (!local.some((record) => isRecord(record) && accountRepoScopeKey(asString(record.gitOriginUrl)) === wanted)) refuse();
+    if (!local.some((record) => isRecord(record) && sameRepositoryHere(accountRepoScopeKey(asString(record.gitOriginUrl)), wanted))) refuse();
     return;
   }
   const list = unwrapAnswer(values.accountProjects);

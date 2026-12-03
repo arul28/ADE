@@ -1,3 +1,4 @@
+import { sameRepositoryHere } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import { runGitWithGithubAuthFallback } from "../git/gitTransportAuth";
 import { runGit } from "../git/git";
 import type { Logger } from "../logging/logger";
@@ -225,7 +226,7 @@ export function createCursorCloudFleetService(deps: FleetServiceDeps) {
       .map((agent): { agent: CursorCloudAgentSummary; matchedBy: CursorCloudFleetEntry["matchedBy"] } => {
         const link = linkByAgentId.get(agent.agentId) ?? null;
         const repoHit = Boolean(originKey)
-          && (agent.repos ?? []).some((repo) => repoMatchKey(repo) === originKey);
+          && (agent.repos ?? []).some((repo) => sameRepositoryHere(repoMatchKey(repo), originKey));
         return {
           agent,
           matchedBy: link && repoHit ? "both" : link ? "session" : repoHit ? "repo" : "account",
@@ -291,7 +292,7 @@ export function createCursorCloudFleetService(deps: FleetServiceDeps) {
       // never advertise another repository's branch or PR on the row.
       const pushedBranches = run ? readRunPushedBranches(run) : [];
       const ours = originKey
-        ? pushedBranches.filter((entry) => entry.repoKey === originKey)
+        ? pushedBranches.filter((entry) => sameRepositoryHere(entry.repoKey, originKey))
         : [];
       const unattributed = pushedBranches.filter((entry) => entry.repoKey == null);
       const primary = ours[0] ?? unattributed[0] ?? null;
@@ -483,9 +484,9 @@ export function createCursorCloudFleetService(deps: FleetServiceDeps) {
     let chosen: { repoKey: string | null; branch: string; prUrl: string | null } | undefined;
     if (originKey) {
       const attributedToOthers = detail.branches.filter(
-        (entry) => entry.repoKey != null && entry.repoKey !== originKey,
+        (entry) => entry.repoKey != null && !sameRepositoryHere(entry.repoKey, originKey),
       );
-      const ours = detail.branches.filter((entry) => entry.repoKey === originKey);
+      const ours = detail.branches.filter((entry) => sameRepositoryHere(entry.repoKey, originKey));
       if (ours.length > 0) {
         chosen = ours[0];
       } else if (attributedToOthers.length === detail.branches.length) {
@@ -596,7 +597,7 @@ export function createCursorCloudFleetService(deps: FleetServiceDeps) {
     // a branch that belongs to another repository.
     const originKey = await originMatchKey();
     const ours = originKey
-      ? detail.branches.filter((entry) => entry.repoKey === originKey)
+      ? detail.branches.filter((entry) => sameRepositoryHere(entry.repoKey, originKey))
       : [];
     const unattributed = detail.branches.filter((entry) => entry.repoKey == null);
     const foreignOnly = originKey != null

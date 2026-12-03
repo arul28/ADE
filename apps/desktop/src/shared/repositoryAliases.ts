@@ -30,6 +30,24 @@ function joins(project: AccountProjectView): boolean {
   return project.mergedInto === null && project.removedAt === null && project.repoId != null;
 }
 
+const addressIndexes = new WeakMap<readonly AccountProjectView[], Map<string, AccountProjectView[]>>();
+
+/** The joining projects by each of their addresses, built once per list: callers compare every row of a screen. */
+function projectsByAddress(projects: readonly AccountProjectView[]): Map<string, AccountProjectView[]> {
+  let index = addressIndexes.get(projects);
+  if (!index) {
+    index = new Map();
+    for (const project of projects) {
+      if (!joins(project)) continue;
+      for (const address of new Set([project.repoKey, ...project.aliases].map(addressOf))) {
+        if (address) index.set(address, [...(index.get(address) ?? []), project]);
+      }
+    }
+    addressIndexes.set(projects, index);
+  }
+  return index;
+}
+
 /**
  * Whether two addresses name one repository: the same address, or two
  * addresses one live account project with a repository id lists. A merged-away
@@ -48,11 +66,10 @@ export function sameRepository(
   const b = addressOf(right);
   if (!a || !b) return false;
   if (a === b) return true;
-  return (projects ?? []).some((project) => {
-    if (!joins(project)) return false;
-    const addresses = new Set([project.repoKey, ...project.aliases].map(addressOf));
-    return addresses.has(a) && addresses.has(b);
-  });
+  if (!projects) return false;
+  const index = projectsByAddress(projects);
+  const named = index.get(b);
+  return named !== undefined && (index.get(a) ?? []).some((project) => named.includes(project));
 }
 
 /** This computer's GitHub answer at one address: the repository id, and when GitHub last said so (null: never a found answer). */

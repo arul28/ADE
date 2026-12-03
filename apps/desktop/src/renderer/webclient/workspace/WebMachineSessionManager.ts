@@ -222,6 +222,8 @@ function remoteProject(project: SyncMobileProjectSummary): RemoteRuntimeProjectR
     // account id the web could not tell that two machines hold one project.
     ...(project.accountProjectId ? { accountProjectId: project.accountProjectId } : {}),
     ...(typeof project.githubRepoId === "number" ? { githubRepoId: project.githubRepoId } : {}),
+    ...(project.isMain ? { isMain: true } : {}),
+    ...(project.holdsCto ? { holdsCto: true } : {}),
   };
 }
 

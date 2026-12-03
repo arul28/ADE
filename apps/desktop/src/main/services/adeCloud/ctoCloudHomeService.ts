@@ -1,3 +1,4 @@
+import { sameRepositoryHere } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -11,7 +12,7 @@ import {
 } from "../../../shared/ctoCloudHome";
 import { CLOUD_PROJECT_ORIGIN_METADATA } from "../../../shared/cloudLaneLaunch";
 import type { CloudGitPreflight } from "../../../shared/cloudGitCredential";
-import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
+import { normalizeGitRemoteIdentity, pickCtoCheckout } from "../../../shared/crossMachineHandoff";
 import type {
   ChatLaunchCloudStageId,
   ChatLaunchStage,
@@ -353,8 +354,8 @@ export function createCtoCloudHomeService(deps: Deps) {
     const targetId = await pairAndConnect(job, signal);
     assertActive(job, signal);
     const sameRepo = (project: RemoteRuntimeProjectRecord) =>
-      project.exists !== false && normalizeGitRemoteIdentity(project.gitOriginUrl) === job.identity;
-    let project = (await deps.listProjects(targetId)).find(sameRepo) ?? null;
+      project.exists !== false && sameRepositoryHere(normalizeGitRemoteIdentity(project.gitOriginUrl), job.identity);
+    let project = pickCtoCheckout((await deps.listProjects(targetId)).filter(sameRepo));
     if (!project) {
       const parentDir = await deps.defaultParentDir(targetId);
       assertActive(job, signal);

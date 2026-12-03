@@ -23,7 +23,9 @@ function sameFolders(a: readonly RecentProjectSummary[], b: readonly RecentProje
     return folder.rootPath === other.rootPath
       && folder.displayName === other.displayName
       && folder.lastOpenedAt === other.lastOpenedAt
-      && (folder.gitOriginUrl ?? null) === (other.gitOriginUrl ?? null);
+      && (folder.gitOriginUrl ?? null) === (other.gitOriginUrl ?? null)
+      && folder.isMain === other.isMain
+      && folder.holdsCto === other.holdsCto;
   });
 }
 

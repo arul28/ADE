@@ -1,3 +1,4 @@
+import { sameRepositoryHere } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import { randomUUID } from "node:crypto";
 import { CLOUD_MAC_PHASE_LABEL, cloudMacPhaseOf, type CloudMacPhase } from "../../../shared/cloudMac";
 import { CLOUD_MADE_BY_CHAT_METADATA, type CloudMachinesResult } from "../../../shared/adeCloud";
@@ -488,7 +489,7 @@ export function buildCloudLaneVerbs(deps: CloudLaneVerbDeps) {
       // Awake lanes first, then the rest, then lanes whose computer was deleted; by name in each. `--stale` sorts by disk below.
       const rank = (lane: CloudLaneEntry) => (lane.state === "awake" ? 0 : lane.state === "computer_deleted" ? 2 : 1);
       let picked = [...lanes].sort((left, right) => rank(left) - rank(right) || left.name.localeCompare(right.name));
-      if (projectKey) picked = picked.filter((lane) => normalizeGitRemoteIdentity(lane.projectOrigin) === projectKey);
+      if (projectKey) picked = picked.filter((lane) => sameRepositoryHere(normalizeGitRemoteIdentity(lane.projectOrigin), projectKey));
       if (args.deleted === true) picked = picked.filter((lane) => lane.state === "computer_deleted");
       if (args.stale === true) {
         const cutoff = Date.now() - STALE_MS;
@@ -672,7 +673,7 @@ export function buildCloudLaneVerbs(deps: CloudLaneVerbDeps) {
       const here = normalizeGitRemoteIdentity(deps.projectOriginUrl());
       // The lane's own repository decides: this folder's never stands in for an unknown one.
       if (!lane.projectOrigin) throw new Error(`${BRAND.NAME} doesn't know which repository ${lane.name} is from. Start a new lane on ${BRAND.CLOUD_NAME} in that project instead.`);
-      if (here !== normalizeGitRemoteIdentity(lane.projectOrigin)) throw new Error(`${lane.name} is a lane of ${lane.projectOrigin}. Run this in a folder of that project.`);
+      if (!sameRepositoryHere(here, normalizeGitRemoteIdentity(lane.projectOrigin))) throw new Error(`${lane.name} is a lane of ${lane.projectOrigin}. Run this in a folder of that project.`);
       const size = text(args, "size");
       return await deps.laneLaunch({
         approval: args.approval,

@@ -1,3 +1,4 @@
+import { sameRepositoryHere } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { CLOUD_COMPUTER_LIMIT_CODE, CLOUD_OUTSIDE_AGENT_FREE_CODE, cloudCatalogOf, readCloudComputerLimitDetail } from "../../../shared/adeCloud";
@@ -631,7 +632,7 @@ export function createCloudLaneComputerStages(
       }
       const identity = record.project.identity;
       const project = (await deps.listProjects(targetId)).find((entry: RemoteRuntimeProjectRecord) =>
-        entry.exists !== false && normalizeGitRemoteIdentity(entry.gitOriginUrl) === identity) ?? null;
+        entry.exists !== false && sameRepositoryHere(normalizeGitRemoteIdentity(entry.gitOriginUrl), identity)) ?? null;
       if (!project) return null;
       assertActive(record, signal);
       record.snapshot.cloud.binding = await deps.resolveBinding(targetId, project.projectId, project.rootPath);

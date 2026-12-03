@@ -27,6 +27,8 @@ type AccountProjectFacts = {
   userId: string | null;
   projects: AccountProjectView[] | null;
   lookups: ReadonlyMap<string, RepositoryLookupFact>;
+  /** Project ids of this computer's main folder of each repository. */
+  mainFolders: ReadonlySet<string>;
 };
 type AccountProjectFactsCache = { file: string; stamp: string; facts: AccountProjectFacts };
 /** The list as last parsed, until its file changes: a read of every process env would parse it again. */
@@ -55,7 +57,7 @@ function factsOnThisComputer(): AccountProjectFacts | null {
     if (typeof lookup?.repoId !== "number" || !Number.isSafeInteger(lookup.repoId) || lookup.repoId <= 0) continue;
     lookups.set(key, { repoId: lookup.repoId, foundAt: typeof lookup.foundAt === "number" ? lookup.foundAt : null });
   }
-  const facts: AccountProjectFacts = { userId: state.userId, projects: state.cursor === null ? null : Object.values(state.projects), lookups };
+  const facts: AccountProjectFacts = { userId: state.userId, projects: state.cursor === null ? null : Object.values(state.projects), lookups, mainFolders: new Set(state.mainCheckouts) };
   factsCache = { file, stamp, facts };
   return facts;
 }
@@ -72,6 +74,24 @@ export function accountProjectsOnThisComputer(accountUserId: string | null | und
   return factsFor(accountUserId)?.projects ?? null;
 }
 
+/**
+ * The records with each repository's main folder marked (`isMain`), so a
+ * caller that picks one of two folders (`pickLiveCheckout`) takes the one
+ * Settings calls "Main". None is marked while signed out.
+ */
+export function withMainFolders<T extends { projectId: string }>(
+  records: readonly T[],
+  accountUserId: string | null | undefined,
+): Array<T & { isMain?: true }> {
+  const mains = factsFor(accountUserId)?.mainFolders;
+  return records.map((record) => (mains?.has(record.projectId) ? { ...record, isMain: true } : record));
+}
+
+/** `withMainFolders` for the account this computer's project list belongs to. */
+export function withMainFoldersHere<T extends { projectId: string }>(records: readonly T[]): Array<T & { isMain?: true }> {
+  return withMainFolders(records, factsOnThisComputer()?.userId);
+}
+
 /** `sameRepository` with this computer's copy of the signed-in account's list. */
 export function sameRepositoryOnThisComputer(
   left: string | null | undefined,
@@ -79,6 +99,23 @@ export function sameRepositoryOnThisComputer(
   accountUserId: string | null | undefined,
 ): boolean {
   return sameRepository(left, right, accountProjectsOnThisComputer(accountUserId));
+}
+
+/**
+ * `sameRepositoryOnThisComputer` for the account this computer's project list
+ * belongs to. To find a folder, a lane or a launch by its repository; stored
+ * data that needs the signed-in account passes it.
+ */
+export function sameRepositoryHere(left: string | null | undefined, right: string | null | undefined): boolean {
+  return sameRepository(left, right, factsOnThisComputer()?.projects ?? null);
+}
+
+/** The repository's current address (`github.com/owner/name`) when the account's list knows it was renamed, else `identity` itself. */
+export function currentRepositoryAddressHere(identity: string | null): string | null {
+  const key = identity ? `repo:${identity.toLowerCase()}` : null;
+  const project = key ? factsOnThisComputer()?.projects?.find((row) =>
+    row.repoId != null && row.mergedInto === null && row.removedAt === null && row.aliases.includes(key)) : undefined;
+  return project?.repoKey.startsWith("repo:") ? project.repoKey.slice("repo:".length) : identity;
 }
 
 /** `repositoryKeys` with this computer's list and lookups for the signed-in account. */

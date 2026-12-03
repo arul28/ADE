@@ -1,3 +1,4 @@
+import { sameRepositoryHere } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import { randomUUID } from "node:crypto";
 import {
   CHAT_LAUNCH_CLOUD_STAGE_IDS,
@@ -1035,7 +1036,7 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
   const list = (filter: { originUrl?: string | null } = {}): ChatLaunchSnapshot[] => {
     const identity = filter.originUrl ? normalizeGitRemoteIdentity(filter.originUrl) : null;
     return [...records.values()]
-      .filter((record) => !identity || record.project.identity === identity)
+      .filter((record) => !identity || sameRepositoryHere(record.project.identity, identity))
       .map(served)
       .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
   };

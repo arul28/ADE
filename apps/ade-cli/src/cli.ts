@@ -514,7 +514,7 @@ import {
 import { gitOwnershipMessage, parseGitOwnershipError } from "./services/projects/gitOwnership";
 import { createHeadlessGitHubService } from "./headlessLinearServices";
 import { createAccountProjectSync, readAccountProjectState, type AccountProjectSync } from "./services/projects/accountProjectSync";
-import { accountProjectsOnThisComputer, repositoryKeysOnThisComputer, sameRepositoryOnThisComputer } from "./services/projects/accountProjectAliases";
+import { accountProjectsOnThisComputer, repositoryKeysOnThisComputer, sameRepositoryOnThisComputer, withMainFolders } from "./services/projects/accountProjectAliases";
 import { noteAccountProjectListChanged } from "./services/projects/accountProjectListChanges";
 import { provideAccountProjectMainHandler } from "./services/projects/accountProjectMain";
 import { provideAccountProjectPublishNow } from "./services/projects/accountProjectAdd";
@@ -32306,7 +32306,12 @@ async function runServe(
       sharedName ? { ...record, displayName: sharedName } : record,
       mobileProjectIconDataUrl(record),
       // The phone joins the card to its account project by this id first.
-      { ...publicAccountProjectFields(record, brainAccountUserId), ...overrides },
+      {
+        ...publicAccountProjectFields(record, brainAccountUserId),
+        ...(withMainFolders([record], brainAccountUserId())[0]?.isMain ? { isMain: true } : {}),
+        ...(record.holdsCto ? { holdsCto: true } : {}),
+        ...overrides,
+      },
     );
   };
   let scopeRegistry: InstanceType<typeof ProjectScopeRegistry>;
@@ -33887,6 +33892,8 @@ async function runServe(
           mirrorLegacyAvatar: router.mirrorLegacyAvatar,
           attachBrain: router.attachBrain,
           subscribe: router.subscribe,
+          ctoInOtherFolder: router.ctoInOtherFolder,
+          claimCtoFolder: router.claimCtoFolder,
           chatTarget: (botId) => {
             const scope = router!.chatScope(botId);
             return scope ? { projectId: scope.kind === "project" ? scope.projectId : BOTS_SCOPE_PROJECT_ID } : null;
@@ -33907,7 +33914,12 @@ async function runServe(
     });
     router = createBotHostRouter({
       registry,
-      projects: { list: () => projectRegistry.list() },
+      projects: {
+        list: () => withMainFolders(projectRegistry.list(), brainAccountUserId()),
+        setHoldsCto: (links) => { projectRegistry.setAccountLinks(links); },
+        folderGone: async (record) => (await readProjectFolderStates([record]))[0] === "gone",
+        hasCtoNotes: (record) => fs.existsSync(path.join(resolveProjectAdeDir(record.rootPath), "cto", "MEMORY.md")),
+      },
       scopes: {
         get: (projectId) => scopeRegistry.get(projectId),
         // The router looks for scouts homed here as it is built, before this

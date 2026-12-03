@@ -111,6 +111,9 @@ export type RemoteRuntimeProjectRecord = {
    * time; treat absent as present.
    */
   exists?: boolean;
+  /** The repository's main folder on the host, and the folder its CTO lives in (`RegisteredCheckoutRank`). Absent: no. */
+  isMain?: boolean;
+  holdsCto?: boolean;
   /**
    * The account project (`ap_…`) this folder is a copy of, for the account
    * signed in on the host. Absent from older hosts, signed-out hosts, and
