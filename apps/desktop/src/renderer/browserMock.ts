@@ -7349,12 +7349,12 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           } : c);
           return { connection: connections.find((c) => c.id === args.connectionId) ?? connections[0]! };
         },
-        disconnect: async (args: { connectionId: string }) => {
-          connections = connections.filter((c) => c.id !== args.connectionId);
-          return { ok: true as const, connectionId: args.connectionId };
+        disconnect: async (connectionId: string) => {
+          connections = connections.filter((c) => c.id !== connectionId);
+          return { ok: true as const, connectionId };
         },
-        getChatPolicy: async (args: { chatSessionId: string }) => ({
-          policy: { chatSessionId: args.chatSessionId, disabledConnections: [], disabledToolkits: [], tierOverrides: {}, updatedAt: 0 },
+        getChatPolicy: async (chatSessionId: string) => ({
+          policy: { chatSessionId, disabledConnections: [], disabledToolkits: [], tierOverrides: {}, updatedAt: 0 },
         }),
         setChatPolicy: async (args: { chatSessionId: string; disabledConnections?: string[]; disabledToolkits?: string[]; tierOverrides?: Record<string, Partial<{ read: "auto" | "off"; write: "ask" | "auto" | "off"; delete: "ask" | "auto" | "off" }>> }) => ({
           policy: {
@@ -7366,17 +7366,17 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           },
         }),
         listApprovals: async () => ({ approvals: [] }),
-        resolveApproval: async (args: { requestId: string }) => ({
+        resolveApproval: async (requestId: string, decision: "allow_once" | "always_allow_action" | "deny") => ({
           approval: {
-            requestId: args.requestId,
+            requestId,
             chatSessionId: "demo",
             subjectId: null,
             machineKey: null,
-            status: "approved" as const,
+            status: decision === "deny" ? "denied" as const : "approved" as const,
             askedBy: null,
             trigger: "person" as const,
             actions: [],
-            decisionMode: "once" as const,
+            decisionMode: decision === "always_allow_action" ? "always_action" as const : decision === "allow_once" ? "once" as const : null,
             createdAt: Date.now(),
             expiresAt: null,
             resolvedAt: Date.now(),
@@ -7397,10 +7397,10 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
       };
       return {
         listStatuses: async () => Object.values(state),
-        getStatus: async (args: { id: keyof typeof state }) => state[args.id] ?? state.messages,
-        setSettings: async (args: { id: keyof typeof state; patch: Partial<typeof state.messages> }) => {
-          state[args.id] = { ...state[args.id], ...args.patch };
-          return state[args.id];
+        getStatus: async (id: keyof typeof state) => state[id] ?? state.messages,
+        setSettings: async (id: keyof typeof state, patch: Partial<typeof state.messages>) => {
+          state[id] = { ...state[id], ...patch };
+          return state[id];
         },
       };
     })(),

@@ -358,6 +358,7 @@ export async function updateConnectionSettings(
     permissions?: Partial<ComposioTierPolicy>;
     allowedActions?: string[];
   },
+  options?: { invalidateAlwaysGrants?: boolean },
 ): Promise<ComposioConnectionRecord | null> {
   const current = await getConnection(db, userId, connectionId);
   if (!current) return null;
@@ -399,6 +400,18 @@ export async function updateConnectionSettings(
 
   // Invalidate cached Composio sessions immediately so tier / read-only / Where changes take effect on running chats!
   await invalidateUserSessions(db, userId);
+  if (
+    options?.invalidateAlwaysGrants !== false
+    && (patch.allowedActions !== undefined || patch.permissions !== undefined)
+  ) {
+    // Removing or changing saved permissions invalidates any unconsumed `always_action` grants
+    // so a previously saved action cannot replay once revoked.
+    await db.prepare(`
+      UPDATE composio_approvals
+      SET consumed_at = ?
+      WHERE user_id = ? AND status = 'approved' AND decision_mode = 'always_action' AND consumed_at IS NULL
+    `).bind(now, userId).run();
+  }
   return getConnection(db, userId, connectionId);
 }
 
@@ -755,7 +768,7 @@ export async function resolveApproval(
       const conn = await getConnection(db, userId, connId);
       if (!conn) continue;
       const merged = [...new Set([...conn.allowedActions, ...slugs])];
-      await updateConnectionSettings(db, userId, connId, { allowedActions: merged });
+      await updateConnectionSettings(db, userId, connId, { allowedActions: merged }, { invalidateAlwaysGrants: false });
     }
   }
 

@@ -246,6 +246,28 @@ describe("Composio connections security and MCP gateway contract", () => {
     expect(forwardedMcpBodies).toHaveLength(2);
     expect((await handleComposioRequest(mcpReq(sendCall), env)).status).toBe(202);
 
+    // 3c. Removing a saved permission invalidates any unconsumed always_action grant so it cannot replay.
+    const unconsumedAlways = await handleComposioRequest(mcpReq(sendCall), env);
+    expect(unconsumedAlways.status).toBe(202);
+    const unconsumedPending = await unconsumedAlways.json() as { approval: { requestId: string } };
+    expect((await handleComposioRequest(
+      new Request(`https://directory.test/composio/approvals/${encodeURIComponent(unconsumedPending.approval.requestId)}/resolve`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ decision: "always_allow_action" }),
+      }),
+      env,
+    )).status).toBe(200);
+    expect((await handleComposioRequest(
+      new Request("https://directory.test/composio/connections/ca_work", {
+        method: "PATCH",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ allowedActions: [] }),
+      }),
+      env,
+    )).status).toBe(200);
+    expect((await handleComposioRequest(mcpReq(sendCall), env)).status).toBe(202);
+
     // 4. Account deletion erases connections, approvals, AND daily usage rows.
     await deleteComposioAccount(env, userId);
     expect(d1.rows("SELECT 1 FROM composio_connections WHERE user_id = ?", userId)).toHaveLength(0);
