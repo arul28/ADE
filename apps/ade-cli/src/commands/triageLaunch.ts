@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import fs from "node:fs";
 
 import { resolveCliSpawnInvocation } from "../../../desktop/src/main/services/shared/processExecution";
 import {
@@ -229,6 +230,27 @@ export function buildTriageLaunchPlan(
   };
 }
 
+/**
+ * What the agent reads the keyboard from. On Windows the command runs in the
+ * app's own program, which a terminal gives a screen but no keyboard, so an
+ * inherited stdin reads nothing: the console's input is opened by name. A pipe
+ * or a file someone passed is kept.
+ */
+function agentStdin(): "inherit" | number {
+  if (process.platform !== "win32" || process.stdin.isTTY) return "inherit";
+  try {
+    const stdin = fs.fstatSync(0);
+    if (stdin.isFIFO() || stdin.isFile() || stdin.isSocket()) return "inherit";
+  } catch {
+    // No stdin at all.
+  }
+  try {
+    return fs.openSync("\\\\.\\CONIN$", "r+");
+  } catch {
+    return "inherit";
+  }
+}
+
 export type TriageAgentSpawner = (plan: TriageLaunchPlan) => Promise<number>;
 
 /**
@@ -238,7 +260,7 @@ export type TriageAgentSpawner = (plan: TriageLaunchPlan) => Promise<number>;
 export const spawnTriageAgent: TriageAgentSpawner = (plan) =>
   new Promise<number>((resolve, reject) => {
     const child = spawn(plan.command, plan.args, {
-      stdio: "inherit",
+      stdio: [agentStdin(), "inherit", "inherit"],
       env: { ...process.env, ...plan.env },
       windowsVerbatimArguments: plan.windowsVerbatimArguments,
       // A `.cmd` shim is launched through `cmd.exe`, which pops its own console

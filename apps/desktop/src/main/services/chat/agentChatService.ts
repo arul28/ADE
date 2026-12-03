@@ -3332,6 +3332,11 @@ function normalizeModelHandoffHistory(value: unknown): AgentChatModelHandoff[] |
   return history.length ? history.slice(-MAX_MODEL_HANDOFF_HISTORY) : undefined;
 }
 
+/** The chat moved off the provider that lost its thread, so nothing is left to recover. */
+function leftLostThread(provider: string | undefined, recovery: AgentChatContinuityRecovery | undefined): boolean {
+  return recovery?.state === "required" && recovery.provider !== provider;
+}
+
 function normalizeContinuityRecovery(value: unknown): AgentChatContinuityRecovery | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
@@ -59568,11 +59573,13 @@ export function createAgentChatService(args: {
       ? presetLaunch.effort
       : undefined;
     const requestedEffort = normalizeReasoningEffort(reasoningEffort) ?? presetLaunchEffort;
-    const rawEffort = effectiveProvider === "codex"
-      ? requestedEffort
-        ?? resolvedDescriptor?.defaultReasoningEffort
-        ?? DEFAULT_REASONING_EFFORT
-      : requestedEffort;
+    // No level named: the model's own default, stored on the chat, so every
+    // client shows the level it runs on (never "Auto" for a model that has
+    // none) and a CLI or SDK create matches one made in the composer. A model
+    // that names no default keeps none (the provider decides); Codex has its own.
+    const rawEffort = requestedEffort
+      ?? resolvedDescriptor?.defaultReasoningEffort
+      ?? (effectiveProvider === "codex" ? DEFAULT_REASONING_EFFORT : null);
     const normalizedReasoningEffort = validateSessionReasoningEffort({
       provider: effectiveProvider,
       effort: rawEffort,
@@ -66937,21 +66944,38 @@ export function createAgentChatService(args: {
     assertChatRuntimeOwnedHere(managed.session.id, "refresh the thread of");
     const recovery = managed.session.continuityRecovery;
     const refresh = refreshCtoProviderThread(managed, "manual");
-    if (refresh.refreshed && recovery) {
-      emitContinuityRecoveryNotice(managed, {
-        state: "reconstructed",
-        reason: recovery.reason,
-        provider: recovery.provider,
-        originalThreadId: recovery.originalThreadId,
-        at: nowIso(),
-      });
-    }
+    if (refresh.refreshed && recovery) emitContinuityRebuilt(managed, recovery);
     return refresh;
+  };
+
+  /** The lost thread's card is answered: the chat goes on in a new thread. */
+  const emitContinuityRebuilt = (managed: ManagedChatSession, recovery: AgentChatContinuityRecovery): void => {
+    emitContinuityRecoveryNotice(managed, {
+      state: "reconstructed",
+      reason: recovery.reason,
+      provider: recovery.provider,
+      originalThreadId: recovery.originalThreadId,
+      at: nowIso(),
+    });
+  };
+
+  /** A chat that left its lost thread for a new one has nothing to recover, and must not stay blocked. */
+  const settleContinuityRecovery = (managed: ManagedChatSession): void => {
+    const recovery = managed.session.continuityRecovery;
+    if (recovery?.state !== "required") return;
+    delete managed.session.continuityRecovery;
+    emitContinuityRebuilt(managed, recovery);
   };
 
   const assertContinuityDispatchAllowed = (managed: ManagedChatSession): void => {
     const recovery = managed.session.continuityRecovery;
     if (recovery?.state !== "required") return;
+    // An older build kept it when the chat moved to another provider.
+    if (leftLostThread(managed.session.provider, recovery)) {
+      settleContinuityRecovery(managed);
+      persistChatState(managed);
+      return;
+    }
     emitContinuityRecoveryNotice(managed, recovery);
     persistChatState(managed);
     throw Object.assign(
@@ -80303,7 +80327,10 @@ export function createAgentChatService(args: {
               persistChatState(managed);
               emitContinuityRecoveryNotice(managed, managed.session.continuityRecovery);
             }
-            return { ok: false, mode: args.mode, reason: classification?.kind ?? "unknown" };
+            // Codex has no such thread, so no retry can find it: rebuild it from history (below).
+            if (classification?.kind !== "thread_missing") {
+              return { ok: false, mode: args.mode, reason: classification?.kind ?? "unknown" };
+            }
           }
         }
       } else if (managed.session.provider === "claude") {
@@ -81475,7 +81502,7 @@ export function createAgentChatService(args: {
       ...(liveSession?.threadId || persisted?.threadId
         ? { threadId: liveSession?.threadId ?? persisted?.threadId }
         : {}),
-      ...(liveSession?.continuityRecovery || persisted?.continuityRecovery
+      ...((liveSession?.continuityRecovery || persisted?.continuityRecovery) && !leftLostThread((liveSession ?? persisted)?.provider, liveSession?.continuityRecovery ?? persisted?.continuityRecovery)
         ? { continuityRecovery: liveSession?.continuityRecovery ?? persisted?.continuityRecovery }
         : {}),
       ...(liveSession?.recoveredFromSessionId || persisted?.recoveredFromSessionId
@@ -89928,6 +89955,12 @@ export function createAgentChatService(args: {
     ) {
       assertNoRerunInFlight(managed);
     }
+    // A reconnect ends by writing the thread it got onto the chat, over the new model's.
+    const changesModel = (modelId !== undefined && modelId !== managed.session.modelId)
+      || (requestedPresetIdArg !== undefined && (requestedPresetIdArg ?? null) !== (managed.session.presetId ?? null));
+    if (changesModel && continuityRecoveryInFlight.has(sessionId)) {
+      throw markExpected(new Error(`${BRAND.NAME} is reconnecting this chat. Change its model when that is done.`), "user");
+    }
     // Checked before anything else changes, so a refusal leaves the chat as
     // it was. Roots are read per send, so a change mid-turn is safe.
     const nextAttachmentRoots = validatePersonalAttachmentRoots(requestedAttachmentRoots, personalHostPathContext());
@@ -90291,6 +90324,7 @@ export function createAgentChatService(args: {
         // go too: they describe a session that is gone, and the new one
         // reports its own when it opens.
         forgetProviderThreadPointer(managed, { dropAcpConfigSnapshot: providerChanged, keepParkedThreads: true });
+        settleContinuityRecovery(managed);
         if (nextProvider === "claude") managed.claudeFreshThreadPending = true;
         managed.runtimeInvalidated = true;
         managed.acpReasoningEffortInvalidated = false;
