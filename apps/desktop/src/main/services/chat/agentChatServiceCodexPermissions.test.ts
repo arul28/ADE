@@ -15,11 +15,15 @@ import { describe, expect, it, test, vi } from "vitest";
 describe("createAgentChatService", () => {
   describe("permission ceiling for agents", () => {
     it.each([
-      ["claude", "subagent", undefined, "full-auto"],
-      ["codex", "subagent", undefined, "full-auto"],
-      ["claude", "subagent", "plan", "plan"],
-      ["codex", "subagent", "default", "default"],
-    ] as const)("resolves %s %s permissions with child choice %s", async (provider, spawnKind, permissionMode, expectedMode) => {
+      ["full-auto", "claude", undefined, "full-auto"],
+      ["full-auto", "codex", undefined, "full-auto"],
+      ["full-auto", "claude", "plan", "plan"],
+      ["full-auto", "codex", "default", "default"],
+      ["auto", "claude", undefined, "auto"],
+      ["auto", "codex", undefined, "auto"],
+      ["auto", "codex", "full-auto", "auto"],
+      ["edit", "claude", "auto", "edit"],
+    ] as const)("resolves a %s parent's %s subagent with child choice %s", async (parentMode, provider, permissionMode, expectedMode) => {
       const mapping = await vi.importActual<typeof import("./permissionMapping")>("./permissionMapping");
       const previousClaudeMapping = vi.mocked(mapPermissionToClaude).getMockImplementation()!;
       const previousCodexMapping = vi.mocked(mapPermissionToCodex).getMockImplementation()!;
@@ -28,18 +32,19 @@ describe("createAgentChatService", () => {
         vi.mocked(mapPermissionToCodex).mockImplementation(mapping.mapPermissionToCodex);
         const { service } = createService();
         const parent = await service.createSession({
-          laneId: "lane-1", provider: "claude", model: "sonnet", permissionMode: "full-auto",
+          laneId: "lane-1", provider: "claude", model: "sonnet", permissionMode: parentMode,
         });
         const child = await service.createSession({
           laneId: "lane-1", provider, model: provider === "codex" ? "gpt-5.5" : "sonnet",
-          orchestrationParentSessionId: parent.id, spawnKind, permissionMode,
+          orchestrationParentSessionId: parent.id, spawnKind: "subagent", permissionMode,
           runtimeActor: { kind: "agent", chatSessionId: parent.id },
         });
         if (provider === "codex") {
           expect(child.codexSandbox).toBe(expectedMode === "full-auto" ? "danger-full-access" : "workspace-write");
-          expect(child.codexApprovalPolicy).toBe(expectedMode === "full-auto" ? "never" : "on-request");
+          expect(child.codexApprovalPolicy).toBe({ "full-auto": "never", auto: "auto-review" }[expectedMode as string] ?? "on-request");
         } else {
-          expect(child.claudePermissionMode).toBe(expectedMode === "full-auto" ? "bypassPermissions" : "default");
+          expect(child.claudePermissionMode)
+            .toBe({ "full-auto": "bypassPermissions", auto: "auto", edit: "acceptEdits" }[expectedMode as string] ?? "default");
           expect(child.interactionMode).toBe(expectedMode === "plan" ? "plan" : "default");
         }
         expect(readPersistedChatState(child.id).permissionMode).toBe(expectedMode);
@@ -198,6 +203,21 @@ describe("createAgentChatService", () => {
         const chat = await service.createSession({ ...devin, ...request, runtimeActor: actor });
         expect(chat.devinPermissionMode).toBe("ask");
       }
+    });
+
+    // The word replaces the mode an ACP chat last opened with, so the ceiling
+    // must judge the word, not that mode.
+    it.each(["auto", "full-auto"] as const)("refuses an Ask agent that raises a planning Grok chat to %s", async (permissionMode) => {
+      const { service } = createService();
+      const parent = await service.createSession({
+        laneId: "lane-1", provider: "claude", model: "sonnet", claudePermissionMode: "default",
+      });
+      const chat = await service.createSession({
+        laneId: "lane-1", provider: "grok", model: "grok-4.6", modelId: "xai/grok-4.6", acpPermissionMode: "plan",
+      });
+      await expect(service.updateSession({
+        sessionId: chat.id, permissionMode, runtimeActor: { kind: "agent", chatSessionId: parent.id },
+      })).rejects.toThrow(/more access/i);
     });
   });
 
@@ -421,6 +441,7 @@ describe("createAgentChatService", () => {
       vi.mocked(mapPermissionToCodex).mockImplementation((mode) => {
         if (mode === "full-auto") return { approvalPolicy: "never", sandbox: "danger-full-access" };
         if (mode === "edit") return { approvalPolicy: "untrusted", sandbox: "workspace-write" };
+        if (mode === "auto") return { approvalPolicy: "auto-review", sandbox: "workspace-write" };
         if (mode === "default") return { approvalPolicy: "on-request", sandbox: "workspace-write" };
         if (mode === "config-toml") return null;
         return { approvalPolicy: "on-request", sandbox: "read-only" };
@@ -442,6 +463,13 @@ describe("createAgentChatService", () => {
         {
           mode: "edit" as const,
           approvalPolicy: "untrusted",
+          lifecycleSandbox: "workspace-write",
+          turnSandboxPolicy: { type: "workspaceWrite", networkAccess: true },
+        },
+        {
+          mode: "auto" as const,
+          approvalPolicy: "on-request",
+          approvalsReviewer: "auto_review",
           lifecycleSandbox: "workspace-write",
           turnSandboxPolicy: { type: "workspaceWrite", networkAccess: true },
         },
@@ -482,20 +510,57 @@ describe("createAgentChatService", () => {
         const threadStartRequest = mockState.codexRequestPayloads.find((payload) => payload.method === "thread/start");
         const threadParams = threadStartRequest?.params as {
           approvalPolicy?: unknown;
+          approvalsReviewer?: unknown;
           sandbox?: unknown;
         } | undefined;
         expect(threadParams?.approvalPolicy).toBe(scenario.approvalPolicy);
+        expect(threadParams?.approvalsReviewer).toBe(scenario.approvalsReviewer);
         expect(threadParams?.sandbox).toBe(scenario.lifecycleSandbox);
 
         const turnStartRequest = mockState.codexRequestPayloads.find((payload) => payload.method === "turn/start");
         const turnParams = turnStartRequest?.params as {
           approvalPolicy?: unknown;
+          approvalsReviewer?: unknown;
           sandboxPolicy?: unknown;
         } | undefined;
         expect(turnParams?.approvalPolicy).toBe(scenario.approvalPolicy);
+        expect(turnParams?.approvalsReviewer).toBe(scenario.approvalsReviewer);
         // Commands reach the network in every mode; the sandbox keeps only its file limits.
         expect(turnParams?.sandboxPolicy).toEqual(scenario.turnSandboxPolicy);
       }
+    });
+
+    // Codex keeps the reviewer on the thread, so a chat that leaves Auto would
+    // go on approving its own requests.
+    it.each([
+      ["gives approvals back to the person", {}, "user"],
+      ["keeps the reviewer the person's own Codex config names", { approvals_reviewer: "auto_review" }, undefined],
+    ])("after Auto, %s", async (_label, config, expectedReviewer) => {
+      mockState.codexResponseOverrides.set("config/read", () => ({ config }));
+      const thread = { thread: { id: "thread-auto" }, approvalPolicy: "on-request", approvalsReviewer: "auto_review", sandbox: "workspace-write" };
+      mockState.codexResponseOverrides.set("thread/start", () => thread);
+      mockState.codexResponseOverrides.set("thread/resume", () => thread);
+      const { service } = createService();
+      const session = await service.createSession({
+        laneId: "lane-1", provider: "codex", model: "gpt-5.5", codexApprovalPolicy: "auto-review", codexSandbox: "workspace-write",
+      });
+      const turnReviewer = async (text: string) => {
+        mockState.codexRequestPayloads = [];
+        await service.sendMessage({ sessionId: session.id, text });
+        await vi.waitFor(() => expect(mockState.codexRequestPayloads.some((payload) => payload.method === "turn/start")).toBe(true));
+        const turn = mockState.codexRequestPayloads.find((payload) => payload.method === "turn/start");
+        mockState.emitCodexPayload({
+          jsonrpc: "2.0", method: "turn/completed",
+          params: { turn: { id: `turn-${mockState.codexTurnCounter}`, status: "completed" } },
+        });
+        await vi.waitFor(async () => expect((await service.getSessionSummary(session.id))?.status).toBe("idle"));
+        return (turn?.params as { approvalsReviewer?: unknown }).approvalsReviewer;
+      };
+
+      expect(await turnReviewer("Auto turn.")).toBe("auto_review");
+      expect((await service.getSessionSummary(session.id))?.codexApprovalPolicy).toBe("auto-review");
+      await service.updateSession({ sessionId: session.id, codexApprovalPolicy: "on-request" });
+      expect(await turnReviewer("Ask turn.")).toBe(expectedReviewer);
     });
 
     it("keeps the requested Codex reasoning effort while applying effective thread policy", async () => {

@@ -11443,12 +11443,12 @@ function applyCodexEffectiveThreadState(
   const requestedCodexPolicy = options.requestedCodexPolicy ?? null;
   if (typeof response.approvalsReviewer === "string") managed.codexThreadReviewer = response.approvalsReviewer;
   let approvalPolicy = normalizePersistedCodexApprovalPolicy(response.approvalPolicy);
-  // Codex reports Auto as `on-request` plus its reviewer. A `user` reviewer
-  // here means the machine's Codex policy refused Auto, and the chat says so.
+  // Codex reports Auto as `on-request` plus its reviewer. Without the reviewer
+  // the machine's Codex (its policy or its version) refused Auto, and the chat says so.
   if (
     approvalPolicy === "on-request"
     && (requestedCodexPolicy ?? { approvalPolicy: managed.session.codexApprovalPolicy }).approvalPolicy === "auto-review"
-    && (response.approvalsReviewer ?? "auto_review") === "auto_review"
+    && managed.codexThreadReviewer === "auto_review"
   ) {
     approvalPolicy = "auto-review";
   }

@@ -106,12 +106,12 @@ const OPENCODE_BY_LEVEL: Record<PermissionLevel, AgentChatOpenCodePermissionMode
   "full-auto": "full-auto",
 };
 
-const DROID_BY_LEVEL: Record<PermissionLevel, AgentChatDroidPermissionMode> = {
+const DROID_BY_LEVEL: Record<PermissionLevel, AgentChatDroidPermissionMode | null> = {
   "plan": "read-only",
   "ask": "auto-low",
   "auto-edit": "auto-medium",
-  // Droid has no reviewer: Auto runs at the level below it.
-  "auto": "auto-medium",
+  // Droid has no reviewer.
+  "auto": null,
   "full-auto": "auto-high",
 };
 
@@ -344,10 +344,11 @@ export function resolvePermissionLevel(level: PermissionLevel, family?: Permissi
   const opencode = nearestSupported(OPENCODE_BY_LEVEL, level);
   const cursor = nearestSupported(CURSOR_BY_LEVEL, level);
   const codex = nearestSupported(CODEX_BY_LEVEL, level);
+  const droid = nearestSupported(DROID_BY_LEVEL, level);
 
   // Only the family being switched TO can be downgraded; the other tables are
   // filled in for whatever the surface reads.
-  const downgradable: Partial<Record<PermissionLadderFamily, { level: PermissionLevel }>> = { opencode, cursor, codex };
+  const downgradable: Partial<Record<PermissionLadderFamily, { level: PermissionLevel }>> = { opencode, cursor, codex, droid };
   const appliedLevel = (family ? downgradable[family]?.level : undefined) ?? level;
   const downgraded = appliedLevel !== level;
 
@@ -358,7 +359,7 @@ export function resolvePermissionLevel(level: PermissionLevel, family?: Permissi
     codexApprovalPolicy: codex.value.approvalPolicy,
     codexSandbox: codex.value.sandbox,
     opencodePermissionMode: opencode.value,
-    droidPermissionMode: DROID_BY_LEVEL[level],
+    droidPermissionMode: droid.value,
     acpPermissionMode: ACP_BY_LEVEL[level],
     cursorModeId: cursor.value,
     musePermissionMode: MUSE_BY_LEVEL[level],
@@ -669,7 +670,7 @@ export function clampCliNativePermissionModes(
   const above = (level: PermissionLevel) => permissionLevelRank(level) > permissionLevelRank(ceiling);
   const clamped: CliNativePermissionModes = {};
   const { droidPermissionMode: droid, musePermissionMode: muse, devinPermissionMode: devin } = modes;
-  if (droid) clamped.droidPermissionMode = above(permissionLevelForDroid(droid)) ? DROID_BY_LEVEL[ceiling] : droid;
+  if (droid) clamped.droidPermissionMode = above(permissionLevelForDroid(droid)) ? nearestSupported(DROID_BY_LEVEL, ceiling).value : droid;
   if (muse) clamped.musePermissionMode = above(permissionLevelForMuse(muse)) ? MUSE_BY_LEVEL[ceiling] : muse;
   if (devin) clamped.devinPermissionMode = above(permissionLevelForDevin(devin)) ? DEVIN_BY_LEVEL[ceiling] : devin;
   return clamped;
