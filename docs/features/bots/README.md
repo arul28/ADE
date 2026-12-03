@@ -26,7 +26,9 @@ keys and the CLI's `daex bots` alias keep it. Copy says "scout" through
 | `apps/desktop/src/main/services/cto/botServices.ts`, `skillShelf.ts`, `aboutYouStore.ts` | One service set per scout (memory, learning, routines, the account copy); the shared skill shelf; "about you" notes shared by every scout. |
 | `apps/desktop/src/main/services/chat/agentChatService.ts`, `botHostPort.ts`, `botAskRelay.ts` | A session carries `botId`; `ensureIdentitySession({ botId })`; `acceptBotAsk`; the seam to the brain; an ask's answer through the cross-scope outbox. |
 | `apps/desktop/src/main/services/ai/tools/ctoOperatorTools.ts` | A scout's own tools: `listBots`, `askBot`, `createBot`, `updateBot` (core pack). |
-| `apps/ade-cli/src/services/bots/` | The brain: `botRegistryStore.ts`, `botHostRouter.ts` (resolve, call, route by home), `botScope.ts` (the bots scope runtime), `botMigration.ts` (each project's CTO becomes a scout; the computer whose open makes it is its home, unless the repository already named one in `cto.homeMachine`), `cloudBootBot.ts`. |
+| `apps/ade-cli/src/services/bots/` | The brain: `botRegistryStore.ts`, `botHostRouter.ts` (resolve, call, route by home), `botScope.ts` (the bots scope runtime), `botMigration.ts` (each project's CTO becomes a scout; the computer whose open makes it is its home, unless the repository already named one in `cto.homeMachine`), `cloudBootBot.ts`, `botDeferredQueue.ts` (asks kept on disk for a resting cloud home until its queue takes them), `botStatusThrottle.ts` (status rows and notices, paced), `botAdoptChat.ts` ("Make this a scout"), `botComputerRelease.ts`, `botPush.ts`. |
+| `apps/push-relay/src/accountSettings.ts` | The account settings rows the registry lives in; the 50-scout cap held in each write's own statement (`LIVE_SCOUT_GUARD_SQL`), and tombstones no client may remove. |
+| `apps/desktop/src/main/services/analytics/ctoHomeProductAnalytics.ts` | Content-free product facts `scout_hosted` and `scout_ask` ([logging](../../logging.md)). |
 | `apps/ade-cli/src/services/bots/botsScopeRouting.ts` | A scout's own `daex` commands reach the bots scope (`isBotsScopeRoot`); lane, Git, PR and test commands refused there; what the person's client may do there (`botsScopePersonScreenRefusal`); `BotSeatOwners` (a scout as the owner of its screen). |
 | `apps/desktop/src/shared/botScreen.ts` | `BotComputerScreen`, the screen `computerView` names; `BOTS_SCOPE_PROJECT_ID`; `botScreenPin(home)`, the pin a client watches a scout's screen through. |
 | `apps/desktop/src/shared/botBrain.ts` | Which models a scout runs on (`botMayRunOnProvider`), and the sentence when it can't: `botBrainRefusal`. |
@@ -60,6 +62,16 @@ its folders there, so the brain boots the scope once to purge it; a computer
 that never held the scout never boots for it. A project's CTO kept in its
 project runtime is not purged there: its chat and memory stay in the
 project's own `.ade/`.
+
+Moving a scout (Move in the Computer tab on the desktop and the web client;
+settings, then Computer, on the iPhone) writes its `home` row, then asks the
+new home to take notes, routines and recent chat from the account copy
+(`adoptAccountCopy` on that home, up to three tries; until it answers the
+person is told it comes along once that computer catches up). A DAEX Cloud
+home takes the copy when its computer starts. Work already running on the old
+computer stays there. Activity lists the open PRs and the proof of the
+scout's chat and the chats it started (`chat.listOutputs` on its home); on
+the iPhone a screenshot opens through `chat.getImageDataUrl`.
 
 An account holds at most `BOTS_MAX_PER_ACCOUNT` (50) live scouts. The clients
 check first for a quick sentence; the push relay's settings write
@@ -122,7 +134,11 @@ plan row in Settings.
 opens the same sheet named after the chat, its home fixed to the chat's
 machine. It calls `window.ade.bots.adoptChat({ target, sessionId, name, look })`
 for `{ botId }`; a build without it says "Needs an update on <machine>". The
-chat leaves the list and the scout's page opens.
+chat leaves the list and the scout's page opens. From the person's terminal
+it is `daex scouts adopt <chat-id> --name "…"`, run on the chat's computer
+(`bots.adoptChat` on its brain); an agent, a connected app and another
+machine's brain are refused (`botsAdoptChatRefusal`), so a chat elsewhere is
+adopted there or from the app.
 
 A scout's memory and chat live on its home. A project's CTO keeps its project
 runtime. Every other scout lives in the brain's **bots scope**: state at

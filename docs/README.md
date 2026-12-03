@@ -99,6 +99,9 @@ The folders `ade-cloud` and `ade-mcp` keep the old name on purpose.
   [Tool registration](./features/agents/tool-registration.md).
 - [CTO](./features/cto/README.md): the per-project CTO agent, identity and
   personas.
+- [Scouts](./features/bots/README.md): helpers the person keeps, each with a
+  home computer, an optional project and one long chat; every project's CTO is
+  one.
 - [Personal chats](./features/personal-chats/README.md): machine-owned chats
   with no project.
 - [Automations](./features/automations/README.md): rules that run agents.
