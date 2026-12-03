@@ -365,7 +365,7 @@ import { resolveDefaultAdeHome, resolveProjectAdeDir } from "../../desktop/src/s
 import { redactSecrets, sha256Hex } from "../../desktop/src/main/services/shared/utils";
 import { cloudChatStoppedForRest, createCloudChatUploader } from "./services/cloudChats/cloudChatUploader";
 import { cloudDeleteFreezeRefusal } from "./services/power/cloudDeleteFreeze";
-import { SAVED_CHAT_STOPPED_STATUS, cloudChatRowSettingsOf, cloudLaneColorOf } from "../../desktop/src/shared/cloudSavedChats";
+import { SAVED_CHAT_STOPPED_STATUS, SAVED_CHAT_WAITING_STATUS, cloudChatRowSettingsOf, cloudLaneColorOf } from "../../desktop/src/shared/cloudSavedChats";
 import { noteAccountLanesChanged } from "./services/account/accountLaneIndexPublisher";
 import { createCloudLaneNameSync, type CloudLaneNameSync } from "../../desktop/src/main/services/adeCloud/cloudLaneNameSync";
 import { createCloudServerProvider } from "../../desktop/src/main/services/adeCloud/cloudServerProvider";
@@ -3375,12 +3375,15 @@ export async function createAdeRuntime(args: {
               // A last turn that ADE stopped for a sleep, a stop or a delete
               // (`prepare-stop`) reads "interrupted", and one that died on an
               // error reads "failed". So while the computer rests the saved
-              // row says Stopped or Failed, not Done.
+              // row says Stopped or Failed, not Done. One that waits on the
+              // person says Needs you.
               status: liveStatus !== "active" && cloudChatStoppedForRest(sessionId)
                 ? SAVED_CHAT_STOPPED_STATUS
-                : liveStatus !== "active" && row.lastTurnFailedAt
-                  ? "failed"
-                  : liveStatus,
+                : summary?.awaitingInput
+                  ? SAVED_CHAT_WAITING_STATUS
+                  : liveStatus !== "active" && row.lastTurnFailedAt
+                    ? "failed"
+                    : liveStatus,
               toolType: row.toolType ?? null,
               provider: summary?.provider ?? null,
               model: summary?.model ?? null,
@@ -3644,6 +3647,7 @@ export async function createAdeRuntime(args: {
           linearAgentRuntime?.onChatEvent(event);
           pushEvent("runtime", event as unknown as Record<string, unknown>);
           if (event.event.type === "done") cloudChatUploader?.noteTurnEnded(event.sessionId, event.event.status);
+          else if (event.event.type === "status" && event.event.turnStatus === "started") cloudChatUploader?.noteTurnStarted(event.sessionId);
           else if (event.event.type === "session_meta_updated") cloudChatUploader?.noteRowChanged(event.sessionId);
           // A routine added, changed or removed between turns is part of the copy too.
           if ((event.event.type === "done" || event.event.type === "scheduled_work_update") && ctoAccountCopyRef.current && agentChatServiceHolder.current?.sessionIdentityKeyNow(event.sessionId) === "cto") {

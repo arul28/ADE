@@ -89,6 +89,12 @@ export type CloudChatUploadPendingResult = { uploaded: number; remaining: number
 
 export type CloudChatUploader = {
   /**
+   * A chat turn started. A chat with no saved copy yet is marked, so the save
+   * before a rest takes it even when its first turn never ended: the computer
+   * also sleeps while that turn waits on the person. Uploads nothing itself.
+   */
+  noteTurnStarted(sessionId: string): void;
+  /**
    * A chat turn ended. Marks the chat and uploads its new part in the
    * background. `turnStatus` is the end of the turn (`done.status`): an end
    * that is not `interrupted` removes the "stopped for rest" mark.
@@ -773,6 +779,11 @@ export function createCloudChatUploader(deps: CloudChatUploaderDeps): CloudChatU
   }
 
   const uploader: CloudChatUploader = {
+    noteTurnStarted(sessionId) {
+      if (disposed || !sessionId || state.chats[sessionId]) return;
+      state.chats[sessionId] = { offset: 0, seq: 0, dirty: true, laneId: null };
+      persist();
+    },
     noteTurnEnded(sessionId, turnStatus) {
       if (turnStatus !== undefined && turnStatus !== "interrupted") stoppedForRest.delete(sessionId);
       if (disposed || !sessionId) return;
