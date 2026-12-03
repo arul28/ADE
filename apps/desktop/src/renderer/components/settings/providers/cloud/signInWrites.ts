@@ -13,7 +13,7 @@ import type { ProviderLoginProvider, ProviderLoginStatus } from "../../../../../
 import { confirmDialog } from "../../../ui/dialog/confirm";
 import { showToast } from "../../../app/toast/toastStore";
 import { ipcErrorMessage } from "../../../../lib/format";
-import { COPILOT_REPO_LINE } from "./adeCloudSignInModel";
+import { COPILOT_REPO_LINE, GONE_COMPUTER_NAME } from "./adeCloudSignInModel";
 import type { HeldWrites } from "./useHeldWrites";
 import { BRAND } from "../../../../../shared/brand";
 
@@ -126,17 +126,21 @@ export async function confirmUseOnCloud(args: {
 /**
  * Remove one sign-in from the account: the confirm, then the held write (the
  * card hides, the toast offers Undo, the write runs when the toast ends).
- * An account copied from several computers goes whole: every copy in `keys`.
+ * An account copied from several computers goes whole: every copy in `keys`,
+ * which must all name that one account. Anything else is one copy.
  */
 export async function confirmRemoveSignIn(args: {
   /** Every copy of the account the card stands for, the card's own key first (the hold and busy id). */
   keys: readonly string[];
-  /** The account's name on the card (its email), for a card of several copies. */
-  name?: string;
+  /** The account's name on the card (its email); null when the sign-in names nobody. */
+  name: string | null;
   providerLabel: string;
   /** The computer it came from, and whether that is this one. */
   origin: string;
   originIsThisComputer: boolean;
+  /** When one copy was saved, to tell it from another. */
+  savedAt: string | null;
+  inUse: boolean;
   pin: OpenProjectBinding | null;
   hold: HeldWrites["hold"];
   runWrite: RunWrite;
@@ -145,25 +149,29 @@ export async function confirmRemoveSignIn(args: {
   const key = keys[0];
   if (!key) return;
   const several = keys.length > 1;
-  const from = several
-    ? `${keys.length} computers`
-    : args.originIsThisComputer ? "this computer" : args.origin;
+  const from = several ? `from your ${BRAND.NAME} account` : `saved from ${args.originIsThisComputer ? "this computer" : args.origin}`;
+  // It may have signed out since, so this never says that it has a sign-in. One that may be gone isn't named.
+  const gone = args.origin === GONE_COMPUTER_NAME || args.origin === BRAND.CLOUD_NAME;
   const keeps = several
     ? "Each computer keeps its own sign-in."
-    : args.originIsThisComputer ? "This computer keeps its own sign-in." : `${args.origin} keeps its own sign-in.`;
-  const what = several && args.name ? `${providerLabel} sign-in for ${args.name}` : `${providerLabel} sign-in`;
+    : gone ? "" : `Nothing is signed out on ${args.originIsThisComputer ? "this computer" : args.origin}.`;
+  const what = args.name ? `${providerLabel} sign-in for ${args.name}` : `${providerLabel} sign-in`;
   const ok = await confirmDialog({
-    title: `Remove the ${what} from ${several ? `your ${BRAND.NAME} account` : from}?`,
+    title: `Remove the ${what} ${from}?`,
     message: several
       ? `${BRAND.NAME} removes every copy of it from your account. ${BRAND.CLOUD_NAME} stops using it, and each cloud computer drops it. ${keeps}`
-      : `${BRAND.CLOUD_NAME} stops using it, and each cloud computer drops it. ${keeps}`,
+      : [
+          `${BRAND.NAME} removes this one copy${args.savedAt ? ` (${args.savedAt})` : ""} from your account.`,
+          args.inUse ? `${BRAND.CLOUD_NAME} stops using it.` : "",
+          keeps,
+        ].filter(Boolean).join(" "),
     confirmLabel: "Remove",
     destructive: true,
   });
   if (!ok) return;
   args.hold({
     id: key,
-    title: `Removed the ${what} from ${several ? `your ${BRAND.NAME} account` : from}.`,
+    title: `Removed the ${what} ${from}.`,
     write: () => {
       void runWrite(
         `remove:${key}`,

@@ -27,7 +27,7 @@ import { COLORS, SANS_FONT, outlineButton } from "../../../lanes/laneDesignToken
 import { useProvidersPlace, useSettingsMachineScope } from "../../SettingsMachineScope";
 import { signInMachineWords } from "../signInSheetParts";
 import { COPILOT_REPO_LINE, keyringAllowWords } from "./adeCloudSignInModel";
-import { inUseCard, previousPick, signInCardGroups, type SignInCardModel } from "./adeCloudPageModel";
+import { inUseCard, previousPick, signInCardGroups, signInCopies, type SignInCardModel } from "./adeCloudPageModel";
 import { confirmRemoveSignIn, confirmUseOnCloud, useSignInWrites } from "./signInWrites";
 import { useAllowAntigravityKeychain } from "./useAllowKeychain";
 import { Banner } from "../../../ui/notice/Banner";
@@ -99,11 +99,11 @@ export function ProviderSignInsPanel({
   );
   const now = Date.now();
   const groups = useMemo(
-    // A cloud computer's page picks which sign-in it uses, so each one is its own there.
-    () => signInCardGroups(provider, account, held, now, { oneUnnamed: status?.thisComputer.cloudComputer !== true }),
+    // One computer's own page has that computer's copy, and a cloud one picks which it uses: each is its own there.
+    () => signInCardGroups(provider, account, held, now, { oneUnnamed: !oneComputer && status?.thisComputer.cloudComputer !== true }),
     // `now` changes every render; the cards only need it when a read lands.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [account, held, provider, status],
+    [account, held, oneComputer, provider, status],
   );
 
   const row = status?.providers.find((entry) => entry.provider === provider) ?? null;
@@ -160,6 +160,18 @@ export function ProviderSignInsPanel({
     });
   };
 
+  /**
+   * What each Remove takes: the copy this one computer has, one copy of several
+   * that name nobody (they can be different accounts), or the whole account the
+   * card names.
+   */
+  const removable = (card: SignInCardModel): SignInCardModel[] => {
+    if (oneComputer) return signInCopies(card, account, now).filter((copy) => heldAs(card)?.keys.includes(copy.key));
+    return card.named || card.keys.length === 1 ? [card] : signInCopies(card, account, now);
+  };
+  /** "This computer" is the one in front of the person; the read is of the page's. */
+  const fromThis = (card: SignInCardModel) => isThisMachine && card.originIsThisComputer;
+
   return (
     <section className="kit-card" data-testid="provider-sign-ins-panel" data-provider={provider}>
       <header className="kit-card-head">
@@ -187,6 +199,9 @@ export function ProviderSignInsPanel({
                     providerLabel,
                     origin: "this computer",
                     originIsThisComputer: true,
+                    name: null,
+                    savedAt: null,
+                    inUse: false,
                     pin: accountPin,
                     hold,
                     runWrite,
@@ -201,6 +216,7 @@ export function ProviderSignInsPanel({
             <AccountPlaces key={entry.id} provider={provider} account={accountTitle(entry)} title={accountTitle(entry)} places={[]} note={entry.how} lines={entry.note} />
           )), ...cards.map((card) => {
             const places = accountOf(card)?.places ?? [];
+            const copies = removable(card);
             const group = provider === "pi" ? formatPiProviderLabel(card.slot) : null;
             const title = card.named ? [card.title, group].filter(Boolean).join(" · ") : group ?? (card.expiredLine ? "Sign-in" : "Signed in");
             // Pi holds one sign-in per model provider, and its local state names only one of them.
@@ -235,24 +251,29 @@ export function ProviderSignInsPanel({
                       </button>
                     ) : null}
                     <CardOverflowMenu
-                      title={card.title}
-                      busy={busy.has(`use:${card.key}`) || busy.has(`remove:${card.key}`)}
-                      items={[{
-                        label: `Remove from ${BRAND.NAME} account`,
+                      title={title}
+                      busy={busy.has(`use:${card.key}`) || card.keys.some((key) => busy.has(`remove:${key}`))}
+                      items={copies.map((copy) => ({
+                        id: copy.key,
+                        label: copies.length > 1
+                          ? `Remove the copy from ${fromThis(copy) ? "this computer" : copy.origin}${copy.savedAt ? ` (${copy.savedAt})` : ""}`
+                          : `Remove from ${BRAND.NAME} account`,
                         danger: true,
                         onSelect: () => {
                           void confirmRemoveSignIn({
-                            keys: card.keys,
-                            name: card.name,
+                            keys: copy.keys,
+                            name: copy.named ? copy.name : null,
                             providerLabel,
-                            origin: card.origin,
-                            originIsThisComputer: card.originIsThisComputer,
+                            origin: copy.origin,
+                            originIsThisComputer: fromThis(copy),
+                            savedAt: copy.savedAt,
+                            inUse: copy.inUse,
                             pin: accountPin,
                             hold,
                             runWrite,
                           });
                         },
-                      }]}
+                      }))}
                     />
                   </>
                 )}

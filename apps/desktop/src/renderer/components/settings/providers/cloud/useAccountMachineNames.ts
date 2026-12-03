@@ -3,7 +3,8 @@
  * person's custom name, else the name the machine reports), by machine key,
  * so a sign-in card says "From Arul's Mac Studio" and never the user or host
  * name the sign-in was captured under. One read of the shared, cached
- * machine list (`fetchAccountMachines`) when a page opens; no timer. A cloud
+ * machine list (`fetchAccountMachines`) when a page opens, and again after an
+ * account change, which drops the last account's names; no timer. A cloud
  * lane computer's label follows the lane index (`useAdeCloudLaneComputers`),
  * so a lane list that lands later, or a renamed lane, shows without a reopen.
  */
@@ -12,6 +13,8 @@ import { accountMachineDisplayName } from "../../../../../shared/accountDirector
 import type { AdeAccountMachine } from "../../../../../shared/types/account";
 import type { ProviderLoginStatus } from "../../../../../shared/types/providerLogins";
 import { fetchAccountMachines } from "../../../../lib/account";
+import { useAccountOwnedDropEpoch } from "../../../../state/accountOwnedCaches";
+import { accountReadStamp, isAccountReadCurrent } from "../../../../state/accountScopedStorage";
 import { ADE_CLOUD_NAME } from "../../../../../shared/adeCloudMachine";
 import { GONE_COMPUTER_NAME, signInOriginName } from "./adeCloudSignInModel";
 import { machineLabelForMachine, useAdeCloudLaneComputers } from "../../../../state/adeCloudLaneIndex";
@@ -19,13 +22,16 @@ import { machineLabelForMachine, useAdeCloudLaneComputers } from "../../../../st
 const NO_NAMES: ReadonlyMap<string, string> = new Map();
 
 export function useAccountMachineNames(): ReadonlyMap<string, string> {
-  const [machines, setMachines] = useState<readonly AdeAccountMachine[] | null>(null);
+  const dropEpoch = useAccountOwnedDropEpoch();
+  const [read, setRead] = useState<{ epoch: number; machines: readonly AdeAccountMachine[] } | null>(null);
+  const machines = read?.epoch === dropEpoch ? read.machines : null;
   const { computers } = useAdeCloudLaneComputers();
   useEffect(() => {
     let cancelled = false;
+    const stamp = accountReadStamp();
     void fetchAccountMachines().then(
       (result) => {
-        if (!cancelled && result.state === "ok") setMachines(result.machines);
+        if (!cancelled && result.state === "ok" && isAccountReadCurrent(stamp)) setRead({ epoch: dropEpoch, machines: result.machines });
       },
       // The labels the sign-ins carry stay; nothing else depends on this read.
       () => undefined,
@@ -33,7 +39,7 @@ export function useAccountMachineNames(): ReadonlyMap<string, string> {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [dropEpoch]);
   return useMemo(() => {
     if (!machines) return NO_NAMES;
     const next = new Map<string, string>();

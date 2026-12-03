@@ -19,7 +19,7 @@
  *
  * Pure: no reads, no React.
  */
-import { isProviderInstanceProvider, type ProviderInstance } from "../../../../../shared/types/providerInstances";
+import { isProviderInstanceProvider, PROVIDER_ACCOUNT_SIGNED_IN_NO_EMAIL, type ProviderInstance } from "../../../../../shared/types/providerInstances";
 import {
   accountIdentityOf,
   isClaudePassKey,
@@ -58,7 +58,8 @@ export type ComputerRead =
   | { state: "offline" }
   | { state: "unreachable" };
 
-type AccountKind = "account" | "github" | "key" | "pass";
+/** `login`: a Claude or Codex login with no email (an API key), an account of its own. */
+type AccountKind = "account" | "login" | "github" | "key" | "pass";
 
 /** One account as one computer has it. */
 export type HeldAccount = {
@@ -277,13 +278,16 @@ function instanceRow(
     if (instance.provider !== provider || !(instance.signedIn || instance.loginBroken === true)) continue;
     const read = instanceAccountId(instance);
     const own = base != null && sameAccountId(base.id, read) ? base : null;
+    const email = instance.account?.email?.trim() || null;
     // The longer of the two names the workspace too.
-    const id = own && own.id.length > read.length ? own.id : read;
+    let id = own && own.id.length > read.length ? own.id : read;
+    // Two logins with no email are two accounts.
+    for (let count = 2; !email && held.has(id); count += 1) id = `${read}:${count}`;
     if (held.has(id)) continue;
     held.set(id, {
       id,
-      kind: "account",
-      name: instance.account?.email?.trim() || null,
+      kind: email ? "account" : "login",
+      name: email ?? PROVIDER_ACCOUNT_SIGNED_IN_NO_EMAIL,
       group: null,
       keys: own?.keys ?? [],
       // Only the computer's own login is ever copied; every other account was signed in there.
@@ -458,6 +462,7 @@ export function providerAccounts({
       accounts.set(id, { id, kind: held.kind, title: accountTitle(held), named: held.name != null, group: held.group, keys: [...held.keys], places: place ? [place] : [] });
       return;
     }
+    if (!known.named && held.name) Object.assign(known, { kind: held.kind, title: accountTitle(held), named: true });
     known.keys.push(...held.keys.filter((key) => !known.keys.includes(key)));
     if (place && !known.places.some((entry) => entry.computer.id === place.computer.id)) known.places.push(place);
   };

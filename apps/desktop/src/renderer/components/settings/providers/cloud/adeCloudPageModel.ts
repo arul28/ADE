@@ -23,7 +23,7 @@ import {
   type AdeCloudTile,
 } from "./adeCloudSignInModel";
 import { formatPiProviderLabel } from "../../../../../shared/modelRegistry";
-import { agoText, dayText, parseTime } from "./adeCloudTime";
+import { agoText, dayAndTimeText, dayText, parseTime } from "./adeCloudTime";
 import { BRAND } from "../../../../../shared/brand";
 
 // ── The cards ────────────────────────────────────────────────────────────
@@ -51,6 +51,8 @@ export type SignInCardModel = {
   originIsThisComputer: boolean;
   /** "From Mac Studio (this computer) · today" (K5); "From Mac Studio, MacBook and 2 more" for one account on several. */
   sourceLine: string;
+  /** "Nov 17, 2:42 PM": when the copy `key` was saved, to tell it from another. Null when unknown. */
+  savedAt: string | null;
   /** "Renewed by cloud-a 5 min ago" (K6). */
   renewedLine: string | null;
   /** "cloud-a renews it while Mac Studio is off." */
@@ -104,6 +106,7 @@ function signInCard(signIn: ProviderLoginSignIn, now: number): SignInCardModel {
     origin,
     originIsThisComputer: signIn.origin.thisComputer,
     sourceLine: captured != null ? `${source} · ${dayText(captured, now)}` : source,
+    savedAt: captured != null ? dayAndTimeText(captured, now) : null,
     renewedLine,
     renewsNowLine,
     expiredLine: expiredCopyText(signIn, now),
@@ -148,7 +151,8 @@ function accountCard(copies: ProviderLoginSignIn[], now: number): SignInCardMode
  * `hidden` holds the keys whose Remove waits on its toast: a card with any
  * of them hidden is hidden whole (its Remove takes every copy).
  * `oneUnnamed` makes one card of a place's sign-ins that name nobody, for a
- * list that only shows them; picking one of them needs a card each.
+ * list that only shows them. They can be different people's: every action acts
+ * on one copy (`signInCopies`), never on the card's `keys`.
  */
 export function signInCardGroups(
   provider: ProviderLoginProvider,
@@ -171,8 +175,10 @@ export function signInCardGroups(
     copies.set(bucket, [...(copies.get(bucket) ?? []), signIn]);
   }
   const groups = new Map<string, SignInCardGroup>();
-  for (const list of copies.values()) {
-    if (list.some((signIn) => hidden.has(signIn.key))) continue;
+  for (const all of copies.values()) {
+    // Copies that name nobody are removed one at a time.
+    const list = oneUnnamed && accountIdentityOf(provider, all[0]!.account) == null ? all.filter((signIn) => !hidden.has(signIn.key)) : all;
+    if (!list.length || list.some((signIn) => hidden.has(signIn.key))) continue;
     const card = accountCard(list, now);
     const group = groups.get(card.place) ?? {
       place: card.place,
@@ -191,14 +197,23 @@ export function signInCardGroups(
   return [...groups.values()];
 }
 
+/** A card's copies as a card each, newest first: what an action on one copy names. */
+export function signInCopies(card: SignInCardModel, account: AdeCloudAccountPart, now: number): SignInCardModel[] {
+  if (account.state !== "ok") return [];
+  return account.status.signIns
+    .filter((signIn) => card.keys.includes(signIn.key))
+    .sort((a, b) => freshness(b) - freshness(a))
+    .map((signIn) => signInCard(signIn, now));
+}
+
 /**
  * The sign-ins of one place to show first. Many that name nobody look alike:
- * only the newest of them, the one in use and any turned off stay. A card that
- * is pressed stays where it is.
+ * only the newest of them, the one in use, any turned off and the ones in
+ * `kept` (pressed since the page opened) stay.
  */
-export function mainSignInCards(cards: readonly SignInCardModel[]): SignInCardModel[] {
+export function mainSignInCards(cards: readonly SignInCardModel[], kept: ReadonlySet<string>): SignInCardModel[] {
   const newest = cards.find((card) => !card.named);
-  return cards.filter((card) => card.named || card === newest || card.inUse || !card.on);
+  return cards.filter((card) => card.named || card === newest || card.inUse || !card.on || kept.has(card.key));
 }
 
 /** What "Use on ADE Cloud" changes back to: the pick before it, or null for "the newest switched-on". */

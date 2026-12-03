@@ -84,7 +84,13 @@ export function AdeCloudProviderPage({
     [account, held, provider],
   );
   const [showOlder, setShowOlder] = useState(false);
-  const cardCount = groups.reduce((sum, group) => sum + mainSignInCards(group.cards).length, 0);
+  // A card that was pressed, and the one it took over from, stay in sight until the page opens again.
+  const [kept, setKept] = useState<ReadonlySet<string>>(new Set());
+  const keep = (card: SignInCardModel) => {
+    const current = inUseCard(groups, card.place);
+    setKept((keys) => new Set([...keys, card.key, ...(current ? [current.key] : [])]));
+  };
+  const cardCount = groups.reduce((sum, group) => sum + mainSignInCards(group.cards, kept).length, 0);
   const olderCount = groups.reduce((sum, group) => sum + group.cards.length, 0) - cardCount;
   const keyRow = savedKeyRow(provider, account, saved);
   const line = providerPageLine(tile, account, cloud);
@@ -125,10 +131,12 @@ export function AdeCloudProviderPage({
   const removeCard = useCallback((card: SignInCardModel) => {
     void confirmRemoveSignIn({
       keys: card.keys,
-      name: card.name,
+      name: card.named ? card.name : null,
       providerLabel: descriptor.label,
       origin: card.origin,
       originIsThisComputer: card.originIsThisComputer,
+      savedAt: card.savedAt,
+      inUse: card.inUse,
       pin: accountPin,
       hold,
       runWrite,
@@ -202,7 +210,7 @@ export function AdeCloudProviderPage({
                     <span style={{ fontSize: 12, fontWeight: 600, fontFamily: SANS_FONT, color: COLORS.textSecondary }}>{group.title}</span>
                   ) : null}
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 12, alignItems: "stretch" }}>
-                    {(showOlder ? group.cards : mainSignInCards(group.cards)).map((card) => {
+                    {(showOlder ? group.cards : mainSignInCards(group.cards, kept)).map((card) => {
                       const pending = switching.get(card.key);
                       const shown = pending === undefined ? card : { ...card, on: pending, inUse: pending ? card.inUse : false };
                       return (
@@ -210,8 +218,14 @@ export function AdeCloudProviderPage({
                           key={card.key}
                           card={shown}
                           busy={busy.has(`switch:${card.key}`) || busy.has(`use:${card.key}`) || busy.has(`remove:${card.key}`)}
-                          onUse={() => pickOnCloud({ key: card.key, slot: card.slot, place: card.place, name: card.name, busyId: `use:${card.key}` })}
-                          onSwitch={(next) => void switchCard(card, next)}
+                          onUse={() => {
+                            keep(card);
+                            pickOnCloud({ key: card.key, slot: card.slot, place: card.place, name: card.name, busyId: `use:${card.key}` });
+                          }}
+                          onSwitch={(next) => {
+                            keep(card);
+                            void switchCard(card, next);
+                          }}
                           onRemove={() => removeCard(card)}
                         />
                       );
