@@ -76,6 +76,7 @@ function useProjectReports(pins: OpenProjectBinding[], retry: number) {
     let cancelled = false;
     const account = accountReadStamp();
     const timers = new Map<string, number>();
+    const dirty = new Map<string, OpenProjectBinding>();
     const latest = new Map<string, number>();
     const byKey = new Map<string, ProjectHomeReport>();
     let initialComplete = false;
@@ -101,12 +102,24 @@ function useProjectReports(pins: OpenProjectBinding[], retry: number) {
       publish();
     }
     function queue(pin: OpenProjectBinding) {
+      if (document.visibilityState !== "visible") {
+        dirty.set(pin.key, pin);
+        return;
+      }
       if (timers.has(pin.key)) return;
       timers.set(pin.key, window.setTimeout(() => {
         timers.delete(pin.key);
         if (document.visibilityState === "visible") void load([pin]);
+        else dirty.set(pin.key, pin);
       }, 400));
     }
+    const refreshWhenVisible = () => {
+      if (document.visibilityState !== "visible" || !dirty.size) return;
+      const targets = [...dirty.values()];
+      dirty.clear();
+      void load(targets);
+    };
+    document.addEventListener("visibilitychange", refreshWhenVisible);
     const subscriptions = pins.flatMap((pin) => [
       window.ade.agentChat.onEvent?.((event) => { if (shouldRefreshSessionListForChatEvent(event)) queue(pin); }, pin),
       window.ade.prs.onEvent?.(() => queue(pin), pin),
@@ -115,6 +128,7 @@ function useProjectReports(pins: OpenProjectBinding[], retry: number) {
     void load(pins, true);
     return () => {
       cancelled = true;
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
       for (const timer of timers.values()) window.clearTimeout(timer);
       for (const unsubscribe of subscriptions) unsubscribe?.();
     };
@@ -167,8 +181,8 @@ function IssueRow({ issue, checkoutFor }: { issue: ProjectHomeIssue; checkoutFor
   </li>;
 }
 
-function ProjectIssues({ issues, machine, loading, available, retry, checkoutFor }: {
-  issues: ProjectHomeIssue[]; machine: string; loading: boolean; available: boolean; retry: () => void;
+function ProjectIssues({ issues, machine, loading, hasCheckouts, available, retry, checkoutFor }: {
+  issues: ProjectHomeIssue[]; machine: string; loading: boolean; hasCheckouts: boolean; available: boolean; retry: () => void;
   checkoutFor: (pin: OpenProjectBinding) => string;
 }) {
   const [boardOpen, setBoardOpen] = useState(false);
@@ -181,9 +195,11 @@ function ProjectIssues({ issues, machine, loading, available, retry, checkoutFor
   }
   return <section className="kit-card ade-home-card">
     <WelcomeCardHead icon={ListChecks} title="Issues" count={available ? shown.length : null}
-      action={shown.length ? { label: "Board", onClick: () => setBoardOpen(true) } : !loading && !available ? { label: "Retry", onClick: retry } : null} />
+      action={shown.length ? { label: "Board", onClick: () => setBoardOpen(true) } : !loading && hasCheckouts && !available ? { label: "Retry", onClick: retry } : null} />
     {machine !== ALL_SCOPE ? <label className="ade-project-home-filter"><input type="checkbox" checked={linkedOnly} onChange={(event) => setLinkedOnly(event.target.checked)} /> Linked to work on this machine</label> : null}
-    {!shown.length ? <Empty>{loading ? "Loading linked issues…" : available ? "No linked issues in the reports received." : "Couldn’t load linked issues for this project."}</Empty> : <div className="kit-card-body ade-project-home-scroll" data-flush="true">
+    {!shown.length ? <Empty>{loading ? "Loading linked issues…" : available ? "No linked issues in the reports received."
+      : hasCheckouts ? "Couldn’t load linked issues for this project." : "Connect a checkout to see its linked issues."}</Empty>
+      : <div className="kit-card-body ade-project-home-scroll" data-flush="true">
       <ul className="ade-project-home-list">{shown.slice(0, MAX_ROWS).map((issue) => <IssueRow key={issue.key} issue={issue} checkoutFor={checkoutFor} />)}</ul>
       {shown.length > MAX_ROWS ? <button className="kit-card-head-action" type="button" onClick={() => setBoardOpen(true)}>View all {shown.length} issues</button> : null}
     </div>}
@@ -359,7 +375,8 @@ function ProjectHome({ tab }: { tab: RepositoryTab }) {
   const renderWidget = ({ item }: WidgetRenderContext): ReactNode => {
     switch (item.type) {
       case "projectIssues":
-        return <ProjectIssues issues={issues} machine={selected} loading={!reports} available={Boolean(reports?.some(({ lanes }) => lanes != null))} retry={refresh} checkoutFor={checkoutFor} />;
+        return <ProjectIssues issues={issues} machine={selected} loading={!reports} hasCheckouts={pins.length > 0}
+          available={Boolean(reports?.some(({ lanes }) => lanes != null))} retry={refresh} checkoutFor={checkoutFor} />;
       case "projectAttention":
         return <section className="kit-card ade-home-card">
           <WelcomeCardHead icon={Bell} title="Needs you" count={reports && reported === localPossible && localPossible > 0 ? awaiting.length + prAttention.length : null} />
