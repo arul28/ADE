@@ -50,6 +50,23 @@ last writer wins. A delete writes `deletedAt` into `bots.bot.<id>` and a
 `bots.deleted.<id>` tombstone; either is final. Never remove a scout's rows: a
 removed key reads as never written, and an older copy could come back.
 
+**A renamed repository has one CTO.** A project's CTO id is a hash of its
+repository's address, and GitHub can rename a repository while some checkouts
+keep the old address. A brain that proved the addresses (`repositoryKeys`)
+lists them in the CTO's project note (`addresses`); `parseBotRows` then shows
+the oldest CTO those addresses name and maps the other ids to it (`merged`).
+Look a CTO up through `registry.get` or `registry.canonicalId`, never by
+comparing ids or origins. `settleCtoHome` keeps its home the same at every
+address: the person's newest choice wins, and a home that a project's open
+claimed by itself never beats it. A delete covers every address.
+
+**Read the account before you write a missing row.** A new computer starts with
+an empty copy of the account, where every row looks missing, and a write there
+replaces the person's. `writeProjectCtoRows` writes nothing until
+`registry.synced()` answers, and makes no CTO for a renamed GitHub repository
+until this computer knows its addresses (2 minutes at most). A DAEX Cloud
+computer makes no CTO for a folder with no repository.
+
 A delete takes the scout's data with it on every computer that has some.
 Each brain's bots scope (`botScope.ts`, `purgeDeleted`) follows the registry
 and, only for a scout with a `bots.deleted.<id>` tombstone, deletes its chat
