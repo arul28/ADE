@@ -1926,6 +1926,38 @@ function browserMockOfflineMacConnections(): any[] {
   });
 }
 
+/** `?mockHealthyMachines`: every connected computer runs this current build. */
+const MOCK_HEALTHY_MACHINE_VERSION = "1.2.137";
+
+/** `?mockHealthyMachines`: a third connected computer, a Linux build server. */
+function browserMockHealthyExtraConnections(): any[] {
+  if (!browserMockFlag("mockHealthyMachines")) return [];
+  return [{
+    target: {
+      id: "mock-build-server",
+      name: "Build server",
+      hostname: "build.local",
+      transport: "paired",
+      pairedMachine: { hostIdentity: "mock-build-server", machineKey: "mk_build_server" },
+      sshUser: null,
+      port: null,
+      sshKeyPath: null,
+      lastSeenArch: "linux-x64",
+      runtimeBinaryVersion: MOCK_HEALTHY_MACHINE_VERSION,
+      lastConnectedAt: Date.now(),
+    },
+    state: "connected",
+    arch: "linux-x64",
+    version: MOCK_HEALTHY_MACHINE_VERSION,
+    route: { kind: "relay", endpoint: "relay.ade-app.dev" },
+    capabilities: { projects: true },
+    projects: [],
+    lastError: null,
+    lastAttemptedAt: Date.now(),
+    connectedAt: Date.now(),
+  }];
+}
+
 function browserMockOfflineMacAccountMachines(): any[] {
   if (!browserMockFlag("mockOfflineMacs")) return [];
   return BROWSER_MOCK_OFFLINE_MACS.map((mac) => ({
@@ -2292,6 +2324,23 @@ const browserMockAntigravitySignIn = (() => {
 
 function browserMockFirstRun(): boolean {
   return !browserMockFirstRunEnded && browserMockFlag("mockFirstRun");
+}
+
+/**
+ * `?mockTour=<step id>` starts the guided tour on that step (`finish` for its
+ * closing card). Add `&mockNoChats` for a new person's empty project.
+ */
+function seedBrowserMockTour(): void {
+  try {
+    const step = new URLSearchParams(window.location.search).get("mockTour");
+    if (!step) return;
+    // The prompt box keeps the question across reloads, so the tour must remember it wrote one.
+    const firstChatFilled = window.localStorage.getItem(ONBOARDING_PROGRESS_STORAGE_KEY)?.includes("firstChatFilled") === true;
+    const onboarding: OnboardingProgress = { startedAt: Date.now(), tour: { step, ...(firstChatFilled ? { firstChatFilled: true as const } : {}) }, hints: {} };
+    window.localStorage.setItem(ONBOARDING_PROGRESS_STORAGE_KEY, JSON.stringify(onboarding));
+  } catch {
+    // Preview-only state; storage can be unavailable.
+  }
 }
 
 /**
@@ -7110,6 +7159,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
   };
 
   seedBrowserMockSuggestions();
+  seedBrowserMockTour();
   const mockActivityItems = browserMockActivityItems();
 
   (window as any).ade = {
@@ -8271,7 +8321,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           },
           state: "connected",
           arch: "darwin-arm64",
-          version: "0.0.0-browser",
+          version: browserMockFlag("mockHealthyMachines") ? MOCK_HEALTHY_MACHINE_VERSION : "0.0.0-browser",
           // `?mockMachineDrift`: the Studio's brain was updated alone, its app was not.
           ...(browserMockFlag("mockMachineDrift") ? { appVersion: "0.0.0-app" } : {}),
           route: { kind: "tailnet", endpoint: "100.64.0.2" },
@@ -8288,7 +8338,10 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           lastAttemptedAt: Date.now(),
           connectedAt: Date.now(),
           // The Studio froze just before this reconnect (from its hello).
-          hostStall: { durationMs: 12_400, endedAt: Date.now() - 2 * 60_000, loadAverage1m: 21.3, cpuCount: 8 },
+          // `?mockHealthyMachines` leaves the freeze out.
+          ...(browserMockFlag("mockHealthyMachines")
+            ? {}
+            : { hostStall: { durationMs: 12_400, endedAt: Date.now() - 2 * 60_000, loadAverage1m: 21.3, cpuCount: 8 } }),
           // ?mockStorageWait: a project folder there waits on a macOS permission prompt.
           ...(browserMockFlag("mockStorageWait")
             ? {
@@ -8323,7 +8376,31 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           lastError: null,
           lastAttemptedAt: Date.now() - 3 * 86_400_000,
           connectedAt: null,
-        }, ...browserMockHeldElsewhereConnection(), ...browserMockOfflineMacConnections(), ...mockCloudLaneTargets().map((target) => ({
+          // `?mockHealthyMachines`: the Windows PC is connected and current too.
+          ...(browserMockFlag("mockHealthyMachines")
+            ? {
+              target: {
+                id: "mock-windows",
+                name: "Windows PC",
+                hostname: "win-box.local",
+                transport: "paired",
+                pairedMachine: { hostIdentity: "mock-windows" },
+                sshUser: null,
+                port: null,
+                sshKeyPath: null,
+                lastSeenArch: "win32-x64",
+                runtimeBinaryVersion: MOCK_HEALTHY_MACHINE_VERSION,
+                lastConnectedAt: Date.now(),
+              },
+              state: "connected",
+              version: MOCK_HEALTHY_MACHINE_VERSION,
+              route: { kind: "lan", endpoint: "192.168.1.40" },
+              capabilities: { projects: true },
+              lastAttemptedAt: Date.now(),
+              connectedAt: Date.now(),
+            }
+            : {}),
+        }, ...browserMockHealthyExtraConnections(), ...browserMockHeldElsewhereConnection(), ...browserMockOfflineMacConnections(), ...mockCloudLaneTargets().map((target) => ({
           target,
           state: "connected" as const,
           arch: "linux-x64",
@@ -8342,7 +8419,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           lastAttemptedAt: Date.now(),
           connectedAt: Date.now(),
         }))],
-        connectedCount: 1 + mockCloudLaneTargets().length,
+        connectedCount: (browserMockFlag("mockHealthyMachines") ? 3 : 1) + mockCloudLaneTargets().length,
         updatedAt: Date.now(),
       }),
       onConnectionSnapshotChanged: noop,
@@ -9993,7 +10070,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
       },
       getFallbackChain: async (args: any = {}) => mockFallbackChainView(String(args?.sessionId ?? "")),
       setFallbackChain: async (args: any = {}) => setMockFallbackChain(args),
-      create: async (args: any = {}) => (BROWSER_MOCK_DEMO ? createBrowserMockDemoChat(args) : { id: "mock" }),
+      create: async (args: any = {}) => createBrowserMockDemoChat(args),
       launchCli: resolvedArg({ sessionId: "mock-cli", ptyId: "mock-pty", pid: null, attachedLinearIssueIds: [] } as any),
       suggestLaneName: resolvedArg("browser-mock-chat"),
       generateAutoLaneIdentity: async (args: any = {}) => ({

@@ -49,6 +49,10 @@ function read(): boolean {
   return windowFocused;
 }
 
+/** For code outside a render: the current answer, and its changes. */
+export const isWindowFocused = read;
+export const subscribeWindowFocus = subscribe;
+
 export function useWindowFocused(): boolean {
   return useSyncExternalStore(subscribe, read, () => true);
 }

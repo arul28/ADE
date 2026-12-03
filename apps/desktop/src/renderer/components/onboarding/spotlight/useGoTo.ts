@@ -16,13 +16,20 @@ import { onDraftPage } from "../tour/onboardingTourSteps";
  * - a route (`"/work"`, `"/prs"`, `"/settings?tab=…#…"`): that page of the open
  *   project.
  *
- * Anything but Home needs an open project; with none, it goes Home, where the
+ * - a tab of its own (`"/bots"`), with or without a project.
+ *
+ * The rest but Home needs an open project; with none, it goes Home, where the
  * projects are.
  */
 export type GoToDestination = "home" | "draft" | `/${string}`;
 
-/** Chats, Browser and Music are tabs of their own; Home lives behind the project route. */
-const MACHINE_ROUTE = /^\/(chats|browser|music|account|hub)(\/|$)/;
+/** Scouts, Browser and Music are tabs of their own; Home lives behind the project route. */
+const MACHINE_ROUTE = /^\/(bots|chats|browser|music|account|hub)(\/|$)/;
+
+/** A tab of its own, which opens with or without a project. */
+export function isMachineRoute(destination: GoToDestination): boolean {
+  return MACHINE_ROUTE.test(destination);
+}
 const WORK_ROUTE = /^\/work(\/|$)/;
 
 const wait = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
@@ -66,6 +73,10 @@ export function useGoTo(): (destination: GoToDestination) => void {
   return useCallback((destination: GoToDestination) => {
     runRef.current += 1;
     const run = runRef.current;
+    if (isMachineRoute(destination)) {
+      navigate(destination);
+      return;
+    }
     const store = useAppStore.getState();
     // Home, or nowhere else to go yet: every other place needs a project.
     if (destination === "home" || store.project == null) {

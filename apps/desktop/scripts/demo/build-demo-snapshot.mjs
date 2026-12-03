@@ -117,16 +117,16 @@ function checkoutChat() {
     text:
       `Use ${mention("openai/gpt-6-luna")} to fix the checkout total, ` +
       `${mention("anthropic/claude-haiku-5-5", "high", "bypassPermissions")} to review the app, and ` +
-      `${mention("opencode/opencode-go/deepseek-v4.1-flash")} to write the tests.`,
+      `${mention("xai/grok-4-6")} to write the tests.`,
     turnId,
   });
   t.push({ type: "status", turnStatus: "started", turnId }, 200);
   t.push({ type: "reasoning", text: "Three parallel tasks on three providers. The checkout fix touches cart.ts; the review is read-only; the tests can start from the current totals.", turnId, itemId: `${turnId}:r1` }, 2500);
-  t.push({ type: "text", text: "Starting three subagents: GPT-6 Luna fixes the total, Claude Haiku 5.5 reviews the app, and DeepSeek V4.1 Flash writes the tests.", messageId: "m1", turnId }, 1500);
+  t.push({ type: "text", text: "Starting three subagents: GPT-6 Luna fixes the total, Claude Haiku 5.5 reviews the app, and Grok 4.6 writes the tests.", messageId: "m1", turnId }, 1500);
   const subs = [
     { agentId: "sub-luna", provider: "codex", model: "gpt-6-luna", description: "Fix the checkout total", summary: "Rounding happened per line item. Moved it to the order total in cart.ts and added a regression case. 3 files changed." },
     { agentId: "sub-haiku", provider: "claude", model: "claude-haiku-5-5", description: "Review the app", summary: "Read 18 files. Two real issues: the receipt screen re-fetches the order on every render, and the tax label is hard-coded to USD. Notes are in REVIEW.md." },
-    { agentId: "sub-deepseek", provider: "opencode", model: "opencode/opencode-go/deepseek-v4.1-flash", description: "Write the tests", summary: "Added 12 tests for totals, discounts and tax. All 12 pass against the fixed cart.ts." },
+    { agentId: "sub-grok", provider: "grok", model: "grok-4.6", description: "Write the tests", summary: "Added 12 tests for totals, discounts and tax. All 12 pass against the fixed cart.ts." },
   ];
   for (const s of subs) {
     t.push({ type: "subagent_started", taskId: `chat:${s.agentId}`, agentId: s.agentId, provider: s.provider, agentType: s.provider, parentToolUseId: null, description: s.description, background: false, taskType: "subagent", spawnKind: "subagent", model: s.model, turnId }, 900);
@@ -250,7 +250,72 @@ const realPrSnapshot = {
   commits: [],
 };
 
-const chats = [checkoutChat(), receiptChat(), authChat()];
+/* 4 and 5. Two short finished chats, so the Work grid has four panes. */
+function shortChat({ id, laneId, title, provider, model, modelId, minutesAgo, turns }) {
+  const t = transcript(id, minutesAgo);
+  turns.forEach(({ ask, reply, files }, index) => {
+    const turnId = `turn-${id}-${index + 1}`;
+    t.push({ type: "user_message", text: ask, turnId }, index === 0 ? 1500 : 120_000);
+    t.push({ type: "status", turnStatus: "started", turnId }, 200);
+    t.push({ type: "text", text: reply, messageId: `m${index + 1}`, turnId }, 60_000);
+    t.push({ type: "turn_diff_summary", turnId, beforeSha: "2b3c4d5", afterSha: "6e7f8a9", files }, 400);
+    t.push({ type: "status", turnStatus: "completed", turnId }, 200);
+    t.push({ type: "done", turnId, status: "completed", model, modelId, usage: { inputTokens: 700, outputTokens: 1500, contextTokens: 18000, requestCount: 4, contextWindow: 1000000 } }, 300);
+  });
+  return { session: session({ id, laneId, title, provider, model, modelId, minutesAgo }), events: t.events };
+}
+
+const taxChat = shortChat({
+  id: "demo-chat-tax",
+  laneId: "lane-main",
+  title: "Tax label follows the store currency",
+  provider: "claude",
+  model: "claude-sonnet-5-5",
+  modelId: "anthropic/claude-sonnet-5-5",
+  minutesAgo: 70,
+  turns: [
+    {
+      ask: "The receipt's tax label is hard-coded to USD. Use the store's currency.",
+      reply: "Done. The tax label now reads the currency from the order, so a EUR store shows \"VAT (EUR)\". I added a preview for USD, EUR and JPY, and the iOS build passes.",
+      files: [
+        { path: "ios/Receipt/ReceiptView.swift", additions: 14, deletions: 3, status: "M" },
+        { path: "ios/Receipt/TaxLabel.swift", additions: 31, deletions: 0, status: "A" },
+      ],
+    },
+    {
+      ask: "Japan has no decimals in yen. Does the total still look right?",
+      reply: "It didn't: it showed ¥1,200.00. Totals now use the currency's own decimal places, so yen shows ¥1,200 and euros keep two. Added a JPY case to the tests; all 14 pass.",
+      files: [{ path: "ios/Receipt/Money.swift", additions: 12, deletions: 4, status: "M" }],
+    },
+  ],
+});
+
+const searchChat = shortChat({
+  id: "demo-chat-search",
+  laneId: "lane-main",
+  title: "Speed up product search",
+  provider: "codex",
+  model: "gpt-6-luna",
+  modelId: "openai/gpt-6-luna",
+  minutesAgo: 140,
+  turns: [
+    {
+      ask: "Product search takes almost a second on the big catalog. Make it feel instant.",
+      reply: "Search now debounces typing by 150 ms and reuses an index built once per catalog load. On the 40,000-item catalog a query went from 870 ms to 12 ms. Tests pass.",
+      files: [
+        { path: "src/search/index.ts", additions: 46, deletions: 12, status: "M" },
+        { path: "src/search/SearchBox.tsx", additions: 9, deletions: 4, status: "M" },
+      ],
+    },
+    {
+      ask: "Can it forgive typos? \"sneekers\" finds nothing.",
+      reply: "Yes. Words now match within one typo, so \"sneekers\" finds the 214 sneakers. Exact matches still rank first, and a query is still under 15 ms.",
+      files: [{ path: "src/search/fuzzy.ts", additions: 38, deletions: 0, status: "A" }],
+    },
+  ],
+});
+
+const chats = [checkoutChat(), receiptChat(), authChat(), taxChat, searchChat];
 
 /* ── Files (the @ menu and the Files tab list them) ──────────────────── */
 

@@ -126,7 +126,7 @@ export function DevinLogo({ size = 16, className }: LogoProps) {
  * rather than as a tiny boxed app icon.
  */
 export function DevinMark({ size = 15, className }: LogoProps) {
-  const mask = `url(${devinGlyphSrc})`;
+  const mask = `url("${devinGlyphSrc}")`;
   return (
     <span
       aria-hidden

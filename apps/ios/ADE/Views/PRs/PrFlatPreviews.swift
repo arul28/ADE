@@ -14,12 +14,12 @@ enum PrFlatPreviewData {
   static let day: TimeInterval = 86_400
 
   static func item(
-    _ number: Int, _ title: String, state: String = "merged", author: String = "arul28", isBot: Bool = false,
+    _ number: Int, _ title: String, state: String = "merged", author: String = "ada-l", isBot: Bool = false,
     ago: TimeInterval, lane: String? = nil, laneId: String? = nil, detachedLane: String? = nil,
     head: String = "ade/branch", additions: Int, deletions: Int, draft: Bool = false
   ) -> GitHubPrListItem {
     GitHubPrListItem(
-      id: "gh-\(number)", scope: "repo", repoOwner: "arul28", repoName: "ADE", githubPrNumber: number,
+      id: "gh-\(number)", scope: "repo", repoOwner: "ada-l", repoName: "ADE", githubPrNumber: number,
       githubUrl: "https://github.com/arul28/ADE/pull/\(number)", title: title, state: state, isDraft: draft,
       baseBranch: "main", headBranch: head, author: author, createdAt: iso(ago + 2 * day), updatedAt: iso(ago),
       linkedPrId: nil, linkedGroupId: nil, linkedLaneId: laneId ?? lane.map { "lane-\($0)" }, linkedLaneName: lane,
@@ -70,7 +70,7 @@ enum PrFlatPreviewData {
       startLine: nil, originalStartLine: nil, diffSide: "RIGHT", url: nil, createdAt: iso(ago), updatedAt: iso(ago),
       comments: [
         PrReviewThreadComment(id: "\(id)-c1", author: author, authorAvatarUrl: nil, authorIsBot: bot, body: body, url: nil, createdAt: iso(ago), updatedAt: iso(ago)),
-        PrReviewThreadComment(id: "\(id)-c2", author: "arul28", authorAvatarUrl: nil, authorIsBot: false, body: "Fixed in the next push.", url: nil, createdAt: iso(ago - 600), updatedAt: nil),
+        PrReviewThreadComment(id: "\(id)-c2", author: "ada-l", authorAvatarUrl: nil, authorIsBot: false, body: "Fixed in the next push.", url: nil, createdAt: iso(ago - 600), updatedAt: nil),
       ]
     )
   }
@@ -99,10 +99,10 @@ enum PrFlatPreviewData {
                     metadata: ["sha": .string("602290b33aa"), "shortSha": .string("602290b")]),
     PrActivityEvent(id: "commit-2", type: "commit", author: "arul", avatarUrl: nil, body: "fix(mobile): dead-machine retry loop", timestamp: iso(11 * day - 900),
                     metadata: ["sha": .string("d8febdd20bb"), "shortSha": .string("d8febdd")]),
-    PrActivityEvent(id: "label-1", type: "label", author: "arul28", avatarUrl: nil, body: "Added label: mobile", timestamp: iso(10 * day), metadata: nil),
+    PrActivityEvent(id: "label-1", type: "label", author: "ada-l", avatarUrl: nil, body: "Added label: mobile", timestamp: iso(10 * day), metadata: nil),
     PrActivityEvent(id: "commit-3", type: "commit", author: "arul", avatarUrl: nil, body: "feat(providers): route lane calls to the owner machine", timestamp: iso(3 * day),
                     metadata: ["sha": .string("e348c0e11cc"), "shortSha": .string("e348c0e")]),
-    PrActivityEvent(id: "force-1", type: "force_push", author: "arul28", avatarUrl: nil, body: "Force-pushed branch", timestamp: iso(1.5 * day),
+    PrActivityEvent(id: "force-1", type: "force_push", author: "ada-l", avatarUrl: nil, body: "Force-pushed branch", timestamp: iso(1.5 * day),
                     metadata: ["afterSha": .string("b0718e05d44")]),
   ]
 
@@ -140,19 +140,19 @@ enum PrFlatPreviewData {
 
   static func pr(state: String = "merged") -> PullRequestListItem {
     PullRequestListItem(
-      id: "pr-1367", laneId: "", laneName: nil, projectId: "ade", repoOwner: "arul28", repoName: "ADE", githubPrNumber: 1367,
+      id: "pr-1367", laneId: "", laneName: nil, projectId: "ade", repoOwner: "ada-l", repoName: "ADE", githubPrNumber: 1367,
       githubUrl: "https://github.com/arul28/ADE/pull/1367", title: "Cross-machine lane links for the PR list", state: state,
       baseBranch: "main", headBranch: "ade/cross-machine-to-phone", checksStatus: "failing", reviewStatus: "approved",
       additions: 5_147, deletions: 3_099, lastSyncedAt: nil, createdAt: iso(12 * day), updatedAt: iso(3 * hour),
       adeKind: nil, linkedGroupId: nil, linkedGroupType: nil, linkedGroupName: nil, linkedGroupPosition: nil, linkedGroupCount: 0,
       workflowDisplayState: nil, cleanupState: nil, mergedAt: state == "merged" ? iso(3 * hour) : nil,
-      mergedBy: PrMergedBy(login: "arul28", avatarUrl: nil)
+      mergedBy: PrMergedBy(login: "ada-l", avatarUrl: nil)
     )
   }
 
   static func snapshot() -> PullRequestSnapshot {
     PullRequestSnapshot(
-      detail: PrDetail(prId: "pr-1367", body: body, assignees: [], author: PrUser(login: "arul28"), isDraft: false,
+      detail: PrDetail(prId: "pr-1367", body: body, assignees: [], author: PrUser(login: "ada-l"), isDraft: false,
                        labels: [], requestedReviewers: [], milestone: nil, linkedIssues: []),
       status: nil,
       checks: checks,
@@ -162,7 +162,7 @@ enum PrFlatPreviewData {
       ],
       comments: [
         PrComment(id: "c1", author: "devin-ai-integration", authorIsBot: true, body: "<!-- devin-review-comment {} -->\nI finished the review.", source: "issue", createdAt: iso(9 * day)),
-        PrComment(id: "c2", author: "arul28", body: "Merging once the phone test passes on the MacBook too.", source: "issue", createdAt: iso(5 * hour)),
+        PrComment(id: "c2", author: "ada-l", body: "Merging once the phone test passes on the MacBook too.", source: "issue", createdAt: iso(5 * hour)),
       ],
       files: files
     )
@@ -186,10 +186,10 @@ extension PrFlatPreviewData {
       snapshot.comments = [
         PrComment(id: "c1", author: "devin-ai-integration", authorIsBot: true, body: "<!-- devin-review-comment {} -->\nI finished the review.", source: "issue", createdAt: iso(9 * day)),
         PrComment(id: "c3", author: "octocat", body: "Tried it on the iPad: the lane chips name the right machine now.", source: "issue", createdAt: iso(6 * hour), githubId: 9001, nodeId: "IC_octo", reactions: [
-          PrReviewThreadReaction(id: "r3", content: "heart", user: "arul28"),
+          PrReviewThreadReaction(id: "r3", content: "heart", user: "ada-l"),
           PrReviewThreadReaction(id: "r4", content: "+1", user: "someone"),
         ]),
-        PrComment(id: "c2", author: "arul28", body: "Merging once the phone test passes on the MacBook too.", source: "issue", createdAt: iso(5 * hour), githubId: 9002, nodeId: "IC_mine", reactions: [
+        PrComment(id: "c2", author: "ada-l", body: "Merging once the phone test passes on the MacBook too.", source: "issue", createdAt: iso(5 * hour), githubId: 9002, nodeId: "IC_mine", reactions: [
           PrReviewThreadReaction(id: "r5", content: "eyes", user: "octocat"),
         ]),
       ]
@@ -198,7 +198,7 @@ extension PrFlatPreviewData {
       PrLabel(name: "mobile", color: "0E8A16", description: nil),
       PrLabel(name: "multi-machine", color: "5319E7", description: nil),
     ]
-    snapshot.detail?.assignees = [PrUser(login: "arul28")]
+    snapshot.detail?.assignees = [PrUser(login: "ada-l")]
     snapshot.detail?.requestedReviewers = [PrUser(login: "octocat"), PrUser(login: "coderabbitai", isBot: true)]
     let cleaned = prCleanBody(snapshot.detail?.body)
     let inputs = prDigestInputs(pr: pr, snapshot: snapshot, reviewThreads: threads, activity: activity, bodySections: cleaned.sections)
@@ -212,7 +212,7 @@ extension PrFlatPreviewData {
       title: pr.title,
       number: pr.githubPrNumber,
       state: state,
-      author: "arul28",
+      author: "ada-l",
       description: cleaned.body,
       digest: buildPrConversationDigest(commits: inputs.commits, entries: inputs.entries, story: inputs.story),
       threadsById: Dictionary(uniqueKeysWithValues: threads.map { ($0.id, $0) }),
@@ -235,7 +235,7 @@ extension PrFlatPreviewData {
       canOpenGitHub: true,
       conversation: conversation
         ? PrConversationControls(
-            viewerLogin: "arul28",
+            viewerLogin: "ada-l",
             canReact: true,
             canEditComments: true,
             descriptionSubjectId: snapshot.detail?.nodeId,

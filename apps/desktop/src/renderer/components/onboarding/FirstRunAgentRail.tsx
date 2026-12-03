@@ -32,6 +32,7 @@ import type { FirstRunAgent, FirstRunAgentStatus } from "./firstRunAgentModel";
 import "./firstRunAgentRail.css";
 import { plainErrorText } from "../../lib/plainError";
 import { BRAND } from "../../../shared/brand";
+import { settingsTabLabel } from "../settings/settingsManifest";
 
 export type RailTile = { agent: FirstRunAgent; status: FirstRunAgentStatus };
 
@@ -73,6 +74,11 @@ function reducedMotion(): boolean {
   if (typeof window === "undefined") return false;
   return document.documentElement.dataset.motion === "reduced"
     || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+}
+
+/** The short name under a charm: its slot is narrow, and the banner says the full one. */
+function railName(label: string): string {
+  return label.replace(/^GitHub /, "").replace(/ Code$/, "");
 }
 
 export function FirstRunAgentRail({
@@ -404,6 +410,19 @@ export function FirstRunAgentRail({
           })
           : null}
       </div>
+      {width ? (
+        <div className="ade-fr-rail-names" aria-hidden="true">
+          {tiles.map((tile, index) => (
+            <span
+              key={tile.agent.id}
+              data-front={active === index ? "true" : undefined}
+              style={{ left: (layout.centres[index] ?? 0) - layout.slot / 2, width: layout.slot }}
+            >
+              {railName(tile.agent.label)}
+            </span>
+          ))}
+        </div>
+      ) : null}
       <RailCaption
         tile={faced}
         primary={active !== null && active < primary.length}
@@ -820,7 +839,7 @@ function standing(tile: RailTile, primary: boolean): { line: string; state: stri
   }
   if (status.state === "checking") return { line: "Checking this computer…", state: "checking" };
   if (primary) return { line: `${status.detail} on this computer`, state: "sign-in" };
-  return { line: "Set this one up later, in Settings › Agents & Models", state: "later" };
+  return { line: `Set this one up later, in Settings › ${settingsTabLabel("agents")}`, state: "later" };
 }
 
 /** Under the rail: the faced agent on its provider-page banner, with what it can do here. */
@@ -841,8 +860,9 @@ function RailCaption({
     return (
       <div className="ade-fr-rail-caption" data-empty="true" aria-live="polite">
         <span>
-          {connected ? <><i data-state="connected" />{`${connected} connected · `}</> : null}
-          {"Hover an agent to see where it stands; click one to sign in."}
+          {connected ? <><i data-state="connected" />{`${connected} connected. Click another to sign in, or continue.`}</> : (
+            <><b>No subscription? Press Continue.</b> You can start with a free model. Or click an agent to sign in.</>
+          )}
         </span>
       </div>
     );

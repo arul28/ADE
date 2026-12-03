@@ -16,6 +16,7 @@ import {
   SlidersHorizontal,
   Trash,
 } from "@phosphor-icons/react";
+import { HelpMenu } from "../onboarding/HelpMenu";
 import { cloneTargetFor, projectMenuSections } from "./projectMenuEntries";
 import {
   ContextMenu,
@@ -25,6 +26,7 @@ import {
 import { ProjectIconDialog, type ProjectIconDialogTarget } from "./ProjectIconDialog";
 import { CloneLocallyDialog, type CloneLocallyTarget } from "./CloneLocallyDialog";
 import { openProjectCopy } from "./AddProjectForm";
+import { useAddProjectRequest } from "../../state/addProjectRequest";
 import { useAppStore } from "../../state/appStore";
 import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
 import { WorkToolPickerBackdrop } from "../terminals/WorkToolPickerBackdrop";
@@ -103,6 +105,7 @@ export function ProjectWelcomePage() {
   // The first recents read finished (or failed): Home's catalog read waits for it.
   const [recentsLoaded, setRecentsLoaded] = useState(false);
   const [projectBrowserOpen, setProjectBrowserOpen] = useState(false);
+  useAddProjectRequest(useCallback(() => setProjectBrowserOpen(true), []));
   const [remoteSnapshot, setRemoteSnapshot] =
     useState<RemoteRuntimeConnectionSnapshot | null>(null);
   const applyRemoteSnapshot = useCallback(
@@ -943,6 +946,7 @@ export function ProjectWelcomePage() {
               >
                 <SlidersHorizontal size={15} aria-hidden />
               </button>
+              <HelpMenu className="ade-home-action ade-home-customize" iconSize={16} />
             </>
           )}
         />

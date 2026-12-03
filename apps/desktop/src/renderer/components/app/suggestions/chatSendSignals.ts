@@ -4,6 +4,7 @@ import { parseChatMentions } from "../../../../shared/chatMentions";
 import { looksLikeSecret } from "../../../../shared/secretText";
 import { findSmartLinks } from "../../../../shared/smartLinks";
 import { markSuggestionDone } from "../../../onboarding/situationalSuggestions";
+import { noteMessageMoments } from "../../../onboarding/tipMoments";
 import { cacheScopePin } from "../../../lib/tabBindingKey";
 
 /**
@@ -23,6 +24,8 @@ export type ChatSendSignals = {
   secretSeq: number;
   /** Trackers whose issue links the latest such message carried, on the tab's machine. */
   issueTrackers: readonly IssueTracker[];
+  /** What that message's GitHub links were: "pull request" only when none was an issue. */
+  githubLink: "issue" | "pull request";
   issueSeq: number;
   /** Hash of a prompt sent three times this week in this project, or null. */
   repeatedPrompt: string | null;
@@ -36,7 +39,7 @@ const PROMPT_REPEATS = 3;
 const PROMPT_MIN_CHARS = 20;
 const PROMPT_RING_SIZE = 40;
 
-let signals: ChatSendSignals = { secretSeq: 0, issueTrackers: [], issueSeq: 0, repeatedPrompt: null };
+let signals: ChatSendSignals = { secretSeq: 0, issueTrackers: [], githubLink: "issue", issueSeq: 0, repeatedPrompt: null };
 const listeners = new Set<() => void>();
 
 function set(patch: Partial<ChatSendSignals>): void {
@@ -89,15 +92,20 @@ function notePromptRepeat(text: string, projectRoot: string | null): string | nu
   return repeats >= PROMPT_REPEATS ? entry.h : null;
 }
 
-function issueTrackersIn(text: string): IssueTracker[] {
-  if (!text.includes("http")) return [];
+function issueTrackersIn(text: string): { trackers: IssueTracker[]; githubLink: ChatSendSignals["githubLink"] } {
   const trackers = new Set<IssueTracker>();
-  for (const link of findSmartLinks(text)) {
-    if (link.kind === "linear_issue") trackers.add("linear");
-    else if (link.kind === "jira_issue") trackers.add("jira");
-    else if (link.kind === "github_issue" || link.kind === "github_pr") trackers.add("github");
+  let githubIssue = false;
+  if (text.includes("http")) {
+    for (const link of findSmartLinks(text)) {
+      if (link.kind === "linear_issue") trackers.add("linear");
+      else if (link.kind === "jira_issue") trackers.add("jira");
+      else if (link.kind === "github_issue" || link.kind === "github_pr") {
+        trackers.add("github");
+        if (link.kind === "github_issue") githubIssue = true;
+      }
+    }
   }
-  return [...trackers];
+  return { trackers: [...trackers], githubLink: githubIssue || !trackers.has("github") ? "issue" : "pull request" };
 }
 
 /**
@@ -113,14 +121,16 @@ export function noteChatSendForSuggestions(
   if (text.includes("@") && parseChatMentions(text).some((mention) => mention.kind === "machine")) {
     markSuggestionDone("machine-mention");
   }
+  noteMessageMoments(text);
   const patch: Partial<ChatSendSignals> = {};
   if (looksLikeSecret(text.length > SECRET_SCAN_MAX_CHARS ? text.slice(0, SECRET_SCAN_MAX_CHARS) : text)) {
     patch.secretSeq = signals.secretSeq + 1;
   }
   // Only a chat on the tab's own copy: another machine's trackers are not the ones Settings connects.
-  const trackers = cacheScopePin(scope.pin) ? [] : issueTrackersIn(text);
-  if (trackers.length) {
-    patch.issueTrackers = trackers;
+  const links = cacheScopePin(scope.pin) ? null : issueTrackersIn(text);
+  if (links?.trackers.length) {
+    patch.issueTrackers = links.trackers;
+    patch.githubLink = links.githubLink;
     patch.issueSeq = signals.issueSeq + 1;
   }
   const repeated = notePromptRepeat(text, scope.projectRoot);

@@ -500,7 +500,7 @@ function CliRow({ isThis, onOpen }: { isThis: boolean; onOpen: () => void }) {
   return (
     <MachineRow
       icon={<Terminal size={14} />}
-      title="ade command"
+      title={`${BRAND.CLI} command`}
       value={isThis ? (status ? (installed ? "In your Terminal" : "Agents only — not in your Terminal") : statusError ? "Couldn't check" : "…") : null}
       control={isThis ? (
         <span className="inline-flex items-center gap-2">

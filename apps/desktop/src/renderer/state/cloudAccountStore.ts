@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { CloudAccountState, CloudFreeModelsState, CloudMachinesResult, CloudSponsoredChoice, CloudSponsoredConsent, CloudSponsoredState } from "../../shared/adeCloud";
-import { useAdeCloudEnabled } from "./cloudAccess";
+import { adeCloudEnabled, useAdeCloudEnabled } from "./cloudAccess";
 import { BRAND } from "../../shared/brand";
 import { AdeExpectedError } from "../../shared/expectedError";
 
@@ -306,6 +306,23 @@ const none = () => null;
 /** The account as last read, outside React (null while off or unread). For a one-off check at an event, never to render. */
 export function cloudAccountNow(): CloudAccountState | null {
   return account;
+}
+
+/**
+ * Resolves once the account was read, or after `timeoutMs`. For a one-off pick
+ * that depends on the account and runs at launch, before its first read answers.
+ */
+export function cloudAccountReady(timeoutMs: number): Promise<void> {
+  if (account || lastAccountAt > 0 || !adeCloudEnabled()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      window.clearTimeout(giveUp);
+      stop();
+      resolve();
+    };
+    const giveUp = window.setTimeout(done, timeoutMs);
+    const stop = subscribe(done);
+  });
 }
 
 const phonePriced = () => account?.pricing != null && account.phone?.access === "on";
