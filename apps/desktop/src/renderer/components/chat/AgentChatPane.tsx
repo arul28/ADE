@@ -19317,7 +19317,14 @@ export function AgentChatPane({
         noteUnsentElsewhere();
         return;
       }
-      if (stripPendingAttachmentTokens(liveDraftRef.current) !== draft || attachmentsRef.current !== attachments) {
+      // Context added meanwhile is not in this send either, and the clear below would drop it.
+      const box = latestComposerDraftSnapshotRef.current?.snapshot;
+      if (stripPendingAttachmentTokens(liveDraftRef.current) !== draft || attachmentsRef.current !== attachments || (box && (
+        box.contextAttachments !== contextAttachments
+        || box.iosContextItems !== iosElementContextItems
+        || box.appControlContextItems !== appControlContextItems
+        || box.builtInBrowserContextItems !== builtInBrowserContextItems
+      ))) {
         setError({ message: "Your message changed while your answer to the card was sending, so the message wasn't sent. Send it again.", kind: "status" });
         return;
       }

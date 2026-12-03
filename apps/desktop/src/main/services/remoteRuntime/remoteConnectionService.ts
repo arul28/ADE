@@ -3310,6 +3310,8 @@ export class RemoteConnectionService {
           );
         }
         await new Promise((resolve) => setTimeout(resolve, WOKEN_MACHINE_RETRY_MS));
+        // Pressed between two dials: the next one would open the link again.
+        if (!this.isDisconnectGenerationCurrent(target.id, generation)) throw error;
       }
     }
   }
