@@ -22,6 +22,7 @@ import { savedChatHistoryPage, savedChatSnapshot } from "../../state/cloudSavedC
 import { botsSnapshot, forgetBotSendQueued, isBotSendQueued, noteBotSendQueued, subscribeBots } from "../../state/botsStore";
 import { noteAdeCloudQueuedSend, refreshAdeCloudChatQueue, rememberAdeCloudChatAddress } from "../../state/adeCloudChatQueue";
 import { queuedMessageOpen } from "../../../shared/adeCloud/chatQueue";
+import { registerAccountOwnedCache } from "../../state/accountOwnedCaches";
 import type { PersonalChatStreamEventsResult } from "../../../shared/types";
 import type { CtoHomeBridge } from "../cto/ctoHomeBridge";
 
@@ -335,6 +336,18 @@ function createBotChatPush(
 const HELD_DELIVERED_SHOW_MS = 10 * 60_000;
 
 /**
+ * The first messages this window showed as it sent them, by scout (the words
+ * the brain keeps, and the bubble shown). A history read gives that same
+ * bubble back for the brain's kept copy (its time and send id), so the pane
+ * merges them into one message instead of showing it twice.
+ */
+const shownHeldStarts = new Map<BotId, Array<{ text: string; at: number; envelope: AgentChatEventEnvelope }>>();
+// The person's words: a sign-out or another account drops them.
+registerAccountOwnedCache("botShownHeldStarts", () => shownHeldStarts.clear());
+/** A shown bubble whose message the brain no longer keeps is dropped after this (a read during its send sees nothing kept yet). */
+const SHOWN_HELD_START_KEEP_MS = 60_000;
+
+/**
  * A message kept for a resting scout: its queued bubble ("On its way"), or
  * (`queued: false`) a plain sent bubble for one its computer already took.
  */
@@ -441,11 +454,22 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
         { botId, method: "chat.heldStart" },
         { machineId: THIS_MACHINE_ID },
       );
+      const shown = (shownHeldStarts.get(botId) ?? []).filter((each) => each.envelope.sessionId === sessionId);
       held = (Array.isArray(answer?.held) ? answer.held : [])
         .filter((entry): entry is { text: string; at: string } => typeof entry?.text === "string" && typeof entry.at === "string")
-        // Display only, so no send id: an id here would read as delivered to the pane
-        // and hide the queue row the same message gets once it is handed on.
-        .map((entry) => heldEnvelope(sessionId, entry.text, entry.at, null));
+        .map((entry) => {
+          // The bubble this window showed when it sent these words: the same one again.
+          const index = shown.findIndex((each) => each.text === entry.text);
+          if (index >= 0) return shown.splice(index, 1)[0]!.envelope;
+          // Otherwise display only, so no send id: an id here would read as delivered
+          // to the pane and hide the queue row the same message gets once it is handed on.
+          return heldEnvelope(sessionId, entry.text, entry.at, null);
+        });
+      if (!held.length) {
+        const fresh = (shownHeldStarts.get(botId) ?? []).filter((each) => Date.now() - each.at < SHOWN_HELD_START_KEEP_MS);
+        if (fresh.length) shownHeldStarts.set(botId, fresh);
+        else shownHeldStarts.delete(botId);
+      }
     } catch {
       // An older brain, or none (the hosted web client): the account's queue below, if anything.
     }
@@ -505,19 +529,25 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
       // account's launch start, and nothing runs here meanwhile.
       const wasQueued = isBotSendQueued(botId);
       noteBotSendQueued(botId);
-      try {
-        await window.ade.bots.call({ botId, method: "chat.startScout", args: { text } }, { machineId: THIS_MACHINE_ID });
-      } catch (error) {
-        if (!wasQueued) forgetBotSendQueued(botId);
-        throw error;
-      }
-      queuedByAccount.add(paneSessionId);
       const envelope = heldEnvelope(
         paneSessionId,
         typeof args.displayText === "string" && args.displayText ? args.displayText : text,
         new Date().toISOString(),
         typeof args.clientSendId === "string" ? args.clientSendId : null,
       );
+      // Noted before the call: a history read while it is out matches it too.
+      const shown = { text, at: Date.now(), envelope };
+      shownHeldStarts.set(botId, [...(shownHeldStarts.get(botId) ?? []), shown]);
+      try {
+        await window.ade.bots.call({ botId, method: "chat.startScout", args: { text } }, { machineId: THIS_MACHINE_ID });
+      } catch (error) {
+        const left = (shownHeldStarts.get(botId) ?? []).filter((each) => each !== shown);
+        if (left.length) shownHeldStarts.set(botId, left);
+        else shownHeldStarts.delete(botId);
+        if (!wasQueued) forgetBotSendQueued(botId);
+        throw error;
+      }
+      queuedByAccount.add(paneSessionId);
       for (const listener of restingListeners) listener(envelope);
       return;
     }
