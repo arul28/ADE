@@ -1,5 +1,5 @@
 import type { AgentChatEvent, AgentChatEventEnvelope, AgentChatProvider } from "../../../shared/types/chat";
-import { claudePromptCacheTtlOfWrites, CLAUDE_PROMPT_CACHE_TTL_MS } from "../../../shared/claudePromptCache";
+import { claudePromptCacheTtlOfWrites, CLAUDE_PROMPT_CACHE_TTL_MS, type ClaudePromptCacheTtl } from "../../../shared/claudePromptCache";
 import { compactFirstIdleMs } from "../../../shared/compactFirst";
 import { persistedPointerState } from "./providerThreadContinuity";
 
@@ -38,6 +38,23 @@ function threadFitsModel(
   if (contextTokens == null || !Number.isFinite(contextTokens)) return true;
   if (contextWindowTokens == null || !Number.isFinite(contextWindowTokens) || contextWindowTokens <= 0) return true;
   return contextTokens <= contextWindowTokens * RESUMED_THREAD_MAX_WINDOW_FRACTION;
+}
+
+/**
+ * The room a resumed thread has for the turns it missed: the window less what
+ * the thread already holds. A thread of unknown size is taken to hold as much
+ * as a resume allows (80% of the window), so missed turns that fit only an
+ * empty thread are not sent to one that may be nearly full.
+ */
+export function parkedThreadRoomLeft(
+  contextTokens: number | null | undefined,
+  contextWindowTokens: number | null | undefined,
+): number | null {
+  if (contextWindowTokens == null || !Number.isFinite(contextWindowTokens) || contextWindowTokens <= 0) return null;
+  const held = contextTokens != null && Number.isFinite(contextTokens)
+    ? contextTokens
+    : contextWindowTokens * RESUMED_THREAD_MAX_WINDOW_FRACTION;
+  return Math.max(0, Math.floor(contextWindowTokens - held));
 }
 
 /** The fields that name one provider's thread, as the chat's saved state holds them. */
@@ -147,16 +164,6 @@ export function parkedThreadPointerFor(
 }
 
 /** The newest context meter reading in `envelopes`, in tokens. */
-function newestContextMeterTokens(envelopes: readonly AgentChatEventEnvelope[]): number | null {
-  for (let index = envelopes.length - 1; index >= 0; index -= 1) {
-    const event = envelopes[index]!.event;
-    if (event?.type !== "context_usage") continue;
-    const total = event.usage?.totalTokens;
-    if (typeof total === "number" && Number.isFinite(total) && total > 0) return total;
-  }
-  return null;
-}
-
 /**
  * The end of the last turn this chat's current provider completed, and what
  * its last turn said about the thread: when its prompt cache was last used
@@ -184,6 +191,14 @@ export function lastHeardTurn(envelopes: readonly AgentChatEventEnvelope[]): {
   for (let index = envelopes.length - 1; index >= 0; index -= 1) {
     const envelope = envelopes[index]!;
     const event = envelope.event;
+    // The size is the newest reading of either kind: not every provider puts
+    // it on its `done` (Codex reports a separate context meter), and a turn
+    // that streamed a larger meter and then failed outdates an older `done`.
+    if (event?.type === "context_usage") {
+      const total = event.usage?.totalTokens;
+      if (contextTokens === null && typeof total === "number" && Number.isFinite(total) && total > 0) contextTokens = total;
+      continue;
+    }
     if (event?.type !== "done") continue;
     const usage = event.usage;
     if (usage && !reported) reported = event;
@@ -198,9 +213,7 @@ export function lastHeardTurn(envelopes: readonly AgentChatEventEnvelope[]): {
   return {
     heardThroughSequence: heard.envelope.sequence!,
     lastActiveAt: requestStartedAt ?? heard.envelope.timestamp,
-    // Not every provider puts the context size on its `done` (Codex reports
-    // it as a separate context meter reading); the newest reading stands in.
-    contextTokens: contextTokens ?? newestContextMeterTokens(envelopes),
+    contextTokens,
     lastDone: reported ?? heard.event,
   };
 }
@@ -213,7 +226,8 @@ export function lastHeardTurn(envelopes: readonly AgentChatEventEnvelope[]): {
  *   ... guaranteed to hit the cache". Not in the API docs; the API's own
  *   default is 30 minutes, which an API-key Codex keeps.
  * - Claude: the lifetime its last turn's cache writes used (1 hour on a
- *   subscription, 5 minutes on an API key), else 1 hour.
+ *   subscription, 5 minutes on an API key). A turn that only read the cache
+ *   kept the lifetime the chat already knew (`knownClaudeTtl`); else 1 hour.
  * - Everyone else: the vendor window `compactFirstIdleMs` already knows.
  */
 export function parkedThreadCacheTtlMs(args: {
@@ -221,12 +235,13 @@ export function parkedThreadCacheTtlMs(args: {
   model?: string | null;
   codexAuthMode?: string | null;
   lastDone?: Extract<AgentChatEvent, { type: "done" }> | null;
+  knownClaudeTtl?: ClaudePromptCacheTtl | null;
 }): number | null {
   if (args.provider === "codex" && args.codexAuthMode === "chatgpt") return null;
   if (args.provider === "claude") {
     const usage = args.lastDone?.usage;
     const ttl = claudePromptCacheTtlOfWrites(usage?.cacheCreationTokens, usage?.cacheWrite1hTokens);
-    return CLAUDE_PROMPT_CACHE_TTL_MS[ttl ?? "1h"];
+    return CLAUDE_PROMPT_CACHE_TTL_MS[ttl ?? args.knownClaudeTtl ?? "1h"];
   }
   return compactFirstIdleMs({ provider: args.provider, model: args.model ?? null });
 }

@@ -715,7 +715,9 @@ always stays ahead of the newest turns. A streamed answer replays as one entry,
 a command as its settled row, and tool calls, file changes and attachments as
 one line each. Every replay DAEX stages now is compact: no tool output, and a
 note naming `daex chat read <id> --page` for turns a trim left out. Missed
-turns for a resumed thread fit in the room that thread leaves. Claude-only overflow
+turns for a resumed thread fit in the room that thread leaves (unknown size
+counts as 80% full); a long message that later trims a staged replay logs
+`agent_chat.turn_replay_trimmed`. Claude-only overflow
 recovery (`claudeReplayOverflowRecovery.ts`): "prompt is too long" halves the
 budget (floor 2,000 chars) and re-sends once on a fresh provider session.
 

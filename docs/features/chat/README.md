@@ -2054,7 +2054,8 @@ survive a restart. A move back resumes it unless:
 - the account, preset, key, Pi profile or worktree changed;
 - the history was rewritten since (an edit or rerun of a turn, a rewind);
 - it already fills more than 80% of the new model's window, or the turns it
-  missed would not all fit in the room it leaves;
+  missed would not all fit in the room it leaves (a thread of unknown size
+  counts as 80% full);
 - it is both cold (past its cache lifetime) and over 100k tokens, where
   re-reading it at full price costs more than a compact replay. A signed-in
   Codex thread never goes cold.

@@ -385,6 +385,7 @@ import {
   CROSS_PROVIDER_REPLAY_USER_DIVIDER,
   envelopesAfterSequence,
   fitTranscriptReplayTextToBudget,
+  MISSED_TURNS_REPLAY_HEADER,
   type TranscriptReplayOptions,
   replayContextSharePercent,
   replayMaxCharsForProvider,
@@ -400,6 +401,7 @@ import {
   parkedResumeFailsLoudly,
   parkedThreadCacheTtlMs,
   parkedThreadPointerFor,
+  parkedThreadRoomLeft,
   parkedThreadRouteKey,
   type ParkedProviderThread,
   type ParkedProviderThreads,
@@ -20372,6 +20374,7 @@ export function createAgentChatService(args: {
         model: managed.session.model,
         codexAuthMode,
         lastDone: heard.lastDone,
+        knownClaudeTtl: provider === "claude" ? managed.session.promptCache?.ttl ?? null : null,
       }),
       parkedAt: nowIso(),
     };
@@ -20483,12 +20486,9 @@ export function createAgentChatService(args: {
     // The missed turns land in a thread that already holds `contextTokens`;
     // they get only the room that leaves. Turns that do not all fit would be
     // cut, so the chat starts a new thread with the whole chat instead.
-    const roomLeft = contextWindow != null && parked.contextTokens != null
-      ? Math.max(0, contextWindow - parked.contextTokens)
-      : contextWindow;
     const fit = buildFittedTranscriptReplay(
       missed,
-      roomLeft,
+      parkedThreadRoomLeft(parked.contextTokens, contextWindow),
       replayMaxCharsForProvider(provider),
       compactReplayOptions(sessionId, true),
     );
@@ -20658,7 +20658,19 @@ export function createAgentChatService(args: {
       budget = Number.isFinite(maxComposedChars)
         ? Math.max(0, Math.floor(maxComposedChars) - restartNoteChars - dividerChars)
         : 0;
+      const staged = replay.length;
       replay = fitTranscriptReplayTextToBudget(replay, budget);
+      // The oldest turns gave way to a long message. The header keeps its
+      // `daex chat read` hint, so the model can still read what was cut.
+      if (replay.length < staged) {
+        logger.warn("agent_chat.turn_replay_trimmed", {
+          sessionId: managed.session.id,
+          provider: managed.session.provider,
+          stagedChars: staged,
+          keptChars: replay.length,
+          missedTurnsOnly: replay.startsWith(MISSED_TURNS_REPLAY_HEADER),
+        });
+      }
     }
 
     // A replay carries the whole conversation, so the tail (always the last
@@ -20771,7 +20783,13 @@ export function createAgentChatService(args: {
     // thinner — and clobbering it would drop a fork's disclosure staging.
     // A kept thread's missed turns are the exception: the agent they were
     // staged for is the one that is gone, so the new one needs everything.
-    if (!managed.pendingTranscriptReplay || managed.parkedThreadResume) {
+    // A missed-turns replay a failed send restaged (its check already passed)
+    // is caught by its header.
+    if (
+      !managed.pendingTranscriptReplay
+      || managed.parkedThreadResume
+      || managed.pendingTranscriptReplay.startsWith(MISSED_TURNS_REPLAY_HEADER)
+    ) {
       managed.pendingTranscriptReplay = fit.text;
       managed.parkedThreadResume = null;
     }
