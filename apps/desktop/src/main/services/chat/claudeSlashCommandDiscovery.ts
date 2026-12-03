@@ -10,6 +10,7 @@ import {
   getAgentSkillRootCandidates,
 } from "../../../shared/agentSkillRoots";
 import { isPathInside, pathKey } from "../shared/pathCompare";
+import { marketplaceAgentSkillRoots } from "../skills/agentSkillRuntimeService";
 import {
   ancestorConfigRoots,
   discoverMarkdownCommandFiles,
@@ -71,6 +72,7 @@ function skillRootsByPrecedence(cwd: string): string[] {
   const filteredAdeRoots = filterAdeAgentSkillRoots(adeRoots);
   const agentRootFor = new Map(adeRoots.map((root, index) => [root, filteredAdeRoots[index] ?? root]));
   for (const root of getAgentSkillRootCandidates(options)) addRoot(agentRootFor.get(root) ?? root);
+  for (const root of marketplaceAgentSkillRoots(cwd)) addRoot(root);
   return roots;
 }
 
@@ -79,7 +81,7 @@ function skillRootsByPrecedence(cwd: string): string[] {
  * they decide which ADE roots the walk reads (`skillRootsByPrecedence`).
  */
 function discoveryKey(cwd: string): string {
-  return `${pathKey(cwd)}\0${adeWithheldAgentSkills().join(",")}`;
+  return `${pathKey(cwd)}\0${adeWithheldAgentSkills().join(",")}\0${marketplaceAgentSkillRoots(cwd).join("\0")}`;
 }
 
 /**

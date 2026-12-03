@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util";
 import { OFFICIAL_MARKETPLACE, OFFICIAL_MARKETPLACE_REF, readMarketplaceSnapshot } from "../services/marketplace/marketplaceGit";
-import { marketplaceItemSupported, type MarketplaceItemPreview } from "../services/marketplace/marketplaceCatalog";
+import { marketplaceItemSupported, marketplacePath, type MarketplaceItemPreview } from "../services/marketplace/marketplaceCatalog";
 import {
   applyMarketplaceInstall,
   changeMarketplaceInstall,
@@ -15,7 +15,7 @@ import { isRemoteMcpInvocation, listAgentSkills } from "../services/skills/agent
 
 const USAGE = `Usage:
   daex skill marketplace browse [url] [--ref <ref>] [--folder <path>] [--private-github]
-  daex skill marketplace inspect <item-id> [url] [--ref <ref>] [--folder <path>] [--private-github]
+  daex skill marketplace inspect <item-id> [url] [--ref <ref>] [--folder <path>] [--file <path>] [--private-github]
   daex skill marketplace install <item-id> [url] [--ref <ref>] [--folder <path>] [--scope library|project|all] [--approve <review-id>]
   daex skill marketplace list
   daex skill marketplace show <installation-key> [--text|--json]
@@ -46,6 +46,7 @@ export async function runMarketplaceCommand(args: string[], cwd: string): Promis
     options: {
       ref: { type: "string" },
       folder: { type: "string" },
+      file: { type: "string" },
       scope: { type: "string" },
       approve: { type: "string" },
       "private-github": { type: "boolean" },
@@ -59,6 +60,7 @@ export async function runMarketplaceCommand(args: string[], cwd: string): Promis
   const destination = values.scope ?? (verb === "install" ? "library" : "project");
   if (destination !== "library" && destination !== "project" && destination !== "all") throw new Error("Choose library, project, or all as the installation scope.");
   const [id, other] = positionals;
+  if (values.file && verb !== "inspect") throw new Error("Use --file with marketplace inspect.");
   const root = marketplaceInstallRoot();
   if (verb === "list" && positionals.length === 0) {
     const pins = marketplaceInstallations(root, cwd);
@@ -87,6 +89,14 @@ export async function runMarketplaceCommand(args: string[], cwd: string): Promis
   }, needsItem ? id : undefined);
   const { source, commit, catalog } = snapshot;
   const item = snapshot.item?.preview;
+  if (values.file) {
+    const file = marketplacePath(values.file);
+    const bytes = snapshot.item?.contents.get(file);
+    if (!bytes) throw new Error("This file is outside the marketplace item.");
+    const content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    if (content.includes("\0")) throw new Error("This file is binary and cannot be previewed as text.");
+    return output({ source, commit, file, content }, [content]);
+  }
   const lines = [
     `${catalog.name} — ${source.url}`,
     `Publisher: ${source.publisher ?? "Unknown"}`,
@@ -98,7 +108,9 @@ export async function runMarketplaceCommand(args: string[], cwd: string): Promis
     const review = reviewMarketplaceInstall({ root, source, commit, item: snapshot.item.preview, scope });
     if (values.approve) {
       const pin = await applyMarketplaceInstall(root, review, snapshot.item.contents, values.approve);
-      return output({ pin }, [`Installed ${pin.current.id} in ${scope} at ${commit}.`, `Installation key: ${pin.key}`]);
+      return output({ pin }, [`Installed ${pin.current.id} in ${scope} at ${commit}.`, `Installation key: ${pin.key}`,
+        ...(scope === "library" && pin.current.type === "skill" ? [`Enable it for a project with daex skill marketplace enable ${pin.key} --scope project.`] : []),
+        ...(!pin.enabled ? ["This destination remains disabled."] : [])]);
     }
     const existing = item?.item.type === "skill" && destination !== "library"
       ? listAgentSkills({ cwd, includeUser: true }).find((skill) => skill.name.toLowerCase() === item.name)
@@ -111,8 +123,8 @@ export async function runMarketplaceCommand(args: string[], cwd: string): Promis
     const { fingerprint: _fingerprint, ...details } = review;
     return output({ review: { ...details, reviewId }, trust: "untrusted", effect, collision: existing ?? null }, [
       ...lines, `Destination: ${scope}`, effect,
-      ...(review.installed ? [`Current revision: ${review.installed.current.commit}`] : []),
-      ...(existing ? [`A skill already uses this name (${existing.source}): ${existing.path}. The catalog keeps its normal precedence.`] : []),
+      ...(review.installed ? [`Current revision: ${review.installed.current.commit}`, ...(!review.installed.enabled ? ["This destination remains disabled after updating."] : [])] : []),
+      ...(existing ? [`A skill already uses this name (${existing.source}): ${existing.path}. Earlier skill sources keep priority.`] : []),
       ...previewLines(review.item), "", `To approve this install, repeat the command with --approve ${reviewId}.`,
     ]);
   }

@@ -42,6 +42,7 @@ export const SETTINGS_TAB_IDS = [
   // GitHub, Linear, Jira and the MCP servers, on one page. It took in the
   // MCP servers tab; that id aliases here.
   "integrations",
+  "marketplace",
   // ADE Cloud: the account's plan, hours, disk, cloud lanes and the sign-ins
   // they use. Its entries keep their `integrations.ade-cloud*` ids, so every
   // link made while it was an Integrations page still lands.
@@ -231,6 +232,7 @@ export const SETTINGS_TABS: readonly SettingsTab[] = [
   // GitHub, Linear, Jira, connected apps (Composio), This Mac apps, and custom
   // connectors on one unified page.
   { id: "integrations", label: "Integrations", description: `Connect apps and services your ${BRAND.NAME} chats, bots, and devices use.`, group: "app" },
+  { id: "marketplace", label: "Marketplace", description: "Browse Git catalogs and manage skills, prompts, and themes on this computer.", group: "app" },
   // Shown only to an account ADE Cloud lets in: every entry on it is an ADE
   // Cloud entry, and those exist only with access (`isSettingAvailable`).
   { id: "ade-cloud", label: `${BRAND.CLOUD_NAME}`, description: "Your plan and what it has left, cloud computers and lanes, the sizes, and the sign-ins your cloud computers use.", group: "app" },
@@ -348,6 +350,16 @@ export function mcpCatalogueIdFromAnchor(anchorOrHash: string): string | null {
  * Every setting ADE exposes. Order within a tab is the render order.
  */
 export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
+  {
+    id: "marketplace.library",
+    label: "Marketplace",
+    keywords: ["skills", "prompts", "themes", "catalog", "git", "install", "library"],
+    tab: "marketplace",
+    anchor: "marketplace-library",
+    scope: "machine",
+    web: "hidden",
+    group: "Marketplace",
+  },
   // ── Account ──────────────────────────────────────────────────────────────
   {
     id: "account.profile",

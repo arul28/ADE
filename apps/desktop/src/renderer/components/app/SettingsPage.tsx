@@ -28,6 +28,7 @@ import {
   UsersThree,
   FolderSimple,
   SlidersHorizontal,
+  Storefront,
   UserCircle,
 } from "@phosphor-icons/react";
 import { RemoteSettingsBanner } from "../settings/RemoteContextBadge";
@@ -109,6 +110,7 @@ const TAB_ICONS: Record<SettingsTabId, PhosphorIcon> = {
   location: MapPin,
   passwords: Password,
   integrations: PuzzlePiece,
+  marketplace: Storefront,
   agents: Brain,
   apple: DeviceMobile,
   android: AndroidLogo,
@@ -139,6 +141,7 @@ const TAB_ICON_TINTS: Record<SettingsTabId, string> = {
   android: "#2e9e62",
   agents: "#d9467a",
   integrations: "#e8890c",
+  marketplace: "var(--color-accent)",
   "ade-mcp": "#6457e8",
   passwords: "#c98a06",
   stats: "#ec6a35",

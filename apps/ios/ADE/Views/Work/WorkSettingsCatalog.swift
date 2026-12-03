@@ -15,6 +15,7 @@ enum WorkSettingsCatalog {
   }
 
   static let settings: [String: Setting] = [
+    "marketplace.library": Setting(path: "App › Marketplace", locked: false),
     "account.profile": Setting(path: "You › Account", locked: true),
     "account.privateNetwork": Setting(path: "You › Account › Connections", locked: true),
     "account.computers": Setting(path: "You › Account › Your computers", locked: true),

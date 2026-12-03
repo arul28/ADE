@@ -79,7 +79,13 @@ describe("marketplace install approval and activation", () => {
     await expect(fs.stat(abandoned)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(fs.stat(active)).resolves.toBeDefined();
     await expect(applyMarketplaceInstall(root, next.review, next.contents, competing)).rejects.toThrow(/revision changed/i);
+    changeMarketplaceInstall(root, firstPin.key, "library", "disable");
+    const sameRevision = await revision("Second version", "library");
+    const reinstalled = await applyMarketplaceInstall(root, sameRevision.review, sameRevision.contents, issueMarketplaceReview(root, sameRevision.review));
+    expect(reinstalled.enabled).toBe(false);
+    expect(reinstalled.previous?.commit).toBe(firstPin.current.commit);
     changeMarketplaceInstall(root, firstPin.key, "library", "rollback");
+    changeMarketplaceInstall(root, firstPin.key, "library", "enable");
     expect(readInstalledMarketplaceItem(root, root, firstPin.key).content.toString()).toBe("First version");
   });
 });

@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { githubExtraHeaderGitEnv, type GitTransportTokenReader } from "../../../../desktop/src/main/services/git/gitTransportAuth";
 import { resolveGitExecutable } from "../../../../desktop/src/main/services/git/git";
+export { OFFICIAL_MARKETPLACE, OFFICIAL_MARKETPLACE_REF } from "../../../../desktop/src/shared/marketplace";
 import {
   inspectMarketplaceItem,
   MARKETPLACE_MAX_FILE_BYTES,
@@ -13,8 +14,6 @@ import {
   type MarketplaceTreeEntry,
 } from "./marketplaceCatalog";
 
-export const OFFICIAL_MARKETPLACE = "https://github.com/yoink-labs/daex-marketplace";
-export const OFFICIAL_MARKETPLACE_REF = "refs/tags/v0.2.0";
 const MAX_TREE_BYTES = 2 * 1024 * 1024;
 const MAX_TREE_ENTRIES = 5000;
 const COMMIT_HASH = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;

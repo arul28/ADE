@@ -45,7 +45,7 @@ export function queueAgentChatDraftHandoff(
     maxAgeMs: options.collect ? QUOTE_HANDOFF_MAX_AGE_MS : MAX_PENDING_AGE_MS,
   });
   window.dispatchEvent(new CustomEvent("ade:agent-chat:insert-draft", {
-    detail: { ...target, text: trimmed },
+    detail: { ...target, text: trimmed, queuedHandoff: true },
   }));
 }
 

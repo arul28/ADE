@@ -1561,9 +1561,11 @@ import {
   codexSkillsForCwd,
   codexSkillsListParams,
   existingAgentSkillRoots,
+  marketplaceAgentSkillRoots,
   waitForCodexSkillCount,
   withoutAgentSkills,
   withoutAgentSkillsEnv,
+  withMarketplaceAgentSkillsEnv,
   type CodexSkillsListResponse,
 } from "../skills/agentSkillRuntimeService";
 import {
@@ -15344,11 +15346,13 @@ export function createAgentChatService(args: {
    * personal chat sees the catalog without the lane-only skills; every other
    * chat, `embedded` personal ones included, sees exactly what it always did.
    */
-  const agentSkillRootEnvFor = (managed: ManagedChatSession): NodeJS.ProcessEnv => (
-    adeSkillCatalogFor(managed.session) === "assistant"
-      ? withoutAgentSkillsEnv(agentSkillRootEnv(), PERSONAL_LANE_ONLY_AGENT_SKILLS)
-      : agentSkillRootEnv()
-  );
+  const agentSkillRootEnvFor = (managed: ManagedChatSession): NodeJS.ProcessEnv => {
+    const env = agentSkillRootEnv();
+    const catalog = adeSkillCatalogFor(managed.session);
+    if (catalog === "none") return env;
+    const scoped = withMarketplaceAgentSkillsEnv(env, managed.laneWorktreePath);
+    return catalog === "assistant" ? withoutAgentSkillsEnv(scoped, PERSONAL_LANE_ONLY_AGENT_SKILLS) : scoped;
+  };
 
   /**
    * Where this chat's `ade chat activity|note|ask` reports go, or null when it
@@ -15501,6 +15505,9 @@ export function createAgentChatService(args: {
     // assistant catalog: ADE's skills minus the lane-only ones.
     if (adeSkillCatalogFor(managed.session) === "assistant") {
       Object.assign(env, withoutAgentSkillsEnv(env, PERSONAL_LANE_ONLY_AGENT_SKILLS));
+    }
+    if (adeSkillCatalogFor(managed.session) !== "none") {
+      Object.assign(env, withMarketplaceAgentSkillsEnv(env, managed.laneWorktreePath));
     }
     if (args.embeddedProviderLoginsIsolated === true && args.machineAdeHome?.trim()) {
       Object.assign(env, embeddedProviderLoginEnv(managed.session.provider, args.machineAdeHome) ?? {});
@@ -22656,7 +22663,11 @@ export function createAgentChatService(args: {
     runtimeBudget.enforce(managed.session.id);
 
     const runtimeEnv = buildAgentRuntimeEnv(managed);
-    const skillRoots = existingAgentSkillRoots(runtimeEnv);
+    const skillRoots = [
+      ...(isPersonalSession(managed.session) ? [] : getAgentSkillRootsWithSource({ cwd: managed.laneWorktreePath })
+        .filter(({ source, root }) => source === "project" && fs.existsSync(root)).map(({ root }) => root)),
+      ...existingAgentSkillRoots(runtimeEnv),
+    ];
     // Pi is the one provider where ADE replaces native discovery entirely
     // (`noSkills: true` + `additionalSkillPaths`), so an empty root list here
     // means the session has no skills at all rather than falling back.
@@ -23082,7 +23093,7 @@ export function createAgentChatService(args: {
     // from its prompt's skill roots instead (docs/features/personal-chats).
     const openCodeAgentSkillRoots = isPersonalSession(managed.session)
       ? []
-      : existingAgentSkillRoots(agentSkillRootEnv());
+      : existingAgentSkillRoots(agentSkillRootEnvFor(managed));
     logSkillDelivery(managed, {
       mechanism: "opencode-skill-paths",
       rootCount: openCodeAgentSkillRoots.length,
@@ -72304,7 +72315,10 @@ export function createAgentChatService(args: {
         ...(managed.session.strictMcpConfig === true ? { strictMcp: true } : {}),
         // This machine's choice (Settings › Providers › Copilot), read at open.
         imageGeneration: readProviderMachineSettings().copilotImageGeneration,
-        skillDirectories: isPersonalSession(managed.session) ? [] : adePromptAgentSkillRoots({ cwd: managed.laneWorktreePath }),
+        skillDirectories: isPersonalSession(managed.session) ? [] : [
+          ...adePromptAgentSkillRoots({ cwd: managed.laneWorktreePath }),
+          ...marketplaceAgentSkillRoots(managed.laneWorktreePath),
+        ],
         // The system message is Copilot's persistent instruction channel, so
         // the session lineage rides here too and no turn repeats the guidance.
         systemMessage: isPersonalSession(managed.session)

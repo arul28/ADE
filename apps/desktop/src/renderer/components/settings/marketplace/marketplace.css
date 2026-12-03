@@ -1,0 +1,33 @@
+.ade-marketplace-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ade-marketplace-dialog { display: grid; gap: 12px; font-size: 13px; }
+.ade-marketplace-dialog label:not(.kit-row) { display: grid; gap: 5px; color: var(--kit-text-2); }
+.ade-marketplace-dialog input:not([type="checkbox"]),
+.ade-marketplace-dialog select {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--kit-rule);
+  border-radius: var(--radius-sm);
+  color: var(--color-fg);
+  background: var(--color-bg);
+}
+.ade-marketplace-details { display: grid; gap: 8px; margin: 0; }
+.ade-marketplace-details > div { display: grid; grid-template-columns: 115px minmax(0, 1fr); align-items: center; }
+.ade-marketplace-details dt, .ade-marketplace-status { color: var(--kit-text-2); }
+.ade-marketplace-details dd { margin: 0; overflow-wrap: anywhere; }
+.ade-marketplace-status { font-size: 12px; }
+.ade-marketplace-files { list-style: none; margin: 0; padding: 0; max-height: 110px; overflow-y: auto; }
+.ade-marketplace-files .kit-row { justify-content: space-between; overflow-wrap: anywhere; }
+.ade-marketplace-skills { max-height: 55vh; }
+.ade-marketplace-files .kit-num { flex: none; color: var(--kit-text-3); }
+.ade-marketplace-content {
+  margin: 0;
+  max-height: 200px;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--kit-rule);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  color: var(--color-fg);
+  font-size: 12px;
+  white-space: pre-wrap;
+}

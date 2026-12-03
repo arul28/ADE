@@ -226,6 +226,19 @@ The isolated OpenCode server rebuilds its environment and so sets
   [Chat](../chat/README.md), [Agent routing](../chat/agent-routing.md),
   [Tool system](../chat/tool-system.md).
 
+## Marketplace
+
+On desktop, go to **Settings → Marketplace** to browse the public catalog or
+add a Git HTTPS source. Review the publisher, commit, license, item files and
+destination. Each install or update requires a separate approval. The
+installed library shows its pins and offers enable, disable, rollback and
+uninstall. **Skills in this project** identifies repository skills, personal
+folders, Marketplace items and bundled skills.
+
+Use **Open as draft** on a prompt to place it in the project's composer for
+editing. **Apply theme** uses the same theme parser as Appearance. Imported
+themes appear in Appearance, where they can be changed or removed.
+
 ## Marketplace CLI
 
 Run `daex skill marketplace browse --text` to see the public catalog pinned to
@@ -252,8 +265,12 @@ project opts that project out. Changing a project's selection does not change
 other projects' pins.
 
 Enabled skills appear in `daex skill list` and `daex skill show` through the
-existing CLI catalog. A skill in the repository takes precedence when names
-collide. `daex skill marketplace show <key>` includes the text of an installed
+existing CLI catalog. Repository skills, personal folders and bundled skills
+take precedence when names collide. In supported chats, a newly started
+provider discovers the enabled skills on the computer where the chat runs.
+The Marketplace never fetches Git during chat startup. To review a supporting
+text file, use `inspect --ref <commit> --file <path>`.
+`daex skill marketplace show <key>` includes the text of an installed
 prompt or theme. A prompt can be pasted into the composer and edited before
 sending. Save theme content as JSON and import it under **Settings → Appearance
 → Theme files**.

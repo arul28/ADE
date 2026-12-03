@@ -2,6 +2,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgentSkillRootCandidates } from "../../../shared/agentSkillRoots";
+import { marketplaceAgentSkillRoots } from "../skills/agentSkillRuntimeService";
 import {
   ancestorConfigRoots,
   discoverMarkdownAgentFiles,
@@ -68,12 +69,12 @@ function cursorRootsByPrecedence(cwd: string): string[] {
 function cursorSkillRootsByPrecedence(cwd: string): string[] {
   const roots: string[] = [];
   const seen = new Set<string>();
-  for (const root of getAgentSkillRootCandidates({
+  for (const root of [...getAgentSkillRootCandidates({
     cwd,
     dirname: moduleDir,
     home: os.homedir(),
     includeDeepSourceFallbacks: true,
-  })) {
+  }), ...marketplaceAgentSkillRoots(cwd)]) {
     const resolved = path.resolve(root);
     if (seen.has(resolved)) continue;
     seen.add(resolved);

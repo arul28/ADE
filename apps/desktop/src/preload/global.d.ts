@@ -1,4 +1,5 @@
 import type { CtoAccountCopyStatus, CtoAdoptAccountCopyArgs, CtoAdoptAccountCopyResult } from "../shared/ctoAccountCopy";
+import type { MarketplaceBridge } from "../shared/marketplace";
 import type { CtoHomeMachineRecord } from "../shared/ctoHomeMachine";
 import type {
   AgentChatFallbackChainView,
@@ -1355,6 +1356,7 @@ declare global {
          */
         getReplayConfig?: () => Promise<ProductAnalyticsReplayConfig | null>;
       };
+      marketplaceRequest?: MarketplaceBridge;
       app: {
         /**
          * Host platform/arch, captured in preload so the renderer can gate

@@ -12,6 +12,8 @@ import {
   withLegacyAgentSkillNames,
 } from "../../../shared/agentSkillRoots";
 import { adeHomeDir } from "./cursorAgentSkillShim";
+import { installedMarketplaceSkillRoots, marketplaceInstallRoot } from "../../../../../ade-cli/src/services/marketplace/marketplaceInstall";
+import { isRemoteMcpInvocation } from "../../../../../ade-cli/src/services/skills/agentSkillCatalogService";
 
 export type RuntimeAgentSkill = {
   name?: string;
@@ -33,6 +35,23 @@ export function agentSkillRootExists(candidate: string): boolean {
 
 export function existingAgentSkillRoots(env: NodeJS.ProcessEnv): string[] {
   return splitAdeAgentSkillRoots(env[ADE_AGENT_SKILLS_DIRS_ENV]).filter(agentSkillRootExists);
+}
+
+export function marketplaceAgentSkillRoots(cwd: string | null | undefined, env = process.env): string[] {
+  if (!cwd || isRemoteMcpInvocation(env)) return [];
+  try {
+    return installedMarketplaceSkillRoots(marketplaceInstallRoot(env), cwd).filter(agentSkillRootExists);
+  } catch (error) {
+    console.warn("[skills] marketplace library could not be read", error instanceof Error ? error.message : String(error));
+    return [];
+  }
+}
+
+export function withMarketplaceAgentSkillsEnv(env: NodeJS.ProcessEnv, cwd: string): NodeJS.ProcessEnv {
+  const roots = marketplaceAgentSkillRoots(cwd, env);
+  if (!roots.length) return env;
+  const base = splitAdeAgentSkillRoots(env[ADE_AGENT_SKILLS_DIRS_ENV]);
+  return { ...env, [ADE_AGENT_SKILLS_DIRS_ENV]: joinAdeAgentSkillRoots([...new Set([...base, ...roots])]) };
 }
 
 /**

@@ -131,9 +131,7 @@ function buildCatalog(
   if (includeUser) {
     try {
       const installed = installedMarketplaceSkillRoots(marketplaceRoot, cwd);
-      const bundledIndex = allRoots.findIndex((candidate) => candidate.source === "bundled");
-      allRoots.splice(bundledIndex < 0 ? allRoots.length : bundledIndex, 0,
-        ...installed.map((root) => ({ root, source: "user" as const })));
+      allRoots.push(...installed.map((root) => ({ root, source: "user" as const })));
     } catch (error) {
       onError?.(marketplaceRoot, error);
     }

@@ -509,6 +509,8 @@ type TabGroupId = keyof typeof TAB_GROUPS;
  * `agents` is absent because it is a sub-view router, not a list of sections;
  * `TabContent` handles it directly.
  */
+const MarketplacePage = React.lazy(() => import("./marketplace/MarketplacePage"));
+
 const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
   account: [
     {
@@ -667,6 +669,7 @@ const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
     { entryIds: ["integrations.jira", "integrations.jira-projects", "integrations.jira-top-bar"], render: () => <JiraSection />, machine: "routed", title: "Jira", group: "jira" },
     { entryIds: ["mcp.servers", "mcp.found"], render: () => <McpServersSection />, title: "MCP servers", group: "mcp" },
   ],
+  marketplace: [{ entryIds: "tab", render: () => <React.Suspense fallback={null}><SettingsColumn wide><MarketplacePage /></SettingsColumn></React.Suspense> }],
   // Account-wide: the plan, hours and computers are the account's, so the page
   // asks this desktop's own main process with no pin and carries no machine kind.
   "ade-cloud": [{ entryIds: "tab", render: () => <AdeCloudSettingsPage />, title: ADE_CLOUD_NAME }],
