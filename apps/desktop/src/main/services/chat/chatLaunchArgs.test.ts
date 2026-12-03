@@ -98,12 +98,25 @@ describe("parseChatLaunchLaneConfig (composer's configured new lane)", () => {
       templateId: " tpl-1 ",
       color: "#abcdef",
       branchRef: "   ",
+      branchVars: { version: " v1.6.0 ", type: "fix", BadName: "x", empty: "   " },
     })).toEqual({
       mode: "new",
       start: { from: "branch", branch: "develop", on: "local" },
       templateId: "tpl-1",
       color: "#abcdef",
+      branchVars: { version: "v1.6.0", type: "fix" },
     });
+    // Explicit branch name or existing-branch mode drops branchVars.
+    expect(parseChatLaunchLaneConfig({
+      mode: "new",
+      branchName: "custom/branch",
+      branchVars: { version: "v1.6.0" },
+    })).toEqual({ mode: "new", branchName: "custom/branch" });
+    expect(parseChatLaunchLaneConfig({
+      mode: "existing",
+      branchRef: "main",
+      branchVars: { version: "v1.6.0" },
+    })).toEqual({ mode: "existing", branchRef: "main" });
   });
 
   it("keeps a well-formed Linear issue but drops a malformed one", () => {

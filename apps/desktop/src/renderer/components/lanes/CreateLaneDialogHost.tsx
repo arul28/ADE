@@ -733,8 +733,9 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
     setPickedMachineId("");
     // Form data starts on the draft's machine (when configuring a draft on
     // another computer), else the tab's machine; picking another machine reloads
-    // it from there (effect below).
-    const initialPin = configureForChat && configurePin ? configurePin : null;
+    // it from there (effect below). Using `null` when `selectedIsTab` keeps the
+    // machine key (`"bound"`) identical to the reload effect below.
+    const initialPin = configureForChat && configurePin && !selectedIsTab ? configurePin : null;
     const initialPrimary = initialPin
       ? (pinnedLanes?.key === initialPin.key ? pinnedLanes.lanes.find((l) => l.laneType === "primary") ?? null : null)
       : (boundLanes.find((l) => l.laneType === "primary") ?? null);
@@ -745,7 +746,7 @@ export const CreateLaneDialogHost = memo(function CreateLaneDialogHost({
     if (prefillInput?.linearIssue) handleSetCreateLinearIssue(prefillInput.linearIssue);
     // Counts as the person's pick, so the defaults read cannot replace it.
     if (prefillInput?.start) handleSetCreateStart(prefillInput.start);
-  }, [boundLanes, configureForChat, configurePin, handleSetCreateLinearIssue, handleSetCreateStart, loadMachineData, pinnedLanes, resetBranchVars, resetLaneEmoji, setPickedMachineId]);
+  }, [boundLanes, configureForChat, configurePin, handleSetCreateLinearIssue, handleSetCreateStart, loadMachineData, pinnedLanes, resetBranchVars, resetLaneEmoji, selectedIsTab, setPickedMachineId]);
 
   // Prepare on open; reset on close. `open` is the single source of truth, so
   // any external trigger (deeplink, button, dialog bus, Work-tab pane) that sets

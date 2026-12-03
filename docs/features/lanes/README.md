@@ -27,7 +27,7 @@ uses them only where no runtime is bound.
 |---|---|
 | `laneService.ts` | Lane CRUD, worktree lifecycle, status, rebase, branch switching, drift, issue links, archive, delete, the worktree reconcile. |
 | `laneStartResolver.ts`, `laneCompareBase.ts` | Start choice → ref and commit; the compare base. |
-| `laneBranchNaming.ts` | Branch pattern, typed-name clash checks, auto-create placeholder and rename, Rename branch. |
+| `laneBranchNaming.ts`, `laneBranchVarResolver.ts` | Branch pattern, custom branch-variable planning & AI/MCP directives, typed-name clash checks, auto-create placeholder and rename, Rename branch. |
 | `laneBranchDrift.ts`, `laneBranchHistory.ts` | Drift detection; HEAD-reflog branch history for PR matching. |
 | `laneBuiltOnMerged.ts` | Replay boundary for a lane built on squash-merged work. |
 | `defaultBranchAutoPull.ts` | Fast-forwards the main checkout's default branch. |

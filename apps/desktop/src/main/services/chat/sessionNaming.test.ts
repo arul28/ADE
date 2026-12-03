@@ -28,6 +28,7 @@ import {
   runSessionMetadataGeneration,
   SESSION_METADATA_SYSTEM_PROMPT,
 } from "./sessionNaming";
+import { branchVarsFallbackModelIds } from "./helperModelSelection";
 
 // The registry is the source of truth for provider grouping, so the fixtures are
 // real descriptors rather than hand-built shapes that could drift from it.
@@ -446,6 +447,15 @@ describe("runSessionMetadataGeneration", () => {
       laneName: "Search Answer Path",
       statusLine: "Sources show before generate",
     });
+  });
+  it("selects allowed helper fallbacks for branch-var Auto-fill and excludes DAEX Free and free-tier models", () => {
+    const zenFree = openCode("opencode", "glm-4-free", 0);
+    const haiku = getModelById(BACKGROUND_UTILITY_CLAUDE_MODEL_ID)!;
+    const paidOther = openCode("anthropic", "claude-sonnet-4-5", 3);
+
+    expect(branchVarsFallbackModelIds([ADE_FREE, zenFree])).toEqual([]);
+    expect(branchVarsFallbackModelIds([ADE_FREE, zenFree, paidOther])).toEqual([paidOther.id]);
+    expect(branchVarsFallbackModelIds([ADE_FREE, paidOther, haiku])).toEqual([haiku.id]);
   });
 });
 

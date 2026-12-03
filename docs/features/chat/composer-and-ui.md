@@ -17,7 +17,7 @@ Unqualified files are in `apps/desktop/src/renderer/components/chat/`.
 | `AgentChatComposer.tsx`, `ChatComposerShell.tsx` | The composer: input, attachments, model and permission controls, menus, drafts, pending input, send/stop menus. |
 | `AgentChatMessageList.tsx`, `chatCardPrimitives.tsx`, `components/ui/ThinkingIndicator.tsx`, `components/ui/daexActivityGlyph.ts` | Virtualized list, `WorkingIndicator` (DAEX æ-morph activity glyphs across 10 semantic states), `ChatInfoHostContext`. |
 | `ChatSurfaceShell.tsx`, `chatComposerOverlayInset.tsx`, `ChatJumpToLatestPill.tsx` | Floating header/body/footer (opaque, no `backdrop-filter`); composer height written to DOM styles, never React state. |
-| `useDraftMachineRouting.ts`, `draftAttachmentTransfer.ts` | Draft machine selection, lane remap on machine switch, attachment transfer between machines. |
+| `useDraftMachineRouting.ts`, `useDraftLaneStart.tsx`, `DraftLaneStartPopover.tsx`, `DevinCloudMenu.tsx`, `draftAttachmentTransfer.ts` | Draft machine selection, per-draft New lane start popover, Devin Cloud compact menu, lane remap on machine switch, attachment transfer between machines. |
 | `launch/`, `renderer/state/chatLaunchStore.ts`, `state/useChatLaunchSync.ts`, `renderer/lib/draftLaunchJobs.ts` | New-lane launches (brain-owned) and renderer-owned launch chains. |
 | `components/app/ChatLaunchesSlideOut.tsx`, `components/terminals/useChatLaunchCliDriver.ts` | Launches slide-out; CLI launch driver. |
 | `CrossMachineHandoffModal.tsx`, `ChatHandoffDialogs.tsx`, `renderer/lib/chatHandoffIntent.ts`, `renderer/lib/handoffLaunchJobs.ts` | Handoff surfaces. |

@@ -1921,6 +1921,7 @@ import {
   runNamingAcrossProviders,
   type SessionMetadataConversationEntry,
 } from "./sessionNaming";
+import { branchVarsFallbackModelIds } from "./helperModelSelection";
 import { createSessionMetadataRegenerator, type SessionMetadataRunOptions } from "./sessionMetadataService";
 import {
   autoLaneIdentityWithBranchVarsJsonSchema,
@@ -22956,23 +22957,7 @@ export function createAgentChatService(args: {
       return null;
     });
 
-  /**
-   * Helper models for branch-variable Auto-fill when no chat names one: the
-   * Claude, Codex and Cursor cheap helpers the person is signed in to, else
-   * the first other model they have. Never an ADE Free Model (Gravity serves
-   * those only to a chat someone has open) nor any free model (the free tier
-   * refuses helper calls).
-   */
-  const branchVarsFallbackModelIds = (availableModels: ModelDescriptor[]): string[] => {
-    const usable = (descriptor: ModelDescriptor) =>
-      backgroundUtilityModelAllowed(descriptor.id) && !isFreeModelId(descriptor.id);
-    const available = new Set(availableModels.filter(usable).map((descriptor) => descriptor.id));
-    const helpers = [BACKGROUND_UTILITY_CLAUDE_MODEL_ID, BACKGROUND_UTILITY_CODEX_MODEL_ID, BACKGROUND_UTILITY_CURSOR_MODEL_ID]
-      .filter((id) => available.has(id));
-    if (helpers.length) return helpers;
-    const first = availableModels.find(usable);
-    return first ? [first.id] : [];
-  };
+  // Helper models for branch-variable Auto-fill when no chat names one live in `helperModelSelection.ts`.
 
   const generateAutoLaneIdentity = async (
     args: AgentChatSuggestLaneNameArgs,

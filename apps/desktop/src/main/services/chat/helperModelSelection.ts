@@ -5,7 +5,12 @@
  * `sessionNaming.ts`, which builds the full candidate chain from these.
  */
 import { isFreeModelId } from "../../../shared/freeModels";
-import { backgroundUtilityModelAllowed } from "../../../shared/backgroundUtilityModel";
+import {
+  BACKGROUND_UTILITY_CLAUDE_MODEL_ID,
+  BACKGROUND_UTILITY_CODEX_MODEL_ID,
+  BACKGROUND_UTILITY_CURSOR_MODEL_ID,
+  backgroundUtilityModelAllowed,
+} from "../../../shared/backgroundUtilityModel";
 import {
   droidCliLineGroupFromModelId,
   isLiveModelProviderGroup,
@@ -211,4 +216,22 @@ export function lighterSameRouteModelId(
     if (better) best = { descriptor: candidate, rank };
   }
   return best?.descriptor.id ?? null;
+}
+
+/**
+ * Helper models for branch-variable Auto-fill when no chat names one: the
+ * Claude, Codex and Cursor cheap helpers the person is signed in to, else
+ * the first other model they have. Never an ADE Free Model (Gravity serves
+ * those only to a chat someone has open) nor any free model (the free tier
+ * refuses helper calls).
+ */
+export function branchVarsFallbackModelIds(availableModels: ModelDescriptor[]): string[] {
+  const usable = (descriptor: ModelDescriptor) =>
+    backgroundUtilityModelAllowed(descriptor.id) && !isFreeModelId(descriptor.id);
+  const available = new Set(availableModels.filter(usable).map((descriptor) => descriptor.id));
+  const helpers = [BACKGROUND_UTILITY_CLAUDE_MODEL_ID, BACKGROUND_UTILITY_CODEX_MODEL_ID, BACKGROUND_UTILITY_CURSOR_MODEL_ID]
+    .filter((id) => available.has(id));
+  if (helpers.length) return helpers;
+  const first = availableModels.find(usable);
+  return first ? [first.id] : [];
 }
