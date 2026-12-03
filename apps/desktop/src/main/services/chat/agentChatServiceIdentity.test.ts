@@ -1041,6 +1041,11 @@ describe("createAgentChatService", () => {
       expect((await service.listBotSessions(scoutB)).map((entry) => entry.sessionId)).toEqual([b1.id]);
       expect((await service.listBotSessions()).map((entry) => entry.sessionId)).toEqual([cto.id]);
 
+      // One home at a time: a scout the scope let go of (moved away, deleted)
+      // has no services left here, and its chat refuses a send instead of running.
+      sets.splice(sets.findIndex((set) => set.botId === scoutB), 1);
+      await expect(service.sendMessage({ sessionId: b1.id, text: "Still there?" })).rejects.toThrow(/doesn't live on this computer/);
+
       db.close();
     });
 

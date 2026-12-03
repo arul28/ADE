@@ -69,6 +69,13 @@ export type BotsScopeOptions = {
   localDeviceId: () => string | null;
   localDeviceName?: () => string | null;
   logger: Logger;
+  /**
+   * The brain's own endpoint. A scout's chat tells its `daex` commands to call
+   * it (`ADE_RUNTIME_SOCKET_PATH`); without it the runtime names a socket in
+   * the scope's state folder that nothing serves, and the CLI starts a stray
+   * brain there that hosts no scout.
+   */
+  runtimeSocketPath?: string | null;
   createRuntime?: typeof import("../../bootstrap").createAdeRuntime;
 };
 
@@ -141,7 +148,12 @@ export class BotsScope implements BotsScopeHandle {
     if (!wanted.length && !this.runtimePromise) return;
     for (const set of this.services.list()) {
       if (wantedIds.has(set.botId)) continue;
+      // One home at a time: out of the service registry first, so this scope's chat
+      // service refuses the scout's sends and holds its routines from now on
+      // (its home gate fails closed for a scout it no longer hosts), then
+      // its running turn stops, before its services close.
       this.services.remove(set.botId);
+      await this.stopScoutTurn(set.botId);
       this.hosting.delete(set.botId);
       this.brains.get(set.botId)?.stop();
       this.brains.delete(set.botId);
@@ -159,9 +171,28 @@ export class BotsScope implements BotsScopeHandle {
     }
   }
 
+  /** Stops a released scout's running turn here. Never throws. */
+  private async stopScoutTurn(botId: BotId): Promise<void> {
+    const chat = this.bootedRuntimeNow?.agentChatService;
+    if (!chat) return;
+    try {
+      if (!(await chat.isCtoThreadBusy(botId))) return;
+      const session = (await chat.listBotSessions(botId))[0];
+      if (session) await chat.interrupt({ sessionId: session.sessionId });
+    } catch (error) {
+      this.options.logger.warn("bots.scope_release_stop_failed", { botId, error: errorText(error) });
+    }
+  }
+
+  private assertNotDisposed(): void {
+    if (this.disposed) throw new Error(`${BRAND.BOTS_NAME} have stopped on this computer.`);
+  }
+
   /** Boots the scope when needed and hosts the scout: its services, then its chat. */
   async hostScout(botId: BotId): Promise<{ runtime: AdeRuntime; set: BotServiceSet }> {
     const runtime = await this.getRuntime();
+    // Disposal may have started while the scope booted: host nothing it won't see.
+    this.assertNotDisposed();
     let pending = this.hosting.get(botId);
     if (!pending) {
       pending = this.host(botId, runtime);
@@ -172,6 +203,7 @@ export class BotsScope implements BotsScopeHandle {
   }
 
   private async host(botId: BotId, runtime: AdeRuntime): Promise<BotServiceSet> {
+    this.assertNotDisposed();
     const bot = this.options.registry.get(botId);
     if (!bot) throw new Error(`No ${BRAND.BOT_NOUN} ${botId} is on this account.`);
     const chat = runtime.agentChatService;
@@ -188,14 +220,17 @@ export class BotsScope implements BotsScopeHandle {
     // A chat starts no agent until a message arrives.
     const workspace = path.join(resolveBotsWorkspacesRoot(resolveMachineAdeLayout()), botId);
     fs.mkdirSync(workspace, { recursive: true, mode: 0o700 });
+    const laneId = await this.laneId(runtime);
+    this.assertNotDisposed();
     const session = await chat.ensureIdentitySession({
       identityKey: "cto",
       botId,
-      laneId: await this.laneId(runtime),
+      laneId,
       ...(bot.brain?.modelId ? { modelId: bot.brain.modelId } : {}),
       ...(bot.brain?.reasoningEffort ? { reasoningEffort: bot.brain.reasoningEffort } : {}),
       permissionMode: "full-auto",
     });
+    this.assertNotDisposed();
     this.sessionBots.set(session.id, botId);
     return set;
   }
@@ -210,11 +245,15 @@ export class BotsScope implements BotsScopeHandle {
     // registry record, read on every identity read (a rename lands on the
     // next turn); the last record seen stands in while the registry can't be read.
     let lastSeen = bot;
+    const current = (): BotSummary => {
+      const now = this.options.registry.get(botId);
+      if (now) lastSeen = now;
+      return lastSeen;
+    };
     const scoutIdentity = bot.kind === "bot"
       ? () => {
-          const now = this.options.registry.get(botId);
-          if (now) lastSeen = now;
-          return { name: lastSeen.name, projectName: lastSeen.project?.name?.trim() || lastSeen.project?.origin || null };
+          const seen = current();
+          return { name: seen.name, projectName: seen.project?.name?.trim() || seen.project?.origin || null };
         }
       : null;
     return createBotServices({
@@ -236,10 +275,16 @@ export class BotsScope implements BotsScopeHandle {
       logger: this.options.logger,
       ...(scoutIdentity ? { scoutIdentity } : {}),
       onIdentityChanged: () => this.brains.get(botId)?.noteIdentityChanged(),
-      project: bot.project,
-      projectScope: bot.project
-        ? ctoBotScopeFor({ origin, deviceId: bot.project.localDeviceId ?? null, projectId: null })
-        : null,
+      // Read live: a project change re-tags what it sees on its next skill read.
+      readProject: () => {
+        const project = current().project;
+        return {
+          ...(project ? { project } : {}),
+          projectScope: project
+            ? ctoBotScopeFor({ origin: project.origin ?? null, deviceId: project.localDeviceId ?? null, projectId: null })
+            : null,
+        };
+      },
       copyRef: botCopyRef(bot, origin),
       readHome: () => {
         const home = this.options.registry.get(botId)?.home ?? null;
@@ -382,16 +427,24 @@ export class BotsScope implements BotsScopeHandle {
   }
 
   private async getRuntime(): Promise<AdeRuntime> {
-    if (this.disposed) throw new Error(`${BRAND.BOTS_NAME} have stopped on this computer.`);
-    if (this.runtimePromise) return await this.runtimePromise;
-    this.runtimePromise = this.createRuntime();
-    try {
+    this.assertNotDisposed();
+    if (this.runtimePromise) {
       const runtime = await this.runtimePromise;
+      this.assertNotDisposed();
+      return runtime;
+    }
+    const booting = this.createRuntime();
+    this.runtimePromise = booting;
+    try {
+      const runtime = await booting;
+      // Disposed while it booted: `dispose` took this boot's promise and
+      // closes the runtime once it is up; attach nothing to it here.
+      this.assertNotDisposed();
       this.bootedRuntimeNow = runtime;
       this.attachStatus(runtime);
       return runtime;
     } catch (error) {
-      this.runtimePromise = null;
+      if (this.runtimePromise === booting) this.runtimePromise = null;
       throw error;
     }
   }
@@ -408,6 +461,7 @@ export class BotsScope implements BotsScopeHandle {
       projectRoot: stateRoot,
       workspaceRoot,
       primaryWorktreePath: workspaceRoot,
+      ...(this.options.runtimeSocketPath ? { runtimeSocketPath: this.options.runtimeSocketPath } : {}),
       chatRuntime: "agent",
       runtimeProfile: "chat",
       publishPushEvents: false,
@@ -425,6 +479,10 @@ export class BotsScope implements BotsScopeHandle {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    // Taken before any await: a boot still running finishes into this promise
+    // and is closed below, whatever its own waiters do meanwhile.
+    const pending = this.runtimePromise;
+    this.runtimePromise = null;
     this.stopRegistry?.();
     this.stopRegistry = null;
     for (const detach of this.detachers.splice(0)) detach();
@@ -435,8 +493,6 @@ export class BotsScope implements BotsScopeHandle {
     await Promise.all(sets.map((set) => disposeBotServices(set)));
     this.screenFanout?.stream.dispose();
     this.screenFanout = null;
-    const pending = this.runtimePromise;
-    this.runtimePromise = null;
     this.bootedRuntimeNow = null;
     const runtime = await pending?.catch(() => null);
     await runtime?.dispose();

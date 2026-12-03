@@ -140,6 +140,12 @@ export type CreateBotServicesArgs = {
   project?: BotProjectNote;
   /** A no-origin project's `local:` scope, when the note names one (`ctoBotScopeFor`). */
   projectScope?: string | null;
+  /**
+   * Its project note and scope read live, in place of `project` and
+   * `projectScope`: a scout whose project changes sees (and tags new skills
+   * for) the new project on its next skill read.
+   */
+  readProject?: (() => { project?: BotProjectNote; projectScope: string | null }) | null;
   /** Where its copy lives (`botCopyRef`); null: no account copy (signed out, or a CTO with no origin). */
   copyRef?: BotCopyRef | null;
   /** Its home (`bots.home.<id>` as a record, `botHomeToCtoHomeRecord`); for a migrated CTO leave it out. */
@@ -169,7 +175,17 @@ export type CreateBotServicesArgs = {
  */
 export function createBotServices(args: CreateBotServicesArgs): BotServiceSet {
   const kvSuffix = botKvSuffix(args.botId, args.host);
-  const filter: SkillShelfFilter = { projectOrigin: args.project?.origin ?? null, projectScope: args.projectScope ?? null };
+  const readProject = args.readProject ?? null;
+  const filter: SkillShelfFilter = readProject
+    ? {
+        get projectOrigin() {
+          return readProject().project?.origin ?? null;
+        },
+        get projectScope() {
+          return readProject().projectScope ?? null;
+        },
+      }
+    : { projectOrigin: args.project?.origin ?? null, projectScope: args.projectScope ?? null };
   const accountCopyRef: { current: CtoAccountCopyService | null } = { current: null };
   const projectCtoDir = args.host.kind === "project" ? path.join(args.adeDir, "cto") : null;
   const memory = createCtoMemoryService({

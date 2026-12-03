@@ -87,6 +87,8 @@ import { BOTS_SCOPE_PROJECT_ID } from "./botsScopeRouting";
 import type { BotRegistryStore } from "./botRegistryStore";
 import { projectCtoBotId } from "./botMigration";
 import { createBotComputerReleaser } from "./botComputerRelease";
+import { createBotDeferredQueue, type DeferredAsk, type DeferredAttempt } from "./botDeferredQueue";
+import { createBotStatusThrottle } from "./botStatusThrottle";
 import { adoptChatAsBot, BotAdoptError } from "./botAdoptChat";
 import { createBotPushes, type BotNotifyResult, type BotPushNotice } from "./botPush";
 import { botNoticeLine } from "../../../../desktop/src/shared/botPush";
@@ -209,21 +211,8 @@ type LocalHost = {
 /** `bots.subscribeEvents`'s listener. */
 export type BotEventListener = (event: BotEvent) => void;
 
-/* ── The status row's writer ── */
-
-const STATUS_MIN_INTERVAL_MS = 2_000;
 /** What the home last saw of each scout's model (`syncBrain`), in the router's state folder. */
 const BRAIN_MIRROR_FILE = "brain-mirror.json";
-/** A change of only the "what it's doing" line goes out (event and row) at most this often per scout. */
-const ACTIVITY_MIN_INTERVAL_MS = 10_000;
-
-/* ── Asks waiting for a new cloud computer ── */
-
-/** One kept ask, or (`personStart`) the person's first message to a new cloud scout, sent as their queued message. */
-type DeferredAsk = { ask: BotAskArgs; at: number; personStart?: true };
-const DEFERRED_FILE = "deferred-asks.json";
-const DEFERRED_MAX_AGE_MS = 24 * 60 * 60_000;
-const DEFERRED_MAX = 200;
 
 /** A queue message id the server takes (1 to 64 of `A-Za-z0-9_-`), the same for every resend of one ask. */
 function queueMessageId(ask: Pick<BotAskArgs, "botId" | "requestId">): string {
@@ -962,48 +951,58 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
   const refusal = (code: Extract<BotAskResult, { accepted: false }>["code"], message: string): BotAskResult =>
     ({ accepted: false, code, message });
 
-  const ask = async (input: BotAskArgs): Promise<BotAskResult> => {
-    if (!isBotId(input?.botId)) return refusal("unknown_bot", `That isn't a ${BRAND.BOT_NOUN}'s id.`);
+  /**
+   * An ask's answer, and whether it now waits in the deferred queue rather
+   * than in a chat or the account's queue. `retry`: the queue's own entry,
+   * tried again (`deferred.flush`); it is in the queue already.
+   */
+  type Delivery = { result: BotAskResult; kept: boolean };
+  const done = (result: BotAskResult): Delivery => ({ result, kept: false });
+
+  const deliver = async (input: BotAskArgs, retry: DeferredAsk | null): Promise<Delivery> => {
+    if (!isBotId(input?.botId)) return done(refusal("unknown_bot", `That isn't a ${BRAND.BOT_NOUN}'s id.`));
     if (input.from?.botId && input.from.botId === input.botId) {
-      return refusal("self", `A ${BRAND.BOT_NOUN} can't ask itself. Answer it in this turn instead.`);
+      return done(refusal("self", `A ${BRAND.BOT_NOUN} can't ask itself. Answer it in this turn instead.`));
     }
     const resolution = resolve(input.botId);
     switch (resolution.kind) {
       case "deleted":
-        return refusal("deleted", `That ${BRAND.BOT_NOUN} was deleted.`);
+        return done(refusal("deleted", `That ${BRAND.BOT_NOUN} was deleted.`));
       case "unknown":
-        return refusal("unknown_bot", `No ${BRAND.BOT_NOUN} ${input.botId} is on this account.`);
+        return done(refusal("unknown_bot", `No ${BRAND.BOT_NOUN} ${input.botId} is on this account.`));
       case "no_home":
-        return refusal("home_offline", `${resolution.bot.name} has no home computer yet, so it can't take an ask.`);
+        return done(refusal("home_offline", `${resolution.bot.name} has no home computer yet, so it can't take an ask.`));
       case "local": {
         await recordWaitingParent(input, deps.localMachineKey() ?? "", BRAND.NAME).catch((error: unknown) => {
           logger.warn("bots.ask_record_failed", { botId: input.botId, error: errorText(error) });
         });
         const host = await localHost(input.botId, resolution);
-        return await host.chat.acceptBotAsk(input);
+        return done(await host.chat.acceptBotAsk(input));
       }
       case "machine": {
         const machine = await findAccountMachine(resolution.home);
         const name = machineLabel(machine, resolution.home.name);
         if (!machine || !machine.online) {
-          return refusal("home_offline", `${name} is off, so ${resolution.bot.name} can't take your ask. Nothing was sent; ask again when ${name} is on.`);
+          return done(refusal("home_offline", `${name} is off, so ${resolution.bot.name} can't take your ask. Nothing was sent; ask again when ${name} is on.`));
         }
         try {
           await recordWaitingParent(input, machine.machineKey, name);
           const answer = await callOnMachine(machine.machineKey, { botId: input.botId, method: "ask", args: input }, false);
-          return readAskResult(answer, input.requestId);
+          return done(readAskResult(answer, input.requestId));
         } catch (error) {
           // A machine the account showed online that does not answer is off for this ask.
           logger.warn("bots.ask_machine_failed", { botId: input.botId, error: errorText(error) });
-          return refusal("home_offline", `${name} didn't answer, so ${resolution.bot.name} didn't get your ask (${errorText(error)}). Ask again in a moment.`);
+          return done(refusal("home_offline", `${name} didn't answer, so ${resolution.bot.name} didn't get your ask (${errorText(error)}). Ask again in a moment.`));
         }
       }
       case "cloud":
-        return await askCloud(input, resolution);
+        return await askCloud(input, resolution, retry);
       default:
-        return refusal("unknown_bot", `No ${BRAND.BOT_NOUN} ${input.botId} is on this account.`);
+        return done(refusal("unknown_bot", `No ${BRAND.BOT_NOUN} ${input.botId} is on this account.`));
     }
   };
+
+  const ask = async (input: BotAskArgs): Promise<BotAskResult> => (await deliver(input, null)).result;
 
   const readAskResult = (answer: unknown, requestId: string): BotAskResult => {
     if (isRecord(answer) && answer.accepted === true) {
@@ -1021,28 +1020,37 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
    * cleanup deleted is launched again (`kind: "bot"`), and the ask waits here
    * until the new computer wrote its home and its chat. Never `home_offline`.
    */
-  const askCloud = async (input: BotAskArgs, resolution: Extract<BotResolution, { kind: "cloud" }>): Promise<BotAskResult> => {
+  const askCloud = async (input: BotAskArgs, resolution: Extract<BotResolution, { kind: "cloud" }>, retry: DeferredAsk | null): Promise<Delivery> => {
     const machine = await findAccountMachine(resolution.home);
     const name = resolution.home.name?.trim() || BRAND.CLOUD_NAME;
     if (machine?.online) {
       try {
         await recordWaitingParent(input, machine.machineKey, name);
         const answer = await callOnMachine(machine.machineKey, { botId: input.botId, method: "ask", args: input }, false);
-        return readAskResult(answer, input.requestId);
+        return done(readAskResult(answer, input.requestId));
       } catch (error) {
         // Asleep after all, or gone between the list and the call: the queue takes it.
         logger.info("bots.ask_cloud_live_failed", { botId: input.botId, error: errorText(error) });
       }
     }
-    return await queueCloudAsk(input, resolution.bot, resolution.home);
+    return await queueCloudAsk(input, resolution.bot, resolution.home, retry);
   };
 
-  const queueCloudAsk = async (input: BotAskArgs, bot: BotSummary, home: Extract<BotHome, { kind: "cloud" }>): Promise<BotAskResult> => {
+  const queueCloudAsk = async (
+    input: BotAskArgs,
+    bot: BotSummary,
+    home: Extract<BotHome, { kind: "cloud" }>,
+    retry: DeferredAsk | null,
+  ): Promise<Delivery> => {
     const sessionId = bot.status?.sessionId ?? null;
     const machineKey = home.machineKey;
-    if (!machineKey || !sessionId) return await relaunchAndDefer(input, bot);
+    if (!machineKey || !sessionId) return await relaunchAndDefer(retry ?? input, bot, retry !== null);
     const api = await deps.cloudApi();
-    if (!api) return refusal("home_offline", `Sign in to ${BRAND.NAME} to reach ${bot.name} on ${BRAND.CLOUD_NAME}.`);
+    if (!api) {
+      // A kept ask waits through a sign-out; a new one is refused.
+      if (retry) return keptForLater(retry, true);
+      return done(refusal("home_offline", `Sign in to ${BRAND.NAME} to reach ${bot.name} on ${BRAND.CLOUD_NAME}.`));
+    }
     try {
       await recordWaitingParent(input, machineKey, home.name?.trim() || BRAND.CLOUD_NAME);
       await api.sendChatMessage(machineKey, sessionId, {
@@ -1051,52 +1059,38 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
         origin: "bot",
         botAsk: { botId: input.botId, requestId: input.requestId, hops: input.hops, from: input.from, replyTo: input.replyTo },
       });
-      return { accepted: true, requestId: input.requestId, delivery: "queued_cloud" };
+      return done({ accepted: true, requestId: input.requestId, delivery: "queued_cloud" });
     } catch (error) {
       const code = isRecord(error) && typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : "";
-      if (code === CLOUD_BOT_COMPUTER_GONE_CODE) return await relaunchAndDefer(input, bot);
-      if (code === "rate_limited") return refusal("rate_limited", errorText(error));
-      if (code === "bot_ask_too_deep") return refusal("hops", errorText(error));
+      if (code === CLOUD_BOT_COMPUTER_GONE_CODE) return await relaunchAndDefer(retry ?? input, bot, retry !== null);
+      // A kept ask was already accepted: the queue's limit only makes it wait.
+      if (code === "rate_limited") return retry ? keptForLater(retry, true) : done(refusal("rate_limited", errorText(error)));
+      if (code === "bot_ask_too_deep") return done(refusal("hops", errorText(error)));
       logger.warn("bots.ask_queue_failed", { botId: input.botId, code, error: errorText(error) });
       // Kept here and sent again when the scout's home or status changes.
-      deferAsk(input);
-      return { accepted: true, requestId: input.requestId, delivery: "queued_cloud" };
+      return keptForLater(retry ?? { ask: input, at: now() }, retry !== null);
     }
   };
 
-  /* ── Asks waiting for a new cloud computer ── */
+  /* ── Asks waiting for a new cloud computer (`botDeferredQueue.ts`) ── */
 
-  const deferredPath = path.join(deps.stateDir, DEFERRED_FILE);
-  const readDeferred = (): DeferredAsk[] => {
-    try {
-      const raw = JSON.parse(fs.readFileSync(deferredPath, "utf8")) as unknown;
-      if (!Array.isArray(raw)) return [];
-      return raw.filter((entry): entry is DeferredAsk => isRecord(entry) && isRecord(entry.ask) && typeof entry.at === "number"
-        && isBotId((entry.ask as BotAskArgs).botId) && now() - entry.at < DEFERRED_MAX_AGE_MS);
-    } catch {
-      return [];
+  /**
+   * Keeps an ask here for later. Accepted only once it is on disk: an ask
+   * that can't be kept is refused, so the asker can ask again. `inQueue`: the
+   * queue's own entry, tried again; it stays where it is.
+   */
+  const keptForLater = (entry: DeferredAsk, inQueue: boolean): Delivery => {
+    if (!inQueue && !deferred.keep(entry)) {
+      return done(refusal("home_offline", `${BRAND.NAME} couldn't keep the ask on this computer, so nothing was sent. Ask again in a moment.`));
     }
+    return { result: { accepted: true, requestId: entry.ask.requestId, delivery: "queued_cloud" }, kept: true };
   };
-  const writeDeferred = (entries: DeferredAsk[]): void => {
-    try {
-      fs.mkdirSync(deps.stateDir, { recursive: true, mode: 0o700 });
-      writeFileAtomic(deferredPath, JSON.stringify(entries.slice(-DEFERRED_MAX)), { mode: 0o600 });
-    } catch (error) {
-      logger.warn("bots.deferred_asks_write_failed", { error: errorText(error) });
-    }
-  };
-  const deferEntry = (kept: DeferredAsk): void => {
-    const entries = readDeferred().filter((entry) => !(entry.ask.botId === kept.ask.botId && entry.ask.requestId === kept.ask.requestId));
-    entries.push(kept);
-    writeDeferred(entries);
-  };
-  const deferAsk = (input: BotAskArgs): void => deferEntry({ ask: input, at: now() });
 
   const launchesAsked = new Map<BotId, number>();
-  const relaunchAndDefer = async (kept: BotAskArgs | DeferredAsk, bot: BotSummary): Promise<BotAskResult> => {
+  const relaunchAndDefer = async (kept: BotAskArgs | DeferredAsk, bot: BotSummary, inQueue: boolean): Promise<Delivery> => {
     const entry: DeferredAsk = "ask" in kept && "at" in kept ? kept as DeferredAsk : { ask: kept as BotAskArgs, at: now() };
-    const input = entry.ask;
-    deferEntry(entry);
+    const stored = keptForLater(entry, inQueue);
+    if (!stored.result.accepted) return stored;
     const last = launchesAsked.get(bot.id) ?? 0;
     // One launch request per scout per few minutes: the server answers a
     // second start with the live launch anyway.
@@ -1117,44 +1111,37 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
         }
       }
     }
-    return { accepted: true, requestId: input.requestId, delivery: "queued_cloud" };
+    return stored;
   };
 
-  /** Sends the asks kept here whose scout now has a cloud home with a chat. On a registry change only. */
-  let flushing = false;
-  const flushDeferred = async (): Promise<void> => {
-    if (flushing || disposed) return;
-    const entries = readDeferred();
-    if (!entries.length) return;
-    flushing = true;
-    try {
-      const left: DeferredAsk[] = [];
-      for (const entry of entries) {
-        const resolution = resolve(entry.ask.botId);
-        if (resolution.kind === "deleted" || resolution.kind === "unknown") continue;
-        const ready = resolution.kind === "cloud" && resolution.home.machineKey && resolution.bot.status?.sessionId;
-        if (!ready && resolution.kind !== "local") {
-          left.push(entry);
-          continue;
-        }
-        if (entry.personStart) {
-          // Readied for the person's queued message: a local home takes it as their own first message.
-          const sent = resolution.kind === "local"
-            ? await localHost(entry.ask.botId, resolution).then((host) => startScoutHere(entry.ask.botId, host, entry.ask.text)).then(() => true, () => false)
-            : resolution.kind === "cloud" && await sendPersonStart(resolution.bot, resolution.home, entry.ask.text);
-          if (!sent) left.push(entry);
-          continue;
-        }
-        const result = await ask(entry.ask).catch(() => null);
-        if (!result) left.push(entry);
-      }
-      // `ask` may have kept some again; keep both, once each.
-      const again = readDeferred().filter((entry) => !entries.some((old) => old.ask.requestId === entry.ask.requestId && old.ask.botId === entry.ask.botId));
-      writeDeferred([...left, ...again]);
-    } finally {
-      flushing = false;
+  /** One try at a kept entry, on a registry change (`deferred.flush`). */
+  const attemptDeferred = async (entry: DeferredAsk): Promise<DeferredAttempt> => {
+    const resolution = resolve(entry.ask.botId);
+    if (resolution.kind === "deleted" || resolution.kind === "unknown") return "dropped";
+    const ready = resolution.kind === "cloud" && resolution.home.machineKey && resolution.bot.status?.sessionId;
+    if (!ready && resolution.kind !== "local") return "kept";
+    if (entry.personStart) {
+      // Readied for the person's queued message: a local home takes it as their own first message.
+      const sent = resolution.kind === "local"
+        ? await localHost(entry.ask.botId, resolution).then((host) => startScoutHere(entry.ask.botId, host, entry.ask.text)).then(() => true, () => false)
+        : resolution.kind === "cloud" && await sendPersonStart(resolution.bot, resolution.home, entry.ask.text);
+      return sent ? "taken" : "kept";
     }
+    const { result, kept } = await deliver(entry.ask, entry);
+    if (kept) return "kept";
+    return result.accepted ? "taken" : "dropped";
   };
+
+  const deferred = createBotDeferredQueue({
+    stateDir: deps.stateDir,
+    now,
+    logger,
+    attempt: attemptDeferred,
+    isDisposed: () => disposed,
+  });
+
+  /** Sends the asks kept here whose scout now has a cloud home with a chat. On a registry change only. */
+  const flushDeferred = (): Promise<void> => deferred.flush();
 
   /* ── A new scout's first message ── */
 
@@ -1181,12 +1168,16 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     const machineKey = resolution.home.machineKey;
     const entry: DeferredAsk = { ask: { ...agentStartAsk(botId, text), requestId: `personstart-${botId}` }, at: now(), personStart: true };
     if (!machineKey || !sessionId) {
-      await relaunchAndDefer(entry, bot);
+      const stored = await relaunchAndDefer(entry, bot, false);
+      if (!stored.result.accepted) throw new BotCallError(stored.result.message, "home_offline");
       return "queued_cloud";
     }
     if (!(await deps.cloudApi())) throw new BotCallError(`Sign in to ${BRAND.NAME} to reach ${bot.name} on ${BRAND.CLOUD_NAME}.`, "home_offline");
     // Not taken now: kept here and sent when the scout's home or status changes.
-    if (!(await sendPersonStart(bot, resolution.home, text))) deferEntry(entry);
+    if (!(await sendPersonStart(bot, resolution.home, text))) {
+      const stored = keptForLater(entry, false);
+      if (!stored.result.accepted) throw new BotCallError(stored.result.message, "home_offline");
+    }
     return "queued_cloud";
   };
 
@@ -1211,26 +1202,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     startScout,
   };
 
-  /* ── Status rows and events ── */
-
-  type StatusSlot = {
-    lastWriteAt: number;
-    pending: BotStatus | null;
-    timer: ReturnType<typeof setTimeout> | null;
-    lastKey: string | null;
-    /** The last status told to subscribers. */
-    lastSent: BotStatus | null;
-    /** When an activity line last went out; an activity-only change waits for `ACTIVITY_MIN_INTERVAL_MS`. */
-    lastActivityAt: number;
-    activityPending: BotStatus | null;
-    activityTimer: ReturnType<typeof setTimeout> | null;
-    /** The newest notify-tool message, kept on every later row (`BotStatus.notice`). */
-    notice: BotStatus["notice"];
-  };
-  const statusSlots = new Map<BotId, StatusSlot>();
-  const newStatusSlot = (): StatusSlot => ({
-    lastWriteAt: 0, pending: null, timer: null, lastKey: null, lastSent: null, lastActivityAt: 0, activityPending: null, activityTimer: null, notice: null,
-  });
+  /* ── Status rows and events (`botStatusThrottle.ts` keeps their pace) ── */
 
   /** The phone push of a scout hosted here: its home only, once per "needs you", never when muted. */
   const pushes = createBotPushes({
@@ -1244,59 +1216,14 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     logger,
   });
 
-  const statusKey = (status: BotStatus): string =>
-    `${status.homeDeviceId}|${status.sessionId}|${status.lastReplySeq}|${status.needsYou ? 1 : 0}|${status.working ? 1 : 0}|${status.needsYouSince ?? ""}|${status.activity ?? ""}|${status.notice?.at ?? ""}`;
-
-  /** Two statuses that differ in nothing a person must hear at once (only the activity line, or nothing). */
-  const onlyActivityDiffers = (left: BotStatus, right: BotStatus): boolean =>
-    left.sessionId === right.sessionId
-    && left.lastReplySeq === right.lastReplySeq
-    && left.needsYou === right.needsYou
-    && left.working === right.working
-    && left.needsYouSince === right.needsYouSince
-    && (left.notice?.at ?? null) === (right.notice?.at ?? null);
-
-  const writeStatusNow = (botId: BotId, slot: StatusSlot): void => {
-    const status = slot.pending;
-    slot.pending = null;
-    if (!status || disposed) return;
-    const key = statusKey(status);
-    if (key === slot.lastKey) return;
-    slot.lastKey = key;
-    slot.lastWriteAt = now();
-    void registry.write([{ part: "status", botId, value: status }]).catch((error: unknown) => {
-      logger.warn("bots.status_write_failed", { botId, error: errorText(error) });
-    });
-  };
-
-  /** Tells subscribers, and writes the row at most once per 2 s. */
-  const sendStatus = (botId: BotId, slot: StatusSlot, status: BotStatus): void => {
-    if (disposed) return;
-    if (status.activity !== (slot.lastSent?.activity ?? null)) slot.lastActivityAt = now();
-    slot.lastSent = status;
-    emit({ kind: "status", botId, status });
-    if (!status.homeDeviceId || !registry.available()) return;
-    slot.pending = status;
-    const wait = slot.lastWriteAt + STATUS_MIN_INTERVAL_MS - now();
-    if (wait <= 0) {
-      writeStatusNow(botId, slot);
-      return;
-    }
-    if (slot.timer) return;
-    slot.timer = setTimeout(() => {
-      slot.timer = null;
-      writeStatusNow(botId, slot);
-    }, wait);
-    slot.timer.unref?.();
-  };
-
-  const flushActivity = (botId: BotId, slot: StatusSlot): void => {
-    if (slot.activityTimer) clearTimeout(slot.activityTimer);
-    slot.activityTimer = null;
-    const status = slot.activityPending;
-    slot.activityPending = null;
-    if (status) sendStatus(botId, slot, status);
-  };
+  const statuses = createBotStatusThrottle({
+    now,
+    emit: (botId, status) => emit({ kind: "status", botId, status }),
+    canWriteRow: () => registry.available(),
+    writeRow: (botId, status) => registry.write([{ part: "status", botId, value: status }]),
+    logger,
+    isDisposed: () => disposed,
+  });
 
   /**
    * The home brain's status for one scout. Working, needs you and a new
@@ -1310,38 +1237,13 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     if (resolution.kind !== "local") return;
     // Only the scout's home writes its row. A project CTO with no home row yet
     // is hosted wherever its checkout is (as before scouts): it writes too.
-    let slot = statusSlots.get(botId);
-    if (!slot) {
-      slot = newStatusSlot();
-      statusSlots.set(botId, slot);
-    }
-    const status: BotStatus = { v: 1, homeDeviceId: deviceId ?? "", ...change, activity: change.activity ?? null, notice: slot.notice ?? null };
+    const status: BotStatus = { v: 1, homeDeviceId: deviceId ?? "", ...change, activity: change.activity ?? null, notice: statuses.noticeOf(botId) };
     if (!status.working && brainMovesPending.has(botId)) {
       void moveScoutModel(botId).catch((error: unknown) => logger.warn("bots.brain_move_failed", { botId, error: errorText(error) }));
     }
     // Read before this status is written: after a restart, a "needs you" already on the account is not news.
     pushes.noteStatus(botId, status, registry.get(botId)?.status ?? null);
-    const previous = slot.activityPending ?? slot.lastSent;
-    if (previous && onlyActivityDiffers(previous, status)) {
-      if (previous.activity === status.activity) return;
-      slot.activityPending = status;
-      const wait = slot.lastActivityAt + ACTIVITY_MIN_INTERVAL_MS - now();
-      if (wait <= 0) {
-        flushActivity(botId, slot);
-        return;
-      }
-      if (!slot.activityTimer) {
-        const target = slot;
-        slot.activityTimer = setTimeout(() => flushActivity(botId, target), wait);
-        slot.activityTimer.unref?.();
-      }
-      return;
-    }
-    // Anything else goes now, with the newest activity line.
-    if (slot.activityTimer) clearTimeout(slot.activityTimer);
-    slot.activityTimer = null;
-    slot.activityPending = null;
-    sendStatus(botId, slot, status);
+    statuses.note(botId, status);
   };
 
   /** Hear one chat service's scouts: their status goes to the account and to subscribers. */
@@ -1364,7 +1266,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
   const notifyFromChat = async (sessionId: string, args: { title?: unknown; body?: unknown }): Promise<(BotNotifyResult & { scout: string }) | null> => {
     const id = sessionId.trim();
     if (!id || disposed) return null;
-    const botId = [...statusSlots.entries()].find(([, slot]) => slot.lastSent?.sessionId === id)?.[0] ?? null;
+    const botId = statuses.botOfSession(id);
     if (!botId || resolve(botId).kind !== "local") return null;
     const problem = customNotificationProblem({ title: args.title, body: args.body });
     if (problem) throw new Error(problem);
@@ -1376,11 +1278,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     const name = registry.get(botId)?.name ?? BRAND.BOT_NOUN;
     // Muted: no push and no desktop notification; the chat still reads it.
     const line = result.muted ? null : botNoticeLine(title, body);
-    const slot = statusSlots.get(botId);
-    if (line && slot?.lastSent) {
-      slot.notice = { at: new Date(now()).toISOString(), line };
-      sendStatus(botId, slot, { ...slot.lastSent, notice: slot.notice, updatedAt: new Date(now()).toISOString() });
-    }
+    if (line) statuses.setNotice(botId, line, new Date(now()).toISOString());
     return { ...result, scout: name };
   };
 
@@ -1755,11 +1653,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       stopRegistry();
       leftComputers.dispose();
       listeners.clear();
-      for (const slot of statusSlots.values()) {
-        if (slot.timer) clearTimeout(slot.timer);
-        if (slot.activityTimer) clearTimeout(slot.activityTimer);
-      }
-      statusSlots.clear();
+      statuses.dispose();
     },
   };
 }

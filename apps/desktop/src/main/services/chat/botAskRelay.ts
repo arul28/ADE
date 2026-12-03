@@ -85,8 +85,14 @@ export type BotAskRelay = {
    * again is admitted without counting twice.
    */
   admit(ask: BotAskArgs): Extract<BotAskResult, { accepted: false }> | null;
-  /** The scout's chat accepted an ask as a queued turn: remember who waits for its answer. */
-  noteAsk(sessionId: string, ask: BotAskArgs): void;
+  /**
+   * The scout's chat is taking an ask as a queued turn: remember who waits
+   * for its answer. False when that could not be saved; nothing is kept then,
+   * and the ask must be refused so the asker can send it again.
+   */
+  noteAsk(sessionId: string, ask: BotAskArgs): boolean;
+  /** Takes back an ask `noteAsk` kept, when the chat could not keep its turn after all. */
+  forgetAsk(sessionId: string, requestId: string): void;
   /**
    * The scout's turn settled. `requestId` names the ask the turn answered
    * (its `sentBy.requestId`); without it, the oldest pending ask of the session.
@@ -200,8 +206,18 @@ export function createBotAskRelay(deps: BotAskRelayDeps): BotAskRelay {
 
   const load = (): RelayState => {
     const empty: RelayState = { pending: [], day: utcDay(now()), counts: {}, seen: [] };
+    let text: string;
     try {
-      const raw = JSON.parse(fs.readFileSync(statePath, "utf8")) as Record<string, unknown>;
+      text = fs.readFileSync(statePath, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        logger.warn("bots.ask_relay_unreadable", { error: error instanceof Error ? error.message : String(error) });
+      }
+      return empty;
+    }
+    try {
+      const raw = JSON.parse(text) as Record<string, unknown>;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("not a relay state object");
       const pending = Array.isArray(raw.pending)
         ? raw.pending.flatMap((entry): PendingAsk[] => {
           const record = entry && typeof entry === "object" ? entry as Record<string, unknown> : null;
@@ -217,7 +233,17 @@ export function createBotAskRelay(deps: BotAskRelayDeps): BotAskRelay {
         : {};
       const seen = Array.isArray(raw.seen) ? raw.seen.filter((item): item is string => typeof item === "string") : [];
       return { pending, day, counts, seen };
-    } catch {
+    } catch (error) {
+      // Its asks' routes are lost: said so, and the file kept aside rather
+      // than written over by the next save.
+      const aside = `${statePath}.corrupt-${now()}`;
+      let movedTo: string | null = aside;
+      try {
+        fs.renameSync(statePath, aside);
+      } catch {
+        movedTo = null;
+      }
+      logger.warn("bots.ask_relay_corrupt", { error: error instanceof Error ? error.message : String(error), movedTo });
       return empty;
     }
   };
@@ -297,12 +323,24 @@ export function createBotAskRelay(deps: BotAskRelayDeps): BotAskRelay {
   };
 
   const noteAsk: BotAskRelay["noteAsk"] = (sessionId, ask) => {
-    if (disposed || !ask.replyTo) return;
-    if (state.pending.some((entry) => entry.ask.requestId === ask.requestId && entry.ask.botId === ask.botId)) return;
+    if (disposed) return false;
+    if (!ask.replyTo) return true;
+    if (state.pending.some((entry) => entry.ask.requestId === ask.requestId && entry.ask.botId === ask.botId)) return true;
     const clipped = ask.text.length > BOT_ASK_MAX_TEXT_CHARS ? { ...ask, text: cutTextAtCodePoint(ask.text, BOT_ASK_MAX_TEXT_CHARS) } : ask;
     routeParent(clipped);
-    state.pending.push({ sessionId, ask: clipped, notedAt: now() });
+    const before = state.pending;
+    state.pending = [...before, { sessionId, ask: clipped, notedAt: now() }];
     if (state.pending.length > MAX_PENDING) state.pending = state.pending.slice(-MAX_PENDING);
+    if (save()) return true;
+    // Not on disk: a restart would lose who waits, so it is not kept at all.
+    state.pending = before;
+    return false;
+  };
+
+  const forgetAsk: BotAskRelay["forgetAsk"] = (sessionId, requestId) => {
+    const left = state.pending.filter((entry) => !(entry.sessionId === sessionId && entry.ask.requestId === requestId));
+    if (left.length === state.pending.length) return;
+    state.pending = left;
     save();
   };
 
@@ -389,6 +427,7 @@ export function createBotAskRelay(deps: BotAskRelayDeps): BotAskRelay {
   return {
     admit,
     noteAsk,
+    forgetAsk,
     onTurnSettled,
     pendingFor: (sessionId) => state.pending.filter((entry) => entry.sessionId === sessionId).map((entry) => entry.ask),
     dispose: () => {

@@ -18,8 +18,8 @@
  *   made first, then the registry rows (the bots scope, booted here if this
  *   is the first scout, then hosts the scout on that chat), then the plain
  *   chat is deleted, only once the scout is hosted on the new chat. A failed
- *   registry write takes the new chat away again; a failed hosting keeps the
- *   plain chat.
+ *   registry write deletes the scout's rows already written and takes the new
+ *   chat away again; a failed hosting keeps the plain chat.
  * - What stays behind: the chats the plain chat started stay plain chats where
  *   they are, and its proof stays with it in Recently deleted. The scout's
  *   Activity starts with what it does from now on.
@@ -175,6 +175,14 @@ export async function adoptChatAsBot(deps: BotAdoptDeps, raw: unknown): Promise<
   try {
     await deps.registry.write(writes);
   } catch (error) {
+    // The rows land one at a time: a scout record already written would stay
+    // with no home and count toward the account's limit. Its delete takes it
+    // back (the registry never removes a row; a tombstone hides the rest).
+    if (deps.registry.read().bots.some((bot) => bot.id === botId)) {
+      await deps.registry.write([{ part: "deleted", botId, value: { v: 1, deletedAt: at } }]).catch((cleanup: unknown) => {
+        deps.logger.warn("bots.adopt_rollback_failed", { botId, error: errorText(cleanup) });
+      });
+    }
     await target!.deleteSession({ sessionId: newSessionId }).catch((cleanup: unknown) => {
       deps.logger.warn("bots.adopt_cleanup_failed", { botId, sessionId: newSessionId, error: errorText(cleanup) });
     });

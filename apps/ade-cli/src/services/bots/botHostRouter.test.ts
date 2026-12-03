@@ -25,8 +25,9 @@ afterEach(() => {
 type ChatFake = Record<string, (...args: never[]) => unknown>;
 
 function setup(
-  rows: { id: BotId; kind?: "bot" | "cto"; home: BotHome | null; deleted?: boolean; createdBy?: { kind: "person" } | { kind: "bot"; botId: BotId } }[],
+  rows: { id: BotId; kind?: "bot" | "cto"; home: BotHome | null; deleted?: boolean; createdBy?: { kind: "person" } | { kind: "bot"; botId: BotId }; status?: { sessionId: string } }[],
   chat: ChatFake | null = null,
+  options: { cloudApi?: unknown; stateDir?: string } = {},
 ) {
   const bots = new Map(rows.filter((row) => !row.deleted).map((row) => [row.id, {
     id: row.id,
@@ -36,6 +37,7 @@ function setup(
     project: row.id.startsWith("cto_") ? { origin: ORIGIN, name: "app" } : null,
     createdAt: at,
     createdBy: row.createdBy ?? { kind: "person" },
+    status: row.status ?? null,
   }]));
   const deleted = new Set(rows.filter((row) => row.deleted).map((row) => row.id));
   const registry = {
@@ -51,7 +53,7 @@ function setup(
     if (!chat) throw new Error("no bots scope runtime in this test");
     return { runtime: { agentChatService: chat }, set: {} };
   });
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-bot-router-"));
+  const stateDir = options.stateDir ?? fs.mkdtempSync(path.join(os.tmpdir(), "ade-bot-router-"));
   dirs.push(stateDir);
   const router = createBotHostRouter({
     registry: registry as unknown as BotHostRouterDeps["registry"],
@@ -70,12 +72,12 @@ function setup(
         { machineKey: "machine-cloud", deviceId: "device-cloud", name: "DAEX Cloud", online: false },
       ],
     }),
-    cloudApi: async () => null,
+    cloudApi: async () => (options.cloudApi ?? null) as never,
     serverVersion: "test",
     stateDir,
     logger: { info: () => {}, warn: () => {} } as never,
   });
-  return { router, bridgeCall, scopesGet, hostScout };
+  return { router, bridgeCall, scopesGet, hostScout, stateDir };
 }
 
 describe("where a scout's calls go", () => {
@@ -185,5 +187,43 @@ describe("a new scout's first message", () => {
     const { router } = setup([{ id: SCOUT, home: machineHome(HERE), createdBy: { kind: "bot", botId: MAKER } }, { id: MAKER, home: machineHome(HERE) }], made.chat);
     await router.port.startScout(SCOUT, "Keep the docs tidy.");
     expect(made.landed).toEqual([{ text: "Keep the docs tidy.", sentBy: { kind: "bot", botId: MAKER } }]);
+  });
+});
+
+describe("asks kept for a resting cloud home", () => {
+  const home = cloudHome({ instanceId: "i-1", deviceId: "device-cloud", machineKey: "machine-cloud" });
+  const cloudAsk = (requestId: string) => ({
+    botId: SCOUT, text: "Check the deploy.", requestId, hops: 0,
+    from: { kind: "chat", sessionId: null, machineKey: "machine-here" }, replyTo: null,
+  }) as never;
+
+  // Data-loss path: an accepted ask stays on disk until the account's queue takes it.
+  it("keeps an ask through a failed retry until the queue takes it, and refuses one it can't keep", async () => {
+    let queueUp = false;
+    const sent: string[] = [];
+    const sendChatMessage = vi.fn(async (_machineKey: string, _sessionId: string, message: { messageId: string }) => {
+      if (!queueUp) throw new Error("queue unavailable");
+      sent.push(message.messageId);
+    });
+    const rows = [{ id: SCOUT, home, status: { sessionId: "cloud-chat" } }];
+    const { router, stateDir } = setup(rows, null, { cloudApi: { sendChatMessage } });
+    const kept = (): string[] => JSON.parse(fs.readFileSync(path.join(stateDir, "deferred-asks.json"), "utf8"))
+      .map((entry: { ask: { requestId: string } }) => entry.ask.requestId);
+
+    await expect(router.port.ask(cloudAsk("r1"))).resolves.toMatchObject({ accepted: true, delivery: "queued_cloud" });
+    expect(kept()).toEqual(["r1"]);
+    await router.flushDeferred();
+    expect(kept()).toEqual(["r1"]);
+    queueUp = true;
+    await router.flushDeferred();
+    expect(kept()).toEqual([]);
+    expect(sent).toHaveLength(1);
+
+    // Nowhere to keep it (the state folder can't be made): refused, so the asker sends it again.
+    queueUp = false;
+    const file = path.join(stateDir, "not-a-folder");
+    fs.writeFileSync(file, "");
+    const blocked = setup(rows, null, { cloudApi: { sendChatMessage }, stateDir: path.join(file, "state") });
+    await expect(blocked.router.port.ask(cloudAsk("r2"))).resolves.toMatchObject({ accepted: false, code: "home_offline" });
   });
 });

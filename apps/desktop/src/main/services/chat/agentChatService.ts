@@ -15980,6 +15980,26 @@ export function createAgentChatService(args: {
     return { botId: key, state: set?.state ?? null, memory: set?.memory ?? null, accountCopy: set?.accountCopy ?? null };
   };
 
+  /**
+   * In a bots scope (a registry with no project CTO): a scout's chat whose
+   * scout this runtime does not host now (moved away, deleted, or not hosted
+   * yet). It runs nothing here: its sends are refused and its routines held,
+   * so a former home never runs a scout beside its new one.
+   */
+  const scoutChatNotHostedHere = (sessionId: string): boolean => {
+    if (!botServices || projectCtoBotSet()) return false;
+    const trimmed = sessionId.trim();
+    const live = managedSessions.get(trimmed)?.session;
+    const key = scoutKey(live ? live.botId : readPersistedState(trimmed)?.botId);
+    if (!key) return false;
+    try {
+      return !botServices.get(key as BotId);
+    } catch {
+      return true;
+    }
+  };
+  const SCOUT_NOT_HOSTED_HERE = `This ${BRAND.BOT_NOUN} doesn't live on this computer now.`;
+
   /** The services of the scout a chat is (its `botId`, else the project's CTO). */
   const scoutServicesForManaged = (managed: ManagedChatSession): ScoutServices =>
     scoutServicesFor(managed.session.botId);
@@ -75797,7 +75817,12 @@ export function createAgentChatService(args: {
     if (sessionIdentityKeyNow(sessionId) !== "cto") return;
     // The scout's own home: each scout lives on its own machine.
     const scout = scoutServicesForSessionId(sessionId);
-    if (!scout.accountCopy) return;
+    if (!scout.accountCopy) {
+      // Fails closed: a scout released from this scope has no services left to ask.
+      if (!scoutChatNotHostedHere(sessionId)) return;
+      options?.onRefused?.(SCOUT_NOT_HOSTED_HERE);
+      throw new AdeExpectedError(SCOUT_NOT_HOSTED_HERE, "user");
+    }
     const gate = await scout.accountCopy.homeGate(scout.state?.getIdentity().name?.trim() || "The CTO");
     if (gate.ok) return;
     options?.onRefused?.(gate.message);
@@ -84632,6 +84657,11 @@ export function createAgentChatService(args: {
     if (alreadyTaken) return { accepted: true, requestId, delivery: "live" };
     const refused = relay?.admit(ask) ?? null;
     if (refused) return refused;
+    // Its answer's way back is saved before the ask is: one that can't be kept
+    // is refused (the asker sends it again; admit does not count it twice),
+    // never accepted with no route to whoever waits.
+    const unsaved = botAskRefusal("home_offline", `The ${noun} couldn't keep this ask on its computer. Ask again in a moment.`);
+    if (relay && !relay.noteAsk(sessionId, ask)) return unsaved;
     const pending: PendingBotAsk = {
       requestId,
       // Who asked is the note the send puts above it (`messageSourceNote`, from `sentBy`).
@@ -84640,9 +84670,13 @@ export function createAgentChatService(args: {
       sentBy: botAskSentBy(ask),
       acceptedAt: nowIso(),
     };
-    managed.pendingBotAsks = [...(managed.pendingBotAsks ?? []), pending];
-    persistChatState(managed);
-    relay?.noteAsk(sessionId, ask);
+    const queuedBefore = managed.pendingBotAsks;
+    managed.pendingBotAsks = [...(queuedBefore ?? []), pending];
+    if (!persistChatState(managed)) {
+      managed.pendingBotAsks = queuedBefore;
+      relay?.forgetAsk(sessionId, requestId);
+      return unsaved;
+    }
     logger.info("agent_chat.bot_ask_accepted", {
       sessionId,
       requestId,
@@ -95551,7 +95585,8 @@ export function createAgentChatService(args: {
       // its new home, which took them from the account copy. A new home holds
       // them until the old home's copy has landed.
       const ctoHold = sessionIdentityKeyNow(schedule.sessionId) === "cto"
-        ? scoutServicesForSessionId(schedule.sessionId).accountCopy?.routineHoldReason() ?? null
+        ? scoutServicesForSessionId(schedule.sessionId).accountCopy?.routineHoldReason()
+          ?? (scoutChatNotHostedHere(schedule.sessionId) ? SCOUT_NOT_HOSTED_HERE : null)
         : null;
       if (ctoHold) return { reason: ctoHold };
       const row = sessionService.get(schedule.sessionId);
