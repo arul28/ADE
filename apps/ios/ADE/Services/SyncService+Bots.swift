@@ -183,7 +183,8 @@ struct BotRowSkip: Hashable {
 
 struct BotRegistryParse {
   var bots: [BotSummary] = []
-  var deleted: [(id: String, deletedAt: String)] = []
+  /// `project`: a deleted CTO's, whose addresses still name one repository.
+  var deleted: [(id: String, deletedAt: String, project: BotProjectNote?)] = []
   var skipped: [BotRowSkip] = []
   /// The account's pins (`bots.pins`), in order: scout ids and
   /// `chat:<machineKey>:<sessionId>`, without scouts that are gone.
@@ -553,14 +554,21 @@ enum BotRegistry {
 
   // MARK: A project's main scout (desktop `projectMainScout`, `mainScoutNotes`)
 
+  private static func scopes(_ project: BotProjectNote?) -> [String] {
+    [accountRepoScopeKey(project?.origin)].compactMap { $0 } + (project?.addresses ?? [])
+  }
+
+  /// Only a CTO's note lists a repository's addresses, a deleted one's included.
+  private static func addresses(ofProject scope: String, in registry: BotRegistryParse) -> Set<String> {
+    let notes = registry.bots.filter { $0.record.kind == .cto }.map(\.project) + registry.deleted.map(\.project)
+    let known = notes.first { $0?.addresses.isEmpty == false && scopes($0).contains(scope) } ?? nil
+    return Set([scope] + scopes(known))
+  }
+
   /// The scouts of the repository at `scope`, by any of its known addresses.
   private static func scouts(ofProject scope: String, in registry: BotRegistryParse) -> [BotSummary] {
-    func scopes(_ bot: BotSummary) -> [String] {
-      [accountRepoScopeKey(bot.project?.origin)].compactMap { $0 } + (bot.project?.addresses ?? [])
-    }
-    let cto = registry.bots.first { $0.record.kind == .cto && scopes($0).contains(scope) }
-    let known = Set([scope] + (cto.map(scopes) ?? []))
-    return registry.bots.filter { !known.isDisjoint(with: scopes($0)) }
+    let known = addresses(ofProject: scope, in: registry)
+    return registry.bots.filter { !known.isDisjoint(with: scopes($0.project)) }
   }
 
   private static func mainStamp(_ bot: BotSummary) -> String? {
@@ -577,7 +585,8 @@ enum BotRegistry {
       guard let at = mainStamp(bot) else { continue }
       if main.map({ at > $0.at }) ?? true { main = (bot, at) }
     }
-    let ctoKnown = registry.isDeleted(ctoBotId(scope: scope)) || scouts.contains { $0.record.kind == .cto }
+    let ctoKnown = scouts.contains { $0.record.kind == .cto }
+      || addresses(ofProject: scope, in: registry).contains { registry.isDeleted(ctoBotId(scope: $0)) }
     return (main?.scout, main == nil && ctoKnown)
   }
 
@@ -711,6 +720,7 @@ enum BotRegistry {
     }
 
     var deletedAt: [String: String] = [:]
+    var deletedCtoProjects: [String: BotProjectNote] = [:]
     var records: [String: BotRecord] = [:]
     for entry in parsed {
       if entry.part == .deleted {
@@ -742,6 +752,9 @@ enum BotRegistry {
 
     for entry in parsed where entry.part != .bot && entry.part != .deleted {
       if deletedAt[entry.id] != nil {
+        if entry.part == .project, entry.id.hasPrefix("cto_"), let project = readProject(entry.row.value) {
+          deletedCtoProjects[entry.id] = project
+        }
         skipped.append(BotRowSkip(key: entry.key, reason: .deleted))
         continue
       }
@@ -777,7 +790,7 @@ enum BotRegistry {
     }
     let merged = mergedCtos(live)
     let bots = live.filter { merged[$0.id] == nil }
-    let deleted = deletedAt.map { (id: $0.key, deletedAt: $0.value) }.sorted { $0.id < $1.id }
+    let deleted = deletedAt.map { (id: $0.key, deletedAt: $0.value, project: deletedCtoProjects[$0.key]) }.sorted { $0.id < $1.id }
     var pins: [String] = []
     for id in pinned.map({ merged[$0] ?? $0 }) where !pins.contains(id) && (!isBotId(id) || summaries[id] != nil) { pins.append(id) }
     return BotRegistryParse(bots: bots, deleted: deleted, skipped: skipped.sorted { $0.key < $1.key }, pins: pins, merged: merged)
