@@ -178,6 +178,9 @@ function moveAside(source: string, targetDir: string): void {
   }
 }
 
+/** One part of the CTO's memory as the chat service stages it, sent again only when it changes. */
+export type CtoMemorySectionId = "rules" | "skills" | "undone" | "notes_project" | "notes_user" | "open_work";
+
 export type CtoRememberResult =
   | {
     ok: true;
@@ -744,21 +747,24 @@ export function createCtoMemoryService(args: CtoMemoryServiceArgs) {
    * the person, and open work. Rebuilt on every turn; each title carries the
    * byte count so the CTO can see how close to the cap it is.
    */
-  const buildMemoryContextSections = (): Array<{ title: string; body: string }> => {
+  const buildMemoryContextSections = (): Array<{ id: CtoMemorySectionId; title: string; body: string }> => {
     const project = readNotes("project").trim();
     const user = readNotes("user").trim();
     const workLines = openWork.contextLines();
     return [
       ...learning.buildContextSections(),
       {
+        id: "notes_project",
         title: `## Notes (project) — ${utf8Bytes(readNotes("project"))} of ${CTO_PROJECT_NOTES_MAX_BYTES} bytes`,
         body: project || "(none yet)",
       },
       {
+        id: "notes_user",
         title: `## Notes about the person — ${utf8Bytes(readNotes("user"))} of ${CTO_USER_NOTES_MAX_BYTES} bytes`,
         body: user || "(none yet)",
       },
       {
+        id: "open_work",
         title: "## Open work",
         body: workLines.length ? workLines.join("\n") : "(nothing open)",
       },

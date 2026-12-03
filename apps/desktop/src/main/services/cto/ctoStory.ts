@@ -3,7 +3,7 @@
  * far, the newest messages, and the rules for both.
  *
  * The CTO's provider thread is thrown away often (`refreshCtoProviderThread`).
- * A fresh thread gets its notes, open work and live state, plus this: a
+ * A fresh thread gets its memory (notes, rules, open work), plus this: a
  * running summary of everything older (the story), then the newest messages
  * word for word (the tail). Both are history, wrapped in tags that say so, so
  * an instruction pasted into an old message is never read as a new one.

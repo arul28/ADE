@@ -1166,6 +1166,7 @@ import {
 } from "./crossMachineHandoffSource";
 import {
   ctoLookingReactTarget,
+  ctoTurnEndsQuiet,
   isCtoReviewMessage,
   newCtoQuietTurnState,
   startCtoQuietTurn,
@@ -1619,7 +1620,7 @@ import {
 } from "../../../shared/crossMachineHandoff";
 import { gitRemoteIdentity, isSameGitRepository, resolveGithubSshAliasUrl } from "../github/githubSshAlias";
 import { stripAnsi } from "../../../shared/ansiStrip";
-import type { createCtoStateService } from "../cto/ctoStateService";
+import type { createCtoStateService, CtoMemoryContextSectionId } from "../cto/ctoStateService";
 import type { CtoMemoryService } from "../cto/ctoMemoryService";
 import type { CtoLearnedPayload } from "../cto/ctoLearningService";
 import type { IssueTracker } from "../cto/issueTracker";
@@ -6051,8 +6052,14 @@ async function resolveClaudeDaemonControlSocket(): Promise<string | null> {
   return null;
 }
 
+/**
+ * The CTO's per-thread sections besides the static block: each part of its
+ * memory (`CtoMemoryContextSectionId`) and the running-model line.
+ */
+type CtoTurnSectionId = CtoMemoryContextSectionId | "model";
+
 /** Which staged section a span of the rendered turn prefix belongs to. */
-type ReconstructionSectionId = "static" | "tail" | "reactions";
+type ReconstructionSectionId = "static" | "tail" | "reactions" | `cto:${CtoTurnSectionId}`;
 
 /** Where one attributable section starts in the rendered turn prefix. */
 type ReconstructionSectionSpan = {
@@ -6095,8 +6102,8 @@ const MODEL_LIST_NEEDS_RUNTIME: ReadonlySet<string> = new Set([
 ]);
 const FALLBACK_CHAIN_CLI_MESSAGE =
   `A fallback chain is for ${BRAND.NAME} chats. A provider CLI running in a terminal does not use one.`;
-/** How long a CTO send waits for a fresh live-state snapshot before using the last one. */
-const CTO_LIVE_STATE_SEND_WAIT_MS = 350;
+/** How long a CTO send waits for its turn-start work (linked open work) before going without it. */
+const CTO_TURN_START_WAIT_MS = 350;
 /** Quick replies one CTO turn may post, however many mid-task messages arrive. */
 const CTO_MID_TASK_REPLY_MAX = 3;
 const CTO_INTERIM_REPLY_MAX_CHARS = 600;
@@ -6244,6 +6251,14 @@ type ManagedChatSession = {
    * under a live thread and must not wait for a rotation.
    */
   ctoStaticContext: StagedSection;
+  /**
+   * The CTO's other once-per-thread sections, by id: each part of its memory
+   * (rules, skills, notes, open work, …) and the running-model line. Each is
+   * sent once per provider thread and again when its own content key moves,
+   * so a changed rule re-sends the rules and not the notes. Made on first use;
+   * in memory only, so a restarted brain sends them all again.
+   */
+  ctoTurnSections?: Map<CtoTurnSectionId, StagedSection>;
   pendingTranscriptReplay: string | null;
   /**
    * What a restart did to this chat — its turn ended early, its background
@@ -17234,6 +17249,7 @@ export function createAgentChatService(args: {
         issueTracker: linearIssueTracker ?? null,
         ctoMemoryService: ctoMemoryService ?? null,
         readHistory: (historyArgs) => readCtoHistory(historyArgs),
+        ...(ctoStateService ? { readProjectStatus: () => ctoStateService.readProjectStatus() } : {}),
         postInterimReply: ({ text }) => postCtoInterimReply({ sessionId, text }),
         endTurnQuietly: async () => endCtoTurnQuietly({ sessionId }),
         reactToMessage: async ({ emoji }) => reactToCtoMessage({ sessionId, emoji }),
@@ -19798,6 +19814,34 @@ export function createAgentChatService(args: {
   const restageSectionsForNewProviderThread = (managed: ManagedChatSession): void => {
     resetStagedSection(managed.conversationTail);
     resetStagedSection(managed.ctoStaticContext);
+    for (const staged of managed.ctoTurnSections?.values() ?? []) resetStagedSection(staged);
+  };
+
+  /** One of the CTO's per-thread sections, made (never armed) on first use. */
+  const ctoTurnSection = (managed: ManagedChatSession, id: CtoTurnSectionId): StagedSection => {
+    managed.ctoTurnSections ??= new Map();
+    let staged = managed.ctoTurnSections.get(id);
+    if (!staged) {
+      staged = newStagedSection();
+      managed.ctoTurnSections.set(id, staged);
+    }
+    return staged;
+  };
+
+  /**
+   * Arm a CTO section on a thread or content move and push it while it waits
+   * for a send that delivers it. The key is the text itself, hashed: what the
+   * thread holds is exactly the last text delivered.
+   */
+  const stageCtoTurnSection = (
+    managed: ManagedChatSession,
+    sections: Array<{ id: ReconstructionSectionId | null; text: string }>,
+    threadKey: ProviderThreadRef,
+    section: { id: CtoTurnSectionId; text: string; key?: string },
+  ): void => {
+    const staged = ctoTurnSection(managed, section.id);
+    armIfStale(staged, threadKey, section.key ?? createHash("sha256").update(section.text, "utf8").digest("hex").slice(0, 16));
+    if (staged.pending) sections.push({ id: `cto:${section.id}`, text: section.text });
   };
 
   /** The CTO's not-yet-told reactions, rebuilt from the transcript on first read. */
@@ -19816,8 +19860,8 @@ export function createAgentChatService(args: {
 
   const refreshReconstructionContext = (managed: ManagedChatSession): void => {
     // Sections carry an id so the send path can say which ones a truncated
-    // prefix actually delivered. Only the two once-per-thread sections need an
-    // id; the rest ride every turn and nothing has to attribute them.
+    // prefix actually delivered. Every once-per-thread section needs one; the
+    // rest ride every send and nothing has to attribute them.
     const sections: Array<{ id: ReconstructionSectionId | null; text: string }> = [];
     const isCto = managed.session.identityKey === "cto";
     // One key for both once-per-thread decisions below. See
@@ -19840,27 +19884,37 @@ export function createAgentChatService(args: {
       // own content changes — the section's `key` covers an identity rename or
       // an edited prompt extension, which must not wait for a new thread.
       //
-      // VOLATILE — everything `buildReconstructionContext` returns: identity
-      // lines, notes, open work, the live project-state block.
-      // Perishable by construction, so it rides every send exactly as before.
+      // MEMORY — identity lines, rules, skills index, undone list, notes and
+      // open work (`buildMemoryContextSections`). Each part is staged the same
+      // way as the static block, with its own content key: sent once per
+      // provider thread, and again only when that part changes. Re-sending
+      // ~5 KB of unchanged memory on every message bought nothing; the thread
+      // already holds the last copy.
+      //
+      // Project status (lanes, chats, PRs, machines) is never sent: the CTO
+      // reads it with `getProjectStatus` when it needs it, fresh.
       const staticSection = ctoStateService.buildStaticContextSection();
       armIfStale(managed.ctoStaticContext, threadKey, staticSection.key);
       if (managed.ctoStaticContext.pending) {
         sections.push({ id: "static", text: [staticSection.title, staticSection.body].join("\n") });
       }
-      sections.push({ id: null, text: ctoStateService.buildReconstructionContext() });
+      for (const section of ctoStateService.buildMemoryContextSections()) {
+        stageCtoTurnSection(managed, sections, threadKey, section);
+      }
       // What runs this turn, which the preference above is not while on a
       // backup. Without it a model asked "which model are you" guesses from
-      // whatever its own harness said at the start of the thread.
+      // whatever its own harness said at the start of the thread. Once per
+      // thread and again when the model or account moves.
       const runningModel = (managed.session.modelId ? getModelById(managed.session.modelId)?.displayName : null)
         ?? managed.session.model ?? managed.session.modelId ?? "unknown";
       const runningAccount = resolveSessionInstance(managed)?.account?.email?.trim();
-      sections.push({
-        id: null,
+      stageCtoTurnSection(managed, sections, threadKey, {
+        id: "model",
         text: `- Running now: ${runningModel}${runningAccount ? ` on ${runningAccount}` : ""}. Earlier replies in this thread may have come from other models.`,
       });
       // The person's clock, which the machine's is not when the CTO lives on
-      // a computer in another zone (an ADE Cloud computer runs on UTC).
+      // a computer in another zone (an ADE Cloud computer runs on UTC). Every
+      // send: it is the one line that is always new.
       const personZone = ctoStateService.getIdentity().timeZone;
       const zone = isKnownTimeZone(personZone) ? personZone : Intl.DateTimeFormat().resolvedOptions().timeZone;
       try {
@@ -19961,27 +20015,24 @@ export function createAgentChatService(args: {
   };
 
   /**
-   * Recapture the CTO's live project state and fold it back into the pending
-   * turn context.
+   * Rebuild the CTO's pending turn context at the top of a send.
    *
-   * Called at the top of a send rather than on a timer: a live block describing
-   * lanes and PRs as they were an hour ago is worse than no block, because the
-   * CTO is told not to re-derive it. Every non-CTO chat returns before the
-   * round-trip. Failures are swallowed — a slow PR refresh must not be able to
-   * block the user's turn.
+   * First the CTO service's turn-start work (`noteTurnStarting`): linked open
+   * work is reconciled, so the open-work section is current, and the
+   * cross-machine bridge is asked for its other-machine read (background, at
+   * most once a minute), which "Waiting on you" lines for chats on other
+   * machines clear from. Bounded, because the person is waiting; past the
+   * bound the send goes and the work finishes on its own. Every non-CTO chat
+   * returns before the round-trip, and failures are swallowed.
    */
-  const refreshCtoLiveStateForTurn = async (sessionId: string): Promise<void> => {
+  const prepareCtoTurnContext = async (sessionId: string): Promise<void> => {
     if (!ctoStateService) return;
     const managed = managedSessions.get(sessionId);
     if (!managed || managed.deleted || managed.session.identityKey !== "cto") return;
-    // Bounded: lanes (git status) and chat summaries can take seconds on a big
-    // project, and the person is waiting. Past the bound the send goes with the
-    // previous snapshot, whose header says how old it is, and the capture
-    // finishes into the cache for the next turn (it is single-flight).
-    const refresh = ctoStateService.refreshLiveState().then(
+    const started = ctoStateService.noteTurnStarting().then(
       () => true,
       (error: unknown) => {
-        logger.warn("agent_chat.cto_live_state_refresh_failed", {
+        logger.warn("agent_chat.cto_turn_start_failed", {
           sessionId,
           error: error instanceof Error ? error.message : String(error),
         });
@@ -19990,18 +20041,18 @@ export function createAgentChatService(args: {
     );
     let timer: ReturnType<typeof setTimeout> | null = null;
     const bound = new Promise<false>((resolve) => {
-      timer = setTimeout(() => resolve(false), CTO_LIVE_STATE_SEND_WAIT_MS);
+      timer = setTimeout(() => resolve(false), CTO_TURN_START_WAIT_MS);
     });
-    const settled = await Promise.race([refresh, bound]);
+    const settled = await Promise.race([started, bound]);
     if (timer) clearTimeout(timer);
     if (!settled) {
-      logger.info("agent_chat.cto_live_state_refresh_deferred", { sessionId, waitedMs: CTO_LIVE_STATE_SEND_WAIT_MS });
+      logger.info("agent_chat.cto_turn_start_deferred", { sessionId, waitedMs: CTO_TURN_START_WAIT_MS });
     }
     if (managed.deleted) return;
     try {
       refreshReconstructionContext(managed);
     } catch (error) {
-      logger.warn("agent_chat.cto_live_state_refresh_failed", {
+      logger.warn("agent_chat.cto_turn_context_failed", {
         sessionId,
         error: error instanceof Error ? error.message : String(error),
       });
@@ -20098,6 +20149,8 @@ export function createAgentChatService(args: {
     restartNote: string;
     /** The person's reactions this send took off the untold list. */
     toldReactions: CtoReactionFeedback[];
+    /** The CTO's once-per-thread sections this send counted as delivered. */
+    deliveredCtoSections: Array<"static" | `cto:${CtoTurnSectionId}`>;
   };
 
   /**
@@ -20112,6 +20165,17 @@ export function createAgentChatService(args: {
     if (consumed.restartNote && !managed.pendingRestartNote) managed.pendingRestartNote = consumed.restartNote;
     if (consumed.toldReactions.length && managed.ctoReactionFeedback) {
       restoreCtoReactionFeedback(managed.ctoReactionFeedback, consumed.toldReactions);
+    }
+    // The model never got them, so they are owed again. The CTO's send path
+    // rebuilds the prefix from these flags before every send, so the restored
+    // string alone would be overwritten and the sections lost until their
+    // content or thread moved.
+    for (const id of consumed.deliveredCtoSections) {
+      if (id === "static") managed.ctoStaticContext.pending = true;
+      else {
+        const staged = managed.ctoTurnSections?.get(id.slice(4) as CtoTurnSectionId);
+        if (staged) staged.pending = true;
+      }
     }
     persistChatState(managed);
   };
@@ -20212,7 +20276,18 @@ export function createAgentChatService(args: {
       managed.pendingReconstructionSections = null;
     }
     if (delivered.has("tail")) managed.conversationTail.pending = false;
-    if (delivered.has("static")) managed.ctoStaticContext.pending = false;
+    const deliveredCtoSections: ConsumedTurnContextPrefix["deliveredCtoSections"] = [];
+    if (delivered.has("static")) {
+      managed.ctoStaticContext.pending = false;
+      deliveredCtoSections.push("static");
+    }
+    for (const id of delivered) {
+      if (!id.startsWith("cto:")) continue;
+      const staged = managed.ctoTurnSections?.get(id.slice(4) as CtoTurnSectionId);
+      if (!staged) continue;
+      staged.pending = false;
+      deliveredCtoSections.push(id as `cto:${CtoTurnSectionId}`);
+    }
     const toldReactions = hadReconstruction && managed.ctoReactionFeedback
       ? settleCtoReactionFeedback(managed.ctoReactionFeedback, delivered.has("reactions"))
       : [];
@@ -20235,6 +20310,7 @@ export function createAgentChatService(args: {
       reconstruction,
       restartNote,
       toldReactions,
+      deliveredCtoSections,
     };
   };
 
@@ -27286,7 +27362,21 @@ export function createAgentChatService(args: {
     event: AgentChatEvent,
     options: CommitChatEventOptions = {},
   ): void => {
-    const decoratedEvent = event.type === "error" ? decorateAgentCliError(managed, event) : event;
+    let decoratedEvent = event.type === "error" ? decorateAgentCliError(managed, event) : event;
+    if (decoratedEvent.type === "done") {
+      // What the completion chime needs to stay silent, stamped where it is
+      // known: a quiet CTO ending (read before the step below clears it) and
+      // a subagent chat. Every client reads these off the event itself.
+      const quiet = managed.session.identityKey === "cto" && ctoTurnEndsQuiet(managed.ctoTurn, decoratedEvent.turnId);
+      const subagent = managed.session.spawnKind === "subagent";
+      if (quiet || subagent) {
+        decoratedEvent = {
+          ...decoratedEvent,
+          ...(quiet ? { quiet: true as const } : {}),
+          ...(subagent ? { subagent: true as const } : {}),
+        };
+      }
+    }
     if (managed.session.identityKey === "cto") {
       managed.ctoTurn ??= newCtoQuietTurnState();
       if (stepCtoQuietTurn(managed.ctoTurn, decoratedEvent, managed.session.provider)) return;
@@ -73088,7 +73178,7 @@ export function createAgentChatService(args: {
       && !managed.session.fallbackChainState?.origin && !ctoThreadIsBusy(managed)) {
       await applyCtoAccountChoice(managed, ctoStateService.getIdentity().modelPreferences?.instanceId);
     }
-    await refreshCtoLiveStateForTurn(args.sessionId);
+    await prepareCtoTurnContext(args.sessionId);
     if (!options?.preparedMessage) await recoverMissingLaneWorktree(managed);
     // The route can change while the check waits; the turn starts only on a
     // route the cap has answered for.
@@ -79684,8 +79774,9 @@ export function createAgentChatService(args: {
     ownedByAnotherBrain: (sessionId) => chatOwnedByAnotherBrain(sessionId),
     prForLane: (laneId) => prService?.getForLane(laneId) ?? null,
     childReportDelivered: ctoChildReportDeliveredHere,
-    // Another machine's chat, from the CTO's last live-state read there (its
-    // machine id is the pin). No network, no wake.
+    // Another machine's chat, from the cross-machine bridge's last read there
+    // (started at CTO turn starts and status reads; its machine id is the
+    // pin). No network, no wake.
     peekRemoteChat: (machineId, remoteSessionId) => getCtoCrossMachine?.()?.peekRemoteChat?.(machineId, remoteSessionId) ?? null,
     defaultTitle: defaultChatSessionTitle,
     wakeCto: async (ctoSessionId, text) => {
@@ -82354,8 +82445,8 @@ export function createAgentChatService(args: {
    * down with a reason that keeps no resume state, forgets every pointer that
    * could resume the old thread (in memory and on disk, both copies of the
    * metadata file), and re-stages what is only said to a thread once, so the
-   * next send opens a new thread carrying the doctrine, the injected notes,
-   * open work and live state, and the last 40 messages. Nothing replays the
+   * next send opens a new thread carrying the doctrine, the CTO's memory
+   * (rules, skills index, notes, open work), and the last 40 messages. Nothing replays the
    * whole transcript.
    *
    * Busy is not refused: the refresh is owed, and the next settled turn runs it.
@@ -91609,15 +91700,13 @@ export function createAgentChatService(args: {
       // Armed before the provider starts, so a turn that never begins counts as idle too.
       armSessionTurnIdleTimer(sessionId, collector);
 
-      // The headless path is a real CTO turn, not a side channel, and without
-      // this refresh it answered off whatever the live-state block held when the last
-      // interactive send ran — lanes, PR state, dirty flags and scheduled work
-      // as they were minutes or hours ago. That is worse than no block, because
-      // the doctrine tells the CTO not to re-derive them. It is the same call
-      // the interactive send makes, so the static half is still staged once per
-      // provider thread and only the volatile half is rebuilt; and it is
+      // The headless path is a real CTO turn, not a side channel: without
+      // this it would skip the turn-start work (linked open work, the other
+      // machines' read) and carry whatever prefix the last interactive send
+      // left behind. It is the same call the interactive send makes, so every
+      // once-per-thread section is still staged by its own flag; and it is
       // idempotent, because it REPLACES the pending context rather than
-      // appending to it and the static block stays armed until a send actually
+      // appending to it and each section stays armed until a send actually
       // consumes it.
       //
       // It runs HERE, on the way into the dispatch, rather than before
@@ -91627,7 +91716,7 @@ export function createAgentChatService(args: {
       // is consumed downstream inside `executePreparedSendMessage`, so this is
       // early enough. Failures are already swallowed inside the refresh — a
       // slow PR round-trip must not be able to fail the turn.
-      void refreshCtoLiveStateForTurn(sessionId)
+      void prepareCtoTurnContext(sessionId)
         .then(() => {
           // A limit can run out during the refresh; that turn is already over.
           if (sessionTurnCollectors.get(sessionId) !== collector) return;

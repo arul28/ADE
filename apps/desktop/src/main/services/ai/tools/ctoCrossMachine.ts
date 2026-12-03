@@ -76,7 +76,7 @@ export type CtoMachineActionInfo = {
   example?: unknown;
 };
 
-/** One row of the roster the CTO's live-state block carries each turn. */
+/** One row of the roster the CTO's project status (`getProjectStatus`) lists. */
 export type CtoMachineRosterEntry = {
   name: string;
   machineId: string;
@@ -86,7 +86,7 @@ export type CtoMachineRosterEntry = {
   hasProject: boolean | null;
 };
 
-/** One chat at work on another machine, as the live-state block shows it. */
+/** One chat at work on another machine, as the project status shows it. */
 export type CtoRemoteChat = {
   sessionId: string;
   title: string;
@@ -218,18 +218,19 @@ export type CtoCrossMachineDeps = {
     domain?: string | null,
   ) => Promise<{ count: number; actions: CtoMachineActionInfo[] }>;
   /**
-   * The cached roster, synchronously, for the per-turn live-state block. Never
+   * The cached roster, synchronously, for the project status. Never
    * waits on the network. Null while signed out, while the toggle is off, and
    * before any cross-machine tool has run in this brain.
    */
   peekRoster: () => CtoMachineRosterEntry[] | null;
   /**
    * Other online machines' lanes and working chats in this project, for the
-   * per-turn live-state block. Synchronous: returns the last read, and when
+   * project status. Synchronous: returns the last read, and when
    * that is over a minute old starts one background read (the account's
    * machine list, then `lane.list` and `session.list` on each online machine
-   * that has the project). Called once per CTO turn, never on a timer, so it
-   * reads at most once a minute while the CTO is in use. Asleep and offline
+   * that has the project). Called at the start of each CTO turn and by
+   * `getProjectStatus`, never on a timer, so it reads at most once a minute
+   * while the CTO is in use. Asleep and offline
    * machines are never woken. Null while signed out, while the toggle is off,
    * and before the first read lands.
    */

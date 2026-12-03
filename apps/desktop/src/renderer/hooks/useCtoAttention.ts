@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { CtoAttentionState } from "../../shared/types";
 import { shouldRefreshSessionListForChatEvent } from "../lib/chatSessionEvents";
+import { chimeForBackgroundChatEvent } from "../lib/turnChime";
 import { selectActiveProjectRoot, selectActiveProjectStateKey, useAppStore } from "../state/appStore";
 import { cachedCtoHomeResolution, subscribeCtoHomeResolution, type CtoHomeResolution } from "../state/ctoHome";
 import { useStableBinding } from "../state/laneMachineRouting";
@@ -130,6 +131,10 @@ export function useCtoAttention(): void {
     // the Work-tab attention hook uses, and it admits exactly the event types
     // that can change `awaitingInput`.
     const unsubscribeChat = window.ade?.agentChat?.onEvent?.((event) => {
+      // The CTO (and its home machine's other chats) chime from here when the
+      // home is not the tab's copy; a repeat of a turn the tab copy's
+      // listener heard is refused by the app (same `sessionId:turnId`).
+      chimeForBackgroundChatEvent(event);
       if (!shouldRefreshSessionListForChatEvent(event)) return;
       unchangedReads = 0;
       schedule();

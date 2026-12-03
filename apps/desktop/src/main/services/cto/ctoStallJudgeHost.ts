@@ -61,8 +61,9 @@ export type CtoStallJudgeHostDeps = {
   defaultTitle: (provider: AgentChatProvider) => string;
   wakeCto: (ctoSessionId: string, text: string) => Promise<void>;
   /**
-   * A chat on another machine as this machine last saw it (the CTO's
-   * live-state read of that machine), by its machine id. Reads no network.
+   * A chat on another machine as this machine last saw it (the cross-machine
+   * bridge's read of that machine, started at CTO turn starts and status
+   * reads), by its machine id. Reads no network.
    * Null when that read did not see it, or the CTO cannot reach other machines.
    */
   peekRemoteChat?: (machineId: string, sessionId: string) => { done: boolean; restedAt: string | null } | null;

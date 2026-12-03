@@ -23,6 +23,11 @@ function createLogger() {
   } as any;
 }
 
+/** Everything the CTO's memory sections carry, as a fresh thread gets them. */
+function memoryText(service: ReturnType<typeof createCtoStateService>): string {
+  return service.buildMemoryContextSections().map((section) => section.text).join("\n");
+}
+
 async function createStateFixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ade-cto-state-"));
   const adeDir = path.join(root, ".ade");
@@ -72,7 +77,7 @@ describe("ctoStateService", () => {
     // The reconciled seed is written to both stores, so re-reading it must not
     // resurrect a pick the user never made.
     expect(service.getSnapshot().identity.modelPreferences).toBeNull();
-    expect(service.buildReconstructionContext()).toContain("- Preferred model: not picked yet");
+    expect(memoryText(service)).toContain("- Preferred model: not picked yet");
 
     fixture.db.close();
   });
@@ -313,11 +318,9 @@ describe("ctoStateService", () => {
     expect(preview.prompt).toContain("DAEX environment knowledge");
     expect(preview.prompt).toContain("DAEX operator tools");
 
-    // The knowledge document lives in the system prompt and NOWHERE else. The
-    // per-turn reconstruction context used to repeat it verbatim, and since the
-    // chat service concatenates the two, every CTO user turn carried ~10 KB of
-    // the same architecture doc twice.
-    const reconstruction = service.buildReconstructionContext();
+    // The knowledge document lives in the system prompt and NOWHERE else: a
+    // copy in the memory sections would send the same architecture doc twice.
+    const reconstruction = memoryText(service);
     expect(reconstruction).not.toContain("DAEX Architecture");
     expect(reconstruction).not.toContain("DAEX Operational Knowledge");
     expect(reconstruction).toContain("CTO Context");
@@ -348,8 +351,8 @@ describe("ctoStateService", () => {
     expect(staticSection.body).toContain("DAEX operator tools");
     expect(staticSection.body.length).toBeGreaterThan(10_000);
 
-    // The volatile half repeats none of it.
-    const volatileSection = service.buildReconstructionContext();
+    // The memory half repeats none of it.
+    const volatileSection = memoryText(service);
     expect(volatileSection).toContain("CTO Context");
     expect(volatileSection).not.toContain("Immutable DAEX doctrine");
     expect(volatileSection).not.toContain("DAEX Architecture");
@@ -492,14 +495,13 @@ describe("ctoStateService", () => {
       }),
     });
 
-    // Nothing is injected until a turn asks for a refresh: the block is
-    // per-turn state, not boot state.
-    expect(service.buildReconstructionContext()).not.toContain("Live project state");
+    // Status is never part of the memory the chat service sends; it is read
+    // on demand.
+    expect(memoryText(service)).not.toContain("Project status");
 
-    await service.refreshLiveState();
-    const context = service.buildReconstructionContext();
+    const context = (await service.readProjectStatus()) ?? "";
 
-    expect(context).toContain("Live project state (captured");
+    expect(context).toContain("Project status (captured");
     expect(context).toContain("feature/some-reasonably-long-lane-name-0");
     expect(context).toContain("clean, 1 ahead, 1 behind");
     expect(context).toContain("#1200");
@@ -510,9 +512,6 @@ describe("ctoStateService", () => {
     expect(context.indexOf("Waiting on you")).toBeLessThan(context.indexOf("Recent automation runs"));
     expect(context).toContain("Nightly job 0 for chat 0");
     expect(context).toContain("Nightly automation 0");
-    // The block is LAST, because the turn-context prefix truncates by keeping
-    // the tail — the freshest section must be the one a budget cannot cut.
-    expect(context.indexOf("Live project state")).toBeGreaterThan(context.indexOf("CTO Identity"));
 
     fixture.db.close();
   });
@@ -532,9 +531,8 @@ describe("ctoStateService", () => {
       }),
     });
 
-    await service.refreshLiveState();
-    const context = service.buildReconstructionContext();
-    expect(context).toContain("Unavailable this turn: lanes.");
+    const context = (await service.readProjectStatus()) ?? "";
+    expect(context).toContain("Could not read: lanes.");
     // The rest of the block still rendered.
     expect(context).toContain("Open PRs on the repo (1)");
 
@@ -648,7 +646,7 @@ describe("ctoStateService", () => {
     expect(realisticBlock.length).toBeGreaterThan(5_100);
     expect(realisticBlock.length).toBeLessThan(5_700);
     // Nothing this project can currently produce is truncated.
-    expect(realisticBlock).not.toContain("(live state truncated)");
+    expect(realisticBlock).not.toContain("(status truncated)");
 
     // The worst case the per-section row caps allow, with every string at its
     // own clip limit.
@@ -699,7 +697,7 @@ describe("ctoStateService", () => {
     // ...and the cap holds it, line-aligned, with an explicit marker.
     const capped = renderCtoLiveStateBlock(worst);
     expect(capped.length).toBeLessThanOrEqual(CTO_LIVE_STATE_MAX_CHARS + 32);
-    expect(capped.endsWith("(live state truncated)")).toBe(true);
+    expect(capped.endsWith("(status truncated)")).toBe(true);
     // Every surviving row is whole: the worst-case rows are built from repeated
     // characters, so a cut row would show a short run.
     const rows = capped.split("\n").filter((line) => line.startsWith("- ") && line.includes("l".repeat(40)));

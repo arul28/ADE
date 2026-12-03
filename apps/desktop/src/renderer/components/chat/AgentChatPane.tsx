@@ -723,7 +723,7 @@ import {
   composeVisualContext,
 } from "../../lib/visualContextFormatting";
 
-import { playAgentTurnCompletionSound } from "../../lib/agentTurnCompletionSound";
+import { chimeForEndedTurn, doneEventChimes } from "../../lib/turnChime";
 import { registerTranscriptGauge } from "../../lib/rendererMemorySnapshot";
 import { useSaveBeforeQuit } from "../../lib/useSaveBeforeQuit";
 import { useActiveRepositoryTab, useActiveStartOn, useTabCopyPin } from "../../state/repositoryScope";
@@ -4819,8 +4819,6 @@ export function AgentChatPane({
   const openProjectTabRoots = useAppStore((s) => s.openProjectTabRoots) ?? EMPTY_PROJECT_TAB_ROOTS;
   const openRemoteProjectTabs = useAppStore((s) => s.openRemoteProjectTabs) ?? EMPTY_REMOTE_PROJECT_TABS;
   const agentTurnCompletionSound = useAppStore((s) => s.agentTurnCompletionSound);
-  const agentTurnCompletionSoundVolume = useAppStore((s) => s.agentTurnCompletionSoundVolume);
-  const agentTurnCompletionSoundQuietWhenFocused = useAppStore((s) => s.agentTurnCompletionSoundQuietWhenFocused);
   const chatFontSizePx = useAppStore((s) => s.chatFontSizePx);
   const chatTranscriptDensity = useAppStore((s) => s.chatTranscriptDensity);
   const chatChromeTint = useAppStore((s) => s.chatChromeTint);
@@ -7927,25 +7925,25 @@ export function AgentChatPane({
     completionSoundPrevTurnActiveRef.current = turnActive;
     if (becameIdle && completionSoundArmedRef.current) {
       completionSoundArmedRef.current = false;
-      let lastDoneStatus: "completed" | "interrupted" | "failed" | null = null;
+      let lastDone: Extract<AgentChatEvent, { type: "done" }> | null = null;
       for (let i = selectedEventsForDisplay.length - 1; i >= 0; i -= 1) {
         const ev = selectedEventsForDisplay[i]?.event;
         if (ev?.type === "done") {
-          lastDoneStatus = ev.status;
+          lastDone = ev;
           break;
         }
       }
-      if (lastDoneStatus === "completed") {
-        playAgentTurnCompletionSound(agentTurnCompletionSound, {
-          volume: agentTurnCompletionSoundVolume,
-          skipWhenFocused: agentTurnCompletionSoundQuietWhenFocused,
-        });
+      // The web client keeps its old rule (completed turns only); the desktop
+      // asks the app, so the app-wide listeners and other windows hearing the
+      // same turn add no second sound (see lib/turnChime.ts).
+      if (lastDone && selectedSessionId && isWebClientMode()) {
+        if (lastDone.status === "completed") chimeForEndedTurn(selectedSessionId, lastDone.turnId);
+      } else if (lastDone && selectedSessionId && doneEventChimes(lastDone, { open: true })) {
+        chimeForEndedTurn(selectedSessionId, lastDone.turnId);
       }
     }
   }, [
     agentTurnCompletionSound,
-    agentTurnCompletionSoundVolume,
-    agentTurnCompletionSoundQuietWhenFocused,
     selectedSessionId,
     selectedSession?.status,
     selectedSessionAwaitingInput,

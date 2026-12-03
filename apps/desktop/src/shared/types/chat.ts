@@ -2256,6 +2256,18 @@ export type AgentChatEvent =
       terminalReason?: string;
       terminalReasonSource?: "sdk";
       runtime?: AgentChatRuntime;
+      /**
+       * Stamped by the brain when the turn ended telling the person nothing:
+       * the CTO closed it with `noReply`, answered with a reaction only, or it
+       * was the hidden review turn. The completion chime stays silent for it.
+       */
+      quiet?: true;
+      /**
+       * Stamped by the brain when the chat is a subagent another chat spawned
+       * (`spawnKind: "subagent"`). The completion chime skips it unless the
+       * person has it open.
+       */
+      subagent?: true;
     }
   | {
       type: "activity";

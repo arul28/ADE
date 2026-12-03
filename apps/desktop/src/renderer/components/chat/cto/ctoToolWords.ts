@@ -402,6 +402,8 @@ export function ctoStepWords(toolName: string, rawArgs: unknown): string | null 
     case "gitListRecentCommits":
     case "gitListBranches":
       return "Checking git";
+    case "getProjectStatus":
+      return "Checking the project";
     case "getRecentEvents":
     case "getProjectHealthSummary":
       return "Catching up on the project";

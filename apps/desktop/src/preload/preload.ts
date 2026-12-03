@@ -5965,6 +5965,8 @@ const adeBridge = {
     ping: async (): Promise<"pong"> => ipcRenderer.invoke(IPC.appPing),
     setDockBadgeCount: async (count: number): Promise<{ ok: true }> =>
       ipcRenderer.invoke(IPC.appSetDockBadgeCount, { count }),
+    claimTurnChime: async (args: { key: string; onlyInBackground: boolean }): Promise<{ play: boolean }> =>
+      ipcRenderer.invoke(IPC.appClaimTurnChime, args),
     setIgnoreMenuShortcuts: async (ignore: boolean): Promise<{ ok: true }> =>
       ipcRenderer.invoke(IPC.appSetIgnoreMenuShortcuts, { ignore }),
     getInfo: async (): Promise<AppInfo> => ipcRenderer.invoke(IPC.appGetInfo),

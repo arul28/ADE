@@ -438,6 +438,7 @@ func ctoStepWords(toolName: String, argsText: String?) -> String? {
   case "showMedia": return "Adding a picture"
   case "getChatProof": return "Getting a chat's proof"
   case "gitStatus", "gitListRecentCommits", "gitListBranches": return "Checking git"
+  case "getProjectStatus": return "Checking the project"
   case "getRecentEvents", "getProjectHealthSummary": return "Catching up on the project"
   case "listSubagents": return "Checking helpers"
   case "Bash", "PowerShell":

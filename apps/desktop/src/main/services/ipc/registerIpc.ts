@@ -254,6 +254,7 @@ import { computerGoneByOwnRead, readSavedChatAccount, type SavedChatAccountRead 
 import { CLOUD_MACHINE_KEY_METADATA } from "../../../shared/cloudMachineOfInstance";
 import { lookUpCloudInstance } from "../adeCloud/cloudPendingCreates";
 import { createUserActivityProbe } from "../attention/userActivityProbe";
+import { createTurnChimeArbiter, readTurnChimeClaim } from "../attention/turnChimeArbiter";
 import type { HostReachabilityReport } from "../../../shared/connectionDiagnosis";
 import { AttentionAccountCoordinator } from "../attention/attentionAccountCoordinator";
 import { describeAttentionOpenFailure } from "../attention/attentionOpenErrors";
@@ -3470,6 +3471,15 @@ export function registerIpc({
     const normalized = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
     app.setBadgeCount(normalized);
     return { ok: true } as const;
+  });
+
+  // One completion chime across every window (see turnChimeArbiter.ts).
+  const turnChimeArbiter = createTurnChimeArbiter({
+    isAppFocused: () => Boolean(BrowserWindow.getFocusedWindow()),
+  });
+  handle(IPC.appClaimTurnChime, async (_event, input: unknown) => {
+    const claim = readTurnChimeClaim(input);
+    return { play: claim ? turnChimeArbiter.claim(claim) : false };
   });
 
   /**

@@ -1368,6 +1368,13 @@ declare global {
         appVersion?: string | null;
         ping: () => Promise<"pong">;
         setDockBadgeCount: (count: number) => Promise<{ ok: true }>;
+        /**
+         * Asks the app whether this window plays the completion chime for one
+         * ended turn (`sessionId:turnId`): one sound across every window, the
+         * 1.5 s debounce app-wide, and none while any window is focused when
+         * `onlyInBackground` is on. Desktop only; absent on the web client.
+         */
+        claimTurnChime?: (args: { key: string; onlyInBackground: boolean }) => Promise<{ play: boolean }>;
         /** Swallow this window's menu accelerators while a takeover drives. */
         setIgnoreMenuShortcuts: (ignore: boolean) => Promise<{ ok: true }>;
         getInfo: () => Promise<AppInfo>;

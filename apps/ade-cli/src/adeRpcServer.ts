@@ -1640,6 +1640,15 @@ const CTO_OPERATOR_TOOL_SPECS: ToolSpec[] = [
     }
   },
   {
+    name: "getProjectStatus",
+    description: "Read the project's status now, fresh: who waits on the person, machines, lanes, active chats, working chats on other machines, open PRs, scheduled work, automation runs. Call it before you state the status of a lane, chat, PR, machine or routine.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {}
+    }
+  },
+  {
     name: "listChats",
     description: "List DAEX Work chat sessions available to the CTO.",
     inputSchema: {
@@ -6034,6 +6043,7 @@ async function runCtoOperatorBridgeTool(
     issueTracker: runtime.linearIssueTracker ?? null,
     ctoMemoryService: runtime.ctoMemoryService ?? null,
     readHistory: (historyArgs) => agentChatService.readCtoHistory(historyArgs),
+    readProjectStatus: () => runtime.ctoStateService.readProjectStatus(),
     postInterimReply: ({ text }) => agentChatService.postCtoInterimReply({ sessionId: ctoChatSessionId, text }),
     endTurnQuietly: async () => agentChatService.endCtoTurnQuietly({ sessionId: ctoChatSessionId }),
     reactToMessage: async ({ emoji }) => agentChatService.reactToCtoMessage({ sessionId: ctoChatSessionId, emoji }),

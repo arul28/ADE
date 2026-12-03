@@ -113,6 +113,16 @@ export function startCtoQuietTurn(state: CtoQuietTurnState): void {
 }
 
 /**
+ * Whether the turn a `done` with this id ends was closed quietly (`noReply`,
+ * a reaction, the hidden review). Read before `stepCtoQuietTurn` clears it;
+ * the same match it clears on.
+ */
+export function ctoTurnEndsQuiet(state: CtoQuietTurnState | undefined, turnId: string): boolean {
+  const quiet = state?.quiet;
+  return Boolean(quiet && (!quiet.turnId || quiet.turnId === turnId));
+}
+
+/**
  * Applies one committed event to the state, in place. Returns true when the
  * event must be dropped: text the CTO wrote after ending its turn quietly, or
  * anything it wrote or thought in the hidden review turn.

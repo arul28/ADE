@@ -26,11 +26,12 @@
  * own dispatcher under the same identity (`createCtoActionCaller`), so both
  * paths apply one policy.
  *
- * Cost: the roster reads nothing on its own. A CTO turn's live-state read
- * (`peekRemoteWork`) reads the account's machines and each online machine's
- * lanes and working chats in the background, at most once a minute and only
- * while CTO turns happen: never on a timer, never while signed out or turned
- * off, and never waking an asleep machine.
+ * Cost: the roster reads nothing on its own. The start of a CTO turn and its
+ * `getProjectStatus` call `peekRemoteWork`, which reads the account's
+ * machines and each online machine's lanes and working chats in the
+ * background, at most once a minute and only while CTO turns happen: never on
+ * a timer, never while signed out or turned off, and never waking an asleep
+ * machine.
  *
  * The user's switch (Settings › CTO, "Let the CTO reach my other machines")
  * turns all of it off.

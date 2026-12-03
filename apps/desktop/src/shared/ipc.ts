@@ -1,6 +1,7 @@
 export const IPC = {
   appPing: "ade.app.ping",
   appSetDockBadgeCount: "ade.app.setDockBadgeCount",
+  appClaimTurnChime: "ade.app.claimTurnChime",
   appSetIgnoreMenuShortcuts: "ade.app.setIgnoreMenuShortcuts",
   appGetInfo: "ade.app.getInfo",
   appRefreshServiceHealth: "ade.app.refreshServiceHealth",

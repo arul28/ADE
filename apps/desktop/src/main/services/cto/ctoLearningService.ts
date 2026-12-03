@@ -72,7 +72,10 @@ const RULE_WHY_SEPARATOR = " — ";
 /** Learned turns kept for Undo, newest first. */
 const LEARNED_TURNS_KEPT = 60;
 const UNDONE_KEPT = 100;
-/** Undone changes shown to the CTO on every turn, newest first. */
+/** Heading of the undone list in the CTO's memory. */
+export const CTO_UNDONE_SECTION_TITLE = "## Undone by the person — never make these changes again";
+
+/** Undone changes in the CTO's memory, newest first. */
 const UNDONE_INJECTED = 8;
 const MATCH_CANDIDATES_SHOWN = 8;
 
@@ -696,16 +699,18 @@ export function createCtoLearningService(args: CtoLearningServiceArgs) {
    * Rules in full, the skills index, and what the person undid. Rides every
    * turn, before the notes: rules are standing orders, so they go first.
    */
-  const buildContextSections = (): Array<{ title: string; body: string }> => {
+  const buildContextSections = (): Array<{ id: "rules" | "skills" | "undone"; title: string; body: string }> => {
     const rules = readRules();
     const skills = listSkills();
     const undone = readUndone().slice(-UNDONE_INJECTED).reverse();
-    const sections = [
+    const sections: Array<{ id: "rules" | "skills" | "undone"; title: string; body: string }> = [
       {
+        id: "rules",
         title: `## Rules — ${utf8Bytes(rules)} of ${CTO_RULES_MAX_BYTES} bytes (the person's and yours; follow every one)`,
         body: rules.trim() || "(none yet)",
       },
       {
+        id: "skills",
         title: "## Skills — before you do one of these kinds of task, readSkill it",
         body: skills.length
           ? skills.map((skill) => `- ${skill.name}: ${skill.description || "(no description)"}`).join("\n")
@@ -714,7 +719,8 @@ export function createCtoLearningService(args: CtoLearningServiceArgs) {
     ];
     if (undone.length) {
       sections.push({
-        title: "## Undone by the person — never make these changes again",
+        id: "undone",
+        title: CTO_UNDONE_SECTION_TITLE,
         body: undone
           .map((item) => `- ${CTO_LEARNED_AREA_LABEL[item.area]} ${item.op}: ${clipText(item.text, 200)}`)
           .join("\n"),
