@@ -56,6 +56,8 @@ struct MacDesktopViewer: View {
   @State private var desktop: WorkToolsMacDesktopState?
   @State private var session: MacDesktopLiveSession?
   @StateObject private var lease = MacDesktopControlHolder()
+  /// A DAEX Cloud Mac's screen through NoMac's own viewer, instead of this view's video.
+  @StateObject private var cloudMac = CloudMacScreenModel()
   /// The Off card's Start is in flight. Opening this viewer never starts a
   /// display; only that button does.
   @State private var starting = false
@@ -121,7 +123,19 @@ struct MacDesktopViewer: View {
     #if DEBUG
     if preview != nil { return previewControlling }
     #endif
-    return lease.controlling
+    return lease.controlling || cloudMac.link?.control == true
+  }
+
+  /// The DAEX Cloud Mac this lane runs on, while its screen is on: NoMac's
+  /// viewer shows it (an account call, no wake). Nil for a local or paired
+  /// Mac, a PC or Linux, and a Cloud Mac whose older DAEX keeps the lane on a
+  /// second display, which keep this view's own video.
+  private var cloudMacInstanceId: String? {
+    guard !isPreview, macDesktopIsMainDisplay(desktop?.display), desktop?.windowsDesktop == nil, desktop?.linuxDesktop == nil else { return nil }
+    let remote = workParseRemoteLaneId(laneId)
+    guard let instance = syncService.cloudLaneInstance(fleetKey: remote?.machineKey, laneId: remote?.laneId ?? laneId, origin: nil),
+          instance.isMac, !instance.isGone else { return nil }
+    return instance.id
   }
 
   var body: some View {
@@ -182,7 +196,10 @@ struct MacDesktopViewer: View {
       }
       .onDisappear {
         hintTask?.cancel()
+        cloudMac.stop()
         stopSession()
+        // Take over holds the lease with no session of this view's own.
+        lease.release(laneId: laneId, using: syncService)
         restoreOrientationOnClose()
         if !isPreview { UIApplication.shared.isIdleTimerDisabled = false }
       }
@@ -205,6 +222,18 @@ struct MacDesktopViewer: View {
       .onChange(of: lease.errorText) { _, text in
         if let text { flashHint(text, warning: true) }
       }
+      .onChange(of: cloudMac.notice) { _, notice in
+        if let notice { flashHint(notice, warning: true) }
+      }
+      .onChange(of: cloudMac.link?.control == true) { _, control in
+        if control { flashHint("You have control. The menu's Watch only hands it back.", warning: false) }
+        updateIdleTimer()
+      }
+      // Control of the Mac ended (Watch only, a Take over that failed, the
+      // viewer went away): the lease Take over took goes back with it.
+      .onChange(of: cloudMac.wantsControl) { _, wants in
+        if !wants { lease.release(laneId: laneId, using: syncService) }
+      }
       .onChange(of: scenePhase) { _, _ in updateLifecycle() }
       // Every transition, from the service itself: through the menu-safe
       // publisher a drop and reconnect under an open menu could coalesce
@@ -213,6 +242,9 @@ struct MacDesktopViewer: View {
       // A lane on another machine rides that machine's socket instead.
       .onReceive(machineListChanges) { _ in updateLifecycle() }
       .onChange(of: isLiveCapable) { _, _ in updateLifecycle() }
+      .onChange(of: cloudMacInstanceId) { _, _ in updateLifecycle() }
+      // An older account server (no link) hands the picture back to this view's video.
+      .onChange(of: cloudMac.phase) { _, _ in updateLifecycle() }
   }
 
   private var machineListChanges: AnyPublisher<Void, Never> {
@@ -244,7 +276,9 @@ struct MacDesktopViewer: View {
     } else if desktop?.supported == false {
       stageMessage("This machine can't host a lane screen.")
     } else if let display = desktop?.display {
-      if let session {
+      if cloudMac.inUse {
+        cloudMacStage(display)
+      } else if let session {
         ZStack {
           MacDesktopControlPicture(
             laneId: laneId,
@@ -273,6 +307,67 @@ struct MacDesktopViewer: View {
       ProgressView().tint(.white)
     } else {
       offCard
+    }
+  }
+
+  /// A DAEX Cloud Mac's screen in NoMac's viewer. Watching: a clear layer
+  /// takes every touch (a tap opens the menu), so nothing reaches the Mac.
+  /// Controlling: touches go straight to the Mac; the menu's Watch only goes back.
+  @ViewBuilder
+  private func cloudMacStage(_ display: WorkToolsMacDesktopDisplay) -> some View {
+    let ratio = display.width > 0 && display.height > 0 ? CGFloat(display.width) / CGFloat(display.height) : 16.0 / 10.0
+    switch cloudMac.phase {
+    case .ready:
+      if let link = cloudMac.link, let url = URL(string: link.url), cloudMacViewURLAllowed(url) {
+        NoMacViewerWebView(
+          url: url,
+          interactive: link.control,
+          // The link itself was checked; the page may move within NoMac's own site, never off it.
+          allowsNavigation: cloudIsNoMacPage,
+          onLoadError: { cloudMac.pageFailed($0) }
+        )
+          .background(Color.black)
+          .frame(maxWidth: .infinity)
+          .aspectRatio(ratio, contentMode: .fit)
+          .liveStageReportsAspect(ratio)
+          .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+          .overlay {
+            if !link.control {
+              Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { toggleMenu() }
+                .accessibilityLabel("Mac screen, watch only. Open the menu to take over.")
+            }
+          }
+          .overlay { controlRing }
+          // The lease Take over holds, renewed while it is held (the video's picture does this otherwise).
+          .task(id: lease.holderId) { await lease.heartbeat(laneId: laneId, using: syncService) }
+          .accessibilityIdentifier("MacDesktopViewer.CloudMacScreen")
+      } else {
+        ProgressView().tint(.white)
+      }
+    case .error(let message):
+      VStack(spacing: 12) {
+        stageMessage(message)
+        Button {
+          ADEHaptics.light()
+          cloudMac.retry()
+        } label: {
+          Text("Retry")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 9)
+            .background(Color.white.opacity(0.16), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("MacDesktopViewer.CloudMacRetry")
+      }
+    default:
+      VStack(spacing: 10) {
+        ProgressView().tint(.white)
+        stageMessage("Opening the Mac's screen…")
+      }
     }
   }
 
@@ -407,7 +502,27 @@ struct MacDesktopViewer: View {
   /// Take control, or Return to agent while this phone holds the screen.
   @ViewBuilder
   private var controlRows: some View {
-    if controlling {
+    if cloudMac.inUse {
+      // NoMac's viewer: Take over asks for a controlling link, Watch only goes back.
+      if cloudMac.link?.control == true {
+        LiveStageMenuRow(title: cloudMac.switching ? "Switching…" : "Watch only", systemImage: "eye", disabled: cloudMac.switching) {
+          menuOpen = false
+          cloudMac.setControl(false)
+        }
+        .accessibilityIdentifier("MacDesktopViewer.CloudMacWatchOnly")
+      } else if cloudMac.phase == .ready {
+        LiveStageMenuRow(
+          title: cloudMac.switching ? "Taking over…" : "Take over",
+          systemImage: "hand.point.up.left",
+          tint: ADEColor.warning,
+          disabled: cloudMac.switching
+        ) {
+          menuOpen = false
+          cloudMacTakeOver()
+        }
+        .accessibilityIdentifier("MacDesktopViewer.CloudMacTakeOver")
+      }
+    } else if controlling {
       LiveStageMenuRow(title: "Return to agent", systemImage: "arrow.uturn.backward", detail: "Esc") {
         menuOpen = false
         returnControl()
@@ -462,6 +577,21 @@ struct MacDesktopViewer: View {
         menuOpen = false
         flashHint("You have control. The menu hands it back.", warning: false)
       }
+    }
+  }
+
+  /// Take the lane's lease before asking NoMac for a controlling link so the
+  /// agent pauses before interactive touches can reach the Mac.
+  private func cloudMacTakeOver() {
+    ADEHaptics.success()
+    Task {
+      await lease.take(laneId: laneId, using: syncService)
+      guard lease.controlling else { return }
+      guard cloudMac.phase == .ready else {
+        lease.release(laneId: laneId, using: syncService)
+        return
+      }
+      cloudMac.setControl(true)
     }
   }
 
@@ -548,6 +678,7 @@ struct MacDesktopViewer: View {
       hint = nil
       lease.notice = nil
       lease.errorText = nil
+      cloudMac.notice = nil
     }
   }
 
@@ -637,7 +768,13 @@ struct MacDesktopViewer: View {
   /// lane has a display.
   private func updateLifecycle() {
     guard !isPreview else { return }
+    // A Cloud Mac's screen comes from NoMac while the viewer is in front; its own video stays off meanwhile.
+    let showsCloudMac = inspect == nil && scenePhase == .active
+    cloudMac.show(instanceId: showsCloudMac ? cloudMacInstanceId : nil, client: { [syncService] in
+      await syncService.cloudServerClient()
+    })
     let shouldRun = isLiveCapable
+      && !cloudMac.inUse
       && inspect == nil
       && scenePhase == .active
       && syncService.isLaneMachineConnected(laneId: laneId)

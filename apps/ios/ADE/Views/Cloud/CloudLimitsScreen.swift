@@ -69,6 +69,19 @@ struct CloudLimitsScreen: View {
             ForEach(cloudShapes, id: \.id) { Text($0.label).tag($0.id) }
           }
           .disabled(!limits.unattendedSpend || !store.canWriteLimits)
+          // Off by default (every preset): a Mac start shows you its card. Within the day's count above.
+          if limits.unattendedSpend {
+            Toggle(isOn: Binding(
+              get: { limits.allowMacStart == true },
+              set: { value in Task { await setAllowMacStart(value) } }
+            )) {
+              VStack(alignment: .leading, spacing: 2) {
+                Text("May they start a Mac?")
+                Text("Cloud Macs use more credits than other computers").font(.caption).foregroundStyle(ADEColor.textSecondary)
+              }
+            }
+            .disabled(!store.canWriteLimits)
+          }
         } header: { CloudSectionLabel("Limits") }
       } else {
         Section { ProgressView().frame(maxWidth: .infinity) }
@@ -87,6 +100,14 @@ struct CloudLimitsScreen: View {
     .background(ADEColor.pageBackground.ignoresSafeArea())
     .navigationTitle("What agents may do")
     .navigationBarTitleDisplayMode(.inline)
+  }
+
+  /// An older computer's `set_limits` drops `allowMacStart` without an error, and its
+  /// reread leaves it out: say so instead of letting the switch snap back in silence.
+  private func setAllowMacStart(_ value: Bool) async {
+    await store.setLimits(["allowMacStart": value])
+    guard store.actionError == nil, let saved = store.limits, (saved.allowMacStart ?? false) != value else { return }
+    store.actionError = "Update \(Brand.name) on that computer to change whether agents may start a Mac."
   }
 }
 

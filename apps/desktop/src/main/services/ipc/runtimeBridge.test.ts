@@ -54,6 +54,10 @@ const onPortForwardsInvalidatedMock = vi.hoisted(() => {
   };
   return register;
 });
+/** The pool's connected listeners, newest bridge last. */
+const entryConnectedListeners = vi.hoisted((): Array<(targetId: string, result: any) => void> => []);
+const remoteHasOpenConnectionMock = vi.hoisted(() => vi.fn((_targetId: string) => false));
+const remoteSetAppControlFrameDemandMock = vi.hoisted(() => vi.fn(async () => undefined));
 const hasKnownSshHostKeyForTargetMock = vi.hoisted(() => vi.fn(() => false));
 const getSshHostKeyTrustForTargetMock = vi.hoisted(() => vi.fn());
 const trustSshHostKeyForTargetMock = vi.hoisted(() => vi.fn());
@@ -137,7 +141,12 @@ vi.mock("../remoteRuntime/remoteConnectionPool", () => ({
     disconnect: remoteDisconnectMock,
     onHostStorageWait: vi.fn(() => () => {}),
     onHostUpdatingChange: vi.fn(() => () => {}),
-    onEntryConnected: vi.fn(() => () => {}),
+    onEntryConnected: vi.fn((listener: (targetId: string, result: any) => void) => {
+      entryConnectedListeners.push(listener);
+      return () => {};
+    }),
+    hasOpenConnection: remoteHasOpenConnectionMock,
+    setAppControlFrameDemand: remoteSetAppControlFrameDemandMock,
     onDialFailed: vi.fn(() => () => {}),
     onEntryEvicted: vi.fn(() => () => {}),
     onPortForwardsInvalidated: onPortForwardsInvalidatedMock,
@@ -173,6 +182,7 @@ import {
   registerRuntimeBridge,
 } from "./runtimeBridge";
 import { registerIpc } from "./registerIpc";
+import { setAppControlFrameLanesForSender } from "../appControl/appControlFrameSubscriptions";
 import {
   lookupRemoteTunnelOrigin,
   resetRemoteTunnelOrigins,
@@ -1432,6 +1442,39 @@ describe("registerRuntimeBridge", () => {
         args: { startupCommand: "codex login" },
       },
     );
+  });
+
+  it("an App Control view pinned to a saved chat's stand-in streams once its machine connects, by the project id the machine lists", async () => {
+    const connected: RemoteRuntimeTarget = { ...target, pairedMachine: { hostIdentity: "host-1", machineKey: "mk_1" } } as RemoteRuntimeTarget;
+    const viewer = sender(909);
+    entryConnectedListeners.length = 0;
+    registerRuntimeBridge({ appVersion: "1.0.0", globalStatePath: "/tmp/ade-state.json" });
+    remoteRegistryGetMock.mockReturnValue(null);
+    setAppControlFrameLanesForSender(viewer, new Set(["lane-1"]), [{
+      bindingKey: "remote:cloud-saved:mk_1:database-id",
+      targetId: "cloud-saved:mk_1",
+      projectId: "database-id",
+      projectRootPath: "/remote/repo",
+      laneId: "lane-1",
+    }]);
+    try {
+      remoteRegistryGetMock.mockImplementation((id: string) => (id === connected.id ? connected : null));
+      remoteRegistryListMock.mockReturnValue([connected]);
+      remoteHasOpenConnectionMock.mockImplementation((id: string) => id === connected.id);
+      remoteProjectsForTargetMock.mockResolvedValue([{ projectId: "project_1", rootPath: "/remote/repo", displayName: "Repo" }]);
+      remoteCallActionForTargetMock.mockResolvedValue({ ok: true, domain: "app_control", action: "getLatestFrame", result: null, statusHints: {} });
+      for (const listener of [...entryConnectedListeners]) listener(connected.id, { target: connected, projects: [], compatibilityWarnings: [] });
+
+      await vi.waitFor(() => expect(remoteSetAppControlFrameDemandMock).toHaveBeenCalledWith(connected.id, "project_1", ["lane-1"]));
+      expect(remoteCallActionForTargetMock).toHaveBeenCalledWith(
+        connected,
+        "project_1",
+        expect.objectContaining({ action: "getLatestFrame", args: { laneId: "lane-1" } }),
+      );
+    } finally {
+      setAppControlFrameLanesForSender(viewer, new Set());
+      remoteHasOpenConnectionMock.mockReset().mockReturnValue(false);
+    }
   });
 
   it("asks the other machine for a proof picture's display copy only when the reader asks for one", async () => {

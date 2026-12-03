@@ -235,6 +235,7 @@ function parseAgentLimits(raw: unknown): CloudAgentLimits {
     machinesPerDay: typeof perDay === "number" && Number.isInteger(perDay) && perDay >= 0 && perDay <= 100 ? perDay : fallback.machinesPerDay,
     maxShape: cloudShape(typeof value.maxShape === "string" ? value.maxShape : null)?.id ?? fallback.maxShape,
     extraDiskMonthCents: cloudAgentExtraDiskCentsOf(value.extraDiskMonthCents),
+    allowMacStart: value.allowMacStart === true,
   };
 }
 
@@ -365,5 +366,6 @@ export function cloudAgentLimitsChanges(current: CloudAgentLimits, next: CloudAg
   if (next.machinesPerDay !== current.machinesPerDay) changes.machinesPerDay = next.machinesPerDay;
   if (next.maxShape !== current.maxShape) changes.maxShape = next.maxShape;
   if ((next.extraDiskMonthCents ?? null) !== (current.extraDiskMonthCents ?? null)) changes.extraDiskMonthCents = next.extraDiskMonthCents ?? null;
+  if ((next.allowMacStart === true) !== (current.allowMacStart === true)) changes.allowMacStart = next.allowMacStart === true;
   return changes;
 }

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { CloudAccountState, CloudAgentLimits } from "../../../shared/adeCloud";
 import { cloudCatalog } from "../../../../../account-directory/src/cloud/plans";
 import type { PermissionLevel } from "../../../shared/permissionLadder";
+import { CLOUD_MAC_NAME } from "../../../shared/cloudMac";
 import { buildCloudAgentActions, type CloudAgentActionDeps, type CloudApproval } from "./cloudAgentActions";
 
 /**
@@ -40,16 +41,24 @@ describe("ADE Cloud agent actions: approvals", () => {
     macOffered?: boolean;
     /** That launch was started on a Mac. */
     savedOs?: "mac";
+    /** The person let unattended agents start a Mac ("May they start a Mac?"). */
+    allowMacStart?: boolean;
+    machinesPerDay?: number;
+    /** Only the first read of the limits answers. */
+    limitsReadOnce?: boolean;
   } = {}) {
     const ran: string[] = [];
     const cards: string[] = [];
+    const cardBodies: string[] = [];
+    let limitsReads = 0;
     /** Lane work checks: each may wake an asleep computer, which uses hours. */
     const checks: string[] = [];
     const starts: Array<{ args: { cloud?: unknown } }> = [];
     let limits: CloudAgentLimits = {
       unattendedSpend: options.unattendedSpend ?? true,
-      machinesPerDay: 3,
+      machinesPerDay: options.machinesPerDay ?? 3,
       maxShape: (options.maxShape ?? "4x16") as CloudAgentLimits["maxShape"],
+      ...(options.allowMacStart !== undefined ? { allowMacStart: options.allowMacStart } : {}),
     };
     const box = { instanceId: "inst_1", name: "lane box", machineKey: "mk_1", type: "box", hoursRate: 1, state: "asleep", lane: { laneId: "lane_1", laneName: "Fix login", projectOrigin: "github.com/acme/widgets" } };
     const deps = {
@@ -71,7 +80,8 @@ describe("ADE Cloud agent actions: approvals", () => {
       },
       limits: {
         read: async () => {
-          if (options.limitsUnreadable) throw new Error("account vault timed out");
+          limitsReads += 1;
+          if (options.limitsUnreadable || (options.limitsReadOnce && limitsReads > 1)) throw new Error("account vault timed out");
           return limits;
         },
         write: async (next: CloudAgentLimits) => {
@@ -130,8 +140,9 @@ describe("ADE Cloud agent actions: approvals", () => {
         api: () => null,
       },
       approvals: {
-        requestChatInput: async (card: { title: string }) => {
+        requestChatInput: async (card: { title: string; body: string }) => {
           cards.push(card.title);
+          cardBodies.push(card.body);
           return { decision: "accept", answers: { decision: [options.answer ?? "no"] } };
         },
         permissionLevel: () => options.level ?? null,
@@ -139,7 +150,7 @@ describe("ADE Cloud agent actions: approvals", () => {
         notice: () => undefined,
       },
     } as unknown as CloudAgentActionDeps;
-    return { actions: buildCloudAgentActions(deps), ran, cards, starts, checks };
+    return { actions: buildCloudAgentActions(deps), ran, cards, cardBodies, starts, checks };
   }
 
   const person: CloudApproval = { by: "person" };
@@ -209,6 +220,14 @@ describe("ADE Cloud agent actions: approvals", () => {
     ["a full-auto chat asks the person on a card to start a Mac, within the limits too", agent, { level: "full-auto", macOffered: true }, "lane_launch", macLaunchArgs, null, 1],
     ["the person's yes on that card starts the Mac", agent, { level: "full-auto", macOffered: true, answer: "yes" }, "lane_launch", macLaunchArgs, "lane_launch", 1],
     ["a full-auto agent's retry of a failed Mac launch asks the person again", agent, { level: "full-auto", macOffered: true, launchPhase: "failed", savedOs: "mac" }, "lane_launch", laneLaunchArgs, null, 1],
+    // "May they start a Mac?" off (every preset): an automation run starts no Mac. On, with unattended spending on too,
+    // a full-auto chat or an automation run starts one with no card, within the day's limit; anything less asks or refuses.
+    ["with Mac starts off, an automation run starts no Mac", agent, { automation: true, macOffered: true, allowMacStart: false }, "lane_launch", macLaunchArgs, null, 0],
+    ["with Mac starts on, a full-auto chat starts a Mac with no card", agent, { level: "full-auto", macOffered: true, allowMacStart: true }, "lane_launch", macLaunchArgs, "lane_launch", 0],
+    ["with Mac starts on, an automation run starts a Mac with no card", agent, { automation: true, macOffered: true, allowMacStart: true }, "lane_launch", macLaunchArgs, "lane_launch", 0],
+    ["with Mac starts on but unattended spending off, a full-auto chat still asks on a card", agent, { level: "full-auto", macOffered: true, allowMacStart: true, unattendedSpend: false }, "lane_launch", macLaunchArgs, null, 1],
+    ["with Mac starts on but the limits unreadable, a full-auto chat still asks on a card", agent, { level: "full-auto", macOffered: true, allowMacStart: true, limitsUnreadable: true }, "lane_launch", macLaunchArgs, null, 1],
+    ["with Mac starts on, at the day's limit an automation run starts no Mac", agent, { automation: true, macOffered: true, allowMacStart: true, madeToday: 3 }, "lane_launch", macLaunchArgs, null, 0],
   ] as const)("%s", async (_label, approval, options, verb, args, expectedRun, expectedCards) => {
     const { actions, ran, cards, checks } = setup(options);
     const call = (actions as unknown as Record<string, (args: unknown) => Promise<unknown>>)[verb]!({ ...args, approval });
@@ -244,6 +263,30 @@ describe("ADE Cloud agent actions: approvals", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("a Mac started alone is held to the daily limit of the read that allowed it, when no later read answers", async () => {
+    // A day of its own: the count of computers agents made today lives for the whole process.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2031-03-04T12:00:00Z"));
+    try {
+      const { actions, ran } = setup({ automation: true, macOffered: true, allowMacStart: true, unattendedSpend: true, machinesPerDay: 0, limitsReadOnce: true });
+
+      await expect(actions.lane_launch!({ ...macLaunchArgs, approval: agent } as never)).rejects.toMatchObject({ code: "cloud_declined" });
+
+      expect(ran).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("with unattended spending off, the card to let agents start Macs names what the yes saves", async () => {
+    const { actions, ran, cardBodies } = setup({ level: "ask", answer: "yes", unattendedSpend: false });
+
+    await actions.set_limits!({ allowMacStart: true, approval: agent } as never);
+
+    expect(cardBodies).toEqual([expect.stringContaining(CLOUD_MAC_NAME)]);
+    expect(ran).toEqual(["limits"]);
   });
 
   // Only the start that names a Mac makes one: a launch without `os` goes to Linux, whatever the person saved.

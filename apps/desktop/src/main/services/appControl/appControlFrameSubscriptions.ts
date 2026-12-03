@@ -1,7 +1,9 @@
 import type { WebContents } from "electron";
 import {
   APP_CONTROL_FRAME_ALL_LANES,
+  remoteAppControlFrameHoldKey,
   type AppControlFrameDemand,
+  type RemoteAppControlFrameHold,
 } from "../../../shared/appControlFrameDemand";
 
 /**
@@ -14,14 +16,72 @@ import {
  * pictures nobody saw. Mirrors `ptyDataSubscriptions`.
  */
 const laneIdsByWebContentsId = new Map<number, Set<string>>();
+/**
+ * The lanes on another machine each window shows, by the binding it reaches
+ * them through. Main pulls those frames itself (`remoteAppControlFrames.ts`).
+ */
+const remoteHoldsByWebContentsId = new Map<number, RemoteAppControlFrameHold[]>();
 const cleanupRegistered = new Set<number>();
 let onChange: (() => void) | null = null;
+const holdsListeners = new Set<() => void>();
 
+/** One listener that throws must not stop the others, nor the window's own call. */
 const notifyChanged = (): void => {
-  try {
-    onChange?.();
-  } catch {}
+  for (const listener of [onChange, ...holdsListeners]) {
+    try {
+      listener?.();
+    } catch (error) {
+      console.warn("app_control.frame_holds_listener_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
 };
+
+/** Each remote lane any window holds, with the windows that hold it. */
+export function heldRemoteAppControlFrames(): Array<RemoteAppControlFrameHold & { receiverIds: number[] }> {
+  const byKey = new Map<string, RemoteAppControlFrameHold & { receiverIds: number[] }>();
+  for (const [webContentsId, holds] of remoteHoldsByWebContentsId) {
+    for (const hold of holds) {
+      const key = remoteAppControlFrameHoldKey(hold);
+      const existing = byKey.get(key);
+      if (existing) existing.receiverIds.push(webContentsId);
+      else byKey.set(key, { ...hold, receiverIds: [webContentsId] });
+    }
+  }
+  return [...byKey.values()];
+}
+
+/** Told after any window's held lanes (local or remote) change, or a window goes away. */
+export function addAppControlFrameHoldsListener(listener: () => void): () => void {
+  holdsListeners.add(listener);
+  return () => {
+    holdsListeners.delete(listener);
+  };
+}
+
+/** The renderer's remote holds; anything malformed is dropped, and at most 32 are kept. */
+export function normalizeRemoteAppControlFrameHolds(value: unknown): RemoteAppControlFrameHold[] {
+  if (!Array.isArray(value)) return [];
+  const holds = new Map<string, RemoteAppControlFrameHold>();
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const read = (key: string): string => (typeof record[key] === "string" ? (record[key] as string).trim() : "");
+    const projectRootPath = read("projectRootPath");
+    const hold: RemoteAppControlFrameHold = {
+      bindingKey: read("bindingKey"),
+      targetId: read("targetId"),
+      projectId: read("projectId"),
+      ...(projectRootPath ? { projectRootPath } : {}),
+      laneId: read("laneId"),
+    };
+    if (!hold.bindingKey || !hold.targetId || !hold.projectId || !hold.laneId) continue;
+    holds.set(remoteAppControlFrameHoldKey(hold), hold);
+    if (holds.size >= 32) break;
+  }
+  return [...holds.values()];
+}
 
 /**
  * Every lane any window holds, or `"all"` when one holds every lane. This is
@@ -57,21 +117,27 @@ export function normalizeAppControlFrameLaneIds(value: unknown): Set<string> {
 export function setAppControlFrameLanesForSender(
   sender: WebContents,
   laneIds: Set<string>,
+  remoteHolds: readonly RemoteAppControlFrameHold[] = [],
 ): void {
   const webContentsId = sender.id;
   laneIdsByWebContentsId.set(webContentsId, laneIds);
+  if (remoteHolds.length > 0) remoteHoldsByWebContentsId.set(webContentsId, [...remoteHolds]);
+  else remoteHoldsByWebContentsId.delete(webContentsId);
   notifyChanged();
   if (cleanupRegistered.has(webContentsId)) return;
   cleanupRegistered.add(webContentsId);
   sender.once("destroyed", () => {
     cleanupRegistered.delete(webContentsId);
     laneIdsByWebContentsId.delete(webContentsId);
+    remoteHoldsByWebContentsId.delete(webContentsId);
     notifyChanged();
   });
   // A reloaded or crashed renderer starts with no holds, and its new preload
   // only reports holds as views mount; the old document's must not outlive it.
   const forgetDocument = (): void => {
-    if (!laneIdsByWebContentsId.delete(webContentsId)) return;
+    const hadLanes = laneIdsByWebContentsId.delete(webContentsId);
+    const hadRemote = remoteHoldsByWebContentsId.delete(webContentsId);
+    if (!hadLanes && !hadRemote) return;
     notifyChanged();
   };
   sender.on("did-navigate", forgetDocument);

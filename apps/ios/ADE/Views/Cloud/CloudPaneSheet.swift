@@ -886,6 +886,7 @@ final class CloudPaneStore: ObservableObject {
       changes["machinesPerDay"] = values.machinesPerDay
       changes["maxShape"] = values.maxShape
       changes["extraDiskMonthCents"] = values.extraDiskMonthCents ?? NSNull()
+      changes["allowMacStart"] = values.allowMacStart
     }
     guard let client = await syncService.cloudServerClient() else {
       actionError = "Sign in to \(Brand.name) again, then try again."
@@ -964,6 +965,8 @@ func cloudPhoneMachine(from instance: CloudServerInstance) -> CloudPhoneMachine?
   }
   if !instance.unsupported.isEmpty { object["unsupported"] = instance.unsupported }
   if let unavailable = instance.unavailable { object["unavailable"] = unavailable }
+  // What it used this period: the computer page's own line.
+  if let usedMilli = instance.usedMilli { object["usedMilli"] = usedMilli }
   guard let data = try? JSONSerialization.data(withJSONObject: object) else { return nil }
   return try? JSONDecoder().decode(CloudPhoneMachine.self, from: data)
 }

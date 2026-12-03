@@ -13,9 +13,10 @@
  *   changes (the host has no session push for sync clients). The poll backs
  *   off to every 15 s while the session does not change, pauses while the tab
  *   is hidden, and reads at once when the tab becomes visible again;
- * - while a view also holds `holdFrames`, it holds one frame subscription on
- *   the lane the last status named. Status-only listeners (the Work page's
- *   tool feed, recording cards) never keep frames flowing over the relay;
+ * - while a view also holds `holdFrames(laneId)`, it holds one frame
+ *   subscription on that lane (a hold with no lane follows the lane the last
+ *   status named). Status-only listeners (the Work page's tool feed, recording
+ *   cards) never keep frames flowing over the relay;
  * - the newest frame per lane stays cached after the subscription ends, so a
  *   view that mounts again paints it at once through `getLatestFrame`;
  * - the reads the panel makes while a session is connected answer empty, and
@@ -49,6 +50,8 @@ const STATUS_POLL_MS = 3_000;
 const STATUS_POLL_MAX_MS = 15_000;
 /** Wait before re-subscribing after the host ended a subscription. */
 const RESUBSCRIBE_DELAY_MS = 1_500;
+/** Lanes whose newest picture is kept; the one used longest ago goes first. */
+const LATEST_FRAME_LANES = 8;
 
 const WATCH_ONLY_MESSAGE = "App Control runs on the desktop. From here you can only watch it.";
 
@@ -62,7 +65,7 @@ export type AppControlStreamSubscribeArgs = {
 export type AppControlWebApi = {
   getStatus: (argsOrPin?: unknown) => Promise<AppControlStatus>;
   onEvent: (listener: (event: AppControlEventPayload) => void, pin?: unknown) => () => void;
-  holdFrames: () => () => void;
+  holdFrames: (laneId?: string | null) => () => void;
   supportsLiveStream: () => boolean;
   streamSubscribe: (args: AppControlStreamSubscribeArgs) => Promise<SyncAppControlStreamSubscribeResult | null>;
   streamUnsubscribe: (args: { subscriptionId: string }) => Promise<unknown>;
@@ -145,20 +148,36 @@ export function createAppControlNamespace(infra: AdapterInfra): AppControlWebApi
   let watchedLaneId: string | null = null;
   /** Each lane's last-seen session, so one lane's change is never told as another's. */
   const lastSessions = new Map<string, AppControlSession | null>();
-  let subscription: { id: string; laneId: string } | null = null;
-  let subscribing = false;
-  let resubscribeTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * One frame subscription per held lane. `pending` while the subscribe is
+   * out: a drop then only forgets it, and the settle releases it on the host.
+   */
+  const subscriptions = new Map<string, { id: string; pending: boolean }>();
+  /** A lane's re-subscribe after the host ended its stream. */
+  const resubscribeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   let detachTransport: (() => void) | null = null;
-  /** Mounted views that show frames. Only they keep the subscription. */
-  let frameHolds = 0;
+  /**
+   * Mounted views that show frames, by the lane they hold. Only they keep a
+   * subscription. A hold with no lane (`""`) follows the watched lane.
+   */
+  const frameHolds = new Map<string, number>();
   // A subscription is a write on the host: the host's answer, or a rejection.
   const mutation = { idempotent: false } as const;
   /**
-   * The newest frame the subscription delivered, kept after it ends. A view
-   * that mounts again paints this at once through `getLatestFrame`, before the
-   * new subscription's replay arrives. Cleared when the session changes.
+   * The newest frame each lane's subscription delivered, kept after it ends. A
+   * view that mounts again paints this at once through `getLatestFrame`,
+   * before the new subscription's replay arrives. Cleared when the session changes.
+   * Ordered by last use, at most `LATEST_FRAME_LANES`.
    */
-  let latestFrame: { laneId: string; frame: AppControlScreencastFrame } | null = null;
+  const latestFrames = new Map<string, AppControlScreencastFrame>();
+
+  const keepLatestFrame = (laneId: string, frame: AppControlScreencastFrame): void => {
+    latestFrames.delete(laneId);
+    latestFrames.set(laneId, frame);
+    if (latestFrames.size <= LATEST_FRAME_LANES) return;
+    const [oldest] = latestFrames.keys();
+    if (oldest !== undefined) latestFrames.delete(oldest);
+  };
 
   const readStatus = async (
     laneId: string | null,
@@ -192,7 +211,8 @@ export function createAppControlNamespace(infra: AdapterInfra): AppControlWebApi
     if (sessionKey(next) === sessionKey(previous)) return false;
     lastSessions.set(laneId, next);
     // The cached picture belongs to the app that was there before.
-    if (latestFrame && latestFrame.laneId === laneId && latestFrame.frame.sessionId !== next?.id) latestFrame = null;
+    const cached = latestFrames.get(laneId);
+    if (cached && cached.sessionId !== next?.id) latestFrames.delete(laneId);
     if (listeners.size === 0) return true;
     if (!next) {
       emit({ type: "session-stopped", laneId: laneId ?? null, previousSession: previous } as AppControlEventPayload);
@@ -206,33 +226,39 @@ export function createAppControlNamespace(infra: AdapterInfra): AppControlWebApi
     return true;
   };
 
-  const dropSubscription = (): void => {
-    const current = subscription;
-    subscription = null;
-    if (!current) return;
+  const unsubscribeOnHost = (subscriptionId: string): void => {
     void commands.call(
       "appControl.streamUnsubscribe",
-      { subscriptionId: current.id },
+      { subscriptionId },
       mutation,
     ).catch(() => {});
   };
 
-  /** Frames reach views through `onEvent`, so a hold needs a listener too. */
-  const wantsFrames = (): boolean => listeners.size > 0 && frameHolds > 0;
+  const dropSubscription = (laneId: string): void => {
+    const current = subscriptions.get(laneId);
+    subscriptions.delete(laneId);
+    // A pending one is released by its own settle, once the host has it.
+    if (current && !current.pending) unsubscribeOnHost(current.id);
+  };
 
-  /** Holds one subscription on the watched lane while a view shows frames. */
-  const ensureSubscription = async (): Promise<void> => {
-    const laneId = watchedLaneId;
-    if (!wantsFrames() || !laneId || !client.supportsAppControlStream()) {
-      dropSubscription();
-      return;
+  /**
+   * The lanes frames are wanted for: each lane a view holds, and the watched
+   * lane for a hold that names none. Frames reach views through `onEvent`, so
+   * a hold needs a listener too.
+   */
+  const wantedLanes = (): Set<string> => {
+    const lanes = new Set<string>();
+    if (listeners.size === 0) return lanes;
+    for (const laneId of frameHolds.keys()) {
+      if (laneId) lanes.add(laneId);
+      else if (watchedLaneId) lanes.add(watchedLaneId);
     }
-    // One subscribe at a time. The in-flight one re-checks when it settles.
-    if (subscribing || subscription?.laneId === laneId) return;
-    dropSubscription();
+    return lanes;
+  };
+
+  const subscribeLane = async (laneId: string): Promise<void> => {
     const id = newSubscriptionId();
-    subscribing = true;
-    subscription = { id, laneId };
+    subscriptions.set(laneId, { id, pending: true });
     let registered = false;
     try {
       const result = await commands.call(
@@ -243,33 +269,40 @@ export function createAppControlNamespace(infra: AdapterInfra): AppControlWebApi
       registered = Boolean(result);
     } catch {
       registered = false;
-    } finally {
-      subscribing = false;
     }
-    if (subscription?.id !== id) {
-      // Dropped while in flight (the panel closed, the lane changed, the socket
-      // dropped). The unsubscribe sent then reached the host before this
-      // subscription existed there, so it was a no-op: release it now, or it
-      // streams to nobody and counts against the per-lane cap.
-      if (registered) {
-        void commands.call(
-          "appControl.streamUnsubscribe",
-          { subscriptionId: id },
-          mutation,
-        ).catch(() => {});
-      }
-      // A listener that arrived meanwhile was turned away by `subscribing`.
-      void ensureSubscription();
+    const current = subscriptions.get(laneId);
+    if (current?.id !== id) {
+      // Dropped while in flight (the panel closed, the hold moved, the socket
+      // dropped). The host had no such subscription when it was dropped, so
+      // release it now, or it streams to nobody and counts against the cap.
+      if (registered) unsubscribeOnHost(id);
+      ensureSubscriptions();
       return;
     }
     if (!registered) {
-      subscription = null;
+      subscriptions.delete(laneId);
       return;
     }
-    // The lane or the frame demand changed while the call was in flight.
-    if (!wantsFrames() || watchedLaneId !== laneId) {
-      dropSubscription();
-      void ensureSubscription();
+    current.pending = false;
+    // The holds changed while the call was in flight.
+    if (!wantedLanes().has(laneId)) ensureSubscriptions();
+  };
+
+  /** One subscription for each lane a view shows frames of, and none for any other. */
+  const ensureSubscriptions = (): void => {
+    const wanted = client.supportsAppControlStream() ? wantedLanes() : new Set<string>();
+    for (const laneId of [...subscriptions.keys()]) {
+      if (!wanted.has(laneId)) dropSubscription(laneId);
+    }
+    for (const [laneId, timer] of [...resubscribeTimers]) {
+      if (wanted.has(laneId)) continue;
+      clearTimeout(timer);
+      resubscribeTimers.delete(laneId);
+    }
+    for (const laneId of wanted) {
+      // A lane waiting out its re-subscribe delay keeps waiting.
+      if (subscriptions.has(laneId) || resubscribeTimers.has(laneId)) continue;
+      void subscribeLane(laneId);
     }
   };
 
@@ -277,12 +310,17 @@ export function createAppControlNamespace(infra: AdapterInfra): AppControlWebApi
     // Only the lane the caller names: no lane, no picture.
     const laneId = stringArg(args, "laneId");
     if (!laneId) return null;
-    if (latestFrame?.laneId === laneId) return latestFrame.frame;
+    const cached = latestFrames.get(laneId);
+    if (cached) {
+      keepLatestFrame(laneId, cached);
+      return cached;
+    }
     // Subscribed but no picture yet (a still app): a fresh subscription makes
     // the host replay its newest frame or capture one.
-    if (subscription?.laneId === laneId && !subscribing) {
-      dropSubscription();
-      void ensureSubscription();
+    const current = subscriptions.get(laneId);
+    if (current && !current.pending) {
+      dropSubscription(laneId);
+      ensureSubscriptions();
     }
     return null;
   };
@@ -297,7 +335,8 @@ export function createAppControlNamespace(infra: AdapterInfra): AppControlWebApi
     const laneId = requestedLane ?? status.laneId ?? status.activeSession?.laneId ?? null;
     if (laneId && laneId !== watchedLaneId) {
       watchedLaneId = laneId;
-      void ensureSubscription();
+      // Only a hold that names no lane follows the watched lane.
+      ensureSubscriptions();
     }
     return { status, changed: noteStatus(status) };
   };
@@ -316,23 +355,32 @@ export function createAppControlNamespace(infra: AdapterInfra): AppControlWebApi
   };
 
   const handleFrame = (frame: SyncAppControlStreamFramePayload): void => {
-    if (!subscription || frame.subscriptionId !== subscription.id || listeners.size === 0) return;
+    if (listeners.size === 0) return;
+    const current = subscriptions.get(frame.laneId);
+    // Frames can land before the subscribe's own answer: the id is ours either way.
+    if (!current || frame.subscriptionId !== current.id) return;
     const { subscriptionId: _subscriptionId, seq: _seq, laneId, ...screencastFrame } = frame;
     const next = { ...screencastFrame, laneId } as AppControlScreencastFrame;
-    latestFrame = { laneId, frame: next };
+    keepLatestFrame(laneId, next);
     emit({ type: "frame", laneId, frame: next } as AppControlEventPayload);
   };
 
   const handleEnded = (ended: SyncAppControlStreamEndedPayload): void => {
-    if (!subscription || ended.subscriptionId !== subscription.id) return;
-    subscription = null;
-    latestFrame = null;
-    if (ended.reason === "unsubscribed" || !wantsFrames()) return;
-    if (resubscribeTimer != null) return;
-    resubscribeTimer = setTimeout(() => {
-      resubscribeTimer = null;
-      void ensureSubscription();
-    }, RESUBSCRIBE_DELAY_MS);
+    const laneId = [...subscriptions].find(([, current]) => current.id === ended.subscriptionId)?.[0];
+    if (!laneId) return;
+    subscriptions.delete(laneId);
+    latestFrames.delete(laneId);
+    if (ended.reason === "unsubscribed" || !wantedLanes().has(laneId)) return;
+    if (resubscribeTimers.has(laneId)) return;
+    resubscribeTimers.set(laneId, setTimeout(() => {
+      resubscribeTimers.delete(laneId);
+      ensureSubscriptions();
+    }, RESUBSCRIBE_DELAY_MS));
+  };
+
+  const clearResubscribeTimers = (): void => {
+    for (const timer of resubscribeTimers.values()) clearTimeout(timer);
+    resubscribeTimers.clear();
   };
 
   const startWatching = (): void => {
@@ -342,9 +390,10 @@ export function createAppControlNamespace(infra: AdapterInfra): AppControlWebApi
         const ready = status.state === "connected" && status.readiness === "ready";
         // The host released every subscription of the old socket.
         if (!ready) {
-          subscription = null;
-          latestFrame = null;
-        } else void ensureSubscription();
+          subscriptions.clear();
+          latestFrames.clear();
+          clearResubscribeTimers();
+        } else ensureSubscriptions();
       });
       const detachFrames = client.onAppControlStreamFrame(handleFrame);
       const detachEnded = client.onAppControlStreamEnded(handleEnded);
@@ -354,16 +403,15 @@ export function createAppControlNamespace(infra: AdapterInfra): AppControlWebApi
         detachEnded();
       };
     }
-    void ensureSubscription();
+    ensureSubscriptions();
   };
 
   const stopWatching = (): void => {
     statusPoller.stop();
-    if (resubscribeTimer != null) clearTimeout(resubscribeTimer);
-    resubscribeTimer = null;
+    clearResubscribeTimers();
     detachTransport?.();
     detachTransport = null;
-    dropSubscription();
+    for (const laneId of [...subscriptions.keys()]) dropSubscription(laneId);
   };
 
   infra.addDispose(() => {
@@ -381,15 +429,18 @@ export function createAppControlNamespace(infra: AdapterInfra): AppControlWebApi
         if (listeners.size === 0) stopWatching();
       };
     },
-    holdFrames: () => {
-      frameHolds += 1;
-      void ensureSubscription();
+    holdFrames: (laneId?: string | null) => {
+      const key = typeof laneId === "string" ? laneId.trim() : "";
+      frameHolds.set(key, (frameHolds.get(key) ?? 0) + 1);
+      ensureSubscriptions();
       let released = false;
       return () => {
         if (released) return;
         released = true;
-        frameHolds -= 1;
-        void ensureSubscription();
+        const remaining = (frameHolds.get(key) ?? 1) - 1;
+        if (remaining > 0) frameHolds.set(key, remaining);
+        else frameHolds.delete(key);
+        ensureSubscriptions();
       };
     },
     supportsLiveStream: () => client.supportsAppControlStream(),

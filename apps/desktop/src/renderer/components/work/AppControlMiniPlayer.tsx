@@ -324,10 +324,11 @@ function AppControlMiniPlayerBox({
   // Frames reach a view only while it holds its lane (over the relay on the
   // web client, over IPC on the desktop). The feed's own listener is
   // status-only, so the player holds them while shown.
+  const holdPinKey = runtimePinRef.current?.key ?? null;
   useEffect(() => {
     if (!shownForSeed) return undefined;
-    return window.ade?.appControl?.holdFrames?.(laneId);
-  }, [laneId, shownForSeed]);
+    return window.ade?.appControl?.holdFrames?.(laneId, runtimePinRef.current);
+  }, [holdPinKey, laneId, runtimePinRef, shownForSeed]);
   useEffect(() => {
     const read = window.ade?.appControl?.getLatestFrame;
     const seedPin = runtimePinRef.current;

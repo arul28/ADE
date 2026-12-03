@@ -257,7 +257,11 @@ func cloudLaneStatusModel(
     if disk.tone == .warn || disk.tone == .crit { alerts.append(disk) } else { details.append(disk) }
     // A filling Mac drive can't grow: one line on what happens next.
     if isMac, disk.tone != nil { alerts.append(.init(key: "drive-next", text: CloudMacWords.driveFillingNext)) }
+    // A big Mac drive that isn't filling: the quiet slow-start hint, under the drive line.
+    if isMac, disk.tone == nil, let hint = CloudMacWords.driveSlowWakeHint(instance?.mac) { details.append(.init(key: "drive-wake", text: hint)) }
   }
+  // What this computer used this period, as the server counted it.
+  if let used = instance?.usedMilli { details.append(.init(key: "used", text: "Used this period: \(words.amount(used))")) }
 
   // Its work on GitHub: not there yet is always shown; all there goes behind Details. Unknown says nothing.
   if let work = instance?.laneWork, let unpushed = work.unpushed {

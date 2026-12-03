@@ -7,6 +7,13 @@ import UIKit
 
 // MARK: - Pure helpers
 
+/// Desktop's `isMacMainDisplay`: the main screen is the one at (0, 0), and the
+/// only one NoMac's viewer shows. False when an older host sends no origin.
+func macDesktopIsMainDisplay(_ display: WorkToolsMacDesktopDisplay?) -> Bool {
+  guard let origin = display?.origin else { return false }
+  return origin.x == 0 && origin.y == 0
+}
+
 /// Turns host errors into phone copy. Mac Desktop driver errors cross the
 /// runtime boundary as `CODE: message`, while sync commands can also carry the
 /// code separately in `ADEErrorCode`. Strip either form before displaying it.

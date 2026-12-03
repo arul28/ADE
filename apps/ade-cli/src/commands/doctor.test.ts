@@ -6,6 +6,7 @@ import {
   compareDoctorVersions,
   doctorRuntimeStatusFromInitialize,
   evaluateDoctorRows,
+  isHeadlessCloudBrain,
   probeDoctorBrain,
   readAutoDiagnosticsSharingForDoctor,
   readStorageEnvironmentForDoctor,
@@ -325,6 +326,19 @@ describe("doctor row evaluation", () => {
       status: "ok",
       detail: expect.stringContaining("headless cloud brain"),
     });
+  });
+
+  it.each([
+    // What an agent's shell on a Cloud Mac has: env.sh exports the supervisor mark, not the instance id.
+    [{ ADE_BRAIN_SUPERVISOR: "entrypoint" }, true],
+    [{ ADE_CLOUD_INSTANCE_ID: "mac10367a7bd437416ab35d5c6c92468e75" }, true],
+    [{ ADE_CLOUD_INSTANCE_ID: "m2fsc6ip2a" }, true],
+    [{ ADE_HOST_INSTANCE_ID: "m2fsc6ip2a" }, true],
+    [{ ADE_CLOUD_MAC_SESSION: "session-1" }, true],
+    [{ ADE_BRAIN_SUPERVISOR: "launchd" }, false],
+    [{}, false],
+  ])("tells a headless cloud computer from its env (%j)", (env, headless) => {
+    expect(isHeadlessCloudBrain(env as NodeJS.ProcessEnv)).toBe(headless);
   });
 
   it("says the external watchdog stopped the brain rather than naming it as the blocker", () => {

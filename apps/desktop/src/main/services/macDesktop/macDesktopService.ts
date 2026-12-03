@@ -297,6 +297,19 @@ export type MacDesktopServiceDeps = {
 
 type DriverDisplayReply = MacDesktopDisplay & { displayId?: number | null };
 
+/**
+ * The driver's `mode`, in the shared type's spelling. A DAEX Cloud Mac lane
+ * reports `primary-display`: a real display the lane has to itself (the VM is
+ * the lane's), so every policy that asks "private or shared" treats it as the
+ * lane's own screen, the same as `virtual`. Status carries `cloudMac: true`
+ * for surfaces that need to tell the two apart.
+ */
+function readDriverDisplayMode(mode: unknown): MacDesktopDisplayMode | undefined {
+  if (mode == null) return undefined;
+  if (mode === "primary-display") return "virtual";
+  return mode as MacDesktopDisplayMode;
+}
+
 /** A CoreGraphics display id, or null when the driver reports none. */
 function asNullableDisplayId(raw: unknown): number | null {
   if (typeof raw !== "number" || !Number.isFinite(raw) || raw === 0) return null;
@@ -1202,7 +1215,10 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
     }
     if (existing) {
       const wanted = requested ? MAC_DESKTOP_RESOLUTION_PRESETS[requested] : null;
+      // A DAEX Cloud Mac's screen is its primary display, whose size this can't
+      // change: a new one would close the lane's apps and come back as it was.
       const sameSize = !wanted
+        || isCloudMacSeat
         || (existing.width === wanted.width && existing.height === wanted.height);
       if (sameSize) {
         ownership.touchDisplay(laneId);
@@ -1288,6 +1304,11 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
       scale: seatPlatform === "darwin" ? 2 : 1,
       ...(seatMode ? { seatMode } : {}),
       ...(args.sharedDesktopConsent === true ? { sharedDesktopConsent: true } : {}),
+      // A DAEX Cloud Mac is the lane's own VM, and its live viewer streams the
+      // Mac's primary display. A private virtual display there would pull the
+      // lane's apps off the screen the viewer shows, so the lane uses the
+      // primary display itself.
+      ...(isCloudMacSeat ? { usePrimaryDisplay: true } : {}),
     };
     // The private sign-in wait serializes the helper's requests; status reads
     // fall back to the cache for its duration.
@@ -1311,7 +1332,7 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
       // private child session reports its session id here.
       displayId: asNullableDisplayId(reply.displayId),
       name: asNullableString(reply.name) ?? seatAdapter.displayName(laneName),
-      mode: (reply.mode as MacDesktopDisplayMode) ?? driverLifecycle.displayMode,
+      mode: readDriverDisplayMode(reply.mode) ?? driverLifecycle.displayMode,
       width: asNumber(reply.width, size.width),
       height: asNumber(reply.height, size.height),
       scale: asNumber(reply.scale, seatPlatform === "darwin" ? 2 : 1),

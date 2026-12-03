@@ -88,10 +88,14 @@ export function useAppControlLiveFrame(
   // on the web client, over IPC from main on the desktop.
   // A panel that has not resolved its lane holds nothing: holding no lane
   // would admit every lane's frames. Its first picture comes from the seed.
+  // The pin goes with the hold: a lane on another machine has its frames read
+  // from there while held. Keyed on the pin's key, never the pin object.
   const holdLaneId = seed?.laneId ?? null;
+  const holdPinRef = seed?.runtimePinRef ?? null;
+  const holdPinKey = holdPinRef?.current?.key ?? null;
   useEffect(
-    () => (holdLaneId ? window.ade?.appControl?.holdFrames?.(holdLaneId) : undefined),
-    [holdLaneId],
+    () => (holdLaneId ? window.ade?.appControl?.holdFrames?.(holdLaneId, holdPinRef?.current ?? null) : undefined),
+    [holdLaneId, holdPinKey, holdPinRef],
   );
 
   // The pump must not outlive the panel: an unmount mid-frame would otherwise

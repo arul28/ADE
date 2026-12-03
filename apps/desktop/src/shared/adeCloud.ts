@@ -57,6 +57,8 @@ export {
   cloudInviteLink,
   parseCloudInviteCode,
 } from "../../../account-directory/src/cloud/contract";
+/** A running DAEX Cloud Mac's screen (`POST /cloud/instances/:id/mac-view`); a server-made link for this account alone. */
+export type { CloudMacViewLink, CloudMacViewRequest } from "../../../account-directory/src/cloud/contract";
 export type { CloudEarnedHours, CloudFreePlan, CloudFreePlanGithub, CloudFreePlanGithubState, CloudFreePlanState, CloudFreeUnlockResult, CloudInviteRedeemResult, CloudInviteRefusalReason, CloudReferralSummary, CloudSustainedCpuReport };
 /** Sponsored cards on Free-plan ADE Cloud chats (`gravity.ts`): the account server decides every one. */
 export type {
@@ -625,6 +627,11 @@ export type CloudMachine = {
   mac?: CloudMacState | null;
   /** What the server refuses on it (`CloudInstance.unsupported`): hide those controls. */
   unsupported?: CloudComputerAction[];
+  /**
+   * What it used this billing period (`CloudInstance.usedMilli`), in the
+   * server's units; worded with `CloudUnitWords.milli`. Absent from an older server.
+   */
+  usedMilli?: number | null;
 };
 
 /**
@@ -798,6 +805,13 @@ export type CloudAgentLimits = {
    */
   extraDiskMonthCents?: number | null;
   /**
+   * "May they start a Mac?": with `unattendedSpend` also on, a full-auto chat
+   * or an automation run may start a DAEX Cloud Mac with no card, within
+   * `machinesPerDay`. Unset or false (every preset): a Mac start always shows
+   * the person its "Start the Mac" card. A DAEX MCP app never starts one alone.
+   */
+  allowMacStart?: boolean;
+  /**
    * Set when ADE couldn't read the account's copy: these are this computer's
    * copy or the default, and may be out of date.
    */
@@ -806,9 +820,9 @@ export type CloudAgentLimits = {
 
 export type CloudLimitsPreset = "ask" | "balanced" | "hands_off";
 export const CLOUD_LIMITS_PRESETS: Readonly<Record<CloudLimitsPreset, CloudAgentLimits>> = {
-  ask: { unattendedSpend: false, machinesPerDay: 1, maxShape: "4x8" },
-  balanced: { unattendedSpend: true, machinesPerDay: 3, maxShape: "4x16" },
-  hands_off: { unattendedSpend: true, machinesPerDay: 10, maxShape: "4x32" },
+  ask: { unattendedSpend: false, machinesPerDay: 1, maxShape: "4x8", allowMacStart: false },
+  balanced: { unattendedSpend: true, machinesPerDay: 3, maxShape: "4x16", allowMacStart: false },
+  hands_off: { unattendedSpend: true, machinesPerDay: 10, maxShape: "4x32", allowMacStart: false },
 };
 export const CLOUD_DEFAULT_AGENT_LIMITS: CloudAgentLimits = CLOUD_LIMITS_PRESETS.balanced;
 export const CLOUD_MACHINES_PER_DAY_CHOICES = [1, 3, 5, 10] as const;
@@ -819,6 +833,7 @@ export function cloudLimitsPresetOf(limits: CloudAgentLimits): CloudLimitsPreset
       preset.unattendedSpend === limits.unattendedSpend
       && preset.machinesPerDay === limits.machinesPerDay
       && preset.maxShape === limits.maxShape
+      && (preset.allowMacStart === true) === (limits.allowMacStart === true)
     ) {
       return id;
     }

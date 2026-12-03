@@ -69,7 +69,7 @@ describe("buildRendererCspPolicy", () => {
   it("frames built-in browser content from local servers and about:blank in packaged builds", () => {
     const policy = buildRendererCspPolicy(false);
 
-    expect(policy).toContain("frame-src 'self' file: app: http://localhost:* http://127.0.0.1:* ade-scene: blob: about:");
+    expect(policy).toContain("frame-src 'self' file: app: http://localhost:* http://127.0.0.1:* ade-scene: blob: about: https://nomac.app");
   });
 
   it("frames agent-authored scenes over ade-scene:, and lets them in nowhere else", () => {
@@ -87,14 +87,18 @@ describe("buildRendererCspPolicy", () => {
     }
   });
 
-  it("allows no external frame sources -- the welcome video is a thumbnail link, not an embed", () => {
-    const policy = buildRendererCspPolicy(false);
+  it.each([false, true])("frames only the Cloud Mac viewer from outside -- no YouTube embed, no wildcard (dev: %s)", (isDevMode) => {
+    const policy = buildRendererCspPolicy(isDevMode);
     const frameSrc = policy.split("; ").find((directive) => directive.startsWith("frame-src "));
     const frameTokens = frameSrc?.split(/\s+/).slice(1) ?? [];
     const externalFrameTokens = frameTokens.filter((token) => token.startsWith("https://"));
 
-    expect(externalFrameTokens).toEqual([]);
+    expect(externalFrameTokens).toEqual(["https://nomac.app"]);
     expect(frameTokens).not.toContain("https:");
+    // Framed, never fetched or run by DAEX's own document.
+    for (const directive of policy.split("; ").filter((entry) => !entry.startsWith("frame-src "))) {
+      expect(directive).not.toContain("nomac.app");
+    }
   });
 
   it("allows the welcome video's YouTube thumbnail image", () => {
@@ -238,7 +242,7 @@ describe("isRendererFrameNavigationAllowed", () => {
       .find((directive) => directive.startsWith("frame-src "));
     // Guards the list below against the CSP quietly gaining a source.
     expect(packagedFrameSrc).toBe(
-      "frame-src 'self' file: app: http://localhost:* http://127.0.0.1:* ade-scene: blob: about:",
+      "frame-src 'self' file: app: http://localhost:* http://127.0.0.1:* ade-scene: blob: about: https://nomac.app",
     );
 
     for (const url of [
@@ -252,6 +256,7 @@ describe("isRendererFrameNavigationAllowed", () => {
       "blob:file:///abcd",
       "about:blank",
       "about:srcdoc",
+      "https://nomac.app/mac/view/session-1?token=abc",
     ]) {
       for (const devServerUrl of [options.devServerUrl, null]) {
         expect([
@@ -268,6 +273,13 @@ describe("isRendererFrameNavigationAllowed", () => {
       "https://elsewhere.example/?secret=1",
       "http://elsewhere.example/?secret=1",
       "http://localhost.evil.example/",
+      // The viewer's origin exactly, by parsed origin: no prefix lookalike, no
+      // plain http, no other port, no subdomain.
+      "https://nomac.app.evil.example/mac/view/1",
+      "https://nomac.app@evil.example/",
+      "http://nomac.app/mac/view/1",
+      "https://nomac.app:8443/mac/view/1",
+      "https://evil.nomac.app/mac/view/1",
       "data:text/html,<script>fetch(1)</script>",
       "",
     ]) {

@@ -26,7 +26,7 @@ import {
 import { type CloudSignInStatus } from "../../../shared/cloudSignIns";
 import type { CloudGitPreflight } from "../../../shared/cloudGitCredential";
 import { IPC } from "../../../shared/ipc";
-import { isGravityUrl, type CloudFreeModelsSeenRequest, type CloudFreeModelsState, type CloudAdProofAnswer, type CloudAdSentRequest, type CloudAdStartedRequest, type CloudSponsoredAdAnswer, type CloudSponsoredAdRequest, type CloudSponsoredHideRequest, type CloudSponsoredSeenRequest, type CloudSponsoredState, type CloudSponsoredRefusal } from "../../../shared/adeCloud";
+import { isGravityUrl, type CloudMacViewLink, type CloudFreeModelsSeenRequest, type CloudFreeModelsState, type CloudAdProofAnswer, type CloudAdSentRequest, type CloudAdStartedRequest, type CloudSponsoredAdAnswer, type CloudSponsoredAdRequest, type CloudSponsoredHideRequest, type CloudSponsoredSeenRequest, type CloudSponsoredState, type CloudSponsoredRefusal } from "../../../shared/adeCloud";
 import type { CloudPhoneState } from "../../../../../account-directory/src/cloud/contract";
 import { CloudApiError, cloudSponsoredRefusalOf, createCloudApiClient } from "../../../shared/cloudApiClient";
 import { CLOUD_CHAT_MESSAGE_ID_PATTERN, droppedControlsAnswer, type CloudChatSendAnswer } from "../../../shared/adeCloudMachine";
@@ -854,6 +854,19 @@ export function registerCloudIpc(args: {
     logger.info("cloud.phone_provider_set", { provider: answer.provider });
     sendToAllWindows(IPC.cloudStatusChanged);
     return answer;
+  });
+
+  /**
+   * A signed view link for a running DAEX Cloud Mac's screen (`cloudMachines.macView`):
+   * watch only unless `control`. Account level, so no pin: the account server
+   * answers for the Mac wherever the chat runs, and nothing is woken. Null from
+   * an older account server without the route, so the pane keeps its own video.
+   */
+  ipcMain.handle(IPC.cloudMacView, async (event, arg: { instanceId?: unknown; control?: unknown }): Promise<CloudMacViewLink | null> => {
+    if (!isTrustedAdeRendererSenderOrWarn(event, logger, IPC.cloudMacView)) throw new Error(`${BRAND.NAME} can't show that from here.`);
+    const instanceId = typeof arg?.instanceId === "string" ? arg.instanceId.trim() : "";
+    if (!isCloudInstanceId(instanceId)) throw new Error(`${BRAND.NAME} doesn't know that computer.`);
+    return await machines.macView(instanceId, { control: arg?.control === true });
   });
 
   /**

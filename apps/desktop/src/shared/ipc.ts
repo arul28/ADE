@@ -825,6 +825,8 @@ export const IPC = {
   appControlGetLatestFrame: "ade.appControl.getLatestFrame",
   appControlEvent: "ade.appControl.event",
   appControlFrameSubscriptions: "ade.appControl.frameSubscriptions",
+  /** Main → window: a held remote lane's newest frame (`remoteAppControlFrames.ts`). */
+  appControlRemoteFrame: "ade.appControl.remoteFrame",
   builtInBrowserGetStatus: "ade.builtInBrowser.getStatus",
   builtInBrowserGetAgentPresence: "ade.builtInBrowser.getAgentPresence",
   builtInBrowserRequestOriginAccess: "ade.builtInBrowser.requestOriginAccess",
@@ -1339,6 +1341,8 @@ export const IPC = {
   cloudFreeModelsSeen: "ade.cloud.freeModelsSeen",
   cloudOpenCheckout: "ade.cloud.openCheckout",
   cloudSetPhoneProvider: "ade.cloud.setPhoneProvider",
+  /** A signed NoMac view link for a running DAEX Cloud Mac's screen (`CloudMacViewLink`, or null from an older server). Account level: no pin. */
+  cloudMacView: "ade.cloud.macView",
   cloudPickPlanCleanup: "ade.cloud.pickPlanCleanup",
   /** Enters a friend's invite (a link or a code) for this account (`CloudInviteRedeemOutcome`). Account level: no pin. */
   cloudRedeemInvite: "ade.cloud.redeemInvite",
