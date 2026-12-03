@@ -76166,16 +76166,22 @@ export function createAgentChatService(args: {
             ...(decision === "stop_and_ask" && liveTurnActive ? { dispatchMode: "interrupt" as const } : {}),
           }).catch((error) => {
             managed.ctoReactionActedKeys?.delete(actionKey);
-            // Restore passive feedback so the reaction isn't lost if steer failed before acceptance.
+            // Restore passive feedback only if the current reaction still matches the failed action.
             const failedEvents = readRecentTranscriptEnvelopes(managed).map((entry) => entry.event);
-            const failedFeedback = ctoReactionFeedbackFor(managed, failedEvents);
-            addCtoReactionFeedback(failedFeedback.pending, {
-              targetKey,
-              emoji: actionEmoji,
-              quote: latest.quote,
-              ...(part ? { partId: part.id, partQuote: part.quote } : {}),
-            });
-            persistChatState(managed);
+            const currentMsg = ctoReactableMessage(failedEvents, targetKey);
+            const currentLiveEmoji = currentMsg
+              ? (part ? (currentMsg.partReactions.get(part.id)?.emoji ?? null) : currentMsg.current)
+              : null;
+            if (currentLiveEmoji === actionEmoji) {
+              const failedFeedback = ctoReactionFeedbackFor(managed, failedEvents);
+              addCtoReactionFeedback(failedFeedback.pending, {
+                targetKey,
+                emoji: actionEmoji,
+                quote: latest.quote,
+                ...(part ? { partId: part.id, partQuote: part.quote } : {}),
+              });
+              persistChatState(managed);
+            }
             logger.warn("agent_chat.cto_reaction_action_failed", {
               sessionId,
               targetKey,
