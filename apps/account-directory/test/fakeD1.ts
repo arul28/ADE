@@ -762,8 +762,9 @@ export class FakeD1Database {
     }
     if (normalized.includes("insert into machines")) {
       // values[19..20] look up an ADE Cloud computer's name (no cloud tables here).
-      // values[21..24] feed the `where`: a known key, or room under the cap.
-      const [capUserId, capMachineKey, countUserId, cap] = values.slice(21, 25);
+      // values[21] is the update track (no test here reads it).
+      // values[22..25] feed the `where`: a known key, or room under the cap.
+      const [capUserId, capMachineKey, countUserId, cap] = values.slice(22, 26);
       const known = this.rows.some((entry) => entry.user_id === capUserId && entry.machine_key === capMachineKey);
       if (!known && this.rows.filter((entry) => entry.user_id === countUserId).length >= Number(cap)) return 0;
       // The last value is the Relay-retention flag (a plain beat also binds the forgotten check before it).

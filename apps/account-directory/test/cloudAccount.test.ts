@@ -2387,6 +2387,29 @@ describe("ADE Cloud saved chats list", () => {
 });
 
 describe("ADE Cloud automatic updates", () => {
+  it.each<[string, string, number, boolean]>([
+    ["the person's own computer is on Beta", OWNER, NOW, true],
+    ["it went quiet long ago", OWNER, NOW - 60 * DAY, false],
+    ["only someone else's is", "user_someone_else", NOW, false],
+  ])("a Stable computer's idle check follows Beta when %s", async (_label, person, seenAt, behind) => {
+    seedAccount(harness, OWNER);
+    seedComputer(harness, { template_version: "ade@60", channel: "stable" });
+    provide(harness, INSTANCE, "running");
+    for (const [key, value] of [["template_version_stable", "ade@60"], ["auto_update_stable", "ade@60"], ["template_version_beta", "ade@70"], ["auto_update_beta", "ade@70"]]) {
+      harness.insert("cloud_settings", { key, value, updated_at: NOW });
+    }
+    // A computer already listed, whose next heartbeat differs only in its track.
+    for (const updateTrack of ["stable", "beta"]) {
+      vi.mocked(Date.now).mockReturnValueOnce(performance.timeOrigin + performance.now());
+      const token = await mintFreshAuthToken(person);
+      const beat = directoryRequest("POST", "/account/machines/register", token, { ...registerBody("key-desk"), updateTrack });
+      expect((await handleDirectoryRequest(beat, harness.env as unknown as DirectoryEnv)).status).toBe(200);
+    }
+    harness.exec("update machines set last_seen_at = ? where machine_key = 'key-desk'", seenAt);
+    const check = await harness.send(OWNER, "GET", `/cloud/instances/${INSTANCE}/update-check`);
+    expect(await check.json()).toMatchObject({ behind, channel: behind ? "beta" : "stable", targetTemplate: behind ? "ade@70" : "ade@60" });
+  });
+
   // An update the provider took while the computer was asleep: it boots about a minute later on its own.
   const asleepUpdate = (startedAt: number): Row => ({
     status: "sleeping",
@@ -3474,7 +3497,11 @@ describe("ADE Cloud server launcher", () => {
     { stable: "ade@60", sent: undefined, channel: "stable", image: "ade@60" },
     { stable: "ade@60", sent: "stable", channel: "stable", image: "ade@60" },
     { stable: "ade@60", sent: "beta", channel: "beta", image: "ade@53" },
-  ])("a launch with stable on $stable and $sent asked is made on $channel ($image)", async ({ stable, sent, channel, image }) => {
+    { stable: "ade@60", sent: undefined, track: "beta", channel: "beta", image: "ade@53" },
+    { stable: "ade@60", sent: "stable", track: "beta", channel: "beta", image: "ade@53" },
+    { stable: "ade@60", sent: undefined, track: "stable", channel: "stable", image: "ade@60" },
+  ])("a launch with stable on $stable, $sent asked and the person's computer on $track is made on $channel ($image)", async ({ stable, sent, track, channel, image }) => {
+    if (track) harness.insert("machines", { user_id: OWNER, machine_key: "key-desk", update_track: track, last_seen_at: NOW });
     harness.insert("cloud_settings", { key: "template_version_stable", value: stable, updated_at: NOW });
     harness.insert("cloud_settings", { key: "template_version_beta", value: "ade@53", updated_at: NOW });
     const started = await harness.send(OWNER, "POST", "/cloud/launches", sent ? { ...launchBody, channel: sent } : launchBody);

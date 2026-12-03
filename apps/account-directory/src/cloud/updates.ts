@@ -87,6 +87,32 @@ export function channelOfComputer(computer: Pick<ComputerRow, "channel">): Cloud
   return computer.channel === "beta" ? "beta" : "stable";
 }
 
+/** A computer of the person's own not seen for this long no longer says which track they use. */
+const TRACK_SEEN_MS = 30 * 24 * 60 * 60_000;
+
+/**
+ * Whether one of the person's own computers follows Beta. Their DAEX Cloud
+ * computers do too then, whatever started them: the web, the phone and an
+ * agent on a Stable cloud computer can't say it, and their lanes stayed on
+ * the old Stable.
+ */
+export async function accountOnBeta(env: Pick<CloudEnv, "DB">, userId: string, now: number): Promise<boolean> {
+  return await env.DB.prepare("select 1 as found from machines where user_id = ? and update_track = 'beta' and last_seen_at >= ? limit 1")
+    .bind(userId, now - TRACK_SEEN_MS).first() != null;
+}
+
+/**
+ * Moves a Stable computer to Beta when its account is on Beta; its next update
+ * then goes to the Beta image. Never back: an older DAEX can't be trusted with
+ * a newer one's files.
+ */
+export async function followAccountTrack(env: CloudEnv, computer: ComputerRow, now: number): Promise<void> {
+  if (channelOfComputer(computer) === "beta" || !await accountOnBeta(env, computer.user_id, now)) return;
+  await env.DB.prepare("update cloud_computers set channel = 'beta' where instance_id = ?").bind(computer.instance_id).run();
+  computer.channel = "beta";
+  logCloud("cloud.computer_track_beta", { userId: computer.user_id, instanceId: computer.instance_id });
+}
+
 /** The image a computer on `channel` is made from, and that a person's update moves it to. */
 export function channelTemplate(targets: CloudUpdateTargets, channel: CloudUpdateChannel): string | null {
   return (channel === "beta" ? targets.beta : targets.stable) ?? targets.legacy;

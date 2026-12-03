@@ -179,8 +179,10 @@ import {
   CloudUpdateInProgressError,
   MAC_TEMPLATE_VERSION,
   automaticTemplate,
+  accountOnBeta,
   channelOfComputer,
   channelTemplate,
+  followAccountTrack,
   isBehindAutomatic,
   readUpdateChannel,
   readUpdateTargets,
@@ -1069,9 +1071,9 @@ export async function createComputer(env: CloudEnv, userId: string, provider: Cl
   }
   if (droppedEnv.length) logCloud("cloud.create_env_dropped", { userId, names: droppedEnv.sort() });
   const clientEnv = { ...keptEnv, ...extras.serverEnv };
-  // The app's own update track: the computer starts from that channel's image and follows it.
-  const channel = body.channel === undefined ? "stable" : readUpdateChannel(body.channel);
-  if (!channel) return refused(badRequest("That update channel isn't one DAEX knows."));
+  // The app's own update track, or the account's (`accountOnBeta`): the computer starts from that channel's image and follows it.
+  const asked = body.channel === undefined ? "stable" : readUpdateChannel(body.channel);
+  if (!asked) return refused(badRequest("That update channel isn't one DAEX knows."));
 
   // A repeat of a request this account made gets that computer, before any
   // limit: it is not a new computer, so hours or the computer limit can't refuse it.
@@ -1081,6 +1083,7 @@ export async function createComputer(env: CloudEnv, userId: string, provider: Cl
     if (replay) return replay;
   }
 
+  const channel = asked === "beta" || await accountOnBeta(env, userId, now) ? "beta" : "stable";
   const targets = await readUpdateTargets(env);
   // A Mac has no image: its drive brings its own DAEX, so no Linux template is needed.
   const templateVersion = size.type === "mac" ? MAC_TEMPLATE_VERSION : channelTemplate(targets, channel);
@@ -1704,6 +1707,7 @@ async function handleUpdate(request: Request, env: CloudEnv, computer: ComputerR
   const reason = body.reason === undefined || body.reason === "manual" ? "manual" : body.reason === "idle" ? "idle" : null;
   if (!reason) return badRequest("That update reason isn't one DAEX Cloud knows.");
   const targets = await readUpdateTargets(env);
+  await followAccountTrack(env, computer, now);
   const channel = channelOfComputer(computer);
   if (reason === "idle") {
     // It restarts the computer, so only the computer can say it's safe.
@@ -2152,12 +2156,17 @@ const instanceRoutes: Record<string, (request: Request, env: CloudEnv, computer:
   "POST stop": (_request, env, computer, provider, { now }) => handleStop(env, computer, provider, now),
   "POST update": handleUpdate,
   // The computer asks whether it should update itself (its idle step), and reports in after each brain start.
-  "GET update-check": async (_request, env, computer, _provider, { now }) => json(updateCheckOf(computer, await readUpdateTargets(env), now)),
+  "GET update-check": async (_request, env, computer, _provider, { now }) => {
+    await followAccountTrack(env, computer, now);
+    return json(updateCheckOf(computer, await readUpdateTargets(env), now));
+  },
   "POST booted": async (request, env, computer, _provider, { now }) => {
     const body = await readJson(request);
     if (!body) return badRequest(UNREADABLE_REQUEST_MESSAGE);
     const adeVersion = shortText(body.adeVersion, 64);
     const { sleepWhenIdle } = await recordBootReport(env, computer, adeVersion, now);
+    // A DAEX Cloud Mac asks for no update: its next session starts on the channel written here.
+    await followAccountTrack(env, computer, now);
     // The message queue reads the features (`chatWakeFor`). Every report replaces them: an older image sends none.
     const features = featuresOf(body.features);
     await env.DB.prepare("update cloud_computers set ade_version = coalesce(?, ade_version), ade_version_at = ?, ade_features = ? where instance_id = ?")

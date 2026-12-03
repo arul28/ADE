@@ -77,6 +77,14 @@ export function resolveSelectedUpdateTrack(
   return readSavedUpdateTrack(env)?.track ?? updateTrackOfVersion(runningVersion);
 }
 
+/** The track this machine's DAEX Cloud computers follow: its own. An Alpha build makes Beta computers. */
+export function resolveCloudUpdateTrack(
+  runningVersion: string | null | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): UpdateTrack {
+  return /-alpha\b/i.test(runningVersion ?? "") ? "beta" : resolveSelectedUpdateTrack(runningVersion, env);
+}
+
 export type PendingTrackSwitch = { pendingSwitchFrom: UpdateTrack; pendingSwitchVersion: string };
 
 export function writeSavedUpdateTrack(
