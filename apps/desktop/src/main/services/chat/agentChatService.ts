@@ -638,6 +638,7 @@ import {
 import { crossMachineRouteFor, crossMachineRouteNotice, launchRouteTransition, readCrossMachineRoute, readPresetLaunchTarget } from "./chatLaunchRoute";
 import { DAEX_APPS_MCP_SERVER_NAME, daexAppsBridgeServer, mcpRegistryLaunchNotices, resolveMcpRegistryForLaunch } from "./mcpRegistryLaunch";
 import { hasActiveComposioApps } from "../composio/composioAppsCache";
+import { readLocalMachineKey } from "../mcp/mcpRegistryCache";
 import { assembleAdeChatContextParts, type AdeChatContextPart, type AdeChatContextPreview, type AdeChatMainText } from "./adeChatContextPreview";
 import { providerOwnMcpServerNames } from "../mcp/mcpProviderConfigScan";
 import {
@@ -13585,7 +13586,10 @@ export function createAgentChatService(args: {
    */
   adoptHarnessPreset?: ((preset: HarnessPreset) => string | null | void) | null;
   /** Resolve an ADE registry MCP sign-in from the owning brain's account vault. */
-  resolveMcpAuthToken?: ((serverUrl: string) => Promise<McpRegistryAuthLookup>) | null;
+  resolveMcpAuthToken?: ((
+    serverUrl: string,
+    lookupContext?: { serverName?: string | null; projectRoot?: string | null; isPersonalChat?: boolean },
+  ) => Promise<McpRegistryAuthLookup>) | null;
   /** Optional main-process analytics sink for successful desktop voice starts. */
   analytics?: FeatureAnalytics | null;
   /** Control endpoint this runtime actually bound, used for ownership attribution. */
@@ -14278,11 +14282,13 @@ export function createAgentChatService(args: {
     // A personal chat runs outside any project, on its own MCP rules; still attach
     // the secret-free `daex-apps` bridge when account-wide connected apps are active.
     if (isPersonalSession(managed.session)) {
-      if (!hasActiveComposioApps(adeHome)) return null;
+      const isCloud = isAdeCloudComputer();
+      const machineKey = readLocalMachineKey(adeHome);
+      if (!hasActiveComposioApps(adeHome, { machineKey, isCloud, isPersonalChat: true })) return null;
       const support = registryMcpSupport(managed.session.provider);
       if (!support || support.unsupportedTransports.includes("stdio")) return null;
       return withScoutAppsSubject(managed, chatUserMcp.registryServers(chatMcpTarget(managed), {
-        [DAEX_APPS_MCP_SERVER_NAME]: daexAppsBridgeServer(),
+        [DAEX_APPS_MCP_SERVER_NAME]: daexAppsBridgeServer(undefined, { isPersonalChat: true }),
       }));
     }
     const registry = resolveMcpRegistryForLaunch({
@@ -72955,7 +72961,11 @@ export function createAgentChatService(args: {
         );
         if (alreadyAuthorized) return { kind: "cancelled" };
         if (serverUrl && args.resolveMcpAuthToken) {
-          const token: McpRegistryAuthLookup = await args.resolveMcpAuthToken(serverUrl).catch((error: unknown): McpRegistryAuthLookup => {
+          const token: McpRegistryAuthLookup = await args.resolveMcpAuthToken(serverUrl, {
+            serverName,
+            projectRoot: args.projectRoot,
+            isPersonalChat: isPersonalSession(target.session),
+          }).catch((error: unknown): McpRegistryAuthLookup => {
             logger.warn("agent_chat.copilot_mcp_auth_lookup_failed", {
               sessionId: chatId,
               server: serverName,
@@ -96530,17 +96540,23 @@ ${schedule.prompt}`
       if (mcpMentionRowsCache && Date.now() - mcpMentionRowsCache.at < 1500) return mcpMentionRowsCache.rows;
       const adeHome = args.machineAdeHome?.trim();
       if (!adeHome) return [];
-      const registry = readCachedMcpRegistry(adeHome, projectRoot).cached;
+      const context = readCachedMcpRegistry(adeHome, projectRoot);
+      const registry = context.cached;
       if (!registry) {
         mcpMentionRowsCache = { at: Date.now(), rows: [] };
         return [];
       }
+      const scope = {
+        machineKey: context.machineKey ?? null,
+        isCloud: context.isCloud === true,
+        projectKeys: context.projectKeys ?? [],
+      };
       const rows = registry.servers.map((server) => {
         const readSecret = args.readAccountSecret;
         const runtimeStatus = mcpMentionStatusByServer.get(server.name);
         return {
           server,
-          state: mcpRegistryState(server, registry.off),
+          state: mcpRegistryState(server, registry.off, scope),
           needsSignIn: readSecret != null && mcpRegistrySignInGap(server, readSecret) != null,
           toolNames: runtimeStatus?.toolNames ?? [],
           toolCount: runtimeStatus?.toolCount ?? null,

@@ -153,7 +153,7 @@ export function isMachineSettingsTab(tab: SettingsTabId): boolean {
  * page (the tab's copy by default), and names the computer it is on. They
  * never follow the Settings machine picker.
  */
-export const PROJECT_SETTINGS_TAB_IDS: readonly SettingsTabId[] = ["lanes-git", "project-agents", "deleted", "storage", "location", "integrations"];
+export const PROJECT_SETTINGS_TAB_IDS: readonly SettingsTabId[] = ["lanes-git", "project-agents", "deleted", "storage", "location"];
 
 export function isProjectSettingsTab(tab: SettingsTabId): boolean {
   return PROJECT_SETTINGS_TAB_IDS.includes(tab);
@@ -184,7 +184,7 @@ export function isThisComputerOnlyTab(tab: SettingsTabId): boolean {
  * You pages that follow no machine at all: the account's own data, read
  * through this desktop's brain. They show no "settings for <remote>" banner.
  */
-export const ACCOUNT_ONLY_TAB_IDS: readonly SettingsTabId[] = ["ade-mcp", "ade-cloud", "sharing", "projects"];
+export const ACCOUNT_ONLY_TAB_IDS: readonly SettingsTabId[] = ["ade-mcp", "ade-cloud", "sharing", "projects", "integrations"];
 
 export function isAccountOnlyTab(tab: SettingsTabId): boolean {
   return ACCOUNT_ONLY_TAB_IDS.includes(tab);

@@ -1,34 +1,39 @@
 /**
- * Detail page for a Composio-powered app (Gmail, Slack, Instagram, LinkedIn, …).
+ * Account-wide detail page for a Composio-connected third-party app.
  *
- * Supports:
- * - Multiple connected accounts per app (e.g. Work + Personal) with editable labels
- * - Per-account Where machine-scoping picker (including DAEX Cloud as one machine)
- * - 3-tier Read / Write & send / Delete controls (Read: auto|off; Write/Delete: ask|auto|off)
- * - Saved "Always allow this action" overrides with one-click removal
- * - Disconnect (revokes upstream token at Composio)
- * - Quiet trust line noting Composio handles the OAuth sign-in
+ * Shares `useNewAccountDraft`, `IntegrationScopeRows`, `IntegrationAccountHeader`,
+ * and `TierControls` with `VendorMcpAppPage` and `MacAppDetailPage`.
  */
 
-import { useEffect, useRef, useState } from "react";
-import { ArrowsClockwise, PencilSimple, Plus } from "@phosphor-icons/react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowsClockwise, Plus } from "@phosphor-icons/react";
 import {
+  DEFAULT_COMPOSIO_TIER_POLICY,
   composioCuratedApp,
+  defaultProjectScopeForComposioApp,
   humanizeComposioToolSlug,
-  type ComposioActionPolicy,
+  normalizeProjectsScope,
   type ComposioConnectionRecord,
   type ComposioConnectionStatus,
-  type ComposioReadPolicy,
+  type ComposioTierPolicy,
 } from "../../../../shared/composioConnections";
 import { BRAND } from "../../../../shared/brand";
 import { Button } from "../../ui/Button";
+import { Dialog, confirmDialog } from "../../ui/dialog";
 import { Banner } from "../../ui/notice";
-import { ModernRow, ModernRows } from "../primitives";
+import { ModernRow, ModernRows, ModernSection } from "../primitives";
 import { ComposioAppIcon } from "./appIcons";
-import { WhereScopePicker } from "./WhereScopePicker";
+import { ActionTierControl, ReadTierControl } from "./TierControls";
+import type { IntegrationScopesState } from "./useIntegrationScopes";
 import type { ComposioConnectionsState } from "./useComposioConnections";
+import {
+  IntegrationAccountHeader,
+  IntegrationScopeRows,
+  useNewAccountDraft,
+  type IntegrationStatusTone,
+} from "./integrationAppShared";
 
-const CONNECTION_STATUS_VIEW: Record<ComposioConnectionStatus, { tone: "ok" | "checking" | "warn"; text: string }> = {
+const CONNECTION_STATUS_VIEW: Record<ComposioConnectionStatus, { tone: IntegrationStatusTone; text: string }> = {
   active: { tone: "ok", text: "Connected" },
   initializing: { tone: "checking", text: "Waiting for sign-in…" },
   expired: { tone: "warn", text: "Sign-in expired" },
@@ -36,80 +41,19 @@ const CONNECTION_STATUS_VIEW: Record<ComposioConnectionStatus, { tone: "ok" | "c
   revoked: { tone: "warn", text: "Disconnected" },
 };
 
-export function ActionTierControl({
-  value,
-  disabled,
-  onChange,
-}: {
-  value: ComposioActionPolicy;
-  disabled?: boolean;
-  onChange: (next: ComposioActionPolicy) => void;
-}) {
-  return (
-    <div className="kit-seg" data-case="sentence" role="group">
-      {([
-        ["ask", "Ask first"],
-        ["auto", "Run automatically"],
-        ["off", "Off"],
-      ] as const).map(([mode, label]) => (
-        <button
-          key={mode}
-          type="button"
-          disabled={disabled}
-          aria-pressed={value === mode}
-          onClick={() => onChange(mode)}
-        >
-          {label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-function ReadTierControl({
-  value,
-  disabled,
-  onChange,
-}: {
-  value: ComposioReadPolicy;
-  disabled?: boolean;
-  onChange: (next: ComposioReadPolicy) => void;
-}) {
-  return (
-    <div className="kit-seg" data-case="sentence" role="group">
-      {([
-        ["auto", "Run automatically"],
-        ["off", "Off"],
-      ] as const).map(([mode, label]) => (
-        <button
-          key={mode}
-          type="button"
-          disabled={disabled}
-          aria-pressed={value === mode}
-          onClick={() => onChange(mode)}
-        >
-          {label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 function Account({
   connection,
   appName,
   state,
+  scopes,
 }: {
   connection: ComposioConnectionRecord;
   appName: string;
   state: ComposioConnectionsState;
+  scopes: IntegrationScopesState;
 }) {
   const [label, setLabel] = useState(connection.label || connection.accountHint || "");
   const [busy, setBusy] = useState(false);
-  // A name that saves does not disable Disconnect: a blur that saves the name
-  // must not swallow the click that caused it. Setting saves still run one at
-  // a time through saveQueueRef so a rename and a permission change never
-  // overwrite each other on the server or apply out of order.
   const [savingLabel, setSavingLabel] = useState(false);
   const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const disconnectingRef = useRef(false);
@@ -139,66 +83,96 @@ function Account({
   };
 
   const { tone: statusTone, text: statusText } = CONNECTION_STATUS_VIEW[connection.status];
-  // The saved name, not the field, so the hint does not flicker while typing.
   const hint = connection.accountHint && connection.accountHint !== connection.label ? connection.accountHint : null;
+  const projectsScope = normalizeProjectsScope(connection.projects);
 
   const save = (patch: Parameters<ComposioConnectionsState["update"]>[1]) => {
     setBusy(true);
     void enqueueUpdate(patch).finally(() => setBusy(false));
   };
 
+  const handleDisconnect = async () => {
+    const displayName = connection.label || connection.accountHint || appName;
+    if (connection.status !== "initializing") {
+      const ok = await confirmDialog({
+        title: `Disconnect ${displayName}?`,
+        message: `${appName} access is revoked and agents stop using this account.`,
+        confirmLabel: "Disconnect",
+        destructive: true,
+      });
+      if (!ok) return;
+    }
+    disconnectingRef.current = true;
+    setBusy(true);
+    try {
+      const removed = await state.disconnect(connection.id);
+      if (!removed) disconnectingRef.current = false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReauthorize = async () => {
+    setBusy(true);
+    try {
+      await state.connect({
+        toolkitSlug: connection.toolkitSlug,
+        appName,
+        label: connection.label || undefined,
+        where: connection.where,
+        projects: projectsScope,
+        permissions: connection.permissions,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <section className="ade-app-account">
-      <header className="ade-app-account-head">
-        <label className="ade-app-account-name">
-          <input
-            type="text"
-            value={label}
-            placeholder={appName}
-            aria-label="Account name"
-            disabled={busy || savingLabel}
-            onChange={(e) => setLabel(e.target.value)}
-            onBlur={() => void commitLabel()}
-            onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
-          />
-          <PencilSimple size={12} aria-hidden />
-        </label>
-        <span className="ade-app-account-status">
-          <i className="ade-ig-dot" data-tone={statusTone} aria-hidden />
-          {statusText}
-          {hint ? <span className="ade-app-account-hint">{hint}</span> : null}
-        </span>
-        <Button
-          size="sm"
-          variant="ghost"
-          casing="sentence"
-          disabled={busy}
-          onClick={() => {
-            disconnectingRef.current = true;
-            setBusy(true);
-            void state.disconnect(connection.id)
-              .then((ok) => {
-                if (!ok) disconnectingRef.current = false;
-              })
-              .finally(() => setBusy(false));
-          }}
-        >
-          Disconnect
-        </Button>
-      </header>
+      <IntegrationAccountHeader
+        label={label}
+        placeholder={appName}
+        disabled={busy || savingLabel}
+        onChangeLabel={setLabel}
+        onCommitLabel={() => void commitLabel()}
+        statusTone={statusTone}
+        statusText={statusText}
+        statusHint={hint}
+        actions={(
+          <>
+            {connection.status === "expired" || connection.status === "error" ? (
+              <Button
+                size="sm"
+                variant="outline"
+                casing="sentence"
+                disabled={busy || !state.configured}
+                onClick={() => void handleReauthorize()}
+              >
+                Sign in again
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              variant="ghost"
+              casing="sentence"
+              disabled={busy}
+              onClick={() => void handleDisconnect()}
+            >
+              {connection.status === "initializing" ? "Cancel" : "Disconnect"}
+            </Button>
+          </>
+        )}
+      />
 
       <ModernRows>
-        <ModernRow
-          title="Where"
-          hint="The computers that can use this account."
-          control={(
-            <WhereScopePicker
-              value={connection.where}
-              machines={state.machines}
-              disabled={busy}
-              onChange={(where) => save({ where })}
-            />
-          )}
+        <IntegrationScopeRows
+          where={connection.where}
+          projects={projectsScope}
+          scopes={scopes}
+          disabled={busy}
+          onChangeWhere={(where) => save({ where })}
+          onChangeProjects={(projects) => save({ projects })}
         />
         <ModernRow
           title="Read"
@@ -245,17 +219,47 @@ function Account({
 export function ComposioAppPage({
   slug,
   state,
+  scopes,
 }: {
   slug: string;
   state: ComposioConnectionsState;
+  scopes: IntegrationScopesState;
 }) {
   const curated = composioCuratedApp(slug);
   const remote = state.remoteCatalog.find((c) => c.slug === slug);
   const appName = curated?.name ?? remote?.name ?? slug;
   const description = curated?.description ?? remote?.description ?? `Connect ${appName} to your ${BRAND.NAME} account.`;
-  const accounts = state.connections.filter((c) => c.toolkitSlug === slug);
+  const defaultScopeKind = defaultProjectScopeForComposioApp(slug);
+  const accounts = useMemo(
+    () => state.connections.filter((c) => c.toolkitSlug === slug),
+    [slug, state.connections],
+  );
+
+  const draftAccounts = useMemo(
+    () => accounts.map((conn) => ({
+      displayName: conn.label || conn.accountHint || appName,
+      active: conn.status === "active" || conn.status === "initializing",
+      where: conn.where,
+      projects: normalizeProjectsScope(conn.projects),
+    })),
+    [accounts, appName],
+  );
+
+  const draft = useNewAccountDraft({
+    resetKey: slug,
+    appName,
+    defaultScopeKind,
+    scopes,
+    accounts: draftAccounts,
+  });
+
+  const [prePermissions, setPrePermissions] = useState<ComposioTierPolicy>(DEFAULT_COMPOSIO_TIER_POLICY);
   const [connecting, setConnecting] = useState(false);
   const { reload } = state;
+
+  useEffect(() => {
+    setPrePermissions(DEFAULT_COMPOSIO_TIER_POLICY);
+  }, [slug]);
 
   const hasInitializing = accounts.some((a) => a.status === "initializing");
 
@@ -268,14 +272,38 @@ export function ComposioAppPage({
     return () => window.clearInterval(timer);
   }, [hasInitializing, reload]);
 
-  const handleConnect = async () => {
+  const handleFirstConnect = async () => {
     setConnecting(true);
-    await state.connect({
-      toolkitSlug: slug,
-      appName,
-    });
-    setConnecting(false);
+    try {
+      await state.connect({
+        toolkitSlug: slug,
+        appName,
+        where: draft.preWhere,
+        projects: draft.preProjects,
+        permissions: prePermissions,
+      });
+    } finally {
+      setConnecting(false);
+    }
   };
+
+  const handleAddAnotherConnect = async () => {
+    setConnecting(true);
+    try {
+      const res = await state.connect({
+        toolkitSlug: slug,
+        appName,
+        label: draft.addLabel.trim() || undefined,
+        where: draft.addWhere,
+        projects: draft.addProjects,
+      });
+      if (res) draft.setAddOpen(false);
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  const firstConnectLabel = connecting ? "Opening sign-in…" : draft.firstConnectCta;
 
   return (
     <div className="ade-ig-page ade-app-page">
@@ -288,7 +316,14 @@ export function ComposioAppPage({
         </div>
         <div className="ade-app-hero-actions">
           {accounts.length > 0 ? (
-            <Button size="md" variant="ghost" casing="sentence" aria-label="Refresh" onClick={() => void state.reload(true)}>
+            <Button
+              size="md"
+              variant="ghost"
+              casing="sentence"
+              aria-label="Refresh"
+              title="Refresh"
+              onClick={() => void state.reload(true)}
+            >
               <ArrowsClockwise size={14} />
             </Button>
           ) : null}
@@ -297,10 +332,10 @@ export function ComposioAppPage({
             variant={accounts.length > 0 ? "outline" : "primary"}
             casing="sentence"
             disabled={connecting || !state.configured}
-            onClick={() => void handleConnect()}
+            onClick={() => (accounts.length > 0 ? draft.openAddDialog() : void handleFirstConnect())}
           >
             {accounts.length > 0 ? <Plus size={13} weight="bold" /> : null}
-            {connecting ? "Opening sign-in…" : accounts.length > 0 ? "Add another account" : `Connect ${appName}`}
+            {accounts.length > 0 ? "Add another account" : firstConnectLabel}
           </Button>
         </div>
       </header>
@@ -329,18 +364,130 @@ export function ComposioAppPage({
       ) : null}
 
       {accounts.length > 0 ? (
-        accounts.map((conn) => <Account key={conn.id} connection={conn} appName={appName} state={state} />)
+        accounts.map((conn) => <Account key={conn.id} connection={conn} appName={appName} state={state} scopes={scopes} />)
       ) : (
-        <ModernRows>
-          <ModernRow title="Read" hint="Agents search and read items in your account." control={<span className="ade-app-default">Run automatically</span>} />
-          <ModernRow title="Write & send" hint="You approve each message, draft, or edit." control={<span className="ade-app-default">Ask first</span>} />
-          <ModernRow title="Delete" hint="You approve each one." control={<span className="ade-app-default">Ask first</span>} />
-        </ModernRows>
+        <>
+          <ModernSection group={`composio-where-${slug}`} title="Where it works">
+            <ModernRows>
+              <IntegrationScopeRows
+                where={draft.preWhere}
+                projects={draft.preProjects}
+                scopes={scopes}
+                defaultScopeKind={defaultScopeKind}
+                appName={appName}
+                disabled={connecting}
+                onChangeWhere={draft.setPreWhere}
+                onChangeProjects={draft.setPreProjects}
+              />
+            </ModernRows>
+          </ModernSection>
+
+          <ModernSection group={`composio-perms-${slug}`} title="What agents can do">
+            <ModernRows>
+              <ModernRow
+                title="Read"
+                hint="Search, list, and read items in your account."
+                control={(
+                  <ReadTierControl
+                    value={prePermissions.read}
+                    disabled={connecting}
+                    onChange={(read) => setPrePermissions((prev) => ({ ...prev, read }))}
+                  />
+                )}
+              />
+              <ModernRow
+                title="Write & send"
+                hint="Send messages, create drafts, or edit items."
+                control={(
+                  <ActionTierControl
+                    value={prePermissions.write}
+                    disabled={connecting}
+                    onChange={(write) => setPrePermissions((prev) => ({ ...prev, write }))}
+                  />
+                )}
+              />
+              <ModernRow
+                title="Delete"
+                hint="Remove items from this account."
+                control={(
+                  <ActionTierControl
+                    value={prePermissions.delete}
+                    disabled={connecting}
+                    onChange={(del) => setPrePermissions((prev) => ({ ...prev, delete: del }))}
+                  />
+                )}
+              />
+            </ModernRows>
+          </ModernSection>
+        </>
       )}
 
       <p className="ade-app-trust-line">
-        Sign-in runs through Composio. Disconnect removes the account here and asks {appName} to revoke access.
+        {accounts.length > 0
+          ? `Sign-in runs through Composio. Disconnect removes the account here and asks ${appName} to revoke access.`
+          : `Sign-in runs through Composio. You can disconnect ${appName} anytime.`}
       </p>
+
+      <Dialog
+        open={draft.addOpen}
+        onOpenChange={(next) => {
+          if (!connecting) draft.setAddOpen(next);
+        }}
+        title={`Add another ${appName} account`}
+        description="Choose where this account works before signing in."
+        size="sm"
+        footer={(
+          <>
+            <Button size="md" variant="ghost" casing="sentence" disabled={connecting} onClick={() => draft.setAddOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              size="md"
+              variant="primary"
+              casing="sentence"
+              disabled={connecting || !state.configured || Boolean(draft.duplicateNameError)}
+              onClick={() => void handleAddAnotherConnect()}
+            >
+              {connecting ? "Opening sign-in…" : `Connect ${appName}`}
+            </Button>
+          </>
+        )}
+      >
+        <div className="ade-app-add-form">
+          <ModernRows>
+            <ModernRow
+              title="Account name"
+              hint={draft.duplicateNameError ?? "Helps tell accounts apart (for example Work or Personal)."}
+              control={(
+                <input
+                  type="text"
+                  className="kit-input"
+                  data-size="sm"
+                  value={draft.addLabel}
+                  placeholder={draft.suggestedPlaceholder}
+                  aria-label="Account name"
+                  aria-invalid={Boolean(draft.duplicateNameError) || undefined}
+                  onChange={(e) => draft.setAddLabel(e.target.value)}
+                />
+              )}
+            />
+            <IntegrationScopeRows
+              where={draft.addWhere}
+              projects={draft.addProjects}
+              scopes={scopes}
+              inDialog
+              defaultScopeKind={defaultScopeKind}
+              appName={appName}
+              disabled={connecting}
+              onChangeWhere={draft.setAddWhere}
+              onChangeProjects={draft.setAddProjects}
+            />
+          </ModernRows>
+          {draft.overlapNote ? (
+            <p className="ade-app-overlap-note">{draft.overlapNote}</p>
+          ) : null}
+        </div>
+      </Dialog>
     </div>
   );
 }

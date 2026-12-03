@@ -7577,6 +7577,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           accountHint: "alex@acme.dev",
           status: "active" as const,
           where: { mode: "everywhere" as const, machines: [] as string[] },
+          projects: { mode: "all" as const, projects: [] as string[], personalChats: true },
           permissions: { read: "auto" as const, write: "ask" as const, delete: "ask" as const },
           permissionMode: "tiered" as const,
           allowedActions: ["GMAIL_CREATE_EMAIL_DRAFT"],
@@ -7590,6 +7591,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           accountHint: "acme.slack.com",
           status: "active" as const,
           where: { mode: "only" as const, machines: ["__ade_cloud__"] },
+          projects: { mode: "all" as const, projects: [] as string[], personalChats: true },
           permissions: { read: "auto" as const, write: "ask" as const, delete: "off" as const },
           permissionMode: "tiered" as const,
           allowedActions: [] as string[],
@@ -7598,17 +7600,28 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         },
       ];
       return {
-        catalog: async () => ({ items: [] }),
+        catalog: async () => ({ configured: true, items: [] }),
         list: async () => ({ configured: true, connections: [...connections] }),
-        connect: async (args: { toolkitSlug: string; label?: string }) => {
+        connect: async (args: {
+          toolkitSlug: string;
+          label?: string;
+          where?: ComposioConnectionRecord["where"];
+          projects?: ComposioConnectionRecord["projects"];
+          permissions?: Partial<ComposioConnectionRecord["permissions"]>;
+        }) => {
           const created: ComposioConnectionRecord = {
             id: `ca_demo_${args.toolkitSlug}_${Date.now()}`,
             toolkitSlug: args.toolkitSlug,
             label: args.label?.trim() || args.toolkitSlug,
             accountHint: null,
             status: "active",
-            where: { mode: "everywhere", machines: [] },
-            permissions: { read: "auto", write: "ask", delete: "ask" },
+            where: args.where ?? { mode: "everywhere", machines: [] },
+            projects: args.projects ?? { mode: "all", projects: [], personalChats: true },
+            permissions: {
+              read: args.permissions?.read ?? "auto",
+              write: args.permissions?.write ?? "ask",
+              delete: args.permissions?.delete ?? "ask",
+            },
             permissionMode: "tiered",
             allowedActions: [],
             createdAt: Date.now(),
@@ -7617,11 +7630,19 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           connections = [...connections, created];
           return { connection: created, redirectUrl: "https://connect.composio.dev/demo" };
         },
-        update: async (args: { connectionId: string; label?: string; where?: { mode: "everywhere" | "only" | "except"; machines: string[] }; permissions?: Partial<{ read: "auto" | "off"; write: "ask" | "auto" | "off"; delete: "ask" | "auto" | "off" }>; allowedActions?: string[] }) => {
+        update: async (args: {
+          connectionId: string;
+          label?: string;
+          where?: ComposioConnectionRecord["where"];
+          projects?: ComposioConnectionRecord["projects"];
+          permissions?: Partial<ComposioConnectionRecord["permissions"]>;
+          allowedActions?: string[];
+        }) => {
           connections = connections.map((c) => c.id === args.connectionId ? {
             ...c,
             ...(args.label !== undefined ? { label: args.label } : {}),
             ...(args.where ? { where: args.where } : {}),
+            ...(args.projects ? { projects: args.projects } : {}),
             ...(args.permissions ? { permissions: { ...c.permissions, ...args.permissions } } : {}),
             ...(args.allowedActions ? { allowedActions: args.allowedActions } : {}),
             updatedAt: Date.now(),
@@ -7675,11 +7696,14 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         location: { id: "location", supported: macSupported, connected: false, readEnabled: true, writeMode: "off", deleteMode: "off", access: macSupported ? "ok" : "unsupported" },
       };
       return {
-        listStatuses: async () => Object.values(state),
-        getStatus: async (id: keyof typeof state) => state[id] ?? state.messages,
-        setSettings: async (id: keyof typeof state, patch: Partial<typeof state.messages>) => {
+        listStatuses: async (_pin?: unknown) => Object.values(state).map((entry) => (_pin ? { ...entry, supported: true, access: "ok" as const } : entry)),
+        getStatus: async (id: keyof typeof state, _pin?: unknown) => {
+          const entry = state[id] ?? state.messages;
+          return _pin ? { ...entry, supported: true, access: "ok" as const } : entry;
+        },
+        setSettings: async (id: keyof typeof state, patch: Partial<typeof state.messages>, _pin?: unknown) => {
           state[id] = { ...state[id], ...patch };
-          return state[id];
+          return _pin ? { ...state[id], supported: true, access: "ok" as const } : state[id];
         },
       };
     })(),

@@ -18,6 +18,7 @@ import {
   type ComposioCatalogEntry,
   type ComposioChatPolicyOverride,
   type ComposioConnectionRecord,
+  type ComposioProjectsScope,
   type ComposioTierPolicy,
   type ComposioWhereScope,
 } from "./composioConnections";
@@ -126,6 +127,9 @@ export function createComposioAccountClient(deps: ComposioAccountClientDeps) {
       appName?: string;
       label?: string;
       returnUrl?: string;
+      where?: ComposioWhereScope;
+      projects?: ComposioProjectsScope;
+      permissions?: Partial<ComposioTierPolicy>;
     }): Promise<{ connection: ComposioConnectionRecord; redirectUrl: string }> {
       const { data } = await request<{ connection: ComposioConnectionRecord; redirectUrl: string }>(
         "POST",
@@ -140,6 +144,7 @@ export function createComposioAccountClient(deps: ComposioAccountClientDeps) {
       patch: {
         label?: string;
         where?: ComposioWhereScope;
+        projects?: ComposioProjectsScope;
         permissions?: Partial<ComposioTierPolicy>;
         allowedActions?: string[];
       },
@@ -215,12 +220,20 @@ export function createComposioAccountClient(deps: ComposioAccountClientDeps) {
       subjectId?: string | null;
       askedBy?: string | null;
       trigger?: ComposioApprovalTrigger;
+      projectKeys?: readonly string[];
+      isPersonalChat?: boolean;
     }): Promise<ComposioMcpGatewayResult> {
       const headers: Record<string, string> = {};
       if (input.chatSessionId) headers["x-ade-chat-session-id"] = input.chatSessionId;
       if (input.subjectId) headers["x-ade-subject-id"] = input.subjectId;
       if (input.askedBy) headers["x-ade-asked-by"] = input.askedBy;
       if (input.trigger) headers["x-ade-trigger-kind"] = input.trigger;
+      if (input.projectKeys && input.projectKeys.length > 0) {
+        headers["x-ade-project-key"] = input.projectKeys.filter(Boolean).slice(0, 16).join(",");
+      }
+      if (input.isPersonalChat) {
+        headers["x-ade-is-personal-chat"] = "1";
+      }
 
       const { status, data } = await request<Record<string, unknown>>(
         "POST",

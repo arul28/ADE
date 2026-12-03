@@ -213,8 +213,9 @@ Renderer components are under `renderer/components/`.
   `providers/ProviderContextPanel.tsx`, `PiProvidersPanel.tsx`,
   `OAuthConnectModal.tsx`, `providers/cliTools.ts`.
 - Integrations: `integrations/` (`IntegrationsHome.tsx`,
-  `ComposioAppPage.tsx`, `MacAppDetailPage.tsx`, `WhereScopePicker.tsx`,
-  `useComposioConnections.ts`, `useMacApps.ts`,
+  `ComposioAppPage.tsx`, `VendorMcpAppPage.tsx`, `MacAppDetailPage.tsx`,
+  `UnifiedBuiltInPages.tsx`, `WhereScopePicker.tsx`, `ProjectScopePicker.tsx`,
+  `useComposioConnections.ts`, `useAllMacApps.ts`, `useIntegrationScopes.ts`,
   `MachineIntegrationWarning.tsx` for a computer stuck on DAEX MCP,
   `IntegrationChrome.tsx`; [composio-connections.md](./composio-connections.md)),
   `mcp/` (MCP servers and the catalogue dialog;

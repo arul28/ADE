@@ -1029,6 +1029,7 @@ import { getOrCreateLocalAccountMachineIdentity } from "../account/localMachineI
 import type {
   ComposioApprovalDecision,
   ComposioApprovalStatus,
+  ComposioProjectsScope,
   ComposioTierPolicy,
   ComposioWhereScope,
 } from "../../../shared/composioConnections";
@@ -14003,11 +14004,22 @@ export function registerIpc({
     writeComposioActiveCache(harnessPresetsAdeDir, result.connections);
     return result;
   });
-  handle(IPC.composioAppsConnect, async (_event, args: { toolkitSlug: string; appName?: string; label?: string; openBrowser?: boolean }) => {
+  handle(IPC.composioAppsConnect, async (_event, args: {
+    toolkitSlug: string;
+    appName?: string;
+    label?: string;
+    where?: ComposioWhereScope;
+    projects?: ComposioProjectsScope;
+    permissions?: Partial<ComposioTierPolicy>;
+    openBrowser?: boolean;
+  }) => {
     const started = await composioClient.startConnect({
       toolkitSlug: args.toolkitSlug,
       appName: args.appName,
       label: args.label,
+      ...(args.where ? { where: args.where } : {}),
+      ...(args.projects ? { projects: args.projects } : {}),
+      ...(args.permissions ? { permissions: args.permissions } : {}),
     });
     if (args.openBrowser !== false && started.redirectUrl) {
       await openExternalUrl(started.redirectUrl);
@@ -14018,15 +14030,22 @@ export function registerIpc({
     connectionId: string;
     label?: string;
     where?: ComposioWhereScope;
+    projects?: ComposioProjectsScope;
     permissions?: Partial<ComposioTierPolicy>;
     allowedActions?: string[];
   }) => {
     const connection = await composioClient.updateConnection(args.connectionId, {
       ...(args.label !== undefined ? { label: args.label } : {}),
       ...(args.where !== undefined ? { where: args.where } : {}),
+      ...(args.projects !== undefined ? { projects: args.projects } : {}),
       ...(args.permissions !== undefined ? { permissions: args.permissions } : {}),
       ...(args.allowedActions !== undefined ? { allowedActions: args.allowedActions } : {}),
     });
+    const refreshed = await composioClient.listConnections(false).catch((error: unknown) => {
+      console.warn("[composio] post-update cache refresh failed:", error instanceof Error ? error.message : String(error));
+      return null;
+    });
+    if (refreshed) writeComposioActiveCache(harnessPresetsAdeDir, refreshed.connections);
     return { connection };
   });
   handle(IPC.composioAppsDisconnect, async (_event, args: { connectionId: string }) => {

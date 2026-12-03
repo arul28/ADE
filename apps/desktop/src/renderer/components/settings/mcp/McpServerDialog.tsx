@@ -156,6 +156,10 @@ export function McpServerDialog({
     const fields = form.fields.map((field) => ({ ...field, name: field.name.trim() })).filter((field) => field.name);
     const server = normalizeMcpRegistryServer({
       name,
+      ...(editing?.label ? { label: editing.label } : {}),
+      ...(editing?.catalogueId ? { catalogueId: editing.catalogueId } : {}),
+      ...(editing?.where ? { where: editing.where } : {}),
+      ...(editing?.projects ? { projects: editing.projects } : {}),
       transport: form.transport,
       command: form.command,
       args: argList,

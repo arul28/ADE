@@ -5739,29 +5739,31 @@ declare global {
          */
         chatStatus?: (args: { chatSessionId: string }, pin: OpenProjectBinding) => Promise<McpRegistryChatStatus>;
       };
-      /** All 7 "This Mac" native apps (Messages, Contacts, Notes, Reminders, Calendar, Mail, Location). */
+      /** All 7 Mac native apps (Messages, Contacts, Notes, Reminders, Calendar, Mail, Location). Pass `pin` to read or configure a remote Mac. */
       macApps?: {
-        listStatuses: () => Promise<import("../shared/types/macAppsIntegration").MacAppStatus[]>;
-        getStatus: (id: import("../shared/types/macAppsIntegration").MacAppId) => Promise<import("../shared/types/macAppsIntegration").MacAppStatus>;
+        listStatuses: (pin?: OpenProjectBinding | null) => Promise<import("../shared/types/macAppsIntegration").MacAppStatus[]>;
+        getStatus: (
+          id: import("../shared/types/macAppsIntegration").MacAppId,
+          pin?: OpenProjectBinding | null,
+        ) => Promise<import("../shared/types/macAppsIntegration").MacAppStatus>;
         setSettings: (
           id: import("../shared/types/macAppsIntegration").MacAppId,
           patch: Partial<import("../shared/types/macAppsIntegration").MacAppSettings>,
+          pin?: OpenProjectBinding | null,
         ) => Promise<import("../shared/types/macAppsIntegration").MacAppStatus>;
       };
-      /** Account-wide Composio Platform app connections, Where scoping, and 3-tier approvals. */
+      /** Account-wide Composio Platform app connections, Where/Projects scoping, and 3-tier approvals. */
       composioApps?: {
         catalog: (query?: string) => Promise<{ configured: boolean; items: import("../shared/composioConnections").ComposioCatalogEntry[] }>;
         list: (sync?: boolean) => Promise<{ configured: boolean; connections: import("../shared/composioConnections").ComposioConnectionRecord[] }>;
-        connect: (args: { toolkitSlug: string; appName?: string; label?: string; openBrowser?: boolean }) => Promise<{
+        connect: (args: import("../shared/composioConnections").ComposioConnectInput & {
+          openBrowser?: boolean;
+        }) => Promise<{
           connection: import("../shared/composioConnections").ComposioConnectionRecord;
           redirectUrl: string;
         }>;
-        update: (args: {
+        update: (args: import("../shared/composioConnections").ComposioConnectionPatch & {
           connectionId: string;
-          label?: string;
-          where?: import("../shared/composioConnections").ComposioWhereScope;
-          permissions?: Partial<import("../shared/composioConnections").ComposioTierPolicy>;
-          allowedActions?: string[];
         }) => Promise<{ connection: import("../shared/composioConnections").ComposioConnectionRecord }>;
         disconnect: (connectionId: string) => Promise<{ ok: true; connectionId: string }>;
         getChatPolicy: (chatSessionId: string) => Promise<{ policy: import("../shared/composioConnections").ComposioChatPolicyOverride }>;

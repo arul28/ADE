@@ -1135,3 +1135,73 @@ export function createSyncCloudRelayStore(args: {
     },
   };
 }
+
+type SyncMachineKeyCacheEntry = {
+  mtimeMs: number;
+  size: number;
+  value: string | null;
+};
+
+const readOnlyMachineKeyMemo = new Map<string, SyncMachineKeyCacheEntry>();
+
+function parseMachineKeyText(raw: string, filePath: string): string | null {
+  try {
+    const parsed = JSON.parse(raw) as { machineKey?: unknown; machine_key?: unknown };
+    const key = typeof parsed.machineKey === "string"
+      ? parsed.machineKey.trim()
+      : typeof parsed.machine_key === "string"
+        ? parsed.machine_key.trim()
+        : "";
+    return key || null;
+  } catch (error) {
+    console.warn("[sync-relay] failed to parse machine key file:", filePath, error instanceof Error ? error.message : String(error));
+    return null;
+  }
+}
+
+function readCachedMachineKeyFile(filePath: string): string | null {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(filePath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") {
+      console.warn("[sync-relay] failed to stat machine key file:", filePath, error instanceof Error ? error.message : String(error));
+    }
+    readOnlyMachineKeyMemo.delete(filePath);
+    return null;
+  }
+  const cached = readOnlyMachineKeyMemo.get(filePath);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return cached.value;
+  }
+  let raw: string;
+  try {
+    raw = fs.readFileSync(filePath, "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") {
+      console.warn("[sync-relay] failed to read machine key file:", filePath, error instanceof Error ? error.message : String(error));
+    }
+    readOnlyMachineKeyMemo.delete(filePath);
+    return null;
+  }
+  const value = parseMachineKeyText(raw, filePath);
+  if (readOnlyMachineKeyMemo.size >= 32) {
+    readOnlyMachineKeyMemo.clear();
+  }
+  readOnlyMachineKeyMemo.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, value });
+  return value;
+}
+
+/**
+ * Read-only, stat-memoized lookup of this computer's relay machineKey from
+ * `<secretsDir>/sync-cloud-relay.json` (with `.bak` fallback). Never mints a
+ * new identity, and skips re-reading the file while its mtime and size hold.
+ */
+export function readRelayMachineKey(secretsDir: string): string | null {
+  const primaryPath = path.join(secretsDir, SYNC_CLOUD_RELAY_FILE_NAME);
+  const primary = readCachedMachineKeyFile(primaryPath);
+  if (primary) return primary;
+  return readCachedMachineKeyFile(`${primaryPath}${IDENTITY_BACKUP_SUFFIX}`);
+}

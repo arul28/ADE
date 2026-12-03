@@ -193,6 +193,12 @@ export type McpRegistryAuthLookup = {
   off?: boolean;
 };
 
+export type McpRegistryAuthLookupContext = {
+  serverName?: string | null;
+  projectRoot?: string | null;
+  isPersonalChat?: boolean;
+};
+
 export function createMcpRegistryAuthTokenResolver(args: {
   adeHome: string;
   readSecret: (key: string) => string | null | Promise<string | null>;
@@ -205,25 +211,58 @@ export function createMcpRegistryAuthTokenResolver(args: {
   getVault?: () => RotatingCredentialVault | null | undefined;
   logger?: { warn: (event: string, meta?: Record<string, unknown>) => void } | null;
   fetch?: McpFetch;
-}): (serverUrl: string) => Promise<McpRegistryAuthLookup> {
+}): (serverUrl: string, lookupContext?: McpRegistryAuthLookupContext) => Promise<McpRegistryAuthLookup> {
   const fetchImpl = args.fetch ?? fetch;
   const resolveVault = (): RotatingCredentialVault | null => safeVault(args.getVault, (error) => {
     args.logger?.warn("mcp_registry.account_vault_unavailable", { error: describeVaultFailure(error) });
   });
-  return async (serverUrl) => {
+  return async (serverUrl, lookupContext) => {
     const url = serverUrl.trim();
     if (!url) return { registryConfigured: false };
     try {
-      const { cached } = readCachedMcpRegistry(args.adeHome, null);
+      const projectRoot = lookupContext?.projectRoot?.trim() || null;
+      const context = readCachedMcpRegistry(args.adeHome, projectRoot);
+      const { cached } = context;
       if (!cached) return { registryConfigured: false };
-      const server = cached.servers.find((candidate) => sameMcpServerUrl(candidate.url, url));
-      if (!server) return { registryConfigured: false };
-      if (mcpRegistryState(server, { machine: cached.off.machine, project: cached.off.project }) !== "on") {
-        return { registryConfigured: true, serverName: server.name, off: true };
+      const allMatches = cached.servers.filter((candidate) => sameMcpServerUrl(candidate.url, url));
+      if (!allMatches.length) return { registryConfigured: false };
+      // Prefer an exact serverName match when the provider named the server
+      // (avoids handing account A's token to account B on the same vendor URL).
+      const requestedName = lookupContext?.serverName?.trim() || null;
+      const exactMatch = requestedName ? allMatches.find((candidate) => candidate.name === requestedName) : null;
+      const matches = exactMatch ? [exactMatch] : allMatches;
+      const scope = {
+        machineKey: context.machineKey ?? null,
+        isCloud: context.isCloud === true,
+        ...(projectRoot || lookupContext?.isPersonalChat
+          ? {
+              projectKeys: context.projectKeys ?? [],
+              isPersonalChat: lookupContext?.isPersonalChat === true,
+            }
+          : {}),
+      };
+      const activeMatches = matches.filter(
+        (candidate) => mcpRegistryState(candidate, { machine: cached.off.machine, project: cached.off.project }, scope) === "on",
+      );
+      if (!activeMatches.length) {
+        return { registryConfigured: true, serverName: matches[0]!.name, off: true };
+      }
+      // Multiple accounts can share one vendor URL (e.g. `sentry` and `sentry-personal`).
+      // Prefer the first active match that already holds an OAuth token for this URL.
+      let server = activeMatches[0]!;
+      let raw: string | null = null;
+      let token: McpOAuthToken | null = null;
+      for (const candidate of activeMatches) {
+        const candidateRaw = await args.readSecret(mcpOAuthVaultKey(candidate.name));
+        const candidateToken = parseMcpOAuthToken(candidateRaw);
+        if (candidateToken && mcpOAuthTokenState(candidateToken, candidate) !== "none") {
+          server = candidate;
+          raw = candidateRaw;
+          token = candidateToken;
+          break;
+        }
       }
       const key = mcpOAuthVaultKey(server.name);
-      const raw = await args.readSecret(key);
-      const token = parseMcpOAuthToken(raw);
       // A provider's runtime met this server's sign-in challenge: the account
       // now knows it wants one, so the next launch on any computer holds it
       // back until it is signed in rather than handing over its bare URL.

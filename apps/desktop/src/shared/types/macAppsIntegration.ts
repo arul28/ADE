@@ -52,6 +52,11 @@ export type MacAppStatus = MacAppSettings & {
   detail?: string;
 };
 
+/** True when a connected Mac app needs macOS privacy/database attention to work. */
+export function macAppNeedsAttention(status: Pick<MacAppStatus, "access"> | null | undefined): boolean {
+  return status?.access === "needs_full_disk_access" || status?.access === "needs_permission" || status?.access === "no_database";
+}
+
 export type MacAppMeta = {
   id: MacAppId;
   name: string;
