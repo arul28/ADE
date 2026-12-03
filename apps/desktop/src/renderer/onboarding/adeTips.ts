@@ -341,7 +341,7 @@ const TIP_LIST = [
   },
   {
     id: "another-account", group: "agents", icon: UserSwitch, title: "Continue on another account", size: "small",
-    sentence: "When one account hits its limit, continue the same chat on another.",
+    sentence: "When a Claude or Codex account hits its limit, continue the same chat on another.",
     action: setting("agents.providers", "Open a provider and add a second account. A chat that hits its limit can continue on it."),
   },
   {
@@ -359,7 +359,7 @@ const TIP_LIST = [
   },
   {
     id: "custom-provider", group: "agents", icon: ArrowsLeftRight, title: "Any harness on your plan", size: "wide",
-    sentence: "Run Claude Code, Codex or Droid on a plan you already pay for, with the sign-ins you already have.",
+    sentence: "Run the agent you like on a plan or key you already pay for, with the sign-ins you already have.",
     action: setting("agents.harnesses", "Pick a harness and a model you already pay for. It shows up in every model picker."),
   },
   {
@@ -378,7 +378,7 @@ const TIP_LIST = [
   {
     id: "cto", group: "brain", icon: Crown, title: "CTO",
     size: "screen", shot: { src: ctoShot, alt: "The CTO saying hi, with starters and what it remembers" },
-    sentence: `One CTO for each project. It remembers what you tell it, runs work on a schedule, and lives on a machine you pick: this computer or ${BRAND.CLOUD_NAME}.`,
+    sentence: `One CTO for each project. It remembers what you tell it, runs work on a schedule, and lives on any of your computers, or on ${BRAND.CLOUD_NAME} with a paid plan.`,
     action: page("/cto", spot("composer", "Tell your CTO something to remember, or give it something to do every morning.")),
   },
   {
@@ -418,7 +418,8 @@ const TIP_LIST = [
   {
     id: "sign-in-once", group: "machines", icon: Key, title: "Sign in once",
     size: "screen", shot: { src: signInOnceShot, alt: `Providers on ${BRAND.CLOUD_NAME}: each sign-in shows where it came from` },
-    sentence: `Sign in to an agent once, and the sign-in follows your account to your other computers and ${BRAND.CLOUD_NAME}.`,
+    // Only what `providerLoginCarry.ts` carries: Claude's own login and Muse's never travel.
+    sentence: `Sign in to Codex, Cursor, Copilot and most other agents once, and the sign-in follows your account to your other computers and ${BRAND.CLOUD_NAME}. Claude and Muse sign-ins are never copied.`,
     action: setting("agents.providers", `Sign in to a provider here. Pick ${BRAND.CLOUD_NAME} at the top to see where each sign-in came from.`),
   },
   {
@@ -472,7 +473,7 @@ const TIP_LIST = [
     id: "issues", group: "integrations", icon: ListChecks, title: "Linear, GitHub and Jira issues",
     size: "screen", shot: { src: integrationsShot, alt: "Settings, Integrations: GitHub connected, with Linear and Jira beside it" },
     sentence: "Connect your tracker and start a chat straight from an issue.",
-    action: setting("integrations.linear", "Connect Linear here. GitHub and Jira sit on the same page."),
+    action: setting("integrations.linear", "Connect Linear here. GitHub and Jira are under All integrations."),
   },
   {
     id: "mcp-once", group: "integrations", icon: Plugs, title: "One MCP setup for every agent",

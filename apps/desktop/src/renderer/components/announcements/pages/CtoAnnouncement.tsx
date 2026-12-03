@@ -11,7 +11,7 @@ export default function CtoAnnouncement({ close }: AnnouncementPageProps) {
       close={close}
       place={{ icon: <Crown size={17} weight="fill" color="#f59e0b" />, name: "CTO" }}
       headline="A CTO that remembers."
-      sentence={`Tell it once and it remembers. It runs work on a schedule and lives on a machine you pick: this computer or ${BRAND.CLOUD_NAME}.`}
+      sentence={`Tell it once and it remembers. It runs work on a schedule and lives on any of your computers, or on ${BRAND.CLOUD_NAME} with a paid plan.`}
       action={{ tipId: "cto", label: "Open CTO" }}
       media={{
         kind: "images",
