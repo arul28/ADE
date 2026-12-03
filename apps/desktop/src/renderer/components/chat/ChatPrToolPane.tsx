@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { ArrowBendUpRight, Check, X } from "@phosphor-icons/react";
 import type { OpenProjectBinding, PrSummary } from "../../../shared/types";
 import { laneDisplayName } from "../../../shared/laneDisplayName";
@@ -9,6 +10,13 @@ import { Chip } from "../ui/Chip";
 import { cn } from "../ui/cn";
 import { WORK_TOOL_CHROME_BUTTON, WORK_TOOL_CHROME_CHIP, WORK_TOOL_CHROME_ROW } from "../terminals/workToolChrome";
 import { ChatPrPane } from "./ChatPrPane";
+import { PrDetailPane } from "../prs/detail/PrDetailPane";
+import { PrsProvider } from "../prs/state/PrsContext";
+import { buildProvisionalGithubPrItem, buildSyntheticUnmappedPr } from "../prs/tabs/githubTabModel";
+import { openExternalUrl } from "../../lib/openExternal";
+import { useActiveProjectRoot } from "../../state/appStore";
+import { useGitHubIssuePin } from "../issues/githubIssueStore";
+import { readGitHubPr } from "./chatPrLocator";
 import { chatMachineId } from "./chatDeeplinks";
 import { openPrInChatToolsPane, subscribeChatPrSelections } from "./chatPrPaneRequests";
 import {
@@ -33,12 +41,15 @@ const TAB_ON = "bg-fg/[0.09] text-fg";
 /**
  * The Work tools pane's PR tool: this chat's own PR, and, while another lane's
  * PR is visiting (`chatVisitingPrs`), a tab for that one beside it. The
- * visiting PR's lane is on this chat's machine, so both tabs read through the
- * same pin. Only the shown tab is mounted.
+ * visiting tab reads through the machine that holds the PR's row (this chat's
+ * or another reachable one), or from GitHub when none does. Only the shown tab
+ * is mounted.
  */
 export function ChatPrToolPane({ laneId, branchName, sessionTitle, sessionId, runtimePin }: ChatPrToolPaneProps) {
   const visiting = useVisitingPr(sessionId, runtimePin);
-  const facts = useVisitingFacts(visiting, runtimePin);
+  // A GitHub-only PR's lane, if any, is another machine's: never resolve its
+  // id against this chat's lists; the names read at the click stand.
+  const facts = useVisitingFacts(visiting, visiting?.github ? null : visiting?.prPin ?? runtimePin);
   // The own PR's number, for the first tab's label; known once that tab has shown it.
   // A null (the pane still loading) keeps the last number rather than flicker.
   const [ownPr, setOwnPr] = useState<{ sessionId: string | null; number: number } | null>(null);
@@ -95,17 +106,19 @@ export function ChatPrToolPane({ laneId, branchName, sessionTitle, sessionId, ru
 
 type VisitingFacts = { laneName: string; ownerTitle: string | null; ownerWorking: boolean };
 
-/** The visiting PR's lane name and owning chat, live from the chat machine's lists. */
-function useVisitingFacts(visiting: VisitingPr | null, runtimePin: OpenProjectBinding | null): VisitingFacts | null {
-  const lanes = useLanesForPin(runtimePin);
-  const sessions = useSessionsForPin(runtimePin);
+/** The visiting PR's lane name and owning chat, live from its machine's lists. */
+function useVisitingFacts(visiting: VisitingPr | null, prPin: OpenProjectBinding | null): VisitingFacts | null {
+  const lanes = useLanesForPin(prPin);
+  const sessions = useSessionsForPin(prPin);
   if (!visiting) return null;
-  const lane = lanes?.find((row) => row.id === visiting.laneId) ?? null;
+  const lane = visiting.laneId ? lanes?.find((row) => row.id === visiting.laneId) ?? null : null;
   const owner = visiting.ownerSessionId
     ? sessions?.find((row) => row.id === visiting.ownerSessionId) ?? null
     : null;
   return {
-    laneName: lane ? laneDisplayName(lane) : visiting.laneName,
+    laneName: lane
+      ? laneDisplayName(lane)
+      : visiting.laneName ?? (visiting.github ? `${visiting.github.owner}/${visiting.github.repo}` : `#${visiting.prNumber}`),
     ownerTitle: owner?.title?.trim() || visiting.ownerTitle,
     // As a chat chip's dot reads it: mid-turn, not merely open.
     ownerWorking: owner ? owner.status === "running" && owner.runtimeState === "running" : false,
@@ -165,8 +178,10 @@ function VisitingPrBody({ hostSessionId, visiting, facts, runtimePin }: {
   runtimePin: OpenProjectBinding | null;
 }) {
   const { laneName, ownerTitle } = facts;
-  const onTab = usePinTargetsTab(runtimePin);
-  const machineLabel = useMachineLabelForBinding(runtimePin);
+  // Where the PR's row is read; a GitHub-only PR has none.
+  const prPin = visiting.prPin ?? runtimePin;
+  const onTab = usePinTargetsTab(prPin);
+  const machineLabel = useMachineLabelForBinding(prPin);
 
   // Merged here, not opened merged: the tab says so only for a merge it saw.
   const seenOpenPrIdRef = useRef<string | null>(null);
@@ -176,15 +191,21 @@ function VisitingPrBody({ hostSessionId, visiting, facts, runtimePin }: {
     else if (seenOpenPrIdRef.current === pr.id) markVisitingPrMerged(hostSessionId, pr.id);
   }, [hostSessionId, visiting.prId]);
 
+  const { ownerSessionId, laneId, github } = visiting;
   const goToChat = () => {
-    const { ownerSessionId, laneId, prId } = visiting;
     if (ownerSessionId) {
-      navigateToAppTarget({ kind: "chat", sessionId: ownerSessionId, laneId });
-      openPrInChatToolsPane({ laneId, sessionId: ownerSessionId, prId });
+      // The app finds the chat on whichever machine runs it.
+      navigateToAppTarget({ kind: "chat", sessionId: ownerSessionId, laneId: laneId ?? undefined });
+      if (laneId && !github) openPrInChatToolsPane({ laneId, sessionId: ownerSessionId, prId: visiting.prId });
       return;
     }
-    navigateToAppTarget({ kind: "lane", laneId, machineId: chatMachineId({ pin: runtimePin }) });
+    if (laneId) {
+      navigateToAppTarget({ kind: "lane", laneId, machineId: visiting.laneMachineId ?? chatMachineId({ pin: prPin }) });
+      return;
+    }
+    if (github) openExternalUrl(`https://github.com/${github.owner}/${github.repo}/pull/${visiting.prNumber}`);
   };
+  const goLabel = ownerSessionId ? "Go to chat" : laneId ? "Open lane" : github ? "Open on GitHub" : null;
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
@@ -192,25 +213,96 @@ function VisitingPrBody({ hostSessionId, visiting, facts, runtimePin }: {
         <span className="min-w-0 truncate">
           {ownerTitle ? <>From chat <span className="text-fg/80">"{ownerTitle}"</span> · {laneName}</> : <>From {laneName}</>}
         </span>
-        {onTab ? null : (
-          <Chip className="shrink-0">{machineLabel}</Chip>
-        )}
-        <button type="button" className={cn(WORK_TOOL_CHROME_CHIP, "ml-auto shrink-0")} onClick={goToChat}>
-          {visiting.ownerSessionId ? "Go to chat" : "Open lane"}
-        </button>
+        {github ? <Chip className="shrink-0">GitHub</Chip> : onTab ? null : <Chip className="shrink-0">{machineLabel}</Chip>}
+        {goLabel ? (
+          <button type="button" className={cn(WORK_TOOL_CHROME_CHIP, "ml-auto shrink-0")} onClick={goToChat}>
+            {goLabel}
+          </button>
+        ) : null}
       </div>
       <div className="min-h-0 min-w-0 flex-1">
-        <ChatPrPane
-          key={visiting.prId}
-          laneId={visiting.laneId}
-          sessionId={visiting.ownerSessionId}
-          runtimePin={runtimePin}
-          variant="tools"
-          visitingPrId={visiting.prId}
-          onPrChange={onPr}
-        />
+        {github ? (
+          <VisitingGitHubPr key={visiting.prId} hostSessionId={hostSessionId} visiting={visiting} github={github} />
+        ) : (
+          <ChatPrPane
+            key={visiting.prId}
+            laneId={laneId ?? ""}
+            sessionId={ownerSessionId}
+            runtimePin={prPin}
+            variant="tools"
+            visitingPrId={visiting.prId}
+            onPrChange={onPr}
+          />
+        )}
       </div>
     </div>
+  );
+}
+
+/**
+ * A visiting PR no reachable machine has a row for, read from GitHub by its
+ * coordinates: the same detail view the PRs page gives a PR it has no row for.
+ * Its reads go through the project's repository reader (any online copy).
+ */
+function VisitingGitHubPr({ hostSessionId, visiting, github }: {
+  hostSessionId: string;
+  visiting: VisitingPr;
+  github: NonNullable<VisitingPr["github"]>;
+}) {
+  const navigate = useNavigate();
+  const projectRoot = useActiveProjectRoot();
+  const readerPin = useGitHubIssuePin();
+  // The summary the pane shows (title, state), read again after the pane acts
+  // (a merge, a title edit), since the pane draws those from this row.
+  const [summary, setSummary] = useState({ title: github.title, state: github.state });
+  const refresh = useCallback(async () => {
+    const fresh = await readGitHubPr(
+      { number: visiting.prNumber, owner: github.owner, repo: github.repo },
+      projectRoot,
+      readerPin ? [readerPin] : [],
+      { force: true },
+    ).catch((error: unknown) => {
+      console.warn("[chips] GitHub re-read of a visiting PR failed", error);
+      return null;
+    });
+    if (!fresh?.state) return;
+    setSummary((previous) => {
+      if (fresh.state === "merged" && previous.state !== "merged") markVisitingPrMerged(hostSessionId, visiting.prId);
+      return { title: fresh.title ?? previous.title, state: fresh.state ?? previous.state };
+    });
+  }, [github.owner, github.repo, hostSessionId, projectRoot, readerPin, visiting.prId, visiting.prNumber]);
+  const coords = useMemo(
+    () => ({ repoOwner: github.owner, repoName: github.repo, githubPrNumber: visiting.prNumber }),
+    [github.owner, github.repo, visiting.prNumber],
+  );
+  const pr = useMemo(() => {
+    const item = buildProvisionalGithubPrItem({ prNumber: visiting.prNumber, repoOwner: github.owner, repoName: github.repo });
+    if (!item) return null;
+    return {
+      ...buildSyntheticUnmappedPr({ ...item, title: summary.title ?? item.title, state: summary.state }, "visiting-github"),
+      conflictAnalysis: null,
+    };
+  }, [github.owner, github.repo, summary.state, summary.title, visiting.prNumber]);
+  if (!pr) return null;
+  return (
+    <PrsProvider active={false}>
+      <PrDetailPane
+        pr={pr}
+        status={null}
+        checks={[]}
+        reviews={[]}
+        comments={[]}
+        detailBusy={false}
+        lanes={[]}
+        mergeMethod="squash"
+        unmapped
+        githubCoords={coords}
+        mergeBlockedReason={visiting.mergeBlockedReason}
+        autoOpenMergeCard={false}
+        onRefresh={refresh}
+        onNavigate={(path) => navigate(path)}
+      />
+    </PrsProvider>
   );
 }
 

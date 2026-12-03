@@ -3654,7 +3654,7 @@ describe("AccountAuthService when the credential store cannot be written", () =>
    * that row. A store that refuses everything writes no journal at all, so it
    * cannot show what the journal is for.
    */
-  function createStoreRefusingTheSessionWrite(): SyncCredentialStore {
+  function createStoreRefusingTheSessionWrite(refusing = { on: true }): SyncCredentialStore {
     const backing = new MemoryCredentialStore();
     return {
       get: (key) => backing.get(key),
@@ -3665,7 +3665,7 @@ describe("AccountAuthService when the credential store cannot be written", () =>
       deleteSync: (key) => backing.deleteSync(key),
       getLastReadState: () => backing.getLastReadState(),
       updateKeySync: (key, mutator) => {
-        if (key === ACCOUNT_SESSION_CREDENTIAL_KEY) {
+        if (key === ACCOUNT_SESSION_CREDENTIAL_KEY && refusing.on) {
           throw new Error("credential store is locked");
         }
         const next = mutator(backing.getSync(key));
@@ -3714,46 +3714,76 @@ describe("AccountAuthService when the credential store cannot be written", () =>
     expect(JSON.parse(journal!)).toMatchObject({ userId: session.userId });
   });
 
-  it("does not condemn the session on the invalid_grant that follows a failed write", async () => {
-    const nowMs = Date.parse("2026-07-14T12:00:00.000Z");
-    const store = createStoreRefusingTheSessionWrite();
-    const raw = JSON.stringify(storedSession({
+  // The exchange spent the stored grant: only the pair in memory still works.
+  it("serves, refreshes and later saves a rotated session whose write failed", async () => {
+    let nowMs = Date.parse("2026-07-14T12:00:00.000Z");
+    const refusing = { on: true };
+    const store = createStoreRefusingTheSessionWrite(refusing);
+    store.setSync(ACCOUNT_SESSION_CREDENTIAL_KEY, JSON.stringify(storedSession({
       accessToken: jwt({ sub: "user_old", exp: Math.floor((nowMs - 60_000) / 1000) }),
-    }));
-    store.setSync(ACCOUNT_SESSION_CREDENTIAL_KEY, raw);
+    })));
+    // Clerk's refresh tokens work once.
+    let liveGrant = "refresh-old";
     let exchanges = 0;
+    let duringExchange: (() => void) | null = null;
     const service = createAccountAuthService({
       credentialStore: store,
       getOAuthConfig: () => ({ issuer: "https://clerk.example.test", clientId: "client-public" }),
-      fetchImpl: vi.fn(async (input: string) => {
+      fetchImpl: vi.fn(async (input: string, init?: RequestInit) => {
         if (input.endsWith("/oauth/userinfo")) return jsonResponse({});
-        exchanges += 1;
-        // The first exchange succeeds and cannot be written. The second POSTs
-        // the grant the first one already spent, which Clerk refuses.
-        if (exchanges === 1) {
-          return jsonResponse({
-            access_token: jwt({ sub: "user_old", exp: Math.floor((nowMs + 3_600_000) / 1000) }),
-            refresh_token: "refresh-rotated",
-            expires_in: 3_600,
-          });
+        if (new URLSearchParams(String(init?.body)).get("refresh_token") !== liveGrant) {
+          return jsonResponse({ error: "invalid_grant" }, 400);
         }
+        exchanges += 1;
+        liveGrant = `refresh-${exchanges}`;
+        await Promise.resolve();
+        duringExchange?.();
         return jsonResponse({
-          error: "invalid_grant",
-          error_description: "refresh token is invalid",
-        }, 400);
+          access_token: jwt({ sub: "user_old", exp: Math.floor((nowMs + 3_600_000) / 1000) }),
+          refresh_token: liveGrant,
+          expires_in: 3_600,
+        });
       }),
       refreshRotationWaitMs: 0,
       now: () => nowMs,
     });
     activeServices.push(service);
 
-    await service.getAccessToken();
-    await expect(service.getAccessToken()).rejects.toThrow(/invalid/i);
+    const first = await service.getAccessToken();
+    await expect(service.getAccessToken()).resolves.toBe(first);
+    expect(exchanges).toBe(1);
+    const journaledToken = () => JSON.parse(store.getSync(ACCOUNT_SESSION_ROTATION_JOURNAL_KEY)!).oldRefreshTokenHash;
+    const storedToken = journaledToken();
 
-    // Not "expired": the rejection is ambiguous, so the session survives and a
-    // later attempt decides it.
-    expect(service.getStatus()).not.toMatchObject({ sessionState: "expired" });
-    expect(store.getSync(ACCOUNT_SESSION_CREDENTIAL_KEY)).toBe(raw);
+    // Still not saved an hour later: the next refresh spends the unsaved grant,
+    // and the journal still names the spent one in the store.
+    nowMs += 3_600_000;
+    const second = await service.getAccessToken();
+    expect(exchanges).toBe(2);
+    expect(journaledToken()).toBe(storedToken);
+
+    refusing.on = false;
+    nowMs += 60_000;
+    await expect(service.getAccessToken()).resolves.toBe(second);
+    expect(JSON.parse(store.getSync(ACCOUNT_SESSION_CREDENTIAL_KEY)!)).toMatchObject({ refreshToken: "refresh-2" });
+    expect(store.getSync(ACCOUNT_SESSION_ROTATION_JOURNAL_KEY)).toBeNull();
+
+    // The store works again in the middle of a refresh: another call must not
+    // save the pair that refresh just spent.
+    refusing.on = true;
+    nowMs += 3_600_000;
+    await service.getAccessToken();
+    nowMs += 3_600_000;
+    let overlapping: Promise<string> | null = null;
+    duringExchange = () => {
+      duringExchange = null;
+      refusing.on = false;
+      nowMs += 60_000;
+      overlapping = service.getAccessToken();
+    };
+    await service.getAccessToken();
+    await overlapping;
+    expect(JSON.parse(store.getSync(ACCOUNT_SESSION_CREDENTIAL_KEY)!)).toMatchObject({ refreshToken: "refresh-4" });
   });
 });
 

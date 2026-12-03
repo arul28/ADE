@@ -18,6 +18,7 @@ import { smallCloudLookAlarms, syncAllSmallRates } from "../src/cloud/sponsoredS
 import { expireAccountTests } from "../src/cloud/ownerAccounts";
 import { sweepStaleBackupUploads } from "../src/cloud/laneBackups";
 import { runIdleCleanup } from "../src/cloud/idleCleanup";
+import { runBotComputerReleases } from "../src/cloud/botComputerRelease";
 import { runPlanCleanupPicks } from "../src/cloud/planCleanup";
 import { CloudProviderError, createCloudProvider } from "../src/cloud/provider";
 import { startCloudUpdate } from "../src/cloud/updates";
@@ -2386,6 +2387,29 @@ describe("ADE Cloud saved chats list", () => {
 });
 
 describe("ADE Cloud automatic updates", () => {
+  it.each<[string, string, number, boolean]>([
+    ["the person's own computer is on Beta", OWNER, NOW, true],
+    ["it went quiet long ago", OWNER, NOW - 60 * DAY, false],
+    ["only someone else's is", "user_someone_else", NOW, false],
+  ])("a Stable computer's idle check follows Beta when %s", async (_label, person, seenAt, behind) => {
+    seedAccount(harness, OWNER);
+    seedComputer(harness, { template_version: "ade@60", channel: "stable" });
+    provide(harness, INSTANCE, "running");
+    for (const [key, value] of [["template_version_stable", "ade@60"], ["auto_update_stable", "ade@60"], ["template_version_beta", "ade@70"], ["auto_update_beta", "ade@70"]]) {
+      harness.insert("cloud_settings", { key, value, updated_at: NOW });
+    }
+    // A computer already listed, whose next heartbeat differs only in its track.
+    for (const updateTrack of ["stable", "beta"]) {
+      vi.mocked(Date.now).mockReturnValueOnce(performance.timeOrigin + performance.now());
+      const token = await mintFreshAuthToken(person);
+      const beat = directoryRequest("POST", "/account/machines/register", token, { ...registerBody("key-desk"), updateTrack });
+      expect((await handleDirectoryRequest(beat, harness.env as unknown as DirectoryEnv)).status).toBe(200);
+    }
+    harness.exec("update machines set last_seen_at = ? where machine_key = 'key-desk'", seenAt);
+    const check = await harness.send(OWNER, "GET", `/cloud/instances/${INSTANCE}/update-check`);
+    expect(await check.json()).toMatchObject({ behind, channel: behind ? "beta" : "stable", targetTemplate: behind ? "ade@70" : "ade@60" });
+  });
+
   // An update the provider took while the computer was asleep: it boots about a minute later on its own.
   const asleepUpdate = (startedAt: number): Row => ({
     status: "sleeping",
@@ -3473,7 +3497,11 @@ describe("ADE Cloud server launcher", () => {
     { stable: "ade@60", sent: undefined, channel: "stable", image: "ade@60" },
     { stable: "ade@60", sent: "stable", channel: "stable", image: "ade@60" },
     { stable: "ade@60", sent: "beta", channel: "beta", image: "ade@53" },
-  ])("a launch with stable on $stable and $sent asked is made on $channel ($image)", async ({ stable, sent, channel, image }) => {
+    { stable: "ade@60", sent: undefined, track: "beta", channel: "beta", image: "ade@53" },
+    { stable: "ade@60", sent: "stable", track: "beta", channel: "beta", image: "ade@53" },
+    { stable: "ade@60", sent: undefined, track: "stable", channel: "stable", image: "ade@60" },
+  ])("a launch with stable on $stable, $sent asked and the person's computer on $track is made on $channel ($image)", async ({ stable, sent, track, channel, image }) => {
+    if (track) harness.insert("machines", { user_id: OWNER, machine_key: "key-desk", update_track: track, last_seen_at: NOW });
     harness.insert("cloud_settings", { key: "template_version_stable", value: stable, updated_at: NOW });
     harness.insert("cloud_settings", { key: "template_version_beta", value: "ade@53", updated_at: NOW });
     const started = await harness.send(OWNER, "POST", "/cloud/launches", sent ? { ...launchBody, channel: sent } : launchBody);
@@ -6462,6 +6490,12 @@ describe("ADE Cloud without a computer", () => {
       expect((await putProof(WEBP, { headers: { "x-ade-proof-source": "video", "content-type": "text/html" }, path: proofPath("c1", "rec-1") })).status).toBe(200);
       const still = await harness.send(OWNER, "GET", proofPath("c1", "rec-1"));
       expect([still.headers.get("content-type"), still.headers.get("x-ade-proof-source")]).toEqual(["image/webp", "video"]);
+      // Another chat that quotes the picture reads it too; its own copy never holds it.
+      seedComputer(harness, { instance_id: SECOND, machine_key: "key-b" });
+      expect((await savePart(SECOND, "key-b", 1, "{}\n")).status).toBe(200);
+      const quoted = await harness.send(OWNER, "GET", "/cloud/chats/key-b/c1/proof/shot-1");
+      expect(quoted.status).toBe(200);
+      expect(new Uint8Array(await quoted.arrayBuffer())).toEqual(PNG);
       // The chat's delete takes its proof with it.
       expect(await (await harness.send(OWNER, "DELETE", "/cloud/chats/key-a/c1")).json()).toEqual({ deleted: true });
       expect((await harness.send(OWNER, "GET", proofPath())).status).toBe(404);
@@ -7424,6 +7458,7 @@ describe("ADE Cloud iPhone", () => {
     { name: "a free plan's lost NoMac answer is not called busy", pick: "auto", free: true, revyl: "on", nomac: "down", needs: undefined, status: 502, code: "phone_unavailable", asked: ["nomac"], phones: 0, revylSpentUsd: 0 },
     { name: "a paid start that needs what only Revyl does goes straight to Revyl", pick: "auto", free: false, revyl: "on", nomac: "ok", needs: ["perf"], status: 503, code: "phone_unavailable", asked: ["revyl"], phones: 0, revylSpentUsd: 0 },
     { name: "a free start that needs what only a paid plan's iPhone does starts nothing and says what to try", pick: "auto", free: true, revyl: "on", nomac: "ok", needs: ["orientation"], status: 402, code: "phone_needs_paid", asked: [], phones: 0, revylSpentUsd: 0 },
+    { name: "a paid account the test tool has acting as Free routes as Free", pick: "auto", free: false, testFree: true, revyl: "on", nomac: "ok", needs: ["orientation"], status: 402, code: "phone_needs_paid", asked: [], phones: 0, revylSpentUsd: 0 },
     { name: "a paid plan past its Revyl limit is busy for a need only Revyl does, never on NoMac that can't", pick: "auto", free: false, revyl: "on", nomac: "ok", needs: ["orientation"], status: 503, code: "phone_busy", asked: [], phones: 1, revylSpentUsd: 20 },
     { name: "needs no one phone does start nothing", pick: "auto", free: false, revyl: "on", nomac: "ok", needs: ["tests", "perf"], status: 409, code: "phone_lacks", asked: [], phones: 0, revylSpentUsd: 0 },
     { name: "a need both do stays on NoMac first", pick: "auto", free: false, revyl: "on", nomac: "ok", needs: ["launchEnv"], status: 200, code: null, asked: ["nomac"], phones: 1, revylSpentUsd: 0 },
@@ -7435,8 +7470,10 @@ describe("ADE Cloud iPhone", () => {
     { name: "an account off the beta list starts nothing", pick: "none", free: false, revyl: "on", nomac: "ok", needs: undefined, status: 403, code: "phone_not_on_account", asked: [], phones: 0, revylSpentUsd: 0 },
     { name: "a paid plan past its Revyl limit (its own price) is NoMac's alone, and busy with no upgrade line", pick: "auto", free: false, revyl: "on", nomac: "refused", needs: undefined, status: 503, code: "phone_busy", asked: ["nomac"], phones: 1, revylSpentUsd: 20 },
     { name: "a paid plan under its Revyl limit still falls back to Revyl", pick: "auto", free: false, revyl: "on", nomac: "refused", needs: undefined, status: 503, code: "phone_unavailable", asked: ["nomac", "revyl"], phones: 1, revylSpentUsd: 19.9 },
-  ] as const)("which provider starts the phone: $name", async ({ pick, free, revyl, nomac, needs, status, code, asked, phones, revylSpentUsd }) => {
+  ] as const)("which provider starts the phone: $name", async (row) => {
+    const { pick, free, revyl, nomac, needs, status, code, asked, phones, revylSpentUsd } = row;
     seedPhoneTester(pick, revyl, { free });
+    if ("testFree" in row) harness.exec("update cloud_accounts set test_plan = 'free', test_until = ? where user_id = ?", clock + 86_400_000, OWNER);
     // What the account's Revyl phones already cost this period (Pro's limit is its $20).
     if (revylSpentUsd > 0) seedPhone("ses_revyl_spent", 1, PERIOD + HOUR, "ended", false, { provider: "revyl", cost_micros: Math.round(revylSpentUsd * 1_000_000) });
     const calls = phoneStartNetwork(nomac);
@@ -8157,6 +8194,8 @@ describe("DAEX Scouts: a bot's cloud computer", () => {
       metadata: expect.objectContaining({ ade_bot_id: BOT }),
     }));
     expect(computer(harness, MADE).bot_id).toBe(BOT);
+    // Made by a scout launch: freed when its scout is deleted (`botComputerRelease.ts`).
+    expect(harness.row("select launched from cloud_bot_computers where instance_id = ?", MADE).launched).toBe(1);
     // An older app reads each listed launch as a chat or a lane: a bot's is never listed.
     expect((await (await harness.send(OWNER, "GET", "/cloud/launches?active=1")).json() as { launches: unknown[] }).launches).toEqual([]);
     // A second start, under another id, answers the first launch while it joins, and once its record is long gone.
@@ -8220,6 +8259,8 @@ describe("DAEX Scouts: a bot's cloud computer", () => {
     const listed = await (await harness.send(OWNER, "GET", "/cloud/instances")).json() as { data: Array<{ id: string; botId?: string | null }> };
     expect(listed.data.find((entry) => entry.id === INSTANCE)?.botId).toBe(cto);
     expect(computer(harness).bot_id).toBe(cto);
+    // A person's general computer: never freed for a scout's delete.
+    expect(harness.row("select launched from cloud_bot_computers where instance_id = ?", INSTANCE).launched).toBe(0);
     // A start for that bot answers its computer; nothing new is made.
     const answer = await launch(LAUNCH, cto);
     expect(answer.status).toBe(200);
@@ -8257,6 +8298,109 @@ describe("DAEX Scouts: a bot's cloud computer", () => {
     harness.exec("update cloud_request_windows set count = ? where user_id = ? and bucket = 'bot_queue_asks'", CLOUD_BOT_QUEUE_ASKS_PER_ACCOUNT_DAY, OWNER);
     expect(await codeOfResponse(await ask("b-2"))).toEqual([429, "rate_limited"]);
     expect(stored()).toEqual(["b-1"]);
+  });
+
+  // A new scout's chat has had no turn, so no saved copy: its first message (kept by the person's computer until the
+  // scout's computer names the chat) must still queue on the computer a scout launch made, and only there.
+  it("a chat with no saved copy takes a message on its scout's own launched computer, never on a person's general one", async () => {
+    harness.env.CLOUD_CHAT_MASTER_KEY = Buffer.alloc(32, 9).toString("base64");
+    harness.env.CLOUD_CHATS = memoryBucket();
+    seedComputer(harness, { machine_key: "key-a", ade_features: "chat_queue", bot_id: BOT });
+    provide(harness, INSTANCE, "running");
+    const send = (messageId: string) => harness.send(OWNER, "POST", "/cloud/chats/key-a/chat-new/messages", { messageId, text: "Reply with one word." });
+    // Linked but not made by a scout launch (a CTO home, a person's general computer): no chat there to find.
+    expect((await send("p-0")).status).toBe(404);
+    harness.exec("update cloud_bot_computers set launched = 1 where instance_id = ?", INSTANCE);
+    expect((await send("p-1")).status).toBe(201);
+    const drained = await (await harness.send(OWNER, "GET", `/cloud/instances/${INSTANCE}/messages`)).json() as { messages: Array<Row> };
+    expect(drained.messages).toEqual([expect.objectContaining({ messageId: "p-1", chatId: "chat-new" })]);
+    // A saved shell there takes no message, as everywhere else.
+    expect((await harness.send(OWNER, "PUT", "/cloud/sessions/key-a/sh-1", { instanceId: INSTANCE, format: "text", text: "$ ready\n", row: { kind: "shell", toolType: "shell" } })).status).toBe(200);
+    expect((await harness.send(OWNER, "POST", "/cloud/chats/key-a/sh-1/messages", { messageId: "p-s", text: "Hi." })).status).toBe(404);
+    // Gone, or another account's: nothing to queue on.
+    expect((await harness.send(OTHER, "POST", "/cloud/chats/key-a/chat-new/messages", { messageId: "p-2", text: "Hi." })).status).toBe(404);
+    harness.exec("update cloud_computers set deleted_at = ?, status = 'deleted' where instance_id = ?", NOW, INSTANCE);
+    expect((await send("p-3")).status).toBe(404);
+  });
+
+  // A deleted scout frees its own computer (`botComputerRelease.ts`), decided on the server: only a computer a
+  // scout launch made, only when the relay holds the scout's tombstone and no live scout is homed on it, and only
+  // through the person's own delete while it rests with its work saved. Every other case keeps it, deleting nothing.
+  describe("a deleted scout's computer", () => {
+    const OTHER_BOT = `bot_${"b".repeat(26)}`;
+    type Facts = { deleted: string[]; cloudHomes: Array<{ botId: string; instanceId: string | null; machineKey: string | null }> };
+    let facts: Facts | null;
+    let asked: unknown[];
+    const deletes = () => providerCalls(harness, new RegExp(`DELETE .*/instances/${INSTANCE}$`));
+    const release = () => runBotComputerReleases(harness.env as never, createCloudProvider("provider-key"), clock);
+
+    beforeEach(() => {
+      facts = { deleted: [BOT], cloudHomes: [] };
+      asked = [];
+      Object.assign(harness.env, {
+        PUSH_RELAY_URL: "https://relay.test",
+        DIRECTORY_AUTH_SECRET: "directory-secret",
+        ACTIVITY_RELAY: {
+          fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+            expect([String(input), new Headers(init?.headers).get("x-ade-directory-auth")]).toEqual(["https://relay.test/directory/scouts/release-facts", "directory-secret"]);
+            asked.push(JSON.parse(String(init?.body)));
+            return facts
+              ? new Response(JSON.stringify({ ok: true, accounts: [{ userId: OWNER, ...facts }] }), { status: 200 })
+              : new Response(JSON.stringify({ ok: false }), { status: 503 });
+          },
+        },
+      });
+      seedComputer(harness, {
+        status: "sleeping", awake_since: null, machine_key: "key-scout", bot_id: BOT,
+        backup_rest_at: NOW - HOUR, backup_report_id: "d".repeat(32), backup_report_state: "current",
+      });
+      harness.exec("update cloud_bot_computers set launched = 1 where instance_id = ?", INSTANCE);
+      provide(harness, INSTANCE, "sleeping");
+    });
+
+    it.each<[string, () => void, boolean]>([
+      ["deleted, alone, resting with its work saved: freed", () => {}, true],
+      ["the scout isn't deleted", () => { facts = { deleted: [], cloudHomes: [] }; }, false],
+      ["another live scout is homed on it", () => { facts!.cloudHomes = [{ botId: OTHER_BOT, instanceId: INSTANCE, machineKey: null }]; }, false],
+      ["another live scout is homed on its machine", () => { facts!.cloudHomes = [{ botId: OTHER_BOT, instanceId: null, machineKey: "key-scout" }]; }, false],
+      ["a CTO home computer made before scouts (no scout launch)", () => harness.exec("update cloud_bot_computers set launched = 0"), false],
+      ["its last save failed", () => harness.exec("update cloud_computers set backup_rest_at = null, backup_report_state = 'failed' where instance_id = ?", INSTANCE), false],
+      ["the push relay doesn't answer", () => { facts = null; }, false],
+    ])("%s", async (_label, arrange, freed) => {
+      arrange();
+      await release();
+      expect(deletes()).toHaveLength(freed ? 1 : 0);
+      expect(computer(harness).deleted_at).toBe(freed ? NOW : null);
+      expect(harness.rows("select reason from cloud_delete_log where instance_id = ?", INSTANCE)).toEqual(freed ? [{ reason: "bot_deleted" }] : []);
+    });
+
+    it("waits while the computer is awake, frees it once it rests, and never again", async () => {
+      harness.exec("update cloud_computers set status = 'running', awake_since = ? where instance_id = ?", NOW, INSTANCE);
+      harness.net.instances.get(INSTANCE)!.status = "running";
+      await release();
+      expect([asked.length, deletes().length]).toEqual([0, 0]);
+      // It rests from a newer save: the next check frees it, through the delete that holds only while that rest lasts.
+      harness.exec("update cloud_computers set status = 'sleeping', awake_since = null, backup_rest_at = ? where instance_id = ?", NOW, INSTANCE);
+      harness.net.instances.get(INSTANCE)!.status = "sleeping";
+      await release();
+      // The batch's check, then the same question once more right before the delete.
+      expect(asked).toEqual([{ accounts: [{ userId: OWNER, botIds: [BOT] }] }, { accounts: [{ userId: OWNER, botIds: [BOT] }] }]);
+      expect(deletes()).toHaveLength(1);
+      clock = NOW + HOUR;
+      await release();
+      expect([asked.length, deletes().length]).toEqual([2, 1]);
+    });
+
+    it("keeps it when a scout is homed on it between the check and the delete", async () => {
+      const fetchFacts = (harness.env as unknown as { ACTIVITY_RELAY: { fetch: typeof fetch } }).ACTIVITY_RELAY.fetch;
+      (harness.env as unknown as { ACTIVITY_RELAY: { fetch: typeof fetch } }).ACTIVITY_RELAY.fetch = async (input, init) => {
+        const answer = await fetchFacts(input, init);
+        facts!.cloudHomes = [{ botId: OTHER_BOT, instanceId: INSTANCE, machineKey: null }];
+        return answer;
+      };
+      await release();
+      expect([asked.length, deletes().length, computer(harness).deleted_at]).toEqual([2, 0, null]);
+    });
   });
 });
 

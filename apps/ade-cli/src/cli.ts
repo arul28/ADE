@@ -33799,7 +33799,11 @@ async function runServe(
       : devAccountStoresDir
         ? (devAccountStores ??= getMachineAccountStores(headlessProjectLogger, { adeDir: devAccountStoresDir }))
         : null);
-    const registry = createBotRegistryStore({ settings: () => accountStores()?.settings ?? null, logger: headlessProjectLogger });
+    const registry = createBotRegistryStore({
+      settings: () => accountStores()?.settings ?? null,
+      standalone: Boolean(devAccountStoresDir),
+      logger: headlessProjectLogger,
+    });
     const vault = () => accountStores()?.vault ?? null;
     const aboutYou = createAboutYouStore({ vault, logger: headlessProjectLogger });
     const skillShelf = createSkillShelf({ vault, logger: headlessProjectLogger });
@@ -33876,7 +33880,9 @@ async function runServe(
       projects: { list: () => projectRegistry.list() },
       scopes: {
         get: (projectId) => scopeRegistry.get(projectId),
-        getIfBooted: (projectId) => scopeRegistry.getIfBooted(projectId),
+        // The router looks for scouts homed here as it is built, before this
+        // start sets `scopeRegistry`; until then no project is open.
+        getIfBooted: (projectId) => (scopeRegistry === undefined ? null : scopeRegistry.getIfBooted(projectId)),
       },
       botsScope: () => botsScope,
       localDeviceId,
@@ -33918,7 +33924,13 @@ async function runServe(
         releaseScreenConnection: (connectionId: string) => botsScope.releaseScreenConnection(connectionId),
       },
     };
-  })();
+  })().catch((error: unknown) => {
+    // Scouts are optional: every chat, lane and terminal on this machine needs
+    // the brain, so it starts without them (as an embedded brain does).
+    headlessProjectLogger.warn("bots.start_failed", { error: error instanceof Error ? error.message : String(error) });
+    captureError(error, { fingerprint: ["scouts-start-failed", error instanceof Error ? error.name : "unknown"] });
+    return null;
+  });
   botsScopeForTimers = scouts?.botsScope ?? null;
   botsSyncHost = scouts?.syncHost ?? null;
   botsChatRoot = scouts ? { projectId: scouts.projectId, rootPath: scouts.botsStateRoot } : null;
@@ -34573,14 +34585,15 @@ async function runServe(
     // DAEX Scouts' registry (`botsRegistry.call`, `daex scouts …`): through the
     // scouts host's own store, so a write is heard at once (status events, the
     // asks waiting for a cloud home) and a dev brain's own account stores answer too.
-    const { readBotRegistryWrite, isBotDeleteWrite } = await import("../../desktop/src/main/services/bots/botRegistryWrites");
+    const { readBotRegistryChange, readBotRegistryWrite, isBotDeleteWrite } = await import("../../desktop/src/main/services/bots/botRegistryWrites");
     const registry = scouts.registry;
     const bots = {
       list: () => registry.read(),
       registryWrite: async (args?: unknown) => {
         const raw = isRecord(args) && "write" in args ? args.write : args;
-        const change = readBotRegistryWrite(raw);
-        if (isBotDeleteWrite(change)) throw new Error(`Only the user deletes a ${BRAND.BOT_NOUN} (bots.deleteBot).`);
+        // One part of one scout, or the account's pins (`daex scouts pin`).
+        const change = readBotRegistryChange(raw);
+        if (change.part !== "pins" && isBotDeleteWrite(change)) throw new Error(`Only the user deletes a ${BRAND.BOT_NOUN} (bots.deleteBot).`);
         await registry.write([change]);
         return { saved: true };
       },
@@ -36329,6 +36342,7 @@ async function runServe(
       if (accountMachinePublisher) return;
       accountMachinePublisher = createBrainAccountMachinePublisherService({
         secretsDir: layout.secretsDir,
+        runningVersion: VERSION,
         projectRoots: accountProjectRoots,
         // The one monitor this brain has, shared with the chat service and with
         // the desktop's forwarded suspend beat. Borrowed rather than owned: the

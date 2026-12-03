@@ -995,6 +995,7 @@ describe("createFederatedWebAdapter", () => {
         getSnapshot: () => ({ machines: [machine] }),
         // A person's connect to a computer whose saved connection is down reads the account list first.
         loadMachines: async () => ({ machines: [machine] }),
+        cloudApi: () => null,
         onMachinesChanged: () => () => {},
       } as unknown as BrowserAccountClient,
       accountKey: `wake-disconnect-${wake}-${disconnectDuringWake}`,

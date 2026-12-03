@@ -20,6 +20,7 @@ import {
   botHomeToCtoHomeRecord,
   ctoBotIdFor,
   ctoBotScopeFor,
+  isSameProject,
   botSettingKey,
   BOT_PINS_SETTING_KEY,
   parseBotPins,
@@ -125,6 +126,7 @@ export const BOTS_LIMIT_CODE = "scouts_limit";
 /**
  * The rows one write puts on the account, in the order to write them.
  *
+ * - A renamed repository's CTO named by another address's id is that one CTO.
  * - A delete writes the tombstone first (final on its own), then the record
  *   with `deletedAt` when the record is known (W0's rule: both, never a remove).
  * - A new scout is refused past `BOTS_MAX_PER_ACCOUNT` live scouts.
@@ -132,16 +134,20 @@ export const BOTS_LIMIT_CODE = "scouts_limit";
  *   and saying so beats a write that seems to do nothing.
  * - A model no scout can run on (one that can't take a new message
  *   mid-turn, `botBrainRefusal`) is refused, from every screen and the CLI.
+ * - A project's CTO stays with its project: only `mainAt` changes in its note.
  * - A project CTO's home also writes the old `cto.homeMachine` record in its
- *   repository's scope, so an older desktop or phone sees the move.
+ *   repository's scope (each address of a renamed one), so the CTO's home
+ *   check and an older desktop or phone see the move.
  *
  * `registry` is required when `botRegistryWriteNeedsRegistry(write)`.
  */
 export function planBotRegistryWrite(
-  write: BotRegistryWrite,
+  named: BotRegistryWrite,
   registry: BotRegistryParse | null,
   now: () => string = () => new Date().toISOString(),
 ): BotRegistryRowWrite[] {
+  const botId = registry?.merged?.[named.botId];
+  const write = !botId ? named : named.part === "bot" ? { ...named, botId, value: { ...named.value, id: botId } } : { ...named, botId };
   const key = botSettingKey(write.part, write.botId);
   const deleted = registry?.deleted.some((bot) => bot.id === write.botId) ?? false;
   const live = registry?.bots.find((bot) => bot.id === write.botId) ?? null;
@@ -166,6 +172,10 @@ export function planBotRegistryWrite(
           }
         : null;
     if (record) rows.push({ scope: BOT_SETTING_SCOPE, key: botSettingKey("bot", write.botId), value: { ...record, deletedAt } });
+    // A renamed repository's CTO goes at every address, or the next one would show again.
+    for (const [id, into] of Object.entries(registry?.merged ?? {})) {
+      if (into === write.botId) rows.push({ scope: BOT_SETTING_SCOPE, key: botSettingKey("deleted", id), value: { v: 1, deletedAt } });
+    }
     return rows;
   }
 
@@ -179,11 +189,21 @@ export function planBotRegistryWrite(
     if (refusal) refuse(refusal);
   }
 
-  const rows: BotRegistryRowWrite[] = [{ scope: BOT_SETTING_SCOPE, key, value: write.value }];
+  let value: unknown = write.value;
+  if (write.part === "project" && live?.kind === "cto" && live.project) {
+    if (!isSameProject(write.value, live.project)) {
+      refuse(`${live.name} is ${live.project.name}'s CTO and stays with it. It can still work in other projects: ask it to.`);
+    }
+    // The addresses a brain proved are only ever added to (an edit may hold older ones).
+    const addresses = [...new Set([...(live.project.addresses ?? []), ...(write.value?.addresses ?? [])])].sort();
+    value = { ...live.project, ...write.value, ...(addresses.length ? { addresses } : {}) };
+  }
+
+  const rows: BotRegistryRowWrite[] = [{ scope: BOT_SETTING_SCOPE, key, value }];
   if (write.part === "home" && write.botId.startsWith("cto_")) {
-    const scope = accountRepoScopeKey(live?.project?.origin ?? null);
+    const scopes = new Set([accountRepoScopeKey(live?.project?.origin ?? null), ...(live?.project?.addresses ?? [])]);
     const legacy = botHomeToCtoHomeRecord(write.value as BotHome);
-    if (scope && legacy) rows.push({ scope, key: CTO_HOME_SETTING_KEY, value: legacy });
+    for (const scope of scopes) if (scope && legacy) rows.push({ scope, key: CTO_HOME_SETTING_KEY, value: legacy });
   }
   return rows;
 }

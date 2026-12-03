@@ -13,7 +13,7 @@ import {
   requireSignedInAccountAccessToken,
   type AccountAuthService,
 } from "../../../../../ade-cli/src/services/account/accountAuthService";
-import { resolveSelectedUpdateTrack } from "../../../../../ade-cli/src/services/runtime/updateTrackStore";
+import { resolveCloudUpdateTrack } from "../../../../../ade-cli/src/services/runtime/updateTrackStore";
 import { readCloudComputerIdAsync } from "../../../../../ade-cli/src/services/account/hardwareAnchor";
 import { isAdeCloudComputer } from "./cloudComputerRules";
 import { cloudAccessKey, rememberCloudAccess, rememberedCloudAccess } from "./cloudAccessMemory";
@@ -80,12 +80,7 @@ export function cloudAccessDepsFor(args: {
       }
     },
     deviceName: args.deviceName,
-    // The machine's saved track (one file the app, brain and CLI share), else
-    // the track of this build. An Alpha build makes Beta computers.
-    updateChannel: () => {
-      const version = args.runningVersion?.() ?? process.env.ADE_CLI_VERSION?.trim() ?? null;
-      return /-alpha\b/i.test(version ?? "") ? "beta" : resolveSelectedUpdateTrack(version);
-    },
+    updateChannel: () => resolveCloudUpdateTrack(args.runningVersion?.() ?? process.env.ADE_CLI_VERSION?.trim() ?? null),
     computer: cloudFreePlanComputer,
     logger: args.logger,
   };

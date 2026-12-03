@@ -327,11 +327,21 @@ with full merge controls, a "From chat … · lane" line and **Go to chat** (or
 - One visiting PR per host chat, in memory only. It stays across chat
   switches until × or another visiting PR replaces it. It is dropped on
   restart, and on sign-out for another machine's copy (`registerAccountOwnedCache`).
-- Its reads and merge use the host chat's pin, because the PR row was found
-  there. A PR the chat's machine has no row for keeps its old route (the PRs
-  tab or GitHub).
+- Where it reads from (`chatPrLocator.ts`): the chat's own machine when it
+  holds the PR's row; else another machine that holds it and is reachable (a
+  DAEX Cloud chat's PR on its awake computer), with every read and the merge
+  pinned there; else GitHub by coordinates, the same unmapped detail view the
+  PRs page uses, read through the repository reader. An owner that is offline
+  or asleep only holds back the merge, never the view. A bare `#123` is the
+  project's repository's; an issue number keeps the issue viewer.
 - The tab pulses while the PR's chat is mid-turn. After a merge done there, it
   reads **Merged** and closes when you leave the chat.
+- A PR route with a number and no repository (`#123` from a chat) gets the
+  project's repository on the way (`chatDeeplinks.ts`), and the PRs page treats
+  a number-only target as its own repository's: the coordinate pane loads at
+  once and follows the PR into Merged or Closed when history finds it. The pane
+  says "Looking for pull request #123…" while nothing can be placed, never a
+  bare "Select a pull request".
 - Only the chat whose PR tool the active Work page serves can host a visiting
   PR (`registerVisitingPrHost` in `TerminalsPage`). A chat on another page (the
   CTO, Browser, personal chats, a side chat) keeps the old route: the lane's most

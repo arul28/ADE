@@ -16,6 +16,8 @@ import type { BotHomeView } from "./botHome";
  */
 export function useBotHomeProjectPin(bot: BotSummary, home: BotHomeView): OpenProjectBinding | null {
   const origin = bot.kind === "cto" ? bot.project?.origin ?? null : null;
+  // A renamed repository: its home's checkout may be on any of its addresses.
+  const addressKey = (bot.kind === "cto" ? bot.project?.addresses ?? [] : []).join(" ");
   const { snapshot } = useRemoteConnectionSnapshot(Boolean(origin) && home.live && home.kind !== "this");
   const [recent, setRecent] = useState<RecentProjectSummary[] | null>(null);
   useEffect(() => {
@@ -28,11 +30,18 @@ export function useBotHomeProjectPin(bot: BotSummary, home: BotHomeView): OpenPr
   }, [home.kind, origin]);
   return useMemo(() => {
     if (!origin || !home.live) return null;
-    if (home.kind === "this") return recent ? resolveThisMachineBindingForOrigin(recent, origin) : null;
+    const origins = [origin, ...addressKey.split(" ").filter(Boolean).map((address) => `https://${address.slice("repo:".length)}`)];
+    if (home.kind === "this") {
+      for (const at of recent ? origins : []) {
+        const binding = resolveThisMachineBindingForOrigin(recent!, at);
+        if (binding) return binding;
+      }
+      return null;
+    }
     const targetId = home.target?.machineId ?? null;
     const connection = targetId ? snapshot?.connections.find((entry) => entry.target.id === targetId) ?? null : null;
-    const identity = normalizeGitRemoteIdentity(origin);
-    const project = connection?.projects.find((entry) => entry.exists !== false && normalizeGitRemoteIdentity(entry.gitOriginUrl) === identity) ?? null;
+    const identities = origins.map(normalizeGitRemoteIdentity);
+    const project = connection?.projects.find((entry) => entry.exists !== false && identities.includes(normalizeGitRemoteIdentity(entry.gitOriginUrl))) ?? null;
     if (!connection || !project) return null;
     return {
       kind: "remote",
@@ -46,7 +55,7 @@ export function useBotHomeProjectPin(bot: BotSummary, home: BotHomeView): OpenPr
       displayName: project.displayName,
       gitOriginUrl: project.gitOriginUrl,
     };
-  }, [home.kind, home.live, home.target?.machineId, origin, recent, snapshot?.connections]);
+  }, [addressKey, home.kind, home.live, home.target?.machineId, origin, recent, snapshot?.connections]);
 }
 
 /**

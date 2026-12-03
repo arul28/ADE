@@ -3073,8 +3073,8 @@ struct WorkChatSessionView: View {
       content: artifactContent,
       load: onLoadArtifact,
       resolveMissing: onResolveMissingProof,
-      savedProof: { [syncServiceReference, sessionId = session.id] id in
-        await syncServiceReference.service?.savedCloudChatProof(sessionId: sessionId, artifactId: id)
+      savedProof: { [syncServiceReference, sessionId = session.id] id, fresh in
+        await syncServiceReference.service?.savedCloudChatProof(sessionId: sessionId, artifactId: id, fresh: fresh)
       },
       wakeComputer: { [syncServiceReference, sessionId = session.id] in
         // The person's own "Wake to play": Pricing v3 counts it as use (at most 1.5 s).

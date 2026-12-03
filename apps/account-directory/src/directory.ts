@@ -27,7 +27,7 @@ import { deleteMachineCopies, readAccountProjectsCursor } from "./accountProject
 import { dropAccountLanes } from "./accountLanes/routes";
 import { logCloud, reportCloudFailure } from "./cloud/store";
 import { computerStateOf } from "./cloud/projectOverview";
-import type { CloudComputerState } from "./cloud/contract";
+import type { CloudComputerState, CloudUpdateChannel } from "./cloud/contract";
 import {
   handleWipeReceipt,
   listMachineWipes,
@@ -169,6 +169,8 @@ type RegisterInput = {
   channel: MachineInstallChannel | null;
   /** "~/.ade-alpha", or a folder name. Null from hosts that do not say. */
   adeHome: string | null;
+  /** The update track it follows (`accountOnBeta`). Null from older hosts and cloud computers. */
+  updateTrack: CloudUpdateChannel | null;
   retainRelayEndpoints: boolean;
   /**
    * Set only for a deliberate, user-initiated link — never on the periodic
@@ -501,6 +503,7 @@ function parseRegisterInput(value: unknown): RegisterInput | null {
     : null;
   const channel = parseInstallChannel(value.channel);
   const adeHome = parseAdeHome(value.adeHome);
+  const updateTrack = value.updateTrack === "stable" || value.updateTrack === "beta" ? value.updateTrack : null;
   const retainRelayEndpoints = value.retainRelayEndpoints ?? false;
   const pairing = value.pairing ?? false;
   const pairingGrant = optionalString(value, "pairingGrant");
@@ -541,6 +544,7 @@ function parseRegisterInput(value: unknown): RegisterInput | null {
     updateTargetVersion,
     channel,
     adeHome,
+    updateTrack,
     retainRelayEndpoints,
     pairing,
     pairingGrant,
@@ -924,6 +928,7 @@ async function touchUnchangedMachine(
        and (? is null or sleep_state_at is ?)
        and (? is null or channel is ?)
        and (? is null or ade_home is ?)
+       and update_track is ?
        -- The upsert always writes the update fields: an install beat stamps
        -- them, any other beat clears them. Only a beat with nothing to clear
        -- and nothing to stamp can take the fast path.
@@ -944,6 +949,7 @@ async function touchUnchangedMachine(
     input.sleepStateAt, input.sleepStateAt,
     input.channel, input.channel,
     input.adeHome, input.adeHome,
+    input.updateTrack,
     input.updateState,
   ).run();
   return (result.meta?.changes ?? 0) > 0;
@@ -1015,7 +1021,7 @@ function upsertMachineStatement(
       user_id, machine_key, device_id, name, platform, device_type, pubkey,
       reachable_endpoints, power, sleep_state, sleep_state_at,
       last_seen_at, created_at, hardware_id, channel, ade_home,
-      update_state, update_target_version, update_state_at, custom_name
+      update_state, update_target_version, update_state_at, custom_name, update_track
     )
     -- A new row for an ADE Cloud computer lists under the computer's name
     -- (its lane), not its host name. The computer's metadata names the row
@@ -1024,7 +1030,8 @@ function upsertMachineStatement(
     select ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
       (select nullif(trim(c.name), '') from cloud_computers c
         where c.user_id = ? and c.machine_key = ? and c.deleted_at is null
-        order by c.created_at desc limit 1)
+        order by c.created_at desc limit 1),
+      ?
      where (exists (select 1 from machines where user_id = ? and machine_key = ?)
         or (select count(*) from machines where user_id = ?) < ?)
        ${unlessForgotten ? "and not exists (select 1 from forgotten_machines where user_id = ? and machine_key = ?)" : ""}
@@ -1054,6 +1061,8 @@ function upsertMachineStatement(
       update_state = excluded.update_state,
       update_target_version = excluded.update_target_version,
       update_state_at = excluded.update_state_at,
+      -- Not coalesced: the running build's word, and an older build has none.
+      update_track = excluded.update_track,
       reachable_endpoints = case
         when ? = 1
           and json_valid(machines.reachable_endpoints)
@@ -1103,6 +1112,7 @@ function upsertMachineStatement(
     input.updateState ? args.nowMs : null,
     args.userId,
     input.machineKey,
+    input.updateTrack,
     args.userId,
     input.machineKey,
     args.userId,

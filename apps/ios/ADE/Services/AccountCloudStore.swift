@@ -675,13 +675,16 @@ final class AccountCloudStore: ObservableObject {
   /// One proof picture a saved chat cited (a still for a video), from the
   /// account with no wake. Only for a chat read through the account
   /// (`savedCloudChatAccountKey`): the caller passes that key.
-  func savedProof(accountMachineKey: String, chatId: String, artifactId: String, using sync: SyncService) async -> CloudSavedChatProof? {
+  /// `fresh`: a "none" kept from earlier is asked again (the computer went to
+  /// sleep since: it saves a cited picture a few seconds after the turn).
+  func savedProof(accountMachineKey: String, chatId: String, artifactId: String, fresh: Bool = false, using sync: SyncService) async -> CloudSavedChatProof? {
     let id = "\(accountMachineKey)\u{0}\(chatId)\u{0}\(artifactId)"
-    if let kept = savedProofs[id], kept.proof != nil || Date().timeIntervalSince(kept.at) < Self.savedProofNoneKept {
+    if let kept = savedProofs[id], kept.proof != nil || (!fresh && Date().timeIntervalSince(kept.at) < Self.savedProofNoneKept) {
       return kept.proof
     }
     let generation = accountGeneration
-    if let running = savedProofReads[id] {
+    // A fresh ask never takes the answer of a read that began before it.
+    if !fresh, let running = savedProofReads[id] {
       let proof = await running.value.proof
       // The account changed while it was out: none of it is this account's.
       return generation == accountGeneration ? proof : nil
@@ -698,7 +701,7 @@ final class AccountCloudStore: ObservableObject {
     savedProofReads[id] = read
     let result = await read.value
     // After a reset another account's read may hold this key: clear only our own.
-    if generation == accountGeneration { savedProofReads[id] = nil }
+    if generation == accountGeneration, savedProofReads[id] == read { savedProofReads[id] = nil }
     // The account changed while it was out: none of it is this account's.
     guard generation == accountGeneration else { return nil }
     // Only an answer is kept ("none saved" included); a failed read is asked again next time.

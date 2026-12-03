@@ -35,6 +35,7 @@ import {
 import { boundedText, constantTimeEqual, decodePathSegment, sha256Hex, toHex } from "./attentionShared";
 import { scrubString } from "./sentryScrub";
 import { handleDirectoryLinearLeasePublish } from "./accountVault";
+import { handleDirectoryScoutReleaseFacts } from "./accountSettings";
 import { relayAccountKeysForClerkUser } from "./attentionAuth";
 
 export { resetSpendGuardsForTests } from "./spendGuards";
@@ -1402,6 +1403,9 @@ async function routeRequest(request: Request, env: PushRelayEnv): Promise<Respon
   // The directory's Linear lease publish (accountVault.ts). Same provenance; before the purge, which owns the rest of /directory/accounts/.
   const linearLeaseResponse = await handleDirectoryLinearLeasePublish(request, env, url, assertDirectoryProvenance, relayAccountKeysForClerkUser);
   if (linearLeaseResponse) return linearLeaseResponse;
+  // The directory's scout release check (`botComputerRelease.ts` there): read-only facts, same provenance.
+  const scoutReleaseResponse = await handleDirectoryScoutReleaseFacts(request, env, url, assertDirectoryProvenance, relayAccountKeysForClerkUser);
+  if (scoutReleaseResponse) return scoutReleaseResponse;
   const directoryPurgeResponse = await handleDirectoryAccountPurge(request, env, url);
   if (directoryPurgeResponse) return directoryPurgeResponse;
 

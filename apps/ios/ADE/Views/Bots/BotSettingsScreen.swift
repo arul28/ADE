@@ -930,6 +930,10 @@ struct BotProjectPage: View {
   }
 
   private var selectedId: String? { BotRegistry.accountRepoScopeKey(bot.project?.origin) }
+  private var isCto: Bool { bot.record.kind == .cto }
+  private var isMain: Bool {
+    selectedId.map { BotRegistry.mainScout(ofProject: $0, in: store.registry).scout?.id == bot.id } ?? false
+  }
 
   var body: some View {
     List {
@@ -937,7 +941,16 @@ struct BotProjectPage: View {
         projectRow(id: nil, name: "None")
         ForEach(choices) { choice in projectRow(id: choice.id, name: choice.name) }
       } footer: {
-        Text("\(bot.name) starts lanes in this project unless you say otherwise.")
+        Text(isCto
+          ? "A CTO stays with its project. It can still work anywhere you ask."
+          : "\(bot.name) starts lanes in this project unless you say otherwise.")
+      }
+      if let project = bot.project, selectedId != nil {
+        Section {
+          Toggle("Main \(Brand.botNoun)", isOn: Binding(get: { isMain }, set: { next in Task { await setMain(next) } }))
+        } footer: {
+          Text("Shows at the bottom left of \(project.name) on your computers.")
+        }
       }
       if let error {
         Section { Text(error).foregroundStyle(ADEColor.danger) }
@@ -961,7 +974,21 @@ struct BotProjectPage: View {
         }
       }
     }
+    .disabled(isCto)
+    .opacity(isCto && !selected ? 0.5 : 1)
     .accessibilityAddTraits(selected ? .isSelected : [])
+  }
+
+  @MainActor
+  private func setMain(_ main: Bool) async {
+    guard !model.isFixture else { return }
+    do {
+      for write in BotRegistry.mainScoutWrites(bot, main: main, in: store.registry) { try await store.write(write) }
+      error = nil
+      model.noteSaved()
+    } catch let failure {
+      error = failure.localizedDescription
+    }
   }
 
   @MainActor

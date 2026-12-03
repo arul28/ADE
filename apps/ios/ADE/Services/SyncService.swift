@@ -30946,12 +30946,14 @@ extension SyncService: ChatThreadTransport {
     return cloudAccountMachineKey(fleetKey: key.machineKey)
   }
 
-  /// A proof picture this chat's computer saved before it rested (a still
-  /// for a video). Nil for a chat with a live link: only a chat read through
-  /// the account asks, so the read never wakes the computer.
-  func savedCloudChatProof(sessionId: String, artifactId: String) async -> CloudSavedChatProof? {
-    guard let key = chatThreadKey(for: sessionId), let accountKey = savedCloudChatAccountKey(forThreadKey: key) else { return nil }
-    return await AccountCloudStore.shared.savedProof(accountMachineKey: accountKey, chatId: key.sessionId, artifactId: artifactId, using: self)
+  /// A proof picture this chat's ADE Cloud computer saved with its copy (a
+  /// still for a video), read from the account with no wake. Asked for any
+  /// cloud chat, awake or not, so viewing a picture never wakes the computer
+  /// or keeps it awake. Nil for a chat on any other machine.
+  func savedCloudChatProof(sessionId: String, artifactId: String, fresh: Bool = false) async -> CloudSavedChatProof? {
+    guard let key = chatThreadKey(for: sessionId), isCloudFleetKey(key.machineKey),
+          let accountKey = cloudAccountMachineKey(fleetKey: key.machineKey) else { return nil }
+    return await AccountCloudStore.shared.savedProof(accountMachineKey: accountKey, chatId: key.sessionId, artifactId: artifactId, fresh: fresh, using: self)
   }
 
   /// Wakes the chat's own computer (a saved video's "Wake to play").
@@ -32423,8 +32425,10 @@ extension SyncService {
   }
 
   /// How long an open waits for an ADE Cloud computer it woke: the wake
-  /// starts the computer, and its ADE answers once the computer is up.
-  static let cloudWakeConnectTimeout: Duration = .seconds(120)
+  /// starts the computer, and its ADE answers once the computer is up. After
+  /// a long sleep that took 17 minutes once (the desktop waits about as long,
+  /// `connectMachine`). Leaving the screen or a Disconnect ends the wait.
+  static let cloudWakeConnectTimeout: Duration = .seconds(24 * 60)
   /// The same wait for a DAEX Cloud Mac: its session, boot and the brain's
   /// start take minutes (the desktop's `WOKEN_MAC_CONNECT_WAIT_MS`).
   static let cloudMacWakeConnectTimeout: Duration = .seconds(6 * 60)
@@ -32448,7 +32452,7 @@ extension SyncService {
   /// really gave, so a Mac's names its minutes, not a Linux computer's.
   static func cloudWakeTimeoutMessage(name: String, wait: Duration) -> String {
     let minutes = max(1, Int((Double(wait.components.seconds) / 60).rounded()))
-    return "\(name) did not answer within \(minutes) minute\(minutes == 1 ? "" : "s"). Try again."
+    return "\(name) did not answer within \(minutes) minute\(minutes == 1 ? "" : "s"). It may still be starting. Try again in a minute."
   }
 
   /// An ADE Cloud computer that is not connected: the phone asks it to wake

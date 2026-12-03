@@ -35,6 +35,7 @@ import { CLOUD_MACHINE_KEY_METADATA } from "./cloudMachines";
 import { wakeThroughTransition } from "./cloudInstanceOps";
 import { cloudSleepPolicyOf } from "../../../shared/cloudMachineOfInstance";
 import { BRAND } from "../../../shared/brand";
+import { cloudComputerComingUp } from "../../../shared/wokenMachine";
 
 /**
  * Hands the box its wake URL and reads whether its brain keeps it awake:
@@ -152,6 +153,12 @@ export async function wakeCloudMachineForUse(
     cause?: "machine_call";
     /** Told as the start request goes out, with whether it starts a Mac (`isCloudMacId`). */
     onStarting?: (start: { mac: boolean }) => void;
+    /**
+     * Nothing is connected to it yet, so nothing was sent: a computer that
+     * came up a moment ago is waited for like one this wake started. The
+     * provider says "running" minutes before its DAEX answers.
+     */
+    notConnected?: boolean;
   } = {},
 ): Promise<CloudWakeForUseResult> {
   const now = options.now ?? (() => Date.now());
@@ -170,7 +177,11 @@ export async function wakeCloudMachineForUse(
   // then still calls the start: the server records the use and calls the
   // delete off, or refuses with `computer_deleting`.
   const idleSaving = instance.idleSaving === true;
-  if (instance.status === "running" && !idleSaving) return { state: "awake", instanceId: instance.id };
+  if (instance.status === "running" && !idleSaving) {
+    return options.notConnected && cloudComputerComingUp(instance, now())
+      ? { state: "woken", instanceId: instance.id, wakeMs: 0 }
+      : { state: "awake", instanceId: instance.id };
+  }
   // Already coming up (another wake, or the provider's own): its ADE answers in a
   // few seconds, so the caller waits for it the same as after our wake.
   if ((instance.status === "starting" || instance.status === "waking") && !idleSaving) {
@@ -194,7 +205,12 @@ export async function wakeCloudMachineForUse(
     if (error instanceof CloudProviderError && isCloudRefusalCode(error.code)) {
       return { state: "refused", code: error.code, message: error.message };
     }
-    throw error;
+    // The start's answer can be lost (a timeout, "busy changing state") while
+    // the computer comes up all the same: then it is waited for, not failed.
+    const after = instance.status === "running" ? null : await client.getInstance(instance.id).catch(() => null);
+    if (after?.status !== "starting" && after?.status !== "waking" && after?.status !== "running") throw error;
+    options.logger?.info?.("cloud.wake_answer_lost_but_starting", { instanceId: instance.id, status: after.status, error: getErrorMessage(error) });
+    return { state: "woken", instanceId: instance.id, wakeMs: now() - started };
   }
   if (instance.status === "running") return { state: "awake", instanceId: instance.id };
   options.logger?.info?.("cloud.machine_woken_for_use", { instanceId: instance.id, wakeMs: now() - started });

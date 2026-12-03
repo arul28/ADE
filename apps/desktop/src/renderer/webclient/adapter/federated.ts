@@ -45,13 +45,13 @@ import { isCloudTierId } from "../../../shared/cloudTiers";
 import { CloudApiError } from "../../../shared/cloudApiClient";
 import { CLOUD_CHAT_MESSAGE_MAX_CHARS, cloudChatMessageSettingsOf, isCloudRefusalCode } from "../../../../../account-directory/src/cloud/contract";
 import { BRAND } from "../../../shared/brand";
+import { WOKEN_MACHINE_STILL_STARTING, cloudComputerComingUp, wokenMachineConnectWaitMs } from "../../../shared/wokenMachine";
 import { AdeExpectedError } from "../../../shared/expectedError";
 import { createAccountSettingsNamespace } from "./account";
 import { createWebBots } from "./bots";
 import { THIS_MACHINE_ID } from "../../../shared/machineIdentity";
 
-/** How long a person's connect keeps dialing a cloud computer it just woke. */
-const WOKEN_CONNECT_WAIT_MS = 120_000;
+/** Between two dials of a cloud computer that is coming up. */
 const WOKEN_CONNECT_RETRY_MS = 5_000;
 
 type RemoteBinding = Extract<OpenProjectBinding, { kind: "remote" }>;
@@ -1142,10 +1142,11 @@ export function createFederatedWebAdapter({
     const computers = await api.listComputers().catch(() => null);
     return computers?.find((entry) => sameMachineKey(entry.metadata?.ade_machine_key ?? "", machineKey)) ?? null;
   };
+  const isSleepingServerComputer = (computer: { status: string }) => /^(sleeping|stopped|asleep)$/i.test(computer.status);
   /** That computer, when the server says it is asleep or stopped. */
   const sleepingServerComputer = async (machineKey: string) => {
     const computer = await serverComputerOf(machineKey);
-    return computer && /^(sleeping|stopped|asleep)$/i.test(computer.status) ? computer : null;
+    return computer && isSleepingServerComputer(computer) ? computer : null;
   };
   const accountMachineFor = (machineKey: string): AdeAccountMachine | null =>
     accountClient.getSnapshot().machines.find((entry) => sameMachineKey(entry.machineKey, machineKey)) ?? null;
@@ -1201,7 +1202,8 @@ export function createFederatedWebAdapter({
         || (presence === "online" && !liveHere
           && (isAdeCloudComputer({ machineKey: key }) || (!background && !adeCloudLaneIndexKnown())))
       );
-      const serverComputer = askServer ? await sleepingServerComputer(key) : null;
+      const askedComputer = askServer ? await serverComputerOf(key) : null;
+      const serverComputer = askedComputer && isSleepingServerComputer(askedComputer) ? askedComputer : null;
       // A background connect never wakes one: it stops here instead of dialing.
       if (background && serverComputer) {
         return { ok: false, reason: "unreachable", machineKey: key, message: `${machineDisplayName(machine)} is asleep.` };
@@ -1213,12 +1215,13 @@ export function createFederatedWebAdapter({
       // reads, and this browser cannot tell the two apart here: a wake that
       // fails still tries the saved connection once, and says why only when
       // that fails too.
-      let woke = false;
+      // One already on its way up (an earlier press, another device) is only waited for.
+      let woke = !background && askedComputer != null && cloudComputerComingUp(askedComputer);
       let wakeFailure: string | null = null;
+      // The click clears the person's earlier Disconnect now, not at the
+      // first dial: a Disconnect pressed during the wake or the wait is then newer.
+      if (saved && (asleep || woke)) manager.acceptUserConnect(saved.envId);
       if (asleep) {
-        // The click clears the person's earlier Disconnect now, not at the
-        // first dial: a Disconnect pressed during the wake is then newer.
-        if (saved) manager.acceptUserConnect(saved.envId);
         try {
           await wakeWebCloudMachine({
             snapshot: manager.getSnapshot(),
@@ -1234,7 +1237,10 @@ export function createFederatedWebAdapter({
           });
           woke = true;
         } catch (error) {
-          wakeFailure = error instanceof Error ? error.message : String(error);
+          // The start's answer can be lost while the computer comes up all the same.
+          const after = await serverComputerOf(key);
+          woke = after != null && cloudComputerComingUp(after);
+          if (!woke) wakeFailure = error instanceof Error ? error.message : String(error);
         }
       }
       const connectOnce = () => manager.connectAccountMachine(machine, { activate: false, background });
@@ -1248,8 +1254,8 @@ export function createFederatedWebAdapter({
           ));
         };
         // A failed wake still tries the saved connection once.
-        const session = asleep
-          ? await dialWhileWaking(connectOnce, disconnectedSince, woke ? WOKEN_CONNECT_WAIT_MS : 0)
+        const session = asleep || woke
+          ? await dialWhileWaking(connectOnce, disconnectedSince, woke ? wokenMachineConnectWaitMs(machine.platform === "darwin") : 0)
           : await connectOnce();
         return {
           ok: true,
@@ -1270,7 +1276,14 @@ export function createFederatedWebAdapter({
         if (wakeFailure) {
           return { ok: false, reason: "unreachable", machineKey: key, message: `${BRAND.NAME} couldn't wake ${machineDisplayName(machine)}: ${wakeFailure}` };
         }
-        return { ok: false, reason: "unreachable", machineKey: key, message: `${BRAND.NAME} couldn't reach ${machineDisplayName(machine)}: ${message}` };
+        return {
+          ok: false,
+          reason: "unreachable",
+          machineKey: key,
+          message: woke
+            ? `${machineDisplayName(machine)} hasn't answered yet. ${WOKEN_MACHINE_STILL_STARTING}`
+            : `${BRAND.NAME} couldn't reach ${machineDisplayName(machine)}: ${message}`,
+        };
       }
     },
     async addressFor(machineKey: string): Promise<MachineAddress | null> {

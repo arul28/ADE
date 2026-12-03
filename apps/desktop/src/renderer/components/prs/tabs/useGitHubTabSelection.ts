@@ -156,10 +156,17 @@ export function useGitHubTabSelection({
       const byTarget = findSelectionTargetItem(displayedItems, selectedPrTarget);
       if (byTarget) return byTarget;
       // An explicit coordinate target is authoritative; never reuse the prior
-      // row while its snapshot/detail is still resolving.
-      return selectedPrTarget.prNumber != null
-        ? buildProvisionalGithubPrItem(selectedPrTarget)
-        : null;
+      // row while its snapshot/detail is still resolving. A number with no
+      // repository (a bare `#123` from a chat) is this repository's `#123`:
+      // its coordinate pane loads now, rather than a blank one waiting for the
+      // PR to turn up in the loaded history.
+      if (selectedPrTarget.prNumber == null) return null;
+      const repo = snapshot?.repo ?? null;
+      return buildProvisionalGithubPrItem(
+        !selectedPrTarget.repoOwner && !selectedPrTarget.repoName && repo
+          ? { ...selectedPrTarget, repoOwner: repo.owner, repoName: repo.name }
+          : selectedPrTarget,
+      );
     }
     if (selectedItemId) {
       const byId = displayedItems.find((candidate) => candidate.id === selectedItemId) ?? null;
@@ -167,7 +174,7 @@ export function useGitHubTabSelection({
     }
     if (selectedPrId) return displayedItems.find((candidate) => candidate.linkedPrId === selectedPrId) ?? null;
     return null;
-  }, [displayedItems, selectedItemId, selectedPrId, selectedPrTarget]);
+  }, [displayedItems, selectedItemId, selectedPrId, selectedPrTarget, snapshot?.repo]);
 
   const selectedTargetResolved = !selectedPrTarget
     || findSelectionTargetItem(displayedItems, selectedPrTarget) !== null;

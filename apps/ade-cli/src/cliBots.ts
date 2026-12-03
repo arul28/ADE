@@ -76,7 +76,7 @@ export const SCOUTS_HELP_BODY = `  ${BRAND.BOTS_NAME}: the person's permanent he
         [--project <repo|name>] [--job "…"]          Make one (the person's terminal only)
     $ daex scouts rename <id|name> --name "…"
     $ daex scouts look <id|name> [--animal <a>] [--skin <s>]
-    $ daex scouts project <id|name> <repo|name> | --none
+    $ daex scouts project <id|name> [<repo|name>] [--main] | --none
     $ daex scouts brain <id|name> --model <id> [--effort <level>]
     $ daex scouts home <id|name> this|<machine>|cloud Move it to another computer
     $ daex scouts mute | unmute <id|name>            No sound, push or unread badge ("needs you" stays)
@@ -615,13 +615,21 @@ function buildLookPlan(args: string[]): CliPlan {
 
 function buildProjectPlan(args: string[]): CliPlan {
   const none = readFlag(args, ["--none", "--clear"]);
+  const main = readFlag(args, ["--main"]);
   const flagged = readValue(args, ["--project"]);
   const ref = needRef(args, "project");
   const project = none ? "" : flagged ?? firstStandalonePositional(args);
-  if (project === null) throw new CliUsageError("scouts project needs a repository or project name, or --none.");
-  const note = projectNoteOf(project);
-  return editPlan("scouts project", ref, (bot) => ({ part: "project", botId: bot.id, value: note }),
-    (bot) => (note ? `${bot.name}'s project is now ${projectText(note)}.` : `${bot.name} has no project now.`));
+  if (project === null && !main) throw new CliUsageError("scouts project needs a repository or project name, --main or --none.");
+  // `--main` alone makes it the main scout of the project it has.
+  const noteFor = (bot: BotSummary) => {
+    const note = project === null ? bot.project : projectNoteOf(project);
+    return note && main ? { ...note, mainAt: new Date().toISOString() } : note;
+  };
+  return editPlan("scouts project", ref, (bot) => ({ part: "project", botId: bot.id, value: noteFor(bot) }), (bot) => {
+    const note = noteFor(bot);
+    if (!note) return `${bot.name} has no project now.`;
+    return main ? `${bot.name} is now ${projectText(note)}'s main ${BRAND.BOT_NOUN}.` : `${bot.name}'s project is now ${projectText(note)}.`;
+  });
 }
 
 function buildMutePlan(args: string[], muted: boolean): CliPlan {
