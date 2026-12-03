@@ -599,30 +599,23 @@ h6 {
   border-top: 1px solid var(--shell-sidebar-separator);
 }
 
-/* DAEX Scouts gives way first on a narrow sidebar: its label drops out
-   whole (it wraps past a zero-width first line, which is clipped), leaving
-   its faces and count, so Help and the cog never leave the footer. */
-.ade-project-sidebar-footer-item.ade-project-sidebar-footer-scouts {
-  flex: 0 1 auto;
-  min-width: 0;
-  gap: 4px;
-  padding: 0 4px;
-}
-
-.ade-project-sidebar-footer-scouts-label {
-  display: flex;
-  flex-wrap: wrap;
-  min-width: 0;
-  height: 26px;
-  overflow: hidden;
-  line-height: 26px;
+/* On a narrow sidebar CTO and History go icon-only first (ProjectSidebar's
+   `useCompactFooter`), so DAEX Scouts keeps its label. A hidden label stays
+   in place at zero width so its width can still be read. */
+.ade-project-sidebar-footer-label {
   white-space: nowrap;
 }
 
-.ade-project-sidebar-footer-scouts-label::before {
-  content: "";
+.ade-project-sidebar-footer-item.ade-project-sidebar-footer-scouts {
+  gap: 5px;
+  padding: 0 6px;
+}
+
+.ade-project-sidebar-footer-label[data-compact] {
+  display: inline-block;
   width: 0;
-  height: 26px;
+  margin-left: -6px;
+  overflow: hidden;
 }
 
 .ade-project-sidebar-footer-item {

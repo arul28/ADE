@@ -17,7 +17,6 @@ import {
   Folder,
   FolderOpen,
   GearSix,
-  PawPrint,
   Plus,
   Plugs,
   TextT,
@@ -176,6 +175,7 @@ import { connectedPersonRemoteCount } from "../../state/laneMachineRouting";
 import { ADE_CLOUD_MACHINE_ID, isAdeCloudBinding } from "../../../shared/adeCloud/binding";
 import { BRAND } from "../../../shared/brand";
 import { BotsTabBadge } from "../bots/BotsTabBadge";
+import { BotsCluster } from "../bots/BotsCluster";
 
 /** What the window shows in front: the binding, and whether Home covers it. */
 /** Main refused the open because the ADE Cloud computer is asleep (`CloudComputerAsleepError`; Electron keeps the name in the text). */
@@ -3219,7 +3219,7 @@ export function TopBar({
                   }}
                   closeTitle={`Close ${BRAND.BOTS_NOUN}`}
                 >
-                  <PawPrint size={15} weight="duotone" className="shrink-0 text-accent" />
+                  <BotsCluster size={16} />
                   <span className="min-w-0 flex-1 truncate text-center text-[12px]">{BRAND.BOTS_TAB_LABEL}</span>
                   <BotsTabBadge />
                 </ShellNavTab>

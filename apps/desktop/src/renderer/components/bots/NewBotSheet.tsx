@@ -67,10 +67,15 @@ export function botCloudComputersLine(computers: { total: number; limit: number 
   return { text: `Gets its own cloud computer · ${total} of your ${limit} in use`, full: false };
 }
 
-/** An older brain has no `bots.adoptChat`: its refusal reads as "needs an update", not as a failure. */
+/**
+ * An older brain has no `bots.adoptChat`: its refusal reads as "needs an
+ * update", not as a failure. The router's own refusal for an older brain
+ * ("… is too old for DAEX Scouts. Update it …", `botCallRouter.olderBrainError`)
+ * carries no code of its own, so the wording is matched.
+ */
 function isMissingAction(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return /unknown (ade )?action|unsupported|not (a )?function|no handler|isn't available/i.test(message);
+  return /unknown (ade )?action|unsupported|not (a )?function|no handler|isn't available|is too old for/i.test(message);
 }
 
 export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => void; onMade: (id: BotId) => void; adopt?: NewBotAdopt | null }) {

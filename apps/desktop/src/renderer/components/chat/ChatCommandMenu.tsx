@@ -27,9 +27,9 @@ import {
   SpinnerGap,
   Terminal as TerminalIcon,
   User,
-  PawPrint,
   type Icon as PhosphorIcon,
 } from "@phosphor-icons/react";
+import { BotsFrontFaceIcon } from "../bots/BotsCluster";
 import { composerFileSearchQuery, type ComposerTrigger } from "../../../shared/composerTriggers";
 import {
   CHAT_MENTION_KINDS,
@@ -293,7 +293,8 @@ const MENTION_SECTION_ICON: Record<ChatMentionKind, PhosphorIcon> = {
   machine: Desktop,
   mcp: GearSix,
   person: User,
-  bot: PawPrint,
+  // DAEX Scouts reads as the person's own scouts, never a paw.
+  bot: BotsFrontFaceIcon,
 };
 
 const MENTION_SECTION_LABEL: Record<ChatMentionKind, string> = {
