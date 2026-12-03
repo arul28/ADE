@@ -481,6 +481,9 @@ describe("This computer's checkouts of a renamed repository", () => {
     const daexOnly = projects.filter((project) => project.rootPath !== "/ade");
     expect(resolveThisMachineBindingForOrigin(daexOnly, "https://github.com/arul28/ade")).toBeNull();
     expect(resolveThisMachineBindingForOrigin(daexOnly, "https://github.com/arul28/ade", new Set(["/sandbox/ADE"]))?.rootPath).toBe("/sandbox/ADE");
+    // A checkout with the tab's own origin wins over a linked one listed first.
+    const linkedFirst = [projects[1]!, projects[0]!];
+    expect(resolveThisMachineBindingForOrigin(linkedFirst, "https://github.com/arul28/ade", new Set(["/sandbox/ADE"]))?.rootPath).toBe("/ade");
     // Never a worktree, never a folder that is gone, however the account lists them.
     expect(resolveThisMachineBindingForOrigin(daexOnly.filter((project) => project.rootPath !== "/sandbox/ADE"), "https://github.com/arul28/ade", new Set(["/worktrees/ADE/t3", "/gone/ADE"]))).toBeNull();
   });

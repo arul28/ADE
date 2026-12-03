@@ -151,6 +151,9 @@ describe("authorizeRecentProjectRuntimeRoot", () => {
     // but only while each folder still has the origin its link was recorded for.
     describe("a renamed repository's checkout on its other origin", () => {
       const renamed = checkout("renamed", "git@github.com:arul28/DAEX.git");
+      // A folder with no git config to read: only its recorded origin names it.
+      const unreadable = path.join(temp, "unreadable");
+      fs.mkdirSync(unreadable, { recursive: true });
       const links = { githubRepoId: 7, accountProjectId: "ap_" + "a".repeat(32), accountProjectUserId: "user_1" };
       type Links = { githubRepoId?: number; accountProjectId?: string; accountProjectUserId?: string };
       const registry = (records: Record<string, { gitOriginUrl: string } & Links>) => (rootPath: string) =>
@@ -165,6 +168,7 @@ describe("authorizeRecentProjectRuntimeRoot", () => {
         ["another GitHub repository id", registry({ [renamed]: { gitOriginUrl: daexOrigin, githubRepoId: 8 }, [ade]: { gitOriginUrl: adeOrigin, githubRepoId: 7 } }), null, null],
         ["a requested folder's link recorded for an origin it no longer has", registry({ [repointed]: { gitOriginUrl: adeOrigin, githubRepoId: 7 }, [ade]: { gitOriginUrl: adeOrigin, githubRepoId: 7 } }), null, null, repointed],
         ["the tab folder's link recorded for an origin it no longer has", registry({ [renamed]: { gitOriginUrl: daexOrigin, githubRepoId: 7 }, [ade]: { gitOriginUrl: "git@github.com:arul28/Versic.git", githubRepoId: 7 } }), null, null],
+        ["a requested folder whose origin cannot be read, on its recorded origin's link", registry({ [unreadable]: { gitOriginUrl: daexOrigin, githubRepoId: 7 }, [ade]: { gitOriginUrl: adeOrigin, githubRepoId: 7 } }), null, null, unreadable],
         ["the tab folder not registered", registry({ [renamed]: { gitOriginUrl: daexOrigin, githubRepoId: 7 } }), null, null],
         ["a peer tab whose copy has the same GitHub id", registry({ [renamed]: { gitOriginUrl: daexOrigin, githubRepoId: 7 } }), { githubRepoId: 7 }, renamed],
         ["a peer tab whose copy has the same account project", registry({ [renamed]: { gitOriginUrl: daexOrigin, ...links } }), { accountProjectId: links.accountProjectId }, renamed],

@@ -259,7 +259,12 @@ export function resolveThisMachineBindingForOrigin(
 ): Extract<OpenProjectBinding, { kind: "local" }> | null {
   const originIdentity = normalizeGitRemoteIdentity(originUrl);
   if (!originIdentity && linkedRoots.size === 0) return null;
-  const localProject = projects.find((candidate) => isCheckoutOfRepository(candidate, originIdentity, linkedRoots));
+  // A checkout with the tab's own origin first: main accepts it on the origin
+  // alone. A linked checkout on the other origin only when there is none.
+  const localProject = (originIdentity
+    ? projects.find((candidate) => isCheckoutOfRepository(candidate, originIdentity, NO_LINKED_ROOTS))
+    : undefined)
+    ?? projects.find((candidate) => isCheckoutOfRepository(candidate, originIdentity, linkedRoots));
   if (!localProject) return null;
   return {
     kind: "local",

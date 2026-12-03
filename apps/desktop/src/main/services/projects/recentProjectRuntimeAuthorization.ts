@@ -67,7 +67,8 @@ export function authorizeRecentProjectRuntimeRoot(args: {
   if (!candidate) return null;
   // The origin on disk now, over the one recorded: a checkout whose origin
   // changed since must not pass as the old repository.
-  const candidateOrigin = readGitConfigOriginUrl(candidate.rootPath) ?? candidate.gitOriginUrl;
+  const originOnDisk = readGitConfigOriginUrl(candidate.rootPath);
+  const candidateOrigin = originOnDisk ?? candidate.gitOriginUrl;
   const requestedIdentity = gitRemoteIdentity(candidateOrigin);
   if (!requestedIdentity) return null;
   const sameOrigin = args.activeOriginIsPeer
@@ -77,7 +78,9 @@ export function authorizeRecentProjectRuntimeRoot(args: {
     ? isSameGitRepository(candidateOrigin, args.activeGitOriginUrl)
     : requestedIdentity === gitRemoteIdentity(args.activeGitOriginUrl);
   if (sameOrigin) return candidate.rootPath;
-  return sameRegisteredRepository(candidate.rootPath, candidateOrigin, args) ? candidate.rootPath : null;
+  // The registry links join only a folder whose origin is read from disk: a
+  // recorded origin would vouch for its own link.
+  return sameRegisteredRepository(candidate.rootPath, originOnDisk, args) ? candidate.rootPath : null;
 }
 
 /**
@@ -89,10 +92,10 @@ export function authorizeRecentProjectRuntimeRoot(args: {
  */
 function sameRegisteredRepository(
   candidateRootPath: string,
-  candidateOrigin: string | null,
+  candidateOriginOnDisk: string | null,
   args: Parameters<typeof authorizeRecentProjectRuntimeRoot>[0],
 ): boolean {
-  const candidate = currentRegisteredLinks(candidateRootPath, candidateOrigin, args);
+  const candidate = currentRegisteredLinks(candidateRootPath, candidateOriginOnDisk, args);
   if (!candidate) return false;
   if (args.activeOriginIsPeer) {
     const peer = args.activePeerLinks;
