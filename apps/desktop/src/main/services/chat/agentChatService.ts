@@ -386,6 +386,7 @@ import {
   type ChatTextFlushReason,
 } from "../perf/chatTextProbe";
 import { chatEventsPage, chatLifecycleEvents, transcriptEntriesFromEnvelopes, transcriptTurnFailuresFromEnvelopes } from "./chatTranscriptEntries";
+import { findStoredToolOutputAtSequence } from "./chatToolResultLookup";
 import {
   buildFittedTranscriptReplay,
   buildTranscriptReplayDocument,
@@ -394,6 +395,7 @@ import {
   envelopesAfterSequence,
   fitTranscriptReplayTextToBudget,
   MISSED_TURNS_REPLAY_HEADER,
+  type TranscriptReplayMessage,
   type TranscriptReplayOptions,
   replayContextSharePercent,
   replayMaxCharsForProvider,
@@ -406,6 +408,7 @@ import {
   lastHeardTurn,
   normalizeParkedProviderThreads,
   normalizeParkedThreadResume,
+  normalizePendingMissedTurnsRange,
   parkedResumeFailsLoudly,
   parkedThreadCacheTtlMs,
   parkedThreadPointerFor,
@@ -415,6 +418,7 @@ import {
   type ParkedProviderThreads,
   type ParkedThreadPointer,
   type ParkedThreadResume,
+  type PendingMissedTurnsRange,
 } from "./parkedProviderThreads";
 import {
   createClaudeReplayOverflowRecovery,
@@ -888,6 +892,8 @@ import type {
   AgentChatSubagentSnapshot,
   AgentChatUsageAccount,
   AgentChatTranscriptEntry,
+  AgentChatToolOutputMissingReason,
+  AgentChatToolOutputRead,
   AgentChatTranscriptTurnFailure,
   AgentChatSurface,
   AgentChatPersonalProfile,
@@ -3072,6 +3078,8 @@ type PersistedChatState = {
   parkedProviderThreads?: ParkedProviderThreads;
   /** A move back onto a kept thread that the next send must confirm before it sends only the missed turns. */
   parkedThreadResume?: ParkedThreadResume;
+  /** The range the staged missed-turns replay covers, for a native history insert (`PendingMissedTurnsRange`). */
+  pendingMissedTurnsRange?: PendingMissedTurnsRange;
   /** See ManagedChatSession.claudeFreshThreadPending. */
   claudeFreshThreadPending?: true;
   /** CTO only: see ManagedChatSession.ctoRefreshPending. */
@@ -4625,6 +4633,14 @@ type CopilotShellAuthPending = {
 
 type CopilotRuntime = {
   kind: "copilot";
+  /**
+   * The text of each message DAEX imported into the session's history
+   * (`importConversation`) whose live echo has not arrived yet. Copilot
+   * echoes every imported message as a `user.message` / `assistant.message`
+   * event; the bridge drops those, or they would show again as this turn's
+   * prompt and answer (and take the turn's rewind point).
+   */
+  importedEchoes?: string[];
   poolKey: string;
   poolGeneration: number;
   sdk: CopilotSdkPooled;
@@ -6321,6 +6337,8 @@ type ManagedChatSession = {
   parkedProviderThreads?: ParkedProviderThreads;
   /** See PersistedChatState.parkedThreadResume. */
   parkedThreadResume?: ParkedThreadResume | null;
+  /** See PersistedChatState.pendingMissedTurnsRange. */
+  pendingMissedTurnsRange?: PendingMissedTurnsRange | null;
   /**
    * What a restart did to this chat — its turn ended early, its background
    * work was cancelled — told to the model once, ahead of the next turn's
@@ -20515,11 +20533,15 @@ export function createAgentChatService(args: {
     ref: string,
     envelopes: readonly AgentChatEventEnvelope[] = readTranscriptEnvelopes(managed, { includeBuffered: true }),
   ): void => {
-    let throughSequence = 0;
+    managed.parkedThreadResume = { provider, ref, throughSequence: newestTranscriptSequence(envelopes) };
+  };
+
+  const newestTranscriptSequence = (envelopes: readonly AgentChatEventEnvelope[]): number => {
+    let newest = 0;
     for (const envelope of envelopes) {
-      if (typeof envelope.sequence === "number" && envelope.sequence > throughSequence) throughSequence = envelope.sequence;
+      if (typeof envelope.sequence === "number" && envelope.sequence > newest) newest = envelope.sequence;
     }
-    managed.parkedThreadResume = { provider, ref, throughSequence };
+    return newest;
   };
 
   /**
@@ -20566,6 +20588,9 @@ export function createAgentChatService(args: {
     if (fit.keptTurnCount < fit.turnCount) return refuse("missed_turns_do_not_fit");
     restoreParkedThreadPointer(managed, parked);
     managed.pendingTranscriptReplay = fit.turnCount > 0 ? fit.text : null;
+    managed.pendingMissedTurnsRange = fit.turnCount > 0
+      ? { provider, afterSequence: parked.heardThroughSequence, throughSequence: newestTranscriptSequence(envelopes) }
+      : null;
     armKeptThreadCheck(managed, provider, parked.ref, envelopes);
     // The thread already holds the conversation up to its own last turn, and
     // the missed turns carry the rest: the tail on top would repeat them.
@@ -20679,6 +20704,123 @@ export function createAgentChatService(args: {
       restoreCtoReactionFeedback(managed.ctoReactionFeedback, consumed.toldReactions);
     }
     persistChatState(managed);
+  };
+
+  /**
+   * Codex can add history natively: `thread/inject_items` appends items to
+   * the thread's model-visible history without starting a turn. A resumed
+   * kept thread's missed turns go in that way, as real user and assistant
+   * messages, instead of as text in front of the person's message. Run while
+   * the thread is idle, after the resume check; only an accepted insert
+   * clears the staged text, so any failure still sends it as before.
+   */
+  const injectMissedTurnsIntoCodexThread = async (
+    managed: ManagedChatSession,
+    runtime: CodexRuntime,
+  ): Promise<void> => {
+    const threadId = managed.session.threadId?.trim();
+    if (!threadId) return;
+    const insert = missedTurnsForNativeInsert(managed, "codex");
+    if (!insert) return;
+    const items = [
+      { type: "message", role: "user", content: [{ type: "input_text", text: insert.header }] },
+      ...insert.messages.map((message) => message.role === "user"
+        ? { type: "message", role: "user", content: [{ type: "input_text", text: message.text }] }
+        : { type: "message", role: "assistant", content: [{ type: "output_text", text: message.text }] }),
+    ];
+    try {
+      await runtime.request("thread/inject_items", { threadId, items }, { timeoutMs: CODEX_INLINE_COMMAND_TIMEOUT_MS });
+    } catch (error) {
+      failNativeMissedTurnsInsert(managed, "codex", error);
+      return;
+    }
+    settleNativeMissedTurnsInsert(managed, "codex", insert);
+  };
+
+  /**
+   * The missed turns a resumed kept thread gets as its own staged text, as
+   * role-tagged messages: the range `resumeParkedProviderThread` recorded,
+   * rebuilt from the transcript. Null (and the range dropped) when the staged
+   * text is no longer those turns for `provider`, so the text goes out as is.
+   */
+  const missedTurnsForNativeInsert = (
+    managed: ManagedChatSession,
+    provider: AgentChatProvider,
+  ): { header: string; messages: TranscriptReplayMessage[] } | null => {
+    const range = managed.pendingMissedTurnsRange;
+    if (!range) return null;
+    const drop = (): null => {
+      managed.pendingMissedTurnsRange = null;
+      persistChatState(managed);
+      return null;
+    };
+    if (
+      range.provider !== provider
+      || managed.session.provider !== provider
+      || !managed.pendingTranscriptReplay?.startsWith(MISSED_TURNS_REPLAY_HEADER)
+    ) {
+      return drop();
+    }
+    const after = envelopesAfterSequence(readTranscriptEnvelopes(managed, { includeBuffered: true }), range.afterSequence);
+    const missed = after?.filter((envelope) => typeof envelope.sequence !== "number" || envelope.sequence <= range.throughSequence);
+    const document = missed ? buildTranscriptReplayDocument(missed, compactReplayOptions(managed.session.id, true)) : null;
+    if (!document?.messages.length) return drop();
+    return { header: document.header, messages: document.messages };
+  };
+
+  /** After a native insert the provider accepted: the staged text must never go out too, a restart included. */
+  const settleNativeMissedTurnsInsert = (
+    managed: ManagedChatSession,
+    provider: AgentChatProvider,
+    inserted: { header: string; messages: TranscriptReplayMessage[] },
+  ): void => {
+    managed.pendingTranscriptReplay = null;
+    managed.pendingMissedTurnsRange = null;
+    persistChatState(managed);
+    logger.info("agent_chat.missed_turns_injected", {
+      sessionId: managed.session.id,
+      provider,
+      messages: inserted.messages.length,
+      chars: inserted.messages.reduce((total, message) => total + message.text.length, inserted.header.length),
+    });
+  };
+
+  const failNativeMissedTurnsInsert = (managed: ManagedChatSession, provider: AgentChatProvider, error: unknown): void => {
+    managed.pendingMissedTurnsRange = null;
+    persistChatState(managed);
+    logger.warn("agent_chat.missed_turns_inject_failed", {
+      sessionId: managed.session.id,
+      provider,
+      error: getErrorMessage(error),
+    });
+  };
+
+  /**
+   * Copilot's native insert (`importConversation`): the missed turns go into
+   * the session's history as real user and assistant messages, no model run.
+   * Their live echoes are dropped by the event bridge (`importedEchoes`).
+   */
+  const importMissedTurnsIntoCopilotSession = async (
+    managed: ManagedChatSession,
+    runtime: CopilotRuntime,
+  ): Promise<void> => {
+    const insert = missedTurnsForNativeInsert(managed, "copilot");
+    if (!insert) return;
+    const messages = [{ role: "user" as const, text: insert.header }, ...insert.messages];
+    const echoes = messages.map((message) => message.text);
+    runtime.importedEchoes = [...(runtime.importedEchoes ?? []), ...echoes];
+    try {
+      await runtime.sdk.importConversation(managed.session.id, messages);
+    } catch (error) {
+      // Nothing went in, so nothing echoes: forget what was expected.
+      for (const text of echoes) {
+        const at = runtime.importedEchoes?.indexOf(text) ?? -1;
+        if (at >= 0) runtime.importedEchoes!.splice(at, 1);
+      }
+      failNativeMissedTurnsInsert(managed, "copilot", error);
+      return;
+    }
+    settleNativeMissedTurnsInsert(managed, "copilot", insert);
   };
 
   /**
@@ -23965,6 +24107,7 @@ export function createAgentChatService(args: {
         ? { parkedProviderThreads: managed.parkedProviderThreads }
         : {}),
       ...(managed.parkedThreadResume ? { parkedThreadResume: managed.parkedThreadResume } : {}),
+      ...(managed.pendingMissedTurnsRange ? { pendingMissedTurnsRange: managed.pendingMissedTurnsRange } : {}),
       ...(managed.backgroundLossWakePending ? { backgroundLossWakePending: true as const } : {}),
       ...(managed.reportedRestartLossIds?.length ? { reportedRestartLossIds: managed.reportedRestartLossIds } : {}),
       ...(managed.claudeFreshThreadPending ? { claudeFreshThreadPending: true as const } : {}),
@@ -24538,6 +24681,10 @@ export function createAgentChatService(args: {
         ...(() => {
           const parkedThreadResume = normalizeParkedThreadResume(record.parkedThreadResume);
           return parkedThreadResume ? { parkedThreadResume } : {};
+        })(),
+        ...(() => {
+          const pendingMissedTurnsRange = normalizePendingMissedTurnsRange(record.pendingMissedTurnsRange);
+          return pendingMissedTurnsRange ? { pendingMissedTurnsRange } : {};
         })(),
         ...(record.backgroundLossWakePending === true ? { backgroundLossWakePending: true as const } : {}),
         ...(Array.isArray(record.reportedRestartLossIds)
@@ -34339,6 +34486,7 @@ export function createAgentChatService(args: {
     // Kept even with nothing staged: a resumed thread that missed no turns
     // still has to be confirmed before the chat relies on it.
     managed.parkedThreadResume = normalizeParkedThreadResume(persisted?.parkedThreadResume);
+    managed.pendingMissedTurnsRange = normalizePendingMissedTurnsRange(persisted?.pendingMissedTurnsRange);
     if (persisted?.backgroundLossWakePending === true) managed.backgroundLossWakePending = true;
     if (persisted?.reportedRestartLossIds?.length) managed.reportedRestartLossIds = [...persisted.reportedRestartLossIds];
     if (persisted?.claudeFreshThreadPending === true) managed.claudeFreshThreadPending = true;
@@ -35361,6 +35509,12 @@ export function createAgentChatService(args: {
     runtime.turnStartReserved = true;
     runtime.stopRequestedDuringTurnStart = false;
     try {
+      if (!suppressTurnContext) {
+        // The resume check first: a thread Codex did not really reopen gets
+        // the whole chat as text instead, and nothing is inserted.
+        confirmParkedThreadResume(managed);
+        await injectMissedTurnsIntoCodexThread(managed, runtime);
+      }
       const reconstructionContext = suppressTurnContext
         ? ""
         : (() => {
@@ -71270,6 +71424,21 @@ export function createAgentChatService(args: {
         if (!target || current?.kind !== "copilot") return;
         // A prompt Copilot schedules (`/after`, `/every`) moves to DAEX's scheduler.
         if (event && typeof event === "object") mirrorCopilotScheduleEvent(target, current, event as Record<string, unknown>);
+        if (current.importedEchoes?.length && event && typeof event === "object") {
+          const echoed = event as { type?: unknown; agentId?: unknown; data?: { content?: unknown } };
+          const content = echoed.data?.content;
+          if (
+            (echoed.type === "user.message" || echoed.type === "assistant.message")
+            && !(typeof echoed.agentId === "string" && echoed.agentId)
+            && typeof content === "string"
+          ) {
+            const at = current.importedEchoes.indexOf(content);
+            if (at >= 0) {
+              current.importedEchoes.splice(at, 1);
+              return;
+            }
+          }
+        }
         // Copilot started a turn of its own (its kept queue, its scheduler):
         // DAEX follows it, and this prompt is the turn's first event.
         if (!current.activeTurnId && !current.busy && event && typeof event === "object" && isCopilotTurnPrompt(event as Record<string, unknown>)) {
@@ -72024,6 +72193,10 @@ export function createAgentChatService(args: {
             // state, the conversation tail; a lane directive) rides the prompt
             // as it does on every other provider. Copilot never consumed it, so
             // a CTO on Copilot ran without its notes or its own recent turns.
+            // The resume check first: a session Copilot did not really reopen
+            // gets the whole chat as text instead, and nothing is imported.
+            confirmParkedThreadResume(managed);
+            await importMissedTurnsIntoCopilotSession(managed, runtime);
             undispatchedTurnContext = consumePendingTurnContextPrefix(managed, false);
             const reconstructionContext = undispatchedTurnContext?.composed;
             if (reconstructionContext) promptText = `${reconstructionContext}\n\n${promptText}`;
@@ -93064,6 +93237,89 @@ export function createAgentChatService(args: {
   };
 
   /**
+   * The output of one tool call or command, by the transcript sequence a
+   * compact replay prints after `#` on its line. A replay leaves tool output
+   * out; this is how the model that got it reads one result back
+   * (`daex chat read <chat> --tool <n>`). The stored row, with the storage
+   * caps already applied, cut to `maxChars` from the start.
+   */
+  const readToolOutput = async (args: {
+    sessionId: string;
+    sequence: number;
+    maxChars?: number;
+    signal?: AbortSignal;
+  }): Promise<AgentChatToolOutputRead> => {
+    const sessionId = args.sessionId.trim();
+    const sequence = Math.floor(args.sequence);
+    const notFound = (reason: AgentChatToolOutputMissingReason): AgentChatToolOutputRead => ({
+      sessionId,
+      sequence,
+      found: false,
+      reason,
+    });
+    const row = sessionId ? sessionService.get(sessionId) : null;
+    if (!row || !isChatToolType(row.toolType)) return notFound("chat_not_found");
+    const transcriptPath = await resolveTranscriptPathForSessionId(sessionId, args.signal);
+    if (!transcriptPath) return notFound("not_in_transcript");
+    const hit = await findStoredToolOutputAtSequence({
+      transcriptPath,
+      sessionId,
+      sequence,
+      ...(args.signal ? { signal: args.signal } : {}),
+    });
+    if (!hit) return notFound("not_in_transcript");
+    const maxChars = Math.max(200, Math.min(200_000, Math.floor(args.maxChars ?? 20_000)));
+    const cut = (text: string): { output: string; outputChars: number; truncated: boolean } => (
+      text.length <= maxChars
+        ? { output: text, outputChars: text.length, truncated: false }
+        : { output: text.slice(0, maxChars), outputChars: text.length, truncated: true }
+    );
+    if (hit.kind === "command") {
+      const command = hit.command;
+      return {
+        sessionId,
+        sequence,
+        found: true,
+        kind: "command",
+        tool: command.command,
+        status: command.status,
+        ...(typeof command.exitCode === "number" ? { exitCode: command.exitCode } : {}),
+        ...cut(typeof command.output === "string" ? command.output : ""),
+        ...(typeof command.outputOmittedBytes === "number" && command.outputOmittedBytes > 0
+          ? { storedOmittedBytes: command.outputOmittedBytes }
+          : {}),
+      };
+    }
+    const result = hit.result;
+    if (!result) {
+      return { sessionId, sequence, found: false, reason: "no_output", tool: hit.call.tool };
+    }
+    const text = typeof result.result === "string"
+      ? result.result
+      : result.result == null
+        ? ""
+        : (() => {
+          try {
+            return JSON.stringify(result.result, null, 2) ?? "";
+          } catch {
+            return String(result.result);
+          }
+        })();
+    return {
+      sessionId,
+      sequence,
+      found: true,
+      kind: "tool",
+      tool: result.tool || hit.call.tool,
+      ...(result.status ? { status: result.status } : {}),
+      ...cut(text),
+      ...(typeof result.resultOmittedBytes === "number" && result.resultOmittedBytes > 0
+        ? { storedOmittedBytes: result.resultOmittedBytes }
+        : {}),
+    };
+  };
+
+  /**
    * Create a session and fire its first turn without a mounted chat pane.
    *
    * The interactive launch path (`sendMessage`) only drives a turn once a pane
@@ -95194,6 +95450,7 @@ ${schedule.prompt}`
     refreshScheduledWork,
     rearmScheduledWorkAfterFreeze,
     readTranscript,
+    readToolOutput,
     getCodexGoal,
     setCodexGoal,
     setCodexGoalStatus,

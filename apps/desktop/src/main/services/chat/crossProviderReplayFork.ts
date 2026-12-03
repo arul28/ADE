@@ -41,7 +41,7 @@ const REPLAY_HEADERS = [CROSS_PROVIDER_REPLAY_HEADER, COMPACT_REPLAY_HEADER, MIS
 
 /** The sentence that tells a model where the turns a trimmed replay left out can be read. */
 export function replayReadHint(sourceSessionId: string): string {
-  return `Turns left out here can be read with \`daex chat read ${sourceSessionId} --page\`.`;
+  return `Turns left out here can be read with \`daex chat read ${sourceSessionId} --page\`, and the output of a tool call or command with \`daex chat read ${sourceSessionId} --tool <n>\`, where n is the number after # on its line.`;
 }
 
 /** How much of the tool activity a replay carries. */
@@ -166,9 +166,18 @@ export type TranscriptReplayTurn = {
   text: string;
 };
 
+/**
+ * One message of a replay as its own role: what a provider that can add
+ * history natively (Codex `thread/inject_items`) appends instead of the text.
+ * Everything that is not the person's message (answers, tool lines, command
+ * lines, errors) joins the assistant message between two user messages.
+ */
+export type TranscriptReplayMessage = { role: "user" | "assistant"; text: string };
+
 export type TranscriptReplayDocument = {
   header: string;
   turns: TranscriptReplayTurn[];
+  messages: TranscriptReplayMessage[];
   turnCount: number;
   text: string;
   /**
@@ -285,12 +294,12 @@ function compactToolCallSummary(args: unknown): string | null {
  * A compact replay keeps every message and says what each tool call did, but
  * none of their output. Null drops the event from the replay.
  */
-function compactEventText(event: AgentChatEvent): string | null {
+function compactEventText(event: AgentChatEvent, outputRef = ""): string | null {
   switch (event.type) {
     case "tool_call": {
       const name = nonEmpty(event.tool) ?? "tool";
       const summary = compactToolCallSummary(event.args);
-      return summary ? `[tool call: ${name}] ${summary}` : `[tool call: ${name}]`;
+      return summary ? `[tool call: ${name}${outputRef}] ${summary}` : `[tool call: ${name}${outputRef}]`;
     }
     case "tool_result":
       return null;
@@ -299,7 +308,7 @@ function compactEventText(event: AgentChatEvent): string | null {
       const failed = event.status === "failed"
         || (typeof event.exitCode === "number" && event.exitCode !== 0);
       const exit = typeof event.exitCode === "number" ? ` (exit ${event.exitCode})` : "";
-      return failed ? `[command failed${exit}: ${command}]` : `[command: ${command}]`;
+      return failed ? `[command failed${exit}${outputRef}: ${command}]` : `[command${outputRef}: ${command}]`;
     }
     case "error": {
       const message = nonEmpty(event.message);
@@ -381,9 +390,39 @@ export function buildTranscriptReplayDocument(
   envelopes: readonly AgentChatEventEnvelope[],
   options?: TranscriptReplayOptions,
 ): TranscriptReplayDocument {
-  const render = options?.detail === "compact" || options?.missedTurns ? compactEventText : eventText;
+  const compact = options?.detail === "compact" || Boolean(options?.missedTurns);
+  const render = compact ? compactEventText : eventText;
+  // A compact line names its call's transcript sequence (`#n`) when the
+  // output can be read back (`daex chat read <chat> --tool <n>`): only with a
+  // chat to read it from, and only for a call that has output.
+  const readsOutputBack = compact && Boolean(options?.sourceSessionId?.trim());
+  const toolCallsWithOutput = new Set<string>();
+  if (readsOutputBack) {
+    for (const envelope of envelopes) {
+      const event = envelope?.event;
+      if (event?.type !== "tool_result") continue;
+      const id = nonEmpty(event.logicalItemId) ?? nonEmpty(event.itemId);
+      if (id) toolCallsWithOutput.add(id);
+    }
+  }
+  const outputRefFor = (envelope: AgentChatEventEnvelope, event: AgentChatEvent): string => {
+    if (!readsOutputBack || typeof envelope.sequence !== "number") return "";
+    if (event.type === "tool_call") {
+      const id = nonEmpty(event.logicalItemId) ?? nonEmpty(event.itemId);
+      return id && toolCallsWithOutput.has(id) ? ` #${envelope.sequence}` : "";
+    }
+    if (event.type === "command") return nonEmpty(event.output) ? ` #${envelope.sequence}` : "";
+    return "";
+  };
   const turns: TranscriptReplayTurn[] = [];
   let current: string[] = [];
+  const messages: TranscriptReplayMessage[] = [];
+  /** Appends `text` as its own line to the message of `role`, opening one when the last is the other role. */
+  const addMessageText = (role: TranscriptReplayMessage["role"], text: string): void => {
+    const last = messages[messages.length - 1];
+    if (role === "assistant" && last?.role === "assistant") last.text += `\n${text}`;
+    else messages.push({ role, text });
+  };
   let firstUserEntry: string | null = null;
   // The open assistant text entry in `current`, so the next chunk of the same
   // message joins it. ADE stores a streamed message as one row per 100 ms
@@ -413,6 +452,25 @@ export function buildTranscriptReplayDocument(
     const previous = lastRowByItem.get(key);
     const settled = event.status !== "running";
     if (!previous || settled || !previous.settled) lastRowByItem.set(key, { index, settled });
+  }
+
+  // A tool call can write more than one row before its result (Claude: one
+  // as the call starts, with no arguments yet, then one with them). Only the
+  // last row of a call replays; a row after a result is a retry and replays.
+  const supersededToolCallRows = new Set<number>();
+  const openToolCallRow = new Map<string, number>();
+  for (let index = 0; index < envelopes.length; index += 1) {
+    const event = envelopes[index]?.event;
+    if (!event || (event.type !== "tool_call" && event.type !== "tool_result")) continue;
+    const id = nonEmpty(event.logicalItemId) ?? nonEmpty(event.itemId);
+    if (!id) continue;
+    if (event.type === "tool_result") {
+      openToolCallRow.delete(id);
+      continue;
+    }
+    const previous = openToolCallRow.get(id);
+    if (previous !== undefined) supersededToolCallRows.add(previous);
+    openToolCallRow.set(id, index);
   }
 
   // A steer writes one row per lifecycle state (`queued`, `accepted`, then
@@ -456,26 +514,33 @@ export function buildTranscriptReplayDocument(
       const itemId = nonEmpty(event.itemId);
       if (itemId && lastRowByItem.get(itemRowKey(event, itemId))?.index !== index) continue;
     }
+    if (event.type === "tool_call" && supersededToolCallRows.has(index)) continue;
     if (event.type === "text") {
       const key = nonEmpty(event.messageId) ?? nonEmpty(event.itemId) ?? nonEmpty(event.turnId) ?? "";
       if (openText && openText.key === key) {
         // Byte for byte, a whitespace-only chunk (a paragraph break) included.
-        if (typeof event.text === "string") current[openText.index] += event.text;
+        if (typeof event.text === "string") {
+          current[openText.index] += event.text;
+          const last = messages[messages.length - 1];
+          if (last) last.text += event.text;
+        }
         continue;
       }
       const body = render(event);
       if (!body) continue;
       current.push(`[${roleLabel(event)}]\n${body}`);
+      addMessageText("assistant", body);
       openText = { key, index: current.length - 1 };
       continue;
     }
-    const body = render(event);
+    const body = compact ? compactEventText(event, outputRefFor(envelopes[index]!, event)) : eventText(event);
     if (!body) continue;
     if (event.type === "user_message") flush();
     openText = null;
     const entry = `[${roleLabel(event)}]\n${body}`;
     if (event.type === "user_message" && !turns.length && !current.length) firstUserEntry = entry;
     current.push(entry);
+    addMessageText(event.type === "user_message" ? "user" : "assistant", body);
   }
   flush();
 
@@ -484,6 +549,7 @@ export function buildTranscriptReplayDocument(
   return {
     header,
     turns,
+    messages,
     turnCount: turns.length,
     text,
     firstUserEntry,

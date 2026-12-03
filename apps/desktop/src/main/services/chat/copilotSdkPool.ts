@@ -25,6 +25,7 @@ import type {
   CopilotSlashCommandResult,
   CopilotSdkSessionConfig,
   CopilotSdkAttachment,
+  CopilotSdkImportedMessage,
   CopilotSdkWorkerInit,
   CopilotSdkWorkerRequest,
   CopilotSdkWorkerResponse,
@@ -73,6 +74,8 @@ export type CopilotSdkPooled = {
   forkSession(chatId: string, sessionId: string, options?: { throughEventId?: string; throughMessageText?: string; throughMessageOrdinal?: number }): Promise<string>;
   /** Copilot's quick question on the chat's session: answered from its conversation, kept out of its history. */
   ephemeralQuery(chatId: string, question: string): Promise<{ answer: string }>;
+  /** Appends earlier messages to the session's history without a model turn. */
+  importConversation(chatId: string, messages: CopilotSdkImportedMessage[]): Promise<void>;
   /** `stopBackground`: also cancel the session's running background agents. `keepQueue`: Copilot keeps its queue. */
   abort(chatId: string, options?: { stopBackground?: boolean; keepQueue?: boolean }): Promise<void>;
   disconnect(chatId: string): Promise<void>;
@@ -185,6 +188,7 @@ async function create(init: CopilotSdkWorkerInit, logger?: Logger, initLimitMs?:
     setPermissionMode: (chatId, permissionMode) => pooled.request("set_permission_mode", { chatId, permissionMode }),
     forkSession: async (chatId, sessionId, options = {}) => pooled.request("fork_session", { chatId, sessionId, ...options }),
     ephemeralQuery: (chatId, question) => pooled.request("ephemeral_query", { chatId, question }),
+    importConversation: async (chatId, messages) => { await pooled.request("import_conversation", { chatId, messages }); },
     abort: async (chatId, options) => {
       await pooled.request("abort", {
         chatId,

@@ -106,6 +106,7 @@ describe("compact transcript replay", () => {
     envelope(3, { type: "tool_result", tool: "Read", result: "SECRET FILE BODY", itemId: "tool-1" }),
     envelope(4, { type: "command", command: "npm test", output: "SECRET TEST OUTPUT", status: "failed", exitCode: 1, itemId: "cmd-1" } as AgentChatEventEnvelope["event"]),
     envelope(5, { type: "text", text: "Fixed; tests fail for another reason." }),
+    envelope(6, { type: "tool_call", tool: "Grep", args: { pattern: "Banner" }, itemId: "tool-2" }),
   ];
 
   it.each([
@@ -118,10 +119,19 @@ describe("compact transcript replay", () => {
     expect(document.text).toContain("daex chat read chat-9 --page");
     expect(document.text).toContain("  Fix the banner.  ");
     expect(document.text).toContain("Fixed; tests fail for another reason.");
-    expect(document.text).toContain("[tool call: Read] file_path=src/Banner.tsx");
-    expect(document.text).toContain("[command failed (exit 1): npm test]");
+    // Each line that has output names the sequence `daex chat read --tool` reads it back by.
+    expect(document.text).toContain("daex chat read chat-9 --tool <n>");
+    expect(document.text).toContain("[tool call: Read #2] file_path=src/Banner.tsx");
+    expect(document.text).toContain("[command failed (exit 1) #4: npm test]");
+    expect(document.text).toContain("[tool call: Grep] pattern=Banner");
     expect(document.text).not.toContain("SECRET FILE BODY");
     expect(document.text).not.toContain("SECRET TEST OUTPUT");
+  });
+
+  it("names no sequence when there is no chat to read the output from", () => {
+    const document = buildTranscriptReplayDocument(conversation, { detail: "compact" });
+    expect(document.text).toContain("[tool call: Read] file_path=src/Banner.tsx");
+    expect(document.text).toContain("[command failed (exit 1): npm test]");
   });
 });
 

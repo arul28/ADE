@@ -203,7 +203,7 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
       "preflightCrossMachineDestination", "getCrossMachineHandoffOptions",
       "getCrossMachineBatchMove", "crossMachineBatchSourceChanged",
       "previewCrossMachineHandoff", "resolveSmartLinkPreview", "resolveSmartLinkImage", "resolveSourceFavicons",
-      "readTranscript", "readTranscriptPage", "suggestLaneNameFromPrompt",
+      "readTranscript", "readTranscriptPage", "readToolOutput", "suggestLaneNameFromPrompt",
       "generateAutoLaneIdentity", "listDeletedChats", "getDeletedChatDetail", "getDeviceSources",
       "getRootFullAccess", "getFallbackChain",
     ],

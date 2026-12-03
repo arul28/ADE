@@ -1080,6 +1080,7 @@ export type FormatterId =
   | "chat-list"
   | "chat-summary"
   | "chat-read"
+  | "chat-tool-output"
   | "chat-status"
   | "chat-models"
   | "chat-resume-now"
@@ -3340,6 +3341,7 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
     $ daex chat read <session> --limit 20 --max-chars 8000 --text
                                                     Read a bounded recent window
     $ daex chat read <session> --page --cursor <n>  Page older transcript content
+    $ daex chat read <session> --tool <n>           One tool call's output, by the #n on a replayed tool line
     $ daex chat goal <session> --objective "Ship it" Set a chat's goal (bare: inspect a Codex goal)
     $ daex chat goal <session> --status paused      Pause or resume (active) a goal
     $ daex chat handoff <session> --model openai/gpt-5.6-sol --note "focus on tests"
@@ -13414,6 +13416,31 @@ function buildChatPlan(args: string[]): CliPlan {
   if (fallbackSub) return buildChatFallbackPlan(args, explicitSessionId);
   if (sub === "read" || sub === "messages" || sub === "transcript") {
     const targetSession = requireValue(sessionId, "sessionId");
+    const toolSequence = readValue(args, ["--tool", "--tool-output"]);
+    if (toolSequence != null) {
+      const sequence = Number(toolSequence.trim().replace(/^#/, ""));
+      if (!Number.isInteger(sequence) || sequence < 0) {
+        throw new CliUsageError("--tool takes the number after # on a replayed tool line, e.g. --tool 412.");
+      }
+      const toolMaxChars = readIntOption(args, ["--max-chars"], undefined);
+      return {
+        kind: "execute",
+        label: "chat read tool output",
+        formatter: "chat-tool-output",
+        steps: [
+          actionStep(
+            "result",
+            "chat",
+            "readToolOutput",
+            collectGenericObjectArgs(args, {
+              sessionId: targetSession,
+              sequence,
+              ...(toolMaxChars !== undefined ? { maxChars: toolMaxChars } : {}),
+            }),
+          ),
+        ],
+      };
+    }
     const limit = readIntOption(args, ["--limit"], 50);
     const maxChars = readIntOption(args, ["--max-chars"], 8_000);
     const beforeOffset = readIntOption(args, ["--cursor", "--before-offset"], undefined);
@@ -39841,6 +39868,39 @@ function formatLaneDrift(value: unknown): string {
   ]);
 }
 
+function formatChatToolOutput(value: unknown): string {
+  const record = isRecord(value) ? value : {};
+  const sequence = typeof record.sequence === "number" ? record.sequence : null;
+  const at = sequence !== null ? ` #${sequence}` : "";
+  if (record.found !== true) {
+    const tool = asString(record.tool);
+    switch (asString(record.reason)) {
+      case "chat_not_found":
+        return "No chat with that id on this machine.";
+      case "no_output":
+        return `Tool call${at}${tool ? ` (${tool})` : ""} has no stored output: it never finished or returned nothing.`;
+      default:
+        return `No tool call or command${at} in this chat's transcript (or it is too far back to look up).`;
+    }
+  }
+  const kind = record.kind === "command" ? "command" : "tool";
+  const status = asString(record.status);
+  const exitCode = typeof record.exitCode === "number" ? ` exit ${record.exitCode}` : "";
+  const output = asString(record.output) ?? "";
+  const notes: string[] = [];
+  if (record.truncated === true && typeof record.outputChars === "number") {
+    notes.push(`[first ${output.length} of ${record.outputChars} characters; pass --max-chars for more]`);
+  }
+  if (typeof record.storedOmittedBytes === "number" && record.storedOmittedBytes > 0) {
+    notes.push(`[${record.storedOmittedBytes} bytes were not stored when this ran]`);
+  }
+  return [
+    `[${kind}${at}: ${asString(record.tool) ?? "unknown"}${status ? ` · ${status}` : ""}${exitCode}]`,
+    output || "(empty output)",
+    ...notes,
+  ].join("\n");
+}
+
 function formatChatRead(value: unknown): string {
   const record = isRecord(value) ? value : {};
   const entries = Array.isArray(value)
@@ -42916,6 +42976,8 @@ function formatTextOutput(
       return formatChatLaunches(value);
     case "chat-read":
       return formatChatRead(value);
+    case "chat-tool-output":
+      return formatChatToolOutput(value);
     case "session-lifecycle":
       return formatSessionLifecycle(value);
     case "lane-drift":

@@ -395,6 +395,33 @@ export function normalizeParkedThreadResume(value: unknown): ParkedThreadResume 
   return { provider: record.provider as AgentChatProvider, ref: record.ref, throughSequence: record.throughSequence };
 }
 
+/**
+ * The transcript range a staged missed-turns replay covers, so a provider
+ * that can add history natively (Codex `thread/inject_items`) appends those
+ * turns as real messages instead of sending the text. Trusted only while the
+ * staged replay is still a missed-turns replay for the same provider.
+ */
+export type PendingMissedTurnsRange = {
+  provider: AgentChatProvider;
+  /** The kept thread's last heard sequence: the missed turns start after it. */
+  afterSequence: number;
+  /** The newest sequence when they were staged. */
+  throughSequence: number;
+};
+
+export function normalizePendingMissedTurnsRange(value: unknown): PendingMissedTurnsRange | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (typeof record.provider !== "string" || !record.provider.trim()) return null;
+  if (!isFiniteNumber(record.afterSequence) || !isFiniteNumber(record.throughSequence)) return null;
+  if (record.throughSequence < record.afterSequence) return null;
+  return {
+    provider: record.provider as AgentChatProvider,
+    afterSequence: record.afterSequence,
+    throughSequence: record.throughSequence,
+  };
+}
+
 /** Providers whose thread a failed resume replaces loudly (an error, a recovery notice), never with an empty session. */
 export function parkedResumeFailsLoudly(provider: AgentChatProvider): boolean {
   return provider === "codex" || provider === "claude" || provider === "pi";

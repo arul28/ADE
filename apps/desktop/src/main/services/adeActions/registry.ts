@@ -1353,6 +1353,31 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
         ...(maxChars !== undefined ? { maxChars } : {}),
       }));
     },
+    readToolOutput: async (args?: unknown) => {
+      const record = readObjectActionArg(args, "chat.readToolOutput");
+      const sessionId = requireNonEmptyString(record.sessionId, "sessionId");
+      const rawSequence = typeof record.sequence === "string" ? record.sequence.trim().replace(/^#/, "") : record.sequence;
+      const sequence = typeof rawSequence === "number" ? rawSequence : typeof rawSequence === "string" ? Number(rawSequence) : NaN;
+      if (!Number.isInteger(sequence) || sequence < 0) {
+        throw new Error("chat.readToolOutput needs `sequence`: the number after # on a replayed tool line.");
+      }
+      const maxChars = typeof record.maxChars === "number" && Number.isFinite(record.maxChars)
+        ? record.maxChars
+        : typeof record.maxChars === "string" && record.maxChars.trim()
+          ? Number.parseInt(record.maxChars, 10)
+          : undefined;
+      const chatService = agentChatService as {
+        readToolOutput?: (args: { sessionId: string; sequence: number; maxChars?: number }) => Promise<unknown>;
+      };
+      if (typeof chatService.readToolOutput !== "function") {
+        throw new Error("Tool output reads are not available in this runtime.");
+      }
+      return redactOutgoingChatText(await chatService.readToolOutput({
+        sessionId,
+        sequence,
+        ...(maxChars !== undefined && Number.isFinite(maxChars) ? { maxChars } : {}),
+      }));
+    },
     sendMessage: async (args?: unknown) => {
       const { inputOrigin, ...record } = readObjectActionArg(args, "chat.sendMessage");
       const sessionId = requireNonEmptyString(record.sessionId, "sessionId");

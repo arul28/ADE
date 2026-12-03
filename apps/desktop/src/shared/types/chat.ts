@@ -4209,6 +4209,38 @@ export type AgentChatTranscriptEntry = {
   attachments?: AgentChatTranscriptAttachment[];
 };
 
+/** Why `chat.readToolOutput` found nothing to return. */
+export type AgentChatToolOutputMissingReason = "chat_not_found" | "not_in_transcript" | "no_output";
+
+/**
+ * One tool call's or command's stored output, read back by the transcript
+ * sequence a compact replay prints after `#` (`chat.readToolOutput`).
+ */
+export type AgentChatToolOutputRead =
+  | {
+    sessionId: string;
+    sequence: number;
+    found: true;
+    kind: "tool" | "command";
+    /** The tool's name, or the command line. */
+    tool: string;
+    status?: string;
+    exitCode?: number;
+    output: string;
+    /** The stored output's length before `maxChars` cut it. */
+    outputChars: number;
+    truncated: boolean;
+    /** Bytes the transcript's storage cap already dropped when the row was written. */
+    storedOmittedBytes?: number;
+  }
+  | {
+    sessionId: string;
+    sequence: number;
+    found: false;
+    reason: AgentChatToolOutputMissingReason;
+    tool?: string;
+  };
+
 /** One picture on a transcript entry: where it is saved, never its bytes. */
 export type AgentChatTranscriptAttachment = { path: string; type: "image" };
 
