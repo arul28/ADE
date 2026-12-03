@@ -198,6 +198,16 @@ enum BotsPreviewData {
         recording: false
       )
     )
+    model.outputs = BotOutputs(
+      prs: [
+        BotOutputPr(id: "pr-1", title: "Release notes for 1.4", githubPrNumber: 2931, githubUrl: nil, state: "open", updatedAt: iso(minutesAgo: 25)),
+        BotOutputPr(id: "pr-2", title: "Bump the iOS build number", githubPrNumber: 2928, githubUrl: nil, state: "draft", updatedAt: iso(minutesAgo: 140)),
+      ],
+      proof: [
+        BotOutputProof(id: "proof-1", title: "Release checklist, all green", kind: "screenshot", uri: nil, storageKind: "file", description: nil, createdAt: iso(minutesAgo: 12)),
+        BotOutputProof(id: "proof-2", title: "Sign-in on a fresh install", kind: "video_recording", uri: nil, storageKind: "file", description: nil, createdAt: iso(minutesAgo: 48)),
+      ]
+    )
     // What a resting copy saved (the resting variant reads it).
     model.savedToolUse = [
       SessionToolUse(tool: "desktop", since: iso(minutesAgo: 190), lastUsedAt: iso(minutesAgo: 95), held: false),
@@ -254,7 +264,7 @@ struct NewBotPreviewScreen: View {
 }
 
 struct BotScreenPreviewScreen: View {
-  enum Variant { case chat, offline, firstMessage, profileComputer, profileComputerResting, profileApps }
+  enum Variant { case chat, offline, firstMessage, profileComputer, profileComputerResting, profileApps, profileActivity }
   let variant: Variant
   @StateObject private var live: CtoLiveModel
 
@@ -270,7 +280,7 @@ struct BotScreenPreviewScreen: View {
 
   private var fixture: BotScreenFixture {
     switch variant {
-    case .chat, .profileComputer, .profileComputerResting, .profileApps:
+    case .chat, .profileComputer, .profileComputerResting, .profileApps, .profileActivity:
       let bot = BotsPreviewData.bot(BotsPreviewData.releaseId)
       var view = workPreviewChatSessionView(transcript: BotsPreviewData.transcript, isStreaming: false, ctoLive: live)
       view.compactComposer = true
@@ -281,7 +291,7 @@ struct BotScreenPreviewScreen: View {
         home: variant == .profileComputerResting ? BotsPreviewData.cloudResting : BotsPreviewData.cloudLive,
         thread: AnyView(view),
         model: BotsPreviewData.model(bot.id),
-        profileTab: variant == .profileComputer || variant == .profileComputerResting ? .computer : (variant == .profileApps ? .apps : nil)
+        profileTab: variant == .profileComputer || variant == .profileComputerResting ? .computer : (variant == .profileApps ? .apps : (variant == .profileActivity ? .activity : nil))
       )
     case .offline:
       return BotScreenFixture(bot: BotsPreviewData.bot(BotsPreviewData.docsId), phase: .loading, home: BotsPreviewData.laptopOffline)

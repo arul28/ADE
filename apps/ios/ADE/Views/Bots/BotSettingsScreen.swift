@@ -11,7 +11,7 @@ import SwiftUI
 //   can't answer, the page says where those are in one sentence.
 
 enum BotSettingsRoute: Hashable {
-  case look, brain, memory, routines, instructions, project, notifications
+  case look, brain, memory, routines, instructions, home, project, notifications
 }
 
 struct BotSettingsScreen: View {
@@ -89,6 +89,7 @@ struct BotSettingsScreen: View {
         row(.instructions, title: "Instructions", symbol: "text.alignleft", value: nil, bot: bot)
       }
       Section {
+        row(.home, title: "Computer", symbol: view.kind == .cloud ? "cloud" : "desktopcomputer", value: view.kind == .cloud ? Brand.cloudName : view.label, bot: bot)
         row(.project, title: "Project", symbol: "folder", value: bot.project?.name ?? "None", bot: bot)
         row(.notifications, title: "Notifications", symbol: "bell", value: bot.muted ? "Muted" : "On", bot: bot)
       }
@@ -187,6 +188,12 @@ struct BotSettingsPage: View {
         case .memory: BotMemoryPage(bot: bot, home: view, model: model)
         case .routines: BotRoutinesPage(bot: bot, home: view, model: model)
         case .instructions: BotInstructionsPage(bot: bot, home: view, model: model)
+        case .home:
+          #if DEBUG
+          BotMovePage(bot: bot, model: model, fixtureHomes: fixture == nil ? nil : BotsPreviewData.homeChoices)
+          #else
+          BotMovePage(bot: bot, model: model)
+          #endif
         case .project: BotProjectPage(bot: bot, model: model)
         case .notifications: BotNotificationsPage(bot: bot, model: model)
         }
@@ -764,6 +771,147 @@ struct BotInstructionsPage: View {
 }
 
 // MARK: - Project
+
+// MARK: - Computer (Move)
+
+/// Moves a scout to another home, as the desktop's Computer tab does: the
+/// registry's `home` row (account data; the old home refuses its turns from
+/// then on), then the new home takes notes, routines and recent chat from the
+/// account copy (`adoptAccountCopy`). A computer that hasn't caught up is
+/// asked a few times; a DAEX Cloud home takes the copy when it starts.
+struct BotMovePage: View {
+  let bot: BotSummary
+  @ObservedObject var model: BotPageModel
+  /// Preview screens: fixed choices; nil reads this phone's state.
+  var fixtureHomes: [BotHomeChoice]? = nil
+  @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
+  @ObservedObject private var store = BotsStore.shared
+  @EnvironmentObject private var machineFleet: MachineFleet
+  @Environment(\.dismiss) private var dismiss
+  @State private var pickedId: String?
+  @State private var busy = false
+  @State private var error: String?
+  @State private var note: String?
+
+  private var choices: [BotHomeChoice] {
+    fixtureHomes ?? syncPublishes.service.botHomeChoices(fleet: machineFleet).filter { $0.live || $0.isCloud }
+  }
+
+  /// Where it lives now, by the computer's identity (or DAEX Cloud).
+  private func isCurrent(_ choice: BotHomeChoice) -> Bool {
+    switch bot.home {
+    case .machine(let deviceId, _, _, _):
+      return !choice.isCloud && choice.deviceId?.lowercased() == deviceId.lowercased()
+    case .cloud: return choice.isCloud
+    case nil: return false
+    }
+  }
+
+  private var currentId: String? { choices.first(where: isCurrent)?.id }
+
+  private var picked: BotHomeChoice? {
+    choices.first { $0.id == pickedId && !isCurrent($0) && $0.refusal == nil }
+  }
+
+  var body: some View {
+    List {
+      Section {
+        ForEach(choices) { choice in choiceRow(choice) }
+      } header: {
+        Text("Where it lives")
+      } footer: {
+        Text(note ?? "Notes, routines and recent chat come along. Work already running on the old computer stays there.")
+      }
+      if let error {
+        Section { Text(error).foregroundStyle(ADEColor.danger) }
+      }
+      if note == nil {
+        Section {
+          Button {
+            Task { await move() }
+          } label: {
+            HStack(spacing: 8) {
+              if busy { ProgressView().controlSize(.small) }
+              Text(busy ? "Moving…" : picked.map { "Move to \($0.name)" } ?? "Pick a place")
+            }
+            .frame(maxWidth: .infinity)
+          }
+          .disabled(picked == nil || busy)
+        }
+      }
+    }
+    .listStyle(.insetGrouped)
+    .scrollContentBackground(.hidden)
+    .navigationTitle("Computer")
+  }
+
+  private func choiceRow(_ choice: BotHomeChoice) -> some View {
+    let current = isCurrent(choice)
+    let selected = choice.id == (pickedId ?? currentId)
+    return Button {
+      pickedId = choice.id
+      ADEHaptics.light()
+    } label: {
+      HStack(spacing: 12) {
+        Image(systemName: choice.symbol)
+          .foregroundStyle(selected ? ADEColor.accent : ADEColor.textSecondary)
+          .frame(width: 24)
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(spacing: 6) {
+            Text(choice.name).foregroundStyle(ADEColor.textPrimary).lineLimit(1)
+            if current {
+              Text("Now").font(.footnote).foregroundStyle(ADEColor.textMuted)
+            }
+          }
+          if let refusal = choice.refusal {
+            Text(refusal).font(.footnote).foregroundStyle(ADEColor.textMuted)
+          }
+        }
+        Spacer(minLength: 8)
+        Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+          .foregroundStyle(selected ? ADEColor.accent : ADEColor.textMuted)
+      }
+      .contentShape(Rectangle())
+      .opacity(choice.refusal != nil ? 0.55 : 1)
+    }
+    .buttonStyle(.plain)
+    .disabled(current || choice.refusal != nil || busy)
+    .accessibilityAddTraits(selected ? .isSelected : [])
+  }
+
+  @MainActor
+  private func move() async {
+    guard let picked, !busy, !model.isFixture else { return }
+    busy = true
+    error = nil
+    defer { busy = false }
+    let next = picked.home()
+    do {
+      try await store.write(BotRegistryWrite(part: .home, botId: bot.id, value: next.json))
+    } catch let failure {
+      error = failure.localizedDescription
+      return
+    }
+    model.savedTick += 1
+    if next.isCloud {
+      dismiss()
+      return
+    }
+    // The new home may not have the row yet: ask it a few times.
+    var moved = bot
+    moved.home = next
+    for attempt in 0..<3 {
+      do {
+        _ = try await syncPublishes.service.botsCall(moved, method: "adoptAccountCopy", args: ["home": next.json])
+        dismiss()
+        return
+      } catch {
+        if attempt < 2 { try? await Task.sleep(nanoseconds: UInt64(1_500_000_000 * (attempt + 1))) }
+      }
+    }
+    note = "\(bot.name) lives on \(picked.name) now. Its notes and chat come along once that computer catches up."
+  }
+}
 
 struct BotProjectPage: View {
   let bot: BotSummary

@@ -1885,10 +1885,12 @@ enum ADEPreviewScreen: String, CaseIterable {
   case botProfileComputer = "bot-profile-computer"
   case botProfileComputerResting = "bot-profile-computer-resting"
   case botProfileApps = "bot-profile-apps"
+  case botProfileActivity = "bot-profile-activity"
   case botSettings = "bot-settings"
   case botSettingsLook = "bot-settings-look"
   case botSettingsBrain = "bot-settings-brain"
   case botSettingsMemory = "bot-settings-memory"
+  case botSettingsComputer = "bot-settings-computer"
   case botSettingsOffline = "bot-settings-offline"
   /// The launch update gate: the phone's cover (App Store, TestFlight) and a
   /// machine's card (from the phone, too old, ADE Cloud). See `UpdateGateViews.swift`.
@@ -2305,6 +2307,8 @@ struct ADEPreviewScreenHost: View {
       BotScreenPreviewScreen(variant: .profileComputerResting)
     case .botProfileApps:
       BotScreenPreviewScreen(variant: .profileApps)
+    case .botProfileActivity:
+      BotScreenPreviewScreen(variant: .profileActivity)
     case .botSettings:
       BotSettingsPreviewScreen()
     case .botSettingsLook:
@@ -2313,6 +2317,8 @@ struct ADEPreviewScreenHost: View {
       BotSettingsPreviewScreen(route: .brain)
     case .botSettingsMemory:
       BotSettingsPreviewScreen(route: .memory)
+    case .botSettingsComputer:
+      BotSettingsPreviewScreen(route: .home)
     case .botSettingsOffline:
       BotSettingsPreviewScreen(route: .memory, offline: true)
     case .updateGatePhone:

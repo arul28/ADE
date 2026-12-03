@@ -16,6 +16,69 @@ import SwiftUI
 /// What `bots.call` `computerView` answers. `screen` is its own screen (or a
 /// project CTO's lane screen) from homes that know it; `resting` is the
 /// answer for a DAEX Cloud home that was not woken to answer.
+/// One PR of a scout's chat or a chat it started (`chat.listOutputs`, the desktop's `PrSummary`).
+struct BotOutputPr: Decodable, Identifiable, Equatable {
+  var id: String
+  var title: String?
+  var githubPrNumber: Int?
+  var githubUrl: String?
+  var state: String?
+  var updatedAt: String?
+}
+
+/// One proof item it filed (`chat.listOutputs`, the desktop's `ComputerUseArtifactView`).
+struct BotOutputProof: Decodable, Identifiable, Equatable {
+  var id: String
+  var title: String?
+  var kind: String?
+  var uri: String?
+  var storageKind: String?
+  var description: String?
+  var createdAt: String?
+
+  var kindWord: String {
+    switch kind {
+    case "screenshot": return "Screenshot"
+    case "video_recording": return "Recording"
+    case "browser_trace": return "Browser trace"
+    case "browser_verification": return "Browser check"
+    case "console_logs": return "Console log"
+    default: return "Proof"
+    }
+  }
+  var symbol: String {
+    switch kind {
+    case "screenshot": return "photo"
+    case "video_recording": return "video"
+    default: return "doc.text"
+    }
+  }
+  /// A picture the home can send back (`chat.getImageDataUrl`).
+  var isPicture: Bool { kind == "screenshot" && storageKind == "file" && (uri?.isEmpty == false) }
+}
+
+/// What `chat.listOutputs` answers: the PRs and proof of the scout's chat and the chats it started.
+struct BotOutputs: Decodable, Equatable {
+  var prs: [BotOutputPr]
+  var proof: [BotOutputProof]
+
+  init(prs: [BotOutputPr] = [], proof: [BotOutputProof] = []) {
+    self.prs = prs
+    self.proof = proof
+  }
+
+  private enum CodingKeys: String, CodingKey { case prs, proof }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    prs = (try? container.decodeIfPresent([BotOutputPr].self, forKey: .prs)) ?? []
+    proof = (try? container.decodeIfPresent([BotOutputProof].self, forKey: .proof)) ?? []
+  }
+
+  /// Open and draft PRs, as the desktop's Activity lists them.
+  var openPrs: [BotOutputPr] { prs.filter { $0.state == "open" || $0.state == "draft" } }
+}
+
 struct BotComputerSnapshot: Decodable, Equatable {
   var botId: String
   var sessionId: String?
@@ -102,6 +165,8 @@ final class BotPageModel: ObservableObject {
   @Published var memory: CtoMemory?
   @Published var children: [AgentChatSessionSummary] = []
   @Published var needs: [CtoNeed] = []
+  /// Its PRs and proof (`chat.listOutputs`); nil until read.
+  @Published var outputs: BotOutputs?
   @Published var computer: BotComputerSnapshot?
   /// A resting cloud scout's last saved tools (the account copy); nil until read.
   @Published var savedToolUse: [SessionToolUse]?
@@ -141,6 +206,7 @@ final class BotPageModel: ObservableObject {
     guard sync.botHomeView(bot).live else { return }
     await read("children", { try await sync.botsCall(bot, method: "chat.listChildren", as: [AgentChatSessionSummary].self) }) { children = $0 }
     await read("needs", { try await sync.botsCall(bot, method: "getNeeds", as: CtoNeedsSnapshot.self) }) { needs = $0.needs }
+    await read("outputs", { try await sync.botsCall(bot, method: "chat.listOutputs", as: BotOutputs.self) }) { outputs = $0 }
   }
 
   func loadComputer(_ bot: BotSummary, sync: SyncService) async {
@@ -770,6 +836,8 @@ struct BotProfileSheet: View {
   var initialTab: BotProfileTab? = nil
   let onOpenSettings: () -> Void
   @State private var tab: BotProfileTab = .activity
+  @State private var previewProof: BotOutputProof?
+  @Environment(\.openURL) private var openURL
 
   var body: some View {
     ScrollView {
@@ -805,6 +873,9 @@ struct BotProfileSheet: View {
     .scrollBounceBehavior(.basedOnSize)
     .onAppear { if let initialTab { tab = initialTab } }
     .task(id: tab) { await load(tab) }
+    .sheet(item: $previewProof) { proof in
+      BotProofPreviewSheet(bot: bot, home: home, proof: proof)
+    }
   }
 
   @MainActor
@@ -890,6 +961,7 @@ struct BotProfileSheet: View {
           }
         }
       }
+      outputs
       if home.live {
         CtoSectionTitle(title: "Open work")
         let items = (model.memory?.openWork ?? []).filter { $0.doneAt == nil }
@@ -914,6 +986,80 @@ struct BotProfileSheet: View {
         CtoEmptyLine(symbol: "cup.and.saucer", text: unreachableLine)
       }
     }
+  }
+
+  /// Its open PRs and its proof, as the desktop's Activity shows them.
+  @ViewBuilder
+  private var outputs: some View {
+    if model.outputs == nil, let readError = model.errors["outputs"] {
+      BotReadFailedLine(what: "its PRs and proof", error: readError) { await model.loadActivity(bot, sync: syncService) }
+    }
+    let openPrs = model.outputs?.openPrs ?? []
+    if !openPrs.isEmpty {
+      CtoSectionTitle(title: "PRs", count: openPrs.count)
+      ADESettingsRows {
+        ForEach(openPrs) { pr in
+          Button {
+            if let link = pr.githubUrl, let url = URL(string: link) { openURL(url) }
+          } label: {
+            outputRow(
+              symbol: "arrow.triangle.pull",
+              title: pr.title?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil ?? "PR #\(pr.githubPrNumber ?? 0)",
+              detail: "\(pr.state == "draft" ? "Draft" : "Open") · #\(pr.githubPrNumber ?? 0)",
+              when: pr.updatedAt)
+          }
+          .buttonStyle(.plain)
+          .disabled(pr.githubUrl == nil)
+          .accessibilityHint("Opens the pull request")
+        }
+      }
+    }
+    let proof = model.outputs?.proof ?? []
+    if !proof.isEmpty {
+      CtoSectionTitle(title: "Proof", count: proof.count)
+      ADESettingsRows {
+        ForEach(proof.prefix(6)) { item in
+          Button { previewProof = item } label: {
+            outputRow(symbol: item.symbol, title: item.title?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil ?? item.kindWord, detail: item.kindWord, when: item.createdAt)
+          }
+          .buttonStyle(.plain)
+        }
+      }
+      if proof.count > 6 {
+        Text("+\(proof.count - 6) more")
+          .font(.footnote)
+          .foregroundStyle(ADEColor.textMuted)
+          .padding(.top, 6)
+      }
+    }
+  }
+
+  private func outputRow(symbol: String, title: String, detail: String, when: String?) -> some View {
+    HStack(spacing: 10) {
+      Image(systemName: symbol)
+        .font(.system(size: 14, weight: .medium))
+        .foregroundStyle(ADEColor.accent)
+        .frame(width: 24)
+      VStack(alignment: .leading, spacing: 1) {
+        Text(title)
+          .font(.subheadline)
+          .foregroundStyle(ADEColor.textPrimary)
+          .lineLimit(1)
+        Text(detail)
+          .font(.footnote)
+          .foregroundStyle(ADEColor.textMuted)
+          .lineLimit(1)
+      }
+      Spacer(minLength: 8)
+      if let when {
+        Text(relativeTimestampCompact(when))
+          .font(.footnote)
+          .foregroundStyle(ADEColor.textMuted)
+      }
+    }
+    .padding(.horizontal, ADEKit.inset)
+    .frame(minHeight: 48)
+    .contentShape(Rectangle())
   }
 
   @ViewBuilder
@@ -1232,4 +1378,70 @@ private struct BotScreenWatchSection: View {
 
 private extension String {
   var nonEmptyOrNil: String? { isEmpty ? nil : self }
+}
+
+// MARK: - Proof preview
+
+/// One proof item opened in place: a screenshot read from the home that filed
+/// it (`chat.getImageDataUrl`, only while that home is live), else what it is.
+struct BotProofPreviewSheet: View {
+  @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
+  let bot: BotSummary
+  let home: BotHomeView
+  let proof: BotOutputProof
+  @State private var image: UIImage?
+  @State private var failed = false
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    NavigationStack {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 12) {
+          if let image {
+            Image(uiImage: image)
+              .resizable()
+              .scaledToFit()
+              .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+              .accessibilityLabel(proof.title ?? "Screenshot")
+          } else if proof.isPicture && home.live && !failed {
+            ProgressView().frame(maxWidth: .infinity, minHeight: 160)
+          } else {
+            Text("\(proof.kindWord) filed on \(home.label).")
+              .font(.subheadline)
+              .foregroundStyle(ADEColor.textSecondary)
+          }
+          if let description = proof.description?.nonEmptyOrNil {
+            Text(description)
+              .font(.footnote)
+              .foregroundStyle(ADEColor.textMuted)
+          }
+        }
+        .padding(20)
+      }
+      .navigationTitle(proof.title?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil ?? proof.kindWord)
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+      }
+    }
+    .presentationDetents([.medium, .large])
+    .task(id: proof.id) { await loadPicture() }
+  }
+
+  @MainActor
+  private func loadPicture() async {
+    guard proof.isPicture, home.live, let path = proof.uri else { return }
+    do {
+      let answer = try await syncPublishes.service.botsCall(bot, method: "chat.getImageDataUrl", args: ["path": path])
+      guard let dataUrl = (answer as? [String: Any])?["dataUrl"] as? String,
+            let data = WorkToolsSheet.decodeDataUrl(dataUrl),
+            let decoded = UIImage(data: data) else {
+        failed = true
+        return
+      }
+      image = decoded
+    } catch {
+      failed = true
+    }
+  }
 }
