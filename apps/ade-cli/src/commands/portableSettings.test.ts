@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { runPortableSettingsCommand } from "./portableSettings";
+import { readPortableAccountSettingReply, runPortableSettingsCommand } from "./portableSettings";
 import { parsePortableSettings } from "../../../desktop/src/shared/portableSettings";
 
 it("round-trips selected account preferences without exporting trust or credentials", async () => {
@@ -12,7 +12,12 @@ it("round-trips selected account preferences without exporting trust or credenti
     const target = new Map<string, unknown>([["chatTranscriptDensity", "comfortable"], ["agentTurnCompletionSound", "bell"]]);
     const connect = (values: Map<string, unknown>) => async () => ({
       accountUserId: "account-for-test",
-      read: async (key: string) => values.get(key),
+      read: async (key: string) => readPortableAccountSettingReply(JSON.parse(JSON.stringify({
+        domain: "account_settings",
+        action: "get",
+        result: values.get(key),
+        statusHints: {},
+      }))),
       write: async (key: string, value: unknown) => { values.set(key, value); },
       remove: async (key: string) => { values.delete(key); },
       close: async () => {},
@@ -28,8 +33,10 @@ it("round-trips selected account preferences without exporting trust or credenti
     expect(target.get("chatTranscriptDensity")).toBe("comfortable");
     await runPortableSettingsCommand(["import", file, "--apply", reviewId, "--rollback-file", undo], connect(target), false);
     expect(target.get("chatTranscriptDensity")).toBe("compact");
+    expect(target.get("chatFontSizePx")).toBe(18);
     expect(target.get("agentTurnCompletionSound")).toBe("bell");
     expect(parsePortableSettings(await fs.readFile(undo, "utf8"), "cli").values["chat.transcriptDensity"]).toBe("comfortable");
+    expect(parsePortableSettings(await fs.readFile(undo, "utf8"), "cli").values["chat.fontSizePx"]).toBe(14);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

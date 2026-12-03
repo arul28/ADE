@@ -28,6 +28,15 @@ type Connection = {
   close: () => Promise<void>;
 };
 
+export function readPortableAccountSettingReply(value: unknown): unknown {
+  if (value && typeof value === "object" && "domain" in value && value.domain === "account_settings"
+      && "action" in value && value.action === "get") {
+    // JSON-RPC drops undefined result fields when the preference was never set.
+    return "result" in value ? value.result : undefined;
+  }
+  return value;
+}
+
 async function readPortableFile(file: string): Promise<string> {
   if (!(await fs.stat(file)).isFile()) throw new Error("Choose a regular settings file.");
   const handle = await fs.open(file, "r");

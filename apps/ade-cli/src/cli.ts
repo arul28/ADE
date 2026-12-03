@@ -47043,7 +47043,7 @@ async function runParsedCli(
       }
     }
     if (plan.kind === "portable-settings") {
-      const { runPortableSettingsCommand } = await import("./commands/portableSettings");
+      const { readPortableAccountSettingReply, runPortableSettingsCommand } = await import("./commands/portableSettings");
       return await runPortableSettingsCommand(plan.rest, async () => {
         if (parsed.options.headless || parsed.options.machine) {
           throw new CliUsageError("Connect to this computer's DAEX brain to transfer account preferences.");
@@ -47058,7 +47058,9 @@ async function runParsedCli(
           if (!accountUserId) throw new CliUsageError("Sign in to DAEX to transfer your account preferences from the CLI.");
           return {
             accountUserId,
-            read: (key) => call("get", ["all", key]),
+            read: async (key) => readPortableAccountSettingReply(
+              await connection.request("accountSettings.call", { action: "get", argsList: ["all", key] }),
+            ),
             write: async (key, value, owner) => {
               if (await call("set", ["all", key, value, { expectedAccountUserId: owner }]) !== true) {
                 throw new CliExecutionError("The account refused this settings change.", {});

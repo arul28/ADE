@@ -11,8 +11,8 @@ import {
   type PortableKey,
   type PortableSettings,
 } from "../../../shared/portableSettings";
-import { allThemeOptions, prepareImportedTheme, resolveThemeById, themeIdForMode } from "../../../shared/theme";
-import { findBindingConflicts, reservedChord, resolveBindingChords } from "../../../shared/keybindingEditor";
+import { allThemeOptions, getShippedTheme, normalizeAdeTheme, prepareImportedTheme, resolveThemeById, themeIdForMode } from "../../../shared/theme";
+import { bareKeyRefusal, chordId, findBindingConflicts, reservedChord, resolveBindingChords } from "../../../shared/keybindingEditor";
 import { KEYBINDING_UNASSIGNED } from "../../../shared/keybindings";
 import { useAppStore } from "../../state/appStore";
 import { readKeybindingsSnapshot, writeKeybindingOverrides } from "../../lib/keybindingStore";
@@ -56,8 +56,10 @@ function shortcutConflict(values: PortableSettings): string | null {
     if (row.binding === KEYBINDING_UNASSIGNED) continue;
     const chords = resolveBindingChords(row.binding, platform);
     if (chords.length !== row.binding.split(",").length) return `${definition.description} contains an invalid key binding.`;
-    const reserved = chords.map((chord) => reservedChord(chord, platform, { web })).find(Boolean);
-    if (reserved) return `${definition.description}: ${reserved.reason}`;
+    const defaults = new Set(resolveBindingChords(definition.defaultBinding, platform).map(chordId));
+    const refusal = chords.map((chord) => bareKeyRefusal(chord, definition, platform)
+      ?? (defaults.has(chordId(chord)) ? null : reservedChord(chord, platform, { web })?.reason)).find(Boolean);
+    if (refusal) return `${definition.description}: ${refusal}`;
     const conflicts = findBindingConflicts({ selfId: row.id, binding: row.binding, definitions, platform,
       effectiveBinding: (entry) => keys.get(entry.id) ?? entry.defaultBinding });
     if (conflicts.length) return `${definition.description} shares keys with ${conflicts[0].description}.`;
@@ -95,6 +97,11 @@ function applyField(state: AppState, key: PortableKey, values: PortableSettings)
     }
     case "appearance.theme": {
       const theme = values[key]!;
+      const shipped = getShippedTheme(theme.id);
+      if (shipped && JSON.stringify(normalizeAdeTheme(shipped, { source: "custom" })) === JSON.stringify(theme)) {
+        state.setTheme(shipped.id);
+        break;
+      }
       const current = useAppStore.getState().customThemes;
       const prepared = prepareImportedTheme(theme, "imported", allThemeOptions(current).map(({ id }) => id));
       state.setCustomThemes([...current, prepared]);
