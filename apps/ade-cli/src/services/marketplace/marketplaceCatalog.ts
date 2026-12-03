@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { parseYaml } from "../../../../desktop/src/main/services/shared/lazyPackages";
+import { harnessBodyLabel, harnessPresetIsValid, importHarnessPreset } from "../../../../desktop/src/shared/harnessPresets";
 import { parseAdeThemeFile } from "../../../../desktop/src/shared/theme/validate";
 
 export const MARKETPLACE_MAX_ITEMS = 100;
@@ -58,7 +59,7 @@ function id(value: unknown): string {
 }
 
 export function marketplaceItemSupported(type: string): boolean {
-  return type === "skill" || type === "prompt" || type === "theme";
+  return type === "skill" || type === "prompt" || type === "theme" || type === "custom-provider";
 }
 
 function decode(bytes: Buffer): string {
@@ -221,6 +222,12 @@ export async function inspectMarketplaceItem(
   let compatibility: string | null = null;
   if (skill) {
     ({ name, description, license, compatibility } = parseSkillMetadata(content, path.split("/").at(-1)));
+  } else if (item.type === "custom-provider") {
+    const { preset } = importHarnessPreset(content);
+    if (!harnessPresetIsValid(preset)) throw new Error("Invalid custom provider settings.");
+    name = preset.name;
+    description = [harnessBodyLabel(preset.harness), preset.model, preset.reasoningEffort].filter(Boolean).join(" · ");
+    compatibility = "Configure the model source in the Custom provider editor before saving it to your account.";
   } else if (item.type === "theme") {
     const parsed = parseAdeThemeFile(content);
     if (!parsed.ok) throw new Error(parsed.error);

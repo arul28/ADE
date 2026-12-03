@@ -31,3 +31,12 @@
   font-size: 12px;
   white-space: pre-wrap;
 }
+.ade-marketplace-views, .ade-marketplace-kinds { display: flex; flex-wrap: wrap; gap: 6px; }
+.ade-marketplace-views { margin: 16px 0; }
+.ade-marketplace-mark { display: grid; place-items: center; flex: 0 0 38px; height: 38px; border-radius: 11px; color: var(--color-fg); background: color-mix(in srgb, var(--mark-tint) 24%, var(--color-bg)); }
+.ade-marketplace-mark[data-type="skill"] { --mark-tint: #c58df3; }
+.ade-marketplace-mark[data-type="theme"] { --mark-tint: #60bbce; }
+.ade-marketplace-mark[data-type="prompt"] { --mark-tint: #ecab68; }
+.ade-marketplace-mark[data-type="custom-provider"] { --mark-tint: #82bd97; }
+.ade-marketplace-hero-art { width: 100%; height: 100%; object-fit: cover; object-position: center 55%; }
+.ade-marketplace-source-status, .ade-ca-group-label small { font-weight: normal; font-size: 12px; color: var(--kit-text-2); }

@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
-import { BookOpen, ChatText, DownloadSimple, GitBranch, Palette, Plus, Storefront, Warning } from "@phosphor-icons/react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { DownloadSimple, GitBranch, Warning } from "@phosphor-icons/react";
 import {
   OFFICIAL_MARKETPLACE, OFFICIAL_MARKETPLACE_REF,
-  type MarketplaceBrowse, type MarketplaceDestination, type MarketplaceInputSource,
+  type MarketplaceDestination, type MarketplaceInputSource,
   type MarketplaceInstallation, type MarketplaceRequest, type MarketplaceReview,
   type MarketplaceResult,
 } from "../../../../shared/marketplace";
@@ -15,18 +15,17 @@ import { Banner } from "../../ui/notice";
 import { Dialog, confirmDialog } from "../../ui/dialog";
 import { showToast } from "../../app/toast/toastStore";
 import { ModernPage, ModernRow, ModernRows, ModernSection, SettingsSectionAction } from "../primitives";
+import { importHarnessPreset } from "../../../../shared/harnessPresets";
+import { BrowseItems, MarketplaceHero, itemType } from "./MarketplaceBrowse";
+import { sourceKey, useMarketplaceCatalogs } from "./useMarketplaceCatalogs";
 import "./marketplace.css";
 
-const OFFICIAL = { url: OFFICIAL_MARKETPLACE, ref: OFFICIAL_MARKETPLACE_REF };
+const ProviderEditor = lazy(() => import("./MarketplaceProviderEditor"));
+
+const OFFICIAL: MarketplaceInputSource = { url: OFFICIAL_MARKETPLACE, ref: OFFICIAL_MARKETPLACE_REF };
 const DESTINATIONS: Record<MarketplaceDestination, string> = {
   library: "Personal library", project: "This project", all: "All projects on this computer",
 };
-const TYPES: Record<string, { label: string; icon: typeof BookOpen; effect: string }> = {
-  skill: { label: "Skill", icon: BookOpen, effect: "Adds instructions and reference files. Enabled skills appear after repository, personal folder, and bundled skills of the same name." },
-  prompt: { label: "Prompt", icon: ChatText, effect: "Saves text you can open in an editable chat draft." },
-  theme: { label: "Theme", icon: Palette, effect: "Saves a theme you can apply in Appearance." },
-};
-
 function destinationOf(scope: string): MarketplaceDestination {
   return scope === "all" || scope === "library" ? scope : "project";
 }
@@ -60,7 +59,11 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
   const [hasProject, setHasProject] = useState(false);
   const [skills, setSkills] = useState<Extract<MarketplaceResult, { action: "list" }>["skills"]>([]);
   const [showSkills, setShowSkills] = useState(false);
-  const [catalog, setCatalog] = useState<MarketplaceBrowse | null>(null);
+  const sources = useMemo(() => [OFFICIAL, ...saved.filter((entry) => sourceKey(entry) !== sourceKey(OFFICIAL))], [saved]);
+  const { results, refresh, remember } = useMarketplaceCatalogs(request, sources);
+  const [view, setView] = useState<"browse" | "library">("browse");
+  const [managing, setManaging] = useState(false);
+  const [providerFile, setProviderFile] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [source, setSource] = useState<MarketplaceInputSource>({ url: "" });
   const [review, setReview] = useState<MarketplaceReview | null>(null);
@@ -95,17 +98,29 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
     finally { setBusy(null); }
   }
 
-  async function browse(next: MarketplaceInputSource, save: boolean) {
-    const result = await run({ action: "browse", source: next }, "Reading catalog");
+  function saveSources(entries: MarketplaceInputSource[]) {
+    setSaved(entries);
+    try { localStorage.setItem(storageKey, JSON.stringify(entries)); }
+    catch { setError("Your sources are available for this visit. This device couldn’t save them."); }
+  }
+
+  async function addSource() {
+    const result = await run({ action: "browse", source }, "Reading catalog");
     if (result?.action !== "browse") return;
-    const browsed = result.catalog;
-    setCatalog(browsed);
-    if (save) {
-      const nextSaved = [browsed.source, ...saved.filter((entry) => !sameSource(entry, browsed.source))].slice(0, 12);
-      setSaved(nextSaved);
-      try { localStorage.setItem(storageKey, JSON.stringify(nextSaved)); } catch { /* The source remains available for this visit. */ }
-      setAdding(false);
+    const entry = result.catalog.source;
+    if (!sources.some((other) => sourceKey(other) === sourceKey(entry))) {
+      remember(result.catalog);
+      saveSources([...saved, entry]);
     }
+    setAdding(false);
+    setManaging(true);
+  }
+
+  function configure(content: string) {
+    try {
+      importHarnessPreset(content);
+      setProviderFile(content);
+    } catch (error) { setError(changeError(error)); }
   }
 
   async function preview(nextSource: MarketplaceInputSource, itemId: string, scope: MarketplaceDestination) {
@@ -123,6 +138,7 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
     const result = await run({ action: "apply", source: review.source, itemId: review.item.item.id, scope: target, reviewId: review.reviewId }, "Installing");
     if (result?.action === "changed") {
       setReview(null);
+      setView("library");
       setReload((value) => value + 1);
       showToast({ tone: "success", title: `Installed ${review.item.name}` });
     }
@@ -140,6 +156,8 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
     if (result?.action !== "content") return;
     if (pin.current.type === "prompt" && lane) {
       openDraft({ laneId: lane.id, sessionId: null, prompt: result.content });
+    } else if (pin.current.type === "custom-provider") {
+      configure(result.content);
     } else if (pin.current.type === "theme") {
       const parsed = parseAdeThemeFile(result.content);
       if (!parsed.ok) { setError(parsed.error); return; }
@@ -161,29 +179,18 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
 
   const message = error ? <Banner layout="inline" model={{ id: "marketplace-error", tone: "error", title: error, dismiss: { onDismiss: () => setError(null) } }} /> : null;
   return <ModernPage>
-    <ModernSection group="marketplace" anchor="marketplace-library" title="Sources" hint="Preview skills, prompts, and themes from a Git repository."
-      actions={<SettingsSectionAction label="Add Git source" icon={<Plus size={14} />} onClick={() => { setSource({ url: "" }); setError(null); setAdding(true); }} />}>
-      {!adding && !review ? message : null}
-      <ModernRows>
-        <ModernRow title={`${BRAND.NAME} Marketplace`} hint="Published by Yoink Labs · GitHub" icon={<Storefront size={16} />}
-          control={<SettingsSectionAction label="Browse" onClick={() => void browse(OFFICIAL, false)} />} />
-        {saved.map((entry) => <ModernRow key={JSON.stringify([entry.url, entry.ref, entry.folder, entry.privateGithub])} title={entry.url} hint={entry.ref ?? "HEAD"} icon={<GitBranch size={16} />}
-          control={<SettingsSectionAction label="Browse" onClick={() => void browse(entry, false)} />} />)}
-      </ModernRows>
-      {busy && !adding && !review ? <p className="ade-marketplace-status" role="status">{busy}…</p> : null}
-    </ModernSection>
-    {catalog ? <ModernSection group="marketplace-catalog" title={catalog.catalog.name} hint={catalog.catalog.description || catalog.source.url}>
-      <Banner layout="inline" model={{ id: "marketplace-source", tone: "warning", title: "Untrusted Git source",
-        detail: `${catalog.source.url} · Publisher ${catalog.source.publisher ?? "unknown"} · ${catalog.commit.slice(0, 12)}` }} />
-      <ModernRows>
-        {catalog.catalog.items.map((item) => {
-          const meta = TYPES[item.type];
-          const Icon = meta?.icon ?? BookOpen;
-          return <ModernRow key={item.id} title={item.id.replaceAll("-", " ")} hint={item.supported ? meta?.label : `${item.type} · Import unavailable`} icon={<Icon size={16} />}
-            control={item.supported ? <SettingsSectionAction label="Review" onClick={() => void preview(catalog.source, item.id, "library")} /> : null} />;
-        })}
-      </ModernRows>
-    </ModernSection> : null}
+    <div className="ade-pv-provider ade-ig-page">
+      <MarketplaceHero sourceCount={sources.length} manage={() => setManaging(true)} />
+      <nav className="ade-marketplace-views" aria-label="Marketplace">
+        {(["browse", "library"] as const).map((name) => <button type="button" key={name} aria-pressed={view === name}
+          className="ade-ca-tab" data-picked={view === name} onClick={() => setView(name)}>{name === "browse" ? "Browse" : "Library"}</button>)}
+      </nav>
+      {!adding && !review && !managing && message}
+      {busy && !adding && !review && <p className="ade-marketplace-status" role="status">{busy}…</p>}
+      {view === "browse" && <BrowseItems sources={sources} results={results} refresh={refresh} busy={!!busy}
+        configure={configure} preview={(entry, id) => void preview(entry, id, "library")} />}
+    </div>
+    {view === "library" && <>
     <ModernSection group="marketplace-installed" title="Installed" hint="A project can keep its own revision of a library item.">
       <ModernRows>
         {listFailed ? <ModernRow title="Couldn’t read the library" control={<SettingsSectionAction label="Retry" onClick={() => setReload((value) => value + 1)} />} /> : null}
@@ -196,9 +203,9 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
             (pin.current.type !== "skill" || skills.some(({ versionDirectory }) => versionDirectory === pin.current.directory));
           const activeProjectStatus = active && hasProject ? " · Available in this project" : scope === "all" && optedOut ? " · Project override" : "";
           return <ModernRow key={`${pin.key}:${pin.scope}`} title={pin.current.name}
-            hint={`${TYPES[pin.current.type]?.label ?? pin.current.type} · ${DESTINATIONS[scope]} · ${pin.current.commit.slice(0, 12)}${pin.enabled ? activeProjectStatus : " · Disabled"}`}>
+            hint={`${itemType(pin.current.type)?.label ?? pin.current.type} · ${DESTINATIONS[scope]} · ${pin.current.commit.slice(0, 12)}${pin.enabled ? activeProjectStatus : " · Disabled"}`}>
             <div className="ade-marketplace-actions">
-              {pin.enabled && (pin.current.type === "theme" || (pin.current.type === "prompt" && lane)) ? <SettingsSectionAction label={pin.current.type === "prompt" ? "Open as draft" : "Apply theme"} onClick={() => void openInstalledItem(pin)} /> : null}
+              {pin.enabled && (pin.current.type === "custom-provider" || pin.current.type === "theme" || (pin.current.type === "prompt" && lane)) ? <SettingsSectionAction label={pin.current.type === "prompt" ? "Open as draft" : pin.current.type === "custom-provider" ? "Configure" : "Apply theme"} onClick={() => void openInstalledItem(pin)} /> : null}
               <SettingsSectionAction label={pin.enabled ? "Disable" : "Enable"} onClick={() => void change(pin, pin.enabled ? "disable" : "enable")} />
               {pin.enabled && scope === "library" ? <SettingsSectionAction label="Enable in all projects" onClick={() => void change(pin, "enable", "all")} /> : null}
               {pin.enabled && scope === "library" && hasProject ? <SettingsSectionAction label="Enable in this project" onClick={() => void change(pin, "enable", "project")} /> : null}
@@ -220,8 +227,21 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
       </Dialog>
     </ModernSection> : null}
 
+    </>}
+    <Dialog open={managing} onOpenChange={setManaging} title="Manage marketplaces" icon={<GitBranch size={18} />}
+      actions={[{ label: "Add Git source", disabled: saved.length >= 12, onClick: () => { setSource({ url: "" }); setError(null); setManaging(false); setAdding(true); } }]}>
+      {message}
+      <ModernRows>{sources.map((entry) => <ModernRow key={sourceKey(entry)} title={entry.url}
+        hint={[entry.ref ?? "HEAD", entry.folder, entry.privateGithub && "Private GitHub"].filter(Boolean).join(" · ")}
+        control={<div className="ade-marketplace-actions">
+          <SettingsSectionAction label="Refresh" onClick={() => refresh(entry)} />
+          {entry !== OFFICIAL && <SettingsSectionAction label="Remove" onClick={() => saveSources(saved.filter((s) => sourceKey(s) !== sourceKey(entry)))} />}
+        </div>} />)}</ModernRows>
+    </Dialog>
+    {providerFile && <Suspense fallback={<p role="status">Opening custom provider…</p>}><ProviderEditor file={providerFile} onClose={() => setProviderFile(null)} /></Suspense>}
+
     <Dialog open={adding} onOpenChange={(open) => { if (!busy) setAdding(open); }} title="Add Git source" icon={<GitBranch size={18} />}
-      actions={[{ label: busy ?? "Browse source", onClick: () => void browse(source, true), disabled: !source.url.trim() || !!busy }]}>
+      actions={[{ label: busy ?? "Add source", onClick: () => void addSource(), disabled: !source.url.trim() || !!busy }]}>
       <div className="ade-marketplace-dialog">
         <label>HTTPS repository URL<input value={source.url} onChange={(event) => setSource({ ...source, url: event.target.value })} placeholder="https://github.com/owner/library" /></label>
         <label>Branch, tag, or commit<input value={source.ref ?? ""} onChange={(event) => setSource({ ...source, ref: event.target.value })} placeholder="HEAD" /></label>
@@ -251,7 +271,7 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
           </select></dd></div>
           {review.installed ? <div><dt>Installed revision</dt><dd className="kit-num">{review.installed.current.commit}</dd></div> : null}
         </dl>
-        <p className="ade-marketplace-status">{TYPES[review.item.item.type]?.effect} {target === "library" && review.item.item.type === "skill" ? "Enable it in a project or across all projects when you’re ready to use it." : null}</p>
+        <p className="ade-marketplace-status">{itemType(review.item.item.type)?.effect} {target === "library" && review.item.item.type === "skill" ? "Enable it in a project or across all projects when you’re ready to use it." : null}</p>
         {review.collision ? <p role="status">A {review.collision} skill uses this name. Earlier sources keep priority.</p> : null}
         {review.item.compatibility ? <p>{review.item.compatibility}</p> : null}
         {!review.reviewId ? <p>Private GitHub items are available to inspect here.</p> : null}
@@ -265,8 +285,4 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
       </div> : null}
     </Dialog>
   </ModernPage>;
-}
-
-function sameSource(left: MarketplaceInputSource, right: MarketplaceInputSource): boolean {
-  return left.url === right.url && left.ref === right.ref && (left.folder ?? "") === (right.folder ?? "") && !!left.privateGithub === !!right.privateGithub;
 }
