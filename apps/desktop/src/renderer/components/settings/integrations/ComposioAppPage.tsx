@@ -10,7 +10,7 @@
  * - Quiet trust line noting Composio handles the OAuth sign-in
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowsClockwise, PencilSimple, Plus } from "@phosphor-icons/react";
 import {
   composioCuratedApp,
@@ -107,19 +107,35 @@ function Account({
   const [label, setLabel] = useState(connection.label || connection.accountHint || "");
   const [busy, setBusy] = useState(false);
   // A name that saves does not disable Disconnect: a blur that saves the name
-  // must not swallow the click that caused it.
+  // must not swallow the click that caused it. Setting saves still run one at
+  // a time through saveQueueRef so a rename and a permission change never
+  // overwrite each other on the server or apply out of order.
   const [savingLabel, setSavingLabel] = useState(false);
+  const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const disconnectingRef = useRef(false);
 
   useEffect(() => {
     setLabel(connection.label || connection.accountHint || "");
   }, [connection.label, connection.accountHint]);
 
+  const enqueueUpdate = (patch: Parameters<ComposioConnectionsState["update"]>[1]) => {
+    const next = saveQueueRef.current.then(() => {
+      if (disconnectingRef.current) return null;
+      return state.update(connection.id, patch);
+    });
+    saveQueueRef.current = next.catch(() => null);
+    return next;
+  };
+
   const commitLabel = async () => {
     const trimmed = label.trim();
     if (trimmed === (connection.label || "")) return;
     setSavingLabel(true);
-    await state.update(connection.id, { label: trimmed });
-    setSavingLabel(false);
+    try {
+      await enqueueUpdate({ label: trimmed });
+    } finally {
+      setSavingLabel(false);
+    }
   };
 
   const { tone: statusTone, text: statusText } = CONNECTION_STATUS_VIEW[connection.status];
@@ -128,7 +144,7 @@ function Account({
 
   const save = (patch: Parameters<ComposioConnectionsState["update"]>[1]) => {
     setBusy(true);
-    void state.update(connection.id, patch).finally(() => setBusy(false));
+    void enqueueUpdate(patch).finally(() => setBusy(false));
   };
 
   return (
@@ -158,8 +174,13 @@ function Account({
           casing="sentence"
           disabled={busy}
           onClick={() => {
+            disconnectingRef.current = true;
             setBusy(true);
-            void state.disconnect(connection.id).finally(() => setBusy(false));
+            void state.disconnect(connection.id)
+              .then((ok) => {
+                if (!ok) disconnectingRef.current = false;
+              })
+              .finally(() => setBusy(false));
           }}
         >
           Disconnect
