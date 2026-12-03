@@ -546,7 +546,7 @@ const TIP_LIST = [
   {
     id: "connect-apps", group: "integrations", icon: SquaresFour, title: "Connect your apps",
     size: "screen", shot: { src: integrationsShot, alt: "Settings, Integrations: GitHub and Gmail connected, and a Connect button beside Google Drive" },
-    sentence: "Connect Gmail, Slack, Notion and 200+ more once, and every agent can use them.",
+    sentence: "Connect any of 200+ apps once, like Gmail or Slack, and every agent can use it.",
     action: setting("integrations.apps", "Pick an app and connect it. Every agent can use it."),
   },
   {
