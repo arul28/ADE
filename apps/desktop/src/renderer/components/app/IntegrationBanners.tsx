@@ -272,9 +272,10 @@ export function IntegrationBanners({
       setLoadedScope(appStatusScope);
       setAppStatusLoaded(true);
       const now = Date.now();
-      // Keep error entries visible on tab switch back (no flicker), but always
-      // revalidate them in the background rather than treating them as fresh.
-      const fresh = known.install?.state !== "error"
+      // Keep error/null entries visible on tab switch back (no flicker), but
+      // always revalidate them in the background rather than treating them as fresh.
+      const fresh = known.install != null
+        && known.install.state !== "error"
         && (isFreshSince(known.at, now) || isFreshSince(leftAt, now));
       if (fresh) return noteLeft;
     } else {
