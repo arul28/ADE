@@ -862,6 +862,7 @@ import {
 } from "./services/runtime/brainHeartbeat";
 import { publishServedRuntimeSocket } from "./services/runtime/adeCliShim";
 import { type CliGlobalValueFlag, isCliGlobalValueFlag, looksLikeSocketPathOverride } from "./lib/cliGlobalArgs";
+import { helpFlagBeforeTerminator, terminatorIndex } from "./cliHelpFlag";
 import { ADE_BANNER } from "./help/banner";
 import { IOS_SIMULATOR_HELP_ALIASES, IOS_SIMULATOR_SUBCOMMAND_HELP } from "./help/appleHelp";
 import { DEVICES_HELP } from "./help/devicesHelp";
@@ -6323,33 +6324,14 @@ export function standalonePositionals(
  *
  * Every reader of the terminator goes through here — positionals, the
  * app-control trailing command and the help fence — so one argv cannot mean
- * two different things depending on which reader looked at it first.
+ * two different things depending on which reader looked at it first. The
+ * rule itself is in cliHelpFlag.ts, which plan mode's read-only check reads too.
  */
 function firstTerminatorIndex(
   args: string[],
   carriers: ValueCarrierFlags = VALUE_CARRIER_FLAGS,
 ): number {
-  let previousTokenWasValueCarrier = false;
-  for (let index = 0; index < args.length; index += 1) {
-    const token = args[index]!;
-    if (token === "--") {
-      if (previousTokenWasValueCarrier) {
-        previousTokenWasValueCarrier = false;
-        continue;
-      }
-      return index;
-    }
-    if (token.startsWith("-")) {
-      const flagName = token.includes("=")
-        ? token.slice(0, token.indexOf("="))
-        : token;
-      previousTokenWasValueCarrier =
-        !token.includes("=") && carriers.has(flagName);
-      continue;
-    }
-    previousTokenWasValueCarrier = false;
-  }
-  return -1;
+  return terminatorIndex(args, carriers);
 }
 
 export function takeArgsAfterTerminator(
@@ -25678,16 +25660,9 @@ export function hasHelpFlag(
   args: string[],
   carriers: ValueCarrierFlags = VALUE_CARRIER_FLAGS,
 ): boolean {
-  const terminatorIndex = firstTerminatorIndex(args, carriers);
-  const searchable =
-    terminatorIndex >= 0 ? args.slice(0, terminatorIndex) : args;
-  // Help wins over any value: this scan does not skip the token after a
-  // value-carrying flag, so `ios-sim launch --device --help` prints help
-  // instead of launching a device literally named "--help". (`readValue`
-  // itself does NOT reject a "-" value — only `readCommandTextValue` does — so
-  // the rule has to live here.) `--flag=--help` and a `--help` fenced past the
-  // terminator are the two ways to pass the literal string.
-  return searchable.some((token) => token === "--help" || token === "-h");
+  // Help wins over any value (`readValue` itself does NOT reject a "-" value,
+  // only `readCommandTextValue` does, so the rule has to live there).
+  return helpFlagBeforeTerminator(args, carriers);
 }
 
 /**
