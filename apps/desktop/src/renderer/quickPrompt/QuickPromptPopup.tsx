@@ -238,7 +238,10 @@ function QuickPromptPopup() {
   // for a launch that answers once the box shows another project.
   const projectKeyRef = useRef<string | null>(null);
   const projectNamesRef = useRef(new Map<string, string>());
-  const [draftMachineId, setDraftMachineId] = useState<string | null>(null);
+  // The "Run on" pick, for the project it was made in: another project starts where its own default says.
+  const boxProjectKey = useAppStore((s) => s.projectBinding?.key ?? null);
+  const [machinePick, setMachinePick] = useState<{ projectKey: string | null; machineId: string | null } | null>(null);
+  const draftMachineId = machinePick?.projectKey === boxProjectKey ? machinePick.machineId : null;
   // On screen, what a DAEX window runs while in use runs here too, and it
   // stops while the pop-up is hidden: other machines' lanes for "Run on", and
   // the account's settings, so a pick here (a DAEX Cloud size) is the
@@ -574,7 +577,7 @@ function QuickPromptPopup() {
             lanes={lanes}
             onOpenChatSession={noteSessionCreated}
             onLaunchPtySession={launchPtyRefused}
-            onDraftMachineChange={setDraftMachineId}
+            onDraftMachineChange={(machineId) => setMachinePick({ projectKey: boxProjectKey, machineId })}
             popupHost={popupHost}
           />
         </div>
