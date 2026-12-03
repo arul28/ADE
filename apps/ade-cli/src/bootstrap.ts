@@ -2584,9 +2584,14 @@ export async function createAdeRuntime(args: {
       });
       return ctoCrossMachine;
     };
+    // Its scout's model mirror (`attachBrain`), bound once the scouts host is reached below.
+    const ctoBrainNoteRef: { current: (() => void) | null } = { current: null };
     const ctoStateService = createCtoStateService({
       db,
-      onIdentityChanged: () => ctoAccountCopyRef.current?.noteTurnEnded(),
+      onIdentityChanged: () => {
+        ctoAccountCopyRef.current?.noteTurnEnded();
+        ctoBrainNoteRef.current?.();
+      },
       projectId,
       adeDir: paths.adeDir,
       ctoMemoryService,
@@ -4050,6 +4055,13 @@ export async function createAdeRuntime(args: {
         const scoutId = projectScoutId;
         const mirrorLook = () => link.mirrorLegacyAvatar(scoutId, ctoStateService);
         teardown.push(link.registry.onChange(mirrorLook));
+        // Its model: the account's brain row and the CTO's own pick, kept the same here.
+        const brain = link.attachBrain(scoutId, ctoStateService);
+        ctoBrainNoteRef.current = brain.noteIdentityChanged;
+        teardown.push(() => {
+          ctoBrainNoteRef.current = null;
+          brain.stop();
+        });
         void Promise.resolve().then(async () => {
           const rows = await writeProjectCtoRows({
             registry: link.registry,
@@ -5252,6 +5264,8 @@ export async function createAdeRuntime(args: {
                     available: () => link.registry.available(),
                     call: link.call,
                     writeRegistry: (writes) => link.registry.write(writes),
+                    subscribe: link.subscribe,
+                    chatTarget: link.chatTarget,
                   }
                 : null;
             }

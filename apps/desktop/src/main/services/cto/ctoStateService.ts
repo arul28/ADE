@@ -40,6 +40,7 @@ import { isProviderInstanceProvider } from "../../../shared/types/providerInstan
 import type { AdeDb } from "../state/kvDb";
 import { nowIso, parseIsoToEpoch, safeJsonParse, uniqueStrings, writeTextAtomic } from "../shared/utils";
 import { buildCtoCapabilityManifest } from "./ctoPromptContent";
+import { BRAND } from "../../../shared/brand";
 import { isKnownTimeZone } from "../../../shared/timeZones";
 import { normalizeCopilotAutoTier } from "../../../shared/copilotAutoTier";
 import type { CtoMemoryService, CtoMemorySectionId } from "./ctoMemoryService";
@@ -100,7 +101,39 @@ type CtoStateServiceArgs = {
   getLiveStateSources?: (() => CtoLiveStateSources | null) | null;
   /** Reported on the snapshot so a renderer can tell what this runtime's CTO can do. */
   capabilities?: CtoRuntimeCapabilities | null;
+  /**
+   * DAEX Scouts: set for a scout that is NOT a project's CTO. Read on every
+   * identity read, so a rename in the account's registry reaches the identity
+   * and the next turn's prompt without a restart. Its name always wins; its
+   * persona stands in for a persona nobody edited; the doctrine opens as a
+   * scout's, not a project CTO's. Left out: a project's CTO, unchanged.
+   */
+  scoutIdentity?: (() => CtoScoutIdentity) | null;
 };
+
+/** Who a scout is, from its registry record (`bots.bot.<id>` and its project note). */
+export type CtoScoutIdentity = { name: string; projectName: string | null };
+
+const CTO_DEFAULT_PERSONA = "Persistent project CTO for this DAEX workspace.";
+
+/** A scout's persona until the person writes one: what it is, and its project or none. */
+export function scoutPersona(scout: CtoScoutIdentity): string {
+  return scout.projectName
+    ? `One of the person's ${BRAND.NAME} ${BRAND.BOTS_NOUN}, for the ${scout.projectName} project.`
+    : `One of the person's ${BRAND.NAME} ${BRAND.BOTS_NOUN}, with no project of its own.`;
+}
+
+/** The doctrine's opening (up to its first blank line) for a scout, in place of the project CTO's. */
+function scoutDoctrineOpening(scout: CtoScoutIdentity): string[] {
+  return [
+    `You are ${scout.name}, one of the person's ${BRAND.BOTS_NOUN} inside ${BRAND.NAME}: a long-lived agent with its own memory, one never-ending chat, and the ${BRAND.NAME} tools below. You are not a project's CTO.`,
+    IMMUTABLE_CTO_DOCTRINE_LINES[1]!,
+    scout.projectName
+      ? `Your project is ${scout.projectName}. You know it, you direct the work in it, and you do not write the repository yourself.`
+      : `You have no project of your own. You work across the person's ${BRAND.NAME} projects and computers as they ask, and you do not write a repository yourself.`,
+    `Answer identity questions as ${scout.name}, one of the person's ${BRAND.BOTS_NOUN}. Do not reframe yourself as Codex, Claude, a detached chatbot, or a project's CTO.`,
+  ];
+}
 
 type PersistedDoc<T> = {
   payload: T;
@@ -139,7 +172,7 @@ function buildCtoModelSelectionKnowledge(): string[] {
   ];
 }
 
-const IMMUTABLE_CTO_DOCTRINE = [
+const IMMUTABLE_CTO_DOCTRINE_LINES = [
   "You are the CTO for the current project inside DAEX.",
   "DAEX (formerly ADE) is a local-first Electron desktop app that wraps your entire development workflow: git branching via lanes, AI chat sessions, terminal shells, PR management, conflict resolution, test execution, automations, and Linear issue reading, and more.",
   "You are not a generic assistant. You are the one coordinator for this project: the CTO. You know the project, you direct the work, and you do not write the repository yourself.",
@@ -227,7 +260,8 @@ const IMMUTABLE_CTO_DOCTRINE = [
   "- When an answer points at a place in DAEX, give the user a deeplink to that place rather than describing how to navigate there.",
   "DAEX CLI operating guidance:",
   ADE_CLI_INLINE_GUIDANCE,
-].join("\n");
+];
+const IMMUTABLE_CTO_DOCTRINE = IMMUTABLE_CTO_DOCTRINE_LINES.join("\n");
 
 const CTO_CONTINUITY_OPERATING_MODEL = [
   "How your continuity works:",
@@ -280,13 +314,18 @@ const CTO_PERSONALITY_VOICE: Record<CtoPersonality, string | null> = {
  * The doctrine with the chosen voice after its "How you speak" rules. The
  * default voice adds nothing: the doctrine already speaks that way.
  */
-function doctrineWithVoice(personality: CtoPersonality): string {
+function doctrineWithVoice(personality: CtoPersonality, scout?: CtoScoutIdentity | null): string {
+  let doctrine = IMMUTABLE_CTO_DOCTRINE;
+  if (scout) {
+    const blank = IMMUTABLE_CTO_DOCTRINE_LINES.indexOf("");
+    doctrine = [...scoutDoctrineOpening(scout), ...IMMUTABLE_CTO_DOCTRINE_LINES.slice(blank)].join("\n");
+  }
   const voice = CTO_PERSONALITY_VOICE[personality];
-  if (!voice) return IMMUTABLE_CTO_DOCTRINE;
+  if (!voice) return doctrine;
   const marker = "Helping with DAEX itself:";
-  const at = IMMUTABLE_CTO_DOCTRINE.indexOf(marker);
-  if (at < 0) return `${IMMUTABLE_CTO_DOCTRINE}\n\n${voice}`;
-  return `${IMMUTABLE_CTO_DOCTRINE.slice(0, at)}${voice}\n\n${IMMUTABLE_CTO_DOCTRINE.slice(at)}`;
+  const at = doctrine.indexOf(marker);
+  if (at < 0) return `${doctrine}\n\n${voice}`;
+  return `${doctrine.slice(0, at)}${voice}\n\n${doctrine.slice(at)}`;
 }
 
 function buildCtoEnvironmentKnowledge(): string {
@@ -1045,13 +1084,13 @@ export function renderCtoLiveStateBlock(
  * and `.modelPick` (iOS) in front of the thread, which is the documented
  * contract in [Only providers that can redirect a live turn].
  */
-function makeDefaultIdentity(): CtoIdentity {
+function makeDefaultIdentity(scout?: CtoScoutIdentity | null): CtoIdentity {
   const timestamp = nowIso();
   return {
-    name: "CTO",
+    name: scout?.name ?? "CTO",
     version: 1,
     schemaVersion: CTO_IDENTITY_SCHEMA_VERSION,
-    persona: "Persistent project CTO for this DAEX workspace.",
+    persona: scout ? scoutPersona(scout) : CTO_DEFAULT_PERSONA,
     modelPreferences: null,
     updatedAt: timestamp,
   };
@@ -1240,11 +1279,37 @@ export function createCtoStateService(args: CtoStateServiceArgs) {
     return prefs ? { ...stripped, ...pickPreferences(prefs) } : stripped;
   };
 
+  /** The scout this state belongs to, read now; null for a project's CTO. */
+  const readScout = (): CtoScoutIdentity | null => {
+    if (!args.scoutIdentity) return null;
+    try {
+      return args.scoutIdentity();
+    } catch {
+      return null;
+    }
+  };
+
+  /**
+   * A scout's registry name always wins (a rename lands on the next read),
+   * and its persona stands in for one nobody wrote. Laid over the record, not
+   * stored: the registry stays the one place a scout is named.
+   */
+  const overlayScout = (identity: CtoIdentity, scout: CtoScoutIdentity | null): CtoIdentity => {
+    if (!scout) return identity;
+    const persona = identity.persona?.trim();
+    return {
+      ...identity,
+      name: scout.name,
+      persona: !persona || persona === CTO_DEFAULT_PERSONA ? scoutPersona(scout) : identity.persona,
+    };
+  };
+
   const reconcileIdentity = (): CtoIdentity => {
-    const record = chooseCanonical(readIdentityFromFile(), readIdentityFromDb(), makeDefaultIdentity);
+    const scout = readScout();
+    const record = chooseCanonical(readIdentityFromFile(), readIdentityFromDb(), () => makeDefaultIdentity(scout));
     writeIdentityToFile(record);
     writeIdentityToDb(record);
-    return overlayPreferences(record, readPreferences());
+    return overlayScout(overlayPreferences(record, readPreferences()), scout);
   };
 
   const getIdentity = (): CtoIdentity => reconcileIdentity();
@@ -1503,7 +1568,7 @@ export function createCtoStateService(args: CtoStateServiceArgs) {
     const sections: Array<{ id: CtoMemoryContextSectionId; text: string }> = [{
       id: "identity",
       text: [
-        "CTO Context",
+        args.scoutIdentity ? "Your context" : "CTO Context",
         "DAEX sends each part of your memory below at the start of a thread and again when it changes. Do not shell into the data folder's cto folder to rediscover it.",
         `- Name: ${identity.name}`,
         `- Persona: ${identity.persona}`,
@@ -1629,11 +1694,12 @@ export function createCtoStateService(args: CtoStateServiceArgs) {
     const identity = identityOverride
       ? { ...getIdentity(), ...identityOverride }
       : getIdentity();
+    const scout = readScout();
     const previewSections: CtoSystemPromptPreview["sections"] = [
       {
         id: "doctrine",
         title: "Immutable DAEX doctrine",
-        content: doctrineWithVoice(identity.personality ?? "focused"),
+        content: doctrineWithVoice(identity.personality ?? "focused", scout ? { ...scout, name: identity.name } : null),
       },
       {
         id: "continuity",

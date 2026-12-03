@@ -74,13 +74,8 @@ export type CrossScopeChatsDeps = {
     runtimeForDelivery(): Promise<AdeRuntime>;
     peekRuntime(): Promise<AdeRuntime> | null;
   } | null;
-  /**
-   * The DAEX Scouts scope (`services/bots/botScope.ts`). `ExternalChatScope`
-   * has no bots kind, so it is named as a project with `projectId`
-   * (`BOTS_SCOPE_PROJECT_ID`), which no registered project ever has.
-   */
+  /** The DAEX Scouts scope (`services/bots/botScope.ts`): scope `{ kind: "bots" }`. */
   botsScope?: {
-    projectId: string;
     stateRoot: string;
     runtimeForDelivery(): Promise<AdeRuntime>;
     peekRuntime(): Promise<AdeRuntime> | null;
@@ -344,15 +339,16 @@ export function createCrossScopeChats(deps: CrossScopeChatsDeps) {
         ? { scope: { kind: "personal" } as const, runtime }
         : null;
     };
-    const tryProject = async (projectId: string, boot: boolean) => {
+    const tryBots = async (boot: boolean) => {
       const bots = deps.botsScope;
-      if (bots && projectId === bots.projectId) {
-        const pendingBots = boot ? bots.runtimeForDelivery() : bots.peekRuntime();
-        const runtime = pendingBots ? await pendingBots.catch(() => null) : null;
-        return runtime && hasChat(runtime, sessionId)
-          ? { scope: { kind: "project", projectId } as const, runtime }
-          : null;
-      }
+      if (!bots) return null;
+      const pending = boot ? bots.runtimeForDelivery() : bots.peekRuntime();
+      const runtime = pending ? await pending.catch(() => null) : null;
+      return runtime && hasChat(runtime, sessionId)
+        ? { scope: { kind: "bots" } as const, runtime }
+        : null;
+    };
+    const tryProject = async (projectId: string, boot: boolean) => {
       const pending = boot ? deps.scopeRegistry.get(projectId) : deps.scopeRegistry.getIfBooted(projectId);
       const scope = pending ? await pending.catch(() => null) : null;
       return scope && hasChat(scope.runtime, sessionId)
@@ -363,16 +359,17 @@ export function createCrossScopeChats(deps: CrossScopeChatsDeps) {
     if (hint?.kind === "personal") {
       const found = await tryPersonal(options.boot);
       if (found) return found;
+    } else if (hint?.kind === "bots") {
+      const found = await tryBots(options.boot);
+      if (found) return found;
     } else if (hint?.kind === "project") {
       const found = await tryProject(hint.projectId, options.boot);
       if (found) return found;
     }
     const personal = await tryPersonal(false);
     if (personal) return personal;
-    if (deps.botsScope) {
-      const bots = await tryProject(deps.botsScope.projectId, false);
-      if (bots) return bots;
-    }
+    const bots = await tryBots(false);
+    if (bots) return bots;
     for (const record of deps.projectRegistry.list()) {
       const found = await tryProject(record.projectId, false);
       if (found) return found;
@@ -402,9 +399,7 @@ export function createCrossScopeChats(deps: CrossScopeChatsDeps) {
 
   /** The scope a child's own project root names, for its failure notice. */
   const scopeOfProjectRoot = (rootPath: string): ExternalChatScope => {
-    if (deps.botsScope && samePathOnPlatform(deps.botsScope.stateRoot, rootPath)) {
-      return { kind: "project", projectId: deps.botsScope.projectId };
-    }
+    if (deps.botsScope && samePathOnPlatform(deps.botsScope.stateRoot, rootPath)) return { kind: "bots" };
     const record = deps.projectRegistry.list().find((candidate) => samePathOnPlatform(candidate.rootPath, rootPath));
     return record ? { kind: "project", projectId: record.projectId } : { kind: "personal" };
   };
@@ -500,8 +495,8 @@ export function createCrossScopeChats(deps: CrossScopeChatsDeps) {
     try {
       runtime = scope.kind === "personal"
         ? await deps.personalChatScope?.runtimeForDelivery() ?? null
-        : deps.botsScope && scope.projectId === deps.botsScope.projectId
-          ? await deps.botsScope.runtimeForDelivery()
+        : scope.kind === "bots"
+          ? await deps.botsScope?.runtimeForDelivery() ?? null
           : (await deps.scopeRegistry.get(scope.projectId)).runtime;
     } catch (error) {
       // The scope did not open (shutting down, refused as too slow): that says

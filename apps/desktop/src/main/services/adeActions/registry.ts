@@ -5548,6 +5548,7 @@ export function buildMachineAccountDomainServices(runtime: AccountDomainRuntime)
   passwords: OpaqueService | null;
   composio_apps: OpaqueService | null;
   mac_apps: OpaqueService | null;
+  bots: OpaqueService | null;
 } {
   return {
     cloud: buildCloudDomainService(runtime),
@@ -5563,6 +5564,8 @@ export function buildMachineAccountDomainServices(runtime: AccountDomainRuntime)
     composio_apps: buildComposioAppsDomainService(runtime),
     // This Mac native apps (Messages, Contacts, Notes, Reminders, Calendar, Mail, Location).
     mac_apps: buildMacAppsDomainService(runtime),
+    // DAEX Scouts' registry, the same service a project runtime serves.
+    bots: buildBotsDomainService(runtime),
   };
 }
 

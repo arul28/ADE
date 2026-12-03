@@ -2,8 +2,16 @@
 
 Personal chats are machine-owned AI conversations with no project, lane,
 branch or pull request. They use the same provider and model catalog as Work
-chat, on desktop (the **Chats** tab, `/chats`), the hosted web client, the
-iPhone and the CLI (`daex chat … --personal`; `ade` still works).
+chat, on desktop, the hosted web client, the iPhone and the CLI
+(`daex chat … --personal`; `ade` still works).
+
+On desktop they live in the **Scouts** tab (`/bots`, `BotsPage.tsx`): one
+rail with the person's [scouts](../bots/README.md) on top and plain chats
+below. `PersonalChatsPage` renders inside it with `basePath="/bots"`; a plain
+chat opens at `/bots/chat/<machine>/<session>`, and `/chats` still opens the
+page. A scout is not a personal chat: it is stored with the account and lives
+in the brain's bots scope (or its project, for a project's CTO), never in
+`personalChatScope.ts`.
 
 They stay on the machine that owns them. The account holds no copy and DAEX
 Cloud does not run them. The web app and the iPhone list the chats of each

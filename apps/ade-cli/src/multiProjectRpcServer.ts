@@ -1,6 +1,8 @@
 import { accountRepoScopeKey as repoScopeKeyOf } from "../../desktop/src/shared/accountSettingsScope";
 import { BRAND } from "../../desktop/src/shared/brand";
-import { BotCallError, type BotHostRouter } from "./services/bots/botHostRouter";
+import { BotCallError, readBotsCallParams, type BotHostRouter } from "./services/bots/botHostRouter";
+import { botsCallRefusal } from "../../desktop/src/main/services/adeActions/actionPolicy";
+import { BOT_ASK_MAX_TEXT_CHARS, isBotId, type BotAskArgs } from "../../desktop/src/shared/types/bots";
 import { readGitOriginUrl as readCheckoutOriginUrl } from "../../desktop/src/main/services/projects/recentProjectSummary";
 import { repositoryKeysOnThisComputer } from "./services/projects/accountProjectAliases";
 import type { BrainKeepAwakeService } from "./services/power/brainKeepAwakeService";
@@ -430,7 +432,7 @@ export type MultiProjectRpcHandlerOptions = {
    * hosted here, `bots.list`, and `bots.subscribeEvents` (registry and status
    * changes, machine-level). Absent: no scouts on this runtime.
    */
-  bots?: Pick<BotHostRouter, "call" | "list" | "subscribe"> | null;
+  bots?: Pick<BotHostRouter, "call" | "list" | "subscribe"> & Partial<Pick<BotHostRouter, "resolve" | "port">> | null;
   personalChatScope?: Pick<
     PersonalChatScope,
     "capabilities" | "call" | "streamEvents" | "dispose"
@@ -889,6 +891,9 @@ const RUNTIME_METHODS = new Set([
   "bots.list",
   "bots.subscribeEvents",
   "bots.unsubscribeEvents",
+  "bots.route",
+  "bots.ask",
+  "botsRegistry.call",
   "machineInfo.get",
   "machine.updateAndRestart",
   "machine.switchUpdateTrack",
@@ -4550,6 +4555,77 @@ export function createMultiProjectRpcRequestHandler(
       return unsubscribeRuntimeEvents(params);
     }
 
+    // DAEX Scouts for this computer's terminals and DAEX MCP (`daex scouts`,
+    // `bots_ask`). `bots.route`: one call on the scout's HOME, wherever that
+    // is (the caller's own policy first; another computer then applies its
+    // own, which lets an agent from here only read and ask; a read never
+    // wakes a DAEX Cloud computer). `bots.ask`: an ask built from this
+    // connection's own chat claim (never a request field), sent through the
+    // router, so a cloud home at rest gets it through the account's queue.
+    if (method === "bots.route" || method === "bots.ask") {
+      const bots = options.bots;
+      if (!bots?.resolve || !bots.port) throw new JsonRpcError(JsonRpcErrorCode.methodNotFound, `${BRAND.BOTS_NAME} aren't available on this runtime.`);
+      const clientName = callerClientName();
+      // One hop: a call from another machine is never relayed on.
+      if (isAgentRemoteClientName(clientName) || isRemoteBrainCallerClientName(clientName) || options.peerDeviceId) {
+        throw new JsonRpcError(JsonRpcErrorCode.invalidRequest, "A request from another machine can't be relayed to a third one.");
+      }
+      const identity = callerIdentity();
+      const caller = { role: callerRole(), userClient: !callerIdentityIsAgent(identity) && isDesktopClientName(clientName), remoteBrain: false };
+      try {
+        if (method === "bots.route") {
+          const req = readBotsCallParams(params);
+          const where = bots.resolve(req.botId).kind;
+          // Hosted here, or a new DAEX Cloud scout's first message (which `bots.call` queues and starts the computer for).
+          if (where === "local" || (where === "cloud" && req.method === "chat.startScout")) return await bots.call(req, caller);
+          const refusal = botsCallRefusal(req.method, caller);
+          if (refusal) throw new BotCallError(refusal.message, refusal.kind === "role" ? "role_required" : "policy_refused", refusal.kind);
+          return await bots.port.call(req);
+        }
+        const botId = typeof params.botId === "string" ? params.botId.trim() : "";
+        const text = typeof params.text === "string" ? params.text.trim().slice(0, BOT_ASK_MAX_TEXT_CHARS) : "";
+        if (!isBotId(botId)) throw new BotCallError(`That isn't a ${BRAND.BOT_NOUN}'s id.`, "invalid_params", "params");
+        if (!text) throw new BotCallError("An ask needs a question (--text).", "invalid_params", "params");
+        const rawRequestId = typeof params.requestId === "string" ? params.requestId.trim() : "";
+        const requestId = /^[A-Za-z0-9:_-]{1,100}$/.test(rawRequestId) ? rawRequestId : randomUUID();
+        const callerChat = callerChatSessionId();
+        const located = callerChat ? await options.crossScopeChats?.locateChat(callerChat, { boot: false }).catch(() => null) ?? null : null;
+        const chatService = located?.runtime.agentChatService ?? null;
+        // A scout's or a CTO's own chat asks as itself (its hops, its name), the way its askBot tool does.
+        const scoutTools = callerChat ? chatService?.ctoScoutToolDeps?.(callerChat)?.bots ?? null : null;
+        if (scoutTools && params.replyToCaller === true) return await scoutTools.ask({ botId, text });
+        const machineKey = localAccountMachineKey() ?? "";
+        const title = callerChat ? located?.runtime.sessionService.get(callerChat)?.title?.trim() || undefined : "A terminal";
+        const ask: BotAskArgs = {
+          botId,
+          text,
+          requestId,
+          // A scout's chat waiting on the answer itself (`--wait`) is one hop on.
+          hops: scoutTools ? 1 : 0,
+          from: {
+            kind: callerChat ? "chat" : "cli",
+            sessionId: callerChat,
+            machineKey,
+            ...(title ? { title } : {}),
+          },
+          replyTo: params.replyToCaller === true && callerChat && machineKey
+            ? { machineKey, sessionId: callerChat, wakeToken: randomBytes(24).toString("base64url") }
+            : null,
+        };
+        return await bots.port.ask(ask);
+      } catch (error) {
+        if (error instanceof BotCallError) {
+          const code = error.kind === "params"
+            ? JsonRpcErrorCode.invalidParams
+            : error.kind === "policy" || error.kind === "role"
+              ? JsonRpcErrorCode.policyDenied
+              : JsonRpcErrorCode.toolFailed;
+          throw new JsonRpcError(code, error.message, { code: error.code });
+        }
+        throw error;
+      }
+    }
+
     if (method === "personalChats.streamEvents") {
       return await personalChatScope.streamEvents(params);
     }
@@ -4834,6 +4910,8 @@ export function createMultiProjectRpcRequestHandler(
         return deleted ? { found: false, deleted } : { found: false };
       }
       if (scope.kind === "personal") return { found: true, scope: { kind: "personal" } };
+      // A scout's chat: reached by `bots.call` on this machine, not by a project.
+      if (scope.kind === "bots") return { found: true, scope: { kind: "bots" } };
       const record = projectRegistry.list().find((entry) => entry.projectId === scope.projectId);
       // Archived only when the project is already running here: never a boot.
       // A failed read leaves `archived` out, so the other machine keeps its copy.

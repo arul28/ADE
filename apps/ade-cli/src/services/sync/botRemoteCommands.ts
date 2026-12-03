@@ -19,7 +19,7 @@ import { BRAND } from "../../../../desktop/src/shared/brand";
 import type { SyncRemoteCommandAction, SyncRemoteCommandDescriptor } from "../../../../desktop/src/shared/types";
 import { BOTS_CALL_READ_METHODS, type BotsCallCaller } from "../../../../desktop/src/main/services/adeActions/actionPolicy";
 import { readBotRegistryWrite } from "../../../../desktop/src/main/services/bots/botRegistryWrites";
-import type { BotRegistryParse, BotRegistryWrite } from "../../../../desktop/src/shared/types/bots";
+import type { BotEvent, BotId, BotRegistryParse, BotRegistryWrite } from "../../../../desktop/src/shared/types/bots";
 
 /** What sync needs from the brain's scouts host (`ScoutsLink`). */
 export type BotsSyncHost = {
@@ -27,10 +27,49 @@ export type BotsSyncHost = {
   available(): boolean;
   call(raw: unknown, caller: BotsCallCaller): Promise<unknown>;
   writeRegistry(writes: BotRegistryWrite[]): Promise<void>;
+  /** The router's events (`bots_event`); returns the stop. */
+  subscribe?(listener: (event: BotEvent) => void): () => void;
+  /**
+   * Where a scout's chat lives on this machine, as the project id the chat
+   * readers know (its project's id, or the bots scope's); null when this
+   * machine does not host it.
+   */
+  chatTarget?(botId: BotId): { projectId: string } | null;
 };
 
-/** Not in desktop's closed `SyncRemoteCommandAction` union yet; cast where registered. */
-export const BOTS_SYNC_ACTIONS = ["bots.list", "bots.call", "bots.registryWrite"] as const;
+/** The envelope a scout's change goes out in, to the person's own devices. */
+export const BOTS_EVENT_ENVELOPE = "bots_event" as const;
+
+/** A project id no registered project has: a scout chat this machine does not host is served as unknown. */
+const BOT_CHAT_NOT_HERE = "daex-bot-not-here";
+
+/** True for a chat envelope payload addressed to a scout (`chatScope: "bot"`). */
+export function isBotChatPayload(payload: Record<string, unknown> | null | undefined): payload is Record<string, unknown> {
+  return payload?.chatScope === "bot";
+}
+
+/**
+ * A `chatScope: "bot"` chat payload (`chat_subscribe`, `chat_unsubscribe`,
+ * `chat_history`, `chat_tool_result`), readdressed to the project the scout's
+ * chat lives in on this machine, so the ordinary chat readers serve it: the
+ * host's own project live, another project or the bots scope from its
+ * transcript file. A scout this machine does not host gets a project id no
+ * project has, and the readers answer "not found". Client project fields are
+ * dropped: the scout names its own place.
+ */
+export function botChatPayload(host: BotsSyncHost | null | undefined, payload: Record<string, unknown>): Record<string, unknown> {
+  const { chatScope: _scope, botId: rawBotId, projectId: _projectId, projectRootPath: _root, ...rest } = payload;
+  const botId = typeof rawBotId === "string" ? rawBotId.trim() : "";
+  let target: { projectId: string } | null = null;
+  try {
+    target = botId ? host?.chatTarget?.(botId as BotId) ?? null : null;
+  } catch {
+    target = null;
+  }
+  return { ...rest, projectId: target?.projectId ?? BOT_CHAT_NOT_HERE };
+}
+
+export const BOTS_SYNC_ACTIONS = ["bots.list", "bots.call", "bots.registryWrite"] as const satisfies readonly SyncRemoteCommandAction[];
 export type BotsSyncAction = (typeof BOTS_SYNC_ACTIONS)[number];
 
 export function isBotsSyncAction(action: string): action is BotsSyncAction {
@@ -84,7 +123,7 @@ export function registerBotRemoteCommands(args: { bots?: (() => BotsSyncHost | n
   for (const descriptor of botsRemoteCommandDescriptors()) {
     const action = descriptor.action as BotsSyncAction;
     register(
-      action as unknown as SyncRemoteCommandAction,
+      action,
       { viewerAllowed: descriptor.policy.viewerAllowed, ...(descriptor.policy.queueable === false ? { queueable: false } : {}) },
       async (payload, context) => await runBotsRemoteCommand(args.bots?.() ?? null, action, payload, context),
       "runtime",

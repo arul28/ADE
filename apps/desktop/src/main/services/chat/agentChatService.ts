@@ -1614,7 +1614,8 @@ import { bindFollowTools, createCtoChatFollows, type CtoChatFollows } from "../c
 import type { CtoFollowChatsDeps } from "../ai/tools/ctoFollowTools";
 import { createCtoOrphanReportRouter, newestRelinkParent, relinkScoutSession } from "../cto/ctoOrphanReports";
 import type { BotHostPort } from "./botHostPort";
-import { ctoBotScopeFor } from "../../../shared/botRegistry";
+import { ctoBotScopeFor, readActivityLine } from "../../../shared/botRegistry";
+import { ctoStepWords, ctoToolBaseName } from "../../../renderer/components/chat/cto/ctoToolWords";
 import { ctoChildReportDelivered } from "../cto/ctoChildReports";
 import { createChatWebhookRegistry, type ChatWebhookRegistry } from "./chatWebhookRegistry";
 import { createAgentCliTyping } from "./agentCliTyping";
@@ -2895,6 +2896,23 @@ const BOT_STATUS_EVENT_TYPES: ReadonlySet<string> = new Set([
 
 /** A scout's newest reply: the event sequence of the turn's end, and when. */
 type BotLastReply = { seq: number; at: string };
+
+/** A tool name, not free text: ACP tools can be named with a title that quotes a command or a path. */
+const PLAIN_TOOL_NAME = /^[A-Za-z0-9_.:/-]{1,128}$/;
+
+/**
+ * A scout's "what it's doing" line (`BotStatus.activity`) for one of its own
+ * tool calls: the CTO page's step words (`ctoStepWords`), never the model's
+ * own text. So a shell command reads "Running a command" (not Claude's
+ * description of it), and a tool named with free text has no line.
+ */
+function scoutActivityWords(event: Extract<AgentChatEvent, { type: "tool_call" }>): string | null {
+  const tool = (event.mcp?.tool ?? event.tool ?? "").trim();
+  if (!PLAIN_TOOL_NAME.test(tool)) return null;
+  const base = ctoToolBaseName(tool);
+  if (base === "Bash" || base === "PowerShell") return "Running a command";
+  return readActivityLine(ctoStepWords(tool, event.args));
+}
 
 /**
  * One ask a scout accepted (`acceptBotAsk`) and has not started yet. Kept on
@@ -6837,6 +6855,8 @@ type ManagedChatSession = {
   botAskInFlight?: { requestId: string; startedAtMs: number } | null;
   /** Scout only: the newest reply (`PersistedChatState.botLastReply`). */
   botLastReply?: BotLastReply | null;
+  /** Scout only, not saved: its running step's words, for `BotStatus.activity`; null between turns. */
+  botActivity?: string | null;
   /**
    * CTO only: the backup an older build left the thread on
    * (`PersistedChatState.ctoFallback`), until `adoptCtoFallbackChain` turns it
@@ -28921,7 +28941,19 @@ export function createAgentChatService(args: {
     }
     // A scout's status for the list (`onBotStatusChange`): only the events that
     // can move it, read once the event has settled the session.
-    if (managed.session.identityKey === "cto" && BOT_STATUS_EVENT_TYPES.has(liveEvent.type)) scheduleBotStatus(managed);
+    if (managed.session.identityKey === "cto") {
+      // Its "what it's doing" line: the newest top-level step, cleared when a turn starts or ends.
+      if (liveEvent.type === "tool_call" && !liveEvent.parentItemId) {
+        const words = scoutActivityWords(liveEvent);
+        if (words && words !== managed.botActivity) {
+          managed.botActivity = words;
+          scheduleBotStatus(managed);
+        }
+      } else if (liveEvent.type === "done" || (liveEvent.type === "status" && liveEvent.turnStatus === "started")) {
+        managed.botActivity = null;
+      }
+      if (BOT_STATUS_EVENT_TYPES.has(liveEvent.type)) scheduleBotStatus(managed);
+    }
     if (chatSendTiming.isOpen(managed.session.id)) {
       if (liveEvent.type === "user_message") chatSendTiming.mark(managed.session.id, "userMessageCommitted");
       else if (liveEvent.type === "text") chatSendTiming.mark(managed.session.id, "firstTextCommitted");
@@ -84520,7 +84552,8 @@ export function createAgentChatService(args: {
     const handRaisedAt = sessionService.get(sessionId)?.attentionRequestedAt ?? null;
     const needsYou = hasLivePendingInput(managed) || Boolean(handRaisedAt);
     const reply = managed.botLastReply ?? null;
-    const key = `${botId}|${working ? 1 : 0}|${needsYou ? 1 : 0}|${reply?.seq ?? 0}`;
+    const activity = working ? managed.botActivity ?? null : null;
+    const key = `${botId}|${working ? 1 : 0}|${needsYou ? 1 : 0}|${reply?.seq ?? 0}|${activity ?? ""}`;
     const previous = lastBotStatus.get(sessionId);
     if (previous?.key === key) return;
     const needsYouSince = needsYou ? previous?.needsYouSince ?? handRaisedAt ?? nowIso() : null;
@@ -84532,6 +84565,7 @@ export function createAgentChatService(args: {
       needsYou,
       needsYouSince,
       working,
+      activity,
       updatedAt: nowIso(),
     };
     for (const listener of botStatusListeners) {
@@ -84671,6 +84705,8 @@ export function createAgentChatService(args: {
     // Only a turn the person typed in this chat (`turnPersonTyped`).
     personAskedThisTurn: () => managedSessions.get(sessionId)?.turnPersonTyped === true,
     startScout: (botId, firstMessage) => host.startScout(botId, firstMessage),
+    // `updateBot`: the home's models, and a live chat moved to a new brain.
+    call: (req) => host.call(req),
   });
 
   type EnsureIdentitySessionArgs = {

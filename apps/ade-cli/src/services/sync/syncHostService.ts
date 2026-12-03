@@ -401,6 +401,7 @@ import { MAX_CHAT_ATTACHMENT_BYTES } from "../../../../desktop/src/shared/chatAt
 import { readInstalledDesktopAppVersion } from "../../../../desktop/src/main/services/native/nativeHelperPaths";
 import { hostUpdateFacts } from "../../lib/hostUpdateFacts";
 import { PRODUCT_NAME_PATTERN } from "../../../../desktop/src/shared/brandNames";
+import { BOTS_EVENT_ENVELOPE, botChatPayload, isBotChatPayload } from "./botRemoteCommands";
 export { selectChangesetBatchChunk } from "./changesetPump";
 // Existing importers of the wire adapters keep this path.
 export { compactChatEventEnvelopeForMobileSync, compactChatEventEnvelopeForSync } from "./syncChatWire";
@@ -3416,6 +3417,8 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
   httpServer?.listen(args.port ?? DEFAULT_SYNC_HOST_PORT, SYNC_HOST_BIND_HOST);
 
   let disposed = false;
+  /** The scouts host's event subscription (`ensureBotsEvents`); declared early: a handoff adopts peers during construction. */
+  let stopBotsEvents: (() => void) | null = null;
   let startupError: Error | null = null;
   // Timer ticks that touch the project database (the local device row is a
   // CRR write) must never throw out of the timer: an uncaught error there
@@ -4289,6 +4292,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
           continue;
         }
         peer.authenticated = true;
+        ensureBotsEvents();
         clearPeerAuthTimeout(peer);
         peer.metadata = snapshot.metadata;
         peer.negotiatedCompression = snapshot.negotiatedCompression ?? null;
@@ -6138,6 +6142,22 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     const projectRootMatches = !requestedRootPath
       || path.resolve(requestedRootPath) === path.resolve(args.projectRoot);
     return projectIdMatches && projectRootMatches ? "project" : "foreign-project";
+  }
+
+  // DAEX Scouts: a scout's change goes to the person's own devices
+  // (`bots_event`), never to a lane share guest. Subscribed when a peer
+  // authenticates (the scouts host can be built after this host), stopped at
+  // dispose.
+  function ensureBotsEvents(): void {
+    if (stopBotsEvents || disposed) return;
+    const host = args.bots?.() ?? null;
+    if (!host?.subscribe) return;
+    stopBotsEvents = host.subscribe((event) => {
+      for (const peer of peers) {
+        if (!peer.authenticated || peer.laneShareGuest || peer.ws.readyState !== WebSocket.OPEN) continue;
+        send(peer.ws, BOTS_EVENT_ENVELOPE, event);
+      }
+    });
   }
 
   function requestedChatSubscriptionScope(
@@ -8670,6 +8690,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
         return;
       }
       peer.authenticated = true;
+      ensureBotsEvents();
       peer.helloAcceptedAtMs = Date.now();
       if (sealedAdoption) {
         clearAdoptChallengeIssuancesAfterSuccessfulAuth(peer.remoteAddress);
@@ -8888,14 +8909,30 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       return;
     }
 
-    const envelopePayload = safeObjectValue(envelope.payload);
+    let envelopePayload = safeObjectValue(envelope.payload);
     const chatStreamEnvelope =
       envelope.type === "chat_subscribe"
       || envelope.type === "chat_unsubscribe"
       || envelope.type === "chat_history"
       || envelope.type === "chat_tool_result";
+    // A scout's chat (`chatScope: "bot"`): machine-wide like a personal chat,
+    // readdressed to the project its scout lives in here. Never a lane share
+    // guest's: like every refused guest envelope it gets no reply.
+    const botChatEnvelope = chatStreamEnvelope && isBotChatPayload(envelopePayload);
+    if (botChatEnvelope) {
+      if (peer.laneShareGuest) {
+        args.logger.warn("sync_host.lane_share_guest_refused_envelope", {
+          type: envelope.type,
+          guestUserId: peer.laneShareGuest.userId,
+          code: "bot_chat",
+        });
+        return;
+      }
+      envelopePayload = botChatPayload(args.bots?.() ?? null, envelopePayload!);
+      envelope = { ...envelope, payload: envelopePayload };
+    }
     const personalChatEnvelope = chatStreamEnvelope && envelopePayload?.chatScope === "personal";
-    let projectScope: SyncHostProjectScopeResolution = personalChatEnvelope
+    let projectScope: SyncHostProjectScopeResolution = personalChatEnvelope || botChatEnvelope
       ? { ok: true, projectId: null, usedSingleProjectFallback: false }
       : resolveSyncHostInboundProjectScope(
           envelope.type,
@@ -10190,6 +10227,8 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     async dispose(): Promise<void> {
       if (disposed) return;
       disposed = true;
+      stopBotsEvents?.();
+      stopBotsEvents = null;
       // Routed streams listen on other projects' runtimes, which outlive this host.
       terminalStreams.releaseAll();
       stopStorageWaitListener();

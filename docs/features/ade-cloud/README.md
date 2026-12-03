@@ -1805,6 +1805,30 @@ and backups and deletes the computer, keeping the lane. A run that cannot start
 fails before anything is made and the person hears by push (and at most one
 email a day per rule). See [automations](../automations/README.md).
 
+### A scout's computer
+
+A [scout](../bots/README.md) whose home is DAEX Cloud has its own Small
+computer, on every plan including Free (Free pays for unattended time from its
+credits by the normal price rules). `POST /cloud/launches` with
+`kind: "bot"`, `bot: { botId }` makes it: no repository, lane or chat. One
+live computer per scout (409 `bot_has_computer`, `botComputers.ts`); it counts
+toward the plan's computer limit like any other. A CTO home computer made
+before scouts is read as that project's CTO scout from its metadata.
+
+- **Reading never wakes it.** Screens read a resting scout from the account:
+  `GET /cloud/bots/:id/copy` (its memory and story, vault kind `cto_copy`,
+  key `bot.<id>`) and the saved chat. A DAEX Cloud scout is never drawn
+  asleep or offline.
+- **Doing wakes it.** A send, an ask or a run wakes it; a plain-text send to a
+  resting scout is queued (`BotQueuedSend`) like any queued message.
+- **A scout's ask is never a person's act.** A queued message with
+  `origin: "bot"` makes no proof, opens no ad window and resets no meter.
+  Daily bounds per account: `bot_queue_asks` 2,000, `event_filter_checks`
+  20,000, `bot_reads` 60 a minute.
+- **Event wakes** carry the scout's filters, checked on the server first
+  ([Event filters before a wake](../automations/README.md#event-filters-before-a-wake)).
+  A cloud scout takes no signed webhooks.
+
 Other account routes: `POST /cloud/instances/:id/sign-ins` (remote provider
 sign-in, `CLOUD_REMOTE_SIGN_IN`), `POST /cloud/projects/computers/delete` (a
 project's computers, `saveBeforeDelete`). The typed client is

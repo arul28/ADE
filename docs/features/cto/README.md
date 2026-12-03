@@ -1,5 +1,12 @@
 # CTO
 
+Every project's CTO is also one of the person's [DAEX Scouts](../bots/README.md):
+its scout id is `ctoBotIdFor(project scope)`, its name and look come from the
+account's scout rows, and it shows in the Scouts tab with every other scout.
+The engine below (one session, memory, routines, settings) is the same for
+every scout; a scout that is not a project's CTO runs it in the brain's bots
+scope instead of a project runtime.
+
 The CTO is DAEX's persistent project operator: one chat session per project that
 never rotates, a short memory it keeps itself, and a face you can change. The
 session is the conversation of record. The model runs on a provider thread that
@@ -73,10 +80,13 @@ five sections: Look, Brain, Memory, Routines, Instructions.
 - **The mid-task wrapper is for the person only** (`sentByUser`), never inferred
   from metadata.
 - **Avatar and personality live in `.ade/cto/preferences.json`** because older
-  builds rewrite `identity.yaml` from known keys and dropped them. Put any new
-  field an older build would strip there too. `writePreferences` keeps keys a
-  call does not name, so an identity change never drops a chain still waiting
-  for the CTO chat.
+  builds rewrite `identity.yaml` from known keys and dropped them. Do not put
+  a new field there: `preferences.json` is rewritten from the keys a build
+  knows too, so an older build strips it the same way. A new field about a
+  scout (look, brain, project, home, mute) goes in its account rows
+  (`bots.<part>.<id>`, [DAEX Scouts](../bots/README.md#where-a-scout-is-stored)).
+  `writePreferences` keeps the known keys a call does not name, so an identity
+  change never drops a chain still waiting for the CTO chat.
 - **The avatar must stay compositor-cheap**: transform and opacity only, step
   timing for idle loops, paused off screen, still at ≤ 24 px, respects reduced
   motion.
@@ -425,6 +435,13 @@ failed (once per head commit), or it merged, each once per chat
 turn leaves the quiet `spawn_completed` line with `ctoQuiet: "orphan"`, which
 the CTO can read later. Chats the CTO started itself still wake it after every
 turn. A chat with no parent at all never reports.
+
+### Other scouts
+
+`listBots`, `askBot`, `createBot` and `updateBot` (core pack) let the CTO, and
+every scout, see the person's other scouts, ask one a question (the answer
+comes back as a message), and make or change one when the person asked in that
+chat. None of them deletes a scout. See [DAEX Scouts](../bots/README.md#agents-and-scouts).
 
 ### Following chats it did not start
 

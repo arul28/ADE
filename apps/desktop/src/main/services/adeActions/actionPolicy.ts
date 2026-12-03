@@ -538,6 +538,9 @@ export const ADE_ACTION_MACHINE_SCOPED = {
   // Passwords is the account's, not a project's (`passwords.call`).
   passwords: ["status", "activity", "code", "revealValue", "passkeysForRp", "savePasskey", "list", "loginsForPage", "saveLogin", "saveSecret", "remove", "importCsv", "importSecrets", "exportSecrets", "sync", "resolveForFill", "setEnabled", "setCloudEnabled", "reset", "recordUse"],
   // Connected apps (Composio) and This Mac native apps work with no project open.
+  // DAEX Scouts' registry belongs to the account (`daex scouts` from any
+  // folder, `botsRegistry.call`). `deleteBot` stays the local desktop's alone.
+  bots: ["list", "registryWrite", "deleteBot"],
   composio_apps: ["catalog", "list", "connect", "requestConnect", "update", "disconnect", "getChatPolicy", "setChatPolicy", "listApprovals", "resolveApproval", "mcpCall"],
   mac_apps: [
     "listStatuses", "getStatus", "setSettings",
@@ -692,7 +695,7 @@ export const BOTS_CALL_READ_METHODS = [
   // The caller passes its own cursor and gets only this scout's chat events: what `chat.getEventHistory` already reads.
   "chat.streamEvents",
   // Reads of the scout's own chat for its page (W2's router serves them; nothing changes).
-  "chat.listScheduledWork", "chat.getFallbackChain", "chat.listChildren", "chat.getImageDataUrl",
+  "chat.listScheduledWork", "chat.getFallbackChain", "chat.listChildren", "chat.getImageDataUrl", "chat.getContextUsage",
 ] as const;
 
 /** `bots.call` methods only the person's own client may send. */
@@ -700,6 +703,11 @@ export const BOTS_CALL_PERSON_ONLY_METHODS = [
   "adoptAccountCopy", "updateNotes", "writeSkill", "deleteSkill", "undoLearned", "recallArchivedNote",
   // A scout's cards and its chat's lifetime are the person's: no agent answers or deletes for them.
   "chat.approve", "chat.respondToInput", "chat.dismissPendingInput", "chat.archive", "chat.unarchive", "chat.delete",
+  // A new scout's first message is the person's own words: no agent sends it as them.
+  "chat.startScout",
+  // Which accounts and models a scout may fall back to, and spending another
+  // account's limit now, are the person's choices. So is a reaction: it is shown as theirs.
+  "chat.setFallbackChain", "chat.continueUsageLimitOnAlternate", "chat.resumeUsageLimitNow", "chat.reactToMessage",
 ] as const;
 
 export type BotsCallCaller = { role: AdeActionRole | undefined | null; userClient: boolean; remoteBrain: boolean };

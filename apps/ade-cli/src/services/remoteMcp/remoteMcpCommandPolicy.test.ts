@@ -103,6 +103,13 @@ describe("checkRemoteAdeCommand", () => {
     ["write", "draining a computer's queued messages", ["cloud", "messages", "drain"]],
     ["write", "a stdin-reading command without stdin", ["files", "write", "--workspace", "l", "a.txt", "--stdin"]],
     ["write", "a body read from stdin without stdin", ["prs", "create", "--body-file", "-"]],
+    // Scouts: a connected app reads and asks; the rest is the person's.
+    ["write", "deleting a scout", ["scouts", "delete", "Research"]],
+    ["write", "deleting a scout by its alias", ["bots", "rm", "bot_x"]],
+    ["write", "making a scout", ["scouts", "create", "--name", "Team"]],
+    ["write", "renaming a scout behind a flag", ["scout", "rename", "Research", "--name", "list"]],
+    ["write", "writing in a scout's chat as the person", ["scouts", "send", "Research", "--text=hi"]],
+    ["read", "asking a scout", ["scouts", "ask", "Research", "--text=hi"]],
   ] as const)("%s access refuses %s", (scope, _label, args) => {
     const verdict = checkRemoteAdeCommand([...args], scope);
     expect(verdict.ok).toBe(false);
@@ -149,6 +156,8 @@ describe("checkRemoteAdeCommand", () => {
     ["write", ["lanes", "create", "--machine=cloud", "--name", "x"], ["lanes", "create", "--machine=cloud", "--name", "x"]],
     ["write", ["chat", "launch-status", "l1", "--machine", "cloud"], ["chat", "launch-status", "l1", "--machine", "cloud"]],
     ["write", ["action", "run", "lane.create", "--arg", "name=x"], ["action", "run", "lane.create", "--arg", "name=x"]],
+    ["read", ["scouts", "list", "--json"], ["scouts", "list", "--json"]],
+    ["write", ["scouts", "ask", "Research", "--text=hi", "--wait", "--json"], ["scouts", "ask", "Research", "--text=hi", "--wait", "--json"]],
   ] as const)("%s access runs %j", (scope, input, expected) => {
     const verdict = checkRemoteAdeCommand([...input], scope);
     expect(verdict.ok).toBe(true);

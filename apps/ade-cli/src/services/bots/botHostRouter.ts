@@ -40,6 +40,7 @@ import {
   isBotId,
   type BotAskArgs,
   type BotAskResult,
+  type BotBrain,
   type BotEvent,
   type BotHome,
   type BotId,
@@ -62,6 +63,7 @@ import {
 } from "../../../../desktop/src/main/services/adeActions/actionPolicy";
 import type { BotHostPort } from "../../../../desktop/src/main/services/chat/botHostPort";
 import { botAskChildSessionId } from "../../../../desktop/src/main/services/chat/botAskRelay";
+import type { ExternalChatScope } from "../../../../desktop/src/main/services/chat/externalChats";
 import type { AgentChatService } from "../../../../desktop/src/main/services/chat/agentChatService";
 import type { BotServiceSet } from "../../../../desktop/src/main/services/cto/botServices";
 import type { AboutYouStoreHandle } from "../../../../desktop/src/main/services/cto/aboutYouStore";
@@ -72,6 +74,8 @@ import { stripHostOnlyChatMetadata } from "../../../../desktop/src/shared/chatAu
 import { stripHostAuthoredMessageProvenance } from "../../../../desktop/src/main/services/chat/spawnMissionOwnership";
 import { USER_ONLY_CONSENT_CARD_REFUSAL } from "../../../../desktop/src/shared/types/macDesktop";
 import { resolveAdeLayout } from "../../../../desktop/src/shared/adeLayout";
+import { getModelById, resolveChatProviderForDescriptor } from "../../../../desktop/src/shared/modelRegistry";
+import { providerSupportsLiveRedirect } from "../../../../desktop/src/shared/types/chat";
 import { projectAttachmentsDir } from "../../../../desktop/src/shared/chatAttachmentStagingFs";
 import { readImageFileAsDataUrl, saveImageTempAttachment } from "../imageAttachment";
 import { declaresImage, saveFileTempAttachment } from "../personalChats/personalChatScope";
@@ -135,13 +139,13 @@ export type BotHostRouterDeps = {
   crossScopeChats: () => {
     recordRemoteChild(record: {
       parentChatSessionId: string;
-      parentScope: { kind: "project"; projectId: string } | { kind: "personal" } | null;
+      parentScope: ExternalChatScope | null;
       childSessionId: string;
       machineKey: string;
       machineName: string;
       wakeToken: string;
     }): void;
-    locateChat(sessionId: string, options: { boot: boolean }): Promise<{ scope: { kind: "project"; projectId: string } | { kind: "personal" } } | null>;
+    locateChat(sessionId: string, options: { boot: boolean }): Promise<{ scope: ExternalChatScope } | null>;
   } | null;
   /** The agents' machine bridge: `machines.call` and the account's machine list. */
   machineBridge: () => Promise<{ call: MachineCallLike; listAccountMachines(): Promise<AccountMachineLike[]> } | null>;
@@ -178,6 +182,10 @@ export type BotEventListener = (event: BotEvent) => void;
 /* ── The status row's writer ── */
 
 const STATUS_MIN_INTERVAL_MS = 2_000;
+/** What the home last saw of each scout's model (`syncBrain`), in the router's state folder. */
+const BRAIN_MIRROR_FILE = "brain-mirror.json";
+/** A change of only the "what it's doing" line goes out (event and row) at most this often per scout. */
+const ACTIVITY_MIN_INTERVAL_MS = 10_000;
 
 /* ── Asks waiting for a new cloud computer ── */
 
@@ -245,6 +253,11 @@ function refuseUserOnlyConsentCard(chat: AgentChatService, sessionId: string, ar
 }
 
 export type BotHostRouter = ReturnType<typeof createBotHostRouter>;
+
+/** The request id a new scout's first message travels under when it goes as an ask (one per scout: a resend is the same start). */
+export const botStartRequestId = (botId: BotId): string => `start-${botId}`;
+/** How long after its making a start ask may still be a scout's first message. */
+const BOT_START_WINDOW_MS = 24 * 60 * 60_000;
 
 export function createBotHostRouter(deps: BotHostRouterDeps) {
   const { registry, logger } = deps;
@@ -401,6 +414,26 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
         const raw = isRecord(args.patch) ? (args.patch as Partial<CtoIdentity>) : {};
         // The cross-machine switch is the desktop's alone (see `CtoIdentity`).
         const { crossMachineEnabled: _enabled, ...patch } = raw;
+        // A scout's name lives in the registry (its identity reads it from
+        // there): a rename here is a registry write, which every screen sees.
+        const bot = registry.get(botId);
+        const name = typeof patch.name === "string" ? patch.name.trim() : "";
+        if (bot?.kind === "bot" && name && name !== bot.name) {
+          await registry.write([{
+            part: "bot",
+            botId,
+            value: {
+              v: 1,
+              id: bot.id,
+              kind: bot.kind,
+              name,
+              look: bot.look,
+              ...(bot.personality ? { personality: bot.personality } : {}),
+              createdAt: bot.createdAt,
+              createdBy: bot.createdBy,
+            },
+          }]);
+        }
         return host.set.state.updateIdentity(patch);
       }
       case "getMemory":
@@ -476,7 +509,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
         return { botId, sessionId, laneId: summary?.laneId ?? null, toolUse };
       }
       case "ask":
-        return await host.chat.acceptBotAsk(args as unknown as BotAskArgs);
+        return await acceptAskHere(botId, host, args as unknown as BotAskArgs);
       default:
         break;
     }
@@ -496,7 +529,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       case "startScout": {
         const text = typeof args.text === "string" ? args.text.trim() : "";
         if (!text) throw new BotCallError(`A new ${BRAND.BOT_NOUN}'s first message can't be empty.`, "invalid_params", "params");
-        return await startScoutHere(botId, host, text);
+        return await deliverStartHere(botId, host, text);
       }
       case "streamEvents": {
         // The `personalChats.streamEvents` drain, kept to this scout's chat:
@@ -592,8 +625,42 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
         return await chat.cancelScheduledWork({ sessionId, scheduleId: requiredArg(args, "scheduleId", name) });
       case "setScheduledWorkPaused":
         return await chat.setScheduledWorkPaused({ sessionId, paused: args.paused === true });
+      case "createScheduledWork": {
+        // A routine on the scout's own chat: exactly one of cron, runAt or delaySeconds.
+        const prompt = requiredArg(args, "prompt", name);
+        const cron = typeof args.cron === "string" && args.cron.trim() ? args.cron.trim() : null;
+        const runAt = typeof args.runAt === "string" && args.runAt.trim() ? args.runAt.trim() : null;
+        const delaySeconds = typeof args.delaySeconds === "number" && Number.isFinite(args.delaySeconds) ? args.delaySeconds : null;
+        if (Number(cron != null) + Number(runAt != null) + Number(delaySeconds != null) !== 1) {
+          throw new BotCallError("bots.chat.createScheduledWork needs exactly one of cron, runAt or delaySeconds.", "invalid_params", "params");
+        }
+        const base = {
+          sessionId,
+          prompt,
+          ...(typeof args.reason === "string" && args.reason.trim() ? { reason: args.reason.trim() } : {}),
+          ...(typeof args.timeZone === "string" && args.timeZone.trim() ? { timeZone: args.timeZone.trim() } : {}),
+        };
+        return await chat.createScheduledWork(
+          cron
+            ? { ...base, cron, ...(typeof args.recurring === "boolean" ? { recurring: args.recurring } : {}) }
+            : runAt
+              ? { ...base, runAt, recurring: false }
+              : { ...base, delaySeconds: delaySeconds!, recurring: false },
+        );
+      }
       case "getFallbackChain":
         return chat.getFallbackChain({ sessionId } as never);
+      case "setFallbackChain":
+        // `chain: null` clears it; the chat service validates the steps.
+        return chat.setFallbackChain({ ...args, sessionId } as never);
+      case "resumeUsageLimitNow":
+        return await chat.resumeUsageLimitNow({ sessionId });
+      case "continueUsageLimitOnAlternate":
+        return await chat.continueUsageLimitOnAlternate({ sessionId });
+      case "reactToMessage":
+        return await chat.reactToMessage({ sessionId, targetKey: requiredArg(args, "targetKey", name), emoji: requiredArg(args, "emoji", name) as never });
+      case "getContextUsage":
+        return await chat.getContextUsage?.({ sessionId }) ?? null;
       case "listChildren": {
         // The chats this scout started (the Activity tab), from its own runtime.
         const sessions = await chat.listSessions(undefined, { includeIdentity: false, includeAutomation: false, includeArchived: args.includeArchived === true } as never);
@@ -634,10 +701,60 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     const sessionId = await scoutSessionId(botId, host, { create: true }) as string;
     const transcript = await host.chat.readTranscript(sessionId, 5).catch(() => []);
     if (transcript.some((entry) => entry.role === "user")) return { started: false, sessionId };
-    // The person's own words, relayed by the scout that made it: no `sentBy`
-    // (only in-process code stamps one, and this is the person's job).
+    // The person's own words (a scout the person made): no `sentBy`, so the
+    // chat shows and treats it as the person's message.
     await host.chat.sendMessage({ sessionId, text: text.slice(0, BOT_ASK_MAX_TEXT_CHARS), clientSendId: `botstart:${botId}` } as never, { awaitDispatch: false } as never);
     return { started: true, sessionId };
+  };
+
+  /**
+   * A new scout's first message on its home, told apart by who made it, as
+   * the account's registry records it (`createdBy`), never by the sender:
+   *
+   * - Made by the person (the + button on any screen): their job description,
+   *   typed by them, lands as the person's own message, and only as the
+   *   chat's first one (a resend or a late copy sends nothing).
+   * - Made by a scout (its `createBot` tool): that scout's ask, sent by it
+   *   (`from.kind: "bot"`), answered to nobody.
+   */
+  const deliverStartHere = async (botId: BotId, host: LocalHost, text: string): Promise<{ started: boolean; sessionId: string | null }> => {
+    const maker = registry.get(botId)?.createdBy ?? { kind: "person" as const };
+    if (maker.kind === "bot") {
+      const result = await host.chat.acceptBotAsk(startAskFromMaker(botId, maker.botId, text));
+      return { started: result.accepted, sessionId: await scoutSessionId(botId, host, { create: false }) };
+    }
+    return await startScoutHere(botId, host, text);
+  };
+
+  /** A scout-made scout's first message: its maker's ask, answered to nobody. */
+  const startAskFromMaker = (botId: BotId, makerId: BotId, text: string): BotAskArgs => ({
+    botId,
+    text: text.slice(0, BOT_ASK_MAX_TEXT_CHARS),
+    requestId: botStartRequestId(botId),
+    hops: 1,
+    from: { kind: "bot", botId: makerId, sessionId: null, machineKey: deps.localMachineKey() ?? "", title: registry.get(makerId)?.name ?? BRAND.BOT_NOUN },
+    replyTo: null,
+  });
+
+  /**
+   * One ask on a scout hosted here. A start that another computer (or the
+   * account's queue) carried as an ask (`botStartRequestId`) is a first
+   * message: `deliverStartHere` decides who it is from. Only within a day of
+   * the scout's making and only into a chat with no message yet; past that it
+   * stays an ask, never the person's words.
+   */
+  const acceptAskHere = async (botId: BotId, host: LocalHost, input: BotAskArgs): Promise<BotAskResult> => {
+    const bot = registry.get(botId);
+    const text = typeof input?.text === "string" ? input.text.trim() : "";
+    const isStart = Boolean(text)
+      && input.requestId === botStartRequestId(botId)
+      && bot != null
+      && now() - Date.parse(bot.createdAt) < BOT_START_WINDOW_MS;
+    if (!isStart) return await host.chat.acceptBotAsk(input);
+    if (bot.createdBy.kind === "bot") return await host.chat.acceptBotAsk(startAskFromMaker(botId, bot.createdBy.botId, text));
+    // The person's job description: sent once, as the chat's first message (a resend sends nothing).
+    await startScoutHere(botId, host, text);
+    return { accepted: true, requestId: input.requestId, delivery: "live" };
   };
 
   /**
@@ -783,7 +900,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
           logger.warn("bots.ask_record_failed", { botId: input.botId, error: errorText(error) });
         });
         const host = await localHost(input.botId, resolution);
-        return await host.chat.acceptBotAsk(input);
+        return await acceptAskHere(input.botId, host, input);
       }
       case "machine": {
         const machine = await findAccountMachine(resolution.home);
@@ -905,12 +1022,11 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       const api = await deps.cloudApi();
       if (api) {
         try {
-          // `CloudBotLaunchRequest`; the client's typed start takes the lane kinds only.
           await api.startLaunch({
             launchId: randomUUID(),
             kind: "bot",
             bot: { botId: bot.id, name: bot.name, projectOrigin: bot.project?.origin ?? null },
-          } as never);
+          });
           logger.info("bots.cloud_home_relaunched", { botId: bot.id });
         } catch (error) {
           launchesAsked.delete(bot.id);
@@ -956,7 +1072,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     if (!text) return;
     const resolution = resolve(botId);
     if (resolution.kind === "local") {
-      await startScoutHere(botId, await localHost(botId, resolution), text);
+      await deliverStartHere(botId, await localHost(botId, resolution), text);
       return;
     }
     await startScoutElsewhere(botId, text);
@@ -971,7 +1087,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     const result = await ask({
       botId,
       text,
-      requestId: `start-${botId}`,
+      requestId: botStartRequestId(botId),
       hops: 0,
       from: { kind: "chat", sessionId: null, machineKey, title: `You, via ${BRAND.NAME}` },
       replyTo: null,
@@ -989,11 +1105,30 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
 
   /* ── Status rows and events ── */
 
-  type StatusSlot = { lastWriteAt: number; pending: BotStatus | null; timer: ReturnType<typeof setTimeout> | null; lastKey: string | null };
+  type StatusSlot = {
+    lastWriteAt: number;
+    pending: BotStatus | null;
+    timer: ReturnType<typeof setTimeout> | null;
+    lastKey: string | null;
+    /** The last status told to subscribers. */
+    lastSent: BotStatus | null;
+    /** When an activity line last went out; an activity-only change waits for `ACTIVITY_MIN_INTERVAL_MS`. */
+    lastActivityAt: number;
+    activityPending: BotStatus | null;
+    activityTimer: ReturnType<typeof setTimeout> | null;
+  };
   const statusSlots = new Map<BotId, StatusSlot>();
 
   const statusKey = (status: BotStatus): string =>
-    `${status.homeDeviceId}|${status.sessionId}|${status.lastReplySeq}|${status.needsYou ? 1 : 0}|${status.working ? 1 : 0}|${status.needsYouSince ?? ""}`;
+    `${status.homeDeviceId}|${status.sessionId}|${status.lastReplySeq}|${status.needsYou ? 1 : 0}|${status.working ? 1 : 0}|${status.needsYouSince ?? ""}|${status.activity ?? ""}`;
+
+  /** Two statuses that differ in nothing a person must hear at once (only the activity line, or nothing). */
+  const onlyActivityDiffers = (left: BotStatus, right: BotStatus): boolean =>
+    left.sessionId === right.sessionId
+    && left.lastReplySeq === right.lastReplySeq
+    && left.needsYou === right.needsYou
+    && left.working === right.working
+    && left.needsYouSince === right.needsYouSince;
 
   const writeStatusNow = (botId: BotId, slot: StatusSlot): void => {
     const status = slot.pending;
@@ -1008,19 +1143,13 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     });
   };
 
-  /** The home brain's status for one scout: written on change, at most once per 2 s; always told to subscribers. */
-  const noteStatus = (botId: BotId, change: Omit<BotStatus, "v" | "homeDeviceId">): void => {
+  /** Tells subscribers, and writes the row at most once per 2 s. */
+  const sendStatus = (botId: BotId, slot: StatusSlot, status: BotStatus): void => {
     if (disposed) return;
-    const deviceId = deps.localDeviceId();
-    const resolution = resolve(botId);
-    if (resolution.kind !== "local") return;
-    // Only the scout's home writes its row. A project CTO with no home row yet
-    // is hosted wherever its checkout is (as before scouts): it writes too.
-    const status: BotStatus = { v: 1, homeDeviceId: deviceId ?? "", ...change };
+    if (status.activity !== (slot.lastSent?.activity ?? null)) slot.lastActivityAt = now();
+    slot.lastSent = status;
     emit({ kind: "status", botId, status });
-    if (!deviceId || !registry.available()) return;
-    const slot = statusSlots.get(botId) ?? { lastWriteAt: 0, pending: null, timer: null, lastKey: null };
-    statusSlots.set(botId, slot);
+    if (!status.homeDeviceId || !registry.available()) return;
     slot.pending = status;
     const wait = slot.lastWriteAt + STATUS_MIN_INTERVAL_MS - now();
     if (wait <= 0) {
@@ -1035,6 +1164,58 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     slot.timer.unref?.();
   };
 
+  const flushActivity = (botId: BotId, slot: StatusSlot): void => {
+    if (slot.activityTimer) clearTimeout(slot.activityTimer);
+    slot.activityTimer = null;
+    const status = slot.activityPending;
+    slot.activityPending = null;
+    if (status) sendStatus(botId, slot, status);
+  };
+
+  /**
+   * The home brain's status for one scout. Working, needs you and a new
+   * reply go to subscribers at once and to the row at most once per 2 s; a
+   * change of only the activity line goes out (both) at most once per 10 s.
+   */
+  const noteStatus = (botId: BotId, change: Omit<BotStatus, "v" | "homeDeviceId">): void => {
+    if (disposed) return;
+    const deviceId = deps.localDeviceId();
+    const resolution = resolve(botId);
+    if (resolution.kind !== "local") return;
+    // Only the scout's home writes its row. A project CTO with no home row yet
+    // is hosted wherever its checkout is (as before scouts): it writes too.
+    const status: BotStatus = { v: 1, homeDeviceId: deviceId ?? "", ...change, activity: change.activity ?? null };
+    if (!status.working && brainMovesPending.has(botId)) {
+      void moveScoutModel(botId).catch((error: unknown) => logger.warn("bots.brain_move_failed", { botId, error: errorText(error) }));
+    }
+    let slot = statusSlots.get(botId);
+    if (!slot) {
+      slot = { lastWriteAt: 0, pending: null, timer: null, lastKey: null, lastSent: null, lastActivityAt: 0, activityPending: null, activityTimer: null };
+      statusSlots.set(botId, slot);
+    }
+    const previous = slot.activityPending ?? slot.lastSent;
+    if (previous && onlyActivityDiffers(previous, status)) {
+      if (previous.activity === status.activity) return;
+      slot.activityPending = status;
+      const wait = slot.lastActivityAt + ACTIVITY_MIN_INTERVAL_MS - now();
+      if (wait <= 0) {
+        flushActivity(botId, slot);
+        return;
+      }
+      if (!slot.activityTimer) {
+        const target = slot;
+        slot.activityTimer = setTimeout(() => flushActivity(botId, target), wait);
+        slot.activityTimer.unref?.();
+      }
+      return;
+    }
+    // Anything else goes now, with the newest activity line.
+    if (slot.activityTimer) clearTimeout(slot.activityTimer);
+    slot.activityTimer = null;
+    slot.activityPending = null;
+    sendStatus(botId, slot, status);
+  };
+
   /** Hear one chat service's scouts: their status goes to the account and to subscribers. */
   const attachChatService = (chat: Pick<AgentChatService, "onBotStatusChange">): (() => void) => {
     try {
@@ -1045,7 +1226,170 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     }
   };
 
+  /* ── A scout's model: its `bots.brain.<id>` row and its identity, kept the same on its home ── */
+
+  /**
+   * What the home last saw of one scout's model: the brain row's stamp, and
+   * its own pick (`modelPreferences`) with when that last changed here.
+   * Saved (`brain-mirror.json`), so a boot can tell which side changed while
+   * the brain was down.
+   */
+  type BrainMemo = { rowStamp: string | null; prefsKey: string; prefsAt: string };
+  type BrainState = Pick<BotServiceSet["state"], "getIdentity" | "updateIdentity">;
+  const brainMemoPath = path.join(deps.stateDir, BRAIN_MIRROR_FILE);
+  const brainHosts = new Map<BotId, BrainState>();
+  /** Scouts whose new model waits for the running turn to end. */
+  const brainMovesPending = new Set<BotId>();
+  let brainMemos: Map<BotId, BrainMemo> | null = null;
+  const readBrainMemos = (): Map<BotId, BrainMemo> => {
+    if (brainMemos) return brainMemos;
+    brainMemos = new Map();
+    try {
+      const raw = JSON.parse(fs.readFileSync(brainMemoPath, "utf8")) as unknown;
+      if (isRecord(raw)) {
+        for (const [id, memo] of Object.entries(raw)) {
+          if (!isBotId(id) || !isRecord(memo) || typeof memo.prefsKey !== "string" || typeof memo.prefsAt !== "string") continue;
+          brainMemos.set(id, { rowStamp: typeof memo.rowStamp === "string" ? memo.rowStamp : null, prefsKey: memo.prefsKey, prefsAt: memo.prefsAt });
+        }
+      }
+    } catch {
+      // None yet.
+    }
+    return brainMemos;
+  };
+  const rememberBrain = (botId: BotId, memo: BrainMemo): void => {
+    const memos = readBrainMemos();
+    const before = memos.get(botId);
+    if (before && before.rowStamp === memo.rowStamp && before.prefsKey === memo.prefsKey && before.prefsAt === memo.prefsAt) return;
+    memos.set(botId, memo);
+    try {
+      fs.mkdirSync(deps.stateDir, { recursive: true, mode: 0o700 });
+      writeFileAtomic(brainMemoPath, JSON.stringify(Object.fromEntries(memos)), { mode: 0o600 });
+    } catch (error) {
+      logger.warn("bots.brain_memo_write_failed", { botId, error: errorText(error) });
+    }
+  };
+  const brainKey = (brain: { modelId?: string | null; reasoningEffort?: string | null } | null | undefined): string =>
+    `${brain?.modelId?.trim() ?? ""}|${brain?.reasoningEffort?.trim() ?? ""}`;
+  /** A model this home can seat a scout on: one the registry knows, on a provider that takes a live redirect. */
+  const runnableHere = (modelId: string): boolean => {
+    const descriptor = getModelById(modelId);
+    return Boolean(descriptor && providerSupportsLiveRedirect(resolveChatProviderForDescriptor(descriptor).provider));
+  };
+
+  /** Moves the scout's chat onto its identity's model now when idle, else when its turn ends. Never mid-turn. */
+  const moveScoutModel = async (botId: BotId): Promise<void> => {
+    const resolution = resolve(botId);
+    if (resolution.kind !== "local") return;
+    const host = await localHost(botId, resolution);
+    const session = (await host.chat.listBotSessions(botId))[0] ?? null;
+    if (!session) return;
+    if (session.status === "active") {
+      brainMovesPending.add(botId);
+      return;
+    }
+    brainMovesPending.delete(botId);
+    // The ensure reconciles an idle chat with the identity's pick (`ensureIdentitySession`).
+    await host.chat.ensureIdentitySession({ identityKey: "cto", botId, laneId: await host.laneId(), permissionMode: "full-auto" });
+  };
+
+  /**
+   * One scout's model on its home. The brain row and the identity's pick
+   * agree: nothing to do. They differ: the newer side wins, by stamp (the
+   * row's `updatedAt` against when the pick last changed here). A newer row
+   * is applied to the identity, and the chat moves from its next turn; a row
+   * naming a model this home cannot run is left with one log line and the
+   * row is written back with the model the scout keeps. A newer pick (a
+   * change made here) is written to the row.
+   */
+  const syncBrain = (botId: BotId): void => {
+    const state = brainHosts.get(botId);
+    if (!state || disposed || !registry.available() || registry.isDeleted(botId)) return;
+    const bot = registry.get(botId);
+    if (!bot) return;
+    let identity: CtoIdentity;
+    try {
+      identity = state.getIdentity();
+    } catch (error) {
+      logger.warn("bots.brain_identity_read_failed", { botId, error: errorText(error) });
+      return;
+    }
+    const prefs = identity.modelPreferences;
+    const prefsKey = brainKey(prefs);
+    const row: BotBrain | null = bot.brain;
+    const rowKey = row ? brainKey(row) : null;
+    const rowStamp = registry.rowStamp?.("brain", botId) ?? null;
+    const memo = readBrainMemos().get(botId) ?? null;
+    // The pick changed here since last seen: that change is now.
+    const prefsAt = memo ? (memo.prefsKey === prefsKey ? memo.prefsAt : new Date(now()).toISOString()) : identity.updatedAt;
+    if (rowKey === prefsKey) {
+      rememberBrain(botId, { rowStamp, prefsKey, prefsAt });
+      return;
+    }
+    // A home with no pick of its own (a new scout, a CTO's first boot here) takes the row.
+    const rowIsNew = Boolean(row?.modelId)
+      && (!prefs?.modelId || (rowStamp != null && rowStamp !== memo?.rowStamp && rowStamp > prefsAt));
+    const writeRowFromPick = (): void => {
+      if (!prefs?.modelId) {
+        rememberBrain(botId, { rowStamp, prefsKey, prefsAt });
+        return;
+      }
+      const value: BotBrain = { modelId: prefs.modelId, reasoningEffort: prefs.reasoningEffort ?? null };
+      // The row's change notice brings the new stamp back here.
+      rememberBrain(botId, { rowStamp, prefsKey, prefsAt });
+      void registry.write([{ part: "brain", botId, value }]).catch((error: unknown) => {
+        logger.warn("bots.brain_row_write_failed", { botId, error: errorText(error) });
+      });
+    };
+    if (!rowIsNew || !row?.modelId) {
+      writeRowFromPick();
+      return;
+    }
+    if (!runnableHere(row.modelId)) {
+      if (memo?.rowStamp !== rowStamp) logger.warn("bots.brain_row_model_not_runnable", { botId, modelId: row.modelId });
+      writeRowFromPick();
+      return;
+    }
+    try {
+      state.updateIdentity({ modelPreferences: { modelId: row.modelId, reasoningEffort: row.reasoningEffort ?? null } as never });
+    } catch (error) {
+      logger.warn("bots.brain_row_apply_failed", { botId, modelId: row.modelId, error: errorText(error) });
+      return;
+    }
+    const applied = brainKey(state.getIdentity().modelPreferences);
+    rememberBrain(botId, { rowStamp, prefsKey: applied, prefsAt: rowStamp ?? prefsAt });
+    if (applied !== rowKey) {
+      logger.warn("bots.brain_row_model_not_runnable", { botId, modelId: row.modelId });
+      return;
+    }
+    void moveScoutModel(botId).catch((error: unknown) => logger.warn("bots.brain_move_failed", { botId, error: errorText(error) }));
+  };
+
+  /**
+   * A scout's identity on its home, for its model: checked now (the boot) and
+   * on every registry change; `noteIdentityChanged` after any identity write
+   * here (a model picked on the home writes the row). Returns the stop.
+   */
+  const attachBrain = (botId: BotId, state: BrainState): { noteIdentityChanged: () => void; stop: () => void } => {
+    brainHosts.set(botId, state);
+    queueMicrotask(() => syncBrain(botId));
+    return {
+      noteIdentityChanged: () => {
+        if (brainHosts.get(botId) === state) syncBrain(botId);
+      },
+      stop: () => {
+        if (brainHosts.get(botId) === state) brainHosts.delete(botId);
+        brainMovesPending.delete(botId);
+      },
+    };
+  };
+
   const stopRegistry = registry.onChange(() => {
+    // Only a scout whose brain row moved (or not yet seen): status rows change every few seconds.
+    for (const botId of brainHosts.keys()) {
+      const memo = readBrainMemos().get(botId);
+      if (!memo || (registry.rowStamp?.("brain", botId) ?? null) !== memo.rowStamp) syncBrain(botId);
+    }
     emit({ kind: "registry" });
     void flushDeferred().catch((error: unknown) => logger.warn("bots.deferred_asks_flush_failed", { error: errorText(error) }));
   });
@@ -1111,13 +1455,22 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     }
   };
 
+  /** Where a scout's chat lives on this machine; null when it is hosted elsewhere (or unknown, or deleted). Never boots. */
+  const chatScope = (botId: BotId): ExternalChatScope | null => {
+    const resolution = resolve(botId);
+    if (resolution.kind !== "local") return null;
+    return resolution.host === "project" ? { kind: "project", projectId: resolution.projectId } : { kind: "bots" };
+  };
+
   return {
     resolve,
+    chatScope,
     call,
     port,
     callInProject,
     attachChatService,
     mirrorLegacyAvatar,
+    attachBrain,
     /** Registry reads for `bots.list`: never throws. */
     list: (): BotRegistryParse => registry.read(),
     subscribe(listener: BotEventListener): () => void {
@@ -1130,9 +1483,14 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     statusRowKey: (botId: BotId) => ({ scope: BOT_SETTING_SCOPE, key: botSettingKey("status", botId) }),
     dispose(): void {
       disposed = true;
+      brainHosts.clear();
+      brainMovesPending.clear();
       stopRegistry();
       listeners.clear();
-      for (const slot of statusSlots.values()) if (slot.timer) clearTimeout(slot.timer);
+      for (const slot of statusSlots.values()) {
+        if (slot.timer) clearTimeout(slot.timer);
+        if (slot.activityTimer) clearTimeout(slot.activityTimer);
+      }
       statusSlots.clear();
     },
   };
@@ -1151,4 +1509,10 @@ export type ScoutsLink = {
   /** Hear a runtime's scouts (status rows and events); returns the stop. */
   attachChatService: (chat: Pick<AgentChatService, "onBotStatusChange">) => () => void;
   mirrorLegacyAvatar: (botId: BotId, state: Pick<AdeRuntime["ctoStateService"], "getIdentity" | "updateIdentity">) => void;
+  /** Keeps a scout's model and its `bots.brain.<id>` row the same on its home (`attachBrain`). */
+  attachBrain: (botId: BotId, state: Pick<AdeRuntime["ctoStateService"], "getIdentity" | "updateIdentity">) => { noteIdentityChanged: () => void; stop: () => void };
+  /** The router's events, for sync's `bots_event`; returns the stop. */
+  subscribe: (listener: BotEventListener) => () => void;
+  /** Where a scout's chat lives here, as the project id the chat readers know; null when hosted elsewhere. */
+  chatTarget: (botId: BotId) => { projectId: string } | null;
 };

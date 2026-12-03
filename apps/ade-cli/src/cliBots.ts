@@ -1,0 +1,844 @@
+/**
+ * `daex scouts` (alias `daex bots`): DAEX Scouts from a terminal.
+ *
+ * - `list`, `show` and every registry edit (`create`, `rename`, `look`,
+ *   `project`, `brain`, `home`, `mute`, `unmute`, `delete`) are account
+ *   calls: this computer's brain with no project (`bots.list`,
+ *   `botsRegistry.call`), so they work from any folder and wake nothing.
+ * - What acts on a scout (`ask`, `send`, `status`, the brain's live switch,
+ *   a new scout's first message) goes to that scout's HOME through the
+ *   brain's router (`bots.route`, `bots.ask`), never to the machine this
+ *   folder's project is on (CLAUDE.md, "Built for remote machines").
+ *
+ * Registry writes connect at cto role. The brain clamps any connection that
+ * claims a chat to `agent`, so from inside a chat they are refused: a scout
+ * changes scouts with its own tools (`createBot`, `updateBot`), and only when
+ * the person asked. `delete` is the person's alone, in the app; the brain's
+ * policy refuses it here, and this command says so in plain words.
+ *
+ * `ask --wait` blocks and prints the answer: a provider running in a terminal
+ * (the CLI surface) has no transcript anything could be put into, so this is
+ * how it gets one. Without `--wait`, from a chat, the answer arrives in that
+ * chat as a message.
+ */
+import { randomUUID } from "node:crypto";
+import {
+  asString,
+  CliToolError,
+  CliUsageError,
+  firstStandalonePositional,
+  isRecord,
+  readFlag,
+  readValue,
+  renderKeyValues,
+  type CliPlan,
+  type InvocationStep,
+  type JsonObject,
+} from "./cli";
+import { BRAND } from "../../desktop/src/shared/brand";
+import { accountRepoScopeKey } from "../../desktop/src/shared/accountSettingsScope";
+import { defaultBotLookFor, newBotId, normalizeBotName } from "../../desktop/src/shared/botRegistry";
+import {
+  BOT_ANIMALS,
+  BOT_ASK_MAX_TEXT_CHARS,
+  isBotAnimal,
+  isBotId,
+  type BotHome,
+  type BotProjectNote,
+  type BotRegistryWrite,
+  type BotSummary,
+} from "../../desktop/src/shared/types/bots";
+
+export const SCOUTS_SUBCOMMANDS = [
+  "list", "ls", "show", "create", "new", "rename", "look", "project", "brain", "model", "home", "move",
+  "mute", "unmute", "delete", "rm", "ask", "send", "status",
+] as const;
+
+export const SCOUTS_HELP_BODY = `  ${BRAND.BOTS_NAME}: the person's permanent helpers, each with a name and a face.
+  A ${BRAND.BOT_NOUN} is not a lane or a subagent: those are throwaway work.
+  Make one only when the person asks for one (or for a team); never delete one.
+
+    $ daex scouts list --text                        Every ${BRAND.BOT_NOUN} on the account
+    $ daex scouts show <id|name> --text              One ${BRAND.BOT_NOUN}: home, project, model, its chat id
+    $ daex scouts status <id|name> --text            Working, waiting on you, and its home now
+    $ daex scouts ask <id|name> --text "…" [--wait]  Ask it something; the answer comes back
+                                                     into your chat, or here with --wait
+    $ daex scouts send <id|name> --text "…"          A message as the person (a terminal only)
+    $ daex scouts create --name "…" [--animal <a>] [--home this|<machine>|cloud]
+        [--project <repo|name>] [--job "…"]          Make one (the person's terminal only)
+    $ daex scouts rename <id|name> --name "…"
+    $ daex scouts look <id|name> --animal <a>
+    $ daex scouts project <id|name> <repo|name> | --none
+    $ daex scouts brain <id|name> --model <id> [--effort <level>]
+    $ daex scouts home <id|name> this|<machine>|cloud Move it to another computer
+    $ daex scouts mute | unmute <id|name>            No sound, push or unread badge ("needs you" stays)
+    $ daex scouts delete <id|name>                   Refused: only the person deletes, in ${BRAND.NAME}
+
+  A name that two ${BRAND.BOTS_NOUN} share is refused; use the id.
+  \`show\` prints the ${BRAND.BOT_NOUN}'s chat id, so \`daex chat read <chat>\` works on it.
+  Writes need the person's terminal. Inside a chat, a ${BRAND.BOT_NOUN} uses its own tools
+  (createBot, updateBot), and only when the person asked.
+  Animals: ${BOT_ANIMALS.join(", ")}.
+`;
+
+const ASK_POLL_MS = 2_000;
+const ASK_WAIT_DEFAULT_MS = 10 * 60_000;
+
+/* ── Reading the registry and a scout reference ── */
+
+function registryOf(value: unknown): { bots: BotSummary[]; deleted: Array<{ id: string; deletedAt: string }> } {
+  const raw = isRecord(value) && isRecord(value.result) && Array.isArray(value.result.bots) ? value.result : value;
+  if (!isRecord(raw) || !Array.isArray(raw.bots)) return { bots: [], deleted: [] };
+  return {
+    bots: raw.bots.filter((bot): bot is BotSummary => isRecord(bot) && typeof bot.id === "string" && typeof bot.name === "string"),
+    deleted: Array.isArray(raw.deleted) ? raw.deleted.filter((row): row is { id: string; deletedAt: string } => isRecord(row) && typeof row.id === "string") : [],
+  };
+}
+
+/** The one scout `ref` names: its id, else its exact name (any case). Two with that name: refused with both ids. */
+export function resolveScoutRef(bots: readonly BotSummary[], ref: string): BotSummary {
+  const wanted = ref.trim();
+  const byId = bots.find((bot) => bot.id === wanted);
+  if (byId) return byId;
+  const named = bots.filter((bot) => bot.name.trim().toLowerCase() === wanted.toLowerCase());
+  if (named.length === 1) return named[0]!;
+  if (named.length > 1) {
+    throw new CliToolError(
+      `${named.length} ${BRAND.BOTS_NOUN} are named "${wanted}": ${named.map((bot) => bot.id).join(", ")}. Use the id.`,
+      { code: "ambiguous_name", ids: named.map((bot) => bot.id) },
+    );
+  }
+  if (isBotId(wanted)) throw new CliToolError(`No live ${BRAND.BOT_NOUN} ${wanted} is on this account (it may have been deleted).`, { code: "unknown_bot" });
+  const names = bots.map((bot) => bot.name).slice(0, 20);
+  throw new CliToolError(
+    `No ${BRAND.BOT_NOUN} is named "${wanted}".${names.length ? ` The account has: ${names.join(", ")}.` : ` The account has none yet.`}`,
+    { code: "unknown_bot" },
+  );
+}
+
+function homeText(home: BotHome | null): string {
+  if (!home) return "no home yet";
+  return home.kind === "cloud" ? BRAND.CLOUD_NAME : home.name;
+}
+
+function projectText(note: BotProjectNote): string | null {
+  return note ? note.origin?.trim() || note.name?.trim() || null : null;
+}
+
+function statusWord(bot: BotSummary): string {
+  if (bot.status?.needsYou) return "needs you";
+  if (bot.status?.working) return "working";
+  return "idle";
+}
+
+function scoutRow(bot: BotSummary): JsonObject {
+  return {
+    id: bot.id,
+    name: bot.name,
+    kind: bot.kind,
+    look: bot.look,
+    home: bot.home,
+    homeName: homeText(bot.home),
+    project: projectText(bot.project),
+    model: bot.brain?.modelId ?? null,
+    effort: bot.brain?.reasoningEffort ?? null,
+    muted: bot.muted,
+    status: statusWord(bot),
+    chatSessionId: bot.status?.sessionId ?? null,
+    createdAt: bot.createdAt,
+    createdBy: bot.createdBy,
+  };
+}
+
+/* ── Steps ── */
+
+const listStep: InvocationStep = { key: "list", method: "bots.list" };
+
+function registryStep(key: string, action: "registryWrite" | "deleteBot", args: (values: JsonObject) => JsonObject, optional = false): InvocationStep {
+  return {
+    key,
+    method: "botsRegistry.call",
+    params: (values) => ({ action, args: args(values) }),
+    ...(optional ? { optional: true } : {}),
+  };
+}
+
+function writeStep(key: string, write: (bot: BotSummary, values: JsonObject) => BotRegistryWrite | null, ref: string): InvocationStep {
+  return {
+    key,
+    method: "botsRegistry.call",
+    skipWhen: (values) => write(resolveScoutRef(registryOf(values.list).bots, ref), values) === null,
+    params: (values) => ({ action: "registryWrite", args: { write: write(resolveScoutRef(registryOf(values.list).bots, ref), values) } }),
+  };
+}
+
+function routeStep(key: string, ref: string, method: string, args: (bot: BotSummary) => JsonObject = () => ({}), optional = false, timeoutMs?: number): InvocationStep {
+  return {
+    key,
+    method: "bots.route",
+    params: (values) => {
+      const bot = resolveScoutRef(registryOf(values.list).bots, ref);
+      return { botId: bot.id, method, args: args(bot) };
+    },
+    ...(optional ? { optional: true } : {}),
+    ...(timeoutMs ? { timeoutMs } : {}),
+  };
+}
+
+/** Writes are the person's: from a chat the brain answers with a role refusal; say what to do instead. */
+function writeRefusalHint(error: unknown): never {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/elevated role|requires the cto role|limited to user clients|not allowed for role/i.test(message)) {
+    throw new CliToolError(
+      `Only the person changes ${BRAND.BOTS_NOUN} from a terminal. Inside a chat, a ${BRAND.BOT_NOUN} uses its createBot or updateBot tool, and only when the person asked for it.`,
+      { code: "person_only", cause: message },
+    );
+  }
+  throw error;
+}
+
+function failedStep(value: unknown): string | null {
+  return isRecord(value) && value.ok === false && typeof value.error === "string" ? value.error : null;
+}
+
+const WRITE_PLAN: Pick<Extract<CliPlan, { kind: "execute" }>, "machineOnly" | "machineAutoStart" | "connectRole"> = {
+  machineOnly: true,
+  machineAutoStart: true,
+  connectRole: "cto",
+};
+
+const READ_PLAN: Pick<Extract<CliPlan, { kind: "execute" }>, "machineOnly" | "machineAutoStart"> = {
+  machineOnly: true,
+  machineAutoStart: true,
+};
+
+function needRef(args: string[], verb: string): string {
+  const ref = firstStandalonePositional(args);
+  if (!ref) throw new CliUsageError(`scouts ${verb} needs a ${BRAND.BOT_NOUN}: its id or its name.`);
+  return ref;
+}
+
+function projectNoteOf(project: string): BotProjectNote {
+  const value = project.trim();
+  if (!value) return null;
+  return accountRepoScopeKey(value)
+    ? { origin: value, name: value.replace(/\.git$/i, "").split(/[/:]/).filter(Boolean).pop() ?? value }
+    : { origin: null, name: value };
+}
+
+/* ── Homes ── */
+
+type HomeChoice = { kind: "this" } | { kind: "cloud" } | { kind: "machine"; name: string };
+
+function readHomeChoice(raw: string | null): HomeChoice {
+  const value = raw?.trim() || "this";
+  if (value === "this" || value === "here" || value === "local") return { kind: "this" };
+  if (value === "cloud" || value.toLowerCase() === BRAND.CLOUD_NAME.toLowerCase()) return { kind: "cloud" };
+  return { kind: "machine", name: value };
+}
+
+function homeSteps(choice: HomeChoice): InvocationStep[] {
+  if (choice.kind === "this") return [{ key: "sync", method: "sync.getStatus", optional: true, timeoutMs: 10_000 }];
+  if (choice.kind === "machine") return [{ key: "devices", method: "sync.listDevices", optional: true, timeoutMs: 10_000 }];
+  return [];
+}
+
+function homeFrom(choice: HomeChoice, values: JsonObject, at: string): BotHome {
+  if (choice.kind === "cloud") return { kind: "cloud", instanceId: null, deviceId: null, machineKey: null, chosenAt: at };
+  if (choice.kind === "this") {
+    const status = isRecord(values.sync) ? values.sync : {};
+    const local = isRecord(status.localDevice) ? status.localDevice : null;
+    const deviceId = asString(local?.deviceId);
+    if (!deviceId) {
+      throw new CliToolError(
+        `This computer has no ${BRAND.NAME} device id yet (${failedStep(values.sync) ?? "sync is off"}). Sign in, or pick --home cloud.`,
+        { code: "no_device_id" },
+      );
+    }
+    return { kind: "machine", deviceId, name: asString(local?.name) ?? "This computer", hostname: asString(local?.lastHost), chosenAt: at };
+  }
+  const raw = values.devices;
+  const devices = Array.isArray(raw) ? raw : isRecord(raw) && Array.isArray(raw.devices) ? raw.devices : [];
+  const wanted = choice.name.toLowerCase();
+  const matches = devices.filter((device): device is JsonObject => isRecord(device)
+    && (asString(device.deviceId) === choice.name || asString(device.name)?.toLowerCase() === wanted));
+  if (matches.length !== 1) {
+    const names = devices.map((device) => (isRecord(device) ? asString(device.name) : null)).filter(Boolean);
+    throw new CliToolError(
+      matches.length > 1
+        ? `${matches.length} computers are named "${choice.name}"; pass its device id.`
+        : `No computer named "${choice.name}" is paired with this one.${names.length ? ` Paired: ${names.join(", ")}.` : ""} Use this, cloud, or a paired computer's name.`,
+      { code: "unknown_machine" },
+    );
+  }
+  const device = matches[0]!;
+  return { kind: "machine", deviceId: asString(device.deviceId)!, name: asString(device.name) ?? choice.name, hostname: asString(device.lastHost), chosenAt: at };
+}
+
+/* ── list / show / status ── */
+
+function buildListPlan(): CliPlan {
+  return {
+    kind: "execute",
+    label: "scouts list",
+    ...READ_PLAN,
+    steps: [listStep],
+    shapeResult: (values) => {
+      const { bots } = registryOf(values.list);
+      return { count: bots.length, scouts: bots.map(scoutRow) };
+    },
+    formatText: (result) => {
+      const rows = isRecord(result) && Array.isArray(result.scouts) ? (result.scouts as JsonObject[]) : [];
+      if (!rows.length) return `No ${BRAND.BOTS_NOUN} on this account yet. The person makes one with + on the ${BRAND.BOTS_TAB_LABEL} tab.`;
+      return [
+        `${rows.length} ${rows.length === 1 ? BRAND.BOT_NOUN : BRAND.BOTS_NOUN}`,
+        ...rows.map((row) => [
+          `  ${row.name}`,
+          `${row.id}`,
+          `${row.homeName}`,
+          `${row.status}${row.muted ? ", muted" : ""}`,
+          ...(row.project ? [`project ${row.project}`] : []),
+        ].join("  ·  ")),
+      ].join("\n");
+    },
+  };
+}
+
+function scoutDetailText(row: JsonObject, extra: Array<[string, unknown]> = []): string {
+  return renderKeyValues(`${BRAND.BOT_NOUN} ${row.name}`, [
+    ["id", row.id],
+    ["home", row.homeName],
+    ["project", row.project ?? "none"],
+    ["model", row.model ? `${row.model}${row.effort ? ` (${row.effort})` : ""}` : "its home's default"],
+    ["status", `${row.status}${row.muted ? ", muted" : ""}`],
+    ["chat", row.chatSessionId ?? "none yet"],
+    ...extra,
+  ], ["chat"]);
+}
+
+function buildShowPlan(args: string[]): CliPlan {
+  const ref = needRef(args, "show");
+  return {
+    kind: "execute",
+    label: "scouts show",
+    ...READ_PLAN,
+    steps: [
+      listStep,
+      // The live chat on its home, when that home answers soon (a read never wakes a cloud computer).
+      routeStep("summary", ref, "chat.getSummary", () => ({}), true, 8_000),
+    ],
+    shapeResult: (values) => {
+      const bot = resolveScoutRef(registryOf(values.list).bots, ref);
+      const summary = isRecord(values.summary) && !failedStep(values.summary) ? values.summary : null;
+      const row = scoutRow(bot);
+      return {
+        ...row,
+        chatSessionId: asString(summary?.sessionId) ?? row.chatSessionId,
+        live: summary
+          ? { sessionId: asString(summary.sessionId), status: asString(summary.status), modelId: asString(summary.modelId), title: asString(summary.title) }
+          : null,
+        ...(failedStep(values.summary) ? { liveError: failedStep(values.summary) } : {}),
+        next: `daex chat read ${asString(summary?.sessionId) ?? row.chatSessionId ?? "<chat>"} reads its chat (on its home's brain).`,
+      };
+    },
+    formatText: (result) => {
+      const row = isRecord(result) ? result : {};
+      const live = isRecord(row.live) ? row.live : null;
+      return scoutDetailText(row, [
+        ["live", live ? `${live.status ?? "?"} on ${live.modelId ?? "?"}` : row.liveError ? `its home didn't answer (${String(row.liveError)})` : null],
+      ]);
+    },
+  };
+}
+
+function buildStatusPlan(args: string[]): CliPlan {
+  const ref = needRef(args, "status");
+  return {
+    kind: "execute",
+    label: "scouts status",
+    ...READ_PLAN,
+    steps: [listStep, routeStep("attention", ref, "getAttention", () => ({}), true, 8_000)],
+    shapeResult: (values) => {
+      const bot = resolveScoutRef(registryOf(values.list).bots, ref);
+      const attention = isRecord(values.attention) && !failedStep(values.attention) ? values.attention : null;
+      return {
+        id: bot.id,
+        name: bot.name,
+        home: homeText(bot.home),
+        status: statusWord(bot),
+        working: bot.status?.working ?? false,
+        needsYou: bot.status?.needsYou ?? false,
+        needsYouSince: bot.status?.needsYouSince ?? null,
+        lastReplyAt: bot.status?.lastReplyAt ?? null,
+        muted: bot.muted,
+        live: attention,
+        ...(failedStep(values.attention) ? { liveError: failedStep(values.attention) } : {}),
+      };
+    },
+    formatText: (result) => {
+      const row = isRecord(result) ? result : {};
+      return renderKeyValues(`${BRAND.BOT_NOUN} ${row.name}`, [
+        ["status", `${row.status}${row.muted ? ", muted" : ""}`],
+        ["home", row.home],
+        ["waiting since", row.needsYouSince],
+        ["last reply", row.lastReplyAt],
+        ["live", row.live ? "its home answered" : row.liveError ? `its home didn't answer (${String(row.liveError)})` : null],
+      ]);
+    },
+  };
+}
+
+/* ── create and the registry edits ── */
+
+function buildCreatePlan(args: string[]): CliPlan {
+  const name = normalizeBotName(readValue(args, ["--name"]) ?? firstStandalonePositional(args) ?? "");
+  if (!name) throw new CliUsageError(`scouts create needs --name "…" (letters, numbers and spaces).`);
+  const animal = readValue(args, ["--animal"]);
+  if (animal && !isBotAnimal(animal)) throw new CliUsageError(`--animal must be one of: ${BOT_ANIMALS.join(", ")}.`);
+  const home = readHomeChoice(readValue(args, ["--home", "--where"]));
+  const project = readValue(args, ["--project"]);
+  const job = readValue(args, ["--job", "--text"])?.trim().slice(0, BOT_ASK_MAX_TEXT_CHARS) || null;
+  const id = newBotId();
+  const at = new Date().toISOString();
+  return {
+    kind: "execute",
+    label: "scouts create",
+    ...WRITE_PLAN,
+    steps: [
+      listStep,
+      ...homeSteps(home),
+      registryStep("bot", "registryWrite", (values) => {
+        const taken = registryOf(values.list).bots.map((bot) => bot.look);
+        const fallback = defaultBotLookFor(name.toLowerCase(), taken);
+        return {
+          write: {
+            part: "bot",
+            botId: id,
+            value: {
+              v: 1, id, kind: "bot", name,
+              // Screens show no colour; the record keeps the default one.
+              look: { animal: isBotAnimal(animal) ? animal : fallback.animal, color: fallback.color },
+              createdAt: at,
+              createdBy: { kind: "person" },
+            },
+          } satisfies BotRegistryWrite,
+        };
+      }),
+      registryStep("project", "registryWrite", () => ({ write: { part: "project", botId: id, value: project ? projectNoteOf(project) : null } })),
+      registryStep("home", "registryWrite", (values) => ({ write: { part: "home", botId: id, value: homeFrom(home, values, at) } })),
+      ...(job
+        ? [{ key: "job", method: "bots.route", params: { botId: id, method: "chat.startScout", args: { text: job } }, optional: true } satisfies InvocationStep]
+        : []),
+    ],
+    shapeResult: (values) => {
+      for (const key of ["bot", "project", "home"]) {
+        const error = failedStep(values[key]);
+        if (error) writeRefusalHint(new Error(error));
+      }
+      const jobError = failedStep(values.job);
+      return {
+        id,
+        name,
+        home: home.kind === "cloud" ? BRAND.CLOUD_NAME : home.kind === "this" ? "this computer" : home.name,
+        project: project ? projectText(projectNoteOf(project)) : null,
+        ...(job ? { jobSent: !jobError, ...(jobError ? { jobError } : {}) } : {}),
+        next: job && !jobError
+          ? `It has its job. daex scouts show ${id} prints its chat id.`
+          : `Give it its job: daex scouts send ${id} --text "…".`,
+      };
+    },
+    formatText: (result) => {
+      const row = isRecord(result) ? result : {};
+      return renderKeyValues(`Made ${BRAND.BOT_NOUN} ${row.name}`, [
+        ["id", row.id],
+        ["home", row.home],
+        ["project", row.project ?? "none"],
+        ["job", row.jobSent === true ? "sent" : row.jobError ? `not sent: ${String(row.jobError)}` : null],
+        ["next", row.next],
+      ], ["next"]);
+    },
+  };
+}
+
+/** One registry edit of one scout: `write` builds the row from the scout as it is now. */
+function editPlan(label: string, ref: string, write: (bot: BotSummary, values: JsonObject) => BotRegistryWrite | null, done: (bot: BotSummary) => string, extraSteps: InvocationStep[] = []): CliPlan {
+  return {
+    kind: "execute",
+    label,
+    ...WRITE_PLAN,
+    steps: [listStep, ...extraSteps, { ...writeStep("result", write, ref), optional: true }],
+    shapeResult: (values) => {
+      const bot = resolveScoutRef(registryOf(values.list).bots, ref);
+      const error = failedStep(values.result);
+      if (error) writeRefusalHint(new Error(error));
+      return { id: bot.id, name: bot.name, saved: true, message: done(bot) };
+    },
+    formatText: (result) => (isRecord(result) ? String(result.message) : ""),
+  };
+}
+
+function recordOf(bot: BotSummary) {
+  const { project: _p, home: _h, brain: _b, muted: _m, status: _s, readSeq: _r, ...record } = bot;
+  return record;
+}
+
+function buildRenamePlan(args: string[]): CliPlan {
+  const newName = normalizeBotName(readValue(args, ["--name", "--to"]) ?? "");
+  const ref = needRef(args, "rename");
+  const fallbackName = normalizeBotName(firstStandalonePositional(args) ?? "");
+  const name = newName ?? fallbackName;
+  if (!name) throw new CliUsageError(`scouts rename needs --name "…" (letters, numbers and spaces).`);
+  return editPlan("scouts rename", ref, (bot) => ({ part: "bot", botId: bot.id, value: { ...recordOf(bot), name } }), (bot) => `Renamed ${bot.name} to ${name} (${bot.id}).`);
+}
+
+function buildLookPlan(args: string[]): CliPlan {
+  const animal = readValue(args, ["--animal"]);
+  const ref = needRef(args, "look");
+  if (!animal || !isBotAnimal(animal)) throw new CliUsageError(`scouts look needs --animal, one of: ${BOT_ANIMALS.join(", ")}.`);
+  return editPlan("scouts look", ref, (bot) => ({
+    part: "bot",
+    botId: bot.id,
+    value: { ...recordOf(bot), look: { ...bot.look, animal } },
+  }), (bot) => `${bot.name} is now a ${animal}.`);
+}
+
+function buildProjectPlan(args: string[]): CliPlan {
+  const none = readFlag(args, ["--none", "--clear"]);
+  const flagged = readValue(args, ["--project"]);
+  const ref = needRef(args, "project");
+  const project = none ? "" : flagged ?? firstStandalonePositional(args);
+  if (project === null) throw new CliUsageError("scouts project needs a repository or project name, or --none.");
+  const note = projectNoteOf(project);
+  return editPlan("scouts project", ref, (bot) => ({ part: "project", botId: bot.id, value: note }),
+    (bot) => (note ? `${bot.name}'s project is now ${projectText(note)}.` : `${bot.name} has no project now.`));
+}
+
+function buildMutePlan(args: string[], muted: boolean): CliPlan {
+  const ref = needRef(args, muted ? "mute" : "unmute");
+  return editPlan(muted ? "scouts mute" : "scouts unmute", ref, (bot) => ({ part: "mute", botId: bot.id, value: muted }),
+    (bot) => (muted ? `Muted ${bot.name}: no sound, push or unread badge. "Needs you" still shows.` : `Unmuted ${bot.name}.`));
+}
+
+function buildHomePlan(args: string[]): CliPlan {
+  const flagged = readValue(args, ["--home", "--to"]);
+  const ref = needRef(args, "home");
+  const choice = readHomeChoice(flagged ?? firstStandalonePositional(args));
+  const at = new Date().toISOString();
+  return editPlan("scouts home", ref, (bot, values) => ({ part: "home", botId: bot.id, value: homeFrom(choice, values, at) }),
+    (bot) => `${bot.name} now lives on ${choice.kind === "cloud" ? BRAND.CLOUD_NAME : choice.kind === "this" ? "this computer" : choice.name}. Its memory moves with it; its old chat stays readable where it was.`,
+    homeSteps(choice));
+}
+
+/** The models the scout's home can run: registry ids, or the ids its home answered. */
+function modelIdsOf(value: unknown): Array<{ id: string; efforts: string[] }> {
+  const models = Array.isArray(value) ? value : isRecord(value) && Array.isArray(value.models) ? value.models : [];
+  return models.flatMap((entry) => {
+    if (!isRecord(entry)) return [];
+    const id = asString(entry.modelId) ?? asString(entry.id);
+    if (!id) return [];
+    const efforts = Array.isArray(entry.reasoningEfforts)
+      ? entry.reasoningEfforts.map((level) => (isRecord(level) ? asString(level.effort) : null)).filter((level): level is string => Boolean(level))
+      : [];
+    return [{ id, efforts }];
+  });
+}
+
+function buildBrainPlan(args: string[]): CliPlan {
+  const model = readValue(args, ["--model", "--model-id"])?.trim() || null;
+  const effort = readValue(args, ["--effort", "--reasoning-effort"])?.trim() || null;
+  const ref = needRef(args, "brain");
+  if (!model) throw new CliUsageError("scouts brain needs --model <id> (daex scouts brain <scout> --model <id> [--effort <level>]).");
+  const check = (values: JsonObject): { id: string; efforts: string[] } => {
+    const error = failedStep(values.models);
+    if (error) throw new CliToolError(`Its home's models could not be read (${error}), so nothing changed. Try again when its home is on.`, { code: "home_unreachable" });
+    const models = modelIdsOf(values.models);
+    const found = models.find((entry) => entry.id === model || entry.id.split("/").pop() === model);
+    if (!found) {
+      throw new CliToolError(`Its home can't run ${model}. It can run: ${models.map((entry) => entry.id).join(", ") || "none it reported"}.`, { code: "model_not_on_home" });
+    }
+    if (effort && found.efforts.length && !found.efforts.includes(effort)) {
+      throw new CliToolError(`${found.id} takes effort ${found.efforts.join(", ")}, not ${effort}.`, { code: "bad_effort" });
+    }
+    return found;
+  };
+  return {
+    kind: "execute",
+    label: "scouts brain",
+    ...WRITE_PLAN,
+    steps: [
+      listStep,
+      routeStep("models", ref, "chat.models", () => ({}), true, 20_000),
+      { ...writeStep("result", (bot, values) => ({ part: "brain", botId: bot.id, value: { modelId: check(values).id, reasoningEffort: effort } }), ref), optional: true },
+      // A home that answers moves the live chat now (as the settings page does); else its next ensure reads the row.
+      routeStep("identity", ref, "updateIdentity", () => ({}), true, 15_000),
+      routeStep("session", ref, "chat.updateSession", () => ({}), true, 15_000),
+    ].map((step) => {
+      if (step.key !== "identity" && step.key !== "session") return step;
+      return {
+        ...step,
+        skipWhen: (values: JsonObject) => Boolean(failedStep(values.result)) || !values.result,
+        params: (values: JsonObject) => {
+          const bot = resolveScoutRef(registryOf(values.list).bots, ref);
+          const id = check(values).id;
+          return step.key === "identity"
+            ? { botId: bot.id, method: "updateIdentity", args: { patch: { modelPreferences: { modelId: id, reasoningEffort: effort } } } }
+            : { botId: bot.id, method: "chat.updateSession", args: { modelId: id, reasoningEffort: effort } };
+        },
+      };
+    }),
+    shapeResult: (values) => {
+      const bot = resolveScoutRef(registryOf(values.list).bots, ref);
+      const id = check(values).id;
+      const error = failedStep(values.result);
+      if (error) writeRefusalHint(new Error(error));
+      const live = !failedStep(values.identity) && values.identity !== undefined;
+      return {
+        id: bot.id,
+        name: bot.name,
+        modelId: id,
+        reasoningEffort: effort,
+        appliedNow: live,
+        message: live
+          ? `${bot.name} now runs ${id}${effort ? ` (${effort})` : ""}, from its next turn.`
+          : `Saved: ${bot.name} runs ${id}${effort ? ` (${effort})` : ""}. Its home didn't take it now (${failedStep(values.identity) ?? "no answer"}); it applies when that home next opens its chat.`,
+      };
+    },
+    formatText: (result) => (isRecord(result) ? String(result.message) : ""),
+  };
+}
+
+function buildDeletePlan(args: string[]): CliPlan {
+  const ref = needRef(args, "delete");
+  return {
+    kind: "execute",
+    label: "scouts delete",
+    ...WRITE_PLAN,
+    steps: [
+      listStep,
+      // Asked of the brain so its policy speaks (`ADE_ACTION_USER_ONLY.bots`): only the desktop app on this computer passes.
+      registryStep("result", "deleteBot", (values) => ({ botId: resolveScoutRef(registryOf(values.list).bots, ref).id }), true),
+    ],
+    shapeResult: (values) => {
+      const bot = resolveScoutRef(registryOf(values.list).bots, ref);
+      const error = failedStep(values.result);
+      if (error) {
+        throw new CliToolError(
+          `Not deleted. Only the person deletes a ${BRAND.BOT_NOUN}, in the ${BRAND.NAME} app: open ${bot.name}, then Settings, then Delete. `
+          + `No agent and no terminal command can delete one.`,
+          { code: "person_only", botId: bot.id, cause: error },
+        );
+      }
+      return { id: bot.id, name: bot.name, deleted: true };
+    },
+  };
+}
+
+/* ── ask and send ── */
+
+type AskWaitResult = {
+  botId: string | null;
+  name: string | null;
+  state: "waiting" | "answered" | "timed_out" | "refused";
+  answer: string | null;
+  message?: string;
+};
+
+/** The scout's reply to this ask in its transcript: the assistant text after the ask's own message. */
+export function readAskAnswer(entries: unknown, askText: string, askedAtMs: number, busy: boolean): { found: boolean; answer: string | null; done: boolean } {
+  const list = Array.isArray(entries) ? entries.filter(isRecord) : [];
+  const needle = askText.trim().slice(0, 200);
+  let start = -1;
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const entry = list[index]!;
+    if (entry.role !== "user") continue;
+    const body = `${asString(entry.displayText) ?? ""}\n${asString(entry.text) ?? ""}`;
+    const at = Date.parse(asString(entry.timestamp) ?? "");
+    // Two minutes of slack for another computer's clock.
+    if (body.includes(needle) && (!Number.isFinite(at) || at >= askedAtMs - 120_000)) {
+      start = index;
+      break;
+    }
+  }
+  if (start < 0) return { found: false, answer: null, done: false };
+  const after: string[] = [];
+  let closed = false;
+  for (const entry of list.slice(start + 1)) {
+    if (entry.role === "user") {
+      closed = true;
+      break;
+    }
+    const text = asString(entry.text)?.trim();
+    if (entry.role === "assistant" && text) after.push(text);
+  }
+  const answer = after.length ? after[after.length - 1]! : null;
+  return { found: true, answer, done: Boolean(answer) && (closed || !busy) };
+}
+
+function buildAskPlan(args: string[]): CliPlan {
+  const wait = readFlag(args, ["--wait"]);
+  const timeoutRaw = readValue(args, ["--wait-timeout", "--wait-ms"]);
+  const text = (readValue(args, ["--text", "--message", "--question"]) ?? "").trim();
+  const ref = needRef(args, "ask");
+  const question = text || args.filter((arg) => !arg.startsWith("-")).join(" ").trim();
+  if (!question) throw new CliUsageError(`scouts ask needs --text "…".`);
+  if (question.length > BOT_ASK_MAX_TEXT_CHARS) throw new CliUsageError(`An ask is at most ${BOT_ASK_MAX_TEXT_CHARS} characters.`);
+  const waitMs = timeoutRaw && Number.isFinite(Number(timeoutRaw)) ? Math.max(5_000, Number(timeoutRaw)) : ASK_WAIT_DEFAULT_MS;
+  const inChat = Boolean(process.env.ADE_CHAT_SESSION_ID?.trim());
+  const requestId = `cli-${randomUUID()}`;
+  const askedAt = Date.now();
+  const steps: InvocationStep[] = [
+    listStep,
+    {
+      key: "result",
+      method: "bots.ask",
+      params: (values) => ({
+        botId: resolveScoutRef(registryOf(values.list).bots, ref).id,
+        text: question,
+        requestId,
+        // From a chat with no --wait the answer comes back into that chat.
+        replyToCaller: inChat && !wait,
+      }),
+    },
+  ];
+  const shapeAsk = (values: JsonObject): JsonObject => {
+    const bot = resolveScoutRef(registryOf(values.list).bots, ref);
+    const result = isRecord(values.result) ? values.result : {};
+    if (result.accepted !== true) {
+      return { botId: bot.id, name: bot.name, state: "refused", answer: null, message: asString(result.message) ?? "The ask was refused." } satisfies AskWaitResult;
+    }
+    if (wait) return { botId: bot.id, name: bot.name, state: "waiting", answer: null } satisfies AskWaitResult;
+    const where = result.delivery === "queued_cloud" ? `Its ${BRAND.CLOUD_NAME} computer is waking. ` : "";
+    return {
+      ...(result as JsonObject),
+      botId: bot.id,
+      name: bot.name,
+      message: inChat
+        ? `Asked ${bot.name}. ${where}The answer comes back into this chat as a message. Carry on; don't poll.`
+        : `Asked ${bot.name}. ${where}The answer shows in its chat. Add --wait to get it here.`,
+    };
+  };
+  const pollPlan: Extract<CliPlan, { kind: "execute" }> = {
+    kind: "execute",
+    label: "scouts ask --wait",
+    ...READ_PLAN,
+    steps: [
+      listStep,
+      routeStep("read", ref, "chat.read", () => ({ limit: 40 }), true, 15_000),
+      routeStep("summary", ref, "chat.getSummary", () => ({}), true, 15_000),
+    ],
+    shapeResult: (values): AskWaitResult => {
+      const bot = resolveScoutRef(registryOf(values.list).bots, ref);
+      const summary = isRecord(values.summary) && !failedStep(values.summary) ? values.summary : null;
+      const busy = summary ? summary.status === "active" : true;
+      const found = readAskAnswer(failedStep(values.read) ? [] : values.read, question, askedAt, busy);
+      if (found.done) return { botId: bot.id, name: bot.name, state: "answered", answer: found.answer };
+      if (Date.now() - askedAt > waitMs) {
+        return {
+          botId: bot.id,
+          name: bot.name,
+          state: "timed_out",
+          answer: found.answer,
+          message: `${bot.name} hasn't finished after ${Math.round(waitMs / 1000)} s. Its answer will show in its chat: daex scouts show ${bot.id}.`,
+        };
+      }
+      return { botId: bot.id, name: bot.name, state: "waiting", answer: null };
+    },
+  };
+  const isFinal = (result: unknown): boolean => !isRecord(result) || result.state !== "waiting";
+  return {
+    kind: "execute",
+    label: "scouts ask",
+    ...READ_PLAN,
+    steps,
+    shapeResult: shapeAsk,
+    ...(wait
+      ? {
+          minTimeoutMs: waitMs + 60_000,
+          followResult: {
+            plan: pollPlan,
+            intervalMs: ASK_POLL_MS,
+            done: isFinal,
+            progress: (result: unknown) => (isRecord(result) && result.state === "waiting" ? `Waiting for ${String(result.name ?? BRAND.BOT_NOUN)} to answer…` : null),
+          },
+        }
+      : {}),
+    exitCodeFromResult: (result) => (isRecord(result) && (result.state === "refused" || result.state === "timed_out" || result.accepted === false) ? 1 : 0),
+    formatText: (result) => {
+      if (!isRecord(result)) return "";
+      if (result.state === "answered") return String(result.answer ?? "");
+      return String(result.message ?? result.answer ?? "");
+    },
+  };
+}
+
+function buildSendPlan(args: string[]): CliPlan {
+  const text = (readValue(args, ["--text", "--message"]) ?? "").trim();
+  const ref = needRef(args, "send");
+  if (!text) throw new CliUsageError(`scouts send needs --text "…".`);
+  return {
+    kind: "execute",
+    label: "scouts send",
+    ...WRITE_PLAN,
+    steps: [listStep, { ...routeStep("result", ref, "chat.send", () => ({ text, clientSendId: `cli-${randomUUID()}` })), optional: true }],
+    shapeResult: (values) => {
+      const bot = resolveScoutRef(registryOf(values.list).bots, ref);
+      const error = failedStep(values.result);
+      if (error) {
+        if (/elevated role/i.test(error)) {
+          throw new CliToolError(
+            `Only the person sends as themselves to a ${BRAND.BOT_NOUN}. From a chat, ask it instead: daex scouts ask ${bot.id} --text "…".`,
+            { code: "person_only", cause: error },
+          );
+        }
+        throw new CliToolError(error, { botId: bot.id });
+      }
+      return { id: bot.id, name: bot.name, sent: true, message: `Sent to ${bot.name}.` };
+    },
+    formatText: (result) => (isRecord(result) ? String(result.message) : ""),
+  };
+}
+
+/* ── The family ── */
+
+export function buildScoutsPlan(args: string[], helpText: string): CliPlan {
+  const sub = args[0] && !args[0].startsWith("-") ? args.shift()! : "list";
+  switch (sub) {
+    case "list":
+    case "ls":
+      return buildListPlan();
+    case "show":
+      return buildShowPlan(args);
+    case "status":
+      return buildStatusPlan(args);
+    case "create":
+    case "new":
+      return buildCreatePlan(args);
+    case "rename":
+      return buildRenamePlan(args);
+    case "look":
+      return buildLookPlan(args);
+    case "project":
+      return buildProjectPlan(args);
+    case "brain":
+    case "model":
+      return buildBrainPlan(args);
+    case "home":
+    case "move":
+      return buildHomePlan(args);
+    case "mute":
+      return buildMutePlan(args, true);
+    case "unmute":
+      return buildMutePlan(args, false);
+    case "delete":
+    case "rm":
+      return buildDeletePlan(args);
+    case "ask":
+      return buildAskPlan(args);
+    case "send":
+      return buildSendPlan(args);
+    case "help":
+      return { kind: "help", text: helpText };
+    default:
+      throw new CliUsageError(`Unknown scouts subcommand '${sub}'. Run 'daex help scouts'.`);
+  }
+}

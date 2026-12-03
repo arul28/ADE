@@ -715,6 +715,16 @@ describe("multi-project RPC server", () => {
       // Settings › MCP servers in a window with no project on this computer.
       ["the desktop reads an account setting", desktop, null, "accountSettings.call", "get", null],
       ["a paired device reads an account setting", desktop, "peer-device-1", "accountSettings.call", "get", /only this computer's own connections/],
+      // DAEX Scouts from any folder (`daex scouts …`, and DAEX MCP through it):
+      // anyone lists, the person's own terminal edits, only the desktop deletes.
+      ["a terminal lists scouts", terminal, null, "botsRegistry.call", "list", null],
+      ["an agent lists scouts", agent, null, "botsRegistry.call", "list", null],
+      ["a terminal renames a scout", terminal, null, "botsRegistry.call", "registryWrite", null],
+      ["an agent renames a scout", agent, null, "botsRegistry.call", "registryWrite", /requires elevated role/],
+      ["the desktop deletes a scout", desktop, null, "botsRegistry.call", "deleteBot", null],
+      ["a terminal deletes a scout", terminal, null, "botsRegistry.call", "deleteBot", /limited to the DAEX desktop app on this computer/],
+      ["an agent deletes a scout", agent, null, "botsRegistry.call", "deleteBot", /limited to the DAEX desktop app on this computer/],
+      ["another machine's desktop deletes a scout", remoteDesktop, null, "botsRegistry.call", "deleteBot", /limited to the DAEX desktop app on this computer/],
     ] as const)("%s", async (_label, init, peerDeviceId, method, action, refused) => {
       const service = {
         list: vi.fn(async () => ["box"]),
@@ -722,14 +732,16 @@ describe("multi-project RPC server", () => {
         cloud_sign_in_save_key: vi.fn(async () => ({ saved: true })),
         get: vi.fn(() => "the-key"),
         access: vi.fn(async () => ({ enabled: !_label.includes("off the list") })),
+        registryWrite: vi.fn(async () => true),
+        deleteBot: vi.fn(async () => true),
       };
-      const { handler, projectRegistry } = await connect(init, { cloud: service, account_vault: service, account_settings: service }, peerDeviceId);
+      const { handler, projectRegistry } = await connect(init, { cloud: service, account_vault: service, account_settings: service, bots: service }, peerDeviceId);
       const call = handler({ jsonrpc: "2.0", id: 2, method, params: { action, argsList: ["all", "integration", CLOUD_PROVIDER_VAULT_ITEM] } });
       if (refused) {
         await expect(call).rejects.toThrow(refused);
         expect(service[action]).not.toHaveBeenCalled();
       } else {
-        const domain = { "cloud.call": "cloud", "accountVault.call": "account_vault", "accountSettings.call": "account_settings" }[method];
+        const domain = { "cloud.call": "cloud", "accountVault.call": "account_vault", "accountSettings.call": "account_settings", "botsRegistry.call": "bots" }[method];
         await expect(call).resolves.toMatchObject({ domain, action });
         expect(service[action]).toHaveBeenCalledTimes(1);
       }

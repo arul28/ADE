@@ -1794,6 +1794,35 @@ const CTO_OPERATOR_TOOL_SPECS: ToolSpec[] = [
       }
     }
   },
+  {
+    name: "updateBot",
+    description: "Change scouts the person asked you to change, several in one call: rename, main model and effort, project (empty clears it), mute. Only when the person asked in this chat. Never deletes a scout. A model must be one the scout's home can run; a refusal lists them.",
+    inputSchema: {
+      type: "object",
+      required: ["changes"],
+      additionalProperties: false,
+      properties: {
+        changes: {
+          type: "array",
+          minItems: 1,
+          maxItems: BOTS_MAX_PER_ACCOUNT,
+          items: {
+            type: "object",
+            required: ["botId"],
+            additionalProperties: false,
+            properties: {
+              botId: { type: "string", minLength: 1 },
+              name: { type: "string", minLength: 1 },
+              modelId: { type: "string", minLength: 1 },
+              reasoningEffort: { type: "string", minLength: 1 },
+              project: { type: "string" },
+              muted: { type: "boolean" }
+            }
+          }
+        }
+      }
+    }
+  },
 ];
 
 const CTO_LINEAR_SYNC_TOOL_SPECS: ToolSpec[] = [

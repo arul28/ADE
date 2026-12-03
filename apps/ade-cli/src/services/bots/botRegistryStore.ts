@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import {
   BOT_SETTING_KEY_PREFIX,
   BOT_SETTING_SCOPE,
+  botSettingKey,
   parseBotRows,
   type BotRegistryRowInput,
 } from "../../../../desktop/src/shared/botRegistry";
@@ -27,6 +28,7 @@ import {
   isBotId,
   type BotId,
   type BotRegistryParse,
+  type BotRegistryPart,
   type BotRegistryWrite,
   type BotSummary,
 } from "../../../../desktop/src/shared/types/bots";
@@ -64,6 +66,8 @@ export type BotRegistryStore = {
   available(): boolean;
   /** One raw account setting (any scope), or undefined when absent or removed. Never throws. */
   readSetting(scope: string, key: string): unknown;
+  /** When one of a scout's rows was last written (its `updatedAt`), or null. Never throws. */
+  rowStamp?(part: BotRegistryPart, botId: BotId): string | null;
   dispose(): void;
 };
 
@@ -76,7 +80,7 @@ export function createBotRegistryStore(args: {
 }): BotRegistryStore {
   const logger = args.logger ?? null;
   const listeners = new Set<() => void>();
-  let cache: { revision: number; parse: BotRegistryParse; signature: string } | null = null;
+  let cache: { revision: number; parse: BotRegistryParse; signature: string; stamps: Map<string, string> } | null = null;
   let lastSignature: string | null = null;
   let stopSync: (() => void) | null = null;
   let stopLocal: (() => void) | null = null;
@@ -94,9 +98,9 @@ export function createBotRegistryStore(args: {
     return rows;
   };
 
-  const readNow = (): { parse: BotRegistryParse; signature: string } => {
+  const readNow = (): { parse: BotRegistryParse; signature: string; stamps: Map<string, string> } => {
     const settings = args.settings();
-    if (!settings) return { parse: EMPTY, signature: "" };
+    if (!settings) return { parse: EMPTY, signature: "", stamps: new Map() };
     try {
       const revision = settings.revision();
       if (cache && cache.revision === revision) return cache;
@@ -105,11 +109,13 @@ export function createBotRegistryStore(args: {
       const signature = createHash("sha256")
         .update(JSON.stringify(rows.map((row) => [row.key, row.updatedAt ?? null, row.deleted === true])))
         .digest("hex");
-      cache = { revision, parse, signature };
+      const stamps = new Map<string, string>();
+      for (const row of rows) if (row.updatedAt) stamps.set(row.key, row.updatedAt);
+      cache = { revision, parse, signature, stamps };
       return cache;
     } catch (error) {
       logger?.warn("bots.registry_read_failed", { error: error instanceof Error ? error.message : String(error) });
-      return { parse: EMPTY, signature: lastSignature ?? "" };
+      return { parse: EMPTY, signature: lastSignature ?? "", stamps: new Map() };
     }
   };
 
@@ -205,6 +211,7 @@ export function createBotRegistryStore(args: {
         return undefined;
       }
     },
+    rowStamp: (part, botId) => readNow().stamps.get(botSettingKey(part, botId)) ?? null,
     dispose() {
       disposed = true;
       listeners.clear();

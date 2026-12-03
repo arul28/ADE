@@ -41,9 +41,9 @@ import type { BotsScopeHandle, ScoutsLink } from "./botHostRouter";
 import type { BotRegistryStore } from "./botRegistryStore";
 
 /**
- * The project id the bots scope answers to where a chat's scope is named
- * (`ExternalChatScope` has no bots kind; `crossScopeChats` treats this id as
- * the bots scope). Never a real project's id (those are UUIDs).
+ * The bots scope runtime's own project id (its database rows and runtime
+ * identity). Never a real project's id (those are `project_…`). Where a chat's
+ * scope is named, the bots scope is `{ kind: "bots" }`, never this id.
  */
 export const BOTS_SCOPE_PROJECT_ID = "daex-bots-scope";
 
@@ -74,6 +74,8 @@ export class BotsScope implements BotsScopeHandle {
   /** One host step per scout at a time (set, then its chat). */
   private readonly hosting = new Map<BotId, Promise<BotServiceSet>>();
   private readonly detachers: Array<() => void> = [];
+  /** Each hosted scout's model mirror (`ScoutsLink.attachBrain`). */
+  private readonly brains = new Map<BotId, { noteIdentityChanged: () => void; stop: () => void }>();
   private stopRegistry: (() => void) | null = null;
   private reconciling: Promise<void> | null = null;
   private reconcileAgain = false;
@@ -134,6 +136,8 @@ export class BotsScope implements BotsScopeHandle {
       if (wantedIds.has(set.botId)) continue;
       this.services.remove(set.botId);
       this.hosting.delete(set.botId);
+      this.brains.get(set.botId)?.stop();
+      this.brains.delete(set.botId);
       for (const [sessionId, botId] of this.sessionBots) if (botId === set.botId) this.sessionBots.delete(sessionId);
       this.options.logger.info("bots.scope_released", { botId: set.botId });
       await disposeBotServices(set);
@@ -167,6 +171,9 @@ export class BotsScope implements BotsScopeHandle {
     if (!set) {
       set = this.buildSet(bot, runtime, chat);
       this.services.add(set);
+      // Its model: the account's brain row and its own pick, kept the same here.
+      const link = this.options.link();
+      if (link) this.brains.set(botId, link.attachBrain(botId, set.state));
     }
     // Its one chat, made now so its routines and asks have somewhere to land.
     // A chat starts no agent until a message arrives.
@@ -190,6 +197,17 @@ export class BotsScope implements BotsScopeHandle {
     const stores = this.options.accountStores();
     const origin = bot.project?.origin ?? null;
     const botId = bot.id;
+    // A scout that is not a project's CTO is named and described by its
+    // registry record, read on every identity read (a rename lands on the
+    // next turn); the last record seen stands in while the registry can't be read.
+    let lastSeen = bot;
+    const scoutIdentity = bot.kind === "bot"
+      ? () => {
+          const now = this.options.registry.get(botId);
+          if (now) lastSeen = now;
+          return { name: lastSeen.name, projectName: lastSeen.project?.name?.trim() || lastSeen.project?.origin || null };
+        }
+      : null;
     return createBotServices({
       botId,
       host: { kind: "machine" },
@@ -207,6 +225,8 @@ export class BotsScope implements BotsScopeHandle {
       aboutYou: link.aboutYou,
       skillShelf: link.skillShelf,
       logger: this.options.logger,
+      ...(scoutIdentity ? { scoutIdentity } : {}),
+      onIdentityChanged: () => this.brains.get(botId)?.noteIdentityChanged(),
       project: bot.project,
       projectScope: bot.project
         ? ctoBotScopeFor({ origin, deviceId: bot.project.localDeviceId ?? null, projectId: null })
@@ -336,6 +356,8 @@ export class BotsScope implements BotsScopeHandle {
     this.stopRegistry?.();
     this.stopRegistry = null;
     for (const detach of this.detachers.splice(0)) detach();
+    for (const brain of this.brains.values()) brain.stop();
+    this.brains.clear();
     const sets = this.services.list();
     for (const set of sets) this.services.remove(set.botId);
     await Promise.all(sets.map((set) => disposeBotServices(set)));

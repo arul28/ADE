@@ -189,8 +189,18 @@ export type BotStatus = {
   needsYou: boolean;
   needsYouSince: string | null;
   working: boolean;
+  /**
+   * What it is doing, in one plain line of at most `BOT_ACTIVITY_MAX_CHARS`
+   * ("Checking PR #12"): the CTO page's step words for its running tool call,
+   * never the model's own text. Null when it is not working, or the step has
+   * no known words. Older builds write none (read as null) and ignore it.
+   */
+  activity: string | null;
   updatedAt: string;
 };
+
+/** The longest `BotStatus.activity` line. */
+export const BOT_ACTIVITY_MAX_CHARS = 80;
 
 /** `bots.read.<id>`: the newest reply the person has seen, written by any client when the bot is opened. */
 export type BotRead = { seq: number };

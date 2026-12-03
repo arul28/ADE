@@ -35,7 +35,7 @@ export type CtoToolPack = (typeof CTO_TOOL_PACK_NAMES)[number];
 
 /** One line per pack, reused verbatim by the capability manifest. */
 export const CTO_TOOL_PACK_SCOPES: Record<CtoToolPack, string> = {
-  core: "project status now (getProjectStatus), account machines and any DAEX action on them, lanes, chats (on any machine), steering, session lifecycle, git, PRs, automations, handoff, memory, events, pictures and videos in your reply (showMedia, getChatProof), quick replies while you work (replyNow), ending a turn quietly (noReply) or with a reaction (react), the person's \"Waiting on you\" lines (setNeed), news from chats you did not start (followChat), the other scouts on the account (listBots, askBot, createBot)",
+  core: "project status now (getProjectStatus), account machines and any DAEX action on them, lanes, chats (on any machine), steering, session lifecycle, git, PRs, automations, handoff, memory, events, pictures and videos in your reply (showMedia, getChatProof), quick replies while you work (replyNow), ending a turn quietly (noReply) or with a reaction (react), the person's \"Waiting on you\" lines (setNeed), news from chats you did not start (followChat), the other scouts on the account (listBots, askBot, createBot, updateBot)",
   linear: "Linear issues: read (pictures too), comment, state, assignee, labels, archive, restore, delete, cancel, reopen, duplicate, comment edit and delete",
   files: "lane file workspaces: tree, read, text search, DAEX source search",
   tests: "DAEX test suites: list, run, stop, logs",

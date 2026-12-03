@@ -102,6 +102,7 @@ import {
   type CloudRemoteSignInStart,
   type CloudRemoteSignInStatus,
   type CloudServerLaunchRequest,
+  type CloudBotLaunchRequest,
 } from "../../../account-directory/src/cloud/contract";
 import type { CloudLaneMovedRequest, CloudLaneWithoutComputer } from "../../../account-directory/src/cloud/contract";
 import type { CloudMentionSnapshot } from "./cloudMentionSnapshot";
@@ -395,9 +396,10 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
      * 201 for a new launch; the same `launchId` again answers the same launch.
      * The web's start (`CloudLaunchStartRequest`) may name `{ accountProjectId }`
      * and leave out `lane` and `sizeId` (a new lane named from the first
-     * message, Small).
+     * message, Small). A scout's own computer is `CloudBotLaunchRequest`
+     * (`kind: "bot"`).
      */
-    startLaunch: (launch: CloudServerLaunchRequest | CloudLaunchStartRequest) =>
+    startLaunch: (launch: CloudServerLaunchRequest | CloudLaunchStartRequest | CloudBotLaunchRequest) =>
       request<CloudLaunchRecord>("POST", launchUrl(CLOUD_PATHS.launches), { body: launch, timeoutMs: timeoutMs * 4 }),
     launchStatus: (launchId: string) => request<CloudLaunchRecord>("GET", launchUrl(launchPath(launchId))),
     /** The caller's launches still in progress (and failures of the last day). */

@@ -338,6 +338,7 @@ import type {
   PendingInputRequest,
 } from "../../desktop/src/shared/types/chat";
 import { buildChatInboxPlan } from "./cliChatInbox";
+import { buildScoutsPlan, SCOUTS_HELP_BODY } from "./cliBots";
 import { runCliTurnHook } from "./cliTurnHook";
 import { CLI_TURN_HOOK_COMMAND } from "../../desktop/src/main/services/pty/cliTurnSignals";
 import {
@@ -1868,6 +1869,7 @@ const TOP_LEVEL_HELP = `${ADE_BANNER}
     $ daex passwords list | status                    Saved logins agents can use (never a value)
     $ daex code --site <host>                         A site's current sign-in code
     $ daex messages recent | send                     The person's texts, on their Mac
+    $ daex scouts list | show | ask | create        ${BRAND.BOTS_NAME}: the person's permanent helpers (alias: bots)
     $ daex integrations status | connect <provider>   See and connect GitHub, Linear and Jira
     $ daex mcp servers | servers add|remove <name>  Read the MCP servers your agents get; ask to add or remove one
     $ daex settings find <words>                    Where a ${BRAND.NAME} setting or page is, as a link the chat shows as a chip
@@ -2090,6 +2092,9 @@ export const CLI_COMMAND_ALIASES: Record<string, string> = {
   gh: "github",
   login: "auth",
   logout: "auth",
+  scout: "scouts",
+  bots: "scouts",
+  bot: "scouts",
 };
 
 // Built on the first read (`help/lazyRecord.ts`): the brain never prints these pages.
@@ -5393,6 +5398,10 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
   on a card in your chat first, unless they turned on Send Without Asking.
   From a cloud lane, these reach the Mac the person is using.
 `,
+  scouts: `${ADE_BANNER}
+  ${BRAND.NAME} ${BRAND.BOTS_TAB_LABEL} (\`daex bots\` is the same)
+
+${SCOUTS_HELP_BODY}`,
   apps: `${ADE_BANNER}
   ${BRAND.NAME} connected apps (Composio one-click OAuth apps)
 
@@ -26358,6 +26367,9 @@ function buildCliPlanAsTyped(command: string[], options: CliPlanOptions): CliPla
   // is deliberately no `ade sends`.
   if (primary === "drafts")
     return buildDraftsPlan(args);
+  // DAEX Scouts (\`bot\` in code); \`daex bots\` is the same family.
+  if (primary === "scouts" || primary === "scout" || primary === "bots" || primary === "bot")
+    return buildScoutsPlan(args, HELP_BY_COMMAND.scouts ?? "");
   if (primary === "linear") return buildLinearPlan(args);
   if (primary === "automations" || primary === "automation") {
     assertAutomationsCliEnabled();
@@ -28232,7 +28244,9 @@ function isMachineRuntimeScopedMethod(method: string): boolean {
     method === "notify.send" ||
     method.startsWith("sync.") ||
     method.startsWith("projects.") ||
-    method.startsWith("personalChats.")
+    method.startsWith("personalChats.") ||
+    method.startsWith("bots.") ||
+    method === "botsRegistry.call"
   );
 }
 
@@ -32342,6 +32356,8 @@ async function runServe(
   let botsScopeForTimers: { bootedRuntime(): Promise<import("./bootstrap").AdeRuntime | null> } | null = null;
   /** The DAEX Scouts sync host, for the brain's projectless sync ingress (set once built). */
   let botsSyncHost: import("./services/sync/botRemoteCommands").BotsSyncHost | null = null;
+  /** The DAEX Scouts scope's chat folder, for the chat transcript readers (set once built). */
+  let botsChatRoot: { projectId: string; rootPath: string } | null = null;
   const cloudDiskGrowModule = cloudKeepAwakeModule && isAdeCloudComputer()
     ? await import("./services/power/cloudDiskGrow")
     : null;
@@ -33647,6 +33663,7 @@ async function runServe(
       foreignChatProvider: createForeignChatTranscriptResolver({
         projectRegistry,
         isOpenBlocked: (projectId) => scopeRegistry.isOpenBlocked(projectId),
+        botsScope: () => botsChatRoot,
       }),
       terminalInputDedupeLedger: brainTerminalInputDedupeLedger,
       // Terminals of open projects only: a terminal never boots a project.
@@ -33772,6 +33789,12 @@ async function runServe(
           callInProject: router.callInProject,
           attachChatService: router.attachChatService,
           mirrorLegacyAvatar: router.mirrorLegacyAvatar,
+          attachBrain: router.attachBrain,
+          subscribe: router.subscribe,
+          chatTarget: (botId) => {
+            const scope = router!.chatScope(botId);
+            return scope ? { projectId: scope.kind === "project" ? scope.projectId : BOTS_SCOPE_PROJECT_ID } : null;
+          },
         }
       : null;
     const botsScope = new BotsScope({
@@ -33819,11 +33842,14 @@ async function runServe(
         available: () => registry.available(),
         call: router.call,
         writeRegistry: (writes: import("../../desktop/src/shared/types/bots").BotRegistryWrite[]) => registry.write(writes),
+        subscribe: linked.subscribe,
+        chatTarget: linked.chatTarget,
       },
     };
   })();
   botsScopeForTimers = scouts?.botsScope ?? null;
   botsSyncHost = scouts?.syncHost ?? null;
+  botsChatRoot = scouts ? { projectId: scouts.projectId, rootPath: scouts.botsStateRoot } : null;
   scopeRegistry = new ProjectScopeRegistry(projectRegistry, {
     runtimeSocketPath: socketPath,
     ...(scouts ? { scouts: scouts.link } : {}),
@@ -33877,6 +33903,7 @@ async function runServe(
       foreignChatProvider: createForeignChatTranscriptResolver({
         projectRegistry,
         isOpenBlocked: (projectId) => scopeRegistry.isOpenBlocked(projectId),
+        botsScope: () => botsChatRoot,
       }),
       personalChatScope,
       // A save from the web or the phone is work, and keeps a cloud machine awake.
@@ -34384,7 +34411,6 @@ async function runServe(
       personalChatScope,
       botsScope: scouts
         ? {
-            projectId: scouts.projectId,
             stateRoot: scouts.botsStateRoot,
             runtimeForDelivery: () => scouts.botsScope.runtimeForDelivery(),
             peekRuntime: () => scouts.botsScope.peekRuntime(),
@@ -34470,7 +34496,29 @@ async function runServe(
   };
   const machineAccountDomains = async () => {
     const { buildMachineAccountDomainServices } = await import("../../desktop/src/main/services/adeActions/registry");
-    return buildMachineAccountDomainServices(await getMachineAccountRuntime());
+    const services = buildMachineAccountDomainServices(await getMachineAccountRuntime());
+    if (!scouts) return services;
+    // DAEX Scouts' registry (`botsRegistry.call`, `daex scouts …`): through the
+    // scouts host's own store, so a write is heard at once (status events, the
+    // asks waiting for a cloud home) and a dev brain's own account stores answer too.
+    const { readBotRegistryWrite, isBotDeleteWrite } = await import("../../desktop/src/main/services/bots/botRegistryWrites");
+    const registry = scouts.registry;
+    const bots = {
+      list: () => registry.read(),
+      registryWrite: async (args?: unknown) => {
+        const raw = isRecord(args) && "write" in args ? args.write : args;
+        const change = readBotRegistryWrite(raw);
+        if (isBotDeleteWrite(change)) throw new Error(`Only the user deletes a ${BRAND.BOT_NOUN} (bots.deleteBot).`);
+        await registry.write([change]);
+        return { saved: true };
+      },
+      deleteBot: async (args?: unknown) => {
+        const botId = isRecord(args) ? args.botId : null;
+        await registry.write([readBotRegistryWrite({ part: "deleted", botId, value: { v: 1, deletedAt: new Date().toISOString() } })]);
+        return { saved: true };
+      },
+    };
+    return { ...services, bots };
   };
   const getMachineAccountRuntime = (): Promise<AccountDomainRuntime> => {
     machineAccountRuntime ??= (async () => {

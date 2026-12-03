@@ -136,8 +136,9 @@ are all real hazards. Each is handled by `measure-brain.mjs` plus `guard-sync-po
   The guard answers those listings with nothing.
 - The host publishes itself with `tailscale serve --tcp=<port>` and turns off forwards it thinks are
   stale. That is machine-wide config. The guard makes every `tailscale` call a no-op.
-- DAEX's cloud (relay, push relay, analytics, crash reports): lookups of `ade-app.dev`, `posthog.com`
-  and `sentry.io` fail, so a scratch home never publishes itself.
+- DAEX's cloud (account server, relay, push relay, analytics, crash reports): lookups and fetches of
+  `ade-app.dev`, `*.workers.dev` (where the account server and the relays live), `posthog.com` and
+  `sentry.io` fail, so a scratch home never reaches production, even signed in.
 - `ADE_SYNC_BIND_HOST=127.0.0.1`: no LAN listener, no Bonjour.
 
 Also: run the CLI from inside the project you mean (`--cwd`). Run from a directory that has its own

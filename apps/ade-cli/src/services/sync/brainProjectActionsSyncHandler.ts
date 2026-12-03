@@ -1,5 +1,13 @@
 import fs from "node:fs";
-import { botsRemoteCommandDescriptors, isBotsSyncAction, runBotsRemoteCommand, type BotsSyncHost } from "./botRemoteCommands";
+import {
+  BOTS_EVENT_ENVELOPE,
+  botChatPayload,
+  botsRemoteCommandDescriptors,
+  isBotChatPayload,
+  isBotsSyncAction,
+  runBotsRemoteCommand,
+  type BotsSyncHost,
+} from "./botRemoteCommands";
 import path from "node:path";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { LANE_SHARE_PROJECT_NOT_OPEN, type LaneShareGuestHandoff } from "./laneShareGuestTypes";
@@ -836,6 +844,25 @@ export function createBrainProjectActionsSyncHandler(
   // command is routed to its project's scope.
 
   const peers = new Set<BrainPeerState>();
+  // DAEX Scouts: a scout's change goes to every authenticated peer (no lane
+  // share guest lands on this ingress). Heard while a peer is authenticated:
+  // subscribed at the first, stopped when the last one closes.
+  let stopBotsEvents: (() => void) | null = null;
+  const ensureBotsEvents = (): void => {
+    if (stopBotsEvents) return;
+    const host = args.bots?.() ?? null;
+    if (!host?.subscribe) return;
+    stopBotsEvents = host.subscribe((event) => {
+      for (const peer of peers) {
+        if (peer.authenticated) send(peer.ws, BOTS_EVENT_ENVELOPE, event);
+      }
+    });
+  };
+  const releaseBotsEvents = (): void => {
+    if (!stopBotsEvents || [...peers].some((peer) => peer.authenticated)) return;
+    stopBotsEvents();
+    stopBotsEvents = null;
+  };
   /**
    * Wiped device ids this brain heard of, newest last. An account hello that
    * was mid-flight when its pairing was dropped would pair it again; the
@@ -974,6 +1001,17 @@ export function createBrainProjectActionsSyncHandler(
     envelope: ReturnType<typeof parseSyncEnvelope>,
     isCurrent: () => boolean,
   ): Promise<void> => {
+    if (
+      envelope.type === "chat_subscribe"
+      || envelope.type === "chat_unsubscribe"
+      || envelope.type === "chat_history"
+      || envelope.type === "chat_tool_result"
+    ) {
+      // A scout's chat (`chatScope: "bot"`), readdressed to where its scout
+      // lives here; served from that chat's transcript like any other project's.
+      const payload = envelope.payload && typeof envelope.payload === "object" ? envelope.payload as Record<string, unknown> : null;
+      if (isBotChatPayload(payload)) envelope = { ...envelope, payload: botChatPayload(args.bots?.() ?? null, payload) };
+    }
     if (isPairedRuntimeEnvelopeType(envelope.type)) {
       await pairedChannelService.handleEnvelope(
         peer.ws,
@@ -2235,6 +2273,7 @@ export function createBrainProjectActionsSyncHandler(
             return;
           }
           peer.authenticated = true;
+          ensureBotsEvents();
           if (sealedAdoption) adoptChallengeFailures.clearAfterSuccess({ ip: remoteAddress ?? null });
           peer.adoptChallenge = null;
           // `account` is record-backed exactly like `paired` once it commits:
@@ -2532,6 +2571,7 @@ export function createBrainProjectActionsSyncHandler(
       if (wasRosterSubscribed) rosterFanout.peerRemoved();
       peer.envelopeChunks.reset();
       peer.authenticated = false;
+      releaseBotsEvents();
       peer.authKind = null;
       peer.metadata = null;
       peer.pairingRecord = null;

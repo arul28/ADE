@@ -61,7 +61,7 @@ import type {
   UsageSnapshot,
 } from "../../../../shared/types";
 import { CTO_ARCHIVE_KINDS, PROOF_LISTING_ARTIFACT_FILTER } from "../../../../shared/types";
-import { ctoSentByMetadata } from "../../../../shared/types/chat";
+import { ctoSentByMetadata, providerSupportsLiveRedirect } from "../../../../shared/types/chat";
 import type {
   TerminalUnwatchArgs,
   TerminalUnwatchResult,
@@ -95,6 +95,7 @@ import {
   type BotLook,
   type BotProjectNote,
   type BotRegistryWrite,
+  type BotsCallRequest,
   type BotSummary,
 } from "../../../../shared/types/bots";
 import { defaultBotLookFor, newBotId, normalizeBotName } from "../../../../shared/botRegistry";
@@ -434,6 +435,12 @@ export type CtoBotToolDeps = {
   personAskedThisTurn: () => boolean;
   /** Gives the new scout its first message (the job), when the person said one. */
   startScout?: (botId: BotId, firstMessage: string) => Promise<void>;
+  /**
+   * One `bots.call` on that scout's home (`BotHostPort.call`): `updateBot`
+   * reads the models the home can run (`chat.models`) and moves a live chat
+   * to a new brain. Absent: a model change is refused (nothing to check it against).
+   */
+  call?: (req: BotsCallRequest) => Promise<unknown>;
   now?: () => number;
 };
 
@@ -3321,6 +3328,149 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
           bot: { id, name: cleanName, look, project: projectText(note), home: self?.home ? (self.home.kind === "cloud" ? `${BRAND.NAME} Cloud` : self.home.name) : null },
           ...(job?.trim() ? { jobSent: started } : {}),
           ...(warnings.length ? { warnings } : {}),
+        };
+      } catch (error) {
+        return { success: false, error: getErrorMessage(error) };
+      }
+    },
+  }));
+
+  /** The models a scout's home can run, as registry ids, for the CTO's providers only. */
+  const homeModelIds = async (scouts: CtoBotToolDeps, botId: BotId): Promise<{ ids: string[]; efforts: Map<string, string[]> }> => {
+    if (!scouts.call) throw new Error("This chat can't read the models a scout's home runs.");
+    const raw = await scouts.call({ botId, method: "chat.models", args: {} });
+    const models = Array.isArray(raw) ? raw : isRecord(raw) && Array.isArray(raw.models) ? raw.models : [];
+    const ids: string[] = [];
+    const efforts = new Map<string, string[]>();
+    for (const entry of models) {
+      if (!isRecord(entry)) continue;
+      const ref = typeof entry.modelId === "string" && entry.modelId.trim() ? entry.modelId.trim() : typeof entry.id === "string" ? entry.id.trim() : "";
+      const descriptor = ref ? resolveModelDescriptor(ref) : undefined;
+      if (!descriptor || !providerSupportsLiveRedirect(resolveChatProviderForDescriptor(descriptor).provider)) continue;
+      if (ids.includes(descriptor.id)) continue;
+      ids.push(descriptor.id);
+      const levels = Array.isArray(entry.reasoningEfforts)
+        ? entry.reasoningEfforts.map((level) => (isRecord(level) && typeof level.effort === "string" ? level.effort : null)).filter((level): level is string => Boolean(level))
+        : [];
+      if (levels.length) efforts.set(descriptor.id, levels);
+    }
+    return { ids, efforts };
+  };
+
+  defineLazyTool(tools, "updateBot", () => core({
+    description:
+      "Change scouts the person asked you to change: rename, set the main model and effort, set or clear the project, mute or unmute. "
+      + "One call can change several scouts (\"everyone to model X, research to model Y\"). Only when the person asked for it in this chat. "
+      + "Never deletes a scout: only the person does that, in the scout's settings. A model must be one the scout's home can run; a refusal lists the ones it can.",
+    inputSchema: z.object({
+      changes: z.array(z.object({
+        botId: z.string().trim().min(1).describe("The scout's id, from listBots."),
+        name: z.string().trim().min(1).optional(),
+        modelId: z.string().trim().min(1).optional().describe("Its new main model (a model id, as the refusal list or getModelCatalog shows)."),
+        reasoningEffort: z.string().trim().min(1).optional(),
+        project: z.string().trim().optional().describe("Its project (a repository or a project's name); an empty string clears it."),
+        muted: z.boolean().optional(),
+      })).min(1).max(BOTS_MAX_PER_ACCOUNT),
+    }),
+    execute: async ({ changes }) => {
+      const scouts = deps.bots;
+      if (!scouts) return noScouts;
+      if (!scouts.personAskedThisTurn()) {
+        return { success: false, error: "A scout is changed only when the person asks for it in this chat. Ask them, then change it on their reply." };
+      }
+      try {
+        const live = await scouts.list();
+        const writes: BotRegistryWrite[] = [];
+        const applied: Array<Record<string, unknown>> = [];
+        const refused: Array<{ botId: string; error: string; validModelIds?: string[] }> = [];
+        const brainMoves: Array<{ botId: BotId; modelId: string; reasoningEffort: string | null }> = [];
+        for (const change of changes) {
+          const bot = live.find((entry) => entry.id === change.botId) ?? null;
+          if (!isBotId(change.botId) || !bot) {
+            refused.push({ botId: change.botId, error: "No live scout has that id. Use the id listBots shows." });
+            continue;
+          }
+          const own: BotRegistryWrite[] = [];
+          const done: Record<string, unknown> = { botId: bot.id, name: bot.name };
+          if (change.name !== undefined) {
+            const cleanName = normalizeBotName(change.name);
+            if (!cleanName) {
+              refused.push({ botId: bot.id, error: "That name can't be used. Pick a short name (letters, numbers, spaces)." });
+              continue;
+            }
+            const { project: _p, home: _h, brain: _b, muted: _m, status: _s, readSeq: _r, ...record } = bot;
+            own.push({ part: "bot", botId: bot.id, value: { ...record, name: cleanName } });
+            done.renamedTo = cleanName;
+          }
+          if (change.modelId !== undefined || change.reasoningEffort !== undefined) {
+            const wanted = change.modelId !== undefined ? resolveModelDescriptor(change.modelId)?.id ?? change.modelId : bot.brain?.modelId ?? null;
+            if (!wanted) {
+              refused.push({ botId: bot.id, error: "Name a model too: this scout has no main model set yet." });
+              continue;
+            }
+            let catalog: { ids: string[]; efforts: Map<string, string[]> };
+            try {
+              catalog = await homeModelIds(scouts, bot.id);
+            } catch (error) {
+              refused.push({ botId: bot.id, error: `Its home's models could not be read (${getErrorMessage(error)}), so its model was not changed. Try again when its home is on.` });
+              continue;
+            }
+            if (!catalog.ids.includes(wanted)) {
+              refused.push({ botId: bot.id, error: `Its home can't run ${change.modelId ?? wanted}.`, validModelIds: catalog.ids });
+              continue;
+            }
+            const levels = catalog.efforts.get(wanted) ?? [];
+            const effort = change.reasoningEffort ?? (change.modelId === undefined ? bot.brain?.reasoningEffort ?? null : null);
+            if (effort && levels.length && !levels.includes(effort)) {
+              refused.push({ botId: bot.id, error: `${wanted} takes effort ${levels.join(", ")}, not ${effort}.` });
+              continue;
+            }
+            own.push({ part: "brain", botId: bot.id, value: { modelId: wanted, reasoningEffort: effort } });
+            brainMoves.push({ botId: bot.id, modelId: wanted, reasoningEffort: effort });
+            done.modelId = wanted;
+            done.reasoningEffort = effort;
+          }
+          if (change.project !== undefined) {
+            const project = change.project.trim();
+            const note: BotProjectNote = project
+              ? (accountRepoScopeKey(project)
+                ? { origin: project, name: project.replace(/\.git$/i, "").split(/[/:]/).filter(Boolean).pop() ?? project }
+                : { origin: null, name: project })
+              : null;
+            own.push({ part: "project", botId: bot.id, value: note });
+            done.project = projectText(note);
+          }
+          if (change.muted !== undefined) {
+            own.push({ part: "mute", botId: bot.id, value: change.muted });
+            done.muted = change.muted;
+          }
+          if (!own.length) {
+            refused.push({ botId: bot.id, error: "Nothing to change: pass name, modelId, reasoningEffort, project or muted." });
+            continue;
+          }
+          writes.push(...own);
+          applied.push(done);
+        }
+        if (writes.length) await scouts.write(writes);
+        // The registry's brain is what a home reads at the scout's next ensure;
+        // a home that answers takes it now too (the settings page does the same).
+        const notApplied: string[] = [];
+        for (const move of brainMoves) {
+          if (!scouts.call) break;
+          try {
+            await scouts.call({ botId: move.botId, method: "updateIdentity", args: { patch: { modelPreferences: { modelId: move.modelId, reasoningEffort: move.reasoningEffort } } } });
+            await scouts.call({ botId: move.botId, method: "chat.updateSession", args: { modelId: move.modelId, reasoningEffort: move.reasoningEffort } }).catch(() => undefined);
+          } catch {
+            notApplied.push(move.botId);
+          }
+        }
+        return {
+          success: refused.length === 0,
+          changed: applied,
+          ...(refused.length ? { refused } : {}),
+          ...(notApplied.length
+            ? { note: `Saved on the account. ${notApplied.length === 1 ? "This scout's" : "These scouts'"} home did not take the model now (${notApplied.join(", ")}). It applies when that home next opens the scout's chat; if it must apply now, ask the person to set it in the scout's settings.` }
+            : {}),
         };
       } catch (error) {
         return { success: false, error: getErrorMessage(error) };

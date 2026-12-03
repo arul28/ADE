@@ -110,6 +110,23 @@ On a DAEX Cloud tab, `AutomationsPage` shows the read-only
 never wakes a computer, reads once (and on Retry), and never shows an empty list
 for a failed read. DAEX Cloud rules keep running with no computer on.
 
+### Event filters before a wake
+
+A resting DAEX Cloud computer (a cloud lane's, or a [scout's](../bots/README.md))
+names the event topics it listens to, and may name a filter per topic
+(`shared/routineEventFilter.ts`). The webhook relay sends a delivery's facts
+with the topic, and the account server runs `routineEventFiltersMatch`
+(`apps/account-directory/src/cloud/eventWakes.ts`) before it wakes the
+computer, so an event no routine wants never wakes or bills one. The woken
+computer still runs its full `triggerMatches`; the server's check is only a
+pre-filter and is **never stricter than the machine**: a missing fact passes,
+a missing or unreadable filter wakes. Only GitHub repository, Linear and custom
+webhook events can be filtered on the server (`ROUTINE_EVENT_TYPES`); time,
+git, lane, file and chat triggers happen on a machine. A scout's computer has
+no lane, so its `github-repo:<owner>/<name>` topic comes from its project note.
+A scout's own routines are its chat's scheduled work, as for the
+[CTO](../cto/README.md); a scout on DAEX Cloud takes no signed webhooks.
+
 ## Core model
 
 `AutomationRule` (`shared/types/automations.ts`) carries `id`, `name`,

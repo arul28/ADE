@@ -1,6 +1,6 @@
 ---
 name: daex-cli-control-plane
-description: "DAEX's own state via `daex`: hand work to another DAEX agent and wait or check on it, read another agent's transcript, Work-row status or question, wake-ups, messages to a chat later, rename the chat, create lanes, secrets, MCP servers, runtime/socket status."
+description: "DAEX's own state via `daex`: hand work to another DAEX agent and wait or check on it, ask or make the person's scouts (permanent helpers), read another agent's transcript, Work-row status or question, wake-ups, messages to a chat later, rename the chat, create lanes, secrets, MCP servers, runtime/socket status."
 ---
 
 # DAEX CLI control plane
@@ -179,6 +179,36 @@ done yet) and read it with `daex chat read <id>` (`daex terminal read <id>` for
 the full output). Give a CLI child a new instruction with `daex chat send <id>
 --text "…"`, as you would a chat: DAEX types it at the CLI's prompt, or queues
 it until the running turn ends.
+
+### Scouts: the person's permanent helpers
+
+A **scout** is a helper the person keeps: a name, an animal face, one home
+computer (this one, another machine, or DAEX Cloud), an optional project, and
+one long chat with its own memory. It is not a subagent or a lane. Those are
+throwaway work for one task; a scout stays until the person deletes it.
+
+```bash
+daex scouts list --text                       # every scout on the account, wherever it lives
+daex scouts show <id|name> --text             # home, project, model, and its chat id
+daex scouts ask <id|name> --text "<question>" # the answer comes back into your chat as a message
+```
+
+- **Ask before you redo.** When a question fits a scout the person already
+  has ("Research" for the market, "Release Notes" for the changelog), ask it
+  instead of starting a subagent. From a chat, end your turn after the ask; the
+  answer wakes you. From a script, add `--wait` to get it on stdout.
+- **Make one only when the person asks** for a scout, a helper they keep, or
+  "a team". Then make scouts, not subagents: a team they asked to keep is
+  not a set of throwaway children. A scout's own chat has a `createBot`
+  tool. Anywhere else, tell the person to press **+** on the Scouts tab or
+  run `daex scouts create` in their own terminal (a chat's terminal is
+  refused).
+- **Change one only when the person asks** (a scout's `updateBot` tool:
+  name, model, project, mute). Never move a scout's home on your own.
+- **Never delete a scout.** Only the person can, in the DAEX app. The CLI and
+  every agent tool refuse.
+- `daex chat read <chat id from show>` reads a scout's chat like any other.
+  Do not `send` to a scout's chat as if you were the person; `ask` it.
 
 ### Chats and CLI sessions
 

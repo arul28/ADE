@@ -41,9 +41,6 @@ function wake(parentSessionId: string, childTurnId = "turn-1", childSessionId = 
   };
 }
 
-/** The bots scope's sentinel project id (`BOTS_SCOPE_PROJECT_ID`). */
-const BOTS_SCOPE = "daex-bots-scope";
-
 const dirs: string[] = [];
 afterEach(() => {
   configureExternalChatStore(null);
@@ -78,7 +75,6 @@ function setup(options: {
       : null,
     botsScope: options.bots
       ? {
-          projectId: BOTS_SCOPE,
           stateRoot: "/home/.daex/bots/state",
           runtimeForDelivery: async () => options.bots!.runtime,
           peekRuntime: () => Promise.resolve(options.bots!.runtime),
@@ -384,7 +380,7 @@ describe("cross-scope chat wakes", () => {
     // Recorded before the ask leaves, with the bots scope as the parent's scope.
     before.service.recordRemoteChild({
       parentChatSessionId: "asking-scout-chat",
-      parentScope: { kind: "project", projectId: BOTS_SCOPE },
+      parentScope: { kind: "bots" },
       childSessionId,
       machineKey: "machine-home",
       machineName: "Studio",

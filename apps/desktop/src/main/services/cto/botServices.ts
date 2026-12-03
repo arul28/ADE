@@ -31,7 +31,7 @@ import type { BotHost, BotId, BotProjectNote } from "../../../shared/types/bots"
 import type { CtoHomeMachineRecord } from "../../../shared/ctoHomeMachine";
 import { writeTextAtomic } from "../shared/utils";
 import type { AdeDb } from "../state/kvDb";
-import { createCtoStateService, type CtoStateService } from "./ctoStateService";
+import { createCtoStateService, type CtoScoutIdentity, type CtoStateService } from "./ctoStateService";
 import { createCtoMemoryService, type CtoMemoryService } from "./ctoMemoryService";
 import type { CtoLearningService } from "./ctoLearningService";
 import {
@@ -149,6 +149,15 @@ export type CreateBotServicesArgs = {
   deviceName?: () => string | null;
   /** The chat service's hooks for this scout's chat; without them, no account copy. */
   chat?: BotCopyChatHooks | null;
+  /**
+   * Who the scout is, read live from its registry record: a scout that is not
+   * a project's CTO (`bot_…`). Its name and persona seed its identity and its
+   * prompt opens as a scout's (`createCtoStateService`'s `scoutIdentity`).
+   * Left out for a project's CTO, which keeps the CTO's identity.
+   */
+  scoutIdentity?: (() => CtoScoutIdentity) | null;
+  /** After its identity changes (beside the account copy's save): the home's model mirror. */
+  onIdentityChanged?: (() => void) | null;
   /** Passed to `createCtoStateService` as is. */
   getLiveStateSources?: Parameters<typeof createCtoStateService>[0]["getLiveStateSources"];
   capabilities?: Parameters<typeof createCtoStateService>[0]["capabilities"];
@@ -175,7 +184,11 @@ export function createBotServices(args: CreateBotServicesArgs): BotServiceSet {
     projectId: args.projectId,
     adeDir: args.adeDir,
     ctoMemoryService: memory,
-    onIdentityChanged: () => accountCopyRef.current?.noteTurnEnded(),
+    onIdentityChanged: () => {
+      accountCopyRef.current?.noteTurnEnded();
+      args.onIdentityChanged?.();
+    },
+    ...(args.scoutIdentity ? { scoutIdentity: args.scoutIdentity } : {}),
     ...(args.getLiveStateSources ? { getLiveStateSources: args.getLiveStateSources } : {}),
     ...(args.capabilities ? { capabilities: args.capabilities } : {}),
   });

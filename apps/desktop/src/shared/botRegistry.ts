@@ -35,6 +35,7 @@ import {
   type CtoPersonality,
 } from "./types/cto";
 import {
+  BOT_ACTIVITY_MAX_CHARS,
   BOT_ANIMALS,
   BOT_COLORS,
   BOT_NAME_MAX_CHARS,
@@ -524,7 +525,7 @@ function readBrain(value: unknown): BotBrain | undefined {
 
 function readStatus(value: unknown): BotStatus | undefined {
   if (!isRecordObject(value) || value.v !== 1) return undefined;
-  const { homeDeviceId, sessionId, lastReplySeq, lastReplyAt, needsYou, needsYouSince, working, updatedAt } = value;
+  const { homeDeviceId, sessionId, lastReplySeq, lastReplyAt, needsYou, needsYouSince, working, activity, updatedAt } = value;
   if (!isNonEmptyString(homeDeviceId) || !isStringOrNull(sessionId ?? null) || !isCount(lastReplySeq)
     || !isStringOrNull(lastReplyAt ?? null) || typeof needsYou !== "boolean" || !isStringOrNull(needsYouSince ?? null)
     || typeof working !== "boolean" || !isNonEmptyString(updatedAt)) {
@@ -539,8 +540,18 @@ function readStatus(value: unknown): BotStatus | undefined {
     needsYou,
     needsYouSince: (needsYouSince as string | null | undefined) ?? null,
     working,
+    // Optional (older builds write none); a bad value reads as none, never drops the row.
+    activity: working ? readActivityLine(activity) : null,
     updatedAt,
   };
+}
+
+/** A status row's activity line: one trimmed line, at most `BOT_ACTIVITY_MAX_CHARS`; null otherwise. */
+export function readActivityLine(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const line = value.replace(/\s+/g, " ").trim();
+  if (!line) return null;
+  return line.length > BOT_ACTIVITY_MAX_CHARS ? `${line.slice(0, BOT_ACTIVITY_MAX_CHARS - 1).trimEnd()}…` : line;
 }
 
 function readSeq(value: unknown): number | undefined {
