@@ -150,7 +150,7 @@ commit, and keep accepting "ADE" forever where the text is stored.
 | C10 | `apps/web/src/components/SiteFooter.tsx:106` `© {year} ADE.` | Footer of every page on the site. | Rename (`© {year} DAEX.`; legal entity name is owner decision O14). | code |
 | C11 | `apps/web/src/components/ui/AppScreenshot.tsx:28,78` ("ADE / apps / web", a fake title string), `illustrations/ArchitectureDiagram.tsx:9` (aria-label) | Site illustration and screen-reader text. | Rename. | code |
 | C12 | `apps/desktop/src/shared/sentry/expectedFailure.ts`, `runtimeErrors.ts`, etc. | Already accept both. | Nothing. | - |
-| C13 | `BRAND.INTRO_NAME` / `Brand.introName` ("DAEX (formerly ADE)") are defined but used nowhere in the apps (only the site's Terms/Privacy, README and `welcome.mdx` say it). | Nobody is told the product was renamed. | Add a one-time "ADE is now DAEX" announcement (desktop `announcements/`, iOS What's New) and use `INTRO_NAME` in onboarding and the About panel. | code |
+| C13 | `BRAND.INTRO_NAME` / `Brand.introName` ("DAEX (formerly ADE)") are defined but used nowhere in the apps (only the site's Terms/Privacy, README and `welcome.mdx` say it). | Nobody is told the product was renamed. | Use `INTRO_NAME` in the About panel. No rename announcement: the owner does not want one. | code |
 
 ### 2d. Search: people will keep typing "ADE"
 
@@ -354,7 +354,7 @@ display time, and accept both names wherever stored text is parsed.**
 10. Remote MCP consent page text, `resource_name` and `serverInfo.title` (2f item 2).
 11. New cloud computers named "DAEX Cloud computer" (C1) and a display map for
     saved "ADE Cloud…" and "ADE CLI/agents on …" names in the desktop (N1, N2).
-12. "ADE is now DAEX" announcement in desktop and iOS, using `INTRO_NAME` (C13).
+12. `INTRO_NAME` in the About panel (C13). No rename announcement.
 13. Settings and command-palette search: "ade" finds DAEX entries (S1, S2).
 14. Owner: App Store Connect name, subtitle, keywords (keep "ADE"), screenshots
     (L7), App Clip card; Clerk app name, logo and emails; Stripe public name,

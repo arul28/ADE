@@ -8,6 +8,23 @@ export type AppControlFrameDemand = readonly string[] | "all";
 /** The key of a window hold that admits every lane (`holdFrames()` with no lane). */
 export const APP_CONTROL_FRAME_ALL_LANES = "*";
 
+/** A lane on another machine that a window shows App Control frames for. */
+export type RemoteAppControlFrameHold = {
+  /** The window's binding key; frames go back under it. */
+  bindingKey: string;
+  /** The saved connection the binding reaches. */
+  targetId: string;
+  projectId: string;
+  /** The pin's folder: finds the project when the machine doesn't list the pin's id. */
+  projectRootPath?: string | null;
+  laneId: string;
+};
+
+/** The one identity of a remote hold: two holds are the same only when all four ids are. */
+export function remoteAppControlFrameHoldKey(hold: RemoteAppControlFrameHold): string {
+  return [hold.bindingKey, hold.targetId, hold.projectId, hold.laneId].join("\u0000");
+}
+
 /** Params of the brain's `appControl.setFrameDemand`: one connection's demand in one project. */
 export type AppControlSetFrameDemandParams =
   & { projectId: string }

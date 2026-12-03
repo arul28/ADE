@@ -28,6 +28,10 @@ struct NewBotSheet: View {
   @State private var pickedMain: Bool?
   @State private var busy = false
   @State private var errorText: String?
+  /// Its brain, picked for one home (another home lists other models); nil leaves it to the home.
+  @State private var brainPick: (whereId: String, modelId: String, provider: String, reasoningEffort: String?)?
+  @State private var pickingBrain = false
+  @ObservedObject private var cloudLaunches = AccountCloudLaunchStore.shared
   @FocusState private var nameFocused: Bool
 
   /// Fixture choices for the preview screens; nil reads this phone's state.
@@ -61,6 +65,19 @@ struct NewBotSheet: View {
   }
   private var isMain: Bool { pickedMain ?? projectMain.none }
 
+  /// The pick for the home picked now, if any.
+  private var brain: (modelId: String, provider: String, reasoningEffort: String?)? {
+    guard let brainPick, let selectedHome, brainPick.whereId == selectedHome.id else { return nil }
+    return (brainPick.modelId, brainPick.provider, brainPick.reasoningEffort)
+  }
+
+  /// Where the picker reads models before the scout exists: that computer, or DAEX Cloud's own list.
+  private var brainMachineKey: String? {
+    guard let selectedHome, !selectedHome.isCloud, let deviceId = selectedHome.deviceId else { return nil }
+    let key = HiddenMachineStore.fleetKey(deviceId: deviceId)
+    return key == syncService.focusedMachineKey ? nil : key
+  }
+
   private var cleanName: String? { BotRegistry.normalizeName(name) }
   private var full: Bool { store.bots.count >= BotRegistry.maxPerAccount }
   private var canMake: Bool {
@@ -75,6 +92,14 @@ struct NewBotSheet: View {
           CtoSectionTitle(title: "Where it lives")
           ADESettingsRows {
             ForEach(homes) { choice in homeRow(choice) }
+          }
+          if selectedHome != nil {
+            CtoSectionTitle(title: "Brain")
+            brainButton
+            Text("Optional. Its home picks one if you don't.")
+              .font(.footnote)
+              .foregroundStyle(ADEColor.textMuted)
+              .padding(.top, 6)
           }
           CtoSectionTitle(title: "Project")
           projectPicker
@@ -127,6 +152,31 @@ struct NewBotSheet: View {
         }
       }
       .interactiveDismissDisabled(busy)
+      .sheet(isPresented: $pickingBrain) {
+        WorkModelPickerSheet(
+          currentModelId: brain?.modelId ?? "",
+          currentProvider: brain?.provider ?? "claude",
+          currentReasoningEffort: brain?.reasoningEffort ?? "",
+          currentCodexFastMode: false,
+          cursorAvailabilityMode: .chat,
+          lanes: [],
+          commandScope: .personal,
+          personalMachineKey: brainMachineKey,
+          isBusy: busy,
+          modelFilter: { botProviderAllowed($0.provider) },
+          // No computer exists for a new DAEX Cloud scout: DAEX Cloud's own list.
+          cloudCatalog: selectedHome?.isCloud == true ? (cloudLaunches.catalog ?? .pending) : nil,
+          onSelect: { option, reasoning, runtimeProvider, _ in
+            pickingBrain = false
+            guard let whereId = selectedHome?.id else { return }
+            brainPick = (whereId, option.id, workNormalizedChatProvider(runtimeProvider), reasoning)
+          }
+        )
+        .environmentObject(syncService)
+      }
+      .task(id: selectedHome?.isCloud == true) {
+        if selectedHome?.isCloud == true, fixtureHomes == nil { await cloudLaunches.loadCatalogIfNeeded(using: syncService) }
+      }
       .navigationDestination(isPresented: $lookOpen) {
         NewBotLookStep(look: Binding(get: { look }, set: { pickedLook = $0 }), name: $name)
       }
@@ -217,6 +267,40 @@ struct NewBotSheet: View {
     .accessibilityAddTraits(selected ? .isSelected : [])
   }
 
+  private var brainButton: some View {
+    Button {
+      pickingBrain = true
+    } label: {
+      HStack {
+        if let brain {
+          WorkProviderBareLogo(provider: brain.provider, fallbackSymbol: providerIcon(brain.provider), tint: providerTint(brain.provider), size: 15)
+          Text(workKnownModelDisplayName(brain.modelId) ?? prettyWorkChatModelName(brain.modelId))
+            .foregroundStyle(ADEColor.textPrimary)
+          if let effort = brain.reasoningEffort, !effort.isEmpty {
+            Text(effort.capitalized)
+              .font(.footnote)
+              .foregroundStyle(ADEColor.textMuted)
+          }
+        } else {
+          Text("Its home picks")
+            .foregroundStyle(ADEColor.textMuted)
+        }
+        Spacer()
+        Image(systemName: "chevron.right")
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(ADEColor.textMuted)
+      }
+      .padding(.horizontal, 14)
+      .frame(minHeight: 46)
+      .background(ADEKit.track, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .disabled(busy || fixtureHomes != nil)
+    .accessibilityLabel("Brain")
+    .accessibilityValue(brain.map { workKnownModelDisplayName($0.modelId) ?? prettyWorkChatModelName($0.modelId) } ?? "Its home picks")
+  }
+
   private var projectPicker: some View {
     ADEMenu {
       Picker("Project", selection: $projectId) {
@@ -269,6 +353,11 @@ struct NewBotSheet: View {
         var note = BotProjectNote(origin: project.origin, name: project.name, localDeviceId: nil)
         if isMain { note.mainAt = .some(record.createdAt) }
         try await store.write(BotRegistryWrite(part: .project, botId: id, value: note.json))
+      }
+      // Before its first message: its home starts the chat on this model (a
+      // new DAEX Cloud computer reads the row when it boots).
+      if let brain {
+        try await store.write(BotRegistryWrite(part: .brain, botId: id, value: BotBrain(modelId: brain.modelId, reasoningEffort: brain.reasoningEffort).json))
       }
       ADEHaptics.success()
       onMade(id)

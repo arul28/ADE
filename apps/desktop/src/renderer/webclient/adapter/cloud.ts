@@ -18,7 +18,7 @@ import { projectPinOnMachine } from "../../lib/machineConnect";
 import { savedChatProofResultOf, type CloudSavedChatList, type CloudSavedChatPage } from "../../../shared/cloudSavedChats";
 import type { AdapterInfra } from "./types";
 import { runAdeCloudAccountCall } from "../../../shared/adeCloud/accountCalls";
-import type { CloudAgentLimitsState, CloudInstance } from "../../../../../account-directory/src/cloud/contract";
+import type { CloudAgentLimitsState, CloudInstance, CloudMacViewLink } from "../../../../../account-directory/src/cloud/contract";
 import { forwardSignalToSentry } from "../../../shared/sentry/logBridge";
 import { UnsupportedRemoteCommandError } from "./infra/commandCaller";
 import { launchFreeModelVia, type AccountCloudLaunchesBridge } from "../../../shared/accountCloudLaunches";
@@ -561,6 +561,11 @@ export function createWebCloudNamespace(
         if (!api) throw new Error(`Sign in to ${BRAND.NAME} to delete a saved chat.`);
         await api.deleteSavedChat(machineKey, chatId);
       },
+      deleteLane: async ({ machineKey, laneId }) => {
+        const api = accountClient.cloudApi();
+        if (!api) throw new Error(`Sign in to ${BRAND.NAME} to delete this lane's saved data.`);
+        await api.deleteSavedChatsForLane(machineKey, laneId);
+      },
       // Straight from the account with the person's token: a picture is no read for a connected machine to relay.
       readProof: async ({ machineKey, chatId, artifactId }) => {
         // A failed read throws (the caller remembers only "none saved"); a 404 is null.
@@ -677,6 +682,12 @@ export function createWebCloudNamespace(
     },
     setPhoneProvider: (provider) => billing.setPhoneProvider(provider),
     pickPlanCleanup: (input) => billing.pickPlanCleanup(input),
+    // A running DAEX Cloud Mac's screen, straight from the account server (no pin, no wake), as the desktop asks it.
+    macView: async (instanceId, input) => {
+      const answer = await runAdeCloudAccountCall(cloudApi(), { call: "macView", instanceId, control: input?.control === true });
+      if (!answer.ok) throw markExpected(new Error(answer.message), answer.status >= 500 || answer.status === 0 ? "network" : "user");
+      return answer.result as CloudMacViewLink | null;
+    },
   };
 }
 

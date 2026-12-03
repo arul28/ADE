@@ -965,3 +965,28 @@ export function isReplaySafeAdeAction(domain: string, action: string): boolean {
 export function actionWaitsWhileRunning(domain: string, action: string): boolean {
   return !isReplaySafeAdeAction(domain, action);
 }
+
+/**
+ * The argument field that carries a chat write's idempotency/dedupe identifier,
+ * keyed by action name (`chat.<action>`). Shared between IPC timeout sizing
+ * (`ipcTimeouts.ts`) and remote reconnect replay (`remoteConnectionPool.ts`).
+ */
+export const CHAT_WRITE_DEDUPE_FIELD: Readonly<Record<string, string>> = {
+  sendMessage: "clientSendId",
+  typeIntoCli: "clientMessageId",
+  createThreadComment: "clientId",
+  deleteThreadComment: "commentId",
+};
+
+/** Returns a chat write's non-empty dedupe/idempotency identifier, or null when absent. */
+export function chatWriteDedupeId(
+  domain: string,
+  action: string,
+  args: unknown,
+): string | null {
+  if (domain !== "chat" || !args || typeof args !== "object") return null;
+  const field = CHAT_WRITE_DEDUPE_FIELD[action];
+  if (!field) return null;
+  const value = (args as Record<string, unknown>)[field];
+  return typeof value === "string" && value.trim().length > 0 ? value : null;
+}

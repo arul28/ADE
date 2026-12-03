@@ -74,6 +74,8 @@ const LOGIN_SESSION_TTL_MS = 15 * 60_000;
  */
 const EXPIRED_CALLBACK_PAGE_MS = 30 * 60_000;
 const ACCESS_TOKEN_REFRESH_SKEW_MS = 2 * 60_000;
+/** Between saves of a sign-in the store refused. One try can hold the process for over a second on Windows. */
+const UNSAVED_ROTATION_RETRY_MS = 15_000;
 const MAX_PENDING_LOGIN_SESSIONS = 5;
 const DEVICE_BRIDGE_REQUEST_TIMEOUT_MS = 15_000;
 /**
@@ -1319,6 +1321,16 @@ export function createAccountAuthService(args: {
   let lastObservedUserId: string | null = null;
   let locallyRejectedSessionRaw: string | null = null;
   /**
+   * A refreshed sign-in the store refused to save (on Windows, another program
+   * can hold the file), with the stored bytes it replaces. Those hold a spent
+   * refresh token, so this record stands in for them until a save works.
+   */
+  let unsavedRotation: {
+    record: AccountSessionRecord;
+    replacesRaw: string;
+    nextSaveAtMs: number;
+  } | null = null;
+  /**
    * Why the locally-rejected raw record is rejected. A grant the provider
    * condemned reads as `expired` (offer sign-in, say why); development material
    * a packaged build refuses reads as plain `signed_out`, exactly as before.
@@ -1616,7 +1628,8 @@ export function createAccountAuthService(args: {
       const readStoredSession = (): AccountSessionSnapshot => {
         const stored = args.credentialStore.getSync(ACCOUNT_SESSION_CREDENTIAL_KEY);
         const locallyRejected = locallyRejectedSessionRaw != null && stored === locallyRejectedSessionRaw;
-        const parsed = locallyRejected ? null : parseStoredSession(stored);
+        const unsaved = stored != null && unsavedRotation?.replacesRaw === stored ? unsavedRotation.record : null;
+        const parsed = locallyRejected ? null : unsaved ?? parseStoredSession(stored);
         // A record the provider condemned stays on disk so no process silently
         // forgets the account, but it is never a usable session: everything
         // downstream sees "no session", with `expired` as the reason why.
@@ -1706,6 +1719,7 @@ export function createAccountAuthService(args: {
     session: AccountSessionRecord,
     oauthErrorCode: string | null,
   ): boolean => {
+    unsavedRotation = null;
     locallyRejectedSessionRaw = raw;
     locallyRejectedSessionState = "expired";
     storedSessionRejected = true;
@@ -1742,7 +1756,7 @@ export function createAccountAuthService(args: {
     lastObservedSignedIn = false;
     lastObservedUserId = null;
     setSessionReadState("missing");
-    rotationJournal.clear("grant_rejected", accountTokenGeneration(session.refreshToken));
+    rotationJournal.clear("grant_rejected", storedTokenGeneration(raw));
     logSessionMutation({
       action: "mark_dead",
       reason: "refresh_grant_rejected",
@@ -2690,11 +2704,34 @@ export function createAccountAuthService(args: {
     return notice ? { ...status, signedOutNotice: notice } : status;
   };
 
+  /**
+   * What the journal names: the token in the store. A refresh of an unsaved
+   * pair keeps the entry for it, so nobody takes the store's spent token for a
+   * dead sign-in.
+   */
+  const storedTokenGeneration = (raw: string): string | null =>
+    accountTokenGeneration(parseStoredSession(raw)?.refreshToken);
+
+  /** Tries the save again, never during a refresh: that one writes a newer pair over the same bytes. */
+  const saveUnsavedRotation = (): void => {
+    const unsaved = unsavedRotation;
+    if (!unsaved || refreshInFlight || now() < unsaved.nextSaveAtMs) return;
+    const outcome = persistRefreshedSessionIfCurrent(
+      unsaved.record,
+      unsaved.replacesRaw,
+      "refresh_token_rotated",
+      storedTokenGeneration(unsaved.replacesRaw),
+    );
+    if (outcome === "write_failed") unsaved.nextSaveAtMs = now() + UNSAVED_ROTATION_RETRY_MS;
+    else unsavedRotation = null;
+  };
+
   const getAccessTokenWithSignal = async (
     options: Pick<AccountAccessTokenOptions, "forceRefresh">,
     signal?: AbortSignal,
   ): Promise<string> => {
     signal?.throwIfAborted();
+    saveUnsavedRotation();
     const sessionSnapshot = readSessionSnapshot();
     const record = sessionSnapshot.session;
     const acceptedEnvCredential = readAcceptedEnvCredential();
@@ -2922,7 +2959,7 @@ export function createAccountAuthService(args: {
           config = refreshRecord.oauthConfig
             ? normalizeOAuthConfig(refreshRecord.oauthConfig)
             : await resolveOAuthConfig();
-          const tokenGeneration = accountTokenGeneration(refreshRecord.refreshToken) ?? "";
+          const tokenGeneration = storedTokenGeneration(refreshSnapshot.raw) ?? "";
           // Compare-and-swap the journal before talking to Clerk. A live peer
           // already exchanging this grant must be waited out: Clerk refresh
           // tokens are single-use, and a second POST is what produced the
@@ -3045,7 +3082,7 @@ export function createAccountAuthService(args: {
           refreshed,
           refreshSnapshot.raw,
           "refresh_token_rotated",
-          accountTokenGeneration(refreshSnapshot.session.refreshToken),
+          storedTokenGeneration(refreshSnapshot.raw),
         );
         // `persistRefreshedSessionIfCurrent` owns the journal from here: it
         // clears the entry on `persisted` and on `superseded_by_peer`, and
@@ -3058,9 +3095,14 @@ export function createAccountAuthService(args: {
         // definitive and the two-rotation wait reaches needs_reauth one attempt
         // later. A request that never left costs one extra non-definitive retry.
         if (rotationOutcome === "write_failed") {
-          // The store will keep holding the OLD record, so starting over
-          // would refresh again against a grant this exchange already spent.
-          // Serve the pair we just obtained and let the next process retry.
+          // The store still holds the OLD record, so starting over would
+          // refresh again against a grant this exchange already spent. Serve
+          // the new pair from memory until a save works.
+          unsavedRotation = {
+            record: refreshed,
+            replacesRaw: refreshSnapshot.raw,
+            nextSaveAtMs: now() + UNSAVED_ROTATION_RETRY_MS,
+          };
           return refreshed;
         }
         if (rotationOutcome !== "persisted") return null;

@@ -1,3 +1,5 @@
+import { pickLiveCheckout } from "../../../shared/crossMachineHandoff";
+import { sameRepositoryNow } from "../../state/accountProjectListStore";
 import { parseGithubRemoteUrl } from "../../../shared/githubRemote";
 import { THIS_MACHINE_ID, THIS_MACHINE_NAME } from "../../../shared/machineIdentity";
 import type {
@@ -184,21 +186,22 @@ export function existingCopiesForRepo(
 ): Map<string, ExistingCopy> {
   const copies = new Map<string, ExistingCopy>();
   if (!repoKey) return copies;
-  for (const recent of sources.recents) {
-    if (recent.kind === "remote" || recent.exists === false || recent.worktreeOf) continue;
-    if (repoKeyForUrl(recent.gitOriginUrl) !== repoKey) continue;
+  const here = sources.recents.filter((recent) =>
+    recent.kind !== "remote" && recent.exists !== false && !recent.worktreeOf
+    && sameRepositoryNow(repoKeyForUrl(recent.gitOriginUrl), repoKey));
+  const recent = here.find((entry) => entry.isMain) ?? here[0];
+  if (recent) {
     copies.set(THIS_MACHINE_ID, {
       machineId: THIS_MACHINE_ID,
       rootPath: recent.rootPath,
       displayName: recent.displayName,
       projectId: null,
     });
-    break;
   }
   for (const connection of sources.snapshot?.connections ?? []) {
-    const project = (connection.projects ?? []).find(
-      (entry) => entry.exists !== false && repoKeyForUrl(entry.gitOriginUrl) === repoKey,
-    );
+    const project = pickLiveCheckout((connection.projects ?? []).filter(
+      (entry) => entry.exists !== false && sameRepositoryNow(repoKeyForUrl(entry.gitOriginUrl), repoKey),
+    ));
     if (!project) continue;
     copies.set(connection.target.id, {
       machineId: connection.target.id,
@@ -282,7 +285,7 @@ export function remainingCopyOrigins(sources: CopySources, gone: ReadonlySet<str
 /** Whether any copy of `repoKey` may still exist on any machine once the entries in `gone` are removed (`remainingCopyOrigins`). */
 export function repoCopyMayRemain(repoKey: string, sources: CopySources, gone: ReadonlySet<string>): boolean {
   const remaining = remainingCopyOrigins(sources, gone);
-  return remaining.unknown || remaining.origins.some((origin) => repoKeyForUrl(origin) === repoKey);
+  return remaining.unknown || remaining.origins.some((origin) => sameRepositoryNow(repoKeyForUrl(origin), repoKey));
 }
 
 export type CopyFailureKind =

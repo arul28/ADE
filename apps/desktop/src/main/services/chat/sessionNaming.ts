@@ -8,8 +8,11 @@
  * rather than a comment: one model per chat provider (see
  * buildSessionIntelligenceModelCandidates). Settings pickers are not part of it.
  */
+import fs from "node:fs";
 import { tailTextAtCodePoint } from "../../../shared/codePointText";
 import { isFreeModelId } from "../../../shared/freeModels";
+import { ONE_SHOT_IMAGE_MAX_BYTES } from "../ai/providerTaskCommon";
+import { attachmentIsReferenceOnly } from "../../../shared/types/chat";
 import {
   adeBackgroundUtilityProvider,
   adeBackgroundUtilityProviderFromToolType,
@@ -48,6 +51,33 @@ export { cheaperSameRouteModelId, lighterSameRouteModelId };
  * clamped real name beats falling back to a deterministic slug.
  */
 export const MAX_NAMING_WORDS = 6;
+export const NAMING_IMAGE_MAX_SCAN = 8;
+export const NAMING_IMAGE_MAX_COUNT = 4;
+
+/**
+ * Collect up to `NAMING_IMAGE_MAX_COUNT` readable, non-reference-only image
+ * files from a prompt's attachments for naming helpers. Validation is best
+ * effort: missing, non-file, unsafe, or oversized paths are skipped rather than
+ * failing lane creation or chat titling.
+ */
+export function collectNamingImagePaths<T extends { type: string; hydrate?: boolean }>(
+  attachments: readonly T[] | null | undefined,
+  resolvePath: (attachment: T) => string,
+): string[] {
+  const imagePaths: string[] = [];
+  for (const attachment of (attachments ?? []).slice(0, NAMING_IMAGE_MAX_SCAN)) {
+    if (attachment.type !== "image" || attachmentIsReferenceOnly(attachment)) continue;
+    try {
+      const resolved = resolvePath(attachment);
+      const stat = fs.statSync(resolved);
+      if (stat.isFile() && stat.size <= ONE_SHOT_IMAGE_MAX_BYTES) imagePaths.push(resolved);
+    } catch {
+      // Attachment validation is independent: ignore unsafe/missing/oversize files.
+    }
+    if (imagePaths.length >= NAMING_IMAGE_MAX_COUNT) break;
+  }
+  return imagePaths;
+}
 
 export const AUTO_TITLE_SYSTEM_PROMPT = `You title software development chat sessions.
 Return only the title text.

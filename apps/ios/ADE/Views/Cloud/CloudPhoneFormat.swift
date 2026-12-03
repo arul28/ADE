@@ -1163,6 +1163,14 @@ enum CloudMacWords {
     return "\(cloudGbText(shown)) of \(cloudGbText(drive.sizeGb)) GB"
   }
 
+  /// `cloudMacDriveSlowWakeHint`: a drive over 10 GB can make a start slower (each start brings the saved drive back).
+  static func driveSlowWakeHint(_ mac: CloudMacState?) -> String? {
+    let live = mac?.state == "running" ? mac?.drive?.live : nil
+    let usedGb = live.flatMap { $0.totalBytes > 0 ? $0.usedBytes / (1024 * 1024 * 1024) : nil } ?? mac?.drive?.usedGb
+    guard let usedGb, usedGb > 10 else { return nil }
+    return "Over 10 GB on the drive can make the Mac slower to start."
+  }
+
   /// `CLOUD_MAC_DRIVE_FILLING_NEXT`: what happens as a running Mac's drive fills, shown from 80% used.
   static let driveFillingNext = "When only 15% of it is free, DAEX removes download caches by itself, and at 10% also the Xcode build data when Xcode is not running. New agent work pauses when only 5% of it is free."
 

@@ -354,6 +354,16 @@ export function noteBotSendQueued(botId: BotId): void {
   emit({ ...snapshot, byId });
 }
 
+/** Takes back "on its way" for a send that failed before anything kept it. */
+export function forgetBotSendQueued(botId: BotId): void {
+  if (!queuedSends.delete(botId)) return;
+  const bot = snapshot.byId.get(botId);
+  if (!bot) return;
+  const byId = new Map(snapshot.byId);
+  byId.set(botId, { ...bot });
+  emit({ ...snapshot, byId });
+}
+
 /**
  * Writes one registry part. The change shows at once; a refused write puts
  * the old scout back and throws its sentence. The registry event confirms it.

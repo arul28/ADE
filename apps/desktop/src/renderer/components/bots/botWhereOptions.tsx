@@ -2,6 +2,8 @@ import React, { useMemo } from "react";
 import { Cloud, Desktop, Laptop } from "@phosphor-icons/react";
 import { BRAND } from "../../../shared/brand";
 import type { BotHome } from "../../../shared/types/bots";
+import type { OpenProjectBinding } from "../../../shared/types";
+import { machineScopePin } from "../../../shared/machineScope";
 import { isWebClientMode } from "../../lib/webClientMode";
 import { peekLocalSyncStatus } from "../../lib/localSyncStatusReader";
 import { connectionOnline } from "../../state/laneMachineRouting";
@@ -21,6 +23,8 @@ export type BotWhereOption = {
   detail: string | null;
   icon: React.ReactNode;
   home: () => BotHome;
+  /** Where its models are read before it exists: that computer's machine pin, or DAEX Cloud's list. */
+  models: { kind: "cloud" } | { kind: "machine"; pin: OpenProjectBinding };
 };
 
 /** The option id a home is listed under (`useBotWhereOptions`). */
@@ -47,6 +51,7 @@ export function useBotWhereOptions(): { options: BotWhereOption[]; localDeviceId
         detail: local?.name ?? null,
         icon: <Laptop size={15} />,
         home: () => ({ kind: "machine", deviceId: localDeviceId, name: local?.name || "This computer", hostname: local?.lastHost ?? null, chosenAt: now() }),
+        models: { kind: "machine", pin: machineScopePin({ kind: "this", name: local?.name || "This computer" }) },
       });
     }
     for (const connection of snapshot?.connections ?? []) {
@@ -60,6 +65,10 @@ export function useBotWhereOptions(): { options: BotWhereOption[]; localDeviceId
         detail: null,
         icon: <Desktop size={15} />,
         home: () => ({ kind: "machine", deviceId, name: connection.target.name, hostname: connection.target.hostname, chosenAt: now() }),
+        models: {
+          kind: "machine",
+          pin: machineScopePin({ kind: "remote", targetId: connection.target.id, name: connection.target.name, hostname: connection.target.hostname ?? null }),
+        },
       });
     }
     out.push({
@@ -68,6 +77,7 @@ export function useBotWhereOptions(): { options: BotWhereOption[]; localDeviceId
       detail: "Works while your computers are off",
       icon: <Cloud size={15} />,
       home: () => ({ kind: "cloud", instanceId: null, deviceId: null, machineKey: null, chosenAt: now() }),
+      models: { kind: "cloud" },
     });
     return out;
   }, [cloudIndex, localDeviceId, snapshot?.connections, web]);

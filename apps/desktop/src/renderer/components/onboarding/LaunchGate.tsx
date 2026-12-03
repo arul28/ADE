@@ -61,7 +61,7 @@ function DesktopLaunchGate({ children }: LaunchGateProps) {
   const [launchStateLoading, setLaunchStateLoading] = useState(true);
   const [resolved, setResolved] = useState(false);
   const setupResultRef = useRef<FirstRunResult | null>(null);
-  // The projects setup added open from Home once the gate opens.
+  // What setup added opens once the gate does.
   const keepSetupResult = useCallback((result: FirstRunResult) => {
     captureOnboarding("onboarding_completed", { count_bucket: onboardingCountBucket(result.rootPaths.length) });
     setupResultRef.current = result;
@@ -94,8 +94,7 @@ function DesktopLaunchGate({ children }: LaunchGateProps) {
     void window.ade.app.resolveLaunchGate().catch(() => undefined);
     const setupResult = setupResultRef.current;
     setupResultRef.current = null;
-    // ADE opens on Home, where the projects setup added are in the recent
-    // list; none opens by itself, and each one's first open brings its chats in.
+    // Setup's first project opens, where the tour starts; its first open brings its chats in.
     if (setupResult) showFirstRunProjects(setupResult);
   }, []);
 

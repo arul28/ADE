@@ -65,6 +65,8 @@ export type RepositoryCopy = {
   isThisMachine: boolean;
   /** The machine's main location for the project: new lanes start there. One per machine. */
   isMain: boolean;
+  /** The project's CTO lives in this folder (`pickCtoCheckout`). */
+  holdsCto?: boolean;
   online: boolean;
   /** A lane's own ADE Cloud computer. It is listed, but never a place for new work. */
   isAdeCloud: boolean;
@@ -363,6 +365,7 @@ export function buildRepositoryCopies(
         // The account still lists a folder this computer reports as gone: the
         // copy stays in the list, but nothing can start or read there.
         if (recent?.exists === false) copy.address = null;
+        if (recent?.holdsCto) copy.holdsCto = true;
         copies.push(copy);
         continue;
       }
@@ -379,6 +382,7 @@ export function buildRepositoryCopies(
         lastSeenAt: entry.lastSeenAt,
       });
       if (has(copy.machineId, copy.rootPath, copy.checkoutId)) continue;
+      if (row?.holdsCto) copy.holdsCto = true;
       copies.push(copy);
     }
   }
@@ -397,9 +401,10 @@ export function buildRepositoryCopies(
         displayName: project.displayName,
         checkoutId: null,
         gitOriginUrl: project.gitOriginUrl ?? null,
-        isMain: false,
+        isMain: project.isMain === true,
         lastSeenAt: lastOpenedMs(project.lastOpenedAt),
       }));
+      if (project.holdsCto) copies[copies.length - 1]!.holdsCto = true;
     }
   }
 
@@ -419,9 +424,10 @@ export function buildRepositoryCopies(
           displayName: row.displayName,
           checkoutId: row.projectId,
           gitOriginUrl: row.gitOriginUrl,
-          isMain: false,
+          isMain: row.isMain === true,
           lastSeenAt: lastOpenedMs(row.lastOpenedAt),
         }));
+        if (row.holdsCto) copies[copies.length - 1]!.holdsCto = true;
       }
     }
   }

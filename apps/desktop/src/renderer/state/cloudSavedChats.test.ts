@@ -4,7 +4,10 @@ import type { CloudSavedChatPage, CloudSavedChatRow } from "../../shared/cloudSa
 import type { AgentChatEventEnvelope, OpenProjectBinding } from "../../shared/types";
 import type { AgentChatApi } from "../components/chat/agentChatApi";
 import { prependOlderChatHistoryPage, readOlderHistoryBatch, resolveMergedSnapshotHistoryCursor, resolveSnapshotHistoryCursor } from "../components/chat/chatHistoryWindow";
-import { CLOUD_SEND_ANSWER_WAIT_MS, clearQueuedChatPicks, noteQueuedChatPicksSent, peekQueuedChatPicks, queuedSendSettings, replaceCloudConnectionTargets, replaceSavedChatLocations, savedChatSnapshot, withSavedChatReads } from "./cloudSavedChats";
+import { CLOUD_COMPUTER_SLEEPING_CODE } from "../../../../account-directory/src/cloud/contract";
+import { codedError } from "../../shared/codedError";
+import { SAVED_CHATS_MACHINE_PREFIX } from "../../shared/cloudSavedChats";
+import { CLOUD_SEND_ANSWER_WAIT_MS, chatSendReach, clearQueuedChatPicks, isCloudPin, noteQueuedChatPicksSent, peekQueuedChatPicks, queuedSendSettings, replaceCloudConnectionTargets, replaceSavedChatLocations, savedChatSnapshot, withSavedChatReads } from "./cloudSavedChats";
 
 const PIN = {
   kind: "remote",
@@ -322,5 +325,106 @@ describe("a model change for a chat whose ADE Cloud computer is asleep", () => {
     else await expect(outcome).rejects.toThrow("no such mode");
     expect(updateSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "chat-1", ...lowered }), PIN);
     expect(send).toHaveBeenCalledTimes(sent ? 1 : 0);
+  });
+
+  it("wakes once for held comment hand-over, reuses that pin for the direct send, registers isCloudPin, and retries on computer_sleeping", async () => {
+    const syntheticId = `${SAVED_CHATS_MACHINE_PREFIX}mk-sleep-comment`;
+    const syntheticPin: OpenProjectBinding = {
+      kind: "remote",
+      key: `${syntheticId}:proj`,
+      targetId: syntheticId,
+      runtimeName: "DAEX Cloud",
+      transport: "paired",
+      projectId: "proj",
+      rootPath: "/repo",
+      displayName: "repo",
+    };
+    const wokePin: OpenProjectBinding = {
+      kind: "remote",
+      key: "env-woke-fresh:proj",
+      targetId: "env-woke-fresh",
+      runtimeName: "DAEX Cloud",
+      transport: "paired",
+      projectId: "proj",
+      rootPath: "/repo",
+      displayName: "repo",
+    };
+    const rewokenPin: OpenProjectBinding = {
+      ...wokePin,
+      key: "env-woke-fresh:proj-rewoken",
+    };
+    replaceCloudConnectionTargets([]);
+    replaceSavedChatLocations([{
+      pinKey: syntheticPin.key,
+      location: {
+        machineKey: "mk-sleep-comment",
+        readMachineKey: "mk-sleep-comment",
+        chatId: "chat-comment-1",
+        machineId: syntheticId,
+        computerGone: false,
+        row: { provider: "claude", model: null, title: "Chat", updatedAt: 1, lastActivityAt: null, laneId: "lane-1", projectKey: "github.com/acme/repo", projectId: "proj", projectRoot: "/repo" } as unknown as CloudSavedChatRow,
+      },
+    }]);
+
+    const pinFor = vi.fn(async () => wokePin);
+    const wakeForSend = vi.fn(async () => rewokenPin);
+    const reached = vi.fn();
+    let sendCalls = 0;
+    const send = vi.fn(async (_args: unknown, pin?: OpenProjectBinding | null) => {
+      sendCalls += 1;
+      if (sendCalls === 1) throw codedError("Computer is going to sleep. Send again in a moment.", CLOUD_COMPUTER_SLEEPING_CODE);
+      expect(pin).toBe(rewokenPin);
+    });
+    const api = withSavedChatReads(
+      { send, updateSession: vi.fn(async () => ({})) } as unknown as AgentChatApi,
+      {} as never,
+      (targetId) => targetId === "env-woke-fresh",
+      { pinFor, reached, wakeForSend, queueSend: vi.fn(async () => "unsupported" as const) },
+    );
+
+    // Step 1: comment hand-over calls chatSendReach -> wakes once and registers isCloudPin immediately.
+    const reach = chatSendReach(api)!;
+    const commentPin = await reach("chat-comment-1", syntheticPin, async (callPin) => callPin);
+    expect(commentPin).toBe(wokePin);
+    expect(pinFor).toHaveBeenCalledTimes(1);
+    expect(isCloudPin(wokePin)).toBe(true);
+
+    // Step 2: the direct send that follows reuses wokePin without a second pinFor, and retries once when computer_sleeping hits.
+    await expect(api.send({ sessionId: "chat-comment-1", text: "", includeThreadComments: true, clientSendId: "send-c1" }, syntheticPin)).resolves.toBeUndefined();
+    expect(pinFor).toHaveBeenCalledTimes(1);
+    expect(wakeForSend).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(reached).toHaveBeenCalledTimes(1);
+
+    // Step 3: a second project on the same machineKey must NOT reuse proj's cached recentReachedPins entry.
+    const otherProjSyntheticPin: OpenProjectBinding = {
+      ...syntheticPin,
+      key: `${syntheticId}:proj-other`,
+      projectId: "proj-other",
+      rootPath: "/other-repo",
+      displayName: "other-repo",
+    };
+    const otherProjWokePin: OpenProjectBinding = {
+      ...wokePin,
+      key: "env-woke-fresh:proj-other",
+      projectId: "proj-other",
+      rootPath: "/other-repo",
+      displayName: "other-repo",
+    };
+    replaceSavedChatLocations([{
+      pinKey: otherProjSyntheticPin.key,
+      location: {
+        machineKey: "mk-sleep-comment",
+        readMachineKey: "mk-sleep-comment",
+        chatId: "chat-other-proj",
+        machineId: syntheticId,
+        computerGone: false,
+        row: { provider: "claude", model: null, title: "Other", updatedAt: 1, lastActivityAt: null, laneId: "lane-2", projectKey: "github.com/acme/other", projectId: "proj-other", projectRoot: "/other-repo" } as unknown as CloudSavedChatRow,
+      },
+    }]);
+    pinFor.mockResolvedValueOnce(otherProjWokePin);
+    const otherCommentPin = await reach("chat-other-proj", otherProjSyntheticPin, async (callPin) => callPin);
+    expect(otherCommentPin).toBe(otherProjWokePin);
+    expect(pinFor).toHaveBeenCalledTimes(2);
   });
 });

@@ -4,6 +4,7 @@ import { LaneMachineSelector } from "./LaneMachineSelector";
 import { isAdeCloudLaneComputer, type LaneMachineOption } from "./laneMachines";
 import type { LaneMachine } from "../../state/laneMachineRouting";
 import { adeCloudEnabled } from "../../state/cloudAccess";
+import { machineIdOfSlot } from "../../../shared/machineIdentity";
 import { cloudLaneStartBlock } from "../../../shared/cloudLaneLaunch";
 import type { CloudTierId } from "../../../shared/cloudTiers";
 import { CloudSizeButton } from "../chat/AdeCloudComposerParts";
@@ -61,6 +62,21 @@ type MachineRequest = {
   resolve: (machine: LaneMachine | AdeCloudPick | null) => void;
 };
 
+/**
+ * A computer can hold two folders of one repository. It is one choice here:
+ * the folder the tab has open, else the repository's main folder there, which
+ * has the computer's own slot id.
+ */
+function oncePerComputer(machines: LaneMachine[]): LaneMachine[] {
+  const byComputer = new Map<string, LaneMachine>();
+  for (const machine of machines) {
+    const computer = machineIdOfSlot(machine.machineId);
+    const kept = byComputer.get(computer);
+    if (!kept || (!kept.isActiveBinding && (machine.isActiveBinding || machine.machineId === computer))) byComputer.set(computer, machine);
+  }
+  return [...byComputer.values()];
+}
+
 export type AskForMachine = (
   machines: readonly LaneMachine[],
   copy: {
@@ -96,14 +112,14 @@ export function useProjectMachinePicker(): { ask: AskForMachine; element: ReactN
 
   const ask = useCallback<AskForMachine>((machines, copy) => {
     // A lane's own ADE Cloud computer never takes a new lane: only "ADE Cloud" (a new computer) shows.
-    const reachable = machines.filter((machine) =>
+    const reachable = oncePerComputer(machines.filter((machine) =>
       machine.online
       && machine.routable
-      && !isAdeCloudLaneComputer({ hostname: machine.hostname, machineKey: machine.machineId }));
+      && !isAdeCloudLaneComputer({ hostname: machine.hostname, machineKey: machine.machineId })));
     const offerCloud = copy.adeCloudOriginUrl !== undefined && adeCloudEnabled();
-    if (reachable.length <= 1 && !offerCloud) return Promise.resolve(reachable[0] ?? null);
     // A second ask supersedes the first; the first resolves as cancelled.
-    requestRef.current?.resolve(null);
+    settle(null);
+    if (reachable.length <= 1 && !offerCloud) return Promise.resolve(reachable[0] ?? null);
     return new Promise((resolve) => {
       const next: MachineRequest = {
         title: copy.title,
@@ -117,7 +133,7 @@ export function useProjectMachinePicker(): { ask: AskForMachine; element: ReactN
       requestRef.current = next;
       setRequest(next);
     });
-  }, []);
+  }, [settle]);
 
   const element = request ? (
     <ProjectMachinePickerDialog request={request} onSettle={settle} />

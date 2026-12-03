@@ -106,8 +106,9 @@ export function readAdeAppResource(uri: unknown) {
 /**
  * Apps that can't draw an MCP Apps view and show a "view not shown" warning
  * on every call to a tool that has one. They get text and structuredContent.
+ * Grok Bot renders SEP-1865 views natively and is enabled.
  */
-const APPS_WITHOUT_VIEWS: ReadonlySet<RemoteMcpKnownApp> = new Set(["grok", "grok-bot"]);
+const APPS_WITHOUT_VIEWS: ReadonlySet<RemoteMcpKnownApp> = new Set(["grok"]);
 
 /** Whether the app behind a connection gets tool views; an app ADE does not know does. */
 export function appDrawsViews(app: RemoteMcpKnownApp | null | undefined): boolean {

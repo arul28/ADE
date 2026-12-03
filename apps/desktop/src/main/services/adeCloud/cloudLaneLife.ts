@@ -1,3 +1,4 @@
+import { sameRepositoryHere } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -426,7 +427,7 @@ export function createCloudLaneLife(deps: CloudLaneLifeDeps) {
         logger.warn?.("cloud.lane_job_projects_read_failed", { jobId: job.jobId, error: getErrorMessage(error) });
         return [];
       });
-      const has = projects.some((project) => project.exists !== false && normalizeGitRemoteIdentity(project.gitOriginUrl) === job.projectOrigin);
+      const has = projects.some((project) => project.exists !== false && sameRepositoryHere(normalizeGitRemoteIdentity(project.gitOriginUrl), job.projectOrigin));
       if (!has) throw new Error(`${BRAND.NAME} on the computer answers, but the lane's project isn't there.`);
     }
     setStage(record, "connect", "done");

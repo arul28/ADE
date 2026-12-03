@@ -26,7 +26,7 @@ import type { CloudAccessIpcAnswer, CloudChatSendAnswer, CloudChatSendRequest } 
 import type { AdeCloudBridge } from "../shared/adeCloud/chatQueue";
 import type { CloudCarriedSignIns, CloudPhoneState, CloudLaunchRecord as AccountCloudLaunchRecord, CloudModelCatalog } from "../../../account-directory/src/cloud/contract";
 import type { CloudGitPreflight } from "../shared/cloudGitCredential";
-import type { CloudSavedChatDeleteArgs, CloudSavedChatList, CloudSavedChatPage, CloudSavedChatProofArgs, CloudSavedChatProofResult, CloudSavedChatReadArgs, CloudSavedChatsListArgs } from "../shared/cloudSavedChats";
+import type { CloudSavedChatDeleteArgs, CloudSavedChatList, CloudSavedChatPage, CloudSavedChatProofArgs, CloudSavedChatProofResult, CloudSavedChatReadArgs, CloudSavedChatsListArgs, CloudSavedLaneDeleteArgs } from "../shared/cloudSavedChats";
 import type { RemoteWorkCopyListing } from "../shared/types/remoteWork";
 import type {
   LaneShareGuestBridge,
@@ -75,6 +75,7 @@ import type { HomeWidgetsBridge } from "../shared/types/homeWidgets";
 import type { AndroidEmulatorPreloadApi } from "../shared/types/androidEmulator";
 import type { CloudPhoneViewPreloadApi } from "../shared/types/cloudPhoneView";
 import type { CloudPhoneProviderChoice, CloudPhoneProviderChoiceAnswer, CloudPhoneStatusView, CloudPhoneView } from "../shared/cloudPhone";
+import type { CloudMacViewLink } from "../shared/adeCloud";
 import type { AppBundleOwnershipBridge } from "../shared/types/appBundleOwnership";
 import type { DatabaseCopiesBridge } from "../shared/types/startupRecovery";
 import type { ProductSurveyBridge } from "../shared/types/productSurveys";
@@ -4356,11 +4357,13 @@ declare global {
          * A view that shows live frames holds this while it is on screen.
          * Status-only `onEvent` listeners do not keep frames flowing: the web
          * client streams them over the relay, and the desktop sends a window
-         * frames, only while a view holds them. On the desktop the hold is for
-         * `laneId`, and omitting it holds every lane; the web client ignores
-         * the lane. Returns the release.
+         * frames, only while a view holds them. The hold is for `laneId`;
+         * omitting it holds every lane on the desktop, and the lane the last
+         * status named on the web client. `pin` names the lane's machine (the
+         * window's own binding without one): a lane on another machine has its
+         * frames read from there while it is held. Returns the release.
          */
-        holdFrames?: (laneId?: string | null) => () => void;
+        holdFrames?: (laneId?: string | null, pin?: OpenProjectBinding | null) => () => void;
       };
       /**
        * Always local IPC scoped by `projectRoot`; the optional `pin` only
@@ -5457,6 +5460,7 @@ declare global {
           list: (args: CloudSavedChatsListArgs) => Promise<CloudSavedChatList | null>;
           read: (args: CloudSavedChatReadArgs) => Promise<CloudSavedChatPage | null>;
           delete: (args: CloudSavedChatDeleteArgs) => Promise<void>;
+          deleteLane: (args: CloudSavedLaneDeleteArgs) => Promise<void>;
           /**
            * One proof picture a saved chat cited (a still for a video), from
            * the account with no wake. By the chat's own saved copy, never the
@@ -5564,6 +5568,14 @@ declare global {
          * no pin). Refused for an account not on the iPhone's beta list.
          */
         setPhoneProvider?: (provider: CloudPhoneProviderChoice) => Promise<CloudPhoneProviderChoiceAnswer>;
+        /**
+         * A signed NoMac link to a running DAEX Cloud Mac's screen
+         * (`POST /cloud/instances/:id/mac-view`), watch only unless `control`.
+         * Account level: no pin, wakes nothing. Null from an older account
+         * server without the route (keep the pane's own video). A refusal
+         * (`mac_not_running`, `not_a_mac`) throws with the server's sentence.
+         */
+        macView?: (instanceId: string, input?: { control?: boolean }) => Promise<CloudMacViewLink | null>;
         /**
          * Enters a friend's invite: the pasted link (https or ade://) or the bare
          * code (no pin: account level). Once per account, never changed, within
@@ -5733,29 +5745,31 @@ declare global {
          */
         chatStatus?: (args: { chatSessionId: string }, pin: OpenProjectBinding) => Promise<McpRegistryChatStatus>;
       };
-      /** All 7 "This Mac" native apps (Messages, Contacts, Notes, Reminders, Calendar, Mail, Location). */
+      /** All 7 Mac native apps (Messages, Contacts, Notes, Reminders, Calendar, Mail, Location). Pass `pin` to read or configure a remote Mac. */
       macApps?: {
-        listStatuses: () => Promise<import("../shared/types/macAppsIntegration").MacAppStatus[]>;
-        getStatus: (id: import("../shared/types/macAppsIntegration").MacAppId) => Promise<import("../shared/types/macAppsIntegration").MacAppStatus>;
+        listStatuses: (pin?: OpenProjectBinding | null) => Promise<import("../shared/types/macAppsIntegration").MacAppStatus[]>;
+        getStatus: (
+          id: import("../shared/types/macAppsIntegration").MacAppId,
+          pin?: OpenProjectBinding | null,
+        ) => Promise<import("../shared/types/macAppsIntegration").MacAppStatus>;
         setSettings: (
           id: import("../shared/types/macAppsIntegration").MacAppId,
           patch: Partial<import("../shared/types/macAppsIntegration").MacAppSettings>,
+          pin?: OpenProjectBinding | null,
         ) => Promise<import("../shared/types/macAppsIntegration").MacAppStatus>;
       };
-      /** Account-wide Composio Platform app connections, Where scoping, and 3-tier approvals. */
+      /** Account-wide Composio Platform app connections, Where/Projects scoping, and 3-tier approvals. */
       composioApps?: {
         catalog: (query?: string) => Promise<{ configured: boolean; items: import("../shared/composioConnections").ComposioCatalogEntry[] }>;
         list: (sync?: boolean) => Promise<{ configured: boolean; connections: import("../shared/composioConnections").ComposioConnectionRecord[] }>;
-        connect: (args: { toolkitSlug: string; appName?: string; label?: string; openBrowser?: boolean }) => Promise<{
+        connect: (args: import("../shared/composioConnections").ComposioConnectInput & {
+          openBrowser?: boolean;
+        }) => Promise<{
           connection: import("../shared/composioConnections").ComposioConnectionRecord;
           redirectUrl: string;
         }>;
-        update: (args: {
+        update: (args: import("../shared/composioConnections").ComposioConnectionPatch & {
           connectionId: string;
-          label?: string;
-          where?: import("../shared/composioConnections").ComposioWhereScope;
-          permissions?: Partial<import("../shared/composioConnections").ComposioTierPolicy>;
-          allowedActions?: string[];
         }) => Promise<{ connection: import("../shared/composioConnections").ComposioConnectionRecord }>;
         disconnect: (connectionId: string) => Promise<{ ok: true; connectionId: string }>;
         getChatPolicy: (chatSessionId: string) => Promise<{ policy: import("../shared/composioConnections").ComposioChatPolicyOverride }>;

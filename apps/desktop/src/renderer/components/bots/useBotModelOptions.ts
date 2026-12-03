@@ -3,7 +3,8 @@ import type { AgentChatModelCatalog } from "../../../shared/types";
 import type { BotId } from "../../../shared/types/bots";
 import { descriptorsFromAgentChatModelCatalog, resolveScopedModelDescriptor } from "../shared/ModelPicker/modelCatalog";
 import { isPiRoutedModel } from "../shared/ModelPicker/modelFacts";
-import { resolveChatProviderForDescriptor, type ModelDescriptor, type ProviderFamily } from "../../../shared/modelRegistry";
+import { getModelById, resolveChatProviderForDescriptor, type ModelDescriptor, type ProviderFamily } from "../../../shared/modelRegistry";
+import { resolveAdeCloudDraftModelIds, useCloudModelCatalog } from "../../state/cloudModelCatalog";
 import { botMayRunOnProvider } from "../../../shared/botBrain";
 import type { BotHomeView } from "./botHome";
 import { useAdeCloudAccountRead } from "../../lib/adeCloudAccountRead";
@@ -38,6 +39,18 @@ export function useBotModelOptions(botId: BotId, home: BotHomeView): {
   const copyRead = useAdeCloudAccountRead(home.resting ? { call: "botCopy" as const, botId } : null);
   const savedModels = home.resting && copyRead.state.data?.available ? copyRead.state.data.copy?.models ?? null : null;
   const restingLoading = home.resting && copyRead.state.status === "loading";
+  // A DAEX Cloud home with no list saved yet (its computer is not made, or
+  // never finished a turn): the account server's list, the one every new
+  // cloud chat picks from. Reading it needs no computer.
+  const needsCloudList = home.kind === "cloud" && home.resting && !savedModels && !restingLoading;
+  const cloudCatalog = useCloudModelCatalog(needsCloudList);
+  const cloudIds = useMemo(() => (needsCloudList
+    ? resolveAdeCloudDraftModelIds(cloudCatalog.catalog).filter((id) => {
+        const descriptor = getModelById(id);
+        return descriptor ? botMayRunOnProvider(resolveChatProviderForDescriptor(descriptor).provider) : false;
+      })
+    : null), [cloudCatalog.catalog, needsCloudList]);
+  const cloudLoading = needsCloudList && !cloudCatalog.catalog && !cloudCatalog.error;
   useEffect(() => {
     if (!target) {
       // A resting cloud home: the list its computer saved, parsed like a live catalog.
@@ -62,7 +75,8 @@ export function useBotModelOptions(botId: BotId, home: BotHomeView): {
     // Keyed on the home's key: a rebuilt target for the same home reads nothing again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [botId, home.key, savedModels, restingLoading]);
-  const current = state.key === home.key ? state : { ids: [] as string[], loading: Boolean(target) };
+  const fromHome = state.key === home.key ? state : { ids: [] as string[], loading: Boolean(target) };
+  const current = cloudIds ? { ids: cloudIds, loading: cloudLoading } : fromHome;
   const ids = current.ids;
   const providerAuthStatus = useMemo(() => {
     const status: Partial<Record<ProviderFamily, "ok">> = {};

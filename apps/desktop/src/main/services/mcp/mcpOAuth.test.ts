@@ -608,4 +608,83 @@ describe("MCP sign-in renewal across machines", () => {
     await Promise.all([a(URL_), b(URL_)]);
     expect(server.state).toEqual({ exchanges: 1, revoked: false });
   });
+
+  it("picks the active, signed-in account when multiple accounts share the same vendor URL", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ade-mcp-oauth-multi-"));
+    homes.push(home);
+    fs.mkdirSync(path.join(home, "secrets"), { recursive: true });
+    fs.writeFileSync(path.join(home, "secrets", "sync-device-id"), "device-win");
+    fs.writeFileSync(path.join(home, "secrets", "sync-cloud-relay.json"), JSON.stringify({ machineKey: "win-1" }));
+    const servers = [
+      {
+        name: "sentry",
+        label: "Work",
+        catalogueId: "sentry",
+        transport: "http",
+        url: URL_,
+        enabled: true,
+        where: { mode: "only", machines: ["mac-1"] },
+      },
+      {
+        name: "sentry-personal",
+        label: "Personal",
+        catalogueId: "sentry",
+        transport: "http",
+        url: URL_,
+        enabled: true,
+        where: { mode: "only", machines: ["win-1"] },
+      },
+      {
+        name: "sentry-alpha",
+        label: "Alpha Project",
+        catalogueId: "sentry",
+        transport: "http",
+        url: URL_,
+        enabled: true,
+        where: { mode: "everywhere", machines: [] },
+        projects: { mode: "only", projects: ["repo:github.com/acme/alpha"], personalChats: false },
+      },
+    ];
+    fs.writeFileSync(
+      path.join(home, "account-settings.json"),
+      JSON.stringify({ settings: { "all\u0000mcp.servers": { value: servers } } }),
+    );
+    const alphaDir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-mcp-oauth-alpha-"));
+    const betaDir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-mcp-oauth-beta-"));
+    homes.push(alphaDir, betaDir);
+    fs.mkdirSync(path.join(alphaDir, ".git"));
+    fs.writeFileSync(path.join(alphaDir, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/acme/alpha.git\n');
+    fs.mkdirSync(path.join(betaDir, ".git"));
+    fs.writeFileSync(path.join(betaDir, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/acme/beta.git\n');
+
+    const personalToken = tokenJson("at-personal", "rt-personal", Date.now() + 60 * 60_000);
+    const alphaToken = tokenJson("at-alpha", "rt-alpha", Date.now() + 60 * 60_000);
+    vi.resetModules();
+    const mod = await import("./mcpRegistryService");
+    const resolve = mod.createMcpRegistryAuthTokenResolver({
+      adeHome: home,
+      readSecret: async (key) => {
+        if (key === mcpOAuthVaultKey("sentry-personal")) return personalToken;
+        if (key === mcpOAuthVaultKey("sentry-alpha")) return alphaToken;
+        return null;
+      },
+      writeSecret: async () => true,
+      fetch: (() => { throw new Error("no network"); }) as unknown as typeof fetch,
+    });
+
+    const lookup = await resolve(URL_);
+    expect(lookup).toMatchObject({ registryConfigured: true, accessToken: "at-personal" });
+    expect(lookup.off).toBeUndefined();
+
+    // Project-scoped account resolves its own token in its project and never leaks another account's token when off.
+    const alphaLookup = await resolve(URL_, { serverName: "sentry-alpha", projectRoot: alphaDir });
+    expect(alphaLookup).toMatchObject({ registryConfigured: true, accessToken: "at-alpha" });
+    expect(alphaLookup.off).toBeUndefined();
+
+    const betaLookup = await resolve(URL_, { serverName: "sentry-alpha", projectRoot: betaDir });
+    expect(betaLookup).toEqual({ registryConfigured: true, serverName: "sentry-alpha", off: true });
+  });
 });

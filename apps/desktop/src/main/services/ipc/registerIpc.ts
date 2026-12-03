@@ -1030,6 +1030,7 @@ import { getOrCreateLocalAccountMachineIdentity } from "../account/localMachineI
 import type {
   ComposioApprovalDecision,
   ComposioApprovalStatus,
+  ComposioProjectsScope,
   ComposioTierPolicy,
   ComposioWhereScope,
 } from "../../../shared/composioConnections";
@@ -1063,7 +1064,7 @@ import {
 import { startBotEventStream, type BotEventStream } from "../bots/botEventStream";
 import { createDesktopProjectRecords } from "../projects/desktopProjectRecords";
 import { createDesktopProjectNames } from "../projects/desktopProjectNames";
-import { repositoryKeysOnThisComputer } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
+import { repositoryKeysOnThisComputer, withMainFolders } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import type { ProjectDisplayNames, ProjectDisplayNameSetArgs, ProjectDisplayNameSetResult } from "../../../shared/types/projectDisplayName";
 import { pruneOrphanedPresetConfigHomesFromMachine } from "../chat/harnessPresetConfigHomes";
 import { readHarnessPresetsFromMachine } from "../chat/harnessPresetSettings";
@@ -4995,6 +4996,23 @@ export function registerIpc({
     entry.remote ? recentProjectKey(entry) : null,
     entry.pinned ? 1 : 0,
   ]));
+  /** Marks a repository's main folder and its CTO's folder, so a caller with two folders of one repository picks as the brain does. */
+  const withFolderMarks = (rows: RecentProjectSummary[]): RecentProjectSummary[] => {
+    const registry = new ProjectRegistry();
+    const refusalPool = localRuntimeConnectionPool ?? projectRecoveryConnectionPool;
+    // A refused project's folder is not read on this thread, as in the list below.
+    registry.setFolderReadSkip((_projectId, rootPath) => refusalPool?.isKnownRefused(rootPath) === true);
+    const records = registry.findAtRootPaths(rows.filter((row) => row.kind !== "remote").map((row) => row.rootPath));
+    const marked = new Map(withMainFolders(
+      [...records].flatMap(([rootPath, record]) => (record ? [{ rootPath, projectId: record.projectId, holdsCto: record.holdsCto }] : [])),
+      resolveCurrentAttentionAccountOwnerId(),
+    ).map((record) => [record.rootPath, record] as const));
+    return rows.map((row) => {
+      const marks = row.kind === "remote" ? undefined : marked.get(row.rootPath);
+      if (!marks?.isMain && !marks?.holdsCto) return row;
+      return { ...row, ...(marks.isMain ? { isMain: true } : {}), ...(marks.holdsCto ? { holdsCto: true } : {}) };
+    });
+  };
   const listRecentProjectSummaries = (options?: { force?: boolean }): RecentProjectSummary[] => {
     const state = readGlobalState(globalStatePath);
     const entries = state.recentProjects ?? [];
@@ -5012,7 +5030,7 @@ export function registerIpc({
     // reading its folder here, on this process's main thread: it is there (it
     // froze while opening), and its origin and worktree parent wait for it to open.
     const refusalPool = localRuntimeConnectionPool ?? projectRecoveryConnectionPool;
-    const rows = entries.map((entry) => (!entry.remote && refusalPool?.isKnownRefused(entry.rootPath)
+    const listed = entries.map((entry) => (!entry.remote && refusalPool?.isKnownRefused(entry.rootPath)
       ? {
         rootPath: entry.rootPath,
         displayName: entry.displayName,
@@ -5022,6 +5040,7 @@ export function registerIpc({
         ...(entry.pinned ? { pinned: true } : {}),
       }
       : toShallowRecentProjectSummary(entry)));
+    const rows = withFolderMarks(listed);
     recentProjectSummaryCache = {
       signature,
       rows,
@@ -5068,6 +5087,8 @@ export function registerIpc({
         exists: true,
         kind: "local",
         gitOriginUrl: record.gitOriginUrl ?? null,
+        ...(record.isMain ? { isMain: true } : {}),
+        ...(record.holdsCto ? { holdsCto: true } : {}),
       }));
   });
 
@@ -5174,6 +5195,7 @@ export function registerIpc({
             rootPath: project.rootPath,
             displayName: project.displayName || path.basename(project.rootPath),
             gitOriginUrl: project.gitOriginUrl,
+            ...(project.isMain ? { isMain: true } : {}),
           });
         }
       }
@@ -13999,11 +14021,22 @@ export function registerIpc({
     writeComposioActiveCache(harnessPresetsAdeDir, result.connections);
     return result;
   });
-  handle(IPC.composioAppsConnect, async (_event, args: { toolkitSlug: string; appName?: string; label?: string; openBrowser?: boolean }) => {
+  handle(IPC.composioAppsConnect, async (_event, args: {
+    toolkitSlug: string;
+    appName?: string;
+    label?: string;
+    where?: ComposioWhereScope;
+    projects?: ComposioProjectsScope;
+    permissions?: Partial<ComposioTierPolicy>;
+    openBrowser?: boolean;
+  }) => {
     const started = await composioClient.startConnect({
       toolkitSlug: args.toolkitSlug,
       appName: args.appName,
       label: args.label,
+      ...(args.where ? { where: args.where } : {}),
+      ...(args.projects ? { projects: args.projects } : {}),
+      ...(args.permissions ? { permissions: args.permissions } : {}),
     });
     if (args.openBrowser !== false && started.redirectUrl) {
       await openExternalUrl(started.redirectUrl);
@@ -14014,15 +14047,22 @@ export function registerIpc({
     connectionId: string;
     label?: string;
     where?: ComposioWhereScope;
+    projects?: ComposioProjectsScope;
     permissions?: Partial<ComposioTierPolicy>;
     allowedActions?: string[];
   }) => {
     const connection = await composioClient.updateConnection(args.connectionId, {
       ...(args.label !== undefined ? { label: args.label } : {}),
       ...(args.where !== undefined ? { where: args.where } : {}),
+      ...(args.projects !== undefined ? { projects: args.projects } : {}),
       ...(args.permissions !== undefined ? { permissions: args.permissions } : {}),
       ...(args.allowedActions !== undefined ? { allowedActions: args.allowedActions } : {}),
     });
+    const refreshed = await composioClient.listConnections(false).catch((error: unknown) => {
+      console.warn("[composio] post-update cache refresh failed:", error instanceof Error ? error.message : String(error));
+      return null;
+    });
+    if (refreshed) writeComposioActiveCache(harnessPresetsAdeDir, refreshed.connections);
     return { connection };
   });
   handle(IPC.composioAppsDisconnect, async (_event, args: { connectionId: string }) => {

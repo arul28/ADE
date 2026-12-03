@@ -104,6 +104,8 @@ struct CloudServerInstance: Decodable, Equatable {
   /// work saved, and `restedAt`, the rest those backups are from. A delete
   /// sends `restedAt` back (`onlyIfRestedAt`). Nil from an older server.
   let backups: Backups?
+  /// What it used this billing period (`usedMilli`), in thousandths of a credit. Nil from an older server.
+  let usedMilli: Int?
 
   struct StatusReason: Decodable, Equatable {
     let code: String?
@@ -139,7 +141,7 @@ struct CloudServerInstance: Decodable, Equatable {
   private enum CodingKeys: String, CodingKey {
     case id, name, status, pastDue, idleSaving, metadata, laneWork, type, resources, lastActiveAt, created, diskUsage
     case templateVersion, targetTemplate, updateState, ignoredFiles
-    case os, mac, unsupported, statusReason, backups
+    case os, mac, unsupported, statusReason, backups, usedMilli
   }
 
   init(id: String, name: String?, status: String, pastDue: Bool, idleSaving: Bool = false, metadata: [String: String], laneWork: CloudPhoneMachine.LaneWork? = nil) {
@@ -164,6 +166,7 @@ struct CloudServerInstance: Decodable, Equatable {
     unsupported = []
     statusReason = nil
     backups = nil
+    usedMilli = nil
   }
 
   init(from decoder: Decoder) throws {
@@ -189,6 +192,7 @@ struct CloudServerInstance: Decodable, Equatable {
     unsupported = c.lenient([String].self, forKey: .unsupported) ?? []
     statusReason = c.lenient(StatusReason.self, forKey: .statusReason)
     backups = c.lenient(Backups.self, forKey: .backups)
+    usedMilli = c.lenient(Int.self, forKey: .usedMilli)
   }
 
   var isMac: Bool { os == "mac" }
@@ -516,6 +520,38 @@ struct CloudComputerLiveStatus: Decodable, Equatable {
   let disk: Disk?
 }
 
+/// `POST /cloud/instances/:id/mac-view`'s answer (`CloudMacViewLink`): NoMac's page for the
+/// Mac's screen, ready to embed, and when it ends (ms).
+struct CloudMacViewLink: Decodable, Equatable {
+  let url: String
+  let expiresAt: Double
+  let control: Bool
+
+  private enum CodingKeys: String, CodingKey { case url, expiresAt, control }
+
+  init(url: String, expiresAt: Double, control: Bool) {
+    self.url = url
+    self.expiresAt = expiresAt
+    self.control = control
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    url = try c.decode(String.self, forKey: .url)
+    expiresAt = try c.decode(Double.self, forKey: .expiresAt)
+    control = c.lenient(Bool.self, forKey: .control) ?? false
+  }
+}
+
+/// Only NoMac's Mac viewer goes in the Cloud Mac's web view: https, the exact host, `/mac/view/…`.
+func cloudMacViewURLAllowed(_ url: URL) -> Bool {
+  cloudIsNoMacPage(url)
+    && url.port == nil
+    && url.user == nil
+    && url.path.hasPrefix("/mac/view/")
+    && url.path.count > "/mac/view/".count
+}
+
 /// The account server's ADE Cloud routes: one bearer, a 12-second timeout
 /// (a wake waits longer), one retry after a 401 with a fresh token.
 struct CloudServerClient {
@@ -648,6 +684,18 @@ struct CloudServerClient {
     _ = try await send("POST", "cloud/phone/provider", body: body)
   }
 
+  /// A signed NoMac link to a running DAEX Cloud Mac's screen (`POST /cloud/instances/:id/mac-view`),
+  /// watch only unless `control`. Starts nothing. Nil from an older server without the route (404):
+  /// the viewer keeps its own video. 409 `mac_not_running` / `not_a_mac` come back as `.refused`.
+  func macView(instanceId: String, control: Bool) async throws -> CloudMacViewLink? {
+    let body = try JSONSerialization.data(withJSONObject: ["control": control])
+    do {
+      return try decode(CloudMacViewLink.self, from: try await send("POST", "cloud/instances/\(segment(instanceId))/mac-view", body: body, timeout: 20))
+    } catch Failure.noAccess {
+      return nil
+    }
+  }
+
   /// The account's phone as the account server knows it (`GET /cloud/phone`), with no
   /// computer: the cloud iPhone sheet's read when the chat's computer can't answer.
   func phoneState() async throws -> CloudIphoneStatus {
@@ -714,10 +762,11 @@ struct CloudServerClient {
   /// `onlyIfRestedAt`: the rest the person's look at its saved work read
   /// (`savedRestStamp`); the server deletes only while the computer still
   /// rests from it, else refuses with one of `CloudRefusalCode.deleteWaits`.
-  func deleteInstance(_ instanceId: String, keepLaneBranch: String? = nil, keepLane: Bool = false, onlyIfRestedAt: Double? = nil) async throws {
+  func deleteInstance(_ instanceId: String, keepLaneBranch: String? = nil, keepLane: Bool = false, keepChats: Bool = false, onlyIfRestedAt: Double? = nil) async throws {
     let keeps = keepLane || keepLaneBranch != nil
     var payload: [String: Any] = ["reason": keeps ? "freed" : "user"]
     if keeps { payload["keepLane"] = ["branchRef": keepLaneBranch.map { $0 as Any } ?? NSNull()] }
+    if !keeps, keepChats { payload["keepChats"] = true }
     // The server compares the stamp exactly: a whole number goes as one.
     if !keeps, let onlyIfRestedAt, onlyIfRestedAt.isFinite {
       payload["onlyIfRestedAt"] = onlyIfRestedAt.rounded() == onlyIfRestedAt ? Int64(onlyIfRestedAt) as Any : onlyIfRestedAt
@@ -1313,9 +1362,9 @@ extension CloudServerClient {
   /// or `deleted`), as `cloudMachines.run("delete")` does. A repeat delete's
   /// 404 is what a delete wants. False when the delete was taken but isn't
   /// finished yet.
-  func deleteInstanceConfirmed(_ instanceId: String, keepLaneBranch: String? = nil, keepLane: Bool = false, onlyIfRestedAt: Double? = nil) async throws -> Bool {
+  func deleteInstanceConfirmed(_ instanceId: String, keepLaneBranch: String? = nil, keepLane: Bool = false, keepChats: Bool = false, onlyIfRestedAt: Double? = nil) async throws -> Bool {
     do {
-      try await deleteInstance(instanceId, keepLaneBranch: keepLaneBranch, keepLane: keepLane, onlyIfRestedAt: onlyIfRestedAt)
+      try await deleteInstance(instanceId, keepLaneBranch: keepLaneBranch, keepLane: keepLane, keepChats: keepChats, onlyIfRestedAt: onlyIfRestedAt)
     } catch Failure.noAccess {
       // Already gone.
     }

@@ -1,3 +1,4 @@
+import { sameRepositoryHere } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import type { runGit as RunGit } from "../git/git";
@@ -271,7 +272,7 @@ export function createLaneShareMoveChat(deps: LaneShareMoveChatDeps) {
    */
   const checkLaneShareMoveDestination = async (args: { repoKey: string; modelHint: string | null }): Promise<{ modelId: string | null }> => {
     const origin = (await runGit(["remote", "get-url", "origin"], { cwd: projectRoot, timeoutMs: 10_000 })).stdout.trim();
-    if (!origin || accountRepoScopeKey(origin) !== args.repoKey) {
+    if (!origin || !sameRepositoryHere(accountRepoScopeKey(origin), args.repoKey)) {
       throw new Error("This project on the chosen computer is a different repository. Pick the copy of the shared repository.");
     }
     const remote = await runGit(["ls-remote", "--heads", "origin"], {

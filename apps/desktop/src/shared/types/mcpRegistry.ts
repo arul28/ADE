@@ -14,8 +14,14 @@ import type { AccountStoreResult } from "./accountStore";
 export type McpRegistryContext = {
   /** The `all`-scope key of this computer's off list, or null before it has a device id. */
   deviceOffKey: string | null;
+  /** This computer's account directory machine key, or null before it has one. */
+  machineKey?: string | null;
+  /** True when this process runs inside a DAEX Cloud computer (`isAdeCloudComputer()`). */
+  isCloud?: boolean;
   /** The `repo:<remote>` scope of this project's off list, or null when it has no usable remote. */
   repoScope: string | null;
+  /** Every canonical repository key (current origin + rename aliases) for this project. */
+  projectKeys?: string[];
   /**
    * The registry as this computer last saved it, read straight off its settings
    * cache: the same copy a chat launch reads. For showing the list when the

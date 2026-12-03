@@ -470,6 +470,7 @@ struct SettingsAdeHeroCard: View {
   @EnvironmentObject private var appUpdateAdvisor: AppUpdateAdvisor
   @ObservedObject private var machineUpdates = MachineUpdateStore.shared
   @Environment(\.openURL) private var openURL
+  @State private var whatsNewPresented = false
 
   private var state: String {
     if appUpdateAdvisor.isChecking { return "Checking for updates…" }
@@ -504,6 +505,21 @@ struct SettingsAdeHeroCard: View {
           .padding(ADEKit.inset)
         Rectangle().fill(ADEKit.rule).frame(height: 0.75)
       }
+      Button { whatsNewPresented = true } label: {
+        HStack(spacing: 10) {
+          Image(systemName: "sparkles")
+            .font(.system(size: 14))
+            .foregroundStyle(ADEColor.textSecondary)
+          Text("What's new").font(.system(size: 14)).foregroundStyle(ADEColor.textPrimary)
+          Spacer(minLength: 8)
+          ADESettingsChevron()
+        }
+        .padding(.horizontal, ADEKit.inset)
+        .frame(minHeight: 48)
+      }
+      .buttonStyle(ADEKitRowButtonStyle())
+      .sheet(isPresented: $whatsNewPresented) { WhatsNewSheet(pages: WhatsNewPage.available) }
+      Rectangle().fill(ADEKit.rule).frame(height: 0.75)
       NavigationLink {
         advancedPage()
       } label: {

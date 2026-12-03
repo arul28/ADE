@@ -138,11 +138,13 @@ struct CloudPhoneMachine: Decodable, Identifiable, Equatable, Hashable {
   let unsupported: [String]
   /// The server can't wake or send to it now (`statusReason` `computer_unavailable`): its sentence.
   let unavailable: String?
+  /// What it used this billing period (`usedMilli`), in thousandths of a credit. Nil from an older server.
+  let usedMilli: Int?
 
   private enum CodingKeys: String, CodingKey {
     case instanceId, name, machineKey, state, type, size, shape, shapeId, hoursRate, sleep, pastDue
     case resources, lane, lastActiveAtMs, createdAtMs, diskUsage, laneWork, diskFull
-    case os, mac, unsupported, unavailable
+    case os, mac, unsupported, unavailable, usedMilli
   }
 
   init(from decoder: Decoder) throws {
@@ -170,6 +172,7 @@ struct CloudPhoneMachine: Decodable, Identifiable, Equatable, Hashable {
     mac = os == "mac" ? c.lenient(CloudMacState.self, forKey: .mac) : nil
     unsupported = c.lenient([String].self, forKey: .unsupported) ?? []
     unavailable = c.lenient(String.self, forKey: .unavailable).flatMap { nonEmptyTrimmed($0) }
+    usedMilli = c.lenient(Int.self, forKey: .usedMilli)
   }
 
   var id: String { instanceId }
@@ -210,6 +213,7 @@ struct CloudPhoneMachine: Decodable, Identifiable, Equatable, Hashable {
       && lhs.resources == rhs.resources && lhs.lane == rhs.lane && lhs.lastActiveAtMs == rhs.lastActiveAtMs
       && lhs.diskUsage == rhs.diskUsage && lhs.laneWork == rhs.laneWork
       && lhs.os == rhs.os && lhs.mac == rhs.mac && lhs.unsupported == rhs.unsupported && lhs.unavailable == rhs.unavailable
+      && lhs.usedMilli == rhs.usedMilli
   }
 
   func hash(into hasher: inout Hasher) { hasher.combine(instanceId) }
@@ -732,6 +736,8 @@ struct CloudPhoneLimits: Decodable, Equatable {
   let preset: String
   /// Older apps' limit on paid extra disk (no longer sold since Pricing v2), in cents a month. Kept as saved; never a limit.
   let extraDiskMonthCents: Int?
+  /// "May they start a Mac?" (`CloudAgentLimits.allowMacStart`); nil from an older computer or server, read as no.
+  var allowMacStart: Bool? = nil
 }
 
 /// A make, copy or move the phone started in the background (`make_status`).

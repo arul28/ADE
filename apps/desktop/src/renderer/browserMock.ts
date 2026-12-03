@@ -1768,6 +1768,7 @@ function applyBrowserMockRestingScoutChat(ade: any): void {
       return previous?.read ? await previous.read(args) : null;
     },
     delete: previous?.delete ?? (async () => undefined),
+    deleteLane: previous?.deleteLane ?? (async () => ({ deleted: 0 })),
   };
 }
 
@@ -1929,6 +1930,38 @@ function browserMockOfflineMacConnections(): any[] {
       recovery: "reconnecting",
     };
   });
+}
+
+/** `?mockHealthyMachines`: every connected computer runs this current build. */
+const MOCK_HEALTHY_MACHINE_VERSION = "1.2.137";
+
+/** `?mockHealthyMachines`: a third connected computer, a Linux build server. */
+function browserMockHealthyExtraConnections(): any[] {
+  if (!browserMockFlag("mockHealthyMachines")) return [];
+  return [{
+    target: {
+      id: "mock-build-server",
+      name: "Build server",
+      hostname: "build.local",
+      transport: "paired",
+      pairedMachine: { hostIdentity: "mock-build-server", machineKey: "mk_build_server" },
+      sshUser: null,
+      port: null,
+      sshKeyPath: null,
+      lastSeenArch: "linux-x64",
+      runtimeBinaryVersion: MOCK_HEALTHY_MACHINE_VERSION,
+      lastConnectedAt: Date.now(),
+    },
+    state: "connected",
+    arch: "linux-x64",
+    version: MOCK_HEALTHY_MACHINE_VERSION,
+    route: { kind: "relay", endpoint: "relay.ade-app.dev" },
+    capabilities: { projects: true },
+    projects: [],
+    lastError: null,
+    lastAttemptedAt: Date.now(),
+    connectedAt: Date.now(),
+  }];
 }
 
 function browserMockOfflineMacAccountMachines(): any[] {
@@ -2297,6 +2330,23 @@ const browserMockAntigravitySignIn = (() => {
 
 function browserMockFirstRun(): boolean {
   return !browserMockFirstRunEnded && browserMockFlag("mockFirstRun");
+}
+
+/**
+ * `?mockTour=<step id>` starts the guided tour on that step (`finish` for its
+ * closing card). Add `&mockNoChats` for a new person's empty project.
+ */
+function seedBrowserMockTour(): void {
+  try {
+    const step = new URLSearchParams(window.location.search).get("mockTour");
+    if (!step) return;
+    // The prompt box keeps the question across reloads, so the tour must remember it wrote one.
+    const firstChatFilled = window.localStorage.getItem(ONBOARDING_PROGRESS_STORAGE_KEY)?.includes("firstChatFilled") === true;
+    const onboarding: OnboardingProgress = { startedAt: Date.now(), tour: { step, ...(firstChatFilled ? { firstChatFilled: true as const } : {}) }, hints: {} };
+    window.localStorage.setItem(ONBOARDING_PROGRESS_STORAGE_KEY, JSON.stringify(onboarding));
+  } catch {
+    // Preview-only state; storage can be unavailable.
+  }
 }
 
 /**
@@ -7115,6 +7165,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
   };
 
   seedBrowserMockSuggestions();
+  seedBrowserMockTour();
   const mockActivityItems = browserMockActivityItems();
 
   (window as any).ade = {
@@ -7531,6 +7582,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           accountHint: "alex@acme.dev",
           status: "active" as const,
           where: { mode: "everywhere" as const, machines: [] as string[] },
+          projects: { mode: "all" as const, projects: [] as string[], personalChats: true },
           permissions: { read: "auto" as const, write: "ask" as const, delete: "ask" as const },
           permissionMode: "tiered" as const,
           allowedActions: ["GMAIL_CREATE_EMAIL_DRAFT"],
@@ -7544,6 +7596,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           accountHint: "acme.slack.com",
           status: "active" as const,
           where: { mode: "only" as const, machines: ["__ade_cloud__"] },
+          projects: { mode: "all" as const, projects: [] as string[], personalChats: true },
           permissions: { read: "auto" as const, write: "ask" as const, delete: "off" as const },
           permissionMode: "tiered" as const,
           allowedActions: [] as string[],
@@ -7552,17 +7605,28 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         },
       ];
       return {
-        catalog: async () => ({ items: [] }),
+        catalog: async () => ({ configured: true, items: [] }),
         list: async () => ({ configured: true, connections: [...connections] }),
-        connect: async (args: { toolkitSlug: string; label?: string }) => {
+        connect: async (args: {
+          toolkitSlug: string;
+          label?: string;
+          where?: ComposioConnectionRecord["where"];
+          projects?: ComposioConnectionRecord["projects"];
+          permissions?: Partial<ComposioConnectionRecord["permissions"]>;
+        }) => {
           const created: ComposioConnectionRecord = {
             id: `ca_demo_${args.toolkitSlug}_${Date.now()}`,
             toolkitSlug: args.toolkitSlug,
             label: args.label?.trim() || args.toolkitSlug,
             accountHint: null,
             status: "active",
-            where: { mode: "everywhere", machines: [] },
-            permissions: { read: "auto", write: "ask", delete: "ask" },
+            where: args.where ?? { mode: "everywhere", machines: [] },
+            projects: args.projects ?? { mode: "all", projects: [], personalChats: true },
+            permissions: {
+              read: args.permissions?.read ?? "auto",
+              write: args.permissions?.write ?? "ask",
+              delete: args.permissions?.delete ?? "ask",
+            },
             permissionMode: "tiered",
             allowedActions: [],
             createdAt: Date.now(),
@@ -7571,11 +7635,19 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           connections = [...connections, created];
           return { connection: created, redirectUrl: "https://connect.composio.dev/demo" };
         },
-        update: async (args: { connectionId: string; label?: string; where?: { mode: "everywhere" | "only" | "except"; machines: string[] }; permissions?: Partial<{ read: "auto" | "off"; write: "ask" | "auto" | "off"; delete: "ask" | "auto" | "off" }>; allowedActions?: string[] }) => {
+        update: async (args: {
+          connectionId: string;
+          label?: string;
+          where?: ComposioConnectionRecord["where"];
+          projects?: ComposioConnectionRecord["projects"];
+          permissions?: Partial<ComposioConnectionRecord["permissions"]>;
+          allowedActions?: string[];
+        }) => {
           connections = connections.map((c) => c.id === args.connectionId ? {
             ...c,
             ...(args.label !== undefined ? { label: args.label } : {}),
             ...(args.where ? { where: args.where } : {}),
+            ...(args.projects ? { projects: args.projects } : {}),
             ...(args.permissions ? { permissions: { ...c.permissions, ...args.permissions } } : {}),
             ...(args.allowedActions ? { allowedActions: args.allowedActions } : {}),
             updatedAt: Date.now(),
@@ -7629,11 +7701,14 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         location: { id: "location", supported: macSupported, connected: false, readEnabled: true, writeMode: "off", deleteMode: "off", access: macSupported ? "ok" : "unsupported" },
       };
       return {
-        listStatuses: async () => Object.values(state),
-        getStatus: async (id: keyof typeof state) => state[id] ?? state.messages,
-        setSettings: async (id: keyof typeof state, patch: Partial<typeof state.messages>) => {
+        listStatuses: async (_pin?: unknown) => Object.values(state).map((entry) => (_pin ? { ...entry, supported: true, access: "ok" as const } : entry)),
+        getStatus: async (id: keyof typeof state, _pin?: unknown) => {
+          const entry = state[id] ?? state.messages;
+          return _pin ? { ...entry, supported: true, access: "ok" as const } : entry;
+        },
+        setSettings: async (id: keyof typeof state, patch: Partial<typeof state.messages>, _pin?: unknown) => {
           state[id] = { ...state[id], ...patch };
-          return state[id];
+          return _pin ? { ...state[id], supported: true, access: "ok" as const } : state[id];
         },
       };
     })(),
@@ -8276,7 +8351,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           },
           state: "connected",
           arch: "darwin-arm64",
-          version: "0.0.0-browser",
+          version: browserMockFlag("mockHealthyMachines") ? MOCK_HEALTHY_MACHINE_VERSION : "0.0.0-browser",
           // `?mockMachineDrift`: the Studio's brain was updated alone, its app was not.
           ...(browserMockFlag("mockMachineDrift") ? { appVersion: "0.0.0-app" } : {}),
           route: { kind: "tailnet", endpoint: "100.64.0.2" },
@@ -8293,7 +8368,10 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           lastAttemptedAt: Date.now(),
           connectedAt: Date.now(),
           // The Studio froze just before this reconnect (from its hello).
-          hostStall: { durationMs: 12_400, endedAt: Date.now() - 2 * 60_000, loadAverage1m: 21.3, cpuCount: 8 },
+          // `?mockHealthyMachines` leaves the freeze out.
+          ...(browserMockFlag("mockHealthyMachines")
+            ? {}
+            : { hostStall: { durationMs: 12_400, endedAt: Date.now() - 2 * 60_000, loadAverage1m: 21.3, cpuCount: 8 } }),
           // ?mockStorageWait: a project folder there waits on a macOS permission prompt.
           ...(browserMockFlag("mockStorageWait")
             ? {
@@ -8328,7 +8406,31 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           lastError: null,
           lastAttemptedAt: Date.now() - 3 * 86_400_000,
           connectedAt: null,
-        }, ...browserMockHeldElsewhereConnection(), ...browserMockOfflineMacConnections(), ...mockCloudLaneTargets().map((target) => ({
+          // `?mockHealthyMachines`: the Windows PC is connected and current too.
+          ...(browserMockFlag("mockHealthyMachines")
+            ? {
+              target: {
+                id: "mock-windows",
+                name: "Windows PC",
+                hostname: "win-box.local",
+                transport: "paired",
+                pairedMachine: { hostIdentity: "mock-windows" },
+                sshUser: null,
+                port: null,
+                sshKeyPath: null,
+                lastSeenArch: "win32-x64",
+                runtimeBinaryVersion: MOCK_HEALTHY_MACHINE_VERSION,
+                lastConnectedAt: Date.now(),
+              },
+              state: "connected",
+              version: MOCK_HEALTHY_MACHINE_VERSION,
+              route: { kind: "lan", endpoint: "192.168.1.40" },
+              capabilities: { projects: true },
+              lastAttemptedAt: Date.now(),
+              connectedAt: Date.now(),
+            }
+            : {}),
+        }, ...browserMockHealthyExtraConnections(), ...browserMockHeldElsewhereConnection(), ...browserMockOfflineMacConnections(), ...mockCloudLaneTargets().map((target) => ({
           target,
           state: "connected" as const,
           arch: "linux-x64",
@@ -8347,7 +8449,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           lastAttemptedAt: Date.now(),
           connectedAt: Date.now(),
         }))],
-        connectedCount: 1 + mockCloudLaneTargets().length,
+        connectedCount: (browserMockFlag("mockHealthyMachines") ? 3 : 1) + mockCloudLaneTargets().length,
         updatedAt: Date.now(),
       }),
       onConnectionSnapshotChanged: noop,
@@ -10006,7 +10108,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
       },
       getFallbackChain: async (args: any = {}) => mockFallbackChainView(String(args?.sessionId ?? "")),
       setFallbackChain: async (args: any = {}) => setMockFallbackChain(args),
-      create: async (args: any = {}) => (BROWSER_MOCK_DEMO ? createBrowserMockDemoChat(args) : { id: "mock" }),
+      create: async (args: any = {}) => createBrowserMockDemoChat(args),
       launchCli: resolvedArg({ sessionId: "mock-cli", ptyId: "mock-pty", pid: null, attachedLinearIssueIds: [] } as any),
       suggestLaneName: resolvedArg("browser-mock-chat"),
       generateAutoLaneIdentity: async (args: any = {}) => ({

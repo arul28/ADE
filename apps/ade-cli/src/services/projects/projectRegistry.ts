@@ -1,6 +1,6 @@
 import { canonicalGitOriginUrl, resolveCanonicalGitOrigin } from "../../../../desktop/src/main/services/github/githubSshAlias";
 import { normalizeGitRemoteIdentity } from "../../../../desktop/src/shared/crossMachineHandoff";
-import { sameRepositoryOnThisComputer } from "./accountProjectAliases";
+import { sameRepositoryHere, sameRepositoryOnThisComputer, withMainFoldersHere } from "./accountProjectAliases";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -94,6 +94,12 @@ export type ProjectRecord = {
    */
   accountProjectId?: string;
   accountProjectUserId?: string;
+  /**
+   * The CTO of this folder's repository lives here, when the computer has more
+   * than one folder of it (`botHostRouter.claimCtoFolder`). It moves with the
+   * folder, and goes when the folder is pointed at another repository.
+   */
+  holdsCto?: true;
 };
 
 /** What the account project sync writes on one record; null clears a field. */
@@ -102,6 +108,7 @@ export type ProjectAccountLink = {
   githubRepoId?: number | null;
   accountProjectId?: string | null;
   accountProjectUserId?: string | null;
+  holdsCto?: boolean;
   /**
    * The origin these links were worked out for (the record's origin as
    * `list()` gave it). Saved with them, so a checkout that moved to another
@@ -111,13 +118,17 @@ export type ProjectAccountLink = {
   gitOriginUrl?: string | null;
 };
 
+type ProjectAccountFields = Pick<ProjectRecord, "githubRepoId" | "accountProjectId" | "accountProjectUserId" | "holdsCto">;
+
 /** The account fields of a stored record, kept only when they have the right shape. */
 function accountLinkFields(record: {
   githubRepoId?: unknown;
   accountProjectId?: unknown;
   accountProjectUserId?: unknown;
-}): Pick<ProjectRecord, "githubRepoId" | "accountProjectId" | "accountProjectUserId"> {
-  const fields: Pick<ProjectRecord, "githubRepoId" | "accountProjectId" | "accountProjectUserId"> = {};
+  holdsCto?: unknown;
+}): ProjectAccountFields {
+  const fields: ProjectAccountFields = {};
+  if (record.holdsCto === true) fields.holdsCto = true;
   if (typeof record.githubRepoId === "number" && Number.isSafeInteger(record.githubRepoId) && record.githubRepoId > 0) {
     fields.githubRepoId = record.githubRepoId;
   }
@@ -132,7 +143,7 @@ function accountLinkFields(record: {
 }
 
 /** The account fields of `existing`, carried onto a record that is built again. */
-function carriedAccountLinks(existing: ProjectRecord | null | undefined): Pick<ProjectRecord, "githubRepoId" | "accountProjectId" | "accountProjectUserId"> {
+function carriedAccountLinks(existing: ProjectRecord | null | undefined): ProjectAccountFields {
   return existing ? accountLinkFields(existing) : {};
 }
 
@@ -345,7 +356,7 @@ function accountLinksStillApply(record: ProjectRecord, nextOrigin: string | null
 }
 
 /** The record's account links when they still apply to `nextOrigin`, else none. */
-function accountLinksFor(record: ProjectRecord | null | undefined, nextOrigin: string | null): Pick<ProjectRecord, "githubRepoId" | "accountProjectId" | "accountProjectUserId"> {
+function accountLinksFor(record: ProjectRecord | null | undefined, nextOrigin: string | null): ProjectAccountFields {
   return record && accountLinksStillApply(record, nextOrigin) ? carriedAccountLinks(record) : {};
 }
 
@@ -373,7 +384,7 @@ function withCanonicalOrigin(record: ProjectRecord, options: { readFolder?: bool
   // Another repository now (not a rename): its old account links would send
   // work meant for the old repository here, so they are left out.
   if (accountLinksStillApply(record, gitOriginUrl)) return { ...record, gitOriginUrl };
-  const { githubRepoId: _repoId, accountProjectId: _projectId, accountProjectUserId: _userId, ...unlinked } = record;
+  const { githubRepoId: _repoId, accountProjectId: _projectId, accountProjectUserId: _userId, holdsCto: _holdsCto, ...unlinked } = record;
   return { ...unlinked, gitOriginUrl };
 }
 
@@ -383,7 +394,7 @@ export class ProjectRegistry {
   /** `raw` is the file's text, normalized again without another read while `identity` holds. */
   private readCache: { identity: string; at: number; raw: string | null; file: ProjectRegistryFile } | null = null;
   /** Projects whose folder `list()` must not read (refused as too slow to open). */
-  private folderReadSkip: (projectId: ProjectId) => boolean = () => false;
+  private folderReadSkip: (projectId: ProjectId, rootPath: string) => boolean = () => false;
 
   constructor(
     layout: MachineAdeLayout = resolveMachineAdeLayout(),
@@ -411,14 +422,14 @@ export class ProjectRegistry {
     // Each record reads its origin from the project's git config (mtime-cached);
     // a refused project's folder is not read, and keeps its saved origin.
     return this.read().projects.map((record) =>
-      withCanonicalOrigin(record, { readFolder: !this.folderReadSkip(record.projectId) }));
+      withCanonicalOrigin(record, { readFolder: !this.folderReadSkip(record.projectId, record.rootPath) }));
   }
 
   /**
    * Name the projects whose folder `list()` must not read: the brain's open
    * refusals (`projectOpenStrikes.ts`), since `list()` runs on its thread.
    */
-  setFolderReadSkip(skip: (projectId: ProjectId) => boolean): void {
+  setFolderReadSkip(skip: (projectId: ProjectId, rootPath: string) => boolean): void {
     this.folderReadSkip = skip;
   }
 
@@ -573,6 +584,7 @@ export class ProjectRegistry {
       (link.githubRepoId !== undefined && (record.githubRepoId ?? null) !== link.githubRepoId)
       || (link.accountProjectId !== undefined && (record.accountProjectId ?? null) !== link.accountProjectId)
       || (link.accountProjectUserId !== undefined && (record.accountProjectUserId ?? null) !== link.accountProjectUserId)
+      || (link.holdsCto !== undefined && (record.holdsCto === true) !== link.holdsCto)
       || (link.gitOriginUrl != null && record.gitOriginUrl !== link.gitOriginUrl)
     );
     if (!links.some((link) => differs(current.get(link.projectId), link))) return 0;
@@ -588,7 +600,7 @@ export class ProjectRegistry {
         // origin it has now.
         if (link.gitOriginUrl != null) {
           // A folder the brain refuses to open (a hung drive) is not read here either.
-          const now = normalizeGitRemoteIdentity(withCanonicalOrigin(record, { readFolder: !this.folderReadSkip(record.projectId) }).gitOriginUrl);
+          const now = normalizeGitRemoteIdentity(withCanonicalOrigin(record, { readFolder: !this.folderReadSkip(record.projectId, record.rootPath) }).gitOriginUrl);
           if (now && now !== normalizeGitRemoteIdentity(link.gitOriginUrl)) continue;
         }
         const next: ProjectRecord = { ...record };
@@ -603,6 +615,10 @@ export class ProjectRegistry {
         if (link.accountProjectUserId !== undefined) {
           if (link.accountProjectUserId === null) delete next.accountProjectUserId;
           else next.accountProjectUserId = link.accountProjectUserId;
+        }
+        if (link.holdsCto !== undefined) {
+          if (link.holdsCto) next.holdsCto = true;
+          else delete next.holdsCto;
         }
         if (link.gitOriginUrl != null) next.gitOriginUrl = link.gitOriginUrl;
         file.projects[index] = { ...next, ...accountLinkFields(next) };
@@ -788,14 +804,18 @@ export class ProjectRegistry {
 
   /**
    * The registered checkouts of the repository `ref` names, or null when
-   * `ref` is not a repository key (or is also a project id here).
+   * `ref` is not a repository key (or is also a project id here). A renamed
+   * repository answers to all its addresses, and when one of its folders is
+   * this computer's main one, that folder is the answer.
    */
   repositoryCheckouts(ref: ProjectId): ProjectRecord[] | null {
     const repoKey = accountRepoScopeKey(ref);
     if (!repoKey) return null;
     const records = this.list();
     if (records.some((record) => record.projectId === ref)) return null;
-    return records.filter((record) => accountRepoScopeKey(record.gitOriginUrl) === repoKey);
+    const checkouts = records.filter((record) => sameRepositoryHere(accountRepoScopeKey(record.gitOriginUrl), repoKey));
+    const main = withMainFoldersHere(checkouts).find((record) => record.isMain);
+    return main ? checkouts.filter((record) => record.projectId === main.projectId) : checkouts;
   }
 
   /**

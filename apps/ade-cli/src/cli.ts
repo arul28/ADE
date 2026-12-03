@@ -41,6 +41,7 @@ import { LANE_SHARE_GRANT_ID_PATTERN } from "../../desktop/src/shared/laneShareD
 import { parseLaneLinearIssueValue } from "../../desktop/src/shared/laneLinearIssue";
 import { cloudAccountComputers, formatCloudHoursRate, CLOUD_REFERRAL_ENTER_DAYS, CLOUD_REFERRAL_REWARD_LIMIT, cloudCatalogOf, cloudEarnedHoursOf, cloudFreePlanOf, cloudPlanLabelOf, formatCloudHours, readCloudReferralSummary, type CloudAccountState, type CloudCatalog } from "../../desktop/src/shared/adeCloud";
 import { cloudUnitWords } from "../../desktop/src/shared/cloudUnitWords";
+import { isCloudMacInstanceId } from "../../desktop/src/shared/cloudMac";
 import type { AccountDomainRuntime } from "../../desktop/src/main/services/adeActions/registry";
 import {
   setSharedAccountLiveQuotaFetcher,
@@ -513,7 +514,7 @@ import {
 import { gitOwnershipMessage, parseGitOwnershipError } from "./services/projects/gitOwnership";
 import { createHeadlessGitHubService } from "./headlessLinearServices";
 import { createAccountProjectSync, readAccountProjectState, type AccountProjectSync } from "./services/projects/accountProjectSync";
-import { accountProjectsOnThisComputer, repositoryKeysOnThisComputer, sameRepositoryOnThisComputer } from "./services/projects/accountProjectAliases";
+import { accountProjectsOnThisComputer, repositoryKeysOnThisComputer, sameRepositoryOnThisComputer, withMainFolders } from "./services/projects/accountProjectAliases";
 import { noteAccountProjectListChanged } from "./services/projects/accountProjectListChanges";
 import { provideAccountProjectMainHandler } from "./services/projects/accountProjectMain";
 import { provideAccountProjectPublishNow } from "./services/projects/accountProjectAdd";
@@ -667,7 +668,7 @@ import {
   shapeAppleLeaseAnswer,
   xcodeGenNote,
 } from "./cliAppleFormat";
-import { formatCloudStatus } from "./cliCloudStatus";
+import { formatCloudStatus, withCloudStatusCredits } from "./cliCloudStatus";
 import {
   formatCloudBackups,
   formatCloudChatRead,
@@ -5551,7 +5552,8 @@ ${SCOUTS_HELP_BODY}`,
     $ daex cloud copy <machine> --name "lane box"  A new computer with the same files (a warm copy; an agent's asks you)
     $ daex cloud move <machine> --to vm|box       Change kind, keeping every repo, lane and chat (an agent's asks you)
     $ daex cloud delete <machine>                 Gone for good, files and all
-    $ daex cloud limits [ask|balanced|hands-off]  What unattended agents may do (--per-day N, --max-shape large, --unattended on|off)
+    $ daex cloud limits [ask|balanced|hands-off]  What unattended agents may do (--per-day N, --max-shape large, --unattended on|off,
+                                                    --allow-mac-start on|off: may they start a DAEX Cloud Mac with no card)
     $ daex chat create --machine cloud --size medium --provider <p> --model <id> --prompt "…"
                                                     A new lane on its own new computer (sizes: small, medium,
                                                     large, xlarge); the chat starts there
@@ -23020,13 +23022,19 @@ function buildCloudPlan(args: string[]): CliPlan {
       const perDay = readValue(args, ["--per-day"]);
       const maxShape = readValue(args, ["--max-shape"]);
       const unattended = readValue(args, ["--unattended"]);
+      // "May they start a Mac?": with --unattended on, a full-auto chat or an automation may start a DAEX Cloud Mac with no card.
+      const macStart = readValue(args, ["--allow-mac-start"]);
+      const macStartOn = macStart == null ? null : ["on", "yes", "true"].includes(macStart.trim().toLowerCase()) ? true
+        : ["off", "no", "false"].includes(macStart.trim().toLowerCase()) ? false : undefined;
+      if (macStartOn === undefined) throw new CliUsageError("--allow-mac-start takes on or off.");
       const preset = firstPositional(args);
-      if (!preset && perDay == null && maxShape == null && unattended == null) return cloudStep("limits", "limits", {});
+      if (!preset && perDay == null && maxShape == null && unattended == null && macStartOn == null) return cloudStep("limits", "limits", {});
       return cloudStep("limits", "set_limits", {
         ...(preset ? { preset } : {}),
         ...(perDay != null ? { machinesPerDay: Number(perDay) } : {}),
         ...(maxShape != null ? { maxShape } : {}),
         ...(unattended != null ? { unattendedSpend: unattended === "on" || unattended === "yes" || unattended === "true" } : {}),
+        ...(macStartOn != null ? { allowMacStart: macStartOn } : {}),
       }, "cloud-result", true);
     }
     case "lanes":
@@ -23153,12 +23161,34 @@ function formatCloudList(value: unknown): string {
   const words = cloudUnitWords(account as Pick<CloudAccountState, "credits"> | null);
   if (!machines.length) lines.push(`No ${BRAND.CLOUD_NAME} computers. A new lane on ${BRAND.CLOUD_NAME} makes one: daex chat create --machine cloud, or daex lanes create --machine cloud --name <name>.`);
   for (const box of machines) {
-    const sleep = isRecord(box.sleep) && box.sleep.state !== "auto" ? "sleep pending" : "";
+    const sleep = cloudListSleepNote(box);
     const rate = typeof box.hoursRate === "number" ? formatCloudHoursRate(box.hoursRate, words) : "—";
-    lines.push(`${String(box.name ?? box.instanceId)}  ${String(box.state)}  ${String(box.size ?? "")}  ${rate}  ${sleep}  (${String(box.instanceId)})`);
+    const spent = cloudListSpentNote(box, words);
+    lines.push([String(box.name ?? box.instanceId), String(box.state), String(box.size ?? ""), rate, spent, sleep, `(${String(box.instanceId)})`].filter(Boolean).join("  "));
   }
   if (account) lines.push(formatCloudAccount(account));
   return lines.join("\n");
+}
+
+/**
+ * `daex cloud list`'s sleep note for one computer, or "" for none.
+ *
+ * `sleep.state` is `auto` or `pending` (`CloudSleepPolicy`): `pending` means
+ * the provider's idle sleep is not on yet, so it matters only for an awake
+ * Linux computer. A DAEX Cloud Mac never has the provider's idle sleep (it
+ * stops a few minutes after its work stops), so it always reads `pending`
+ * and printed "sleep pending" while running or stopped.
+ */
+function cloudListSleepNote(box: Record<string, unknown>): string {
+  if (!isRecord(box.sleep) || box.sleep.state !== "pending") return "";
+  const instanceId = typeof box.instanceId === "string" ? box.instanceId : "";
+  if (box.os === "mac" || isRecord(box.mac) || isCloudMacInstanceId(instanceId)) return "";
+  return box.state === "running" || box.state === "starting" ? "sleep pending" : "";
+}
+
+/** What a computer used this period, when the brain sends it (`usedMilli`), in the account's credits; or "". */
+function cloudListSpentNote(box: Record<string, unknown>, words: ReturnType<typeof cloudUnitWords>): string {
+  return typeof box.usedMilli === "number" && Number.isFinite(box.usedMilli) ? `${words.milli(box.usedMilli)} used` : "";
 }
 
 function formatCloudAccount(value: unknown): string {
@@ -32276,7 +32306,12 @@ async function runServe(
       sharedName ? { ...record, displayName: sharedName } : record,
       mobileProjectIconDataUrl(record),
       // The phone joins the card to its account project by this id first.
-      { ...publicAccountProjectFields(record, brainAccountUserId), ...overrides },
+      {
+        ...publicAccountProjectFields(record, brainAccountUserId),
+        ...(withMainFolders([record], brainAccountUserId())[0]?.isMain ? { isMain: true } : {}),
+        ...(record.holdsCto ? { holdsCto: true } : {}),
+        ...overrides,
+      },
     );
   };
   let scopeRegistry: InstanceType<typeof ProjectScopeRegistry>;
@@ -33857,6 +33892,8 @@ async function runServe(
           mirrorLegacyAvatar: router.mirrorLegacyAvatar,
           attachBrain: router.attachBrain,
           subscribe: router.subscribe,
+          ctoInOtherFolder: router.ctoInOtherFolder,
+          claimCtoFolder: router.claimCtoFolder,
           chatTarget: (botId) => {
             const scope = router!.chatScope(botId);
             return scope ? { projectId: scope.kind === "project" ? scope.projectId : BOTS_SCOPE_PROJECT_ID } : null;
@@ -33877,7 +33914,12 @@ async function runServe(
     });
     router = createBotHostRouter({
       registry,
-      projects: { list: () => projectRegistry.list() },
+      projects: {
+        list: () => withMainFolders(projectRegistry.list(), brainAccountUserId()),
+        setHoldsCto: (links) => { projectRegistry.setAccountLinks(links); },
+        folderGone: async (record) => (await readProjectFolderStates([record]))[0] === "gone",
+        hasCtoNotes: (record) => fs.existsSync(path.join(resolveProjectAdeDir(record.rootPath), "cto", "MEMORY.md")),
+      },
       scopes: {
         get: (projectId) => scopeRegistry.get(projectId),
         // The router looks for scouts homed here as it is built, before this
@@ -46305,7 +46347,8 @@ function formatOutput(
     const body = formatTextOutput(shown, formatter);
     return `${targetLine}${body}${noticeText}${proofReviewNudge(shown, formatter)}\n`;
   }
-  return `${JSON.stringify(value, null, options.pretty ? 2 : 0)}\n`;
+  const json = formatter === "cloud-status" ? withCloudStatusCredits(value) : value;
+  return `${JSON.stringify(json, null, options.pretty ? 2 : 0)}\n`;
 }
 
 /**

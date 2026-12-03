@@ -3433,4 +3433,85 @@ describe("SessionListPane shared-branch clusters", () => {
     expect(cluster?.querySelector('[data-group-id="lane-local-mobile"]')).toBeTruthy();
     expect(cluster?.querySelector('[data-group-id="target-studio:lane-studio-mobile"]')).toBeTruthy();
   });
+
+  it("opens the foreign lane context menu on right-click for a deleted cloud computer lane header", () => {
+    const goneLane = makeLane({
+      id: "lane-deleted-cloud",
+      name: "Chat Load Error Investigation",
+      branchRef: "ade/chat-load-error",
+    });
+    const chatA = makeSession({
+      id: "chat-gone-1",
+      laneId: goneLane.id,
+      laneName: goneLane.name,
+      title: "Claude chat",
+      cloudSavedCopy: true,
+    });
+    const chatB = makeSession({
+      id: "chat-gone-2",
+      laneId: goneLane.id,
+      laneName: goneLane.name,
+      title: "App Control",
+      toolType: "shell",
+      cloudSavedCopy: true,
+    });
+    const binding: OpenProjectBinding = {
+      kind: "remote",
+      key: "cloud-saved:mk-gone:repo",
+      targetId: "cloud-saved:mk-gone",
+      runtimeName: "DAEX Cloud",
+      projectId: "repo",
+      rootPath: "",
+      displayName: "DAEX",
+    };
+    useAppStore.setState({
+      crossMachineLanesByMachineId: {
+        "cloud-saved:mk-gone": {
+          machineId: "cloud-saved:mk-gone",
+          machineName: "DAEX Cloud",
+          targetId: null,
+          projectId: "repo",
+          binding,
+          online: false,
+          computerGone: true,
+          lanes: [goneLane],
+          sessions: [chatA, chatB],
+          prs: [],
+          lastSyncedAtMs: 0,
+          lanesSyncedAtMs: 0,
+          error: null,
+        },
+      },
+    });
+    const previousAde = (window as { ade?: unknown }).ade;
+    Object.defineProperty(window, "ade", {
+      configurable: true,
+      value: {
+        cloud: {
+          savedChats: {
+            delete: vi.fn(async () => ({ deleted: true })),
+            deleteLane: vi.fn(async () => ({ deleted: 2 })),
+          },
+        },
+      },
+    });
+    try {
+      renderPane({
+        lanes: [],
+        runningFiltered: [],
+        allSessionsUnfiltered: [],
+        sessionsGroupedByLane: new Map(),
+      });
+
+      const header = screen.getByText(/Chat Load Error Investigation/).closest("[data-section-id]");
+      expect(header).toBeTruthy();
+      fireEvent.contextMenu(header!);
+
+      expect(screen.getByText("DAEX Cloud · computer deleted")).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: "Open in Lanes" })).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: "Delete lane" })).toBeTruthy();
+    } finally {
+      Object.defineProperty(window, "ade", { configurable: true, value: previousAde });
+    }
+  });
 });

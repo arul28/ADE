@@ -351,9 +351,15 @@ struct BotBrainPage: View {
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   private var syncService: SyncService { syncPublishes.service }
   @ObservedObject private var store = BotsStore.shared
+  @ObservedObject private var cloudLaunches = AccountCloudLaunchStore.shared
   @State private var picking = false
   @State private var busy = false
   @State private var error: String?
+
+  /// A DAEX Cloud home whose computer rests or is not made yet: the pick is the
+  /// account's brain row alone, from DAEX Cloud's own list; the computer reads
+  /// it when it starts (or wakes), so nothing is woken for it.
+  private var cloudAtRest: Bool { home.kind == .cloud && !home.live }
 
   private var modelId: String {
     bot.brain?.modelId ?? model.identity?.modelPreferences?.modelId ?? model.identity?.modelPreferences?.model ?? ""
@@ -401,7 +407,7 @@ struct BotBrainPage: View {
             }
           }
         }
-        .disabled(!home.live || busy || model.isFixture)
+        .disabled(!(home.live || cloudAtRest) || busy || model.isFixture)
       } header: {
         Text("Main model")
       } footer: {
@@ -414,6 +420,9 @@ struct BotBrainPage: View {
     .listStyle(.insetGrouped)
     .scrollContentBackground(.hidden)
     .navigationTitle("Brain")
+    .task(id: cloudAtRest) {
+      if cloudAtRest { await cloudLaunches.loadCatalogIfNeeded(using: syncService) }
+    }
     .sheet(isPresented: $picking) {
       WorkModelPickerSheet(
         currentModelId: modelId,
@@ -424,10 +433,12 @@ struct BotBrainPage: View {
         lanes: [],
         commandScope: .personal,
         // The scout's home's own catalog: the models that machine can run.
-        personalMachineKey: home.fleetKey == syncService.focusedMachineKey ? nil : home.fleetKey,
+        personalMachineKey: cloudAtRest || home.fleetKey == syncService.focusedMachineKey ? nil : home.fleetKey,
         isBusy: busy,
         // The providers this scout can run on where it runs (a project's CTO in its project, the rest in the bots scope).
         modelFilter: { botProviderAllowed($0.provider) },
+        // A resting or unmade DAEX Cloud computer is never asked: DAEX Cloud's own list.
+        cloudCatalog: cloudAtRest ? (cloudLaunches.catalog ?? .pending) : nil,
         onSelect: { option, reasoning, runtimeProvider, _ in
           picking = false
           Task { await choose(option: option, reasoning: reasoning, provider: workNormalizedChatProvider(runtimeProvider)) }
@@ -439,7 +450,7 @@ struct BotBrainPage: View {
 
   private var footer: String {
     if home.offline { return "The models live on \(home.label). You can pick one once that computer is back." }
-    if !home.live { return "You can pick a model while its \(Brand.cloudName) computer is awake." }
+    if cloudAtRest { return "Saved to your account now. Its \(Brand.cloudName) computer starts its next turn on this, without being woken for it." }
     return "\(bot.name) uses this model on every computer it lives on."
   }
 
@@ -455,7 +466,8 @@ struct BotBrainPage: View {
         botId: bot.id,
         value: BotBrain(modelId: option.id, reasoningEffort: reasoning).json
       ))
-      guard let current = store.bot(bot.id) else { return }
+      // A resting or unmade cloud computer reads the row when it starts: nothing to call.
+      guard home.live, let current = store.bot(bot.id) else { return }
       var patch = CtoIdentityPatch()
       patch.modelPreferences = CtoModelPreferences(provider: provider, model: option.id, reasoningEffort: reasoning, modelId: option.id)
       try await model.updateIdentity(patch, bot: current, sync: syncService)

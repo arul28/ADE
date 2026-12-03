@@ -437,14 +437,18 @@ struct CloudAgentLimitsState: Decodable, Equatable {
     let machinesPerDay: Int
     let maxShape: String
     let extraDiskMonthCents: Int?
+    /// "May they start a Mac?": with `unattendedSpend` on, an unattended agent may start a
+    /// DAEX Cloud Mac with no card. False when unset (every preset) and from an older server.
+    let allowMacStart: Bool
 
-    private enum CodingKeys: String, CodingKey { case unattendedSpend, machinesPerDay, maxShape, extraDiskMonthCents }
+    private enum CodingKeys: String, CodingKey { case unattendedSpend, machinesPerDay, maxShape, extraDiskMonthCents, allowMacStart }
 
-    init(unattendedSpend: Bool, machinesPerDay: Int, maxShape: String, extraDiskMonthCents: Int?) {
+    init(unattendedSpend: Bool, machinesPerDay: Int, maxShape: String, extraDiskMonthCents: Int?, allowMacStart: Bool = false) {
       self.unattendedSpend = unattendedSpend
       self.machinesPerDay = machinesPerDay
       self.maxShape = maxShape
       self.extraDiskMonthCents = extraDiskMonthCents
+      self.allowMacStart = allowMacStart
     }
 
     init(from decoder: Decoder) throws {
@@ -453,6 +457,7 @@ struct CloudAgentLimitsState: Decodable, Equatable {
       machinesPerDay = c.lenient(Int.self, forKey: .machinesPerDay) ?? 3
       maxShape = c.lenient(String.self, forKey: .maxShape) ?? "4x16"
       extraDiskMonthCents = c.lenient(Int.self, forKey: .extraDiskMonthCents)
+      allowMacStart = c.lenient(Bool.self, forKey: .allowMacStart) ?? false
     }
   }
 
@@ -491,7 +496,8 @@ struct CloudAgentLimitsState: Decodable, Equatable {
       machinesPerDay: limits.machinesPerDay,
       maxShape: limits.maxShape,
       preset: preset,
-      extraDiskMonthCents: limits.extraDiskMonthCents
+      extraDiskMonthCents: limits.extraDiskMonthCents,
+      allowMacStart: limits.allowMacStart
     )
   }
 }

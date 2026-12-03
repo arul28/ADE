@@ -3,6 +3,7 @@
  * relay directory (`devin acp --cloud`, CLI login, no token); opening a
  * session puts it in a Devin cloud lane with a live relay chat.
  */
+import { sameRepositoryHere } from "../../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import type { LaneSummary } from "../../../../shared/types/lanes";
 import type {
   CloudAgent,
@@ -36,7 +37,7 @@ function devinEntryToAgent(entry: DevinCloudDirectoryEntry, originKey: string, l
   // session that also opened PRs elsewhere still shows one, but its branch
   // belongs to that other repo.
   const ours = originKey
-    ? entry.pullRequests.find((pr) => repoMatchKey(pr.url.replace(/\/pull\/\d+.*$/, "")) === originKey) ?? null
+    ? entry.pullRequests.find((pr) => sameRepositoryHere(repoMatchKey(pr.url.replace(/\/pull\/\d+.*$/, "")), originKey)) ?? null
     : null;
   return {
     provider: "devin",

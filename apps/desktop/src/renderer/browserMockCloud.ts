@@ -709,6 +709,10 @@ function mockDeletedComputerChats(now: number) {
     delete: async (args: unknown) => {
       console.info("[browser mock] cloud.savedChats.delete", args);
     },
+    deleteLane: async (args: unknown) => {
+      console.info("[browser mock] cloud.savedChats.deleteLane", args);
+      return { deleted: 0 };
+    },
   };
 }
 
@@ -1041,6 +1045,15 @@ export function applyBrowserMockCloud(ade: any): void {
           gravity: MOCK_GRAVITY_AD,
         },
       };
+    },
+    // A running Mac's screen link (the server's `embed=1` page, watch only unless `control`); a stopped one is refused like the server.
+    macView: async (instanceId: string, input?: { control?: boolean }) => {
+      await new Promise((resolve) => window.setTimeout(resolve, 250));
+      const mac = machines.find((entry) => entry.instanceId === instanceId);
+      if (mac && mac.os !== "mac") throw new Error("Only a DAEX Cloud Mac has a screen to show here.");
+      if (mac?.mac && mac.mac.state !== "running") throw new Error("The Mac is stopped, so it has no screen to show. Start it first.");
+      const control = input?.control === true;
+      return { url: `https://nomac.app/mac/view/mock-${encodeURIComponent(instanceId)}?embed=1${control ? "&control=1" : ""}`, expiresAt: Date.now() + 15 * 60_000, control, provider: "nomac" as const };
     },
     // A tester's provider pick (`mockPhoneProvider`); anyone else gets the server's refusal.
     setPhoneProvider: async (provider: "auto" | "nomac" | "revyl") => {

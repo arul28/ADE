@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { hideAccountCloudLaunch, launchInProgress, launchesForOrigin, useAccountCloudLaunches } from "../../../state/accountCloudLaunches";
+import { useAccountProjectList } from "../../../state/accountProjectListStore";
 import { useAdeCloudLaneComputers } from "../../../state/adeCloudLaneIndex";
 import { CloudSetupCardList, type LaunchChatState } from "../../projects/CloudSetupCard";
 import { useTabCopyPin } from "../../../state/repositoryScope";
@@ -109,6 +110,8 @@ const CONNECTED_CHAT_WAIT_MS = 15_000;
 export function WebCloudSetupCards({ originUrl, className }: { originUrl: string | null; className?: string }) {
   const { entries } = useAccountCloudLaunches();
   const cloudIndex = useAdeCloudLaneComputers();
+  // A launch can match through another address of a renamed repository.
+  const accountProjects = useAccountProjectList();
   const shown = useMemo(() => {
     // A failed launch whose lane is on another computer now was replaced by a
     // later launch: it is no longer something to retry (a Retry would make the
@@ -123,7 +126,7 @@ export function WebCloudSetupCards({ originUrl, className }: { originUrl: string
       && !replaced(entry.record)
       && (launchInProgress(entry) || entry.startError != null || entry.record?.state === "failed" || entry.startedHere)
     ));
-  }, [entries, originUrl, cloudIndex.computers]);
+  }, [accountProjects, entries, originUrl, cloudIndex.computers]);
   const readySessionIds = useMemo(
     () => shown.flatMap((entry) => (entry.record?.sessionId ? [entry.record.sessionId] : [])),
     [shown],

@@ -1,3 +1,4 @@
+import { sameRepositoryNow } from "./accountProjectListStore";
 import { useSyncExternalStore } from "react";
 import {
   CLOUD_LAUNCH_IN_PROGRESS,
@@ -372,7 +373,7 @@ export function launchesForOrigin(entries: readonly AccountCloudLaunchEntry[], o
   return entries.filter((entry) => {
     if (hidden.has(entry.launchId)) return false;
     const launchOrigin = entry.record?.projectOrigin ?? entry.origin;
-    return normalizeGitRemoteIdentity(launchOrigin) === identity;
+    return sameRepositoryNow(normalizeGitRemoteIdentity(launchOrigin), identity);
   });
 }
 

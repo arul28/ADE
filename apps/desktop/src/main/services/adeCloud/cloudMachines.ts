@@ -18,6 +18,7 @@ import {
   type CloudMachineActionArgs,
   type CloudMachineActionResult,
   type CloudMachinesResult,
+  type CloudMacViewLink,
   readCloudInviteRefusalReason,
   type CloudInviteRedeemOutcome,
   type CloudReferralSummary,
@@ -496,6 +497,7 @@ export function createCloudMachines(deps: CloudMachinesDeps) {
               who: args.who ?? null,
               reason: keepLane ? "freed" : "user",
               ...(keepLane ? { keepLane } : {}),
+              ...(args.keepChats ? { keepChats: true } : {}),
               ...(typeof args.onlyIfRestedAt === "number" ? { onlyIfRestedAt: args.onlyIfRestedAt } : {}),
             });
           } catch (error) {
@@ -674,6 +676,21 @@ export function createCloudMachines(deps: CloudMachinesDeps) {
       const answer = await client.setPhoneProvider(provider);
       logger.info?.("cloud.phone_provider_set", { provider: answer.provider });
       return answer;
+    },
+    /**
+     * A link to a running DAEX Cloud Mac's screen, signed for this account
+     * (`CloudProvider.macView`): watch only unless `control`. It never starts
+     * the Mac; the server's refusal (`mac_not_running`, `not_a_mac`) is thrown
+     * with its own sentence. Null when the provider or server has no Mac
+     * screen, so the pane keeps its own video. An account call: no pin.
+     */
+    macView: async (instanceId: string, input?: { control?: boolean }): Promise<CloudMacViewLink | null> => {
+      const client = await deps.client();
+      if (!client) throw new Error((await deps.whyNoClient?.()) ?? `${BRAND.CLOUD_NAME} isn't available on this account yet.`);
+      if (!client.macView) return null;
+      const link = await client.macView(instanceId, { control: input?.control === true });
+      if (link) logger.info?.("cloud.mac_view_opened", { instanceId, control: link.control });
+      return link;
     },
     /** The account's invite link and what it earned; null without ADE Cloud here. */
     referral: async (): Promise<CloudReferralSummary | null> => {

@@ -11,6 +11,7 @@ import { resetMacDesktopFrames, setMacDesktopFrame } from "./macDesktopFrameStor
 import { resetMacDesktopLiveViewLeasesForTests } from "./macDesktopLiveViewLease";
 import { resetMacDesktopStatusStoreForTests, stopMacDesktopLane } from "./macDesktopStatusStore";
 import { macDesktopNotParkedSentence } from "./macDesktopActivityText";
+import { noteCloudLaneMachines } from "../../state/adeCloudLaneIndex";
 
 /**
  * The pane's two contracts with a machine that is not this one:
@@ -210,6 +211,188 @@ describe("ChatMacDesktopPanel against an older remote brain", () => {
       { laneId: "lane-1", chatSessionId: "chat-1" },
       STUDIO_PIN,
     );
+  });
+});
+
+/**
+ * A DAEX Cloud Mac's screen comes from NoMac's own viewer, signed by the
+ * account server (`window.ade.cloud.macView`, no pin): watch only until the
+ * person takes over, and the pane's own video never starts for it. Only
+ * NoMac's viewer page is ever framed; an older server keeps the video.
+ */
+describe("ChatMacDesktopPanel on a DAEX Cloud Mac", () => {
+  const MAC_PIN: OpenProjectBinding = { ...STUDIO_PIN, key: "remote:target-mac:project-a", targetId: "target-mac", hostname: "mac-1" } as OpenProjectBinding;
+  const link = (control: boolean, url = `https://nomac.app/mac/view/tok-${control ? "drive" : "watch"}?embed=1`) => ({ url, expiresAt: Date.now() + 15 * 60_000, control, provider: "nomac" as const });
+  const macView = vi.fn();
+
+  beforeEach(() => {
+    macView.mockReset();
+    macDesktop.getStatus.mockResolvedValue(makeStatus());
+    macDesktop.takeControl.mockResolvedValue({ holder: "user", holderId: CONTROLLER_ID, expiresAt: "2026-09-18T19:10:00.000Z" });
+    macDesktop.returnControl.mockResolvedValue(null);
+    (window as unknown as { ade: Record<string, unknown> }).ade.cloud = { macView };
+    noteCloudLaneMachines([
+      { instanceId: "mac-1", machineKey: "key-mac", state: "running", os: "mac", lane: { laneId: "lane-1", laneName: "docs-fix", projectOrigin: "github.com/o/r" } },
+    ] as never);
+  });
+  afterEach(() => noteCloudLaneMachines([]));
+
+  const renderMac = (pin: OpenProjectBinding = MAC_PIN) => render(
+    <ChatMacDesktopPanel laneId="lane-1" laneName="docs-fix" sessionId="chat-1" runtimePin={pin} />,
+  );
+
+  it("watches through NoMac with no video of its own; Take over drives it and holds the lease, Watch only goes back", async () => {
+    macView.mockImplementation(async (_id: string, input?: { control?: boolean }) => link(input?.control === true));
+    renderMac();
+
+    const frame = await screen.findByTitle("DAEX Cloud Mac screen");
+    expect(frame.getAttribute("src")).toBe("https://nomac.app/mac/view/tok-watch?embed=1");
+    expect(macView).toHaveBeenCalledWith("mac-1", { control: false });
+    expect(screen.getByTestId("cloud-mac-embed-watch")).toBeTruthy();
+    expect(macDesktop.startStream).not.toHaveBeenCalled();
+
+    // The layer over the frame must leave the button's own press alone: a browser drops the click of a cancelled one.
+    const takeOver = screen.getByTestId("cloud-mac-embed-takeover");
+    expect(fireEvent.pointerDown(takeOver)).toBe(true);
+    fireEvent.click(takeOver);
+    await waitFor(() => expect(screen.getByTitle("DAEX Cloud Mac screen").getAttribute("src")).toBe("https://nomac.app/mac/view/tok-drive?embed=1"));
+    expect(macView).toHaveBeenLastCalledWith("mac-1", { control: true });
+    expect(screen.queryByTestId("cloud-mac-embed-watch")).toBeNull();
+    await waitFor(() => expect(macDesktop.takeControl).toHaveBeenCalledWith(
+      { laneId: "lane-1", controllerId: CONTROLLER_ID, controllerLabel: "You" },
+      MAC_PIN,
+    ));
+
+    fireEvent.click(await screen.findByTestId("cloud-mac-embed-watch-only"));
+    await waitFor(() => expect(screen.getByTestId("cloud-mac-embed-watch")).toBeTruthy());
+    expect(macView).toHaveBeenLastCalledWith("mac-1", { control: false });
+    await waitFor(() => expect(macDesktop.returnControl).toHaveBeenCalledWith({ laneId: "lane-1", controllerId: CONTROLLER_ID }, MAC_PIN));
+    expect(macDesktop.startStream).not.toHaveBeenCalled();
+  });
+
+  it("a Take over that fails keeps the picture, says why, and gives the lease back", async () => {
+    macView.mockImplementation(async (_id: string, input?: { control?: boolean }) => {
+      if (input?.control) throw new Error("The Mac can't be controlled right now.");
+      return link(false);
+    });
+    renderMac();
+    const frame = await screen.findByTitle("DAEX Cloud Mac screen");
+
+    fireEvent.click(screen.getByTestId("cloud-mac-embed-takeover"));
+    expect(await screen.findByText("The Mac can't be controlled right now.")).toBeTruthy();
+    await waitFor(() => expect(macDesktop.returnControl).toHaveBeenCalledWith({ laneId: "lane-1", controllerId: CONTROLLER_ID }, MAC_PIN));
+    // The same frame, never reloaded, and ready for another try.
+    expect(screen.getByTitle("DAEX Cloud Mac screen")).toBe(frame);
+    expect(frame.getAttribute("src")).toBe("https://nomac.app/mac/view/tok-watch?embed=1");
+    expect((screen.getByTestId("cloud-mac-embed-takeover") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("a lease that is refused stays watch only, says why, and never asks for a controlling link", async () => {
+    macView.mockImplementation(async (_id: string, input?: { control?: boolean }) => link(input?.control === true));
+    macDesktop.takeControl.mockRejectedValueOnce(new Error("The agent is in the middle of a step."));
+    renderMac();
+    const frame = await screen.findByTitle("DAEX Cloud Mac screen");
+
+    fireEvent.click(screen.getByTestId("cloud-mac-embed-takeover"));
+    expect(await screen.findByText("The agent is in the middle of a step.")).toBeTruthy();
+    expect(macView).not.toHaveBeenCalledWith("mac-1", { control: true });
+    expect(screen.getByTitle("DAEX Cloud Mac screen")).toBe(frame);
+    expect(frame.getAttribute("src")).toBe("https://nomac.app/mac/view/tok-watch?embed=1");
+    expect(screen.getByTestId("cloud-mac-embed-watch")).toBeTruthy();
+    expect(macDesktop.returnControl).not.toHaveBeenCalled();
+  });
+
+  it("Escape while a Take over's lease is on its way gives the late grant straight back, never controlling", async () => {
+    macView.mockImplementation(async (_id: string, input?: { control?: boolean }) => link(input?.control === true));
+    let grant: (value: unknown) => void = () => {};
+    macDesktop.takeControl.mockImplementationOnce(() => new Promise((resolve) => { grant = resolve; }));
+    renderMac();
+    await screen.findByTitle("DAEX Cloud Mac screen");
+
+    fireEvent.click(screen.getByTestId("cloud-mac-embed-takeover"));
+    await waitFor(() => expect(macDesktop.takeControl).toHaveBeenCalled());
+    fireEvent.keyDown(window, { key: "Escape" });
+    await act(async () => {
+      grant({ holder: "user", holderId: CONTROLLER_ID, expiresAt: "2026-09-18T19:10:00.000Z" });
+    });
+
+    await waitFor(() => expect(macDesktop.returnControl).toHaveBeenCalledWith({ laneId: "lane-1", controllerId: CONTROLLER_ID }, MAC_PIN));
+    expect(macView).not.toHaveBeenCalledWith("mac-1", { control: true });
+    expect(screen.getByTestId("cloud-mac-embed-watch")).toBeTruthy();
+  });
+
+  it("Escape while controlling goes back to a watch-only link and gives the lease back", async () => {
+    macView.mockImplementation(async (_id: string, input?: { control?: boolean }) => link(input?.control === true));
+    renderMac();
+    await screen.findByTitle("DAEX Cloud Mac screen");
+    fireEvent.click(screen.getByTestId("cloud-mac-embed-takeover"));
+    await waitFor(() => expect(screen.getByTitle("DAEX Cloud Mac screen").getAttribute("src")).toBe("https://nomac.app/mac/view/tok-drive?embed=1"));
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.getByTitle("DAEX Cloud Mac screen").getAttribute("src")).toBe("https://nomac.app/mac/view/tok-watch?embed=1"));
+    expect(macView).toHaveBeenLastCalledWith("mac-1", { control: false });
+    expect(screen.getByTestId("cloud-mac-embed-watch")).toBeTruthy();
+    await waitFor(() => expect(macDesktop.returnControl).toHaveBeenCalledWith({ laneId: "lane-1", controllerId: CONTROLLER_ID }, MAC_PIN));
+  });
+
+  it("moving from a controlled Mac to another asks the new one for a watch-only link first", async () => {
+    const MAC_B_PIN = { ...MAC_PIN, key: "remote:target-mac-2:project-a", targetId: "target-mac-2", hostname: "mac-2" } as OpenProjectBinding;
+    noteCloudLaneMachines([
+      { instanceId: "mac-1", machineKey: "key-mac", state: "running", os: "mac", lane: { laneId: "lane-1", laneName: "docs-fix", projectOrigin: "github.com/o/r" } },
+      { instanceId: "mac-2", machineKey: "key-mac-2", state: "running", os: "mac", lane: { laneId: "lane-2", laneName: "docs-fix-2", projectOrigin: "github.com/o/r" } },
+    ] as never);
+    macView.mockImplementation(async (_id: string, input?: { control?: boolean }) => link(input?.control === true));
+    const { rerender } = renderMac();
+    await screen.findByTitle("DAEX Cloud Mac screen");
+    fireEvent.click(screen.getByTestId("cloud-mac-embed-takeover"));
+    await waitFor(() => expect(macView).toHaveBeenLastCalledWith("mac-1", { control: true }));
+
+    rerender(<ChatMacDesktopPanel laneId="lane-1" laneName="docs-fix" sessionId="chat-1" runtimePin={MAC_B_PIN} />);
+    await waitFor(() => expect(macView).toHaveBeenCalledWith("mac-2", { control: false }));
+    const firstForB = macView.mock.calls.find(([id]) => id === "mac-2");
+    expect(firstForB?.[1]).toEqual({ control: false });
+    expect(macView).not.toHaveBeenCalledWith("mac-2", { control: true });
+  });
+
+  it("a Cloud Mac on an older DAEX, whose lane is on a second display, keeps the pane's own video", async () => {
+    // NoMac streams the main screen (the one at 0, 0), where this lane's apps are not.
+    macDesktop.getStatus.mockResolvedValue(makeStatus({ display: { ...makeDisplay(), origin: { x: 1440, y: 900 } } }));
+    renderMac();
+    await waitFor(() => expect(macDesktop.startStream).toHaveBeenCalled());
+    expect(macView).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["another site", "https://nomac.app.evil.example/mac/view/tok"],
+    ["NoMac's other pages", "https://nomac.app/account"],
+    ["a script link", "javascript:alert(1)"],
+  ])("never frames %s: the reason and Retry instead", async (_name, url) => {
+    macView.mockResolvedValue(link(false, url));
+    renderMac();
+    expect(await screen.findByTestId("cloud-mac-embed-error")).toBeTruthy();
+    expect(screen.queryByTitle("DAEX Cloud Mac screen")).toBeNull();
+  });
+
+  it("a link that fails says why, and Retry asks again", async () => {
+    macView.mockRejectedValueOnce(new Error("The Mac is still starting. Its screen shows once it is on.")).mockResolvedValue(link(false));
+    renderMac();
+    expect(await screen.findByText("The Mac is still starting. Its screen shows once it is on.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByTitle("DAEX Cloud Mac screen")).toBeTruthy();
+    expect(macView).toHaveBeenCalledTimes(2);
+  });
+
+  it("an older account server (no link) keeps the pane's own video", async () => {
+    macView.mockResolvedValue(null);
+    renderMac();
+    await waitFor(() => expect(macDesktop.startStream).toHaveBeenCalled());
+    expect(screen.queryByTitle("DAEX Cloud Mac screen")).toBeNull();
+  });
+
+  it("a Mac of the person's own never asks for a NoMac link", async () => {
+    renderMac(STUDIO_PIN);
+    await waitFor(() => expect(macDesktop.startStream).toHaveBeenCalled());
+    expect(macView).not.toHaveBeenCalled();
   });
 });
 

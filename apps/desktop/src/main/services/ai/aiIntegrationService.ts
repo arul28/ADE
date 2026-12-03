@@ -336,6 +336,7 @@ export type ExecuteAiTaskResult = {
   inputTokens: number | null;
   outputTokens: number | null;
   durationMs: number;
+  imagesSent?: boolean;
 };
 
 function readCursorSdkAgentName(agent: object): string {
@@ -1997,6 +1998,7 @@ export function createAiIntegrationService(args: {
       inputTokens,
       outputTokens,
       durationMs,
+      ...(result.imagesSent ? { imagesSent: true } : {}),
     };
   };
 

@@ -14,6 +14,7 @@
  */
 
 import { ACCOUNT_MACHINE_KEY_HEADER } from "./accountDirectory";
+import { cloudSavedChatLaneUrl } from "./cloudSavedChats";
 import {
   CLOUD_CAPSULE_UPLOAD_HEADER,
   CLOUD_CHAT_PROOF_MIME,
@@ -104,7 +105,9 @@ import {
   type CloudServerLaunchRequest,
   type CloudBotLaunchRequest,
 } from "../../../account-directory/src/cloud/contract";
-import type { CloudLaneMovedRequest, CloudLaneWithoutComputer } from "../../../account-directory/src/cloud/contract";
+import type { CloudLaneMovedRequest, CloudLaneWithoutComputer, CloudMacViewLink, CloudMacViewRequest } from "../../../account-directory/src/cloud/contract";
+import { cloudInstanceMacViewPath } from "../../../account-directory/src/cloud/contract";
+import { cloudMacViewLinkOf } from "./cloudMac";
 import type { CloudMentionSnapshot } from "./cloudMentionSnapshot";
 import {
   CLOUD_EDGE_PATHS,
@@ -436,6 +439,17 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     computer: (instanceId: string) => request<CloudInstance>("GET", instancePath(instanceId)),
     /** A lane computer's live status for its status menu; never wakes it. Null on an older server (or a computer it doesn't know). */
     computerStatus: (instanceId: string) => orNullOn404(() => request<CloudComputerStatus>("GET", `${instancePath(instanceId)}/status`)),
+    /**
+     * A view link for a running DAEX Cloud Mac's screen (`cloudInstanceMacViewPath`): watch only unless
+     * `control`. Null from an older server without the route; 409 `mac_not_running` / `not_a_mac` otherwise.
+     */
+    macView: async (instanceId: string, input?: CloudMacViewRequest): Promise<CloudMacViewLink | null> => {
+      const answer = await orNullOn404(() => request<unknown>("POST", cloudInstanceMacViewPath(instanceId), { body: { control: input?.control === true } }));
+      if (answer == null) return null;
+      const link = cloudMacViewLinkOf(answer);
+      if (!link) throw new CloudApiError(`${BRAND.CLOUD_NAME} sent a screen link it couldn't read.`, "bad_response", 502);
+      return link;
+    },
     /** From the computer's brain: its work started or stopped, or its count of agents changed. Null on an older server. */
     reportActivity: (instanceId: string, report: CloudComputerActivityReport) =>
       orNullOn404(() => request<{ ok: true }>("POST", `${instancePath(instanceId)}/activity`, { body: report })),
@@ -457,7 +471,7 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
      */
     deleteComputer: (
       instanceId: string,
-      args: { who?: string | null; reason?: string | null; keepLane?: { branchRef: string | null; onlyIfSaved?: boolean }; onlyIfRestedAt?: number } = {},
+      args: { who?: string | null; reason?: string | null; keepLane?: { branchRef: string | null; onlyIfSaved?: boolean }; keepChats?: boolean; onlyIfRestedAt?: number } = {},
     ) =>
       request<{ deleted: true }>("DELETE", instancePath(instanceId), { body: args }),
     /** Runs a shell command on the computer; the server wakes a sleeping one for it (that uses hours). */
@@ -564,6 +578,9 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     },
     deleteSavedChat: (machineKey: string, chatId: string) =>
       request<{ deleted?: boolean }>("DELETE", `${CLOUD_PATHS.chats}/${encodeURIComponent(machineKey)}/${encodeURIComponent(chatId)}`),
+    /** Deletes a lane's saved chats, CLI/shell copies, capsules, Git summary and `@` menu under one machine key. */
+    deleteSavedChatsForLane: (machineKey: string, laneId: string) =>
+      request<{ deleted?: number }>("DELETE", cloudSavedChatLaneUrl("", machineKey, laneId)),
     /**
      * A saved chat's proof picture (a cited picture, or a still of a cited
      * video: `source`), read with no wake. Null when none was saved, or from

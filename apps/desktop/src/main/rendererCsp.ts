@@ -1,3 +1,5 @@
+import { NOMAC_VIEW_ORIGIN } from "../shared/cloudMac";
+
 type RendererCspResponseDetails = {
   url: string;
   resourceType?: string;
@@ -61,6 +63,26 @@ export function shouldApplyRendererCsp(
 export const FRAME_SRC_EXTRA_SCHEMES = ["ade-scene:", "blob:", "about:"] as const;
 
 /**
+ * The only remote origins `frame-src` allows, exact origins only, in both
+ * modes. Read by the CSP and by `isRendererFrameNavigationAllowed`, the same
+ * way as `FRAME_SRC_EXTRA_SCHEMES`.
+ *
+ * `https://nomac.app` is the DAEX Cloud Mac live viewer
+ * (`https://nomac.app/mac/view/...`): the Mac's screen streamed from outside
+ * its VM. The hosted web client's `_headers` names the same origin.
+ */
+export const FRAME_SRC_REMOTE_ORIGINS = [NOMAC_VIEW_ORIGIN] as const;
+
+function isRemoteFrameOrigin(url: string): boolean {
+  try {
+    const origin = new URL(url).origin;
+    return FRAME_SRC_REMOTE_ORIGINS.some((allowed) => origin === allowed);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The schemes only a packaged build serves its own renderer over. A packaged
  * build serves renderer-framed local documents over these, so the navigation
  * door must name them even though the dev CSP does not.
@@ -82,6 +104,9 @@ export function isRendererFrameNavigationAllowed(
   if (url === options.rendererUrl) return true;
   if (FRAME_SRC_EXTRA_SCHEMES.some((scheme) => url.startsWith(scheme))) return true;
   if (PACKAGED_FRAME_SCHEMES.some((scheme) => url.startsWith(scheme))) return true;
+  // By parsed origin, never by prefix: `https://nomac.app.evil.example` is
+  // not the viewer.
+  if (isRemoteFrameOrigin(url)) return true;
   if (!options.devServerUrl) return false;
   if (url.startsWith(options.devServerUrl)) return true;
   // Other local http ports, and ONLY while a dev server is configured. A
@@ -159,7 +184,9 @@ export function buildRendererCspPolicy(
   const cspImageSources = `${cspSources}${cspLocalSources} https://avatars.githubusercontent.com https://*.githubusercontent.com https://user-images.githubusercontent.com https://private-user-images.githubusercontent.com https://media.githubusercontent.com https://camo.githubusercontent.com https://objects.githubusercontent.com https://github.githubassets.com https://opengraph.githubassets.com https://github.com https://vercel.com https://*.vercel.com https://img.shields.io https://*.s3.amazonaws.com https://storage.googleapis.com/coderabbit_public_assets/ https://storage.googleapis.com/images.clerk.dev/ https://img.clerk.com https://images.clerk.dev https://dependabot-badges.githubapp.com/badges/ https://cursor.com/assets/images/ https://www.gravatar.com https://secure.gravatar.com https://ade-app.dev https://img.youtube.com https://*.mzstatic.com https://i.scdn.co https://mosaic.scdn.co https://*.spotifycdn.com https://trygravity.ai https://*.trygravity.ai https://trygravity.com https://*.trygravity.com https://logos.composio.dev`;
   // The welcome video used to be a YouTube iframe embed, which required
   // frame-src exceptions for youtube(-nocookie).com. ADE only ever links to
-  // it (the system browser plays it), so no external frame-src is needed.
+  // it (the system browser plays it), so no YouTube frame-src is needed. The
+  // one remote frame is the DAEX Cloud Mac viewer (`FRAME_SRC_REMOTE_ORIGINS`):
+  // an exact https origin, never a wildcard or a bare `https:`.
   // `ade-scene:` is framed and nothing else: a scene is agent-authored code, so
   // it is only ever loaded into a sandboxed iframe with its own origin. It is
   // deliberately absent from img-src/media-src/connect-src — there is no
@@ -178,7 +205,7 @@ export function buildRendererCspPolicy(
   // where it would mean something else entirely. Removing `allow-same-origin`
   // from that sandbox attribute is what would make this line dangerous, which
   // is why SceneFrame.test.tsx asserts the pair can never appear together.
-  const cspFrameSources = `${cspSources}${cspLocalSources} ${FRAME_SRC_EXTRA_SCHEMES.join(" ")}`;
+  const cspFrameSources = `${cspSources}${cspLocalSources} ${FRAME_SRC_EXTRA_SCHEMES.join(" ")} ${FRAME_SRC_REMOTE_ORIGINS.join(" ")}`;
   const cspScriptSources = isDevMode ? `${cspSources} 'unsafe-inline'` : cspSources;
   const cspReplaySources = (options.replayConnectSources ?? [])
     .filter((source) => /^https?:\/\/[a-z0-9.-]+(:\d+)?$/i.test(source))

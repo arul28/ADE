@@ -10,10 +10,11 @@ import type {
 } from "../shared/chatFallbackChain";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import type { MessagesIntegrationSettings, MessagesIntegrationStatus } from "../shared/types/messagesIntegration";
-import type { MacAppId, MacAppSettings } from "../shared/types/macAppsIntegration";
+import type { MacAppId, MacAppSettings, MacAppStatus } from "../shared/types/macAppsIntegration";
 import type {
   ComposioApprovalDecision,
   ComposioApprovalStatus,
+  ComposioProjectsScope,
   ComposioTierPolicy,
   ComposioWhereScope,
 } from "../shared/composioConnections";
@@ -139,6 +140,7 @@ import type {
   CloudPhoneViewStateEvent,
 } from "../shared/types/cloudPhoneView";
 import type { CloudPhoneProviderChoice, CloudPhoneProviderChoiceAnswer, CloudPhoneStatusView, CloudPhoneView } from "../shared/cloudPhone";
+import type { CloudMacViewLink } from "../shared/adeCloud";
 import { IPC } from "../shared/ipc";
 import type {
   CloudKeptLaneRestoreArgs,
@@ -149,7 +151,11 @@ import type {
 } from "../shared/cloudKeptLaneRestore";
 import type { CloudLaneLaunchCallRequest, CloudLaneLaunchCallResult, CloudLaneLaunchMethod } from "../shared/cloudLaneLaunch";
 import { normalizeGitRemoteIdentity } from "../shared/crossMachineHandoff";
-import { APP_CONTROL_FRAME_ALL_LANES } from "../shared/appControlFrameDemand";
+import {
+  APP_CONTROL_FRAME_ALL_LANES,
+  remoteAppControlFrameHoldKey,
+  type RemoteAppControlFrameHold,
+} from "../shared/appControlFrameDemand";
 import { isUnsupportedAdeActionError } from "../shared/codedError";
 import { normalizeSyncStatusLaneIds, settleLaneSyncStatuses } from "../shared/gitSyncStatuses";
 import { settlePrDetailBundle } from "../shared/prDetailBundle";
@@ -187,7 +193,7 @@ import type {
   CtoCloudHomeMethod,
 } from "../shared/ctoCloudHome";
 import type { CloudAccountState, CloudAgentLimits, CloudComputerStatus, CloudCreateProgress, CloudInviteRedeemOutcome, CloudMachineActionArgs, CloudMachineActionResult, CloudMachinesResult, CloudOpenCheckoutResult, CloudPaidPlanId, CloudPlanCleanupPick, CloudPlanId, CloudAdProofAnswer, CloudAdSentRequest, CloudAdStartedRequest, CloudSponsoredAdAnswer, CloudSponsoredAdRequest, CloudSponsoredChoice, CloudSponsoredConsent, CloudSponsoredHideRequest, CloudSponsoredSeenRequest, CloudSponsoredState, CloudSponsoredRefusal, CloudStatus, CloudFreeModelsSeenRequest, CloudFreeModelsState } from "../shared/adeCloud";
-import type { CloudSavedChatDeleteArgs, CloudSavedChatList, CloudSavedChatPage, CloudSavedChatProofArgs, CloudSavedChatProofResult, CloudSavedChatReadArgs, CloudSavedChatsListArgs } from "../shared/cloudSavedChats";
+import type { CloudSavedChatDeleteArgs, CloudSavedChatList, CloudSavedChatPage, CloudSavedChatProofArgs, CloudSavedChatProofResult, CloudSavedChatReadArgs, CloudSavedChatsListArgs, CloudSavedLaneDeleteArgs } from "../shared/cloudSavedChats";
 import type { CloudSignInEnd, CloudSignInClaudeStartArgs, CloudSignInId, CloudSignInStatus } from "../shared/cloudSignIns";
 import type { CloudAccessIpcAnswer, CloudChatSendAnswer, CloudChatSendRequest } from "../shared/adeCloudMachine";
 import type { CloudCarriedSignIns, CloudPhoneState, CloudLaneBackup, CloudLaunchRecord as AccountCloudLaunchRecord, CloudModelCatalog } from "../../../account-directory/src/cloud/contract";
@@ -5334,6 +5340,12 @@ const resolveMacDesktopStreamUrl = createLoopbackStreamUrlResolver("mac-desktop"
  * A hold without a lane keys `*` and admits every lane's frames.
  */
 const appControlFrameHoldCounts = new Map<string, number>();
+/**
+ * Held lanes on another machine, refcounted by `remoteAppControlFrameHoldKey`. Their frames
+ * do not ride the runtime event stream: main reads them from that machine and
+ * sends them on `IPC.appControlRemoteFrame` (`remoteAppControlFrames.ts`).
+ */
+const appControlRemoteFrameHolds = new Map<string, { hold: RemoteAppControlFrameHold; count: number }>();
 let appControlFrameSyncQueued = false;
 
 function syncAppControlFrameSubscriptions(): void {
@@ -5342,14 +5354,38 @@ function syncAppControlFrameSubscriptions(): void {
   queueMicrotask(() => {
     appControlFrameSyncQueued = false;
     void ipcRenderer
-      .invoke(IPC.appControlFrameSubscriptions, { laneIds: [...appControlFrameHoldCounts.keys()] })
+      .invoke(IPC.appControlFrameSubscriptions, {
+        laneIds: [...appControlFrameHoldCounts.keys()],
+        remoteLanes: [...appControlRemoteFrameHolds.values()].map((entry) => entry.hold),
+      })
       .catch(() => {});
   });
 }
 
-function holdAppControlFrames(laneId?: string | null): () => void {
-  const key = (typeof laneId === "string" ? laneId.trim() : "") || APP_CONTROL_FRAME_ALL_LANES;
+/**
+ * `pin`: the machine the lane is on. Without one, the window's own binding:
+ * a lane of a project on another machine is held there too.
+ */
+function holdAppControlFrames(laneId?: string | null, pin?: OpenProjectBinding | null): () => void {
+  const lane = typeof laneId === "string" ? laneId.trim() : "";
+  const key = lane || APP_CONTROL_FRAME_ALL_LANES;
   appControlFrameHoldCounts.set(key, (appControlFrameHoldCounts.get(key) ?? 0) + 1);
+  const binding = pin ?? currentProjectBinding;
+  const remoteHold: RemoteAppControlFrameHold | null = lane && binding?.kind === "remote"
+    ? {
+        bindingKey: binding.key,
+        targetId: binding.targetId,
+        projectId: binding.projectId,
+        projectRootPath: binding.rootPath,
+        laneId: lane,
+      }
+    : null;
+  const remoteKey = remoteHold ? remoteAppControlFrameHoldKey(remoteHold) : null;
+  if (remoteHold && remoteKey) {
+    const held = appControlRemoteFrameHolds.get(remoteKey);
+    if (held) held.count += 1;
+    else appControlRemoteFrameHolds.set(remoteKey, { hold: remoteHold, count: 1 });
+  }
   syncAppControlFrameSubscriptions();
   let released = false;
   return () => {
@@ -5358,7 +5394,56 @@ function holdAppControlFrames(laneId?: string | null): () => void {
     const remaining = (appControlFrameHoldCounts.get(key) ?? 1) - 1;
     if (remaining > 0) appControlFrameHoldCounts.set(key, remaining);
     else appControlFrameHoldCounts.delete(key);
+    const held = remoteKey ? appControlRemoteFrameHolds.get(remoteKey) : undefined;
+    if (remoteKey && held) {
+      held.count -= 1;
+      if (held.count <= 0) appControlRemoteFrameHolds.delete(remoteKey);
+    }
     syncAppControlFrameSubscriptions();
+  };
+}
+
+type PinnedAppControlFrameListener = {
+  cb: (payload: AppControlEventPayload) => void;
+  /** Subscribed while its pin was the window's own binding, so it hears that binding's fanout too. */
+  hearsFanout: boolean;
+};
+
+/** Pinned App Control listeners by binding key, for the frames main reads from that machine. */
+const pinnedAppControlFrameListeners = new Map<string, Set<PinnedAppControlFrameListener>>();
+
+ipcRenderer.on(IPC.appControlRemoteFrame, (_event, payload: unknown) => {
+  if (!isRecord(payload) || typeof payload.bindingKey !== "string" || !isRecord(payload.event)) return;
+  const event = payload.event as AppControlEventPayload;
+  if (event.type !== "frame" || !isRecord(event.frame)) return;
+  // The window's own binding: its unpinned listeners hear the remote fanout.
+  const isWindowBinding = currentProjectBinding?.key === payload.bindingKey;
+  if (isWindowBinding) {
+    remoteAppControlEventFanout.dispatch({ type: "app_control_event", event });
+  }
+  for (const listener of [...(pinnedAppControlFrameListeners.get(payload.bindingKey) ?? [])]) {
+    // The fanout just gave it this frame.
+    if (isWindowBinding && listener.hearsFanout) continue;
+    try {
+      listener.cb(event);
+    } catch (error) {
+      console.error("preload remote App Control frame listener failed", error);
+    }
+  }
+});
+
+function addPinnedAppControlFrameListener(
+  bindingKey: string,
+  listener: PinnedAppControlFrameListener,
+): () => void {
+  const listeners = pinnedAppControlFrameListeners.get(bindingKey) ?? new Set();
+  listeners.add(listener);
+  pinnedAppControlFrameListeners.set(bindingKey, listeners);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0 && pinnedAppControlFrameListeners.get(bindingKey) === listeners) {
+      pinnedAppControlFrameListeners.delete(bindingKey);
+    }
   };
 }
 
@@ -5376,10 +5461,21 @@ function subscribeAppControlEvents(
     "App Control",
     () => appControlStatusCache.clear(),
   );
-  if (removePinned) return removePinned;
+  // A pin on another machine: its frames come from main, not the event pump. Also
+  // for a pin that is the window's binding now, so they go on after a tab switch.
+  const removeFrames = pin?.kind === "remote"
+    ? addPinnedAppControlFrameListener(pin.key, { cb, hearsFanout: !removePinned })
+    : null;
+  if (removePinned) {
+    return () => {
+      removeFrames?.();
+      removePinned();
+    };
+  }
   const removeLocal = appControlEventFanout(cb);
   const removeRemote = subscribeRemoteAppControlEvents(cb);
   return () => {
+    removeFrames?.();
     removeRemote();
     removeLocal();
   };
@@ -12522,7 +12618,8 @@ const adeBridge = {
         ipcRenderer.invoke(IPC.appControlGetLatestFrame, args),
       ),
     // Frames reach this window only for lanes a showing viewer holds.
-    holdFrames: (laneId?: string | null): (() => void) => holdAppControlFrames(laneId),
+    holdFrames: (laneId?: string | null, pin?: OpenProjectBinding | null): (() => void) =>
+      holdAppControlFrames(laneId, pin),
     // One still of the lane's app, filed as proof.
     captureProof: async (
       args: AppControlCaptureProofArgs,
@@ -15205,6 +15302,7 @@ const adeBridge = {
         machineKey,
         connect: options?.connect !== false,
         background: options?.background === true,
+        ...(options?.forceWakeCheck === true ? { forceWakeCheck: true } : {}),
       }),
     addressFor: (machineKey: string): Promise<MachineAddress | null> =>
       ipcRenderer.invoke(IPC.machinesAddressFor, { machineKey }),
@@ -15423,6 +15521,9 @@ const adeBridge = {
       ipcRenderer.invoke(IPC.cloudPickPlanCleanup, input),
     // Account-level: a tester's pick of who runs their phones, so no pin.
     setPhoneProvider: (provider: CloudPhoneProviderChoice): Promise<CloudPhoneProviderChoiceAnswer> => ipcRenderer.invoke(IPC.cloudSetPhoneProvider, { provider }),
+    // Account-level, so no pin: a signed NoMac link to a running DAEX Cloud Mac's screen (watch only unless `control`). Null from an older server.
+    macView: (instanceId: string, input?: { control?: boolean }): Promise<CloudMacViewLink | null> =>
+      ipcRenderer.invoke(IPC.cloudMacView, { instanceId, control: input?.control === true }),
     redeemInvite: (code: string): Promise<CloudInviteRedeemOutcome> => ipcRenderer.invoke(IPC.cloudRedeemInvite, { code }),
     openBillingPortal: (): Promise<{ opened: boolean }> => ipcRenderer.invoke(IPC.cloudOpenBillingPortal),
     openFreeUnlock: (): Promise<{ opened: boolean; unlocked: boolean }> => ipcRenderer.invoke(IPC.cloudOpenFreeUnlock),
@@ -15439,6 +15540,7 @@ const adeBridge = {
       list: (args: CloudSavedChatsListArgs): Promise<CloudSavedChatList | null> => ipcRenderer.invoke(IPC.cloudSavedChatsList, args),
       read: (args: CloudSavedChatReadArgs): Promise<CloudSavedChatPage | null> => ipcRenderer.invoke(IPC.cloudSavedChatsRead, args),
       delete: (args: CloudSavedChatDeleteArgs): Promise<void> => ipcRenderer.invoke(IPC.cloudSavedChatsDelete, args),
+      deleteLane: (args: CloudSavedLaneDeleteArgs): Promise<void> => ipcRenderer.invoke(IPC.cloudSavedChatsDeleteLane, args),
       /** One proof picture a saved chat cited: account-level, by the chat's own saved copy, so no pin. */
       readProof: (args: CloudSavedChatProofArgs): Promise<CloudSavedChatProofResult | null> => ipcRenderer.invoke(IPC.cloudSavedChatsReadProof, args),
     },
@@ -15542,20 +15644,40 @@ const adeBridge = {
       ),
   },
   macApps: {
-    listStatuses: () => ipcRenderer.invoke(IPC.macAppsListStatuses, {}),
-    getStatus: (id: MacAppId) => ipcRenderer.invoke(IPC.macAppsGetStatus, { id }),
-    setSettings: (id: MacAppId, patch: Partial<MacAppSettings>) =>
-      ipcRenderer.invoke(IPC.macAppsSetSettings, { id, patch }),
+    listStatuses: (pin?: OpenProjectBinding | null): Promise<MacAppStatus[]> =>
+      pin
+        ? callPinnedRuntimeAction<MacAppStatus[]>(pin, "mac_apps", "listStatuses", {})
+        : ipcRenderer.invoke(IPC.macAppsListStatuses, {}),
+    getStatus: (id: MacAppId, pin?: OpenProjectBinding | null): Promise<MacAppStatus> =>
+      pin
+        ? callPinnedRuntimeAction<MacAppStatus>(pin, "mac_apps", "getStatus", { args: { id } })
+        : ipcRenderer.invoke(IPC.macAppsGetStatus, { id }),
+    setSettings: (
+      id: MacAppId,
+      patch: Partial<MacAppSettings>,
+      pin?: OpenProjectBinding | null,
+    ): Promise<MacAppStatus> =>
+      pin
+        ? callPinnedRuntimeAction<MacAppStatus>(pin, "mac_apps", "setSettings", { args: { id, patch } })
+        : ipcRenderer.invoke(IPC.macAppsSetSettings, { id, patch }),
   },
   composioApps: {
     catalog: (query?: string) => ipcRenderer.invoke(IPC.composioAppsCatalog, { query }),
     list: (sync?: boolean) => ipcRenderer.invoke(IPC.composioAppsList, { sync }),
-    connect: (args: { toolkitSlug: string; appName?: string; label?: string; openBrowser?: boolean }) =>
-      ipcRenderer.invoke(IPC.composioAppsConnect, args),
+    connect: (args: {
+      toolkitSlug: string;
+      appName?: string;
+      label?: string;
+      where?: ComposioWhereScope;
+      projects?: ComposioProjectsScope;
+      permissions?: Partial<ComposioTierPolicy>;
+      openBrowser?: boolean;
+    }) => ipcRenderer.invoke(IPC.composioAppsConnect, args),
     update: (args: {
       connectionId: string;
       label?: string;
       where?: ComposioWhereScope;
+      projects?: ComposioProjectsScope;
       permissions?: Partial<ComposioTierPolicy>;
       allowedActions?: string[];
     }) => ipcRenderer.invoke(IPC.composioAppsUpdate, args),

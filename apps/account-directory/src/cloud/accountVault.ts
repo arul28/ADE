@@ -47,9 +47,11 @@ export type CloudAgentLimits = {
   maxShape: string;
   /** Older apps' limit on paid extra disk (no longer sold, Pricing v2), cents a month: kept as saved, never read as a limit. */
   extraDiskMonthCents?: number | null;
+  /** "May they start a Mac?": with `unattendedSpend`, an unattended agent may start a DAEX Cloud Mac with no card. Unset: false. */
+  allowMacStart?: boolean;
 };
 /** The desktop's default (`CLOUD_DEFAULT_AGENT_LIMITS`, "balanced"). */
-export const DEFAULT_AGENT_LIMITS: CloudAgentLimits = { unattendedSpend: true, machinesPerDay: 3, maxShape: "4x16", extraDiskMonthCents: null };
+export const DEFAULT_AGENT_LIMITS: CloudAgentLimits = { unattendedSpend: true, machinesPerDay: 3, maxShape: "4x16", extraDiskMonthCents: null, allowMacStart: false };
 
 export type VaultFacts = {
   /** `ok`: a git-capable credential follows the account; `none`: none does; `unknown`: the vault didn't answer. */
@@ -133,6 +135,7 @@ export function limitsOf(raw: unknown): CloudAgentLimits | null {
       machinesPerDay: typeof perDay === "number" && Number.isInteger(perDay) && perDay >= 0 && perDay <= 100 ? perDay : DEFAULT_AGENT_LIMITS.machinesPerDay,
       maxShape: typeof agents.maxShape === "string" && /^\d+x\d+$/.test(agents.maxShape) ? agents.maxShape : DEFAULT_AGENT_LIMITS.maxShape,
       extraDiskMonthCents: extraDiskCentsOf(agents.extraDiskMonthCents),
+      allowMacStart: agents.allowMacStart === true,
     };
   } catch {
     return null;

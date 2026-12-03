@@ -13,14 +13,76 @@ import { CLOUD_CREDIT_WORDS, cloudUnitWords, type CloudUnitWords } from "../../d
 import { isRecord } from "./cli";
 import { BRAND } from "../../desktop/src/shared/brand";
 
-/** "12.5" from a number of hours, "—" when unknown. */
-/** Hours to the tenth, rounded down, as the desktop writes them: 299.8 left reads "299.8", never "300". */
+/**
+ * A shown balance or used amount, rounded down as the desktop writes it
+ * (`formatCloudHours`): to the tenth (299.8 left reads 299.8, never 300), or
+ * Pricing v3's whole credits (`whole`).
+ */
+function shownAmount(value: number, whole: boolean): number {
+  const safe = Math.max(0, value);
+  return whole ? Math.floor(safe + 1e-9) : Math.floor(safe * 10 + 1e-9) / 10;
+}
+
+/** `shownAmount` as text ("12.5", "1,250"), "—" when unknown. */
 function cloudHoursText(value: unknown, whole = false): string {
-  // Pricing v3 (whole): balances and used amounts are whole credits, rounded down, as the desktop writes them.
-  if (whole && typeof value === "number" && Number.isFinite(value)) return Math.floor(Math.max(0, value) + 1e-9).toLocaleString("en-US");
   return typeof value === "number" && Number.isFinite(value)
-    ? (Math.floor(Math.max(0, value) * 10 + 1e-9) / 10).toLocaleString("en-US", { maximumFractionDigits: 1 })
+    ? shownAmount(value, whole).toLocaleString("en-US", { maximumFractionDigits: 1 })
     : "—";
+}
+
+/** Shown credits from `cloud.status` units (Medium-hours) at `scale`, the number `--text` prints. */
+function cloudStatusCredits(units: unknown, scale: number): number | null {
+  return typeof units === "number" && Number.isFinite(units) ? shownAmount(units * scale, scale !== 1) : null;
+}
+
+/** A rate in shown credits: exact, never rounded down (as `words.count` writes rates). */
+function cloudStatusRate(units: unknown, scale: number): number | null {
+  if (typeof units !== "number" || !Number.isFinite(units)) return null;
+  return Math.round(units * scale * 1000) / 1000;
+}
+
+/**
+ * `daex cloud status --json`: the same payload, with the credit numbers
+ * `--text` prints added to `credits`. The raw `hours`, `credits.iphonePerMinute`,
+ * `mac.ratePerMinute` and `sizes[].hoursRate` are Medium-hour units (one is
+ * `scale` credits under Pricing v3), and an agent reading them as credits was
+ * off by ten. Every existing field is left as it is.
+ */
+export function withCloudStatusCredits(value: unknown): unknown {
+  if (isRecord(value) && isRecord(value.result)) {
+    const result = withCloudStatusCredits(value.result);
+    return result === value.result ? value : { ...value, result };
+  }
+  if (!isRecord(value) || (!isRecord(value.hours) && !isRecord(value.credits))) return value;
+  const scale = (statusPricing(value)?.creditScale as number | undefined) ?? 1;
+  const hours = isRecord(value.hours) ? value.hours : {};
+  const existing = isRecord(value.credits) ? value.credits : {};
+  const included = cloudStatusCredits(hours.included, scale);
+  const left = cloudStatusCredits(hours.left, scale);
+  // From what was used (the account's `usedMilli`), never included less left: the server holds `left` at 0, so
+  // usage past the plan's credits (extra or earned credits) would stop counting at `included`.
+  const used = cloudStatusCredits(hours.used, scale);
+  const mac = isRecord(value.mac) ? value.mac : null;
+  const sizes = Array.isArray(value.sizes)
+    ? value.sizes.filter(isRecord).map((size) => ({ id: String(size.id ?? ""), ratePerHour: cloudStatusRate(size.hoursRate, scale) }))
+    : [];
+  const iphone = cloudStatusRate(existing.iphonePerMinute, scale);
+  const macRate = mac ? cloudStatusRate(mac.ratePerMinute, scale) : null;
+  return {
+    ...value,
+    credits: {
+      ...existing,
+      unit: "credits",
+      scale,
+      ...(included != null ? { included } : {}),
+      ...(used != null ? { used } : {}),
+      ...(left != null ? { left } : {}),
+      ...(iphone != null ? { iphoneRatePerMinute: iphone } : {}),
+      ...(macRate != null ? { macRatePerMinute: macRate } : {}),
+      ...(sizes.length ? { sizes } : {}),
+      note: `included, used, left and every *Rate* field here are credits. hours.*, credits.iphonePerMinute, mac.ratePerMinute and sizes[].hoursRate are Medium-hour units: multiply by scale (${scale}) for credits.`,
+    },
+  };
 }
 
 /**

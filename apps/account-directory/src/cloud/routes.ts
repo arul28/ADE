@@ -21,7 +21,7 @@ import { freeRuleCharges, noteComputerNetwork, rateMilliFor, smallUsesNoHours, s
 import { pricingV3Mode, pricingV3Reaches } from "./sponsoredSwitch";
 import { readConsent, requestNetwork, sponsoredRequester } from "./sponsoredConsent";
 import { trustedHttpsOrigin } from "../trustedOrigin";
-import { cancelServerLaunch, freeModelGateOf, handleLaunchJoin, isLaunchJoinRequest, launchAutoSizeCheck, rememberLaunchSetupDisk, routeLaunches, startServerLaunch, type LaunchRouteDeps } from "./launches";
+import { cancelServerLaunch, freeModelGateOf, handleLaunchJoin, isLaunchJoinRequest, launchAutoSizeCheck, rememberLaunchSetupDisk, routeLaunches, scheduleAfterDeleteRetry, startServerLaunch, type LaunchRouteDeps } from "./launches";
 import { noteLaunchComputerUse } from "./launchComputerUse";
 import { createAnswerOf, createInProgress, type CreateComputerExtras, type CreateComputerOutcome, type ReplayOutcome } from "./createOutcome";
 import { handleMoveStart, routeMoves, type MoveRouteDeps } from "./moves";
@@ -59,7 +59,7 @@ import {
   unmarkKeepLaneStatement,
   type CloudLaneFacts,
 } from "./lanesWithoutComputer";
-import { parseDiskUsageReport, recordDiskUsage, withUseFacts } from "./diskUsage";
+import { computerSpendFacts, listShownComputersWithSpend, parseDiskUsageReport, recordDiskUsage, withUseFacts } from "./diskUsage";
 import { handleAgent37Webhook, isAgent37WebhookRequest, parseActivityReport, readComputerStatus, recordActivity } from "./computerStatus";
 import { ignoredFilesStatement, keepIdleComputer, parseIgnoredFiles, recordIdleUse } from "./idleCleanup";
 import { IDLE_REWOKEN_ACTION, idleSleepBusy, noteIdleRefused, queuedDuringIdleSleep } from "./idleSleep";
@@ -100,7 +100,7 @@ import {
 } from "./contract";
 import { commandWith, overPlanInForce, readPlanCleanupChoiceIds, readPlanCleanupPick, readResult, restingBackupState, unfreezeComputer } from "./planCleanup";
 import { deleteBackupsForLane, markRestedWithBackups, routeLaneBackups } from "./laneBackups";
-import { afterComputerDeleted } from "./computerDeleteAfter";
+import { afterComputerDeleted, deleteSavedDataWithComputer } from "./computerDeleteAfter";
 import { prepareStopBackupReportId } from "./cron";
 import { freeCapRefuses } from "./costReport";
 import { ACCOUNT_BLOCKED_MESSAGE, accountBlocked, isCloudBlocked, isCloudBlockedForRequest, newWorkRefusal } from "./blocks";
@@ -128,7 +128,7 @@ import {
 import { CloudProviderError, TRY_AGAIN_CODE, cloudErrorMessage, type CloudProvider } from "./provider";
 import { createComputerProvider } from "./computerProvider";
 import { templateDriveFor } from "./macDrives";
-import { MAC_DELETE_WAIT_SENTENCES, hiddenMacInstance, isMacRow, macExecRefusal, macStoppedForDelete, macsStoppedByPerson, markMacDeleteAfterSave, touchMac } from "./macProvider";
+import { MAC_DELETE_WAIT_SENTENCES, hiddenMacInstance, isMacRow, macExecRefusal, macStoppedForDelete, macsStoppedByPerson, markMacDeleteAfterSave, touchMac, viewMac } from "./macProvider";
 import { macIdleStopMinutes, macReaches } from "./macSwitch";
 import {
   accountComputerCount,
@@ -156,7 +156,6 @@ import {
   isOwnEnvironment,
   isPendingId,
   listComputers,
-  listShownComputers,
   liveUsedMilli,
   loadAccount,
   newPendingId,
@@ -1932,6 +1931,9 @@ export async function deleteComputerAsAsked(
     await unmarkKeepLaneStatement(env, computer.instance_id).run();
   }
   const reason = shortText(body.reason, 200) ?? (keepLane ? "freed" : "user");
+  // Deleting a computer deletes its saved chats, CLI/shell copies and Git summaries
+  // too, unless the caller explicitly asked to keep chats or is finishing a move.
+  const keepChats = body.keepChats === true || reason === "moved";
   // Whether the provider's delete ran: until it did, every way out gives the mark and the claim back.
   let providerDeleted = false;
   /** A Mac marked for the sweep's delete: what runs after the delete runs there. */
@@ -1959,7 +1961,25 @@ export async function deleteComputerAsAsked(
       throw new CloudProviderError(MAC_DELETE_WAIT_SENTENCES.notStopped, TRY_AGAIN_CODE, 503);
     }
     if (macWaits) {
-      await markMacDeleteAfterSave(env, computer, { who, reason, ...(keepLane ? {} : { after: { personDeletedLane: reason === "user", laneId: computer.lane_id ?? null, machineKey: computer.machine_key ?? null } }) }, now);
+      await markMacDeleteAfterSave(env, computer, {
+        who,
+        reason,
+        ...(keepLane ? {} : {
+          after: {
+            personDeletedLane: reason === "user",
+            laneId: computer.lane_id ?? null,
+            machineKey: computer.machine_key ?? null,
+            ...(keepChats ? { keepChats: true } : {}),
+          },
+        }),
+      }, now);
+      // The Mac is confirmed stopped and hidden from the person immediately: drop its saved chats,
+      // CLI/shell copies, capsules and Git summaries now so no ghost "Computer deleted" lane lingers
+      // while NoMac finishes saving its drive. Backups and @ menus wait for the sweep's
+      // `afterComputerDeleted` once NoMac lets go.
+      if (!keepLane && !keepChats) {
+        await deleteSavedDataWithComputer(env, computer, reason === "user");
+      }
       providerDeleted = true;
       waitsForMac = true;
       logCloud("cloud.mac_delete_after_save", { userId: computer.user_id, instanceId: computer.instance_id, reason });
@@ -1977,7 +1997,18 @@ export async function deleteComputerAsAsked(
       await giveBack();
     }
   }
-  if (!keepLane && !waitsForMac) await afterComputerDeleted(env, computer, reason === "user");
+  if (!keepLane && !waitsForMac) {
+    const afterOk = await afterComputerDeleted(env, computer, reason === "user", { keepChats });
+    if (!afterOk) {
+      await scheduleAfterDeleteRetry(env, computer, {
+        personDeletedLane: reason === "user",
+        laneId: computer.lane_id ?? null,
+        machineKey: computer.machine_key ?? null,
+        ...(keepChats ? { keepChats: true } : {}),
+      }, now).catch((error: unknown) =>
+        reportCloudFailure("cloud.after_delete_retry_schedule_failed", { instanceId: computer.instance_id, message: error instanceof Error ? error.message : "unknown" }));
+    }
+  }
   const size = cloudSizeFor(computer.type, computer.cpu, computer.memory_gb);
   // An agent's delete names its chat; a person's desktop leaves `who` unset.
   captureCloudAction(env, waitUntil, computer.user_id, { action: "delete", plan: await planIdFor(env, computer.user_id), origin: origin ?? (who ? "agent" : "person"), tier: tierOf(size) }, computer.instance_id, now);
@@ -2021,7 +2052,11 @@ async function handleTemplate(env: CloudEnv, provider: CloudProvider): Promise<R
 }
 
 async function handleList(env: CloudEnv, userId: string, provider: CloudProvider): Promise<Response> {
-  const [rows, targets] = await Promise.all([listShownComputers(env, userId), readUpdateTargets(env)]);
+  // The rows and each computer's settled spend this period, from one snapshot.
+  const [{ rows, settled: spent }, targets] = await Promise.all([
+    listShownComputersWithSpend(env, userId),
+    readUpdateTargets(env),
+  ]);
   // A Mac the switch doesn't reach reads as a plain stopped computer whose wake answers one sentence (`hiddenMacInstance`).
   const macHidden = rows.some(isMacRow) && !await macReaches(env, userId);
   // Agent 37's list is kept a few seconds (`instanceListCache.ts`), except right after this account's rows changed.
@@ -2078,8 +2113,10 @@ async function handleList(env: CloudEnv, userId: string, provider: CloudProvider
       .filter((instance) => owned.has(instance.id))
       .map((instance) => {
         const row = rowById.get(instance.id);
-        if (macHidden && row && isMacRow(row)) return hiddenMacInstance(row);
-        return withUseFacts(withUpdateFacts(instance, row, targets), row, personStopped.has(instance.id));
+        // Unread spend is left out, never shown as 0.
+        const spend = spent ? computerSpendFacts(row, spent.get(instance.id), now) : {};
+        if (macHidden && row && isMacRow(row)) return { ...hiddenMacInstance(row), ...spend };
+        return { ...withUseFacts(withUpdateFacts(instance, row, targets), row, personStopped.has(instance.id)), ...spend };
       }),
   });
 }
@@ -2245,6 +2282,13 @@ const instanceRoutes: Record<string, (request: Request, env: CloudEnv, computer:
     },
   }),
   "POST exec": handleExec,
+  // A link to a running Mac's screen (`viewMac`): watch only unless `control` is true. A Linux computer, or a Mac
+  // that isn't on, is refused with 409; nothing is started for it.
+  "POST mac-view": async (request, env, computer, _provider, { now }) => {
+    const body = await readJson(request);
+    if (!body || (body.control !== undefined && typeof body.control !== "boolean")) return badRequest(UNREADABLE_REQUEST_MESSAGE);
+    return json(await viewMac(env, computer, body.control === true, now));
+  },
   "POST backups": async (_request, _env, computer, provider) => json(await provider.createBackup(computer.instance_id)),
   "POST signed-url": async (request, _env, computer, provider) => {
     const body = await readJson(request);
@@ -2674,11 +2718,17 @@ function chatWakeFor(request: Request, env: CloudEnv, userId: string, provider: 
         reportCloudFailure("cloud.no_provider_key");
         return;
       }
-      if (!isMeteredStatus(computer.status) || computer.idle_claimed_at != null) {
+      const wasAwake = isMeteredStatus(computer.status) && computer.idle_claimed_at == null;
+      if (!wasAwake) {
         await recordStatus(env, computer, await provider.startInstance(computer.instance_id, "chat_message"), now, "chat_message");
       }
-      // The exec wakes it too; a failure is harmless: its ADE drains the queue when it starts.
-      await provider.exec(computer.instance_id, CLOUD_COMPUTER_COMMANDS.drainMessages, DRAIN_EXEC_TIMEOUT_MS);
+      // A Mac that just started (`starting`/`waking`) drains the queue when its brain boots;
+      // calling exec while NoMac is still booting fails with `try_again`. A Mac that is already
+      // running (including one that was idle-claimed and kept its brain across `startInstance`)
+      // and any Linux computer (which may resume from RAM without restarting its brain) gets exec.
+      if (!isMacRow(computer) || isMeteredStatus(computer.status)) {
+        await provider.exec(computer.instance_id, CLOUD_COMPUTER_COMMANDS.drainMessages, DRAIN_EXEC_TIMEOUT_MS);
+      }
     },
     // A person's message to a resting chat: its proof for the new computer (`startServerLaunch`).
     startLaunch: (parsed) => startServerLaunch(env, userId, parsed, launchDeps, { request }),
@@ -2990,7 +3040,7 @@ async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, pa
       }
       return routeBotCopy(request, url, env, caller.userId, botId);
     }
-    return routeBotShelf(request, url, env);
+    return routeBotShelf(request, url, env, userId);
   }
   if (path === CLOUD_EDGE_PATHS.linearQuery) return routeLinearQuery(request, env, caller.userId, now, waitUntil);
   if (path === CLOUD_EDGE_PATHS.jiraSearch) return routeJiraSearch(request, env, caller.userId, now);

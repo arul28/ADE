@@ -39,10 +39,8 @@ struct HubScreen: View {
   @State private var locationTarget: HubAccountHomeTarget?
   /// The Hub notice waiting for a covering pane to close.
   @State private var heldHubNoticeId: UUID?
-  /// "ADE is now DAEX", shown on the Hub until it is closed, once per install,
-  /// and only to an install that ran before the rename: `BrandRenameNotice`
-  /// writes `false` for those at launch. Unset (not decided yet) hides it.
-  @AppStorage(BrandRenameNotice.seenKey) private var renameNoticeSeen = true
+  /// The What's new pages that opened by themselves.
+  @State private var whatsNew: WhatsNewShowing?
   // Set when a hub chat row is tapped — drives the chat cover (wired in
   // HubScreen+ChatNavigation).
   @State var openChatTarget: HubChatTarget?
@@ -170,6 +168,31 @@ struct HubScreen: View {
     return inputs.focusedState == .connecting || inputs.anyFleetMachineConnecting
   }
 
+  /// The Hub is in front and the person is not in the middle of something.
+  private var whatsNewCanOpen: Bool {
+    hubIsActive && scenePhase == .active && account.identity != nil
+      && !syncService.hubIsCoveredBySheet && !syncService.settingsPresented
+      && !syncService.attentionDrawerPresented
+      && !composerExpanded && !selecting && !addProjectSheetPresented && !personalChatsPresented
+      && locationTarget == nil && removalTarget == nil
+  }
+
+  /// Opens What's new after the Hub has been still for a moment. Anything the
+  /// person opens first cancels the wait.
+  private func openWhatsNewIfDue() async {
+    guard whatsNewCanOpen else { return }
+    try? await Task.sleep(for: .seconds(3))
+    // Some pages depend on the account: give a slow read a little longer.
+    for _ in 0..<7 where AccountCloudStore.shared.account == nil && !syncService.cloudServerReadFinished {
+      try? await Task.sleep(for: .seconds(1))
+    }
+    guard !Task.isCancelled, whatsNewCanOpen else { return }
+    let due = WhatsNewSeen.due()
+    guard !due.isEmpty else { return }
+    WhatsNewSeen.markOpened()
+    whatsNew = WhatsNewShowing(pages: due)
+  }
+
   private var hubIsActive: Bool {
     syncService.shouldShowProjectHub && openChatTarget == nil
   }
@@ -191,6 +214,8 @@ struct HubScreen: View {
     .sheet(isPresented: $addProjectSheetPresented) {
       RemoteProjectAddSheet().environmentObject(syncService)
     }
+    .sheet(item: $whatsNew) { WhatsNewSheet(pages: $0.pages) }
+    .task(id: whatsNewCanOpen) { await openWhatsNewIfDue() }
     .hubAccountProjectSheets(location: $locationTarget)
     .sheet(item: $removalTarget) { target in
       HubRemoveProjectsSheet(items: target.items, fleet: machineFleet, onFinished: handleRemovalFinish)
@@ -642,14 +667,6 @@ struct HubScreen: View {
         onReconnect: { Task { await syncService.reconnectIfPossible(userInitiated: true) } },
         onConnectComputer: { syncService.presentSettings(.machines) },
         onOpenSettings: { syncService.settingsPresented = true }
-      )
-    }
-    if !renameNoticeSeen && !selecting {
-      // The product's new name, once: only the name changed.
-      ADESettingsNotice(
-        message: BrandRenameNotice.message,
-        tone: .neutral,
-        dismiss: { renameNoticeSeen = true }
       )
     }
     // While selecting, the header stays so Done can end select mode, also

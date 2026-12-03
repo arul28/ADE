@@ -196,6 +196,20 @@ export function CloudAgentLimitsCard() {
                   options={CLOUD_SHAPES.map((shape) => ({ value: shape.id, label: shape.label, title: `${shape.cpu} CPU · ${shape.memoryGb} GB` }))}
                 />
               </div>
+              {/* Off by default (every preset): a Mac start shows the person its card. Within the day's count above. */}
+              <div className="adecd-limit-row">
+                <div><b>May they start a Mac?</b><small>Cloud Macs use more credits than other computers</small></div>
+                <IntegrationChoice
+                  label="When nobody is watching, may agents start a Mac?"
+                  value={limits ? (limits.allowMacStart === true ? "yes" : "no") : null}
+                  disabled={disabled}
+                  onChange={(choice) => setLimit({ allowMacStart: choice === "yes" })}
+                  options={[
+                    { value: "no", label: "No, always ask me" },
+                    { value: "yes", label: "Yes" },
+                  ]}
+                />
+              </div>
             </>
           ) : null}
         </div>

@@ -645,8 +645,13 @@ change what you do on the common path:
 - `APPLE_DEVICE_NOT_LANE_OWNED` — you named a simulator this lane does not
   hold, or another lane holds it. Do not look for a way around it. Run
   `daex apple start` to get the lane's own, or attach it first if the user named it.
-- `screenshot --out` and `frame --out` must land inside the build root (the
-  lane worktree). A relative path resolves there (`--out .ade/tmp/shot.png`);
-  `/tmp` is refused with `IOS_SIMULATOR_OUT_PATH_OUTSIDE_ROOT`.
+- `screenshot --out` resolves a relative path against your shell's current
+  working directory, not the build root, and copies the shot there (any path
+  you can write, `/tmp` included). Run from a subfolder, `--out shot.png`
+  lands in that subfolder; pass an absolute path when it matters.
+- `frame --out` (and `proof --out`) is written by the brain: it must land
+  inside the build root (the lane worktree), a relative path resolves against
+  the build root, and `/tmp` is refused with
+  `IOS_SIMULATOR_OUT_PATH_OUTSIDE_ROOT`.
 - `--text` reads two ways. A bare `--text` is DAEX's output mode;
   `--text-match <value>` is the element query's substring match.

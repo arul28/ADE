@@ -17,6 +17,41 @@ export type SerializedComposerDom = {
   labels: Map<string, string>;
 };
 
+function isBlockElement(node: Node | null): node is HTMLElement {
+  return node instanceof HTMLElement && (node.tagName === "DIV" || node.tagName === "P");
+}
+
+function hasPrecedingInlineContent(node: HTMLElement): boolean {
+  let prev: Node | null = node.previousSibling;
+  while (prev) {
+    if (isBlockElement(prev)) return false;
+    if (prev instanceof HTMLElement && prev.tagName === "BR") return false;
+    if (prev.nodeType === Node.TEXT_NODE && !(prev.textContent ?? "")) {
+      prev = prev.previousSibling;
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+function isPlaceholderBlockBr(node: HTMLElement, root: Node): boolean {
+  return node.tagName === "BR"
+    && node.parentNode !== root
+    && isBlockElement(node.parentNode)
+    && node.parentNode.childNodes.length === 1;
+}
+
+/** Whether a block element starts on a new line after preceding inline content. */
+function blockNewlineBefore(node: Node, root?: Node): boolean {
+  return node !== root && isBlockElement(node) && hasPrecedingInlineContent(node);
+}
+
+/** Whether a block element contributes a trailing line break before a following sibling. */
+function blockNewlineAfter(node: Node, root?: Node): boolean {
+  return node !== root && isBlockElement(node) && node.nextSibling != null;
+}
+
 /**
  * Walk `root` and produce the draft text it represents.
  *
@@ -25,20 +60,46 @@ export type SerializedComposerDom = {
  * whitespace-collapsing pass, because that text can contain runs of spaces the
  * collapse would otherwise eat.
  */
-export function serializeComposerDom(root: Node): SerializedComposerDom {
+export function serializeComposerDom(
+  root: Node,
+  stopAt?: { container: Node; offset: number },
+): SerializedComposerDom {
   const parts: string[] = [];
   const labels = new Map<string, string>();
   const preservedChipText = new Map<string, string>();
+  let stopped = false;
+
+  const visitChildren = (parent: Node, limit?: number) => {
+    const end = limit == null ? parent.childNodes.length : Math.min(limit, parent.childNodes.length);
+    for (let i = 0; i < end && !stopped; i += 1) {
+      visit(parent.childNodes[i]!);
+    }
+  };
 
   const visit = (node: Node) => {
+    if (stopped) return;
     if (node.nodeType === Node.TEXT_NODE) {
+      if (stopAt && node === stopAt.container) {
+        parts.push((node.textContent ?? "").slice(0, stopAt.offset));
+        stopped = true;
+        return;
+      }
       parts.push(node.textContent ?? "");
       return;
     }
-    if (!(node instanceof HTMLElement)) return;
+    if (!(node instanceof HTMLElement)) {
+      if (stopAt && (node === stopAt.container || node.contains(stopAt.container))) {
+        stopped = true;
+      }
+      return;
+    }
 
     const chipText = node.dataset.composerChipText;
     if (chipText != null) {
+      if (stopAt && node === stopAt.container && stopAt.offset === 0) {
+        stopped = true;
+        return;
+      }
       if (node.dataset.composerChip === CHAT_CONTEXT_CHIP) {
         const placeholder = `\u0000ctx${preservedChipText.size}\u0000`;
         preservedChipText.set(placeholder, chipText);
@@ -53,6 +114,9 @@ export function serializeComposerDom(root: Node): SerializedComposerDom {
         ? null
         : node.querySelector<HTMLElement>("[data-composer-chip-label]")?.textContent?.trim();
       if (label && label !== chipText) labels.set(chipText, label);
+      if (stopAt && (node === stopAt.container || node.contains(stopAt.container))) {
+        stopped = true;
+      }
       return;
     }
 
@@ -61,17 +125,35 @@ export function serializeComposerDom(root: Node): SerializedComposerDom {
       || node.dataset.appControlContextId
       || node.dataset.builtInBrowserContextId
     ) {
+      if (stopAt && node === stopAt.container && stopAt.offset === 0) {
+        stopped = true;
+        return;
+      }
       parts.push(" ");
+      if (stopAt && (node === stopAt.container || node.contains(stopAt.container))) {
+        stopped = true;
+      }
       return;
     }
     if (node.tagName === "BR") {
-      parts.push("\n");
+      if (!isPlaceholderBlockBr(node, root)) parts.push("\n");
+      if (stopAt && node === stopAt.container) stopped = true;
       return;
     }
-    node.childNodes.forEach(visit);
-    if (node.tagName === "DIV" || node.tagName === "P") parts.push("\n");
+    if (blockNewlineBefore(node, root)) parts.push("\n");
+    if (stopAt && node === stopAt.container) {
+      visitChildren(node, stopAt.offset);
+      stopped = true;
+      return;
+    }
+    visitChildren(node);
+    if (!stopped && blockNewlineAfter(node, root)) parts.push("\n");
   };
-  root.childNodes.forEach(visit);
+  if (stopAt && root === stopAt.container) {
+    visitChildren(root, stopAt.offset);
+  } else {
+    visitChildren(root);
+  }
 
   let text = parts
     .join("")
@@ -97,10 +179,7 @@ export function serializedComposerOffsetAt(
   serializedText = serializeComposerDom(root).text,
 ): number {
   if (container !== root && !root.contains(container)) return serializedText.length;
-  const range = document.createRange();
-  range.selectNodeContents(root);
-  range.setEnd(container, offset);
-  const prefix = serializeComposerDom(range.cloneContents()).text;
+  const prefix = serializeComposerDom(root, { container, offset }).text;
   let matchingLength = 0;
   while (
     matchingLength < prefix.length
@@ -130,11 +209,12 @@ export function composerCursorOffsetAt(
   container: Node,
   offset: number,
 ): number {
-  if (container !== root && !root.contains(container)) return composerCursorLength(root);
+  if (container !== root && !root.contains(container)) return composerCursorLength(root, root);
   let total = 0;
   let stopped = false;
   const visit = (node: Node): void => {
     if (stopped) return;
+    if (blockNewlineBefore(node)) total += 1;
     if (node === container) {
       if (node.nodeType === Node.TEXT_NODE) {
         total += Math.min(offset, node.textContent?.length ?? 0);
@@ -160,14 +240,14 @@ export function composerCursorOffsetAt(
       || node.dataset.builtInBrowserContextId
     ) return;
     if (node.tagName === "BR") {
-      total += 1;
+      if (!isPlaceholderBlockBr(node, root)) total += 1;
       return;
     }
     node.childNodes.forEach(visit);
     // The block's ending newline belongs to a caret that has passed the block,
     // not to one still inside it (a partial clone used to add it too early and
     // move the caret one character right).
-    if (!stopped && (node.tagName === "DIV" || node.tagName === "P")) total += 1;
+    if (!stopped && blockNewlineAfter(node)) total += 1;
   };
   if (container === root) {
     Array.prototype.slice.call(root.childNodes, 0, offset).forEach(visit);
@@ -178,7 +258,7 @@ export function composerCursorOffsetAt(
 }
 
 /** The caret space's length for the whole editor (a selection outside it). */
-function composerCursorLength(node: Node): number {
+function composerCursorLength(node: Node, root: Node): number {
   if (node.nodeType === Node.TEXT_NODE) return node.textContent?.length ?? 0;
   if (node instanceof HTMLElement) {
     const chipText = node.dataset.composerChipText;
@@ -188,11 +268,11 @@ function composerCursorLength(node: Node): number {
       || node.dataset.appControlContextId
       || node.dataset.builtInBrowserContextId
     ) return 0;
-    if (node.tagName === "BR") return 1;
+    if (node.tagName === "BR") return isPlaceholderBlockBr(node, root) ? 0 : 1;
   }
-  let total = 0;
-  node.childNodes.forEach((child) => { total += composerCursorLength(child); });
-  if (node instanceof HTMLElement && (node.tagName === "DIV" || node.tagName === "P")) total += 1;
+  let total = blockNewlineBefore(node, root) ? 1 : 0;
+  node.childNodes.forEach((child) => { total += composerCursorLength(child, root); });
+  if (blockNewlineAfter(node, root)) total += 1;
   return total;
 }
 
@@ -255,6 +335,10 @@ export function composerPointAtCursorOffset(
       return;
     }
     if (node.tagName === "BR") {
+      if (isPlaceholderBlockBr(node, root)) {
+        if (remaining === 0) found = pointAt(node, false);
+        return;
+      }
       if (remaining === 0) {
         found = pointAt(node, false);
         return;
@@ -266,14 +350,25 @@ export function composerPointAtCursorOffset(
       remaining -= 1;
       return;
     }
+    if (blockNewlineBefore(node)) {
+      if (remaining === 0) {
+        found = pointAt(node, false);
+        return;
+      }
+      if (remaining === 1) {
+        found = { node, offset: 0 };
+        return;
+      }
+      remaining -= 1;
+    }
     node.childNodes.forEach(visit);
     // The block's newline is the boundary after it. A caret there belongs to the
     // start of the next block's content when one follows, so an attachment
     // inserted there joins that line instead of becoming a line of its own.
-    if (!found && (node.tagName === "DIV" || node.tagName === "P")) {
+    if (!found && blockNewlineAfter(node)) {
       if (remaining <= 1) {
         const next = node.nextSibling;
-        found = next instanceof HTMLElement && (next.tagName === "DIV" || next.tagName === "P")
+        found = isBlockElement(next)
           ? { node: next, offset: 0 }
           : pointAt(node, true);
         return;

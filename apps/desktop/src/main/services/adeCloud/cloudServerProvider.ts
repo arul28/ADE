@@ -16,9 +16,11 @@ import {
   CLOUD_COMPUTER_PLATFORM_HEADER,
   CLOUD_PATHS,
   CLOUD_PHONE_PROVIDERS,
+  cloudInstanceMacViewPath,
   type CloudCheckoutResult,
   type CloudInviteRedeemResult,
   type CloudLaneWithoutComputer,
+  type CloudMacViewLink,
   type CloudCopyRecord,
   type CloudFreeRecord,
   type CloudMoveRecord,
@@ -45,9 +47,10 @@ import {
   type CloudUpdateCheck,
   type CloudStartOptions,
 } from "./cloudProvider";
-import { cloudSavedChatUrl, cloudSavedChatsUrl, type CloudSavedChatList, type CloudSavedChatPage } from "../../../shared/cloudSavedChats";
+import { cloudSavedChatLaneUrl, cloudSavedChatUrl, cloudSavedChatsUrl, type CloudSavedChatList, type CloudSavedChatPage } from "../../../shared/cloudSavedChats";
 import { markExpected } from "../../../shared/expectedError";
 import { BRAND } from "../../../shared/brand";
+import { cloudMacViewLinkOf } from "../../../shared/cloudMac";
 import { CLOUD_LIFECYCLE_REQUEST_MS } from "../../../shared/wokenMachine";
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -96,6 +99,8 @@ export type CloudDeleteContext = {
   reason?: string;
   /** The lane the computer was made for stays, as a lane without a computer (`CloudLaneWithoutComputer`). */
   keepLane?: { branchRef: string | null } | null;
+  /** Keep this computer's saved chats on DAEX Cloud instead of deleting them with the computer. */
+  keepChats?: boolean;
   /** Delete only while the computer still rests from this rest (`backups.restedAt`); else 409 and nothing goes. */
   onlyIfRestedAt?: number;
 };
@@ -314,6 +319,7 @@ export function createCloudServerProvider(deps: CloudServerProviderDeps): CloudP
           who: context?.who ?? deps.deviceName?.() ?? null,
           reason: context?.reason ?? "user",
           ...(context?.keepLane ? { keepLane: { branchRef: context.keepLane.branchRef } } : {}),
+          ...(context?.keepChats ? { keepChats: true } : {}),
           ...(typeof context?.onlyIfRestedAt === "number" ? { onlyIfRestedAt: context.onlyIfRestedAt } : {}),
         },
       });
@@ -595,6 +601,10 @@ export function createCloudServerProvider(deps: CloudServerProviderDeps): CloudP
       await request("DELETE", cloudSavedChatUrl("", args.machineKey, args.chatId));
     },
 
+    async deleteSavedChatsForLane(args): Promise<void> {
+      await request("DELETE", cloudSavedChatLaneUrl("", args.machineKey, args.laneId));
+    },
+
     async phoneState(input?: { chat?: string }): Promise<CloudPhoneState> {
       return await request("GET", input?.chat ? `${CLOUD_PATHS.phone}?chat=${encodeURIComponent(input.chat)}` : CLOUD_PATHS.phone) as CloudPhoneState;
     },
@@ -607,6 +617,20 @@ export function createCloudServerProvider(deps: CloudServerProviderDeps): CloudP
       // `providers`: the phones this brain can drive; a server picks Revyl only for a brain that names it.
       // `launchValues`: this brain passes launch arguments and env values to every provider's launch.
       return await request("POST", CLOUD_PATHS.phone, { body: { ...(input.device ? { device: input.device } : {}), ...(input.attach ? { attach: true } : {}), ...(input.needs?.length ? { needs: input.needs } : {}), ...(input.builds?.length ? { builds: input.builds } : {}), ...(input.missing ? { missing: input.missing } : {}), providers: CLOUD_PHONE_PROVIDERS, launchValues: true } }) as CloudPhoneStart;
+    },
+
+    async macView(id, input): Promise<CloudMacViewLink | null> {
+      let answer: unknown;
+      try {
+        answer = await request("POST", cloudInstanceMacViewPath(id), { body: { control: input?.control === true } });
+      } catch (error) {
+        // An older server has no Mac screen route.
+        if (error instanceof CloudProviderError && error.status === 404) return null;
+        throw error;
+      }
+      const link = cloudMacViewLinkOf(answer);
+      if (!link) throw new CloudProviderError(BAD_RESPONSE, "bad_response", 200);
+      return link;
     },
 
     async phoneView(input): Promise<CloudPhoneView> {

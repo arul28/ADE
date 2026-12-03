@@ -75,7 +75,7 @@ Server (`apps/account-directory/src/cloud/`): `routes.ts`, `store.ts`,
 `chatMessages.ts`, `sessionCopies.ts`, `gitSummaries.ts`, `mentionSnapshots.ts`,
 `forkCapsules.ts`,
 `projectOverview.ts`, `seal.ts`, `launches.ts`, `launchMessages.ts`,
-`launchFiles.ts`, `moves.ts`, `laneBackups.ts`, `idleCleanup.ts`,
+`launchFiles.ts`, `moves.ts`, `laneBackups.ts`, `computerDeleteAfter.ts`, `idleCleanup.ts`,
 `planCleanup.ts`, `updates.ts`, `computerStatus.ts`, `automations.ts`,
 `eventWakes.ts`, `limits.ts`, `integrations.ts`, `ctoCopy.ts`, `referrals.ts`,
 `freePlan.ts`, `safety.ts`, `blocks.ts`, `costReport.ts`, `gravity.ts`,
@@ -262,6 +262,31 @@ NoMac, everything else to Agent 37. Contract shapes: `CloudMacOffer`,
 - **Not on a Mac.** Resize, disk grow, copy, move, update, backups, public
   ports, signed URLs, auto-sleep settings: `409 mac_unsupported` with the
   sentence in `CLOUD_MAC_UNSUPPORTED_SENTENCES`.
+- **Its screen, from outside the VM.** `POST /cloud/instances/:id/mac-view`
+  (`viewMac`, `CloudMacViewRequest` / `CloudMacViewLink`) answers NoMac's own
+  viewer page for a running Mac, ready to embed (`embed=1`), watch only unless
+  `control: true`, and signed for the account (`#visitor=<jwt>`) when
+  `NOMAC_EMBED_SECRET` is set, so a copied link opens nothing. It never starts
+  a Mac: one that is starting, stopped or not a Mac answers `409
+  mac_not_running` / `not_a_mac` with `CLOUD_MAC_VIEW_*_SENTENCE`. It is an
+  account call (no pin, no wake): the desktop asks through
+  `window.ade.cloud.macView` (main's `cloudMachines.macView`), the web client
+  through the `macView` account call (`accountCalls.ts`), the phone through
+  `CloudServerClient.macView`. A 404 (an older server) reads as no link, and
+  the Mac Desktop pane keeps its own video ([Mac Desktop](../mac-desktop/README.md#the-pane)).
+- **Waiting for the drive's last save.** A start NoMac holds because the
+  drive still saves (`drive_saving`, `label_busy`) is queued with
+  `MAC_DRIVE_SAVING_MARK`; the Mac's state says
+  `CLOUD_MAC_DRIVE_SAVING_SENTENCE` ("Finishing saving your Mac's drive…",
+  with the minutes left when NoMac gave them) and carries `driveSaving:
+  { secondsLeft }`.
+- **What each computer used.** `GET /cloud/instances` carries each
+  computer's spend this period (`usedMilli` in the server's units, `usedCredits`
+  as the reading app shows credits; `cloudMachineOfInstance` keeps both). The
+  chat header's cloud menu (`cloudLaneStatus.ts`) lists it under Details as
+  "Used this period: …", and for a Mac whose drive holds more than 10 GB and
+  isn't filling, the quiet slow-start hint (`cloudMacDriveSlowWakeHint`) sits
+  under the drive line there too.
 - **Clients.** With no catalog `mac`, no client shows a Mac. Desktop and web
   word it in `shared/cloudMac.ts`; the phone in `CloudMacWords` and
   `CloudMacPhase` (`CloudPhoneFormat.swift`). Each client hides what the
@@ -270,7 +295,8 @@ NoMac, everything else to Agent 37. Contract shapes: `CloudMacOffer`,
   the saved `cloudDefaultOs` (synced account setting) applies only to a
   person's own picks on desktop and web. Agents, DAEX MCP, automations and
   `daex` without `--os mac` start Linux, and an agent's Mac start needs the
-  person's yes. A kept Mac lane continues on a Mac. Settings' Mac pieces are
+  person's yes, unless the person said yes to "May they start a Mac?"
+  (`CloudAgentLimits.allowMacStart`, below). A kept Mac lane continues on a Mac. Settings' Mac pieces are
   their own components (`CloudMacRowNote`, `CloudMacExplainer`,
   `CloudMacSizeCard`, `CloudMacRateRow`), each fact in one of them.
 - **Known limit.** The phone doesn't read the synced `cloudDefaultOs`: its
@@ -1734,6 +1760,15 @@ brain can read it.
 - **Asking first**: `lane_launch` asks with the same `approve()` as
   `cloud.create`: a card in an attended chat, the agent limits (daily count,
   largest size, credits) in a full-auto chat or automation.
+- **"May they start a Mac?"** (`CloudAgentLimits.allowMacStart`, default
+  false in every preset): with "make or change computers" also on, a
+  full-auto chat or an automation may start a DAEX Cloud Mac with no card,
+  within the daily count; otherwise a Mac start always shows the card. Turning
+  it on is loosening the limits, so it needs the person. Desktop and web
+  Settings show it under Largest size (`CloudAgentLimitsCard`), the phone in
+  `CloudLimitsScreen`, the CLI as `daex cloud limits --allow-mac-start on|off`.
+  `PUT /cloud/limits` keeps it through a save of any other field, and the
+  `saveLimits` account call passes it on.
 - **A computer with no lane** (`create`, `copy`, `move`) carries `makesComputer`:
   always a card in the agent's chat, refused when nobody can answer
   (`CLOUD_AGENT_NO_COMPUTER_MESSAGE`).
@@ -1898,13 +1933,20 @@ never a pin.
   keeps the computer, as a refusal. A read that can't finish (30 s, 64 MB) keeps
   the work too. Split, encrypted or binary secrets and shapeless passwords are
   not caught.
-- **Delete lane**: the computer, the lane and its saved chats go (work check
-  first). "Keep its chats" passes `keepChats`. `cloud.delete` keeps chats;
-  `cloud.lane_delete` deletes them and refuses `keepChats` from an agent.
+- **Delete lane / delete computer**: deleting a computer (`DELETE /cloud/instances/:id`,
+  `cloud.delete`, and `cloud.lane_delete`, after a work check when deleting a lane)
+  removes the computer along with its saved chats, CLI/shell copies, fork capsules,
+  queued messages, and Git summaries (for a DAEX Cloud Mac whose drive delete waits
+  on NoMac, those saved copies are removed immediately while backups and `@` menus
+  leave at the sweep). Only `keepLane` (freeing the computer while keeping the lane)
+  or explicit `keepChats: true` ("Keep its chats"; refused from an agent in
+  `cloud.lane_delete`) keeps the saved chats readable.
 - **A deleted computer looks like a sleeping one**
-  (`cloudLanesWithoutComputer.tsx`): the lane stays a normal row with a "Computer
-  deleted" mark (machine id `ade-cloud-deleted`, which nothing routes to); the
-  next message makes a new computer (optional size chip) and continues the chat.
+  (`cloudLanesWithoutComputer.tsx`): when its lane or chats were kept, the lane
+  stays a normal row with a "Computer deleted" mark (machine id
+  `ade-cloud-deleted`, which nothing routes to); right-clicking its Work lane
+  header opens a menu with **Open in Lanes** and **Delete lane**, and the next
+  message makes a new computer (optional size chip) and continues the chat.
   Lane links to a kept lane open its kept page (desktop: Settings › DAEX Cloud
   with the row selected).
 - **Move this lane to** one of the person's computers (`components/laneMove/`,

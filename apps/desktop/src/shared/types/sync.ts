@@ -1358,6 +1358,9 @@ export type SyncMobileProjectSummary = {
   accountProjectId?: string;
   /** The GitHub repository id, when the host knows it. Additive. */
   githubRepoId?: number;
+  /** The repository's main folder on the host, and the folder its CTO lives in. Additive. */
+  isMain?: boolean;
+  holdsCto?: boolean;
 };
 
 export type SyncProjectCatalogPayload = {

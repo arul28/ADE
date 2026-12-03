@@ -202,6 +202,14 @@ session.
 For web tasks, use `daex browser` (step 2 above). Open Safari or another browser
 here only when the user names that app or asks for the Mac Desktop.
 
+On a DAEX Cloud Mac the whole Mac is the lane's, so `daex screen` uses the
+Mac's primary display directly (no private display; `daex screen status --json` says
+`cloudMac: true`). That is the screen the person's live viewer streams, so
+they watch the same desktop you drive. Before you launch an app that asks for
+a macOS privacy grant there (camera, microphone, and so on), pre-grant it with
+`nomac-permit <bundleId> camera microphone` (or `nomac-permit <bundleId> all`);
+otherwise its system prompt blocks the app.
+
 On Windows and Linux the same `daex screen` verbs drive that machine's screen;
 read the short section for your system below first.
 `--lane` defaults to `DAEX_LANE_ID`. In a chat, the command is pinned to that

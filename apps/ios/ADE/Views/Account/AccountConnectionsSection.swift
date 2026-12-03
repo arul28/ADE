@@ -210,7 +210,7 @@ struct AccountMachinesList: View {
       if account.machines.isEmpty {
         AccountMachinesNote(
           icon: "desktopcomputer",
-          text: "No computers are signed in to this account yet. Open \(Brand.name) on your computer and sign in there too."
+          text: "No computers yet. Sign in to \(Brand.name) on one, or start a chat on \(Brand.cloudName)."
         )
       } else {
         machineRows

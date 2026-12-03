@@ -50,6 +50,7 @@ export function registerMachineConnectIpc(args: Omit<MachineConnectorDeps, "logg
     return await connector.connect(machineKey, {
       connect: request.connect !== false,
       background: request.background === true,
+      ...(request.forceWakeCheck === true ? { forceWakeCheck: true } : {}),
     });
   });
 

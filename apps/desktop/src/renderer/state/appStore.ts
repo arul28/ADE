@@ -1,3 +1,4 @@
+import { sameRepositoryNow } from "./accountProjectListStore";
 import React, { useContext, type ReactNode } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
@@ -5071,7 +5072,7 @@ function carryWorkViewToCopy(
   const toKey = projectStateKeyForBinding(to);
   if (!fromKey || !toKey || fromKey === toKey) return;
   const fromOrigin = normalizeGitRemoteIdentity(originUrlForBinding(from));
-  if (!fromOrigin || fromOrigin !== normalizeGitRemoteIdentity(originUrlForBinding(to))) return;
+  if (!fromOrigin || !sameRepositoryNow(fromOrigin, normalizeGitRemoteIdentity(originUrlForBinding(to)))) return;
   const fromView = (_projectSurfaceStores.get(fromKey) ?? rootAppStore).getState().workViewByProject[fromKey]
     ?? readPersistedWorkViewForProject(fromKey).view;
   if (!fromView?.activeItemId) return;

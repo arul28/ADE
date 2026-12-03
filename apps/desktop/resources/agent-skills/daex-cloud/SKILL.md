@@ -15,8 +15,13 @@ On a DAEX Cloud Mac the shell is zsh: quote globs and URLs (`'*.swift'`,
 `gtimeout` are on the PATH, `daex apple` uses this Mac's own iOS Simulator,
 and `daex screen` drives this Mac's own screen (including real pointer input
 and `daex screen hover` with no user approval card, because the lane owns the
-whole Mac). NoMac helper tools (`nomac-permit`, `nomac-service`, `nomac-drive`)
-are also available on PATH.
+whole Mac). There `daex screen` uses the Mac's primary display itself, the
+same screen the person's live viewer shows, not a second private display.
+NoMac helper tools (`nomac-permit`, `nomac-service`, `nomac-drive`) are also
+available on PATH. An app that needs a macOS privacy grant (camera,
+microphone, and so on) would stop on a system prompt nobody can answer; grant
+it before you launch the app with `nomac-permit <bundleId> camera microphone`
+(or `nomac-permit <bundleId> all`).
 
 A DAEX Cloud Mac has two disks:
 - **`~/drive` (20 GB persistent, fixed size):** survives stops; `daex cloud

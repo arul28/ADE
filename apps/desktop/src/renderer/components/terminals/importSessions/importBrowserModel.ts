@@ -3,6 +3,7 @@
  * list filters and counts, and the small bits of state that outlive a dialog.
  * No React here, so every rule is testable without a DOM.
  */
+import { laneDisplayName } from "../../../../shared/laneDisplayName";
 import type { AgentChatEventEnvelope } from "../../../../shared/types/chat";
 import type { ImportSurface } from "../../../../shared/externalSessionPolicy";
 import {
@@ -92,7 +93,7 @@ export function sessionPlace(
     return {
       kind: "lane",
       laneId: home.laneId,
-      name: lane?.name ?? home.laneName ?? "Lane",
+      name: (lane ? laneDisplayName(lane) : home.laneName) ?? "Lane",
       color: lane?.color ?? home.color ?? null,
       branch: branchRef ? branchNameFromRef(branchRef) || null : null,
     };

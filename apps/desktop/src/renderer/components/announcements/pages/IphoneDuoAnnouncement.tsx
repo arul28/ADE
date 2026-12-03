@@ -14,7 +14,7 @@ export default function IphoneDuoAnnouncement({ close }: AnnouncementPageProps) 
       headline="Test on iPhone Duo."
       sentence="Run your app on the foldable in the simulator, then drag the hinge."
       action={{ tipId: "ios-simulator", label: "Open the simulator" }}
-      media={{
+      recording={{
         video,
         still,
         width: 1600,

@@ -1,19 +1,19 @@
 /**
  * Settings › Integrations: unified "Connect apps" home.
  *
- * Combines DAEX's built-in integrations (GitHub, Linear, Jira), all 7
- * "This Mac" native apps (Messages, Contacts, Notes, Reminders, Calendar,
- * Mail, Location), Composio one-click OAuth apps (~65 curated + live search
- * over the rest of Composio's managed OAuth catalogue), and direct vendor
- * connections (Notion, Stripe, Sentry, Supabase, Trello, …) into one clean,
- * jargon-free catalogue — no "MCP" terminology in the main UI.
+ * Account-wide catalog with zero top-level machine switcher:
+ * - Built-in dev integrations (GitHub, Linear, Jira)
+ * - All 7 Mac native apps (shown whenever the account has >=1 Mac, naming which Mac(s))
+ * - Composio one-click OAuth apps (~65 curated + live catalog search)
+ * - Direct vendor connectors (Sentry, Supabase, Stripe, Notion, …) opening
+ *   their own multi-account detail page (`VendorMcpAppPage`)
+ * - Custom user-added connectors
  */
 
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   CaretDown,
-  CaretRight,
   Check,
   DownloadSimple,
   MagnifyingGlass,
@@ -23,37 +23,23 @@ import {
 import type { OpenProjectBinding } from "../../../../shared/types";
 import { captureError } from "../../../../shared/sentry/capture";
 import {
-  MCP_CATALOGUE,
   matchMcpCatalogue,
   mcpCatalogueEntry,
   type McpCatalogueEntry,
 } from "../../../../shared/mcpCatalogue";
-import {
-  COMPOSIO_CURATED_APPS,
-  type ComposioCuratedCategory,
-} from "../../../../shared/composioConnections";
-import {
-  MAC_APP_IDS,
-  MAC_APPS_META,
-  type MacAppId,
-} from "../../../../shared/types/macAppsIntegration";
-import {
-  mcpCatalogueAnchor,
-  mcpCatalogueIdFromAnchor,
-  settingsEntryById,
-} from "../settingsManifest";
-import { decodeSettingsHash } from "../settingsHash";
+import type { ComposioConnectionRecord } from "../../../../shared/composioConnections";
+import type { MacAppId } from "../../../../shared/types/macAppsIntegration";
 import type { McpRegistryServer } from "../../../../shared/mcpRegistry";
+import { mcpCatalogueIdFromAnchor } from "../settingsManifest";
+import { decodeSettingsHash } from "../settingsHash";
 import {
   INTEGRATION_IDS,
   integrationBrand,
   type IntegrationId,
 } from "./integrationBrand";
-import type { IntegrationTone } from "./IntegrationChrome";
 import { SolidLogo } from "../providers/ProviderHero";
-import { useMcpRegistry } from "../mcp/useMcpRegistry";
+import type { McpRegistryApi } from "../mcp/useMcpRegistry";
 import { mcpCatalogueBrand } from "../mcp/mcpCatalogueBrand";
-import { McpCatalogueAddDialog } from "../mcp/McpCatalogueAddDialog";
 import { McpServerDialog } from "../mcp/McpServerDialog";
 import { showToast } from "../../app/toast/toastStore";
 import { requirePin } from "../../../state/repositoryScope";
@@ -65,7 +51,20 @@ import { useAnchoredActionMenu } from "../../remoteTargets/MachineActionsMenu";
 import { Z_LAYERS } from "../../ui/zLayers";
 import { ComposioAppIcon, MacAppIcon } from "./appIcons";
 import type { ComposioConnectionsState } from "./useComposioConnections";
-import type { MacAppsState } from "./useMacApps";
+import type { AllMacAppsState } from "./useAllMacApps";
+import type { IntegrationScopesState } from "./useIntegrationScopes";
+import {
+  CATEGORY_LABELS,
+  GROUP_ORDER,
+  MORE_TABS,
+  PRIMARY_TABS,
+  buildUnifiedIntegrationRows,
+  matchesIntegrationQuery,
+  type CategoryTabId,
+  type IntegrationSummary,
+  type UnifiedRow,
+  type UnifiedRowIcon,
+} from "./integrationRows";
 import "../providers/providerPage.css";
 import "./integrationPage.css";
 import "./connectApps.css";
@@ -75,33 +74,24 @@ export type IntegrationsPageId =
   | IntegrationId
   | "mcp"
   | `mac-${MacAppId}`
-  | `app-${string}`;
+  | `app-${string}`
+  | `vendor-${string}`;
 
-type Summary = {
-  tone: IntegrationTone;
-  label: string;
-};
+const CHECKING: IntegrationSummary = { tone: "checking", label: "Checking…" };
+const UNKNOWN: IntegrationSummary = { tone: "neutral", label: "Couldn't check" };
+const OFFLINE: IntegrationSummary = { tone: "neutral", label: "Offline" };
+const TAB_GAP = 6;
 
-const CHECKING: Summary = { tone: "checking", label: "Checking…" };
-const UNKNOWN: Summary = { tone: "neutral", label: "Couldn't check" };
-const OFFLINE: Summary = { tone: "neutral", label: "Machine offline" };
-
-const DESCRIPTIONS: Record<IntegrationId, string> = {
-  github: "PRs, reviews, checks, and repository issues.",
-  linear: "Issues, projects, and lane links.",
-  jira: "Jira Cloud issues tied to your projects.",
-};
-
-async function readSummary(id: IntegrationId, pin: OpenProjectBinding | null): Promise<Summary> {
+async function readSummary(id: IntegrationId, pin: OpenProjectBinding | null): Promise<IntegrationSummary> {
   if (id === "github") {
     const status = await window.ade.github.getStatus(undefined, pin);
+    if (status.authFailure || status.credentialStoreUnreadable) return { tone: "warn", label: "Needs attention" };
     if (status.connected) {
       return {
         tone: "ok",
         label: status.userLogin ? `Connected as ${status.userLogin}` : "Connected",
       };
     }
-    if (status.authFailure || status.credentialStoreUnreadable) return { tone: "warn", label: "Needs attention" };
     return { tone: "neutral", label: "Not connected" };
   }
   if (id === "linear") {
@@ -127,12 +117,13 @@ function useIntegrationSummaries(
   pin: OpenProjectBinding | null,
   online: boolean,
   ids: readonly IntegrationId[],
-): Record<IntegrationId, Summary> {
-  const [summaries, setSummaries] = useState<Record<IntegrationId, Summary>>({
+): Record<IntegrationId, IntegrationSummary> {
+  const [summaries, setSummaries] = useState<Record<IntegrationId, IntegrationSummary>>({
     github: CHECKING,
     linear: CHECKING,
     jira: CHECKING,
   });
+  const idsKey = ids.join(",");
   useEffect(() => {
     let cancelled = false;
     if (!online) {
@@ -154,87 +145,8 @@ function useIntegrationSummaries(
     }
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pin?.key, online, ids.join(",")]);
+  }, [pin?.key, online, idsKey]);
   return summaries;
-}
-
-type CategoryTabId =
-  | "popular"
-  | "all"
-  | "mac"
-  | "connected"
-  | "google"
-  | "microsoft"
-  | "communication"
-  | "social"
-  | "productivity"
-  | "dev"
-  | "data"
-  | "design"
-  | "crm"
-  | "finance";
-
-const CATEGORY_LABELS: Record<CategoryTabId, string> = {
-  popular: "Popular",
-  all: "All",
-  connected: "Connected",
-  mac: "This Mac",
-  communication: "Communication",
-  productivity: "Productivity",
-  dev: "Developer tools",
-  google: "Google",
-  microsoft: "Microsoft",
-  social: "Social",
-  design: "Design & files",
-  data: "Data",
-  crm: "CRM & marketing",
-  finance: "Finance",
-};
-
-/** The pills on the one tab row; the rest are in its More menu. */
-const PRIMARY_TABS: readonly CategoryTabId[] = ["popular", "all", "mac", "communication", "productivity", "dev"];
-const MORE_TABS: readonly CategoryTabId[] = ["google", "microsoft", "social", "design", "data", "crm", "finance"];
-/** The space between two pills, in px (`.ade-ca-tabs`). */
-const TAB_GAP = 6;
-/** The order the All tab groups apps in. */
-const GROUP_ORDER: readonly CategoryTabId[] = ["mac", "communication", "productivity", "dev", ...MORE_TABS];
-
-function mapMcpCategory(category: McpCatalogueEntry["category"]): CategoryTabId {
-  switch (category) {
-    case "dev":
-    case "observability":
-    case "browser":
-    case "reference":
-      return "dev";
-    case "data":
-    case "search":
-      return "data";
-    case "design":
-      return "design";
-    case "payments":
-      return "finance";
-    case "docs":
-    case "productivity":
-    default:
-      return "productivity";
-  }
-}
-
-const POPULAR_VENDOR_IDS = new Set([
-  "notion",
-  "stripe",
-  "sentry",
-  "supabase",
-  "posthog",
-  "cloudflare",
-  "trello",
-  "neon",
-  "playwright",
-]);
-
-function matches(query: string, ...fields: Array<string | undefined>): boolean {
-  if (!query) return true;
-  return fields.some((field) => field?.toLowerCase().includes(query));
 }
 
 function IntegrationMark({ server, entry, integration, size }: {
@@ -259,6 +171,19 @@ function IntegrationMark({ server, entry, integration, size }: {
   );
 }
 
+function RowIcon({ icon, size }: { icon: UnifiedRowIcon; size: number }) {
+  switch (icon.kind) {
+    case "builtin":
+      return <IntegrationMark integration={icon.id} size={size} />;
+    case "mac":
+      return <MacAppIcon id={icon.id} size={size} />;
+    case "composio":
+      return <ComposioAppIcon slug={icon.slug} name={icon.name} size={size} />;
+    case "vendor":
+      return <IntegrationMark entry={icon.entry} server={icon.server} size={size} />;
+  }
+}
+
 /**
  * The categories on one row. The pills that do not fit move into More, so the
  * row never wraps. They keep their place in the layout, where they are measured.
@@ -280,10 +205,9 @@ function CategoryTabs({ tab, primary, more, onPick }: {
     const list = pillsRef.current;
     if (!row || !list) return undefined;
     const measure = () => {
-      const more = moreRef.current;
-      if (!more) return;
-      const room = row.clientWidth - more.offsetWidth - TAB_GAP;
-      // Not laid out (a hidden page): keep every pill.
+      const moreButton = moreRef.current;
+      if (!moreButton) return;
+      const room = row.clientWidth - moreButton.offsetWidth - TAB_GAP;
       if (room <= 0) return;
       let next = { count: 0, width: 0 };
       let right = 0;
@@ -295,12 +219,9 @@ function CategoryTabs({ tab, primary, more, onPick }: {
       setFit((prev) => (prev?.count === next.count && prev.width === next.width ? prev : next));
     };
     measure();
-    // The row and the More button only. The pill list's own width is what
-    // `measure` sets, so watching it would make a ResizeObserver loop.
     const observer = new ResizeObserver(measure);
     observer.observe(row);
     if (moreRef.current) observer.observe(moreRef.current);
-    // A font that arrives late changes every pill's width.
     let cancelled = false;
     void document.fonts?.ready.then(() => {
       if (!cancelled) measure();
@@ -328,8 +249,6 @@ function CategoryTabs({ tab, primary, more, onPick }: {
             role="tab"
             aria-selected={tab === id}
             className="ade-ca-tab"
-            // A pill that moved into More keeps its place but no test id: the
-            // menu item carries it, so the id stays unique.
             data-testid={index < count ? `integrations-tab-${id}` : undefined}
             style={index >= count ? { visibility: "hidden" } : undefined}
             onClick={() => onPick(id)}
@@ -351,11 +270,8 @@ function MoreTabs({ tab, tabs, onPick, buttonRef }: {
   /** The row measures this button, so its width decides how many pills fit. */
   buttonRef?: React.MutableRefObject<HTMLButtonElement | null>;
 }) {
-  // The repo's shared keyboard rules: the first item takes focus on open,
-  // Escape closes and hands focus back, and a choice returns focus too.
   const menu = useAnchoredActionMenu();
   const picked = tabs.includes(tab);
-  // The picked category takes focus instead of the first item, when it is here.
   useEffect(() => {
     if (!menu.open) return;
     const items = menu.menuRef.current;
@@ -410,256 +326,113 @@ function MoreTabs({ tab, tabs, onPick, buttonRef }: {
   );
 }
 
-type UnifiedRow = {
-  key: string;
-  kind: "builtin" | "mac" | "composio" | "vendor";
-  name: string;
-  description: string;
-  category: CategoryTabId;
-  popular: boolean;
-  connected: boolean;
-  connectedLabel?: string;
-  anchor?: string;
-  testId?: string;
-  icon: (size: number) => React.ReactNode;
-  onClick: () => void;
-  disabled?: boolean;
-};
-
 export function IntegrationsHome({
   pin,
   machineOnline = true,
   integrations = INTEGRATION_IDS,
   composio,
   macApps,
+  registry,
+  scopes,
   onOpen,
 }: {
   pin: OpenProjectBinding | null;
   machineOnline?: boolean;
   integrations?: readonly IntegrationId[];
   composio: ComposioConnectionsState;
-  macApps: MacAppsState;
+  macApps: AllMacAppsState;
+  registry: McpRegistryApi;
+  scopes: IntegrationScopesState;
   onOpen: (page: IntegrationsPageId, server?: string) => void;
 }) {
   const summaries = useIntegrationSummaries(pin, machineOnline, integrations);
-  const registry = useMcpRegistry();
   const isWeb = isWebClientMode();
-  const showMacTab = !isWeb && macApps.supported && (pin === null || pin.kind !== "remote");
+  const showMacTab = macApps.hasAnyMac;
 
   const [tab, setTab] = useState<CategoryTabId>("popular");
+  const [connectedFilter, setConnectedFilter] = useState<"all" | "here">("all");
   const [query, setQuery] = useState("");
-  const [adding, setAdding] = useState<McpCatalogueEntry | null>(null);
   const [addingOwn, setAddingOwn] = useState(false);
 
   const needle = query.trim().toLowerCase();
   const servers = registry.servers;
   const canAddVendor = !isWeb && registry.phase === "ready";
 
-  // Map active Composio accounts by toolkit slug.
+  // Group all Composio accounts (active, initializing, expired, error) by toolkit slug.
   const composioBySlug = useMemo(() => {
-    const map = new Map<string, number>();
+    const map = new Map<string, ComposioConnectionRecord[]>();
     for (const conn of composio.connections) {
-      if (conn.status === "active" || conn.status === "initializing") {
-        map.set(conn.toolkitSlug, (map.get(conn.toolkitSlug) ?? 0) + 1);
-      }
+      if (conn.status === "revoked") continue;
+      const list = map.get(conn.toolkitSlug) ?? [];
+      list.push(conn);
+      map.set(conn.toolkitSlug, list);
     }
     return map;
   }, [composio.connections]);
 
-  const connectedVendorByEntry = useMemo(() => {
-    const map = new Map<string, McpRegistryServer>();
+  // Group all vendor MCP accounts by catalogue entry id.
+  const vendorServersByEntry = useMemo(() => {
+    const map = new Map<string, McpRegistryServer[]>();
     for (const server of servers) {
-      map.set(server.name, server);
       const entry = matchMcpCatalogue(server);
-      if (entry) map.set(entry.id, server);
+      const key = entry?.id ?? server.name;
+      const list = map.get(key) ?? [];
+      list.push(server);
+      map.set(key, list);
     }
     return map;
   }, [servers]);
 
-  // Preserve `#add-mcp-<id>` deeplinks from Settings search / chat cards.
+  // Preserve `#add-mcp-<id>` deeplinks from Settings search / chat cards by opening the vendor's app page.
   const location = useLocation();
   const navigate = useNavigate();
   const linkedEntry = mcpCatalogueEntry(mcpCatalogueIdFromAnchor(decodeSettingsHash(location.hash)));
-  const [linkedDialog, setLinkedDialog] = useState<string | null>(null);
-  const addedAs = (entryId: string) =>
-    servers.find((server) => server.name === entryId || matchMcpCatalogue(server)?.id === entryId);
 
   useEffect(() => {
-    if (!linkedDialog || adding?.id !== linkedDialog) return;
-    const added = addedAs(linkedDialog);
-    if (!added) return;
-    setLinkedDialog(null);
-    setAdding(null);
-    onOpen("mcp", added.name);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [servers, linkedDialog]);
-
-  useEffect(() => {
-    if (!linkedEntry || linkedEntry.native || !canAddVendor) return;
-    const added = addedAs(linkedEntry.id);
-    if (added) {
-      onOpen("mcp", added.name);
-      return;
-    }
+    if (!linkedEntry || linkedEntry.native) return;
     const params = new URLSearchParams(location.search);
-    params.delete("integration");
+    params.set("integration", `vendor-${linkedEntry.id}`);
     params.delete("mcpServer");
     navigate({ pathname: location.pathname, search: `?${params.toString()}`, hash: "" }, { replace: true });
-    setAdding(linkedEntry);
-    setLinkedDialog(linkedEntry.id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [linkedEntry?.id, canAddVendor]);
+  }, [linkedEntry, location.pathname, location.search, navigate]);
 
-  // Build the unified list of all connectable apps across all 4 sources.
-  const allRows = useMemo<UnifiedRow[]>(() => {
-    const rows: UnifiedRow[] = [];
-
-    // 1. Built into DAEX (GitHub, Linear, Jira)
-    for (const id of integrations) {
-      const summary = summaries[id];
-      rows.push({
-        key: `builtin:${id}`,
-        kind: "builtin",
-        name: integrationBrand(id).label,
-        description: DESCRIPTIONS[id],
-        category: id === "github" ? "dev" : "productivity",
-        popular: id === "github" || id === "linear",
-        connected: summary.tone === "ok",
-        connectedLabel: summary.tone === "ok" ? "Connected" : undefined,
-        anchor: settingsEntryById(`integrations.${id}`)?.anchor,
-        testId: `integration-tile-${id}`,
-        icon: (size) => <IntegrationMark integration={id} size={size} />,
-        disabled: !machineOnline,
-        onClick: () => onOpen(id),
-      });
-    }
-
-    // 2. All 7 "This Mac" native apps (macOS only)
-    if (showMacTab) {
-      for (const id of MAC_APP_IDS) {
-        const meta = MAC_APPS_META[id];
-        const st = macApps.statuses.find((s) => s.id === id);
-        rows.push({
-          key: `mac:${id}`,
-          kind: "mac",
-          name: meta.name,
-          description: meta.description,
-          category: "mac",
-          popular: id === "messages" || id === "contacts",
-          connected: Boolean(st?.connected),
-          connectedLabel: st?.connected ? "Connected" : undefined,
-          testId: `integration-mac-${id}`,
-          icon: (size) => <MacAppIcon id={id} size={size} />,
-          onClick: () => onOpen(`mac-${id}`),
-        });
-      }
-    }
-
-    // 3. Curated ~65 plug-and-play Composio OAuth apps
-    const curatedSlugs = new Set<string>();
-    for (const app of COMPOSIO_CURATED_APPS) {
-      curatedSlugs.add(app.slug);
-      const count = composioBySlug.get(app.slug) ?? 0;
-      rows.push({
-        key: `composio:${app.slug}`,
-        kind: "composio",
-        name: app.name,
-        description: app.description,
-        category: app.category as ComposioCuratedCategory,
-        popular: Boolean(app.popular),
-        connected: count > 0,
-        connectedLabel: count > 1 ? `${count} accounts` : count === 1 ? "Connected" : undefined,
-        testId: `integrations-app-${app.slug}`,
-        icon: (size) => <ComposioAppIcon slug={app.slug} name={app.name} size={size} />,
-        onClick: () => onOpen(`app-${app.slug}`),
-      });
-    }
-
-    // 3b. Extra plug-and-play Composio OAuth apps from the live catalog (shown on search or if connected!)
-    for (const item of composio.remoteCatalog) {
-      if (curatedSlugs.has(item.slug)) continue;
-      const count = composioBySlug.get(item.slug) ?? 0;
-      if (!needle && count === 0) continue;
-      rows.push({
-        key: `composio:${item.slug}`,
-        kind: "composio",
-        name: item.name,
-        description: item.description || `Connect your ${item.name} account.`,
-        category: "productivity",
-        popular: false,
-        connected: count > 0,
-        connectedLabel: count > 1 ? `${count} accounts` : count === 1 ? "Connected" : undefined,
-        testId: `integrations-app-${item.slug}`,
-        icon: (size) => <ComposioAppIcon slug={item.slug} name={item.name} size={size} />,
-        onClick: () => onOpen(`app-${item.slug}`),
-      });
-    }
-
-    // 4. Direct vendor connections (Notion, Stripe, Sentry, Supabase, Trello, …)
-    for (const entry of MCP_CATALOGUE) {
-      if (entry.native) continue;
-      const connectedServer = connectedVendorByEntry.get(entry.id);
-      // On web, still show connected vendor servers (read-only), hide desktop-only unconnected ones.
-      if (isWeb && !connectedServer) continue;
-      rows.push({
-        key: `vendor:${entry.id}`,
-        kind: "vendor",
-        name: entry.name,
-        description: isWeb && connectedServer ? "Managed on your computer" : entry.description,
-        category: mapMcpCategory(entry.category),
-        popular: POPULAR_VENDOR_IDS.has(entry.id),
-        connected: Boolean(connectedServer),
-        connectedLabel: connectedServer ? (isWeb ? "On computer" : "Connected") : undefined,
-        anchor: mcpCatalogueAnchor(entry.id),
-        testId: `integrations-catalogue-${entry.id}`,
-        icon: (size) => <IntegrationMark entry={entry} size={size} />,
-        disabled: !connectedServer && !canAddVendor,
-        onClick: () => {
-          if (connectedServer) {
-            if (!isWeb) onOpen("mcp", connectedServer.name);
-          } else {
-            setAdding(entry);
-          }
-        },
-      });
-    }
-
-    // 5. Custom user-added servers not in the catalogue
-    for (const server of servers) {
-      if (matchMcpCatalogue(server)) continue;
-      rows.push({
-        key: `custom:${server.name}`,
-        kind: "vendor",
-        name: server.name,
-        description: isWeb ? "Managed on your computer" : "Custom connector",
-        category: "dev",
-        popular: false,
-        connected: true,
-        connectedLabel: isWeb ? "On computer" : "Connected",
-        testId: `integrations-connected-mcp-${server.name}`,
-        icon: (size) => <IntegrationMark server={server} size={size} />,
-        onClick: () => { if (!isWeb) onOpen("mcp", server.name); },
-      });
-    }
-
-    return rows;
-  }, [
+  const allRows = useMemo<UnifiedRow[]>(() => buildUnifiedIntegrationRows({
     integrations,
     summaries,
-    machineOnline,
     showMacTab,
-    macApps.statuses,
+    macApps,
+    composioBySlug,
+    remoteCatalog: composio.remoteCatalog,
+    needle,
+    vendorServersByEntry,
+    isWeb,
+    servers,
+    registry,
+    scopes,
+  }), [
+    integrations,
+    summaries,
+    showMacTab,
+    macApps,
     composioBySlug,
     composio.remoteCatalog,
     needle,
-    connectedVendorByEntry,
+    vendorServersByEntry,
     isWeb,
-    canAddVendor,
     servers,
-    onOpen,
+    registry,
+    scopes,
   ]);
 
-  const connectedRows = useMemo(() => allRows.filter((row) => row.connected), [allRows]);
+  const connectedRows = useMemo(
+    () => allRows.filter((row) => row.statusKind !== "idle" && row.statusKind !== "unavailable"),
+    [allRows],
+  );
+  const showHereFilter = Boolean(scopes.thisMachineKey) && (scopes.machines.length > 2 || connectedRows.length >= 6);
+  const visibleConnectedRows = useMemo(
+    () => (connectedFilter === "here" && showHereFilter ? connectedRows.filter((row) => row.activeHere) : connectedRows),
+    [connectedFilter, connectedRows, showHereFilter],
+  );
 
   const { primaryTabs, moreTabs } = useMemo(() => {
     const stocked = new Set(allRows.map((row) => row.category));
@@ -676,19 +449,17 @@ export function IntegrationsHome({
 
   const groups = useMemo<Array<{ label: string | null; rows: UnifiedRow[] }>>(() => {
     if (needle) {
-      return [{ label: null, rows: allRows.filter((row) => matches(needle, row.name, row.description, row.key)) }];
+      return [{ label: null, rows: allRows.filter((row) => matchesIntegrationQuery(needle, row.name, row.description, row.key)) }];
     }
     if (activeTab === "all") {
       return GROUP_ORDER.map((id) => ({ label: CATEGORY_LABELS[id], rows: allRows.filter((row) => row.category === id) }));
     }
     if (activeTab === "popular") return [{ label: null, rows: allRows.filter((row) => row.popular) }];
-    if (activeTab === "connected") return [{ label: CATEGORY_LABELS.connected, rows: connectedRows }];
+    if (activeTab === "connected") return [{ label: null, rows: visibleConnectedRows }];
     return [{ label: CATEGORY_LABELS[activeTab], rows: allRows.filter((row) => row.category === activeTab) }];
-  }, [allRows, connectedRows, needle, activeTab]);
+  }, [allRows, visibleConnectedRows, needle, activeTab]);
   const shownGroups = groups.filter((group) => group.rows.length > 0);
 
-  // The overlapping icons beside "N connected".
-  // At most two of a kind, so they show the spread of what is connected.
   const connectedPreview = useMemo(() => {
     const perKind = new Map<UnifiedRow["kind"], number>();
     const preview: UnifiedRow[] = [];
@@ -720,11 +491,10 @@ export function IntegrationsHome({
         >
           {connectedPreview.length > 0 ? (
             <span className="ade-ca-stack" aria-hidden>
-              {connectedPreview.map((item) => <span key={item.key}>{item.icon(24)}</span>)}
+              {connectedPreview.map((item) => <span key={item.key}><RowIcon icon={item.icon} size={24} /></span>)}
             </span>
           ) : null}
           <span>{connectedRows.length} connected</span>
-          <CaretRight size={12} weight="bold" aria-hidden />
         </button>
       </div>
 
@@ -742,6 +512,29 @@ export function IntegrationsHome({
 
       {!needle ? <CategoryTabs tab={activeTab} primary={primaryTabs} more={moreTabs} onPick={setTab} /> : null}
 
+      {!needle && activeTab === "connected" && showHereFilter ? (
+        <div className="ade-ca-connected-bar">
+          <span className="ade-ca-group-label">Connected</span>
+          <div className="kit-seg" data-case="sentence" role="group" aria-label="Filter connected apps">
+            <button
+              type="button"
+              aria-pressed={connectedFilter === "all"}
+              onClick={() => setConnectedFilter("all")}
+            >
+              All
+            </button>
+            <button
+              type="button"
+              aria-pressed={connectedFilter === "here"}
+              title={scopes.currentProject ? `This computer, in ${scopes.currentProject.name}` : "This computer"}
+              onClick={() => setConnectedFilter("here")}
+            >
+              {scopes.currentProject ? `Here (${scopes.currentProject.name})` : "Here"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {composio.phase === "error" && composio.error ? (
         <Banner
           layout="inline"
@@ -754,25 +547,15 @@ export function IntegrationsHome({
         />
       ) : null}
 
-      {!isWeb && macApps.phase === "error" && macApps.error ? (
-        <Banner
-          layout="inline"
-          model={{
-            id: "mac-apps-load-error",
-            tone: "warning",
-            title: macApps.error,
-            actions: [{ label: "Retry", variant: "secondary", onClick: () => void macApps.reload() }],
-          }}
-        />
-      ) : null}
-
       {shownGroups.length === 0 ? (
         <div className="ade-ca-empty">
           {needle
             ? `No apps match "${query.trim()}".`
-            : activeTab === "connected"
-              ? "No apps connected yet. Pick one from Popular to connect it."
-              : "No apps here yet."}
+            : activeTab === "connected" && connectedFilter === "here"
+              ? "No connected apps are active on this computer and project."
+              : activeTab === "connected"
+                ? "No apps connected yet. Pick one from Popular to connect it."
+                : "No apps here yet."}
         </div>
       ) : (
         shownGroups.map((group) => (
@@ -788,17 +571,27 @@ export function IntegrationsHome({
                   className="ade-ca-row"
                   data-testid={row.testId}
                   disabled={row.disabled}
-                  onClick={row.onClick}
+                  onClick={() => { if (row.target) onOpen(row.target.page, row.target.server); }}
                 >
-                  {row.icon(40)}
+                  <RowIcon icon={row.icon} size={40} />
                   <span className="ade-ca-row-text">
                     <span className="ade-ca-row-name">{row.name}</span>
                     <span className="ade-ca-row-desc">{row.description}</span>
                   </span>
-                  {row.connected ? (
+                  {row.statusKind === "connected" ? (
                     <span className="ade-ca-row-on">
                       <Check size={13} weight="bold" aria-hidden />
-                      <span>{row.connectedLabel ?? "Connected"}</span>
+                      <span>{row.statusLabel ?? "Connected"}</span>
+                    </span>
+                  ) : row.statusKind === "attention" ? (
+                    <span className="ade-ca-row-warn">
+                      <i className="ade-ig-dot" data-tone="warn" aria-hidden />
+                      <span>{row.statusLabel ?? "Needs attention"}</span>
+                    </span>
+                  ) : row.statusKind === "waiting" || row.statusKind === "unavailable" ? (
+                    <span className="ade-ca-row-waiting">
+                      {row.statusKind === "waiting" ? <i className="ade-ig-dot" data-tone="checking" aria-hidden /> : null}
+                      <span>{row.statusLabel ?? "Waiting…"}</span>
                     </span>
                   ) : (
                     <span className="ade-ca-row-connect">Connect</span>
@@ -849,15 +642,6 @@ export function IntegrationsHome({
             setAddingOwn(false);
             return null;
           }}
-        />
-      ) : null}
-
-      {adding ? (
-        <McpCatalogueAddDialog
-          entry={adding}
-          registry={registry}
-          onClose={() => setAdding(null)}
-          onAdded={() => setAdding(null)}
         />
       ) : null}
     </div>

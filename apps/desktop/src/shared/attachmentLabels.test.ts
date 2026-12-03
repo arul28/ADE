@@ -12,6 +12,7 @@ import {
   renumberAttachmentTokens,
   renumberAttachmentTokensByIds,
   resolveAttachmentToken,
+  stripAttachmentTokens,
 } from "./attachmentLabels";
 
 /** `AgentChatFileRef`-shaped refs, which is what every caller passes. */
@@ -159,5 +160,13 @@ describe("formatAttachedImageLegend", () => {
 
   it("is empty when the turn carries no image", () => {
     expect(formatAttachedImageLegend(labelAttachments([file("/lane/notes.md")]))).toBe("");
+  });
+});
+
+describe("stripAttachmentTokens", () => {
+  it("caps long file token names so every generated token strips cleanly", () => {
+    const token = formatAttachmentToken("file", 1, `${"a".repeat(260)}.txt`);
+    expect(parseAttachmentTokens(token)).toHaveLength(1);
+    expect(stripAttachmentTokens(`${token} fix parser`).trim()).toBe("fix parser");
   });
 });

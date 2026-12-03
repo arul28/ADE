@@ -1,4 +1,5 @@
 import { accountRepoScopeKey as repoScopeKeyOf } from "../../desktop/src/shared/accountSettingsScope";
+import { pickLiveCheckout } from "../../desktop/src/shared/crossMachineHandoff";
 import { BRAND } from "../../desktop/src/shared/brand";
 import { BotCallError, readBotsCallParams, type BotHostRouter } from "./services/bots/botHostRouter";
 import { BOTS_SUBSCRIBE_CHAT_EVENTS_METHOD, BOTS_UNSUBSCRIBE_CHAT_EVENTS_METHOD, subscribeBotChatEvents } from "./services/bots/botChatEventRpc";
@@ -8,7 +9,7 @@ import { runBotsRemoteCommand, type BotsSyncHost } from "./services/sync/botRemo
 import { BOT_ASK_MAX_TEXT_CHARS, isBotId, type BotAskArgs } from "../../desktop/src/shared/types/bots";
 import { recordMachinesForgotten } from "../../desktop/src/main/services/remoteRuntime/machinesForgottenMarker";
 import { readGitOriginUrl as readCheckoutOriginUrl } from "../../desktop/src/main/services/projects/recentProjectSummary";
-import { repositoryKeysOnThisComputer, sameRepositoryOnThisComputer } from "./services/projects/accountProjectAliases";
+import { repositoryKeysOnThisComputer, sameRepositoryOnThisComputer, withMainFolders } from "./services/projects/accountProjectAliases";
 import type { BrainKeepAwakeService } from "./services/power/brainKeepAwakeService";
 import { brainPingReply } from "./services/runtime/brainLoopWatchdog";
 import { CHAT_LAUNCH_KINDS } from "../../desktop/src/shared/types/chatLaunch";
@@ -1967,13 +1968,17 @@ function publicProjectRecord<T extends { accountProjectId?: string; accountProje
 }
 
 /** A registered checkout whose origin the signed-in account's project list joins to `identity`. */
-function sameRepositoryCheckout(records: readonly ProjectRecord[], identity: string): ProjectRecord | undefined {
+async function sameRepositoryCheckout(records: readonly ProjectRecord[], identity: string): Promise<ProjectRecord | undefined> {
   const accountUserId = getMachineAccountStores(machineProjectLogger).accountUserId();
   if (!accountUserId) return undefined;
-  return records.find((record) => {
+  const checkouts = withMainFolders(records, accountUserId).filter((record) => {
     const theirs = gitRemoteIdentity(record.gitOriginUrl ?? null);
     return Boolean(theirs) && sameRepositoryOnThisComputer(theirs, identity, accountUserId);
   });
+  if (checkouts.length === 0) return undefined;
+  const presence = await readProjectFolderPresence(checkouts);
+  const picked = pickLiveCheckout(checkouts.map((record, index) => ({ ...record, exists: presence[index] })));
+  return records.find((record) => record.projectId === picked?.projectId);
 }
 
 async function cloneRepositoryForRemoteAgent(
@@ -1994,12 +1999,12 @@ async function cloneRepositoryForRemoteAgent(
   // machine's projects (the web and phone catalogs show only those), as a clone
   // from the desktop is. An earlier agent clone was registered hidden.
   const asked: ProjectRegistrationIntent = { catalogVisibility: "recent", registrationSource: "cli-explicit" };
-  // The same address first; else a checkout under another address the
-  // account's project list joins to it (a rename), so a renamed repository is
-  // never cloned a second time beside the checkout already here.
+  // Its main folder first, under any address the account's project list joins
+  // to it (a rename), so a renamed repository is never cloned a second time
+  // beside the checkout already here. Signed out: the same address only.
   const records = projectRegistry.list();
-  const existing = records.find((record) => gitRemoteIdentity(record.gitOriginUrl ?? null) === identity)
-    ?? sameRepositoryCheckout(records, identity);
+  const existing = await sameRepositoryCheckout(records, identity)
+    ?? records.find((record) => gitRemoteIdentity(record.gitOriginUrl ?? null) === identity);
   if (existing) {
     return existing.catalogVisibility === "recent"
       ? existing
@@ -3631,6 +3636,8 @@ export function createMultiProjectRpcRequestHandler(
           // `chat.sendMessage` drops a repeat of a `clientSendId` it has seen.
           // A client retries a send of unknown outcome only against this.
           clientSendDedupe: true,
+          // `chat.createThreadComment` drops a repeat of a `clientId` it has seen.
+          threadCommentClientDedupe: true,
           // `chat.typeIntoCli` takes `when: "now"` (older desktops' terminal
           // local line) and answers a repeat of a `clientMessageId` once, in both modes.
           agentCliTypeNow: true,
@@ -5226,9 +5233,9 @@ export function createMultiProjectRpcRequestHandler(
       const accountUserId = records.some((record) => record.accountProjectId)
         ? getMachineAccountStores(machineProjectLogger).accountUserId()
         : null;
-      // Additive: older callers ignore `exists`, `accountProjectId` and
-      // `githubRepoId`, and an unknown answer is left out.
-      return decorated.map((record, index) => {
+      // Additive: older callers ignore `exists`, `isMain`, `holdsCto`,
+      // `accountProjectId` and `githubRepoId`, and an unknown answer is left out.
+      return withMainFolders(decorated, accountUserId).map((record, index) => {
         const linked = publicProjectRecord(record, accountUserId);
         const sharedName = projectRecords?.name(record) ?? null;
         const named = sharedName ? { ...linked, displayName: sharedName } : linked;

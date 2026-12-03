@@ -199,6 +199,7 @@ struct CloudMachineFacts: View {
             fact(store.words.title, "Your \(store.words.unit) last \(CloudMacWords.timeAt(offer, leftMilli: left, ad: CloudAdPriceWords(accountStore.account))) on it")
           }
           if let drive = CloudMacWords.driveText(machine.mac) { fact("Drive", drive) }
+          if let hint = CloudMacWords.driveSlowWakeHint(machine.mac) { note(hint) }
         } else if let tier {
           fact("Size", "\(tier.label)\(tier.full ? ", full computer" : "") · \(tier.cpu) CPU · \(cloudGbText(tier.memoryGb)) GB")
           // At the price this computer pays now (the ad price while ads are on).
@@ -216,13 +217,9 @@ struct CloudMachineFacts: View {
         if machine.isAwake, let adWords = CloudAdPriceWords(accountStore.account), let listed = adWords.pricing.computer(machine.instanceId) {
           let price = CloudShownPrice(computer: listed, mac: machine.isMac)
           fact("Price", adWords.priceNow(price))
-          if let reason = adWords.reasonLine(price) {
-            GridRow {
-              Color.clear.frame(width: 1, height: 1)
-              Text(reason).foregroundStyle(ADEColor.textSecondary).fixedSize(horizontal: false, vertical: true)
-            }
-          }
+          if let reason = adWords.reasonLine(price) { note(reason) }
         }
+        if let used = machine.usedMilli { fact("Used this period", store.words.amount(used)) }
         let lastRun = cloudLastRun(machine, now: store.now)
         if !lastRun.isEmpty { fact("Last run", lastRun) }
         if machine.pastDue == true { fact("State", "Suspended") }
@@ -275,6 +272,14 @@ struct CloudMachineFacts: View {
     GridRow {
       Text(label).foregroundStyle(ADEColor.textMuted)
       Text(value).foregroundStyle(ADEColor.textPrimary).lineLimit(2).truncationMode(.middle)
+    }
+  }
+
+  /// A quiet line under the fact above it.
+  private func note(_ text: String) -> some View {
+    GridRow {
+      Color.clear.frame(width: 1, height: 1)
+      Text(text).foregroundStyle(ADEColor.textSecondary).fixedSize(horizontal: false, vertical: true)
     }
   }
 }
@@ -1190,7 +1195,8 @@ enum CloudLaneComputerDelete {
   ) async -> Outcome {
     do {
       // Waits until ADE Cloud confirms the computer is gone.
-      guard try await client.deleteInstanceConfirmed(instanceId, onlyIfRestedAt: onlyIfRestedAt) else {
+      // A move (`onlyChats != nil`) keeps unmoved chats on the server and deletes only the moved ones below.
+      guard try await client.deleteInstanceConfirmed(instanceId, keepChats: onlyChats != nil, onlyIfRestedAt: onlyIfRestedAt) else {
         return Outcome(failure: "\(Brand.cloudName) took the delete but the computer is still there. Check again in a minute; if it stays, delete it again.", chatsLeft: true)
       }
     } catch CloudServerClient.Failure.refused(let code, let message) where CloudRefusalCode.deleteWaits.contains(code) {

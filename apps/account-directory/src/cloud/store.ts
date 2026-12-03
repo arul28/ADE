@@ -517,6 +517,39 @@ export function parseJsonColumn<T>(text: string | null, fallback: T, where: { la
   }
 }
 
+/** Page size for bounded bulk deletes in D1. */
+export const DELETE_PAGE_SIZE = 200;
+
+/**
+ * Repeats a paged delete until no rows remain. If a non-empty page deletes
+ * nothing and rows still remain on re-read (rather than having been removed
+ * concurrently), throws so the caller knows cleanup is incomplete and can retry
+ * without silently advancing to dependent deletes.
+ */
+export async function drainPages<T>(
+  fetchPage: (limit: number) => Promise<T[]>,
+  deletePage: (rows: T[]) => Promise<number>,
+  pageSize = DELETE_PAGE_SIZE,
+): Promise<number> {
+  let total = 0;
+  for (;;) {
+    const rows = await fetchPage(pageSize);
+    if (!rows.length) return total;
+    const deleted = await deletePage(rows);
+    total += deleted;
+    if (deleted === 0) {
+      const remaining = await fetchPage(1);
+      if (remaining.length > 0) throw new Error("Paged delete made no progress while rows remained.");
+      return total;
+    }
+    if (rows.length < pageSize) {
+      const remaining = await fetchPage(1);
+      if (remaining.length === 0) return total;
+      if (deleted < rows.length) throw new Error("Paged delete left rows behind on final page.");
+    }
+  }
+}
+
 /**
  * {@link logCloud} for a failure that's ADE's to fix: the line stays local, the event name reaches Sentry.
  * `area` tags the Sentry issue (`cloud`, `cloud-referrals`, `cloud-free-plan`) so alert rules can pick one.
@@ -894,7 +927,8 @@ export function deleteOwedMeterStatements(env: CloudDb, computer: ComputerRow, a
   return statements;
 }
 
-function liveMilli(computer: Pick<ComputerRow, "awake_since" | "multiplier_milli" | "provider">, now: number): number {
+/** What the computer's open stretch has used up to `now`, in milli (0 while nothing is open). */
+export function liveMilli(computer: Pick<ComputerRow, "awake_since" | "multiplier_milli" | "provider">, now: number): number {
   // A running Mac counts its minute so far as whole, as its stop will charge it.
   return computer.awake_since == null ? 0 : hoursMilliFor(stretchChargeEnd(computer, now, false) - computer.awake_since, computer.multiplier_milli);
 }

@@ -13,7 +13,7 @@ export default function SideChatsAnnouncement({ close }: AnnouncementPageProps) 
       headline="Ask aside, without derailing the chat."
       sentence="Type /side and a question. The side chat knows the conversation and changes nothing."
       action={{ tipId: "side-chats", label: "Try /side" }}
-      media={{
+      recording={{
         video,
         still,
         width: 1600,

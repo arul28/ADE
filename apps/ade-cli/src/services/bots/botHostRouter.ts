@@ -71,6 +71,7 @@ import type { AboutYouStoreHandle } from "../../../../desktop/src/main/services/
 import type { SkillShelfHandle } from "../../../../desktop/src/main/services/cto/skillShelf";
 import type { CtoProjectTarget, CtoRemoteActionCall } from "../../../../desktop/src/main/services/ai/tools/ctoCrossMachine";
 import type { CloudApiClient } from "../../../../desktop/src/shared/cloudApiClient";
+import { pickCtoCheckout, pickLiveCheckout, type RegisteredCheckoutRank } from "../../../../desktop/src/shared/crossMachineHandoff";
 import { stripHostOnlyChatMetadata } from "../../../../desktop/src/shared/chatAutoResume";
 import { stripHostAuthoredMessageProvenance } from "../../../../desktop/src/main/services/chat/spawnMissionOwnership";
 import { USER_ONLY_CONSENT_CARD_REFUSAL } from "../../../../desktop/src/shared/types/macDesktop";
@@ -132,7 +133,8 @@ export type BotsScopeHandle = {
   runtimeForDelivery?(): Promise<AdeRuntime>;
 };
 
-type ProjectRecordLike = { projectId: string; rootPath: string; displayName: string; gitOriginUrl: string | null; lastOpenedAt: number };
+type ProjectRecordLike = { projectId: string; rootPath: string; displayName: string; gitOriginUrl: string | null; lastOpenedAt: number }
+  & Pick<RegisteredCheckoutRank, "catalogVisibility" | "isMain" | "holdsCto">;
 type ScopeLike = { runtime: AdeRuntime };
 type MachineCallLike = (input: {
   machine: string;
@@ -147,7 +149,15 @@ type AccountMachineLike = { machineKey: string; deviceId: string | null; name: s
 
 export type BotHostRouterDeps = {
   registry: BotRegistryStore;
-  projects: { list(): ProjectRecordLike[] };
+  projects: {
+    list(): ProjectRecordLike[];
+    /** Saves which folder a repository's CTO lives in (`ProjectRecord.holdsCto`). */
+    setHoldsCto?: (links: Array<{ projectId: string; holdsCto: boolean }>) => void;
+    /** True when the folder is deleted (not when its drive isn't connected). */
+    folderGone?: (record: { rootPath: string }) => Promise<boolean>;
+    /** True when the CTO of this folder has saved notes: a person has worked with it. */
+    hasCtoNotes?: (record: { rootPath: string }) => boolean;
+  };
   scopes: { get(projectId: string): Promise<ScopeLike>; getIfBooted(projectId: string): Promise<ScopeLike> | null };
   botsScope: () => BotsScopeHandle | null;
   localDeviceId: () => string | null;
@@ -323,30 +333,69 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     );
   };
 
-  /**
-   * The checkout here a project's CTO lives in: the one already open, else the
-   * most recently opened. Null for any other scout, or with no checkout here.
-   */
-  const localProjectOf = (botId: BotId, bot: BotSummary | null): ProjectRecordLike | null => {
-    if (!botId.startsWith("cto_")) return null;
+  /** Every checkout here of the repository a project's CTO is for; none for any other scout. */
+  const ctoFoldersOf = (botId: BotId, bot: BotSummary | null): ProjectRecordLike[] => {
+    if (!botId.startsWith("cto_")) return [];
     const deviceId = deps.localDeviceId();
     let records: ProjectRecordLike[];
     try {
       records = deps.projects.list();
     } catch {
-      return null;
+      return [];
     }
     const wantedScope = accountRepoScopeKey(bot?.project?.origin ?? null);
     const wantedId = registry.canonicalId(botId);
-    const matches = records.filter((record) => {
+    return records.filter((record) => {
       if (wantedScope && accountRepoScopeKey(record.gitOriginUrl) === wantedScope) return true;
       // A checkout at another address of a renamed repository has the same CTO.
       const id = projectCtoBotId({ origin: record.gitOriginUrl, deviceId, projectId: record.projectId });
       return id !== null && registry.canonicalId(id) === wantedId;
     });
-    if (!matches.length) return null;
-    const booted = matches.find((record) => deps.scopes.getIfBooted(record.projectId) != null);
-    return booted ?? [...matches].sort((left, right) => right.lastOpenedAt - left.lastOpenedAt)[0]!;
+  };
+
+  /**
+   * The folder of `folders` the CTO lives in. Until one is marked: the main
+   * folder, unless only another folder's CTO has notes (a CTO a person has
+   * worked with never loses to an empty one).
+   */
+  const ctoHomeOf = (folders: readonly ProjectRecordLike[]): ProjectRecordLike | null => {
+    const home = pickCtoCheckout(folders);
+    const hasNotes = deps.projects.hasCtoNotes;
+    if (!home || home.holdsCto || folders.length < 2 || !hasNotes || hasNotes(home)) return home;
+    return pickLiveCheckout(folders.filter(hasNotes)) ?? home;
+  };
+
+  /**
+   * The one folder here a project's CTO lives in, whichever of the
+   * repository's folders is open: two folders would be two CTOs. Null for any
+   * other scout, or with no checkout here.
+   */
+  const localProjectOf = (botId: BotId, bot: BotSummary | null): ProjectRecordLike | null =>
+    ctoHomeOf(ctoFoldersOf(botId, bot));
+
+  /** The folder a project's CTO lives in when it is not this one: this one runs no CTO. */
+  const ctoInOtherFolder = (botId: BotId, projectId: string): { rootPath: string } | null => {
+    const folders = ctoFoldersOf(botId, registry.get(botId));
+    if (!folders.some((folder) => folder.projectId === projectId)) return null;
+    const home = ctoHomeOf(folders);
+    return home && home.projectId !== projectId ? { rootPath: home.rootPath } : null;
+  };
+
+  /**
+   * A folder of the repository opened: saves the folder its CTO lives in, so
+   * it stays there when another folder becomes the main one. This folder takes
+   * the CTO over only when that one was deleted.
+   */
+  const claimCtoFolder = async (botId: BotId, projectId: string): Promise<void> => {
+    const folders = ctoFoldersOf(botId, registry.get(botId));
+    const own = folders.find((folder) => folder.projectId === projectId);
+    const home = ctoHomeOf(folders);
+    if (!own || !home) return;
+    const next = home !== own && await deps.projects.folderGone?.(home) ? own : home;
+    if (next.holdsCto) return;
+    // Another of its folders, opened at the same time, can have taken it over meanwhile.
+    if (ctoHomeOf(ctoFoldersOf(botId, registry.get(botId)))?.projectId !== home.projectId) return;
+    deps.projects.setHoldsCto?.(folders.map((folder) => ({ projectId: folder.projectId, holdsCto: folder === next })));
   };
 
   /** A client on an older build may still name a renamed repository's CTO by another address's id. */
@@ -852,6 +901,12 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     const req = withOwnId(readBotsCallParams(raw));
     const refusal = botsCallRefusal(req.method, caller);
     if (refusal) throw new BotCallError(refusal.message, refusal.kind === "role" ? "role_required" : "policy_refused", refusal.kind);
+    if (req.method === "chat.heldStart") {
+      // The person's first message this brain keeps for a new DAEX Cloud
+      // scout until its chat takes it (`queuePersonStart`): read from this
+      // brain's own file, so a page opened again shows it. Wakes nothing.
+      return { held: heldStarts(req.botId) };
+    }
     const resolution = resolve(req.botId);
     if (resolution.kind === "cloud" && req.method === "chat.startScout") {
       // A new DAEX Cloud scout has no computer to send to yet: this brain
@@ -1159,6 +1214,13 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     attempt: attemptDeferred,
     isDisposed: () => disposed,
   });
+
+  /** The person's first messages this brain still keeps for one scout (`personStart`), oldest first. */
+  const heldStarts = (botId: BotId): Array<{ text: string; at: string }> =>
+    deferred.read()
+      .filter((entry) => entry.personStart === true && entry.ask.botId === botId)
+      .sort((left, right) => left.at - right.at)
+      .map((entry) => ({ text: entry.ask.text, at: new Date(entry.at).toISOString() }));
 
   /** Sends the asks kept here whose scout now has a cloud home with a chat. On a registry change only. */
   const flushDeferred = (): Promise<void> => deferred.flush();
@@ -1518,8 +1580,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       wantedScope ? isWantedRepo(accountRepoScopeKey(record.gitOriginUrl)) : Boolean(wantedName && record.displayName.trim().toLowerCase() === wantedName));
     const label = project.origin ?? project.name ?? "That project";
     if (!records.length) throw new Error(`${label} isn't on this computer. Name a machine where it is, or start a lane for it there.`);
-    const record = records.find((entry) => deps.scopes.getIfBooted(entry.projectId) != null)
-      ?? [...records].sort((left, right) => right.lastOpenedAt - left.lastOpenedAt)[0]!;
+    const record = pickLiveCheckout(records)!;
     const { runtime } = await deps.scopes.get(record.projectId);
     const caller = await actionCallerFor(runtime);
     const value = await caller("run_ade_action", {
@@ -1663,6 +1724,8 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     notifyFromChat,
     mirrorLegacyAvatar,
     attachBrain,
+    ctoInOtherFolder,
+    claimCtoFolder,
     /** Registry reads for `bots.list`: never throws. */
     list: (): BotRegistryParse => registry.read(),
     /** False on a brain with no account settings store (`bots.list` says so instead of an empty list). */
@@ -1706,4 +1769,6 @@ export type ScoutsLink = {
   subscribe: (listener: BotEventListener) => () => void;
   /** Where a scout's chat lives here, as the project id the chat readers know; null when hosted elsewhere. */
   chatTarget: (botId: BotId) => { projectId: string } | null;
+  ctoInOtherFolder: (botId: BotId, projectId: string) => { rootPath: string } | null;
+  claimCtoFolder: (botId: BotId, projectId: string) => Promise<void>;
 };

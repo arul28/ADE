@@ -100,3 +100,19 @@ writes the file. Preflight names other processes holding `ade.db`.
   ever finished.
 - **Remote**: the move needs this computer's disk, so a project open from
   another machine shows "Move it from DAEX on that computer".
+
+## A repository renamed on GitHub
+
+A rename changes nothing on disk: the folders keep the old address, and GitHub
+forwards it. Two machines, or two folders on one machine, can then name one
+repository by two addresses.
+
+- **Compare with `sameRepository`** (`shared/repositoryAliases.ts`), never with
+  `===`. The renderer calls `sameRepositoryNow`, main and the brain call
+  `sameRepositoryHere`. Both use the account's project list, which joins
+  addresses only by GitHub's repository id.
+- **Two folders of one repository:** pick with `pickLiveCheckout`. The main
+  folder (Settings › Project › Location) wins.
+- **One CTO:** it lives in one folder (`pickCtoCheckout`, saved as `holdsCto` in
+  `projects.json`). The other folder opens that CTO, starts none, and saves
+  nothing over its account copy.

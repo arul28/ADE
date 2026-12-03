@@ -1,7 +1,7 @@
 /** The inbox: each card answers in place through chat_respond or chat_send, in its own project. */
 import { h, isObj, rel, rows, safeLink, str } from "./dom";
-import { frame, scoped } from "./frame";
-import { callTool, canCallTools, openLink, reportSize, resultText } from "./host";
+import { emptyFrame, frame, scoped } from "./frame";
+import { callTool, canWrite, openLink, reportSize, resultText } from "./host";
 import type { ChatInboxQuestion, InboxItem, Json, Scope } from "./types";
 
 function itemQuestions(it: InboxItem): ChatInboxQuestion[] {
@@ -73,7 +73,7 @@ function inboxCard(it: InboxItem, scope: Scope, showProject: boolean): HTMLEleme
   }
   const actions = h("div");
   const live = h("div", { "aria-live": "polite" });
-  const writable = canCallTools();
+  const writable = canWrite();
   const lock = (on: boolean) => {
     wrap.querySelectorAll<HTMLButtonElement | HTMLInputElement>(".opts button,.free button,.free input").forEach((b) => { b.disabled = on; });
   };
@@ -188,10 +188,10 @@ function questionOptions(
 }
 export function viewInbox(r: unknown, scope: Scope): HTMLElement {
   const items = rows<InboxItem>(isObj(r) ? r.items : null);
+  if (!items.length) return emptyFrame(scope, "Needs you", "All clear");
   // Several projects in one list: each card names its own.
   const projects = new Set(items.map((it) => (isObj(it.project) ? str(it.project.id) : null) ?? scope.projectId));
   const body = h("div");
-  if (!items.length) body.appendChild(h("div", { cls: "empty", style: "padding:6px 14px 14px" }, "Nothing waits on you."));
   for (const it of items) body.appendChild(inboxCard(it, scope, projects.size > 1));
   return frame(scope, "Needs you", items.length || null, body);
 }
