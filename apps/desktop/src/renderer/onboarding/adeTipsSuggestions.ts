@@ -102,8 +102,9 @@ export const ADE_SUGGESTIONS: Record<AdeSuggestionId, AdeSuggestionDefinition> =
   "issue-tracker": {
     id: "issue-tracker",
     title: "A connected tracker turns issue links into issues",
-    why: `You sent a link to an issue in a tracker ${BRAND.NAME} is not connected to. `
-      + "Connected, agents can read the issue and lanes can link to it.",
+    // A GitHub pull request link counts too, so this line does not say "issue".
+    why: `You sent a link from a tracker ${BRAND.NAME} is not connected to. `
+      + "Connected, agents can read what it links to.",
     icon: LinkSimple,
     actionLabel: "Connect it",
   },
@@ -126,7 +127,7 @@ export const ADE_SUGGESTIONS: Record<AdeSuggestionId, AdeSuggestionDefinition> =
   "pair-phone": {
     id: "pair-phone",
     title: `${BRAND.NAME} on your iPhone keeps up with your chats`,
-    why: "It has been a week and only this computer is connected. "
+    why: "It has been a week and no other computer or phone of yours is connected. "
       + "On your phone you can follow chats, answer them and hear when one needs you.",
     icon: DeviceMobile,
     actionLabel: "Pair your phone",
