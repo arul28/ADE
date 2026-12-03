@@ -32,12 +32,21 @@ function bindingFor(
   };
 }
 
+/**
+ * The lane computer's checkout of the project: under the tab's address, or
+ * under the address the lane itself was made from (`lane.projectOrigin`, what
+ * that computer cloned). A repository renamed on GitHub has both, and the Run
+ * on menu lists the lane under either.
+ */
 function projectByOrigin(
   projects: readonly RemoteRuntimeProjectRecord[] | null | undefined,
-  origin: string | null,
+  origins: readonly string[],
 ): RemoteRuntimeProjectRecord | null {
-  if (!origin) return null;
-  return (projects ?? []).find((project) => project.exists !== false && normalizeGitRemoteIdentity(project.gitOriginUrl) === origin) ?? null;
+  if (origins.length === 0) return null;
+  return (projects ?? []).find((project) => {
+    const projectOrigin = normalizeGitRemoteIdentity(project.gitOriginUrl);
+    return project.exists !== false && projectOrigin != null && origins.includes(projectOrigin);
+  }) ?? null;
 }
 
 /**
@@ -62,12 +71,13 @@ export async function resolveAdeCloudLaneBinding(args: {
   onWaking: () => void;
 }): Promise<RemoteBinding> {
   const { lane } = args;
-  const origin = normalizeGitRemoteIdentity(args.originUrl);
+  const origins = [...new Set([normalizeGitRemoteIdentity(args.originUrl), normalizeGitRemoteIdentity(lane.projectOrigin)])]
+    .filter((origin): origin is string => origin != null);
   const connection = args.connections.find((candidate) => lane.machineKey && sameMachineKey(candidate.target.pairedMachine?.machineKey, lane.machineKey))
     ?? args.connections.find((candidate) => candidate.target.hostname?.trim().toLowerCase() === lane.instanceId.toLowerCase())
     ?? null;
   if (connection) {
-    const project = projectByOrigin(connection.projects, origin);
+    const project = projectByOrigin(connection.projects, origins);
     if (project) return bindingFor(connection.target, project);
     const known = args.knownBindingFor(connection.target.id);
     if (known?.kind === "remote" && known.targetId === connection.target.id) return known;
@@ -105,7 +115,7 @@ export async function resolveAdeCloudLaneBinding(args: {
     const reason = lastError ? ipcErrorMessage(lastError) : "";
     throw new Error(`${BRAND.NAME} couldn't wake ${lane.laneName}${reason ? `: ${reason}` : "."}`);
   }
-  const project = projectByOrigin(await window.ade.remoteRuntime.listProjects(targetId), origin);
+  const project = projectByOrigin(await window.ade.remoteRuntime.listProjects(targetId), origins);
   if (!project) throw new Error(`The computer of ${lane.laneName} doesn't have this project.`);
   return bindingFor(connected.target ?? target, project);
 }
