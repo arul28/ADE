@@ -43,6 +43,12 @@ const MAX_UPLOAD_VALUE_CHARS = 16_000;
 /** The Worker's `MAX_SETTINGS_PER_WRITE`; a longer batch is refused whole (413). */
 const MAX_SETTINGS_PER_PUT = 200;
 
+/**
+ * The relay's item reason for a new scout past the account's cap
+ * (`SCOUTS_LIMIT_CODE` in push-relay `accountSettings.ts`; keep the two the same).
+ */
+export const ACCOUNT_SCOUTS_LIMIT_REASON = "scouts_limit";
+
 /** Separator for the composite cache key. NUL cannot occur in either half. */
 const KEY_SEPARATOR = "\u0000";
 
@@ -191,6 +197,10 @@ export function createAccountSettingsStore(args: {
       itemsParked: "account.settings_items_parked",
       writesSuperseded: "account.settings_writes_superseded",
     },
+    // The relay's scouts cap (`SCOUTS_LIMIT_CODE`, push-relay `accountSettings.ts`):
+    // a new scout past it never lands, so this machine drops it instead of
+    // retrying it every hour while showing a scout the account doesn't have.
+    isFinalRejection: (reason) => reason === ACCOUNT_SCOUTS_LIMIT_REASON,
     hasRelay: () => args.relay !== null,
     relayId: () => args.relay?.baseUrl ?? null,
     pendingMatches: (existing, write) =>

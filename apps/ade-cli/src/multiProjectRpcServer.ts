@@ -4785,11 +4785,25 @@ export function createMultiProjectRpcRequestHandler(
       try {
         if (method === "bots.route") {
           const req = readBotsCallParams(params);
-          const where = bots.resolve(req.botId).kind;
+          const resolution = bots.resolve(req.botId);
+          const where = resolution.kind;
           // Hosted here, or a new DAEX Cloud scout's first message (which `bots.call` queues and starts the computer for).
           if (where === "local" || (where === "cloud" && req.method === "chat.startScout")) return await bots.call(req, caller);
           const refusal = botsCallRefusal(req.method, caller);
           if (refusal) throw new BotCallError(refusal.message, refusal.kind === "role" ? "role_required" : "policy_refused", refusal.kind);
+          // Another computer's home hears this machine's brain, never the
+          // person: nothing here can prove a terminal is the person's and not
+          // an agent's (the chat env is the caller's word), so it lets this
+          // machine only read and ask. Said here, before anything is sent.
+          if ((resolution.kind === "machine" || resolution.kind === "cloud") && botsCallRefusal(req.method, { ...caller, remoteBrain: true })) {
+            const home = resolution.kind === "machine" ? resolution.home.name : resolution.home.name?.trim() || BRAND.CLOUD_NAME;
+            throw new BotCallError(
+              `${resolution.bot.name} lives on ${home}. From a terminal on another computer you can only ask it or read it (bots.${req.method}). `
+                + `Send from the ${BRAND.NAME} app, run this on ${home}, or ask it instead (${BRAND.CLI} scouts ask).`,
+              "policy_refused",
+              "policy",
+            );
+          }
           return await bots.port.call(req);
         }
         const botId = typeof params.botId === "string" ? params.botId.trim() : "";

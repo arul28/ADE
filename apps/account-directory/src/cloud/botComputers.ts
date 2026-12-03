@@ -3,7 +3,8 @@
  *
  * A computer is a bot's home when its metadata says so:
  * - a `bot` launch's computer carries `CLOUD_BOT_METADATA.botId` (and the
- *   bot's project note as `CLOUD_BOT_METADATA.projectOrigin`);
+ *   bot's project note as `CLOUD_BOT_METADATA.projectOrigin`). Only the
+ *   server writes these (`routes.ts` drops them from a client's metadata);
  * - a CTO home computer made before bots (`ctoCloudHomeService.ts`) carries
  *   `ade_cto_home: "1"` and its repository's origin
  *   (`CLOUD_LANE_METADATA.projectOrigin`): it is that project's CTO bot,

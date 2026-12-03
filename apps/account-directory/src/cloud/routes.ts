@@ -71,6 +71,7 @@ import {
   CLOUD_PATHS,
   CLOUD_COMPUTER_LIMIT_CODE,
   CLOUD_BOT_HAS_COMPUTER_CODE,
+  CLOUD_BOT_METADATA,
   CLOUD_OUTSIDE_AGENT_FREE_CODE,
   CLOUD_OUTSIDE_AGENT_FREE_MESSAGE,
   CLOUD_PLAN_PAST_DUE_SENTENCE,
@@ -504,17 +505,29 @@ function stringMap(value: unknown, maxEntries: number): Record<string, string> |
   return out;
 }
 
+/** Metadata only the server writes: its environment tag, and which bot a computer is home to (a `bot` launch's). */
+const SERVER_METADATA_KEYS: readonly string[] = [CLOUD_ENV_METADATA, CLOUD_BOT_METADATA.botId, CLOUD_BOT_METADATA.projectOrigin];
+
 /**
- * A client's metadata. The server's own tag (`ade_env`) is dropped before the
- * count: the server writes it over any value anyway, and a map read back from
- * a computer (the client's entries plus the tag) still fits when written again.
+ * A client's metadata. The server's own entries (`SERVER_METADATA_KEYS`) are
+ * dropped before the count: the server writes them over any value anyway, and
+ * a map read back from a computer (the client's entries plus the server's)
+ * still fits when written again. A client never names a bot's home: only the
+ * `bot` launch does (`CreateComputerExtras.bot`).
  */
 function clientMetadataOf(value: unknown): Record<string, string> | null {
-  if (value && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, CLOUD_ENV_METADATA)) {
-    const { [CLOUD_ENV_METADATA]: _serverTag, ...sent } = value as Record<string, unknown>;
+  if (value && typeof value === "object" && !Array.isArray(value) && SERVER_METADATA_KEYS.some((key) => Object.hasOwn(value, key))) {
+    const sent = { ...(value as Record<string, unknown>) };
+    for (const key of SERVER_METADATA_KEYS) delete sent[key];
     return stringMap(sent, MAX_METADATA_ENTRIES);
   }
   return stringMap(value, MAX_METADATA_ENTRIES);
+}
+
+/** The bot entries a computer's metadata carries: the server's, from the `bot` launch or the row it wrote. */
+function botMetadataOf(bot: { botId: string; projectOrigin: string | null } | null | undefined): Record<string, string> {
+  if (!bot?.botId) return {};
+  return { [CLOUD_BOT_METADATA.botId]: bot.botId, ...(bot.projectOrigin ? { [CLOUD_BOT_METADATA.projectOrigin]: bot.projectOrigin } : {}) };
 }
 
 const shortText = (value: unknown, max: number): string | null => {
@@ -1029,7 +1042,9 @@ export async function createComputer(env: CloudEnv, userId: string, provider: Cl
       : badRequest("That size isn't one DAEX Cloud offers."));
   }
   const name = computerName(body.name) ?? "DAEX computer";
-  const clientMetadata = clientMetadataOf(body.metadata);
+  const sentMetadata = clientMetadataOf(body.metadata);
+  // The bot a computer is home to comes from the `bot` launch only, never a client's metadata.
+  const clientMetadata = sentMetadata ? { ...sentMetadata, ...botMetadataOf(extras.bot) } : null;
   const requestedEnv = stringMap(body.env, MAX_ENV_ENTRIES);
   const publicPorts = onlyWakePorts(body.publicPorts);
   if (!clientMetadata || !requestedEnv || !publicPorts) return refused(badRequest(UNREADABLE_REQUEST_MESSAGE));
@@ -1109,7 +1124,8 @@ export async function createComputer(env: CloudEnv, userId: string, provider: Cl
   let diskGb = size.type === "mac" ? size.diskMaxGb : setupStartDiskGb(size, extras.setupDiskGb);
   let moveFromInstanceId: string | null = null;
   let lane = laneFactsOf(metadata);
-  let bot = botFactsOf(metadata);
+  // A `bot` launch's bot; otherwise only the legacy CTO-home marker (`botFactsOf`), which names no bot id of its own.
+  let bot: CloudBotFacts = extras.bot ? { botId: extras.bot.botId, projectOrigin: extras.bot.projectOrigin, legacyCto: false } : botFactsOf(metadata);
   if (isMove) {
     const source = typeof body.moveFromInstanceId === "string" ? await ownedComputer(env, userId, body.moveFromInstanceId) : null;
     if (!source) return refused(notFound());
@@ -2216,8 +2232,13 @@ const instanceRoutes: Record<string, (request: Request, env: CloudEnv, computer:
     const body = await readJson(request);
     const sent = body ? clientMetadataOf(body.metadata) : null;
     if (!sent) return badRequest(UNREADABLE_REQUEST_MESSAGE);
-    // The environment tag is the server's: a client can't move its computer to another server.
-    const metadata: Record<string, string> = { ...sent, [CLOUD_ENV_METADATA]: cloudEnvironmentOf(env) };
+    // The environment tag is the server's: a client can't move its computer to another server. So is
+    // the bot it is home to: the row's, written back so the map keeps it, never one the client names.
+    const metadata: Record<string, string> = {
+      ...sent,
+      ...botMetadataOf(computer.bot_id ? { botId: computer.bot_id, projectOrigin: computer.bot_project_origin ?? null } : null),
+      [CLOUD_ENV_METADATA]: cloudEnvironmentOf(env),
+    };
     await provider.setInstanceMetadata(computer.instance_id, metadata);
     const machineKey = metadata.ade_machine_key ?? null;
     const statements: D1PreparedStatement[] = [];

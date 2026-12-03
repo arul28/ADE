@@ -33,7 +33,7 @@ keys and the CLI's `daex bots` alias keep it. Copy says "scout" through
 | `apps/ade-cli/src/services/sync/botRemoteCommands.ts` | Sync commands `bots.list`, `bots.call`, `bots.registryWrite` and `bots.screenSubscribe` / `screenUnsubscribe` / `screenStop` for the web client, the iPhone and other machines. |
 | `apps/ade-cli/src/cliBots.ts` | `daex scouts` (alias `daex bots`). |
 | `apps/ade-cli/src/services/remoteMcp/remoteMcpTools.ts` | DAEX MCP tools `bots_list` and `bots_ask`. |
-| `apps/account-directory/src/cloud/botComputers.ts`, `ctoCopy.ts` | A scout's DAEX Cloud computer (`kind: "bot"` launches); the account copy and shelf reads that wake nothing. |
+| `apps/account-directory/src/cloud/botComputers.ts`, `ctoCopy.ts` | A scout's DAEX Cloud computer (`kind: "bot"` launches; only that launch names a computer's scout, a client's `ade_bot_id` metadata is dropped); the account copy and shelf reads that wake nothing. |
 | `apps/desktop/src/renderer/components/bots/` | The Scouts tab, the scout page, its side panel and settings, the new-scout sheet, the avatar (`avatar/`). |
 | `apps/desktop/src/renderer/webclient/adapter/bots.ts` | `window.ade.bots` on the hosted web client. |
 | `apps/ios/ADE/Views/Bots/`, `apps/ios/ADE/Services/SyncService+Bots.swift` | The iPhone's Scouts tab and scout screens. |
@@ -47,6 +47,15 @@ edited on its own: `bots.<part>.<botId>` with parts `bot` (name, look,
 last writer wins. A delete writes `deletedAt` into `bots.bot.<id>` and a
 `bots.deleted.<id>` tombstone; either is final. Never remove a scout's rows: a
 removed key reads as never written, and an older copy could come back.
+
+An account holds at most `BOTS_MAX_PER_ACCOUNT` (50) live scouts. The clients
+check first for a quick sentence; the push relay's settings write
+(`apps/push-relay/src/accountSettings.ts`) holds the cap in the insert itself,
+so two devices creating at once can't pass it. A new `bots.bot.<id>` past the
+cap writes nothing: an older client gets `409` with the sentence (the iPhone
+shows it), a brain's upload gets the item reason `scouts_limit`, drops the
+write and this computer's row instead of retrying it, and the desktop's create
+answers the sentence once the upload is back. Deleted scouts don't count.
 
 ### Pins
 
@@ -186,6 +195,11 @@ it there. Policy, from `botsCallRefusal`: reads and `ask` are open to anyone
 on the account; delete is the person's only, in the DAEX app; the rest needs a
 person or the CTO role; another machine's brain may only read and ask.
 
+Over sync, only the person's own phone or browser (the host's pairing record,
+`isInteractiveControllerPeer`) is the person: it may write the registry, make
+a chat a scout, watch or stop a scout's screen and send any `bots.call`. Any
+other paired peer only reads and asks, on both sync ingresses.
+
 Reading a resting DAEX Cloud scout never wakes it: screens read the account
 copy and the saved chat. Only doing (a send, an ask, a run) wakes it.
 
@@ -215,7 +229,12 @@ takes at most 200 asks a day.
   allows `bots.deleteBot` only for the DAEX desktop app on this computer, and
   prints that only the person can delete one.
 - `daex scouts create|rename|look|project|brain|home|mute|send` work from the
-  person's own terminal. A terminal inside a chat is clamped to the agent role
+  person's own terminal. A `send` (or any other change to its chat) to a scout
+  that lives on another computer or on DAEX Cloud is refused before anything
+  is sent: that home hears this computer's brain, and nothing proves a
+  terminal is the person's rather than an agent's, so a terminal elsewhere can
+  only ask or read it. Send from the DAEX app, run the command on the scout's
+  home, or use `daex scouts ask`. A terminal inside a chat is clamped to the agent role
   and refused with a sentence pointing at the scout's own tools. An app on
   DAEX MCP may only list, show, read the status of and ask scouts, at any
   access level.

@@ -56,7 +56,6 @@ import {
   CLOUD_BOT_HOME_ENV,
   CLOUD_BOT_LAUNCH_MIN_VERSION_SETTING,
   CLOUD_BOT_LAUNCH_UNAVAILABLE_CODE,
-  CLOUD_BOT_METADATA,
   type CloudServerLaunchRequest,
   type CloudTierId,
   type CloudUpdateChannel,
@@ -1597,8 +1596,6 @@ async function handleBotStart(env: CloudEnv, userId: string, body: Record<string
       type: size.type,
       resources: { cpu: size.cpu, memory: size.memoryGb },
       metadata: {
-        [CLOUD_BOT_METADATA.botId]: botId,
-        ...(projectOrigin ? { [CLOUD_BOT_METADATA.projectOrigin]: projectOrigin } : {}),
         [CLOUD_LAUNCH_METADATA.launchId]: launchId,
         created_by: "ade",
         // A bot making a bot is an agent's computer (never priced for a person's message).
@@ -1610,6 +1607,8 @@ async function handleBotStart(env: CloudEnv, userId: string, body: Record<string
       channel: launchChannel(await readUpdateTargets(env), readUpdateChannel(body.channel)),
     },
     serverEnv: { [CLOUD_LAUNCH_ENV.launchId]: launchId, [CLOUD_LAUNCH_ENV.join]: joinCode, ADE_MIN_VERSION: minVersion, [CLOUD_BOT_HOME_ENV]: botId },
+    // The one way a computer becomes a bot's home: the server writes its metadata (`CLOUD_BOT_METADATA`).
+    bot: { botId, projectOrigin: projectOrigin ?? null },
     onMade: (instance) => [
       env.DB.prepare(`
         update cloud_launches set instance_id = ?, join_hash = ?, join_expires_at = ?, join_used_at = null, join_rejoins = 0, join_user_code = null,

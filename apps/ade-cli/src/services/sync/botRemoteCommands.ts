@@ -6,20 +6,25 @@
  * - `bots.list`: the registry as this machine's cache has it.
  * - `bots.call`: one `BotsCallRequest` on a scout hosted HERE (the router
  *   refuses one hosted elsewhere with `bot_not_hosted_here`; the client
- *   sends it to the scout's home). The caller is the person's own client
- *   (`userClient`), at cto role; a read-only peer (a lane-sharing guest's
- *   read) gets only `ask` and the read methods. The scouts host applies the
- *   shared policy (`botsCallRefusal`).
- * - `bots.registryWrite`: one registry write, checked like the desktop's.
+ *   sends it to the scout's home). The person's own devices (the host's
+ *   `controller`: a paired phone or browser, `isInteractiveControllerPeer`)
+ *   call as the person (`userClient`), at cto role. Any other peer (another
+ *   machine paired as a viewer, a read-only peer) gets only `ask` and the
+ *   read methods. The scouts host applies the shared policy (`botsCallRefusal`).
+ * - `bots.registryWrite`: one registry write, checked like the desktop's;
+ *   the person's own devices only.
  * - `bots.adoptChat`: a plain chat on this machine made a scout
  *   (`{sessionId, name, look}` -> `{botId, sessionId}`); the person's own
- *   devices only, never a read-only peer.
+ *   devices only.
  * - `bots.screenSubscribe` / `bots.screenUnsubscribe` / `bots.screenStop`: a
  *   scout's own screen on this machine, live, for the person's own devices.
  *   The records go out as `macDesktop.streamRecord` / `macDesktop.streamEnded`,
  *   the same pushes a lane's screen sends, so the phone and the web client
  *   play it with the player they have. What is open is `bots.call`
- *   `computerView`. A read-only peer (a lane-sharing guest) gets none of them.
+ *   `computerView`. Any other peer gets none of them.
+ *
+ * Who is "the person's own device" is the host's word from the pairing
+ * record (`controller` in the context), never the wire's.
  *
  * Served by both sync ingresses: the project host (`syncRemoteCommandService`)
  * and the brain's projectless ingress (`brainProjectActionsSyncHandler`).
@@ -116,16 +121,30 @@ export function isBotScreenStreamAction(action: string): boolean {
 
 const EMPTY: BotRegistryParse = { bots: [], deleted: [], skipped: [] };
 
+/** The person's own devices (a paired phone or browser), never a viewer peer. */
+const OWN_DEVICES_ONLY = { viewerAllowed: false, controllerAllowed: true, queueable: false } as const;
+
+/**
+ * What the host knows about the peer, never the wire: `controller` is the
+ * pairing record's word (`isInteractiveControllerPeer`); `readOnly` marks a
+ * lane-sharing guest's read.
+ */
+export type BotsRemoteCommandContext = {
+  readOnly?: boolean;
+  controller?: boolean;
+  macDesktopStream?: MacDesktopSyncStreamSink;
+};
+
 export function botsRemoteCommandDescriptors(): SyncRemoteCommandDescriptor[] {
   return [
     { action: "bots.list", scope: "runtime", policy: { viewerAllowed: true } },
+    // Reads and asks for every peer; the handler holds the rest for the person's own devices.
     { action: "bots.call", scope: "runtime", policy: { viewerAllowed: true, queueable: false } },
-    { action: "bots.registryWrite", scope: "runtime", policy: { viewerAllowed: true, queueable: false } },
-    { action: "bots.adoptChat", scope: "runtime", policy: { viewerAllowed: true, queueable: false } },
-    // The phone is a viewer device and watches; a read-only peer is refused in the handler.
-    { action: "bots.screenSubscribe", scope: "runtime", policy: { viewerAllowed: true, queueable: false } },
-    { action: "bots.screenUnsubscribe", scope: "runtime", policy: { viewerAllowed: true, queueable: false } },
-    { action: "bots.screenStop", scope: "runtime", policy: { viewerAllowed: true, queueable: false } },
+    { action: "bots.registryWrite", scope: "runtime", policy: OWN_DEVICES_ONLY },
+    { action: "bots.adoptChat", scope: "runtime", policy: OWN_DEVICES_ONLY },
+    { action: "bots.screenSubscribe", scope: "runtime", policy: OWN_DEVICES_ONLY },
+    { action: "bots.screenUnsubscribe", scope: "runtime", policy: OWN_DEVICES_ONLY },
+    { action: "bots.screenStop", scope: "runtime", policy: OWN_DEVICES_ONLY },
   ];
 }
 
@@ -176,25 +195,28 @@ export async function runBotsRemoteCommand(
   host: BotsSyncHost | null | undefined,
   action: BotsSyncAction,
   payload: Record<string, unknown>,
-  context: { readOnly?: boolean; macDesktopStream?: MacDesktopSyncStreamSink },
+  context: BotsRemoteCommandContext,
 ): Promise<unknown> {
   if (action === "bots.list") {
     if (!host) return { available: false, value: EMPTY };
     return { available: host.available(), value: host.list() };
   }
   if (!host) throw new Error(`${BRAND.BOTS_NAME} aren't available on this computer.`);
+  // The person's own phone or browser; any other peer only reads and asks.
+  const ownDevice = context.controller === true && context.readOnly !== true;
   if ((BOT_SCREEN_SYNC_ACTIONS as readonly string[]).includes(action)) {
-    if (context.readOnly) throw new Error(`Only your own devices can watch or stop a ${BRAND.BOT_NOUN}'s screen.`);
+    if (!ownDevice) throw new Error(`Only your own devices can watch or stop a ${BRAND.BOT_NOUN}'s screen.`);
     return await runBotScreenCommand(host, action as BotScreenSyncAction, payload, context.macDesktopStream);
   }
   if (action === "bots.call") {
     const method = typeof payload.method === "string" ? payload.method.trim() : "";
-    if (context.readOnly && method !== "ask" && !(BOTS_CALL_READ_METHODS as readonly string[]).includes(method)) {
+    if (!ownDevice && method !== "ask" && !(BOTS_CALL_READ_METHODS as readonly string[]).includes(method)) {
       throw new Error(`This connection can only read a ${BRAND.BOT_NOUN} or ask it (bots.${method || "call"}).`);
     }
-    return await host.call(payload, { role: "cto", userClient: !context.readOnly, remoteBrain: false });
+    // Another machine's peer is held to reads and asks by the shared policy too.
+    return await host.call(payload, { role: "cto", userClient: ownDevice, remoteBrain: !ownDevice });
   }
-  if (context.readOnly) throw new Error(`This connection can't change ${BRAND.BOTS_NOUN}.`);
+  if (!ownDevice) throw new Error(`This connection can't change ${BRAND.BOTS_NOUN}.`);
   if (action === "bots.adoptChat") {
     if (!host.adoptChat) throw new Error(`${BRAND.NAME} on this computer is too old to make a chat a ${BRAND.BOT_NOUN}. Update it, then try again.`);
     return await host.adoptChat(payload, { role: "cto", userClient: true, remoteBrain: false });
@@ -207,8 +229,8 @@ export async function runBotsRemoteCommand(
 
 type Registrar = (
   action: SyncRemoteCommandAction,
-  policy: { viewerAllowed: boolean; queueable?: boolean },
-  handler: (payload: Record<string, unknown>, context: { readOnly?: boolean; macDesktopStream?: MacDesktopSyncStreamSink }) => Promise<unknown>,
+  policy: { viewerAllowed: boolean; controllerAllowed?: boolean; queueable?: boolean },
+  handler: (payload: Record<string, unknown>, context: BotsRemoteCommandContext) => Promise<unknown>,
   scope?: "runtime" | "project",
 ) => void;
 
@@ -218,7 +240,11 @@ export function registerBotRemoteCommands(args: { bots?: (() => BotsSyncHost | n
     const action = descriptor.action as BotsSyncAction;
     register(
       action,
-      { viewerAllowed: descriptor.policy.viewerAllowed, ...(descriptor.policy.queueable === false ? { queueable: false } : {}) },
+      {
+        viewerAllowed: descriptor.policy.viewerAllowed,
+        ...(descriptor.policy.controllerAllowed ? { controllerAllowed: true } : {}),
+        ...(descriptor.policy.queueable === false ? { queueable: false } : {}),
+      },
       async (payload, context) => await runBotsRemoteCommand(args.bots?.() ?? null, action, payload, context),
       "runtime",
     );

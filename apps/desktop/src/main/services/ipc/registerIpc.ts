@@ -1054,6 +1054,7 @@ import type { BotEvent, BotRegistryParse } from "../../../shared/types/bots";
 import {
   assertProjectCtoScout,
   botRegistryRowsOf,
+  BOTS_LIMIT_SENTENCE,
   botRegistryChangeNeedsRegistry,
   planBotRegistryChange,
   readBotRegistryChange,
@@ -13557,6 +13558,21 @@ export function registerIpc({
       for (const row of planBotRegistryChange(write, registry)) {
         const result = await accountSettingsSyncService.set(row.scope, row.key, row.value);
         if (!result.ok) return result;
+      }
+      // A new scout: the account holds the cap in its own write (another
+      // device may have made one meanwhile). Send it now; a refused one is
+      // gone from this computer's registry after the sync, and says why.
+      const isNewScout = write.part === "bot" && registry !== null
+        && !registry.bots.some((bot) => bot.id === write.botId) && !write.value.deletedAt;
+      if (isNewScout) {
+        const synced = await accountSettingsSyncService.syncStatus().catch(() => null);
+        if (synced?.ok && synced.value === "ready") {
+          const after = await readBotRegistry();
+          if (after.ok && !after.value.bots.some((bot) => bot.id === write.botId) && !after.value.deleted.some((entry) => entry.id === write.botId)) {
+            broadcastBotEvent({ kind: "registry" });
+            return { ok: false, rejected: true, message: BOTS_LIMIT_SENTENCE };
+          }
+        }
       }
       // This computer's windows hear it at once; other machines through
       // their own account settings change notice.

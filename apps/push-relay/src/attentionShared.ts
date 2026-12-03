@@ -361,7 +361,7 @@ export function accountRefusalResult<TWrite>(
   return verdict.ok ? { status: "written" } : { status: "rejected", reason: verdict.reason };
 }
 
-function changesOf(outcome: unknown): number {
+export function changesOf(outcome: unknown): number {
   const changes = isRecord(outcome) && isRecord(outcome.meta) ? outcome.meta.changes : undefined;
   return typeof changes === "number" ? changes : 0;
 }

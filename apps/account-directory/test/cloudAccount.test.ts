@@ -8143,19 +8143,32 @@ describe("DAEX Scouts: a bot's cloud computer", () => {
     expect(creates()).toHaveLength(0);
     expect(harness.rows("select launch_id from cloud_launches")).toEqual([]);
     harness.exec("update cloud_computers set deleted_at = ? where instance_id = ?", NOW, SECOND);
-    // Another create naming the same bot lands between this start's checks and its reservation: the reservation
-    // refuses the second computer, and the start answers the computer that got the bot.
-    landBefore(/insert into cloud_computers/, () => harness.send(OWNER, "POST", "/cloud/instances", { type: "default", resources: { cpu: 2, memory: 4 }, metadata: { ade_bot_id: BOT } }));
+    // Another computer gets the same bot (a move lands) between this start's checks and its reservation: the
+    // reservation refuses the second computer, and the start answers the computer that got the bot.
+    landBefore(/insert into cloud_computers/, async () => harness.exec("update cloud_computers set bot_id = ? where instance_id = ?", BOT, INSTANCE));
     const raced = await launch();
     expect(raced.status).toBe(200);
-    expect(await raced.json()).toEqual(expect.objectContaining({ kind: "bot", instanceId: MADE, state: "done" }));
-    expect(creates()).toHaveLength(1);
-    expect(harness.rows("select instance_id from cloud_computers where bot_id = ? and deleted_at is null", BOT)).toEqual([{ instance_id: MADE }]);
+    expect(await raced.json()).toEqual(expect.objectContaining({ kind: "bot", instanceId: INSTANCE, state: "done" }));
+    expect(creates()).toHaveLength(0);
+    expect(harness.rows("select instance_id from cloud_computers where bot_id = ? and deleted_at is null", BOT)).toEqual([{ instance_id: INSTANCE }]);
     expect(harness.rows("select launch_id from cloud_launches where launch_id = ?", LAUNCH)).toEqual([]);
-    // A plain create naming a bot that has its computer is refused too.
-    const twin = await harness.send(OWNER, "POST", "/cloud/instances", { type: "default", resources: { cpu: 2, memory: 4 }, metadata: { ade_bot_id: BOT } });
-    expect(twin.status).toBe(409);
-    expect(await twin.json()).toEqual({ error: expect.objectContaining({ code: "bot_has_computer" }) });
+  });
+
+  it("only a bot launch makes a computer a bot's home: a client's metadata never names one", async () => {
+    // A plain create naming a bot is a plain computer: the bot's entries never reach the row or the provider.
+    const plain = await harness.send(OWNER, "POST", "/cloud/instances", { type: "default", resources: { cpu: 2, memory: 4 }, metadata: { ade_bot_id: BOT, ade_bot_project_origin: "github.com/acme/x" } });
+    expect(plain.status).toBe(201);
+    expect(computer(harness, MADE).bot_id).toBeNull();
+    expect(creates()[0]!.body?.metadata).not.toHaveProperty("ade_bot_id");
+    // Nor can a metadata write claim one for a computer it owns.
+    expect((await harness.send(OWNER, "PUT", `/cloud/instances/${MADE}/metadata`, { metadata: { ade_bot_id: BOT } })).status).toBe(200);
+    expect(computer(harness, MADE).bot_id).toBeNull();
+    // A bot's own computer keeps its bot through a client's metadata write that leaves it out.
+    seedComputer(harness, { bot_id: BOT });
+    provide(harness, INSTANCE, "running", { ade_bot_id: BOT });
+    expect((await harness.send(OWNER, "PUT", `/cloud/instances/${INSTANCE}/metadata`, { metadata: { ade_machine_key: "key-a" } })).status).toBe(200);
+    expect(providerCalls(harness, new RegExp(`PATCH .*/instances/${INSTANCE}$`)).at(-1)?.body?.metadata).toEqual(expect.objectContaining({ ade_bot_id: BOT, ade_machine_key: "key-a" }));
+    expect(computer(harness).bot_id).toBe(BOT);
   });
 
   it("a CTO home computer made before bots is its project's bot, recognised from its metadata", async () => {

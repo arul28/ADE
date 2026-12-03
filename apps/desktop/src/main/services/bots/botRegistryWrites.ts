@@ -117,6 +117,9 @@ export function botRegistryWriteNeedsRegistry(write: BotRegistryWrite): boolean 
   return write.part !== "read" && write.part !== "status";
 }
 
+/** The refusal for a new scout past the account's cap, from this check or the account's own. */
+export const BOTS_LIMIT_SENTENCE = `Your account has ${BOTS_MAX_PER_ACCOUNT} ${BRAND.BOTS_NOUN}, the most it can have. Delete one to make another.`;
+
 /**
  * The rows one write puts on the account, in the order to write them.
  *
@@ -168,9 +171,8 @@ export function planBotRegistryWrite(
 
   if (deleted) refuse(`That ${BRAND.BOT_NOUN} was deleted, so it can't be changed.`);
 
-  if (write.part === "bot" && !live && registry && registry.bots.length >= BOTS_MAX_PER_ACCOUNT) {
-    refuse(`Your account has ${BOTS_MAX_PER_ACCOUNT} ${BRAND.BOTS_NOUN}, the most it can have. Delete one to make another.`);
-  }
+  // The quick sentence; the account's own write holds the cap when two creates race (push relay `accountSettings.ts`).
+  if (write.part === "bot" && !live && registry && registry.bots.length >= BOTS_MAX_PER_ACCOUNT) refuse(BOTS_LIMIT_SENTENCE);
 
   if (write.part === "brain") {
     const refusal = botBrainRefusal({ id: write.botId, home: live?.home ?? null }, write.value.modelId);

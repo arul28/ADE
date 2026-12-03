@@ -134,7 +134,7 @@ import {
   parseHelloPayload,
   parsePairingRequestPayload,
 } from "./syncHelloProtocol";
-import { evaluateRemoteCommandPolicy } from "./syncRemoteCommandService";
+import { evaluateRemoteCommandPolicy, isInteractiveControllerPeer } from "./syncRemoteCommandService";
 import {
   isMachineStatsRemoteCommandAction,
   machineStatsRemoteCommandDescriptors,
@@ -1508,9 +1508,29 @@ export function createBrainProjectActionsSyncHandler(
           break;
         }
         if (isBotsSyncAction(action) && args.bots) {
-          // DAEX Scouts: runtime-scoped, the same handler the project host runs.
+          // DAEX Scouts: runtime-scoped, the same gate and handler the project
+          // host runs. Who is the person's own device is the pairing record's word.
+          const pairedPeer = { pairingRecord: peer.authKind === "paired" ? peer.pairingRecord : null };
+          const rejection = evaluateRemoteCommandPolicy({
+            action,
+            descriptor: botsRemoteCommandDescriptors().find((entry) => entry.action === action) ?? null,
+            peer: pairedPeer,
+            requestedProjectId: null,
+            hostProjectId: null,
+          });
+          if (rejection) {
+            args.logger.warn("sync_brain.bots_command_refused", {
+              action,
+              code: rejection.code,
+              peerDeviceId: peer.metadata?.deviceId ?? null,
+              peerDeviceType: peer.pairingRecord?.peerDeviceType ?? null,
+            });
+            rejectCommand(rejection.code, rejection.message);
+            break;
+          }
           args.onRemoteUse?.({ action, args: commandArgs });
           const botsHost = args.bots;
+          const controller = isInteractiveControllerPeer(pairedPeer);
           // A scout's screen streams through this socket, as the project host's sink does.
           const macDesktopStream = isBotScreenStreamAction(action)
             ? {
@@ -1526,7 +1546,7 @@ export function createBrainProjectActionsSyncHandler(
             botsHost(),
             action,
             (commandArgs ?? {}) as Record<string, unknown>,
-            macDesktopStream ? { macDesktopStream } : {},
+            { ...(controller ? { controller: true } : {}), ...(macDesktopStream ? { macDesktopStream } : {}) },
           ));
           break;
         }

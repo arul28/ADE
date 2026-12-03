@@ -256,6 +256,12 @@ export type AccountCacheStoreConfig<
     /** Queued writes a newer row on the account replaced; they were dropped. */
     writesSuperseded?: string;
   };
+  /**
+   * A refusal no retry can change (the account's scouts cap): the write is
+   * dropped instead of parked, and this machine's row for a key the account
+   * never stored goes too, so this machine shows what the account holds.
+   */
+  isFinalRejection?: (reason: string) => boolean;
   /** Clock for `queuedAt` and parking. */
   now?: () => number;
   /** True when there is a relay to sync against at all. */
@@ -1074,12 +1080,14 @@ export function createAccountCacheStore<
 
   /** Clears what landed, parks what the relay refused, adopts what a newer row replaced. */
   function applyUploadResult(due: TPending[], result: AccountCacheUploadResult<TRemote>): boolean {
-    const rejected = new Map((result.rejected ?? []).map((entry) => [entry.seq, entry.reason]));
+    const isFinal = config.isFinalRejection ?? (() => false);
+    const finalSeqs = new Set((result.rejected ?? []).filter((entry) => isFinal(entry.reason)).map((entry) => entry.seq));
+    const rejected = new Map((result.rejected ?? []).filter((entry) => !finalSeqs.has(entry.seq)).map((entry) => [entry.seq, entry.reason]));
     const superseded = result.superseded ?? [];
     const supersededSeqs = new Set(superseded.map((entry) => entry.seq));
     const completed = new Set(
       (result.completedSeqs ?? due.map((entry) => entry.seq))
-        .filter((seq) => !rejected.has(seq) && !supersededSeqs.has(seq)),
+        .filter((seq) => !rejected.has(seq) && !supersededSeqs.has(seq) && !finalSeqs.has(seq)),
     );
     const after = readCache();
     if (result.checkedConflicts !== undefined) {
@@ -1089,11 +1097,27 @@ export function createAccountCacheStore<
     // was in flight carries a newer seq for the same key, and dropping it
     // would lose a change the user believes is saved.
     const parkedAt = new Date(now()).toISOString();
+    const refusedForGood = after.pending.filter((entry) => finalSeqs.has(entry.seq));
     after.pending = after.pending.flatMap((entry) => {
-      if (completed.has(entry.seq)) return [];
+      if (completed.has(entry.seq) || finalSeqs.has(entry.seq)) return [];
       const reason = rejected.get(entry.seq);
       return reason === undefined ? [entry] : [{ ...entry, parked: { reason, at: parkedAt } }];
     });
+    // A final refusal comes only for a key the account does not hold (the
+    // scouts cap refuses a new key alone): this machine's row goes, unless a
+    // newer write to it is still owed.
+    let droppedRows = false;
+    const stillOwed = new Set(after.pending.map((entry) => config.pendingKey(entry)));
+    for (const entry of refusedForGood) {
+      const key = config.pendingKey(entry);
+      if (stillOwed.has(key) || !after.rows[key]) continue;
+      delete after.rows[key];
+      droppedRows = true;
+    }
+    if (refusedForGood.length) {
+      const reasons = [...new Set((result.rejected ?? []).filter((entry) => finalSeqs.has(entry.seq)).map((entry) => entry.reason))].sort();
+      warnLimited(config.events.itemsParked ?? config.events.uploadFailed, { refused: refusedForGood.length, reasons }, `final:${reasons.join(",")}`);
+    }
     // Adopt the server's stamp for everything that landed. Without this the
     // cached row still carries a local provisional time, and the pull — which
     // asks from a cursor taken BEFORE this upload — would hand back the older
@@ -1112,7 +1136,7 @@ export function createAccountCacheStore<
         reasons,
       }, reasons.join(","));
     }
-    return applySuperseded(superseded);
+    return applySuperseded(superseded) || droppedRows;
   }
 
   const store: AccountCacheStore<TRow, TPending> = {

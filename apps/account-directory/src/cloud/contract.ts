@@ -3413,7 +3413,8 @@ export type CloudBotLaunchRequest = {
 export type CloudBotLaunchFacts = { botId: string; projectOrigin: string | null };
 
 /**
- * The bot a computer is home to: its metadata keys, and the env its brain
+ * The bot a computer is home to: its metadata keys (the server's alone,
+ * written for a `bot` launch; a client's are dropped), and the env its brain
  * reads at boot. A CTO home computer made before bots (metadata
  * `ade_cto_home` and `CLOUD_LANE_METADATA.projectOrigin`) is the bot
  * `ctoBotIdFor(ctoBotScopeFor({ origin }))`: the server records that id on
@@ -3436,9 +3437,9 @@ export const CLOUD_BOT_LAUNCH_MIN_VERSION_SETTING = "bot_launch_min_version";
  */
 export const CLOUD_BOT_COMPUTER_GONE_CODE = "bot_computer_gone";
 /**
- * 409 on a create whose metadata names a bot (`CLOUD_BOT_METADATA.botId`)
- * that already has a live computer: one computer per bot. A `bot` launch
- * never answers it: it answers the bot's live launch instead.
+ * 409 on a create that would give a bot a second live computer: one computer
+ * per bot. Only a `bot` launch names a bot (a client's `CLOUD_BOT_METADATA`
+ * is dropped), and it never answers this: it answers the bot's live launch.
  */
 export const CLOUD_BOT_HAS_COMPUTER_CODE = "bot_has_computer";
 export const CLOUD_BOT_HOME_ENV = "ADE_BOT_HOME_ID";
