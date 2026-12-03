@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { CaretDown, CaretRight, Square, StopCircle } from "@phosphor-icons/react";
+import { CaretDown, CaretRight, Circle, Square, StopCircle } from "@phosphor-icons/react";
+import { SmartTooltip } from "../../ui/SmartTooltip";
 import type { OpenProjectBinding } from "../../../../shared/types";
 import { deriveSubagentCardName } from "../../../../shared/chatSubagents";
 import { pluralCount } from "../../../../shared/formatting";
@@ -14,7 +15,7 @@ import { usePinTargetsTab } from "../../../state/crossMachineLanes";
 import { useChatMachineSessions, useSpawnedChildPaneStatuses } from "../chatSubagentRoster";
 import type { SubagentCardGridMember } from "../chatTranscriptRows";
 import { splitCtoSpawnMembers } from "./ctoSpawnRules";
-import type { CtoRemoteSpawn } from "./ctoToolWords";
+import type { CtoRemoteSpawn, CtoTrackedChatInfo } from "./ctoToolWords";
 import "./ctoChat.css";
 
 type CtoSpawnRowsProps = {
@@ -27,6 +28,8 @@ type CtoSpawnRowsProps = {
   onOpenTranscript?: (agentKey: string) => void;
   /** Stops a running native helper by its provider task id; absent when the chat cannot. */
   onStopSubagent?: (taskId: string) => void;
+  /** Same-turn `trackWork` metadata keyed by child chat session id. */
+  trackedBySessionId?: ReadonlyMap<string, CtoTrackedChatInfo>;
 };
 
 /**
@@ -34,13 +37,21 @@ type CtoSpawnRowsProps = {
  * "Started a new task" row per child chat, and one "N background tasks" row
  * for its read-only helpers and native subagents, which opens to list them.
  */
-export function CtoSpawnRows({ members, sessionProvider, runtimePin, onOpenTranscript, onStopSubagent }: CtoSpawnRowsProps) {
+export function CtoSpawnRows({ members, sessionProvider, runtimePin, onOpenTranscript, onStopSubagent, trackedBySessionId }: CtoSpawnRowsProps) {
   const { tasks, helpers } = useMemo(() => splitCtoSpawnMembers(members), [members]);
   return (
     <div className="ade-cto-spawns" data-testid="cto-spawn-rows">
-      {tasks.map((member) => (
-        <CtoStartedTaskRow key={member.key} member={member} runtimePin={runtimePin ?? null} />
-      ))}
+      {tasks.map((member) => {
+        const sid = member.event.childSessionId?.trim();
+        return (
+          <CtoStartedTaskRow
+            key={member.key}
+            member={member}
+            runtimePin={runtimePin ?? null}
+            tracked={sid ? trackedBySessionId?.get(sid) ?? null : null}
+          />
+        );
+      })}
       {helpers.length > 0 ? (
         <CtoBackgroundTasksRow
           helpers={helpers}
@@ -88,7 +99,30 @@ function useChildChat(childSessionId: string | null, fallbackTitle: string): { t
   }, [childSessionId, fallbackTitle, sessions]);
 }
 
-function CtoStartedTaskRow({ member, runtimePin }: { member: SubagentCardGridMember; runtimePin: OpenProjectBinding | null }) {
+function CtoSpawnTrackedMark({ tracked }: { tracked: CtoTrackedChatInfo }) {
+  const label = tracked.title ? `Tracking · ${tracked.title}` : "Tracking on to-do list";
+  const description = tracked.text && tracked.text !== tracked.title
+    ? tracked.text
+    : "Tracked on this scout's to-do list.";
+  return (
+    <SmartTooltip forceEnabled side="top" content={{ label, description }}>
+      <span className="ade-cto-spawn-tracked" data-testid="cto-started-task-tracked">
+        <Circle size={8} weight="fill" className="ade-cto-spawn-tracked-dot" aria-hidden />
+        Tracking
+      </span>
+    </SmartTooltip>
+  );
+}
+
+function CtoStartedTaskRow({
+  member,
+  runtimePin,
+  tracked,
+}: {
+  member: SubagentCardGridMember;
+  runtimePin: OpenProjectBinding | null;
+  tracked?: CtoTrackedChatInfo | null;
+}) {
   const { event } = member;
   const childSessionId = event.childSessionId?.trim() || null;
   const { title, laneId } = useChildChat(childSessionId, deriveSubagentCardName(event));
@@ -104,6 +138,7 @@ function CtoStartedTaskRow({ member, runtimePin }: { member: SubagentCardGridMem
       <span className="ade-cto-spawn-verb">Started a new task</span>
       <ProviderAvatar provider={event.provider ?? null} />
       <span className="ade-cto-spawn-title">{title}</span>
+      {tracked ? <CtoSpawnTrackedMark tracked={tracked} /> : null}
       <CaretRight size={10} className="ade-cto-spawn-caret" aria-hidden />
     </button>
   );
@@ -115,7 +150,15 @@ function CtoStartedTaskRow({ member, runtimePin }: { member: SubagentCardGridMem
  * other machine's chats (no pin: this thread's pin names the CTO's machine,
  * the same rule the `spawn_completed` line follows for a child elsewhere).
  */
-export function CtoRemoteTaskRow({ title: chipTitle, remote }: { title: string | null; remote: CtoRemoteSpawn }) {
+export function CtoRemoteTaskRow({
+  title: chipTitle,
+  remote,
+  tracked,
+}: {
+  title: string | null;
+  remote: CtoRemoteSpawn;
+  tracked?: CtoTrackedChatInfo | null;
+}) {
   const title = chipTitle ?? "a chat";
   const { sessionId } = remote;
   const openChild = useOpenChildChat(null);
@@ -132,6 +175,7 @@ export function CtoRemoteTaskRow({ title: chipTitle, remote }: { title: string |
       <ProviderAvatar provider={remote.provider} />
       <span className="ade-cto-spawn-title">{title}</span>
       <span className="ade-cto-spawn-verb">on {remote.machineName}</span>
+      {tracked ? <CtoSpawnTrackedMark tracked={tracked} /> : null}
       {sessionId ? <CaretRight size={10} className="ade-cto-spawn-caret" aria-hidden /> : null}
     </button>
   );

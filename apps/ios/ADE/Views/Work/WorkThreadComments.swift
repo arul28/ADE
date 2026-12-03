@@ -20,6 +20,24 @@ let workChatContextPreambles = [
 let workChatContextSourcedPrefix = "The user quoted this from "
 let workChatContextReplyClause = "The text that follows this block, up to the next quote, is their reply to it:"
 
+let workCtoMidTaskWrapperPrefix = "The person sent this while you were working:\n\n"
+let workCtoMidTaskWrapperSuffix =
+  "\n\nIf it asks something or changes the plan, answer briefly with the replyNow tool, then continue the task. Otherwise take it into account and keep going."
+
+/// Strips the host's mid-task wrapper from scout steers so quotes, review blocks,
+/// and plain text show cleanly in bubbles and previews (matches desktop `unwrapCtoMidTaskText`).
+func workUnwrapCtoMidTaskText(_ text: String) -> String {
+  let normalized = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+  if normalized.hasPrefix(workCtoMidTaskWrapperPrefix), normalized.hasSuffix(workCtoMidTaskWrapperSuffix) {
+    let start = normalized.index(normalized.startIndex, offsetBy: workCtoMidTaskWrapperPrefix.count)
+    let end = normalized.index(normalized.endIndex, offsetBy: -workCtoMidTaskWrapperSuffix.count)
+    if start <= end {
+      return String(normalized[start..<end])
+    }
+  }
+  return text
+}
+
 func workThreadCommentsHaveSendable(_ comments: [ChatThreadComment]) -> Bool {
   comments.contains { $0.includeInNextSend }
 }
@@ -129,9 +147,12 @@ func workTextWithoutLeadingThreadReview(_ text: String) -> String {
 /// ahead of the typed words lets the bubble draw the comment card, and the
 /// echo key (`normalizedWorkLocalEchoText`) strips it again.
 func workUserMessageShownText(text: String, displayText: String?) -> String {
-  guard let typed = displayText, !typed.isEmpty else { return text }
+  let raw = workUnwrapCtoMidTaskText(text)
+  guard let rawTyped = displayText else { return raw }
+  let typed = workUnwrapCtoMidTaskText(rawTyped)
+  guard !typed.isEmpty else { return raw }
   guard !workTextStartsWithThreadReview(typed),
-        let review = workParseThreadReviewBlock(text)
+        let review = workParseThreadReviewBlock(raw)
   else { return typed }
   return review.block + "\n\n" + typed
 }

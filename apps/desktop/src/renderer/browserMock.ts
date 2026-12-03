@@ -214,6 +214,7 @@ import { applyBrowserMockProjectMove } from "./browserMockProjectMove";
 import { applyBrowserMockProviderLogins } from "./browserMockProviderLogins";
 import { applyBrowserMockComputerSignIns } from "./browserMockComputerSignIns";
 import { browserMockCtoSpawnEvents } from "./browserMockCtoSpawns";
+import { browserMockScoutChatPolishEvents, browserMockScoutNotesEvents, browserMockScoutStallEvents } from "./browserMockScoutChatPolish";
 
 import type { AdeAccountMachine, AdeAccountMachineWipe } from "../shared/types/account";
 
@@ -4101,6 +4102,9 @@ function getMockChatTranscriptEvents(sessionId: string): any[] {
     ...browserMockResetNoticeEvents(sessionId),
     ...browserMockSponsoredTurnEvents(sessionId),
     ...browserMockCtoSpawnEvents(sessionId, BROWSER_MOCK_CTO_SPAWNS),
+    ...browserMockScoutChatPolishEvents(sessionId, BROWSER_MOCK_SCOUT_CHAT_POLISH),
+    ...browserMockScoutStallEvents(sessionId, BROWSER_MOCK_SCOUT_STALL),
+    ...browserMockScoutNotesEvents(sessionId, BROWSER_MOCK_SCOUT_NOTES),
     ...browserMockScoutReplyEvents(sessionId),
     ...browserMockScoutPrLinkEvents(sessionId),
     ...browserMockScoutChildEvents(sessionId),
@@ -4204,6 +4208,9 @@ function browserMockScoutReplyEvents(sessionId: string): any[] {
 // Read once: the app routes away from the first URL and drops its query.
 const BROWSER_MOCK_SPONSORED = browserMockParam("mockSponsored");
 const BROWSER_MOCK_CTO_SPAWNS = browserMockParam("mockCtoSpawns");
+const BROWSER_MOCK_SCOUT_CHAT_POLISH = browserMockFlag("mockScoutChatPolish");
+const BROWSER_MOCK_SCOUT_STALL = browserMockFlag("mockScoutStall");
+const BROWSER_MOCK_SCOUT_NOTES = browserMockFlag("mockScoutNotes");
 function browserMockSponsoredTurnEvents(sessionId: string): any[] {
   if (!BROWSER_MOCK_SPONSORED || !/^(cloud-chat-1|mock-session-codex-1)$/.test(sessionId)) return [];
   const at = (offsetMs: number) => new Date(Date.now() - 60_000 + offsetMs).toISOString();
@@ -9869,8 +9876,13 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
             case "chat.getImageDataUrl": return {
               dataUrl: `data:image/svg+xml;utf8,${encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' width='640' height='400'><rect width='640' height='400' fill='#1d2433'/><rect x='250' y='40' width='140' height='300' rx='22' fill='#0b0f17' stroke='#3b4560' stroke-width='3'/><text x='320' y='200' font-family='-apple-system,sans-serif' font-size='16' fill='#c8d0e0' text-anchor='middle'>Scouts</text><text x='320' y='372' font-family='-apple-system,sans-serif' font-size='13' fill='#8a93a8' text-anchor='middle'>Build 812 · iPhone 17 Pro (mock)</text></svg>")}`,
             };
-            // The events a scout's chat buffered: none new in the preview.
-            case "chat.streamEvents": return { events: [], nextCursor: Number((args as any)?.cursor ?? 0) || 0, hasMore: false };
+            // The events a scout's chat buffered: replay persisted mock events past cursor.
+            case "chat.streamEvents": {
+              const sid = botId === BROWSER_MOCK_BOT_IDS.cto ? "mock-cto-session" : `${botId}-chat`;
+              const sent = browserMockSentEvents.get(sid) ?? [];
+              const cursor = Math.max(0, Number((args as any)?.cursor ?? 0) || 0);
+              return { events: sent.slice(cursor), nextCursor: sent.length, hasMore: false };
+            }
             // `?mockScoutPrLinks`: the CTO scout started two of the project's chats.
             case "chat.listChildren": if (botId === BROWSER_MOCK_BOT_IDS.cto && BROWSER_MOCK_SCOUT_PR_LINKS) {
               return [
@@ -10173,6 +10185,24 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
       removeDeleted: async (args: any) => removeMockDeletedChats(args),
       getSummary: async (args: any = {}) => {
         const sessionId = String(args?.sessionId ?? "").trim();
+        if (sessionId === "mock-cto-session") {
+          return {
+            sessionId: "mock-cto-session",
+            laneId: "lane-main",
+            provider: "claude",
+            model: "sonnet",
+            identityKey: "cto",
+            capabilityMode: "full_tooling",
+            status: BROWSER_MOCK_CTO_SPAWNS === "working" ? "active" : "idle",
+            startedAt: now,
+            endedAt: null,
+            lastActivityAt: now,
+            title: null,
+            goal: null,
+            summary: null,
+            lastOutputPreview: null,
+          };
+        }
         const session = MOCK_SESSIONS.find((row) => row.id === sessionId);
         return mockAgentChatSummaryFromSession(session) ?? null;
       },
@@ -10618,11 +10648,25 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         action: args.action,
         status: "completed",
       }),
-      reactToMessage: async (args: AgentChatReactToMessageArgs): Promise<AgentChatReactToMessageResult> => ({
-        targetKey: args.targetKey,
-        emoji: args.emoji,
-        changed: true,
-      }),
+      reactToMessage: async (args: AgentChatReactToMessageArgs): Promise<AgentChatReactToMessageResult> => {
+        const sessionId = args.sessionId?.trim() || "mock-cto-session";
+        const part = args.part?.quote?.trim()
+          ? { id: args.part.id || `p:${Math.abs(args.part.quote.split("").reduce((h, c) => ((h * 31) ^ c.charCodeAt(0)) | 0, 7)).toString(16)}`, quote: args.part.quote.trim() }
+          : undefined;
+        emitBrowserMockChatEvent(sessionId, {
+          type: "assistant_message_reaction",
+          targetKey: args.targetKey,
+          emoji: args.emoji ?? "",
+          ...(args.emoji ? {} : { removed: true }),
+          ...(part ? { part } : {}),
+        }, true);
+        return {
+          targetKey: args.targetKey,
+          emoji: args.emoji,
+          ...(part ? { part } : {}),
+          changed: true,
+        };
+      },
       approve: resolvedArg(undefined),
       respondToInput: resolvedArg(undefined),
       dismissPendingInput: resolvedArg(undefined),

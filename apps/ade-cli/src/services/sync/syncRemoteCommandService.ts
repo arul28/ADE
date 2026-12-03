@@ -53,6 +53,7 @@ import {
   isAgentChatTurnRecoveryAction,
   normalizeAgentChatSessionMetadataFields,
   normalizeChatReactionEmoji,
+  normalizeChatReactionPart,
   type AdeMessageAuthor,
 } from "../../../../desktop/src/shared/types/chat";
 import {
@@ -6035,13 +6036,21 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
     requireService(args.agentChatService, "Agent chat service not available.")
       .resolveUnprocessedMessage(parseAgentChatResolveUnprocessedMessageArgs(payload)));
   register("chat.reactToMessage", { viewerAllowed: true, queueable: false }, async (payload) => {
-    const emoji = normalizeChatReactionEmoji(payload.emoji);
-    if (!emoji) throw new Error("chat.reactToMessage requires an emoji from the set.");
+    const rawEmoji = payload.emoji;
+    const emoji = rawEmoji === null || rawEmoji === "" ? null : normalizeChatReactionEmoji(rawEmoji);
+    if (rawEmoji !== null && rawEmoji !== "" && !emoji) {
+      throw new Error("chat.reactToMessage requires an emoji from the set or null to remove.");
+    }
+    const part = payload.part == null ? undefined : normalizeChatReactionPart(payload.part);
+    if (payload.part != null && !part) {
+      throw new Error("chat.reactToMessage received an invalid reaction part.");
+    }
     // The service checks the target against the transcript.
     return await requireService(args.agentChatService, "Agent chat service not available.").reactToMessage({
       sessionId: requireString(payload.sessionId, "chat.reactToMessage requires sessionId."),
       targetKey: requireString(payload.targetKey, "chat.reactToMessage requires targetKey."),
       emoji,
+      ...(part ? { part } : {}),
     });
   });
   register("chat.steer", { viewerAllowed: true, queueable: false }, async (payload, context) => {

@@ -24,7 +24,14 @@ import {
 import { backgroundCommandLabel } from "../../../shared/chatScheduledWork";
 import { readWorkflowScriptPlan } from "../../../shared/chatWorkflowScript";
 import { redactCommandLine } from "../../../shared/secretRedaction";
-import { assistantMessageReactionKey, isChatReactionEmoji, isCtoLearnedChange, isCtoReactionEmoji, userMessageReactionKey } from "../../../shared/types/chat";
+import {
+  assistantMessageReactionKey,
+  isCtoLearnedChange,
+  isCtoReactionEmoji,
+  normalizeChatReactionEmoji,
+  normalizeChatReactionPart,
+  userMessageReactionKey,
+} from "../../../shared/types/chat";
 import { sceneRowIdentity } from "../../../shared/chatScene";
 import { markdownEndsInsideCode } from "../../../shared/markdownUnclosedCode";
 import { adeCardProgressTotal, adeCardRowKey } from "../../../shared/adeCard";
@@ -3322,21 +3329,43 @@ function appendCtoLearnedRow(
 }
 
 /**
- * The person's reaction lands on the CTO message it names
- * (`metadata.userReaction`), the newest of theirs winning. A merged text row
- * keeps its first fragment's ids, so its key is the one the person clicked.
+ * The person's reaction lands on the CTO message it names: whole-message
+ * (`userReaction`) or a specific part (`partReactions`), newest winning and
+ * `removed: true` clearing it. A merged text row keeps its first fragment's
+ * ids, so its key is the one the person clicked.
  */
 function attachAssistantMessageReaction(
   rows: ChatTranscriptRenderEnvelope[],
   event: Extract<AgentChatEvent, { type: "assistant_message_reaction" }>,
 ): void {
-  if (!isChatReactionEmoji(event.emoji)) return;
+  const removed = event.removed === true || !event.emoji;
+  const normalized = removed ? null : normalizeChatReactionEmoji(event.emoji);
+  if (!removed && !normalized) return;
+  const part = event.part ? normalizeChatReactionPart(event.part) : null;
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const row = rows[index]!;
     if (row.event.type !== "text" || assistantMessageReactionKey(row.event) !== event.targetKey) continue;
+    if (part) {
+      const existing = row.event.partReactions ?? [];
+      const filtered = existing.filter((entry) => entry.id !== part.id);
+      const nextParts = removed || !normalized
+        ? filtered
+        : [...filtered, { id: part.id, quote: part.quote, emoji: normalized }];
+      rows[index] = {
+        ...row,
+        event: {
+          ...row.event,
+          ...(nextParts.length > 0 ? { partReactions: nextParts } : { partReactions: undefined }),
+        },
+      };
+      return;
+    }
     rows[index] = {
       ...row,
-      event: { ...row.event, userReaction: event.emoji },
+      event: {
+        ...row.event,
+        userReaction: removed || !normalized ? undefined : normalized,
+      },
     };
     return;
   }
@@ -3822,6 +3851,7 @@ export function appendCollapsedChatTranscriptEvent(
           // The phase label may ride only on a later fragment; the merged row
           // is the answer (or narration) as a whole.
           ...(event.phase && !previous.event.phase ? { phase: event.phase } : {}),
+          ...(event.replyTo && !previous.event.replyTo ? { replyTo: event.replyTo } : {}),
         },
       };
       return;

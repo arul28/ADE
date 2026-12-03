@@ -3,10 +3,14 @@ import {
   CHAT_OUTPUT_CONTEXT_PREAMBLE,
   MAX_CHAT_OUTPUT_CONTEXT_CHARS,
   extractChatOutputContextQuote,
+  extractTypedUserPreviewText,
   formatChatOutputContextBlock,
+  formatChatOutputContextForCopy,
   hasChatOutputContext,
   parseChatOutputContextBlocks,
   splitChatOutputContextSegments,
+  unwrapCtoMidTaskText,
+  wrapCtoMidTaskText,
 } from "./chatOutputContext";
 
 describe("chatOutputContext", () => {
@@ -70,5 +74,14 @@ describe("chatOutputContext", () => {
       { kind: "context", quote: "selected line", block },
       { kind: "text", text: " thanks" },
     ]);
+  });
+
+  it("unwraps scout mid-task steers and formats quotes cleanly for copy and previews", () => {
+    const block = formatChatOutputContextBlock("Should I start now?")!;
+    const typed = `${block} yea go ahead`;
+    const wrapped = wrapCtoMidTaskText(typed);
+    expect(unwrapCtoMidTaskText(wrapped)).toBe(typed);
+    expect(extractTypedUserPreviewText(wrapped)).toBe("yea go ahead");
+    expect(formatChatOutputContextForCopy(wrapped)).toBe("> Should I start now?\n\nyea go ahead");
   });
 });

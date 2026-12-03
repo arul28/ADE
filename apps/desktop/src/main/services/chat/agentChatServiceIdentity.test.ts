@@ -2679,14 +2679,37 @@ describe("CTO quiet turns (noReply and react)", () => {
     await completeCodexTurn(events, "turn-2", "Two PRs.");
     expect(textOf(events, "turn-2")).toBe("Two PRs.");
 
-    await service.sendMessage({ sessionId: session.id, text: "Thanks" }, { awaitDispatch: true });
+    // A person-authored turn refuses bare noReply (must reply or react first);
+    // 👀 followed by noReply is still allowed.
+    await service.sendMessage({ sessionId: session.id, text: "Check the deploy" }, { awaitDispatch: true });
+    expect(service.endCtoTurnQuietly({ sessionId: session.id }).quiet).toBe(false);
+    expect(service.reactToCtoMessage({ sessionId: session.id, emoji: "👀" })).toEqual({ reacted: true });
     expect(service.endCtoTurnQuietly({ sessionId: session.id })).toEqual({ quiet: true });
     await completeCodexTurn(events, "turn-3", "You're welcome.");
     expect(textOf(events, "turn-3")).toBe("");
+
+    // A wake turn (not written by the person) still allows bare noReply.
+    await service.sendMessage({
+      sessionId: session.id,
+      text: "Child chat finished a rebase.",
+      metadata: { hostContinuation: { reason: "cto_child_report" } },
+    }, { awaitDispatch: true });
+    expect(service.endCtoTurnQuietly({ sessionId: session.id })).toEqual({ quiet: true });
+    await completeCodexTurn(events, "turn-4", "Noted.");
+    expect(textOf(events, "turn-4")).toBe("");
+
+    // A person turn that ends silently with neither text nor reaction gets a fallback reaction.
+    await service.sendMessage({ sessionId: session.id, text: "Pass this to the helper" }, { awaitDispatch: true });
+    await completeCodexTurn(events, "turn-5", "");
+    const turn5Reactions = events
+      .filter((envelope) => envelope.event.type === "user_message_reaction" && envelope.event.turnId === "turn-5")
+      .map((envelope) => (envelope.event as Extract<AgentChatEvent, { type: "user_message_reaction" }>).emoji);
+    expect(turn5Reactions).toEqual(["👍"]);
+
     // Every client's completion chime reads the quiet ending off the `done` itself.
     const quietOf = (turnId: string) => events.find((envelope) => envelope.event.type === "done" && envelope.event.turnId === turnId)
       ?.event as Extract<AgentChatEvent, { type: "done" }> | undefined;
-    expect([quietOf("turn-1")?.quiet, quietOf("turn-2")?.quiet, quietOf("turn-3")?.quiet]).toEqual([true, undefined, true]);
+    expect([quietOf("turn-1")?.quiet, quietOf("turn-2")?.quiet, quietOf("turn-3")?.quiet, quietOf("turn-4")?.quiet]).toEqual([true, undefined, true, true]);
   });
 
   it("refuses both tools outside the CTO's own chat", async () => {

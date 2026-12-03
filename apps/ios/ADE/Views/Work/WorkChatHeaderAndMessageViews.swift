@@ -516,6 +516,8 @@ struct WorkChatMessageBubble: View, Equatable {
   /// long answer is easier to read, search and scroll there than inside the
   /// transcript. Only the assistant row surfaces it; the user bubble ignores it.
   var onOpenFullOutput: () -> Void
+  /// Jumps to the earlier user message referenced by `message.replyTo`.
+  var onTapReplyTo: (@MainActor (String) -> Void)? = nil
   /// Provider string for the current chat session (e.g. "claude", "codex", "cursor").
   /// Injected via `.environment(\.workChatProvider, ...)` by the session view.
   @Environment(\.workChatProvider) private var sessionProvider
@@ -539,7 +541,12 @@ struct WorkChatMessageBubble: View, Equatable {
     } else if let bot = message.botAuthor {
       WorkBotMessageRow(author: bot, text: message.markdown)
     } else if let adeReason = message.adeReason {
-      WorkAdeMessageRow(reason: adeReason, hostLabel: message.adeReasonLabel, text: message.markdown)
+      WorkAdeMessageRow(
+        reason: adeReason,
+        hostLabel: message.adeReasonLabel,
+        outcome: message.adeOutcome,
+        text: message.markdown
+      )
     } else {
       userRow
     }
@@ -604,6 +611,8 @@ struct WorkChatMessageBubble: View, Equatable {
   private var workViolet: Color { Color(red: 0x7c / 255.0, green: 0x3a / 255.0, blue: 0xed / 255.0) }
   private var workDeepViolet: Color { Color(red: 0x4c / 255.0, green: 0x1d / 255.0, blue: 0x95 / 255.0) }
 
+  @Environment(\.workReplyJump) private var replyJump
+
   private var assistantRow: some View {
     // Desktop parity: the agent answer is plain markdown prose on the flat
     // canvas — NO card, NO border, NO background. Just left-aligned text that
@@ -611,32 +620,89 @@ struct WorkChatMessageBubble: View, Equatable {
     // "Show more" step, and no summary row counting what is missing, because
     // nothing is missing.
     let preview = assistantPreview
+    let reactPicker = assistantReactions?.picker(for: assistantReactionInfo)
 
-    return VStack(alignment: .leading, spacing: 10) {
-      if preview.usesMonospacedRendering {
-        WorkAssistantMonospacedPreview(text: preview.text)
-          .accessibilityLabel(workAssistantMessageAccessibilityLabel(preview))
-      } else {
-        WorkMarkdownRenderer(
-          markdown: preview.text,
-          streamingCacheKey: isStreaming ? message.id : nil
-        )
-          .environment(\.workSceneMessageId, message.id)
-          // A scene's own controls must stay reachable; prose reads as one label.
-          .accessibilityElement(children: workTextMayContainScene(preview.text) ? .contain : .ignore)
-          .accessibilityLabel(workAssistantMessageAccessibilityLabel(preview))
+    return VStack(alignment: .leading, spacing: 6) {
+      if let replyTo = message.replyTo {
+        WorkReplyToIndicatorView(replyTo: replyTo) {
+          if let onTapReplyTo {
+            onTapReplyTo(replyTo.targetKey)
+          } else {
+            replyJump?.jump(replyTo.targetKey)
+          }
+        }
       }
-    }
+      let rendersPerBlockReactions = !preview.usesMonospacedRendering
+        && (assistantReactions != nil || !message.assistantPartReactions.isEmpty)
+      VStack(alignment: .leading, spacing: 10) {
+        if preview.usesMonospacedRendering {
+          WorkAssistantMonospacedPreview(text: preview.text)
+            .accessibilityLabel(workAssistantMessageAccessibilityLabel(preview))
+        } else if rendersPerBlockReactions {
+          // On scout chats (and archived messages with part reactions), render
+          // each markdown chunk with its own long-press menu and inline
+          // Slack-style reaction chips directly underneath the matched chunk.
+          let blocks = parseMarkdownBlocks(
+            preview.text,
+            digest: message.markdownRevision == 0 && preview.text.utf8.count == message.markdown.utf8.count
+              ? message.markdownDigest
+              : nil
+          )
+          let partReactionsByBlock = workPartReactionsByBlockIndex(
+            parts: message.assistantPartReactions,
+            blocks: blocks
+          )
+          ForEach(Array(blocks.enumerated()), id: \.element.id) { blockIndex, block in
+            let blockReaction = WorkAssistantReactionInfo(
+              key: message.assistantReactionKey,
+              emoji: message.assistantReaction,
+              partReactions: partReactionsByBlock[blockIndex] ?? [],
+              isLastRow: blockIndex == blocks.count - 1
+            )
+            WorkMarkdownBlockView(
+              block: block,
+              isStreamingTail: false,
+              isMessageStreaming: isStreaming
+            )
+            .environment(\.workSceneMessageId, message.id)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .workAssistantMessageContextMenu(
+              messageId: message.id,
+              block: block,
+              onCopy: { UIPasteboard.general.string = message.markdown },
+              onOpenFullOutput: onOpenFullOutput,
+              linkTexts: block.kind.inlineTexts,
+              reaction: assistantReactionInfo,
+              onReact: reactPicker
+            )
+            .workAssistantReactionFooter(blockReaction, onReact: reactPicker)
+          }
+        } else {
+          WorkMarkdownRenderer(
+            markdown: preview.text,
+            streamingCacheKey: isStreaming ? message.id : nil
+          )
+            .environment(\.workSceneMessageId, message.id)
+            // A scene's own controls must stay reachable; prose reads as one label.
+            .accessibilityElement(children: workTextMayContainScene(preview.text) ? .contain : .ignore)
+            .accessibilityLabel(workAssistantMessageAccessibilityLabel(preview))
+        }
+      }
       .frame(maxWidth: .infinity, alignment: .leading)
-    .workAssistantMessageContextMenu(
-      messageId: message.id,
-      onCopy: { UIPasteboard.general.string = message.markdown },
-      onOpenFullOutput: onOpenFullOutput,
-      linkTexts: [preview.text],
-      reaction: assistantReactionInfo,
-      onReact: assistantReactions?.picker(for: assistantReactionInfo)
-    )
-    .workAssistantReactionFooter(assistantReactionInfo, onReact: assistantReactions?.picker(for: assistantReactionInfo))
+      .workAssistantMessageContextMenu(
+        messageId: message.id,
+        onCopy: { UIPasteboard.general.string = message.markdown },
+        onOpenFullOutput: onOpenFullOutput,
+        linkTexts: [preview.text],
+        reaction: assistantReactionInfo,
+        onReact: reactPicker
+      )
+      .workAssistantReactionFooter(
+        rendersPerBlockReactions ? WorkAssistantReactionInfo() : assistantReactionInfo,
+        onReact: rendersPerBlockReactions ? nil : reactPicker
+      )
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
     .accessibilityElement(children: .contain)
     .adeInspectable(
       "Work.Chat.MessageBubble.Assistant",
@@ -784,7 +850,11 @@ struct WorkChatMessageBubble: View, Equatable {
   }
 
   private var assistantReactionInfo: WorkAssistantReactionInfo {
-    WorkAssistantReactionInfo(key: message.assistantReactionKey, emoji: message.assistantReaction)
+    WorkAssistantReactionInfo(
+      key: message.assistantReactionKey,
+      emoji: message.assistantReaction,
+      partReactions: message.assistantPartReactions
+    )
   }
 
   /// Always the preview the transcript computed for this message. Re-slicing it
@@ -2696,15 +2766,39 @@ extension View {
     onOpenFullOutput: @escaping () -> Void,
     linkTexts: [String] = [],
     reaction: WorkAssistantReactionInfo? = nil,
-    onReact: (@MainActor (String) -> Void)? = nil
+    onReact: (@MainActor (String?, WorkChatReactionPart?) -> Void)? = nil
   ) -> some View {
+    let chunkPart: WorkChatReactionPart? = block.flatMap { workMarkdownBlockReactionPart($0) }
+    let currentPartEmoji: String? = chunkPart.flatMap { part in
+      reaction?.partReactions.first(where: { $0.id == part.id })?.emoji
+    }
     // A table block's copy items join this menu (`WorkMessageTextMenuItems`),
     // so the table puts no second menu over the reply's.
-    environment(\.workMarkdownTableCopyInHostMenu, block.map(workMarkdownBlockIsTable) ?? false)
+    return environment(\.workMarkdownTableCopyInHostMenu, block.map(workMarkdownBlockIsTable) ?? false)
     .adeContextMenu {
-      // The CTO thread: the long press that copies also reacts.
+      // The CTO thread: long-pressing a chunk lets you react to that exact part
+      // (or switch to reacting to the whole message).
       if let onReact {
-        WorkAssistantReactionPicker(current: reaction?.emoji, onPick: onReact)
+        if let chunkPart {
+          WorkAssistantReactionPicker(
+            current: currentPartEmoji,
+            label: "React to this part",
+            onPick: { emoji in onReact(emoji, chunkPart) }
+          )
+          ADEMenu {
+            WorkAssistantReactionPicker(
+              current: reaction?.emoji,
+              onPick: { emoji in onReact(emoji, nil) }
+            )
+          } label: {
+            Label("React to whole message", systemImage: "face.smiling")
+          }
+        } else {
+          WorkAssistantReactionPicker(
+            current: reaction?.emoji,
+            onPick: { emoji in onReact(emoji, nil) }
+          )
+        }
       }
       // Copy the reply, copy the long-pressed part, or select any range of it
       // (and comment on it) in the selection sheet.
@@ -2716,6 +2810,65 @@ extension View {
         WorkMessageLinkMenuItems(source: .assistant(linkTexts))
       }
     }
+  }
+}
+
+/// Extracts a clean reaction quote from a long-pressed markdown chunk on iPhone.
+func workMarkdownBlockReactionPart(_ block: WorkMarkdownBlock) -> WorkChatReactionPart? {
+  let raw: String
+  switch block.kind {
+  case .code(_, let code):
+    raw = code.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+  case .rule, .proofCitation, .proofCompare:
+    return nil
+  default:
+    raw = block.kind.inlineTexts.joined(separator: " ")
+  }
+  return workNormalizedChatReactionPart(quote: raw)
+}
+
+/// Faint one-line `↩ <preview>` indicator shown above a scout reply when it
+/// answers an earlier message rather than the newest message directly above.
+struct WorkReplyToIndicatorView: View {
+  let replyTo: WorkChatReplyTo
+  let onTap: () -> Void
+
+  var body: some View {
+    Button(action: onTap) {
+      HStack(spacing: 4) {
+        Image(systemName: "arrowshape.turn.up.left")
+          .font(.system(size: 10, weight: .semibold))
+          .foregroundStyle(ADEColor.textSecondary.opacity(0.7))
+        Text(replyTo.preview.isEmpty ? "Earlier message" : replyTo.preview)
+          .font(.caption)
+          .foregroundStyle(ADEColor.textSecondary.opacity(0.78))
+          .lineLimit(1)
+          .truncationMode(.tail)
+      }
+      .frame(minHeight: 32, alignment: .leading)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .padding(.vertical, -5)
+    .accessibilityLabel("Replying to: \(replyTo.preview.isEmpty ? "earlier message" : replyTo.preview)")
+    .accessibilityHint("Jumps to the original message")
+    .accessibilityIdentifier("Work.Chat.ReplyToIndicator")
+  }
+}
+
+/// Environment hook for jumping to the user message a scout reply references.
+struct WorkReplyJumpContext {
+  let jump: @MainActor (_ targetKey: String) -> Void
+}
+
+private struct WorkReplyJumpKey: EnvironmentKey {
+  static let defaultValue: WorkReplyJumpContext? = nil
+}
+
+extension EnvironmentValues {
+  var workReplyJump: WorkReplyJumpContext? {
+    get { self[WorkReplyJumpKey.self] }
+    set { self[WorkReplyJumpKey.self] = newValue }
   }
 }
 
@@ -2742,15 +2895,19 @@ struct WorkUserMessageReactionBadge: View {
 /// The CTO thread's reaction actions, injected into its transcript cells. Nil
 /// on every other chat and on an archived CTO chat.
 struct WorkAssistantReactionContext {
-  /// The message's key, the emoji it shows now, and the person's pick.
-  let react: @MainActor (_ targetKey: String, _ current: String?, _ emoji: String) -> Void
+  /// The message's key, current emoji on that target, the person's pick (nil = remove), and optional part.
+  let react: @MainActor (_ targetKey: String, _ current: String?, _ emoji: String?, _ part: WorkChatReactionPart?) -> Void
 
-  /// The pick handler for one answer, or nil when it has no key to name it by.
-  func picker(for info: WorkAssistantReactionInfo) -> (@MainActor (String) -> Void)? {
+  /// The pick handler for one answer (supporting whole-message and per-part reactions + undo).
+  func picker(for info: WorkAssistantReactionInfo) -> (@MainActor (String?, WorkChatReactionPart?) -> Void)? {
     guard let key = info.key else { return nil }
-    let current = info.emoji
+    let wholeCurrent = info.emoji
+    let parts = info.partReactions
     let react = react
-    return { emoji in react(key, current, emoji) }
+    return { emoji, part in
+      let current = part.flatMap { p in parts.first(where: { $0.id == p.id })?.emoji } ?? (part == nil ? wholeCurrent : nil)
+      react(key, current, emoji, part)
+    }
   }
 }
 
@@ -2775,80 +2932,142 @@ extension EnvironmentValues {
   }
 }
 
-/// The person's eight reactions as one palette row, in desktop order. Used
-/// in an answer's long-press menu and in its pill's menu.
+/// The person's reactions as a quick palette row + "More emoji" menu + undo.
+/// Tapping the already-active emoji toggles it off (removes the reaction).
 struct WorkAssistantReactionPicker: View {
   let current: String?
-  let onPick: @MainActor (String) -> Void
+  var label: String? = nil
+  let onPick: @MainActor (String?) -> Void
 
   var body: some View {
     ControlGroup {
-      ForEach(chatReactionEmojis, id: \.self) { emoji in
-        // A toggle, so the palette marks the current reaction. Picking it
-        // again keeps it (the person's reaction is replaced, never cleared).
-        Toggle(isOn: Binding(get: { emoji == current }, set: { _ in onPick(emoji) })) {
+      ForEach(chatReactionQuickEmojis, id: \.self) { emoji in
+        Toggle(isOn: Binding(
+          get: { emoji == current },
+          set: { _ in onPick(emoji == current ? nil : emoji) }
+        )) {
           Text(emoji)
         }
-        // A palette row keeps its menu open by default; a pick is the whole
-        // answer, so close the menu like Messages does.
         .menuActionDismissBehavior(.enabled)
-        .accessibilityLabel(chatReactionMeanings[emoji] ?? emoji)
+        .accessibilityLabel(emoji == current ? "Remove \(chatReactionMeanings[emoji] ?? emoji)" : (chatReactionMeanings[emoji] ?? emoji))
       }
     }
     .controlGroupStyle(.palette)
+    ADEMenu {
+      ForEach(chatReactionMoreEmojis, id: \.self) { emoji in
+        Button {
+          onPick(emoji == current ? nil : emoji)
+        } label: {
+          Text("\(emoji)  \((chatReactionMeanings[emoji] ?? "").capitalized)")
+        }
+      }
+    } label: {
+      Label(label.map { "More emoji (\($0.lowercased()))" } ?? "More emoji", systemImage: "plus.circle")
+    }
+    if current != nil {
+      Button(role: .destructive) {
+        onPick(nil)
+      } label: {
+        Label("Remove reaction", systemImage: "xmark.circle")
+      }
+    }
   }
 }
 
 extension View {
-  /// The person's reaction under the last row of a CTO answer: a Slack-style
-  /// pill. Tapping it opens the same picker as the long press.
-  func workAssistantReactionFooter(_ info: WorkAssistantReactionInfo, onReact: (@MainActor (String) -> Void)?) -> some View {
+  /// The person's whole-message and per-part reactions under a CTO answer row.
+  func workAssistantReactionFooter(
+    _ info: WorkAssistantReactionInfo,
+    onReact: (@MainActor (String?, WorkChatReactionPart?) -> Void)?
+  ) -> some View {
     modifier(WorkAssistantReactionFooter(info: info, onReact: onReact))
   }
 }
 
 /// Always the same stack, so the answer above keeps its identity when a pill
-/// arrives; only the pill pops in.
+/// arrives; only the pills pop in.
 private struct WorkAssistantReactionFooter: ViewModifier {
   let info: WorkAssistantReactionInfo
-  let onReact: (@MainActor (String) -> Void)?
+  let onReact: (@MainActor (String?, WorkChatReactionPart?) -> Void)?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   func body(content: Content) -> some View {
-    let emoji = info.isLastRow ? info.emoji : nil
-    VStack(alignment: .leading, spacing: 6) {
+    let wholeEmoji = info.isLastRow ? info.emoji : nil
+    let partReactions = info.partReactions
+    let hasPills = wholeEmoji != nil || !partReactions.isEmpty
+    VStack(alignment: .leading, spacing: 4) {
       content
-      if let emoji {
-        WorkAssistantReactionPill(emoji: emoji, onReact: onReact)
-          // A new emoji is a new pill, so it pops in again.
-          .id(emoji)
-          .transition(reduceMotion ? .opacity : .scale(scale: 0.5, anchor: .leading).combined(with: .opacity))
+      if hasPills {
+        FlowReactionPillsRow(
+          wholeEmoji: wholeEmoji,
+          partReactions: partReactions,
+          onReact: onReact
+        )
+        .transition(reduceMotion ? .opacity : .scale(scale: 0.7, anchor: .leading).combined(with: .opacity))
       }
     }
-    .animation(ADEMotion.emphasis(reduceMotion: reduceMotion), value: emoji)
+    .animation(ADEMotion.emphasis(reduceMotion: reduceMotion), value: wholeEmoji)
+    .animation(ADEMotion.emphasis(reduceMotion: reduceMotion), value: partReactions)
   }
 }
 
+private struct FlowReactionPillsRow: View {
+  let wholeEmoji: String?
+  let partReactions: [WorkAssistantPartReaction]
+  let onReact: (@MainActor (String?, WorkChatReactionPart?) -> Void)?
+
+  var body: some View {
+    HStack(spacing: 6) {
+      if let wholeEmoji {
+        WorkAssistantReactionPill(
+          emoji: wholeEmoji,
+          isPart: false,
+          onRemove: onReact.map { handler in { handler(nil, nil) } }
+        )
+        .id("whole:\(wholeEmoji)")
+      }
+      ForEach(partReactions) { entry in
+        let part = WorkChatReactionPart(id: entry.id, quote: entry.quote)
+        WorkAssistantReactionPill(
+          emoji: entry.emoji,
+          isPart: true,
+          onRemove: onReact.map { handler in { handler(nil, part) } }
+        )
+        .id("part:\(entry.id):\(entry.emoji)")
+      }
+    }
+  }
+}
+
+/// Compact Slack-style reaction chip (emoji + 1, no repeated quote text).
+/// Tapping removes the reaction directly; long-pressing the block or message
+/// opens the emoji picker to add or change reactions.
 struct WorkAssistantReactionPill: View {
   let emoji: String
-  let onReact: (@MainActor (String) -> Void)?
+  var isPart: Bool = false
+  let onRemove: (@MainActor () -> Void)?
 
   var body: some View {
     Group {
-      if let onReact {
-        ADEMenu {
-          WorkAssistantReactionPicker(current: emoji, onPick: onReact)
+      if let onRemove {
+        Button {
+          ADEHaptics.light()
+          onRemove()
         } label: {
           label
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
-        .accessibilityHint("Changes your reaction")
+        .accessibilityHint("Removes your reaction")
       } else {
         label
       }
     }
-    .accessibilityLabel("You reacted: \(chatReactionMeanings[emoji] ?? emoji)")
+    .accessibilityLabel(
+      onRemove != nil
+        ? "Remove \(emoji) reaction"
+        : "You reacted: \(chatReactionMeanings[emoji] ?? emoji)"
+    )
+    .accessibilityIdentifier(isPart ? "Work.Chat.AssistantPartReactionPill" : "Work.Chat.AssistantReactionPill")
   }
 
   private var label: some View {
@@ -2861,7 +3080,7 @@ struct WorkAssistantReactionPill: View {
         .foregroundStyle(ADEColor.accent)
     }
     .padding(.horizontal, 8)
-    .frame(height: 20)
+    .frame(height: 22)
     .background(ADEColor.accent.opacity(0.14), in: Capsule(style: .continuous))
     .overlay(Capsule(style: .continuous).strokeBorder(ADEColor.accent.opacity(0.4), lineWidth: 1))
     .contentShape(Capsule(style: .continuous))
@@ -2960,6 +3179,19 @@ struct WorkBotMessageRow: View {
   }
 }
 
+/// Strips internal scout-instruction footer from a `cto_stall_nudge` before
+/// displaying it to the person (desktop `stripCtoStallNudgeInstructions`).
+func workStripCtoStallNudgeInstructions(_ text: String) -> String {
+  let pattern = #"\r?\n\r?\nFix what is not the person's call by steering the chat[\s\S]*$"#
+  guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+    return text
+  }
+  let range = NSRange(text.startIndex..<text.endIndex, in: text)
+  let cleaned = regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "")
+    .trimmingCharacters(in: .whitespacesAndNewlines)
+  return cleaned.isEmpty ? text : cleaned
+}
+
 /// A message ADE wrote into the chat (a recovery resume, a status check, a
 /// wake). Never the reader's bubble: one quiet "ADE" line with the reason, and
 /// a tap opens the words the agent read (desktop `FoldedMessageRow`, source
@@ -2968,11 +3200,18 @@ struct WorkAdeMessageRow: View {
   let reason: String
   /// The host's line (`metadata.hostContinuation.label`); nil from an older host.
   var hostLabel: String? = nil
+  /// Concise outcome for a completed quiet `cto_stall_nudge` turn (e.g.
+  /// "Checked · still working"), rendered right on the existing collapsed pill.
+  var outcome: String? = nil
   let text: String
   @State private var isExpanded = false
 
   var body: some View {
     let label = hostLabel.flatMap { $0.isEmpty ? nil : $0 } ?? workAdeMessageReasonLabel(reason)
+    let trimmedOutcome = outcome?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let displayOutcome = (trimmedOutcome?.isEmpty == false) ? trimmedOutcome : nil
+    let displayText = reason == "cto_stall_nudge" ? workStripCtoStallNudgeInstructions(text) : text
+    let accessibilitySummary = displayOutcome.map { "\(label) · \($0)" } ?? label
     VStack(alignment: .leading, spacing: 6) {
       Button {
         withAnimation(.easeOut(duration: 0.15)) { isExpanded.toggle() }
@@ -2988,6 +3227,17 @@ struct WorkAdeMessageRow: View {
             .font(.caption)
             .foregroundStyle(ADEColor.textMuted)
             .lineLimit(1)
+          if let displayOutcome {
+            Text("·")
+              .font(.caption)
+              .foregroundStyle(ADEColor.textMuted)
+              .accessibilityHidden(true)
+            Text(displayOutcome)
+              .font(.caption.weight(.medium))
+              .foregroundStyle(ADEColor.textSecondary)
+              .lineLimit(1)
+              .layoutPriority(1)
+          }
           Spacer(minLength: 4)
           Image(systemName: "chevron.right")
             .font(.caption2.weight(.semibold))
@@ -2998,10 +3248,10 @@ struct WorkAdeMessageRow: View {
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .accessibilityLabel("Message \(Brand.name) sent: \(label)")
+      .accessibilityLabel("Message \(Brand.name) sent: \(accessibilitySummary)")
       .accessibilityHint(isExpanded ? "Hides what the agent was told." : "Shows what the agent was told.")
       if isExpanded {
-        Text(text)
+        Text(displayText)
           .font(.caption)
           .foregroundStyle(ADEColor.textSecondary)
           .textSelection(.enabled)

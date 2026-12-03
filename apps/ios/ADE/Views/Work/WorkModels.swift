@@ -192,6 +192,10 @@ struct WorkChatMessage: Identifiable, Equatable {
   var adeReason: String? = nil
   /// The host's line for `adeReason`; nil from an older host.
   var adeReasonLabel: String? = nil
+  /// Concise outcome derived for a completed quiet `cto_stall_nudge` turn
+  /// (e.g. "Checked · still working", "Checked · sent it a fix"). Nil while
+  /// running, on failed/interrupted turns, or when the scout replied in words.
+  var adeOutcome: String? = nil
   /// Set for a message another person wrote on a shared lane: "From <name>".
   var guestAuthorName: String? = nil
   /// Set for a message a scout wrote (its answer, or its ask): drawn with
@@ -201,6 +205,8 @@ struct WorkChatMessage: Identifiable, Equatable {
   var unprocessedResolution: WorkUserMessageResolution? = nil
   /// The CTO's newest reaction on this user message (one of `ctoReactionMeanings`).
   var ctoReaction: String? = nil
+  /// Keys a CTO `replyTo` or `user_message_reaction` can name this user message by.
+  var userReactionKeys: [String] = []
   /// The key a person's reaction names this assistant message by: its first
   /// fragment's `workAssistantMessageReactionKey`. Nil for user messages.
   var assistantReactionKey: String? = nil
@@ -211,6 +217,10 @@ struct WorkChatMessage: Identifiable, Equatable {
   /// The person's newest reaction on this assistant message (one of
   /// `chatReactionMeanings`). CTO only.
   var assistantReaction: String? = nil
+  /// Per-part reactions on specific quoted chunks of this assistant message. CTO only.
+  var assistantPartReactions: [WorkAssistantPartReaction] = []
+  /// Which earlier user message this assistant reply is answering, when set by the host.
+  var replyTo: WorkChatReplyTo? = nil
   /// Monotonic content revision for the incremental streaming path. The
   /// off-main snapshot fold stamps `markdownDigest` once, but live deltas
   /// mutate the same message on the main actor and must invalidate preview
@@ -1505,6 +1515,8 @@ struct WorkAssistantMarkdownBlockRenderModel: Identifiable, Equatable {
   var isMessageStreaming = false
   /// The person's reaction on the source message (`WorkAssistantReactionInfo`).
   var reaction = WorkAssistantReactionInfo()
+  /// Set on the first block of a scout reply when showing the `↩ <preview>` reply-to line.
+  var replyTo: WorkChatReplyTo? = nil
 
   static func == (lhs: WorkAssistantMarkdownBlockRenderModel, rhs: WorkAssistantMarkdownBlockRenderModel) -> Bool {
     lhs.id == rhs.id
@@ -1514,6 +1526,7 @@ struct WorkAssistantMarkdownBlockRenderModel: Identifiable, Equatable {
       && lhs.isStreamingTail == rhs.isStreamingTail
       && lhs.isMessageStreaming == rhs.isMessageStreaming
       && lhs.reaction == rhs.reaction
+      && lhs.replyTo == rhs.replyTo
       && lhs.block == rhs.block
   }
 }
@@ -1530,6 +1543,8 @@ struct WorkAssistantMonospacedRenderModel: Identifiable, Equatable {
   var sourceDigest: String = ""
   /// The person's reaction on the source message (`WorkAssistantReactionInfo`).
   var reaction = WorkAssistantReactionInfo()
+  /// Set when showing the `↩ <preview>` reply-to line above this message.
+  var replyTo: WorkChatReplyTo? = nil
 
   static func == (lhs: WorkAssistantMonospacedRenderModel, rhs: WorkAssistantMonospacedRenderModel) -> Bool {
     lhs.id == rhs.id
@@ -1538,17 +1553,19 @@ struct WorkAssistantMonospacedRenderModel: Identifiable, Equatable {
       && lhs.itemId == rhs.itemId
       && lhs.sourceDigest == rhs.sourceDigest
       && lhs.reaction == rhs.reaction
+      && lhs.replyTo == rhs.replyTo
       && lhs.text == rhs.text
       && lhs.accessibilityLabel == rhs.accessibilityLabel
   }
 }
 
 /// What one row of an assistant answer needs for the person's reaction: the
-/// message's reaction key and emoji, and whether this row is the answer's last
-/// (the pill draws under it).
+/// message's reaction key, whole-message emoji, per-part reactions belonging
+/// to this row, and whether this row is the answer's last.
 struct WorkAssistantReactionInfo: Equatable, Hashable {
   var key: String? = nil
   var emoji: String? = nil
+  var partReactions: [WorkAssistantPartReaction] = []
   var isLastRow = true
 }
 
@@ -2590,6 +2607,7 @@ struct WorkChatEnvelope: Identifiable, Equatable {
   /// The key a person's reaction names this CTO `text` event by
   /// (`workAssistantMessageReactionKey`); nil for any other event.
   var assistantMessageReactionKey: String? = nil
+  var assistantReplyTo: WorkChatReplyTo? = nil
   /// The key a thread comment names this `text` event by
   /// (`workThreadCommentMessageKey`); nil for any other event.
   var threadCommentMessageKey: String? = nil
@@ -2717,7 +2735,7 @@ enum WorkChatEvent: Equatable {
   /// CTO only: the person's emoji on a CTO message
   /// (`AgentChatEvent.assistantMessageReaction`). Folded onto that message by
   /// `buildWorkChatMessages`; draws no row and belongs to no turn.
-  case assistantMessageReaction(targetKey: String, emoji: String)
+  case assistantMessageReaction(targetKey: String, emoji: String?, removed: Bool = false, part: WorkChatReactionPart? = nil)
   case assistantText(text: String, turnId: String?, itemId: String?)
   case toolCall(tool: String, argsText: String, itemId: String, parentItemId: String?, turnId: String?)
   case toolResult(tool: String, resultText: String, itemId: String, parentItemId: String?, turnId: String?, status: WorkToolCardStatus, sources: [AgentChatSourceRef]?, sourceRefsOmittedForMobile: Int?)

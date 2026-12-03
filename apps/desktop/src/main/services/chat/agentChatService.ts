@@ -1,6 +1,7 @@
 import { DAEX_ENV_MIRROR_KEY, applyDaexEnvAliases, daexEnvCopies, withDaexEnvAliases } from "../../../shared/envAliases";
 import { createCodexPlanDecisions, readCodexPlanHandoffs, type CodexPlanHandoffRecord, type PlanPresence } from "./codexPlanHandoff";
 import { cutTextAtCodePoint, tailTextAtCodePoint } from "../../../shared/codePointText";
+import { wrapCtoMidTaskText } from "../../../shared/chatOutputContext";
 import { StringDecoder } from "node:string_decoder";
 import { githubExtraHeaderGitEnv, runGitWithGithubAuthFallback } from "../git/gitTransportAuth";
 import { markFeatureFound } from "../onboarding/featureFound";
@@ -1060,7 +1061,11 @@ import {
   CHAT_REACTION_EMOJIS,
   isCtoReactionEmoji,
   normalizeChatReactionEmoji,
+  normalizeChatReactionPart,
   assistantMessageReactionKey,
+  userMessageReactionKey,
+  type AgentChatReplyTo,
+  type ChatReactionPart,
   type CtoReactionEmoji,
   supportsActiveTurnDispatchMode,
   cursorSessionRunsInCloud,
@@ -1227,10 +1232,14 @@ import {
   type CrossMachineBatchChatState,
 } from "./crossMachineHandoffSource";
 import {
+  clipReplyToPreview,
   ctoLookingReactTarget,
+  ctoNoReplyRefusal,
+  ctoSilentPersonTurnFallback,
   ctoTurnEndsQuiet,
   isCtoReviewMessage,
   newCtoQuietTurnState,
+  resolveCtoFinalReplyTarget,
   startCtoQuietTurn,
   stepCtoQuietTurn,
   type CtoQuietTurnState,
@@ -1241,12 +1250,18 @@ import {
   ctoReactableMessage,
   ctoReactionFeedbackSinceLastTurn,
   parseCtoReactionFeedback,
+  removeCtoReactionFeedback,
   restoreCtoReactionFeedback,
   settleCtoReactionFeedback,
   stageCtoReactionFeedback,
   type CtoReactionFeedback,
   type CtoReactionFeedbackQueue,
 } from "./ctoReactionFeedback";
+import {
+  CTO_REACTION_ACTION_DEBOUNCE_MS,
+  buildCtoReactionActionPrompt,
+  decideCtoReactionAction,
+} from "./ctoReactionActions";
 import {
   CrossMachineHandoffReturnRefusedError,
   createCrossMachineHandoffDestination,
@@ -6918,6 +6933,16 @@ type ManagedChatSession = {
    * (`ctoReactionFeedbackSinceLastTurn`).
    */
   ctoReactionFeedback?: CtoReactionFeedbackQueue;
+  /** CTO only: debounced actionable reaction (👍 approve / 👎 stop) timer, cancelled on undo/swap/new message. */
+  ctoReactionActionPending?: {
+    timer: ReturnType<typeof setTimeout>;
+    token: number;
+    action: "approve" | "stop_and_ask";
+    targetKey: string;
+    partId?: string;
+  } | null;
+  /** CTO only: dedupe keys for approval reactions that already triggered a turn. */
+  ctoReactionActedKeys?: Set<string>;
   preferredExecutionLaneId: string | null;
   selectedExecutionLaneId: string | null;
   lastLaneDirectiveKey: string | null;
@@ -7066,6 +7091,8 @@ type ManagedChatSession = {
   /** See `PersistedChatState.historyGeneration`. Absent means 1. */
   historyGeneration?: number;
   lastActivityTimestamp: number;
+  /** ISO stamp of the newest real event observed in this process (null until live activity arrives). */
+  lastLiveActivityAt?: string | null;
   /** Until when a step can be the one that raised the newest card, and the model's newest step (`worksPastOpenCard`). */
   cardStepEndsAt?: number;
   lastModelStepAt?: number;
@@ -17878,7 +17905,8 @@ export function createAgentChatService(args: {
         ctoMemoryService: scout.memory,
         readHistory: (historyArgs) => readCtoHistoryFor(scout.botId)(historyArgs),
         ...(scoutState ? { readProjectStatus: () => scoutState.readProjectStatus() } : {}),
-        postInterimReply: ({ text }) => postCtoInterimReply({ sessionId, text }),
+        postInterimReply: ({ text, replyTo }) => postCtoInterimReply({ sessionId, text, ...(replyTo ? { replyTo } : {}) }),
+        setReplyTarget: async ({ target }) => setCtoReplyTarget({ sessionId, target }),
         endTurnQuietly: async () => endCtoTurnQuietly({ sessionId }),
         reactToMessage: async ({ emoji }) => reactToCtoMessage({ sessionId, emoji }),
         setNeed: ({ childSessionId, line, machine }) => setCtoNeed({ ctoSessionId: sessionId, childSessionId, line, machine }),
@@ -28914,6 +28942,30 @@ export function createAgentChatService(args: {
     options: CommitChatEventOptions = {},
   ): void => {
     let decoratedEvent = event.type === "error" ? decorateAgentCliError(managed, event) : event;
+    if (decoratedEvent.type === "done" && managed.session.identityKey === "cto") {
+      // Never leave the person with silence when they wrote in this turn: if
+      // the turn completed with neither visible words nor a reaction (across
+      // any provider), emit a fallback reaction (or brief reply if no target
+      // key is in memory) right before committing `done`.
+      const fallback = ctoSilentPersonTurnFallback(managed.ctoTurn, decoratedEvent);
+      if (fallback) {
+        if (managed.ctoTurn) managed.ctoTurn.quiet = null;
+        if (fallback.kind === "reaction") {
+          commitChatEvent(managed, {
+            type: "user_message_reaction",
+            targetKey: fallback.targetKey,
+            emoji: fallback.emoji,
+            ...(decoratedEvent.turnId ? { turnId: decoratedEvent.turnId } : {}),
+          }, options);
+        } else {
+          commitChatEvent(managed, {
+            type: "text",
+            text: fallback.text,
+            ...(decoratedEvent.turnId ? { turnId: decoratedEvent.turnId } : {}),
+          }, options);
+        }
+      }
+    }
     if (decoratedEvent.type === "done") {
       // What the completion chime needs to stay silent, stamped where it is
       // known: a quiet CTO ending (read before the step below clears it) and
@@ -28931,8 +28983,26 @@ export function createAgentChatService(args: {
     if (managed.session.identityKey === "cto") {
       managed.ctoTurn ??= newCtoQuietTurnState();
       if (stepCtoQuietTurn(managed.ctoTurn, decoratedEvent, managed.session.provider)) return;
+      // Attach `replyTo` on scout replies when an explicit target was set or
+      // when the turn knows which person message it is answering (the renderer
+      // hides the indicator whenever the target sits directly above the reply).
+      if (decoratedEvent.type === "text" && !decoratedEvent.replyTo && decoratedEvent.text.trim().length > 0) {
+        if (managed.ctoTurn.explicitReplyTo) {
+          decoratedEvent = { ...decoratedEvent, replyTo: managed.ctoTurn.explicitReplyTo };
+          managed.ctoTurn.explicitReplyTo = null;
+        } else if (decoratedEvent.phase !== "partial_answer") {
+          const finalTarget = resolveCtoFinalReplyTarget(managed.ctoTurn);
+          if (finalTarget) {
+            decoratedEvent = { ...decoratedEvent, replyTo: finalTarget };
+          }
+        }
+      }
     }
     if (decoratedEvent.type === "user_message" && isPersonAuthoredUserMessage(decoratedEvent.metadata)) {
+      if (managed.ctoReactionActionPending) {
+        clearTimeout(managed.ctoReactionActionPending.timer);
+        managed.ctoReactionActionPending = null;
+      }
       // Before the write: a queued move is cancelled by a NEW message from the
       // person (a scheduled wake or an agent's relay is not one), and the
       // orchestrator tells new from a delivery update by checking the
@@ -29038,7 +29108,9 @@ export function createAgentChatService(args: {
     }
     // A steer that went nowhere is not activity: the chat did nothing new.
     if (!(liveEvent.type === "user_message" && isDroppedSteerDeliveryState(liveEvent.deliveryState))) {
-      managed.session.lastActivityAt = nowIso();
+      const activityIso = nowIso();
+      managed.session.lastActivityAt = activityIso;
+      managed.lastLiveActivityAt = activityIso;
     }
     trackSubagentEvent(managed, liveEvent);
     if (liveEvent.type === "subagent_result") settleEndedSubagentCardsSoon(managed);
@@ -29683,6 +29755,7 @@ export function createAgentChatService(args: {
   const emitLiveOnlyChatEvent = (managed: ManagedChatSession, event: AgentChatEvent): void => {
     flushBufferedCommandOutput(managed);
     managed.lastActivityTimestamp = Date.now();
+    managed.lastLiveActivityAt = nowIso();
     // Retry/reconnect activity bypasses emitChatEvent so it stays live-only.
     // Flush any 100ms text/reasoning buffer first, otherwise that older
     // fragment publishes after the retry and clients treat it as recovery.
@@ -75703,13 +75776,9 @@ export function createAgentChatService(args: {
    * The CTO's quick reply while it works. Every steering provider folds a
    * mid-task note into its FINAL reply, so a person who asks something during
    * a long task waits for the whole task. A person's inline message to a busy
-   * CTO goes to the model wrapped in this instruction (the bubble still shows
-   * what they typed), and each one grants the turn one `replyNow`.
+   * CTO goes to the model wrapped in `wrapCtoMidTaskText` (the bubble still
+   * shows what they typed), and each one grants the turn one `replyNow`.
    */
-  const wrapCtoMidTaskText = (text: string): string =>
-    `The person sent this while you were working:\n\n${text}\n\n`
-    + "If it asks something or changes the plan, answer briefly with the replyNow tool, then continue the task. "
-    + "Otherwise take it into account and keep going.";
 
   /**
    * Whether a steer is a person's message into a running CTO turn: inline (not
@@ -75750,6 +75819,62 @@ export function createAgentChatService(args: {
   };
 
   /**
+   * Resolves a person's message in this scout chat by exact `userMessageReactionKey`
+   * or by matching a short phrase against what they typed, newest first.
+   */
+  const resolveCtoReplyTarget = (
+    managed: ManagedChatSession,
+    ref?: string | null,
+  ): AgentChatReplyTo | null => {
+    const query = typeof ref === "string" ? ref.trim() : "";
+    if (!query) return null;
+    const lowered = query.toLowerCase();
+    const midTask = managed.ctoTurn?.midTaskTargets ?? [];
+    for (let index = midTask.length - 1; index >= 0; index -= 1) {
+      const candidate = midTask[index]!;
+      if (candidate.targetKey === query || candidate.preview.toLowerCase().includes(lowered)) {
+        return candidate;
+      }
+    }
+    if (managed.ctoTurn?.replyTarget) {
+      const rt = managed.ctoTurn.replyTarget;
+      if (rt.targetKey === query || rt.preview.toLowerCase().includes(lowered)) {
+        return rt;
+      }
+    }
+    const recent = readRecentTranscriptEnvelopes(managed).map((entry) => entry.event);
+    for (let index = recent.length - 1; index >= 0; index -= 1) {
+      const event = recent[index]!;
+      if (event.type !== "user_message" || !isPersonAuthoredUserMessage(event.metadata)) continue;
+      if (event.deliveryState === "failed" || event.deliveryState === "unprocessed") continue;
+      const targetKey = userMessageReactionKey(event);
+      if (!targetKey) continue;
+      const preview = clipReplyToPreview(event.displayText?.trim() || event.text);
+      if (!preview) continue;
+      if (targetKey === query || preview.toLowerCase().includes(lowered)) {
+        return { targetKey, preview };
+      }
+    }
+    return null;
+  };
+
+  /**
+   * `replyTo`: mark which earlier person message the scout's next reply
+   * answers, so the client shows a faint `↩ preview` line above it.
+   */
+  const setCtoReplyTarget = (args: { sessionId: string; target: string }): { linked: boolean; targetKey?: string; preview?: string; note?: string } => {
+    const turn = runningCtoTurn(args.sessionId, "replyTo");
+    if ("note" in turn) return { linked: false, note: turn.note };
+    const resolved = resolveCtoReplyTarget(turn.managed, args.target);
+    if (!resolved) {
+      return { linked: false, note: "No recent message from the person matched that key or phrase." };
+    }
+    turn.managed.ctoTurn ??= newCtoQuietTurnState();
+    turn.managed.ctoTurn.explicitReplyTo = resolved;
+    return { linked: true, targetKey: resolved.targetKey, preview: resolved.preview };
+  };
+
+  /**
    * `replyNow`: the CTO answers the person in its own chat while its turn keeps
    * running. Allowed only for a running CTO turn that got a person's mid-task
    * message, one reply per message (at most three a turn). The reply is a text
@@ -75758,7 +75883,7 @@ export function createAgentChatService(args: {
    * once, so neither runs into the other, and the turn fold keeps a
    * `partial_answer` visible above the fold.
    */
-  const postCtoInterimReply = async (args: { sessionId: string; text: string }): Promise<{ posted: boolean; note?: string }> => {
+  const postCtoInterimReply = async (args: { sessionId: string; text: string; replyTo?: string }): Promise<{ posted: boolean; note?: string }> => {
     const turn = runningCtoTurn(args.sessionId, "replyNow", "Not posted");
     if ("note" in turn) return { posted: false, note: turn.note };
     const { managed } = turn;
@@ -75769,6 +75894,17 @@ export function createAgentChatService(args: {
     }
     const text = clipText(redactSecrets(args.text.trim()), CTO_INTERIM_REPLY_MAX_CHARS);
     if (!text.length) return { posted: false, note: "Not posted: the message is empty." };
+    const midTaskTargets = managed.ctoTurn?.midTaskTargets ?? [];
+    const hasExplicitReplyTo = Boolean(args.replyTo?.trim());
+    const replyTo = hasExplicitReplyTo
+      ? resolveCtoReplyTarget(managed, args.replyTo)
+      : (midTaskTargets[replies.posted]
+        ?? midTaskTargets[midTaskTargets.length - 1]
+        ?? managed.ctoTurn?.replyTarget
+        ?? null);
+    if (replyTo && managed.ctoTurn) {
+      managed.ctoTurn.answeredMidTaskKeys.add(replyTo.targetKey);
+    }
     managed.ctoMidTaskReplies = { granted: replies.granted, posted: replies.posted + 1 };
     const id = `${CTO_INTERIM_REPLY_ID_PREFIX}${randomUUID()}`;
     // Whatever the provider has streamed so far goes out first, under its own id.
@@ -75778,6 +75914,7 @@ export function createAgentChatService(args: {
       type: "text",
       text,
       ...(turnId ? { turnId } : {}),
+      ...(replyTo ? { replyTo } : {}),
       itemId: id,
       messageId: id,
       phase: "partial_answer",
@@ -75821,6 +75958,9 @@ export function createAgentChatService(args: {
   const endCtoTurnQuietly = (args: { sessionId: string }): { quiet: boolean; note?: string } => {
     const turn = runningCtoTurn(args.sessionId, "noReply");
     if ("note" in turn) return { quiet: false, note: turn.note };
+    flushBufferedText(turn.managed, "interleave");
+    const refusal = ctoNoReplyRefusal(turn.managed.ctoTurn);
+    if (refusal) return { quiet: false, note: refusal };
     endCtoTurnWithoutText(turn.managed, turn.turnId);
     return { quiet: true };
   };
@@ -75910,9 +76050,22 @@ export function createAgentChatService(args: {
     return found ? ctoReactableMessage([...kept, ...recentEvents], targetKey) : null;
   };
 
+  const cancelPendingCtoReactionAction = (managed: ManagedChatSession): void => {
+    if (!managed.ctoReactionActionPending) return;
+    clearTimeout(managed.ctoReactionActionPending.timer);
+    managed.ctoReactionActionPending = null;
+  };
+
+  let ctoReactionActionSeq = 0;
+
   const reactToMessage = async (args: AgentChatReactToMessageArgs): Promise<AgentChatReactToMessageResult> => {
-    const emoji = normalizeChatReactionEmoji(args.emoji);
-    if (!emoji) throw new AdeExpectedError(`Pick one of ${CHAT_REACTION_EMOJIS.join(" ")}.`, "user");
+    const isRemoval = args.emoji === null || (args.emoji as unknown) === "";
+    const emoji = isRemoval ? null : normalizeChatReactionEmoji(args.emoji);
+    if (!isRemoval && !emoji) throw new AdeExpectedError(`Pick one of ${CHAT_REACTION_EMOJIS.join(" ")}.`, "user");
+    const part = args.part == null ? undefined : normalizeChatReactionPart(args.part);
+    if (args.part != null && !part) {
+      throw new AdeExpectedError("The selected part of the message could not be read.", "user");
+    }
     const sessionId = typeof args.sessionId === "string" ? args.sessionId.trim() : "";
     const targetKey = typeof args.targetKey === "string" ? args.targetKey.trim() : "";
     // A message key carries a provider's own id (`message:msg_01…`); the cap
@@ -75931,14 +76084,133 @@ export function createAgentChatService(args: {
     const events = readRecentTranscriptEnvelopes(managed).map((entry) => entry.event);
     const message = ctoReactableMessage(events, targetKey) ?? await findOlderCtoReactableMessage(sessionId, targetKey, events);
     if (!message) throw new AdeExpectedError("That message is no longer in this chat.", "user");
-    if (message.current === emoji) return { targetKey, emoji, changed: false };
+    const currentForTarget = part ? (message.partReactions.get(part.id)?.emoji ?? null) : message.current;
+    if (currentForTarget === emoji) {
+      return { targetKey, emoji, ...(part ? { part } : {}), changed: false };
+    }
     // Seeded before the new event lands, so a restart's rebuild cannot count it twice.
     const feedback = ctoReactionFeedbackFor(managed, events);
-    emitChatEvent(managed, { type: "assistant_message_reaction", targetKey, emoji });
-    addCtoReactionFeedback(feedback.pending, { targetKey, emoji, quote: message.quote });
+    emitChatEvent(managed, {
+      type: "assistant_message_reaction",
+      targetKey,
+      emoji: emoji ?? "",
+      ...(emoji ? {} : { removed: true as const }),
+      ...(part ? { part } : {}),
+    });
+    if (emoji) {
+      addCtoReactionFeedback(feedback.pending, {
+        targetKey,
+        emoji,
+        quote: message.quote,
+        ...(part ? { partId: part.id, partQuote: part.quote } : {}),
+      });
+    } else {
+      removeCtoReactionFeedback(feedback.pending, targetKey, part?.id);
+    }
     persistChatState(managed);
     onCtoMessageReaction?.();
-    return { targetKey, emoji, changed: true };
+
+    // Debounced autonomous action for 👍 (approve question) / 👎 (stop & ask).
+    // Any quick change or undo cancels the pending timer so at most one turn runs.
+    const turnActive = managed.session.status === "active";
+    const hasPendingInput = hasLivePendingInput(managed) || managed.awaitingInputAtLoad === true;
+    const decision = decideCtoReactionAction({
+      emoji,
+      isNewestAssistantMessage: message.isNewestAssistantMessage,
+      hasNewerPersonMessage: message.hasNewerPersonMessage,
+      turnActive,
+      hasPendingInput,
+      messageText: message.text,
+      partQuote: part?.quote ?? null,
+    });
+    cancelPendingCtoReactionAction(managed);
+    if (decision === "approve" || decision === "stop_and_ask") {
+      const actionKey = `${decision}:${targetKey}:${part?.id ?? ""}`;
+      if (!(decision === "approve" && managed.ctoReactionActedKeys?.has(actionKey))) {
+        const token = ++ctoReactionActionSeq;
+        const timer = setTimeout(() => {
+          if (managed.ctoReactionActionPending?.token !== token) return;
+          managed.ctoReactionActionPending = null;
+          if (managed.deleted || managed.session.archivedAt) return;
+          const latestEvents = readRecentTranscriptEnvelopes(managed).map((entry) => entry.event);
+          const latest = ctoReactableMessage(latestEvents, targetKey);
+          if (!latest) return;
+          const liveEmoji = part ? (latest.partReactions.get(part.id)?.emoji ?? null) : latest.current;
+          if (liveEmoji !== emoji) return;
+          const liveTurnActive = managed.session.status === "active";
+          const liveHasPendingInput = hasLivePendingInput(managed) || managed.awaitingInputAtLoad === true;
+          if (
+            decision === "approve"
+            && (liveTurnActive || liveHasPendingInput || !latest.isNewestAssistantMessage || latest.hasNewerPersonMessage)
+          ) {
+            return;
+          }
+          managed.ctoReactionActedKeys ??= new Set();
+          managed.ctoReactionActedKeys.add(actionKey);
+          // Remove from passive feedback so the new turn doesn't double-report it.
+          const liveFeedback = ctoReactionFeedbackFor(managed, latestEvents);
+          removeCtoReactionFeedback(liveFeedback.pending, targetKey, part?.id);
+          persistChatState(managed);
+          const prompt = buildCtoReactionActionPrompt(decision, {
+            quote: latest.quote,
+            partQuote: part?.quote ?? null,
+          });
+          const actionEmoji = decision === "approve" ? ("👍" as const) : ("👎" as const);
+          const actionMeta = {
+            ctoReactionAction: {
+              kind: decision,
+              targetKey,
+              emoji: actionEmoji,
+              ...(part ? { partId: part.id } : {}),
+            },
+            hostContinuation: {
+              reason: "cto_reaction_action" as const,
+              label: decision === "approve" ? "Approved with 👍" : "Stopped with 👎",
+            },
+          };
+          void steer({
+            sessionId,
+            text: prompt,
+            metadata: actionMeta,
+            ...(decision === "stop_and_ask" && liveTurnActive ? { dispatchMode: "interrupt" as const } : {}),
+          }).catch((error) => {
+            managed.ctoReactionActedKeys?.delete(actionKey);
+            // Restore passive feedback only if the current reaction still matches the failed action.
+            const failedEvents = readRecentTranscriptEnvelopes(managed).map((entry) => entry.event);
+            const currentMsg = ctoReactableMessage(failedEvents, targetKey);
+            const currentLiveEmoji = currentMsg
+              ? (part ? (currentMsg.partReactions.get(part.id)?.emoji ?? null) : currentMsg.current)
+              : null;
+            if (currentLiveEmoji === actionEmoji) {
+              const failedFeedback = ctoReactionFeedbackFor(managed, failedEvents);
+              addCtoReactionFeedback(failedFeedback.pending, {
+                targetKey,
+                emoji: actionEmoji,
+                quote: latest.quote,
+                ...(part ? { partId: part.id, partQuote: part.quote } : {}),
+              });
+              persistChatState(managed);
+            }
+            logger.warn("agent_chat.cto_reaction_action_failed", {
+              sessionId,
+              targetKey,
+              decision,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
+        }, CTO_REACTION_ACTION_DEBOUNCE_MS);
+        timer.unref?.();
+        managed.ctoReactionActionPending = {
+          timer,
+          token,
+          action: decision,
+          targetKey,
+          ...(part ? { partId: part.id } : {}),
+        };
+      }
+    }
+
+    return { targetKey, emoji, ...(part ? { part } : {}), changed: true };
   };
 
   /**
@@ -82067,6 +82339,8 @@ export function createAgentChatService(args: {
           parentId: managed.session.orchestrationParentSessionId ?? null,
           identityKey: managed.session.identityKey === "cto" && !ownsCto(sessionId) ? null : managed.session.identityKey ?? null,
           deleted: Boolean(managed.deleted),
+          lastActivityAt: managed.session.lastActivityAt ?? null,
+          lastLiveActivityAt: managed.lastLiveActivityAt ?? null,
         };
       },
       loadedChatIds: () => managedSessions.keys(),
@@ -97647,6 +97921,7 @@ ${schedule.prompt}`
     refreshCtoContext,
     readCtoHistory,
     postCtoInterimReply,
+    setCtoReplyTarget,
     endCtoTurnQuietly,
     reactToCtoMessage,
     getCtoAttention,

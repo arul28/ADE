@@ -265,11 +265,13 @@ struct ChatThreadTimelineFold {
     checkpoint = nextCheckpoint
 
     // Messages: resolutions are whole-transcript (sparse) input to the finish.
+    let assistantReactions = workAssistantMessageReactionStatesByKey(from: sparse)
     let rawMessages = messages.finished(
       metadataByTurn: workTurnModelMetadataByTurn(from: sparse),
       resolutionBySteerId: workUserMessageResolutionsBySteerId(from: sparse),
       reactionByKey: workUserMessageReactionsByKey(from: sparse),
-      assistantReactionByKey: workAssistantMessageReactionsByKey(from: sparse)
+      assistantReactionByKey: assistantReactions.whole,
+      assistantPartReactionsByKey: assistantReactions.parts
     )
     let stampedMessages = stamped(rawMessages)
 

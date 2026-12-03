@@ -1,12 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
   addCtoReactionFeedback,
+  ctoReactableMessage,
+  ctoReactionFeedbackSection,
+  ctoReactionFeedbackSinceLastTurn,
   parseCtoReactionFeedback,
+  removeCtoReactionFeedback,
   restoreCtoReactionFeedback,
   settleCtoReactionFeedback,
   stageCtoReactionFeedback,
   type CtoReactionFeedbackQueue,
 } from "./ctoReactionFeedback";
+import { assistantTextInvitesApproval, decideCtoReactionAction } from "./ctoReactionActions";
+import { assistantReactionPartId, type AgentChatEvent } from "../../../shared/types/chat";
 
 describe("the CTO's untold reactions", () => {
   it("a send clears only what it told, a refused send gives it back, and the saved list survives a restart", () => {
@@ -58,5 +64,104 @@ describe("the CTO's untold reactions", () => {
       { targetKey: "message:m-1", emoji: "😂", quote: "Intro" },
       { targetKey: "message:m-4", emoji: "❤️", quote: "Thanks" },
     ]);
+  });
+
+  it("tracks per-part reactions, removals, and formats exact part quotes for the scout", () => {
+    const quote = "Should I start an agent on it now?";
+    const part = { id: assistantReactionPartId(quote), quote };
+    const events: AgentChatEvent[] = [
+      { type: "text", messageId: "m-1", turnId: "t-1", text: `Looks good. ${quote}` },
+      { type: "done", turnId: "t-1", status: "completed" },
+      { type: "assistant_message_reaction", targetKey: "message:m-1", emoji: "👍", part },
+      { type: "assistant_message_reaction", targetKey: "message:m-1", emoji: "🔥" },
+      { type: "assistant_message_reaction", targetKey: "message:m-1", emoji: "", removed: true },
+    ];
+    const info = ctoReactableMessage(events, "message:m-1");
+    expect(info?.current).toBeNull();
+    expect(info?.partReactions.get(part.id)).toEqual({ id: part.id, quote, emoji: "👍" });
+    expect(info?.isNewestAssistantMessage).toBe(true);
+
+    const rebuilt = ctoReactionFeedbackSinceLastTurn(events);
+    expect(rebuilt).toEqual([
+      { targetKey: "message:m-1", emoji: "👍", quote: `Looks good. ${quote}`, partId: part.id, partQuote: quote },
+    ]);
+    expect(ctoReactionFeedbackSection(rebuilt)).toContain(`on the part "${quote}"`);
+
+    expect(removeCtoReactionFeedback(rebuilt, "message:m-1", part.id)).toBe(true);
+    expect(rebuilt).toEqual([]);
+  });
+});
+
+describe("actionable scout reactions", () => {
+  it("distinguishes real questions from statements, code, and URLs", () => {
+    expect(assistantTextInvitesApproval("I'd build all of these together. Should I start now?")).toBe(true);
+    expect(assistantTextInvitesApproval("Done. I opened PR #42.")).toBe(false);
+    expect(assistantTextInvitesApproval("See https://example.com/builds?id=123 for logs.")).toBe(false);
+    expect(assistantTextInvitesApproval("Updated `foo?: string` in types.")).toBe(false);
+  });
+
+  it("decides approve / stop_and_ask / cancel strictly on message freshness and emoji", () => {
+    // 👍 on newest question -> approve
+    expect(decideCtoReactionAction({
+      emoji: "👍",
+      isNewestAssistantMessage: true,
+      hasNewerPersonMessage: false,
+      turnActive: false,
+      messageText: "Should I start now?",
+    })).toBe("approve");
+    // 👍 must NEVER approve while a tool-permission request or structured input card is pending
+    expect(decideCtoReactionAction({
+      emoji: "👍",
+      isNewestAssistantMessage: true,
+      hasNewerPersonMessage: false,
+      turnActive: false,
+      hasPendingInput: true,
+      messageText: "Should I start now?",
+    })).toBe("cancel");
+    // 👍 on old message or non-question -> cancel (quiet feedback only)
+    expect(decideCtoReactionAction({
+      emoji: "👍",
+      isNewestAssistantMessage: false,
+      hasNewerPersonMessage: false,
+      turnActive: false,
+      messageText: "Should I start now?",
+    })).toBe("cancel");
+    expect(decideCtoReactionAction({
+      emoji: "👍",
+      isNewestAssistantMessage: true,
+      hasNewerPersonMessage: false,
+      turnActive: false,
+      messageText: "Fixed the spacing issue.",
+    })).toBe("cancel");
+    // 👎 on active turn or newest reply -> stop_and_ask; on old idle message -> cancel
+    expect(decideCtoReactionAction({
+      emoji: "👎",
+      isNewestAssistantMessage: false,
+      hasNewerPersonMessage: false,
+      turnActive: true,
+      messageText: "Working on it",
+    })).toBe("stop_and_ask");
+    expect(decideCtoReactionAction({
+      emoji: "👎",
+      isNewestAssistantMessage: false,
+      hasNewerPersonMessage: true,
+      turnActive: false,
+      messageText: "Old reply",
+    })).toBe("cancel");
+    // Undo or other emoji -> cancel
+    expect(decideCtoReactionAction({
+      emoji: null,
+      isNewestAssistantMessage: true,
+      hasNewerPersonMessage: false,
+      turnActive: false,
+      messageText: "Should I start now?",
+    })).toBe("cancel");
+    expect(decideCtoReactionAction({
+      emoji: "🔥",
+      isNewestAssistantMessage: true,
+      hasNewerPersonMessage: false,
+      turnActive: false,
+      messageText: "Should I start now?",
+    })).toBe("cancel");
   });
 });

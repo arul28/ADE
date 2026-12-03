@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import { captureError } from "../../../shared/sentry/capture";
+import { unwrapCtoMidTaskText } from "../../../shared/chatOutputContext";
 import type { AgentChatEvent, AgentChatEventEnvelope } from "../../../shared/types";
 
 export type AgentChatPromptHistoryEntry = {
@@ -45,8 +46,8 @@ export function collectAgentChatPromptHistory(
     if (event.metadata?.hideFullPrompt === true && !event.displayText?.trim()) return [];
     // ADE's hand-off to a rebuilt thread was never typed by the user.
     if (event.metadata?.kind === "continuity_recovery") return [];
-    const displayText = event.displayText?.trim();
-    const text = displayText?.length ? displayText : event.text.trim();
+    const displayText = event.displayText?.trim() ? unwrapCtoMidTaskText(event.displayText.trim()) : "";
+    const text = displayText.length ? displayText : unwrapCtoMidTaskText(event.text.trim());
     if (!text) return [];
     return [{ text, eventKey: promptHistoryEventKey({ timestamp: envelope.timestamp, event }) }];
   });
