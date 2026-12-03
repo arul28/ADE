@@ -129,9 +129,10 @@ func workStableFileToken(_ key: String) -> String {
 }
 
 /// The one signature that says "these attachments changed in a way worth
-/// persisting": identity plus readiness, nothing about bytes.
+/// persisting": identity, readiness and the bytes' revision (an annotation
+/// replaces the bytes under the same id), never the bytes themselves.
 func workChatAttachmentSignature(_ attachments: [WorkChatInputAttachment]) -> String {
-  attachments.map { "\($0.id.uuidString):\($0.isReady ? 1 : 0)" }.joined(separator: ",")
+  attachments.map { "\($0.id.uuidString):\($0.isReady ? 1 : 0):\($0.revision)" }.joined(separator: ",")
 }
 
 // MARK: - Upload on attach
@@ -228,11 +229,18 @@ private final class WorkDeadlineBox<T> {
   }
 }
 
-/// Writes one composer's staged attachments under a draft key: host refs for
-/// everything already uploaded, purgeable cached bytes for everything else.
-/// A tile whose background upload failed keeps its bytes too, so leaving the
-/// chat does not lose it; it comes back failed, with its retry, and still
-/// rides no send until that retry lands.
+/// Writes one composer's staged attachments under a draft key, in tray order
+/// and by stable id: host refs for everything already uploaded, purgeable
+/// cached bytes for everything else. A tile whose background upload failed
+/// keeps its bytes too, so leaving the chat does not lose it; it comes back
+/// failed, with its retry, and still rides no send until that retry lands.
+/// An uploaded tile that still has its bytes keeps a cached copy as well
+/// (after the un-uploaded ones, within the cache's caps), so a ref the host
+/// has since lost comes back from this phone under the same id.
+///
+/// `numbering` is the list the text's tokens were numbered against (the whole
+/// tray); it defaults to `attachments`. `text`, when given, is written in the
+/// same store write, so text and numbering are one snapshot.
 ///
 /// Shared by the in-chat composer's autosave and by its send path, which has to
 /// write the outgoing set BEFORE it clears the tray — a send that never
@@ -240,21 +248,43 @@ private final class WorkDeadlineBox<T> {
 @MainActor
 func workChatPersistComposerAttachments(
   _ attachments: [WorkChatInputAttachment],
+  numberedAs numbering: [WorkChatInputAttachment]? = nil,
+  text: String? = nil,
+  owner: WorkComposerDraftStore.AttachmentOwner? = nil,
   for key: String
 ) {
   guard !key.isEmpty else { return }
   let uploads = WorkComposerAttachmentUploads.shared
   var refs: [AgentChatFileRef] = []
+  var refIds: [String] = []
+  var order: [String] = []
   var unsaved: [WorkChatInputAttachment] = []
+  var backups: [WorkChatInputAttachment] = []
   for attachment in attachments where attachment.isReady || attachment.isUploadFailed {
+    guard order.count < workChatInputAttachmentLimit else { break }
+    order.append(attachment.id.uuidString)
     if let ref = attachment.hostRef ?? uploads.ref(for: attachment.id) {
       refs.append(ref)
+      refIds.append(attachment.id.uuidString)
+      if attachment.uploadData != nil { backups.append(attachment) }
     } else {
       unsaved.append(attachment)
     }
   }
-  let localFiles = WorkComposerDraftAttachmentCache.write(unsaved, for: key)
-  WorkComposerDraftStore.saveAttachments(refs, owner: nil, localFiles: localFiles, for: key)
+  // Stage, commit, then sweep: the old revision's file outlives the commit
+  // that stops naming it, so a crash in between never strands the entry.
+  let localFiles = WorkComposerDraftAttachmentCache.stageFiles(unsaved + backups, for: key)
+  WorkComposerDraftStore.saveDraft(
+    text: text,
+    attachments: refs,
+    attachmentIds: refIds,
+    owner: owner,
+    localFiles: localFiles,
+    orderedIds: order,
+    ordinals: WorkComposerDraftStore.AttachmentOrdinals(numbering: numbering ?? attachments),
+    for: key
+  )
+  WorkComposerDraftAttachmentCache.pruneUnusedFiles(keeping: localFiles, for: key)
 }
 
 /// Tracks the host upload that starts the moment an attachment becomes `.ready`,
@@ -287,6 +317,10 @@ final class WorkComposerAttachmentUploads {
     var abandoned: Bool
     var settled: Bool
     var startedAt: Date
+    /// Which upload this entry tracks. An annotation releases an id and starts
+    /// a new upload under the SAME id; the released upload's completion must
+    /// not write its stale ref (or its cancellation) over the new entry.
+    var generation = UUID()
   }
 
   private static let maxEntries = 40
@@ -357,20 +391,32 @@ final class WorkComposerAttachmentUploads {
     let task = Task { @MainActor () throws -> AgentChatFileRef in
       try await upload()
     }
+    let generation = UUID()
     insert(
       id,
-      Entry(task: task, ref: nil, failure: nil, abandoned: false, settled: false, startedAt: Date())
+      Entry(
+        task: task,
+        ref: nil,
+        failure: nil,
+        abandoned: false,
+        settled: false,
+        startedAt: Date(),
+        generation: generation
+      )
     )
     Task { @MainActor in
       do {
         let ref = try await task.value
+        guard entries[id]?.generation == generation else { return }
         entries[id]?.abandoned = false
         entries[id]?.settled = true
         entries[id]?.ref = ref
       } catch is CancellationError {
+        guard entries[id]?.generation == generation else { return }
         entries[id] = nil
         order.removeAll { $0 == id }
       } catch {
+        guard entries[id]?.generation == generation else { return }
         // A failed upload is not fatal: the send path retries inline, and the
         // draft falls back to the on-disk byte cache.
         entries[id]?.abandoned = false
@@ -444,6 +490,17 @@ final class WorkComposerAttachmentUploads {
       entries[id]?.abandoned = true
       return .abandoned
     }
+  }
+
+  /// Forgets `id`'s settled ref when it is the one at `path`: a restore found
+  /// that ref dead on the host and fell back to this phone's cached bytes
+  /// under the same id. Left tracked, `begin` would skip the re-upload and
+  /// the next persist would write the dead ref back. A newer upload (another
+  /// path, or still in flight) is left alone.
+  func invalidateIfMatching(id: UUID, path: String) {
+    guard let entry = entries[id], entry.settled, let ref = entry.ref, ref.path == path else { return }
+    entries[id] = nil
+    order.removeAll { $0 == id }
   }
 
   func release(_ ids: [UUID]) {
@@ -564,10 +621,21 @@ enum WorkComposerDraftAttachmentCache {
     }
   }
 
+  /// Makes sure every file in the set is on disk and returns the records for
+  /// the draft store. Deletes nothing: the files the stored entry still names
+  /// stay until the new records are committed, then `pruneUnusedFiles` sweeps
+  /// them. Deleting first left a committed entry naming a file that was gone
+  /// whenever the app died between the two steps.
+  ///
+  /// A file is named by its attachment id and the bytes' `cacheToken`, so a
+  /// re-persist of bytes already on disk (an upload landing, a tray change
+  /// elsewhere) rewrites nothing and hashes nothing, and an annotation or a
+  /// revert under the same id gets a new file that no stale one can share. This runs on the main
+  /// actor on every tray change, so it must never read or digest the bytes it
+  /// already holds: up to 50 MB per tile.
   @discardableResult
-  static func write(_ attachments: [WorkChatInputAttachment], for draftKey: String) -> [StoredFile] {
-    guard let directory = directory(for: draftKey) else { return [] }
-    purge(draftKey)
+  static func stageFiles(_ attachments: [WorkChatInputAttachment], for draftKey: String) -> [StoredFile] {
+    guard let directory = directory(for: draftKey), !attachments.isEmpty else { return [] }
     var stored: [StoredFile] = []
     var totalBytes = 0
     do {
@@ -575,18 +643,21 @@ enum WorkComposerDraftAttachmentCache {
     } catch {
       return []
     }
-    for attachment in attachments.prefix(maxFilesPerKey) {
+    for attachment in attachments where stored.count < maxFilesPerKey {
       guard let data = attachment.uploadData else { continue }
       // `continue`, not `break`: one oversized attachment must not also strand
       // every smaller one behind it. The bytes that do not fit are still lost
       // on leave — this tier is a best-effort cache the OS may reclaim — but
       // the ones that fit are kept.
       guard totalBytes + data.count <= maxBytesPerKey else { continue }
-      let name = UUID().uuidString
-      do {
-        try data.write(to: directory.appendingPathComponent(name), options: .atomic)
-      } catch {
-        continue
+      let name = workDraftCacheFileName(attachment)
+      let url = directory.appendingPathComponent(name)
+      if !FileManager.default.fileExists(atPath: url.path) {
+        do {
+          try data.write(to: url, options: .atomic)
+        } catch {
+          continue
+        }
       }
       totalBytes += data.count
       stored.append(StoredFile(
@@ -599,6 +670,40 @@ enum WorkComposerDraftAttachmentCache {
       ))
     }
     return stored
+  }
+
+  /// Drops every file under the key that `kept` does not name (the whole
+  /// folder when it names none). Call only after the draft store committed
+  /// `kept`, so the stored entry never names a file this deleted.
+  static func pruneUnusedFiles(keeping kept: [StoredFile], for draftKey: String) {
+    guard let directory = directory(for: draftKey) else { return }
+    guard !kept.isEmpty else {
+      purge(draftKey)
+      return
+    }
+    let names = Set(kept.map(\.name))
+    guard let existing = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
+    for name in existing where !names.contains(name) {
+      try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+    }
+  }
+
+  /// `<id>-<cacheToken>`. The token is minted whenever the bytes are
+  /// replaced under the same id and is never reused, so a name can only ever
+  /// hold the bytes it was first written with.
+  private static func workDraftCacheFileName(_ attachment: WorkChatInputAttachment) -> String {
+    "\(attachment.id.uuidString)-\(attachment.cacheToken.uuidString)"
+  }
+
+  /// The token a cache file's name carries, so bytes read back keep naming
+  /// the same file and the next persist does not write them again. Names in
+  /// an older format carry none; those bytes get a new token and file once.
+  private static func workDraftCacheToken(fromFileName name: String) -> UUID? {
+    let idLength = 36
+    guard name.count == idLength * 2 + 1 else { return nil }
+    let separator = name.index(name.startIndex, offsetBy: idLength)
+    guard name[separator] == "-" else { return nil }
+    return UUID(uuidString: String(name[name.index(after: separator)...]))
   }
 
   static func read(_ files: [StoredFile], for draftKey: String) -> [WorkChatInputAttachment] {
@@ -614,7 +719,8 @@ enum WorkComposerDraftAttachmentCache {
         filename: file.filename,
         mimeType: file.mimeType,
         kind: kind,
-        state: file.uploadFailed == true ? .uploadFailed : .ready
+        state: file.uploadFailed == true ? .uploadFailed : .ready,
+        cacheToken: workDraftCacheToken(fromFileName: file.name) ?? UUID()
       )
     }
   }
@@ -883,8 +989,9 @@ private struct WorkPersistedDraftAttachmentsModifier: ViewModifier {
   private func persist() {
     guard !key.isEmpty else { return }
     let ready = attachments.filter(\.isReady)
-    let files = WorkComposerDraftAttachmentCache.write(ready, for: key)
+    let files = WorkComposerDraftAttachmentCache.stageFiles(ready, for: key)
     WorkComposerDraftStore.saveAttachments([], owner: nil, localFiles: files, for: key)
+    WorkComposerDraftAttachmentCache.pruneUnusedFiles(keeping: files, for: key)
   }
 }
 

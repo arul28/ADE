@@ -7,11 +7,52 @@ export const COMPOSER_IMAGE_CHIP_GLYPH_SVG =
   '<svg viewBox="0 0 16 16" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="1.6"/><circle cx="6" cy="6.6" r="1.1"/><path d="M3 11.8l3.2-3.2 2.4 2.4 1.8-1.8 2.6 2.6"/></svg>';
 
 // An image still uploading (or one that failed) holds its place in the prompt
-// as this token, put at the caret when it was pasted. It serializes to nothing;
-// when the upload lands the real chip replaces it in place, so the caret and
-// whatever was typed since stay put. `data-composer-pending-id` is the
-// pending record's id, the same record the tray tile draws.
+// as this token, put at the caret when it was pasted. When the upload lands
+// the real chip replaces it in place, so the caret and whatever was typed
+// since stay put. `data-composer-pending-id` is the pending record's id, the
+// same record the tray tile draws.
+//
+// In the draft text it is a placeholder, `[[daex-pending-attachment:<id>]]`,
+// so a draft saved mid-upload (a switch to another chat, a scope change that
+// rebuilds the editor from text) keeps the spot. The composer turns it back
+// into the uploading token while its record lives and drops it once the
+// record is gone. It is never prompt text: every send strips it first
+// (`stripPendingAttachmentTokens`).
 export const COMPOSER_PENDING_ATTACHMENT_CHIP_SELECTOR = "[data-composer-chip='attachment-pending']";
+
+const PENDING_ATTACHMENT_TOKEN_PREFIX = "[[daex-pending-attachment:";
+const PENDING_ATTACHMENT_TOKEN_RE = /\[\[daex-pending-attachment:([A-Za-z0-9._:-]{1,160})\]\]/g;
+/** The placeholder and the one space the chip put after it. */
+const PENDING_ATTACHMENT_TOKEN_STRIP_RE = /\[\[daex-pending-attachment:[A-Za-z0-9._:-]{1,160}\]\] ?/g;
+
+export function formatPendingAttachmentToken(pendingId: string): string {
+  return `${PENDING_ATTACHMENT_TOKEN_PREFIX}${pendingId.replace(/[^A-Za-z0-9._:-]/g, "_").slice(0, 160)}]]`;
+}
+
+export function hasPendingAttachmentToken(text: string): boolean {
+  return text.includes(PENDING_ATTACHMENT_TOKEN_PREFIX);
+}
+
+/** Every placeholder in `text`, in document order. */
+export function parsePendingAttachmentTokens(text: string): Array<{ pendingId: string; start: number; end: number }> {
+  if (!hasPendingAttachmentToken(text)) return [];
+  const out: Array<{ pendingId: string; start: number; end: number }> = [];
+  PENDING_ATTACHMENT_TOKEN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = PENDING_ATTACHMENT_TOKEN_RE.exec(text)) !== null) {
+    out.push({ pendingId: match[1]!, start: match.index, end: match.index + match[0].length });
+  }
+  return out;
+}
+
+/**
+ * The text with every upload placeholder taken out. Whatever leaves the
+ * composer for an agent goes through this: a placeholder is never words.
+ */
+export function stripPendingAttachmentTokens(text: string): string {
+  if (!hasPendingAttachmentToken(text)) return text;
+  return text.replace(PENDING_ATTACHMENT_TOKEN_STRIP_RE, "");
+}
 
 /** A failed token's tint: the kit's warning tone, not a hardcoded palette step. */
 const FAILED_CHIP_CLASS =
@@ -95,8 +136,8 @@ export function createPendingAttachmentChipNode(pending: ChatAttachmentPendingIm
   chip.contentEditable = "false";
   chip.dataset.composerChip = "attachment-pending";
   chip.dataset.chipKind = "attachment";
-  // Serializes to nothing: the draft gains the real token only when the image lands.
-  chip.dataset.composerChipText = "";
+  // A placeholder in the draft text; the real token replaces it when the image lands.
+  chip.dataset.composerChipText = formatPendingAttachmentToken(pending.id);
   chip.dataset.composerPendingId = pending.id;
   updatePendingAttachmentChipNode(chip, pending);
   return chip;
