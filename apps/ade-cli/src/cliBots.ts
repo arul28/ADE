@@ -56,7 +56,7 @@ import {
 
 export const SCOUTS_SUBCOMMANDS = [
   "list", "ls", "show", "create", "new", "rename", "look", "project", "brain", "model", "home", "move",
-  "mute", "unmute", "delete", "rm", "ask", "send", "status", "chat",
+  "mute", "unmute", "delete", "rm", "ask", "send", "status", "chat", "adopt",
 ] as const;
 
 export const SCOUTS_HELP_BODY = `  ${BRAND.BOTS_NAME}: the person's permanent helpers, each with a name and a face.
@@ -78,6 +78,7 @@ export const SCOUTS_HELP_BODY = `  ${BRAND.BOTS_NAME}: the person's permanent he
     $ daex scouts brain <id|name> --model <id> [--effort <level>]
     $ daex scouts home <id|name> this|<machine>|cloud Move it to another computer
     $ daex scouts mute | unmute <id|name>            No sound, push or unread badge ("needs you" stays)
+    $ daex scouts adopt <chat-id> --name "…"         Make a chat on this computer a ${BRAND.BOT_NOUN} (the person's terminal)
     $ daex scouts delete <id|name>                   Refused: only the person deletes, in ${BRAND.NAME}
 
   A name that two ${BRAND.BOTS_NOUN} share is refused; use the id.
@@ -905,6 +906,37 @@ function buildSendPlan(args: string[]): CliPlan {
   };
 }
 
+/* ── A plain chat made a scout ("Make this a scout", `botAdoptChat.ts`) ── */
+
+function buildAdoptPlan(args: string[]): CliPlan {
+  const name = normalizeBotName(readValue(args, ["--name"]) ?? "");
+  const sessionId = firstStandalonePositional(args)?.trim() || null;
+  if (!sessionId) throw new CliUsageError(`scouts adopt needs a chat id (daex chat list prints them).`);
+  if (!name) throw new CliUsageError(`scouts adopt needs --name "…" (letters, numbers and spaces).`);
+  return {
+    kind: "execute",
+    label: "scouts adopt",
+    ...WRITE_PLAN,
+    // This computer's brain makes the scout of a chat it holds and homes it
+    // here; another machine's brain refuses an adopt (`botsAdoptChatRefusal`),
+    // so a chat elsewhere is adopted on its own computer or from the app.
+    steps: [{ key: "result", method: "bots.adoptChat", params: { sessionId, name } }],
+    shapeResult: (values) => {
+      const result = isRecord(values.result) ? values.result : {};
+      const botId = asString(result.botId);
+      const chatId = asString(result.sessionId);
+      if (!botId || !chatId) throw new CliToolError(`The chat wasn't made a ${BRAND.BOT_NOUN}.`, { result: values.result as JsonObject });
+      return {
+        id: botId,
+        name,
+        sessionId: chatId,
+        message: `${name} is a ${BRAND.BOT_NOUN} now (${botId}); its chat goes on as ${chatId}. The plain chat is in Recently deleted.`,
+      };
+    },
+    formatText: (result) => (isRecord(result) ? String(result.message) : ""),
+  };
+}
+
 /* ── Its chat (`daex chat …` on a scout's chat id lands here, cliChatLocate.ts) ── */
 
 const CHAT_VERBS: Record<string, { method: string; write: boolean; formatter?: "chat-read" | "chat-summary" | "chat-pending-inputs" }> = {
@@ -1007,6 +1039,8 @@ export function buildScoutsPlan(args: string[], helpText: string): CliPlan {
       return buildSendPlan(args);
     case "chat":
       return buildChatPlan(args);
+    case "adopt":
+      return buildAdoptPlan(args);
     case "help":
       return { kind: "help", text: helpText };
     default:

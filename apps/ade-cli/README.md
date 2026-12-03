@@ -378,6 +378,10 @@ ade chat fallback set [<session>] --step openai/gpt-6.2-sol:high --step anthropi
 ade chat attach-linear-issue <session> --issue-id ENG-431
 ade chat create --from-linear-issue ENG-431
 ade chat list --personal --text
+ade scouts list --text                            # every scout on the account (alias: ade bots); works from any folder, wakes nothing
+ade scouts ask Research --text "Is the deploy green?" --wait   # the ask goes to the scout's home; --wait prints the answer here
+ade scouts create --name "Release watch" --home cloud --job "Watch the release PRs"   # the person's terminal only; also rename, look, project, brain, home, mute
+ade scouts adopt <chat-id> --name "Research"      # make a plain chat on this computer a scout homed here (the person's terminal only)
 ade chat create --personal --provider codex --model openai/gpt-5.5 --prompt "Plan a trip"
 ade chat create --personal --provider claude --model anthropic/claude-opus-5 --arg-json mcpServers='{"docs":{"type":"http","url":"https://mcp.example/mcp"}}' --arg strictMcpConfig=false
 ade chat steer personal-session-id --personal --text "focus on the tradeoffs"   # add --dispatch inline|interrupt for atomic active-turn delivery
