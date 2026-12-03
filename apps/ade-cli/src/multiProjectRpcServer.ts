@@ -1,4 +1,5 @@
 import { accountRepoScopeKey as repoScopeKeyOf } from "../../desktop/src/shared/accountSettingsScope";
+import { pickLiveCheckout } from "../../desktop/src/shared/crossMachineHandoff";
 import { BRAND } from "../../desktop/src/shared/brand";
 import { BotCallError, readBotsCallParams, type BotHostRouter } from "./services/bots/botHostRouter";
 import { BOTS_SUBSCRIBE_CHAT_EVENTS_METHOD, BOTS_UNSUBSCRIBE_CHAT_EVENTS_METHOD, subscribeBotChatEvents } from "./services/bots/botChatEventRpc";
@@ -1974,7 +1975,8 @@ function sameRepositoryCheckout(records: readonly ProjectRecord[], identity: str
     const theirs = gitRemoteIdentity(record.gitOriginUrl ?? null);
     return Boolean(theirs) && sameRepositoryOnThisComputer(theirs, identity, accountUserId);
   });
-  return checkouts.find((record) => record.isMain) ?? checkouts[0];
+  const picked = pickLiveCheckout(checkouts.map((record) => ({ ...record, exists: fs.existsSync(record.rootPath) })));
+  return records.find((record) => record.projectId === picked?.projectId);
 }
 
 async function cloneRepositoryForRemoteAgent(

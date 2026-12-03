@@ -4125,11 +4125,13 @@ export async function createAdeRuntime(args: {
     if (projectScoutId && agentChatService) {
       const chatForScouts = agentChatService;
       const link = scoutsLinkAtOpen ?? readScoutsLink();
-      void link?.claimCtoFolder(projectScoutId, scoutRegistryProjectId).catch((error: unknown) => {
-        logger.warn("bots.cto_folder_claim_failed", { error: error instanceof Error ? error.message : String(error) });
-      });
       // A folder that runs no CTO reports no status and no model for it.
-      if (link && !ctoInOtherFolder()) {
+      let ctoAttached = false;
+      let ctoClosed = false;
+      teardown.push(() => { ctoClosed = true; });
+      const attachCto = (): void => {
+        if (!link || ctoAttached || ctoClosed || !projectScoutId || ctoInOtherFolder()) return;
+        ctoAttached = true;
         teardown.push(link.attachChatService(chatForScouts));
         const mirrorLook = () => { if (projectScoutId) link.mirrorLegacyAvatar(projectScoutId, ctoStateService); };
         // Its model: the account's brain row and the CTO's own pick, kept the same here.
@@ -4221,7 +4223,12 @@ export async function createAdeRuntime(args: {
         const stopWaiting = setTimeout(() => startCarryOver(false), CTO_ADDRESS_WAIT_MS);
         stopWaiting.unref?.();
         teardown.push(() => clearTimeout(stopWaiting));
-      }
+      };
+      attachCto();
+      // The claim can bring the CTO here (its old folder was deleted): then it starts now.
+      void link?.claimCtoFolder(projectScoutId, scoutRegistryProjectId).then(attachCto).catch((error: unknown) => {
+        logger.warn("bots.cto_folder_claim_failed", { error: error instanceof Error ? error.message : String(error) });
+      });
     }
     // A new CLI session that names no account starts where a new chat would.
     const chatServiceForCliAccounts = agentChatService;
