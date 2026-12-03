@@ -14,7 +14,7 @@ function lobeMarkClass(className?: string) {
 }
 
 function MaskedProviderMark({ src, color, size }: { src: string; color: string; size: number }) {
-  const mask = `url(${src})`;
+  const mask = `url("${src}")`;
   return (
     <span
       aria-hidden="true"

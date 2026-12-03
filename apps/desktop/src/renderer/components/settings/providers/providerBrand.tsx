@@ -57,7 +57,7 @@ const tile = (background: string, color: string): ProviderBrandLogo => ({ kind: 
 
 const image = (src: string, fallback: string): CSSProperties => ({
   backgroundColor: fallback,
-  backgroundImage: `url(${src})`,
+  backgroundImage: `url("${src}")`,
   backgroundSize: "cover",
   backgroundPosition: "center",
 });

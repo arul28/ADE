@@ -92,6 +92,7 @@ import adeCloudShot from "../components/onboarding/tips/assets/ade-cloud.webp";
 import automationsShot from "../components/onboarding/tips/assets/automations.webp";
 import awakeShot from "../components/onboarding/tips/assets/awake.webp";
 import betaShot from "../components/onboarding/tips/assets/beta-track.webp";
+import cloudIphoneShot from "../components/onboarding/tips/assets/cloud-iphone.webp";
 import cloudMacShot from "../components/onboarding/tips/assets/cloud-mac.webp";
 import commentsShot from "../components/onboarding/tips/assets/comments.webp";
 import ctoShot from "../components/onboarding/tips/assets/cto.webp";
@@ -290,6 +291,7 @@ const TIP_LIST = [
   },
   {
     id: "cloud-iphone", group: "free", icon: DeviceMobileCamera, title: "An iPhone in the cloud", size: "wide",
+    shot: { src: cloudIphoneShot, alt: "An app running on a cloud iPhone" },
     sentence: "Run your iPhone app on a simulator from any computer. No Mac needed.",
     offer: () => !isMacPlatform() && cloudAccountNow()?.phone?.access === "on",
     action: inAChat(
@@ -643,7 +645,7 @@ const TIP_LIST = [
   // Make it yours
   {
     id: "home-widgets", group: "yours", icon: SquaresFour, title: "Home screen widgets",
-    size: "screen", shot: { src: widgetsShot, alt: "The home page: pull requests and contributions" },
+    size: "screen", shot: { src: widgetsShot, alt: "The contributions widget on the home page" },
     sentence: "Pick the widgets on your home screen, their sizes and their order.",
     action: { place: { kind: "go", to: "home" }, spots: [spot("home-customize", "Customize: add, move and resize widgets.")] },
   },
