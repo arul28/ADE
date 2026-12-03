@@ -11,7 +11,7 @@
  * needs it) and writes the rows in order.
  */
 
-import { botBrainRefusal } from "../../../shared/botBrain";
+import { botBrainRefusal, botHomeMoveRefusal } from "../../../shared/botBrain";
 import { accountRepoScopeKey } from "../../../shared/accountSettingsScope";
 import { BRAND } from "../../../shared/brand";
 import {
@@ -21,17 +21,22 @@ import {
   ctoBotIdFor,
   ctoBotScopeFor,
   botSettingKey,
+  BOT_PINS_SETTING_KEY,
+  parseBotPins,
   parseBotRows,
   type BotRegistryRowInput,
 } from "../../../shared/botRegistry";
 import { CTO_HOME_SETTING_KEY } from "../../../shared/ctoHomeMachine";
 import { AdeExpectedError } from "../../../shared/expectedError";
 import {
+  BOT_PINS_MAX,
   BOT_REGISTRY_PARTS,
   BOTS_MAX_PER_ACCOUNT,
   isBotId,
   type BotHome,
+  type BotPinsWrite,
   type BotRecord,
+  type BotRegistryChange,
   type BotRegistryParse,
   type BotRegistryWrite,
 } from "../../../shared/types/bots";
@@ -93,9 +98,6 @@ export function readBotRegistryWrite(raw: unknown): BotRegistryWrite {
   if (parsed.skipped.some((skip) => skip.key === key)) {
     refuse(`That ${part} can't be saved for a ${BRAND.BOT_NOUN}: ${BRAND.NAME} can't read it back.`);
   }
-  // A model no scout can run on (OpenCode) is never saved, from any screen or the CLI.
-  const brainRefusal = part === "brain" && isRecordObject(value) ? botBrainRefusal(typeof value.modelId === "string" ? value.modelId : null) : null;
-  if (brainRefusal) refuse(brainRefusal);
   return { part, botId, value } as BotRegistryWrite;
 }
 
@@ -123,6 +125,10 @@ export function botRegistryWriteNeedsRegistry(write: BotRegistryWrite): boolean 
  * - A new scout is refused past `BOTS_MAX_PER_ACCOUNT` live scouts.
  * - A deleted scout is never written again: readers would ignore it anyway,
  *   and saying so beats a write that seems to do nothing.
+ * - A model the scout can't run on where it runs (OpenCode in the bots scope,
+ *   `botBrainRefusal`) is refused, and so is moving a project's CTO on such a
+ *   model to a DAEX Cloud computer (`botHomeMoveRefusal`), from every screen
+ *   and the CLI.
  * - A project CTO's home also writes the old `cto.homeMachine` record in its
  *   repository's scope, so an older desktop or phone sees the move.
  *
@@ -166,6 +172,15 @@ export function planBotRegistryWrite(
     refuse(`Your account has ${BOTS_MAX_PER_ACCOUNT} ${BRAND.BOTS_NOUN}, the most it can have. Delete one to make another.`);
   }
 
+  if (write.part === "brain") {
+    const refusal = botBrainRefusal({ id: write.botId, home: live?.home ?? null }, write.value.modelId);
+    if (refusal) refuse(refusal);
+  }
+  if (write.part === "home") {
+    const refusal = botHomeMoveRefusal({ id: write.botId, home: live?.home ?? null, brain: live?.brain ?? null }, write.value);
+    if (refusal) refuse(refusal);
+  }
+
   const rows: BotRegistryRowWrite[] = [{ scope: BOT_SETTING_SCOPE, key, value: write.value }];
   if (write.part === "home" && write.botId.startsWith("cto_")) {
     const scope = accountRepoScopeKey(live?.project?.origin ?? null);
@@ -197,4 +212,34 @@ export function assertProjectCtoScout(
   // reaches only this project's CTO, since the id is never passed on.
   if (!scope || ctoBotIdFor(scope) === botId) return;
   refuse(`That ${BRAND.BOT_NOUN} isn't this project's CTO. Open it from ${BRAND.BOTS_TAB_LABEL}.`);
+}
+
+/* ── The account's pins (`bots.pins`) ── */
+
+/**
+ * `bots.registryWrite`'s whole input: one part of one scout
+ * (`readBotRegistryWrite`), or the account's pins. Pins are accepted only
+ * when `parseBotPins` reads every id back, so no client writes a list the
+ * phone would shorten.
+ */
+export function readBotRegistryChange(raw: unknown): BotRegistryChange {
+  if (!isRecordObject(raw) || raw.part !== "pins") return readBotRegistryWrite(raw);
+  const value = raw.value;
+  if (!isRecordObject(value) || value.v !== 1 || !Array.isArray(value.ids)) refuse("That isn't a list of pins.");
+  const ids = value.ids as unknown[];
+  if (ids.length > BOT_PINS_MAX) refuse(`You can pin up to ${BOT_PINS_MAX}. Unpin one to pin another.`);
+  const readable = parseBotPins(value);
+  if (readable.length !== ids.length) refuse(`That pin can't be saved: ${BRAND.NAME} can't read it back.`);
+  return { part: "pins", value: { v: 1, ids: readable } } satisfies BotPinsWrite;
+}
+
+/** Whether `planBotRegistryChange` needs the current registry: pins never do. */
+export function botRegistryChangeNeedsRegistry(change: BotRegistryChange): boolean {
+  return change.part !== "pins" && botRegistryWriteNeedsRegistry(change);
+}
+
+/** The rows one change puts on the account (`planBotRegistryWrite` for a scout's part). */
+export function planBotRegistryChange(change: BotRegistryChange, registry: BotRegistryParse | null): BotRegistryRowWrite[] {
+  if (change.part === "pins") return [{ scope: BOT_SETTING_SCOPE, key: BOT_PINS_SETTING_KEY, value: change.value }];
+  return planBotRegistryWrite(change, registry);
 }

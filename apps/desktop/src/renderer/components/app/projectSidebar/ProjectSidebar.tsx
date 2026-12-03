@@ -31,6 +31,9 @@ import { cssZoomOf } from "../../../lib/webZoom";
 import { CtoAvatar } from "../../cto/avatar/CtoAvatar";
 import { useRememberedCtoLook } from "../../cto/ctoLook";
 import { useCtoBot } from "../../bots/avatar/botLookRegistry";
+import { BotsCluster } from "../../bots/BotsCluster";
+import { BotsTabBadge } from "../../bots/BotsTabBadge";
+import { BRAND } from "../../../../shared/brand";
 import { originUrlForBinding } from "../../lanes/laneMachines";
 
 export { projectSidebarTabForPath };
@@ -265,10 +268,10 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
             <button
               key={item.to}
               type="button"
-              className="ade-project-sidebar-footer-item"
+              className={cn("ade-project-sidebar-footer-item", item.to === "/bots" && "ade-project-sidebar-footer-scouts")}
               data-active={active ? "true" : undefined}
               aria-current={active ? "page" : undefined}
-              title={waiting ? `${item.to === "/cto" && ctoName ? ctoName : "The CTO"} is waiting on you` : item.to === "/cto" && ctoName ? `${ctoName}, this project's CTO` : undefined}
+              title={item.to === "/bots" ? BRAND.BOTS_NAME : waiting ? `${item.to === "/cto" && ctoName ? ctoName : "The CTO"} is waiting on you` : item.to === "/cto" && ctoName ? `${ctoName}, this project's CTO` : undefined}
               onPointerEnter={() => preloadRoute(item.to)}
               onFocus={() => preloadRoute(item.to)}
               // Pressing the open item keeps it open (CTO stays on its thread);
@@ -283,12 +286,15 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
               <span className="relative inline-flex shrink-0">
                 {item.to === "/cto"
                   ? <CtoAvatar look={ctoLook} state={waiting ? "waiting" : "idle"} size={15} motion="static" />
-                  : <item.icon size={15} weight={active ? "fill" : "regular"} />}
+                  : item.to === "/bots"
+                    ? <BotsCluster size={16} />
+                    : <item.icon size={15} weight={active ? "fill" : "regular"} />}
+                {item.to === "/bots" ? <BotsTabBadge needsYouOnly className="absolute -right-2 -top-2 z-10 ml-0 h-3.5 min-w-3.5 px-[3px] text-[8.5px]" /> : null}
                 {waiting ? (
                   <span className="absolute -right-1 -top-1 ade-status-dot ade-status-dot-warning" />
                 ) : null}
               </span>
-              <span>{item.to === "/cto" && ctoName ? ctoName : item.label}</span>
+              <span className={item.to === "/bots" ? "ade-project-sidebar-footer-scouts-label" : undefined}>{item.to === "/cto" && ctoName ? ctoName : item.label}</span>
             </button>
           );
         })}

@@ -1,5 +1,9 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { Desktop } from "@phosphor-icons/react";
+import { useNavigate } from "react-router-dom";
 import { BRAND } from "../../../shared/brand";
+import { cloudAccountComputers } from "../../../shared/cloudComputerLimit";
+import { THIS_MACHINE_ID } from "../../../shared/machineIdentity";
 import { defaultBotLookFor, newBotId, normalizeBotName } from "../../../shared/botRegistry";
 import {
   BOT_NAME_MAX_CHARS,
@@ -12,6 +16,8 @@ import {
 } from "../../../shared/types/bots";
 import type { RecentProjectSummary } from "../../../shared/types";
 import { botsSnapshot, noteBotMade, refreshBots, useBotIds } from "../../state/botsStore";
+import { useCloudAccount } from "../../state/cloudAccountStore";
+import { ADE_CLOUD_PLAN_ANCHOR, adeCloudSettingsRoute } from "../settings/settingsHash";
 import { Dialog } from "../ui/dialog";
 import { cn } from "../ui/cn";
 import { BotLookEditor } from "./avatar/BotLookPicker";
@@ -49,10 +55,29 @@ function projectOptions(projects: readonly RecentProjectSummary[], localDeviceId
   return options;
 }
 
-export function NewBotSheet({ onClose, onMade }: { onClose: () => void; onMade: (id: BotId) => void }) {
+/** A plain chat becoming a scout: its home is fixed to the machine it lives on. */
+export type NewBotAdopt = { machineId: string; machineKey: string | null; machineName: string; sessionId: string; title: string };
+
+/** The cloud cost line: how many of the plan's computers are in use, from the account as already read. */
+export function botCloudComputersLine(computers: { total: number; limit: number } | null): { text: string; full: boolean } | null {
+  if (!computers) return null;
+  const { total, limit } = computers;
+  if (limit <= 0) return { text: `Gets its own cloud computer · your plan has none`, full: true };
+  if (total >= limit) return { text: `Needs its own cloud computer · all ${limit} of yours are in use`, full: true };
+  return { text: `Gets its own cloud computer · ${total} of your ${limit} in use`, full: false };
+}
+
+/** An older brain has no `bots.adoptChat`: its refusal reads as "needs an update", not as a failure. */
+function isMissingAction(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /unknown (ade )?action|unsupported|not (a )?function|no handler|isn't available/i.test(message);
+}
+
+export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => void; onMade: (id: BotId) => void; adopt?: NewBotAdopt | null }) {
+  const navigate = useNavigate();
   const { options: whereOptions, localDeviceId, web } = useBotWhereOptions();
   const count = useBotIds().length;
-  const [name, setName] = useState("");
+  const [name, setName] = useState(() => (adopt ? normalizeBotName(adopt.title.slice(0, BOT_NAME_MAX_CHARS)) ?? "" : ""));
   const [pickedLook, setPickedLook] = useState<BotLook | null>(null);
   const [whereId, setWhereId] = useState<string | null>(null);
   const [projects, setProjects] = useState<RecentProjectSummary[]>([]);
@@ -78,9 +103,45 @@ export function NewBotSheet({ onClose, onMade }: { onClose: () => void; onMade: 
   const projectChoices = useMemo(() => projectOptions(projects, localDeviceId), [localDeviceId, projects]);
   const full = count >= BOTS_MAX_PER_ACCOUNT;
   const cleanName = normalizeBotName(name);
+  // A scout on DAEX Cloud gets a computer of its own: say how many of the
+  // plan's are in use (the account as already read; no new call).
+  const cloudPicked = !adopt && where?.id === "cloud";
+  const cloudAccount = useCloudAccount(cloudPicked);
+  const cloudLine = cloudPicked ? botCloudComputersLine(cloudAccountComputers(cloudAccount)) : null;
+  const cloudFull = cloudLine?.full ?? false;
+  const blocked = !cleanName || busy || full || (adopt ? false : !where || cloudFull);
+
+  const adoptChat = async (from: NewBotAdopt, botName: string) => {
+    const missing = `Needs an update on ${from.machineId === THIS_MACHINE_ID ? "this computer" : from.machineName}.`;
+    const call = window.ade?.bots?.adoptChat;
+    if (!call) throw new Error(missing);
+    let answer: { botId: BotId };
+    try {
+      // This computer by its own id; another machine by its account key when known (the
+      // router resolves a key the same way on the desktop and the web client).
+      const machineId = from.machineId === THIS_MACHINE_ID ? THIS_MACHINE_ID : from.machineKey ?? from.machineId;
+      answer = await call({ target: { machineId }, sessionId: from.sessionId, name: botName, look });
+    } catch (err) {
+      throw isMissingAction(err) ? new Error(missing) : err;
+    }
+    void refreshBots();
+    onMade(answer.botId);
+  };
 
   const make = async () => {
-    if (!cleanName || !where || busy || full) return;
+    if (blocked) return;
+    if (adopt && cleanName) {
+      setBusy(true);
+      setError(null);
+      try {
+        await adoptChat(adopt, cleanName);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : `Couldn't make the ${BRAND.BOT_NOUN}.`);
+        setBusy(false);
+      }
+      return;
+    }
+    if (!where) return;
     setBusy(true);
     setError(null);
     const id = newBotId();
@@ -114,12 +175,12 @@ export function NewBotSheet({ onClose, onMade }: { onClose: () => void; onMade: 
     <Dialog
       open
       onOpenChange={(open) => { if (!open && !busy) onClose(); }}
-      title={`New ${BRAND.BOT_NOUN}`}
+      title={adopt ? `Make this a ${BRAND.BOT_NOUN}` : `New ${BRAND.BOT_NOUN}`}
       width={460}
       dismissible={!busy}
       testId="new-bot-sheet"
       actions={[
-        { label: busy ? "Making…" : "Make it", onClick: () => void make(), disabled: !cleanName || !where || busy || full, variant: "solid" },
+        { label: busy ? "Making…" : "Make it", onClick: () => void make(), disabled: blocked, variant: "solid" },
         { label: "Cancel", onClick: onClose, disabled: busy, variant: "secondary" },
       ]}
     >
@@ -136,6 +197,18 @@ export function NewBotSheet({ onClose, onMade }: { onClose: () => void; onMade: 
           heroSize={96}
         />
 
+        {adopt ? (
+          <div className="flex flex-col gap-1.5" data-testid="new-bot-adopt-home">
+            <span className="text-[11.5px] font-medium text-[var(--kit-text-2)]">Where it lives</span>
+            <div className="ade-bot-where is-selected" aria-label={`Lives on ${adopt.machineName}`}>
+              <span className="ade-bot-where-icon"><Desktop size={14} /></span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[12.5px] font-medium text-fg">{adopt.machineName}</span>
+                <span className="block truncate text-[11px] text-[var(--kit-text-3)]">Where the chat lives. The chat and its history become its chat.</span>
+              </span>
+            </div>
+          </div>
+        ) : (
         <fieldset className="flex flex-col gap-1.5">
           <legend className="mb-1.5 text-[11.5px] font-medium text-[var(--kit-text-2)]">Where it lives</legend>
           <div className="flex flex-col gap-1" role="radiogroup" aria-label="Where it lives">
@@ -160,8 +233,24 @@ export function NewBotSheet({ onClose, onMade }: { onClose: () => void; onMade: 
               );
             })}
           </div>
+          {cloudLine ? (
+            <div className={cn("mt-1 flex items-center gap-2 px-0.5 text-[11.5px]", cloudFull ? "text-[var(--kit-warn)]" : "text-[var(--kit-text-3)]")} data-testid="new-bot-cloud-line">
+              <span className="min-w-0 flex-1">{cloudLine.text}</span>
+              {cloudFull ? (
+                <button
+                  type="button"
+                  className="shrink-0 rounded-md border border-accent/25 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/15"
+                  onClick={() => { onClose(); navigate(adeCloudSettingsRoute(ADE_CLOUD_PLAN_ANCHOR)); }}
+                >
+                  Upgrade
+                </button>
+              ) : null}
+            </div>
+          ) : null}
         </fieldset>
+        )}
 
+        {adopt ? null : (
         <label className="flex flex-col gap-1.5">
           <span className="text-[11.5px] font-medium text-[var(--kit-text-2)]">Project <span className="font-normal text-[var(--kit-text-3)]">(optional)</span></span>
           <select className="kit-input" value={projectKey} onChange={(event) => setProjectKey(event.target.value)} aria-label="Project">
@@ -169,6 +258,7 @@ export function NewBotSheet({ onClose, onMade }: { onClose: () => void; onMade: 
             {projectChoices.map((option) => <option key={option.key} value={option.key}>{option.note.name}</option>)}
           </select>
         </label>
+        )}
 
         {full ? (
           <p className="text-[11.5px] text-[var(--kit-warn)]">An account can have {BOTS_MAX_PER_ACCOUNT} {BRAND.BOTS_NOUN}. Delete one to make another.</p>

@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import type { ProviderFamily } from "../../../shared/modelRegistry";
 import type { AgentChatModelCatalog } from "../../../shared/types";
 import type { BotId } from "../../../shared/types/bots";
 import { descriptorsFromAgentChatModelCatalog, resolveScopedModelDescriptor } from "../shared/ModelPicker/modelCatalog";
 import { isPiRoutedModel } from "../shared/ModelPicker/modelFacts";
-import { ctoModelSupportsLiveRedirect } from "../cto/useCtoModelOptions";
+import { resolveChatProviderForDescriptor, type ModelDescriptor, type ProviderFamily } from "../../../shared/modelRegistry";
+import { botMayRunOnProvider } from "../../../shared/botBrain";
 import type { BotHomeView } from "./botHome";
 import { useAdeCloudAccountRead } from "../../lib/adeCloudAccountRead";
 import { catalogFromCopyModels } from "../../../shared/botRestingCopy";
@@ -13,8 +13,9 @@ import { catalogFromCopyModels } from "../../../shared/botRestingCopy";
  * The models a scout can run on: its HOME's sign-ins, never this computer's.
  * Read once from the home's chat catalog (`chat.modelCatalog` through
  * `bots.call`) while the home is live, again only when the home changes; no
- * poll. Narrowed to the models a CTO-style chat can run on (a new message
- * mid-turn). A resting cloud home is not read (a call would wake it): its
+ * poll. Narrowed to the models this scout can run on where it runs
+ * (`botMayRunOnProvider`: a new message mid-turn, and no OpenCode in the bots
+ * scope, which every scout but a project's CTO uses). A resting cloud home is not read (a call would wake it): its
  * list comes from the account copy its computer saved after its last turn
  * (`copy.models`), so the picker works with the computer asleep; a pick is
  * the registry's brain row, which the home applies from its next turn.
@@ -31,6 +32,8 @@ export function useBotModelOptions(botId: BotId, home: BotHomeView): {
   catalogScopeKey: string;
 } {
   const catalogScopeKey = `bot:${botId}`;
+  const runsOn = (descriptor: ModelDescriptor): boolean =>
+    botMayRunOnProvider({ id: botId, home }, resolveChatProviderForDescriptor(descriptor).provider);
   const [state, setState] = useState<{ key: string; ids: string[]; loading: boolean }>({ key: "", ids: [], loading: false });
   const target = home.live ? home.target : null;
   const copyRead = useAdeCloudAccountRead(home.resting ? { call: "botCopy" as const, botId } : null);
@@ -40,7 +43,7 @@ export function useBotModelOptions(botId: BotId, home: BotHomeView): {
     if (!target) {
       // A resting cloud home: the list its computer saved, parsed like a live catalog.
       const ids = savedModels
-        ? descriptorsFromAgentChatModelCatalog(catalogFromCopyModels(savedModels), ctoModelSupportsLiveRedirect, catalogScopeKey).availableModelIds
+        ? descriptorsFromAgentChatModelCatalog(catalogFromCopyModels(savedModels), runsOn, catalogScopeKey).availableModelIds
         : [];
       setState({ key: home.key, ids, loading: restingLoading });
       return undefined;
@@ -50,7 +53,7 @@ export function useBotModelOptions(botId: BotId, home: BotHomeView): {
     void window.ade.bots.call<AgentChatModelCatalog>({ botId, method: "chat.modelCatalog", args: {} }, target)
       .then((catalog) => {
         if (cancelled) return;
-        const { availableModelIds } = descriptorsFromAgentChatModelCatalog(catalog, ctoModelSupportsLiveRedirect, catalogScopeKey);
+        const { availableModelIds } = descriptorsFromAgentChatModelCatalog(catalog, runsOn, catalogScopeKey);
         setState({ key: home.key, ids: availableModelIds, loading: false });
       })
       .catch(() => {

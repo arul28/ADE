@@ -63079,6 +63079,12 @@ export function createAgentChatService(args: {
     capsule: AgentChatCrossMachineHandoffCapsule | null;
     /** The saved transcript was too long to read whole: its oldest part is not here. */
     olderPartLeftOut?: boolean;
+    /**
+     * The chat is a scout's own chat (a plain chat made a scout,
+     * `bots.adoptChat`): made with the scout's identity, so the bots scope
+     * hosts it as that scout's one chat instead of starting another.
+     */
+    identity?: { identityKey: "cto"; botId: string } | null;
   }): Promise<{ sessionId: string; restoredWith: "capsule" | "replay" | "earlier" }> => {
     const sessionId = restoreArgs.sessionId.trim();
     const descriptor = getModelById(restoreArgs.modelId) ?? resolveModelAlias(restoreArgs.modelId);
@@ -63113,6 +63119,9 @@ export function createAgentChatService(args: {
         : {}),
       surface: "work",
       idempotencyKey: handoffId,
+      ...(restoreArgs.identity && isBotId(restoreArgs.identity.botId)
+        ? { identityKey: restoreArgs.identity.identityKey, botId: restoreArgs.identity.botId }
+        : {}),
     });
     // A restore that fails after it made the row takes the row away again: a
     // kept-lane move counts a chat whose row is here as restored. Only the
@@ -96800,6 +96809,12 @@ ${schedule.prompt}`
     markCrossMachineHandoff,
     // ADE Cloud fork-continue restore (marked block above).
     restoreSavedCloudChat,
+    /**
+     * A chat's whole transcript from its file, oldest first (a plain chat made
+     * a scout carries it into the scout's chat, `bots.adoptChat`).
+     */
+    readFullTranscriptEnvelopes: (sessionId: string): AgentChatEventEnvelope[] =>
+      readFullTranscriptEnvelopesForSessionId(sessionId.trim()),
     restoreSavedCloudCli,
     getCrossMachineHandoffOptions: (options: AgentChatCrossMachineHandoffSessionArgs) =>
       requireCrossMachineHandoff().getOptions(options.sourceSessionId),

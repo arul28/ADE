@@ -33834,6 +33834,8 @@ async function runServe(
       machineBridge: async () => (scoutsLate.bridge ? await scoutsLate.bridge() : null),
       cloudApi: accountCloudApi,
       serverVersion: VERSION,
+      // A dev brain's own account stores (sync off) stand in for the account.
+      signedIn: () => (syncEnabled ? machineAccountStoresForRecords().accountUserId() !== null : Boolean(devAccountStoresDir)),
       stateDir,
       logger: headlessProjectLogger,
     });
@@ -33852,6 +33854,7 @@ async function runServe(
         list: () => registry.read(),
         available: () => registry.available(),
         call: router.call,
+        adoptChat: router.adoptChat,
         writeRegistry: (writes: import("../../desktop/src/shared/types/bots").BotRegistryWrite[]) => registry.write(writes),
         subscribe: linked.subscribe,
         chatTarget: linked.chatTarget,

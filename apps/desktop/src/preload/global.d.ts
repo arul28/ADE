@@ -1248,12 +1248,15 @@ import type {
   SearchRebuildResult,
   AdeUsagePriceOverrides,
   FailedFrontSummary,
+  BotChatPushPayload,
   BotChatPushState,
+  BotChatPushUnsupportedReason,
   BotEvent,
   BotId,
   BotMachineTarget,
   BotRegistryParse,
-  BotRegistryWrite,
+  BotLook,
+  BotRegistryChange,
   BotsCallRequest,
 } from "../shared/types";
 import type {
@@ -1945,20 +1948,31 @@ declare global {
        */
       bots: {
         list: () => Promise<AccountSettingsResult<BotRegistryParse>>;
-        registryWrite: (write: BotRegistryWrite) => Promise<AccountSettingsResult<true>>;
+        registryWrite: (write: BotRegistryChange) => Promise<AccountSettingsResult<true>>;
         call: <T = unknown>(request: BotsCallRequest, target: BotMachineTarget) => Promise<T>;
+        /**
+         * Makes a plain chat a scout on the machine it lives on (`target`): the
+         * chat and its history become the scout's chat. Absent until that
+         * build lands; callers say the machine needs an update.
+         */
+        adoptChat?: (args: {
+          target: BotMachineTarget;
+          sessionId: string;
+          name: string;
+          look: BotLook;
+        }) => Promise<{ botId: BotId }>;
         onEvent: (cb: (event: BotEvent) => void) => () => void;
         /**
-         * One scout's chat events pushed from its home (`target`): buffered
-         * payloads as `chat.streamEvents` reads them. `onState` is `live`, or
-         * `unsupported` / `ended` when no push comes (keep the buffer read).
-         * Absent on the hosted web client.
+         * One scout's chat events pushed from its home (`target`), each a
+         * `BotChatPushPayload`. `onState` is `live`, `ended` (the connection
+         * dropped), or `unsupported` with why (`older_home`: keep the buffer
+         * read). Absent on the hosted web client.
          */
         onChatEvent?: (
           botId: BotId,
           target: BotMachineTarget,
-          cb: (payload: Record<string, unknown>) => void,
-          onState?: (state: BotChatPushState) => void,
+          cb: (payload: BotChatPushPayload) => void,
+          onState?: (state: BotChatPushState, reason?: BotChatPushUnsupportedReason) => void,
         ) => () => void;
       };
       keybindings: {

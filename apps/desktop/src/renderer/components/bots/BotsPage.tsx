@@ -2,8 +2,9 @@ import React, { Suspense, useCallback, useEffect, useMemo, useState } from "reac
 import { useLocation, useNavigate } from "react-router-dom";
 import { isBotId, type BotId } from "../../../shared/types/bots";
 import { refreshBots } from "../../state/botsStore";
-import { PersonalChatsPage } from "../personalChats/PersonalChatsPage";
-import { BotRailList } from "./BotRailList";
+import { PersonalChatsPage, type AdoptedChat, type MakeScoutRequest } from "../personalChats/PersonalChatsPage";
+import { machineScopedId } from "../../state/foreignMachineReads";
+import { BotRailList, type BotRailPinnedChats } from "./BotRailList";
 import "./bots.css";
 
 const BotPage = React.lazy(() => import("./BotPage").then((m) => ({ default: m.BotPage })));
@@ -48,6 +49,10 @@ export function BotsPage({ standalone = false }: { standalone?: boolean }) {
   const navigate = useNavigate();
   const route = useMemo(() => parseBotsRoute(location.pathname), [location.pathname]);
   const [sheetOpen, setSheetOpen] = useState(false);
+  // "Make this a scout" on a chat: the sheet opens for that chat.
+  const [adopt, setAdopt] = useState<MakeScoutRequest | null>(null);
+  // Chats that became scouts in this window: they leave the chat list at once.
+  const [adopted, setAdopted] = useState<readonly AdoptedChat[]>([]);
   // A scout made in this window plays its birth entrance once, when its page opens.
   const [bornId, setBornId] = useState<BotId | null>(null);
 
@@ -70,7 +75,9 @@ export function BotsPage({ standalone = false }: { standalone?: boolean }) {
   const openBot = useCallback((id: BotId) => navigate(botPath(id)), [navigate]);
   const selectedBotId = route.kind === "bot" ? route.botId : null;
   const railTop = useCallback(
-    (query: string) => <BotRailList query={query} selectedBotId={selectedBotId} onOpen={openBot} />,
+    (query: string, pinnedChats: BotRailPinnedChats) => (
+      <BotRailList query={query} selectedBotId={selectedBotId} onOpen={openBot} pinnedChats={pinnedChats} />
+    ),
     [openBot, selectedBotId],
   );
   const onChatOpened = useCallback(() => {
@@ -98,15 +105,21 @@ export function BotsPage({ standalone = false }: { standalone?: boolean }) {
         railTop={railTop}
         content={content}
         onChatOpened={onChatOpened}
-        onNewBot={() => setSheetOpen(true)}
+        onNewBot={() => { setAdopt(null); setSheetOpen(true); }}
+        onMakeScout={(chat) => { setAdopt(chat); setSheetOpen(true); }}
+        adopted={adopted}
         openChat={route.kind === "chat" ? { machineId: route.machineId, sessionId: route.sessionId } : null}
       />
       {sheetOpen ? (
         <Suspense fallback={null}>
           <NewBotSheet
-            onClose={() => setSheetOpen(false)}
+            key={adopt ? machineScopedId(adopt.machineId, adopt.sessionId) : "new"}
+            adopt={adopt}
+            onClose={() => { setSheetOpen(false); setAdopt(null); }}
             onMade={(id) => {
+              if (adopt) setAdopted((current) => [...current, { rowId: machineScopedId(adopt.machineId, adopt.sessionId), botId: id }]);
               setSheetOpen(false);
+              setAdopt(null);
               setBornId(id);
               navigate(botPath(id));
             }}

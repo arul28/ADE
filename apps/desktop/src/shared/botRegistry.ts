@@ -39,6 +39,7 @@ import {
   BOT_ANIMALS,
   BOT_COLORS,
   BOT_NAME_MAX_CHARS,
+  BOT_PINS_MAX,
   BOT_REGISTRY_PARTS,
   isBotAnimal,
   isBotColorId,
@@ -71,6 +72,51 @@ export const BOT_SETTING_SCOPE = ACCOUNT_SCOPE_ALL;
 /** The account settings key of one part of one bot: `bots.<part>.<botId>`. */
 export function botSettingKey(part: BotRegistryPart, id: BotId): string {
   return `${BOT_SETTING_KEY_PREFIX}${part}.${id}`;
+}
+
+/** The account's pins row (`BotPins`): one key, not a part of one bot. */
+export const BOT_PINS_SETTING_KEY = `${BOT_SETTING_KEY_PREFIX}pins`;
+
+const CHAT_PIN_PREFIX = "chat:";
+const PIN_PART_MAX = 200;
+const isPinPart = (value: string): boolean => value.length > 0 && value.length <= PIN_PART_MAX && !/[\s:]/.test(value);
+
+/** A plain chat's pin id: `chat:<machineKey>:<sessionId>`; null when either part can't be one. */
+export function botChatPinId(machineKey: string | null | undefined, sessionId: string | null | undefined): string | null {
+  const key = machineKey?.trim() ?? "";
+  const id = sessionId?.trim() ?? "";
+  return isPinPart(key) && id.length > 0 && id.length <= PIN_PART_MAX && !/\s/.test(id) ? `${CHAT_PIN_PREFIX}${key}:${id}` : null;
+}
+
+/** What a pin id names, or null for one this build can't read. */
+export function parseBotPinId(id: unknown): { kind: "bot"; botId: BotId } | { kind: "chat"; machineKey: string; sessionId: string } | null {
+  if (typeof id !== "string") return null;
+  if (isBotId(id)) return { kind: "bot", botId: id };
+  const text: string = id;
+  if (!text.startsWith(CHAT_PIN_PREFIX)) return null;
+  const rest = text.slice(CHAT_PIN_PREFIX.length);
+  const colon = rest.indexOf(":");
+  if (colon <= 0) return null;
+  const machineKey = rest.slice(0, colon);
+  const sessionId = rest.slice(colon + 1);
+  return botChatPinId(machineKey, sessionId) === id ? { kind: "chat", machineKey, sessionId } : null;
+}
+
+/**
+ * The pins a `bots.pins` value holds, read tolerantly: ids this build can't
+ * read are dropped, repeats keep their first place, and at most
+ * `BOT_PINS_MAX` are kept. Anything that isn't a `BotPins` reads as none.
+ */
+export function parseBotPins(value: unknown): string[] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+  const ids = (value as { ids?: unknown }).ids;
+  if (!Array.isArray(ids)) return [];
+  const out: string[] = [];
+  for (const id of ids) {
+    if (out.length >= BOT_PINS_MAX) break;
+    if (parseBotPinId(id) && !out.includes(id as string)) out.push(id as string);
+  }
+  return out;
 }
 
 /** The part and id a registry key names; `part` is null for a part this build does not know. */
@@ -606,7 +652,12 @@ export function parseBotRows(rows: readonly BotRegistryRowInput[]): BotRegistryP
   const skipped: BotRowSkip[] = [];
   type Parsed = { key: string; part: BotRegistryPart; id: BotId; row: BotRegistryRowInput };
   const parsed: Parsed[] = [];
+  let pinned: string[] = [];
   for (const [key, row] of newest) {
+    if (key === BOT_PINS_SETTING_KEY) {
+      pinned = row.deleted ? [] : parseBotPins(row.value);
+      continue;
+    }
     if (row.deleted) continue;
     const named = parseBotSettingKey(key);
     if (!named || !named.part) {
@@ -710,5 +761,7 @@ export function parseBotRows(rows: readonly BotRegistryRowInput[]): BotRegistryP
     .map(([id, at]) => ({ id, deletedAt: at }))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   skipped.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-  return { bots, deleted, skipped };
+  // A pinned scout that is gone is dropped here; a chat's pin is dropped by the list that can't find it.
+  const pins = pinned.filter((id) => !isBotId(id) || summaries.has(id));
+  return { bots, deleted, skipped, pins };
 }

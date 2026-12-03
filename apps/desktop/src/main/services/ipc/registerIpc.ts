@@ -1054,9 +1054,9 @@ import type { BotEvent, BotRegistryParse } from "../../../shared/types/bots";
 import {
   assertProjectCtoScout,
   botRegistryRowsOf,
-  botRegistryWriteNeedsRegistry,
-  planBotRegistryWrite,
-  readBotRegistryWrite,
+  botRegistryChangeNeedsRegistry,
+  planBotRegistryChange,
+  readBotRegistryChange,
 } from "../bots/botRegistryWrites";
 import { startBotEventStream, type BotEventStream } from "../bots/botEventStream";
 import { createDesktopProjectRecords } from "../projects/desktopProjectRecords";
@@ -13485,16 +13485,16 @@ export function registerIpc({
   handle(
     IPC.botsRegistryWrite,
     async (_event, raw: unknown): Promise<AccountSettingsResult<true>> => {
-      const write = readBotRegistryWrite(raw);
+      const write = readBotRegistryChange(raw);
       let registry: BotRegistryParse | null = null;
-      if (botRegistryWriteNeedsRegistry(write)) {
+      if (botRegistryChangeNeedsRegistry(write)) {
         const current = await readBotRegistry();
         if (!current.ok) return current;
         registry = current.value;
       }
       // In order: a delete's tombstone lands before its record, so a failure
       // between the two still leaves the scout deleted.
-      for (const row of planBotRegistryWrite(write, registry)) {
+      for (const row of planBotRegistryChange(write, registry)) {
         const result = await accountSettingsSyncService.set(row.scope, row.key, row.value);
         if (!result.ok) return result;
       }

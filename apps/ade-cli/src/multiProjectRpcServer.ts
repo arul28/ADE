@@ -435,7 +435,7 @@ export type MultiProjectRpcHandlerOptions = {
    * changes, machine-level), and `bots.subscribeChatEvents` (one scout's chat
    * events, for a page watching it). Absent: no scouts on this runtime.
    */
-  bots?: Pick<BotHostRouter, "call" | "list" | "subscribe"> & Partial<Pick<BotHostRouter, "resolve" | "port" | "subscribeChat">> | null;
+  bots?: Pick<BotHostRouter, "call" | "list" | "subscribe"> & Partial<Pick<BotHostRouter, "resolve" | "port" | "subscribeChat" | "adoptChat">> | null;
   /**
    * DAEX Scouts: the bots scope's folder and its runtime when it is already
    * up. A scout's own `daex` commands carry its folder as their project
@@ -909,6 +909,7 @@ const RUNTIME_METHODS = new Set([
   "bots.unsubscribeEvents",
   BOTS_SUBSCRIBE_CHAT_EVENTS_METHOD,
   BOTS_UNSUBSCRIBE_CHAT_EVENTS_METHOD,
+  "bots.adoptChat",
   "bots.route",
   "bots.ask",
   "botsRegistry.call",
@@ -4692,6 +4693,18 @@ export function createMultiProjectRpcRequestHandler(
 
     if (method === BOTS_UNSUBSCRIBE_CHAT_EVENTS_METHOD) {
       return unsubscribeRuntimeEvents(params);
+    }
+
+    // A plain chat on this computer made a scout (`botAdoptChat.ts`): the
+    // person's own client only (`botsAdoptChatRefusal`).
+    if (method === "bots.adoptChat") {
+      const bots = options.bots;
+      if (!bots?.adoptChat) throw new JsonRpcError(JsonRpcErrorCode.methodNotFound, `${BRAND.BOTS_NAME} aren't available on this runtime.`);
+      try {
+        return await bots.adoptChat(params, botsCallCaller());
+      } catch (error) {
+        throw botCallRpcError(error);
+      }
     }
 
     if (method === "bots.list") {

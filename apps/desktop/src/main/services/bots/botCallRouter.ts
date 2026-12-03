@@ -26,10 +26,12 @@ import { AdeExpectedError } from "../../../shared/expectedError";
 import { sameMachineKey } from "../../../shared/machineAddress";
 import { THIS_MACHINE_ID } from "../../../shared/machineIdentity";
 import { isPeerMissingMethodMessage } from "../../../shared/sentry/expectedFailure";
-import { isBotId, type BotId, type BotMachineTarget, type BotQueuedSend, type BotsCallRequest } from "../../../shared/types/bots";
+import { isBotId, type BotId, type BotLook, type BotMachineTarget, type BotQueuedSend, type BotsCallRequest } from "../../../shared/types/bots";
 
 /** The brain's machine method (W2, `multiProjectRpcServer.ts`). */
 export const BOTS_CALL_METHOD = "bots.call";
+/** A plain chat made a scout, on the chat's machine (`botAdoptChat.ts`); the sync action has the same name. */
+export const BOTS_ADOPT_CHAT_METHOD = "bots.adoptChat";
 
 /** What the account queue answered for one send (`CloudChatSendAnswer`, cut down). */
 export type BotQueueAnswer =
@@ -64,7 +66,26 @@ export type BotCallRouterDeps = {
    */
   queueCloudSend?: (() => ((args: { machineKey: string; chatId: string; messageId: string; text: string }) => Promise<BotQueueAnswer>) | null) | null;
   newMessageId: () => string;
+  /** Another machine method on the local brain (`bots.adoptChat`); absent where there is no local brain. */
+  callLocalMethod?: ((method: string, params: Record<string, unknown>) => Promise<unknown>) | null;
+  /** Another machine method on a saved machine's brain; absent: only `bots.call` reaches it. */
+  callRemoteMethod?: ((targetId: string, method: string, params: Record<string, unknown>) => Promise<unknown>) | null;
 };
+
+/** `window.ade.bots.adoptChat`'s request: the chat's machine, the chat, the new scout's name and look. */
+export type BotAdoptChatRequest = { target: BotMachineTarget; sessionId: string; name: string; look?: BotLook | null };
+
+function readAdoptChatRequest(raw: unknown): { target: Partial<BotMachineTarget>; params: Record<string, unknown> } {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) refuse(`Pick the chat to make a ${BRAND.BOT_NOUN}.`);
+  const record = raw as Record<string, unknown>;
+  const sessionId = typeof record.sessionId === "string" ? record.sessionId.trim() : "";
+  const name = typeof record.name === "string" ? record.name.trim() : "";
+  if (!sessionId) refuse(`Pick the chat to make a ${BRAND.BOT_NOUN}.`);
+  if (!name) refuse(`A ${BRAND.BOT_NOUN} needs a name.`);
+  const target = (record.target && typeof record.target === "object" ? record.target : {}) as Partial<BotMachineTarget>;
+  const look = record.look && typeof record.look === "object" ? record.look : null;
+  return { target, params: { sessionId, name, ...(look ? { look } : {}) } };
+}
 
 // Browser-safe (the hosted web client runs this router too): no import from `main/services/shared`.
 function getErrorMessage(error: unknown): string {
@@ -173,6 +194,39 @@ export function createBotCallRouter(deps: BotCallRouterDeps) {
   };
 
   return {
+    /**
+     * A plain chat made a scout on the machine the chat lives on, never
+     * another (the chat's history is there). A DAEX Cloud computer is refused
+     * here without waking it: a cloud scout gets its own computer.
+     */
+    async adoptChat(rawRequest: unknown): Promise<{ botId: BotId; sessionId: string }> {
+      const { target, params } = readAdoptChatRequest(rawRequest);
+      const machineId = typeof target.machineId === "string" ? target.machineId.trim() : "";
+      if (!machineId) refuse(`${BRAND.NAME} doesn't know which computer this chat is on, so it made no ${BRAND.BOT_NOUN}.`);
+      if (typeof target.cloudInstanceId === "string" && target.cloudInstanceId.trim()) {
+        refuse(`A chat on a ${BRAND.CLOUD_NAME} computer can't become a ${BRAND.BOT_NOUN}. Make a new ${BRAND.BOT_NOUN} instead; it gets a computer of its own.`);
+      }
+      const answer = await (async (): Promise<unknown> => {
+        if (machineId === THIS_MACHINE_ID || sameMachineKey(deps.localMachineKey(), machineId)) {
+          const callLocal = deps.callLocalMethod;
+          if (!callLocal) {
+            throw new AdeExpectedError(`${BRAND.NAME}'s background service isn't running on this computer, so it can't make this chat a ${BRAND.BOT_NOUN} right now.`, "environment");
+          }
+          return await callOn("this computer", () => callLocal(BOTS_ADOPT_CHAT_METHOD, params));
+        }
+        const targetId = deps.savedTargetId(machineId);
+        const callRemote = deps.callRemoteMethod;
+        if (!targetId || !callRemote) {
+          return refuse(`${BRAND.NAME} on this computer isn't connected to the computer this chat is on. Connect to it from Machines, then try again.`);
+        }
+        const name = deps.targetName(targetId) || "That computer";
+        if (!deps.isConnected(targetId)) refuse(`${name} is offline. Make this chat a ${BRAND.BOT_NOUN} once that computer is back.`);
+        return await callOn(name, () => callRemote(targetId, BOTS_ADOPT_CHAT_METHOD, params));
+      })();
+      const record = answer && typeof answer === "object" ? answer as Record<string, unknown> : {};
+      if (!isBotId(record.botId)) throw new Error(`The computer didn't say which ${BRAND.BOT_NOUN} it made.`);
+      return { botId: record.botId, sessionId: typeof record.sessionId === "string" ? record.sessionId : "" };
+    },
     /**
      * Sends one call to the scout's home and answers what it answered (or a
      * `BotQueuedSend` for a send the account queue carries).

@@ -36,15 +36,15 @@ import { newClientSendId } from "../../../shared/adeCloud/chatQueue";
 import type { AccountSettingsResult } from "../../../shared/types/accountSettings";
 import type { PersonalChatStreamEventsResult, RemoteRuntimeBufferedEvent } from "../../../shared/types";
 import type { SyncChatEventPayload } from "../../../shared/types/sync";
-import type { BotEvent, BotId, BotMachineTarget, BotRegistryParse, BotRegistryWrite, BotsCallRequest } from "../../../shared/types/bots";
+import type { BotEvent, BotId, BotMachineTarget, BotRegistryChange, BotRegistryParse, BotsCallRequest } from "../../../shared/types/bots";
 // Pure modules (shared imports only) that the desktop's main process runs too.
 // The coordinator moves both to `shared/` in the quality pass.
 import { createBotCallRouter, readBotsCallRequest, type BotCallRouterDeps, type BotQueueAnswer } from "../../../main/services/bots/botCallRouter";
 import {
+  botRegistryChangeNeedsRegistry,
   botRegistryRowsOf,
-  botRegistryWriteNeedsRegistry,
-  planBotRegistryWrite,
-  readBotRegistryWrite,
+  planBotRegistryChange,
+  readBotRegistryChange,
 } from "../../../main/services/bots/botRegistryWrites";
 import type { AdeSyncClient } from "../sync";
 import { chatEventDedupKey } from "./infra/chatEventDedup";
@@ -402,18 +402,18 @@ export function createWebBots(
 
   const namespace: Window["ade"]["bots"] = {
     list,
-    registryWrite: async (raw: BotRegistryWrite): Promise<AccountSettingsResult<true>> => {
+    registryWrite: async (raw: BotRegistryChange): Promise<AccountSettingsResult<true>> => {
       // The desktop's checks (`botRegistryWrites.ts`); a bad write throws a plain sentence there too.
-      const write = readBotRegistryWrite(raw);
+      const write = readBotRegistryChange(raw);
       if (!registry.signedIn()) return signedOutAnswer();
       let current: BotRegistryParse | null = null;
-      if (botRegistryWriteNeedsRegistry(write)) {
+      if (botRegistryChangeNeedsRegistry(write)) {
         const read = await list();
         if (!read.ok) return read;
         current = read.value;
       }
       // In order: a delete's tombstone lands before its record.
-      const rows = planBotRegistryWrite(write, current);
+      const rows = planBotRegistryChange(write, current);
       writing += 1;
       try {
         for (const row of rows) {
@@ -426,6 +426,11 @@ export function createWebBots(
         emitRegistry();
       }
       return { ok: true, value: true };
+    },
+    // A plain chat made a scout on the machine the chat lives on (a browser has none of its own).
+    adoptChat: async (request: Parameters<NonNullable<Window["ade"]["bots"]["adoptChat"]>>[0]) => {
+      if (!router) throw new AdeExpectedError("This window can't reach the computer this chat is on.", "environment");
+      return await router.adoptChat(request);
     },
     call: async <T = unknown>(request: BotsCallRequest, target: BotMachineTarget): Promise<T> => {
       const req = readBotsCallRequest(request);

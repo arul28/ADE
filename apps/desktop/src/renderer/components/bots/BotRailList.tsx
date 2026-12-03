@@ -1,10 +1,11 @@
-import React, { memo, useMemo } from "react";
-import { BellSlash, SpinnerGap } from "@phosphor-icons/react";
+import React, { memo, useCallback, useMemo, useState } from "react";
+import { BellSlash, DotsThree, PushPin, PushPinSlash, SpinnerGap } from "@phosphor-icons/react";
 import { BRAND } from "../../../shared/brand";
 import { botBadges } from "../../../shared/botRegistry";
-import type { BotId, BotSummary } from "../../../shared/types/bots";
-import { botActivityLine, isBotSendQueued, useBotsById, useBotsLoad } from "../../state/botsStore";
+import { isBotId, type BotId, type BotSummary } from "../../../shared/types/bots";
+import { botActivityLine, isBotSendQueued, setBotPinned, useBotPins, useBotsById, useBotsLoad } from "../../state/botsStore";
 import { cn } from "../ui/cn";
+import { ContextMenu, type ContextMenuEntry } from "../ui/ContextMenu";
 import { BotAvatar } from "./avatar/BotAvatar";
 import { useBotHomeResolver } from "./botHome";
 import { botRailSections } from "./botRail";
@@ -35,25 +36,38 @@ const LINE_TONE: Record<BotRowLine["tone"], string> = {
   plain: "text-muted-fg/45",
 };
 
+type RowMenu = { x: number; y: number; botId: BotId } | null;
+
 const BotRailRow = memo(function BotRailRow({
   bot,
   active,
   homeLabel,
   offline,
   queued,
+  menuOpen,
   onOpen,
+  onMenu,
 }: {
   bot: BotSummary;
   active: boolean;
   homeLabel: string;
   offline: boolean;
   queued: boolean;
+  menuOpen: boolean;
   onOpen: (id: BotId) => void;
+  onMenu: (id: BotId, at: { x: number; y: number }) => void;
 }) {
   const badges = botBadges(bot);
   const line = botRowLine(bot, { label: homeLabel, offline }, queued);
   return (
-    <div className="group relative" data-bot-row-id={bot.id}>
+    <div
+      className="group relative"
+      data-bot-row-id={bot.id}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        onMenu(bot.id, { x: event.clientX, y: event.clientY });
+      }}
+    >
       {active ? <span aria-hidden className="absolute inset-y-1.5 left-0 w-[3px] rounded-full bg-accent" /> : null}
       <button
         type="button"
@@ -73,34 +87,80 @@ const BotRailRow = memo(function BotRailRow({
           <span className={cn("mt-0.5 block truncate font-sans text-[10px]", LINE_TONE[line.tone], line.tone === "warn" && "font-medium")}>{line.text}</span>
         </span>
         {badges.needsYou ? (
-          <span className="h-2 w-2 shrink-0 rounded-full bg-amber-400" aria-label="Needs you" />
+          <span className="h-2 w-2 shrink-0 rounded-full bg-amber-400 group-hover:hidden" aria-label="Needs you" />
         ) : badges.unread ? (
-          <span className="h-2 w-2 shrink-0 rounded-full bg-accent" aria-label="Unread" />
+          <span className="h-2 w-2 shrink-0 rounded-full bg-accent group-hover:hidden" aria-label="Unread" />
         ) : null}
+      </button>
+      <button
+        type="button"
+        onClick={(event) => {
+          event.stopPropagation();
+          const rect = event.currentTarget.getBoundingClientRect();
+          onMenu(bot.id, { x: rect.left, y: rect.bottom + 4 });
+        }}
+        className={cn(
+          "absolute right-2 top-1/2 h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-fg/45 hover:bg-fg/[0.08] hover:text-fg group-hover:flex",
+          menuOpen ? "flex" : "hidden",
+        )}
+        aria-label={`More actions for ${bot.name}`}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+      >
+        <DotsThree size={15} weight="bold" />
       </button>
     </div>
   );
 });
 
+/** The chats the Pinned section can show: their pin ids (listed and matching the search) and how to draw one. */
+export type BotRailPinnedChats = {
+  ids: ReadonlySet<string>;
+  render: (pinId: string) => React.ReactNode;
+};
+
+const NO_PINNED_CHATS: BotRailPinnedChats = { ids: new Set(), render: () => null };
+
 export function BotRailList({
   query,
   selectedBotId,
   onOpen,
+  pinnedChats = NO_PINNED_CHATS,
   active = true,
 }: {
   query: string;
   selectedBotId: BotId | null;
   onOpen: (id: BotId) => void;
+  pinnedChats?: BotRailPinnedChats;
   active?: boolean;
 }) {
   const byId = useBotsById();
+  const pins = useBotPins();
   const { load } = useBotsLoad();
   const resolveHome = useBotHomeResolver(active);
-  const sections = useMemo(() => botRailSections(byId.values(), query), [byId, query]);
+  const sections = useMemo(() => botRailSections(byId.values(), query, pins, pinnedChats.ids), [byId, pinnedChats.ids, pins, query]);
+  const [menu, setMenu] = useState<RowMenu>(null);
+  const [pinError, setPinError] = useState<string | null>(null);
+  const openMenu = useCallback((botId: BotId, at: { x: number; y: number }) => setMenu({ ...at, botId }), []);
+  const menuEntries = useMemo((): ContextMenuEntry[] => {
+    if (!menu) return [];
+    const pinned = pins.includes(menu.botId);
+    const toggle = () => {
+      setPinError(null);
+      void setBotPinned(menu.botId, !pinned).catch((error: unknown) => setPinError(error instanceof Error ? error.message : "Couldn't save the pin."));
+    };
+    return [pinned
+      ? { kind: "item", key: "unpin", label: "Unpin", icon: PushPinSlash, onSelect: toggle }
+      : { kind: "item", key: "pin", label: "Pin", icon: PushPin, onSelect: toggle }];
+  }, [menu, pins]);
 
   if (load === "loading" && byId.size === 0) {
     return <div className="flex justify-center py-4 text-muted-fg/35"><SpinnerGap size={15} className="animate-spin" /></div>;
   }
+  const menuNode = (
+    <ContextMenu menu={menu ? { x: menu.x, y: menu.y } : null} entries={menuEntries} onClose={() => setMenu(null)} label={`${BRAND.BOT_NOUN} actions`} testId="bot-row-menu" portal />
+  );
+  const errorNode = pinError ? <p className="px-2 pb-1 font-sans text-[10.5px] text-[var(--kit-crit)]" role="alert">{pinError}</p> : null;
   if (sections.length === 0) {
     // The search found none, or there are none yet: the chats below still list.
     if (query.trim() || load !== "ready") return null;
@@ -113,11 +173,13 @@ export function BotRailList({
   }
   return (
     <>
+      {errorNode}
       {sections.map((section) => (
-        <div key={section.id} className="mb-3" data-testid="bot-rail-section">
+        <div key={section.id} className="mb-3" data-testid="bot-rail-section" data-section={section.id}>
           <div className="px-2 pb-1 pt-2 font-sans text-[10px] font-medium uppercase tracking-[0.08em] text-muted-fg/40">{section.label}</div>
           <div className="space-y-0.5">
             {section.ids.map((id) => {
+              if (!isBotId(id)) return <React.Fragment key={id}>{pinnedChats.render(id)}</React.Fragment>;
               const bot = byId.get(id);
               if (!bot) return null;
               const home = resolveHome(bot);
@@ -129,13 +191,16 @@ export function BotRailList({
                   homeLabel={home.label}
                   offline={home.offline}
                   queued={isBotSendQueued(id)}
+                  menuOpen={menu?.botId === id}
                   onOpen={onOpen}
+                  onMenu={openMenu}
                 />
               );
             })}
           </div>
         </div>
       ))}
+      {menuNode}
     </>
   );
 }

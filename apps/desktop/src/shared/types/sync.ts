@@ -3394,6 +3394,7 @@ export type SyncRemoteCommandAction =
   | "bots.list"
   | "bots.call"
   | "bots.registryWrite"
+  | "bots.adoptChat"
   // A scout's own screen, live (pushes are `macDesktop.streamRecord` / `macDesktop.streamEnded`).
   | "bots.screenSubscribe"
   | "bots.screenUnsubscribe"

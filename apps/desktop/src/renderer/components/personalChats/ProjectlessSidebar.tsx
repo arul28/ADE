@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
-import { Archive, ChatCircleDots, Desktop, DotsThree, House, MagnifyingGlass, Plus, PushPin, SpinnerGap } from "@phosphor-icons/react";
+import { memo, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { Archive, ChatCircleDots, Desktop, DotsThree, House, MagnifyingGlass, Plus, SpinnerGap } from "@phosphor-icons/react";
 import { BRAND } from "../../../shared/brand";
 import { MENU_ITEM_CLASS, MENU_SURFACE_CLASS } from "../ui/paneMenuTokens";
 import type { PersonalChatRow } from "./personalChatMachines";
@@ -63,6 +63,118 @@ function RenameField({ initial, onCommit, onCancel }: {
     />
   );
 }
+
+export type ChatRailRowProps = {
+  session: PersonalChatRow;
+  /** The row open in the pane. */
+  active: boolean;
+  /** Picked with shift / cmd / ctrl-click. */
+  picked: boolean;
+  renaming: boolean;
+  menuOpen: boolean;
+  onRowClick: (id: string, event: ReactMouseEvent) => void;
+  onRowContextMenu?: (id: string, position: { x: number; y: number }) => void;
+  onRenameCommit?: (id: string, title: string) => void;
+  onRenameCancel?: () => void;
+};
+
+/** One chat in the rail. The Scouts list's Pinned section draws pinned chats with it too. */
+export const ChatRailRow = memo(function ChatRailRow({
+  session,
+  active,
+  picked,
+  renaming,
+  menuOpen,
+  onRowClick,
+  onRowContextMenu,
+  onRenameCommit,
+  onRenameCancel,
+}: ChatRailRowProps) {
+  const streaming = session.status === "active";
+  const dotColor = providerChatAccent(session.provider) ?? "var(--color-accent)";
+  const status = sessionRowStatus(session);
+  if (renaming) {
+    return (
+      <div className="px-1 py-1">
+        <RenameField
+          initial={sessionTitle(session)}
+          onCommit={(title) => onRenameCommit?.(session.rowId, title)}
+          onCancel={() => onRenameCancel?.()}
+        />
+      </div>
+    );
+  }
+  return (
+    <div
+      className="group relative"
+      data-chat-row-id={session.rowId}
+      data-selected={picked ? "true" : undefined}
+      onContextMenu={onRowContextMenu
+        ? (event) => {
+            event.preventDefault();
+            onRowContextMenu(session.rowId, { x: event.clientX, y: event.clientY });
+          }
+        : undefined}
+    >
+      {active ? <span aria-hidden className="absolute inset-y-1.5 left-0 w-[3px] rounded-full bg-accent" /> : null}
+      <button
+        type="button"
+        // A shift-click extends the selection; without this it
+        // also drags a text selection across the rows.
+        onMouseDown={(event) => { if (event.shiftKey) event.preventDefault(); }}
+        onClick={(event) => onRowClick(session.rowId, event)}
+        className={cn(
+          "flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2.5 text-left transition-colors",
+          picked
+            ? "bg-accent/[0.11] ring-1 ring-inset ring-accent/25"
+            : active ? "bg-fg/[0.075]" : "hover:bg-fg/[0.04]",
+        )}
+      >
+        <span className="relative mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-fg/[0.06] bg-black/20">
+          <ToolLogo toolType={providerToolType(session.provider)} size={15} />
+          {streaming ? (
+            <span aria-hidden className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full border border-bg" style={{ background: dotColor, boxShadow: `0 0 6px ${dotColor}` }} />
+          ) : null}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-sans text-[12px] font-medium text-fg/82">{sessionTitle(session)}</span>
+          <span className="mt-0.5 flex min-w-0 items-center gap-1.5 font-sans text-[10px] text-muted-fg/42">
+            {status ? (
+              <span className={cn("shrink-0 font-medium", STATUS_TONE_CLASS[status.tone])}>{status.label}</span>
+            ) : null}
+            {session.machineName ? (
+              <span className="flex shrink-0 items-center gap-0.5 text-muted-fg/55" title={`On ${session.machineName}`}>
+                <Desktop size={9} aria-hidden />
+                <span className="max-w-[88px] truncate">{session.machineName}</span>
+              </span>
+            ) : null}
+            <span className="min-w-0 truncate">{sessionRowDetail(session)}</span>
+          </span>
+        </span>
+        <span className="mt-0.5 shrink-0 font-sans text-[9px] tabular-nums text-muted-fg/35 group-hover:hidden">{relativeTime(session.lastActivityAt)}</span>
+      </button>
+      {onRowContextMenu ? (
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            const rect = event.currentTarget.getBoundingClientRect();
+            onRowContextMenu(session.rowId, { x: rect.left, y: rect.bottom + 4 });
+          }}
+          className={cn(
+            "absolute right-2 top-2 h-6 w-6 items-center justify-center rounded-md text-muted-fg/45 hover:bg-fg/[0.08] hover:text-fg group-hover:flex",
+            menuOpen ? "flex" : "hidden",
+          )}
+          aria-label={`More actions for ${sessionTitle(session)}`}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+        >
+          <DotsThree size={15} weight="bold" />
+        </button>
+      ) : null}
+    </div>
+  );
+});
 
 export function ProjectlessSidebar({
   standalone,
@@ -239,98 +351,20 @@ export function ProjectlessSidebar({
             <div key={label} className="mb-3">
               <div className="px-2 pb-1 pt-2 font-sans text-[10px] font-medium uppercase tracking-[0.08em] text-muted-fg/40">{label}</div>
               <div className="space-y-0.5">
-                {rows.map((session) => {
-                  const active = session.rowId === selectedId;
-                  const picked = multiSelectedIds.has(session.rowId);
-                  const streaming = session.status === "active";
-                  const dotColor = providerChatAccent(session.provider) ?? "var(--color-accent)";
-                  const status = sessionRowStatus(session);
-                  if (renamingId === session.rowId) {
-                    return (
-                      <div key={session.rowId} className="px-1 py-1">
-                        <RenameField
-                          initial={sessionTitle(session)}
-                          onCommit={(title) => onRenameCommit?.(session.rowId, title)}
-                          onCancel={() => onRenameCancel?.()}
-                        />
-                      </div>
-                    );
-                  }
-                  return (
-                    <div
-                      key={session.rowId}
-                      className="group relative"
-                      data-chat-row-id={session.rowId}
-                      data-selected={picked ? "true" : undefined}
-                      onContextMenu={onRowContextMenu
-                        ? (event) => {
-                            event.preventDefault();
-                            onRowContextMenu(session.rowId, { x: event.clientX, y: event.clientY });
-                          }
-                        : undefined}
-                    >
-                      {active ? <span aria-hidden className="absolute inset-y-1.5 left-0 w-[3px] rounded-full bg-accent" /> : null}
-                      <button
-                        type="button"
-                        // A shift-click extends the selection; without this it
-                        // also drags a text selection across the rows.
-                        onMouseDown={(event) => { if (event.shiftKey) event.preventDefault(); }}
-                        onClick={(event) => onRowClick(session.rowId, event)}
-                        className={cn(
-                          "flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2.5 text-left transition-colors",
-                          picked
-                            ? "bg-accent/[0.11] ring-1 ring-inset ring-accent/25"
-                            : active ? "bg-fg/[0.075]" : "hover:bg-fg/[0.04]",
-                        )}
-                      >
-                        <span className="relative mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-fg/[0.06] bg-black/20">
-                          <ToolLogo toolType={providerToolType(session.provider)} size={15} />
-                          {streaming ? (
-                            <span aria-hidden className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full border border-bg" style={{ background: dotColor, boxShadow: `0 0 6px ${dotColor}` }} />
-                          ) : null}
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="flex items-center gap-1">
-                            {session.pinned ? <PushPin size={10} weight="fill" aria-label="Pinned" className="shrink-0 text-muted-fg/50" /> : null}
-                            <span className="block truncate font-sans text-[12px] font-medium text-fg/82">{sessionTitle(session)}</span>
-                          </span>
-                          <span className="mt-0.5 flex min-w-0 items-center gap-1.5 font-sans text-[10px] text-muted-fg/42">
-                            {status ? (
-                              <span className={cn("shrink-0 font-medium", STATUS_TONE_CLASS[status.tone])}>{status.label}</span>
-                            ) : null}
-                            {session.machineName ? (
-                              <span className="flex shrink-0 items-center gap-0.5 text-muted-fg/55" title={`On ${session.machineName}`}>
-                                <Desktop size={9} aria-hidden />
-                                <span className="max-w-[88px] truncate">{session.machineName}</span>
-                              </span>
-                            ) : null}
-                            <span className="min-w-0 truncate">{sessionRowDetail(session)}</span>
-                          </span>
-                        </span>
-                        <span className="mt-0.5 shrink-0 font-sans text-[9px] tabular-nums text-muted-fg/35 group-hover:hidden">{relativeTime(session.lastActivityAt)}</span>
-                      </button>
-                      {onRowContextMenu ? (
-                        <button
-                          type="button"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            const rect = event.currentTarget.getBoundingClientRect();
-                            onRowContextMenu(session.rowId, { x: rect.left, y: rect.bottom + 4 });
-                          }}
-                          className={cn(
-                            "absolute right-2 top-2 h-6 w-6 items-center justify-center rounded-md text-muted-fg/45 hover:bg-fg/[0.08] hover:text-fg group-hover:flex",
-                            menuOpenId === session.rowId ? "flex" : "hidden",
-                          )}
-                          aria-label={`More actions for ${sessionTitle(session)}`}
-                          aria-haspopup="menu"
-                          aria-expanded={menuOpenId === session.rowId}
-                        >
-                          <DotsThree size={15} weight="bold" />
-                        </button>
-                      ) : null}
-                    </div>
-                  );
-                })}
+                {rows.map((session) => (
+                  <ChatRailRow
+                    key={session.rowId}
+                    session={session}
+                    active={session.rowId === selectedId}
+                    picked={multiSelectedIds.has(session.rowId)}
+                    renaming={renamingId === session.rowId}
+                    menuOpen={menuOpenId === session.rowId}
+                    onRowClick={onRowClick}
+                    onRowContextMenu={onRowContextMenu}
+                    onRenameCommit={onRenameCommit}
+                    onRenameCancel={onRenameCancel}
+                  />
+                ))}
               </div>
             </div>
           ))}

@@ -599,8 +599,35 @@ h6 {
   border-top: 1px solid var(--shell-sidebar-separator);
 }
 
+/* DAEX Scouts gives way first on a narrow sidebar: its label drops out
+   whole (it wraps past a zero-width first line, which is clipped), leaving
+   its faces and count, so Help and the cog never leave the footer. */
+.ade-project-sidebar-footer-item.ade-project-sidebar-footer-scouts {
+  flex: 0 1 auto;
+  min-width: 0;
+  gap: 4px;
+  padding: 0 4px;
+}
+
+.ade-project-sidebar-footer-scouts-label {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  height: 26px;
+  overflow: hidden;
+  line-height: 26px;
+  white-space: nowrap;
+}
+
+.ade-project-sidebar-footer-scouts-label::before {
+  content: "";
+  width: 0;
+  height: 26px;
+}
+
 .ade-project-sidebar-footer-item {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 6px;
   height: 26px;

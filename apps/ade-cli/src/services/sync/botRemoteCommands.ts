@@ -11,6 +11,9 @@
  *   read) gets only `ask` and the read methods. The scouts host applies the
  *   shared policy (`botsCallRefusal`).
  * - `bots.registryWrite`: one registry write, checked like the desktop's.
+ * - `bots.adoptChat`: a plain chat on this machine made a scout
+ *   (`{sessionId, name, look}` -> `{botId, sessionId}`); the person's own
+ *   devices only, never a read-only peer.
  * - `bots.screenSubscribe` / `bots.screenUnsubscribe` / `bots.screenStop`: a
  *   scout's own screen on this machine, live, for the person's own devices.
  *   The records go out as `macDesktop.streamRecord` / `macDesktop.streamEnded`,
@@ -47,6 +50,8 @@ export type BotsSyncHost = {
   available(): boolean;
   call(raw: unknown, caller: BotsCallCaller): Promise<unknown>;
   writeRegistry(writes: BotRegistryWrite[]): Promise<void>;
+  /** A plain chat here made a scout (`bots.adoptChat`). */
+  adoptChat?(raw: unknown, caller: BotsCallCaller): Promise<unknown>;
   /** The router's events (`bots_event`); returns the stop. */
   subscribe?(listener: (event: BotEvent) => void): () => void;
   /**
@@ -96,7 +101,7 @@ export function botChatPayload(host: BotsSyncHost | null | undefined, payload: R
 }
 
 export const BOT_SCREEN_SYNC_ACTIONS = ["bots.screenSubscribe", "bots.screenUnsubscribe", "bots.screenStop"] as const satisfies readonly SyncRemoteCommandAction[];
-export const BOTS_SYNC_ACTIONS = ["bots.list", "bots.call", "bots.registryWrite", ...BOT_SCREEN_SYNC_ACTIONS] as const satisfies readonly SyncRemoteCommandAction[];
+export const BOTS_SYNC_ACTIONS = ["bots.list", "bots.call", "bots.registryWrite", "bots.adoptChat", ...BOT_SCREEN_SYNC_ACTIONS] as const satisfies readonly SyncRemoteCommandAction[];
 export type BotsSyncAction = (typeof BOTS_SYNC_ACTIONS)[number];
 type BotScreenSyncAction = (typeof BOT_SCREEN_SYNC_ACTIONS)[number];
 
@@ -116,6 +121,7 @@ export function botsRemoteCommandDescriptors(): SyncRemoteCommandDescriptor[] {
     { action: "bots.list", scope: "runtime", policy: { viewerAllowed: true } },
     { action: "bots.call", scope: "runtime", policy: { viewerAllowed: true, queueable: false } },
     { action: "bots.registryWrite", scope: "runtime", policy: { viewerAllowed: true, queueable: false } },
+    { action: "bots.adoptChat", scope: "runtime", policy: { viewerAllowed: true, queueable: false } },
     // The phone is a viewer device and watches; a read-only peer is refused in the handler.
     { action: "bots.screenSubscribe", scope: "runtime", policy: { viewerAllowed: true, queueable: false } },
     { action: "bots.screenUnsubscribe", scope: "runtime", policy: { viewerAllowed: true, queueable: false } },
@@ -189,6 +195,10 @@ export async function runBotsRemoteCommand(
     return await host.call(payload, { role: "cto", userClient: !context.readOnly, remoteBrain: false });
   }
   if (context.readOnly) throw new Error(`This connection can't change ${BRAND.BOTS_NOUN}.`);
+  if (action === "bots.adoptChat") {
+    if (!host.adoptChat) throw new Error(`${BRAND.NAME} on this computer is too old to make a chat a ${BRAND.BOT_NOUN}. Update it, then try again.`);
+    return await host.adoptChat(payload, { role: "cto", userClient: true, remoteBrain: false });
+  }
   const write = readBotRegistryWrite("write" in payload ? payload.write : payload);
   await host.writeRegistry([write]);
   return { ok: true };

@@ -153,8 +153,8 @@ import {
 import type { ChatLaunchEvent, ChatLaunchSnapshot } from "../shared/types/chatLaunch";
 import type { AccountSettingRow } from "../shared/types/accountSettings";
 import { THIS_MACHINE_NAME } from "../shared/machineIdentity";
-import { BOT_SETTING_SCOPE, botSettingKey, ctoBotIdFor, ctoBotScopeFor, parseBotRows, type BotRegistryRowInput } from "../shared/botRegistry";
-import type { BotEvent, BotLook, BotMachineTarget, BotRegistryWrite, BotStatus, BotsCallRequest } from "../shared/types/bots";
+import { BOT_PINS_SETTING_KEY, BOT_SETTING_SCOPE, botSettingKey, ctoBotIdFor, ctoBotScopeFor, parseBotRows, type BotRegistryRowInput } from "../shared/botRegistry";
+import type { BotEvent, BotId, BotLook, BotMachineTarget, BotRegistryChange, BotStatus, BotsCallRequest } from "../shared/types/bots";
 import type {
   RemoteMcpAction,
   RemoteMcpActivityEntry,
@@ -1649,11 +1649,14 @@ function browserMockBotRows(): BotRegistryRowInput[] {
   add("project", cto, { origin: BUILTIN_MOCK_PROJECT.gitRemoteUrl, name: "ADE" });
   add("home", cto, { kind: "machine", deviceId: "browser-mock-device", name: THIS_MACHINE_NAME, chosenAt: at(60 * 24 * 30) });
   status(cto, "browser-mock-device", { working: true, activity: "Started a lane for the login fix" });
+  // `?mockNoScouts`: only the project's CTO, so the DAEX Scouts icon shows its fixed trio.
+  if (browserMockFlag("mockNoScouts")) return rows;
 
   bot(release, "bot", "Release Scout", { animal: "fox", color: "orange" }, 60 * 24 * 7);
   add("project", release, { origin: BUILTIN_MOCK_PROJECT.gitRemoteUrl, name: "ADE" });
   add("home", release, { kind: "machine", deviceId: "mock-studio", name: "Studio Mac", chosenAt: at(60 * 24 * 7) });
-  status(release, "mock-studio", { needsYou: true, needsYouSince: at(20), lastReplySeq: 9 });
+  // `?mockNoNeedsYou`: nothing waits on the person (no count on the Scouts entry points).
+  status(release, "mock-studio", browserMockFlag("mockNoNeedsYou") ? { lastReplySeq: 9 } : { needsYou: true, needsYouSince: at(20), lastReplySeq: 9 });
   add("read", release, { seq: 6 });
 
   bot(inbox, "bot", "Inbox Scout", { animal: "bunny", color: "pink", skin: "hue300" }, 60 * 24 * 3);
@@ -1667,7 +1670,29 @@ function browserMockBotRows(): BotRegistryRowInput[] {
   add("brain", research, { modelId: "anthropic/claude-sonnet-5-5", reasoningEffort: "medium" });
   status(research, "dev_scout_cloud", { lastReplySeq: 2 });
   add("read", research, { seq: 2 });
+  // `?mockPins`: the account pinned a scout and a chat on this computer (`mk_studio`).
+  if (browserMockFlag("mockPins")) {
+    rows.push({ scope: BOT_SETTING_SCOPE, key: BOT_PINS_SETTING_KEY, value: { v: 1, ids: [research, "chat:mk_studio:personal-mock-trip"] }, updatedAt: at(1) });
+  }
   return rows;
+}
+
+/** `?mockPins`: a few plain chats on this computer, so pinning and "Make this a scout" have rows. */
+function browserMockSeedPersonalChats(): any[] {
+  if (!browserMockFlag("mockPins")) return [];
+  const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+  const chat = (sessionId: string, title: string, preview: string, minutesAgo: number, provider = "claude") => ({
+    sessionId, title, goal: null, summary: null, lastOutputPreview: preview, provider,
+    model: provider === "claude" ? "claude-sonnet-5-5" : DEFAULT_BROWSER_MOCK_CODEX_MODEL,
+    modelId: provider === "claude" ? "anthropic/claude-sonnet-5-5" : DEFAULT_BROWSER_MOCK_CODEX_MODEL,
+    status: "idle", surface: "personal", permissionMode: "default", reasoningEffort: null, fastMode: false,
+    startedAt: at(minutesAgo), endedAt: null, archivedAt: null, createdAt: at(minutesAgo), updatedAt: at(minutesAgo), lastActivityAt: at(minutesAgo),
+  });
+  return [
+    chat("personal-mock-plan", "Plan the Q1 launch", "Here's a week-by-week outline.", 20),
+    chat("personal-mock-trip", "Lisbon trip ideas", "Three neighbourhoods to stay in.", 60 * 26, "codex"),
+    chat("personal-mock-notes", "Inbox triage helper", "I sorted the 14 threads into three piles.", 60 * 24 * 4),
+  ];
 }
 
 /**
@@ -7000,7 +7025,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
     platform: "darwin",
   };
 
-  const browserMockPersonalChats: any[] = [];
+  const browserMockPersonalChats: any[] = browserMockSeedPersonalChats();
   const browserMockDrafts: DraftEntry[] = [];
 
   /**
@@ -9568,11 +9593,34 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
       const ade = () => (window as any).ade;
       return {
         list: async () => ({ ok: true as const, value: parseBotRows(rows) }),
-        registryWrite: async (write: BotRegistryWrite) => {
+        // `?mockNoAdopt`: a build whose brain has no "Make this a scout" yet.
+        adoptChat: browserMockFlag("mockNoAdopt") ? undefined : async (args: { target: BotMachineTarget; sessionId: string; name: string; look: BotLook }) => {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          const chats = browserMockPersonalChats;
+          const index = chats.findIndex((chat) => chat.sessionId === args.sessionId);
+          if (index < 0) throw new Error(`Chat session '${args.sessionId}' was not found.`);
+          chats.splice(index, 1);
+          const id = `bot_${Date.now().toString(36).padEnd(26, "d").slice(0, 26)}` as BotId;
           const updatedAt = new Date().toISOString();
           const put = (key: string, value: unknown) => {
             rows = [...rows.filter((row) => row.key !== key), { scope: BOT_SETTING_SCOPE, key, value, updatedAt }];
           };
+          put(botSettingKey("bot", id), { v: 1, id, kind: "bot", name: args.name, look: args.look, createdAt: updatedAt, createdBy: { kind: "person" }, deletedAt: null });
+          put(botSettingKey("home", id), { kind: "machine", deviceId: "browser-mock-device", name: THIS_MACHINE_NAME, chosenAt: updatedAt });
+          put(botSettingKey("status", id), { v: 1, homeDeviceId: "browser-mock-device", sessionId: args.sessionId, lastReplySeq: 1, lastReplyAt: updatedAt, needsYou: false, needsYouSince: null, working: false, activity: null, updatedAt });
+          emit({ kind: "registry" });
+          return { botId: id };
+        },
+        registryWrite: async (write: BotRegistryChange) => {
+          const updatedAt = new Date().toISOString();
+          const put = (key: string, value: unknown) => {
+            rows = [...rows.filter((row) => row.key !== key), { scope: BOT_SETTING_SCOPE, key, value, updatedAt }];
+          };
+          if (write.part === "pins") {
+            put(BOT_PINS_SETTING_KEY, write.value);
+            emit({ kind: "registry" });
+            return { ok: true as const, value: true as const };
+          }
           put(botSettingKey(write.part, write.botId), write.value);
           if (write.part === "deleted") {
             const record = rows.find((row) => row.key === botSettingKey("bot", write.botId));

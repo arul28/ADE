@@ -58,6 +58,7 @@ import {
 } from "../../../../desktop/src/shared/types/cto";
 import {
   BOTS_CALL_READ_METHODS,
+  botsAdoptChatRefusal,
   botsCallRefusal,
   type BotsCallCaller,
 } from "../../../../desktop/src/main/services/adeActions/actionPolicy";
@@ -86,6 +87,7 @@ import { BOTS_SCOPE_PROJECT_ID } from "./botsScopeRouting";
 import type { BotRegistryStore } from "./botRegistryStore";
 import { projectCtoBotId } from "./botMigration";
 import { createBotComputerReleaser } from "./botComputerRelease";
+import { adoptChatAsBot, BotAdoptError } from "./botAdoptChat";
 import type { PrSummary } from "../../../../desktop/src/shared/types/prs";
 import { PROOF_LISTING_ARTIFACT_FILTER, type ComputerUseArtifactView } from "../../../../desktop/src/shared/types/computerUseArtifacts";
 
@@ -121,6 +123,8 @@ export type BotsScopeHandle = {
   bootedRuntime(): Promise<AdeRuntime | null>;
   /** The lane the bots scope's chats run on. */
   laneId(runtime: AdeRuntime): Promise<string>;
+  /** The runtime, booting it when needed (a plain chat made a scout lands there before its rows). */
+  runtimeForDelivery?(): Promise<AdeRuntime>;
 };
 
 type ProjectRecordLike = { projectId: string; rootPath: string; displayName: string; gitOriginUrl: string | null; lastOpenedAt: number };
@@ -155,12 +159,17 @@ export type BotHostRouterDeps = {
       machineName: string;
       wakeToken: string;
     }): void;
-    locateChat(sessionId: string, options: { boot: boolean }): Promise<{ scope: ExternalChatScope } | null>;
+    locateChat(
+      sessionId: string,
+      options: { boot: boolean; hint?: ExternalChatScope | null },
+    ): Promise<{ scope: ExternalChatScope; runtime?: AdeRuntime } | null>;
   } | null;
   /** The agents' machine bridge: `machines.call` and the account's machine list. */
   machineBridge: () => Promise<{ call: MachineCallLike; listAccountMachines(): Promise<AccountMachineLike[]> } | null>;
   cloudApi: () => Promise<CloudApiClient | null>;
   serverVersion: string;
+  /** This computer is signed in to the account (a plain chat made a scout needs it). Absent: the registry's word. */
+  signedIn?: () => boolean;
   /** `<ADE home>/bots`: the asks waiting for a new DAEX Cloud computer are kept here. */
   stateDir: string;
   logger: Logger;
@@ -1627,10 +1636,42 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     return resolution.host === "project" ? { kind: "project", projectId: resolution.projectId } : { kind: "bots" };
   };
 
+  /**
+   * `bots.adoptChat`: a plain chat on this computer made a scout, its history
+   * kept (`botAdoptChat.ts`). The person's own client only.
+   */
+  const adoptChat = async (raw: unknown, caller: BotsCallCaller): Promise<{ botId: BotId; sessionId: string }> => {
+    const refusal = botsAdoptChatRefusal(caller);
+    if (refusal) throw new BotCallError(refusal.message, refusal.kind === "role" ? "role_required" : "policy_refused", refusal.kind);
+    try {
+      return await adoptChatAsBot({
+        registry,
+        signedIn: () => deps.signedIn?.() ?? registry.available(),
+        localDeviceId: deps.localDeviceId,
+        cloudInstanceId: deps.cloudInstanceId,
+        locateChat: async (sessionId) => {
+          const chats = deps.crossScopeChats();
+          // Boots only the project-less chats' scope to look, never a project.
+          return chats ? await chats.locateChat(sessionId, { boot: true, hint: { kind: "personal" } }) : null;
+        },
+        botsScope: () => {
+          const scope = deps.botsScope();
+          const boot = scope?.runtimeForDelivery?.bind(scope);
+          return scope && boot ? { runtimeForDelivery: boot, laneId: (runtime) => scope.laneId(runtime), hostScout: (botId) => scope.hostScout(botId) } : null;
+        },
+        logger,
+      }, raw);
+    } catch (error) {
+      if (error instanceof BotAdoptError) throw new BotCallError(error.message, error.code, error.kind === "params" ? "params" : "route");
+      throw error;
+    }
+  };
+
   return {
     resolve,
     chatScope,
     subscribeChat,
+    adoptChat,
     call,
     port,
     callInProject,

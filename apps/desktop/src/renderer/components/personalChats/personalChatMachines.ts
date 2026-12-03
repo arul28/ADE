@@ -26,11 +26,18 @@ import { isAdeCloudComputer, useAdeCloudLaneComputers } from "../../state/adeClo
 import { machineScopedId } from "../../state/foreignMachineReads";
 import { connectionOnline } from "../../state/laneMachineRouting";
 import { useRemoteConnectionSnapshot, withMachineTimeout } from "../../state/projectMachines";
+import { useThisMachineKey } from "../../state/useRepositoryCopies";
 import { useWebChatsMachines } from "../../webclient/workspace/useWebChatsMachines";
 import { createPersonalAgentChatApi, personalCallResult, type PersonalChatsBridge } from "./personalAgentChatApi";
 import { BRAND } from "../../../shared/brand";
 
-export type PersonalChatMachine = { id: string; name: string; isThisMachine: boolean };
+export type PersonalChatMachine = {
+  id: string;
+  name: string;
+  isThisMachine: boolean;
+  /** The account directory's key for this machine: chat pins name it (`chat:<machineKey>:<sessionId>`). Null while unread or unpaired. */
+  machineKey: string | null;
+};
 
 /** One rail row: a chat, the machine it lives on, and an id unique across machines. */
 export type PersonalChatRow = AgentChatSessionSummary & {
@@ -127,11 +134,12 @@ export function usePersonalChatMachines(): PersonalChatMachinesState {
   const { snapshot, loaded } = useRemoteConnectionSnapshot(!webMachines);
   const [storedDraft, setStoredDraft] = useState(readStoredDraftMachine);
   const cloudIndex = useAdeCloudLaneComputers();
+  const thisMachineKey = useThisMachineKey(!webMachines);
 
   // Personal chats run on the person's own computers only: an ADE Cloud
   // computer belongs to one lane (or a CTO), never to a chat with no project.
   const desktopMachines = useMemo<PersonalChatMachine[]>(() => {
-    const machines: PersonalChatMachine[] = [{ id: THIS_MACHINE_ID, name: THIS_MACHINE_NAME, isThisMachine: true }];
+    const machines: PersonalChatMachine[] = [{ id: THIS_MACHINE_ID, name: THIS_MACHINE_NAME, isThisMachine: true, machineKey: thisMachineKey }];
     for (const connection of snapshot?.connections ?? []) {
       if (!connectionOnline(connection) || machines.some((machine) => machine.id === connection.target.id)) continue;
       if (isAdeCloudComputer({ hostname: connection.target.hostname, machineKey: connection.target.pairedMachine?.machineKey ?? null }, cloudIndex)) continue;
@@ -139,10 +147,11 @@ export function usePersonalChatMachines(): PersonalChatMachinesState {
         id: connection.target.id,
         name: connection.target.name || connection.target.hostname,
         isThisMachine: false,
+        machineKey: connection.target.pairedMachine?.machineKey ?? null,
       });
     }
     return machines;
-  }, [cloudIndex, snapshot]);
+  }, [cloudIndex, snapshot, thisMachineKey]);
 
   const selectDesktopDraft = useCallback(async (machineId: string) => {
     storeDraftMachine(machineId);

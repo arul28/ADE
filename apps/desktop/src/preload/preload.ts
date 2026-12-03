@@ -1411,12 +1411,15 @@ import type {
   BuiltInBrowserTabArgs,
   BuiltInBrowserTabTargetArgs,
   BotChatEventSubscribeResult,
+  BotChatPushPayload,
   BotChatPushState,
+  BotChatPushUnsupportedReason,
   BotEvent,
   BotId,
+  BotLook,
   BotMachineTarget,
   BotRegistryParse,
-  BotRegistryWrite,
+  BotRegistryChange,
   BotsCallRequest,
   PersonalChatCallArgs,
   PersonalChatMachineTarget,
@@ -6884,10 +6887,13 @@ const adeBridge = {
    */
   bots: {
     list: async (): Promise<AccountSettingsResult<BotRegistryParse>> => ipcRenderer.invoke(IPC.botsList),
-    registryWrite: async (write: BotRegistryWrite): Promise<AccountSettingsResult<true>> =>
+    registryWrite: async (write: BotRegistryChange): Promise<AccountSettingsResult<true>> =>
       ipcRenderer.invoke(IPC.botsRegistryWrite, write),
     call: async <T = unknown>(request: BotsCallRequest, target: BotMachineTarget): Promise<T> =>
       ipcRenderer.invoke(IPC.botsCall, request, target ?? null) as Promise<T>,
+    // A plain chat made a scout on the chat's machine (`botCallRouter.adoptChat`).
+    adoptChat: async (request: { target: BotMachineTarget; sessionId: string; name: string; look?: BotLook | null }): Promise<{ botId: BotId; sessionId: string }> =>
+      ipcRenderer.invoke(IPC.botsAdoptChat, request) as Promise<{ botId: BotId; sessionId: string }>,
     /**
      * Registry and status changes, from main: this computer's brain's scout
      * stream (any machine's registry change, this brain's scouts' status) and
@@ -6928,14 +6934,14 @@ const adeBridge = {
     onChatEvent: (
       botId: BotId,
       target: BotMachineTarget,
-      cb: (payload: Record<string, unknown>) => void,
-      onState?: (state: BotChatPushState) => void,
+      cb: (payload: BotChatPushPayload) => void,
+      onState?: (state: BotChatPushState, reason?: BotChatPushUnsupportedReason) => void,
     ): (() => void) => {
       let subscriptionId: string | null = null;
       let done = false;
-      const held: Array<{ id: string; payload: Record<string, unknown> | null }> = [];
+      const held: Array<{ id: string; payload: BotChatPushPayload | null }> = [];
       // A null payload: the home's stream ended (its connection dropped).
-      const take = (payload: Record<string, unknown> | null) => {
+      const take = (payload: BotChatPushPayload | null) => {
         if (payload) {
           cb(payload);
           return;
@@ -6946,7 +6952,7 @@ const adeBridge = {
       };
       const listener = (_event: Electron.IpcRendererEvent, id: unknown, payload: unknown) => {
         if (done || typeof id !== "string") return;
-        const value = payload && typeof payload === "object" && !Array.isArray(payload) ? payload as Record<string, unknown> : null;
+        const value = payload && typeof payload === "object" && !Array.isArray(payload) ? payload as BotChatPushPayload : null;
         if (subscriptionId == null) {
           held.push({ id, payload: value });
           return;
@@ -6957,7 +6963,7 @@ const adeBridge = {
       void (ipcRenderer.invoke(IPC.botsChatSubscribe, botId, target ?? null) as Promise<BotChatEventSubscribeResult>).then((answer) => {
         if (answer?.state !== "live") {
           ipcRenderer.removeListener(IPC.botsChatEvent, listener);
-          if (!done) onState?.("unsupported");
+          if (!done) onState?.("unsupported", answer?.reason ?? "failed");
           done = true;
           return;
         }
@@ -6973,7 +6979,7 @@ const adeBridge = {
         }
       }, () => {
         ipcRenderer.removeListener(IPC.botsChatEvent, listener);
-        if (!done) onState?.("unsupported");
+        if (!done) onState?.("unsupported", "failed");
         done = true;
       });
       return () => {

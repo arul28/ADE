@@ -738,6 +738,16 @@ export function botsCallRefusal(method: string, caller: BotsCallCaller): { kind:
   return null;
 }
 
+/**
+ * `bots.adoptChat` (a plain chat made a scout, on the chat's machine): the
+ * person's own client only, at the trusted role. Never an agent, never
+ * another machine's brain, never a read-only peer.
+ */
+export function botsAdoptChatRefusal(caller: BotsCallCaller): { kind: "policy" | "role"; message: string } | null {
+  if (caller.userClient && !caller.remoteBrain && callerHasRoleAtLeast(caller.role, "cto")) return null;
+  return { kind: "policy", message: `Only the user can make a chat a ${BRAND.BOT_NOUN}. Tell the user; do not look for another way.` };
+}
+
 export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly string[]>> = {
   account: [
     "startLogin",

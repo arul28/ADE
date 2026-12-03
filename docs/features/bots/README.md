@@ -29,7 +29,7 @@ keys and the CLI's `daex bots` alias keep it. Copy says "scout" through
 | `apps/ade-cli/src/services/bots/` | The brain: `botRegistryStore.ts`, `botHostRouter.ts` (resolve, call, route by home), `botScope.ts` (the bots scope runtime), `botMigration.ts` (each project's CTO becomes a scout), `cloudBootBot.ts`. |
 | `apps/ade-cli/src/services/bots/botsScopeRouting.ts` | A scout's own `daex` commands reach the bots scope (`isBotsScopeRoot`); lane, Git, PR and test commands refused there; what the person's client may do there (`botsScopePersonScreenRefusal`); `BotSeatOwners` (a scout as the owner of its screen). |
 | `apps/desktop/src/shared/botScreen.ts` | `BotComputerScreen`, the screen `computerView` names; `BOTS_SCOPE_PROJECT_ID`; `botScreenPin(home)`, the pin a client watches a scout's screen through. |
-| `apps/desktop/src/shared/botBrain.ts` | `botBrainRefusal(modelId)` and `botBrainNotice(brain)`: the sentence for a model no scout can run on. |
+| `apps/desktop/src/shared/botBrain.ts` | Which models a scout runs on by where it runs (`botRunsInBotsScope`, `botMayRunOnProvider`), and the sentences: `botBrainRefusal`, `botBrainNotice`, `botHomeMoveRefusal`. |
 | `apps/ade-cli/src/services/sync/botRemoteCommands.ts` | Sync commands `bots.list`, `bots.call`, `bots.registryWrite` and `bots.screenSubscribe` / `screenUnsubscribe` / `screenStop` for the web client, the iPhone and other machines. |
 | `apps/ade-cli/src/cliBots.ts` | `daex scouts` (alias `daex bots`). |
 | `apps/ade-cli/src/services/remoteMcp/remoteMcpTools.ts` | DAEX MCP tools `bots_list` and `bots_ask`. |
@@ -47,6 +47,56 @@ edited on its own: `bots.<part>.<botId>` with parts `bot` (name, look,
 last writer wins. A delete writes `deletedAt` into `bots.bot.<id>` and a
 `bots.deleted.<id>` tombstone; either is final. Never remove a scout's rows: a
 removed key reads as never written, and an older copy could come back.
+
+### Pins
+
+What the person pinned to the top of the Scouts list is one account row,
+the same on every machine, the web client and the iPhone:
+
+- Key `bots.pins`, scope `all`. Value `{ "v": 1, "ids": [ … ] }`, in the order
+  shown (a new pin goes at the end).
+- Each id is a scout id (`bot_…`) or a plain chat as
+  `chat:<machineKey>:<sessionId>`, where `machineKey` is the account
+  directory's key for the machine the chat lives on (desktop:
+  `account.getLocalMachineIdentity().machineKey` for this computer,
+  `pairedMachine.machineKey` for a connected one; web: the machine entry's
+  `accountMachine.machineKey`). Neither part may hold a colon or a space.
+- At most `BOT_PINS_MAX` (20). Read tolerantly (`parseBotPins`): an id this
+  build can't read is dropped, a repeat keeps its first place, anything past
+  20 is cut, and a value that isn't `v: 1` reads as no pins. `parseBotRows`
+  returns them as `pins`, minus scouts that are deleted or unknown.
+- A pin whose item is gone is not shown and costs nothing: a missing scout is
+  dropped at read; a chat pin shows only while its machine lists the chat (an
+  offline machine's pins come back with it). Deleting a chat from its menu
+  removes its pin; "Make this a scout" turns the chat's pin into the scout's.
+- Written through `bots.registryWrite` with `{ part: "pins", value }` (the
+  whole list; last writer wins). It is not one of `BOT_REGISTRY_PARTS`, which
+  are per scout: `readBotRegistryChange` / `planBotRegistryChange`
+  (`botRegistryWrites.ts`) take a `BotRegistryChange`, which is a
+  `BotRegistryWrite` or this. A build older than pins skips the row
+  (`unknown_part`) and refuses the write.
+- The list shows "Needs you", then "Pinned" (scouts and chats mixed, in pin
+  order), then the rest.
+
+### Where Scouts is reached, and making one
+
+The project sidebar's footer has a Scouts item after History, and the home
+page has a DAEX Scouts button after "Chat without a project". Both open
+`/bots` and show the needs-you count. Their icon is up to three of the
+person's own scouts as 16 px stills, the one that needs them (or the newest)
+in front (`BotsCluster`, keyed by `useBotFrontFacesKey`, so a scout's
+activity never redraws it); a fixed fox, owl and bear before they have one.
+
+The new-scout sheet, with DAEX Cloud picked, says how many of the plan's cloud
+computers are in use (`cloudAccountComputers` on the account as already
+read). When all are in use it says so, Make it is off, and Upgrade opens the
+plan row in Settings.
+
+"Make this a scout" on a plain chat's menu (its row, or the ⋯ in its header)
+opens the same sheet named after the chat, its home fixed to the chat's
+machine. It calls `window.ade.bots.adoptChat({ target, sessionId, name, look })`
+for `{ botId }`; a build without it says "Needs an update on <machine>". The
+chat leaves the list and the scout's page opens.
 
 A scout's memory and chat live on its home. A project's CTO keeps its project
 runtime. Every other scout lives in the brain's **bots scope**: state at
@@ -72,13 +122,21 @@ brains and every other caller are refused. Inside, the ordinary request handler 
 decide. Lane, Git, PR and test commands are refused with the scout's way (start
 a lane in the project with `createLane`).
 
-No scout runs on OpenCode: its shells carry no chat identity (one `opencode
-serve` serves every chat), so its `daex` commands would be refused here.
-`SCOUT_UNSUPPORTED_PROVIDERS` (`shared/types/chat.ts`) takes it out of
-`CTO_LIVE_REDIRECT_PROVIDERS`, the gate every brain picker (desktop, web, the
-iPhone's mirror) and every home reads, and `daex scouts brain` and a registry
-write refuse it. A brain saved before that shows `botBrainNotice(brain)` and
-runs on its home's default model.
+A scout's providers depend on where it runs. A project's CTO in its project
+runtime keeps every CTO provider (`CTO_LIVE_REDIRECT_PROVIDERS`), OpenCode
+included. A scout in the bots scope (every other scout, and a project's CTO
+whose home has no checkout, always on DAEX Cloud) gets
+`BOTS_SCOPE_SCOUT_PROVIDERS`, which leaves out OpenCode
+(`BOTS_SCOPE_UNSUPPORTED_PROVIDERS`): the scope admits a scout's own commands
+only by the chat they name, and OpenCode's per-session shell environment has
+not been checked live there. The chat service holds the line by the chat (a
+bots-scope chat carries its `botId`: `ctoMayRunOn`); before a chat exists the
+pickers, `updateBot`, `daex scouts brain` and the registry use
+`botMayRunOnProvider` / `botBrainRefusal` (`shared/botBrain.ts`). A pick saved
+before stays saved, shows `botBrainNotice(bot)`, and the scout runs on its
+home's default model. Moving a project's CTO on OpenCode to DAEX Cloud is
+refused (`botHomeMoveRefusal`); moved to another of the person's computers,
+it runs in its project there or falls back to the default model.
 
 ### A scout's screen
 
@@ -167,8 +225,8 @@ takes at most 200 asks a day.
 The settings page, `updateBot` and `daex scouts brain` do the same three
 writes: the `brain` row, the identity's `modelPreferences` (`updateIdentity`)
 and the live chat (`chat.updateSession`). The model is checked against the
-home's own model list first, and a model no scout runs on (`botBrainRefusal`)
-is refused with nothing changed.
+home's own model list first, and a model the scout can't run on where it runs
+(`botBrainRefusal`) is refused with nothing changed.
 
 - **Applied now:** when the chat update lands, the new model runs from the
   scout's next turn. A turn already running finishes on the old one.

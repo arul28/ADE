@@ -1,6 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { botBadges } from "../../shared/botRegistry";
-import { BOT_ACTIVITY_MAX_CHARS, type BotId, type BotRegistryWrite, type BotStatus, type BotSummary } from "../../shared/types/bots";
+import { BOT_ACTIVITY_MAX_CHARS, BOT_PINS_MAX, isBotId, type BotId, type BotRegistryWrite, type BotStatus, type BotSummary } from "../../shared/types/bots";
 import { registerAccountOwnedCache } from "./accountOwnedCaches";
 import { accountReadStamp, isAccountReadCurrent } from "./accountScopedStorage";
 
@@ -34,9 +34,12 @@ type Snapshot = {
   message: string | null;
   /** The two badge counts across every scout, for the top bar. */
   badges: { needsYou: number; unread: number };
+  /** The account's pins (`bots.pins`), in order: scout ids and `chat:<machineKey>:<sessionId>`. */
+  pins: readonly string[];
 };
 
 const EMPTY_IDS: readonly BotId[] = [];
+const EMPTY_PINS: readonly string[] = [];
 const REFRESH_DEBOUNCE_MS = 300;
 
 let snapshot: Snapshot = {
@@ -45,6 +48,7 @@ let snapshot: Snapshot = {
   load: "idle",
   message: null,
   badges: { needsYou: 0, unread: 0 },
+  pins: EMPTY_PINS,
 };
 const listeners = new Set<() => void>();
 let inFlight: Promise<void> | null = null;
@@ -96,6 +100,7 @@ function sameBot(a: BotSummary, b: BotSummary): boolean {
     && a.kind === b.kind
     && a.look.animal === b.look.animal
     && a.look.color === b.look.color
+    && (a.look.skin ?? "natural") === (b.look.skin ?? "natural")
     && a.personality === b.personality
     && a.createdAt === b.createdAt
     && a.muted === b.muted
@@ -149,7 +154,9 @@ async function read(): Promise<void> {
       // The reply that answers a queued send moved the counter on, or the scout is gone.
       if (!bot || (bot.status?.lastReplySeq ?? 0) > at) queuedSends.delete(id);
     }
-    emit({ ids, byId, load: "ready", message: null, badges: countBadges(byId) });
+    const read = result.value.pins ?? EMPTY_PINS;
+    const pins = samePins(read, snapshot.pins) ? snapshot.pins : read;
+    emit({ ids, byId, load: "ready", message: null, badges: countBadges(byId), pins });
   } catch (error) {
     if (!isAccountReadCurrent(stamp)) return;
     emit({ ...snapshot, load: snapshot.load === "ready" ? "ready" : "unavailable", message: error instanceof Error ? error.message : null });
@@ -213,7 +220,7 @@ export function refreshBots(): Promise<void> {
 
 registerAccountOwnedCache("botsStore", () => {
   queuedSends.clear();
-  emit({ ids: EMPTY_IDS, byId: new Map(), load: "idle", message: null, badges: { needsYou: 0, unread: 0 } });
+  emit({ ids: EMPTY_IDS, byId: new Map(), load: "idle", message: null, badges: { needsYou: 0, unread: 0 }, pins: EMPTY_PINS });
   // A mounted screen reads the new account's scouts.
   if (listeners.size > 0) scheduleRead();
 });
@@ -250,6 +257,24 @@ export function useBotIds(): readonly BotId[] {
   return useBotsSelector((state) => state.ids);
 }
 
+/**
+ * The scouts the DAEX Scouts icon shows (up to `count`): the ones that need
+ * the person first, then the newest. A string key (`animal:skin` joined by
+ * `|`), so a surface showing it redraws only when those faces change, never on
+ * a scout's activity. Empty when the person has none (or none is read yet).
+ */
+export function useBotFrontFacesKey(count = 3): string {
+  return useBotsSelector((state) => {
+    const scouts = [...state.byId.values()].filter((bot) => bot.kind === "bot");
+    if (scouts.length === 0) return "";
+    scouts.sort((left, right) => {
+      const needs = Number(right.status?.needsYou === true) - Number(left.status?.needsYou === true);
+      return needs || (right.createdAt < left.createdAt ? -1 : right.createdAt > left.createdAt ? 1 : 0);
+    });
+    return scouts.slice(0, count).map((bot) => `${bot.look.animal}:${bot.look.skin ?? "natural"}`).join("|");
+  });
+}
+
 /** One scout, or null (unknown, deleted, or not read yet). Keeps its identity while the scout is unchanged. */
 export function useBot(botId: BotId | null | undefined): BotSummary | null {
   return useBotsSelector((state) => (botId ? state.byId.get(botId) ?? null : null));
@@ -268,6 +293,11 @@ export function useBotsLoad(): { load: BotsLoadState; message: string | null } {
   const load = useBotsSelector((state) => state.load);
   const message = useBotsSelector((state) => state.message);
   return { load, message };
+}
+
+/** The account's pins, in order (scouts that are gone already dropped). Keeps its identity while they hold. */
+export function useBotPins(): readonly string[] {
+  return useBotsSelector((state) => state.pins);
 }
 
 /** The scouts that need the person, and the scouts with an unread reply (muted ones never count as unread). */
@@ -339,6 +369,39 @@ export function noteBotMade(bot: BotSummary): void {
   const byId = new Map(snapshot.byId);
   byId.set(bot.id, bot);
   emit({ ...snapshot, ids: [...snapshot.ids, bot.id], byId, load: "ready", badges: countBadges(byId) });
+}
+
+function samePins(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((id, index) => id === b[index]);
+}
+
+/**
+ * Changes the account's pins (`bots.pins`, account data, no pin). Shown at
+ * once; a refused write puts the old pins back and throws its sentence.
+ * Pinned scouts that are gone are dropped on the way; a chat's pin stays
+ * until it is unpinned or deleted here, since an offline machine's chats
+ * are simply not listed.
+ */
+export async function updateBotPins(update: (ids: readonly string[]) => readonly string[]): Promise<void> {
+  const api = botsApi();
+  if (!api) throw new Error("This build can't pin yet.");
+  const held = snapshot.pins;
+  const next = [...new Set(update(held))].filter((id) => !isBotId(id) || snapshot.byId.has(id));
+  if (samePins(next, held)) return;
+  if (next.length > BOT_PINS_MAX && next.length > held.length) {
+    throw new Error(`You can pin up to ${BOT_PINS_MAX}. Unpin one to pin another.`);
+  }
+  emit({ ...snapshot, pins: next });
+  const result = await api.registryWrite({ part: "pins", value: { v: 1, ids: next.slice(0, BOT_PINS_MAX) } });
+  if (!result.ok) {
+    if (snapshot.pins === next) emit({ ...snapshot, pins: held });
+    throw new Error(result.message ?? "Couldn't save the pin.");
+  }
+}
+
+/** Pins one item (to the end of the pinned list) or unpins it. */
+export function setBotPinned(id: string, pinned: boolean): Promise<void> {
+  return updateBotPins((ids) => (pinned ? [...ids.filter((held) => held !== id), id] : ids.filter((held) => held !== id)));
 }
 
 function applyWrite(bot: BotSummary, write: BotRegistryWrite): BotSummary | "deleted" | null {

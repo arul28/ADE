@@ -316,13 +316,14 @@ import { ADE_ACTION_ALLOWLIST, isAutomationAllowedAdeAction } from "./actionPoli
 import type { AutomationAdeActionRegistry } from "../automations/automationService";
 import { readGitOriginUrl } from "../projects/recentProjectSummary";
 import { BOT_SETTING_SCOPE, parseBotRows } from "../../../shared/botRegistry";
-import type { BotRegistryParse, BotRegistryWrite } from "../../../shared/types/bots";
+import type { BotRegistryChange, BotRegistryParse } from "../../../shared/types/bots";
 import {
   assertProjectCtoScout,
+  botRegistryChangeNeedsRegistry,
   botRegistryRowsOf,
-  botRegistryWriteNeedsRegistry,
   isBotDeleteWrite,
-  planBotRegistryWrite,
+  planBotRegistryChange,
+  readBotRegistryChange,
   readBotRegistryWrite,
 } from "../bots/botRegistryWrites";
 import { ctoHomeKeys, readCtoHomeAcross } from "../cto/ctoHomeAcrossAddresses";
@@ -1963,10 +1964,10 @@ function buildBotsDomainService(runtime: Partial<Pick<AdeRuntime, "accountSettin
   const store = runtime.accountSettingsStore;
   if (!store) return null;
   const read = (): BotRegistryParse => parseBotRows(botRegistryRowsOf(store.list(BOT_SETTING_SCOPE)));
-  const write = (change: BotRegistryWrite): { saved: true } => {
-    const registry = botRegistryWriteNeedsRegistry(change) ? read() : null;
+  const write = (change: BotRegistryChange): { saved: true } => {
+    const registry = botRegistryChangeNeedsRegistry(change) ? read() : null;
     // In order: a delete's tombstone lands before its record.
-    for (const row of planBotRegistryWrite(change, registry)) {
+    for (const row of planBotRegistryChange(change, registry)) {
       if (store.set(row.scope, row.key, row.value) === false) {
         throw new AdeExpectedError("The account changed while saving, so nothing more was saved. Try again.", "user");
       }
@@ -1982,11 +1983,11 @@ function buildBotsDomainService(runtime: Partial<Pick<AdeRuntime, "accountSettin
         return { bots: [], deleted: [], skipped: [] };
       }
     },
-    /** One part of one scout (`{ part, botId, value }`). Never a delete: that is `deleteBot`, the person's. */
+    /** One part of one scout (`{ part, botId, value }`), or the account's pins. Never a delete: that is `deleteBot`, the person's. */
     registryWrite: (args?: unknown) => {
       const raw = args && typeof args === "object" && "write" in args ? (args as { write: unknown }).write : args;
-      const change = readBotRegistryWrite(raw);
-      if (isBotDeleteWrite(change)) {
+      const change = readBotRegistryChange(raw);
+      if (change.part !== "pins" && isBotDeleteWrite(change)) {
         throw new AdeExpectedError(`Only the user deletes a ${BRAND.BOT_NOUN} (bots.deleteBot).`, "user");
       }
       return write(change);

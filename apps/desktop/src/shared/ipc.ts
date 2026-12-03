@@ -317,6 +317,7 @@ export const IPC = {
   botsList: "ade.bots.list",
   botsRegistryWrite: "ade.bots.registryWrite",
   botsCall: "ade.bots.call",
+  botsAdoptChat: "ade.bots.adoptChat",
   botsEvent: "ade.bots.event",
   botsEventStreamLive: "ade.bots.eventStreamLive",
   /** A scout's chat events pushed from its home (`botChatEventBridge.ts`): subscribe, unsubscribe, and main to window `(subscriptionId, payload | null)`. */

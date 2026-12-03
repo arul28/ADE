@@ -1433,6 +1433,16 @@ export function createFederatedWebAdapter({
         }
         return await client.sendCommand("bots.call", params, { projectId: null });
       },
+      // `bots.adoptChat`: only a machine this tab already reaches (the chat is on it); an older one says so.
+      callRemoteMethod: async (targetId, method, params) => {
+        const client = manager.getClient(targetId);
+        if (!client || client.getStatus().state !== "connected") throw markExpected(new Error("The machine is not connected."), "network");
+        if (method !== "bots.adoptChat" || !clientSupportsAction(client, method)) {
+          const name = getConnectionSnapshot().connections.find((entry) => entry.target.id === targetId)?.target.name?.trim() || "that computer";
+          throw new AdeExpectedError(`${BRAND.NAME} on ${name} is too old to make a chat a ${BRAND.BOT_NOUN}. Update it, then try again.`, "environment");
+        }
+        return await client.sendCommand(method, params, { projectId: null });
+      },
       pairMachineKey: async (machineKey) => {
         const result = await machinesOverrides.connect(machineKey);
         return result.ok && result.address.kind === "remote" ? result.address.targetId : null;

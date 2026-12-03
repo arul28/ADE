@@ -1429,6 +1429,10 @@ export function registerRuntimeBridge({
       await remoteConnectionService.connect(targetId, { explicit: true });
     },
     callRemote: (targetId, params) => remoteConnectionService.callMachineMethod<unknown>(targetId, BOTS_CALL_METHOD, params),
+    callLocalMethod: localRuntimeConnectionPool
+      ? (method, params) => localRuntimeConnectionPool.callSync<unknown>(method, params)
+      : null,
+    callRemoteMethod: (targetId, method, params) => remoteConnectionService.callMachineMethod<unknown>(targetId, method, params),
     machineKeyOf: (targetId) => remoteConnectionService.getTarget(targetId)?.pairedMachine?.machineKey ?? null,
     pairMachineKey: () => botCallDeps.pairMachineKey ?? null,
     queueCloudSend: () => botCallDeps.queueCloudSend ?? null,
@@ -1438,6 +1442,8 @@ export function registerRuntimeBridge({
     IPC.botsCall,
     async (_event, request: unknown, target: unknown): Promise<unknown> => await botCallRouter.call(request, target),
   );
+  // A plain chat made a scout, on the machine the chat lives on.
+  handle(IPC.botsAdoptChat, async (_event, request: unknown) => await botCallRouter.adoptChat(request));
   // One scout's chat events pushed to the window watching it, from the
   // scout's home the way `bots.call` reaches it; never wakes a resting home.
   registerBotChatEventIpc(handle, createBotChatEventBridge({

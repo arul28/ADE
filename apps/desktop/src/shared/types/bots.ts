@@ -257,6 +257,21 @@ export type BotRegistryWrite = {
   [P in BotRegistryPart]: { part: P; botId: BotId; value: BotRegistryPartValues[P] };
 }[BotRegistryPart];
 
+/**
+ * `bots.pins` (scope `all`, one row per account): what the person pinned to
+ * the top of the Scouts list, in the order pinned, the same on every machine,
+ * the web client and the phone. Each id is a scout's id or a plain chat's
+ * `chat:<machineKey>:<sessionId>` (`botChatPinId`), where `machineKey` is the
+ * account directory's key of the machine the chat lives on. At most
+ * `BOT_PINS_MAX`; readers drop what they can't read and what no longer exists.
+ * Not a part of one scout, so it is written as its own change.
+ */
+export type BotPins = { v: 1; ids: string[] };
+export const BOT_PINS_MAX = 20;
+export type BotPinsWrite = { part: "pins"; value: BotPins };
+/** Everything `bots.registryWrite` takes: one part of one scout, or the account's pins. */
+export type BotRegistryChange = BotRegistryWrite | BotPinsWrite;
+
 /** A bot as every list shows it: its record joined with its other rows. */
 export type BotSummary = BotRecord & {
   project: BotProjectNote;
@@ -288,6 +303,11 @@ export type BotRegistryParse = {
   deleted: Array<{ id: BotId; deletedAt: string }>;
   /** Rows left out, for a log line or a diagnostics view. */
   skipped: BotRowSkip[];
+  /**
+   * The account's pins (`bots.pins`), in order, without scouts that are gone.
+   * Absent from an older brain's answer: none pinned.
+   */
+  pins?: string[];
 };
 
 /* ── Limits ── */
@@ -356,15 +376,27 @@ export type BotsCallRequest = { botId: BotId; method: BotsCallMethod; args?: unk
 /**
  * `window.ade.bots.onChatEvent`'s subscribe, as main answers it: `live` while
  * the home's brain pushes the scout's chat events; `unsupported` when there is
- * no push to have (the home is not connected, or its DAEX is older), and the
- * window keeps its backed-off read instead.
+ * no push now. Only `older_home` (a DAEX without the push) sends the window
+ * back to its backed-off read; the others try the push again later.
  */
 export type BotChatEventSubscribeResult =
   | { state: "live"; subscriptionId: string }
-  | { state: "unsupported"; reason: "invalid" | "not_connected" | "older_home" | "failed" | "closed" };
+  | { state: "unsupported"; reason: BotChatPushUnsupportedReason };
 
-/** What `onChatEvent` tells its caller besides events: the push is live, or it ended or never started. */
+export type BotChatPushUnsupportedReason = "invalid" | "not_connected" | "older_home" | "failed" | "closed";
+
+/** What `onChatEvent` tells its caller besides events: the push is live, or it ended or never started (with why). */
 export type BotChatPushState = "live" | "unsupported" | "ended";
+
+/**
+ * One pushed event of a scout's chat (`bots.subscribeChatEvents` on its home):
+ * the chat envelope `chat.streamEvents` would have returned, its cursor in the
+ * scout's event buffer and that buffer's epoch. The stream's first payload is
+ * a mark with no envelope: where it starts. A window that reconnects reads
+ * what it missed with `chat.streamEvents` from its last cursor, when the epoch
+ * is the same.
+ */
+export type BotChatPushPayload = { cursor: number; epoch: string; envelope: Record<string, unknown> | null };
 
 export type BotQueuedSend = {
   queued: true;
