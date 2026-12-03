@@ -2538,7 +2538,7 @@ declare global {
           setPointerThrough: (through: boolean) => void;
           /** Opens a chat or route in a project window, brings it forward and hides the pop-up. */
           openInMain: (target: import("../shared/quickPrompt").QuickPromptOpenInMain) => Promise<{ ok: boolean }>;
-          pickProject: (pick: import("../shared/quickPrompt").QuickPromptProjectPick) => Promise<void>;
+          pickProject: (picks: readonly import("../shared/quickPrompt").QuickPromptProjectPick[]) => Promise<void>;
           screenshot: () => Promise<import("../shared/quickPrompt").QuickPromptScreenshot>;
         };
       };

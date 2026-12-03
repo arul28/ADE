@@ -196,15 +196,8 @@ export function QuickPromptProjectMenu({ onClosed, onPicking }: {
     setOpening(name);
     onPicking(true);
     try {
-      let failure: unknown = null;
-      for (const option of picksFor(row)) {
-        try {
-          await bridge.pickProject(option);
-          return;
-        } catch (error) {
-          failure ??= error;
-        }
-      }
+      await bridge.pickProject(picksFor(row));
+    } catch (failure) {
       onPicking(false);
       showToast({ tone: "error", title: QUICK_PROMPT_COPY.projectOpenFailed(name), message: plainErrorText(failure, "Try again.") });
     } finally {
