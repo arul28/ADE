@@ -99,7 +99,7 @@ const applePanel = loadOnUse(() => import("../apple/AppleDevicePane").then((m) =
 const cloudIphonePanel = loadOnUse(() => import("../apple/CloudIphonePanel").then((m) => m.CloudIphonePanel));
 const androidPanel = loadOnUse(() => import("../android/AndroidDevicePane").then((m) => m.AndroidDevicePane));
 const desktopPanel = loadOnUse(() => import("../chat/ChatMacDesktopPanel").then((m) => m.ChatMacDesktopPanel));
-const prPanel = loadOnUse(() => import("../chat/ChatPrPane").then((m) => m.ChatPrPane));
+const prPanel = loadOnUse(() => import("../chat/ChatPrToolPane").then((m) => m.ChatPrToolPane));
 const issuesPanel = loadOnUse(() => import("../issues/IssuesToolPanel").then((m) => m.IssuesToolPanel));
 const sideChatPanel = loadOnUse(() => import("../chat/SideChatToolPanel").then((m) => m.SideChatToolPanel));
 const ChatTerminalDrawer = terminalPanel.Panel;
@@ -110,7 +110,7 @@ const AppleDevicePane = applePanel.Panel;
 const CloudIphonePanel = cloudIphonePanel.Panel;
 const AndroidDevicePane = androidPanel.Panel;
 const ChatMacDesktopPanel = desktopPanel.Panel;
-const ChatPrPane = prPanel.Panel;
+const ChatPrToolPane = prPanel.Panel;
 const IssuesToolPanel = issuesPanel.Panel;
 const SideChatToolPanel = sideChatPanel.Panel;
 
@@ -1019,13 +1019,12 @@ function WorkPrTool({
   if (!laneId) return <NoLaneEmptyLine />;
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
-      <ChatPrPane
+      <ChatPrToolPane
         laneId={laneId}
         branchName={activeLane?.branchRef ?? null}
         sessionTitle={activeSession?.title ?? null}
         sessionId={panelSessionId}
         runtimePin={runtimePin}
-        variant="tools"
       />
     </div>
   );

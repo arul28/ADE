@@ -315,6 +315,30 @@ chat toolbar and PR pane. iOS mirrors both (`apps/ios/ADE/Views/Lanes/LaneHelper
 `#` in the composer inserts a PR chip from `prs.listAll` on the chat's pin.
 ⌘K finds a chat by its PR number, URL or title (`searchService`).
 
+### A PR chip never takes you out of the chat
+
+A PR chip or link in a transcript (`chipActions.openPullRequest`) looks the PR
+up on the chat's pin. If the PR is from the chat's own lane, it opens in the
+chat's PR tool. If it is from another lane, it opens as a **visiting PR**: a
+second tab in this chat's PR tool (`ChatPrToolPane`, held in `chatVisitingPrs.ts`)
+with full merge controls, a "From chat … · lane" line and **Go to chat** (or
+**Open lane** when the lane has no chat). Work does not switch chats.
+
+- One visiting PR per host chat, in memory only. It stays across chat
+  switches until × or another visiting PR replaces it. It is dropped on
+  restart, and on sign-out for another machine's copy (`registerAccountOwnedCache`).
+- Its reads and merge use the host chat's pin, because the PR row was found
+  there. A PR the chat's machine has no row for keeps its old route (the PRs
+  tab or GitHub).
+- The tab pulses while the PR's chat is mid-turn. After a merge done there, it
+  reads **Merged** and closes when you leave the chat.
+- Only the chat whose PR tool the active Work page serves can host a visiting
+  PR (`registerVisitingPrHost` in `TerminalsPage`). A chat on another page (the
+  CTO, Browser, personal chats, a side chat) keeps the old route: the lane's most
+  recent chat with the PR.
+- PR pills on Work session cards and lane dividers still switch to that session.
+  Links in CLI terminals are unchanged.
+
 ### Merge settlement scope
 
 `prMergeAutoSettlementService` resolves a `MergeSettlementScope`:
