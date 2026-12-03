@@ -153,10 +153,11 @@ jobs:
           echo "::error::deployed bundle did not propagate (built=$built live=$live)"; exit 1
 
   account-directory:
-    needs: [changes, push-relay]
+    needs: [changes, password-key-service, push-relay]
     # The directory calls the push relay, so the relay it expects goes live first.
-    # A skipped relay deploy (nothing changed there) does not hold it back.
-    if: ${{ !cancelled() && needs.push-relay.result != 'failure' && (needs.changes.outputs.account-directory == 'true' || github.event_name == 'workflow_dispatch') }}
+    # A relay deploy with nothing to do does not hold it back; one skipped because
+    # the key service failed does.
+    if: ${{ !cancelled() && needs.password-key-service.result != 'failure' && needs.push-relay.result != 'failure' && (needs.changes.outputs.account-directory == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     env:
       SENTRY_RELEASE: ${{ needs.changes.outputs.sentry-release }}

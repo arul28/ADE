@@ -19,8 +19,7 @@ import { SHEET_MAX_FRAMES } from "../../desktop/src/main/services/demoVideo/shee
 import { resolveStoredProofFile } from "../../desktop/src/main/services/prs/prBodyProofStaging";
 import { QUESTION_DECLINED_MODEL_MESSAGE, answersForModel } from "../../desktop/src/shared/pendingInputAnswers";
 import { THREAD_COMMENT_ACTION_NAMES } from "../../desktop/src/shared/threadComments";
-import { LANE_SHARE_DEFAULT_RIGHTS_KEY, LANE_SHARE_PERSON_ONLY_MESSAGE } from "../../desktop/src/shared/laneShareRights";
-import { PASSWORDS_CLOUD_SETTING_KEY } from "../../desktop/src/shared/types/passwords";
+import { personOnlyAccountSettingRefusal } from "../../desktop/src/main/services/adeActions/actionPolicy";
 import { ownerOnlyProjectConfigChange } from "../../desktop/src/shared/settingsAgentAccess";
 import { CLAUDE_PLUGIN_UI_ACTION_NAMES } from "../../desktop/src/shared/claudePluginUi";
 import { COPILOT_SHELL_AUTH_ACTION_NAMES } from "../../desktop/src/shared/copilotShellAuth";
@@ -7062,20 +7061,12 @@ async function runTool(args: {
         "Only the user can change whether the CTO reaches other machines (Settings › CTO).",
       );
     }
-    if (domain === "account_settings" && (action === "set" || action === "remove") && !mayUseUserOnlyActions(session)) {
-      const settingKey = argsList?.[1];
-      // The store reads (scope, key, …) in place and turns any key into text,
-      // so a key that isn't text can't be compared below.
-      if (typeof settingKey !== "string") {
-        throw new JsonRpcError(JsonRpcErrorCode.invalidParams, `Action 'account_settings.${action}' takes a list of arguments: the scope, then the setting's key as text.`);
-      }
-      // The start rights of every new lane share (Settings › Sharing) are the
-      // person's: an agent that raised them would widen the next share a
-      // person makes without looking. So is whether DAEX Cloud computers use
-      // the account's Passwords.
-      if ([LANE_SHARE_DEFAULT_RIGHTS_KEY, PASSWORDS_CLOUD_SETTING_KEY].includes(settingKey.trim())) {
-        throw new JsonRpcError(JsonRpcErrorCode.policyDenied, LANE_SHARE_PERSON_ONLY_MESSAGE);
-      }
+    const settingRefusal = mayUseUserOnlyActions(session) ? null : personOnlyAccountSettingRefusal(domain, action, argsList);
+    if (settingRefusal) {
+      throw new JsonRpcError(
+        settingRefusal.kind === "args" ? JsonRpcErrorCode.invalidParams : JsonRpcErrorCode.policyDenied,
+        settingRefusal.message,
+      );
     }
     if (domain === "project_config" && action === "save" && !userAtControls) {
       // An agent may change the setup of the work (tests, automations, lane

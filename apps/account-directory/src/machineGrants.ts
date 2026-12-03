@@ -41,6 +41,7 @@ export const MAX_GRANTS_PER_MACHINE = 10;
 /** One revoke call is held this long, so the cron and a request never both send it. */
 const REVOKE_LEASE_MS = 2 * 60_000;
 /** Waits between failed revokes; the last repeats. */
+const DAY_MS = 24 * 60 * 60_000;
 const REVOKE_BACKOFF_MS = [60_000, 5 * 60_000, 30 * 60_000, 2 * 60 * 60_000, 12 * 60 * 60_000, 24 * 60 * 60_000];
 /** After this many failed calls a grant stops being retried and is reported once. */
 const MAX_REVOKE_ATTEMPTS = 12;
@@ -120,8 +121,9 @@ export function accountTokenStaleResponse(): Response {
  *   Deleting a DAEX Cloud computer is no removal here: idle cleanup does it
  *   too, with nobody at the account's other computers.
  *
- * One query: the named key is one primary-key read, and the account's deleted
- * cloud computers are read only when a removal is newer than the token.
+ * One query: the named key is one primary-key read, and the cloud computers
+ * deleted in the day before a removal are read only when that removal is newer
+ * than the token.
  */
 export async function refuseSignedOutMachine(
   request: Request,
@@ -142,7 +144,7 @@ export async function refuseSignedOutMachine(
          where r.user_id = ?1 and r.sign_out = 1 and r.revoked_at >= ?3
            and not exists (
              select 1 from cloud_computers c
-              where c.user_id = ?1 and c.deleted_at <= r.revoked_at and lower(c.machine_key) = lower(r.machine_key)
+              where c.user_id = ?1 and c.deleted_at between r.revoked_at - ${DAY_MS} and r.revoked_at and lower(c.machine_key) = lower(r.machine_key)
            )
       ) else 0 end as stale
   `).bind(userId, machineKey, staleFrom).first<{ revoked_at: number | null; stale: number }>();
