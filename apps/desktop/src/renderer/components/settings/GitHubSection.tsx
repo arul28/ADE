@@ -41,7 +41,7 @@ import {
   type StatusTone,
 } from "./githubCredentialPresentation";
 import { useGithubAppUserAuth } from "../../lib/useGithubAppUserAuth";
-import { useGithubAccountApp } from "../../lib/useGithubAccountApp";
+import { refreshGithubAccountApp, useGithubAccountApp } from "../../lib/useGithubAccountApp";
 import { GITHUB_CREDENTIAL_STORE_UNREADABLE_COPY } from "../../../shared/types";
 import { openConnectionsPanel } from "../../lib/connectionsPanel";
 import { SettingsSegmented, SettingsTextField } from "./primitives";
@@ -292,7 +292,7 @@ export function GitHubSection() {
 
   const handleRefreshStatus = () => {
     setGithubBusy(true);
-    void Promise.all([readStatus(true), refreshGithubConnectMode()]).finally(() => setGithubBusy(false));
+    void Promise.all([readStatus(true), refreshGithubConnectMode(), refreshGithubAccountApp()]).finally(() => setGithubBusy(false));
   };
 
   const tokenAuthenticated = Boolean(githubStatus?.tokenStored && githubStatus?.userLogin);

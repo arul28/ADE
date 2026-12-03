@@ -220,8 +220,14 @@ export async function signOutGithubAccountApp(): Promise<{
   if (store.generation !== generation) {
     return { ok: false, superseded: true, deletedAtGitHub: false, revokeAtGitHubUrl: null };
   }
-  stopPolling();
-  setPhase({ kind: "idle" });
+  if (result.ok) {
+    // Invalidate the removed authorization and any earlier in-flight read so a
+    // subsequent transient "unavailable" status read cannot retain it.
+    resetStore(false);
+  } else {
+    stopPolling();
+    setPhase({ kind: "idle" });
+  }
   await refreshGithubAccountApp();
   return result.ok
     ? { ok: true, deletedAtGitHub: result.deletedAtGitHub, revokeAtGitHubUrl: result.revokeAtGitHubUrl }
