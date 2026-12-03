@@ -616,6 +616,11 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
     read: ["get", "getMemoryPressure", "listMemoryHogs"],
     write: ["stopProcessGroup"],
   },
+  work_paths: {
+    read: ["definitions", "runs"],
+    write: ["start", "report", "notApplicable", "setDocument", "cancel", "recheck", "approve", "reject", "waive", "notApplicableApproval"],
+    live: ["start", "report", "notApplicable", "setDocument", "cancel", "recheck", "approve", "reject", "waive", "notApplicableApproval"],
+  },
   work_tools: {
     live: "all",
     read: [

@@ -405,6 +405,7 @@ const ROLE_ORDER: Record<AdeActionRole, number> = {
  * call them; refused to agent callers by the RPC server and to automations.
  */
 export const ADE_ACTION_USER_ONLY: Partial<Record<AdeActionDomain, readonly string[]>> = {
+  work_paths: ["approve", "reject", "waive", "notApplicableApproval"],
   ios_simulator: APPLE_USER_ONLY_ACTIONS,
   // The view link drives the phone from a window.
   cloud_phone: CLOUD_PHONE_USER_ONLY_ACTIONS,
@@ -1721,6 +1722,7 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
   // machine's dev servers; both only read. `stopDevServer` stops one a chat's
   // agent started, re-checked against the process on the port; an agent is
   // pinned to its own chat.
+  work_paths: ["definitions", "runs", "start", "report", "notApplicable", "setDocument", "cancel", "recheck", "approve", "reject", "waive", "notApplicableApproval"],
   work_tools: [
     "getLaneState",
     "setActiveTool",

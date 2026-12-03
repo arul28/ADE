@@ -9,6 +9,8 @@
 !templates/**
 !skills/
 !skills/**
+!paths/
+!paths/**
 !workflows/
 !workflows/linear/
 !workflows/linear/**

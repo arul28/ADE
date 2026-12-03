@@ -34,6 +34,7 @@ import {
   Trash,
   ArrowClockwise,
   ArrowSquareOut,
+  Path,
 } from "@phosphor-icons/react";
 import { navigateToSpawnedChat } from "../chat/spawnNavigation";
 import { navigateToAppTarget } from "../../lib/openExternal";
@@ -104,6 +105,8 @@ import { CrossMachineMoveSubmenu } from "./CrossMachineMoveSubmenu";
 import { FallbackChainEditor } from "../chat/fallbackChain/FallbackChainEditor";
 import { fallbackChainUnsupportedReason } from "../../../shared/chatFallbackChain";
 import { isImeComposing } from "../../lib/imeComposition";
+import { openWorkPathPicker, workPathBridge } from "../paths/useWorkPathRuns";
+import { WorkPathPickerHost } from "../paths/WorkPathPickerHost";
 
 const SESSION_METADATA_GENERATION_ACTIONS: ReadonlyArray<{
   label: string;
@@ -294,6 +297,7 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
           onManageLane={(laneId, extras) => setManagedLane({ laneId, ...extras })}
           onOpenAutoHandoff={(args) => setAutoHandoff(args)}
           onOpenFallbackChain={(args) => setFallbackChain(args)}
+          onOpenRunPath={({ session, binding }) => openWorkPathPicker({ pin: binding, chatSessionId: session.id, laneId: session.laneId ?? null })}
         />
       ) : null}
       {fallbackChain && window.ade?.agentChat ? (
@@ -306,6 +310,9 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
           onClose={() => setFallbackChain(null)}
         />
       ) : null}
+      {/* Same reason again: "Run a Path…" closes the menu, and the runs
+          block's "+ Run a Path" can unmount with the chat's last run. */}
+      <WorkPathPickerHost />
       {autoHandoff ? (
         <AutoHandoffModal
           session={autoHandoff.session}
@@ -351,6 +358,7 @@ function SessionContextMenuPanel({
   onManageLane,
   onOpenAutoHandoff,
   onOpenFallbackChain,
+  onOpenRunPath,
   parentSessionTitle = null,
 }: Omit<SessionContextMenuProps, "menu"> & {
   menu: NonNullable<SessionContextMenuState>;
@@ -364,6 +372,7 @@ function SessionContextMenuPanel({
     existingRules: AutomationRuleSummary[];
   }) => void;
   onOpenFallbackChain: (args: { session: TerminalSessionSummary; binding: OpenProjectBinding }) => void;
+  onOpenRunPath: (args: { session: TerminalSessionSummary; binding: OpenProjectBinding }) => void;
 }) {
   const [renaming, setRenaming] = useState(false);
   const [tagging, setTagging] = useState(false);
@@ -999,6 +1008,22 @@ function SessionContextMenuPanel({
           >
             <MenuRowIcon icon={LinkSimple} />
             Fallback chain…
+          </button>
+        ) : null}
+        {/* A Path runs on the row's own machine (`binding`), for a chat or an
+            agent CLI: DAEX sends each step to it through the normal send path. */}
+        {(isChat || isAgentCli) && !launchPending && binding && workPathBridge() ? (
+          <button
+            type="button"
+            data-testid="session-menu-run-path"
+            className={MENU_ITEM_CLASS}
+            onClick={() => {
+              onOpenRunPath({ session, binding });
+              onClose();
+            }}
+          >
+            <MenuRowIcon icon={Path} />
+            Run a Path…
           </button>
         ) : null}
 

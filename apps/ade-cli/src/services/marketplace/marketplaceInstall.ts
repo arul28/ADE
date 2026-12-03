@@ -10,6 +10,7 @@ import { readGitConfigOriginUrl } from "../../../../desktop/src/main/services/pr
 import { adeHomeDir } from "../../../../desktop/src/main/services/skills/cursorAgentSkillShim";
 import { pathKey } from "../../../../desktop/src/main/services/shared/pathCompare";
 import { gitCommonDirOf, readGitDirPointer } from "../projects/projectRoots";
+import { WORK_PATH_FILE } from "../../../../desktop/src/shared/workPaths";
 import type { MarketplaceItemPreview } from "./marketplaceCatalog";
 import type { MarketplaceSource } from "./marketplaceGit";
 
@@ -153,6 +154,24 @@ export function installedMarketplaceSkillRoots(root: string, cwd: string): strin
   return result;
 }
 
+/**
+ * The enabled Marketplace Path folders for this machine and this project, each
+ * the folder that holds `path.yml`. The Path definition loader reads them. A
+ * project's own pin wins over one enabled for all projects when two installs
+ * share a Path ID; otherwise the first by installation key wins.
+ */
+export function installedMarketplacePaths(root: string, projectRoot: string | null): Array<{ id: string; directory: string }> {
+  const byId = new Map<string, { id: string; directory: string; project: boolean }>();
+  for (const { enabled, current, scope } of effectivePins(root, projectRoot).values()) {
+    if (!enabled || current.type !== "path") continue;
+    const project = scope !== "all";
+    const existing = byId.get(current.id);
+    if (existing && (existing.project || !project)) continue;
+    byId.set(current.id, { id: current.id, directory: path.join(root, "versions", current.directory), project });
+  }
+  return [...byId.values()].map(({ id, directory }) => ({ id, directory }));
+}
+
 export function readInstalledMarketplaceItem(root: string, cwd: string | null, key: string, scope?: string): { pin: MarketplaceInstallation; content: Buffer } {
   const pins = marketplaceInstallations(root, cwd);
   const pin = scope == null
@@ -282,7 +301,7 @@ export async function applyMarketplaceInstall(root: string, review: ReviewedInst
       if (previous?.current.commit === commit && previous.current.digest === item.digest) return previous;
       const current: InstalledRevision = {
         source, commit, digest: item.digest, path: item.item.path, id: item.item.id, type: item.item.type, name: item.name,
-        directory: path.basename(staging), primaryFile: skill ? "SKILL.md" : path.posix.basename(item.item.path),
+        directory: path.basename(staging), primaryFile: skill ? "SKILL.md" : item.item.type === "path" ? WORK_PATH_FILE : path.posix.basename(item.item.path),
       };
       const next = { key, scope, enabled: previous?.enabled ?? true, current, previous: previous?.current ?? null };
       write(db, next);

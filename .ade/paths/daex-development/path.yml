@@ -1,0 +1,110 @@
+schemaVersion: 1
+id: daex-development
+name: DAEX development
+description: Guided development Path for DAEX changes from requirements and approvals through review, testing, and PR finalization.
+steps:
+  - id: requirements
+    title: Requirements and approvals
+    needs: []
+    instructions: >-
+      Capture the scope and design documents for this change and save each on
+      the run (for example `daex paths document set <run> scope --file
+      scope.md`, and the same for `design`). Wait for a person to approve them
+      before writing code.
+    checks:
+      - id: capture-requirements
+        title: Capture requirements
+        type: agent
+        covers: [scope]
+      - id: approve-scope
+        title: Approve scope
+        type: approval
+        covers: [scope]
+      - id: approve-design
+        title: Approve design and architecture
+        type: approval
+        covers: [design]
+      - id: approve-visual-design
+        title: Approve visual design
+        type: approval
+        optional: true
+        covers: [design]
+
+  - id: implement
+    title: Implement
+    instructions: >-
+      Implement the approved scope and design in this lane's worktree. Keep
+      shared contracts, preload types, and affected surfaces in sync.
+    checks:
+      - id: implement-changes
+        title: Implement approved changes
+        type: agent
+
+  - id: reduce-noise
+    title: Reduce noise
+    instructions: >-
+      Remove debugging leftovers, dead code, stray comments, and unrelated
+      changes. Use the project's simplify skill if it has one. Report what was
+      removed or that nothing needed removing.
+    checks:
+      - id: simplify-pass
+        title: Remove noise and dead code
+        type: agent
+        covers: [code]
+
+  - id: capture-evidence
+    title: Capture evidence
+    instructions: >-
+      Verify the change in the running app or CLI and attach proof to this chat,
+      then wait for a person to sign off on the evidence.
+    checks:
+      - id: attach-proof
+        title: Attach proof
+        type: proof
+        minProof: 1
+        covers: [proof]
+      - id: approve-evidence
+        title: Sign off on evidence
+        type: approval
+        covers: [proof]
+
+  - id: quality-review
+    title: Quality review
+    skills: [quality]
+    instructions: >-
+      Run `/quality` to open the PR early, complete the dual-track review, and
+      fix every verified finding before moving on.
+    checks:
+      - id: quality-pass
+        title: Dual-track quality review
+        type: skill
+        skill: quality
+        covers: [code]
+
+  - id: test-and-ci
+    title: Test and CI
+    skills: [test]
+    instructions: >-
+      Run `/test` to verify touched coverage and parity, and confirm the PR's
+      required CI checks pass for the current head commit.
+    checks:
+      - id: test-pass
+        title: Test steward pass
+        type: skill
+        skill: test
+        covers: [code]
+      - id: pr-checks-pass
+        title: Required PR checks pass
+        type: pr-checks
+        covers: [code]
+
+  - id: finalize-pr
+    title: Finalize PR
+    instructions: >-
+      Fill the PR body from the approved scope, the changes, the evidence, and
+      the check results using `daex prs body`, then report this check done.
+    checks:
+      - id: finalize-pr-body
+        title: Update PR body and readiness
+        type: agent
+        covers: [code]

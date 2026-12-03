@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { BookOpen, ChatText, GearSix, MagnifyingGlass, Palette, Plugs, Storefront } from "@phosphor-icons/react";
+import { BookOpen, ChatText, GearSix, MagnifyingGlass, Palette, Path, Plugs, Storefront } from "@phosphor-icons/react";
 import { OFFICIAL_MARKETPLACE, type MarketplaceBrowse, type MarketplaceInputSource } from "../../../../shared/marketplace";
 import { BRAND } from "../../../../shared/brand";
 import { Dialog } from "../../ui/dialog";
@@ -12,6 +12,7 @@ import "../integrations/connectApps.css";
 
 export const ITEM_TYPES = {
   skill: { label: "Skill", icon: BookOpen, effect: "Adds instructions and reference files. Repository, personal folder, and bundled skills keep priority over a library skill of the same name." },
+  path: { label: "Path", icon: Path, effect: `Saves a Path: steps with checks that ${BRAND.NAME} enforces once a chat starts it. Its script checks run their commands in the chat's lane, so read every script before you install it.` },
   prompt: { label: "Prompt", icon: ChatText, effect: "Saves text you can open in an editable chat draft." },
   theme: { label: "Theme", icon: Palette, effect: "Saves a theme you can apply in Appearance." },
   "custom-provider": { label: "Custom provider", icon: Plugs, effect: "Saves a provider template in your library. Configure it to review its harness, model, reasoning settings and sign-in before saving a separate custom provider to your account." },
@@ -23,7 +24,7 @@ export function itemType(type: string) {
 
 const brand: IntegrationHeroBrand = {
   label: "Marketplace",
-  tagline: "Skills, prompts, themes and custom providers for your projects.",
+  tagline: "Skills, Paths, prompts, themes and custom providers for your projects.",
   accent: "#65d1bd",
   banner: { background: "#173e42" },
   logo: { kind: "solid", face: "#d0fff0", side: "#237260", size: 66, mark: (size) => <Storefront size={size} weight="duotone" /> },
@@ -77,7 +78,7 @@ export function BrowseItems({ sources, results, refresh, preview, configure, bus
       <input type="search" aria-label="Search Marketplace" placeholder="Search Marketplace" value={query} onChange={(e) => setQuery(e.target.value)} />
     </label>
     <div className="ade-marketplace-kinds" aria-label="Item types">
-      {[["", "All"], ["skill", "Skills"], ["prompt", "Prompts"], ["theme", "Themes"], ["custom-provider", "Custom providers"]].map(([id, label]) =>
+      {[["", "All"], ["skill", "Skills"], ["path", "Paths"], ["prompt", "Prompts"], ["theme", "Themes"], ["custom-provider", "Custom providers"]].map(([id, label]) =>
         <button type="button" className="ade-ca-tab" data-picked={kind === id} aria-pressed={kind === id} key={id} onClick={() => setKind(id)}>{label}</button>)}
     </div>
     {groups.map(({ source, result, catalog, items }) => {

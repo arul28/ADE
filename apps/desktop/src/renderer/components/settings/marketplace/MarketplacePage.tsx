@@ -11,6 +11,7 @@ import { allThemeOptions, parseAdeThemeFile, prepareImportedTheme } from "../../
 import { useAccountStatus } from "../../../lib/account";
 import { useLaneChatHandoff } from "../../../lib/laneChatHandoff";
 import { useAppStore } from "../../../state/appStore";
+import { useLatestCallback } from "../../../lib/stableIdentity";
 import { Banner } from "../../ui/notice";
 import { Dialog, confirmDialog } from "../../ui/dialog";
 import { showToast } from "../../app/toast/toastStore";
@@ -76,7 +77,15 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
   const [quick, setQuick] = useState(false);
   const [target, setTarget] = useState<MarketplaceDestination>("library");
   const [approvedReviewId, setApprovedReviewId] = useState<string | null>(null);
-  const approved = approvedReviewId != null && approvedReviewId === review?.reviewId;
+  const approvedChoice = approvedReviewId != null && approvedReviewId === review?.reviewId;
+  // A Path installs only after its full review was on screen: steps, every
+  // command and the file list. Quick install never skips it.
+  const [pathReviewedId, setPathReviewedId] = useState<string | null>(null);
+  const isPath = review?.item.item.type === "path";
+  // The reviewed snapshot: the same files whatever destination is chosen.
+  const reviewedKey = review ? JSON.stringify([review.source.url, review.commit, review.item.item.id, review.item.digest]) : null;
+  const pathReviewPending = isPath && (!review?.reviewId || pathReviewedId !== reviewedKey);
+  const markPathReviewed = useLatestCallback(() => setPathReviewedId(reviewedKey));
   const [file, setFile] = useState<{ name: string; text: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -145,6 +154,7 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
     }
   }
 
+  const approved = approvedChoice && !pathReviewPending;
   async function apply() {
     if (!review?.reviewId || !approved) return;
     const result = await run({ action: "apply", source: review.source, itemId: review.item.item.id, scope: target, reviewId: review.reviewId }, "Installing");
@@ -186,6 +196,48 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
     const result = await run({ action: "file", source: review.source, revision: review.commit, itemId: review.item.item.id, path }, "Reading file");
     if (result?.action === "file") setFile({ name: path, text: result.content });
   }
+
+  // A Path's files, read at the reviewed revision. Not through `run`: these
+  // reads run beside the page's other actions. Each file is asked for once
+  // per reviewed snapshot, two at a time; the service answers them from the
+  // review's own snapshot.
+  const reviewSource = review?.source;
+  const reviewCommit = review?.commit;
+  const reviewItemId = review?.item.item.id;
+  const readScript = useMemo(() => {
+    const answers = new Map<string, Promise<string>>();
+    let running = 0;
+    const waiting: Array<() => void> = [];
+    const slot = async () => {
+      if (running >= 2) await new Promise<void>((resolve) => waiting.push(resolve));
+      running += 1;
+    };
+    const release = () => {
+      running -= 1;
+      waiting.shift()?.();
+    };
+    return (path: string): Promise<string> => {
+      const hit = answers.get(path);
+      if (hit) return hit;
+      const answer = (async () => {
+        if (!request || !reviewSource || !reviewCommit || !reviewItemId) throw new Error("Open the review again to read this file.");
+        await slot();
+        try {
+          const result = await request({ action: "file", source: reviewSource, revision: reviewCommit, itemId: reviewItemId, path });
+          if (result.action !== "file") throw new Error("This file could not be read.");
+          return result.content;
+        } catch (error) {
+          throw new Error(changeError(error));
+        } finally {
+          release();
+        }
+      })();
+      answers.set(path, answer);
+      answer.catch(() => { if (answers.get(path) === answer) answers.delete(path); });
+      return answer;
+    };
+  }, [request, reviewSource, reviewCommit, reviewItemId]);
+  const installedSkills = useMemo(() => hasProject ? new Set(skills.map(({ name }) => name.toLowerCase())) : null, [hasProject, skills]);
 
   if (!request) return <ModernPage><ModernSection group="marketplace" title="Marketplace" hint={`Open the ${BRAND.NAME} desktop app to manage the library on this computer.`}><span /></ModernSection></ModernPage>;
 
@@ -268,9 +320,11 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
         <Banner layout="inline" model={{ id: "marketplace-review", tone: "warning", title: "Review this untrusted item before installing",
           detail: `${review.source.url} · Publisher ${review.source.publisher ?? "unknown"}` }} />
         {message}
-        {quick && <SettingsSectionAction label="Show full preview" onClick={() => setQuick(false)} />}
-        {!quick && <Suspense fallback={<p role="status">Opening preview…</p>}><ItemPreview key={JSON.stringify([review.source.url, review.commit, review.item.item.id])}
-          item={review.item} file={file} busy={!!busy} readFile={(path) => void previewFile(path)} /></Suspense>}
+        {quick && !isPath && <SettingsSectionAction label="Show full preview" onClick={() => setQuick(false)} />}
+        {(!quick || isPath) && <Suspense fallback={<p role="status">Opening preview…</p>}><ItemPreview key={JSON.stringify([review.source.url, review.commit, review.item.item.id])}
+          item={review.item} file={file} busy={!!busy} readFile={(path) => void previewFile(path)}
+          installedSkills={installedSkills} readScript={readScript}
+          onPathReviewed={markPathReviewed} /></Suspense>}
         <dl className="ade-marketplace-details">
           <div><dt>Revision</dt><dd className="kit-num">{review.commit}</dd></div>
           <div><dt>License</dt><dd>{review.item.license ?? review.item.licensePath ?? "Unspecified"}</dd></div>
@@ -282,11 +336,11 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
           </select></dd></div>
           {review.installed ? <div><dt>Installed revision</dt><dd className="kit-num">{review.installed.current.commit}</dd></div> : null}
         </dl>
-        <p className="ade-marketplace-status">{itemType(review.item.item.type)?.effect} {target === "library" && review.item.item.type === "skill" ? "Enable it in a project or across all projects when you’re ready to use it." : null}</p>
+        <p className="ade-marketplace-status">{itemType(review.item.item.type)?.effect} {target === "library" && (review.item.item.type === "skill" || review.item.item.type === "path") ? "Enable it in a project or across all projects when you’re ready to use it." : null}</p>
         {review.collision ? <p role="status">A {review.collision} skill uses this name. Earlier sources keep priority.</p> : null}
         {review.item.compatibility ? <p>{review.item.compatibility}</p> : null}
         {!review.reviewId ? <p>Private GitHub items are available to inspect here.</p> : null}
-        {review.reviewId ? <label className="kit-row"><input type="checkbox" checked={approved} disabled={!!busy} onChange={(event) => setApprovedReviewId(event.target.checked ? review.reviewId : null)} /> I approve this item from this source</label> : null}
+        {review.reviewId ? <label className="kit-row"><input type="checkbox" checked={approved} disabled={!!busy || pathReviewPending} onChange={(event) => setApprovedReviewId(event.target.checked ? review.reviewId : null)} /> I approve this item from this source</label> : null}
       </div> : null}
     </Dialog>
   </ModernPage>;

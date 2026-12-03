@@ -1,3 +1,4 @@
+import type { WorkPathBridge } from "../shared/workPaths";
 import type { CtoAccountCopyStatus, CtoAdoptAccountCopyArgs, CtoAdoptAccountCopyResult } from "../shared/ctoAccountCopy";
 import type { MarketplaceBridge } from "../shared/marketplace";
 import type { CtoHomeMachineRecord } from "../shared/ctoHomeMachine";
@@ -5987,6 +5988,7 @@ declare global {
         set: (layoutId: string, tree: unknown, pin?: OpenProjectBinding | null) => Promise<void>;
       };
       /** Read-only Work tools-pane mirror; `null` when no runtime is bound. */
+      workPaths: WorkPathBridge;
       workTools: {
         getLaneState: (laneId: string, pin: OpenProjectBinding) => Promise<WorkToolsLaneState | null>;
         noteWatching?: (pin: OpenProjectBinding, tool?: string) => Promise<void>;

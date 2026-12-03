@@ -601,3 +601,8 @@ The normal reason to skip DAEX CLI is that it is truly unreachable after these f
 - Never run `npm install` (or pnpm, yarn, bun) in the user's repo to fix DAEX
   itself, for example after `Cannot find module` from DAEX's `cli.cjs`.
 - When DAEX itself fails, stop and report the exact error.
+
+
+## Paths
+
+Run `daex paths status --text` to see the Paths on your chat. When a step opens, its message gives the skills to invoke and the exact command for each check. Use `daex paths report` for agent and skill checks and `daex paths recheck` to run a script or verify attached proof. Mark an optional check with `daex paths not-applicable` and give the reason. A person approves or waives checks in the desktop app.
