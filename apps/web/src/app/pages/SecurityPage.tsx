@@ -17,7 +17,7 @@ type Section = {
   title: string;
   /** The section's anchor (`/security#<id>`). */
   id: string;
-  body: Array<string | { list: string[] }>;
+  body: string[];
 };
 
 const sections: Section[] = [
@@ -35,9 +35,10 @@ const sections: Section[] = [
     title: "How agents use your secrets",
     body: [
       "DAEX lets agents use your logins and secrets without showing them the values. An agent signs in to a site with a saved login, and DAEX types the password. It runs a command with your secrets through daex secrets exec: the values go only into that command's environment, and DAEX masks them in the command's output.",
-      "DAEX's commands for agents do not return a saved password or secret value, do not edit or delete saved logins, and cannot turn Passwords & Secrets on or off. An agent that makes an account for you can save its new login.",
+      "DAEX's commands for an agent in a chat do not return a saved password or secret value, and do not edit or delete saved logins. An agent that makes an account for you can save its new login.",
+      "Two things you choose work differently. An AI app you give full access to in Settings › DAEX MCP works like you: it can read your passwords and secrets, and save them. And the secrets you pick for a Cursor Cloud agent are sent to Cursor and become part of that agent's environment.",
       "This keeps values out of chats and agents' normal work. It is not a wall around an agent: an agent on your computer runs with your own user's permissions, so it can reach what you can reach there. Give full access only to agents you trust.",
-      "Masking is best effort. DAEX masks each value as it is, and its base64 and URL-encoded forms. A value shorter than 8 characters is not masked, and neither is a value the command changes in any other way. That is why DAEX never puts your secrets in an agent's own environment.",
+      "Masking is best effort. DAEX masks each value as it is, and its base64 and URL-encoded forms. A value shorter than 8 characters is not masked, and neither is a value the command changes in any other way.",
     ],
   },
   {
@@ -52,7 +53,7 @@ const sections: Section[] = [
     title: "DAEX Cloud computers",
     body: [
       "On a DAEX Cloud computer, the vault key is kept in memory only, never saved to its disk.",
-      "One switch for your whole account stops every DAEX Cloud computer from using the vault: “DAEX Cloud computers can use it”, in the ⋯ menu of Settings › Passwords & Secrets. DAEX checks it before every use.",
+      "One switch for your whole account stops every DAEX Cloud computer from using the vault: “DAEX Cloud computers can use it”, in the ⋯ menu of Settings › Passwords & Secrets. DAEX on each cloud computer checks it before every use.",
     ],
   },
   {
@@ -67,7 +68,7 @@ const sections: Section[] = [
     id: "connections",
     title: "Connections between your machines",
     body: [
-      "Your phone, DAEX on the web and your other computers reach a computer directly, over your local network or a tailnet, when they can. A direct connection does not pass through DAEX's servers.",
+      "Your phone and your other computers reach a computer directly, over your local network or a tailnet (a private network between your own devices), when they can. DAEX on the web can use a tailnet. A direct connection does not pass through DAEX's servers.",
       "When they cannot, they connect through DAEX's relay. That connection is protected by TLS up to the relay, but it is not end-to-end encrypted: the relay can read what passes through it, including the chats, files and terminal output you open on another device.",
     ],
   },
@@ -106,17 +107,9 @@ export function SecurityPage() {
                 <div id={section.id} className="scroll-mt-24 rounded-[22px] border border-border bg-card/60 p-6 shadow-glass-sm">
                   <h2 className="text-sm font-semibold text-fg">{section.title}</h2>
                   <div className="mt-3 space-y-3 text-sm leading-relaxed text-muted-fg">
-                    {section.body.map((block, i) =>
-                      typeof block === "string" ? (
-                        <p key={i}>{block}</p>
-                      ) : (
-                        <ul key={i} className="list-disc space-y-1.5 pl-5">
-                          {block.list.map((item) => (
-                            <li key={item}>{item}</li>
-                          ))}
-                        </ul>
-                      )
-                    )}
+                    {section.body.map((paragraph) => (
+                      <p key={paragraph}>{paragraph}</p>
+                    ))}
                   </div>
                 </div>
               </Reveal>
