@@ -1,5 +1,5 @@
 import type React from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { OpenProjectBinding, TerminalSessionSummary } from "../../../shared/types";
 import { useLatestCallback } from "../../lib/stableIdentity";
 import { useAppearanceStore } from "../../state/appearanceStore";
@@ -41,6 +41,14 @@ export function useWorkFocusGrid({
 }) {
   /** The chats the Focus grid shows, reported by the sidebar (`workFocusQueueBuckets`). */
   const [queueItems, setQueueItems] = useState<readonly WorkFocusQueueItem[]>([]);
+  // The chats of the sidebar's last report, kept at once: the grid renders a
+  // report a commit or two later (`order` follows in an effect), and a caller
+  // deciding in the commit of the report must see it. Null before any report.
+  const reportedIdsRef = useRef<ReadonlySet<string> | null>(null);
+  const reportQueueItems = useCallback((items: readonly WorkFocusQueueItem[]) => {
+    reportedIdsRef.current = new Set(items.map(({ session }) => session.id));
+    setQueueItems(items);
+  }, []);
   /** The tile that owns the keyboard, once the user picked one. */
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [requestedPage, setRequestedPage] = useState(0);
@@ -192,6 +200,18 @@ export function useWorkFocusGrid({
     setFocusedId(sessionId);
     return true;
   });
+  /**
+   * Whether a chat has a tile: `tile` on screen now; `coming` in the
+   * sidebar's last report and not rendered yet; `none` not in it; `unknown`
+   * before the sidebar reported. A report is only as complete as the lists
+   * it was made from, so `none` means "no tile" only for a chat they list.
+   */
+  const tileState = useLatestCallback((sessionId: string): "tile" | "coming" | "none" | "unknown" => {
+    if (pageById.has(sessionId)) return "tile";
+    const reported = reportedIdsRef.current;
+    if (!reported) return "unknown";
+    return reported.has(sessionId) ? "coming" : "none";
+  });
 
   // A sideways two-finger swipe flips pages, unless something under the pointer
   // scrolls sideways itself (a wide code block, a table).
@@ -247,7 +267,7 @@ export function useWorkFocusGrid({
   );
 
   return {
-    setQueueItems,
+    setQueueItems: reportQueueItems,
     bindingById,
     members,
     /** The tile that owns the keyboard: the picked one, else the first. */
@@ -256,6 +276,7 @@ export function useWorkFocusGrid({
     focusedId,
     setFocusedId,
     focusSession,
+    tileState,
     columns,
     gridSet,
     marks,

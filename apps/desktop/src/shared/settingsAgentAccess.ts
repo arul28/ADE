@@ -127,6 +127,8 @@ const OWNER_ONLY: Record<Exclude<SettingOwnerOnlyReason, "preference">, readonly
     "general.reset",
     "general.keep-awake",
     "general.capture-gesture",
+    // A key for the whole computer that opens the Work new-chat box and starts chats.
+    "keyboard.quick-prompt",
     "general.project-location",
     "storage.project-health",
   ],

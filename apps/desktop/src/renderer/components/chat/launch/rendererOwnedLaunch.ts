@@ -183,6 +183,12 @@ export type OpenLaunchedDraftSessionInput = BackgroundLaunchNotice & {
   jobId?: string;
   firstMessage?: PreparedDraftLaunch;
   composerHandoff?: ComposerHandoff | null;
+  /** The machine the launch was sent to (`DraftLaunchJob.pin`); absent when it was never recorded. */
+  pin?: OpenProjectBinding | null;
+  /** A new lane's launch, handed over before its host answered: `sessionId` is its launch id. */
+  launchPending?: boolean;
+  /** A new DAEX Cloud lane: its machine is the launch's `cloud.binding` once known, so `pin` is absent. */
+  pinFromCloudLaunch?: boolean;
 };
 
 export type RendererOwnedLaunchDeps = {
@@ -308,6 +314,7 @@ export async function runRendererOwnedLaunch(deps: RendererOwnedLaunchDeps): Pro
     createdAtMs: Date.now(),
     snapshot,
     newDraftMarkAtSend,
+    pin: launchBinding,
   };
   deps.clearPromptSuggestion();
   deps.setError(null);
@@ -389,6 +396,7 @@ export async function runRendererOwnedLaunch(deps: RendererOwnedLaunchDeps): Pro
       laneName: targetLane.laneName,
       sessionId: launched.sessionId,
       draftKind: launched.draftKind,
+      pin: launchBinding,
     };
     const canMutateLaunchUi = deps.canRefreshPinnedProject(launchBinding);
     // Not when a newer send from this pane, or a new draft the person asked

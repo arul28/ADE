@@ -2506,6 +2506,40 @@ declare global {
           ) => void,
         ) => () => void;
       };
+      /**
+       * The quick prompt: this computer's key and the box it opens. Optional,
+       * like `captureGesture`: the hosted web client has no desktop process.
+       */
+      quickPrompt?: {
+        getStatus: () => Promise<import("../shared/quickPrompt").QuickPromptStatus>;
+        setSettings: (patch: import("../shared/quickPrompt").QuickPromptSettingsPatch) => Promise<import("../shared/quickPrompt").QuickPromptStatus>;
+        /**
+         * Main pushes the status only while the quick prompt is on, or when it
+         * changes; a new listener gets the last push at once, if there was one.
+         */
+        onStatus: (cb: (status: import("../shared/quickPrompt").QuickPromptStatus) => void) => () => void;
+        /** While on (`QUICK_PROMPT_CHECK_MS`), a press of the key reaches this window instead of opening the box. */
+        setCheckMode: (on: boolean) => Promise<{ listening: boolean }>;
+        onCheckPressed: (cb: () => void) => () => void;
+        /** A project window: a chat or route the pop-up hands it (a chat carries its own pin). */
+        onOpenInWindow: (cb: (open: import("../shared/quickPrompt").QuickPromptOpenInMain) => void) => () => void;
+        /** The pop-up window's own half; main refuses these from any other window. */
+        popup: {
+          /** Main is about to show the pop-up. Read the window session, then answer `ready` once the box is usable. */
+          onShow: (cb: (show: import("../shared/quickPrompt").QuickPromptShow) => void) => () => void;
+          onHidden: (cb: () => void) => () => void;
+          ready: (ready: import("../shared/quickPrompt").QuickPromptReady) => void;
+          hide: (reason: import("../shared/quickPrompt").QuickPromptPopupHideReason) => void;
+          /** A launch is under way in the pop-up: its window is not destroyed for being idle until it ends. */
+          setBusy: (busy: boolean) => void;
+          /** The pop-up's own native dialog (the file picker) has the keyboard: not a click elsewhere. */
+          hold: (on: boolean) => void;
+          /** Clicks pass through the window (the pointer is over its empty part). */
+          setPointerThrough: (through: boolean) => void;
+          /** Opens a chat or route in a project window, brings it forward and hides the pop-up. */
+          openInMain: (target: import("../shared/quickPrompt").QuickPromptOpenInMain) => Promise<{ ok: boolean }>;
+        };
+      };
       usage: {
         /** `pin` reads that machine's usage; without it the tab's own binding answers. */
         getAdeStats: (args?: GetAdeUsageStatsArgs, pin?: OpenProjectBinding | null) => Promise<AdeUsageStats | null>;

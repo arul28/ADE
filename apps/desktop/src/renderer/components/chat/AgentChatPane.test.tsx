@@ -5605,6 +5605,40 @@ describe("AgentChatPane submit recovery", () => {
     }, LOCAL_PROJECT_BINDING);
   });
 
+  it("keeps the lanes of a parallel launch still running in another window", async () => {
+    const deleteLane = vi.fn().mockResolvedValue(undefined);
+    installAdeMocks({
+      parallelLaunchState: {
+        parentLaneId: "lane-1",
+        createdLaneIds: ["lane-child-1"],
+        sentLaneIds: [],
+        status: "sending",
+        updatedAt: "2026-04-23T00:00:00.000Z",
+        lastError: null,
+      },
+    });
+    window.ade.lanes.delete = deleteLane as any;
+    // The browser's answer while another window holds the lane's launch lock.
+    const cleanUpAnswered = vi.fn();
+    Object.defineProperty(window.navigator, "locks", {
+      configurable: true,
+      value: {
+        request: async (_name: string, options: unknown, callback?: (lock: unknown) => unknown) => {
+          if (!callback) return (options as (lock: unknown) => unknown)({});
+          await callback((options as { ifAvailable?: boolean }).ifAvailable ? null : {});
+          cleanUpAnswered();
+        },
+      },
+    });
+    try {
+      renderParallelDraftPane();
+      await waitFor(() => expect(cleanUpAnswered).toHaveBeenCalled());
+      expect(deleteLane).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window.navigator, "locks");
+    }
+  });
+
 });
 
 // ---------------------------------------------------------------------------
