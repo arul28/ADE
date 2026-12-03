@@ -60,20 +60,46 @@ function blockNewlineAfter(node: Node, root?: Node): boolean {
  * whitespace-collapsing pass, because that text can contain runs of spaces the
  * collapse would otherwise eat.
  */
-export function serializeComposerDom(root: Node): SerializedComposerDom {
+export function serializeComposerDom(
+  root: Node,
+  stopAt?: { container: Node; offset: number },
+): SerializedComposerDom {
   const parts: string[] = [];
   const labels = new Map<string, string>();
   const preservedChipText = new Map<string, string>();
+  let stopped = false;
+
+  const visitChildren = (parent: Node, limit?: number) => {
+    const end = limit == null ? parent.childNodes.length : Math.min(limit, parent.childNodes.length);
+    for (let i = 0; i < end && !stopped; i += 1) {
+      visit(parent.childNodes[i]!);
+    }
+  };
 
   const visit = (node: Node) => {
+    if (stopped) return;
     if (node.nodeType === Node.TEXT_NODE) {
+      if (stopAt && node === stopAt.container) {
+        parts.push((node.textContent ?? "").slice(0, stopAt.offset));
+        stopped = true;
+        return;
+      }
       parts.push(node.textContent ?? "");
       return;
     }
-    if (!(node instanceof HTMLElement)) return;
+    if (!(node instanceof HTMLElement)) {
+      if (stopAt && (node === stopAt.container || node.contains(stopAt.container))) {
+        stopped = true;
+      }
+      return;
+    }
 
     const chipText = node.dataset.composerChipText;
     if (chipText != null) {
+      if (stopAt && node === stopAt.container && stopAt.offset === 0) {
+        stopped = true;
+        return;
+      }
       if (node.dataset.composerChip === CHAT_CONTEXT_CHIP) {
         const placeholder = `\u0000ctx${preservedChipText.size}\u0000`;
         preservedChipText.set(placeholder, chipText);
@@ -88,6 +114,9 @@ export function serializeComposerDom(root: Node): SerializedComposerDom {
         ? null
         : node.querySelector<HTMLElement>("[data-composer-chip-label]")?.textContent?.trim();
       if (label && label !== chipText) labels.set(chipText, label);
+      if (stopAt && (node === stopAt.container || node.contains(stopAt.container))) {
+        stopped = true;
+      }
       return;
     }
 
@@ -96,18 +125,35 @@ export function serializeComposerDom(root: Node): SerializedComposerDom {
       || node.dataset.appControlContextId
       || node.dataset.builtInBrowserContextId
     ) {
+      if (stopAt && node === stopAt.container && stopAt.offset === 0) {
+        stopped = true;
+        return;
+      }
       parts.push(" ");
+      if (stopAt && (node === stopAt.container || node.contains(stopAt.container))) {
+        stopped = true;
+      }
       return;
     }
     if (node.tagName === "BR") {
       if (!isPlaceholderBlockBr(node, root)) parts.push("\n");
+      if (stopAt && node === stopAt.container) stopped = true;
       return;
     }
-    if (blockNewlineBefore(node)) parts.push("\n");
-    node.childNodes.forEach(visit);
-    if (blockNewlineAfter(node)) parts.push("\n");
+    if (blockNewlineBefore(node, root)) parts.push("\n");
+    if (stopAt && node === stopAt.container) {
+      visitChildren(node, stopAt.offset);
+      stopped = true;
+      return;
+    }
+    visitChildren(node);
+    if (!stopped && blockNewlineAfter(node, root)) parts.push("\n");
   };
-  root.childNodes.forEach(visit);
+  if (stopAt && root === stopAt.container) {
+    visitChildren(root, stopAt.offset);
+  } else {
+    visitChildren(root);
+  }
 
   let text = parts
     .join("")
@@ -133,10 +179,7 @@ export function serializedComposerOffsetAt(
   serializedText = serializeComposerDom(root).text,
 ): number {
   if (container !== root && !root.contains(container)) return serializedText.length;
-  const range = document.createRange();
-  range.selectNodeContents(root);
-  range.setEnd(container, offset);
-  const prefix = serializeComposerDom(range.cloneContents()).text;
+  const prefix = serializeComposerDom(root, { container, offset }).text;
   let matchingLength = 0;
   while (
     matchingLength < prefix.length

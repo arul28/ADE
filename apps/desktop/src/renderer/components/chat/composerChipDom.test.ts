@@ -142,5 +142,10 @@ describe("caret offsets beside chips and context cards", () => {
     const blankLine = document.createElement("div");
     blankLine.innerHTML = "hello<div><br></div>";
     expect(serializeComposerDom(blankLine).text).toBe("hello\n");
+
+    const leadingBreak = document.createElement("div");
+    leadingBreak.innerHTML = "<div><br>x</div>";
+    expect(serializeComposerDom(leadingBreak).text).toBe("\nx");
+    expect(serializedComposerOffsetAt(leadingBreak, leadingBreak.firstElementChild!, 1)).toBe(1);
   });
 });

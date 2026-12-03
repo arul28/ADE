@@ -133,8 +133,8 @@ export async function handleProjectOverview(url: URL, env: CloudEnv, userId: str
     }
     if (candidateOrphanKeys.size > 0) {
       const present = await env.DB.prepare(
-        "select distinct lower(machine_key) as mk from cloud_chat_copies where user_id = ? and lower(machine_key) in (select value from json_each(?))",
-      ).bind(userId, JSON.stringify([...candidateOrphanKeys])).all<{ mk: string }>();
+        "select distinct lower(machine_key) as mk from cloud_chat_copies where user_id = ? and lower(machine_key) in (select value from json_each(?)) and project_key in (select value from json_each(?))",
+      ).bind(userId, JSON.stringify([...candidateOrphanKeys]), JSON.stringify([...addresses])).all<{ mk: string }>();
       for (const row of present.results ?? []) chatMachineKeys.add(row.mk);
     }
   }

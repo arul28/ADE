@@ -211,11 +211,6 @@ describe("ipcInvokeTimeoutMs", () => {
     expect(ipcInvokeTimeoutMs(IPC.remoteRuntimeCallAction, [{
       id: "target-1",
       projectId: "project-1",
-      request: { domain: "chat", action: "updateThreadComment", args: { commentId: "c-1" } },
-    }])).toBe(75_000);
-    expect(ipcInvokeTimeoutMs(IPC.remoteRuntimeCallAction, [{
-      id: "target-1",
-      projectId: "project-1",
       request: { domain: "chat", action: "deleteThreadComment", args: { commentId: "c-1" } },
     }])).toBe(75_000);
   });

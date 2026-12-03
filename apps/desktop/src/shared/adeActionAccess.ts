@@ -1002,7 +1002,6 @@ export const CHAT_WRITE_DEDUPE_FIELD: Readonly<Record<string, string>> = {
   sendMessage: "clientSendId",
   typeIntoCli: "clientMessageId",
   createThreadComment: "clientId",
-  updateThreadComment: "commentId",
   deleteThreadComment: "commentId",
 };
 

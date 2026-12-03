@@ -22,6 +22,7 @@ import {
   DELETED_CLOUD_COMPUTER_MACHINE_ID,
 } from "../cloudLane/cloudLanesWithoutComputer";
 import { useCloudLanesWithoutComputer } from "../cloudLane/cloudLaneStores";
+import { cloudLaneLifeAvailable } from "../cloudLane/cloudLaneActions";
 
 type MenuState = { laneId: string; x: number; y: number };
 /**
@@ -161,7 +162,8 @@ export function useWorkLaneContextMenu(options?: {
       ? state.crossMachineLanesByMachineId[foreignMenuState.machineId]?.computerGone === true
       : false,
   );
-  const keptCloudLanes = useCloudLanesWithoutComputer(foreignComputerGone).lanes;
+  const { lanes: keptCloudLanes, known: keptCloudLanesKnown } = useCloudLanesWithoutComputer(foreignComputerGone);
+  const keptStateReady = !cloudLaneLifeAvailable() || keptCloudLanesKnown;
   const foreignKeptCloudLane = useMemo(
     () => (foreignMenuState && foreignComputerGone
       ? keptCloudLanes.find((entry) => entry.laneId === foreignMenuState.lane.id) ?? null
@@ -258,14 +260,15 @@ export function useWorkLaneContextMenu(options?: {
     navigate,
   ]);
   const deleteDeletedCloudLane = useCallback(() => {
-    if (!foreignMenuState || !foreignComputerGone) return;
+    if (!foreignMenuState || !foreignComputerGone || !keptStateReady) return;
     const { lane } = foreignMenuState;
     const row = cloudLaneWithoutComputerRowNow(lane.id, foreignKeptCloudLane, lane.name);
     close();
     void deleteCloudLaneWithoutComputer(row);
-  }, [close, foreignComputerGone, foreignKeptCloudLane, foreignMenuState]);
+  }, [close, foreignComputerGone, foreignKeptCloudLane, foreignMenuState, keptStateReady]);
   const canDeleteForeignCloudLane = foreignMenuState != null
     && foreignComputerGone
+    && keptStateReady
     && canDeleteCloudLaneWithoutComputer({ kept: foreignKeptCloudLane });
   const manageForeignLane = useCallback(() => {
     if (!foreignMenuState || !foreignMachineOnline) return;

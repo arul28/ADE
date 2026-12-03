@@ -2538,6 +2538,85 @@ function rememberDraftText(memory: Map<string, ComposerDraftMemory>, key: string
   memory.set(key, next);
 }
 
+function subtractSentDraftItems<T>(
+  current: readonly T[],
+  sent: readonly T[],
+  keyOf: (item: T) => string,
+): { next: T[]; changed: boolean } {
+  if (!current.length || !sent.length) return { next: [...current], changed: false };
+  const remaining = new Map<string, number>();
+  for (const item of sent) {
+    const key = keyOf(item);
+    remaining.set(key, (remaining.get(key) ?? 0) + 1);
+  }
+  const next: T[] = [];
+  let changed = false;
+  for (const item of current) {
+    const key = keyOf(item);
+    const left = remaining.get(key) ?? 0;
+    if (left > 0) {
+      remaining.set(key, left - 1);
+      changed = true;
+    } else {
+      next.push(item);
+    }
+  }
+  return { next, changed };
+}
+
+function subtractSentDraftAttachments(
+  current: readonly AgentChatFileRef[],
+  currentDraftIds: readonly string[],
+  sent: readonly AgentChatFileRef[],
+  sentDraftIds: readonly string[],
+): { attachments: AgentChatFileRef[]; attachmentDraftIds: string[]; changed: boolean } {
+  if (!current.length || !sent.length) {
+    return { attachments: [...current], attachmentDraftIds: [...currentDraftIds], changed: false };
+  }
+  const usedSent = new Array<boolean>(sent.length).fill(false);
+  const removedCurrent = new Array<boolean>(current.length).fill(false);
+  let changed = false;
+  // Pass 1: exact draftId matches always win so a newly-attached duplicate of the same file stays.
+  for (let i = 0; i < current.length; i += 1) {
+    const id = currentDraftIds[i];
+    if (!id) continue;
+    for (let j = 0; j < sent.length; j += 1) {
+      if (!usedSent[j] && sentDraftIds[j] === id) {
+        usedSent[j] = true;
+        removedCurrent[i] = true;
+        changed = true;
+        break;
+      }
+    }
+  }
+  // Pass 2: JSON equality fallback only when either side lacks a draftId (legacy snapshots).
+  const sentJson = sent.map((item) => JSON.stringify(item));
+  for (let i = 0; i < current.length; i += 1) {
+    if (removedCurrent[i]) continue;
+    const currentId = currentDraftIds[i] ?? "";
+    const json = JSON.stringify(current[i]);
+    for (let j = 0; j < sent.length; j += 1) {
+      if (usedSent[j]) continue;
+      const sentId = sentDraftIds[j] ?? "";
+      if (currentId && sentId) continue;
+      if (sentJson[j] === json) {
+        usedSent[j] = true;
+        removedCurrent[i] = true;
+        changed = true;
+        break;
+      }
+    }
+  }
+  const attachments: AgentChatFileRef[] = [];
+  const attachmentDraftIds: string[] = [];
+  for (let i = 0; i < current.length; i += 1) {
+    if (removedCurrent[i]) continue;
+    attachments.push(current[i]!);
+    if (i < currentDraftIds.length) attachmentDraftIds.push(currentDraftIds[i]!);
+  }
+  return { attachments, attachmentDraftIds, changed };
+}
+
 /**
  * A draft sent or cleared: only what the box now holds, stamped now, so an
  * older saved copy (a write the full storage refused) never brings it back.
@@ -14228,8 +14307,13 @@ export function AgentChatPane({
   // just before Quit came back with its old text at the next launch.
   useSaveBeforeQuit(flushPendingComposerDraftWrite);
 
-  /** Takes text its chat now has out of that chat's draft: the box, or the saved draft once the pane shows another chat. */
-  const takeSentTextFromDraft = useCallback((storageKey: string, chatId: string, sent: string) => {
+  /** Takes text (and any sent attachments/context) its chat now has out of that chat's draft: the box, or the saved draft once the pane shows another chat. */
+  const takeSentTextFromDraft = useCallback((
+    storageKey: string,
+    chatId: string,
+    sent: string,
+    sentItems?: Omit<UnsentSendRestore, "text">,
+  ) => {
     if (composerDraftStorageKeyRef.current === storageKey) {
       // Text typed while the send was out stays in the box.
       if (stripPendingAttachmentTokens(draftStore.get()) !== sent) return;
@@ -14242,8 +14326,48 @@ export function AgentChatPane({
     // Full storage refuses saves: the newest words can be in memory only.
     const remembered = draftsPerSessionRef.current.get(chatId);
     const newest = remembered && (!saved || rememberedDraftIsNewer(remembered, saved)) ? remembered : saved;
-    if (!newest || stripPendingAttachmentTokens(newest.text) !== sent) return;
-    const left = { text: draftTextLeftAfterSend(newest.text, sent), updatedAt: new Date().toISOString() };
+    if (!newest) return;
+    const textMatches = stripPendingAttachmentTokens(newest.text) === sent;
+    const nextText = textMatches ? draftTextLeftAfterSend(newest.text, sent) : newest.text;
+    const textChanged = textMatches && nextText !== newest.text;
+    let itemsChanged = false;
+    let nextItemFields: Partial<Pick<
+      ComposerDraftStorageSnapshot,
+      | "attachments"
+      | "attachmentDraftIds"
+      | "contextAttachments"
+      | "iosContextItems"
+      | "appControlContextItems"
+      | "builtInBrowserContextItems"
+      | "attachmentOwnerBinding"
+    >> = {};
+    if (sentItems) {
+      const jsonKey = (item: unknown) => JSON.stringify(item);
+      const nextAtts = subtractSentDraftAttachments(
+        newest.attachments ?? saved?.attachments ?? [],
+        newest.attachmentDraftIds ?? saved?.attachmentDraftIds ?? [],
+        sentItems.attachments,
+        sentItems.attachmentDraftIds,
+      );
+      const nextContext = subtractSentDraftItems(newest.contextAttachments ?? saved?.contextAttachments ?? [], sentItems.contextAttachments, jsonKey);
+      const nextIos = subtractSentDraftItems(newest.iosContextItems ?? saved?.iosContextItems ?? [], sentItems.iosContextItems, jsonKey);
+      const nextAppControl = subtractSentDraftItems(newest.appControlContextItems ?? saved?.appControlContextItems ?? [], sentItems.appControlContextItems, jsonKey);
+      const nextBrowser = subtractSentDraftItems(newest.builtInBrowserContextItems ?? saved?.builtInBrowserContextItems ?? [], sentItems.builtInBrowserContextItems, jsonKey);
+      itemsChanged = nextAtts.changed || nextContext.changed || nextIos.changed || nextAppControl.changed || nextBrowser.changed;
+      if (itemsChanged) {
+        nextItemFields = {
+          attachments: nextAtts.attachments,
+          attachmentDraftIds: nextAtts.attachmentDraftIds,
+          contextAttachments: nextContext.next,
+          iosContextItems: nextIos.next,
+          appControlContextItems: nextAppControl.next,
+          builtInBrowserContextItems: nextBrowser.next,
+          ...(nextAtts.attachments.length === 0 ? { attachmentOwnerBinding: null } : {}),
+        };
+      }
+    }
+    if (!textChanged && !itemsChanged) return;
+    const left = { text: nextText, ...nextItemFields, updatedAt: new Date().toISOString() };
     if (saved) writeComposerDraftSnapshot(storageKey, { ...saved, ...left });
     draftsPerSessionRef.current.set(chatId, { ...(newest === saved ? composerDraftMemoryFromSnapshot(saved) : remembered), ...left });
   }, [draftStore, flushPendingComposerDraftWrite, initialNativeControls]);
@@ -18311,11 +18435,13 @@ export function AgentChatPane({
     sessionId: string,
     nativeControls: NativeControlState = nativeControlsRef.current,
     whole = false,
+    routePickOverride?: typeof sessionRoutePickRef.current,
   ) => {
     // A pick can move the chat onto a preset or off one, which the model id
     // alone cannot show: the row can already name the model while the
     // preset decides what launches.
-    const routePick = sessionRoutePickRef.current?.sessionId === sessionId ? sessionRoutePickRef.current : null;
+    const candidateRoutePick = routePickOverride !== undefined ? routePickOverride : sessionRoutePickRef.current;
+    const routePick = candidateRoutePick?.sessionId === sessionId ? candidateRoutePick : null;
     // Whole, a preset pick names its preset again; a plain one leaves a
     // preset only as it would otherwise (an explicit leave also ends a route).
     const routeChanged = routePick !== null && (
@@ -19118,6 +19244,9 @@ export function AgentChatPane({
     const isCloudMacSendTarget = chatPinAtSend?.kind === "remote"
       && Boolean(chatPinAtSend.hostname && isCloudMacInstanceId(chatPinAtSend.hostname));
     const nativeControlsAtSendInitial = nativeControlsRef.current;
+    const routePickAtSendInitial = selectedSessionId && sessionRoutePickRef.current?.sessionId === selectedSessionId
+      ? sessionRoutePickRef.current
+      : null;
     const attachmentDraftIdsAtSend = [...attachmentDraftIdsRef.current];
     const compactFirstAtSend = compactFirst.sendRef.current;
     const onFreeModelAtSend = isAdeFreeModelId(composerModelIdRef.current) || isAdeFreeModelId(selectedSessionModelRef.current.modelId);
@@ -19150,6 +19279,15 @@ export function AgentChatPane({
     // named in the send's exclusion list instead, so the host leaves its copy
     // (if a save landed after all) out of this send. A chat with no save in
     // flight skips the wait.
+    const composerAttachmentsOrContextChanged = (): boolean => {
+      const box = latestComposerDraftSnapshotRef.current?.snapshot;
+      return attachmentsRef.current !== attachments || Boolean(box && (
+        box.contextAttachments !== contextAttachments
+        || box.iosContextItems !== iosElementContextItems
+        || box.appControlContextItems !== appControlContextItems
+        || box.builtInBrowserContextItems !== builtInBrowserContextItems
+      ));
+    };
     let waitedForThreadCommentSaves = false;
     if (
       threadCommentsSessionAtSend
@@ -19173,7 +19311,7 @@ export function AgentChatPane({
       }
       if (
         renderSelectedSessionIdRef.current === selectedSessionId
-        && (stripPendingAttachmentTokens(liveDraftRef.current) !== draft || attachmentsRef.current !== attachments)
+        && (stripPendingAttachmentTokens(liveDraftRef.current) !== draft || composerAttachmentsOrContextChanged())
       ) {
         setError({ message: "Your message changed while a comment was saving, so nothing was sent. Send it again.", kind: "status", sessionId: selectedSessionId });
         return;
@@ -19223,17 +19361,9 @@ export function AgentChatPane({
         setChatSending(selectedSessionId, false);
       }
       // Something attached during the wait is not in this send, and the clear below would drop it.
-      if (renderSelectedSessionIdRef.current === selectedSessionId) {
-        const box = latestComposerDraftSnapshotRef.current?.snapshot;
-        if (attachmentsRef.current !== attachments || (box && (
-          box.contextAttachments !== contextAttachments
-          || box.iosContextItems !== iosElementContextItems
-          || box.appControlContextItems !== appControlContextItems
-          || box.builtInBrowserContextItems !== builtInBrowserContextItems
-        ))) {
-          setError({ message: "Your message changed while a setting was saving, so nothing was sent. Send it again.", kind: "status", sessionId: selectedSessionId });
-          return;
-        }
+      if (renderSelectedSessionIdRef.current === selectedSessionId && composerAttachmentsOrContextChanged()) {
+        setError({ message: "Your message changed while a setting was saving, so nothing was sent. Send it again.", kind: "status", sessionId: selectedSessionId });
+        return;
       }
     }
     void copyPromptForLaunch(text);
@@ -19413,8 +19543,8 @@ export function AgentChatPane({
     // settles (display only; `CloudWakeSendMark.settle`).
     const cloudWake = selectedSessionId ? markCloudWakeForSend(selectedSessionId, chatPinAtSend) : null;
     if (!deferComposerClear) {
-      forgetSentDraft(draftsPerSessionRef.current, selectedSessionId);
       if (stillViewingDraftAtSend) {
+        forgetSentDraft(draftsPerSessionRef.current, selectedSessionId);
         lastUserDraftTextRef.current = "";
         // An image still uploading keeps its placeholder, so it lands in the
         // next message; a send with no upload in flight clears to "".
@@ -19423,7 +19553,9 @@ export function AgentChatPane({
         setContextAttachments(keepEmptyArray);
         clearPickedElements();
       } else if (draftStorageKeyAtSend && selectedSessionId) {
-        takeSentTextFromDraft(draftStorageKeyAtSend, selectedSessionId, draftSnapshot);
+        takeSentTextFromDraft(draftStorageKeyAtSend, selectedSessionId, draftSnapshot, unsentRestoreAtSend);
+      } else {
+        forgetSentDraft(draftsPerSessionRef.current, selectedSessionId);
       }
     }
 
@@ -19478,7 +19610,10 @@ export function AgentChatPane({
     const nativeControlsAtSend = renderSelectedSessionIdRef.current === selectedSessionId
       ? nativeControlsRef.current
       : nativeControlsAtSendInitial;
-    const deferredUpdate = selectedSessionId ? buildDeferredSessionUpdate(selectedSessionId, nativeControlsAtSend) : null;
+    const routePickAtSend = renderSelectedSessionIdRef.current === selectedSessionId
+      ? sessionRoutePickRef.current
+      : routePickAtSendInitial;
+    const deferredUpdate = selectedSessionId ? buildDeferredSessionUpdate(selectedSessionId, nativeControlsAtSend, false, routePickAtSend) : null;
     try {
       // Files and comments kept on this device while the chat's computer
       // rested go to it now, before the message and before the exclusion

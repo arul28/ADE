@@ -2070,7 +2070,7 @@ async function deleteOwedComputers(env: CloudEnv, provider: CloudProvider, now: 
     try {
       await deleteComputer(env, provider, computer, args, now);
       if (owed) logCloud("cloud.delete_owed_done", { launchId: owed.launchId, instanceId: computer.instance_id, tries: owed.tries + 1 });
-      if (after) await runAfterSteps(env, computer, after, now);
+      if (after) await runAfterSteps(env, computer, after, now, why?.reason);
     } catch (error) {
       if (owed) {
         const tries = owed.tries + 1;
@@ -2147,7 +2147,7 @@ async function setMarkFacts(env: CloudEnv, computer: Pick<ComputerRow, "instance
  * ran: `afterDone` then. A failure stays for the next tick (`finishAfterSteps`), reported on the first and every
  * `AFTER_STEPS_REPORT_EVERY` more. Never throws.
  */
-async function runAfterSteps(env: CloudEnv, computer: ComputerRow, after: AfterSteps, now: number): Promise<void> {
+async function runAfterSteps(env: CloudEnv, computer: ComputerRow, after: AfterSteps, now: number, reason?: unknown): Promise<void> {
   try {
     // The lane and key as at the delete: the close clears the row's lane.
     const text = (value: unknown, fallback: string | null | undefined) => (typeof value === "string" ? value : fallback ?? null);
@@ -2155,7 +2155,8 @@ async function runAfterSteps(env: CloudEnv, computer: ComputerRow, after: AfterS
       env,
       { ...computer, lane_id: text(after.laneId, computer.lane_id), machine_key: text(after.machineKey, computer.machine_key) },
       after.personDeletedLane === true,
-      { keepChats: after.keepChats === true },
+      // Legacy Mac move marks stored `reason: "moved"` before `after.keepChats` existed.
+      { keepChats: after.keepChats === true || reason === "moved" },
     );
     // Done only when every step went: a step that failed is tried again at the next tick.
     if (!finished) throw new Error("A step after the delete didn't finish.");
@@ -2181,8 +2182,8 @@ async function finishAfterSteps(env: CloudEnv, now: number, markSql: (path: stri
     order by coalesce(${markSql("$.afterTriedAt")}, mac_delete_after_save_at) limit ?
   `).bind(UNJOINED_PER_TICK).all<ComputerRow>()).results ?? [];
   for (const computer of rows) {
-    const why = parseJsonColumn<{ after?: AfterSteps } | null>(computer.mac_delete_after_save_json ?? null, null, { launchId: computer.instance_id, column: "mac_delete_after_save_json" });
-    await runAfterSteps(env, computer, why?.after ?? {}, now);
+    const why = parseJsonColumn<{ after?: AfterSteps; reason?: unknown } | null>(computer.mac_delete_after_save_json ?? null, null, { launchId: computer.instance_id, column: "mac_delete_after_save_json" });
+    await runAfterSteps(env, computer, why?.after ?? {}, now, why?.reason);
   }
 }
 

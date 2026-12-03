@@ -93,9 +93,9 @@ describe("createMachineConnector", () => {
     expect(deps.wake).not.toHaveBeenCalled();
     expect(deps.connect).not.toHaveBeenCalled();
 
-    // With forceWakeCheck, it checks wake and reconnects when the server woke the computer.
+    // With forceWakeCheck, it checks wake and forces a fresh reconnect when the server woke the computer.
     await expect(connector.connect("cloud", { forceWakeCheck: true })).resolves.toMatchObject({ ok: true, address: { targetId: "target-cloud" } });
     expect(deps.wake).toHaveBeenCalledWith("cloud");
-    expect(deps.connect).toHaveBeenCalledWith("target-cloud", { background: false });
+    expect(deps.connect).toHaveBeenCalledWith("target-cloud", { background: false, forceReconnect: true });
   });
 });

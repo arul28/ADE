@@ -473,7 +473,6 @@ export function isDedupedSend(
       return capabilities?.agentCliTypeNow === true;
     case "createThreadComment":
       return capabilities?.threadCommentClientDedupe === true;
-    case "updateThreadComment":
     case "deleteThreadComment":
       return true;
     default:

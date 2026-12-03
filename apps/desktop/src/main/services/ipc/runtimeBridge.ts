@@ -663,7 +663,7 @@ export type RuntimeBridgeRegistration = {
      * from an older brain); throws otherwise. `background`: no person asked,
      * so it neither wakes the computer nor starts its brain.
      */
-    connect(targetId: string, options?: { background?: boolean }): Promise<{ chatLaunchKinds: string[] }>;
+    connect(targetId: string, options?: { background?: boolean; forceReconnect?: boolean }): Promise<{ chatLaunchKinds: string[] }>;
     projects(targetId: string): Promise<RemoteRuntimeProjectRecord[]>;
     defaultParentDir(targetId: string): Promise<string>;
     /** Clones with the computer's own Git sign-in; no credential from here goes with it. */
@@ -978,8 +978,13 @@ export function registerRuntimeBridge({
     },
     remoteForMain: {
       connect: async (targetId, options) => {
+        const id = requireRemoteTarget(targetId).id;
+        if (options?.forceReconnect) {
+          // Drop any stale pool entry from a just-slept cloud computer before dialing fresh (non-manual).
+          remoteConnectionService.disconnect(id, { manual: false });
+        }
         // Resolves only once connected; a failure throws.
-        const connected = await remoteConnectionService.connect(requireRemoteTarget(targetId).id, {
+        const connected = await remoteConnectionService.connect(id, {
           explicit: true,
           background: options?.background === true,
         });

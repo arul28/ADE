@@ -59,7 +59,7 @@ export type MachineConnectorDeps = {
   pairMachine: (machineKey: string) => Promise<{ targetId: string; name: string }>;
   /** Opens a saved connection; wakes a sleeping cloud computer. Throws on failure. */
   /** `background`: no person asked; never wakes the computer or starts its brain. */
-  connect: (targetId: string, options?: { background?: boolean }) => Promise<unknown>;
+  connect: (targetId: string, options?: { background?: boolean; forceReconnect?: boolean }) => Promise<unknown>;
   /**
    * Wakes the machine when it is a sleeping cloud computer, before a pairing
    * (a pairing is a live hello with its ADE, which a sleeping computer can't
@@ -212,7 +212,7 @@ export function createMachineConnector(deps: MachineConnectorDeps): MachineConne
     }
     if (!wantConnected || (!wokeExisting && deps.isConnected(address.targetId))) return { ok: true, address };
     try {
-      await deps.connect(address.targetId, { background });
+      await deps.connect(address.targetId, { background, ...(wokeExisting ? { forceReconnect: true } : {}) });
     } catch (error) {
       // A development ADE dials only machines the person connected in it: a
       // background connect it refuses left the machine alone on purpose.

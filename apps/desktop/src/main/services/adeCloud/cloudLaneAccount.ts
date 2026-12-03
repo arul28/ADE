@@ -396,11 +396,13 @@ export function createCloudLaneAccount(deps: CloudLaneAccountDeps) {
           const live = await client.listInstances();
           liveMachineKeys = new Set(
             live
+              .filter((inst) => inst.status !== "deleted")
               .map((inst) => inst.metadata[CLOUD_MACHINE_KEY_METADATA]?.toLowerCase())
               .filter((key): key is string => Boolean(key)),
           );
         } catch (error) {
           logger.warn?.("cloud.deleted_lane_live_check_failed", { laneId: args.laneId, error: getErrorMessage(error) });
+          chatsLeft = true;
         }
       }
       for (const machineKey of keys) {
