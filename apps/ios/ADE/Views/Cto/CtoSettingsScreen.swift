@@ -233,11 +233,12 @@ struct CtoLookPage: View {
 
   @ObservedObject private var bots = BotsStore.shared
   /// The project CTO's registry record, when it has one: then it has an
-  /// animal look, and the page offers Animal and Colour.
+  /// animal look, and the page offers the animals.
   private var ctoBot: BotSummary? { SyncService.shared?.activeProjectCtoBotId.flatMap { bots.bot($0) } }
 
   private var look: CtoResolvedLook { CtoResolvedLook(live.look) }
-  private var accent: Color { ctoBot?.look.color.color ?? look.color }
+  /// An animal CTO shows no colour: the page keeps the neutral default.
+  private var accent: Color { ctoBot != nil ? CtoResolvedLook(.default).color : look.color }
   private let tileColumns = [GridItem(.adaptive(minimum: 72, maximum: 96), spacing: 10)]
 
   var body: some View {

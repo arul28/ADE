@@ -136,6 +136,8 @@ struct BotStatus: Hashable {
   var needsYouSince: String?
   var working: Bool
   var updatedAt: String
+  /// What it is doing, in one plain line (at most 80 characters), while it works.
+  var activity: String? = nil
 }
 
 /// A scout as every list shows it.
@@ -357,6 +359,15 @@ enum BotRegistry {
     )
   }
 
+  /// The CTO-style look a scout's page draws with (its working line, glow and
+  /// state cards): its shape, in the neutral default colour, since a scout's
+  /// colour is shown nowhere.
+  static func displayAvatar(for look: BotLook) -> CtoAvatarLook {
+    var avatar = legacyAvatar(for: look, base: nil)
+    avatar.color = CtoAvatarLook.default.color
+    return avatar
+  }
+
   /// The old `cto.homeMachine` record written beside a CTO scout's home (`botHomeToCtoHomeRecord`).
   static func ctoHomeRecord(for home: BotHome) -> [String: Any]? {
     switch home {
@@ -496,6 +507,16 @@ enum BotRegistry {
     return BotBrain(modelId: model.value, reasoningEffort: effort.value)
   }
 
+  /// The status row's `activity` (desktop `botActivityLine`): spaces folded,
+  /// at most 80 characters. Anything but a non-empty string is no line; it
+  /// never makes the row unreadable (an older brain writes none).
+  static func activityLine(_ value: Any?) -> String? {
+    guard let text = value as? String else { return nil }
+    let folded = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    guard !folded.isEmpty else { return nil }
+    return String(folded.prefix(80))
+  }
+
   private static func readStatus(_ value: Any?) -> BotStatus? {
     guard let object = value as? [String: Any], isOne(object["v"]),
           let homeDeviceId = nonEmpty(object["homeDeviceId"]),
@@ -515,7 +536,8 @@ enum BotRegistry {
       needsYou: needsYou,
       needsYouSince: needsYouSince.value,
       working: working,
-      updatedAt: updatedAt
+      updatedAt: updatedAt,
+      activity: activityLine(object["activity"])
     )
   }
 
@@ -1129,6 +1151,14 @@ extension SyncService {
 
 // MARK: - The store
 
+/// A new cloud scout's first message, held on this phone until its computer is up.
+struct HeldFirstMessage: Codable, Equatable {
+  var owner: String
+  var botId: String
+  var text: String
+  var heldAt: String
+}
+
 /// The account's scouts, read from the relay. Account data: dropped on a
 /// sign-out or a change of account (`SyncService.clearCloudServerCache`).
 @MainActor
@@ -1139,8 +1169,9 @@ final class BotsStore: ObservableObject {
   @Published private(set) var loaded = false
   @Published private(set) var loading = false
   @Published private(set) var lastError: String?
-  /// First messages of new cloud scouts whose computer was not up yet, by scout id.
-  @Published private(set) var pendingFirstMessages: [String: String] = [:]
+  /// First messages of new cloud scouts whose computer was not up yet. Kept on
+  /// disk so an app quit loses none, tagged with the account that wrote them.
+  @Published private(set) var heldFirstMessages: [HeldFirstMessage] = BotsStore.readHeld()
 
   private var rows: [BotRegistryRowInput] = []
   private var generation = 0
@@ -1190,7 +1221,8 @@ final class BotsStore: ObservableObject {
     registry = BotRegistryParse()
     loaded = false
     lastError = nil
-    pendingFirstMessages = [:]
+    heldFirstMessages = []
+    Self.writeHeld([])
   }
 
   private func apply(rows next: [BotRegistryRowInput]) {
@@ -1229,8 +1261,52 @@ final class BotsStore: ObservableObject {
     try? await write(BotRegistryWrite(part: .read, botId: bot.id, value: ["seq": seq]))
   }
 
-  func holdFirstMessage(_ text: String, for botId: String) { pendingFirstMessages[botId] = text }
-  func takeFirstMessage(for botId: String) -> String? { pendingFirstMessages.removeValue(forKey: botId) }
+  /// Holds a new cloud scout's first message until its computer is up.
+  func holdFirstMessage(_ text: String, for botId: String) {
+    guard let owner = AccountService.shared.identity?.userId else { return }
+    var next = heldFirstMessages.filter { $0.botId != botId }
+    next.append(HeldFirstMessage(owner: owner, botId: botId, text: text, heldAt: BotRegistry.nowISO()))
+    heldFirstMessages = next
+    Self.writeHeld(next)
+  }
+
+  func hasHeldFirstMessage(for botId: String) -> Bool {
+    guard let owner = AccountService.shared.identity?.userId else { return false }
+    return heldFirstMessages.contains { $0.botId == botId && $0.owner == owner }
+  }
+
+  /// Takes the held message off disk before it is sent, so it is sent once
+  /// and never twice: a send that fails is held again only when nothing left
+  /// the phone (`holdFirstMessage`); a quit mid-send drops it rather than
+  /// risk a second copy.
+  func takeFirstMessage(for botId: String) -> String? {
+    guard let owner = AccountService.shared.identity?.userId,
+          let held = heldFirstMessages.first(where: { $0.botId == botId && $0.owner == owner }) else { return nil }
+    let next = heldFirstMessages.filter { $0.botId != botId }
+    heldFirstMessages = next
+    Self.writeHeld(next)
+    return held.text
+  }
+
+  private static let heldKey = "daex.bots.heldFirstMessages.v1"
+
+  private static func readHeld() -> [HeldFirstMessage] {
+    guard let data = UserDefaults.standard.data(forKey: heldKey),
+          let held = try? JSONDecoder().decode([HeldFirstMessage].self, from: data) else { return [] }
+    return held
+  }
+
+  private static func writeHeld(_ held: [HeldFirstMessage]) {
+    #if DEBUG
+    // The preview screens never touch this phone's saved state.
+    if ADEPreviewScreen.requested != nil { return }
+    #endif
+    if held.isEmpty {
+      UserDefaults.standard.removeObject(forKey: heldKey)
+    } else if let data = try? JSONEncoder().encode(held) {
+      UserDefaults.standard.set(data, forKey: heldKey)
+    }
+  }
 
   #if DEBUG
   /// Fixtures for the preview screens only.
@@ -1264,10 +1340,43 @@ final class BotChatStreams {
     var task: Task<Void, Never>?
     var cursor: Int = 0
     var stalled = false
+    /// The history snapshot is in; a resumed stream only drains what is new.
+    var snapshotDone = false
+    /// Stopped because the app left the front; it starts again when it is back.
+    var paused = false
   }
 
   private var streams: [String: Stream] = [:]
   private weak var sync: SyncService?
+  private var activeObserver: NSObjectProtocol?
+
+  init() {
+    // A chat still on screen when the app comes back picks up where it stopped.
+    activeObserver = NotificationCenter.default.addObserver(
+      forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.resumePaused() }
+    }
+  }
+
+  private func resumePaused() {
+    for (sessionId, stream) in streams where stream.paused && stream.task == nil {
+      var next = stream
+      next.paused = false
+      next.task = Task { @MainActor [weak self] in
+        await self?.run(sessionId: sessionId, botId: stream.botId)
+      }
+      streams[sessionId] = next
+    }
+  }
+
+  /// In the background nothing polls: the loop ends and waits for the app to come back.
+  private func pauseIfInBackground(_ sessionId: String) -> Bool {
+    guard UIApplication.shared.applicationState != .active else { return false }
+    streams[sessionId]?.task = nil
+    streams[sessionId]?.paused = true
+    return true
+  }
 
   func isOpen(_ sessionId: String) -> Bool { streams[sessionId] != nil }
   func isStalled(_ sessionId: String) -> Bool { streams[sessionId]?.stalled == true }
@@ -1282,6 +1391,8 @@ final class BotChatStreams {
     }
     var stream = streams[sessionId] ?? Stream(botId: botId)
     stream.stalled = false
+    stream.paused = false
+    if requestSnapshot { stream.snapshotDone = false }
     stream.task = Task { @MainActor [weak self] in
       await self?.run(sessionId: sessionId, botId: botId)
     }
@@ -1301,35 +1412,39 @@ final class BotChatStreams {
     // phone's own connection state is checked.
     var bot: BotSummary?
     while !Task.isCancelled, streams[sessionId] != nil {
+      if pauseIfInBackground(sessionId) { return }
       if let current = self.bot(botId), sync.botHomeView(current).live { bot = current; break }
       try? await Task.sleep(nanoseconds: 3_000_000_000)
     }
     guard let bot, !Task.isCancelled else { return }
     // The history first, as a snapshot of the thread.
-    do {
-      let raw = try await sync.botsCall(bot, method: "chat.getEventHistory", args: ["maxBytes": syncChatSubscriptionMaxBytes])
-      var dict = (raw as? [String: Any]) ?? [:]
-      if dict["sessionId"] == nil { dict["sessionId"] = sessionId }
-      if dict["events"] == nil, let events = raw as? [Any] { dict["events"] = events }
-      let decoded = await Task.detached(priority: .userInitiated) {
-        chatThreadDecodeSnapshot(dict, hostSupportsChatLogV2: false)
-      }.value
-      if let decoded, let key = sync.chatThreadKey(for: sessionId) {
-        sync.chatThreadRegistry.routeSnapshot(decoded, key: key)
+    if streams[sessionId]?.snapshotDone != true {
+      do {
+        let raw = try await sync.botsCall(bot, method: "chat.getEventHistory", args: ["maxBytes": syncChatSubscriptionMaxBytes])
+        var dict = (raw as? [String: Any]) ?? [:]
+        if dict["sessionId"] == nil { dict["sessionId"] = sessionId }
+        if dict["events"] == nil, let events = raw as? [Any] { dict["events"] = events }
+        let decoded = await Task.detached(priority: .userInitiated) {
+          chatThreadDecodeSnapshot(dict, hostSupportsChatLogV2: false)
+        }.value
+        if let decoded, let key = sync.chatThreadKey(for: sessionId) {
+          sync.chatThreadRegistry.routeSnapshot(decoded, key: key)
+        }
+      } catch {
+        guard !Task.isCancelled else { return }
+        streams[sessionId]?.stalled = true
+        if let key = sync.chatThreadKey(for: sessionId) {
+          sync.chatThreadRegistry.markSnapshotStalled(key, message: error.localizedDescription)
+        }
+        return
       }
-    } catch {
-      guard !Task.isCancelled else { return }
-      streams[sessionId]?.stalled = true
-      if let key = sync.chatThreadKey(for: sessionId) {
-        sync.chatThreadRegistry.markSnapshotStalled(key, message: error.localizedDescription)
-      }
-      return
+      streams[sessionId]?.snapshotDone = true
     }
-    // Then what happens next, while the chat is open.
+    // Then what happens next, while the chat is open and the app is in front.
     var idleRounds = 0
     while !Task.isCancelled, streams[sessionId] != nil {
-      let active = UIApplication.shared.applicationState == .active
-      if active, let current = self.bot(botId), sync.botHomeView(current).live {
+      if pauseIfInBackground(sessionId) { return }
+      if let current = self.bot(botId), sync.botHomeView(current).live {
         let cursor = streams[sessionId]?.cursor ?? 0
         if let raw = try? await sync.botsCall(current, method: "chat.streamEvents", args: ["cursor": cursor, "limit": 200]) as? [String: Any] {
           let events = (raw["events"] as? [[String: Any]]) ?? []

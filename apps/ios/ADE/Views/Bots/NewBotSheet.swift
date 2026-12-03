@@ -108,7 +108,6 @@ struct NewBotSheet: View {
       .interactiveDismissDisabled(busy)
       .onAppear { nameFocused = fixtureHomes == nil }
     }
-    .tint(look.color.color)
   }
 
   private var header: some View {
@@ -128,7 +127,7 @@ struct NewBotSheet: View {
       }
       .buttonStyle(.plain)
       .accessibilityLabel("Change its look")
-      .accessibilityValue("\(look.animal.label), \(look.color.label)")
+      .accessibilityValue(look.animal.label)
       VStack(alignment: .leading, spacing: 6) {
         Text("Name")
           .font(.footnote.weight(.medium))
@@ -158,7 +157,7 @@ struct NewBotSheet: View {
       HStack(spacing: 12) {
         Image(systemName: choice.symbol)
           .font(.system(size: 15, weight: .medium))
-          .foregroundStyle(selected ? look.color.color : ADEColor.textSecondary)
+          .foregroundStyle(selected ? ADEColor.accent : ADEColor.textSecondary)
           .frame(width: 24)
         VStack(alignment: .leading, spacing: 2) {
           Text(choice.name)
@@ -175,7 +174,7 @@ struct NewBotSheet: View {
         Spacer(minLength: 8)
         Image(systemName: selected ? "largecircle.fill.circle" : "circle")
           .font(.system(size: 18))
-          .foregroundStyle(selected ? look.color.color : ADEColor.textMuted)
+          .foregroundStyle(selected ? ADEColor.accent : ADEColor.textMuted)
       }
       .padding(.horizontal, ADEKit.inset)
       .padding(.vertical, 11)
@@ -250,8 +249,9 @@ struct NewBotSheet: View {
   }
 }
 
-/// The twelve animals and twelve colours (desktop `BotLookRows`). The tiles
-/// are stills: nothing here plays at rest.
+/// The twelve animals (desktop `BotLookRows`). A scout's colour is kept in its
+/// record but shown nowhere, so there is no colour row. The tiles are stills:
+/// nothing here plays at rest.
 struct BotLookPicker: View {
   @Binding var look: BotLook
 
@@ -278,38 +278,16 @@ struct BotLookPicker: View {
             .frame(maxWidth: .infinity, minHeight: 72)
             .background(
               RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(selected ? look.color.color.opacity(0.14) : ADEKit.track.opacity(0.6))
+                .fill(selected ? ADEColor.accent.opacity(0.12) : ADEKit.track.opacity(0.6))
             )
             .overlay(
               RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(selected ? look.color.color.opacity(0.7) : .clear, lineWidth: 1.5)
+                .strokeBorder(selected ? ADEColor.accent.opacity(0.7) : .clear, lineWidth: 1.5)
             )
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
           }
           .buttonStyle(.plain)
           .accessibilityLabel(animal.label)
-          .accessibilityAddTraits(selected ? .isSelected : [])
-        }
-      }
-      CtoSectionTitle(title: "Colour")
-      LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 10) {
-        ForEach(BotColorID.allCases) { color in
-          let selected = look.color == color
-          Button {
-            look = BotLook(animal: look.animal, color: color)
-            ADEHaptics.light()
-          } label: {
-            Circle()
-              .fill(color.color)
-              .frame(width: 32, height: 32)
-              .overlay(
-                Circle().strokeBorder(ADEColor.textPrimary.opacity(selected ? 0.9 : 0), lineWidth: 2).padding(-4)
-              )
-              .frame(maxWidth: .infinity, minHeight: 44)
-              .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-          .accessibilityLabel(color.label)
           .accessibilityAddTraits(selected ? .isSelected : [])
         }
       }

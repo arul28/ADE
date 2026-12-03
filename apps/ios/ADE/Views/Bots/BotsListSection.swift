@@ -18,7 +18,7 @@ func botRowLine(_ bot: BotSummary, home: BotHomeView) -> String {
     break
   }
   // "Needs you" is the row's tag; the line says where it lives.
-  if bot.status?.working == true && bot.status?.needsYou != true { return "Working…" }
+  if bot.status?.working == true && bot.status?.needsYou != true { return bot.status?.activity ?? "Working…" }
   let project = bot.project?.name
   return [home.label, project].compactMap { $0 }.joined(separator: " · ")
 }
@@ -36,14 +36,49 @@ struct BotsListSection: View {
 
   private var visible: [BotSummary] {
     let needle = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    let rows = store.bots.filter { needle.isEmpty || $0.name.lowercased().contains(needle) || ($0.project?.name.lowercased().contains(needle) ?? false) }
-    // Needs you first, then unread, then the registry's order (oldest first).
-    return rows.enumerated().sorted { lhs, rhs in
-      let l = lhs.element.badges, r = rhs.element.badges
-      if l.needsYou != r.needsYou { return l.needsYou }
-      if l.unread != r.unread { return l.unread }
-      return lhs.offset < rhs.offset
-    }.map(\.element)
+    return store.bots.filter { needle.isEmpty || $0.name.lowercased().contains(needle) || ($0.project?.name.lowercased().contains(needle) ?? false) }
+  }
+
+  /// Desktop `botRailSections`: scouts waiting on the person float up under
+  /// "Needs you" (the longest waiting first); the rest follow, the most
+  /// recently active first. Same rows; only the order changes.
+  private var sections: (waiting: [BotSummary], rest: [BotSummary]) {
+    // Each date is read once, not per comparison.
+    func at(_ text: String?) -> Date? { text.flatMap(BotRegistry.parseISODate) }
+    func ordered(_ keyed: [(bot: BotSummary, at: Date)], newestFirst: Bool) -> [BotSummary] {
+      keyed.sorted { a, b in
+        if a.at != b.at { return newestFirst ? a.at > b.at : a.at < b.at }
+        let order = a.bot.name.localizedCompare(b.bot.name)
+        return order == .orderedSame ? a.bot.id < b.bot.id : order == .orderedAscending
+      }.map(\.bot)
+    }
+    let waiting = visible.filter { $0.status?.needsYou == true }
+      .map { (bot: $0, at: at($0.status?.needsYouSince) ?? .distantFuture) }
+    let rest = visible.filter { $0.status?.needsYou != true }
+      .map { (bot: $0, at: at($0.status?.lastReplyAt) ?? at($0.record.createdAt) ?? .distantPast) }
+    return (ordered(waiting, newestFirst: false), ordered(rest, newestFirst: true))
+  }
+
+  @ViewBuilder
+  private func rows(_ bots: [BotSummary]) -> some View {
+    ForEach(Array(bots.enumerated()), id: \.element.id) { index, bot in
+      if index > 0 {
+        Rectangle().fill(ADEKit.rule).frame(height: 0.75).padding(.leading, 70)
+      }
+      NavigationLink {
+        BotScreen(botId: bot.id)
+      } label: {
+        BotRow(bot: bot, home: homeView(bot))
+      }
+      .buttonStyle(ADEKitRowButtonStyle())
+      .adeContextMenu {
+        Button(role: .destructive) {
+          pendingDelete = bot
+        } label: {
+          Label("Delete", systemImage: "trash")
+        }
+      }
+    }
   }
 
   private func homeView(_ bot: BotSummary) -> BotHomeView {
@@ -62,8 +97,16 @@ struct BotsListSection: View {
   }
 
   var body: some View {
+    let sections = sections
+    let waiting = store.loaded ? sections.waiting : []
     VStack(spacing: 0) {
-      BotsSectionHeader(title: Brand.botsTabLabel, count: store.bots.count) {
+      // Scouts waiting on the person float up under "Needs you"; the
+      // section is gone when nobody waits.
+      if !waiting.isEmpty {
+        BotsSectionHeader(title: "Needs you", count: waiting.count)
+        rows(waiting)
+      }
+      BotsSectionHeader(title: Brand.botsTabLabel, count: waiting.isEmpty ? store.bots.count : sections.rest.count) {
         Button(action: onNewScout) {
           Image(systemName: "plus")
             .font(.system(size: 15, weight: .semibold))
@@ -74,6 +117,7 @@ struct BotsListSection: View {
         .buttonStyle(.plain)
         .accessibilityLabel("New \(Brand.botNoun)")
       }
+      .padding(.top, waiting.isEmpty ? 0 : 14)
       if let projectName = legacyCtoProjectName {
         // The open project's CTO before it has a scout record (an older
         // brain): its own CTO screen, on its project's home machine.
@@ -126,24 +170,7 @@ struct BotsListSection: View {
         .buttonStyle(ADEKitRowButtonStyle())
         .disabled(!searchText.isEmpty)
       } else {
-        ForEach(Array(visible.enumerated()), id: \.element.id) { index, bot in
-          if index > 0 {
-            Rectangle().fill(ADEKit.rule).frame(height: 0.75).padding(.leading, 70)
-          }
-          NavigationLink {
-            BotScreen(botId: bot.id)
-          } label: {
-            BotRow(bot: bot, home: homeView(bot))
-          }
-          .buttonStyle(ADEKitRowButtonStyle())
-          .adeContextMenu {
-            Button(role: .destructive) {
-              pendingDelete = bot
-            } label: {
-              Label("Delete", systemImage: "trash")
-            }
-          }
-        }
+        rows(sections.rest)
       }
       if let lastError = store.lastError, store.loaded {
         Text(lastError)
@@ -195,8 +222,12 @@ extension BotsSectionHeader where Trailing == EmptyView {
 struct BotRow: View {
   let bot: BotSummary
   let home: BotHomeView
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
   private var line: String { botRowLine(bot, home: home) }
+  /// At accessibility text sizes the time gets its own line, so the name is
+  /// never squeezed to one letter.
+  private var stacksTime: Bool { dynamicTypeSize.isAccessibilitySize }
 
   private var accessibilityText: String {
     var parts = [bot.name, line]
@@ -225,7 +256,7 @@ struct BotRow: View {
           Text(bot.name)
             .font(.system(.subheadline, design: .rounded).weight(bot.badges.unread ? .bold : .semibold))
             .foregroundStyle(ADEColor.textPrimary)
-            .lineLimit(1)
+            .lineLimit(stacksTime ? 2 : 1)
             .layoutPriority(1)
           if bot.muted {
             Image(systemName: "bell.slash.fill")
@@ -233,20 +264,26 @@ struct BotRow: View {
               .foregroundStyle(ADEColor.textMuted)
           }
           Spacer(minLength: 8)
-          if bot.badges.needsYou {
-            ADEKitTag(text: "Needs you", tone: .warn)
-          } else if let at = bot.status?.lastReplyAt {
-            Text(relativeTimestamp(at))
-              .font(.caption2.monospacedDigit())
-              .foregroundStyle(ADEColor.textMuted)
-              .lineLimit(1)
-              .fixedSize()
+          if !stacksTime {
+            if bot.badges.needsYou {
+              ADEKitTag(text: "Needs you", tone: .warn)
+            } else if let at = bot.status?.lastReplyAt {
+              timeText(at)
+                .fixedSize()
+            }
           }
         }
         Text(line)
           .font(.caption)
           .foregroundStyle(home.offline ? ADEColor.warning : ADEColor.textSecondary)
-          .lineLimit(1)
+          .lineLimit(stacksTime ? 2 : 1)
+        if stacksTime {
+          if bot.badges.needsYou {
+            ADEKitTag(text: "Needs you", tone: .warn)
+          } else if let at = bot.status?.lastReplyAt {
+            timeText(at)
+          }
+        }
       }
 
       ADESettingsChevron()
@@ -257,6 +294,13 @@ struct BotRow: View {
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(accessibilityText)
     .accessibilityHint("Opens this \(Brand.botNoun).")
+  }
+
+  private func timeText(_ at: String) -> some View {
+    Text(relativeTimestamp(at))
+      .font(.caption2.monospacedDigit())
+      .foregroundStyle(ADEColor.textMuted)
+      .lineLimit(1)
   }
 }
 

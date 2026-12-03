@@ -50,7 +50,6 @@ struct BotSettingsScreen: View {
         }
       }
     }
-    .tint(bot?.look.color.color ?? ADEColor.accent)
     .onAppear {
       if let initialRoute, path.isEmpty { path = [initialRoute] }
     }
@@ -80,7 +79,7 @@ struct BotSettingsScreen: View {
         .padding(.vertical, 4)
       }
       Section {
-        row(.look, title: "Look", symbol: "paintpalette", value: "\(bot.look.animal.label), \(bot.look.color.label)", bot: bot)
+        row(.look, title: "Look", symbol: "paintpalette", value: bot.look.animal.label, bot: bot)
         row(.brain, title: "Brain", symbol: "cpu", value: brainValue(bot), bot: bot)
         row(.memory, title: "Memory", symbol: "bookmark", value: nil, bot: bot)
         row(.routines, title: "Routines", symbol: "arrow.triangle.2.circlepath", value: nil, bot: bot)
@@ -120,7 +119,7 @@ struct BotSettingsScreen: View {
       HStack(spacing: 12) {
         Image(systemName: symbol)
           .font(.system(size: 15, weight: .medium))
-          .foregroundStyle(bot.look.color.color)
+          .foregroundStyle(ADEColor.accent)
           .frame(width: 24)
         Text(title)
           .foregroundStyle(ADEColor.textPrimary)
@@ -558,7 +557,6 @@ private struct BotNotesEditor: View {
       }
       .onAppear { draft = file.text(in: model.memory) }
     }
-    .tint(bot.look.color.color)
   }
 
   @MainActor
@@ -781,7 +779,7 @@ struct BotProjectPage: View {
         Text(name).foregroundStyle(ADEColor.textPrimary)
         Spacer()
         if selected {
-          Image(systemName: "checkmark").foregroundStyle(bot.look.color.color)
+          Image(systemName: "checkmark").foregroundStyle(ADEColor.accent)
         }
       }
     }

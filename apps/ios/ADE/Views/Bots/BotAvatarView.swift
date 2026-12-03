@@ -2,7 +2,8 @@ import QuartzCore
 import SwiftUI
 import UIKit
 
-// A scout's face: one of twelve animals on a soft colour disc. The iOS port of
+// A scout's face: one of twelve animals, drawn on the surface with no disc or
+// ring (owner, 2026-12-03). The record's colour is shown nowhere. The iOS port of
 // desktop `components/bots/avatar/` (BotAvatar.tsx, botSprites.ts,
 // botAvatar.css) and of the look rules in `shared/types/bots.ts` and
 // `shared/botRegistry.ts`.
@@ -254,16 +255,15 @@ struct BotAvatarView: View {
   var offline: Bool = false
   /// Scales in, then plays the signature move once (a new scout).
   var birth: Bool = false
-  var showsDisc: Bool = true
   /// VoiceOver label. Without it the avatar is decoration.
   var label: String? = nil
 
   var body: some View {
     Group {
       if size <= BotArt.stillMaxSize {
-        BotAvatarStill(look: look, size: size, offline: offline, showsDisc: showsDisc)
+        BotAvatarStill(look: look, size: size, offline: offline)
       } else {
-        BotAvatarLive(look: look, size: size, state: state, playKey: playKey, offline: offline, birth: birth, showsDisc: showsDisc)
+        BotAvatarLive(look: look, size: size, state: state, playKey: playKey, offline: offline, birth: birth)
       }
     }
     .frame(width: size, height: size)
@@ -273,34 +273,22 @@ struct BotAvatarView: View {
   }
 }
 
-/// The soft colour disc behind the head (desktop `.bot-av-disc`).
-private struct BotAvatarDisc: View {
-  let color: BotColorID
-  let small: Bool
+extension BotAnimal {
+  /// Animals whose dark fur loses its edge on a dark surface.
+  var needsRimOnDark: Bool { self == .bear }
+}
+
+/// The faint light rim a dark animal gets on a dark surface, so its
+/// silhouette holds (desktop `drop-shadow(0 0 1px rgba(255,255,255,0.22))`).
+private struct BotDarkRim: ViewModifier {
+  let animal: BotAnimal
   @Environment(\.colorScheme) private var colorScheme
 
-  var body: some View {
-    let dark = colorScheme == .dark
-    let tint = color.color
-    GeometryReader { proxy in
-      let side = proxy.size.width
-      if small {
-        Circle()
-          .fill(tint.opacity(dark ? 0.30 : 0.24))
-          .overlay(Circle().strokeBorder(tint.opacity(0.55), lineWidth: 1))
-          .padding(side * 0.04)
-      } else {
-        // inset 9% top, 8% sides, 7% bottom: a little wider than the head and a little low.
-        Ellipse()
-          .fill(RadialGradient(
-            colors: [tint.opacity(dark ? 0.30 : 0.24), tint.opacity(dark ? 0.11 : 0.08)],
-            center: UnitPoint(x: 0.5, y: 0.42),
-            startRadius: 0,
-            endRadius: side * 0.84 * 0.55)) // CSS: 72% of the farthest corner
-          .overlay(Ellipse().strokeBorder(tint.opacity(dark ? 0.34 : 0.40), lineWidth: 1))
-          .frame(width: side * 0.84, height: side * 0.84)
-          .position(x: side / 2, y: side * (0.09 + 0.42))
-      }
+  func body(content: Content) -> some View {
+    if animal.needsRimOnDark && colorScheme == .dark {
+      content.shadow(color: .white.opacity(0.22), radius: 1)
+    } else {
+      content
     }
   }
 }
@@ -309,20 +297,15 @@ private struct BotAvatarStill: View {
   let look: BotLook
   let size: CGFloat
   let offline: Bool
-  let showsDisc: Bool
 
   var body: some View {
-    ZStack {
-      if showsDisc {
-        BotAvatarDisc(color: look.color, small: true).opacity(offline ? 0.45 : 1)
-      }
-      if let image = BotArt.still(look.animal, small: true) {
-        Image(uiImage: image)
-          .resizable()
-          .interpolation(.high)
-          .opacity(offline ? 0.5 : 1)
-          .saturation(offline ? 0.35 : 1)
-      }
+    if let image = BotArt.still(look.animal, small: true) {
+      Image(uiImage: image)
+        .resizable()
+        .interpolation(.high)
+        .modifier(BotDarkRim(animal: look.animal))
+        .opacity(offline ? 0.5 : 1)
+        .saturation(offline ? 0.35 : 1)
     }
   }
 }
@@ -334,7 +317,6 @@ private struct BotAvatarLive: View {
   let playKey: Int
   let offline: Bool
   let birth: Bool
-  let showsDisc: Bool
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.scenePhase) private var scenePhase
@@ -345,9 +327,6 @@ private struct BotAvatarLive: View {
 
   var body: some View {
     ZStack {
-      if showsDisc {
-        BotAvatarDisc(color: look.color, small: false).opacity(offline ? 0.45 : 1)
-      }
       BotSheetPlayer(
         look: look,
         tier: BotArt.tier(points: size, scale: displayScale),
@@ -356,6 +335,7 @@ private struct BotAvatarLive: View {
         birthKey: birthKey,
         offline: offline,
         canPlay: onScreen && scenePhase == .active && !reduceMotion)
+        .modifier(BotDarkRim(animal: look.animal))
         .opacity(offline ? 0.5 : 1)
         .saturation(offline ? 0.35 : 1)
     }

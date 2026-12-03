@@ -2913,10 +2913,10 @@ struct WorkBotMessageRow: View {
         .fixedSize(horizontal: false, vertical: true)
     }
     .padding(12)
-    .background(look.color.color.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    .background(ADEColor.surfaceBackground.opacity(0.7), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     .overlay(
       RoundedRectangle(cornerRadius: 16, style: .continuous)
-        .stroke(look.color.color.opacity(0.22), lineWidth: 0.8)
+        .stroke(ADEColor.glassBorder, lineWidth: 0.8)
     )
     .frame(maxWidth: .infinity, alignment: .leading)
     .accessibilityElement(children: .combine)

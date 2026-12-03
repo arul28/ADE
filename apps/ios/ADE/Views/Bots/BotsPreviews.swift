@@ -44,6 +44,7 @@ enum BotsPreviewData {
     var working = false
     var muted = false
     var minutesAgo: Double
+    var activity: String? = nil
   }
 
   private static var specs: [Spec] {
@@ -51,7 +52,7 @@ enum BotsPreviewData {
     let airHome: [String: Any] = ["kind": "machine", "deviceId": "dev-air", "name": "MacBook Air", "chosenAt": iso(minutesAgo: 9_000)]
     let cloudHome: [String: Any] = ["kind": "cloud", "instanceId": NSNull(), "deviceId": NSNull(), "machineKey": NSNull(), "chosenAt": iso(minutesAgo: 9_000)]
     return [
-      Spec(id: ctoId, kind: "cto", name: "Nova", animal: .owl, color: .indigo, home: studioHome, project: "ADE", seq: 12, read: 12, working: true, minutesAgo: 3),
+      Spec(id: ctoId, kind: "cto", name: "Nova", animal: .owl, color: .indigo, home: studioHome, project: "ADE", seq: 12, read: 12, working: true, minutesAgo: 3, activity: "Started a lane for the login fix"),
       Spec(id: releaseId, kind: "bot", name: "Release Scout", animal: .fox, color: .orange, home: cloudHome, project: "ADE", seq: 4, read: 3, needsYou: true, minutesAgo: 14),
       Spec(id: docsId, kind: "bot", name: "Docs Scout", animal: .koala, color: .teal, home: airHome, project: "ADE", seq: 2, read: 2, minutesAgo: 180),
       Spec(id: triageId, kind: "bot", name: "Triage Scout", animal: .frog, color: .emerald, home: cloudHome, project: nil, seq: 9, read: 6, minutesAgo: 22),
@@ -82,6 +83,7 @@ enum BotsPreviewData {
         "sessionId": "chat-\(index)", "lastReplySeq": spec.seq, "lastReplyAt": iso(minutesAgo: spec.minutesAgo),
         "needsYou": spec.needsYou, "needsYouSince": spec.needsYou ? iso(minutesAgo: spec.minutesAgo) as Any : NSNull(),
         "working": spec.working, "updatedAt": iso(minutesAgo: 1),
+        "activity": spec.activity as Any? ?? NSNull(),
       ] as [String: Any])
     }
     return rows
@@ -201,7 +203,17 @@ struct NewBotPreviewScreen: View {
 struct BotScreenPreviewScreen: View {
   enum Variant { case chat, offline, firstMessage, profileComputer, profileApps }
   let variant: Variant
-  @StateObject private var live = CtoLiveModel()
+  @StateObject private var live: CtoLiveModel
+
+  init(variant: Variant) {
+    self.variant = variant
+    let live = CtoLiveModel()
+    live.composerPlaceholder = "Message Release Scout…"
+    live.look = BotRegistry.displayAvatar(for: BotLook(animal: .fox, color: .orange))
+    live.name = "Release Scout"
+    live.fixtureUndoLearned = { _, _ in CtoUndoLearnedResult(undone: true, note: nil) }
+    _live = StateObject(wrappedValue: live)
+  }
 
   private var fixture: BotScreenFixture {
     switch variant {

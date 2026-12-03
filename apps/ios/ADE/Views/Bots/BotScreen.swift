@@ -259,7 +259,6 @@ struct BotScreen: View {
       }
       .environment(\.ctoBotAvatar, CtoBotAvatarContext(look: bot.look, cloudHome: view.kind == .cloud, homeOffline: view.offline))
       .environment(\.ctoLiveModel, live)
-      .tint(bot.look.color.color)
       .navigationTitle("")
       .navigationBarBackButtonHidden(true)
       .toolbar(.hidden, for: .navigationBar)
@@ -317,7 +316,7 @@ struct BotScreen: View {
 
   @ViewBuilder
   private func stage(_ bot: BotSummary, view: BotHomeView) -> some View {
-    let legacy = BotRegistry.legacyAvatar(for: bot.look, base: nil)
+    let legacy = BotRegistry.displayAvatar(for: bot.look)
     if view.kind == .none {
       CtoStateCard(
         look: legacy,
@@ -457,9 +456,11 @@ struct BotScreen: View {
   }
 
   private func wireLive(_ bot: BotSummary) {
-    let legacy = BotRegistry.legacyAvatar(for: bot.look, base: nil)
+    let legacy = BotRegistry.displayAvatar(for: bot.look)
     if live.look != legacy { live.look = legacy }
     if live.name != bot.name { live.name = bot.name }
+    let placeholder = "Message \(bot.name)…"
+    if live.composerPlaceholder != placeholder { live.composerPlaceholder = placeholder }
     let sync = syncService
     live.scoutUndoLearned = { learnId, changeId in
       guard let current = BotsStore.shared.bot(bot.id) else { return CtoUndoLearnedResult(undone: false, note: "This \(Brand.botNoun) was deleted.") }
@@ -482,7 +483,7 @@ struct BotScreen: View {
         await ensure(bot, fleetKey: fleetKey)
         return
       }
-      if store.pendingFirstMessages[bot.id] != nil {
+      if store.hasHeldFirstMessage(for: bot.id) {
         phase = .starting
         return
       }
@@ -510,9 +511,14 @@ struct BotScreen: View {
     if let pending = store.takeFirstMessage(for: bot.id) {
       do {
         _ = try await syncService.botsCall(bot, method: "chat.startScout", args: ["text": pending])
-      } catch {
+      } catch let refusal as BotRegistryRefusal {
+        // Refused on the phone: nothing was sent, so it is held again.
         store.holdFirstMessage(pending, for: bot.id)
-        phase = .failed(error.localizedDescription)
+        phase = .failed(refusal.message)
+        return
+      } catch {
+        // It may have arrived: never send it twice. The person sees it here.
+        phase = .failed("Your first message may not have reached \(bot.name): “\(ctoClipWords(pending, max: 60))”. Open the chat and send it again if it isn't there.")
         return
       }
     }
@@ -575,7 +581,7 @@ struct BotScreen: View {
     if view.kind == .none { return "No home yet" }
     if live.awaitingInput || bot.status?.needsYou == true { return "Needs you" }
     if live.turnActive || (view.resting && bot.status?.working == true) { return live.liveStep ?? "Working" }
-    if phase == .starting || store.pendingFirstMessages[bot.id] != nil { return "On its way" }
+    if phase == .starting || store.hasHeldFirstMessage(for: bot.id) { return "On its way" }
     return nil
   }
 

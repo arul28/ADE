@@ -19,6 +19,10 @@ struct PersonalChatsScreen: View {
   @ObservedObject private var bots = BotsStore.shared
   @Environment(\.scenePhase) private var scenePhase
   @State private var newScoutPresented = false
+  /// The Scouts header's search, opened from its icon when the row is too
+  /// narrow to hold the field (a small phone, a large text size).
+  @State private var scoutSearchOpen = false
+  @FocusState private var scoutSearchFocused: Bool
   @State private var madeScoutId: String?
   #if DEBUG
   /// The preview screens' plain chats; nil reads the machines.
@@ -116,7 +120,11 @@ struct PersonalChatsScreen: View {
     .adeAnalyticsScreen(.personalChats)
     .navigationBarTitleDisplayMode(.inline)
     .navigationBarBackButtonHidden(true)
+    // The Scouts tab draws its own one-row header (title, search, filter,
+    // new chat), so the bar's own row is hidden there.
+    .toolbar(scouts ? .hidden : .automatic, for: .navigationBar)
     .toolbar {
+      if !scouts {
       ToolbarItem(placement: .topBarLeading) {
         HStack(spacing: 6) {
           WorkHeaderProjectButton(iconDataUrl: nil) {
@@ -133,8 +141,12 @@ struct PersonalChatsScreen: View {
         .padding(.horizontal, 4)
       }
       .sharedBackgroundVisibility(.hidden)
+      }
     }
     .safeAreaInset(edge: .top, spacing: 0) {
+      if scouts {
+        scoutsHeader
+      } else {
       HStack(spacing: 8) {
         LaneHeaderSearchField(
           searchText: $searchText,
@@ -164,6 +176,7 @@ struct PersonalChatsScreen: View {
       .padding(.horizontal, 16)
       .padding(.bottom, 6)
       .background(ADEColor.pageBackground.opacity(0.94))
+      }
     }
     .navigationDestination(isPresented: $newChatPresented) {
       PersonalChatNewScreen()
@@ -188,8 +201,11 @@ struct PersonalChatsScreen: View {
 
     .safeAreaInset(edge: .top, spacing: 0) {
       // A small tinted capsule, not a full-width band: the band also tinted
-      // the bar above it into one beige slab.
-      if syncService.connectionState.isHostUnreachable {
+      // the bar above it into one beige slab. On the Scouts tab it sits over
+      // the plain chats only (scouts come from the account).
+      if scouts {
+        EmptyView()
+      } else if syncService.connectionState.isHostUnreachable {
         offlineNotice(Label("Offline · showing saved chats", systemImage: "wifi.slash"))
       } else if !failedMachineNames.isEmpty && !visibleSessions.isEmpty {
         offlineNotice(Label(failedMachinesMessage, systemImage: "exclamationmark.triangle"))
@@ -219,6 +235,137 @@ struct PersonalChatsScreen: View {
     }
   }
 
+  /// The plain chats' connection line on the Scouts tab: only when one of the
+  /// person's own computers can't be reached (never for DAEX Cloud alone).
+  private var scoutsChatsNotice: Label<Text, Image>? {
+    guard hasOwnComputer else { return nil }
+    if syncService.connectionState.isHostUnreachable, ownComputerFocused {
+      return Label("Offline · showing saved chats", systemImage: "wifi.slash")
+    }
+    if !failedMachineNames.isEmpty && !visibleSessions.isEmpty {
+      return Label(failedMachinesMessage, systemImage: "exclamationmark.triangle")
+    }
+    return nil
+  }
+
+  private var ownComputerFocused: Bool {
+    guard let key = syncService.focusedMachineKey else { return false }
+    return !syncService.cloudMachineFleetKeys.contains(key)
+  }
+
+  private var hasOwnComputer: Bool {
+    ownComputerFocused || machineFleet.machines.contains { !$0.isCloud }
+  }
+
+  // MARK: Scouts header
+
+  /// One row: ‹ DAEX and the title, then search (its filter inside) and New
+  /// chat. When the row can't hold the field, search is an icon that opens
+  /// the field over the title.
+  private var scoutsHeader: some View {
+    HStack(spacing: 8) {
+      if scoutSearchOpen {
+        HStack(spacing: 6) {
+          Image(systemName: "magnifyingglass")
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(ADEColor.textMuted)
+            .accessibilityHidden(true)
+          TextField("Search \(Brand.botsNoun) and chats", text: $searchText)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .font(.subheadline)
+            .submitLabel(.search)
+            .focused($scoutSearchFocused)
+        }
+        .padding(.horizontal, 10)
+        .frame(minHeight: 40)
+        .frame(maxWidth: .infinity)
+        .background(ADEColor.composerBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(ADEColor.glassBorder, lineWidth: 0.5))
+        Button("Cancel") {
+          searchText = ""
+          scoutSearchFocused = false
+          withAnimation(.snappy(duration: 0.2)) { scoutSearchOpen = false }
+        }
+        .font(.subheadline.weight(.medium))
+        .fixedSize()
+      } else {
+        HStack(spacing: 6) {
+          WorkHeaderProjectButton(iconDataUrl: nil) {
+            if let onClose { onClose() } else { dismiss() }
+          }
+          .accessibilityLabel("Back to all projects")
+          Text(Brand.botsTabLabel)
+            .font(.system(size: 22, weight: .heavy, design: .rounded))
+            .foregroundStyle(ADEColor.textPrimary)
+            .lineLimit(1)
+            .fixedSize()
+            .accessibilityAddTraits(.isHeader)
+        }
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 4) {
+            LaneHeaderSearchField(searchText: $searchText, prompt: "Search", filterLabel: "Chat filters") {
+              Toggle("Show archived", isOn: $showsArchived)
+            } filterActive: {
+              showsArchived
+            }
+            .frame(minWidth: 140)
+            newChatButton
+          }
+          HStack(spacing: 0) {
+            Spacer(minLength: 0)
+            Button {
+              withAnimation(.snappy(duration: 0.2)) { scoutSearchOpen = true }
+              scoutSearchFocused = true
+            } label: {
+              Image(systemName: "magnifyingglass")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(searchText.isEmpty ? ADEColor.textPrimary : ADEColor.accent)
+                .frame(width: 40, height: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Search \(Brand.botsNoun) and chats")
+            ADEMenu {
+              Toggle("Show archived", isOn: $showsArchived)
+            } label: {
+              Image(systemName: "line.3.horizontal.decrease")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(showsArchived ? ADEColor.accent : ADEColor.textPrimary)
+                .frame(width: 40, height: 44)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Chat filters")
+            .accessibilityValue(showsArchived ? "On" : "None")
+            newChatButton
+          }
+        }
+      }
+    }
+    .padding(.leading, 16)
+    .padding(.trailing, 12)
+    .padding(.bottom, 6)
+    .background(ADEColor.pageBackground.opacity(0.94))
+  }
+
+  private var newChatButton: some View {
+    Button {
+      newChatPresented = true
+    } label: {
+      Image(systemName: "square.and.pencil")
+        .font(.system(size: 18, weight: .medium))
+        .foregroundStyle(canCreateChat ? ADEColor.textPrimary : ADEColor.textMuted)
+        .frame(width: 36, height: 44)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .disabled(!canCreateChat)
+    .accessibilityLabel("New chat")
+    .accessibilityHint(canCreateChat
+      ? "Starts a conversation that is not linked to a project."
+      : "Connect to a compatible \(Brand.name) machine to start a chat.")
+  }
+
   private func offlineNotice(_ label: some View) -> some View {
     label
       .font(.caption.weight(.semibold))
@@ -239,6 +386,9 @@ struct PersonalChatsScreen: View {
           BotsListSection(store: bots, searchText: searchText, onNewScout: { newScoutPresented = true })
           BotsSectionHeader(title: "Chats", count: visibleSessions.isEmpty ? nil : visibleSessions.count)
             .padding(.top, 14)
+          if let notice = scoutsChatsNotice {
+            offlineNotice(notice)
+          }
           if visibleSessions.isEmpty {
             scoutsChatsEmptyLine
           }
