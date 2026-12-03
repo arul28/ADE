@@ -1203,6 +1203,8 @@ export type CloudMachineActionArgs = {
    * caller pushed its work first.
    */
   keepLane?: { branchRef: string | null } | null;
+  /** For `delete`: keep this computer's saved chats on DAEX Cloud instead of deleting them with the computer. */
+  keepChats?: boolean;
   /** For `delete`: go only while the computer still rests from this rest (`CloudLaneDeleteOptions.onlyIfRestedAt`). */
   onlyIfRestedAt?: number;
 };

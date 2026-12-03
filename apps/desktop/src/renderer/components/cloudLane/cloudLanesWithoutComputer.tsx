@@ -23,6 +23,7 @@ import { CloudMark } from "../remoteTargets/cloudBrand";
 import { confirmDialog } from "../ui/dialog";
 import { CLOUD_LANE_LIFE_UNAVAILABLE, cloudLaneLifeAvailable, forgetCloudLaneWithoutComputer } from "./cloudLaneActions";
 import { dropCloudLaneWithoutComputer, useCloudLanesWithoutComputer } from "./cloudLaneStores";
+import { captureError } from "../../../shared/sentry/capture";
 import { BRAND } from "../../../shared/brand";
 
 /**
@@ -57,6 +58,13 @@ export type CloudLaneWithoutComputerRow = {
 
 /** The quiet mark a lane row carries in Work and Lanes, and its tooltip. */
 export type CloudLaneRowNote = { label: string; title: string };
+
+/**
+ * The machine id of every ADE Cloud lane whose computer was deleted, in the
+ * page's row keys (`ade-cloud-deleted:<laneId>`). No machine has this id, so
+ * no call can be routed to it: `resolveLaneTarget` refuses these rows.
+ */
+export const DELETED_CLOUD_COMPUTER_MACHINE_ID = "ade-cloud-deleted";
 
 const NO_ROWS: CloudLaneWithoutComputerRow[] = [];
 
@@ -343,6 +351,15 @@ export function noteKeptLaneDeleted(laneId: string): void {
 const SAVED_CHAT_PAGE = 200;
 const SAVED_CHAT_PAGES = 20;
 
+/** Whether a lane-delete error came from an older server without `DELETE /cloud/chats/:m/lanes/:l`. */
+function isLaneDeleteRouteMissing(error: unknown): boolean {
+  if (typeof error === "object" && error !== null && "status" in error && (error as { status?: unknown }).status === 404) {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return /\b404\b/.test(message);
+}
+
 /**
  * Deletes the row's saved chats from ADE Cloud: each chat where its saved copy
  * is, then every chat of the lane on its old computers, page by page.
@@ -353,13 +370,15 @@ const SAVED_CHAT_PAGES = 20;
  */
 async function deleteRowChats(row: CloudLaneWithoutComputerRow, removed: Set<string>): Promise<{ cut: boolean }> {
   const savedChats = window.ade?.cloud?.savedChats;
-  if (!savedChats?.delete) throw new Error(CLOUD_LANE_LIFE_UNAVAILABLE);
+  if (!savedChats) throw new Error(CLOUD_LANE_LIFE_UNAVAILABLE);
   // The lane's old computers: the kept record's, and those of the slices that list it.
   const machineKeys = new Set<string>(row.kept?.formerMachineKey ? [row.kept.formerMachineKey] : []);
   for (const machineId of row.machineIds) {
     const machineKey = savedChatsMachineKey(machineId);
     if (machineKey) machineKeys.add(machineKey);
   }
+  const deletedOnKey = new Set<string>();
+  const keyChat = (machineKey: string, chatId: string): string => `${machineKey.toLowerCase()}\u0000${chatId}`;
   for (const session of row.sessions) {
     const location = savedChatLocationForSession(session.id);
     const machineKey = location?.readMachineKey ?? location?.machineKey ?? null;
@@ -367,17 +386,44 @@ async function deleteRowChats(row: CloudLaneWithoutComputerRow, removed: Set<str
     if (!machineKey) continue;
     machineKeys.add(machineKey);
     await savedChats.delete({ machineKey, chatId: session.id });
+    deletedOnKey.add(keyChat(machineKey, session.id));
     removed.add(session.id);
   }
-  // The window reads only a project's newest saved chats: the lane's older ones, on the same computers, go too.
+  // Delete the lane's saved chats, CLI/shell copies, capsules, Git summary and `@` menu
+  // under each of its old machine keys. Fall back to page-by-page chat deletion only on an older server (404).
   let cut = false;
   for (const machineKey of machineKeys) {
+    try {
+      await savedChats.deleteLane({ machineKey, laneId: row.laneId });
+      for (const session of row.sessions) {
+        const loc = savedChatLocationForSession(session.id);
+        const locKey = loc?.readMachineKey ?? loc?.machineKey ?? null;
+        if (locKey && sameMachineKey(locKey, machineKey)) {
+          deletedOnKey.add(keyChat(machineKey, session.id));
+          removed.add(session.id);
+        }
+      }
+      continue;
+    } catch (error) {
+      if (!isLaneDeleteRouteMissing(error)) {
+        captureError(error, {
+          tags: { area: "cloud-saved-chats", step: "delete_lane" },
+          fingerprint: ["cloud-saved-chats", "delete-lane"],
+        });
+        throw error;
+      }
+    }
     let cursor: string | null = null;
     for (let page = 0; page < SAVED_CHAT_PAGES; page += 1) {
       const listed = await savedChats.list({ machineKey, limit: SAVED_CHAT_PAGE, cursor });
       for (const chat of listed?.chats ?? []) {
-        if (chat.laneId !== row.laneId || !sameMachineKey(chat.machineKey, machineKey) || removed.has(chat.chatId)) continue;
+        if (
+          chat.laneId !== row.laneId
+          || !sameMachineKey(chat.machineKey, machineKey)
+          || deletedOnKey.has(keyChat(chat.machineKey, chat.chatId))
+        ) continue;
         await savedChats.delete({ machineKey: chat.machineKey, chatId: chat.chatId });
+        deletedOnKey.add(keyChat(chat.machineKey, chat.chatId));
         removed.add(chat.chatId);
       }
       cursor = listed?.nextCursor ?? null;
@@ -385,12 +431,15 @@ async function deleteRowChats(row: CloudLaneWithoutComputerRow, removed: Set<str
     }
     if (cursor) cut = true;
   }
+  if (!cut) {
+    for (const session of row.sessions) removed.add(session.id);
+  }
   return { cut };
 }
 
 /** Whether this window can delete the row: the kept lane's record, or its saved chats. */
 export function canDeleteCloudLaneWithoutComputer(row: Pick<CloudLaneWithoutComputerRow, "kept">): boolean {
-  return row.kept ? cloudLaneLifeAvailable() : Boolean(window.ade?.cloud?.savedChats?.delete);
+  return row.kept ? cloudLaneLifeAvailable() : Boolean(window.ade?.cloud?.savedChats);
 }
 
 /** The row's Delete, as its button and its confirm both say it: whatever is left of the lane goes. */

@@ -762,10 +762,11 @@ struct CloudServerClient {
   /// `onlyIfRestedAt`: the rest the person's look at its saved work read
   /// (`savedRestStamp`); the server deletes only while the computer still
   /// rests from it, else refuses with one of `CloudRefusalCode.deleteWaits`.
-  func deleteInstance(_ instanceId: String, keepLaneBranch: String? = nil, keepLane: Bool = false, onlyIfRestedAt: Double? = nil) async throws {
+  func deleteInstance(_ instanceId: String, keepLaneBranch: String? = nil, keepLane: Bool = false, keepChats: Bool = false, onlyIfRestedAt: Double? = nil) async throws {
     let keeps = keepLane || keepLaneBranch != nil
     var payload: [String: Any] = ["reason": keeps ? "freed" : "user"]
     if keeps { payload["keepLane"] = ["branchRef": keepLaneBranch.map { $0 as Any } ?? NSNull()] }
+    if !keeps, keepChats { payload["keepChats"] = true }
     // The server compares the stamp exactly: a whole number goes as one.
     if !keeps, let onlyIfRestedAt, onlyIfRestedAt.isFinite {
       payload["onlyIfRestedAt"] = onlyIfRestedAt.rounded() == onlyIfRestedAt ? Int64(onlyIfRestedAt) as Any : onlyIfRestedAt
@@ -1361,9 +1362,9 @@ extension CloudServerClient {
   /// or `deleted`), as `cloudMachines.run("delete")` does. A repeat delete's
   /// 404 is what a delete wants. False when the delete was taken but isn't
   /// finished yet.
-  func deleteInstanceConfirmed(_ instanceId: String, keepLaneBranch: String? = nil, keepLane: Bool = false, onlyIfRestedAt: Double? = nil) async throws -> Bool {
+  func deleteInstanceConfirmed(_ instanceId: String, keepLaneBranch: String? = nil, keepLane: Bool = false, keepChats: Bool = false, onlyIfRestedAt: Double? = nil) async throws -> Bool {
     do {
-      try await deleteInstance(instanceId, keepLaneBranch: keepLaneBranch, keepLane: keepLane, onlyIfRestedAt: onlyIfRestedAt)
+      try await deleteInstance(instanceId, keepLaneBranch: keepLaneBranch, keepLane: keepLane, keepChats: keepChats, onlyIfRestedAt: onlyIfRestedAt)
     } catch Failure.noAccess {
       // Already gone.
     }

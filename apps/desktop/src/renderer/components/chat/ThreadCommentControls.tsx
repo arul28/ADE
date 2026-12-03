@@ -12,6 +12,7 @@ import { ViewportOverlayPortal } from "../ui/ViewportOverlayHost";
 import { SmartTooltip } from "../ui/SmartTooltip";
 import { parseMessageAuthor } from "../../../shared/messageAuthor";
 import { ipcErrorMessage, isConnectionTroubleText } from "../../lib/format";
+import { shouldHoldThreadCommentOnDevice } from "../../state/cloudSavedChatsSync";
 import { requireChatPin } from "./chatMachinePin";
 import { useChatRuntimeScope } from "./ChatRuntimeScope";
 import {
@@ -93,7 +94,7 @@ export function useThreadCommentActions(
    * next send applies them in order. Writing it now would wake the computer.
    */
   const holdsChange = (activeSessionId: string, commentId: string) =>
-    machineRests || threadCommentChangeHeldOnDevice(activeSessionId, commentId);
+    shouldHoldThreadCommentOnDevice(machineRests, pin) || threadCommentChangeHeldOnDevice(activeSessionId, commentId);
   const update = async (commentId: string, patch: { body?: string; includeInNextSend?: boolean }) => {
     // A comment still being created has no host id yet.
     if (!sessionId || isLocalThreadComment(commentId)) return null;

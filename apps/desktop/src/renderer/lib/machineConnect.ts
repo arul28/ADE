@@ -37,8 +37,9 @@ export async function connectMachine(machineKey: string, options?: MachineConnec
 export async function projectPinOnMachine(
   machineKey: string,
   ref: MachineProjectRef,
+  options?: MachineConnectOptions,
 ): Promise<{ address: MachineAddress; pin: (OpenProjectBinding & { kind: "remote" }) | null }> {
-  const address = await connectMachine(machineKey);
+  const address = await connectMachine(machineKey, options);
   if (address.kind === "this") return { address, pin: null };
   const project = pickMachineProject(await window.ade.remoteRuntime.listProjects(address.targetId), ref);
   if (!project) throw new Error(`${address.name} doesn't have this project.`);

@@ -67,9 +67,10 @@ export function isImageAttachmentRef(attachment: Pick<LabelableAttachment, "type
  * called `a]b.txt` cannot close the token early and leave stray text behind.
  */
 const TOKEN_NAME_UNSAFE_RE = /[[\]\r\n]/g;
+const MAX_TOKEN_NAME_LENGTH = 240;
 
 function sanitizeTokenName(name: string): string {
-  const cleaned = name.replace(TOKEN_NAME_UNSAFE_RE, "_").trim();
+  const cleaned = name.replace(TOKEN_NAME_UNSAFE_RE, "_").trim().slice(0, MAX_TOKEN_NAME_LENGTH).trim();
   return cleaned || "file";
 }
 
@@ -130,6 +131,12 @@ export function labelAttachmentsByRef<T extends LabelableAttachment>(
 }
 
 const ATTACHMENT_TOKEN_RE = /\[(?:Image #(\d{1,4})|File #(\d{1,4}): ([^\][\r\n]{1,240}))\]/g;
+
+/** Remove `[Image #k]` / `[File #k: name]` attachment placeholders from prompt text. */
+export function stripAttachmentTokens(text: string): string {
+  if (!text || !text.includes("[")) return text;
+  return text.replace(ATTACHMENT_TOKEN_RE, " ");
+}
 
 /** Every `[Image #k]` / `[File #k: name]` token in `text`, in document order. */
 export function parseAttachmentTokens(text: string): AttachmentTokenMatch[] {

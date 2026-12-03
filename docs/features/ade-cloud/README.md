@@ -75,7 +75,7 @@ Server (`apps/account-directory/src/cloud/`): `routes.ts`, `store.ts`,
 `chatMessages.ts`, `sessionCopies.ts`, `gitSummaries.ts`, `mentionSnapshots.ts`,
 `forkCapsules.ts`,
 `projectOverview.ts`, `seal.ts`, `launches.ts`, `launchMessages.ts`,
-`launchFiles.ts`, `moves.ts`, `laneBackups.ts`, `idleCleanup.ts`,
+`launchFiles.ts`, `moves.ts`, `laneBackups.ts`, `computerDeleteAfter.ts`, `idleCleanup.ts`,
 `planCleanup.ts`, `updates.ts`, `computerStatus.ts`, `automations.ts`,
 `eventWakes.ts`, `limits.ts`, `integrations.ts`, `ctoCopy.ts`, `referrals.ts`,
 `freePlan.ts`, `safety.ts`, `blocks.ts`, `costReport.ts`, `gravity.ts`,
@@ -1917,13 +1917,20 @@ never a pin.
   keeps the computer, as a refusal. A read that can't finish (30 s, 64 MB) keeps
   the work too. Split, encrypted or binary secrets and shapeless passwords are
   not caught.
-- **Delete lane**: the computer, the lane and its saved chats go (work check
-  first). "Keep its chats" passes `keepChats`. `cloud.delete` keeps chats;
-  `cloud.lane_delete` deletes them and refuses `keepChats` from an agent.
+- **Delete lane / delete computer**: deleting a computer (`DELETE /cloud/instances/:id`,
+  `cloud.delete`, and `cloud.lane_delete`, after a work check when deleting a lane)
+  removes the computer along with its saved chats, CLI/shell copies, fork capsules,
+  queued messages, and Git summaries (for a DAEX Cloud Mac whose drive delete waits
+  on NoMac, those saved copies are removed immediately while backups and `@` menus
+  leave at the sweep). Only `keepLane` (freeing the computer while keeping the lane)
+  or explicit `keepChats: true` ("Keep its chats"; refused from an agent in
+  `cloud.lane_delete`) keeps the saved chats readable.
 - **A deleted computer looks like a sleeping one**
-  (`cloudLanesWithoutComputer.tsx`): the lane stays a normal row with a "Computer
-  deleted" mark (machine id `ade-cloud-deleted`, which nothing routes to); the
-  next message makes a new computer (optional size chip) and continues the chat.
+  (`cloudLanesWithoutComputer.tsx`): when its lane or chats were kept, the lane
+  stays a normal row with a "Computer deleted" mark (machine id
+  `ade-cloud-deleted`, which nothing routes to); right-clicking its Work lane
+  header opens a menu with **Open in Lanes** and **Delete lane**, and the next
+  message makes a new computer (optional size chip) and continues the chat.
   Lane links to a kept lane open its kept page (desktop: Settings › DAEX Cloud
   with the row selected).
 - **Move this lane to** one of the person's computers (`components/laneMove/`,

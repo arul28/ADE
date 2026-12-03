@@ -97,7 +97,7 @@ function isSameRouteHelperCandidate(candidate: ModelDescriptor, current: ModelDe
   if ((candidate.piProviderId ?? null) !== (current.piProviderId ?? null)) return false;
   if ((candidate.piProfileId ?? null) !== (current.piProfileId ?? null)) return false;
   if (!backgroundUtilityModelAllowed(candidate.id) || isFreeModelId(candidate.id)) return false;
-  if ((current.openCodeProviderId || current.piProviderId)
+  if ((current.openCodeProviderId || current.piProviderId || current.family === "antigravity")
     && modelVendorKey(upstreamModelId(candidate)) !== modelVendorKey(upstreamModelId(current))) {
     return false;
   }
@@ -142,7 +142,18 @@ const hasTokens = (...wanted: string[]): LighterTierMatcher => ({ tokens }) => w
  */
 const LIGHTER_TIER_MATCHERS: Partial<Record<ModelProviderGroup, LighterTierMatcher[]>> = {
   devin: [({ id }) => id === "swe-2-flash-medium"],
-  antigravity: [hasTokens("flash", "lite"), hasTokens("flash")],
+  // Gemini 4 orders lightest→heaviest as Hydrogen → Carbon → Neon; keep legacy
+  // Flash Lite / Flash behind them, and Haiku / Sonnet for Claude-on-Antigravity
+  // (vendor-gated in isSameRouteHelperCandidate so Gemini stays Gemini and Claude
+  // stays Claude).
+  antigravity: [
+    hasTokens("hydrogen"),
+    hasTokens("flash", "lite"),
+    hasTokens("carbon"),
+    hasTokens("flash"),
+    hasTokens("haiku"),
+    hasTokens("sonnet"),
+  ],
   droid: [hasTokens("haiku"), hasTokens("luna"), hasTokens("flash", "lite"), hasTokens("mini"), hasTokens("flash"), hasTokens("nano")],
   qwen: [hasTokens("flash"), hasTokens("turbo"), hasTokens("mini"), hasTokens("coder", "next")],
   kimi: [hasTokens("highspeed"), hasTokens("turbo")],

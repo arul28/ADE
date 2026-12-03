@@ -171,11 +171,17 @@ async function wakeThroughTransition(api: CloudApiClient, instanceId: string): P
 }
 
 /** Deletes a computer and waits until the server says it is gone (a 404 or `deleted`). False when it isn't yet. */
-async function deleteComputerConfirmed(api: CloudApiClient, instanceId: string, keepLane = false, onlyIfRestedAt?: number): Promise<boolean> {
+async function deleteComputerConfirmed(
+  api: CloudApiClient,
+  instanceId: string,
+  keepLane = false,
+  onlyIfRestedAt?: number,
+  keepChats = false,
+): Promise<boolean> {
   try {
     await api.deleteComputer(instanceId, keepLane
       ? { keepLane: { branchRef: null } }
-      : { reason: "user", ...(typeof onlyIfRestedAt === "number" ? { onlyIfRestedAt } : {}) });
+      : { reason: "user", ...(keepChats ? { keepChats: true } : {}), ...(typeof onlyIfRestedAt === "number" ? { onlyIfRestedAt } : {}) });
   } catch (error) {
     // A computer already gone is what a delete wants.
     if (!isNotFound(error)) throw error;
@@ -332,7 +338,7 @@ export function createWebCloudLaneLife(deps: WebCloudLaneLifeDeps) {
       let gone: boolean;
       try {
         // A check read from the saved copy holds only while the computer still rests from that rest (the server refuses otherwise).
-        gone = await deleteComputerConfirmed(api, args.instanceId, keepLane, keepLane ? undefined : args.onlyIfRestedAt ?? state?.restedAt);
+        gone = await deleteComputerConfirmed(api, args.instanceId, keepLane, keepLane ? undefined : args.onlyIfRestedAt ?? state?.restedAt, args.keepChats === true);
       } catch (error) {
         // A Mac still saving its drive (`try_again`), or a computer used since the check: a wait, not a failure.
         return refuse(errorText(error), state, error instanceof CloudApiError && DELETE_WAIT_CODES.has(error.code));

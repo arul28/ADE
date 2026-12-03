@@ -463,7 +463,7 @@ private func workReadableLaneTitle(words: [String]) -> String {
 }
 
 private func workCleanPromptForNaming(_ prompt: String) -> String {
-  var value = prompt
+  var value = WorkAttachmentTokenGrammar.stripTokens(in: prompt)
   value = value.replacingOccurrences(of: #"```[\s\S]*?```"#, with: " ", options: .regularExpression)
   value = value.replacingOccurrences(of: #"`([^`]+)`"#, with: "$1", options: .regularExpression)
   value = workReplacingRegexMatches(in: value, pattern: #"\b[a-z][a-z0-9+.-]*://\S+"#) { match in

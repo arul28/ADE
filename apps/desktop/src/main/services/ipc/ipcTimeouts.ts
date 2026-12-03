@@ -1,7 +1,7 @@
 import { goneTargetMachineKey } from "../machines/goneTargets";
 import { MCP_SIGN_IN_TIMEOUT_MS } from "../mcp/mcpOAuth";
 import { IPC } from "../../../shared/ipc";
-import { actionWaitsWhileRunning, isReplaySafeAdeAction } from "../../../shared/adeActionAccess";
+import { actionWaitsWhileRunning, chatWriteDedupeId, isReplaySafeAdeAction } from "../../../shared/adeActionAccess";
 import {
   localRuntimeActionIpcTimeoutMs,
   localRuntimeCallIpcTimeoutMs,
@@ -194,13 +194,9 @@ function retryableRemoteActionTimeoutMs(args: readonly unknown[]): number | null
     const encoded = typeof payload.args.data === "string" ? payload.args.data.length : 0;
     return Math.min(REMOTE_ATTACHMENT_MAX_TIMEOUT_MS, REMOTE_RUNTIME_RETRYABLE_ACTION_TIMEOUT_MS + Math.ceil(encoded / 16));
   }
-  // A send with a client id goes out again after a reconnect
-  // (`isDedupedSend`), so it gets the same room as a replay-safe read.
-  const sendArgs = request.domain === "chat" && isRecord(payload?.args) ? payload.args : null;
-  const sendId = request.action === "sendMessage"
-    ? sendArgs?.clientSendId
-    : request.action === "typeIntoCli" ? sendArgs?.clientMessageId : null;
-  return typeof sendId === "string" && sendId.trim()
+  // A send or thread-comment write with a dedupe id goes out again after a
+  // reconnect (`isDedupedSend`), so it gets the same room as a replay-safe read.
+  return chatWriteDedupeId(request.domain, request.action, payload?.args)
     ? REMOTE_RUNTIME_RETRYABLE_ACTION_TIMEOUT_MS
     : null;
 }
