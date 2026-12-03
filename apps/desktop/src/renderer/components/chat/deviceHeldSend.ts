@@ -1,6 +1,6 @@
 import type { AgentChatFileRef, OpenProjectBinding } from "../../../shared/types";
 import { stripElectronErrorWrapper } from "../../../shared/codedError";
-import { chatSendReach, isCloudPin, SAVED_CHAT_COMPUTER_GONE_MESSAGE } from "../../state/cloudSavedChats";
+import { chatSendReach, isCloudPin, isSavedChatsMachineId, SAVED_CHAT_COMPUTER_GONE_MESSAGE } from "../../state/cloudSavedChats";
 import type { AgentChatApi } from "./agentChatApi";
 import { withChatPin } from "./chatMachinePin";
 import { attachmentMachine } from "./draftAttachmentSources";
@@ -97,14 +97,26 @@ export async function prepareDeviceHeldForSend(args: {
   // wake when it refused because it just slept, the sentence for a deleted
   // one). A chat on any other machine gets what was kept here straight
   // through its own pin: nothing may send it elsewhere.
-  const reach = sessionId && (args.machineRests || isCloudPin(pin)) ? chatSendReach(api) : null;
+  const isCloudTarget = args.machineRests
+    || (pin?.kind === "remote" && isSavedChatsMachineId(pin.targetId))
+    || isCloudPin(pin);
+  const reach = sessionId && isCloudTarget ? chatSendReach(api) : null;
   let landedPin = pin;
+  let reachedLivePin: OpenProjectBinding | null = null;
   const onSendMachine = <T>(write: (pin: OpenProjectBinding) => Promise<T>): Promise<T> => {
     const writeThere = async (callPin: OpenProjectBinding): Promise<T> => {
       const result = await write(callPin);
       landedPin = callPin;
+      if (callPin.kind !== "remote" || !isSavedChatsMachineId(callPin.targetId)) reachedLivePin = callPin;
       return result;
     };
+    if (reach && sessionId && reachedLivePin) {
+      const cachedPin = reachedLivePin;
+      return writeThere(cachedPin).catch(() => {
+        reachedLivePin = null;
+        return withChatPin(pin, (chatPin) => reach(sessionId, chatPin, writeThere));
+      });
+    }
     return withChatPin(pin, (chatPin) => (reach && sessionId ? reach(sessionId, chatPin, writeThere) : writeThere(chatPin)));
   };
 

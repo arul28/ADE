@@ -496,6 +496,7 @@ export function createCloudMachines(deps: CloudMachinesDeps) {
               who: args.who ?? null,
               reason: keepLane ? "freed" : "user",
               ...(keepLane ? { keepLane } : {}),
+              ...(args.keepChats ? { keepChats: true } : {}),
               ...(typeof args.onlyIfRestedAt === "number" ? { onlyIfRestedAt: args.onlyIfRestedAt } : {}),
             });
           } catch (error) {

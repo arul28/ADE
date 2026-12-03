@@ -26,7 +26,7 @@ import type { CloudAccessIpcAnswer, CloudChatSendAnswer, CloudChatSendRequest } 
 import type { AdeCloudBridge } from "../shared/adeCloud/chatQueue";
 import type { CloudCarriedSignIns, CloudPhoneState, CloudLaunchRecord as AccountCloudLaunchRecord, CloudModelCatalog } from "../../../account-directory/src/cloud/contract";
 import type { CloudGitPreflight } from "../shared/cloudGitCredential";
-import type { CloudSavedChatDeleteArgs, CloudSavedChatList, CloudSavedChatPage, CloudSavedChatProofArgs, CloudSavedChatProofResult, CloudSavedChatReadArgs, CloudSavedChatsListArgs } from "../shared/cloudSavedChats";
+import type { CloudSavedChatDeleteArgs, CloudSavedChatList, CloudSavedChatPage, CloudSavedChatProofArgs, CloudSavedChatProofResult, CloudSavedChatReadArgs, CloudSavedChatsListArgs, CloudSavedLaneDeleteArgs } from "../shared/cloudSavedChats";
 import type { RemoteWorkCopyListing } from "../shared/types/remoteWork";
 import type {
   LaneShareGuestBridge,
@@ -5451,6 +5451,7 @@ declare global {
           list: (args: CloudSavedChatsListArgs) => Promise<CloudSavedChatList | null>;
           read: (args: CloudSavedChatReadArgs) => Promise<CloudSavedChatPage | null>;
           delete: (args: CloudSavedChatDeleteArgs) => Promise<void>;
+          deleteLane?: (args: CloudSavedLaneDeleteArgs) => Promise<void>;
           /**
            * One proof picture a saved chat cited (a still for a video), from
            * the account with no wake. By the chat's own saved copy, never the

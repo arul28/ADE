@@ -119,4 +119,28 @@ describe("caret offsets beside chips and context cards", () => {
     expect(startOfSecondBlock).toBe("line one".length + 1);
     expect(composerPointAtCursorOffset(blocks, startOfSecondBlock)).toEqual({ node: secondBlock, offset: 0 });
   });
+
+  it("preserves newlines and caret offsets when Blink splits inline text before a block div", () => {
+    const editor = document.createElement("div");
+    editor.innerHTML = `hello first<div>${URL}</div>`;
+    expect(serializeComposerDom(editor).text).toBe(`hello first\n${URL}`);
+
+    const secondDiv = editor.lastElementChild as HTMLElement;
+    const secondText = secondDiv.firstChild as Text;
+    const endOfFirstLine = composerCursorOffsetAt(editor, editor.firstChild!, "hello first".length);
+    expect(endOfFirstLine).toBe("hello first".length);
+    expect(composerPointAtCursorOffset(editor, endOfFirstLine)).toEqual({ node: editor.firstChild, offset: "hello first".length });
+
+    const startOfSecondLine = composerCursorOffsetAt(editor, secondText, 0);
+    expect(startOfSecondLine).toBe("hello first".length + 1);
+    expect(composerPointAtCursorOffset(editor, startOfSecondLine)).toEqual({ node: secondDiv, offset: 0 });
+
+    const endOfSecondLine = composerCursorOffsetAt(editor, secondText, URL.length);
+    expect(endOfSecondLine).toBe("hello first".length + 1 + URL.length);
+    expect(composerPointAtCursorOffset(editor, endOfSecondLine)).toEqual({ node: secondText, offset: URL.length });
+
+    const blankLine = document.createElement("div");
+    blankLine.innerHTML = "hello<div><br></div>";
+    expect(serializeComposerDom(blankLine).text).toBe("hello\n");
+  });
 });

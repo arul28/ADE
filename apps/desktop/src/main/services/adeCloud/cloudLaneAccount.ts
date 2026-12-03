@@ -231,6 +231,8 @@ export function createCloudLaneAccount(deps: CloudLaneAccountDeps) {
       instanceId: args.instanceId,
       machineKey,
       ...(keepLane ? { keepLane: { branchRef: null } } : {}),
+      // Keep chats on the server only when explicitly asked or when `onlyChats` scopes the delete (a move).
+      ...(!keepLane && (args.keepChats === true || args.onlyChats != null) ? { keepChats: true } : {}),
       ...(typeof onlyIfRestedAt === "number" ? { onlyIfRestedAt } : {}),
     });
     // The chats go after the computer, so a turn that saves a last part can't bring one back.
@@ -391,6 +393,12 @@ export function createCloudLaneAccount(deps: CloudLaneAccountDeps) {
       for (const machineKey of keys) {
         const deletable = (chat: CloudSavedChatRow) => chat.laneId === args.laneId && chat.computer?.state === "deleted";
         if (await clearSavedChats(client, machineKey, deletable, count)) chatsLeft = true;
+        // Also purge saved CLI/shell copies, fork capsules and Git summaries for this lane.
+        if (client.deleteSavedChatsForLane) {
+          await client.deleteSavedChatsForLane({ machineKey, laneId: args.laneId }).catch((error: unknown) => {
+            if (!(error instanceof CloudProviderError && error.status === 404)) throw error;
+          });
+        }
       }
     } catch (error) {
       logger.warn?.("cloud.deleted_lane_chats_delete_failed", { laneId: args.laneId, chatsDeleted, error: getErrorMessage(error) });

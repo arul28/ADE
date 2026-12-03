@@ -100,7 +100,7 @@ import {
 } from "./contract";
 import { commandWith, overPlanInForce, readPlanCleanupChoiceIds, readPlanCleanupPick, readResult, restingBackupState, unfreezeComputer } from "./planCleanup";
 import { deleteBackupsForLane, markRestedWithBackups, routeLaneBackups } from "./laneBackups";
-import { afterComputerDeleted } from "./computerDeleteAfter";
+import { afterComputerDeleted, deleteSavedDataWithComputer } from "./computerDeleteAfter";
 import { prepareStopBackupReportId } from "./cron";
 import { freeCapRefuses } from "./costReport";
 import { ACCOUNT_BLOCKED_MESSAGE, accountBlocked, isCloudBlocked, isCloudBlockedForRequest, newWorkRefusal } from "./blocks";
@@ -1928,6 +1928,9 @@ export async function deleteComputerAsAsked(
     await unmarkKeepLaneStatement(env, computer.instance_id).run();
   }
   const reason = shortText(body.reason, 200) ?? (keepLane ? "freed" : "user");
+  // Deleting a computer deletes its saved chats, CLI/shell copies and Git summaries
+  // too, unless the caller explicitly asked to keep chats or is finishing a move.
+  const keepChats = body.keepChats === true || reason === "moved";
   // Whether the provider's delete ran: until it did, every way out gives the mark and the claim back.
   let providerDeleted = false;
   /** A Mac marked for the sweep's delete: what runs after the delete runs there. */
@@ -1955,7 +1958,25 @@ export async function deleteComputerAsAsked(
       throw new CloudProviderError(MAC_DELETE_WAIT_SENTENCES.notStopped, TRY_AGAIN_CODE, 503);
     }
     if (macWaits) {
-      await markMacDeleteAfterSave(env, computer, { who, reason, ...(keepLane ? {} : { after: { personDeletedLane: reason === "user", laneId: computer.lane_id ?? null, machineKey: computer.machine_key ?? null } }) }, now);
+      await markMacDeleteAfterSave(env, computer, {
+        who,
+        reason,
+        ...(keepLane ? {} : {
+          after: {
+            personDeletedLane: reason === "user",
+            laneId: computer.lane_id ?? null,
+            machineKey: computer.machine_key ?? null,
+            ...(keepChats ? { keepChats: true } : {}),
+          },
+        }),
+      }, now);
+      // The Mac is confirmed stopped and hidden from the person immediately: drop its saved chats,
+      // CLI/shell copies, capsules and Git summaries now so no ghost "Computer deleted" lane lingers
+      // while NoMac finishes saving its drive. Backups and @ menus wait for the sweep's
+      // `afterComputerDeleted` once NoMac lets go.
+      if (!keepLane && !keepChats) {
+        await deleteSavedDataWithComputer(env, computer, reason === "user", { includeMentionSnapshots: false });
+      }
       providerDeleted = true;
       waitsForMac = true;
       logCloud("cloud.mac_delete_after_save", { userId: computer.user_id, instanceId: computer.instance_id, reason });
@@ -1973,7 +1994,7 @@ export async function deleteComputerAsAsked(
       await giveBack();
     }
   }
-  if (!keepLane && !waitsForMac) await afterComputerDeleted(env, computer, reason === "user");
+  if (!keepLane && !waitsForMac) await afterComputerDeleted(env, computer, reason === "user", { keepChats });
   const size = cloudSizeFor(computer.type, computer.cpu, computer.memory_gb);
   // An agent's delete names its chat; a person's desktop leaves `who` unset.
   captureCloudAction(env, waitUntil, computer.user_id, { action: "delete", plan: await planIdFor(env, computer.user_id), origin: origin ?? (who ? "agent" : "person"), tier: tierOf(size) }, computer.instance_id, now);
@@ -2665,11 +2686,16 @@ function chatWakeFor(request: Request, env: CloudEnv, userId: string, provider: 
         reportCloudFailure("cloud.no_provider_key");
         return;
       }
-      if (!isMeteredStatus(computer.status) || computer.idle_claimed_at != null) {
+      const wasAwake = isMeteredStatus(computer.status) && computer.idle_claimed_at == null;
+      if (!wasAwake) {
         await recordStatus(env, computer, await provider.startInstance(computer.instance_id, "chat_message"), now, "chat_message");
       }
-      // The exec wakes it too; a failure is harmless: its ADE drains the queue when it starts.
-      await provider.exec(computer.instance_id, CLOUD_COMPUTER_COMMANDS.drainMessages, DRAIN_EXEC_TIMEOUT_MS);
+      // A Mac that just started drains the queue when its brain boots; calling exec while
+      // NoMac is still booting always fails with `try_again`. A running Mac (or any Linux
+      // computer, which may resume from RAM without restarting its brain) gets the exec.
+      if (!isMacRow(computer) || wasAwake) {
+        await provider.exec(computer.instance_id, CLOUD_COMPUTER_COMMANDS.drainMessages, DRAIN_EXEC_TIMEOUT_MS);
+      }
     },
     // A person's message to a resting chat: its proof for the new computer (`startServerLaunch`).
     startLaunch: (parsed) => startServerLaunch(env, userId, parsed, launchDeps, { request }),

@@ -6,6 +6,10 @@ import type { AgentChatApi } from "./agentChatApi";
 import { prepareDeviceHeldForSend } from "./deviceHeldSend";
 import { rememberAttachmentMachine, rememberDraftAttachmentSource } from "./draftAttachmentSources";
 import { holdAttachmentBytes, releaseHeldAttachments } from "./heldChatAttachments";
+import { SAVED_CHATS_MACHINE_PREFIX, type CloudSavedChatRow } from "../../../shared/cloudSavedChats";
+import { replaceCloudConnectionTargets, replaceSavedChatLocations, withSavedChatReads } from "../../state/cloudSavedChats";
+import { deleteHeldThreadComment } from "./threadCommentsHeldOnDevice";
+import { holdThreadCommentOnDevice } from "./threadCommentsStore";
 
 const PIN: OpenProjectBinding = { kind: "local", key: "machine-a", rootPath: "/work/widgets", displayName: "Studio" };
 
@@ -128,5 +132,88 @@ describe("prepareDeviceHeldForSend", () => {
     saveTempAttachment.mockClear();
     await expect(send(ready.attachments)).resolves.toMatchObject({ attachments: ready.attachments });
     expect(saveTempAttachment).not.toHaveBeenCalled();
+  });
+
+  it("routes held thread comments on a synthetic cloud-saved pin through chatSendReach and reuses the woken pin across comments", async () => {
+    const sessionId = "chat-sleep-comments";
+    const syntheticId = `${SAVED_CHATS_MACHINE_PREFIX}mk-synth-1`;
+    const syntheticPin: OpenProjectBinding = {
+      kind: "remote",
+      key: `${syntheticId}:proj-1`,
+      targetId: syntheticId,
+      runtimeName: "DAEX Cloud",
+      transport: "paired",
+      projectId: "proj-1",
+      rootPath: "/repo",
+      displayName: "DAEX",
+    };
+    const wokePin: OpenProjectBinding = {
+      kind: "remote",
+      key: "remote-woke-1:proj-1",
+      targetId: "remote-woke-1",
+      runtimeName: "DAEX Cloud",
+      transport: "paired",
+      projectId: "proj-1",
+      rootPath: "/repo",
+      displayName: "DAEX",
+    };
+    replaceCloudConnectionTargets([]);
+    replaceSavedChatLocations([{
+      pinKey: syntheticPin.key,
+      location: {
+        machineKey: "mk-synth-1",
+        readMachineKey: "mk-synth-1",
+        chatId: sessionId,
+        machineId: syntheticId,
+        computerGone: false,
+        row: { provider: "claude", model: null, title: "Chat", updatedAt: 1, lastActivityAt: null, laneId: "lane-1" } as unknown as CloudSavedChatRow,
+      },
+    }]);
+    const anchor = { kind: "text" as const, quote: "line", prefix: "", suffix: "" };
+    const held1 = holdThreadCommentOnDevice(sessionId, { messageKey: "m1", messageExcerpt: "line", anchor, body: "First comment" });
+    const held2 = holdThreadCommentOnDevice(sessionId, { messageKey: "m1", messageExcerpt: "line", anchor, body: "Second comment" });
+
+    const pinFor = vi.fn(async () => wokePin);
+    let seq = 0;
+    const create = vi.fn(async (args: { body: string; clientId?: string }, pin?: OpenProjectBinding | null) => ({
+      id: `host-${++seq}`,
+      sessionId,
+      messageKey: "m1",
+      messageExcerpt: "line",
+      anchor,
+      body: args.body,
+      includeInNextSend: true,
+      clientId: args.clientId,
+      createdAt: "2026-12-03T00:00:00.000Z",
+      updatedAt: "2026-12-03T00:00:00.000Z",
+    }));
+    const api = withSavedChatReads(
+      { threadComments: { create, update: vi.fn(), delete: vi.fn(), list: vi.fn() } } as unknown as AgentChatApi,
+      {} as never,
+      (id) => id === wokePin.targetId,
+      { pinFor, reached: vi.fn() },
+    );
+
+    try {
+      // Even when machineRests is briefly false, the synthetic cloud-saved pin must still route via chatSendReach.
+      const prepared = await prepareDeviceHeldForSend({
+        api,
+        sessionId,
+        pin: syntheticPin,
+        attachments: [],
+        carriesComments: true,
+        machineRests: false,
+        machineName: "DAEX Cloud",
+      });
+      expect(prepared.pin).toBe(wokePin);
+      expect(pinFor).toHaveBeenCalledTimes(1);
+      expect(create).toHaveBeenCalledTimes(2);
+      expect(create.mock.calls.every(([, callPin]) => callPin === wokePin)).toBe(true);
+    } finally {
+      deleteHeldThreadComment(sessionId, held1.id);
+      deleteHeldThreadComment(sessionId, held2.id);
+      replaceCloudConnectionTargets([]);
+      replaceSavedChatLocations([]);
+    }
   });
 });

@@ -21,6 +21,8 @@ type ForeignLaneContextMenuProps = {
   machineName: string;
   /** False disables every action below: they all run on the owning machine. */
   online: boolean;
+  /** True for a DAEX Cloud lane whose computer was deleted (kept lane or kept chats). */
+  computerGone?: boolean;
   x: number;
   y: number;
   onClose: () => void;
@@ -29,6 +31,8 @@ type ForeignLaneContextMenuProps = {
   onOpenInLanes: () => void;
   /** History's commit graph on this lane, read from its machine. */
   onOpenHistory: () => void;
+  /** Account-level delete for a DAEX Cloud lane whose computer was deleted. */
+  onDeleteLane?: (() => void) | null;
 };
 
 function branchNameFromRef(ref: string | null | undefined): string {
@@ -40,6 +44,7 @@ export function ForeignLaneContextMenu({
   binding,
   machineName,
   online,
+  computerGone = false,
   x,
   y,
   onClose,
@@ -47,6 +52,7 @@ export function ForeignLaneContextMenu({
   onManage,
   onOpenInLanes,
   onOpenHistory,
+  onDeleteLane,
 }: ForeignLaneContextMenuProps) {
   const { ref, position } = useClampedFixedPosition(
     { x, y },
@@ -113,36 +119,54 @@ export function ForeignLaneContextMenu({
             {lane.name}
           </div>
           <div style={{ marginTop: 2, fontSize: 9.5, color: COLORS.textDim }}>
-            {machineName}{online ? "" : " · offline"}
+            {machineName}{computerGone ? " · computer deleted" : online ? "" : " · offline"}
           </div>
         </div>
         {separator}
-        <HoverButton style={menuItemStyle} disabled={!online} onClick={onStartChat}>
-          Start chat in lane
-        </HoverButton>
-        <HoverButton style={menuItemStyle} disabled={!online} onClick={onManage}>
-          Manage lane
-        </HoverButton>
-        <HoverButton style={menuItemStyle} disabled={!online} onClick={onOpenInLanes}>
-          Open in Lanes
-        </HoverButton>
-        <HoverButton style={menuItemStyle} disabled={!online} onClick={onOpenHistory}>
-          Commit history
-        </HoverButton>
-        {online && openIn ? (
-          <OpenInSubmenu
-            rootPath={openIn.rootPath}
-            remote={openIn.remote}
-            onClose={onClose}
-            style={{
-              ...menuItemStyle,
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-            }}
-            hoverBackground={COLORS.hoverBg}
-          />
-        ) : null}
+        {computerGone ? (
+          <>
+            <HoverButton style={menuItemStyle} onClick={onOpenInLanes}>
+              Open in Lanes
+            </HoverButton>
+            {onDeleteLane ? (
+              <HoverButton
+                style={{ ...menuItemStyle, color: COLORS.danger }}
+                onClick={onDeleteLane}
+              >
+                Delete lane
+              </HoverButton>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <HoverButton style={menuItemStyle} disabled={!online} onClick={onStartChat}>
+              Start chat in lane
+            </HoverButton>
+            <HoverButton style={menuItemStyle} disabled={!online} onClick={onManage}>
+              Manage lane
+            </HoverButton>
+            <HoverButton style={menuItemStyle} disabled={!online} onClick={onOpenInLanes}>
+              Open in Lanes
+            </HoverButton>
+            <HoverButton style={menuItemStyle} disabled={!online} onClick={onOpenHistory}>
+              Commit history
+            </HoverButton>
+            {online && openIn ? (
+              <OpenInSubmenu
+                rootPath={openIn.rootPath}
+                remote={openIn.remote}
+                onClose={onClose}
+                style={{
+                  ...menuItemStyle,
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                }}
+                hoverBackground={COLORS.hoverBg}
+              />
+            ) : null}
+          </>
+        )}
         {lane.worktreePath ? (
           <>
             {separator}

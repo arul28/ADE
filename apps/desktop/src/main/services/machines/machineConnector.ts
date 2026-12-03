@@ -184,6 +184,7 @@ export function createMachineConnector(deps: MachineConnectorDeps): MachineConne
     key: string,
     wantConnected: boolean,
     background: boolean,
+    forceWakeCheck: boolean,
     onPaired: (result: MachineConnectResult) => void,
   ): Promise<MachineConnectResult> => {
     const known = addressFor(key);
@@ -198,7 +199,18 @@ export function createMachineConnector(deps: MachineConnectorDeps): MachineConne
       address = paired.address;
     }
     onPaired({ ok: true, address });
-    if (!wantConnected || deps.isConnected(address.targetId)) return { ok: true, address };
+    let wokeExisting = false;
+    if (wantConnected && !background && forceWakeCheck && deps.wake) {
+      try {
+        const wake = await deps.wake(key);
+        if (wake.state === "refused") return failure(key, "unreachable", wake.message);
+        wokeExisting = wake.state === "woken";
+        deps.logger?.info?.("machines.connect_force_wake", { targetId: address.targetId, state: wake.state });
+      } catch (error) {
+        return failure(key, "unreachable", `${BRAND.NAME} couldn't wake ${address.name}: ${reasonText(error)}.`);
+      }
+    }
+    if (!wantConnected || (!wokeExisting && deps.isConnected(address.targetId))) return { ok: true, address };
     try {
       await deps.connect(address.targetId, { background });
     } catch (error) {
@@ -220,6 +232,7 @@ export function createMachineConnector(deps: MachineConnectorDeps): MachineConne
       if (!key) return Promise.resolve(failure("", "invalid", `${BRAND.NAME} needs to know which computer to reach.`));
       const wantConnected = options?.connect !== false;
       const background = options?.background === true;
+      const forceWakeCheck = !background && wantConnected && options?.forceWakeCheck === true;
       const flightKey = key.toLowerCase();
       const found = inFlight.get(flightKey);
       // A connect the person asked for never takes a background flight's
@@ -230,14 +243,14 @@ export function createMachineConnector(deps: MachineConnectorDeps): MachineConne
       // A save-only call that finds a connect running takes its pairing, not
       // its wake wait or connect.
       if (existing && existing.wantConnected && !wantConnected) return existing.paired;
-      if (existing && (existing.wantConnected || !wantConnected)) return existing.promise;
+      if (existing && !forceWakeCheck && (existing.wantConnected || !wantConnected)) return existing.promise;
       let settlePaired!: (result: MachineConnectResult) => void;
       const paired = new Promise<MachineConnectResult>((resolve) => { settlePaired = resolve; });
       const promise = (async (): Promise<MachineConnectResult> => {
         // Any flight still here is one this call waits for, then follows.
         if (found) await found.promise;
         try {
-          const result = await run(key, wantConnected, background, settlePaired);
+          const result = await run(key, wantConnected, background, forceWakeCheck, settlePaired);
           if (!result.ok) deps.logger?.warn?.("machines.connect_refused", { reason: result.reason, wantConnected, background });
           return result;
         } catch (error) {

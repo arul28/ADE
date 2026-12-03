@@ -573,7 +573,8 @@ import {
   useDraftAttachmentTransfer,
 } from "./draftAttachmentTransfer";
 import { chatNoticeReducer, noticeForChat, shownChatNotice, type ChatNotice } from "./chatNotice";
-import { chatQueueMachineKey, isCloudPin, noteQueuedChatPicksSent, queuedSendSettings, savedChatComputerGone, savedChatLocation } from "../../state/cloudSavedChats";
+import { chatQueueMachineKey, isCloudPin, isSavedChatsMachineId, noteQueuedChatPicksSent, queuedSendSettings, savedChatComputerGone, savedChatLocation } from "../../state/cloudSavedChats";
+import { WOKEN_MACHINE_CONNECT_WAIT_MS } from "../../../shared/wokenMachine";
 import { isHeldAttachmentPath, releaseHeldAttachments, releaseSentHeldAttachments } from "./heldChatAttachments";
 import {
   buildAttachmentOrdinalIds,
@@ -821,6 +822,8 @@ const workCliStartupDelayMs = 180;
 const REMOTE_PARALLEL_LAUNCH_RECOVERY_DELAY_MS = 15_000;
 /** How long a send waits for a just-saved thread comment to reach its host. */
 const THREAD_COMMENT_SAVE_SEND_WAIT_MS = 10_000;
+/** Cloud computers (Linux containers, Linux VMs, Cloud Mac VMs) may be waking while a comment saves. */
+const CLOUD_THREAD_COMMENT_SAVE_SEND_WAIT_MS = WOKEN_MACHINE_CONNECT_WAIT_MS + 60_000;
 /**
  * When a combined create-and-send call lost its answer, the checks of the
  * chat's machine: at once, then 3 s, 10 s and 20 s after the first (20 s in all). The
@@ -19108,6 +19111,13 @@ export function AgentChatPane({
     // read late, the pin names the machine of the chat opened meanwhile.
     const chatPinAtSend = chatRuntimePinRef.current;
     let chatApiPinAtSend = chatApiPin(chatPinAtSend, isBoundScopePaneRef.current);
+    const chatComputerRestingAtSend = chatComputerRestingRef.current;
+    const chatMachineNameAtSend = chatMachineNameRef.current;
+    const isCloudSendTarget = chatComputerRestingAtSend
+      || (chatPinAtSend?.kind === "remote" && isSavedChatsMachineId(chatPinAtSend.targetId))
+      || isCloudPin(chatPinAtSend);
+    const nativeControlsAtSendInitial = nativeControlsRef.current;
+    const onFreeModelAtSend = isAdeFreeModelId(composerModelIdRef.current) || isAdeFreeModelId(selectedSessionModelRef.current.modelId);
     const proofTargetAtSend = cloudAdsProofRef.current;
     // Where the hand-over below reached that machine, if it did.
     let reachedPin: OpenProjectBinding | null = null;
@@ -19137,26 +19147,30 @@ export function AgentChatPane({
     // named in the send's exclusion list instead, so the host leaves its copy
     // (if a save landed after all) out of this send. A chat with no save in
     // flight skips the wait.
+    let waitedForThreadCommentSaves = false;
     if (
       threadCommentsSessionAtSend
       && !isWorkCliLaunchDraft
       && !isProviderSlashCommandInput(text)
       && threadCommentSavesInFlight(threadCommentsSessionAtSend)
     ) {
-      submitInFlightRef.current = true;
-      setBusy(true);
+      waitedForThreadCommentSaves = true;
+      setChatSending(threadCommentsSessionAtSend, true);
+      const commentWakeMark = isCloudSendTarget ? markCloudWakeForSend(threadCommentsSessionAtSend, chatPinAtSend) : null;
       try {
-        await waitForThreadCommentSaves(threadCommentsSessionAtSend, THREAD_COMMENT_SAVE_SEND_WAIT_MS);
+        await waitForThreadCommentSaves(
+          threadCommentsSessionAtSend,
+          isCloudSendTarget ? CLOUD_THREAD_COMMENT_SAVE_SEND_WAIT_MS : THREAD_COMMENT_SAVE_SEND_WAIT_MS,
+        );
       } finally {
-        submitInFlightRef.current = false;
-        setBusy(false);
+        commentWakeMark?.settle();
+        setChatSending(threadCommentsSessionAtSend, false);
       }
-      if (renderSelectedSessionIdRef.current !== selectedSessionId) {
-        noteUnsentElsewhere();
-        return;
-      }
-      if (stripPendingAttachmentTokens(liveDraftRef.current) !== draft || attachmentsRef.current !== attachments) {
-        setError({ message: "Your message changed while a comment was saving, so nothing was sent. Send it again.", kind: "status" });
+      if (
+        renderSelectedSessionIdRef.current === selectedSessionId
+        && (stripPendingAttachmentTokens(liveDraftRef.current) !== draft || attachmentsRef.current !== attachments)
+      ) {
+        setError({ message: "Your message changed while a comment was saving, so nothing was sent. Send it again.", kind: "status", sessionId: selectedSessionId });
         return;
       }
     }
@@ -19167,15 +19181,28 @@ export function AgentChatPane({
       : 0;
     // A slash command must reach the provider as typed, so comments wait.
     const includeThreadComments = threadCommentCountForSend > 0 && !isWorkCliLaunchDraft && !isProviderSlashCommandInput(text);
-    if (
-      (!text.length
-        && !includeThreadComments
-        && !visualContextPrefix.length
-        && !contextAttachmentsSnapshot.length
-        && !(isWorkCliLaunchDraft && attachments.length)
-        && !attachments.some((attachment) => attachment.type === "file"))
-      || (!laneId && !isBoundScopePane)
-    ) return;
+    const hasSendablePayload = Boolean(
+      text.length
+      || includeThreadComments
+      || visualContextPrefix.length
+      || contextAttachmentsSnapshot.length
+      || (isWorkCliLaunchDraft && attachments.length)
+      || attachments.some((attachment) => attachment.type === "file"),
+    );
+    if (!hasSendablePayload || (!laneId && !isBoundScopePane)) {
+      if (!hasSendablePayload && waitedForThreadCommentSaves && selectedSessionId) {
+        if (renderSelectedSessionIdRef.current === selectedSessionId) {
+          setError({
+            message: "Your comment didn't finish saving, so nothing was sent. Retry or send again once it's ready.",
+            kind: "failure",
+            sessionId: selectedSessionId,
+          });
+        } else {
+          noteUnsentElsewhere();
+        }
+      }
+      return;
+    }
     const pendingNativeControlUpdate = pendingNativeControlUpdateRef.current;
     const pendingFastModeUpdate = pendingFastModeUpdateRef.current;
     const settingsUpdates = [pendingNativeControlUpdate, pendingFastModeUpdate]
@@ -19190,21 +19217,18 @@ export function AgentChatPane({
       } finally {
         setChatSending(selectedSessionId, false);
       }
-      // The box now belongs to another chat: the text stays in this one's draft.
-      if (renderSelectedSessionIdRef.current !== selectedSessionId) {
-        noteUnsentElsewhere();
-        return;
-      }
       // Something attached during the wait is not in this send, and the clear below would drop it.
-      const box = latestComposerDraftSnapshotRef.current?.snapshot;
-      if (attachmentsRef.current !== attachments || (box && (
-        box.contextAttachments !== contextAttachments
-        || box.iosContextItems !== iosElementContextItems
-        || box.appControlContextItems !== appControlContextItems
-        || box.builtInBrowserContextItems !== builtInBrowserContextItems
-      ))) {
-        setError({ message: "Your message changed while a setting was saving, so nothing was sent. Send it again.", kind: "status", sessionId: selectedSessionId });
-        return;
+      if (renderSelectedSessionIdRef.current === selectedSessionId) {
+        const box = latestComposerDraftSnapshotRef.current?.snapshot;
+        if (attachmentsRef.current !== attachments || (box && (
+          box.contextAttachments !== contextAttachments
+          || box.iosContextItems !== iosElementContextItems
+          || box.appControlContextItems !== appControlContextItems
+          || box.builtInBrowserContextItems !== builtInBrowserContextItems
+        ))) {
+          setError({ message: "Your message changed while a setting was saving, so nothing was sent. Send it again.", kind: "status", sessionId: selectedSessionId });
+          return;
+        }
       }
     }
     void copyPromptForLaunch(text);
@@ -19363,7 +19387,8 @@ export function AgentChatPane({
       submitInFlightRef.current = true;
       setBusy(true);
     }
-    setError(null);
+    const stillViewingDraftAtSend = draftStorageKeyAtSend === composerDraftStorageKeyRef.current;
+    if (stillViewingDraftAtSend) setError(null);
     // This send's bubble. The pane may show another chat by now, whose bubble is not this send's to change.
     const showOutgoing = (next: { sessionId: string; envelope: AgentChatEventEnvelope } | null) => {
       if (selectedSessionId) {
@@ -19384,14 +19409,18 @@ export function AgentChatPane({
     // settles (display only; `CloudWakeSendMark.settle`).
     const cloudWake = selectedSessionId ? markCloudWakeForSend(selectedSessionId, chatPinAtSend) : null;
     if (!deferComposerClear) {
-      lastUserDraftTextRef.current = "";
-      // An image still uploading keeps its placeholder, so it lands in the
-      // next message; a send with no upload in flight clears to "".
-      setDraft(draftTextLeftAfterSend(liveDraftRef.current, draftSnapshot));
       forgetSentDraft(draftsPerSessionRef.current, selectedSessionId);
-      setAttachments(keepEmptyArray);
-      setContextAttachments(keepEmptyArray);
-      clearPickedElements();
+      if (stillViewingDraftAtSend) {
+        lastUserDraftTextRef.current = "";
+        // An image still uploading keeps its placeholder, so it lands in the
+        // next message; a send with no upload in flight clears to "".
+        setDraft(draftTextLeftAfterSend(liveDraftRef.current, draftSnapshot));
+        setAttachments(keepEmptyArray);
+        setContextAttachments(keepEmptyArray);
+        clearPickedElements();
+      } else if (draftStorageKeyAtSend) {
+        try { window.localStorage.removeItem(draftStorageKeyAtSend); } catch { /* storage unavailable */ }
+      }
     }
 
     // Show the optimistic bubble immediately when we already have a session.
@@ -19442,10 +19471,11 @@ export function AgentChatPane({
     // The send's identity (chat + payload) and client id, once a send (not a steer) went out.
     let sendIdentity: { identityKey: string; record: UnconfirmedSend } | null = null;
     // Read before the first await: the person can open another chat while it waits.
-    const nativeControlsAtSend = nativeControlsRef.current;
+    const nativeControlsAtSend = renderSelectedSessionIdRef.current === selectedSessionId
+      ? nativeControlsRef.current
+      : nativeControlsAtSendInitial;
     const deferredUpdate = selectedSessionId ? buildDeferredSessionUpdate(selectedSessionId, nativeControlsAtSend) : null;
     const compactFirstAtSend = compactFirst.sendRef.current;
-    const onFreeModelAtSend = isAdeFreeModelId(composerModelIdRef.current) || isAdeFreeModelId(selectedSessionModelRef.current.modelId);
     try {
       // Files and comments kept on this device while the chat's computer
       // rested go to it now, before the message and before the exclusion
@@ -19458,8 +19488,8 @@ export function AgentChatPane({
         pin: selectedSessionId ? chatApiPinAtSend : draftExecutionBindingRef.current,
         attachments: attachmentsSnapshot,
         carriesComments: includeThreadComments && threadCommentsSessionAtSend != null,
-        machineRests: chatComputerRestingRef.current,
-        machineName: chatMachineNameRef.current,
+        machineRests: chatComputerRestingAtSend,
+        machineName: chatMachineNameAtSend,
       });
       if (selectedSessionId) reachedPin = deviceHeld.pin;
       // Copied files (held here, or saved on another machine) go by their paths on the chat's machine.
@@ -19955,7 +19985,7 @@ export function AgentChatPane({
               if (selectedSessionIdRef.current !== pending.sessionId) {
                 putUnsentSendInSavedDraft(draftStorageKeyAtSend, unsentRestoreAtSend, pending.clientSendId);
               }
-              const lostText = pending.texts[0] ?? "";
+              const lostText = pending.texts[0] || optimisticDisplayText || "";
               showToast({
                 tone: "warning",
                 title: "A message did not send",

@@ -96,6 +96,8 @@ export type CloudDeleteContext = {
   reason?: string;
   /** The lane the computer was made for stays, as a lane without a computer (`CloudLaneWithoutComputer`). */
   keepLane?: { branchRef: string | null } | null;
+  /** Keep this computer's saved chats on DAEX Cloud instead of deleting them with the computer. */
+  keepChats?: boolean;
   /** Delete only while the computer still rests from this rest (`backups.restedAt`); else 409 and nothing goes. */
   onlyIfRestedAt?: number;
 };
@@ -314,6 +316,7 @@ export function createCloudServerProvider(deps: CloudServerProviderDeps): CloudP
           who: context?.who ?? deps.deviceName?.() ?? null,
           reason: context?.reason ?? "user",
           ...(context?.keepLane ? { keepLane: { branchRef: context.keepLane.branchRef } } : {}),
+          ...(context?.keepChats ? { keepChats: true } : {}),
           ...(typeof context?.onlyIfRestedAt === "number" ? { onlyIfRestedAt: context.onlyIfRestedAt } : {}),
         },
       });
@@ -593,6 +596,10 @@ export function createCloudServerProvider(deps: CloudServerProviderDeps): CloudP
 
     async deleteSavedChat(args): Promise<void> {
       await request("DELETE", cloudSavedChatUrl("", args.machineKey, args.chatId));
+    },
+
+    async deleteSavedChatsForLane(args): Promise<void> {
+      await request("DELETE", `${CLOUD_PATHS.chats}/${encodeURIComponent(args.machineKey)}/lanes/${encodeURIComponent(args.laneId)}`);
     },
 
     async phoneState(input?: { chat?: string }): Promise<CloudPhoneState> {

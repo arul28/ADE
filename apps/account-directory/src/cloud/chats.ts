@@ -29,10 +29,10 @@ import { rewardAfterCloudChat } from "./referrals";
 import { captureCloudSafety, type CloudWaitUntil } from "./analytics";
 import { logCloud, moveQueuedMessagesStatement, ownMachineMoveTarget, ownedComputer, warnCloud, type CloudEnv } from "./store";
 import { digestFor, openBytes, openText, sealBytes, sealText, userKeys, type UserKeys } from "./seal";
-import { deleteCapsule, deleteCapsulesForLane } from "./forkCapsules";
-import { deleteGitSummaryForLaneStatement } from "./gitSummaries";
+import { deleteCapsule, deleteCapsulesForLane, deleteCapsulesForMachine } from "./forkCapsules";
+import { deleteGitSummariesForMachineStatement, deleteGitSummaryForLaneStatement } from "./gitSummaries";
 import { deleteMentionSnapshotsForMachineStatement, dropChatFromMentionSnapshots } from "./mentionSnapshots";
-import { callingComputer, deleteSessionCopiesForLane, readCappedJson } from "./sessionCopies";
+import { callingComputer, deleteSessionCopiesForLane, deleteSessionCopiesForMachine, readCappedJson } from "./sessionCopies";
 import { readBoundedBytes } from "../sinkUtils";
 import { publishedStatement, storageGeneration, sweep, sweepStatement, unclaimedUpload } from "./storageSweeps";
 
@@ -860,9 +860,15 @@ async function deleteObjectsUnder(bucket: R2Bucket, prefix: string): Promise<num
  * where it is now, as its read does (`handleGetChat`); a lane's cleanup
  * (`followMove: false`) deletes only the row under the key it listed.
  */
-export async function deleteSavedChat(env: CloudEnv, userId: string, namedMachineKey: string, chatId: string, options: { followMove?: boolean; keepOwnMenus?: boolean } = {}): Promise<boolean> {
+export async function deleteSavedChat(
+  env: CloudEnv,
+  userId: string,
+  namedMachineKey: string,
+  chatId: string,
+  options: { followMove?: boolean; keepOwnMenus?: boolean; allowMissingBucket?: boolean } = {},
+): Promise<boolean> {
   const bucket = bucketFor(env);
-  if (!bucket) throw new Error("cloud_chats_bucket_missing");
+  if (!bucket && !options.allowMissingBucket) throw new Error("cloud_chats_bucket_missing");
   const row = await copyRow(env, userId, namedMachineKey, chatId)
     ?? (options.followMove === false ? null : await movedRow(env, userId, namedMachineKey, chatId));
   if (!row) return false;
@@ -965,20 +971,65 @@ async function handleMove(request: Request, env: CloudEnv, userId: string, machi
   return row ? answer(row, true) : notFound();
 }
 
-/** Deletes a lane's saved chats on one computer. A computer's chats survive the computer; a lane's don't survive the lane. */
-export async function deleteSavedChatsForLane(env: CloudEnv, userId: string, machineKey: string, laneId: string): Promise<number> {
+/** Deletes a lane's saved chats on one computer. A computer's chats survive the computer only when explicitly kept; a lane's don't survive the lane. */
+export async function deleteSavedChatsForLane(
+  env: CloudEnv,
+  userId: string,
+  machineKey: string,
+  laneId: string,
+  options: { allowMissingBucket?: boolean; includeMentionSnapshots?: boolean } = {},
+): Promise<number> {
   const rows = await env.DB.prepare("select chat_id from cloud_chat_copies where user_id = ? and machine_key = ? and lane_id = ?")
     .bind(userId, machineKey, laneId).all<{ chat_id: string }>();
   let removed = 0;
   for (const row of rows.results ?? []) {
-    if (await deleteSavedChat(env, userId, machineKey, row.chat_id, { followMove: false, keepOwnMenus: true })) removed += 1;
+    if (await deleteSavedChat(env, userId, machineKey, row.chat_id, { followMove: false, keepOwnMenus: true, allowMissingBucket: options.allowMissingBucket })) removed += 1;
   }
   // The lane's CLI and shell copies, Git summary and left capsules go with it.
   await deleteSessionCopiesForLane(env, userId, machineKey, laneId);
   await deleteCapsulesForLane(env, userId, machineKey, laneId);
   await deleteGitSummaryForLaneStatement(env, userId, machineKey, laneId).run();
   // So does the computer's saved `@` menu: a cloud computer holds one lane, and the menu lists its files.
-  await deleteMentionSnapshotsForMachineStatement(env, userId, machineKey).run();
+  if (options.includeMentionSnapshots !== false) {
+    await deleteMentionSnapshotsForMachineStatement(env, userId, machineKey).run();
+  }
+  return removed;
+}
+
+/**
+ * Deletes every saved chat, CLI/shell copy, fork capsule, Git summary, queued
+ * message (and optionally `@` menu) saved under one deleted computer's `machineKey`.
+ */
+export async function deleteSavedDataForMachine(
+  env: CloudEnv,
+  userId: string,
+  machineKey: string,
+  options: { allowMissingBucket?: boolean; includeMentionSnapshots?: boolean } = {},
+): Promise<number> {
+  let removed = 0;
+  for (;;) {
+    const rows = (await env.DB.prepare("select chat_id from cloud_chat_copies where user_id = ? and machine_key = ? limit 200")
+      .bind(userId, machineKey).all<{ chat_id: string }>()).results ?? [];
+    if (!rows.length) break;
+    let deleted = 0;
+    for (const row of rows) {
+      if (await deleteSavedChat(env, userId, machineKey, row.chat_id, { followMove: false, keepOwnMenus: true, allowMissingBucket: options.allowMissingBucket })) {
+        deleted += 1;
+      }
+    }
+    removed += deleted;
+    if (rows.length < 200 || deleted === 0) break;
+  }
+  await deleteSessionCopiesForMachine(env, userId, machineKey);
+  await deleteCapsulesForMachine(env, userId, machineKey);
+  const statements = [
+    env.DB.prepare("delete from cloud_chat_messages where user_id = ? and machine_key = ?").bind(userId, machineKey),
+    deleteGitSummariesForMachineStatement(env, userId, machineKey),
+  ];
+  if (options.includeMentionSnapshots !== false) {
+    statements.push(deleteMentionSnapshotsForMachineStatement(env, userId, machineKey));
+  }
+  await env.DB.batch(statements);
   return removed;
 }
 
@@ -988,7 +1039,13 @@ export async function deleteSavedChatsForLane(env: CloudEnv, userId: string, mac
  * and a client sees only the keys of the chats it listed. The lane's deleted
  * computers count too, so one that left only a saved `@` menu loses it.
  */
-export async function deleteSavedChatsForLaneEverywhere(env: CloudEnv, userId: string, laneId: string, keepMachineKey: string | null = null): Promise<number> {
+export async function deleteSavedChatsForLaneEverywhere(
+  env: CloudEnv,
+  userId: string,
+  laneId: string,
+  keepMachineKey: string | null = null,
+  options: { allowMissingBucket?: boolean; includeMentionSnapshots?: boolean } = {},
+): Promise<number> {
   const keys = await env.DB.prepare(`
     select machine_key from cloud_chat_copies where user_id = ? and lane_id = ?
     union select machine_key from cloud_session_copies where user_id = ? and lane_id = ?
@@ -1001,7 +1058,7 @@ export async function deleteSavedChatsForLaneEverywhere(env: CloudEnv, userId: s
   for (const row of keys.results ?? []) {
     // A lane moved to the person's own machine keeps what moved there.
     if (keepMachineKey && row.machine_key.toLowerCase() === keepMachineKey.toLowerCase()) continue;
-    removed += await deleteSavedChatsForLane(env, userId, row.machine_key, laneId);
+    removed += await deleteSavedChatsForLane(env, userId, row.machine_key, laneId, options);
   }
   return removed;
 }

@@ -203,6 +203,21 @@ describe("ipcInvokeTimeoutMs", () => {
       projectId: "project-1",
       request: { domain: "file", action: "refreshGitDecorations", args: {} },
     }])).toBe(75_000);
+    expect(ipcInvokeTimeoutMs(IPC.remoteRuntimeCallAction, [{
+      id: "target-1",
+      projectId: "project-1",
+      request: { domain: "chat", action: "createThreadComment", args: { clientId: "tc-1" } },
+    }])).toBe(75_000);
+    expect(ipcInvokeTimeoutMs(IPC.remoteRuntimeCallAction, [{
+      id: "target-1",
+      projectId: "project-1",
+      request: { domain: "chat", action: "updateThreadComment", args: { commentId: "c-1" } },
+    }])).toBe(75_000);
+    expect(ipcInvokeTimeoutMs(IPC.remoteRuntimeCallAction, [{
+      id: "target-1",
+      projectId: "project-1",
+      request: { domain: "chat", action: "deleteThreadComment", args: { commentId: "c-1" } },
+    }])).toBe(75_000);
   });
 
   it("keeps ordinary remote runtime actions on the default timeout", () => {

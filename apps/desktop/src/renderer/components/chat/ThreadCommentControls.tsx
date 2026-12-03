@@ -12,6 +12,8 @@ import { ViewportOverlayPortal } from "../ui/ViewportOverlayHost";
 import { SmartTooltip } from "../ui/SmartTooltip";
 import { parseMessageAuthor } from "../../../shared/messageAuthor";
 import { ipcErrorMessage, isConnectionTroubleText } from "../../lib/format";
+import { rootAppStoreApi } from "../../state/appStore";
+import { isCloudPin, isSavedChatsMachineId } from "../../state/cloudSavedChats";
 import { requireChatPin } from "./chatMachinePin";
 import { useChatRuntimeScope } from "./ChatRuntimeScope";
 import {
@@ -58,6 +60,24 @@ function threadCommentErrorReport(error: ThreadCommentError, surface: string) {
 }
 
 /**
+ * Whether comment writes for this chat must stay on this device until Send
+ * carries them: the chat's cloud computer is resting, uses a synthetic saved
+ * copy pin (`cloud-saved:`), or points at an offline DAEX Cloud connection.
+ * Holding comments here avoids waking a sleeping cloud computer before Send.
+ */
+export function shouldHoldThreadCommentOnDevice(
+  machineRests: boolean,
+  pin: OpenProjectBinding | null | undefined,
+): boolean {
+  if (machineRests) return true;
+  if (pin?.kind !== "remote") return false;
+  if (isSavedChatsMachineId(pin.targetId)) return true;
+  if (!isCloudPin(pin)) return false;
+  const slice = rootAppStoreApi.getState().crossMachineLanesByMachineId[pin.targetId];
+  return slice != null && !slice.online;
+}
+
+/**
  * Comment writes for one chat, plus the one comment being edited. Every write
  * shows at once and the host's change event then confirms it; a write the host
  * refuses re-reads the host's list. `itemProps` wires a `ThreadCommentListItem`
@@ -93,7 +113,7 @@ export function useThreadCommentActions(
    * next send applies them in order. Writing it now would wake the computer.
    */
   const holdsChange = (activeSessionId: string, commentId: string) =>
-    machineRests || threadCommentChangeHeldOnDevice(activeSessionId, commentId);
+    shouldHoldThreadCommentOnDevice(machineRests, pin) || threadCommentChangeHeldOnDevice(activeSessionId, commentId);
   const update = async (commentId: string, patch: { body?: string; includeInNextSend?: boolean }) => {
     // A comment still being created has no host id yet.
     if (!sessionId || isLocalThreadComment(commentId)) return null;

@@ -15,6 +15,13 @@ import { historyCommitsPath } from "../history/historyUrlHydration";
 import { openLaneOnMachinePath } from "../../lib/laneNavigation";
 import { ForeignLaneContextMenu } from "./ForeignLaneContextMenu";
 import { WorkManageLaneDialogHost } from "./WorkManageLaneDialogHost";
+import {
+  canDeleteCloudLaneWithoutComputer,
+  cloudLaneWithoutComputerRowNow,
+  deleteCloudLaneWithoutComputer,
+  DELETED_CLOUD_COMPUTER_MACHINE_ID,
+} from "../cloudLane/cloudLanesWithoutComputer";
+import { cloudLanesWithoutComputerNow } from "../cloudLane/cloudLaneStores";
 
 type MenuState = { laneId: string; x: number; y: number };
 /**
@@ -29,6 +36,7 @@ type ForeignMenuState = {
   binding: OpenProjectBinding;
   machineName: string;
   machineId: string;
+  computerGone?: boolean;
   x: number;
   y: number;
 };
@@ -48,6 +56,7 @@ export type ForeignLaneContextTrigger = (
   machineName: string,
   machineId: string,
   e: { preventDefault: () => void; clientX: number; clientY: number },
+  options?: { computerGone?: boolean },
 ) => void;
 
 /** The behavioural half of the lane menu, minus the menu itself. */
@@ -149,6 +158,12 @@ export function useWorkLaneContextMenu(options?: {
       ? state.crossMachineLanesByMachineId[foreignMenuState.machineId]?.online ?? false
       : false,
   );
+  const foreignComputerGone = useRootAppStore((state) =>
+    foreignMenuState
+      ? foreignMenuState.computerGone === true
+        || state.crossMachineLanesByMachineId[foreignMenuState.machineId]?.computerGone === true
+      : false,
+  );
   const lanesById = useMemo(() => {
     const map = new Map<string, (typeof lanes)[number]>();
     for (const lane of lanes) map.set(lane.id, lane);
@@ -170,6 +185,7 @@ export function useWorkLaneContextMenu(options?: {
     machineName,
     machineId,
     event,
+    triggerOptions,
   ) => {
     event.preventDefault();
     setMenuState(null);
@@ -178,6 +194,7 @@ export function useWorkLaneContextMenu(options?: {
       binding,
       machineName,
       machineId,
+      ...(triggerOptions?.computerGone ? { computerGone: true } : {}),
       x: event.clientX,
       y: event.clientY,
     });
@@ -222,18 +239,33 @@ export function useWorkLaneContextMenu(options?: {
     setWorkViewState,
   ]);
   const openForeignLane = useCallback(() => {
-    if (!foreignMenuState || !foreignMachineOnline) return;
+    if (!foreignMenuState || (!foreignMachineOnline && !foreignComputerGone)) return;
     const { lane, machineId } = foreignMenuState;
     close();
     // The Lanes list shows every machine's lanes, so the lane opens in this
     // tab. The project tab never changes machine to show one lane.
-    void navigate(openLaneOnMachinePath(lane.id, machineId));
+    void navigate(openLaneOnMachinePath(
+      lane.id,
+      foreignComputerGone ? DELETED_CLOUD_COMPUTER_MACHINE_ID : machineId,
+    ));
   }, [
     close,
+    foreignComputerGone,
     foreignMachineOnline,
     foreignMenuState,
     navigate,
   ]);
+  const deleteDeletedCloudLane = useCallback(() => {
+    if (!foreignMenuState || !foreignComputerGone) return;
+    const { lane } = foreignMenuState;
+    const kept = cloudLanesWithoutComputerNow().find((entry) => entry.laneId === lane.id) ?? null;
+    const row = cloudLaneWithoutComputerRowNow(lane.id, kept, lane.name);
+    close();
+    void deleteCloudLaneWithoutComputer(row);
+  }, [close, foreignComputerGone, foreignMenuState]);
+  const canDeleteForeignCloudLane = foreignMenuState != null && foreignComputerGone && canDeleteCloudLaneWithoutComputer({
+    kept: cloudLanesWithoutComputerNow().find((entry) => entry.laneId === foreignMenuState.lane.id) ?? null,
+  });
   const manageForeignLane = useCallback(() => {
     if (!foreignMenuState || !foreignMachineOnline) return;
     const { binding, lane } = foreignMenuState;
@@ -268,12 +300,14 @@ export function useWorkLaneContextMenu(options?: {
               binding={foreignMenuState.binding}
               machineName={foreignMenuState.machineName}
               online={foreignMachineOnline}
+              computerGone={foreignComputerGone}
               x={foreignMenuState.x}
               y={foreignMenuState.y}
               onClose={close}
               onStartChat={startForeignChat}
               onManage={manageForeignLane}
               onOpenInLanes={openForeignLane}
+              onDeleteLane={canDeleteForeignCloudLane ? deleteDeletedCloudLane : null}
               onOpenHistory={() => {
                 const { lane, machineId } = foreignMenuState;
                 close();

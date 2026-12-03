@@ -31,6 +31,7 @@ import { isAdeAvailable } from "../lib/adeAvailability";
 import {
   cloudConnectionMachineKey,
   isSavedChatsMachineId,
+  rememberCloudConnectionTarget,
   replaceCloudConnectionTargets,
   replaceSavedChatLocations,
   savedChatLane,
@@ -292,6 +293,8 @@ export async function refreshCloudSavedChats(context: SavedChatsContext): Promis
     const laneSliceIds = new Set<string>();
     // Slices this read put this project's saved copies on.
     const savedSliceIds = new Set<string>();
+    // Slices this read put saved chats on (distinguished from terminal-only slices).
+    const chatSliceIds = new Set<string>();
     // The account's cloud computers, when a surface keeps that list current.
     // A computer missing from it was deleted, even while this desktop still
     // holds a saved connection to it (a move made on another desktop).
@@ -448,6 +451,7 @@ export async function refreshCloudSavedChats(context: SavedChatsContext): Promis
         }
       }
       savedSliceIds.add(machineId);
+      chatSliceIds.add(machineId);
       store.mergeCrossMachineLanes({
         machineId,
         machineName,
@@ -571,6 +575,17 @@ export async function refreshCloudSavedChats(context: SavedChatsContext): Promis
     // Saved CLI and shell copies (the overview's `sessions`; none from an
     // older server): read-only rows on their computer's slice, next to its
     // saved chats. A computer that is live here shows its live terminals.
+    const overviewLiveMachineKeys = new Set<string>();
+    const overviewKeptMachineKeys = new Set<string>();
+    const overviewKeptLaneIds = new Set<string>();
+    for (const lane of overview?.lanes ?? []) {
+      if (lane.computer) {
+        if (lane.machineKey) overviewLiveMachineKeys.add(lane.machineKey.toLowerCase());
+      } else {
+        overviewKeptLaneIds.add(lane.laneId);
+        if (lane.machineKey) overviewKeptMachineKeys.add(lane.machineKey.toLowerCase());
+      }
+    }
     const terminalsByMachine = new Map<string, NonNullable<CloudProjectOverview["sessions"]>>();
     for (const row of overview?.sessions ?? []) {
       if (!row.machineKey || deletedAfter(startTick, row.laneId)) continue;
@@ -581,9 +596,27 @@ export async function refreshCloudSavedChats(context: SavedChatsContext): Promis
       else terminalsByMachine.set(row.machineKey, [row]);
     }
     for (const [machineKey, rows] of terminalsByMachine) {
-      if (goneMachineKeys.has(machineKey.toLowerCase()) || machineFacts.get(machineKey)?.gone) continue;
+      const lowerKey = machineKey.toLowerCase();
+      if (goneMachineKeys.has(lowerKey) || machineFacts.get(machineKey)?.gone) continue;
       const connection = connectionFor(context.connections, machineKey, rows[0]!.instanceId);
       if (liveHere(connection)) continue;
+      const box = cloudBoxes ? cloudBoxForMachine(cloudBoxes, { machineKey, hostname: rows[0]!.instanceId }) : null;
+      const isLiveLaneComputer = overviewLiveMachineKeys.has(lowerKey)
+        || adeCloudLaneComputerForMachine({ machineKey, hostname: rows[0]!.instanceId }) != null;
+      const isKeptWithoutComputer = overviewKeptMachineKeys.has(lowerKey)
+        || rows.some((row) => row.laneId != null && overviewKeptLaneIds.has(row.laneId));
+      const isCloudComputer = rows.some((row) => row.instanceId != null);
+      // Skip orphaned terminal copies left behind by a deleted, unkept cloud computer with no saved chats.
+      if (
+        isCloudComputer
+        && !box
+        && !isLiveLaneComputer
+        && !isKeptWithoutComputer
+        && !showsSavedChats.has(machineKey)
+        && (cloudBoxes != null || (!connection && cloudLaneIndexFresh()))
+      ) {
+        continue;
+      }
       const machineId = connection?.target.id ?? `${SAVED_CHATS_MACHINE_PREFIX}${machineKey}`;
       const previous = rootAppStoreApi.getState().crossMachineLanesByMachineId[machineId] ?? null;
       if (!connection) keptSyntheticIds.add(machineId);
@@ -615,6 +648,12 @@ export async function refreshCloudSavedChats(context: SavedChatsContext): Promis
         known.add(row.laneId);
         lanes.push(laneComputerLane({ laneId: row.laneId, laneName: row.laneName ?? row.laneId, laneColor: savedColor.get(row.laneId)?.color ?? null }, undefined));
       }
+      const terminalComputerGone = (!box && !isLiveLaneComputer && isKeptWithoutComputer) || previous?.computerGone === true;
+      const priorSessions = (previous?.sessions ?? []).filter((session) => {
+        if (isSavedTerminalSession(session)) return false;
+        if (!chatSliceIds.has(machineId) && session.cloudSavedCopy) return false;
+        return true;
+      });
       store.mergeCrossMachineLanes({
         machineId,
         machineName,
@@ -622,9 +661,9 @@ export async function refreshCloudSavedChats(context: SavedChatsContext): Promis
         projectId: binding.kind === "remote" ? binding.projectId : null,
         binding,
         online: false,
-        ...(previous?.computerGone ? { computerGone: true } : {}),
+        ...(terminalComputerGone ? { computerGone: true } : {}),
         lanes,
-        sessions: [...(previous?.sessions ?? []).filter((session) => !isSavedTerminalSession(session)), ...rows.map(savedTerminalSession)],
+        sessions: [...priorSessions, ...rows.map(savedTerminalSession)],
         error: null,
       });
     }
@@ -886,6 +925,7 @@ export function savedChatAwareAgentChatApi(api: AgentChatApi): AgentChatApi {
               rootPath: location.row.projectRoot,
               originUrl: location.row.projectKey,
             });
+            if (pin?.kind === "remote") rememberCloudConnectionTarget(pin.targetId, location.machineKey);
             return pin;
           } catch (error) {
             if (error instanceof MachineConnectError && error.failure.reason === "not_in_account") {
@@ -913,7 +953,8 @@ export function savedChatAwareAgentChatApi(api: AgentChatApi): AgentChatApi {
               projectId: pin.projectId,
               rootPath: pin.rootPath,
               originUrl: pin.gitOriginUrl ?? null,
-            });
+            }, { forceWakeCheck: true });
+            if (woken?.kind === "remote") rememberCloudConnectionTarget(woken.targetId, machineKey);
             return woken;
           } finally {
             mark();

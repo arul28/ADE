@@ -58,6 +58,8 @@ export type CloudLaneWithoutComputerRow = {
 /** The quiet mark a lane row carries in Work and Lanes, and its tooltip. */
 export type CloudLaneRowNote = { label: string; title: string };
 
+export const DELETED_CLOUD_COMPUTER_MACHINE_ID = "ade-cloud-deleted";
+
 const NO_ROWS: CloudLaneWithoutComputerRow[] = [];
 
 const activityOf = (session: TerminalSessionSummary) => Date.parse(session.lastActivityAt ?? session.startedAt) || 0;
@@ -353,7 +355,7 @@ const SAVED_CHAT_PAGES = 20;
  */
 async function deleteRowChats(row: CloudLaneWithoutComputerRow, removed: Set<string>): Promise<{ cut: boolean }> {
   const savedChats = window.ade?.cloud?.savedChats;
-  if (!savedChats?.delete) throw new Error(CLOUD_LANE_LIFE_UNAVAILABLE);
+  if (!savedChats?.delete && !savedChats?.deleteLane) throw new Error(CLOUD_LANE_LIFE_UNAVAILABLE);
   // The lane's old computers: the kept record's, and those of the slices that list it.
   const machineKeys = new Set<string>(row.kept?.formerMachineKey ? [row.kept.formerMachineKey] : []);
   for (const machineId of row.machineIds) {
@@ -366,12 +368,25 @@ async function deleteRowChats(row: CloudLaneWithoutComputerRow, removed: Set<str
     // A chat with no known copy is found by the scan of its lane's computers below.
     if (!machineKey) continue;
     machineKeys.add(machineKey);
-    await savedChats.delete({ machineKey, chatId: session.id });
-    removed.add(session.id);
+    if (savedChats.delete) {
+      await savedChats.delete({ machineKey, chatId: session.id });
+      removed.add(session.id);
+    }
   }
-  // The window reads only a project's newest saved chats: the lane's older ones, on the same computers, go too.
+  // Delete the lane's saved chats, CLI/shell copies, capsules, Git summary and `@` menu
+  // under each of its old machine keys. Fall back to page-by-page chat deletion on an older server.
   let cut = false;
   for (const machineKey of machineKeys) {
+    if (savedChats.deleteLane) {
+      try {
+        await savedChats.deleteLane({ machineKey, laneId: row.laneId });
+        for (const session of row.sessions) removed.add(session.id);
+        continue;
+      } catch {
+        // Older server or unavailable route: fall back to per-chat deletion below.
+      }
+    }
+    if (!savedChats.delete) throw new Error(CLOUD_LANE_LIFE_UNAVAILABLE);
     let cursor: string | null = null;
     for (let page = 0; page < SAVED_CHAT_PAGES; page += 1) {
       const listed = await savedChats.list({ machineKey, limit: SAVED_CHAT_PAGE, cursor });
@@ -390,7 +405,7 @@ async function deleteRowChats(row: CloudLaneWithoutComputerRow, removed: Set<str
 
 /** Whether this window can delete the row: the kept lane's record, or its saved chats. */
 export function canDeleteCloudLaneWithoutComputer(row: Pick<CloudLaneWithoutComputerRow, "kept">): boolean {
-  return row.kept ? cloudLaneLifeAvailable() : Boolean(window.ade?.cloud?.savedChats?.delete);
+  return row.kept ? cloudLaneLifeAvailable() : Boolean(window.ade?.cloud?.savedChats?.delete || window.ade?.cloud?.savedChats?.deleteLane);
 }
 
 /** The row's Delete, as its button and its confirm both say it: whatever is left of the lane goes. */

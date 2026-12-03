@@ -16,6 +16,7 @@ import type {
   CloudSavedChatsListArgs,
   CloudSavedChatProofArgs,
   CloudSavedChatProofResult,
+  CloudSavedLaneDeleteArgs,
 } from "../../../shared/cloudSavedChats";
 import { savedChatProofResultOf } from "../../../shared/cloudSavedChats";
 import { createCloudApiClient } from "../../../shared/cloudApiClient";
@@ -92,6 +93,18 @@ export function registerCloudSavedChatsIpc(args: { logger: Logger }): CloudSaved
       ? await read(async (server) => { await server.deleteSavedChat(arg); return true; })
       : null;
     if (!deleted) throw new Error("This saved chat can't be deleted right now.");
+  });
+
+  ipcMain.handle(IPC.cloudSavedChatsDeleteLane, async (event, arg: CloudSavedLaneDeleteArgs): Promise<void> => {
+    if (!isTrustedAdeRendererSenderOrWarn(event, logger, IPC.cloudSavedChatsDeleteLane)) return;
+    const deleted = arg?.machineKey && arg.laneId
+      ? await read(async (server) => {
+          if (!server.deleteSavedChatsForLane) return false;
+          await server.deleteSavedChatsForLane(arg);
+          return true;
+        })
+      : null;
+    if (!deleted) throw new Error("This lane's saved data can't be deleted right now.");
   });
 
   return {

@@ -28,7 +28,7 @@ function harness(options: { saved?: Record<string, string>; declined?: string[] 
     connect: vi.fn(async (targetId: string, _options?: { background?: boolean }) => {
       connected.add(targetId);
     }),
-    wake: vi.fn(async () => ({ state: "awake" as const })),
+    wake: vi.fn(async (_machineKey: string): ReturnType<NonNullable<MachineConnectorDeps["wake"]>> => ({ state: "awake" })),
   } satisfies MachineConnectorDeps;
   return { deps, connector: createMachineConnector(deps), connected, declined };
 }
@@ -81,5 +81,21 @@ describe("createMachineConnector", () => {
     await expect(asked).resolves.toMatchObject({ ok: true, address: { targetId: "target-studio" } });
     expect(deps.connect).toHaveBeenCalledTimes(2);
     expect(deps.connect).toHaveBeenLastCalledWith("target-studio", { background: false });
+  });
+
+  it("checks wake and reconnects on forceWakeCheck even when a stale socket still reports connected", async () => {
+    const { deps, connector, connected } = harness({ saved: { cloud: "target-cloud" } });
+    connected.add("target-cloud");
+    deps.wake.mockResolvedValueOnce({ state: "woken" as const });
+
+    // Without forceWakeCheck, an already-connected target returns immediately without waking.
+    await expect(connector.connect("cloud")).resolves.toMatchObject({ ok: true, address: { targetId: "target-cloud" } });
+    expect(deps.wake).not.toHaveBeenCalled();
+    expect(deps.connect).not.toHaveBeenCalled();
+
+    // With forceWakeCheck, it checks wake and reconnects when the server woke the computer.
+    await expect(connector.connect("cloud", { forceWakeCheck: true })).resolves.toMatchObject({ ok: true, address: { targetId: "target-cloud" } });
+    expect(deps.wake).toHaveBeenCalledWith("cloud");
+    expect(deps.connect).toHaveBeenCalledWith("target-cloud", { background: false });
   });
 });

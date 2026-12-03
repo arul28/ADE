@@ -3115,8 +3115,21 @@ export const SessionListPane = React.memo(function SessionListPane({
     row: CrossMachineLaneRow,
   ): SessionContextMenuLaneActions | null => {
     const binding = row.binding;
-    // A deleted computer's lane has nothing to send its lane actions to.
-    if (!binding || row.computerGone) return null;
+    if (!binding) return null;
+    if (row.computerGone) {
+      return {
+        laneId: row.lane.id,
+        laneName: row.lane.name,
+        open: ({ x, y }) => triggerForeignLaneContextMenu(
+          row.lane,
+          binding,
+          row.machineName,
+          row.machineId,
+          { preventDefault: () => {}, clientX: x, clientY: y },
+          { computerGone: true },
+        ),
+      };
+    }
     return {
       laneId: row.lane.id,
       laneName: row.lane.name,
@@ -3843,13 +3856,14 @@ export const SessionListPane = React.memo(function SessionListPane({
           if (laneQuiet) toggleWorkSectionCollapsed(laneOpenMarker);
           else toggleWorkLaneCollapsed(compositeLaneId);
         }}
-        onContextMenu={row.binding && !row.computerGone
+        onContextMenu={row.binding
           ? (event) => triggerForeignLaneContextMenu(
             row.lane,
             row.binding!,
             row.machineName,
             row.machineId,
             event,
+            row.computerGone ? { computerGone: true } : undefined,
           )
           : undefined}
       >

@@ -392,6 +392,20 @@ export async function deleteSessionCopiesForLane(env: CloudEnv, userId: string, 
   return swept.length;
 }
 
+/** Every saved CLI and shell copy of one deleted computer goes with it. Bounded in pages of 200. */
+export async function deleteSessionCopiesForMachine(env: CloudEnv, userId: string, machineKey: string): Promise<number> {
+  let removed = 0;
+  for (;;) {
+    const rows = (await env.DB.prepare("select machine_key, session_id, r2_key from cloud_session_copies where user_id = ? and machine_key = ? limit 200")
+      .bind(userId, machineKey).all<{ machine_key: string; session_id: string; r2_key: string }>()).results ?? [];
+    if (!rows.length) return removed;
+    const swept = await deleteCopyRows(env, userId, rows, Date.now());
+    await sweep(env, swept);
+    removed += swept.length;
+    if (rows.length < 200 || swept.length === 0) return removed;
+  }
+}
+
 /** Rows of an account deletion; the objects go with the account's whole R2 prefix (`deleteAllAccountChats`). */
 export function deleteAccountSessionCopiesStatement(env: Pick<CloudEnv, "DB">, userId: string): D1PreparedStatement {
   return env.DB.prepare("delete from cloud_session_copies where user_id = ?").bind(userId);

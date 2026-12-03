@@ -93,7 +93,7 @@ export async function handleProjectOverview(url: URL, env: CloudEnv, userId: str
 
   // Both lists are the account's own, indexed by user (`idx_cloud_computers_user`) and bounded.
   const [computers, kept, chats, sessions, git, macShown] = await Promise.all([
-    env.DB.prepare("select * from cloud_computers where user_id = ? and deleted_at is null order by created_at desc limit 500").bind(userId).all<ComputerRow>(),
+    env.DB.prepare("select * from cloud_computers where user_id = ? and deleted_at is null and mac_delete_after_save_at is null order by created_at desc limit 500").bind(userId).all<ComputerRow>(),
     env.DB.prepare("select * from cloud_lanes_without_computer where user_id = ? order by created_at desc limit 500").bind(userId).all<LaneKeptRow>(),
     listSavedChats(env, keys, userId, { project: origin, limit: OVERVIEW_CHATS }),
     listSessionRows(env, keys, userId, { project: origin, limit: OVERVIEW_SESSIONS }),
@@ -101,9 +101,49 @@ export async function handleProjectOverview(url: URL, env: CloudEnv, userId: str
     macReaches(env, userId),
   ]);
 
+  // Exclude orphaned shell/CLI copies and Git summaries left behind by computers that were
+  // already deleted without keeping the lane or any saved chats.
+  const liveMachineKeys = new Set<string>();
+  for (const computer of computers.results ?? []) {
+    if (computer.machine_key) liveMachineKeys.add(computer.machine_key.toLowerCase());
+  }
+  const keptLaneIds = new Set<string>();
+  const keptMachineKeys = new Set<string>();
+  for (const lane of kept.results ?? []) {
+    keptLaneIds.add(lane.lane_id);
+    if (lane.former_machine_key) keptMachineKeys.add(lane.former_machine_key.toLowerCase());
+  }
+  const chatMachineKeys = new Set<string>();
+  for (const chat of chats.chats) {
+    if (chat.machineKey) chatMachineKeys.add(chat.machineKey.toLowerCase());
+  }
+  // When the first chat page was truncated, check whether any candidate orphaned machine still has older saved chats.
+  const candidateOrphanKeys = new Set<string>();
+  const isCandidateOrphan = (row: { machineKey: string; laneId: string | null; instanceId: string | null }): boolean => {
+    if (!row.instanceId) return false;
+    const key = row.machineKey.toLowerCase();
+    return !liveMachineKeys.has(key)
+      && !keptMachineKeys.has(key)
+      && !(row.laneId != null && keptLaneIds.has(row.laneId))
+      && !chatMachineKeys.has(key);
+  };
+  if (chats.nextCursor != null) {
+    for (const row of [...sessions.sessions, ...git]) {
+      if (isCandidateOrphan(row)) candidateOrphanKeys.add(row.machineKey.toLowerCase());
+    }
+    if (candidateOrphanKeys.size > 0) {
+      const present = await env.DB.prepare(
+        "select distinct lower(machine_key) as mk from cloud_chat_copies where user_id = ? and lower(machine_key) in (select value from json_each(?))",
+      ).bind(userId, JSON.stringify([...candidateOrphanKeys])).all<{ mk: string }>();
+      for (const row of present.results ?? []) chatMachineKeys.add(row.mk);
+    }
+  }
+  const visibleSessions = sessions.sessions.filter((row) => !isCandidateOrphan(row));
+  const visibleGit = git.filter((row) => !isCandidateOrphan(row));
+
   // A lane's color is what the newest of its saved chats and copies in this answer carries: no extra read.
   const colorAt = new Map<string, { color: string; at: number }>();
-  for (const row of [...chats.chats, ...sessions.sessions]) {
+  for (const row of [...chats.chats, ...visibleSessions]) {
     if (!row.laneId || !row.laneColor) continue;
     const held = colorAt.get(row.laneId);
     if (!held || row.updatedAt > held.at) colorAt.set(row.laneId, { color: row.laneColor, at: row.updatedAt });
@@ -156,8 +196,8 @@ export async function handleProjectOverview(url: URL, env: CloudEnv, userId: str
     truncated: lanes.length > CLOUD_OVERVIEW_MAX_LANES,
     chats: chats.chats,
     nextChatCursor: chats.nextCursor,
-    sessions: sessions.sessions,
-    git: git.map(countsOf),
+    sessions: visibleSessions,
+    git: visibleGit.map(countsOf),
     deletingSoon,
     checkedAt: now,
   } satisfies CloudProjectOverview);

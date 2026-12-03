@@ -89,6 +89,19 @@ export function replaceCloudConnectionTargets(targets: Iterable<readonly [target
   for (const listener of cloudConnectionListeners) listener();
 }
 
+/**
+ * Registers one newly reached cloud computer connection immediately (before the
+ * next 30 s saved-chats refresh), so follow-up writes and `wakeOnRefusal` know
+ * its pin targets a DAEX Cloud computer right away.
+ */
+export function rememberCloudConnectionTarget(targetId: string, machineKey: string): void {
+  if (!targetId || !machineKey || cloudConnectionKeys.get(targetId) === machineKey) return;
+  const next = new Map(cloudConnectionKeys);
+  next.set(targetId, machineKey);
+  cloudConnectionKeys = next;
+  for (const listener of cloudConnectionListeners) listener();
+}
+
 const cloudConnectionListeners = new Set<() => void>();
 
 /** Calls the listener after each change of the cloud connections list. */
@@ -719,6 +732,59 @@ export function withSavedChatReads(
 ): AgentChatApi {
   if (!bridge) return api;
   const locate = (sessionId: string, pin?: OpenProjectBinding | null) => savedChatLocation(pin, sessionId, machineOnline);
+  /**
+   * Short-lived cache of the live pin just returned by `reach.pinFor`, keyed by
+   * machine key. A comment/file hand-over (`forSend`) and the `send` that
+   * immediately follows it share the freshly woken pin instead of paying a
+   * second connect roundtrip.
+   */
+  const RECENT_REACHED_PIN_TTL_MS = 15_000;
+  const recentReachedPins = new Map<string, { pin: OpenProjectBinding; at: number }>();
+  const reachPinFor = async (
+    location: SavedChatLocation,
+    options?: { fresh?: boolean },
+  ): Promise<OpenProjectBinding | null> => {
+    if (!reach) return null;
+    const key = location.machineKey.toLowerCase();
+    if (!options?.fresh) {
+      const cached = recentReachedPins.get(key);
+      if (cached && Date.now() - cached.at < RECENT_REACHED_PIN_TTL_MS) {
+        if (cached.pin.kind !== "remote" || machineOnline(cached.pin.targetId) || Date.now() - cached.at < 5_000) {
+          return cached.pin;
+        }
+      }
+    }
+    const reachedPin = await reach.pinFor(location);
+    if (reachedPin) {
+      if (reachedPin.kind === "remote") rememberCloudConnectionTarget(reachedPin.targetId, location.machineKey);
+      recentReachedPins.set(key, { pin: reachedPin, at: Date.now() });
+    }
+    return reachedPin;
+  };
+  const wakeRetryOnReachedPin = async <T>(
+    location: SavedChatLocation,
+    sessionId: string,
+    reachedPin: OpenProjectBinding,
+    run: (pin: OpenProjectBinding) => Promise<T>,
+    repeatable: boolean,
+  ): Promise<T> => {
+    try {
+      return await run(reachedPin);
+    } catch (error) {
+      const mayGoAgain = refusedBeforeSend(error)
+        || refusedForSleep(error)
+        || (repeatable && isRemoteMachineAwayError(error));
+      if (!mayGoAgain || !reach) throw error;
+      recentReachedPins.delete(location.machineKey.toLowerCase());
+      const wokenPin = reachedPin.kind === "remote" && reach.wakeForSend
+        ? await reach.wakeForSend(reachedPin, sessionId)
+        : await reachPinFor(location, { fresh: true });
+      if (!wokenPin) throw error;
+      if (wokenPin.kind === "remote") rememberCloudConnectionTarget(wokenPin.targetId, location.machineKey);
+      recentReachedPins.set(location.machineKey.toLowerCase(), { pin: wokenPin, at: Date.now() });
+      return run(wokenPin);
+    }
+  };
   /** A read through `live`, answered from the saved copy when its connection is gone. */
   const readOr = async <T>(sessionId: string, live: () => Promise<T>, saved: (location: SavedChatLocation) => Promise<T>): Promise<T> => {
     try {
@@ -732,7 +798,8 @@ export function withSavedChatReads(
   /**
    * A call to a chat on an ADE Cloud computer that went to sleep before the
    * chat said so: ADE Web refuses it before it leaves (the connection dials
-   * again). Wake the computer through the account and call once more, so a
+   * again), or the computer itself refuses with `computer_sleeping` before
+   * running it. Wake the computer through the account and call once more, so a
    * send wakes it also before the chat shows it asleep.
    * `repeatable`: running the call twice leaves what running it once leaves
    * (settings, a comment by its client id, a file copy). Such a call also goes
@@ -748,7 +815,9 @@ export function withSavedChatReads(
     try {
       return await run(pin);
     } catch (error) {
-      const mayGoAgain = refusedBeforeSend(error) || (repeatable && isRemoteMachineAwayError(error));
+      const mayGoAgain = refusedBeforeSend(error)
+        || refusedForSleep(error)
+        || (repeatable && isRemoteMachineAwayError(error));
       if (!mayGoAgain || !reach?.wakeForSend || !isCloudPin(pin)) throw error;
       const wokenPin = await reach.wakeForSend(pin, sessionId);
       if (!wokenPin) throw error;
@@ -811,9 +880,11 @@ export function withSavedChatReads(
     if (refusedForMove(settled.error)) {
       throw moveRefusal(sendCarriesFiles(args) ? CHAT_MOVE_HOLDS_FILES_MESSAGE : personErrorText(settled.error));
     }
-    // Going to sleep, and the queue can't take this send (files, an older server): the
-    // computer's sentence ("Send again in a moment"), with its code on the error.
-    if (refusedForSleep(settled.error)) throw codedError(personErrorText(settled.error), CLOUD_COMPUTER_SLEEPING_CODE);
+    // Refused before leaving, or explicitly refused while going to sleep
+    // (`refusedForSleep`) when the queue can't take this send (thread comments,
+    // files, an older server): wake the computer and retry once; if wake fails
+    // or is unavailable, `withMoveSentence` still turns `refusedForSleep` into
+    // the coded sleeping sentence.
     let refused = true;
     return wakeOnRefusal(pin, args.sessionId, (callPin) => {
       if (!refused) return api.send(args, callPin);
@@ -925,13 +996,19 @@ export function withSavedChatReads(
       // The account's queue keeps the message and wakes the computer; the
       // send never waits for the computer to come up.
       if (reach.queueSend && await reach.queueSend(location, args) === "sent") return;
-      // A direct send (files, an older server): the picks the queue would
-      // have carried reach the chat first.
-      const reachedPin = await reach.pinFor(location);
+      // A direct send (thread comments, files, an older server): the picks the
+      // queue would have carried reach the chat first. Reuse a pin just woken
+      // for this send's hand-over, and retry once if the computer refused
+      // before sending or while transitioning to sleep.
+      const reachedPin = await reachPinFor(location);
       const sendPin = reachedPin ?? pin;
-      await applyDirectSendPicks(location.chatId, location, (picks) => api.updateSession({ sessionId: args.sessionId, ...picks }, sendPin));
+      await applyDirectSendPicks(location.chatId, location, (picks) => (
+        reachedPin
+          ? wakeRetryOnReachedPin(location, args.sessionId, reachedPin, (callPin) => api.updateSession({ sessionId: args.sessionId, ...picks }, callPin), true)
+          : api.updateSession({ sessionId: args.sessionId, ...picks }, sendPin)
+      ));
       if (!reachedPin) return api.send(args, pin);
-      const result = await api.send(args, reachedPin);
+      const result = await wakeRetryOnReachedPin(location, args.sessionId, reachedPin, (callPin) => api.send(args, callPin), false);
       reach.reached(location);
       return result;
     }),
@@ -990,8 +1067,8 @@ export function withSavedChatReads(
     const location = locate(sessionId, pin);
     if (location?.computerGone) throw new Error(SAVED_CHAT_COMPUTER_GONE_MESSAGE);
     if (location && reach && (isSavedChatsMachineId(location.machineId) || isCloudConnectionTarget(location.machineId))) {
-      const reachedPin = await reach.pinFor(location);
-      if (reachedPin) return run(reachedPin);
+      const reachedPin = await reachPinFor(location);
+      if (reachedPin) return wakeRetryOnReachedPin(location, sessionId, reachedPin, run, repeatable);
     }
     return wakeOnRefusal(pin, sessionId, run, repeatable);
   };

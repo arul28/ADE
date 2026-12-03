@@ -2112,7 +2112,7 @@ const MAC_DELETE_REFUSED_RETRY_MS = 60 * 60_000;
 const AFTER_STEPS_REPORT_EVERY = 60;
 
 /** A person's delete's after-steps, as its mark keeps them (`MacDeleteAfterSave.after`), read loosely. */
-type AfterSteps = { personDeletedLane?: unknown; laneId?: unknown; machineKey?: unknown };
+type AfterSteps = { personDeletedLane?: unknown; laneId?: unknown; machineKey?: unknown; keepChats?: unknown };
 
 /** Merges facts into a marked Mac's mark (`mac_delete_after_save_json`). */
 async function setMarkFacts(env: CloudEnv, computer: Pick<ComputerRow, "instance_id" | "mac_delete_after_save_at">, facts: Record<string, unknown>): Promise<void> {
@@ -2131,7 +2131,12 @@ async function runAfterSteps(env: CloudEnv, computer: ComputerRow, after: AfterS
   try {
     // The lane and key as at the delete: the close clears the row's lane.
     const text = (value: unknown, fallback: string | null | undefined) => (typeof value === "string" ? value : fallback ?? null);
-    const finished = await afterComputerDeleted(env, { ...computer, lane_id: text(after.laneId, computer.lane_id), machine_key: text(after.machineKey, computer.machine_key) }, after.personDeletedLane === true);
+    const finished = await afterComputerDeleted(
+      env,
+      { ...computer, lane_id: text(after.laneId, computer.lane_id), machine_key: text(after.machineKey, computer.machine_key) },
+      after.personDeletedLane === true,
+      { keepChats: after.keepChats === true },
+    );
     // Done only when every step went: a step that failed is tried again at the next tick.
     if (!finished) throw new Error("A step after the delete didn't finish.");
     await setMarkFacts(env, computer, { afterDone: true });

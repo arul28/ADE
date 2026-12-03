@@ -79,6 +79,7 @@ export type CloudSavedChatPage = CloudChatTranscriptPage;
 export type CloudSavedChatsListArgs = { machineKey?: string | null; projectKey?: string | null; limit?: number; cursor?: string | null };
 export type CloudSavedChatReadArgs = { machineKey: string; chatId: string; before?: number | null; limit?: number };
 export type CloudSavedChatDeleteArgs = { machineKey: string; chatId: string };
+export type CloudSavedLaneDeleteArgs = { machineKey: string; laneId: string };
 /** One proof picture a saved chat cited, by the chat's own saved copy (`machineKey`, `chatId`). */
 export type CloudSavedChatProofArgs = { machineKey: string; chatId: string; artifactId: string };
 /**

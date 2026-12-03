@@ -466,7 +466,21 @@ export function isDedupedSend(
   capabilities: Pick<RemoteRuntimeCapabilities, "clientSendDedupe" | "agentCliTypeNow"> | null | undefined,
 ): boolean {
   if (request.domain !== "chat") return false;
-  const args = request.args as { clientSendId?: unknown; clientMessageId?: unknown } | undefined;
+  const args = request.args as {
+    clientSendId?: unknown;
+    clientMessageId?: unknown;
+    clientId?: unknown;
+    commentId?: unknown;
+  } | undefined;
+  // Thread comment writes carry either a host-deduped `clientId` (create) or an
+  // explicit `commentId` (idempotent update/delete), so repeating them after a
+  // sleep wake or dropped link cannot duplicate a comment.
+  if (request.action === "createThreadComment") {
+    return typeof args?.clientId === "string" && args.clientId.trim().length > 0;
+  }
+  if (request.action === "updateThreadComment" || request.action === "deleteThreadComment") {
+    return typeof args?.commentId === "string" && args.commentId.trim().length > 0;
+  }
   const id = request.action === "sendMessage" && capabilities?.clientSendDedupe === true
     ? args?.clientSendId
     : request.action === "typeIntoCli" && capabilities?.agentCliTypeNow === true
