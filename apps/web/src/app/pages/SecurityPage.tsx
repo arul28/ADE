@@ -32,10 +32,11 @@ const sections: Section[] = [
   },
   {
     id: "agents",
-    title: "Agents use secrets without seeing them",
+    title: "How agents use your secrets",
     body: [
-      "Agents can use your logins and secrets, but not read them. An agent signs in to a site with a saved login without seeing the password. It runs a command with your secrets through daex secrets exec: the values go only into that command's environment, and DAEX masks them in the command's output.",
-      "Agents cannot read a password or secret value, cannot change items, and cannot turn Passwords & Secrets on or off.",
+      "DAEX lets agents use your logins and secrets without showing them the values. An agent signs in to a site with a saved login, and DAEX types the password. It runs a command with your secrets through daex secrets exec: the values go only into that command's environment, and DAEX masks them in the command's output.",
+      "DAEX's commands for agents do not return a saved password or secret value, do not edit or delete saved logins, and cannot turn Passwords & Secrets on or off. An agent that makes an account for you can save its new login.",
+      "This keeps values out of chats and agents' normal work. It is not a wall around an agent: an agent on your computer runs with your own user's permissions, so it can reach what you can reach there. Give full access only to agents you trust.",
       "Masking is best effort. DAEX masks each value as it is, and its base64 and URL-encoded forms. A value shorter than 8 characters is not masked, and neither is a value the command changes in any other way. That is why DAEX never puts your secrets in an agent's own environment.",
     ],
   },
@@ -50,7 +51,7 @@ const sections: Section[] = [
     id: "cloud",
     title: "DAEX Cloud computers",
     body: [
-      "DAEX Cloud computers run on servers from Agent 37. There, the vault key is kept in memory only.",
+      "On a DAEX Cloud computer, the vault key is kept in memory only, never saved to its disk.",
       "One switch for your whole account stops every DAEX Cloud computer from using the vault: “DAEX Cloud computers can use it”, in the ⋯ menu of Settings › Passwords & Secrets. DAEX checks it before every use.",
     ],
   },
