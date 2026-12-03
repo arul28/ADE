@@ -5545,11 +5545,15 @@ struct WorkAssistantPartReaction: Equatable, Hashable, Identifiable {
 
 /// Stable FNV-1a 32-bit hex id for a reaction part quote (identical to desktop `assistantReactionPartId`).
 func workAssistantReactionPartId(_ quote: String) -> String {
-  let normalized = quote.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+  let normalized = quote.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
   var hash: UInt32 = 0x811c9dc5
   for unit in normalized.utf16 {
-    hash ^= UInt32(unit)
+    hash ^= UInt32(unit & 0xff)
     hash = hash &* 0x01000193
+    if unit > 0xff {
+      hash ^= UInt32((unit >> 8) & 0xff)
+      hash = hash &* 0x01000193
+    }
   }
   return String(format: "p:%08x", hash)
 }
@@ -5558,9 +5562,10 @@ func workNormalizedChatReactionPart(id: String? = nil, quote: String?) -> WorkCh
   guard let quote else { return nil }
   let flat = quote.split(whereSeparator: \.isWhitespace).joined(separator: " ")
   guard !flat.isEmpty else { return nil }
-  let capped = flat.count > 240 ? String(flat.prefix(239)).trimmingCharacters(in: .whitespaces) + "…" : flat
+  // Matches desktop `MAX_CHAT_REACTION_PART_QUOTE_CHARS = 280` (Unicode scalar / Character cap).
+  let capped = flat.count > 280 ? String(flat.prefix(280)) + "…" : flat
   let trimmedId = id?.trimmingCharacters(in: .whitespacesAndNewlines)
-  let partId = (trimmedId?.isEmpty == false && (trimmedId?.count ?? 0) <= 64) ? trimmedId! : workAssistantReactionPartId(capped)
+  let partId = (trimmedId?.isEmpty == false && (trimmedId?.count ?? 0) <= 128) ? trimmedId! : workAssistantReactionPartId(capped)
   return WorkChatReactionPart(id: partId, quote: capped)
 }
 

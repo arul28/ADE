@@ -368,7 +368,7 @@ it never merges with streaming text.
 
 A written reply, a reaction, or nothing:
 
-- `noReply()` ends the turn silently: for a wake that gives the person nothing new.
+- `noReply()` ends the turn silently: for a wake that gives the person nothing new, or after reacting `👀` while a helper looks. On a turn where the person wrote, `noReply()` refuses until the scout has replied in words or reacted (for example `👀`); if a turn where the person wrote still ends cleanly with no words or reaction, the host emits a fallback reaction (`👀` if it delegated, otherwise `👍`) before `done`.
 - `react({ emoji })` puts one emoji (`CTO_REACTION_MEANINGS`: 👍 👀 ✅ 🎉 ❤️ 😂 😢)
   on the person's newest message the turn has read.
 
@@ -379,11 +379,21 @@ the turn's later text is dropped (👀 excepted: it promises an answer). Quiet e
 person message may only swap a standing 👀 (`ctoLookingReactTarget()`). Refusals
 return `success: false` with a note.
 
-The person can react to CTO replies with those seven plus 👎
-(`chat.reactToMessage` with the chat's pin; key from
-`assistantMessageReactionKey()`). Reactions start no turn; unseen ones go into the
-next turn's context ("Reactions since your last turn", persisted as
-`ctoReactionFeedback`).
+The person can react to CTO replies — either the whole message or a specific
+paragraph, list item, or block — using 24 emojis (`CHAT_REACTION_EMOJIS`,
+`chat.reactToMessage` with the chat's pin; key from
+`assistantMessageReactionKey()`, optional `part` with deterministic FNV-1a id).
+Part reactions appear as Slack-style emoji chips directly under the matched
+paragraph or block (falling back under the message's last line when unmatched);
+whole-message reactions sit in an always-visible row under the last line, separate
+from the hover footer. Clicking/tapping a chip removes it. Unseen reactions go
+into the next turn's context ("Reactions since your last turn", persisted as
+`ctoReactionFeedback`). A debounced `👎` interrupts/asks what went wrong; a
+debounced `👍` on the scout's newest unanswered question (never while a turn is
+running or any tool-permission/input card is pending) approves and proceeds.
+Mid-task and out-of-order scout replies attach a clickable `↩ <preview>`
+reply-to link back to the person message they answer, hidden when that message
+sits directly above the reply.
 
 The doctrine: reply when asked or when the person must act; react when no words
 are needed; stay silent when a wake brings nothing new; never announce that it
@@ -506,7 +516,10 @@ stays quiet when the proof is gone later. When delivery cannot be shown (a
 restart, a report still in the outbox, a failed or stopped turn, a report for
 an older turn) the idle nudge still goes.
 
-A stall's key is the child, what it waits on and its last move, so a child that
+A stall's key is the child, what it waits on and its last move (resolved from the
+child's persisted `lastActivityAt` plus the loaded runtime's live-only event
+clock `lastLiveActivityAt` while a turn is active, never from metadata-only
+reloads), so a child that
 moves and stalls again is a new stall. A PR stall is keyed on the PR instead:
 its number, the state that is the stall (conflicts, failing checks, changes
 requested, behind its base, ready) and its head commit. A PR that stays red or
@@ -515,7 +528,11 @@ is told again. The CTO gets one
 `Stall nudge:` wake (`hostContinuation.reason: "cto_stall_nudge"`) per stall, at
 least 5 minutes apart, at most 5 stalls each; state in kv `cto:stall-nudges:v1`
 (at most 400 keys) and `cto:stall-last-nudge:v1`. The first run after an
-upgrade records a baseline and tells no one.
+upgrade records a baseline and tells no one. When a stall-nudge turn finishes
+quietly after checking the child, the collapsed stall pill appends the outcome
+(`Checked · still working`, `Checked · sent it a fix`, `Checked · flagged for
+you`, or `Checked · started a task`); expanding the pill shows the stuck-chat
+details with internal scout instructions stripped.
 
 The CTO fixes what it can, or calls `setNeed(sessionId, line, machine?)`, which
 puts a row on the **Waiting on you** card above the composer (desktop, web, iOS;
@@ -585,9 +602,13 @@ home, including lanes the copy names (`lanesNamedInText`).
   produced (read only when opened). Updates come from chat events (800 ms
   debounce) plus one 60 s safety read.
 - **Calm chat** (`presentation.profile === "persistent_identity"`): one
-  `CtoWorkingLine` for the live turn, quiet chips for state changes, a
-  `cto_learned` row with Undo, spawn rows ("Started a new task", "N background
-  tasks"), reaction badges, and a "Fresh context" hairline. The working line
+  `CtoWorkingLine` for the live turn, quiet chips for state changes (`Closed
+  to-do` for `finishWork`; same-turn `trackWork` merged into `Started a new task
+  · <title> · Tracking`), a `cto_learned` row (quiet `Saved/Updated/Dropped a
+  note` pills for `project_notes` that expand to reveal full text and Undo;
+  single-line visible text for `rules` and `user_notes`), spawn rows ("Started a
+  new task", "N background tasks"), inline Slack-style reaction chips, and a
+  "Fresh context" hairline. The working line
   is the CTO's own avatar, shrunk, with one status phrase. A digest line
   ("N need you · N working") opens Waiting on you. Real warnings (a failed
   check, a hit rate limit) still show; hook, config and "approaching" notices

@@ -49,6 +49,8 @@ export type CtoQuietTurnState = {
   explicitReplyTo: AgentChatReplyTo | null;
   /** Mid-task person messages received during the running turn (used by `replyNow` to auto-link). */
   midTaskTargets: AgentChatReplyTo[];
+  /** Mid-task target keys already answered via `replyNow` in this turn. */
+  answeredMidTaskKeys: Set<string>;
   /** True once a person-authored message reached the running turn (start or mid-task steer). */
   personWroteInTurn: boolean;
   /** True once the scout replied in visible words or reacted after the newest person message in this turn. */
@@ -66,10 +68,29 @@ export function newCtoQuietTurnState(): CtoQuietTurnState {
     replyTarget: null,
     explicitReplyTo: null,
     midTaskTargets: [],
+    answeredMidTaskKeys: new Set(),
     personWroteInTurn: false,
     personRespondedInTurn: false,
     delegatedInTurn: false,
   };
+}
+
+/**
+ * Picks the person message a scout's final reply should auto-link to:
+ * - If any mid-task message has NOT yet been answered via `replyNow`, link to
+ *   the newest unanswered mid-task message (avoiding a misleading `↩` pointing
+ *   back to the opening message when the reply answers the message directly above).
+ * - Otherwise (no mid-task messages, or all mid-task messages were already
+ *   answered via `replyNow`), link to the turn's opening `replyTarget`.
+ */
+export function resolveCtoFinalReplyTarget(state: CtoQuietTurnState): AgentChatReplyTo | null {
+  for (let i = state.midTaskTargets.length - 1; i >= 0; i -= 1) {
+    const entry = state.midTaskTargets[i]!;
+    if (!state.answeredMidTaskKeys.has(entry.targetKey)) {
+      return entry;
+    }
+  }
+  return state.replyTarget;
 }
 
 /** The host-continuation reason of the hidden review turn after a correction. */
@@ -220,6 +241,7 @@ export function stepCtoQuietTurn(state: CtoQuietTurnState, event: AgentChatEvent
     state.replyTarget = null;
     state.explicitReplyTo = null;
     state.midTaskTargets = [];
+    state.answeredMidTaskKeys.clear();
     state.personWroteInTurn = false;
     state.personRespondedInTurn = false;
     state.delegatedInTurn = false;

@@ -3,7 +3,7 @@ import React from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { normalizeChatReactionPart } from "../../../shared/types/chat";
-import { AssistantReplyFooter } from "./ChatMessageReactions";
+import { AssistantReplyFooter, type AgentChatReactHandler } from "./ChatMessageReactions";
 
 afterEach(() => {
   cleanup();
@@ -12,20 +12,25 @@ afterEach(() => {
 function renderReplyWithReactions({
   whole = null,
   partReactions = [],
-  onReact = vi.fn(async () => {}),
 }: {
   whole?: "👍" | "🎉" | null;
   partReactions?: Array<{ id: string; quote: string; emoji: "👍" | "🎉" | "❤️" }>;
-  onReact?: ReturnType<typeof vi.fn>;
 }) {
+  const onReact = vi.fn<Parameters<AgentChatReactHandler>, ReturnType<AgentChatReactHandler>>(async () => {});
   const result = render(
     <div className="group relative">
       <div data-assistant-output="true">
         <div className="ade-prose-themed">
           <p>First paragraph introducing the fix.</p>
           <p>Second paragraph about inline Slack-style reaction chips.</p>
+          <p>{`Long paragraph exceeding two hundred eighty characters: ${"alpha beta gamma delta ".repeat(15)}tail.`}</p>
           <ul>
-            <li>Alpha bullet item</li>
+            <li>
+              Alpha bullet item
+              <ul>
+                <li>Nested sub-bullet item</li>
+              </ul>
+            </li>
             <li>Beta bullet item</li>
           </ul>
           <p>Closing paragraph at the end of the reply.</p>
@@ -77,17 +82,33 @@ describe("AssistantReplyFooter inline Slack-style reaction chips", () => {
     expect(onReact).toHaveBeenCalledWith("item:m-1", null, { id: part.id, quote: part.quote });
   });
 
-  it("attaches a list-item reaction directly inside the matched list item", () => {
-    const part = normalizeChatReactionPart({ quote: "Beta bullet item" })!;
+  it("attaches nested sub-bullet reactions to the inner list item and long clipped (>280 char) quotes to their own paragraph", () => {
+    const nestedPart = normalizeChatReactionPart({ quote: "Nested sub-bullet item" })!;
+    const longQuote = `Long paragraph exceeding two hundred eighty characters: ${"alpha beta gamma delta ".repeat(15)}tail.`;
+    const longPart = normalizeChatReactionPart({ quote: longQuote })!;
+    expect(longPart.quote.endsWith("…")).toBe(true);
+
     const { container } = renderReplyWithReactions({
-      partReactions: [{ ...part, emoji: "❤️" }],
+      partReactions: [
+        { ...nestedPart, emoji: "❤️" },
+        { ...longPart, emoji: "🎉" },
+      ],
     });
 
     const items = container.querySelectorAll("li");
-    const betaLi = items[1]!;
-    const host = betaLi.querySelector("[data-chat-inline-part-reactions]") as HTMLElement | null;
-    expect(host).not.toBeNull();
-    expect(host!.textContent).toBe("❤️1");
+    const outerLi = items[0]!;
+    const innerLi = items[1]!;
+    // Chip attaches to the inner sub-bullet, NOT as a direct child of outerLi.
+    expect(Array.from(outerLi.children).some((el) => el.hasAttribute("data-chat-inline-part-reactions"))).toBe(false);
+    const innerHost = innerLi.querySelector("[data-chat-inline-part-reactions]") as HTMLElement | null;
+    expect(innerHost?.textContent).toBe("❤️1");
+
+    // Long clipped paragraph still anchors inline under the 3rd paragraph, NOT in the unmatched fallback bar.
+    const longP = container.querySelectorAll("p")[2]!;
+    const longHost = longP.nextElementSibling as HTMLElement | null;
+    expect(longHost?.hasAttribute("data-chat-inline-part-reactions")).toBe(true);
+    expect(longHost?.textContent).toBe("🎉1");
+    expect(screen.queryByTestId("chat-assistant-reactions-bar")).toBeNull();
   });
 
   it("places whole-message and unmatched fallback part reactions in a dedicated always-visible row under the last line, separate from the hover row", () => {

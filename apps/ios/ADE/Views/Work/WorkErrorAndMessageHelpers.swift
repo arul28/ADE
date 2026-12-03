@@ -246,6 +246,7 @@ struct WorkChatMessageFold {
     var flaggedForPerson = false
     var sentFix = false
     var startedTask = false
+    var checkedSomething = false
     var pendingToolCalls: [String: (name: String, hasNeedLine: Bool)] = [:]
   }
   private var activeStallNudge: ActiveStallNudge? = nil
@@ -477,6 +478,9 @@ struct WorkChatMessageFold {
         let pending = nudge.pendingToolCalls.removeValue(forKey: itemId)
         let base = pending?.name ?? ctoToolBaseName(tool)
         if status == .completed, !workStallToolResultFailed(resultText) {
+          if !base.isEmpty && base != "noReply" {
+            nudge.checkedSomething = true
+          }
           if base == "setNeed", pending?.hasNeedLine == true {
             nudge.flaggedForPerson = true
           } else if Self.stallSteerTools.contains(base) {
@@ -538,7 +542,7 @@ struct WorkChatMessageFold {
             messages[idx].adeOutcome = "Checked · sent it a fix"
           } else if nudge.startedTask {
             messages[idx].adeOutcome = "Checked · started a task"
-          } else {
+          } else if nudge.checkedSomething {
             messages[idx].adeOutcome = "Checked · still working"
           }
         }

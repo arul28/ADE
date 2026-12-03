@@ -4,6 +4,7 @@ import {
   ctoNoReplyRefusal,
   ctoSilentPersonTurnFallback,
   newCtoQuietTurnState,
+  resolveCtoFinalReplyTarget,
   startCtoQuietTurn,
   stepCtoQuietTurn,
   type CtoQuietTurnState,
@@ -234,5 +235,19 @@ describe("stepCtoQuietTurn", () => {
       kind: "text",
       text: "Passed that along — I'll follow up once it's done.",
     });
+  });
+
+  it("links the final reply to an unanswered mid-task message instead of an older opening message, and falls back to the opening message once mid-task messages were answered via replyNow", () => {
+    const state = newCtoQuietTurnState();
+    stepCtoQuietTurn(state, person("m-1", { text: "Opening request" }), "claude");
+    expect(resolveCtoFinalReplyTarget(state)).toEqual({ targetKey: "message:m-1", preview: "Opening request" });
+
+    // A mid-task message arrives and has NOT been answered by replyNow: final reply targets m-2 (not stale m-1).
+    stepCtoQuietTurn(state, person("m-2", { text: "Mid-task follow-up", metadata: { ctoMidTask: true } }), "claude");
+    expect(resolveCtoFinalReplyTarget(state)).toEqual({ targetKey: "message:m-2", preview: "Mid-task follow-up" });
+
+    // Once replyNow answers m-2, the final reply once again targets the opening request m-1.
+    state.answeredMidTaskKeys.add("message:m-2");
+    expect(resolveCtoFinalReplyTarget(state)).toEqual({ targetKey: "message:m-1", preview: "Opening request" });
   });
 });

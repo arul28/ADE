@@ -1239,6 +1239,7 @@ import {
   ctoTurnEndsQuiet,
   isCtoReviewMessage,
   newCtoQuietTurnState,
+  resolveCtoFinalReplyTarget,
   startCtoQuietTurn,
   stepCtoQuietTurn,
   type CtoQuietTurnState,
@@ -28981,8 +28982,11 @@ export function createAgentChatService(args: {
         if (managed.ctoTurn.explicitReplyTo) {
           decoratedEvent = { ...decoratedEvent, replyTo: managed.ctoTurn.explicitReplyTo };
           managed.ctoTurn.explicitReplyTo = null;
-        } else if (decoratedEvent.phase !== "partial_answer" && managed.ctoTurn.replyTarget) {
-          decoratedEvent = { ...decoratedEvent, replyTo: managed.ctoTurn.replyTarget };
+        } else if (decoratedEvent.phase !== "partial_answer") {
+          const finalTarget = resolveCtoFinalReplyTarget(managed.ctoTurn);
+          if (finalTarget) {
+            decoratedEvent = { ...decoratedEvent, replyTo: finalTarget };
+          }
         }
       }
     }
@@ -75882,11 +75886,16 @@ export function createAgentChatService(args: {
     const text = clipText(redactSecrets(args.text.trim()), CTO_INTERIM_REPLY_MAX_CHARS);
     if (!text.length) return { posted: false, note: "Not posted: the message is empty." };
     const midTaskTargets = managed.ctoTurn?.midTaskTargets ?? [];
-    const replyTo = (args.replyTo ? resolveCtoReplyTarget(managed, args.replyTo) : null)
-      ?? midTaskTargets[replies.posted]
-      ?? midTaskTargets[midTaskTargets.length - 1]
-      ?? managed.ctoTurn?.replyTarget
-      ?? null;
+    const hasExplicitReplyTo = Boolean(args.replyTo?.trim());
+    const replyTo = hasExplicitReplyTo
+      ? resolveCtoReplyTarget(managed, args.replyTo)
+      : (midTaskTargets[replies.posted]
+        ?? midTaskTargets[midTaskTargets.length - 1]
+        ?? managed.ctoTurn?.replyTarget
+        ?? null);
+    if (replyTo && managed.ctoTurn) {
+      managed.ctoTurn.answeredMidTaskKeys.add(replyTo.targetKey);
+    }
     managed.ctoMidTaskReplies = { granted: replies.granted, posted: replies.posted + 1 };
     const id = `${CTO_INTERIM_REPLY_ID_PREFIX}${randomUUID()}`;
     // Whatever the provider has streamed so far goes out first, under its own id.
@@ -76095,11 +76104,13 @@ export function createAgentChatService(args: {
     // Debounced autonomous action for 👍 (approve question) / 👎 (stop & ask).
     // Any quick change or undo cancels the pending timer so at most one turn runs.
     const turnActive = managed.session.status === "active";
+    const hasPendingInput = hasLivePendingInput(managed) || managed.awaitingInputAtLoad === true;
     const decision = decideCtoReactionAction({
       emoji,
       isNewestAssistantMessage: message.isNewestAssistantMessage,
       hasNewerPersonMessage: message.hasNewerPersonMessage,
       turnActive,
+      hasPendingInput,
       messageText: message.text,
       partQuote: part?.quote ?? null,
     });
@@ -76118,7 +76129,11 @@ export function createAgentChatService(args: {
           const liveEmoji = part ? (latest.partReactions.get(part.id)?.emoji ?? null) : latest.current;
           if (liveEmoji !== emoji) return;
           const liveTurnActive = managed.session.status === "active";
-          if (decision === "approve" && (liveTurnActive || !latest.isNewestAssistantMessage || latest.hasNewerPersonMessage)) {
+          const liveHasPendingInput = hasLivePendingInput(managed) || managed.awaitingInputAtLoad === true;
+          if (
+            decision === "approve"
+            && (liveTurnActive || liveHasPendingInput || !latest.isNewestAssistantMessage || latest.hasNewerPersonMessage)
+          ) {
             return;
           }
           managed.ctoReactionActedKeys ??= new Set();
@@ -76131,11 +76146,12 @@ export function createAgentChatService(args: {
             quote: latest.quote,
             partQuote: part?.quote ?? null,
           });
+          const actionEmoji = decision === "approve" ? ("👍" as const) : ("👎" as const);
           const actionMeta = {
             ctoReactionAction: {
               kind: decision,
               targetKey,
-              emoji: decision === "approve" ? ("👍" as const) : ("👎" as const),
+              emoji: actionEmoji,
               ...(part ? { partId: part.id } : {}),
             },
             hostContinuation: {
@@ -76149,6 +76165,17 @@ export function createAgentChatService(args: {
             metadata: actionMeta,
             ...(decision === "stop_and_ask" && liveTurnActive ? { dispatchMode: "interrupt" as const } : {}),
           }).catch((error) => {
+            managed.ctoReactionActedKeys?.delete(actionKey);
+            // Restore passive feedback so the reaction isn't lost if steer failed before acceptance.
+            const failedEvents = readRecentTranscriptEnvelopes(managed).map((entry) => entry.event);
+            const failedFeedback = ctoReactionFeedbackFor(managed, failedEvents);
+            addCtoReactionFeedback(failedFeedback.pending, {
+              targetKey,
+              emoji: actionEmoji,
+              quote: latest.quote,
+              ...(part ? { partId: part.id, partQuote: part.quote } : {}),
+            });
+            persistChatState(managed);
             logger.warn("agent_chat.cto_reaction_action_failed", {
               sessionId,
               targetKey,

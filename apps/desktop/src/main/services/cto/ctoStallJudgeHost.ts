@@ -64,12 +64,15 @@ export type CtoHostLoadedChat = {
 
 /**
  * Resolves a child chat's real last activity timestamp from its persisted
- * SQLite row plus the loaded runtime's in-memory event clocks.
+ * SQLite row plus the loaded runtime's live-only event clock.
  *
- * Across all 13 providers, live mid-turn events advance `loaded.lastActivityAt`
- * / `loaded.lastLiveActivityAt` in memory even while `row.lastActivityAt` in
- * SQLite stays stale during a long turn. `lastLiveActivityAt` is only counted
- * while a turn is active so idle chats never falsely reset.
+ * Across all 13 providers, live committed and mid-turn events advance
+ * `loaded.lastLiveActivityAt` in memory even while `row.lastActivityAt` in
+ * SQLite stays stale during a long turn. `loaded.lastActivityAt` is NOT used
+ * here because reload initializes it from `persisted.updatedAt`, which also
+ * moves on metadata-only saves (e.g. releasing a runtime). `lastLiveActivityAt`
+ * is only set on real events and only counted while a turn is active so idle
+ * or reloaded chats never falsely reset.
  */
 export function resolveCtoChildLastActivityAt(
   rowLastActivityAt: string | null | undefined,
@@ -79,7 +82,6 @@ export function resolveCtoChildLastActivityAt(
 ): string {
   const candidates = [
     rowLastActivityAt,
-    loaded?.lastActivityAt,
     turnActive ? loaded?.lastLiveActivityAt : null,
   ];
   let bestMs = Number.NaN;

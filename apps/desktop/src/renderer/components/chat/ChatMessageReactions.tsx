@@ -6,6 +6,7 @@ import { CopySimple, Plus, Quotes, Smiley, X } from "@phosphor-icons/react";
 import { SmartTooltip } from "../ui/SmartTooltip";
 import { ViewportOverlayPortal } from "../ui/ViewportOverlayHost";
 import { Z_LAYERS } from "../ui/zLayers";
+import { cssZoomOf } from "../../lib/webZoom";
 import { cn } from "../ui/cn";
 import { capitalizeWord } from "../shared/ModelPicker/modelFacts";
 import {
@@ -78,13 +79,24 @@ function normalizeBlockText(raw: string): string {
   return raw.replace(/\s+/g, " ").trim().toLowerCase();
 }
 
-/** Extracts visible prose text from a block element, excluding injected chips and code-block toolbars. */
-function blockVisibleText(el: HTMLElement): string {
-  const clone = el.cloneNode(true) as HTMLElement;
-  for (const skip of clone.querySelectorAll("[data-chat-inline-part-reactions], button")) {
-    skip.remove();
+/** Extracts visible prose text from a block element without cloning DOM nodes, skipping injected chips and buttons. */
+function collectVisibleText(node: Node, out: string[]): void {
+  if (node.nodeType === Node.TEXT_NODE) {
+    if (node.nodeValue) out.push(node.nodeValue);
+    return;
   }
-  return normalizeBlockText(clone.textContent ?? "");
+  if (node.nodeType !== Node.ELEMENT_NODE) return;
+  const el = node as HTMLElement;
+  if (el.tagName === "BUTTON" || el.hasAttribute("data-chat-inline-part-reactions")) return;
+  for (let child = el.firstChild; child; child = child.nextSibling) {
+    collectVisibleText(child, out);
+  }
+}
+
+function blockVisibleText(el: HTMLElement): string {
+  const parts: string[] = [];
+  collectVisibleText(el, parts);
+  return normalizeBlockText(parts.join(""));
 }
 
 type InlinePartHost = {
@@ -128,22 +140,43 @@ function attachInlinePartReactionHosts(
   const createdHosts: HTMLDivElement[] = [];
   const unmatched: ChatAssistantPartReaction[] = [];
 
+  type Candidate = (typeof candidates)[number];
+  const findBestCandidate = (predicate: (c: Candidate) => boolean): Candidate | undefined => {
+    const matches = candidates.filter(predicate);
+    if (matches.length <= 1) return matches[0];
+    // Prefer an innermost match (one that contains no other matching candidate)
+    // so a reaction on a nested sub-bullet attaches to the sub-bullet `<li>`,
+    // not its parent `<li>`.
+    const innermost = matches.filter((m) => !matches.some((other) => other !== m && m.el.contains(other.el)));
+    const pool = innermost.length > 0 ? innermost : matches;
+    // Among siblings, prefer the tightest text match.
+    let best = pool[0]!;
+    for (let i = 1; i < pool.length; i += 1) {
+      if (pool[i]!.text.length < best.text.length) best = pool[i]!;
+    }
+    return best;
+  };
+
   for (const entry of partReactions) {
-    const needle = normalizeBlockText(entry.quote);
+    const rawQuote = entry.quote.trim();
+    const isClipped = rawQuote.endsWith("…");
+    const strippedQuote = isClipped ? rawQuote.slice(0, -1).trimEnd() : rawQuote;
+    const needle = normalizeBlockText(strippedQuote);
     if (!needle) {
       unmatched.push(entry);
       continue;
     }
-    let matched = candidates.find((c) => c.text === needle || c.text.includes(needle));
+    let matched = findBestCandidate((c) => c.text === needle)
+      ?? findBestCandidate((c) => c.text.includes(needle));
     if (!matched) {
       // Multi-block selection: anchor to the last block containing the tail of the selection.
-      const lines = entry.quote
+      const lines = strippedQuote
         .split(/\r?\n/)
         .map((line) => normalizeBlockText(line))
         .filter((line) => line.length >= 6);
       const tail = lines[lines.length - 1] ?? (needle.length >= 24 ? needle.slice(-24) : "");
       if (tail) {
-        matched = candidates.find((c) => c.text.includes(tail));
+        matched = findBestCandidate((c) => c.text.includes(tail));
       }
     }
     if (!matched) {
@@ -157,7 +190,14 @@ function attachInlinePartReactionHosts(
       host.setAttribute("data-ade-find-skip", "");
       host.setAttribute("data-thread-comment-ignore", "");
       if (matched.isListItem) {
-        matched.attachTarget.appendChild(host);
+        const nestedList = Array.from(matched.attachTarget.children).find(
+          (child) => child.tagName === "UL" || child.tagName === "OL",
+        );
+        if (nestedList) {
+          matched.attachTarget.insertBefore(host, nestedList);
+        } else {
+          matched.attachTarget.appendChild(host);
+        }
       } else {
         matched.attachTarget.insertAdjacentElement("afterend", host);
       }
@@ -648,14 +688,17 @@ export function ChatReactionContextMenu({
       setCoords(null);
       return;
     }
-    const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
-    const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+    const zoom = cssZoomOf();
+    const vw = (typeof window !== "undefined" ? window.innerWidth : 1280) / zoom;
+    const vh = (typeof window !== "undefined" ? window.innerHeight : 800) / zoom;
+    const mx = menu.x / zoom;
+    const my = menu.y / zoom;
     const width = containerRef.current?.offsetWidth ?? 330;
     const height = containerRef.current?.offsetHeight ?? (showMore ? 160 : 72);
-    const left = Math.max(8, Math.min(menu.x - (menu.mode === "doubleclick" ? width / 2 : 12), vw - width - 8));
-    const preferredTop = menu.mode === "doubleclick" ? menu.y - height - 10 : menu.y + 6;
+    const left = Math.max(8, Math.min(mx - (menu.mode === "doubleclick" ? width / 2 : 12), vw - width - 8));
+    const preferredTop = menu.mode === "doubleclick" ? my - height - 10 : my + 6;
     const top = preferredTop < 8
-      ? Math.min(menu.y + 12, vh - height - 8)
+      ? Math.min(my + 12, vh - height - 8)
       : Math.min(preferredTop, vh - height - 8);
     setCoords({ left, top });
   }, [menu, showMore]);
@@ -701,18 +744,17 @@ export function ChatReactionContextMenu({
     onClose();
   };
 
+  const initialZoom = cssZoomOf();
   return (
     <ViewportOverlayPortal layer="popover">
       <div
         ref={containerRef}
         data-testid="chat-reaction-context-menu"
         style={{
-          position: "fixed",
-          left: coords?.left ?? menu.x,
-          top: coords?.top ?? menu.y,
-          zIndex: Z_LAYERS.contextMenu,
+          left: coords?.left ?? menu.x / initialZoom,
+          top: coords?.top ?? menu.y / initialZoom,
         }}
-        className="pointer-events-auto rounded-2xl border border-fg/[0.12] bg-surface-overlay p-1.5 shadow-2xl backdrop-blur-xl"
+        className="pointer-events-auto absolute rounded-2xl border border-fg/[0.12] bg-surface-overlay p-1.5 shadow-2xl backdrop-blur-xl"
         onMouseDown={(event) => event.stopPropagation()}
       >
         <ReactionEmojiPalette

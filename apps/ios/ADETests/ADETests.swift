@@ -5855,7 +5855,7 @@ final class ADETests: XCTestCase {
     let snapshot = try JSONDecoder().decode(AgentChatEventHistorySnapshot.self, from: Data(json.utf8))
 
     XCTAssertEqual(snapshot.events.count, 3)
-    guard case .text(let text, _, _, _, _) = snapshot.events[0].event else {
+    guard case .text(let text, _, _, _, _, _) = snapshot.events[0].event else {
       return XCTFail("Expected the known text event before the unknown event to survive.")
     }
     XCTAssertEqual(text, "Before")

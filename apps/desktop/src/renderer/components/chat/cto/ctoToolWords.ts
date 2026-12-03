@@ -359,6 +359,7 @@ export function deriveCtoStallNudgeOutcomes(
     let flaggedForPerson = false;
     let sentFix = false;
     let startedTask = false;
+    let checkedSomething = false;
     for (let j = i + 1; j < rows.length; j += 1) {
       const next = rows[j]!;
       const ev = next.event;
@@ -375,6 +376,7 @@ export function deriveCtoStallNudgeOutcomes(
         for (const entry of ev.entries) {
           if (entry.entryKind !== "tool" || entry.status === "running" || isFailedToolEntry(entry)) continue;
           const name = entryToolName(entry);
+          if (name && name !== "noReply") checkedSomething = true;
           if (name === "setNeed") {
             const args = record(entry.args);
             if (typeof args?.line === "string" && args.line.trim().length > 0) flaggedForPerson = true;
@@ -390,7 +392,7 @@ export function deriveCtoStallNudgeOutcomes(
     if (flaggedForPerson) outcomes.set(start.key, "Checked · flagged for you");
     else if (sentFix) outcomes.set(start.key, "Checked · sent it a fix");
     else if (startedTask) outcomes.set(start.key, "Checked · started a task");
-    else outcomes.set(start.key, "Checked · still working");
+    else if (checkedSomething) outcomes.set(start.key, "Checked · still working");
   }
   return outcomes;
 }

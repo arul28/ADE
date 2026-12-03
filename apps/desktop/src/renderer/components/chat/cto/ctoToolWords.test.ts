@@ -210,6 +210,24 @@ describe("ctoToolWords Item A stall-nudge pill outcomes and instruction strippin
 
       // 8. Still running (no done yet) -> NEVER claims Checked
       stallRow("s-running", "t-8"),
+
+      // 9. Completed with only a failed check tool -> NEVER claims Checked
+      stallRow("s-failed-check", "t-9"),
+      {
+        key: "wg-9",
+        timestamp: "2026-12-03T12:35:05.000Z",
+        event: { type: "work_log_group", turnId: "t-9", entries: [toolEntry({ toolName: "mcp__ade__getChatStatus", status: "failed", turnId: "t-9" })] },
+      },
+      { key: "done-9", timestamp: "2026-12-03T12:35:08.000Z", event: { type: "done", turnId: "t-9", status: "completed" } },
+
+      // 10. Completed with bare noReply and no check -> NEVER claims Checked
+      stallRow("s-bare-noreply", "t-10"),
+      {
+        key: "wg-10",
+        timestamp: "2026-12-03T12:40:05.000Z",
+        event: { type: "work_log_group", turnId: "t-10", entries: [toolEntry({ toolName: "mcp__ade__noReply", turnId: "t-10" })] },
+      },
+      { key: "done-10", timestamp: "2026-12-03T12:40:08.000Z", event: { type: "done", turnId: "t-10", status: "completed" } },
     ] as unknown as ChatTranscriptGroupedEnvelope[];
 
     const outcomes = deriveCtoStallNudgeOutcomes(rows);
@@ -221,6 +239,8 @@ describe("ctoToolWords Item A stall-nudge pill outcomes and instruction strippin
     expect(outcomes.has("s-failed")).toBe(false);
     expect(outcomes.has("s-interrupted")).toBe(false);
     expect(outcomes.has("s-running")).toBe(false);
+    expect(outcomes.has("s-failed-check")).toBe(false);
+    expect(outcomes.has("s-bare-noreply")).toBe(false);
   });
 
   it("strips internal scout instructions from the stall nudge body while keeping the stuck-chat details", () => {

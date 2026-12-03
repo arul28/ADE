@@ -109,6 +109,15 @@ describe("actionable scout reactions", () => {
       turnActive: false,
       messageText: "Should I start now?",
     })).toBe("approve");
+    // 👍 must NEVER approve while a tool-permission request or structured input card is pending
+    expect(decideCtoReactionAction({
+      emoji: "👍",
+      isNewestAssistantMessage: true,
+      hasNewerPersonMessage: false,
+      turnActive: false,
+      hasPendingInput: true,
+      messageText: "Should I start now?",
+    })).toBe("cancel");
     // 👍 on old message or non-question -> cancel (quiet feedback only)
     expect(decideCtoReactionAction({
       emoji: "👍",

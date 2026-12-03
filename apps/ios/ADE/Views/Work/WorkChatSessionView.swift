@@ -1181,6 +1181,10 @@ struct WorkChatSessionView: View {
   @State var highlightedReplyEntryId: String? = nil
   /// Pending reply-to target while older history is loading.
   @State var pendingReplyJumpTargetKey: String? = nil
+  /// Bounded number of older transcript pages fetched while seeking a reply-to target.
+  @State var pendingReplyJumpPagesLoaded = 0
+  /// Guards against overlapping older-page loads during a reply-to jump.
+  @State var pendingReplyJumpLoading = false
   /// A refused reaction says why here.
   @State var reactionToast: ADEToastMessage?
   /// The CTO thread's "Waiting on you" card shows (it stands above the pill
@@ -3796,6 +3800,8 @@ struct WorkChatSessionView: View {
           assistantReactionOverrides = [:]
           highlightedReplyEntryId = nil
           pendingReplyJumpTargetKey = nil
+          pendingReplyJumpPagesLoaded = 0
+          pendingReplyJumpLoading = false
         }
         .onAppear { bindSkillInstructions() }
         .onChange(of: session.id) { _, _ in bindSkillInstructions() }

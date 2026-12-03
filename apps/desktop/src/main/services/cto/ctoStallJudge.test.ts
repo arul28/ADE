@@ -354,26 +354,29 @@ describe("createCtoStallJudge", () => {
     expect(await h.judge.listNeeds("cto")).toEqual([]);
   });
 
-  it("uses loaded runtime activity so a long active turn is not falsely flagged hung, while a truly silent turn still alerts", () => {
+  it("uses live-only runtime activity so a long active turn is not falsely flagged hung, while metadata-only reloads and truly silent turns still alert", () => {
     const staleRowAt = at(0);
     const freshLiveAt = at(24 * MIN);
     const nowMs = T0 + 25 * MIN;
-    // Persisted SQLite row is 25 min old (> CTO_STALL_HUNG_MS), but loaded runtime saw committed or live events 1 min ago.
-    const fromCommitted = resolveCtoChildLastActivityAt(
+    // Persisted SQLite row is 25 min old (> CTO_STALL_HUNG_MS), and reloaded `loaded.lastActivityAt`
+    // (which comes from `persisted.updatedAt` and moves on metadata saves) must NOT delay a stall alert.
+    const fromReloadedMeta = resolveCtoChildLastActivityAt(
       staleRowAt,
       { lastActivityAt: freshLiveAt, lastLiveActivityAt: null },
       true,
       staleRowAt,
     );
-    expect(judgeCtoChildStall(child({ turnActive: true, turnStartedAt: staleRowAt, lastActivityAt: fromCommitted }), nowMs)).toBeNull();
+    expect(fromReloadedMeta).toBe(staleRowAt);
+    expect(judgeCtoChildStall(child({ turnActive: true, turnStartedAt: staleRowAt, lastActivityAt: fromReloadedMeta }), nowMs)?.kind).toBe("hung");
 
-    const fromLiveOnly = resolveCtoChildLastActivityAt(
+    // Live committed or retry/heartbeat events advance `lastLiveActivityAt` and prevent false hung alerts.
+    const fromLive = resolveCtoChildLastActivityAt(
       staleRowAt,
       { lastActivityAt: staleRowAt, lastLiveActivityAt: freshLiveAt },
       true,
       staleRowAt,
     );
-    expect(judgeCtoChildStall(child({ turnActive: true, turnStartedAt: staleRowAt, lastActivityAt: fromLiveOnly }), nowMs)).toBeNull();
+    expect(judgeCtoChildStall(child({ turnActive: true, turnStartedAt: staleRowAt, lastActivityAt: fromLive }), nowMs)).toBeNull();
 
     // When the turn is NOT active, live-only clock does not mask idle age.
     const idleResolved = resolveCtoChildLastActivityAt(

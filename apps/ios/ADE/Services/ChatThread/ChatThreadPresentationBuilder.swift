@@ -132,6 +132,7 @@ func workChatTranscriptRowRevision(_ entry: WorkTimelineRenderEntry) -> Int {
     // block, on every presentation refresh.
     hasher.combine(model.block.digest)
     hasher.combine(model.isStreamingTail)
+    hasher.combine(model.replyTo)
     workCombineAssistantReactionSignature(model.reaction, into: &hasher)
   case .assistantMonospaced(let model):
     hasher.combine(model.id)
@@ -142,6 +143,7 @@ func workChatTranscriptRowRevision(_ entry: WorkTimelineRenderEntry) -> Int {
     hasher.combine(model.sourceDigest)
     hasher.combine(model.text.utf8.count)
     hasher.combine(model.accessibilityLabel)
+    hasher.combine(model.replyTo)
     workCombineAssistantReactionSignature(model.reaction, into: &hasher)
   }
   return hasher.finalize()
@@ -394,10 +396,13 @@ func workPartReactionsByBlockIndex(
   var result: [Int: [WorkAssistantPartReaction]] = [:]
   let lastIndex = blocks.count - 1
   for part in parts {
-    let needle = workNormalizeReactionMatchText(part.quote)
+    let trimmedQuote = part.quote.trimmingCharacters(in: .whitespacesAndNewlines)
+    let unclipped = trimmedQuote.hasSuffix("…") ? String(trimmedQuote.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines) : trimmedQuote
+    let needle = workNormalizeReactionMatchText(unclipped)
     var matchedIndex: Int?
     if !needle.isEmpty {
-      matchedIndex = normalizedBlocks.firstIndex { $0 == needle || $0.contains(needle) }
+      matchedIndex = normalizedBlocks.firstIndex { $0 == needle }
+        ?? normalizedBlocks.firstIndex { $0.contains(needle) }
     }
     // Fallback: if the quoted part can no longer be found, place its chip on
     // the message's last block alongside the whole-message chip.

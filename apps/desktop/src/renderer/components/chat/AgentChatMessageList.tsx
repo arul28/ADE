@@ -9280,10 +9280,28 @@ function AgentChatMessageListMain({
     }, 2000);
   }, []);
 
+  // Set of assistant-text row keys that should draw a `↩ <preview>` indicator.
+  // Stabilized by set contents so streaming deltas do not invalidate `renderRow`.
+  const replyToShownRowKeys = useStableIdentity(
+    useMemo(() => {
+      const shown = new Set<string>();
+      for (let i = 0; i < groupedRows.length; i += 1) {
+        const row = groupedRows[i]!;
+        if (row.event.type === "text" && row.event.replyTo && shouldShowReplyToIndicator(groupedRows, i, row.event.replyTo)) {
+          shown.add(row.key);
+        }
+      }
+      return shown;
+    }, [groupedRows]),
+    sameSetContents,
+  );
+
   // Map every valid user-message key (`steer:...`, `message:...`, `turn:...`) -> drawn row key
   // so clicking a scout's `↩ <preview>` indicator always finds and highlights that bubble even
-  // when a mid-task message carries both `steerId` and `messageId`.
+  // when a mid-task message carries both `steerId` and `messageId`. Skipped when no row has a
+  // reply-to indicator so normal Work transcripts pay zero scan/allocation cost.
   const userMessageRowKeyByReactionKey = useMemo(() => {
+    if (replyToShownRowKeys.size === 0) return new Map<string, string>();
     const map = new Map<string, string>();
     for (const row of groupedRows) {
       if (row.event.type !== "user_message") continue;
@@ -9297,7 +9315,9 @@ function AgentChatMessageListMain({
       if (tid && !map.has(`turn:${tid}`)) map.set(`turn:${tid}`, row.key);
     }
     return map;
-  }, [groupedRows]);
+  }, [groupedRows, replyToShownRowKeys.size]);
+  const userMessageRowKeyByReactionKeyRef = useRef(userMessageRowKeyByReactionKey);
+  userMessageRowKeyByReactionKeyRef.current = userMessageRowKeyByReactionKey;
 
   const [replyToJumpPending, setReplyToJumpPending] = useState<{ targetKey: string; sourceRowKey: string } | null>(null);
   const [replyToUnavailableRowKey, setReplyToUnavailableRowKey] = useState<string | null>(null);
@@ -9340,7 +9360,7 @@ function AgentChatMessageListMain({
   }, []);
 
   const handleJumpToReplyTarget = useCallback((targetKey: string, sourceRowKey: string) => {
-    const rowKey = userMessageRowKeyByReactionKey.get(targetKey);
+    const rowKey = userMessageRowKeyByReactionKeyRef.current.get(targetKey);
     if (rowKey) {
       setReplyToJumpPending(null);
       setReplyToUnavailableRowKey(null);
@@ -9365,7 +9385,6 @@ function AgentChatMessageListMain({
     maybeRequestOlderHistory,
     scheduleAnchoredRowCorrection,
     scrollToRowKey,
-    userMessageRowKeyByReactionKey,
   ]);
 
   useEffect(() => {
@@ -10388,9 +10407,7 @@ function AgentChatMessageListMain({
     // re-rendered the whole transcript when it changed, and a switch to a chat
     // on another model changes it one render after the rows mount.
     const rowAssistantLabel = envelope.event.type === "reasoning" ? assistantLabel : undefined;
-    const showReplyTo = envelope.event.type === "text" && envelope.event.replyTo
-      ? shouldShowReplyToIndicator(groupedRows, index, envelope.event.replyTo)
-      : false;
+    const showReplyTo = replyToShownRowKeys.has(envelope.key);
     const replyToLoading = Boolean(showReplyTo && replyToJumpPending?.sourceRowKey === envelope.key);
     const replyToUnavailable = Boolean(showReplyTo && replyToUnavailableRowKey === envelope.key);
     const suppressedTrackedSessionIds = ctoTurnTrackedSpawns?.suppressedSessionIdsByRowKey.get(envelope.key);
@@ -10574,7 +10591,7 @@ function AgentChatMessageListMain({
         turnWorkInFold={turnWorkInFold}
       />
     );
-  }, [activeTurnId, foldedTurnEndKeys, openTurnFolds, toggleTurnFold, anchoredRowKey, assistantLabel, assistantTurnCopyByTurnId, interimTextRowKeys, turnEndTextRowKeys, checkpointDiffTurnIds, surfaceMode, surfaceProfile, turnModelState, handleApproval, rowMeasure, openWorkspacePath, handleNavigateSuggestion, handleReviewChanges, onQuietTurnRecovery, onRecoverContinuity, onRetryProviderFailure, onChooseProviderFailureModel, onRunUnprocessedMessage, onEditUnprocessedMessage, onDismissUnprocessedMessage, onReactToMessage, handleOpenReactionMenu, handleJumpToReplyTarget, replyToJumpPending, replyToUnavailableRowKey, ctoTurnTrackedSpawns, ctoStallNudgeOutcomes, groupedRows, onInsertDraft, onRevealChatTerminal, onRewindFiles, turnDiffSummaries, respondingApprovalIds, pendingApprovalIds, resolvedInputStates, resolvedInputAnswers, laneId, sessionId, sessionProvider, resolveSpawnedChatProvider, sessionTurnActive, sessionEnded, usageLimitResumeActive, usageLimitResumeTurnId, usageLimitResumeResetAtMs, runtimeName, runtimePin, jiraIssueSnapshotsById, rowScrollToRowKey, forkHistoryDividerRowKey, staleInterruptReceipts, settledQueueRecoveryIds, sentSubagentAnswers, onCancelQueuedMessage, onRestoreCancelledQueue, onStopSubagent, transcriptToolActivity, turnEndDurationByRowKey, turnProofByRowKey, scheduledWorkByTurnEndKey, wakeTurnFoldIdByTurnEndKey, wakeChainByAnchorKey, inlineProofByRowKey, onOpenProofDrawer, turnSourcesByTurnId, onOpenTurnSources, onForkFromTurn, pacedTextRowKey, liveThinkingDrawnKey, compactOnlyTurnIds]);
+  }, [activeTurnId, foldedTurnEndKeys, openTurnFolds, toggleTurnFold, anchoredRowKey, assistantLabel, assistantTurnCopyByTurnId, interimTextRowKeys, turnEndTextRowKeys, checkpointDiffTurnIds, surfaceMode, surfaceProfile, turnModelState, handleApproval, rowMeasure, openWorkspacePath, handleNavigateSuggestion, handleReviewChanges, onQuietTurnRecovery, onRecoverContinuity, onRetryProviderFailure, onChooseProviderFailureModel, onRunUnprocessedMessage, onEditUnprocessedMessage, onDismissUnprocessedMessage, onReactToMessage, handleOpenReactionMenu, handleJumpToReplyTarget, replyToShownRowKeys, replyToJumpPending, replyToUnavailableRowKey, ctoTurnTrackedSpawns, ctoStallNudgeOutcomes, onInsertDraft, onRevealChatTerminal, onRewindFiles, turnDiffSummaries, respondingApprovalIds, pendingApprovalIds, resolvedInputStates, resolvedInputAnswers, laneId, sessionId, sessionProvider, resolveSpawnedChatProvider, sessionTurnActive, sessionEnded, usageLimitResumeActive, usageLimitResumeTurnId, usageLimitResumeResetAtMs, runtimeName, runtimePin, jiraIssueSnapshotsById, rowScrollToRowKey, forkHistoryDividerRowKey, staleInterruptReceipts, settledQueueRecoveryIds, sentSubagentAnswers, onCancelQueuedMessage, onRestoreCancelledQueue, onStopSubagent, transcriptToolActivity, turnEndDurationByRowKey, turnProofByRowKey, scheduledWorkByTurnEndKey, wakeTurnFoldIdByTurnEndKey, wakeChainByAnchorKey, inlineProofByRowKey, onOpenProofDrawer, turnSourcesByTurnId, onOpenTurnSources, onForkFromTurn, pacedTextRowKey, liveThinkingDrawnKey, compactOnlyTurnIds]);
 
   // Compute the bottom spacer height for virtualized mode.
   const bottomSpacerHeight = useMemo(() => {

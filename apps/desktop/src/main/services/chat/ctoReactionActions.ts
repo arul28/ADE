@@ -54,12 +54,21 @@ export function decideCtoReactionAction(input: {
   isNewestAssistantMessage: boolean;
   hasNewerPersonMessage: boolean;
   turnActive: boolean;
+  /** True while any tool-permission request or structured-input card is awaiting approval. */
+  hasPendingInput?: boolean;
   messageText: string;
   partQuote?: string | null;
 }): CtoReactionActionDecision {
   if (!input.emoji) return "cancel";
   if (input.emoji === "👍") {
-    if (input.isNewestAssistantMessage && !input.hasNewerPersonMessage && !input.turnActive) {
+    // A 👍 can ONLY answer the scout's own latest unanswered question — never
+    // approve a tool-permission request or structured-input card.
+    if (
+      input.isNewestAssistantMessage
+      && !input.hasNewerPersonMessage
+      && !input.turnActive
+      && !input.hasPendingInput
+    ) {
       const basis = input.partQuote?.trim() ? input.partQuote : input.messageText;
       if (assistantTextInvitesApproval(basis)) return "approve";
     }

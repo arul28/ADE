@@ -20,22 +20,22 @@ let workChatContextPreambles = [
 let workChatContextSourcedPrefix = "The user quoted this from "
 let workChatContextReplyClause = "The text that follows this block, up to the next quote, is their reply to it:"
 
-let workCtoMidTaskWrapperPrefix =
-  "The person sent this while you were working. Reply briefly now with replyNow if they asked a question or need a quick answer, or answer at the end of your turn:\n\n"
+let workCtoMidTaskWrapperPrefix = "The person sent this while you were working:\n\n"
 let workCtoMidTaskWrapperSuffix =
-  "\n\n(Sent while you were working — read and respond to it.)"
+  "\n\nIf it asks something or changes the plan, answer briefly with the replyNow tool, then continue the task. Otherwise take it into account and keep going."
 
 /// Strips the host's mid-task wrapper from scout steers so quotes, review blocks,
 /// and plain text show cleanly in bubbles and previews (matches desktop `unwrapCtoMidTaskText`).
 func workUnwrapCtoMidTaskText(_ text: String) -> String {
-  var result = text
-  if result.hasPrefix(workCtoMidTaskWrapperPrefix) {
-    result = String(result.dropFirst(workCtoMidTaskWrapperPrefix.count))
+  let normalized = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+  if normalized.hasPrefix(workCtoMidTaskWrapperPrefix), normalized.hasSuffix(workCtoMidTaskWrapperSuffix) {
+    let start = normalized.index(normalized.startIndex, offsetBy: workCtoMidTaskWrapperPrefix.count)
+    let end = normalized.index(normalized.endIndex, offsetBy: -workCtoMidTaskWrapperSuffix.count)
+    if start <= end {
+      return String(normalized[start..<end])
+    }
   }
-  if result.hasSuffix(workCtoMidTaskWrapperSuffix) {
-    result = String(result.dropLast(workCtoMidTaskWrapperSuffix.count))
-  }
-  return result
+  return text
 }
 
 func workThreadCommentsHaveSendable(_ comments: [ChatThreadComment]) -> Bool {

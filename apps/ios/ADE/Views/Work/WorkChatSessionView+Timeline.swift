@@ -84,34 +84,72 @@ extension WorkChatSessionView {
     return nil
   }
 
+  private static let maxReplyJumpOlderPages = 12
+
   @MainActor
   func jumpToReplyTarget(_ targetKey: String) {
     if let match = replyTargetMatch(for: targetKey) {
       pendingReplyJumpTargetKey = nil
+      pendingReplyJumpPagesLoaded = 0
+      pendingReplyJumpLoading = false
       highlightAndScrollToReplyEntry(sourceEntryId: match.sourceEntryId, rowId: match.rowId)
       return
     }
-    if frame?.hasOlderHistory == true, let loadOlder = onLoadOlderTranscript {
-      pendingReplyJumpTargetKey = targetKey
-      Task { @MainActor in
-        await loadOlder()
-        resolvePendingReplyJumpIfLoaded()
-      }
-      return
-    }
-    reactionToast = ADEToastMessage(text: "Original message unavailable", kind: .info)
+    pendingReplyJumpTargetKey = targetKey
+    pendingReplyJumpPagesLoaded = 0
+    pendingReplyJumpLoading = false
+    continuePendingReplyJump()
   }
 
   @MainActor
   func resolvePendingReplyJumpIfLoaded() {
+    guard pendingReplyJumpTargetKey != nil else { return }
+    continuePendingReplyJump()
+  }
+
+  @MainActor
+  private func continuePendingReplyJump() {
     guard let targetKey = pendingReplyJumpTargetKey else { return }
     if let match = replyTargetMatch(for: targetKey) {
       pendingReplyJumpTargetKey = nil
+      pendingReplyJumpPagesLoaded = 0
+      pendingReplyJumpLoading = false
       highlightAndScrollToReplyEntry(sourceEntryId: match.sourceEntryId, rowId: match.rowId)
-    } else if frame?.hasOlderHistory != true {
-      pendingReplyJumpTargetKey = nil
-      reactionToast = ADEToastMessage(text: "Original message unavailable", kind: .info)
+      return
     }
+    // First reveal any already-loaded buffered entries above the current paging window.
+    if hiddenTimelineCount > 0 {
+      let revealCount = (frame?.visibleTimelineCount ?? workTimelinePageSize) + hiddenTimelineCount
+      olderRevealRequestedCount = revealCount
+      thread.updateOverlays { $0.visibleTimelineCount = revealCount }
+      return
+    }
+    guard !pendingReplyJumpLoading else { return }
+    if frame?.hasOlderHistory == true,
+       pendingReplyJumpPagesLoaded < Self.maxReplyJumpOlderPages,
+       let loadOlder = onLoadOlderTranscript {
+      pendingReplyJumpLoading = true
+      pendingReplyJumpPagesLoaded += 1
+      let requestedSessionId = session.id
+      let requestedTargetKey = targetKey
+      Task { @MainActor in
+        let result = await loadOlder()
+        guard session.id == requestedSessionId, pendingReplyJumpTargetKey == requestedTargetKey else { return }
+        pendingReplyJumpLoading = false
+        if !result.succeeded {
+          pendingReplyJumpTargetKey = nil
+          pendingReplyJumpPagesLoaded = 0
+          reactionToast = ADEToastMessage(text: "Original message unavailable", kind: .info)
+          return
+        }
+        continuePendingReplyJump()
+      }
+      return
+    }
+    pendingReplyJumpTargetKey = nil
+    pendingReplyJumpPagesLoaded = 0
+    pendingReplyJumpLoading = false
+    reactionToast = ADEToastMessage(text: "Original message unavailable", kind: .info)
   }
 
   @MainActor
