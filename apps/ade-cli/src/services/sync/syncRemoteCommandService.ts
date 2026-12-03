@@ -142,7 +142,6 @@ import type {
   AgentChatModelCatalogArgs,
   AgentChatSuggestLaneNameArgs,
   NewLaneDefaultsPatch,
-  ResolveLaneBranchVarsArgs,
   AgentChatModelCatalogMode,
   AgentChatModelCatalogRefreshProvider,
   AgentChatParallelLaunchState,
@@ -377,6 +376,8 @@ import { createProviderAccountRemoteCommandHandlers } from "./providerAccountRem
 import { deriveDeterministicLaneNameFromPrompt } from "../../../../desktop/src/shared/laneNameFallback";
 import type { LaneSummary } from "../../../../desktop/src/shared/types";
 import { normalizeLaneStart } from "../../../../desktop/src/shared/laneStart";
+import { normalizeLaneBranchVarValues } from "../../../../desktop/src/shared/laneBranchName";
+import { parseResolveLaneBranchVarsArgs } from "../../../../desktop/src/main/services/lanes/laneBranchVarResolver";
 import { normalizePrCreationStrategy } from "../../../../desktop/src/shared/prStrategy";
 import { readImageFileAsDataUrl, saveImageTempAttachment } from "../imageAttachment";
 import {
@@ -2198,14 +2199,11 @@ function parseListLanesArgs(value: Record<string, unknown>): ListLanesArgs {
 const LINEAR_REMOTE_UPLOAD_MAX_BASE64 = Math.ceil((10 * 1024 * 1024) / 3) * 4;
 
 /** The string entries of a record (branch variable values); anything else is dropped. */
-function stringRecord(value: Record<string, unknown>): Record<string, string> {
-  return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
-}
-
 /** `start` omitted: the lane service applies the project's new-lane defaults. A malformed one is refused. */
 function parseCreateLaneArgs(value: Record<string, unknown>): CreateLaneArgs {
   const start = value.start == null ? null : normalizeLaneStart(value.start);
   if (value.start != null && !start) throw new Error("Invalid lane start.");
+  const branchVars = normalizeLaneBranchVarValues(value.branchVars);
   return {
     name: requireString(value.name, "lanes.create requires name."),
     ...(asTrimmedString(value.operationId) ? { operationId: asTrimmedString(value.operationId)! } : {}),
@@ -2213,7 +2211,7 @@ function parseCreateLaneArgs(value: Record<string, unknown>): CreateLaneArgs {
     ...(start ? { start } : {}),
     ...(asTrimmedString(value.branchName) ? { branchName: asTrimmedString(value.branchName)! } : {}),
     ...(value.autoNamedBranch === true ? { autoNamedBranch: true } : {}),
-    ...(isRecord(value.branchVars) ? { branchVars: stringRecord(value.branchVars) } : {}),
+    ...(branchVars ? { branchVars } : {}),
     ...(asTrimmedString(value.startPoint) ? { startPoint: asTrimmedString(value.startPoint)! } : {}),
     ...(isRecord(value.linearIssue) ? { linearIssue: value.linearIssue as CreateLaneArgs["linearIssue"] } : {}),
     ...(isRecord(value.githubIssue) ? { githubIssue: value.githubIssue as CreateLaneArgs["githubIssue"] } : {}),
@@ -2283,6 +2281,7 @@ function parseSuggestLaneNameArgs(value: Record<string, unknown>): AgentChatSugg
     ...(asTrimmedString(value.fallbackName) ? { fallbackName: asTrimmedString(value.fallbackName)! } : {}),
     ...(asTrimmedString(value.temporaryBranch) ? { temporaryBranch: asTrimmedString(value.temporaryBranch)! } : {}),
     ...(parseAgentChatFileRefs(value.attachments) ? { attachments: parseAgentChatFileRefs(value.attachments)! } : {}),
+    ...(normalizeLaneBranchVarValues(value.branchVars) ? { branchVars: normalizeLaneBranchVarValues(value.branchVars) } : {}),
   };
 }
 
@@ -5690,15 +5689,8 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
       .generateAutoLaneIdentity(parseSuggestLaneNameArgs(payload)));
   // "Auto-fill" for a branch pattern's custom variables (web and phone).
   register("chat.resolveBranchVars", { viewerAllowed: true }, async (payload) =>
-    requireService(args.agentChatService, "Agent chat service not available.").resolveBranchVars({
-      promptHint: typeof payload.promptHint === "string" ? payload.promptHint : "",
-      ...(typeof payload.laneId === "string" ? { laneId: payload.laneId } : {}),
-      ...(isRecord(payload.issue) ? { issue: payload.issue as ResolveLaneBranchVarsArgs["issue"] } : {}),
-      ...(typeof payload.pattern === "string" ? { pattern: payload.pattern } : {}),
-      ...(isRecord(payload.vars) ? { vars: payload.vars as ResolveLaneBranchVarsArgs["vars"] } : {}),
-      ...(isRecord(payload.knownValues) ? { knownValues: stringRecord(payload.knownValues) } : {}),
-      ...(typeof payload.modelId === "string" ? { modelId: payload.modelId } : {}),
-    }));
+    requireService(args.agentChatService, "Agent chat service not available.")
+      .resolveBranchVars(parseResolveLaneBranchVarsArgs(payload)));
   register("chat.getImageDataUrl", { viewerAllowed: true }, async (payload) => {
     const filePath = resolveAllowedProjectPath(args, payload.path, "chat.getImageDataUrl");
     const { dataUrl } = await readImageFileAsDataUrl(filePath, { logger: args.logger });

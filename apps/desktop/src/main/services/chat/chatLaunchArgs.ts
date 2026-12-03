@@ -26,6 +26,7 @@ import { normalizeLaneCreator } from "../../../shared/laneCreator";
 import { parseLaneGitHubIssueValue } from "../../../shared/laneGitHubIssue";
 import { parseLaneJiraIssueValue } from "../../../shared/laneJiraIssue";
 import { parseLaneLinearIssueValue } from "../../../shared/laneLinearIssue";
+import { normalizeLaneBranchVarValues } from "../../../shared/laneBranchName";
 import { normalizeLaneStart } from "../../../shared/laneStart";
 import { parseGuestCommentSelections, parseThreadCommentClientIds, type ChatThreadCommentSelection } from "../../../shared/threadComments";
 import { isRecord } from "../shared/utils";
@@ -332,6 +333,8 @@ export function parseChatLaunchLaneConfig(value: unknown): ChatLaunchLaneConfig 
   if (mode === "new" && value.start != null && !start) throw new Error("Invalid lane start.");
   const branchRef = asTrimmedString(value.branchRef);
   const branchName = mode === "new" ? asTrimmedString(value.branchName) : null;
+  // Typed values for the branch pattern's variables; a typed branch name wins over them.
+  const branchVars = mode === "new" && !branchName ? normalizeLaneBranchVarValues(value.branchVars) : null;
   const templateId = asTrimmedString(value.templateId);
   const color = asTrimmedString(value.color);
   // The canonical strict parser, so a malformed issue degrades to null instead
@@ -346,6 +349,7 @@ export function parseChatLaunchLaneConfig(value: unknown): ChatLaunchLaneConfig 
     ...(start ? { start } : {}),
     ...(branchRef ? { branchRef } : {}),
     ...(branchName ? { branchName } : {}),
+    ...(branchVars ? { branchVars } : {}),
     ...(templateId ? { templateId } : {}),
     ...(color ? { color } : {}),
     ...(linearIssue ? { linearIssue } : {}),

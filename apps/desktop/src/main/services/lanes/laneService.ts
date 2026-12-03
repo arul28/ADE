@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import { AdeExpectedError, carryExpected } from "../../../shared/expectedError";
 import { DELETED_LANE_KEEP_DAYS } from "../../../shared/laneCleanup";
-import { stripDefaultLaneBranchPrefix } from "../../../shared/laneBranchName";
+import { normalizeLaneBranchVarValues, stripDefaultLaneBranchPrefix } from "../../../shared/laneBranchName";
 import path from "node:path";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
@@ -1670,17 +1670,6 @@ export type LaneDeleteTeardownDeps = {
     unarchiveSessionsForLane: (laneId: string, laneArchivedAt: string) => string[];
   };
 };
-
-/** `CreateLaneArgs.branchVars` from any caller: string values under valid names only. */
-function normalizeCreateBranchVars(value: unknown): Record<string, string> | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const out: Record<string, string> = {};
-  for (const [name, raw] of Object.entries(value as Record<string, unknown>)) {
-    if (!/^[a-z][a-z0-9_-]*$/u.test(name) || typeof raw !== "string" || !raw.trim()) continue;
-    out[name] = raw.trim().slice(0, 200);
-  }
-  return Object.keys(out).length ? out : null;
-}
 
 export function createLaneService({
   db,
@@ -7621,7 +7610,7 @@ export function createLaneService({
             startPoint: resolvedHead,
             branchName,
             autoNamedBranch,
-            branchVars: normalizeCreateBranchVars(branchVars),
+            branchVars: normalizeLaneBranchVarValues(branchVars),
             ...issuesAndCreator,
           }, runtimeOptions);
           if (!runtimeOptions.origin) markFeatureFound("lanes");
@@ -7687,7 +7676,7 @@ export function createLaneService({
           startPoint: resolved.startSha,
           branchName,
           autoNamedBranch,
-          branchVars: normalizeCreateBranchVars(branchVars),
+          branchVars: normalizeLaneBranchVarValues(branchVars),
           ...issuesAndCreator,
         }, runtimeOptions);
 

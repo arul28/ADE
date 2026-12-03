@@ -88,12 +88,12 @@ export function MenuSettingsFooter({
   className,
   fallback = null,
 }: MenuSettingsFooterProps) {
-  const entry = settingsEntryById(entryId);
-  if (!entry || settingUnavailableReason(entry)) return <>{fallback}</>;
-  const text = label ?? `${entry.label}…`;
+  const link = settingsLinkTarget(entryId, { pin, machineId });
+  if (!link) return <>{fallback}</>;
+  const text = label ?? `${link.entry.label}…`;
   const open = () => {
     onBeforeNavigate?.();
-    openSettingsLink(entryId, { pin, machineId });
+    navigateToAppTarget(link.target);
   };
 
   if (variant === "inline") {

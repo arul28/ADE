@@ -1,7 +1,7 @@
 import type React from "react";
 import { Z_LAYERS } from "../ui/zLayers";
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import * as Popover from "@radix-ui/react-popover";
 import { motion } from "motion/react";
 import { CaretDown, CaretUpDown, Check, DesktopTower, MagnifyingGlass, Plus } from "@phosphor-icons/react";
 import { BranchIcon, LaneIcon } from "../ui/vcsIcons";
@@ -11,7 +11,6 @@ import { COLORS } from "../lanes/laneDesignTokens";
 import { cn } from "../ui/cn";
 import { usePortalContainer } from "../ui/portalContainer";
 import { usePrefersReducedMotion } from "../../hooks/usePrefersReducedMotion";
-import { fixedFrameOf, fixedRect, fixedViewport } from "../../lib/webZoom";
 import type { LaneIcon as LaneIconValue } from "../../../shared/types";
 import { laneEmojiForDisplay } from "../../../shared/laneEmoji";
 import { laneDisplayName } from "../../../shared/laneDisplayName";
@@ -415,6 +414,12 @@ type LaneComboboxProps = {
   footer?: React.ReactNode | ((close: () => void) => React.ReactNode);
 };
 
+const LANE_COMBOBOX_MAX_WIDTH_CLASS = {
+  default: "max-w-[200px]",
+  pill: "max-w-[320px]",
+  ghost: "max-w-[220px]",
+} as const;
+
 const LANE_COMBOBOX_TRIGGER_SIZE_CLASS = {
   default: "h-[30px] px-2.5",
   compact: "h-7 px-2",
@@ -506,25 +511,9 @@ export function LaneCombobox({
     [onChange, close],
   );
 
-  // Click outside
+  // Opens on the selected row.
   useEffect(() => {
     if (!open) return;
-    const handler = (e: MouseEvent) => {
-      const target = e.target as Node | null;
-      if (popoverRef.current?.contains(target)) return;
-      if (triggerRef.current?.contains(target)) return;
-      close();
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [open, close]);
-
-  // Keep keyboard navigation active without auto-selecting the search field.
-  // Search should only acquire its highlighted border after the user clicks or
-  // tabs into it.
-  useEffect(() => {
-    if (!open) return;
-    requestAnimationFrame(() => popoverRef.current?.focus({ preventScroll: true }));
     const selectedIdx = items.findIndex((item) => item.id === value);
     setHighlightedIndex(selectedIdx >= 0 ? selectedIdx : 0);
     // Only re-sync when the menu opens — search filtering keeps its own highlight reset.
@@ -571,30 +560,6 @@ export function LaneCombobox({
     }
   }, [open, highlightedIndex]);
 
-  const [placement, setPlacement] = useState<LanePopoverPlacement | null>(null);
-  const updatePosition = useCallback(() => {
-    const anchor = triggerRef.current;
-    if (!anchor) return;
-    // The popover is placed in the frame of the node it portals into (see `fixedFrameOf`).
-    const frame = fixedFrameOf(portalContainer);
-    const rect = fixedRect(frame, anchor.getBoundingClientRect());
-    const viewport = fixedViewport(frame);
-    setPlacement(computeLanePopoverPlacement({
-      trigger: { top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width },
-      viewport: { width: viewport.width, height: viewport.height },
-    }));
-  }, [portalContainer]);
-  useLayoutEffect(() => {
-    if (!open) return;
-    updatePosition();
-    window.addEventListener("scroll", updatePosition, true);
-    window.addEventListener("resize", updatePosition);
-    return () => {
-      window.removeEventListener("scroll", updatePosition, true);
-      window.removeEventListener("resize", updatePosition);
-    };
-  }, [open, updatePosition]);
-
   // A per-machine auto-create row isn't a real lane, so it never resolves
   // through `lanes` — label it directly.
   const autoCreateFallbackLabel = !selectedLane && isAutoCreateLaneOptionId(value)
@@ -609,29 +574,24 @@ export function LaneCombobox({
       ? null
       : (customLaneColor ?? COLORS.accent);
 
-  const popoverAnchorStyle: React.CSSProperties = {
-    // Owns `position: fixed` and the upward `translateY`. `.ade-lane-popover`
-    // is `position: relative` so framer-motion's `y` cannot overwrite it.
-    position: "fixed",
-    zIndex: Z_LAYERS.contextMenu,
-    left: placement?.left ?? 0,
-    width: placement?.width ?? POPOVER_MIN_WIDTH,
-    top: placement?.top ?? 0,
-    transform: placement?.transform,
+  // Radix places the menu below the trigger (above when there is more room
+  // there) and keeps it inside the window; it is as wide as the trigger,
+  // within the menu's own bounds.
+  const popoverContentStyle: React.CSSProperties = {
+    zIndex: Z_LAYERS.composerMenu,
+    width: `min(${POPOVER_MAX_WIDTH}px, max(var(--radix-popover-trigger-width), ${POPOVER_MIN_WIDTH}px), calc(100vw - ${VIEWPORT_PAD * 2}px))`,
   };
   const popoverStyle: React.CSSProperties = {
     width: "100%",
-    maxHeight: placement?.maxHeight ?? POPOVER_PREFERRED_MAX_HEIGHT,
+    maxHeight: `min(${POPOVER_PREFERRED_MAX_HEIGHT}px, var(--radix-popover-content-available-height))`,
     // The stylesheet ships a CSS keyframe entrance for this class; framer owns
     // the entrance now, and running both double-animates the open.
     animation: "none",
-    transformOrigin: placement?.openAbove ? "bottom left" : "top left",
+    transformOrigin: "var(--radix-popover-content-transform-origin)",
   };
 
-  const widthClass = fullWidth
-    ? "w-full"
-    // fullWidth means "fill the container" — only the free-standing form caps.
-    : variant === "pill" ? "max-w-[320px]" : variant === "ghost" ? "max-w-[220px]" : "max-w-[200px]";
+  // fullWidth means "fill the container": only the free-standing form caps.
+  const widthClass = fullWidth ? "w-full" : LANE_COMBOBOX_MAX_WIDTH_CLASS[variant];
   // Sits in composer shelves next to 24-28px ghost pills, so the trigger is a
   // single line at that scale in every variant — never a two-line block.
   const triggerClass = cn(
@@ -665,6 +625,7 @@ export function LaneCombobox({
   const footerNode = typeof footer === "function" ? footer(close) : footer;
 
   const trigger = (
+    <Popover.Anchor asChild>
       <button
         ref={triggerRef}
         type="button"
@@ -710,10 +671,11 @@ export function LaneCombobox({
           />
         )}
       </button>
+    </Popover.Anchor>
   );
 
   return (
-    <>
+    <Popover.Root open={open} onOpenChange={(next) => { if (!next) close(); }}>
       {hasSecondary ? (
         // Two controls side by side, no box around them. `shrink-[9999]` puts
         // every pixel of squeeze on the second: the lane label comes first.
@@ -727,13 +689,30 @@ export function LaneCombobox({
 
       {/*
         No `AnimatePresence` / exit animation here on purpose: the popover lives
-        in a body portal, and a node that outlives `open` by an animation frame
+        in a portal, and a node that outlives `open` by an animation frame
         leaks into whatever renders next (including other test cases). The
         entrance spring is the part users actually see.
       */}
-      {open
-        ? createPortal(
-          <div style={popoverAnchorStyle}>
+      <Popover.Portal container={portalContainer ?? undefined}>
+        <Popover.Content
+          side="bottom"
+          align="start"
+          sideOffset={POPOVER_GAP}
+          collisionPadding={VIEWPORT_PAD}
+          style={popoverContentStyle}
+          // Keyboard navigation starts on the list, not the search field: the
+          // field only takes focus (and its highlighted border) on a click or Tab.
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            popoverRef.current?.focus({ preventScroll: true });
+          }}
+          // Closing moves focus only where this component says (Escape, a pick).
+          onCloseAutoFocus={(event) => event.preventDefault()}
+          // The trigger toggles the list itself; a press on it is not "outside".
+          onInteractOutside={(event) => {
+            if (triggerRef.current?.contains(event.target as Node | null)) event.preventDefault();
+          }}
+        >
             <motion.div
               ref={popoverRef}
               tabIndex={-1}
@@ -749,8 +728,8 @@ export function LaneCombobox({
               // Height is content-driven under `maxHeight`, so `layout` is what
               // makes filtering read as the list collapsing rather than snapping.
               layout={reducedMotion ? false : "size"}
-              initial={reducedMotion ? false : { opacity: 0, scale: 0.96, y: placement?.openAbove ? 4 : -4 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
+              initial={reducedMotion ? false : { opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
               transition={
                 reducedMotion
                   ? { duration: 0 }
@@ -890,16 +869,18 @@ export function LaneCombobox({
               {describeRow ? (
                 // Fixed height whatever it says (or when it says nothing), so
                 // moving through the list never makes the popover jump.
-                <div id={definitionId} className="ade-lane-popover-definition" aria-live="polite">
+                <div id={definitionId} className="ade-lane-popover-definition">
                   {definition ?? ""}
                 </div>
               ) : null}
-              {footerNode ? <div className="ade-lane-popover-footer">{footerNode}</div> : null}
+              {footerNode ? (
+                <div className="ade-lane-popover-footer" onKeyDown={(event) => event.stopPropagation()}>
+                  {footerNode}
+                </div>
+              ) : null}
             </motion.div>
-          </div>,
-            portalContainer ?? document.body,
-          )
-        : null}
-    </>
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }

@@ -11,9 +11,7 @@ import {
   LEGACY_LANE_BRANCH_PATTERN,
   extractCustomBranchVars,
   laneBranchPatternProblem,
-  laneBranchVarsProblem,
   normalizeLaneBranchFallback,
-  normalizeLaneBranchVarConfigs,
   renderLaneBranchPrefix,
 } from "../../../shared/laneBranchName";
 import type {
@@ -22,7 +20,8 @@ import type {
   NewLaneDefaultsSnapshot,
   NewLaneSettingsScope,
 } from "../../../shared/types";
-import { sampleBranchForPattern, sampleBranchPieces } from "../lanes/branchVarDisplay";
+import { SAMPLE_LANE_NAME, sampleBranchForPattern, sampleBranchPieces } from "../lanes/branchVarDisplay";
+import { useBranchVarsAutosave } from "./useBranchVarsAutosave";
 import { BranchPreviewBar, BranchVarsEditor } from "./BranchVarsEditor";
 import { startSourceBranch } from "../lanes/laneStartOptions";
 import { LaneStartBranchField, LaneStartOnSwitch } from "../lanes/LaneStartPicker";
@@ -53,7 +52,7 @@ function patternPresets(user: string | null): Array<{ value: string; label: stri
   ];
 }
 
-/** The branch a pattern gives "Fix login bug", or null when the pattern can't be used. */
+/** The branch a pattern gives `SAMPLE_LANE_NAME`, or null when the pattern can't be used. */
 function examplePatternBranch(
   pattern: string,
   user: string | null,
@@ -78,26 +77,6 @@ function insertBranchVar(pattern: string, name: string, separator: string): stri
   const token = `{${name}}`;
   const at = pattern.indexOf("{slug}");
   return at < 0 ? `${pattern}${separator}${token}` : `${pattern.slice(0, at)}${token}${separator}${pattern.slice(at)}`;
-}
-
-/** How long typing in a variable's fields waits before it saves. */
-const BRANCH_VARS_SAVE_DELAY_MS = 700;
-
-/** The configs worth saving for a pattern: only its own variables. Null when there are none. */
-function branchVarsToSave(
-  pattern: string,
-  draft: Record<string, LaneBranchVarConfig>,
-): Record<string, LaneBranchVarConfig> | null {
-  const out: Record<string, LaneBranchVarConfig> = {};
-  for (const name of extractCustomBranchVars(pattern)) {
-    if (draft[name]) out[name] = draft[name];
-  }
-  return Object.keys(out).length ? out : null;
-}
-
-/** A stable text for a config map as the brain stores it, to tell a real change from an echo. */
-function branchVarsKey(value: Record<string, LaneBranchVarConfig> | null | undefined): string {
-  return JSON.stringify(normalizeLaneBranchVarConfigs(value ?? {}));
 }
 
 /**
@@ -254,7 +233,7 @@ function BranchPatternRow({
   // renders: one save at a time. A pattern asked for meanwhile (an insert
   // chip right after a blur) saves when the current one ends.
   const savingRef = useRef(false);
-  const queuedPatternRef = useRef<string | null>(null);
+  const queuedPatternRef = useRef<{ pattern: string; vars?: Record<string, LaneBranchVarConfig> } | null>(null);
   // The variable whose tab is open; a click on its token in the preview opens it too.
   const [selectedVar, setSelectedVar] = useState<string | null>(null);
   useEffect(() => {
@@ -262,21 +241,21 @@ function BranchPatternRow({
     setError(null);
   }, [saved]);
 
-  // The variables' configs as edited here. Saved after a short pause; a
-  // change saved elsewhere (another computer, the CLI) replaces the draft.
+  // The variables' configs as edited here (see `useBranchVarsAutosave`).
   const savedVars = snapshot.defaults.branchVars;
-  const savedVarsKey = branchVarsKey(savedVars);
-  const [varsDraft, setVarsDraft] = useState<Record<string, LaneBranchVarConfig>>(() => savedVars ?? {});
-  const [varsProblem, setVarsProblem] = useState<string | null>(null);
-  const lastSentVarsKeyRef = useRef(savedVarsKey);
-  useEffect(() => {
-    if (savedVarsKey === lastSentVarsKeyRef.current) return;
-    lastSentVarsKeyRef.current = savedVarsKey;
-    setVarsDraft(savedVars ?? {});
-    setVarsProblem(null);
-    // `savedVarsKey` carries the content of `savedVars`.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [savedVarsKey]);
+  const {
+    varsDraft,
+    varsProblem,
+    changeVar: changeVarFor,
+    preparePatternVarsPatch,
+    markVarsSaved,
+  } = useBranchVarsAutosave({
+    savedVars,
+    projectRoot,
+    pin,
+    flash,
+    fail,
+  });
   const fallback = normalizeLaneBranchFallback(snapshot.defaults.branchFallback);
 
   const shown = custom ? draft.trim() : saved;
@@ -287,15 +266,17 @@ function BranchPatternRow({
   const selectedPreset = custom ? null : presets.find((preset) => preset.value === saved) ?? null;
   const savedCustomExample = savedIsPreset ? null : examplePatternBranch(saved, user, savedVars);
 
-  const persist = async (pattern: string) => {
+  const persist = async (pattern: string, vars?: Record<string, LaneBranchVarConfig>) => {
     // The `daex/` preset is already in effect after the move from `ade/`; a
     // pick of it still saves, so it is kept as a choice and the note goes.
     if (!supported) return;
     if (savingRef.current) {
-      queuedPatternRef.current = pattern;
+      queuedPatternRef.current = { pattern, vars };
       return;
     }
-    if (pattern === saved && !snapshot.branchPatternMovedFromOldDefault) return;
+    const varsPatch = preparePatternVarsPatch(pattern, vars);
+    const patternUnchanged = pattern === saved && !snapshot.branchPatternMovedFromOldDefault;
+    if (patternUnchanged && !varsPatch) return;
     const invalid = laneBranchPatternProblem(pattern);
     if (invalid) {
       setError(invalid);
@@ -304,9 +285,20 @@ function BranchPatternRow({
     savingRef.current = true;
     setSaving(true);
     try {
-      // The lane's machine also refuses a prefix that clashes with a branch it has.
-      await saveNewLaneDefaults({ projectRoot, pin, defaults: { branchPattern: pattern } });
-      captureLaneSetupAnalytics({ action: "branch_pattern_changed", outcome: patternKind(pattern) });
+      // One atomic patch: if the machine refuses the pattern (e.g. prefix clash),
+      // neither `branchPattern` nor `branchVars` changes.
+      await saveNewLaneDefaults({
+        projectRoot,
+        pin,
+        defaults: {
+          branchPattern: pattern,
+          ...(varsPatch ? { branchVars: varsPatch.branchVars } : {}),
+        },
+      });
+      if (varsPatch) markVarsSaved(varsPatch.key);
+      if (!patternUnchanged) {
+        captureLaneSetupAnalytics({ action: "branch_pattern_changed", outcome: patternKind(pattern) });
+      }
       setError(null);
       flash();
     } catch (err) {
@@ -319,49 +311,13 @@ function BranchPatternRow({
       setSaving(false);
       const queued = queuedPatternRef.current;
       queuedPatternRef.current = null;
-      if (queued !== null && queued !== pattern) void persist(queued);
+      if (queued !== null && (queued.pattern !== pattern || queued.vars !== undefined)) {
+        void persist(queued.pattern, queued.vars);
+      }
     }
   };
 
-  // Variables save on their own, a moment after the last keystroke, and only
-  // the configs of variables the pattern uses.
-  const saveVarsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingVarsRef = useRef<Record<string, LaneBranchVarConfig> | null>(null);
-  const saveVars = useCallback(async (next: Record<string, LaneBranchVarConfig> | null) => {
-    const key = branchVarsKey(next);
-    if (key === lastSentVarsKeyRef.current) return;
-    const invalid = laneBranchVarsProblem(next);
-    setVarsProblem(invalid);
-    if (invalid) return;
-    lastSentVarsKeyRef.current = key;
-    try {
-      await saveNewLaneDefaults({ projectRoot, pin, defaults: { branchVars: next } });
-      flash();
-    } catch (err) {
-      lastSentVarsKeyRef.current = "";
-      fail(plainErrorText(err, `${BRAND.NAME} couldn't save the branch variables.`));
-    }
-  }, [fail, flash, pin, projectRoot]);
-  const flushVars = useCallback(() => {
-    if (saveVarsTimerRef.current) clearTimeout(saveVarsTimerRef.current);
-    saveVarsTimerRef.current = null;
-    if (pendingVarsRef.current === null) return;
-    const next = pendingVarsRef.current;
-    pendingVarsRef.current = null;
-    void saveVars(Object.keys(next).length ? next : null);
-  }, [saveVars]);
-  // Leaving the page saves what was typed.
-  const flushVarsRef = useRef(flushVars);
-  flushVarsRef.current = flushVars;
-  useEffect(() => () => flushVarsRef.current(), []);
-  const changeVar = (name: string, config: LaneBranchVarConfig) => {
-    const nextDraft = { ...varsDraft, [name]: config };
-    setVarsDraft(nextDraft);
-    setVarsProblem(null);
-    pendingVarsRef.current = branchVarsToSave(shown, nextDraft) ?? {};
-    if (saveVarsTimerRef.current) clearTimeout(saveVarsTimerRef.current);
-    saveVarsTimerRef.current = setTimeout(flushVars, BRANCH_VARS_SAVE_DELAY_MS);
-  };
+  const changeVar = (name: string, config: LaneBranchVarConfig) => changeVarFor(shown, name, config);
   const changeFallback = async (next: LaneBranchFallbackConfig) => {
     try {
       await saveNewLaneDefaults({ projectRoot, pin, defaults: { branchFallback: next.mode === "omit" ? null : next } });
@@ -370,16 +326,8 @@ function BranchPatternRow({
       fail(plainErrorText(err, `${BRAND.NAME} couldn't save the fallback.`));
     }
   };
-  const persistPatternAndVars = (pattern: string, vars: Record<string, LaneBranchVarConfig> = varsDraft) => {
-    void persist(pattern);
-    // The variables follow the pattern: drop the configs of ones it no longer uses.
-    if (!laneBranchPatternProblem(pattern)) {
-      const next = branchVarsToSave(pattern, vars);
-      if (branchVarsKey(next) !== lastSentVarsKeyRef.current) {
-        pendingVarsRef.current = next ?? {};
-        flushVars();
-      }
-    }
+  const persistPatternAndVars = (pattern: string, vars?: Record<string, LaneBranchVarConfig>) => {
+    void persist(pattern, vars);
   };
   const insertVar = (name: string, separator: string, config?: LaneBranchVarConfig) => {
     const next = insertBranchVar(draft.trim(), name, separator);
@@ -387,9 +335,8 @@ function BranchPatternRow({
     const nextVars = config && !varsDraft[name] ? { ...varsDraft, [name]: config } : varsDraft;
     setDraft(next);
     setError(null);
-    if (nextVars !== varsDraft) setVarsDraft(nextVars);
     if (name !== "user") setSelectedVar(name);
-    persistPatternAndVars(next, nextVars);
+    persistPatternAndVars(next, nextVars !== varsDraft ? nextVars : undefined);
   };
   const insertable = INSERTABLE_BRANCH_VARS.filter((entry) => !draft.includes(`{${entry.name}}`));
 
@@ -407,7 +354,7 @@ function BranchPatternRow({
               <code className="ade-nl-code">{"{slug}"}</code> is the lane name, <code className="ade-nl-code">{"{user}"}</code> your git name. Any other <code className="ade-nl-code">{"{name}"}</code> is your own variable.
             </>
           ) : (
-            <>“Fix login bug” becomes <code className="ade-nl-code">{example}</code></>
+            <>“{SAMPLE_LANE_NAME}” becomes <code className="ade-nl-code">{example}</code></>
           )}
           {snapshot.branchPatternMovedFromOldDefault ? (
             <span className="block">

@@ -59,8 +59,7 @@ import { cloudLaneRestoreInstalled, prepareCloudLaneBranch, restoreCloudLaneWork
 import { createLaneSetupTranscriptCard, type LaneSetupCardState } from "./chatLaunchTranscriptCard";
 import { isDiskFullText, isLaneSetupOutOfMemoryText, LANE_SETUP_NO_ROOM_TO_SAVE_ERROR } from "../../../shared/types/storage";
 import { cloudAutoSizeSentence } from "../../../../../account-directory/src/cloud/contract";
-import { buildBranchNamingDirective, toolBranchVarsFor } from "../lanes/laneBranchVarResolver";
-import { resolveDeterministicBranchVars } from "../../../shared/laneBranchName";
+import { buildBranchNamingDirective, planBranchVars, type BranchVarsPlan } from "../lanes/laneBranchVarResolver";
 import { BRAND } from "../../../shared/brand";
 
 /**
@@ -660,6 +659,8 @@ export function createChatLaunchService(deps: ChatLaunchServiceDeps) {
       fallbackName: lane.name,
       temporaryBranch: lane.branchRef,
       ...(record.snapshot.prompt.attachments.length ? { attachments: record.snapshot.prompt.attachments.slice(0, 8) } : {}),
+      // Typed values for the pattern's variables: the naming AI never overwrites them.
+      ...(record.laneConfig?.branchVars ? { branchVars: record.laneConfig.branchVars } : {}),
     })
       .then((identity) => {
         const current = records.get(launchId);
@@ -1173,45 +1174,66 @@ export function createChatLaunchService(deps: ChatLaunchServiceDeps) {
     if (await openingMessageLanded(record.snapshot.sessionId!)) adoptStartedChat(record);
   };
 
+  /** The issue a launch's lane is for, whichever tracker it came from. */
+  const launchIssue = (record: LaunchRecord): unknown =>
+    record.laneConfig?.linearIssue ?? record.laneConfig?.githubIssue ?? record.laneConfig?.jiraIssue ?? null;
+
+  /**
+   * The project's branch-variable plan for a lane this launch made on its own
+   * placeholder branch, or null (no lane made here, a typed branch, no
+   * pattern variables, or the defaults can't be read).
+   */
+  const launchBranchVarsPlan = (record: LaunchRecord): BranchVarsPlan | null => {
+    if (!record.snapshot.laneCreated || !laneIsAutoNamed(record) || record.laneConfig?.branchName) return null;
+    const defaults = deps.laneService.getNewLaneDefaults?.()?.defaults;
+    if (!defaults) return null;
+    return planBranchVars({
+      pattern: defaults.branchPattern,
+      vars: defaults.branchVars,
+      issue: launchIssue(record),
+      explicitValues: record.laneConfig?.branchVars ?? null,
+    });
+  };
+
   /**
    * The opening message with the branch-naming first step in front, when the
    * project's branch pattern has a variable only the lane's agent can look up
    * with its tools (`needsTools`). The person still sees only their prompt.
-   * Every provider gets it the same way: it is part of the first user turn.
+   * Every chat provider gets it the same way: it is part of the first user
+   * turn. A CLI launch has no DAEX-written first turn, so it keeps the
+   * deterministic and typed values (see the `cli` branch of the agent stage).
    */
   const withBranchNamingDirective = <T extends Pick<AgentChatSendArgs, "text" | "displayText">>(record: LaunchRecord, message: T): T => {
-    // Only a lane this launch made, on its own placeholder branch.
-    if (!record.snapshot.laneCreated || !laneIsAutoNamed(record) || record.laneConfig?.branchName) return message;
     try {
-      const defaults = deps.laneService.getNewLaneDefaults?.()?.defaults;
-      if (!defaults) return message;
-      const toolVars = toolBranchVarsFor({
-        pattern: defaults.branchPattern,
-        vars: defaults.branchVars,
-        explicitValues: record.laneConfig?.branchVars ?? null,
-      });
-      if (!toolVars.length) return message;
-      const issue = record.laneConfig?.linearIssue ?? record.laneConfig?.githubIssue ?? record.laneConfig?.jiraIssue ?? null;
-      const known = resolveDeterministicBranchVars({
-        pattern: defaults.branchPattern,
-        vars: defaults.branchVars,
-        issue,
-        explicitValues: record.laneConfig?.branchVars ?? null,
-      }).values;
+      const plan = launchBranchVarsPlan(record);
+      if (!plan?.toolVars.length) return message;
       const directive = buildBranchNamingDirective({
         laneId: record.snapshot.laneId,
         laneName: record.snapshot.laneName,
-        pattern: defaults.branchPattern,
-        vars: defaults.branchVars,
-        fallback: defaults.branchFallback,
-        toolVars,
-        knownValues: known,
-        issue,
+        plan,
+        fallback: deps.laneService.getNewLaneDefaults?.()?.defaults.branchFallback,
+        issue: launchIssue(record),
       });
       return { ...message, text: `${directive}\n\n${message.text}`, displayText: message.displayText ?? message.text };
     } catch (error) {
       logger.warn("chat_launch.branch_naming_directive_failed", { launchId: record.snapshot.launchId, error: getErrorMessage(error) });
       return message;
+    }
+  };
+
+  /** A CLI launch whose pattern has tool-only variables: say why no agent looks them up. */
+  const noteCliBranchNamingSkipped = (record: LaunchRecord): void => {
+    try {
+      const plan = launchBranchVarsPlan(record);
+      if (!plan?.toolVars.length) return;
+      logger.info("chat_launch.cli_branch_naming_skipped", {
+        launchId: record.snapshot.launchId,
+        laneId: record.snapshot.laneId,
+        toolVars: plan.toolVars,
+        reason: "CLI launches get no <daex-branch-naming> first turn; the branch keeps its deterministic and typed values.",
+      });
+    } catch (error) {
+      logger.debug("chat_launch.cli_branch_naming_check_failed", { launchId: record.snapshot.launchId, error: getErrorMessage(error) });
     }
   };
 
@@ -1311,6 +1333,7 @@ export function createChatLaunchService(deps: ChatLaunchServiceDeps) {
       if (record.snapshot.kind === "chat") {
         await runChatAgentStage(record);
       } else if (record.snapshot.kind === "cli" && !record.snapshot.agentStarted) {
+        noteCliBranchNamingSkipped(record);
         setStage(record, "agent", "running");
         record.snapshot.phase = "awaiting-client";
         publish(record);

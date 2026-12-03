@@ -26,7 +26,14 @@ describe("branch pattern grammar", () => {
     ["feature/{Version}_{slug}", expect.stringContaining("Write each variable")],
     ["feature/{version_{slug}", expect.stringContaining("Write each variable")],
     ["feature/}{slug}", expect.stringContaining("Write each variable")],
-    ["bad name/{slug}", "The pattern has characters a branch name can't contain."],
+    ["bad name/{slug}", expect.stringContaining("unsupported characters (a space)")],
+    // Fixed text reaches the `daex lanes rename-branch '<branch>'` line an agent runs: no shell syntax.
+    ["a$(id)/{slug}", expect.stringContaining('unsupported characters ("$", "(", ")")')],
+    ["x`id`/{slug}", expect.stringContaining("unsupported characters")],
+    ["it's/{slug}", expect.stringContaining("unsupported characters")],
+    ["a;b|c/{slug}", expect.stringContaining("unsupported characters")],
+    ["rel@v+1#_x/{slug}", null],
+    ["feature/..{slug}", "The pattern has characters a branch name can't contain."],
     [`${"a".repeat(121)}{slug}`, expect.stringContaining("Keep the pattern under")],
   ])("%s → %s", (pattern, problem) => {
     expect(laneBranchPatternProblem(pattern)).toEqual(problem);
@@ -95,7 +102,7 @@ describe("renderBranchPattern", () => {
     const rendered = renderBranchPattern({
       pattern: "feature/{version}_{slug}",
       slug: "fix login",
-      fallback: { mode: "fallback-pattern" },
+      fallback: { mode: "fallback-pattern", fallbackPattern: "" },
     });
     expect(rendered).toEqual({ branch: "daex/fix-login", missingVars: ["version"], usedFallback: true });
     expect(renderBranchPattern({

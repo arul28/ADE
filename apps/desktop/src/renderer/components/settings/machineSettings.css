@@ -89,10 +89,6 @@
   color: var(--kit-text-2);
 }
 
-/* What a privacy consent sends, in two short labelled paragraphs. */
-.ade-ms-privacy { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px 20px; margin-top: 4px; }
-.ade-ms-privacy > div { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-
 /* ── New lanes: one flow of steps under the tab ─────────────────────── */
 
 /* The tab's steps, 28px apart: Branch, Template. */
@@ -447,19 +443,8 @@
   border-bottom: 1px solid color-mix(in srgb, var(--color-fg) 7%, transparent);
 }
 
-/* ── Diagnostics: disk usage, categories, review table ─────────────── */
+/* ── Diagnostics: loading rows and storage items ───────────────────── */
 
-.ade-st-breakdown { display: flex; flex-direction: column; gap: 10px; }
-.ade-st-bar {
-  display: flex;
-  gap: 2px;
-  height: 6px;
-  border-radius: 999px;
-  overflow: hidden;
-  background: var(--kit-track);
-}
-.ade-st-bar > span { flex-basis: 0; min-width: 4px; }
-.ade-st-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; }
 .ade-st-shimmer {
   display: block;
   width: 70%;
@@ -469,36 +454,7 @@
   animation: pulse 1.6s ease-in-out infinite;
 }
 
-.ade-st-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
-.ade-st-cat {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-  padding: 14px;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--kit-panel-edge);
-  background: var(--kit-panel-bg);
-}
-.ade-st-cat-head { display: flex; align-items: center; gap: 9px; min-width: 0; }
-.ade-st-cat-head h3 { margin: 0; font-size: 13px; font-weight: 500; color: var(--color-fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ade-st-swatch { flex: none; width: 8px; height: 8px; border-radius: 2px; }
-.ade-st-cat-size { font-size: 13px; color: var(--color-fg); }
 .ade-st-items { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.ade-st-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  align-self: flex-start;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--kit-text-2);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-.ade-st-toggle:hover { color: var(--color-fg); }
 .ade-st-item {
   display: flex;
   align-items: center;
@@ -524,35 +480,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
-.ade-st-table-wrap {
-  overflow-x: auto;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--kit-panel-edge);
-  background: var(--kit-panel-bg);
-}
-.ade-st-table { width: 100%; min-width: 760px; border-collapse: collapse; font-size: 12px; }
-.ade-st-table th {
-  padding: 10px 12px;
-  text-align: left;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 500;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--kit-text-3);
-  border-bottom: 1px solid color-mix(in srgb, var(--color-fg) 7%, transparent);
-}
-.ade-st-table td { padding: 10px 12px; color: var(--kit-text-2); vertical-align: middle; }
-.ade-st-table tbody tr + tr td { border-top: 1px solid color-mix(in srgb, var(--color-fg) 6%, transparent); }
-
-.ade-st-details { font-size: 12px; color: var(--kit-text-3); padding: 0 2px; }
-.ade-st-details > summary { cursor: pointer; color: var(--kit-text-2); }
-.ade-st-details > p { margin-top: 8px; }
-
-.ade-st-journal { display: flex; flex-direction: column; padding: 0 14px 12px 34px; }
-.ade-st-journal-row { padding: 9px 0; }
-.ade-st-journal-row + .ade-st-journal-row { border-top: 1px solid color-mix(in srgb, var(--color-fg) 6%, transparent); }
 
 /* ── Archive ────────────────────────────────────────────────────────── */
 

@@ -260,12 +260,18 @@ Lanes
   daex lanes create [--name <name>] [--description <text>]
                    [--from default|primary|<branch>] [--on remote|local|uncommitted] [--branch-name <branch>]
                    [--existing-branch <branch>]   (no new branch: the lane works directly on <branch>)
+                   [--branch-var <name>=<value>]...   (a value for the branch pattern's {name})
                    [--template <id>|--no-template]
                    [--linear-issue-json '{...}' [--start-chat [--no-report] --provider <p> --model <m>]]
                    [--linear-issues-json '[{...},{...}]'] [--text|--json]
   daex lanes defaults [--text|--json]
   daex lanes defaults set [--from default|primary|<branch>] [--on remote|local] [--template <id>|--no-template]
-                         [--branch-pattern <pattern>]   (e.g. "daex/{slug}", "{user}/{slug}", "{slug}")
+                         [--branch-pattern <pattern>]   (e.g. "daex/{slug}", "{user}/{slug}", "feature/{version}_{issue}_{slug}")
+                         [--branch-var <name>=<source>[:<detail>]]...   (add or change one variable; see below)
+                         [--branch-var-remove <name>]... [--branch-vars-json '<{...}>'|--clear-branch-vars]
+                         [--branch-fallback omit|fallback-pattern] [--branch-fallback-pattern <pattern>]
+  daex lanes rename-branch <lane> <branch> [--dry-run] [--text|--json]
+                                                    Rename a lane's branch while it is unpushed, tracks nothing and has no PR
   daex lanes list | show | archive | unarchive | delete | deleted | appearance | templates | actions
 
   The project is the shell's project (ADE_PROJECT_ROOT, else the checkout you
@@ -276,8 +282,26 @@ Lanes
   away (best effort; the lane still works locally if the push fails), so the
   branch is ready for a PR.
 
+  Branch patterns: {slug} (the lane name, required once), {user} (git user.name),
+  and your own {variables} (lower-case letters, digits, - and _). Each variable
+  takes its value from a source:
+    --branch-var version=agent:"The release in the roadmap"   an AI fills it (the text is its instruction)
+    --branch-var kind=fixed:feat                               always "feat"
+    --branch-var issue=issue:identifier                        from the lane's issue: identifier, title-slug,
+                                                               assignee, team, cycle, milestone, label
+    --branch-var note=manual[:default]                         typed per lane (daex lanes create --branch-var note=spike)
+  --branch-vars-json sets the whole map, with every field:
+    '{"version":{"source":"agent","agentInstruction":"Look up the release in Notion","needsTools":true,
+      "allowedValues":["v1.6.0","v1.7.0"],"required":true}}'
+  needsTools: the lane's agent looks the value up with its MCP servers and renames the
+  branch as its first step (daex lanes rename-branch). An empty value is left out with
+  one separator next to it (--branch-fallback omit, the default), or the whole branch
+  uses --branch-fallback-pattern (default "daex/{slug}").
+
     $ daex lanes list --text                       List lanes and their branches (adopts new worktrees)
     $ daex lanes show <lane> --text                 Inspect one lane status
+    $ daex lanes rename-branch <lane> feature/v1.6.0_fix-login
+                                                    Rename an unpushed lane branch (agents: after filling branch variables)
     $ daex lane drift --lane <lane> --text          Check whether the worktree HEAD drifted off the lane's branch
     $ daex lane drift resolve --lane <lane> --switch-back
                                                     Restore the worktree to the lane's recorded branch (refuses if dirty)

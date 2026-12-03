@@ -699,7 +699,6 @@ import type {
   RenameLaneBranchArgs,
   RenameLaneBranchResult,
   NewLaneDefaultsPatch,
-  ResolveLaneBranchVarsArgs,
   ResolveLaneBranchVarsResult,
   LaneBranchNameCheck,
   RebaseAbortArgs,
@@ -908,6 +907,8 @@ import type {
 import type { Logger } from "../logging/logger";
 import type { AdeDb } from "../state/kvDb";
 import type { createLaneService } from "../lanes/laneService";
+import { parseResolveLaneBranchVarsArgs } from "../lanes/laneBranchVarResolver";
+import { normalizeLaneBranchVarValues } from "../../../shared/laneBranchName";
 import type { createLaneEnvironmentService } from "../lanes/laneEnvironmentService";
 import type { createLaneTemplateService } from "../lanes/laneTemplateService";
 import type { createPortAllocationService } from "../lanes/portAllocationService";
@@ -9109,6 +9110,7 @@ export function registerIpc({
             }),
           }
         : {}),
+      ...(normalizeLaneBranchVarValues(record.branchVars) ? { branchVars: normalizeLaneBranchVarValues(record.branchVars) } : {}),
     };
   };
 
@@ -9785,8 +9787,7 @@ export function registerIpc({
   });
   handle(IPC.agentChatResolveBranchVars, async (_event, arg: unknown): Promise<ResolveLaneBranchVarsResult> => {
     const ctx = ensureAgentChatContext();
-    const args = arg && typeof arg === "object" && !Array.isArray(arg) ? arg as ResolveLaneBranchVarsArgs : { promptHint: "" };
-    return await ctx.agentChatService.resolveBranchVars(args);
+    return await ctx.agentChatService.resolveBranchVars(parseResolveLaneBranchVarsArgs(arg));
   });
 
   handle(IPC.agentChatParallelLaunchStateGet, async (_event, arg: unknown): Promise<AgentChatParallelLaunchState | null> => {

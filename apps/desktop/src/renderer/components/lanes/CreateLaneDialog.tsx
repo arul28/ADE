@@ -1,19 +1,15 @@
 import React from "react";
 import {
   ArrowSquareIn,
-  CaretDown,
   Info,
   CaretUpDown,
-  CircleNotch,
   GitBranch,
   Palette,
-  Sparkle,
   X,
 } from "@phosphor-icons/react";
 import { Banner } from "../ui/notice/Banner";
 import type {
   BranchPullRequest,
-  LaneBranchVarConfig,
   LaneLinearIssue,
   LaneSummary,
   LaneTemplate,
@@ -38,10 +34,10 @@ import { linearIssueLaneName, resolveLinearIssueBranchName } from "../../../shar
 import { branchExistsForLinearIssue } from "./linearIssueDisplay";
 import { LinearMark } from "./linearBrand";
 import { LinearIssueSelectModal } from "../app/LinearIssueSelectModal";
-import { laneHoldingBranch, startSourceBranch } from "./laneStartOptions";
+import { laneHolderLabel, laneHoldingBranch, startSourceBranch } from "./laneStartOptions";
 import { isMacPlatform, modifierKeyLabel } from "../../lib/platform";
 import type { LaneMachineOption } from "./laneMachines";
-import { ComposerPopover, LaneCloudSizeChip, LaneMachineChip, LaneTemplateChip, PopItem } from "./createLaneComposerChips";
+import { ComposerPopover, LaneCloudSizeChip, LaneMachineChip, LaneTemplateChip } from "./createLaneComposerChips";
 import type { AdeCloudLaneChoice } from "./useAdeCloudLaneTarget";
 import type { CloudTier, CloudTierId } from "../../../shared/cloudTiers";
 import type { CloudUnitWords } from "../../../shared/cloudUnitWords";
@@ -52,14 +48,12 @@ import { isImeComposing } from "../../lib/imeComposition";
 import { BRAND } from "../../../shared/brand";
 import { isInParkedSurface } from "../../lib/parkedSurface";
 import { MenuSettingsFooter } from "../ui/MenuSettingsFooter";
-import {
-  BRANCH_VAR_TONE_BADGE,
-  BRANCH_VAR_TONE_ICON,
-  branchVarPlaceholder,
-  branchVarTone,
-} from "./branchVarDisplay";
+import { BranchVarsStrip, branchVarsHint, type CreateLaneBranchVars } from "./CreateLaneBranchVars";
 
 export type CreateLaneMode = "new" | "existing";
+
+/** The dialog's popovers, one open at a time: a chip, Auto-fill, or one variable's values. */
+type CreateLaneOpenChip = "color" | "machine" | "size" | "source" | "template" | "ai" | `var:${string}`;
 
 const MODE_LABEL: Record<CreateLaneMode, string> = {
   new: "Create new branch",
@@ -106,35 +100,6 @@ export type CreateLaneAdeCloud = {
   onChooseOs: (os: CloudComputerOs) => void;
   /** Why the lane can't start on ADE Cloud now (a fact of the account), or null. */
   problem: string | null;
-};
-
-/** One custom `{variable}` of the project's branch pattern, as the dialog shows it. */
-export type CreateLaneBranchVarField = {
-  name: string;
-  config?: LaneBranchVarConfig;
-  /** What the field holds: the person's value, or the one the config and issue give. */
-  value: string;
-  /** True while the value comes from the config or the issue, not the person. */
-  auto: boolean;
-};
-
-/** The branch pattern's custom variables; null when the pattern has none (nothing shows). */
-export type CreateLaneBranchVars = {
-  fields: CreateLaneBranchVarField[];
-  /** Variables with no value; the branch leaves them out (or uses the fallback). */
-  missingVars: string[];
-  /** Variables marked required that have no value. */
-  requiredMissing: string[];
-  onChange: (name: string, value: string) => void;
-  /** "Auto-fill"; null when the lane's machine can't do it. */
-  ai: {
-    running: boolean;
-    error: string | null;
-    notes: string | null;
-    /** No lane name or issue yet: ask what the lane is for first. */
-    needsHint: boolean;
-    onRun: (hint?: string) => void;
-  } | null;
 };
 
 /** A branch the new computer can find: a remote branch, or a local one with a remote copy. */
@@ -414,12 +379,12 @@ export function CreateLaneDialog({
     || selectedLinearBranchConflict;
 
   // One popover open at a time: a chip's name, or `var:<name>` for a variable's values.
-  const [openChip, setOpenChip] = React.useState<string | null>(null);
+  const [openChip, setOpenChip] = React.useState<CreateLaneOpenChip | null>(null);
   // The open branch picker's search text. Kept here, outside the dialog's
   // body (dropped while its page is parked), so a project switch keeps it;
   // it lives as long as its popover, as before.
   const [pickerQuery, setPickerQuery] = React.useState("");
-  const chipProps = (chip: string) => ({
+  const chipProps = (chip: CreateLaneOpenChip) => ({
     open: openChip === chip,
     mode: createMode,
     onOpenChange: (next: boolean) => {
@@ -656,25 +621,7 @@ export function CreateLaneDialog({
                   />
                 </label>
                 {branchVars && branchVars.fields.length > 0 ? (
-                  <div className="cl-vars" role="group" aria-label="Branch variables">
-                    {branchVars.fields.map((field) => (
-                      <BranchVarToken
-                        key={field.name}
-                        field={field}
-                        required={branchVars.requiredMissing.includes(field.name)}
-                        onChange={branchVars.onChange}
-                        popover={chipProps(`var:${field.name}`)}
-                        onPicked={() => setOpenChip(null)}
-                      />
-                    ))}
-                    {branchVars.ai ? (
-                      <AutoFillButton
-                        ai={branchVars.ai}
-                        popover={chipProps("ai")}
-                        onDone={() => setOpenChip(null)}
-                      />
-                    ) : null}
-                  </div>
+                  <BranchVarsStrip branchVars={branchVars} popoverFor={chipProps} onClosePopover={() => setOpenChip(null)} />
                 ) : null}
                 <div className="cl-hint-row">
                   {createBranchProblem ? (
@@ -682,7 +629,7 @@ export function CreateLaneDialog({
                   ) : branchVars && branchVars.fields.length > 0 ? (
                     <span
                       className="cl-hint"
-                      data-tone={branchVars.ai?.error || branchVars.requiredMissing.length ? "warn" : undefined}
+                      data-tone={branchVars.ai.error || branchVars.requiredMissing.length ? "warn" : undefined}
                       aria-live="polite"
                     >
                       {branchVarsHint(branchVars)}
@@ -748,7 +695,7 @@ export function CreateLaneDialog({
                       onChange={(event) => setCreateStart({ ...createStart, on: event.target.checked ? "uncommitted" : "local" })}
                     />
                     <span>
-                      Bring my uncommitted changes from {startHolder.laneType === "primary" ? "the main checkout" : <b>{startHolder.name}</b>}
+                      Bring my uncommitted changes from <LaneHolderName holder={startHolder} />
                     </span>
                   </label>
                 ) : null}
@@ -810,7 +757,7 @@ export function CreateLaneDialog({
                   </span>
                 ) : importHolder ? (
                   <span className="cl-hint" data-tone="warn">
-                    <b>{createImportBranch}</b> is already open in {importHolder.laneType === "primary" ? "the main checkout" : <b>{importHolder.name}</b>}.
+                    <b>{createImportBranch}</b> is already open in <LaneHolderName holder={importHolder} />.
                     {" "}A branch can only be open in one lane at a time.
                   </span>
                 ) : createImportBranch ? (
@@ -937,176 +884,8 @@ export function CreateLaneDialog({
   );
 }
 
-/** One line under the variables: Auto-fill's note or failure, else what is still empty. */
-function branchVarsHint(branchVars: CreateLaneBranchVars): string | null {
-  if (branchVars.ai?.error) return branchVars.ai.error;
-  if (branchVars.ai?.running) return "Auto-filling…";
-  if (branchVars.requiredMissing.length) {
-    return `${branchVars.requiredMissing.map((name) => `{${name}}`).join(", ")} ${branchVars.requiredMissing.length === 1 ? "is" : "are"} required.`;
-  }
-  if (branchVars.ai?.notes) return branchVars.ai.notes;
-  if (branchVars.missingVars.length) {
-    const names = branchVars.missingVars.map((name) => `{${name}}`).join(", ");
-    return `${names} ${branchVars.missingVars.length === 1 ? "has" : "have"} no value yet.`;
-  }
-  return null;
-}
-
-/**
- * One `{variable}` as a token in its source's tint: a list of allowed values
- * opens as a one-click menu; any other value is typed in place, and the token
- * grows with it.
- */
-function BranchVarToken({
-  field,
-  required,
-  onChange,
-  popover,
-  onPicked,
-}: {
-  field: CreateLaneBranchVarField;
-  required: boolean;
-  onChange: (name: string, value: string) => void;
-  popover: { open: boolean; mode: CreateLaneMode; onOpenChange: (next: boolean) => void };
-  onPicked: () => void;
-}) {
-  const allowed = field.config?.allowedValues ?? [];
-  const tone = branchVarTone(field.config);
-  const Icon = BRANCH_VAR_TONE_ICON[tone];
-  const label = `{${field.name}}`;
-  const title = `${label} · ${BRANCH_VAR_TONE_BADGE[tone]} · ${branchVarPlaceholder(field.config)}`;
-  if (allowed.length > 0) {
-    const current = allowed.find((value) => value.toLowerCase() === field.value.toLowerCase()) ?? "";
-    const pick = (value: string) => {
-      onChange(field.name, value);
-      onPicked();
-    };
-    return (
-      <ComposerPopover
-        {...popover}
-        fit="content"
-        restoreFocus
-        trigger={(
-          <button
-            type="button"
-            className="cl-var"
-            data-bv-tone={tone}
-            data-auto={field.auto ? "true" : undefined}
-            data-tone={required ? "warn" : undefined}
-            aria-label={`${label}: ${current || "none"}`}
-            title={title}
-          >
-            <Icon size={11} weight="fill" aria-hidden />
-            {current || <span className="cl-var-empty">{field.name}</span>}
-            <CaretDown size={9} weight="bold" className="cl-var-caret" aria-hidden />
-          </button>
-        )}
-      >
-        <div role="radiogroup" aria-label={label}>
-          {allowed.map((value) => (
-            <PopItem key={value} radio title={<span className="font-mono">{value}</span>} selected={value === current} onSelect={() => pick(value)} />
-          ))}
-          {current ? (
-            <>
-              <div className="cl-pop-rule" />
-              <PopItem title="None" muted onSelect={() => pick("")} />
-            </>
-          ) : null}
-        </div>
-      </ComposerPopover>
-    );
-  }
-  return (
-    <label
-      className="cl-var"
-      data-bv-tone={tone}
-      data-auto={field.auto ? "true" : undefined}
-      data-tone={required ? "warn" : undefined}
-      title={title}
-    >
-      <Icon size={11} weight="fill" aria-hidden />
-      <input
-        value={field.value}
-        onChange={(event) => onChange(field.name, event.target.value)}
-        placeholder={field.name}
-        aria-label={label}
-        size={Math.max(3, (field.value || field.name).length)}
-        spellCheck={false}
-        autoCapitalize="off"
-        autoCorrect="off"
-        maxLength={80}
-      />
-    </label>
-  );
-}
-
-/**
- * "Auto-fill": runs at once from the lane name or issue; with neither yet,
- * it first asks in one line what the lane is for.
- */
-function AutoFillButton({
-  ai,
-  popover,
-  onDone,
-}: {
-  ai: NonNullable<CreateLaneBranchVars["ai"]>;
-  popover: { open: boolean; mode: CreateLaneMode; onOpenChange: (next: boolean) => void };
-  onDone: () => void;
-}) {
-  const [hint, setHint] = React.useState("");
-  const run = (text?: string) => {
-    onDone();
-    ai.onRun(text);
-  };
-  return (
-    <ComposerPopover
-      open={popover.open}
-      mode={popover.mode}
-      fit="content"
-      onOpenChange={(next) => {
-        if (next && ai.running) return;
-        if (next && !ai.needsHint) {
-          run();
-          return;
-        }
-        popover.onOpenChange(next);
-      }}
-      trigger={(
-        <button
-          type="button"
-          className="cl-ai"
-          aria-busy={ai.running || undefined}
-          disabled={ai.running}
-          title="Fill the variables from the lane name, the issue and each variable's instruction"
-        >
-          {ai.running
-            ? <CircleNotch size={11} weight="bold" className="cl-ai-spin" />
-            : <Sparkle size={11} weight="fill" />}
-          {ai.running ? "Filling…" : "Auto-fill"}
-        </button>
-      )}
-    >
-      <form
-        className="cl-ai-ask"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (hint.trim()) run(hint);
-        }}
-      >
-        <input
-          className="kit-input"
-          data-size="sm"
-          value={hint}
-          onChange={(event) => setHint(event.target.value)}
-          placeholder="What is this lane for?"
-          aria-label="What is this lane for?"
-          autoFocus
-          spellCheck
-        />
-        <button type="submit" className="kit-btn kit-btn-primary" data-size="sm" disabled={!hint.trim()}>
-          Fill
-        </button>
-      </form>
-    </ComposerPopover>
-  );
+/** The lane holding a branch, in a sentence: "the main checkout", or the lane's name in bold. */
+function LaneHolderName({ holder }: { holder: LaneSummary }) {
+  const label = laneHolderLabel(holder);
+  return label.isLaneName ? <b>{label.text}</b> : <>{label.text}</>;
 }

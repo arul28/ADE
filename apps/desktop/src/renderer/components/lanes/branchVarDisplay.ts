@@ -8,6 +8,7 @@ import type {
 } from "../../../shared/types";
 import {
   laneBranchSlug,
+  laneBranchPatternTokens,
   renderBranchPattern,
   resolveDeterministicBranchVars,
   sanitizeBranchVarValue,
@@ -77,22 +78,6 @@ export function branchVarSource(config: LaneBranchVarConfig | undefined): LaneBr
   return config?.source ?? "manual";
 }
 
-/** A few words about where a variable's value comes from, for a collapsed row. */
-export function branchVarSummary(config: LaneBranchVarConfig | undefined): string {
-  const allowed = config?.allowedValues ?? [];
-  const allowedText = allowed.length > 3 ? `${allowed.slice(0, 3).join(", ")} +${allowed.length - 3}` : allowed.join(", ");
-  switch (branchVarSource(config)) {
-    case "fixed":
-      return config?.defaultValue || "No value yet";
-    case "issue":
-      return config?.issueField ? BRANCH_VAR_ISSUE_FIELD_LABEL[config.issueField] : "Pick a field";
-    case "agent":
-      return config?.agentInstruction || allowedText || "AI picks it from the request";
-    default:
-      return allowedText || (config?.defaultValue ? `Default ${config.defaultValue}` : "Typed per lane");
-  }
-}
-
 /** What the New lane dialog's field says while it is empty. */
 export function branchVarPlaceholder(config: LaneBranchVarConfig | undefined): string {
   switch (branchVarSource(config)) {
@@ -105,9 +90,12 @@ export function branchVarPlaceholder(config: LaneBranchVarConfig | undefined): s
   }
 }
 
+/** The lane name every sample branch in Settings and the dialogs is made for. */
+export const SAMPLE_LANE_NAME = "Fix login bug";
+
 const SAMPLE_ISSUE: LaneBranchIssueContext = {
   identifier: "ENG-123",
-  title: "Fix login bug",
+  title: SAMPLE_LANE_NAME,
   assignee: "Sam Lee",
   team: "Eng",
   cycle: "Cycle 12",
@@ -136,7 +124,7 @@ function sampleBranchVarValues(pattern: string, vars: Record<string, LaneBranchV
 }
 
 /**
- * The branch "Fix login bug" gets under a pattern, with believable values for
+ * The branch `SAMPLE_LANE_NAME` gets under a pattern, with believable values for
  * every custom variable (its default, its first allowed value, a sample
  * issue's field, or a guess from its name). `allMissing` renders it as if no
  * variable had a value, to show the fallback.
@@ -152,7 +140,7 @@ export function sampleBranchForPattern(args: {
   const values = args.allMissing ? {} : sampleBranchVarValues(args.pattern, vars);
   return renderBranchPattern({
     pattern: args.pattern,
-    slug: "Fix login bug",
+    slug: SAMPLE_LANE_NAME,
     user: args.user,
     values,
     // All missing: no defaults either, so the fallback shows.
@@ -179,17 +167,16 @@ export function sampleBranchPieces(args: {
 }): BranchSamplePiece[] {
   const vars = args.vars ?? {};
   const values = sampleBranchVarValues(args.pattern, vars);
-  const pieces: BranchSamplePiece[] = [];
-  let last = 0;
-  for (const match of args.pattern.matchAll(/\{([a-z][a-z0-9_-]*)\}/gu)) {
-    const index = match.index ?? 0;
-    if (index > last) pieces.push({ kind: "text", text: args.pattern.slice(last, index) });
-    const name = match[1] ?? "";
-    if (name === "slug") pieces.push({ kind: "slug", text: laneBranchSlug("Fix login bug") });
-    else if (name === "user") pieces.push({ kind: "user", text: laneBranchSlug(args.user) || "user" });
-    else pieces.push({ kind: "var", name, text: values[name] ?? name, tone: branchVarTone(vars[name]) });
-    last = index + match[0].length;
-  }
-  if (last < args.pattern.length) pieces.push({ kind: "text", text: args.pattern.slice(last) });
-  return pieces;
+  return (laneBranchPatternTokens(args.pattern) ?? []).map((part): BranchSamplePiece => {
+    switch (part.kind) {
+      case "slug":
+        return { kind: "slug", text: laneBranchSlug(SAMPLE_LANE_NAME) };
+      case "user":
+        return { kind: "user", text: laneBranchSlug(args.user) || "user" };
+      case "var":
+        return { kind: "var", name: part.name, text: values[part.name] ?? part.name, tone: branchVarTone(vars[part.name]) };
+      default:
+        return { kind: "text", text: part.text };
+    }
+  });
 }

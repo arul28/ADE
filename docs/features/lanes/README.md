@@ -140,17 +140,33 @@ branch name.
   older brain rewrites `lanes.newLaneDefaults` in its own shape. An older
   brain does not know custom patterns: it reads one as the default
   `daex/{slug}` and refuses to save one.
-- **Auto-create.** The one naming call (`generateAutoLaneIdentity`) also fills
-  the `agent` variables (JSON schema `enum` from `allowedValues`). A variable
-  with `needsTools` is the lane agent's first step: the launch puts a
-  `<daex-branch-naming>` block in front of the opening message (the person
-  sees only their prompt; every provider gets it as part of the first user
-  turn), naming the pattern and `daex lanes rename-branch <laneId> <branch>`.
-  Meanwhile the branch gets an interim name from the values known.
+- **New lane.** The one naming call (`generateAutoLaneIdentity`) also fills
+  the `agent` variables nobody typed (JSON schema `enum` from
+  `allowedValues`); a typed value (`ChatLaunchLaneConfig.branchVars`) is
+  never sent to the AI or overwritten (`planBranchVars`). `issue` variables
+  read the lane's Linear issue, else its first GitHub or Jira issue. A
+  variable with `needsTools` is the lane agent's first step: a **Chat**
+  launch puts a `<daex-branch-naming>` block in front of the opening message
+  (the person sees only their prompt; all 13 chat providers get it as part of
+  the first user turn), naming the pattern and
+  `daex lanes rename-branch <laneId> '<branch>'`. A **CLI** launch has no
+  first turn DAEX writes, so it gets no block: its branch keeps the
+  deterministic and typed values (the brain logs
+  `chat_launch.cli_branch_naming_skipped`). Meanwhile the branch gets an
+  interim name from the values known. An `agentInstruction`, an issue title
+  and other config text go into these prompts only as quoted data, one line,
+  without `<` or `>`.
+- **Pattern text.** Outside `{variables}` a pattern holds only letters,
+  digits and `. _ - / @ + #`, so no branch or `rename-branch` line can carry
+  shell syntax (`laneBranchPatternProblem`; iOS
+  `laneBranchPatternTextIsClean`).
 - **Auto-fill** (`agentChat.resolveBranchVars`, chat domain, a read; sync
-  `chat.resolveBranchVars`): one fast tool-less call, or with `needsTools` a
-  read-only one-shot task with the provider's tools and MCP servers. No model
-  available is an answer with `error`, never a throw.
+  `chat.resolveBranchVars`; args parsed by `parseResolveLaneBranchVarsArgs`):
+  one fast tool-less call, or with `needsTools` a read-only one-shot task with
+  the provider's tools and MCP servers. It runs on the helper of the passed
+  `modelId` / `provider`, else on any signed-in Claude, Codex or Cursor
+  helper, else the first other model (never a free or DAEX Free model). No
+  model available is an answer with `error`, never a throw.
 
 Auto-create lanes start on a placeholder `<prefix><8 hex>` marked with git
 config `branch.<name>.adeautolane` (`daex/<8 hex>` and `ade/<8 hex>` count as

@@ -17,11 +17,13 @@ import {
   BRANCH_VAR_SOURCE_LABEL,
   BRANCH_VAR_TONE_BADGE,
   BRANCH_VAR_TONE_ICON,
+  SAMPLE_LANE_NAME,
   branchVarSource,
   branchVarTone,
   type BranchSamplePiece,
 } from "../lanes/branchVarDisplay";
 import "../lanes/createLaneComposer.css";
+import "../lanes/branchVarTones.css";
 
 /** Arrow keys, Home and End move between the buttons of one role in a group, and pick the one they land on. */
 function roveButtons(event: KeyboardEvent<HTMLElement>, role: "tab" | "radio") {
@@ -380,7 +382,7 @@ function AllowedValuesField({
 }
 
 /**
- * The live preview under a custom pattern: "Fix login bug" as a branch, each
+ * The live preview under a custom pattern: `SAMPLE_LANE_NAME` as a branch, each
  * variable tinted by its source (a click opens its tab). With variables, the
  * right end picks what a missing value does; Fallback opens its pattern below.
  */
@@ -405,11 +407,12 @@ export function BranchPreviewBar({
     disabled?: boolean;
   } | null;
 }) {
-  const usesPattern = missing?.fallback.mode === "fallback-pattern";
+  const fallbackPattern = missing?.fallback.mode === "fallback-pattern" ? missing.fallback.fallbackPattern : null;
+  const usesPattern = fallbackPattern !== null;
   return (
     <div className="kit-panel ade-nl-preview">
       <div className="ade-nl-preview-row">
-        <span className="ade-nl-preview-from">“Fix login bug”</span>
+        <span className="ade-nl-preview-from">“{SAMPLE_LANE_NAME}”</span>
         <ArrowRight size={11} className="ade-nl-preview-arrow" aria-hidden />
         <span className="ade-nl-preview-branch" title={branch} aria-label={`Branch: ${branch}`}>
           {pieces.map((piece, index) => {
@@ -458,7 +461,7 @@ export function BranchPreviewBar({
                 title="Use a whole other pattern when a value is missing"
                 onClick={() => {
                   if (!usesPattern) {
-                    missing.onChange({ mode: "fallback-pattern", fallbackPattern: missing.fallback.fallbackPattern ?? DEFAULT_LANE_BRANCH_PATTERN });
+                    missing.onChange({ mode: "fallback-pattern", fallbackPattern: DEFAULT_LANE_BRANCH_PATTERN });
                   }
                 }}
               >
@@ -468,10 +471,10 @@ export function BranchPreviewBar({
           </span>
         ) : null}
       </div>
-      {missing && usesPattern ? (
+      {missing && fallbackPattern !== null ? (
         <FallbackPatternField
-          key={missing.fallback.fallbackPattern ?? "default"}
-          fallback={missing.fallback}
+          key={fallbackPattern}
+          savedPattern={fallbackPattern}
           onChange={missing.onChange}
           example={missing.fallbackExample}
           disabled={missing.disabled}
@@ -483,17 +486,16 @@ export function BranchPreviewBar({
 
 /** The fallback pattern, saved on Enter or blur; Escape puts the saved one back. */
 function FallbackPatternField({
-  fallback,
+  savedPattern,
   onChange,
   example,
   disabled,
 }: {
-  fallback: LaneBranchFallbackConfig;
+  savedPattern: string;
   onChange: (fallback: LaneBranchFallbackConfig) => void;
   example: string;
   disabled?: boolean;
 }) {
-  const savedPattern = fallback.fallbackPattern ?? DEFAULT_LANE_BRANCH_PATTERN;
   const [draft, setDraft] = useState(savedPattern);
   const [problem, setProblem] = useState<string | null>(null);
   const commit = () => {

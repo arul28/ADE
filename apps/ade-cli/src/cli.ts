@@ -227,6 +227,8 @@ import {
   type LaneStart,
 } from "../../desktop/src/shared/laneStart";
 import {
+  DEFAULT_LANE_BRANCH_PATTERN,
+  isLaneBranchVarName,
   LANE_BRANCH_ISSUE_FIELDS,
   LANE_BRANCH_VAR_SOURCES,
   normalizeLaneBranchFallback,
@@ -8110,7 +8112,7 @@ function formatLaneDefaultsText(value: unknown): string {
   ];
   return [
     `Start from: ${LANE_START_FROM_LABEL[start.from]}${branch ? ` (${branch})` : ""} on ${LANE_START_ON_LABEL[start.on]}${ref ? ` → ${ref}` : ""}`,
-    `Branch names: ${asString(defaults.branchPattern) ?? "ade/{slug}"}`,
+    `Branch names: ${asString(defaults.branchPattern) ?? DEFAULT_LANE_BRANCH_PATTERN}`,
     ...branchVarsText,
     `Template: ${asString(defaults.templateId) ?? "none"}`,
     `Saved for: ${scope.kind === "this-computer" ? "this computer only" : `your account · ${asString(scope.repo) ?? "project"}`}`,
@@ -8126,7 +8128,7 @@ function parseBranchVarDefinition(raw: string): [string, JsonObject] {
   const eq = raw.indexOf("=");
   const name = (eq < 0 ? raw : raw.slice(0, eq)).trim();
   const spec = eq < 0 ? "" : raw.slice(eq + 1).trim();
-  if (!/^[a-z][a-z0-9_-]*$/.test(name) || name === "slug" || name === "user") {
+  if (!isLaneBranchVarName(name)) {
     throw new CliUsageError(`--branch-var needs <name>=<source>[:<detail>] with a lower-case name other than slug or user (got "${raw}").`);
   }
   const colon = spec.indexOf(":");
@@ -8153,7 +8155,7 @@ function parseBranchVarValues(raw: readonly string[]): JsonObject | null {
   for (const entry of raw) {
     const eq = entry.indexOf("=");
     const name = eq < 0 ? "" : entry.slice(0, eq).trim();
-    if (!/^[a-z][a-z0-9_-]*$/.test(name)) throw new CliUsageError(`--branch-var needs <name>=<value> (got "${entry}").`);
+    if (!isLaneBranchVarName(name)) throw new CliUsageError(`--branch-var needs <name>=<value> with a lower-case variable name other than slug or user (got "${entry}").`);
     values[name] = entry.slice(eq + 1);
   }
   return values;
@@ -8732,12 +8734,12 @@ function buildLanePlan(args: string[]): CliPlan {
     const noTemplate = readFlag(args, ["--no-template"]);
     if (requestedTemplateId != null && noTemplate) throw new CliUsageError("Choose --template or --no-template.");
     const issuesJson = readValue(args, ["--linear-issues-json"]);
-    if (issuesJson) { const issues = parseJson(issuesJson, "--linear-issues-json"); if (!Array.isArray(issues)) throw new CliUsageError("--linear-issues-json must be an array."); return buildBatchCreateLanesFromLinearPlan([...args, ...(changes.from ? ["--from", changes.from] : []), ...(changes.on ? ["--on", changes.on] : []), ...(branchName ? ["--branch-name", branchName] : []), ...(requestedTemplateId ? ["--template", requestedTemplateId] : []), ...(noTemplate ? ["--no-template"] : [])], issues as JsonObject[]); }
+    if (issuesJson) { const issues = parseJson(issuesJson, "--linear-issues-json"); if (!Array.isArray(issues)) throw new CliUsageError("--linear-issues-json must be an array."); return buildBatchCreateLanesFromLinearPlan([...args, ...(changes.from ? ["--from", changes.from] : []), ...(changes.on ? ["--on", changes.on] : []), ...(branchName ? ["--branch-name", branchName] : []), ...(requestedTemplateId ? ["--template", requestedTemplateId] : []), ...(noTemplate ? ["--no-template"] : [])], issues as JsonObject[], branchVarValues); }
     const issueJson = readValue(args, ["--linear-issue-json"]);
     // A chat launch (any spelling), or lineage flags that only make sense with
     // one, go through the Linear chat path, which launches or refuses them.
     const wantsLinearChat = readFlag([...args], ["--start-chat", "--launch", "--start-agent"]) || Boolean(findFlagName(args, CHAT_ONLY_LINEAGE_FLAGS));
-    if (issueJson && wantsLinearChat) { const issue = parseJson(issueJson, "--linear-issue-json"); if (!isRecord(issue)) throw new CliUsageError("--linear-issue-json must be an object."); return buildCreateLaneFromLinearPlan([...args, ...(changes.from ? ["--from", changes.from] : []), ...(changes.on ? ["--on", changes.on] : []), ...(branchName ? ["--branch-name", branchName] : []), ...(requestedTemplateId ? ["--template", requestedTemplateId] : []), ...(noTemplate ? ["--no-template"] : [])], issue); }
+    if (issueJson && wantsLinearChat) { const issue = parseJson(issueJson, "--linear-issue-json"); if (!isRecord(issue)) throw new CliUsageError("--linear-issue-json must be an object."); return buildCreateLaneFromLinearPlan([...args, ...(changes.from ? ["--from", changes.from] : []), ...(changes.on ? ["--on", changes.on] : []), ...(branchName ? ["--branch-name", branchName] : []), ...(requestedTemplateId ? ["--template", requestedTemplateId] : []), ...(noTemplate ? ["--no-template"] : [])], issue, branchVarValues); }
     const parsedIssue = issueJson ? parseJson(issueJson, "--linear-issue-json") : null;
     if (issueJson && !isRecord(parsedIssue)) throw new CliUsageError("--linear-issue-json must be an object.");
     const input: JsonObject = { name: requireValue(readValue(args, ["--name"]) ?? firstPositional(args) ?? (isRecord(parsedIssue) ? asString(parsedIssue.title) ?? asString(parsedIssue.identifier) ?? asString(parsedIssue.id) : null), "name") };
@@ -10037,7 +10039,11 @@ function buildChatCreateConfigPreview(
  */
 const CHAT_ONLY_LINEAGE_FLAGS = [...SPAWN_TYPE_FLAGS, ...NO_REPORT_FLAGS, ...CHAT_PARENT_FLAGS];
 
-function buildCreateLaneFromLinearPlan(args: string[], issue: JsonObject): CliPlan {
+function buildCreateLaneFromLinearPlan(
+  args: string[],
+  issue: JsonObject,
+  branchVars?: JsonObject | null,
+): CliPlan {
   const explicitName = readValue(args, ["--name"]);
   const derivedName =
     asString(issue.title) ??
@@ -10051,6 +10057,7 @@ function buildCreateLaneFromLinearPlan(args: string[], issue: JsonObject): CliPl
   maybePut(createInput, "description", readValue(args, ["--description", "--desc"]));
   const startFlags = readLaneStartFlags(args);
   maybePut(createInput, "branchName", readValue(args, ["--branch-name"]));
+  if (branchVars) createInput.branchVars = branchVars;
   maybePut(createInput, "templateId", readValue(args, ["--template"]));
   if (readFlag(args, ["--no-template"])) createInput.skipSetup = true;
 
@@ -10182,7 +10189,11 @@ function buildCreateLaneFromLinearPlan(args: string[], issue: JsonObject): CliPl
  * `--start-chat` is intentionally rejected here: auto-launching N agents belongs
  * to the desktop BatchLaunchModal; the CLI batch path only creates lanes.
  */
-function buildBatchCreateLanesFromLinearPlan(args: string[], issues: JsonObject[]): CliPlan {
+function buildBatchCreateLanesFromLinearPlan(
+  args: string[],
+  issues: JsonObject[],
+  branchVars?: JsonObject | null,
+): CliPlan {
   if (readFlag(args, ["--start-chat", "--launch", "--start-agent"])) {
     throw new CliUsageError(
       "Multiple issues create lanes only. Use `daex lanes create --linear-issue-json ... --start-chat` for one issue.",
@@ -10204,6 +10215,7 @@ function buildBatchCreateLanesFromLinearPlan(args: string[], issues: JsonObject[
         `Linear lane ${index + 1}`,
       linearIssue: issue,
       ...(branchName ? { branchName } : {}),
+      ...(branchVars ? { branchVars } : {}),
       ...(templateId ? { templateId } : {}),
       ...(skipSetup ? { skipSetup: true } : {}),
     };

@@ -4,6 +4,8 @@
  * popover, so the dialog never grows past one screen.
  */
 
+@import "./branchVarTones.css";
+
 /* Popovers portal out of the composer, so they carry the same palette, and so
    does the start field Settings shows outside it. */
 .cl-composer, .cl-pop, .cl-field[data-mode] {
@@ -16,18 +18,6 @@
   flex-direction: column;
   gap: 16px;
 }
-/*
- * A branch variable's source tint (branchVarDisplay.ts), the same in
- * Settings › New lanes and this dialog. `--bv` fills and edges; `--bv-text`
- * is the readable text shade of it in light and dark themes.
- */
-[data-bv-tone] { --bv: var(--kit-text-2); --bv-text: color-mix(in srgb, var(--bv) 72%, var(--color-fg)); }
-[data-bv-tone="agent"] { --bv: #a78bfa; }
-[data-bv-tone="tools"] { --bv: #22d3ee; }
-[data-bv-tone="issue"] { --bv: #7c86f0; }
-[data-bv-tone="fixed"] { --bv: #2dd4bf; }
-[data-bv-tone="manual"] { --bv: #94a3b8; }
-
 /* The current mode's colour, used by its switch and its field icon. */
 [data-mode="new"]:is(.cl-composer, .cl-pop, .cl-field) { --cl-mode: var(--cl-new); }
 [data-mode="existing"]:is(.cl-composer, .cl-pop) { --cl-mode: var(--cl-import); }
@@ -351,9 +341,6 @@ button.cl-var:focus-visible { outline: 1px solid var(--bv); outline-offset: 1px;
 .cl-ai:hover:not(:disabled), .cl-ai[data-state="open"] { background: color-mix(in srgb, var(--color-accent) 15%, transparent); border-color: color-mix(in srgb, var(--color-accent) 50%, transparent); }
 .cl-ai:disabled { cursor: progress; }
 .cl-ai:focus-visible { outline: 1px solid color-mix(in srgb, var(--color-fg) 40%, transparent); outline-offset: 1px; }
-.cl-ai-spin { animation: cl-ai-spin 900ms linear infinite; }
-@keyframes cl-ai-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .cl-ai-spin { animation: none; } }
 .cl-ai-ask { display: flex; align-items: center; gap: 6px; padding: 6px; width: 300px; }
 .cl-ai-ask > input { flex: 1; min-width: 0; }
 

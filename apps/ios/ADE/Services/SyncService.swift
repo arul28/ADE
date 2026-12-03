@@ -16386,7 +16386,17 @@ final class SyncService: ObservableObject {
     if let linearIssue {
       args["linearIssue"] = try jsonObject(from: linearIssue)
       if args["branchName"] == nil, let branchName = linearIssue.branchName, !branchName.isEmpty {
-        args["branchName"] = branchName
+        // A pattern with custom variables is the project's naming rule and
+        // wins over Linear's branch name, as on the desktop: the host renders
+        // it. Unknown defaults (offline, an older host) keep Linear's name.
+        let defaults = try? await loadNewLaneDefaults(
+          targetProjectId: targetProjectId,
+          targetProjectRootPath: targetProjectRootPath,
+          disconnectOnTimeout: false
+        )
+        if !laneBranchPatternHasCustomVars(defaults?.defaults.branchPattern) {
+          args["branchName"] = branchName
+        }
       }
     }
     return try await sendDecodableCommand(

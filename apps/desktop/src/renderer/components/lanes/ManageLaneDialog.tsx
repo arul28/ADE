@@ -1063,11 +1063,6 @@ export function ManageLaneDialog({
   );
 }
 
-/**
- * The delete tab for ADE Cloud lanes only: nothing to pick, no 30-day copy
- * (the computer goes), no Force delete. The delete itself warns once, only
- * when work on the computer isn't on GitHub.
- */
 /** "Settings › Deleted & Archived" in a sentence: a link where this window can open it, plain text where not. */
 function DeletedLanesLink({ onBeforeNavigate }: { onBeforeNavigate: () => void }) {
   const text = "Settings › Deleted & Archived";
@@ -1082,6 +1077,11 @@ function DeletedLanesLink({ onBeforeNavigate }: { onBeforeNavigate: () => void }
   );
 }
 
+/**
+ * The delete tab for ADE Cloud lanes only: nothing to pick, no 30-day copy
+ * (the computer goes), no Force delete. The delete itself warns once, only
+ * when work on the computer isn't on GitHub.
+ */
 function CloudLaneDeleteNote({ count }: { count: number }) {
   const one = count === 1;
   return (

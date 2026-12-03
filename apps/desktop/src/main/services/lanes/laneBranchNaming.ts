@@ -23,9 +23,8 @@ import {
   laneBranchSlug,
   laneBranchVarsProblem,
   looksLikeTemporaryLaneBranch,
-  renderBranchPattern,
+  renderConfiguredLaneBranch,
   renderLaneBranchPrefix,
-  resolveDeterministicBranchVars,
   sanitizeBranchName,
   temporaryLaneBranchName,
   temporaryLaneBranchPrefix,
@@ -143,23 +142,14 @@ export function createLaneBranchNaming(deps: {
   const renderConfiguredBranch = async (
     slug: string,
     options: { values?: Record<string, string> | null; issue?: unknown } = {},
-  ): Promise<RenderedBranchPattern> => {
-    const defaults = getNewLaneDefaultsForCreate();
-    const resolved = resolveDeterministicBranchVars({
-      pattern: defaults.branchPattern,
-      vars: defaults.branchVars,
+  ): Promise<RenderedBranchPattern> =>
+    renderConfiguredLaneBranch({
+      defaults: getNewLaneDefaultsForCreate(),
+      slug,
+      user: await readGitUserName(),
       issue: options.issue,
       explicitValues: options.values,
     });
-    return renderBranchPattern({
-      pattern: defaults.branchPattern,
-      slug,
-      user: await readGitUserName(),
-      values: resolved.values,
-      vars: defaults.branchVars,
-      fallback: defaults.branchFallback,
-    });
-  };
 
   /** Plain names of every local and `origin` branch, for clash checks; [] when git can't list them. */
   const listBranchNames = async (): Promise<string[]> => {
@@ -457,6 +447,7 @@ export function createLaneBranchNaming(deps: {
     laneTitle: string;
     branchFragment: string;
     branchVars?: Record<string, string> | null;
+    issue?: unknown;
   }): Promise<AutoLaneIdentityResult> => {
     const lane = getLaneRow(args.laneId);
     if (!lane || lane.lane_type !== "worktree") {
@@ -548,7 +539,7 @@ export function createLaneBranchNaming(deps: {
     // `ade/` after naming is what users complained about. Custom variables
     // come from the naming call (`branchVars`), then the saved config.
     const renderFragment = async (fragment: string): Promise<string> =>
-      (await renderConfiguredBranch(fragment, { values: args.branchVars })).branch;
+      (await renderConfiguredBranch(fragment, { values: args.branchVars, issue: args.issue })).branch;
     const aiFragment = String(args.branchFragment ?? "").trim().toLowerCase();
     const aiRef = adoptedAiTitle && aiFragment ? await renderFragment(aiFragment) : "";
     const branchFragment = resolveAppliedAutoLaneBranchFragment({
@@ -653,6 +644,8 @@ export function createLaneBranchNaming(deps: {
       branchFragment: string;
       /** Values for the pattern's custom variables from the naming call. */
       branchVars?: Record<string, string> | null;
+      /** The lane's issue (Linear, GitHub or Jira), for `issue` variables. */
+      issue?: unknown;
     }): Promise<AutoLaneIdentityResult> {
       if (autoLaneIdentityInFlight.has(args.laneId)) {
         const current = getLaneRow(args.laneId);

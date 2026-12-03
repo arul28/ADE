@@ -1,5 +1,5 @@
 /**
- * What ADE names a new lane's branch: a pattern saved with the project's
+ * What DAEX names a new lane's branch: a pattern saved with the project's
  * new-lane defaults (`daex/{slug}` unless the user changed it), rendered on the
  * lane's machine. One module so the brain, the New lane dialog, Settings and
  * the CLI agree on every name. Leaf module: no services.
@@ -31,7 +31,7 @@ export const DEFAULT_LANE_BRANCH_PATTERN = "daex/{slug}";
 export const LEGACY_LANE_BRANCH_PATTERN = "ade/{slug}";
 /** The default pattern's prefix. */
 export const DEFAULT_LANE_BRANCH_PREFIX = "daex/";
-/** The prefixes ADE has made lane branches with by default, newest first. */
+/** The prefixes DAEX has made lane branches with by default, newest first. */
 export const ADE_LANE_BRANCH_PREFIXES = [DEFAULT_LANE_BRANCH_PREFIX, "ade/"] as const;
 const LANE_BRANCH_SLUG_TOKEN = "{slug}";
 const LANE_BRANCH_USER_TOKEN = "{user}";
@@ -117,13 +117,49 @@ const RESERVED_BRANCH_VARS = new Set(["slug", "user"]);
 const BRANCH_SEPARATOR_RUN_START_RE = /^[-_./]+/u;
 const BRANCH_SEPARATOR_RUN_END_RE = /[-_./]+$/u;
 
-type LaneBranchPatternPart =
+// Fixed text of a pattern: what git accepts in a branch and a shell never
+// reads as syntax, so the `daex lanes rename-branch` line an agent runs and a
+// rendered branch can never carry `$`, a backtick, `;`, quotes or spaces.
+const BRANCH_PATTERN_TEXT_RE = /^[A-Za-z0-9._/@+#_-]*$/u;
+
+/** One piece of a branch pattern: fixed text, `{slug}`, `{user}`, or a custom `{name}`. */
+export type LaneBranchPatternPart =
   | { kind: "text"; text: string }
   | { kind: "slug" }
   | { kind: "user" }
   | { kind: "var"; name: string };
 
+/** True for a name a custom variable may have: `[a-z][a-z0-9_-]*`, never `slug` or `user`. */
+export function isLaneBranchVarName(name: string): boolean {
+  return BRANCH_VAR_NAME_RE.test(name) && !RESERVED_BRANCH_VARS.has(name);
+}
+
+/** Longest value one sent `branchVars` entry may carry before it is sanitized. */
+export const LANE_BRANCH_VAR_INPUT_MAX_CHARS = 200;
+
+/**
+ * Typed `branchVars` values from any caller (IPC, sync, the CLI, an MCP tool):
+ * text under valid custom-variable names only, trimmed and capped. Null when
+ * nothing usable is left.
+ */
+export function normalizeLaneBranchVarValues(
+  value: unknown,
+  maxLen: number = LANE_BRANCH_VAR_INPUT_MAX_CHARS,
+): Record<string, string> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const out: Record<string, string> = {};
+  for (const [name, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (!isLaneBranchVarName(name) || typeof raw !== "string" || !raw.trim()) continue;
+    out[name] = raw.trim().slice(0, maxLen);
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 /** The pattern split into text and `{tokens}`, or null when a brace or a token name is malformed. */
+export function laneBranchPatternTokens(pattern: string): LaneBranchPatternPart[] | null {
+  return parseLaneBranchPattern(pattern);
+}
+
 function parseLaneBranchPattern(pattern: string): LaneBranchPatternPart[] | null {
   const parts: LaneBranchPatternPart[] = [];
   let rest = pattern;
@@ -222,6 +258,13 @@ export function laneBranchPatternProblem(pattern: string): string | null {
   if (trimmed.length > LANE_BRANCH_PATTERN_MAX_CHARS) return `Keep the pattern under ${LANE_BRANCH_PATTERN_MAX_CHARS} characters.`;
   const parts = parseLaneBranchPattern(trimmed);
   if (!parts) return "Write each variable as {name}: lower-case letters, digits, - and _, starting with a letter.";
+  const badText = parts.find((part) => part.kind === "text" && !BRANCH_PATTERN_TEXT_RE.test(part.text));
+  if (badText?.kind === "text") {
+    const bad = [...new Set([...badText.text].filter((char) => !BRANCH_PATTERN_TEXT_RE.test(char)))]
+      .map((char) => (/\s/u.test(char) ? "a space" : `"${char}"`))
+      .join(", ");
+    return `The pattern has unsupported characters (${bad}). Outside {variables}, use only letters, digits and . _ - / @ + #.`;
+  }
   const slugs = parts.filter((part) => part.kind === "slug").length;
   if (slugs === 0) return "Put {slug}, the lane name, in the pattern.";
   if (slugs > 1) return "Use {slug} only once in the pattern.";
@@ -406,12 +449,27 @@ export function branchVarIssueContext(issue: unknown): LaneBranchIssueContext | 
   return {
     identifier: asText(r.identifier) ?? asText(r.key) ?? asText(r.number),
     title: asText(r.title) ?? asText(r.summary),
-    assignee: namedText(r.assignee) ?? asText(r.assigneeName) ?? asText(r.assigneeLogin),
+    // GitHub lists `assignees` (logins); the first one stands for the issue.
+    assignee: namedText(r.assignee) ?? asText(r.assigneeName) ?? asText(r.assigneeLogin)
+      ?? (Array.isArray(r.assignees) ? namedText(r.assignees[0]) : null),
     team: namedText(r.team) ?? asText(r.teamKey) ?? asText(r.teamName),
     cycle: namedText(r.cycle) ?? asText(r.cycleName),
     milestone: namedText(r.milestone) ?? namedText(r.projectMilestone) ?? asText(r.milestoneName),
     labels,
   };
+}
+
+/**
+ * The issue a lane's branch variables read: its Linear issue, else its first
+ * linked GitHub issue, else its first linked Jira issue. Null when it has none.
+ */
+export function laneBranchIssue(lane: {
+  linearIssue?: unknown;
+  githubIssueLinks?: ReadonlyArray<{ issue?: unknown }> | null;
+  jiraIssueLinks?: ReadonlyArray<{ issue?: unknown }> | null;
+} | null | undefined): unknown {
+  if (!lane) return null;
+  return lane.linearIssue ?? lane.githubIssueLinks?.[0]?.issue ?? lane.jiraIssueLinks?.[0]?.issue ?? null;
 }
 
 /** One issue field as a variable value; "" when the issue doesn't have it. */
@@ -565,9 +623,45 @@ export function renderBranchPattern(args: {
     sanitizeBranchName(renderPatternParts(parseLaneBranchPattern(source) ?? [], slug, userSlug, values))
     || renderLaneBranchName(DEFAULT_LANE_BRANCH_PREFIX, slug);
   if (missingVars.length && fallback.mode === "fallback-pattern") {
-    return { branch: render(fallback.fallbackPattern ?? DEFAULT_LANE_BRANCH_PATTERN), missingVars, usedFallback: true };
+    return { branch: render(fallback.fallbackPattern), missingVars, usedFallback: true };
   }
   return { branch: render(pattern), missingVars, usedFallback: false };
+}
+
+/** The parts of the project's new-lane defaults a branch is rendered from. */
+export type LaneBranchNamingDefaults = {
+  branchPattern: string;
+  branchVars?: Record<string, LaneBranchVarConfig> | null;
+  branchFallback?: LaneBranchFallbackConfig | null;
+};
+
+/**
+ * A new lane's branch in the project's saved pattern: `slug` from the lane
+ * name or an AI fragment, custom variables from `explicitValues` (typed or AI),
+ * then the saved config (fixed, issue fields, defaults), then the fallback rule.
+ */
+export function renderConfiguredLaneBranch(args: {
+  defaults: LaneBranchNamingDefaults;
+  slug: string;
+  user?: string | null;
+  issue?: unknown;
+  explicitValues?: Record<string, string | null | undefined> | null;
+}): RenderedBranchPattern {
+  const { defaults } = args;
+  const resolved = resolveDeterministicBranchVars({
+    pattern: defaults.branchPattern,
+    vars: defaults.branchVars,
+    issue: args.issue,
+    explicitValues: args.explicitValues,
+  });
+  return renderBranchPattern({
+    pattern: defaults.branchPattern,
+    slug: args.slug,
+    user: args.user,
+    values: resolved.values,
+    vars: defaults.branchVars,
+    fallback: defaults.branchFallback,
+  });
 }
 
 /** A new lane's branch from the pattern's rendered prefix and the lane name. */

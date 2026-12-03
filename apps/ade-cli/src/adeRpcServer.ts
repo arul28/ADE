@@ -135,6 +135,7 @@ import {
   type ComputerUseProofProvenanceInput,
 } from "../../desktop/src/shared/types/computerUseArtifacts";
 import { normalizeLaneStart } from "../../desktop/src/shared/laneStart";
+import { normalizeLaneBranchVarValues } from "../../desktop/src/shared/laneBranchName";
 import { rollupPrChecks } from "../../desktop/src/shared/prChecksRollup";
 import {
   ACTION_NOT_CALLABLE_CODE,
@@ -8640,16 +8641,13 @@ async function runTool(args: {
       linearIssue = parseLaneLinearIssue(toolArgs.linearIssue);
     }
 
-    const branchVars = toolArgs.branchVars && typeof toolArgs.branchVars === "object" && !Array.isArray(toolArgs.branchVars)
-      ? Object.fromEntries(Object.entries(toolArgs.branchVars as Record<string, unknown>)
-        .filter((entry): entry is [string, string] => typeof entry[1] === "string"))
-      : null;
+    const branchVars = normalizeLaneBranchVarValues(toolArgs.branchVars);
     const lane = await runtime.laneService.create({
       name: nameArg,
       ...(description ? { description } : {}),
       ...(start ? { start } : {}),
       ...(branchName ? { branchName } : {}),
-      ...(branchVars && Object.keys(branchVars).length ? { branchVars } : {}),
+      ...(branchVars ? { branchVars } : {}),
       ...(linearIssue ? { linearIssue } : {}),
       createdBy: await callerLaneCreator(runtime, session),
     });

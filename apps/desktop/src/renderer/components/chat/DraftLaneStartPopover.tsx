@@ -13,6 +13,7 @@ import type { NewLaneDefaultsSnapshot, OpenProjectBinding } from "../../../share
 import { LaneBranchList } from "../lanes/LaneBranchList";
 import { useLaneStartMenuData } from "../lanes/useLaneStartMenuData";
 import {
+  laneHolderLabel,
   laneHoldingBranch,
   startBranchItems,
   startFromPickerRef,
@@ -127,6 +128,18 @@ export function DraftLaneStartPopover(props: DraftLaneStartPopoverProps) {
   );
 }
 
+/**
+ * How new branches are named, for the menu's footer: a pattern with custom
+ * variables in full, else its prefix and `…`. Null before the defaults load.
+ */
+function branchPatternPreview(snapshot: NewLaneDefaultsSnapshot | null): string | null {
+  if (!snapshot) return null;
+  const pattern = snapshot.defaults.branchPattern;
+  if (!isSimpleLaneBranchPattern(pattern)) return pattern;
+  const prefix = snapshot.branchPrefix ?? renderLaneBranchPrefix(pattern, snapshot.branchUser);
+  return prefix ? `${prefix}…` : "{slug}";
+}
+
 /** Mounted only while the popover is open, so the branch read waits for a click. */
 function DraftLaneStartMenu({
   pin,
@@ -144,14 +157,8 @@ function DraftLaneStartMenu({
   // Only a branch open in a lane here has uncommitted changes to bring.
   const holder = remoteOnly ? null : laneHoldingBranch(source, lanes);
   const isDefault = snapshot ? sameLaneStart(start, snapshot.defaults.start) : true;
-  const patternPreview = snapshot
-    ? !isSimpleLaneBranchPattern(snapshot.defaults.branchPattern)
-      ? snapshot.defaults.branchPattern
-      : (() => {
-        const prefix = snapshot.branchPrefix ?? renderLaneBranchPrefix(snapshot.defaults.branchPattern, snapshot.branchUser);
-        return prefix ? `${prefix}…` : "{slug}";
-      })()
-    : null;
+  const patternPreview = branchPatternPreview(snapshot);
+  const holderLabel = holder ? laneHolderLabel(holder) : null;
 
   const pickOn = (on: LaneStart["on"]) => {
     if (on === start.on || (on === "local" && start.on === "uncommitted")) return;
@@ -206,7 +213,7 @@ function DraftLaneStartMenu({
             onChange={(event) => onChange({ ...start, on: event.target.checked ? "uncommitted" : "local" })}
           />
           <span className="truncate">
-            Bring uncommitted changes from {holder.laneType === "primary" ? "the main checkout" : <b>{holder.name}</b>}
+            Bring uncommitted changes from {holderLabel?.isLaneName ? <b>{holderLabel.text}</b> : holderLabel?.text}
           </span>
         </label>
       ) : null}

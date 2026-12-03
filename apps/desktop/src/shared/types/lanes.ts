@@ -1157,10 +1157,9 @@ export type LaneBranchVarConfig = {
  *   (`feature/{version}_{issue}_{slug}` → `feature/v1.6.0_fix-login`).
  * - `fallback-pattern`: the whole branch uses `fallbackPattern` (default `daex/{slug}`).
  */
-export type LaneBranchFallbackConfig = {
-  mode: "omit" | "fallback-pattern";
-  fallbackPattern?: string;
-};
+export type LaneBranchFallbackConfig =
+  | { mode: "omit" }
+  | { mode: "fallback-pattern"; fallbackPattern: string };
 
 /**
  * `setNewLaneDefaults`: the fields to change; a field left out keeps its
@@ -1191,6 +1190,8 @@ export type ResolveLaneBranchVarsArgs = {
   knownValues?: Record<string, string> | null;
   /** Registry model id to try first. */
   modelId?: string | null;
+  /** The provider of the chat the lane is for (`claude`, `codex`, …), so its cheap helper runs. */
+  provider?: string | null;
 };
 
 export type ResolveLaneBranchVarsResult = {
@@ -1198,7 +1199,7 @@ export type ResolveLaneBranchVarsResult = {
   values: Record<string, string>;
   /** Custom variables still without a value. */
   missingVars: string[];
-  /** The branch these values render for `laneName` (`promptHint` slugged when no name is known). */
+  /** The branch these values render, with `promptHint` slugged as `{slug}`. */
   branchPreview: string;
   /** What the AI said about its answer, when it said anything. */
   notes?: string | null;

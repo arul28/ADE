@@ -501,9 +501,11 @@ import { LaneAccentDot } from "../lanes/LaneAccentDot";
 import { armLaneBranchDriftWarning, LaneBranchComposerChip } from "../lanes/LaneBranchDrift";
 import {
   CreateLaneDialogHost,
+  laneRecipeName,
   type NewLaneDraftConfig,
 } from "../lanes/CreateLaneDialogHost";
-import { peekNewLaneDefaultsCached, saveNewLaneDefaults, useNewLaneDefaults } from "../../lib/newLaneDefaultsCache";
+import { useDraftLaneStart } from "./useDraftLaneStart";
+import { peekNewLaneDefaultsCached, useNewLaneDefaults } from "../../lib/newLaneDefaultsCache";
 import { describeAutoCreateStart } from "../lanes/laneStartOptions";
 import { autoLaneMachine, originUrlForBinding } from "../lanes/laneMachines";
 import { draftCloneRowTargetId, useDraftMachineSetup } from "./useDraftMachineSetup";
@@ -537,10 +539,8 @@ import { ADE_CLOUD_NAME } from "../remoteTargets/cloudBrand";
 import { autoPickSummary } from "../lanes/machineLoadText";
 import { useMachinePlacement } from "../lanes/useMachinePlacement";
 import { chatLaunchLaneStart } from "../../../shared/chatLaunch";
-import { DEFAULT_LANE_START, isSavableDefaultLaneStart, plainLaneStartBranch, sameLaneStart, type LaneStart } from "../../../shared/laneStart";
-import { DraftLaneStartPopover, DraftLaneStartText } from "./DraftLaneStartPopover";
+import { DEFAULT_LANE_START } from "../../../shared/laneStart";
 import { DevinCloudMenu } from "./DevinCloudMenu";
-import { MenuSettingsFooter, openSettingsLink, settingsLinkTarget } from "../ui/MenuSettingsFooter";
 import {
   LaneCombobox,
   isAutoCreateLaneOptionId,
@@ -6476,7 +6476,7 @@ export function AgentChatPane({
     });
     if (!confirmed) return;
     // The manifest route, so the card can move without stranding this link.
-    goTo(settingsRouteFor("chat.fast-mode") as `/${string}`);
+    goTo(settingsRouteFor("chat.fast-mode"));
     showSpotlight({
       spots: [{ selector: settingsCardSelector("fast-mode"), label: "Turn on Fast mode here" }],
       waitMs: 5_000,
@@ -20671,51 +20671,29 @@ export function AgentChatPane({
   // A cloud lane lives on its cloud: Devin Cloud lists only Devin Cloud lanes,
   // Cursor Cloud only Cursor Cloud lanes, and a real machine only its own.
   const draftShelfCloudFilter: CloudLaneProvider | null = cursorCloudMode ? "cursor" : devinCloudMode ? "devin" : null;
-  // "New lane"'s start, shown in the lane capsule's right zone: this draft's
-  // own pick (held on the recipe, sent with the launch, never saved), else the
-  // project's default. A cloud lane (DAEX Cloud, Cursor Cloud, Devin Cloud) is
-  // made from what is pushed, so its start is always the remote copy.
-  const draftLaneStartPin = draftExecutionBinding ?? projectBinding ?? null;
-  const draftLaneStartOverride = draftNewLaneConfig?.mode === "new" ? draftNewLaneConfig.start ?? null : null;
-  const draftLaneStart = draftLaneStartOverride ?? newLaneDefaultsSnapshot?.defaults.start ?? DEFAULT_LANE_START;
-  const draftLaneStartOverridden = draftLaneStartOverride != null
-    && !(newLaneDefaultsSnapshot && sameLaneStart(draftLaneStartOverride, newLaneDefaultsSnapshot.defaults.start));
-  const draftLaneStartRemoteOnly = adeCloudMode || cursorCloudMode || devinCloudMode;
-  const draftLaneStartOverrideDetail = draftLaneStartOverride && newLaneDefaultsSnapshot
-    ? describeAutoCreateStart({
-      ...newLaneDefaultsSnapshot,
-      defaults: { ...newLaneDefaultsSnapshot.defaults, start: draftLaneStartOverride },
-    })
-    : null;
-  const handleDraftLaneStartChange = useCallback((start: LaneStart) => {
-    const current = draftNewLaneConfigRef.current;
-    // Rides the recipe, so every send path (here, another machine, a cloud) takes it.
-    handleNewLaneConfigured(current ? { ...current, mode: "new", start } : { name: "", mode: "new", start });
-  }, [draftNewLaneConfigRef, handleNewLaneConfigured]);
-  const handleDraftLaneStartMakeDefault = useCallback(() => {
-    const start = draftNewLaneConfigRef.current?.start ?? null;
-    if (!start || !isSavableDefaultLaneStart(start)) return;
-    if (!draftLaneStartPin) {
-      setError({ message: "Connect a computer that has this project to save the default.", kind: "status" });
-      return;
-    }
-    void saveNewLaneDefaults({ projectRoot, pin: draftLaneStartPin, defaults: { start } })
-      .then(() => {
-        // The pick is the default now: a recipe that held nothing else goes.
-        const current = draftNewLaneConfigRef.current;
-        if (current && !current.name.trim() && Object.keys(current).every((key) => key === "name" || key === "mode" || key === "start")) {
-          clearNewLaneConfig();
-        }
-      })
-      .catch((saveError: unknown) => setError({ message: errorMessage(saveError), kind: "status" }));
-  }, [clearNewLaneConfig, draftLaneStartPin, draftNewLaneConfigRef, projectRoot]);
-  // "More options…" and the list's "+" open the New lane dialog on this draft's pick.
-  const newLaneDialogPrefill = useMemo(() => {
-    const name = draftNewLaneConfig?.name.trim() ?? "";
-    if (!name && !draftLaneStartOverride) return null;
-    return { ...(name ? { name } : {}), ...(draftLaneStartOverride ? { start: draftLaneStartOverride } : {}) };
-  }, [draftLaneStartOverride, draftNewLaneConfig]);
-  const openNewLaneDialog = useCallback(() => setNewLaneDialogOpen(true), [setNewLaneDialogOpen]);
+  // "New lane"'s start and the New lane dialog's links, on the draft's machine.
+  const {
+    overrideDetail: draftLaneStartOverrideDetail,
+    dialogPrefill: newLaneDialogPrefill,
+    openDialog: openNewLaneDialog,
+    renderStartZone: renderDraftLaneStartZone,
+    renderMenuFooter: renderDraftLaneMenuFooter,
+    onNavigateToTemplates: openNewLaneTemplatesSettings,
+    openDialogLinearSettings: openNewLaneLinearSettings,
+  } = useDraftLaneStart({
+    executionBinding: draftExecutionBinding,
+    projectBinding,
+    projectRoot,
+    snapshot: newLaneDefaultsSnapshot,
+    config: draftNewLaneConfig,
+    configRef: draftNewLaneConfigRef,
+    applyConfigured: handleNewLaneConfigured,
+    clearConfig: clearNewLaneConfig,
+    remoteOnly: adeCloudMode || cursorCloudMode || devinCloudMode,
+    setNotice: setError,
+    setDialogOpen: setNewLaneDialogOpen,
+    openLinearSettings,
+  });
   const laneCloudById = useMemo(() => {
     const map = new Map<string, CloudLaneProvider | null>();
     for (const lane of lanes) map.set(lane.id, laneCloudProvider(lane));
@@ -20726,7 +20704,7 @@ export function AgentChatPane({
       isAutoCreateLaneOptionId(lane.id) || (laneCloudById.get(lane.id) ?? null) === draftShelfCloudFilter);
     // A recipe with only a start picked (the capsule's start menu) keeps the
     // row's name; its note says where this draft's lane starts instead.
-    const configuredName = draftNewLaneConfig?.name.trim() ?? "";
+    const configuredName = laneRecipeName(draftNewLaneConfig);
     return scoped.map((lane) => {
       if (!isAutoCreateLaneOptionId(lane.id)) return lane;
       if (configuredName) return { ...lane, name: configuredName, detail: "New" };
@@ -20798,47 +20776,7 @@ export function AgentChatPane({
     if (!isAutoCreateLaneOptionId(nextLaneId)) clearNewLaneConfig();
     handleDraftLaneSelectionChange(nextLaneId);
   }, [clearNewLaneConfig, handleDraftLaneSelectionChange, workDraftProjectStateKey]);
-  // The control beside the shelf's lane trigger, only for "New lane": where
-  // it starts, one click to change it for this draft (Cursor Cloud and Devin
-  // Cloud make their lane here first, so they take a start too). A recipe that
-  // opens an existing branch names that branch as plain text. A lane that
-  // exists shows nothing more: its name is the whole control.
   const draftLaneTargetIsNew = adeCloudMode ? !adeCloudSelectedLane : draftLaunchTargetIsAutoCreate;
-  let draftLaneStartZone: React.ReactNode = null;
-  if (draftLaneTargetIsNew && draftNewLaneConfig?.mode === "existing") {
-    draftLaneStartZone = <DraftLaneStartText label={plainLaneStartBranch(draftNewLaneConfig.branchRef)} />;
-  } else if (draftLaneTargetIsNew) {
-    draftLaneStartZone = (
-      <DraftLaneStartPopover
-        pin={draftLaneStartPin}
-        start={draftLaneStart}
-        snapshot={newLaneDefaultsSnapshot}
-        overridden={draftLaneStartOverridden}
-        onChange={handleDraftLaneStartChange}
-        onMakeDefault={handleDraftLaneStartMakeDefault}
-        remoteOnly={draftLaneStartRemoteOnly}
-        onMoreOptions={openNewLaneDialog}
-      />
-    );
-  }
-  const renderDraftLaneMenuFooter = useCallback((close: () => void) => (
-    <MenuSettingsFooter
-      entryId="lanes-git.new-lane-start"
-      label="New lane defaults…"
-      pin={draftLaneStartPin}
-      onBeforeNavigate={close}
-    />
-  ), [draftLaneStartPin]);
-  // The New lane dialog's settings links go where Settings shows that card,
-  // and close the dialog (Templates closes it itself).
-  const newLaneTemplatesLinkAvailable = settingsLinkTarget("lanes-git.lane-templates") != null;
-  const openNewLaneTemplatesSettings = useCallback(() => {
-    openSettingsLink("lanes-git.lane-templates", { pin: draftLaneStartPin });
-  }, [draftLaneStartPin]);
-  const openNewLaneLinearSettings = useCallback(() => {
-    setNewLaneDialogOpen(false);
-    if (!openSettingsLink("integrations.linear", { pin: draftLaneStartPin })) openLinearSettings();
-  }, [draftLaneStartPin, openLinearSettings, setNewLaneDialogOpen]);
   // Switching machines keeps the lane only when it lives there; otherwise the
   // draft falls back to a new lane on the chosen machine.
   const keepLaneOnMachine = useCallback((cloud: CloudLaneProvider | null) => {
@@ -25387,7 +25325,7 @@ export function AgentChatPane({
                                 value={adeCloudMode ? (adeCloudSelectedLane?.laneId ?? AUTO_CREATE_LANE_OPTION.id) : draftShelfLaneValue}
                                 onChange={handleShelfLaneChange}
                                 onCreateLane={openNewLaneDialog}
-                                secondaryZone={draftLaneStartZone}
+                                secondaryZone={renderDraftLaneStartZone(draftLaneTargetIsNew)}
                                 describeRow={describeDraftLaneRow}
                                 footer={renderDraftLaneMenuFooter}
                                 onboardingAnchor="lane-picker"
@@ -25589,13 +25527,17 @@ export function AgentChatPane({
         open={newLaneDialogOpen}
         onOpenChange={setNewLaneDialogOpen}
         behavior="configure-for-chat"
+        configurePin={draftExecutionBinding}
         prefill={newLaneDialogPrefill}
         onConfigured={handleNewLaneConfigured}
-        onNavigateToTemplates={newLaneTemplatesLinkAvailable ? openNewLaneTemplatesSettings : undefined}
+        onNavigateToTemplates={openNewLaneTemplatesSettings}
         onOpenLinearSettings={openNewLaneLinearSettings}
         // A draft bound for ADE Cloud: no machine row, the size takes its place.
         adeCloudTierId={adeCloudMode ? adeCloud.tierId : null}
         onChooseAdeCloudTier={adeCloud.chooseTier}
+        // "Auto-fill" for branch variables tries the composer's model family first.
+        defaultModelId={modelId || null}
+        defaultProvider={sessionProvider ?? null}
       />
       <ChatHandoffDialogs
         localOpen={localHandoffOpen}
