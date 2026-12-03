@@ -43,7 +43,7 @@ equivalent.
 |---|---|---|
 | Key, window and its life | main (`services/quickPrompt/`) | Registers the key, makes, shows, hides and destroys the pop-up, binds its window session, hands opens to a project window |
 | The pop-up page | DAEX's own renderer at `#/quick-prompt` (`renderer/quickPrompt/`), the app's preload | Draws the Work box for one project and reports when it has painted |
-| The open listener | every project window (`components/quickPrompt/QuickPromptOpenListener.tsx`, in `AppShell`) | Opens a started chat, or a route the pop-up asked for |
+| The open listener | every project window (`components/quickPrompt/QuickPromptOpenListener.tsx`, in `AppShell`) | Opens a started chat, or a route or in-app link the pop-up asked for |
 
 ### One project, its machine and its pins
 
@@ -175,7 +175,10 @@ nobody marked heard for 30 s, and Work takes it when it mounts
 A route the box asks for (the voice setup's "Settings → Chat" link sets the
 hash) is caught by the pop-up's `RouteForwarder`, which keeps the pop-up on
 its own route and hands the route to a project window the same way
-(`{ kind: "route" }`). Nothing typed is lost.
+(`{ kind: "route" }`). An in-app link clicked in the box (a menu's "Settings…"
+row, a lane, PR or chat chip) goes the same way, whole (`{ kind: "target" }` or
+`{ kind: "deeplink" }`), so the project window opens it as if it was clicked
+there. Nothing typed is lost.
 
 ### The window
 
@@ -319,9 +322,6 @@ launch before any window could tell it.
 - **A frame after Started.** A screenshot taken right after Send can still
   show the launch shelf under the Started card for a moment on a see-through
   window; the next frame clears it.
-- **Navigation events.** A `navigateToAppTarget` event raised inside the
-  pop-up (none of the new-chat box's own controls raise one today) is not
-  forwarded; route changes are.
 
 ## Performance
 

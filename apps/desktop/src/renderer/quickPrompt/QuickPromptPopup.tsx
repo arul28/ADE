@@ -4,13 +4,16 @@ import { AppearanceRoot } from "../components/app/AppearanceRoot";
 import { DialogHost } from "../components/ui/dialog/confirm";
 import { ToastStack } from "../components/app/toast/ToastStack";
 import { WorkStartSurface } from "../components/terminals/WorkStartSurface";
-import type { AppNavigationTarget, OpenProjectBinding, ProjectInfo } from "../../shared/types";
+import type { OpenProjectBinding, ProjectInfo } from "../../shared/types";
 import { QUICK_PROMPT_COPY, type QuickPromptOpenInMain, type QuickPromptShow } from "../../shared/quickPrompt";
 import { QUICK_PROMPT_ROUTE_HASH } from "../../shared/quickPromptRoute";
 import { laneDisplayName } from "../../shared/laneDisplayName";
-import { THIS_MACHINE_ID } from "../../shared/machineIdentity";
-import { isMachineSelectableSettingsTab, settingsEntryById } from "../../shared/settingsManifest";
-import { ADE_NAVIGATE_TARGET_EVENT, type NavigateTargetDetail } from "../lib/openExternal";
+import {
+  ADE_NAVIGATE_TARGET_EVENT,
+  ADE_OPEN_DEEPLINK_EVENT,
+  type NavigateTargetDetail,
+  type OpenDeeplinkDetail,
+} from "../lib/openExternal";
 import { reloadSavedUserPreferences, rootAppStoreApi, useAppStore } from "../state/appStore";
 import { useCrossMachineLaneSync } from "../state/crossMachineLanes";
 import { useAccountSettingsSync } from "../lib/useAccountSettingsSync";
@@ -158,26 +161,10 @@ function openInMain(open: QuickPromptOpenInMain): Promise<boolean> {
 }
 
 /**
- * The route a "Settings…" link asks for (`navigateToAppTarget`), built as the
- * project window's own handler builds it. Only Settings and plain routes: no
- * other target is reachable from the box.
- */
-function routeOfNavigateTarget(target: AppNavigationTarget): string | null {
-  if (target.kind === "route") return target.route.startsWith("/") ? target.route : `/${target.route}`;
-  if (target.kind !== "settings") return null;
-  const entry = target.entryId ? settingsEntryById(target.entryId) : null;
-  if (!entry) return "/settings";
-  const params = new URLSearchParams({ tab: entry.tab });
-  const machineId = target.machineId?.trim();
-  if (machineId && machineId !== THIS_MACHINE_ID && isMachineSelectableSettingsTab(entry.tab)) params.set("machine", machineId);
-  return `/settings?${params.toString()}#${entry.anchor}`;
-}
-
-/**
- * Hands every route the box asks for (Settings from the voice setup or a
- * menu's "Settings…" row, a lane) to a project window, and stays on the
- * pop-up's own route. The box never unmounts for it, so nothing typed is lost.
- * The pop-up has no App shell, so the in-app navigation event is heard here.
+ * Hands every route and in-app link the box asks for (Settings from the voice
+ * setup or a menu's "Settings…" row, a lane, a chip) to a project window, and
+ * stays on the pop-up's own route. The box never unmounts for it, so nothing
+ * typed is lost. The pop-up has no App shell, whose link handler this replaces.
  */
 function RouteForwarder({ projectKey }: { projectKey: string | null }): null {
   const location = useLocation();
@@ -191,11 +178,18 @@ function RouteForwarder({ projectKey }: { projectKey: string | null }): null {
   useEffect(() => {
     const onNavigateTarget = (event: Event) => {
       const target = (event as CustomEvent<NavigateTargetDetail>).detail?.target;
-      const route = target ? routeOfNavigateTarget(target) : null;
-      if (route) void openInMain({ kind: "route", route, projectKey });
+      if (target) void openInMain({ kind: "target", target, projectKey });
+    };
+    const onOpenDeeplink = (event: Event) => {
+      const url = (event as CustomEvent<OpenDeeplinkDetail>).detail?.url;
+      if (url) void openInMain({ kind: "deeplink", url, projectKey });
     };
     window.addEventListener(ADE_NAVIGATE_TARGET_EVENT, onNavigateTarget);
-    return () => window.removeEventListener(ADE_NAVIGATE_TARGET_EVENT, onNavigateTarget);
+    window.addEventListener(ADE_OPEN_DEEPLINK_EVENT, onOpenDeeplink);
+    return () => {
+      window.removeEventListener(ADE_NAVIGATE_TARGET_EVENT, onNavigateTarget);
+      window.removeEventListener(ADE_OPEN_DEEPLINK_EVENT, onOpenDeeplink);
+    };
   }, [projectKey]);
   return null;
 }

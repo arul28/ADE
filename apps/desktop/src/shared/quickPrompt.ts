@@ -12,7 +12,7 @@ import { BRAND } from "./brand";
 import { acceleratorShapeRefusal } from "./globalAccelerator";
 import type { KeyboardPlatform } from "./keybindingEditor";
 import { sanitizeRendererProjectBinding } from "./projectBinding";
-import type { OpenProjectBinding } from "./types";
+import type { AppNavigationTarget, OpenProjectBinding } from "./types";
 
 /** The rollout switch: whether the quick prompt is on before the person chooses (off everywhere until the owner has used the real box). */
 export const QUICK_PROMPT_ON_BY_DEFAULT: Readonly<Record<KeyboardPlatform, boolean>> = {
@@ -199,15 +199,21 @@ export function readQuickPromptPopupHideReason(value: unknown): QuickPromptPopup
 /**
  * Something the pop-up hands to a project window, which comes forward with it:
  * the chat it started (on the machine of `pin`, the one its launch was sent
- * to; never left out), or a route of the app the pop-up can't show (Settings,
- * from the voice setup).
+ * to; never left out), a route of the app the pop-up can't show (Settings,
+ * from the voice setup), or an in-app link clicked in the box (a chip, a
+ * menu's "Settings…" row), which the window opens as if clicked there.
  */
 export type QuickPromptOpenInMain =
   | { kind: "chat"; sessionId: string; laneId: string; pin: OpenProjectBinding; projectKey: string | null }
-  | { kind: "route"; route: string; projectKey: string | null };
+  | { kind: "route"; route: string; projectKey: string | null }
+  | { kind: "target"; target: AppNavigationTarget; projectKey: string | null }
+  | { kind: "deeplink"; url: string; projectKey: string | null };
 
 /** The longest route the pop-up may ask a project window to open. */
 export const QUICK_PROMPT_MAX_ROUTE_CHARS = 2_000;
+
+/** The largest in-app link (as JSON, or a link's URL) the pop-up may hand over. */
+const QUICK_PROMPT_MAX_LINK_CHARS = 16_000;
 
 /** An open request from the pop-up, read field by field (it crosses a process); null when malformed. */
 export function readQuickPromptOpenInMain(value: unknown): QuickPromptOpenInMain | null {
@@ -219,6 +225,19 @@ export function readQuickPromptOpenInMain(value: unknown): QuickPromptOpenInMain
     // A route of the app: a path, never a URL or a protocol.
     if (!route.startsWith("/") || route.startsWith("//") || route.length > QUICK_PROMPT_MAX_ROUTE_CHARS) return null;
     return { kind: "route", route, projectKey };
+  }
+  if (record.kind === "target") {
+    // The window's own link handler reads the fields, as it does for a link
+    // on an agent's card; here only its size and that it names a kind.
+    const target = record.target as { kind?: unknown } | null | undefined;
+    if (!target || typeof target !== "object" || typeof target.kind !== "string") return null;
+    if (JSON.stringify(target).length > QUICK_PROMPT_MAX_LINK_CHARS) return null;
+    return { kind: "target", target: target as AppNavigationTarget, projectKey };
+  }
+  if (record.kind === "deeplink") {
+    const url = typeof record.url === "string" ? record.url.trim() : "";
+    if (!url || url.length > QUICK_PROMPT_MAX_LINK_CHARS) return null;
+    return { kind: "deeplink", url, projectKey };
   }
   if (record.kind === "chat") {
     const sessionId = typeof record.sessionId === "string" ? record.sessionId.trim() : "";
