@@ -7101,13 +7101,19 @@ describe("account machine lifecycle", () => {
     ["no key, with a renewed token", "account-a", {}, REMOVED_AT + 60_000, null, null],
     ["no key, with a token from the removal's own second", "account-a", {}, REMOVED_AT, null, null],
     ["a key revoked before removals signed out", "account-a", { "x-ade-machine-key": "old-key" }, REMOVED_AT + 60_000, null, null],
+    ["a deleted DAEX Cloud computer's key, with a renewed token", "account-c", { "x-ade-machine-key": "cloud-key" }, REMOVED_AT + 60_000, 403, "machine_signed_out"],
+    ["no key, with a token from before a DAEX Cloud computer was deleted", "account-c", {}, REMOVED_AT - 60_000, null, null],
     ["another account naming the key, with an older token", "account-b", { "x-ade-machine-key": "removed-key" }, REMOVED_AT - 60_000, null, null],
   ] as const)("settings, the vault and passwords after a removal: %s", async (_label, userId, headers, tokenIssuedAtMs, status, code) => {
     const database = new SqliteD1Database();
     try {
+      // As the directory asks: a person's removal, and a deleted DAEX Cloud computer.
+      await directoryRoute(database, "account-a", "DELETE", "/attention/account/machines/removed-key?signOut=1");
+      await directoryRoute(database, "account-c", "DELETE", "/attention/account/machines/cloud-key?signOut=1&cloud=1");
+      database.native.prepare("update attention_revoked_machines set revoked_at = '2026-11-30T10:00:00.000Z'").run();
       database.native.prepare(`
         insert into attention_revoked_machines (user_id, machine_key, revoked_at, sign_out)
-        values ('account-a', 'removed-key', '2026-11-30T10:00:00.000Z', 1), ('account-a', 'old-key', '2026-01-01T00:00:00.000Z', 0)
+        values ('account-a', 'old-key', '2026-01-01T00:00:00.000Z', 0)
       `).run();
       for (const path of ["/attention/account/vault", "/attention/account/settings", "/attention/account/passwords/items"]) {
         const response = await accountRoute(database, userId, "GET", path, undefined, { headers, tokenIssuedAtMs });

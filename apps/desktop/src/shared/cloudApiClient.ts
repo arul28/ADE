@@ -296,6 +296,9 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
       ) {
         return await request<T>(method, path, { ...init, renewedToken: true });
       }
+      if (response.status === 401 && parsed && typeof parsed === "object" && (parsed as { code?: unknown }).code === "account_token_stale") {
+        throw new CloudApiError(`A computer was removed from your account, so ${BRAND.NAME} has to refresh your sign-in. Try again in a few minutes.`, "account_token_stale", 401);
+      }
       if (response.status === 403 && parsed && typeof parsed === "object" && (parsed as { code?: unknown }).code === "machine_signed_out") {
         const revokedAt = (parsed as { revokedAt?: unknown }).revokedAt;
         try {

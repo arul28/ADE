@@ -290,6 +290,7 @@ function decodeStoredInstance(value: unknown): StoredInstance | null {
     ? {
       ...(trimmedString(value.account.email) ? { email: trimmedString(value.account.email)! } : {}),
       ...(trimmedString(value.account.plan) ? { plan: trimmedString(value.account.plan)! } : {}),
+      ...(trimmedString(value.account.id) ? { id: trimmedString(value.account.id)! } : {}),
     }
     : undefined;
   const accentColor = normalizeProviderInstanceAccent(value.accentColor);
@@ -1092,9 +1093,10 @@ export function createProviderInstanceStore(options: CreateProviderInstanceStore
       };
       const hasAccount = Boolean(next.email || next.plan);
       const previous = record.account;
-      const same = (previous?.email ?? undefined) === (next.email ?? undefined)
-        && (previous?.plan ?? undefined) === (next.plan ?? undefined)
-        && (previous?.id ?? undefined) === (next.id ?? undefined);
+      // As stored: an id alone is not kept.
+      const same = previous?.email === next.email
+        && previous?.plan === next.plan
+        && previous?.id === (hasAccount ? next.id : undefined);
       if (same) continue;
       changed = true;
       const index = file.instances.findIndex((entry) => entry.id === record.id);

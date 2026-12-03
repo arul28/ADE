@@ -39,7 +39,7 @@ export type CloudAccessDeps = {
   signedIn: () => boolean;
   /** The signed-in account, so a cached access answer never outlives the person. */
   accountId: () => string | null;
-  accessToken: () => Promise<string | null>;
+  accessToken: (options?: { forceRefresh?: boolean }) => Promise<string | null>;
   /** The account directory; `ADE_ACCOUNT_DIRECTORY_URL` points a dev build at a local server. */
   directoryBaseUrl: () => string | null;
   /** Names this computer in the server's delete log. */
@@ -67,9 +67,9 @@ export function cloudAccessDepsFor(args: {
   return {
     signedIn: () => args.account()?.getStatus().signedIn === true,
     accountId: () => args.account()?.getStatus().userId ?? null,
-    accessToken: async () => {
+    accessToken: async (options) => {
       const account = args.account();
-      return account ? await accountTokenWithin(account, args.tokenWaitMs) : null;
+      return account ? await accountTokenWithin(account, args.tokenWaitMs, options) : null;
     },
     directoryBaseUrl: () => {
       try {
@@ -118,10 +118,11 @@ export const ACCOUNT_REQUEST_TIMEOUT_MS = DESKTOP_CLOUD_READ_DEADLINE_MS - DESKT
 export async function accountTokenWithin(
   account: Pick<AccountAuthService, "getStatus" | "getAccessToken">,
   waitMs?: number,
+  options?: { forceRefresh?: boolean },
 ): Promise<string | null> {
-  if (!waitMs) return await getSignedInAccountAccessToken(account);
+  if (!waitMs) return await getSignedInAccountAccessToken(account, options);
   try {
-    return await requireSignedInAccountAccessToken(account, { timeoutMs: waitMs });
+    return await requireSignedInAccountAccessToken(account, { ...options, timeoutMs: waitMs });
   } catch (error) {
     if (error instanceof Error && error.name === "TimeoutError") {
       throw markExpected(

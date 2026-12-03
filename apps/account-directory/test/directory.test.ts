@@ -1619,17 +1619,25 @@ describe("Remove signs the computer out, Forget hides it", () => {
     expect(await cloudRefused.json()).toMatchObject({ code: "machine_signed_out" });
   });
 
-  // `removedAfterTokenMs`: how long after the token was issued the account removed a computer.
+  // `removedAfterTokenMs`: how long after the token was issued the account removed a computer. `cloudDeletedMs`: the
+  // removed key is a DAEX Cloud computer's, deleted this long after the removal (0: the delete removed it).
   it.each([
-    ["a secrets route, a token from before the removal", "/cloud/sign-ins", {}, 60_000, null, "stale"],
-    ["a secrets route, another computer's key, a token from before the removal", "/cloud/sign-ins", { "x-ade-machine-key": "machine-b" }, 60_000, null, "stale"],
-    ["a secrets route, a token from after the removal", "/cloud/sign-ins", {}, -60_000, null, "allowed"],
-    ["another route, a token from before the removal", "/cloud/account", {}, 60_000, null, "allowed"],
-    ["a secrets route whose relay asks for a renewed token", "/cloud/sign-ins", { "x-ade-machine-key": "machine-b" }, -60_000, "account_token_stale", "stale"],
-  ] as const)("after a computer's removal: %s", async (_label, path, headers, removedAfterTokenMs, relayCode, expected) => {
+    ["a secrets route, a token from before the removal", "/cloud/sign-ins", {}, 60_000, null, null, "stale"],
+    ["a secrets route, another computer's key, a token from before the removal", "/cloud/sign-ins", { "x-ade-machine-key": "machine-b" }, 60_000, null, null, "stale"],
+    ["a secrets route, a token from after the removal", "/cloud/sign-ins", {}, -60_000, null, null, "allowed"],
+    ["a secrets route, a token from before a DAEX Cloud computer was deleted", "/cloud/sign-ins", {}, 60_000, 0, null, "allowed"],
+    ["a secrets route, a removed key that went on a cloud computer later", "/cloud/sign-ins", {}, 60_000, 60_000, null, "stale"],
+    ["another route, a token from before the removal", "/cloud/account", {}, 60_000, null, null, "allowed"],
+    ["a secrets route whose relay asks for a renewed token", "/cloud/sign-ins", { "x-ade-machine-key": "machine-b" }, -60_000, null, "account_token_stale", "stale"],
+  ] as const)("after a computer's removal: %s", async (_label, path, headers, removedAfterTokenMs, cloudDeletedMs, relayCode, expected) => {
     const h = signOutHarness();
     const token = await mintToken({ sub: "user_1" });
-    h.data.exec(`insert into revoked_machines (user_id, machine_key, revoked_at, sign_out) values ('user_1', 'machine-a', ${Date.now() + removedAfterTokenMs}, 1)`);
+    const removedAt = Date.now() + removedAfterTokenMs;
+    h.data.exec(`insert into revoked_machines (user_id, machine_key, revoked_at, sign_out) values ('user_1', 'machine-a', ${removedAt}, 1)`);
+    if (cloudDeletedMs !== null) {
+      h.data.exec(`insert into cloud_computers (instance_id, user_id, type, cpu, memory_gb, disk_gb, multiplier_milli, machine_key, status, status_changed_at, created_at, deleted_at)
+        values ('instance-1', 'user_1', 'default', 2, 4, 20, 1000, 'machine-a', 'deleted', 1, 1, ${removedAt + cloudDeletedMs})`);
+    }
     const relayKeys: Array<string | null> = [];
     const env = relayCode
       ? {

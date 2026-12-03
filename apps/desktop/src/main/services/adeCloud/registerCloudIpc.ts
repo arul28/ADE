@@ -248,7 +248,7 @@ export function registerCloudIpc(args: {
       // The account's GitHub App sign-in also lets the new computer's git clone.
       accountApp: () => accountAppConnection({
         baseUrl: directoryBaseUrl() || null,
-        accessToken: async () => (credentials.signedIn() ? await getAccountToken() : null),
+        accessToken: async (options) => (credentials.signedIn() ? await getAccountToken(options) : null),
         logger,
       }),
     }, originUrl);
@@ -271,7 +271,7 @@ export function registerCloudIpc(args: {
     if (!instanceId || !jobId || !code) throw new Error("A sign-in code needs its computer, its sign-in and the code.");
     const baseUrl = directoryBaseUrl();
     if (!baseUrl) throw new Error(`${BRAND.NAME}'s account service isn't set up on this computer.`);
-    return await createCloudApiClient({ baseUrl, accessToken: () => getAccountToken() }).sendSignInCode(instanceId, jobId, code);
+    return await createCloudApiClient({ baseUrl, accessToken: getAccountToken }).sendSignInCode(instanceId, jobId, code);
   });
   // "Start with a free model instead" on a launch waiting in its sign-in step:
   // the account server moves the chat to DAEX Free Models and the launch's
@@ -282,7 +282,7 @@ export function registerCloudIpc(args: {
     if (!launchId || launchId.length > 80) throw new Error(`${BRAND.NAME} doesn't know that start.`);
     const baseUrl = directoryBaseUrl();
     if (!baseUrl) throw new Error(`${BRAND.NAME}'s account service isn't set up on this computer.`);
-    return await launchFreeModelVia(createCloudApiClient({ baseUrl, accessToken: () => getAccountToken() }), launchId);
+    return await launchFreeModelVia(createCloudApiClient({ baseUrl, accessToken: getAccountToken }), launchId);
   });
   // A message for an existing ADE Cloud chat whose computer is asleep or gone:
   // the account server queues it, wakes the computer (or starts a launch that
@@ -292,7 +292,7 @@ export function registerCloudIpc(args: {
   const accountApi = () => {
     const baseUrl = directoryBaseUrl();
     if (!baseUrl) throw new AdeExpectedError(`${BRAND.NAME}'s account service isn't set up on this computer.`, "environment");
-    return createCloudApiClient({ baseUrl, accessToken: (options) => getAccountToken(options) });
+    return createCloudApiClient({ baseUrl, accessToken: getAccountToken });
   };
   // Sponsored cards on Free-plan ADE Cloud chats (`gravity.ts`). Account level,
   // so no pin: the server checks the plan, the answer, and that the chat's

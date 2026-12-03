@@ -4746,8 +4746,8 @@ function cloudLaneLaunchHostFor(runtime: AccountDomainRuntime, machines: ReturnT
       // The account's GitHub App sign-in also lets the new computer's git clone.
       accountApp: () => accountAppConnection({
         baseUrl: getSharedAccountDirectoryBaseUrl({ projectRoots: () => (runtime.projectRoot ? [runtime.projectRoot] : []) }) || null,
-        accessToken: async () => (runtime.accountAuthService?.getStatus().signedIn === true
-          ? await runtime.accountAuthService.getAccessToken().catch(() => null)
+        accessToken: async (options) => (runtime.accountAuthService?.getStatus().signedIn === true
+          ? await runtime.accountAuthService.getAccessToken(options).catch(() => null)
           : null),
         logger: runtime.logger,
       }),
@@ -5038,7 +5038,7 @@ function cloudBrainMakerBase(runtime: AccountDomainRuntime, machines: ReturnType
   const chromium = onCloudMachine ? findHeadlessChromium() : null;
   return {
     client: () => requireCloudProvider(credentials),
-    getAccountToken: async () => (account.getStatus().signedIn ? await account.getAccessToken().catch(() => null) : null),
+    getAccountToken: async (options) => (account.getStatus().signedIn ? await account.getAccessToken(options).catch(() => null) : null),
     directoryBaseUrl,
     listAccountMachines: () => directory().listMachines(),
     renameMachine: (machineKey, name) => directory().renameMachine(machineKey, name),
@@ -5105,7 +5105,7 @@ function buildCloudDomainService(runtime: AccountDomainRuntime): OpaqueService {
     return baseUrl
       ? createCloudApiClient({
           baseUrl,
-          accessToken: async () => (signedIn() ? await runtime.accountAuthService!.getAccessToken().catch(() => null) : null),
+          accessToken: async (options) => (signedIn() ? await runtime.accountAuthService!.getAccessToken(options).catch(() => null) : null),
         })
       : null;
   };

@@ -20,7 +20,7 @@ import { CLAUDE_PASS_KEY_PREFIX, isProviderLoginProvider } from "../../../deskto
 import { PROVIDER_LOGINS_CLOUD_SETTING, readCloudSetting, type ProviderLoginsCloudSetting } from "../../../desktop/src/shared/providerLoginsCloudSetting";
 import { randomHex } from "../githubApp/seal";
 import type { CloudAccountSignIn, CloudAccountSignInId, CloudAccountSignInsWithCarried, CloudCarriedSignIns, CloudCarriedSignInsOn } from "./contract";
-import { drainRelayRefusal, readVaultItem, readVaultKeyList, relayCallerHeaders, relayFetch, type RelayEnv, type VaultKeyRecord } from "./accountVault";
+import { callerRelayFetch, readVaultItem, readVaultKeyList, type RelayEnv, type VaultKeyRecord } from "./accountVault";
 import { UNREADABLE_REQUEST_MESSAGE, fail, json, readJson } from "./http";
 import { logCloud } from "./store";
 
@@ -53,7 +53,6 @@ const PASS_KIND = CLAUDE_PASS_VAULT_KIND;
 const WRITER = "ade-directory-web";
 /** The relay's pages include deleted rows, so a long-lived vault takes several; past this many the read counts as failed. */
 const VAULT_PAGES = 25;
-const RELAY_TIMEOUT_MS = 8_000;
 
 const unavailable = () => fail("unavailable", "DAEX can't reach your account's sign-ins right now. Try again soon.", 503);
 
@@ -61,7 +60,7 @@ type VaultItem = { kind?: unknown; key?: unknown; value?: unknown; deleted?: unk
 
 /** Every live item of the account-wide vault, or null when the vault didn't answer (or had more pages than `VAULT_PAGES`). */
 async function readItems(env: RelayEnv, authorization: string): Promise<VaultItem[] | null> {
-  const relay = relayFetch(env);
+  const relay = callerRelayFetch(env, authorization);
   if (!relay) return null;
   const items: VaultItem[] = [];
   let since: string | null = null;
@@ -72,14 +71,8 @@ async function readItems(env: RelayEnv, authorization: string): Promise<VaultIte
         logCloud("cloud.sign_ins_read_too_long", { pages: page });
         return null;
       }
-      const url = `${relay.base}/attention/account/vault?scope=${SCOPE}${since ? `&since=${encodeURIComponent(since)}` : ""}`;
-      const response = await relay.fetch(url, {
-        headers: { accept: "application/json", authorization, ...relayCallerHeaders(env) },
-        redirect: "manual",
-        signal: AbortSignal.timeout(RELAY_TIMEOUT_MS),
-      });
+      const response = await relay(`/attention/account/vault?scope=${SCOPE}${since ? `&since=${encodeURIComponent(since)}` : ""}`);
       if (!response.ok) {
-        await drainRelayRefusal(env, response);
         logCloud("cloud.sign_ins_read_refused", { status: response.status });
         return null;
       }
@@ -119,16 +112,11 @@ function carriedOf(byProvider: Map<string, string[]>): CloudCarriedSignIns {
  * Absent from the page: never set (every carried sign-in on).
  */
 async function readCloudSignInSetting(env: RelayEnv, authorization: string): Promise<ProviderLoginsCloudSetting | undefined> {
-  const relay = relayFetch(env);
+  const relay = callerRelayFetch(env, authorization);
   if (!relay) return undefined;
   try {
-    const response = await relay.fetch(`${relay.base}/attention/account/settings?scope=all`, {
-      headers: { accept: "application/json", authorization, ...relayCallerHeaders(env) },
-      redirect: "manual",
-      signal: AbortSignal.timeout(RELAY_TIMEOUT_MS),
-    });
+    const response = await relay("/attention/account/settings?scope=all");
     if (!response.ok) {
-      await drainRelayRefusal(env, response);
       logCloud("cloud.sign_ins_setting_read_refused", { status: response.status });
       return undefined;
     }
@@ -228,22 +216,16 @@ async function statusOf(env: RelayEnv, authorization: string): Promise<CloudAcco
 
 /** One write of one item through the relay. True when it landed. */
 async function writeItem(env: RelayEnv, authorization: string, item: { kind: string; key: string; value: string }): Promise<boolean> {
-  const relay = relayFetch(env);
+  const relay = callerRelayFetch(env, authorization);
   if (!relay) return false;
   const at = new Date().toISOString();
   try {
-    const response = await relay.fetch(`${relay.base}/attention/account/vault`, {
+    const response = await relay("/attention/account/vault", {
       method: "PUT",
-      headers: { accept: "application/json", "content-type": "application/json", authorization, ...relayCallerHeaders(env) },
       body: JSON.stringify({ deviceId: WRITER, sentAt: at, items: [{ scope: SCOPE, ...item, writtenAt: at }] }),
-      redirect: "manual",
-      signal: AbortSignal.timeout(RELAY_TIMEOUT_MS),
     });
     if (response.ok) await response.body?.cancel().catch(() => {});
-    else {
-      await drainRelayRefusal(env, response);
-      logCloud("cloud.sign_ins_write_refused", { status: response.status });
-    }
+    else logCloud("cloud.sign_ins_write_refused", { status: response.status });
     return response.ok;
   } catch (error) {
     logCloud("cloud.sign_ins_write_failed", { error: error instanceof Error ? error.name : "unknown" });
@@ -252,15 +234,11 @@ async function writeItem(env: RelayEnv, authorization: string, item: { kind: str
 }
 
 async function deleteItem(env: RelayEnv, authorization: string, kind: string, key: string): Promise<boolean> {
-  const relay = relayFetch(env);
+  const relay = callerRelayFetch(env, authorization);
   if (!relay) return false;
   try {
-    const response = await relay.fetch(
-      `${relay.base}/attention/account/vault/${SCOPE}/${encodeURIComponent(kind)}/${encodeURIComponent(key)}?deviceId=${WRITER}`,
-      { method: "DELETE", headers: { accept: "application/json", authorization, ...relayCallerHeaders(env) }, redirect: "manual", signal: AbortSignal.timeout(RELAY_TIMEOUT_MS) },
-    );
-    if (response.ok) await response.body?.cancel().catch(() => {});
-    else await drainRelayRefusal(env, response);
+    const response = await relay(`/attention/account/vault/${SCOPE}/${encodeURIComponent(kind)}/${encodeURIComponent(key)}?deviceId=${WRITER}`, { method: "DELETE" });
+    await response.body?.cancel().catch(() => {});
     return response.ok;
   } catch (error) {
     logCloud("cloud.sign_ins_delete_failed", { error: error instanceof Error ? error.name : "unknown" });
@@ -310,7 +288,7 @@ function signInIdOf(raw: string | undefined): CloudAccountSignInId | null {
 export async function routeAccountSignIns(request: Request, path: string, env: RelayEnv, now: number): Promise<Response> {
   const authorization = request.headers.get("authorization");
   if (!authorization) return fail("unauthorized", "Sign in to DAEX to use DAEX Cloud.", 401);
-  if (!relayFetch(env)) return unavailable();
+  if (!callerRelayFetch(env, authorization)) return unavailable();
   const rest = path.split("/").slice(3);
   if (rest.length === 0) {
     return request.method === "GET" ? json(await statusOf(env, authorization)) : fail("not_found", "DAEX Cloud has no such sign-in.", 404);

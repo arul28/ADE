@@ -2672,14 +2672,14 @@ async function routeCloudRequest(request: Request, env: CloudEnv, waitUntil?: Cl
     secrets ? { tokenIssuedAtMs: caller.tokenIssuedAtMs } : undefined,
   );
   if (signedOut) return signedOut;
-  // The relay calls made for this request carry its computer's key, and a
-  // relay that asked for a renewed token is answered the same way here: on a
-  // secrets route always, elsewhere when the route failed (a launch that
-  // went ahead stays answered; its replay is the same launch).
+  // The relay calls made for this request carry its computer's key. On a
+  // secrets route, a relay that asked for a renewed token is answered the same
+  // way here. Any other route keeps its own answer: it reads a vault it
+  // couldn't open as unknown.
   const relayCaller = relayCallerOf(request);
   const callerEnv: RelayEnv = { ...env, relayCaller };
   const routed = await routeAccountRequest(request, callerEnv, url, path, caller.userId, waitUntil);
-  if (relayCaller.tokenStale && (secrets || !routed.ok)) {
+  if (secrets && relayCaller.tokenStale) {
     await routed.body?.cancel().catch(() => {});
     return accountTokenStaleResponse();
   }

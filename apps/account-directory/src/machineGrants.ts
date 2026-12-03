@@ -94,7 +94,12 @@ export function requestMachineKey(request: Request): string | null {
 /** A token issued before the account's latest removal, on a route that holds secrets: renew it and retry. */
 export const ACCOUNT_TOKEN_STALE_CODE = "account_token_stale";
 
-/** The 401 that asks the caller to renew its token (`ACCOUNT_TOKEN_STALE_CODE`). Every DAEX client retries once after a 401 with a fresh one. */
+/**
+ * The 401 that asks the caller to renew its token (`ACCOUNT_TOKEN_STALE_CODE`).
+ * The brain, the web client and the iPhone renew theirs and retry. The desktop
+ * and the CLI send the token the brain last renewed, so they pass once the
+ * brain has renewed it.
+ */
 export function accountTokenStaleResponse(): Response {
   return json({
     error: "Your DAEX sign-in needs a refresh. Try again.",
@@ -111,9 +116,12 @@ export function accountTokenStaleResponse(): Response {
  *   Without `secrets`, no header means no read.
  * - `secrets` (routes that hold secrets or hand out credentials): the access
  *   token was issued before the account's latest removal, with or without the
- *   header: `401 account_token_stale`. The caller renews its token and the
- *   renewed one is accepted; Remove ended the removed computer's grant, so
- *   that computer has no renewed token to send.
+ *   header: `401 account_token_stale`. A token renewed since is accepted.
+ *   Deleting a DAEX Cloud computer is no removal here: idle cleanup does it
+ *   too, with nobody at the account's other computers.
+ *
+ * One query: the named key is one primary-key read, and the account's deleted
+ * cloud computers are read only when a removal is newer than the token.
  */
 export async function refuseSignedOutMachine(
   request: Request,
@@ -123,17 +131,21 @@ export async function refuseSignedOutMachine(
 ): Promise<Response | null> {
   const machineKey = requestMachineKey(request);
   if (!machineKey && !secrets) return null;
-  const row = secrets
-    ? await env.DB.prepare(`
-        select
-          max(case when machine_key = ? then revoked_at end) as revoked_at,
-          max(revoked_at) as latest_revoked_at
-        from revoked_machines
-        where user_id = ? and sign_out = 1
-      `).bind(machineKey, userId).first<{ revoked_at: number | null; latest_revoked_at: number | null }>()
-    : await env.DB.prepare(
-      "select revoked_at, null as latest_revoked_at from revoked_machines where user_id = ? and machine_key = ? and sign_out = 1",
-    ).bind(userId, machineKey).first<{ revoked_at: number | null; latest_revoked_at: number | null }>();
+  // `iat` is whole seconds: a token from the removal's own second passes.
+  const staleFrom = !secrets ? null : secrets.tokenIssuedAtMs === null ? 0 : secrets.tokenIssuedAtMs + 1_000;
+  // A key that went on a cloud computer's row only after its removal still counts as removed (`deleted_at`).
+  const row = await env.DB.prepare(`
+    select
+      (select revoked_at from revoked_machines where user_id = ?1 and machine_key = ?2 and sign_out = 1) as revoked_at,
+      case when ?3 is not null then exists (
+        select 1 from revoked_machines r
+         where r.user_id = ?1 and r.sign_out = 1 and r.revoked_at >= ?3
+           and not exists (
+             select 1 from cloud_computers c
+              where c.user_id = ?1 and c.deleted_at <= r.revoked_at and lower(c.machine_key) = lower(r.machine_key)
+           )
+      ) else 0 end as stale
+  `).bind(userId, machineKey, staleFrom).first<{ revoked_at: number | null; stale: number }>();
   const path = new URL(request.url).pathname.split("/").slice(0, 3).join("/");
   if (machineKey && row?.revoked_at != null) {
     logCloud("directory.signed_out_refused", { machineKeyPrefix: machineKey.slice(0, 8), path });
@@ -143,11 +155,7 @@ export async function refuseSignedOutMachine(
       revokedAt: row.revoked_at,
     }, { status: 403 });
   }
-  if (!secrets) return null;
-  const latestRemovalMs = Number(row?.latest_revoked_at ?? Number.NaN);
-  if (!Number.isFinite(latestRemovalMs)) return null;
-  // `iat` is whole seconds: a token from the removal's own second passes.
-  if (secrets.tokenIssuedAtMs !== null && secrets.tokenIssuedAtMs + 1_000 > latestRemovalMs) return null;
+  if (!row?.stale) return null;
   logCloud("directory.stale_token_refused", { path });
   return accountTokenStaleResponse();
 }

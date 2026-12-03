@@ -129,7 +129,7 @@ export function createCloudLaneComputerStages(
     if (!baseUrl) throw new LaunchStepError(`${BRAND.NAME}'s account service isn't set up on this computer, so it can't add a computer to your account.`);
     return createCloudApiClient({
       baseUrl,
-      accessToken: () => deps.creator.getAccountToken(),
+      accessToken: (options) => deps.creator.getAccountToken(options),
       ...(deps.creator.fetch ? { fetch: deps.creator.fetch } : {}),
     });
   };

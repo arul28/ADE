@@ -4119,7 +4119,7 @@ export async function createAdeRuntime(args: {
         api: () => {
           const baseUrl = getSharedAccountDirectoryBaseUrl({ projectRoots: () => [projectRoot] });
           if (!baseUrl || !accountAuthService.getStatus().signedIn) return null;
-          return createCloudApiClient({ baseUrl, accessToken: async () => (await getAccountAccessToken().catch(() => null)) ?? null });
+          return createCloudApiClient({ baseUrl, accessToken: async (options) => (await getAccountAccessToken(options).catch(() => null)) ?? null });
         },
         setHookForward: async (hookId, forward) => {
           const token = await getAccountAccessToken().catch(() => null);

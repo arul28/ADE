@@ -32,25 +32,6 @@ export function relayCallerOf(request: Request): RelayCaller {
   return { machineKey: requestMachineKey(request), tokenStale: false };
 }
 
-/** The caller's `X-ADE-Machine-Key`, for a relay call made with its token. */
-export function relayCallerHeaders(env: RelayEnv): Record<string, string> {
-  const machineKey = env.relayCaller?.machineKey;
-  return machineKey ? { [MACHINE_KEY_HEADER]: machineKey } : {};
-}
-
-/**
- * Drain a refused relay answer. A `401 account_token_stale` marks the caller,
- * whose request is then answered the same way, so it renews and retries.
- */
-export async function drainRelayRefusal(env: RelayEnv, response: Response): Promise<void> {
-  if (response.status !== 401) {
-    await response.body?.cancel().catch(() => {});
-    return;
-  }
-  const body = await response.json().catch(() => null) as { code?: unknown } | null;
-  if (body?.code === ACCOUNT_TOKEN_STALE_CODE && env.relayCaller) env.relayCaller.tokenStale = true;
-}
-
 /** The vault items a cloud computer's git can use (`ACCOUNT_GIT_CREDENTIAL_ITEMS` in cloudGitCredential.ts). */
 const GIT_CREDENTIAL_KEYS = ["github", "github-cli"] as const;
 /** The agent limits' vault item (`CLOUD_AGENT_LIMITS_VAULT_KEY` in cloudSleep.ts). */
@@ -83,11 +64,43 @@ export type VaultFacts = {
 
 const UNKNOWN: VaultFacts = { git: "unknown", limits: null };
 
-/** The push relay through the service binding, or null when it isn't set up. The vault proxy (`accountSignIns.ts`) uses it too. */
+/** The push relay through the service binding, or null when it isn't set up. For calls with the directory's own secret; the caller's token goes through `callerRelayFetch`. */
 export function relayFetch(env: RelayEnv): { base: string; fetch: typeof fetch } | null {
   const base = trustedHttpsOrigin(env.PUSH_RELAY_URL);
   const relay = env.ACTIVITY_RELAY;
   return base && relay ? { base, fetch: relay.fetch.bind(relay) } : null;
+}
+
+/**
+ * The push relay with the caller's own token and its computer's key, by path,
+ * or null when it isn't set up. A refused answer comes back without its body;
+ * a `401 account_token_stale` is noted on the caller (`RelayCaller.tokenStale`).
+ */
+export function callerRelayFetch(env: RelayEnv, authorization: string): ((path: string, init?: { method: string; body?: string }) => Promise<Response>) | null {
+  const relay = relayFetch(env);
+  if (!relay) return null;
+  const machineKey = env.relayCaller?.machineKey;
+  return async (path, init) => {
+    const response = await relay.fetch(`${relay.base}${path}`, {
+      ...init,
+      headers: {
+        accept: "application/json",
+        authorization,
+        ...(init?.body === undefined ? {} : { "content-type": "application/json" }),
+        ...(machineKey ? { [MACHINE_KEY_HEADER]: machineKey } : {}),
+      },
+      redirect: "manual",
+      signal: AbortSignal.timeout(RELAY_TIMEOUT_MS),
+    });
+    if (response.ok) return response;
+    if (response.status === 401) {
+      const body = await response.json().catch(() => null) as { code?: unknown } | null;
+      if (body?.code === ACCOUNT_TOKEN_STALE_CODE && env.relayCaller) env.relayCaller.tokenStale = true;
+    } else {
+      await response.body?.cancel().catch(() => {});
+    }
+    return new Response(null, { status: response.status });
+  };
 }
 
 function tokenOf(raw: unknown): boolean {
@@ -135,20 +148,12 @@ export type VaultKeyRecord = { scope: string; kind: string; key: string; updated
 export type VaultRead<T> = { ok: true; value: T } | { ok: false; reason: "no_route" | "failed" };
 
 async function relayGet(env: RelayEnv, authorization: string, path: string, event: string): Promise<VaultRead<Record<string, unknown>>> {
-  const relay = relayFetch(env);
+  const relay = callerRelayFetch(env, authorization);
   if (!relay) return { ok: false, reason: "failed" };
   try {
-    const response = await relay.fetch(`${relay.base}${path}`, {
-      headers: { accept: "application/json", authorization, ...relayCallerHeaders(env) },
-      redirect: "manual",
-      signal: AbortSignal.timeout(RELAY_TIMEOUT_MS),
-    });
-    if (response.status === 404) {
-      await response.body?.cancel().catch(() => {});
-      return { ok: false, reason: "no_route" };
-    }
+    const response = await relay(path);
+    if (response.status === 404) return { ok: false, reason: "no_route" };
     if (!response.ok) {
-      await drainRelayRefusal(env, response);
       logCloud(`${event}_refused`, { status: response.status });
       return { ok: false, reason: "failed" };
     }
@@ -255,19 +260,15 @@ export async function writeVaultItem(
   item: { scope: string; kind: string; key: string; value: string; ifRevision: string; refreshOwner?: string | null },
   writer: string,
 ): Promise<"ok" | "stale" | "failed"> {
-  const relay = relayFetch(env);
+  const relay = callerRelayFetch(env, authorization);
   if (!relay) return "failed";
   const at = new Date().toISOString();
   try {
-    const response = await relay.fetch(`${relay.base}/attention/account/vault`, {
+    const response = await relay("/attention/account/vault", {
       method: "PUT",
-      headers: { accept: "application/json", "content-type": "application/json", authorization, ...relayCallerHeaders(env) },
       body: JSON.stringify({ deviceId: writer, sentAt: at, itemResults: true, items: [{ ...item, writtenAt: at }] }),
-      redirect: "manual",
-      signal: AbortSignal.timeout(RELAY_TIMEOUT_MS),
     });
     if (!response.ok) {
-      await drainRelayRefusal(env, response);
       logCloud("cloud.vault_write_refused", { status: response.status });
       return "failed";
     }
