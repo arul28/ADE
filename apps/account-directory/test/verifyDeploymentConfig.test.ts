@@ -13,6 +13,7 @@ import {
   wranglerSecretListInvocation,
   wranglerSecretNames,
 } from "../scripts/verify-deployment-config.mjs";
+import { sqliteD1 } from "./sqliteD1";
 
 const wranglerConfigPath = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -326,5 +327,35 @@ describe("wrangler secret list invocation", () => {
     });
     expect(() => wranglerSecretNames("default", { platform: "win32", exec }))
       .toThrow(DeploymentConfigError);
+  });
+});
+
+/**
+ * D1 refuses a table's 101st column ("too many columns"), and it refuses the
+ * whole migration then, so every account-directory deploy stops at its
+ * migrations until a fix lands (deploy-web.yml, 2026-12-03: migration 0096 put
+ * `cloud_computers` at 101). The test databases carry D1's limit too
+ * (`D1_LIMITS`), so a query whose result passes 100 columns fails in the suite.
+ * A table stays at 90 columns or fewer: room for an urgent column, and for a
+ * `c.*` read with a few more beside it, while its facts move to a side table.
+ * A table already past 90 is listed at its count, and takes no column more.
+ */
+describe("D1 schema limits", () => {
+  const D1_MAX_COLUMNS = 100;
+  const HEADROOM_COLUMNS = 90;
+  /** Past the headroom before this check: new facts of theirs go in a side table (as `cloud_bot_computers`). */
+  const FROZEN_COLUMNS: Record<string, number> = { cloud_computers: 99 };
+
+  it("every table, with every migration applied, stays within D1's column cap and the headroom", () => {
+    const { rows } = sqliteD1();
+    const counts = rows(`
+      select m.name as name, (select count(*) from pragma_table_info(m.name)) as columns
+      from sqlite_master m where m.type = 'table' and m.name not like 'sqlite_%' and m.name not like '_cf_%'
+    `) as Array<{ name: string; columns: number }>;
+    expect(counts.length).toBeGreaterThan(0);
+    const over = counts
+      .filter(({ name, columns }) => columns >= D1_MAX_COLUMNS || columns > (FROZEN_COLUMNS[name] ?? HEADROOM_COLUMNS))
+      .map(({ name, columns }) => `${name}: ${columns}`);
+    expect(over).toEqual([]);
   });
 });

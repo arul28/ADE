@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleGithubAppRequest, type GithubAppEnv } from "../src/githubApp/routes";
 import { runGithubAppCron } from "../src/githubApp/grants";
 import { ISSUER, jwksEndpoint, mintToken, OAUTH_CLIENT_ID } from "./jwks";
+import { D1_LIMITS } from "./sqliteD1";
 
 /**
  * The account's GitHub App sign-in, through its routes, on the real
@@ -15,7 +16,7 @@ import { ISSUER, jwksEndpoint, mintToken, OAUTH_CLIENT_ID } from "./jwks";
 
 // Loaded at run time: the test runner's resolver does not know `node:sqlite`.
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
-  DatabaseSync: new (path: string) => {
+  DatabaseSync: new (path: string, options?: { limits?: { column?: number } }) => {
     exec(sql: string): void;
     prepare(sql: string): { get(...v: unknown[]): unknown; all(...v: unknown[]): unknown[]; run(...v: unknown[]): { changes: number | bigint } };
   };
@@ -25,7 +26,7 @@ const MIGRATIONS = resolve(dirname(fileURLToPath(import.meta.url)), "../migratio
 
 /** The slice of D1 the App routes use, over an in-memory SQLite with every migration applied. */
 function sqliteD1() {
-  const db = new DatabaseSync(":memory:");
+  const db = new DatabaseSync(":memory:", D1_LIMITS);
   for (const file of readdirSync(MIGRATIONS).filter((name) => name.endsWith(".sql")).sort()) {
     db.exec(readFileSync(resolve(MIGRATIONS, file), "utf8"));
   }

@@ -28,6 +28,7 @@ import { computersJoiningLaunches } from "./launches";
 import { computersInJobs } from "./jobs";
 import { runCloudAutoUpdates, updateBootStatements } from "./updates";
 import {
+  withBotLinks,
   PENDING_TIMEOUT_MS,
   adoptionStatements,
   deleteComputer,
@@ -134,7 +135,8 @@ async function runComputerTick(env: CloudEnv, now: number, options: { provider?:
     left join machines m on m.user_id = c.user_id and m.machine_key = c.machine_key
     where c.deleted_at is null
   `).all<TickComputer>();
-  const computers = rows.results ?? [];
+  // Each one's bot link (`withBotLinks`): a CTO home already its bot's skips the backfill below.
+  const computers = await withBotLinks(env, rows.results ?? []);
   // The router: a Mac's row goes to NoMac, every other computer to Agent 37 (`createComputerProvider`).
   const provider = options.provider ?? createComputerProvider(env);
   if (!provider) return;
@@ -176,7 +178,10 @@ async function runComputerTick(env: CloudEnv, now: number, options: { provider?:
   if (pendingStatements.length) await env.DB.batch([...pendingStatements, ...await diskDayStatements(env, diskConfirmed, now)]);
   diskConfirmed.clear();
   if (pendingDeletes.length) {
-    await env.DB.batch(pendingDeletes.map((id) => env.DB.prepare("delete from cloud_computers where instance_id = ?").bind(id)));
+    await env.DB.batch(pendingDeletes.flatMap((id) => [
+      env.DB.prepare("delete from cloud_computers where instance_id = ?").bind(id),
+      env.DB.prepare("delete from cloud_bot_computers where instance_id = ?").bind(id),
+    ]));
   }
 
   const statements: D1PreparedStatement[] = [];

@@ -224,6 +224,7 @@ export type ComputerRow = {
   /**
    * The bot this computer is home to (migration 0096, `botComputers.ts`): from a `bot` launch's
    * metadata, or a CTO home computer's (`ade_cto_home`). One live computer per bot and account.
+   * Kept in `cloud_bot_computers`, not on the row: set only on rows read through `withBotLinks`.
    */
   bot_id?: string | null;
   /** That bot's project note when the computer was made (a `github-repo` event topic may name only it). */
@@ -619,9 +620,39 @@ export async function writeSetting(env: CloudEnv, key: string, value: string, no
 
 /* ---- Computers ---- */
 
+/**
+ * Puts each computer's bot link (`cloud_bot_computers`, migration 0096, `botComputers.ts`) on its row as
+ * `bot_id` / `bot_project_origin`, in one read. Never as columns of a whole-row read: `cloud_computers` is
+ * at 99 columns, and D1 refuses a result past 100 (`too many columns in result set`).
+ */
+export async function withBotLinks<T extends Pick<ComputerRow, "instance_id"> & Partial<Pick<ComputerRow, "bot_id" | "bot_project_origin">>>(
+  env: CloudDb,
+  rows: T[],
+): Promise<T[]> {
+  if (rows.length === 0) return rows;
+  const links = (await env.DB.prepare("select instance_id, bot_id, bot_project_origin from cloud_bot_computers where instance_id in (select value from json_each(?))")
+    .bind(JSON.stringify([...new Set(rows.map((row) => row.instance_id))])).all<{ instance_id: string; bot_id: string; bot_project_origin: string | null }>()).results ?? [];
+  const byId = new Map(links.map((link) => [link.instance_id, link]));
+  for (const row of rows) {
+    const link = byId.get(row.instance_id);
+    row.bot_id = link?.bot_id ?? null;
+    row.bot_project_origin = link?.bot_project_origin ?? null;
+  }
+  return rows;
+}
+
+/** `withBotLinks` for one row, or none. */
+export async function withBotLink<T extends Pick<ComputerRow, "instance_id"> & Partial<Pick<ComputerRow, "bot_id" | "bot_project_origin">>>(
+  env: CloudDb,
+  row: T | null,
+): Promise<T | null> {
+  if (row) await withBotLinks(env, [row]);
+  return row;
+}
+
 export async function ownedComputer(env: CloudEnv, userId: string, instanceId: string): Promise<ComputerRow | null> {
-  return env.DB.prepare("select * from cloud_computers where instance_id = ? and user_id = ? and deleted_at is null")
-    .bind(instanceId, userId).first<ComputerRow>();
+  return await withBotLink(env, await env.DB.prepare("select * from cloud_computers where instance_id = ? and user_id = ? and deleted_at is null")
+    .bind(instanceId, userId).first<ComputerRow>());
 }
 
 /**
@@ -728,7 +759,7 @@ export function handOverQueuedMessagesStatements(
 export async function listComputers(env: CloudDb, userId: string): Promise<ComputerRow[]> {
   const rows = await env.DB.prepare("select * from cloud_computers where user_id = ? and deleted_at is null")
     .bind(userId).all<ComputerRow>();
-  return rows.results ?? [];
+  return await withBotLinks(env, rows.results ?? []);
 }
 
 /**
@@ -1031,11 +1062,12 @@ export function markDeletedStatements(env: CloudDb, computer: ComputerRow, now: 
   // ignored file names and the backup report (lane names) go with the computer.
   statements.push(env.DB.prepare(`
     update cloud_computers set deleted_at = coalesce(deleted_at, ?), awake_since = null, free_wake_started_at = null, free_wake_until = null, status = 'deleted', status_changed_at = ?, disk_usage_json = null, lane_work_json = null,
-      lane_id = null, lane_name = null, lane_project_origin = null, lane_branch = null, lane_keep_reason = null, bot_project_origin = null,
+      lane_id = null, lane_name = null, lane_project_origin = null, lane_branch = null, lane_keep_reason = null,
       idle_held_reason = null, ignored_files_json = null,
       backup_report_id = null, backup_report_state = null, backup_report_at = null, backup_problems_json = null, backup_rest_at = null
     where instance_id = ?
   `).bind(now, now, computer.instance_id));
+  statements.push(env.DB.prepare("update cloud_bot_computers set bot_project_origin = null where instance_id = ?").bind(computer.instance_id));
   // Its unfinished launch ends too, or the web and phone list it as running for good.
   // Not a Retry in flight ('retrying'): that launch is getting a new computer.
   statements.push(env.DB.prepare(`
@@ -1236,6 +1268,13 @@ export function adoptionStatements(
       lane.laneId, lane.laneName, lane.projectOrigin, lane.branch,
       pendingId, instance.id,
     ),
+    // Its bot link follows it, only when the update above moved the row (the reservation's id is gone, the real one is there).
+    env.DB.prepare(`
+      update cloud_bot_computers set instance_id = ?
+      where instance_id = ? and exists (select 1 from cloud_computers where instance_id = ?)
+        and not exists (select 1 from cloud_computers where instance_id = ?)
+        and not exists (select 1 from cloud_bot_computers where instance_id = ?)
+    `).bind(instance.id, pendingId, instance.id, pendingId, instance.id),
     // An adoption that learns the machine key after the account's machine
     // row exists names that row here (the registration names a row made
     // later, and the tick only names on a key it hasn't seen).

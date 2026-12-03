@@ -51,6 +51,7 @@ import { replaceMachineCopies } from "../src/accountProjects/store";
 import { cloneOriginOf, projectKeysOf } from "../src/cloud/repositoryAddresses";
 import { gzipSync } from "node:zlib";
 import { ctoBotIdFor, ctoBotScopeFor } from "../../desktop/src/shared/botRegistry";
+import { D1_LIMITS } from "./sqliteD1";
 
 /**
  * ADE Cloud's money and ownership contracts, through the real routes, cron and
@@ -83,14 +84,14 @@ type SqliteStatement = {
   all(...params: unknown[]): Array<Record<string, unknown>>;
 };
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
-  DatabaseSync: new (path: string) => { exec(sql: string): void; prepare(sql: string): SqliteStatement };
+  DatabaseSync: new (path: string, options?: { limits?: { column?: number } }) => { exec(sql: string): void; prepare(sql: string): SqliteStatement };
 };
 
 type Row = Record<string, unknown>;
 
 /** D1 over node:sqlite with every migration applied; a batch is one transaction, as on D1. */
 function sqliteD1() {
-  const db = new DatabaseSync(":memory:");
+  const db = new DatabaseSync(":memory:", D1_LIMITS);
   const dir = path.join(__dirname, "../migrations");
   for (const file of fs.readdirSync(dir).filter((name) => name.endsWith(".sql")).sort()) {
     db.exec(fs.readFileSync(path.join(dir, file), "utf8"));
@@ -376,7 +377,7 @@ async function reportCheckout(data: Harness, address: string, repoId: number): P
   return result!.status;
 }
 
-function seedComputer(data: Harness, overrides: Row = {}): void {
+function seedComputer(data: Harness, { bot_id: botId, bot_project_origin: botProjectOrigin, ...overrides }: Row = {}): void {
   data.insert("cloud_computers", {
     instance_id: INSTANCE,
     user_id: OWNER,
@@ -392,6 +393,16 @@ function seedComputer(data: Harness, overrides: Row = {}): void {
     created_at: NOW - 40 * DAY,
     ...overrides,
   });
+  if (botId) linkBot(data, String(overrides.instance_id ?? INSTANCE), String(botId), (botProjectOrigin as string | undefined) ?? null);
+}
+
+/** A computer's bot link (`cloud_bot_computers`), as a bot launch's reservation or a backfill writes it. */
+function linkBot(data: Harness, instanceId: string, botId: string, projectOrigin: string | null = null): void {
+  data.exec(`
+    insert into cloud_bot_computers (instance_id, user_id, bot_id, bot_project_origin, created_at)
+    select instance_id, user_id, ?, ?, ? from cloud_computers where instance_id = ?
+    on conflict (instance_id) do update set bot_id = excluded.bot_id
+  `, botId, projectOrigin, NOW, instanceId);
 }
 
 function provide(data: Harness, id = INSTANCE, status = "running", metadata: Record<string, string> = {}): FakeInstance {
@@ -417,7 +428,12 @@ function shareCaches(): void {
 
 const usedMilli = (data: Harness, user = OWNER): number => data.row("select used_milli from cloud_accounts where user_id = ?", user).used_milli as number;
 const meteredMilli = (data: Harness, id = INSTANCE): number => Number(data.row("select coalesce(sum(metered_milli), 0) as total from cloud_computer_days where instance_id = ?", id).total);
-const computer = (data: Harness, id = INSTANCE): Row => data.row("select * from cloud_computers where instance_id = ?", id);
+/** A computer's row with its bot link (`cloud_bot_computers`), as `withBotLinks` reads it: one query would pass D1's 100 columns. */
+const computer = (data: Harness, id = INSTANCE): Row => {
+  const row = data.row("select * from cloud_computers where instance_id = ?", id);
+  const link = data.rows("select bot_id, bot_project_origin from cloud_bot_computers where instance_id = ?", id)[0];
+  return row && { ...row, bot_id: link?.bot_id ?? null, bot_project_origin: link?.bot_project_origin ?? null };
+};
 const providerCalls = (data: Harness, pattern: RegExp) => data.net.calls.filter((call) => pattern.test(`${call.method} ${call.url}`));
 
 beforeEach(async () => {
@@ -1362,7 +1378,8 @@ describe("ADE Cloud account", () => {
     }],
     ["a deleted account loses its plan, computers, machine list and saved chats even with analytics off", async () => {
       harness.exec("update cloud_accounts set plan = 'paid', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
-      seedComputer(harness);
+      // A scout's computer: its bot link names the account too.
+      seedComputer(harness, { bot_id: `bot_${"a".repeat(26)}` });
       // The account's own desktop, a removed one, and the computer's logs and daily usage.
       harness.insert("machines", { user_id: OWNER, machine_key: "key-desk", name: "Studio", reachable_endpoints: "[\"10.0.0.2\"]", last_seen_at: NOW - DAY });
       harness.insert("revoked_machines", { user_id: OWNER, machine_key: "key-old", device_id: "dev-old", revoked_at: NOW - DAY });
@@ -8163,12 +8180,12 @@ describe("DAEX Scouts: a bot's cloud computer", () => {
     harness.exec("update cloud_computers set deleted_at = ? where instance_id = ?", NOW, SECOND);
     // Another computer gets the same bot (a move lands) between this start's checks and its reservation: the
     // reservation refuses the second computer, and the start answers the computer that got the bot.
-    landBefore(/insert into cloud_computers/, async () => harness.exec("update cloud_computers set bot_id = ? where instance_id = ?", BOT, INSTANCE));
+    landBefore(/insert into cloud_computers/, async () => linkBot(harness, INSTANCE, BOT));
     const raced = await launch();
     expect(raced.status).toBe(200);
     expect(await raced.json()).toEqual(expect.objectContaining({ kind: "bot", instanceId: INSTANCE, state: "done" }));
     expect(creates()).toHaveLength(0);
-    expect(harness.rows("select instance_id from cloud_computers where bot_id = ? and deleted_at is null", BOT)).toEqual([{ instance_id: INSTANCE }]);
+    expect(harness.rows("select c.instance_id from cloud_bot_computers b join cloud_computers c on c.instance_id = b.instance_id where b.bot_id = ? and c.deleted_at is null", BOT)).toEqual([{ instance_id: INSTANCE }]);
     expect(harness.rows("select launch_id from cloud_launches where launch_id = ?", LAUNCH)).toEqual([]);
   });
 
@@ -10344,7 +10361,7 @@ describe("Pricing v3's ad price", () => {
     expect(await codeOf(await queue({ messageId: "q-0", origin: "mcp" }))).toEqual([403, "outside_agent_free_plan"]);
     // A bot's ask is never a person's act: it names no proof, so at 0 credits it is refused and opens no window.
     const ASKING_BOT = `bot_${"e".repeat(26)}`;
-    harness.exec("update cloud_computers set bot_id = ? where instance_id = ?", ASKING_BOT, INSTANCE);
+    linkBot(harness, INSTANCE, ASKING_BOT);
     const botAsk = { botId: ASKING_BOT, requestId: "ask-1", hops: 0, from: { kind: "chat", sessionId: "s-1", machineKey: "key-b" }, replyTo: null };
     expect(await codeOf(await queue({ messageId: "b-1", origin: "bot", botAsk }))).toEqual([402, "out_of_hours"]);
     expect(harness.rows("select turn_id from cloud_ad_proofs where substr(turn_id, 5) like 'b-%'")).toEqual([]);

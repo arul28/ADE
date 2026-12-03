@@ -362,15 +362,18 @@ export async function handleInternalEventWake(request: Request, env: EventWakeEn
   const facts = deliveryFactsOf(body?.facts);
 
   // Each account's newest listener first, then each one's next: an account's many rows can't crowd out another's.
+  // Ranked on the keys, then joined to the rows: D1 refuses a result past 100 columns, and `cloud_computers`
+  // holds 99, so only the filter rides along.
   const rows = (await env.DB.prepare(`
-    select * from (
-      select c.*, w.filter_json as wake_filter_json,
+    select c.*, l.wake_filter_json from (
+      select w.instance_id, w.filter_json as wake_filter_json,
         row_number() over (partition by w.user_id order by w.updated_at desc, w.instance_id) as listener_rank, w.updated_at as listened_at
       from cloud_event_wakes w
       join cloud_computers c on c.instance_id = w.instance_id and c.user_id = w.user_id and c.deleted_at is null
       where w.topic = ?
-    )
-    order by listener_rank, listened_at desc
+    ) l
+    join cloud_computers c on c.instance_id = l.instance_id
+    order by l.listener_rank, l.listened_at desc
     limit ?
   `).bind(topic, facts ? MAX_LISTENERS_PER_DELIVERY : MAX_WAKES_PER_TOPIC).all<ListenerRow>()).results ?? [];
   const resting = rows.filter((computer) => !isMeteredStatus(computer.status)

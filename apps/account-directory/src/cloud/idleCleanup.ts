@@ -30,6 +30,8 @@ import {
   logCloud,
   planIdOf,
   reportCloudFailure,
+  withBotLink,
+  withBotLinks,
   type AccountRow,
   type CloudEnv,
   type ComputerRow,
@@ -570,6 +572,8 @@ export async function runIdleCleanup(env: CloudEnv, provider: CloudProvider, now
       and not ${bookedWakeOf("c", now)}
   `).bind(now - MIN_IDLE_TO_WARN_MS).all<ComputerRow>()).results ?? []).filter((computer) => !isPendingId(computer.instance_id));
   if (candidates.length === 0) return;
+  // A scout's computer is named as one in its emails (`labelOf`).
+  await withBotLinks(env, candidates);
   const byUser = groupByUser(candidates);
   const userIds = JSON.stringify([...byUser.keys()]);
   const [accounts, owned] = await Promise.all([
@@ -632,7 +636,7 @@ async function hasBookedWake(env: CloudEnv, computer: Pick<ComputerRow, "instanc
 
 /** The computer and its account read again, when its save is still due: the tick's read can be a minute old. */
 async function freshDue(env: CloudEnv, instanceId: string, now: number): Promise<Fresh | null> {
-  const computer = await env.DB.prepare("select * from cloud_computers where instance_id = ? and deleted_at is null").bind(instanceId).first<ComputerRow>();
+  const computer = await withBotLink(env, await env.DB.prepare("select * from cloud_computers where instance_id = ? and deleted_at is null").bind(instanceId).first<ComputerRow>());
   if (!computer || await isCloudBlocked(env, computer.user_id)) return null;
   const [account, owned, scheduled] = await Promise.all([
     env.DB.prepare("select * from cloud_accounts where user_id = ? and deleted_at is null").bind(computer.user_id).first<AccountRow>(),

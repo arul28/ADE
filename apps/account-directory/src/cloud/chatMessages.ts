@@ -37,7 +37,7 @@ import { cloudSizeForTier, type CloudSize } from "./plans";
 import { macReaches } from "./macSwitch";
 import { laneSizeIdOf } from "./lanesWithoutComputer";
 import { openJson, sealJson, userKeys, type UserKeys } from "./seal";
-import { handOverQueuedMessagesStatements, logCloud, ownedComputer, reportCloudFailure, takeRequest, type CloudEnv, type ComputerRow } from "./store";
+import { handOverQueuedMessagesStatements, logCloud, ownedComputer, reportCloudFailure, takeRequest, withBotLink, type CloudEnv, type ComputerRow } from "./store";
 import { copyRow, openSummary, type CopyRow } from "./chats";
 import { cliSessionCopy } from "./sessionCopies";
 import { MOVE_HOLDS_MESSAGES_SQL, MOVE_JOB_KIND, moveMessageRouteOf } from "./moves";
@@ -801,6 +801,7 @@ async function handleSend(request: Request, env: CloudEnv, userId: string, machi
     // A bot ask goes only to that bot's own computer, never through a launch (the app starts the bot's computer
     // with `kind: "bot"`, then asks again). Nothing is stored on a refusal.
     const target = botTarget = await queueComputerOf(env, userId, chat);
+    await withBotLink(env, target.computer);
     if (!target.computer || target.computer.bot_id !== botAsk.botId) {
       return fail(CLOUD_BOT_COMPUTER_GONE_CODE, `This ${BRAND.BOT_NOUN}'s ${BRAND.CLOUD_NAME} computer isn't there. Start it, then ask again.`, 409);
     }
