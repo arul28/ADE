@@ -399,7 +399,7 @@ describe("cross-scope chat wakes", () => {
     expect(after.scopeGet).not.toHaveBeenCalled();
   });
 
-  it("refuses an ask to itself and one passed on too often, and caps one scout's asks a day without counting a resend", () => {
+  it("refuses an ask to itself and one passed on too often, caps one scout's asks a day without counting a resend, and keeps no route it could not save", () => {
     const scout = "bot_bbbbbbbbbbbbbbbbbbbbbbbbbb";
     const outboxDir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-bot-asks-"));
     dirs.push(outboxDir);
@@ -430,5 +430,26 @@ describe("cross-scope chat wakes", () => {
     expect(relay.admit(ask("one-too-many"))?.code).toBe("rate_limited");
     // A resend of an ask already taken is taken again, never counted twice.
     expect(relay.admit(ask("r-1"))).toBeNull();
+
+    // Data-loss path: an answer's way back that can't be saved is reported, so
+    // the home refuses the ask (the asker sends it again) instead of taking it with no route.
+    const notAFolder = path.join(outboxDir, "file");
+    fs.writeFileSync(notAFolder, "");
+    const unsaved = createBotAskRelay({
+      outboxDir: path.join(notAFolder, "outbox"),
+      thisMachineKey: () => "machine-home",
+      router: () => null,
+      hasLocalChat: () => false,
+      deliverWake: async () => "delivered",
+      botName: () => "Atlas",
+      projectRoot: "/bots",
+      logger: { warn: () => {} },
+    });
+    const routed = ask("routed", { replyTo: { machineKey: "machine-asker", sessionId: "asker", wakeToken: "t" } });
+    expect(unsaved.admit(routed)).toBeNull();
+    expect(unsaved.noteAsk("scout-chat", routed)).toBe(false);
+    expect(unsaved.pendingFor("scout-chat")).toEqual([]);
+    expect(relay.noteAsk("scout-chat", routed)).toBe(true);
+    expect(relay.pendingFor("scout-chat").map((entry) => entry.requestId)).toEqual(["routed"]);
   });
 });
