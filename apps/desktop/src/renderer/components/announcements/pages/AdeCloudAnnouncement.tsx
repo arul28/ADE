@@ -15,9 +15,9 @@ export default function AdeCloudAnnouncement({ close }: AnnouncementPageProps) {
       action={{ tipId: "ade-cloud", label: "Try it in a new chat" }}
       media={{
         kind: "images",
-        width: 1360,
-        height: 900,
-        images: [{ src: shot, alt: `Providers on ${BRAND.CLOUD_NAME}: each sign-in shows where it came from` }],
+        width: 1440,
+        height: 952,
+        images: [{ src: shot, alt: `A new chat set to run on ${BRAND.CLOUD_NAME}, with the size of its new computer open` }],
       }}
     />
   );

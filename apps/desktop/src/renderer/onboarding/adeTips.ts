@@ -249,7 +249,7 @@ const TIP_LIST = [
   // Agents
   {
     id: "import-chats", group: "agents", icon: DownloadSimple, title: "Import your chats",
-    size: "screen", shot: { src: importShot, alt: "The import window: past Droid, Kimi and Grok chats on this computer" },
+    size: "screen", shot: { src: importShot, alt: "The import window: past Claude Code, Codex, Cursor and other chats on this computer" },
     sentence: `Bring in past chats from Claude Code, Codex, Cursor and more, and keep going in ${BRAND.NAME}.`,
     action: draft(
       spot("import-pill", "Import past chats from Claude Code, Codex, Cursor and more."),
@@ -258,7 +258,7 @@ const TIP_LIST = [
   },
   {
     id: "at-menu", group: "agents", icon: At, title: "Subagents on any model",
-    size: "screen", shot: { src: subagentsShot, alt: "A message asking GPT-6 Luna, Claude Haiku and DeepSeek for one job each, and the three subagents it started" },
+    size: "screen", shot: { src: subagentsShot, alt: "A message asking GPT-6 Luna, Claude Haiku and Grok for one job each, and the three subagents it started" },
     sentence: "Type @ to pick any model, from any provider, at the effort you want. It runs as a subagent and reports back.",
     action: draft(spot("composer", "Type @ and a model's name to give part of the task to a subagent on it. Pick as many as you like.")),
   },
@@ -417,7 +417,7 @@ const TIP_LIST = [
   },
   {
     id: "sign-in-once", group: "machines", icon: Key, title: "Sign in once",
-    size: "screen", shot: { src: signInOnceShot, alt: `Providers on ${BRAND.CLOUD_NAME}: each sign-in shows where it came from` },
+    size: "screen", shot: { src: signInOnceShot, alt: `Providers on ${BRAND.CLOUD_NAME}: Codex, Cursor, Droid, Copilot and Pi, each signed in from MacBook or Mac Studio` },
     // Only what `providerLoginCarry.ts` carries: Claude's own login and Muse's never travel.
     sentence: `Sign in to Codex, Cursor, Copilot and most other agents once, and the sign-in follows your account to your other computers and ${BRAND.CLOUD_NAME}. Claude and Muse sign-ins are never copied.`,
     action: setting("agents.providers", `Sign in to a provider here. Pick ${BRAND.CLOUD_NAME} at the top to see where each sign-in came from.`),
@@ -451,7 +451,7 @@ const TIP_LIST = [
   },
   {
     id: "beta-track", group: "machines", icon: Flask, title: "Beta track", size: "wide",
-    shot: { src: betaShot, alt: `${BRAND.NAME} 1.2.128-beta.2 with the Beta chip, above the Update track setting` },
+    shot: { src: betaShot, alt: `${BRAND.NAME} 1.2.138-beta.2 with the Beta chip, above the Update track choice of Stable or Beta` },
     sentence: "Get new features first: the Beta track is built from main every few hours, on every machine you pick.",
     card: false,
     action: setting("general.update-track", "Switch to Beta to get new features first."),
@@ -576,7 +576,7 @@ const TIP_LIST = [
   },
   {
     id: "grid-view", group: "yours", icon: GridFour, title: "Grid view",
-    size: "screen", shot: { src: gridShot, alt: "Two chats side by side in the grid view" },
+    size: "screen", shot: { src: gridShot, alt: "Four chats at once in the grid view" },
     sentence: "Watch several chats work side by side in Work.",
     action: page("/work", spot("work-focus", "Turn on Focus, then its grid button shows every unsettled chat that isn't working, side by side.")),
   },

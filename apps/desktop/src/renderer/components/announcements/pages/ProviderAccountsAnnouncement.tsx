@@ -13,9 +13,9 @@ export default function ProviderAccountsAnnouncement({ close }: AnnouncementPage
       action={{ tipId: "another-account", label: "Open Providers" }}
       media={{
         kind: "images",
-        width: 1370,
-        height: 900,
-        images: [{ src: accounts, alt: "Claude settings showing sample accounts, usage and compaction settings" }],
+        width: 1600,
+        height: 875,
+        images: [{ src: accounts, alt: "Claude settings: 30 days of usage, and three sample accounts with their limits" }],
       }}
     />
   );

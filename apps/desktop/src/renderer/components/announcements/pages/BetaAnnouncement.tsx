@@ -15,10 +15,10 @@ export default function BetaAnnouncement({ close }: AnnouncementPageProps) {
       action={{ tipId: "beta-track", label: "Switch to Beta" }}
       media={{
         kind: "images",
-        width: 1600,
-        height: 876,
+        width: 1464,
+        height: 656,
         images: [
-          { src: track, alt: `Settings, General: ${BRAND.NAME} 1.2.128-beta.2 with the Update track set to Beta` },
+          { src: track, alt: `Settings, General: ${BRAND.NAME} 1.2.138-beta.2, and the Update track set to Beta instead of Stable` },
         ],
       }}
     />

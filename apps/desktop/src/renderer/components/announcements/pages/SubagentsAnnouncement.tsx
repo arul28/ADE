@@ -16,7 +16,7 @@ export default function SubagentsAnnouncement({ close }: AnnouncementPageProps) 
         kind: "images",
         images: [{
           src: still,
-          alt: "A message that adds GPT-6 Luna, Claude Haiku 5.5 and DeepSeek V4.1 Flash with @ starts three subagents that show in the chat and its Subagents panel",
+          alt: "A message that adds GPT-6 Luna, Claude Haiku 5.5 and Grok 4.6 with @ starts three subagents, and each reports back in the chat",
         }],
         width: 1110,
         height: 930,
