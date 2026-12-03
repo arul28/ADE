@@ -959,7 +959,8 @@ func makePersonalChatSessionStub(_ summary: AgentChatSessionSummary) -> Terminal
     laneName: "Personal chat",
     ptyId: nil,
     tracked: true,
-    pinned: summary.pinned ?? false,
+    // A plain chat's pin is the account's (`bots.pins`), never the machine's.
+    pinned: false,
     manuallyNamed: nil,
     goal: summary.goal,
     toolType: toolTypeForProvider(provider),

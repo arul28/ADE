@@ -1750,8 +1750,8 @@ struct WorkSessionDestinationView: View {
       sessionId: session.id,
       sessionMuted: pushNotificationService.isSessionMuted(session.id),
       showsProof: !personalChat,
-      showsPinAction: !personalChat
-        || syncService.canInvokeChatRemoteAction("chat.setPinned", sessionId: session.id),
+      showsPinAction: !personalChat,
+      accountPinId: personalChat ? accountChatPinId(sessionId: session.id) : nil,
       showsSessionLink: !personalChat,
       showsRename: !CursorCloudNaming.ownsName(
         composerChatSummary?.cursorCloudAgentId ?? session.cursorCloudAgentId
@@ -1975,6 +1975,11 @@ struct WorkSessionDestinationView: View {
     .onChange(of: duoPaneOpen) { _, _ in syncDuoShellSidebar() }
     // A plain chat's ⋯ offers "Make this a scout": made on the chat's own machine.
     .environment(\.workChatMakeScout, personalChat ? { makeScoutPresented = true } : nil)
+    // Its ⋯ Pin is the account pin: read the account's pins once if nothing has yet.
+    .task(id: personalChat) {
+      guard personalChat, !BotsStore.shared.loaded, !BotsStore.shared.loading else { return }
+      await BotsStore.shared.reload()
+    }
     .sheet(isPresented: $makeScoutPresented) {
       MakeScoutFromChatSheet(
         store: BotsStore.shared,

@@ -105,6 +105,10 @@ struct WorkChatHeaderMenuModel: Equatable {
   var sessionMuted: Bool = false
   var showsProof: Bool = true
   var showsPinAction: Bool = true
+  /// A plain chat's account pin id (`bots.pins`, the one pin on every
+  /// surface). Set, the pin item is the account Pin/Unpin and reads its own
+  /// state from `BotsStore`; nil, it is the per-machine "Pin to front".
+  var accountPinId: String?
   var showsSessionLink: Bool = true
   /// False for Cursor Cloud chats — Cursor owns the agent name.
   var showsRename: Bool = true
@@ -444,7 +448,9 @@ struct WorkChatSessionMenuItems: View {
       }
     }
 
-    if model.showsPinAction {
+    if let accountPinId = model.accountPinId {
+      WorkChatAccountPinButton(pinId: accountPinId, action: onTogglePinned)
+    } else if model.showsPinAction {
       Button(action: onTogglePinned) {
         Label(model.sessionPinned ? "Unpin from front" : "Pin to front",
               systemImage: model.sessionPinned ? "pin.slash" : "pin")
@@ -2885,6 +2891,22 @@ func workAdeMessageReasonLabel(_ reason: String) -> String {
   case "cto_child_report": return "A chat it started reported back"
   case "cto_review": return "Reviewed a correction"
   default: return "Sent a message for you"
+  }
+}
+
+/// A plain chat's Pin/Unpin in its ⋯: the account pin, the same one as the
+/// Chats row's menu and swipe. Observes the store itself so the gated header
+/// menu needs no pin state of its own. Hidden until the account's pins are
+/// read, so a write never starts from an empty list.
+struct WorkChatAccountPinButton: View {
+  let pinId: String
+  let action: () -> Void
+  @ObservedObject private var bots = BotsStore.shared
+
+  var body: some View {
+    if bots.loaded {
+      BotsPinButton(pinned: bots.isPinned(pinId), action: action)
+    }
   }
 }
 
