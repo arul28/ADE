@@ -33876,7 +33876,9 @@ async function runServe(
       projects: { list: () => projectRegistry.list() },
       scopes: {
         get: (projectId) => scopeRegistry.get(projectId),
-        getIfBooted: (projectId) => scopeRegistry.getIfBooted(projectId),
+        // The router looks for scouts homed here as it is built, before this
+        // start sets `scopeRegistry`; until then no project is open.
+        getIfBooted: (projectId) => (scopeRegistry === undefined ? null : scopeRegistry.getIfBooted(projectId)),
       },
       botsScope: () => botsScope,
       localDeviceId,
@@ -33918,7 +33920,13 @@ async function runServe(
         releaseScreenConnection: (connectionId: string) => botsScope.releaseScreenConnection(connectionId),
       },
     };
-  })();
+  })().catch((error: unknown) => {
+    // Scouts are optional: every chat, lane and terminal on this machine needs
+    // the brain, so it starts without them (as an embedded brain does).
+    headlessProjectLogger.warn("bots.start_failed", { error: error instanceof Error ? error.message : String(error) });
+    captureError(error, { fingerprint: ["scouts-start-failed", error instanceof Error ? error.name : "unknown"] });
+    return null;
+  });
   botsScopeForTimers = scouts?.botsScope ?? null;
   botsSyncHost = scouts?.syncHost ?? null;
   botsChatRoot = scouts ? { projectId: scouts.projectId, rootPath: scouts.botsStateRoot } : null;

@@ -1455,7 +1455,15 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
   // A scout that moved here off DAEX Cloud frees the computer it left (through the account server).
   const leftComputers = createBotComputerReleaser({
     listBots: () => (registry.available() ? registry.read().bots : []),
-    hostsHere: (botId) => resolve(botId).kind === "local",
+    hostsHere: (botId) => {
+      try {
+        return resolve(botId).kind === "local";
+      } catch (error) {
+        // "No" frees nothing. This runs as the router is built, so a throw here would end the start.
+        logger.warn("bots.left_computer_resolve_failed", { botId, error: errorText(error) });
+        return false;
+      }
+    },
     cloudApi: deps.cloudApi,
     logger,
   });
