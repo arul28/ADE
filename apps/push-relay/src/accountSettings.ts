@@ -505,3 +505,104 @@ export async function handleAccountSettingsRoute(
   }
   return null;
 }
+
+/** A scout id (`BOT_ID_PATTERN` in `apps/desktop/src/shared/types/bots.ts`; keep the two the same). */
+const SCOUT_ID_PATTERN = /^(?:cto_[a-z2-7]{20}|bot_[a-z2-7]{26})$/;
+const SCOUT_HOME_PREFIX = "bots.home.";
+/** Accounts one release check may name, and scouts per account (`MAX_LIVE_SCOUTS_PER_ACCOUNT` live, plus deleted ones). */
+const RELEASE_FACTS_MAX_ACCOUNTS = 50;
+const RELEASE_FACTS_MAX_SCOUTS = 100;
+
+export type ScoutReleaseFacts = {
+  userId: string;
+  /** The named scouts that have a `bots.deleted.<id>` row: deleted for good. */
+  deleted: string[];
+  /** Every live scout's DAEX Cloud home (`bots.home.<id>` with `kind: "cloud"`): not deleted by its row or its record. */
+  cloudHomes: Array<{ botId: string; instanceId: string | null; machineKey: string | null }>;
+};
+
+/**
+ * `POST /directory/scouts/release-facts` from the account directory's minute
+ * cron (`botComputerRelease.ts` there): for each account and the scouts whose
+ * own DAEX Cloud computer rests, which of them are deleted for good, and
+ * where every live scout of the account is homed on DAEX Cloud. The directory
+ * frees a scout's computer only when its scout is deleted and no live scout
+ * names that computer; this route only answers, it changes nothing.
+ * Directory provenance is the only credential (the cron has no account
+ * token), so it reads nothing but those facts. A browser never reaches it.
+ */
+export async function handleDirectoryScoutReleaseFacts(
+  request: Request,
+  env: AttentionRelayEnv,
+  url: URL,
+  checkProvenance: (request: Request, env: AttentionRelayEnv) => { ok: true } | { response: Response },
+  accountKeysFor: (env: AttentionRelayEnv, clerkUserId: string) => Promise<string[]>,
+): Promise<Response | null> {
+  if (url.pathname !== "/directory/scouts/release-facts") return null;
+  if (request.headers.get("origin")) return json({ ok: false, error: "origin not allowed" }, { status: 403 });
+  if (request.method !== "POST") return json({ ok: false, error: "not found" }, { status: 404 });
+  const provenance = checkProvenance(request, env);
+  if ("response" in provenance) return provenance.response;
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ ok: false, error: "invalid json" }, { status: 400 });
+  }
+  const asked = isRecord(body) && Array.isArray(body.accounts) ? body.accounts : null;
+  if (!asked || asked.length > RELEASE_FACTS_MAX_ACCOUNTS) return json({ ok: false, error: "invalid release check" }, { status: 400 });
+  const accounts: Array<{ userId: string; botIds: string[] }> = [];
+  for (const entry of asked) {
+    const userId = isRecord(entry) ? requiredString(entry.userId, 256) : null;
+    const botIds = isRecord(entry) && Array.isArray(entry.botIds) ? entry.botIds : null;
+    if (!userId || !botIds || botIds.length > RELEASE_FACTS_MAX_SCOUTS || !botIds.every((id) => typeof id === "string" && SCOUT_ID_PATTERN.test(id))) {
+      return json({ ok: false, error: "invalid release check" }, { status: 400 });
+    }
+    accounts.push({ userId, botIds: [...new Set(botIds as string[])] });
+  }
+  const answers: ScoutReleaseFacts[] = [];
+  for (const account of accounts) {
+    const facts: ScoutReleaseFacts = { userId: account.userId, deleted: [], cloudHomes: [] };
+    for (const accountKey of await accountKeysFor(env, account.userId)) {
+      const [deleted, homes] = await Promise.all([
+        env.DB.prepare(`
+          select substr(setting_key, ${SCOUT_DELETED_PREFIX.length + 1}) as bot_id from account_settings
+          where user_id = ? and scope_key = ? and deleted = 0
+            and setting_key in (select '${SCOUT_DELETED_PREFIX}' || value from json_each(?))
+        `).bind(accountKey, SCOUT_SCOPE, JSON.stringify(account.botIds)).all<{ bot_id: unknown }>(),
+        // The range on `setting_key` is the primary key's (`bots.home/` follows every `bots.home.` key).
+        env.DB.prepare(`
+          select substr(h.setting_key, ${SCOUT_HOME_PREFIX.length + 1}) as bot_id,
+            json_extract(h.value_json, '$.instanceId') as instance_id, json_extract(h.value_json, '$.machineKey') as machine_key
+          from account_settings h
+          where h.user_id = ? and h.scope_key = ? and h.deleted = 0
+            and h.setting_key >= '${SCOUT_HOME_PREFIX}' and h.setting_key < 'bots.home/'
+            and json_valid(h.value_json) and json_extract(h.value_json, '$.kind') = 'cloud'
+            and not exists (
+              select 1 from account_settings t where t.user_id = h.user_id and t.scope_key = h.scope_key and t.deleted = 0
+                and t.setting_key = '${SCOUT_DELETED_PREFIX}' || substr(h.setting_key, ${SCOUT_HOME_PREFIX.length + 1})
+            )
+            and not exists (
+              select 1 from account_settings r where r.user_id = h.user_id and r.scope_key = h.scope_key and r.deleted = 0
+                and r.setting_key = '${SCOUT_RECORD_PREFIX}' || substr(h.setting_key, ${SCOUT_HOME_PREFIX.length + 1})
+                and ${scoutRecordDeletedSql("r")}
+            )
+          limit ?
+        `).bind(accountKey, SCOUT_SCOPE, RELEASE_FACTS_MAX_SCOUTS).all<{ bot_id: unknown; instance_id: unknown; machine_key: unknown }>(),
+      ]);
+      for (const row of deleted.results ?? []) {
+        if (typeof row.bot_id === "string" && !facts.deleted.includes(row.bot_id)) facts.deleted.push(row.bot_id);
+      }
+      for (const row of homes.results ?? []) {
+        if (typeof row.bot_id !== "string") continue;
+        facts.cloudHomes.push({
+          botId: row.bot_id,
+          instanceId: typeof row.instance_id === "string" ? row.instance_id : null,
+          machineKey: typeof row.machine_key === "string" ? row.machine_key : null,
+        });
+      }
+    }
+    answers.push(facts);
+  }
+  return json({ ok: true, accounts: answers });
+}
