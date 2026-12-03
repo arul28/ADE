@@ -4358,6 +4358,27 @@ describe("AgentChatPane submit recovery", () => {
     await waitFor(() => expect(box().value).toBe("Draft B\n\nTyped in A"));
     await show("/tmp/project-under-test");
     await waitFor(() => expect(box().value).toBe(""));
+
+    // Project B's saves are refused (storage full): its unsaved words stay, and A keeps its copy of what moved.
+    await show("/tmp/project-b");
+    const setItem = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+      if (key.includes(encodeURIComponent("/tmp/project-b"))) throw new DOMException("full", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+    try {
+      fireEvent.change(box(), { target: { value: "Unsaved B" } });
+      await show("/tmp/project-under-test");
+      fireEvent.change(box(), { target: { value: "More from A" } });
+      draftMoveRef.current = { picking: true, carried: null };
+      await show("/tmp/project-b");
+      await waitFor(() => expect(box().value).toBe("Unsaved B\n\nMore from A"));
+      expect(window.localStorage.getItem(composerDraftStorageKeyForTest({
+        projectRoot: "/tmp/project-under-test", companionStateKey: "draft:work-start",
+      }))).toContain("More from A");
+    } finally {
+      full.mockRestore();
+    }
   });
 
   it("hydrates persisted draft context without keeping screenshot data URLs in storage", async () => {

@@ -4410,14 +4410,16 @@ type UnsentSendRestore = {
   builtInBrowserContextItems: BuiltInBrowserContextItem[];
 };
 
-function writeComposerDraftSnapshot(storageKey: string, snapshot: ComposerDraftStorageSnapshot): void {
+/** False when the storage refused it (full). */
+function writeComposerDraftSnapshot(storageKey: string, snapshot: ComposerDraftStorageSnapshot): boolean {
   try {
     // Saved with the very list it numbers, so a restore can point every token
     // back at its own attachment (`normalizeStoredDraftAttachmentList`).
     const attachmentOrdinalIds = buildAttachmentOrdinalIds(snapshot.attachments, snapshot.attachmentDraftIds);
     window.localStorage.setItem(storageKey, JSON.stringify(stripComposerDraftScreenshots({ ...snapshot, attachmentOrdinalIds })));
+    return true;
   } catch {
-    // ignore
+    return false;
   }
 }
 
@@ -14412,8 +14414,13 @@ export function AgentChatPane({
     // A save the full storage refused leaves the saved copy older than what
     // this pane last held: the newer draft in memory wins over it.
     const own = storedDraft && !rememberedDraftIsNewer(remembered, storedDraft) ? storedDraft : null;
-    const moved = moving ? draftMovedToProject(moving.draft, own) : null;
-    if (moved && moving) {
+    // What the project holds, when only this pane's memory has it.
+    const ownBase = own || !remembered ? null : storedDraft ?? normalizeStoredComposerDraft({ text: "" }, initialNativeControls);
+    const moved = moving
+      ? draftMovedToProject(moving.draft, ownBase ? { ...emptiedDraft(ownBase), ...remembered } as ComposerDraftStorageSnapshot : own)
+      : null;
+    // The last project lets go of it only once it is saved here.
+    if (moved && moving && writeComposerDraftSnapshot(composerDraftStorageKeyValue, moved)) {
       const emptied = emptiedDraft(moving.draft);
       for (const storageKey of moving.storageKeys) writeComposerDraftSnapshot(storageKey, emptied);
       draftsPerSessionRef.current.set(`${moving.root}\u0000${companionStateKey}`, composerDraftMemoryFromSnapshot(emptied));
