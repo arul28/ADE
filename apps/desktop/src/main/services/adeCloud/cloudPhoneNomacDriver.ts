@@ -59,6 +59,8 @@ function phoneEnv(text: string): { env: string } | { refused: CloudPhoneToolAnsw
 }
 
 const CALL_POLL_MS = 1_000;
+/** A fold that timed out is tried once more after this. */
+const FOLD_RETRY_MS = 2_000;
 /** A tool call or a build job is given this long before ADE stops waiting. */
 const TOOL_WAIT_MS = 15 * 60_000;
 /**
@@ -321,7 +323,13 @@ export function createNomacDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
         const pose = (input.value ?? "").toLowerCase();
         if (pose !== "closed" && pose !== "book" && pose !== "open") return textAnswer("fold is closed, book or open.", true);
         if (phone.device !== "iphone-duo") return textAnswer(`Only an iPhone Duo folds, and this cloud iPhone is ${phone.device}. ${BRAND.CLI} apple stop, then ${BRAND.CLI} apple start --device iphone-duo.`, true);
-        const answer = await tool(phone, "device_use", { fold: pose }, "Folding the phone");
+        let answer = await tool(phone, "device_use", { fold: pose }, "Folding the phone");
+        // A fold right after the boot can time out before the hinge settles (seen 2026-12-03): a pose is safe to set
+        // again, so once more after a moment.
+        if (answer.failed && /did not finish in time|deadline/i.test(answer.text)) {
+          await sleep(FOLD_RETRY_MS);
+          answer = await tool(phone, "device_use", { fold: pose }, "Folding the phone");
+        }
         if (!answer.failed) phone.fold = pose;
         return answer;
       }
