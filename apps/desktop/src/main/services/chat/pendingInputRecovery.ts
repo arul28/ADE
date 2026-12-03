@@ -86,7 +86,7 @@ export function pickedOptionsAllow(
   const options = [...(request.options ?? []), ...(request.questions ?? []).flatMap((question) => question.options ?? [])];
   return Object.values(answers ?? {}).flat().every((picked) => {
     const option = options.find((candidate) => candidate.value === picked || candidate.label === picked);
-    return /^(allow|accept|approve|proceed|yes)/i.test(option?.label ?? "");
+    return /^(always )?(allow|accept|approve|proceed|yes)/i.test(option?.label ?? "");
   });
 }
 
