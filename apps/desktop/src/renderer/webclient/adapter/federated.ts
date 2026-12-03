@@ -49,7 +49,7 @@ import { BRAND } from "../../../shared/brand";
 import { WOKEN_MACHINE_STILL_STARTING, cloudComputerComingUp, wokenMachineConnectWaitMs } from "../../../shared/wokenMachine";
 import { isCloudMacInstanceId } from "../../../shared/cloudMac";
 import { AdeExpectedError } from "../../../shared/expectedError";
-import { createAccountSettingsNamespace } from "./account";
+import { createAccountSettingsNamespace } from "./accountSettings";
 import { createWebBots } from "./bots";
 import { THIS_MACHINE_ID } from "../../../shared/machineIdentity";
 

@@ -554,6 +554,9 @@ jobs:
         if: steps.cache_web.outputs.cache-hit != 'true'
         run: cd apps/web && npm ci
       - run: cd apps/desktop && npm run build
+      # The hosted web client's own build, with its startup size limit.
+      # deploy-web.yml runs it only after the merge, when a failure stops the deploy.
+      - run: cd apps/desktop && npm run build:webclient
       - run: cd apps/ade-cli && npm run build
       # The desktop app ships the CLI help digest to agents. This job already
       # has the built CLI, so the check costs one script run rather than a
