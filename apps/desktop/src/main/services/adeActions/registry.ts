@@ -326,7 +326,7 @@ import {
   readBotRegistryChange,
   readBotRegistryWrite,
 } from "../bots/botRegistryWrites";
-import { ctoHomeKeys, readCtoHomeAcross } from "../cto/ctoHomeAcrossAddresses";
+import { ctoHomeKeys, readCtoHomeAcross, settleCtoHome } from "../cto/ctoHomeAcrossAddresses";
 import { CTO_HOME_SETTING_KEY, isCtoHomeMachineRecord, type CtoHomeMachineRecord } from "../../../shared/ctoHomeMachine";
 import {
   asActionRecord,
@@ -1949,7 +1949,10 @@ function buildCtoStateDomainService(runtime: AdeRuntime): OpaqueService | null {
       const status = runtime.accountAuthService?.getStatus() ?? null;
       const keys = ctoHomeKeys(runtime.projectRoot ? readGitOriginUrl(runtime.projectRoot) : null, status?.signedIn ? status.userId ?? null : null);
       if (!store || !keys) return { synced: false };
-      return { synced: store.set(keys.write, CTO_HOME_SETTING_KEY, record) !== false };
+      const synced = store.set(keys.write, CTO_HOME_SETTING_KEY, record) !== false;
+      // Its scout's home, and the repository's other addresses, follow.
+      if (synced) settleCtoHome(store, keys);
+      return { synced };
     },
   };
 }

@@ -1,4 +1,14 @@
 import { accountRepoScopeKey } from "../../../shared/accountSettingsScope";
+import {
+  BOT_SETTING_SCOPE,
+  botHomeToCtoHomeRecord,
+  botSettingKey,
+  ctoBotIdFor,
+  ctoHomeRecordToBotHome,
+  parseBotRows,
+  type BotRegistryRowInput,
+} from "../../../shared/botRegistry";
+import type { BotId, BotSummary } from "../../../shared/types/bots";
 import { CTO_HOME_SETTING_KEY, isCtoHomeMachineRecord, type CtoHomeMachineRecord } from "../../../shared/ctoHomeMachine";
 import type { RepositoryKeys } from "../../../shared/repositoryAliases";
 import { repositoryKeysOnThisComputer } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
@@ -24,4 +34,59 @@ export function readCtoHomeAcross(get: (scope: string, key: string) => unknown, 
     if (isCtoHomeMachineRecord(value)) return value;
   }
   return null;
+}
+
+/** The account settings calls `settleCtoHome` makes. */
+export type CtoHomeSettings = {
+  get(scope: string, key: string): unknown;
+  set(scope: string, key: string, value: unknown): unknown;
+  list(scope?: string): readonly BotRegistryRowInput[];
+};
+
+/** A CTO made by a project's open claims that computer within this of its making; a person's choice comes later. */
+const AUTOMATIC_CLAIM_MS = 60_000;
+
+const homeKey = (home: CtoHomeMachineRecord): string => `${home.deviceId ?? home.name}|${home.chosenAt}`;
+
+/**
+ * One home for a repository's CTO, wherever it is filed: `cto.homeMachine`
+ * under each address this machine proved, and the CTO scout's `bots.home`.
+ * The person's newest choice wins. The home a project's open claimed by
+ * itself (a second CTO, made before the rename was known) never beats one the
+ * person chose. Writes only rows that differ; a DAEX Cloud home with no
+ * computer yet can't be filed in the old record, so nothing is touched then.
+ */
+export function settleCtoHome(settings: CtoHomeSettings, keys: RepositoryKeys): void {
+  const ids = new Set<BotId>(keys.read.map(ctoBotIdFor));
+  const rows = settings.list(BOT_SETTING_SCOPE);
+  const cto: BotSummary | null = parseBotRows(rows).bots.find((bot) => ids.has(bot.id)) ?? null;
+  if (!cto || (cto.home && !botHomeToCtoHomeRecord(cto.home))) return;
+
+  const choices: CtoHomeMachineRecord[] = [];
+  const automatic = new Set<string>();
+  for (const id of ids) {
+    // Each CTO alone: one at another address is left out of the whole list.
+    const bot = parseBotRows(rows.filter((row) => row.key.endsWith(`.${id}`))).bots[0];
+    const home = bot?.home ? botHomeToCtoHomeRecord(bot.home) : null;
+    if (!bot || !home) continue;
+    if (Math.abs(Date.parse(home.chosenAt) - Date.parse(bot.createdAt)) <= AUTOMATIC_CLAIM_MS) automatic.add(homeKey(home));
+    choices.push(home);
+  }
+  const filed = keys.read.map((scope) => {
+    const value = settings.get(scope, CTO_HOME_SETTING_KEY);
+    return { scope, home: isCtoHomeMachineRecord(value) ? value : null };
+  });
+  for (const { home } of filed) if (home) choices.push(home);
+
+  const chosen = choices
+    .filter((home) => !automatic.has(homeKey(home)))
+    .sort((left, right) => Date.parse(right.chosenAt) - Date.parse(left.chosenAt))[0];
+  const home = chosen ?? (cto.home ? botHomeToCtoHomeRecord(cto.home) : null);
+  if (!home) return;
+  for (const entry of filed) {
+    if (entry.home ? homeKey(entry.home) !== homeKey(home) : entry.scope === keys.write) settings.set(entry.scope, CTO_HOME_SETTING_KEY, home);
+  }
+  const scoutHome = ctoHomeRecordToBotHome(home);
+  const current = cto.home ? botHomeToCtoHomeRecord(cto.home) : null;
+  if (scoutHome && (!current || homeKey(current) !== homeKey(home))) settings.set(BOT_SETTING_SCOPE, botSettingKey("home", cto.id), scoutHome);
 }

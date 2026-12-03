@@ -549,11 +549,36 @@ function readProject(value: unknown): BotProjectNote | undefined {
   if (value === null) return null;
   if (!isRecordObject(value) || !isNonEmptyString(value.name) || !isStringOrNull(value.origin ?? null)) return undefined;
   const localDeviceId = value.localDeviceId;
+  const addresses = Array.isArray(value.addresses)
+    ? value.addresses.filter((address): address is string => typeof address === "string" && address.startsWith("repo:")).slice(0, BOT_PROJECT_ADDRESSES_MAX)
+    : [];
   return {
     origin: (value.origin as string | null | undefined) ?? null,
     name: value.name.trim(),
     ...(typeof localDeviceId === "string" || localDeviceId === null ? { localDeviceId } : {}),
+    ...(addresses.length ? { addresses } : {}),
   };
+}
+
+/** The most addresses of one repository a CTO's project note holds. */
+export const BOT_PROJECT_ADDRESSES_MAX = 20;
+
+/**
+ * The CTO ids that stand for another CTO (`BotRegistryParse.merged`). `bots`
+ * is oldest first: of the CTOs one repository's addresses name, the oldest is
+ * its CTO, on every client, whichever row lists the addresses.
+ */
+function mergedCtos(bots: readonly BotSummary[]): Record<BotId, BotId> {
+  const merged: Record<BotId, BotId> = {};
+  for (const bot of bots) {
+    const addresses = bot.kind === "cto" ? bot.project?.addresses ?? [] : [];
+    if (!addresses.length) continue;
+    const ids = new Set<BotId>([bot.id, ...addresses.map(ctoBotIdFor)]);
+    const oldest = bots.find((other) => ids.has(other.id))!;
+    const into = merged[oldest.id] ?? oldest.id;
+    for (const id of ids) if (id !== into) merged[id] ??= into;
+  }
+  return merged;
 }
 
 function readHome(value: unknown): BotHome | undefined {
@@ -647,6 +672,8 @@ function readSeq(value: unknown): number | undefined {
  * - A bot exists only with a readable `bots.bot.<id>` record. A row for a
  *   bot with none is left out (`no_bot`): an edit of a bot this client has
  *   not read yet, or of a newer build's bot, never makes a bot.
+ * - A renamed repository has one CTO, the oldest of those its addresses name
+ *   (`merged`); the others are left out of `bots`, their rows kept.
  * - A row this build cannot read is left out and reported in `skipped`,
  *   never thrown: an unknown part, a value of a newer version, a broken
  *   value. A part row that is left out reads as its default (no project, no
@@ -767,13 +794,15 @@ export function parseBotRows(rows: readonly BotRegistryRowInput[]): BotRegistryP
     if (!readable) skipped.push({ key: entry.key, reason: "unreadable" });
   }
 
-  const bots = [...summaries.values()].sort((a, b) =>
+  const live = [...summaries.values()].sort((a, b) =>
     a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const merged = mergedCtos(live);
+  const bots = live.filter((bot) => !merged[bot.id]);
   const deleted = [...deletedAt.entries()]
     .map(([id, at]) => ({ id, deletedAt: at }))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   skipped.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   // A pinned scout that is gone is dropped here; a chat's pin is dropped by the list that can't find it.
-  const pins = pinned.filter((id) => !isBotId(id) || summaries.has(id));
-  return { bots, deleted, skipped, pins };
+  const pins = pinned.filter((id) => !isBotId(id) || (summaries.has(id) && !merged[id]));
+  return { bots, deleted, skipped, pins, ...(Object.keys(merged).length ? { merged } : {}) };
 }

@@ -36,8 +36,11 @@ type Snapshot = {
   badges: { needsYou: number; unread: number };
   /** The account's pins (`bots.pins`), in order: scout ids and `chat:<machineKey>:<sessionId>`. */
   pins: readonly string[];
+  /** CTO ids that stand for another live CTO (`BotRegistryParse.merged`). */
+  merged: Readonly<Record<BotId, BotId>>;
 };
 
+const EMPTY_MERGED: Readonly<Record<BotId, BotId>> = {};
 const EMPTY_IDS: readonly BotId[] = [];
 const EMPTY_PINS: readonly string[] = [];
 const REFRESH_DEBOUNCE_MS = 300;
@@ -49,6 +52,7 @@ let snapshot: Snapshot = {
   message: null,
   badges: { needsYou: 0, unread: 0 },
   pins: EMPTY_PINS,
+  merged: EMPTY_MERGED,
 };
 const listeners = new Set<() => void>();
 let inFlight: Promise<void> | null = null;
@@ -156,7 +160,7 @@ async function read(): Promise<void> {
     }
     const read = result.value.pins ?? EMPTY_PINS;
     const pins = samePins(read, snapshot.pins) ? snapshot.pins : read;
-    emit({ ids, byId, load: "ready", message: null, badges: countBadges(byId), pins });
+    emit({ ids, byId, load: "ready", message: null, badges: countBadges(byId), pins, merged: result.value.merged ?? EMPTY_MERGED });
   } catch (error) {
     if (!isAccountReadCurrent(stamp)) return;
     emit({ ...snapshot, load: snapshot.load === "ready" ? "ready" : "unavailable", message: error instanceof Error ? error.message : null });
@@ -220,7 +224,7 @@ export function refreshBots(): Promise<void> {
 
 registerAccountOwnedCache("botsStore", () => {
   queuedSends.clear();
-  emit({ ids: EMPTY_IDS, byId: new Map(), load: "idle", message: null, badges: { needsYou: 0, unread: 0 }, pins: EMPTY_PINS });
+  emit({ ids: EMPTY_IDS, byId: new Map(), load: "idle", message: null, badges: { needsYou: 0, unread: 0 }, pins: EMPTY_PINS, merged: EMPTY_MERGED });
   // A mounted screen reads the new account's scouts.
   if (listeners.size > 0) scheduleRead();
 });
@@ -275,9 +279,9 @@ export function useBotFrontFacesKey(count = 3): string {
   });
 }
 
-/** One scout, or null (unknown, deleted, or not read yet). Keeps its identity while the scout is unchanged. */
+/** One scout, or null (unknown, deleted, or not read yet); a renamed repository's CTO by any of its ids. Keeps its identity while the scout is unchanged. */
 export function useBot(botId: BotId | null | undefined): BotSummary | null {
-  return useBotsSelector((state) => (botId ? state.byId.get(botId) ?? null : null));
+  return useBotsSelector((state) => (botId ? state.byId.get(state.merged[botId] ?? botId) ?? null : null));
 }
 
 /**

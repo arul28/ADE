@@ -62,7 +62,7 @@ import {
 import { EXTERNAL_SESSION_PROVIDERS as EXTERNAL_SESSION_PROVIDER_LIST } from "../../../../desktop/src/shared/types/externalSessions";
 import { isAgentChatStopMode } from "../../../../desktop/src/shared/chatStopModes";
 import { ACCOUNT_SCOPE_ALL, accountRepoScopeKey } from "../../../../desktop/src/shared/accountSettingsScope";
-import { ctoHomeKeys, readCtoHomeAcross } from "../../../../desktop/src/main/services/cto/ctoHomeAcrossAddresses";
+import { ctoHomeKeys, readCtoHomeAcross, settleCtoHome } from "../../../../desktop/src/main/services/cto/ctoHomeAcrossAddresses";
 import { resolveMachineAdeLayout } from "../projects/machineLayout";
 import { getSharedAccountAuthService } from "../account/sharedAccountAuthService";
 import {
@@ -7527,8 +7527,8 @@ function registerCtoRemoteCommands({ args, register }: RemoteCommandRegistration
   });
   // A phone write like `cto.updateIdentity`: paired devices may call it.
   register("cto.setHomeMachine", { viewerAllowed: true }, async (payload) => {
-    const scope = ctoHomeKeysFor(asTrimmedString(payload.gitOriginUrl))?.write ?? null;
-    if (!scope) throw new Error("cto.setHomeMachine requires the repository's git origin.");
+    const keys = ctoHomeKeysFor(asTrimmedString(payload.gitOriginUrl));
+    if (!keys) throw new Error("cto.setHomeMachine requires the repository's git origin.");
     const store = requireService(args.accountSettingsStore, "Account settings are not available on this machine.");
     const record = payload.record as Record<string, unknown> | null | undefined;
     const deviceId = asTrimmedString(record?.deviceId);
@@ -7542,7 +7542,8 @@ function registerCtoRemoteCommands({ args, register }: RemoteCommandRegistration
       chosenAt: new Date().toISOString(),
       ...(asTrimmedString(record?.cloudInstanceId) ? { cloudInstanceId: asTrimmedString(record?.cloudInstanceId) } : {}),
     };
-    store.set(scope, CTO_HOME_SETTING_KEY, value);
+    store.set(keys.write, CTO_HOME_SETTING_KEY, value);
+    settleCtoHome(store, keys);
     return { ok: true, value };
   });
   register("cto.getAttention", { viewerAllowed: true }, async () => {

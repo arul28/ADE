@@ -133,7 +133,8 @@ export const BOTS_LIMIT_CODE = "scouts_limit";
  * - A model no scout can run on (one that can't take a new message
  *   mid-turn, `botBrainRefusal`) is refused, from every screen and the CLI.
  * - A project CTO's home also writes the old `cto.homeMachine` record in its
- *   repository's scope, so an older desktop or phone sees the move.
+ *   repository's scope (each address of a renamed one), so the CTO's home
+ *   check and an older desktop or phone see the move.
  *
  * `registry` is required when `botRegistryWriteNeedsRegistry(write)`.
  */
@@ -166,6 +167,10 @@ export function planBotRegistryWrite(
           }
         : null;
     if (record) rows.push({ scope: BOT_SETTING_SCOPE, key: botSettingKey("bot", write.botId), value: { ...record, deletedAt } });
+    // A renamed repository's CTO goes at every address, or the next one would show again.
+    for (const [id, into] of Object.entries(registry?.merged ?? {})) {
+      if (into === write.botId) rows.push({ scope: BOT_SETTING_SCOPE, key: botSettingKey("deleted", id), value: { v: 1, deletedAt } });
+    }
     return rows;
   }
 
@@ -181,9 +186,9 @@ export function planBotRegistryWrite(
 
   const rows: BotRegistryRowWrite[] = [{ scope: BOT_SETTING_SCOPE, key, value: write.value }];
   if (write.part === "home" && write.botId.startsWith("cto_")) {
-    const scope = accountRepoScopeKey(live?.project?.origin ?? null);
+    const scopes = new Set([accountRepoScopeKey(live?.project?.origin ?? null), ...(live?.project?.addresses ?? [])]);
     const legacy = botHomeToCtoHomeRecord(write.value as BotHome);
-    if (scope && legacy) rows.push({ scope, key: CTO_HOME_SETTING_KEY, value: legacy });
+    for (const scope of scopes) if (scope && legacy) rows.push({ scope, key: CTO_HOME_SETTING_KEY, value: legacy });
   }
   return rows;
 }
