@@ -1284,6 +1284,8 @@ enum WorkAttachmentTokenGrammar {
       .map { "[]\r\n".contains($0) ? "_" : String($0) }
       .joined()
       .trimmingCharacters(in: .whitespaces)
+      .prefix(240)
+      .trimmingCharacters(in: .whitespaces)
     return cleaned.isEmpty ? "file" : cleaned
   }
 

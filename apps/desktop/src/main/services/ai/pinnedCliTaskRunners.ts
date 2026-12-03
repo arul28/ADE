@@ -332,7 +332,9 @@ export async function runAntigravityTask(args: ProviderTaskRunnerArgs): Promise<
     baseEnv,
     modelToken: args.descriptor.providerModelId.trim() || null,
     prompt: combinedTaskPrompt(args),
-    ...(args.imagePaths?.length ? { imagePaths: args.imagePaths } : {}),
+    ...(args.imagePaths?.length
+      ? { imagePaths: args.imagePaths, requireImages: args.backgroundUtility !== true }
+      : {}),
     reasoningEffort: resolveTaskReasoningEffort(args),
     lowestReasoningEffort: args.backgroundUtility === true,
     timeoutMs: Math.max(1_000, args.timeoutMs ?? 120_000),

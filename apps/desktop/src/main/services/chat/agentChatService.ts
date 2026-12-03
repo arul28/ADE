@@ -22403,6 +22403,9 @@ export function createAgentChatService(args: {
       });
     } finally {
       managed.autoTitleInFlight = false;
+      if (managed.autoTitleStage === "initial" && managed.autoTitleRefine === "due") {
+        startAutoTitleRefine(managed);
+      }
     }
   };
 
@@ -22433,14 +22436,16 @@ export function createAgentChatService(args: {
    */
   const startAutoTitleRefine = (managed: ManagedChatSession): void => {
     managed.autoTitleRefine = undefined;
-    // Deferred a tick: arming happens inside the initial stage, which still
-    // holds `autoTitleInFlight` until its own `finally` has run.
     void Promise.resolve().then(() => maybeAutoTitleSession(managed, { mode: "refine" }));
   };
 
   function armAutoTitleRefine(managed: ManagedChatSession): void {
     if (managed.autoTitleRefine === "due" || (managed.autoTitleInitialBlindToImages && managed.autoTitleInitialTurnDone)) {
-      startAutoTitleRefine(managed);
+      if (managed.autoTitleInFlight) {
+        managed.autoTitleRefine = "due";
+      } else {
+        startAutoTitleRefine(managed);
+      }
     } else {
       managed.autoTitleRefine = "armed";
     }
@@ -22453,8 +22458,12 @@ export function createAgentChatService(args: {
     // nothing the first title missed — unless the opening prompt carried images
     // the initial title couldn't inspect, where even a text-only reply names them.
     if (!managed.autoTitleRunUsedTools && !managed.autoTitleInitialBlindToImages) return;
-    if (managed.autoTitleRefine === "armed") startAutoTitleRefine(managed);
-    else if (managed.autoTitleStage === "none") managed.autoTitleRefine = "due";
+    if (managed.autoTitleRefine === "armed") {
+      if (managed.autoTitleInFlight) managed.autoTitleRefine = "due";
+      else startAutoTitleRefine(managed);
+    } else if (managed.autoTitleStage === "none") {
+      managed.autoTitleRefine = "due";
+    }
   };
 
   let sessionMetadataRegenerator: ReturnType<typeof createSessionMetadataRegenerator> | null = null;

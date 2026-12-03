@@ -206,4 +206,27 @@ describe("runAcpOneShotPrompt", () => {
     const promptCall = requestMock.mock.calls.find(([method]) => method === ACP_METHOD.sessionPrompt);
     expect(promptCall?.[1]?.prompt).toEqual([{ type: "text", text: "Name this chat" }]);
   });
+
+  it("rejects before opening a session when requireImages is set and the peer does not advertise image support", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-acp-oneshot-"));
+    tempDirs.push(dir);
+
+    initializeMock.mockResolvedValueOnce({
+      protocolVersion: 1,
+      agentCapabilities: { promptCapabilities: { image: false } },
+    });
+
+    await expect(runAcpOneShotPrompt({
+      provider: "antigravity",
+      executable: { path: "/tools/antigravity/agy", source: "tools-cache" },
+      cwd: dir,
+      baseEnv: {},
+      modelToken: "gemini-4-hydrogen",
+      prompt: "Inspect screenshot",
+      imagePaths: [path.join(dir, "screen.png")],
+      requireImages: true,
+      timeoutMs: 10_000,
+    })).rejects.toThrow(/Image input is not supported/i);
+    expect(requestMock).not.toHaveBeenCalled();
+  });
 });

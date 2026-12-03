@@ -64,11 +64,30 @@ function resolveOneShotReasoningEffort(
 }
 
 async function readOneShotImageBytes(filePath: string): Promise<Buffer> {
-  const stat = await fs.promises.stat(filePath);
-  if (!stat.isFile() || stat.size > ONE_SHOT_IMAGE_MAX_BYTES) {
-    throw new Error("Image attachment is not a readable file within the size limit.");
+  const handle = await fs.promises.open(filePath, "r");
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > ONE_SHOT_IMAGE_MAX_BYTES) {
+      throw new Error("Image attachment is not a readable file within the size limit.");
+    }
+    const maxRead = ONE_SHOT_IMAGE_MAX_BYTES + 1;
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const scratch = Buffer.allocUnsafe(Math.min(64 * 1024, maxRead));
+    while (total < maxRead) {
+      const toRead = Math.min(scratch.length, maxRead - total);
+      const { bytesRead } = await handle.read(scratch, 0, toRead, total);
+      if (bytesRead === 0) break;
+      chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
+      total += bytesRead;
+      if (total > ONE_SHOT_IMAGE_MAX_BYTES) {
+        throw new Error("Image attachment is not a readable file within the size limit.");
+      }
+    }
+    return Buffer.concat(chunks, total);
+  } finally {
+    await handle.close();
   }
-  return await fs.promises.readFile(filePath);
 }
 
 export async function runAcpOneShotPrompt(args: {
@@ -81,6 +100,8 @@ export async function runAcpOneShotPrompt(args: {
   modelToken: string | null;
   prompt: string;
   imagePaths?: readonly string[];
+  /** Reject before prompting when imagePaths were supplied but cannot be sent (non-background tasks). */
+  requireImages?: boolean;
   /** Explicit reasoning effort for the session, when advertised for the active model. */
   reasoningEffort?: string | null;
   /** Pick the lowest advertised effort tier on the active model (for background utility helpers). */
@@ -104,6 +125,13 @@ export async function runAcpOneShotPrompt(args: {
     const run = async (): Promise<AcpOneShotPromptResult> => {
       const init = await initializeAcpConnection({ connection, dialect });
       const agentSupportsImages = init.agentCapabilities?.promptCapabilities?.image === true;
+      const imagePaths = (args.imagePaths ?? []).map((entry) => entry.trim()).filter(Boolean);
+      const imagePrompt = behaviorOf(dialect.imagePrompts);
+      if (args.requireImages && imagePaths.length && (!agentSupportsImages || !imagePrompt)) {
+        throw new Error(
+          `Image input is not supported with ${dialect.displayName} native metadata tasks; retry with a provider that supports image input.`,
+        );
+      }
       let created: Record<string, unknown> | null;
       try {
         created = await connection.request<Record<string, unknown>>(ACP_METHOD.sessionNew, { cwd: args.cwd, mcpServers: [] });
@@ -210,8 +238,6 @@ export async function runAcpOneShotPrompt(args: {
         }
       }
 
-      const imagePaths = (args.imagePaths ?? []).map((entry) => entry.trim()).filter(Boolean);
-      const imagePrompt = behaviorOf(dialect.imagePrompts);
       const promptBlocks: AcpContentBlock[] = imagePaths.length && agentSupportsImages && imagePrompt
         ? await buildAcpPromptBlocks({
           promptText: args.prompt,
@@ -228,6 +254,11 @@ export async function runAcpOneShotPrompt(args: {
         : [{ type: "text", text: args.prompt }];
 
       const imagesSent = promptBlocks.some((block) => block.type === "image");
+      if (args.requireImages && imagePaths.length && !imagesSent) {
+        throw new Error(
+          `Image input could not be attached for ${dialect.displayName} native metadata tasks; verify the image files exist and are within the size limit.`,
+        );
+      }
       await connection.request(
         ACP_METHOD.sessionPrompt,
         { sessionId, prompt: promptBlocks },
