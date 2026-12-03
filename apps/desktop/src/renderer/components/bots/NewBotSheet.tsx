@@ -24,6 +24,7 @@ import { cn } from "../ui/cn";
 import { BotLookEditor } from "./avatar/BotLookPicker";
 import { useBotProjectOptions } from "./botProjectOptions";
 import { useBotWhereOptions } from "./botWhereOptions";
+import { BotBrainPicker, useBotHomeModelOptions } from "./BotBrainPicker";
 
 /**
  * Making a scout: a name, a look (from the name until the person picks one),
@@ -69,6 +70,8 @@ export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => 
   const [projectKey, setProjectKey] = useState<string>("");
   /** The person's own choice of "main scout"; null follows whether the project has one. */
   const [pickedMain, setPickedMain] = useState<boolean | null>(null);
+  /** Its brain, picked for one home (another home lists other models): null leaves it to the home. */
+  const [brainPick, setBrainPick] = useState<{ whereId: string; modelId: string; reasoningEffort: string | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -79,6 +82,12 @@ export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => 
   // On the desktop a new scout lives on this computer unless picked otherwise; on the web, DAEX Cloud.
   const defaultWhere = whereOptions.find((option) => option.id === (web ? "cloud" : "this"))?.id ?? whereOptions[0]?.id ?? null;
   const where = whereOptions.find((option) => option.id === (whereId ?? defaultWhere)) ?? null;
+  // Its models from where it will live, before it exists (a DAEX Cloud home
+  // from the account's list: its computer is made only by its first message).
+  const brainModels = useBotHomeModelOptions(adopt ? null : where?.models ?? null);
+  const brain = brainPick && where && brainPick.whereId === where.id && brainModels.availableModelIds.includes(brainPick.modelId)
+    ? brainPick
+    : null;
   const projectChoices = useBotProjectOptions(localDeviceId);
   const project = projectChoices.find((option) => option.key === projectKey)?.note ?? null;
   // A project left with no main scout (its CTO was deleted) gets this one unless the person says no.
@@ -148,13 +157,19 @@ export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => 
       if (!api) throw new Error(`This build can't make ${BRAND.BOTS_NOUN} yet.`);
       const wrote = await api.registryWrite({ part: "bot", botId: id, value: record });
       if (!wrote.ok) throw new Error(wrote.message ?? `Couldn't make the ${BRAND.BOT_NOUN}.`);
-      const summary: BotSummary = { ...record, project: note, home, brain: null, muted: false, status: null, readSeq: 0 };
+      const summary: BotSummary = { ...record, project: note, home, brain: brain ? { modelId: brain.modelId, reasoningEffort: brain.reasoningEffort } : null, muted: false, status: null, readSeq: 0 };
       noteBotMade(summary);
       const homeWrite = await api.registryWrite({ part: "home", botId: id, value: home });
       if (!homeWrite.ok) throw new Error(homeWrite.message ?? `Couldn't save where the ${BRAND.BOT_NOUN} lives.`);
       if (note) {
         const projectWrite = await api.registryWrite({ part: "project", botId: id, value: note });
         if (!projectWrite.ok) throw new Error(projectWrite.message ?? "Couldn't save its project.");
+      }
+      // Before its first message: the home starts its chat on this model (a
+      // DAEX Cloud computer reads the row when it boots).
+      if (brain) {
+        const brainWrite = await api.registryWrite({ part: "brain", botId: id, value: { modelId: brain.modelId, reasoningEffort: brain.reasoningEffort } });
+        if (!brainWrite.ok) throw new Error(brainWrite.message ?? "Couldn't save its model.");
       }
       void refreshBots();
       onMade(id);
@@ -256,6 +271,20 @@ export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => 
             </div>
           ) : null}
         </fieldset>
+        )}
+
+        {adopt || !where ? null : (
+          <div className="flex flex-col gap-1.5" data-testid="new-bot-brain">
+            <span className="text-[11.5px] font-medium text-[var(--kit-text-2)]">Brain <span className="font-normal text-[var(--kit-text-3)]">(optional)</span></span>
+            <BotBrainPicker
+              modelId={brain?.modelId ?? ""}
+              reasoningEffort={brain?.reasoningEffort ?? null}
+              availableModelIds={brainModels.availableModelIds}
+              disabled={busy || brainModels.loadingModels || brainModels.availableModelIds.length === 0}
+              emptyLabel={brainModels.loadingModels ? "Reading its models…" : brainModels.availableModelIds.length ? "Its home picks" : "No models signed in there"}
+              onChange={(modelId, reasoningEffort) => setBrainPick({ whereId: where.id, modelId, reasoningEffort })}
+            />
+          </div>
         )}
 
         {adopt ? null : (

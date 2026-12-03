@@ -22,6 +22,7 @@
  * chat as a message.
  */
 import { botBrainRefusal } from "../../desktop/src/shared/botBrain";
+import { getModelById, resolveModelAlias } from "../../desktop/src/shared/modelRegistry";
 import { randomUUID } from "node:crypto";
 import {
   asString,
@@ -673,7 +674,22 @@ function buildBrainPlan(args: string[]): CliPlan {
   if (!model) throw new CliUsageError("scouts brain needs --model <id> (daex scouts brain <scout> --model <id> [--effort <level>]).");
   const check = (values: JsonObject): { id: string; efforts: string[] } => {
     const error = failedStep(values.models);
-    if (error) throw new CliToolError(`Its home's models could not be read (${error}), so nothing changed. Try again when its home is on.`, { code: "home_unreachable" });
+    if (error) {
+      // A home that is off, or a DAEX Cloud computer not made yet: the brain
+      // row is the account's, so it is saved anyway, checked against this
+      // build's models; the home reads it when it next starts the chat.
+      const descriptor = getModelById(model) ?? resolveModelAlias(model) ?? null;
+      if (!descriptor) {
+        throw new CliToolError(`Its home's models could not be read (${error}), and this build doesn't know ${model}, so nothing changed. Try again when its home is on, or pass a full model id.`, { code: "home_unreachable" });
+      }
+      const refusal = botBrainRefusal(descriptor.id);
+      if (refusal) throw new CliToolError(`${refusal} Nothing changed.`, { code: "model_not_for_scouts" });
+      const efforts = [...(descriptor.reasoningTiers ?? [])];
+      if (effort && efforts.length && !efforts.includes(effort)) {
+        throw new CliToolError(`${descriptor.id} takes effort ${efforts.join(", ")}, not ${effort}.`, { code: "bad_effort" });
+      }
+      return { id: descriptor.id, efforts };
+    }
     const models = modelIdsOf(values.models);
     const found = models.find((entry) => entry.id === model || entry.id.split("/").pop() === model);
     // Checked before "not on its home": the person reads why no scout runs on it, not a list.
@@ -703,7 +719,8 @@ function buildBrainPlan(args: string[]): CliPlan {
       if (step.key !== "identity" && step.key !== "session") return step;
       return {
         ...step,
-        skipWhen: (values: JsonObject) => Boolean(failedStep(values.result)) || !values.result,
+        // A home that didn't answer the models read won't take a live change either.
+        skipWhen: (values: JsonObject) => Boolean(failedStep(values.result)) || !values.result || Boolean(failedStep(values.models)),
         params: (values: JsonObject) => {
           const bot = resolveScoutRef(registryOf(values.list).bots, ref);
           const id = check(values).id;
@@ -719,6 +736,7 @@ function buildBrainPlan(args: string[]): CliPlan {
       const error = failedStep(values.result);
       if (error) writeRefusalHint(new Error(error));
       const live = !failedStep(values.identity) && values.identity !== undefined;
+      const homeOff = failedStep(values.models);
       return {
         id: bot.id,
         name: bot.name,
@@ -727,7 +745,9 @@ function buildBrainPlan(args: string[]): CliPlan {
         appliedNow: live,
         message: live
           ? `${bot.name} now runs ${id}${effort ? ` (${effort})` : ""}, from its next turn.`
-          : `Saved: ${bot.name} runs ${id}${effort ? ` (${effort})` : ""}. Its home didn't take it now (${failedStep(values.identity) ?? "no answer"}); it applies when that home next opens its chat.`,
+          : homeOff
+            ? `Saved: ${bot.name} runs ${id}${effort ? ` (${effort})` : ""}. Its home isn't reachable now (${homeOff}); it starts its chat on this model (a new ${BRAND.CLOUD_NAME} computer reads it when it boots). Checked against this build's models, not its home's sign-ins.`
+            : `Saved: ${bot.name} runs ${id}${effort ? ` (${effort})` : ""}. Its home didn't take it now (${failedStep(values.identity) ?? "no answer"}); it applies when that home next opens its chat.`,
       };
     },
     formatText: (result) => (isRecord(result) ? String(result.message) : ""),

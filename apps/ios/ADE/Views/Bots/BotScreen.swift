@@ -504,11 +504,14 @@ struct BotScreen: View {
       case .firstMessage:
         firstMessagePage(bot, view: view)
       case .starting:
+        // The held message itself, from where it is kept (this phone, or the
+        // note of what a brain took), so it is there again after a reopen.
         CtoStateCard(
           look: legacy,
           name: bot.name,
           state: .thinking,
           line: "On its way",
+          detail: store.firstMessageOnItsWay(for: bot.id).map { "“\(ctoClipWords($0, max: 140))”" },
           message: "\(bot.name)'s \(Brand.cloudName) computer is starting. Your message goes to it as soon as it's up."
         )
       case .failed(let message):
@@ -634,6 +637,12 @@ struct BotScreen: View {
         }
         return
       }
+      if nonEmptyTrimmed(bot.status?.sessionId) == nil, store.firstMessageOnItsWay(for: bot.id) != nil {
+        // A connected brain took its first message and starts its computer:
+        // on its way, never the first-message page again (it would send twice).
+        phase = .starting
+        return
+      }
       if let sessionId = nonEmptyTrimmed(bot.status?.sessionId), let chatKey = syncService.botChatFleetKey(view) {
         // Resting: the saved copy, read from the account. Nothing wakes.
         syncService.setBotChatScope(sessionId: sessionId, botId: bot.id, homeFleetKey: chatKey)
@@ -715,6 +724,8 @@ struct BotScreen: View {
         store.holdFirstMessage(text, for: bot.id)
       } else {
         _ = try await syncService.botsCall(bot, method: "chat.startScout", args: ["text": text])
+        // That brain keeps it now; the phone only remembers it to show it.
+        store.noteFirstMessageSent(text, for: bot.id)
       }
       firstDraft = ""
       firstFocused = false
@@ -755,7 +766,7 @@ struct BotScreen: View {
     if view.kind == .none { return "No home yet" }
     if live.awaitingInput || bot.status?.needsYou == true { return "Needs you" }
     if live.turnActive || (view.resting && bot.status?.working == true) { return live.liveStep ?? "Working" }
-    if phase == .starting || store.hasHeldFirstMessage(for: bot.id) { return "On its way" }
+    if phase == .starting || store.firstMessageOnItsWay(for: bot.id) != nil { return "On its way" }
     return nil
   }
 

@@ -852,6 +852,12 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     const req = withOwnId(readBotsCallParams(raw));
     const refusal = botsCallRefusal(req.method, caller);
     if (refusal) throw new BotCallError(refusal.message, refusal.kind === "role" ? "role_required" : "policy_refused", refusal.kind);
+    if (req.method === "chat.heldStart") {
+      // The person's first message this brain keeps for a new DAEX Cloud
+      // scout until its chat takes it (`queuePersonStart`): read from this
+      // brain's own file, so a page opened again shows it. Wakes nothing.
+      return { held: heldStarts(req.botId) };
+    }
     const resolution = resolve(req.botId);
     if (resolution.kind === "cloud" && req.method === "chat.startScout") {
       // A new DAEX Cloud scout has no computer to send to yet: this brain
@@ -1159,6 +1165,13 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     attempt: attemptDeferred,
     isDisposed: () => disposed,
   });
+
+  /** The person's first messages this brain still keeps for one scout (`personStart`), oldest first. */
+  const heldStarts = (botId: BotId): Array<{ text: string; at: string }> =>
+    deferred.read()
+      .filter((entry) => entry.personStart === true && entry.ask.botId === botId)
+      .sort((left, right) => left.at - right.at)
+      .map((entry) => ({ text: entry.ask.text, at: new Date(entry.at).toISOString() }));
 
   /** Sends the asks kept here whose scout now has a cloud home with a chat. On a registry change only. */
   const flushDeferred = (): Promise<void> => deferred.flush();

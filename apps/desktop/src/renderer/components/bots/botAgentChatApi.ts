@@ -19,7 +19,7 @@ import { CONSERVATIVE_ATTACHMENT_STAGING_MODE } from "../chat/chatAttachmentStag
 import { boundChatRefusal, boundChatRefusals, type PartialAgentChatApi } from "../chat/boundAgentChatApi";
 import { personalEnvelopeFromPayload } from "../personalChats/personalAgentChatApi";
 import { savedChatHistoryPage, savedChatSnapshot } from "../../state/cloudSavedChats";
-import { botsSnapshot, noteBotSendQueued, subscribeBots } from "../../state/botsStore";
+import { botsSnapshot, forgetBotSendQueued, isBotSendQueued, noteBotSendQueued, subscribeBots } from "../../state/botsStore";
 import { noteAdeCloudQueuedSend } from "../../state/adeCloudChatQueue";
 import type { PersonalChatStreamEventsResult } from "../../../shared/types";
 import type { CtoHomeBridge } from "../cto/ctoHomeBridge";
@@ -330,6 +330,20 @@ function createBotChatPush(
   };
 }
 
+/** A message kept for a resting scout, as its queued bubble ("On its way"). */
+function heldEnvelope(sessionId: string, text: string, timestamp: string, clientSendId: string | null): AgentChatEventEnvelope {
+  return {
+    sessionId,
+    timestamp,
+    event: {
+      type: "user_message",
+      text,
+      deliveryState: "queued",
+      ...(clientSendId ? { clientSendId } : {}),
+    },
+  } as AgentChatEventEnvelope;
+}
+
 function where(): string {
   return `in a ${BRAND.BOT_NOUN}'s chat`;
 }
@@ -387,6 +401,37 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
   // yet shows as a waiting bubble from here (no queue row names it).
   const restingListeners = new Set<(event: AgentChatEventEnvelope) => void>();
 
+  /**
+   * The first messages this computer's brain still keeps for the scout
+   * (`chat.heldStart`, from its kept asks on disk), as queued bubbles. Read
+   * with the history, so the bubble is there again after the page reopens.
+   * Only while resting: a live home's chat has them.
+   */
+  const readHeld = async (sessionId: string): Promise<AgentChatEventEnvelope[]> => {
+    if (!home.resting) return [];
+    try {
+      const answer = await window.ade.bots.call<{ held?: Array<{ text?: unknown; at?: unknown }> }>(
+        { botId, method: "chat.heldStart" },
+        { machineId: THIS_MACHINE_ID },
+      );
+      const held = (Array.isArray(answer?.held) ? answer.held : [])
+        .filter((entry): entry is { text: string; at: string } => typeof entry?.text === "string" && typeof entry.at === "string");
+      // The header says it too, after a restart of this window as well.
+      if (held.length) noteBotSendQueued(botId);
+      return held.map((entry) => heldEnvelope(sessionId, entry.text, entry.at, null));
+    } catch {
+      // An older brain, or none (the hosted web client): only this page's own send shows.
+      return [];
+    }
+  };
+  const withHeld = async <T extends { events: AgentChatEventEnvelope[] }>(sessionId: string, read: T): Promise<T> => {
+    const held = await readHeld(sessionId);
+    if (!held.length) return read;
+    const seen = new Set(read.events.map((envelope) => (envelope.event.type === "user_message" ? envelope.event.text : null)));
+    const fresh = held.filter((envelope) => envelope.event.type === "user_message" && !seen.has(envelope.event.text));
+    return fresh.length ? { ...read, events: [...read.events, ...fresh] } : read;
+  };
+
   const hasFiles = (args: Record<string, unknown>): boolean =>
     (Array.isArray(args.attachments) && args.attachments.length > 0)
     || (Array.isArray(args.contextAttachments) && args.contextAttachments.length > 0);
@@ -398,19 +443,23 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
       // No computer (or no chat) yet: this computer's brain keeps the message
       // and starts one. Only words go: files wait until it is up.
       if (hasFiles(args)) throw new Error(`Send the words first; files can go once its ${BRAND.CLOUD_NAME} computer is up.`);
-      await window.ade.bots.call({ botId, method: "chat.startScout", args: { text } }, { machineId: THIS_MACHINE_ID });
+      // "On its way" from the moment it goes: the brain's answer waits on the
+      // account's launch start, and nothing runs here meanwhile.
+      const wasQueued = isBotSendQueued(botId);
       noteBotSendQueued(botId);
+      try {
+        await window.ade.bots.call({ botId, method: "chat.startScout", args: { text } }, { machineId: THIS_MACHINE_ID });
+      } catch (error) {
+        if (!wasQueued) forgetBotSendQueued(botId);
+        throw error;
+      }
       queuedByAccount.add(paneSessionId);
-      const envelope: AgentChatEventEnvelope = {
-        sessionId: paneSessionId,
-        timestamp: new Date().toISOString(),
-        event: {
-          type: "user_message",
-          text: typeof args.displayText === "string" && args.displayText ? args.displayText : text,
-          deliveryState: "queued",
-          ...(typeof args.clientSendId === "string" ? { clientSendId: args.clientSendId } : {}),
-        },
-      } as AgentChatEventEnvelope;
+      const envelope = heldEnvelope(
+        paneSessionId,
+        typeof args.displayText === "string" && args.displayText ? args.displayText : text,
+        new Date().toISOString(),
+        typeof args.clientSendId === "string" ? args.clientSendId : null,
+      );
       for (const listener of restingListeners) listener(envelope);
       return;
     }
@@ -501,9 +550,9 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
     getEventHistory: async (args: { sessionId: string; maxEvents?: number; maxBytes?: number }): Promise<AgentChatEventHistorySnapshot> => {
       if (home.resting) {
         const page = await savedRead();
-        return page
+        return await withHeld(args.sessionId, page
           ? savedChatSnapshot(page, args.sessionId)
-          : { sessionId: args.sessionId, events: [], truncated: false, sessionFound: true, hasOlderHistory: false, tailStartOffset: 0 } as AgentChatEventHistorySnapshot;
+          : { sessionId: args.sessionId, events: [], truncated: false, sessionFound: true, hasOlderHistory: false, tailStartOffset: 0 } as AgentChatEventHistorySnapshot);
       }
       return await call<AgentChatEventHistorySnapshot>("getEventHistory", args);
     },
@@ -531,8 +580,10 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
       return chatPush.subscribe(listener);
     },
   } satisfies PartialAgentChatApi;
-  const bound: Pick<MachineBoundAgentChatApi, "consumeQueuedByAccount"> = {
+  const bound: Pick<MachineBoundAgentChatApi, "consumeQueuedByAccount" | "holdsSend"> = {
     consumeQueuedByAccount: (sessionId: string) => queuedByAccount.delete(sessionId),
+    // Words to a resting home are always held (this brain or the account's queue keeps them).
+    holdsSend: (args) => home.resting && !hasFiles(args as Record<string, unknown>),
   };
   return Object.assign(api, bound) as PartialAgentChatApi as unknown as MachineBoundAgentChatApi;
 }

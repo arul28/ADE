@@ -1,5 +1,6 @@
 // First: folds DAEX_* env vars into the ADE_* names the code reads
 // (shared/envAliases.ts). A no-op when cli.ts already did it.
+import { isPathInside } from "../../desktop/src/main/services/shared/pathCompare";
 import "../../desktop/src/shared/envAliasesInit";
 import { describeDaexEnvAliasConflicts, takeDaexEnvAliasConflicts } from "../../desktop/src/shared/envAliases";
 import "./lib/packagedRuntimeFlag";
@@ -4143,6 +4144,10 @@ export async function createAdeRuntime(args: {
         const carryOver = async (waitForAddresses: boolean): Promise<void> => {
           // A DAEX Cloud computer's own folder is no project of the person's.
           if (!scoutProjectOrigin && isAdeCloudComputer()) return;
+          // Nor is DAEX's own folder for chats with no project (`personal-chats`,
+          // the "workspaces" system project): it never gets a CTO.
+          const personalChatsDir = resolveMachineAdeLayout().personalChatsDir;
+          if (personalChatsDir && isPathInside(projectRoot, personalChatsDir)) return;
           // Read now, not from the minute's cache: the list may have just arrived.
           const keys = scoutProjectScope?.startsWith("repo:") && accountAuthService.getStatus().userId
             ? repositoryKeysOnThisComputer(scoutProjectScope, accountAuthService.getStatus().userId ?? null)
