@@ -177,6 +177,10 @@ The display, driver and capture run on the project's runtime host.
   brain only when its hash changed, because the remote Mac's grants belong to
   that exact binary. A remote brain with no `mac_desktop` domain gets "<Machine>
   runs DAEX <version>, which has no Mac Desktop. Update DAEX there."
+- **DAEX Cloud Mac**: the lane uses the Mac's primary display (the VM is the
+  lane's; status says `cloudMac: true`). The pane and the phone's viewer show
+  that screen through NoMac's own viewer instead of this host's video (see
+  The pane); every Mac Desktop call still goes to the lane's machine by its pin.
 - **Other runtimes**: `getStatus` answers `supported: false`; every other method
   fails with `MAC_DESKTOP_UNSUPPORTED_PLATFORM`; the tab is hidden.
 - **Phone and web client** read the `macDesktop` slice of `WorkToolsLaneState`
@@ -423,6 +427,26 @@ name, status sentence or the word "lease" in the pane. One status strip
 (`MacDesktopStatusStrip.tsx`) shows the most pressing problem (capture failure,
 refused input, missing grant, "Video stopped." with Reconnect). Recording shows a
 pill and then a "Saved to proof" receipt (`shared/RecordingReceipt.tsx`).
+
+On a running DAEX Cloud Mac (the chat's pin names a lane computer with `os:
+"mac"` in the lane index), the picture is NoMac's own viewer in a frame
+(`useCloudMacEmbed`, `CloudMacEmbedView.tsx`), drawn in the pane and in full
+screen, and the pane's H.264 stream never starts, so the Mac encodes no video
+for it. The link comes from the account server
+(`window.ade.cloud.macView`, an account call with no pin;
+[DAEX Cloud](../ade-cloud/README.md#the-daex-cloud-mac-behind-a-switch)) and
+only `https://nomac.app/mac/view/...` is framed (`isNoMacViewUrl`). It starts
+watch only: a clear layer covers the frame, and hovering (or tabbing to) it
+brings up **Take over**, which asks for a controlling link and holds the
+lane's input lease so the agent waits. While controlling, the chrome row's
+**Watch only** goes back and gives the lease up. A link is asked for again a
+minute before it ends; a refresh that fails while the shown link still works
+keeps it and tries again in 15 s; a failed first link shows its reason with
+Retry. An older account server (404) falls back to the H.264 stream. A local
+Mac and a paired Mac of the person's own never ask for a link. The phone's
+viewer does the same (`CloudMacScreenModel`, `CloudMacScreenWebView` in
+`MacDesktopViewerSupport.swift`): watching, a tap opens the menu; the menu's
+Take over / Watch only switch the link.
 
 Pointer, wheel and key listeners are native DOM listeners on the surface, not
 React props: the decoder canvas is a React portal, and portal synthetic events

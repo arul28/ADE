@@ -142,8 +142,12 @@ const base64url = (bytes: Uint8Array): string => {
   return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 };
 
-/** NoMac's visitor signature (HS256 over `{ sub, sid, iat, exp }` with the `nme_` embed secret). */
-async function signPhoneVisitor(secret: string, sessionId: string, visitor: string, now: number): Promise<string> {
+/**
+ * NoMac's visitor signature (HS256 over `{ sub, sid, iat, exp }` with the
+ * `nme_` embed secret), for a view link's `#visitor=` (`nomacViewLink`). It
+ * lives `VISITOR_SECONDS`.
+ */
+async function signNomacVisitor(secret: string, sessionId: string, visitor: string, now: number): Promise<string> {
   const encoder = new TextEncoder();
   const issued = Math.floor(now / 1000);
   const header = base64url(encoder.encode(JSON.stringify({ alg: "HS256", typ: "JWT" })));
@@ -205,23 +209,39 @@ export const NOMAC_PHONE: PhoneProviderServer = {
   },
 
   async view(env, { userId, phone, label, control, now }) {
-    const secret = env.NOMAC_EMBED_SECRET?.trim() || null;
-    const answer = await nomac(env, "POST", `/api/v1/simulator/sessions/${encodeURIComponent(phone.id)}/view`, {
-      control,
-      minutes: VIEW_MINUTES,
-      ...(secret ? { visitor: label } : {}),
-    });
-    const url = answer.body?.url;
-    const expiresAt = isoMs(answer.body?.expires_at);
-    if (answer.status !== 200 || typeof url !== "string" || !url.startsWith(`${NOMAC_ORIGIN}/`) || expiresAt == null) {
-      return providerFailure("cloud.phone_view_failed", answer, userId);
-    }
-    // Signed for this account alone: a copied link opens nothing. Without a secret
-    // set up, the link itself is the permission (2 hours, this phone only).
-    const signed = secret ? `${url}#visitor=${await signPhoneVisitor(secret, phone.id, label, now)}` : url;
-    return { url: signed, expiresAt, control, provider: "nomac" };
+    const link = await nomacViewLink(env, `/api/v1/simulator/sessions/${encodeURIComponent(phone.id)}/view`, phone.id, label, control, now);
+    if (!link.ok) return providerFailure("cloud.phone_view_failed", link.answer, userId);
+    return { url: link.url, expiresAt: link.expiresAt, control, provider: "nomac" };
   },
 };
+
+/**
+ * A NoMac view link for one session (a phone's or a Mac's, `path` is its
+ * `/view` call), lasting `VIEW_MINUTES`. Signed for this account alone with
+ * `#visitor=` when the embed secret is set and there is a `visitor`, so a
+ * copied link opens nothing; without one the link itself is the permission.
+ * Not ok: NoMac's answer (a timeout reads as a 504), for the caller's own refusal.
+ */
+export async function nomacViewLink(
+  env: Pick<CloudEnv, "NOMAC_API_KEY" | "NOMAC_EMBED_SECRET">,
+  path: string,
+  sessionId: string,
+  visitor: string | null,
+  control: boolean,
+  now: number,
+): Promise<{ ok: true; url: string; expiresAt: number } | { ok: false; answer: NomacAnswer }> {
+  const secret = env.NOMAC_EMBED_SECRET?.trim() || null;
+  const signs = secret && visitor ? { secret, visitor } : null;
+  const answer = await nomac(env, "POST", path, {
+    control,
+    minutes: VIEW_MINUTES,
+    ...(signs ? { visitor: signs.visitor } : {}),
+  }).catch((): NomacAnswer => ({ status: 504, body: null }));
+  const url = answer.body?.url;
+  const expiresAt = isoMs(answer.body?.expires_at);
+  if (answer.status !== 200 || typeof url !== "string" || !url.startsWith(`${NOMAC_ORIGIN}/`) || expiresAt == null) return { ok: false, answer };
+  return { ok: true, url: signs ? `${url}#visitor=${await signNomacVisitor(signs.secret, sessionId, signs.visitor, now)}` : url, expiresAt };
+}
 
 const hexOf = (bytes: ArrayBuffer): string => [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 

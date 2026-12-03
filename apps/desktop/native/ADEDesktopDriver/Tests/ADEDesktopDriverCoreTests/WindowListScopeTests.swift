@@ -15,6 +15,8 @@ final class WindowListScopeTests: XCTestCase {
         XCTAssertFalse(scope.admits(windowId: 1, ownerPid: 500, ownedBy: nil, displayId: nil, laneDisplayId: laneDisplay))
         // Held by another lane and on the main screen.
         XCTAssertFalse(scope.admits(windowId: 1, ownerPid: 500, ownedBy: "other", displayId: mainDisplay, laneDisplayId: laneDisplay))
+        // Held by another lane on the display both lanes share (a DAEX Cloud Mac).
+        XCTAssertFalse(scope.admits(windowId: 1, ownerPid: 500, ownedBy: "other", displayId: mainDisplay, laneDisplayId: mainDisplay))
     }
 
     func testALaneListingKeepsItsOwnWindowsAndWhatSitsOnItsDisplay() {

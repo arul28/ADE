@@ -74,6 +74,7 @@ import type { HomeWidgetsBridge } from "../shared/types/homeWidgets";
 import type { AndroidEmulatorPreloadApi } from "../shared/types/androidEmulator";
 import type { CloudPhoneViewPreloadApi } from "../shared/types/cloudPhoneView";
 import type { CloudPhoneProviderChoice, CloudPhoneProviderChoiceAnswer, CloudPhoneStatusView, CloudPhoneView } from "../shared/cloudPhone";
+import type { CloudMacViewLink } from "../shared/adeCloud";
 import type { AppBundleOwnershipBridge } from "../shared/types/appBundleOwnership";
 import type { DatabaseCopiesBridge } from "../shared/types/startupRecovery";
 import type { ProductSurveyBridge } from "../shared/types/productSurveys";
@@ -4355,11 +4356,13 @@ declare global {
          * A view that shows live frames holds this while it is on screen.
          * Status-only `onEvent` listeners do not keep frames flowing: the web
          * client streams them over the relay, and the desktop sends a window
-         * frames, only while a view holds them. On the desktop the hold is for
-         * `laneId`, and omitting it holds every lane; the web client ignores
-         * the lane. Returns the release.
+         * frames, only while a view holds them. The hold is for `laneId`;
+         * omitting it holds every lane on the desktop, and the lane the last
+         * status named on the web client. `pin` names the lane's machine (the
+         * window's own binding without one): a lane on another machine has its
+         * frames read from there while it is held. Returns the release.
          */
-        holdFrames?: (laneId?: string | null) => () => void;
+        holdFrames?: (laneId?: string | null, pin?: OpenProjectBinding | null) => () => void;
       };
       /**
        * Always local IPC scoped by `projectRoot`; the optional `pin` only
@@ -5558,6 +5561,14 @@ declare global {
          * no pin). Refused for an account not on the iPhone's beta list.
          */
         setPhoneProvider?: (provider: CloudPhoneProviderChoice) => Promise<CloudPhoneProviderChoiceAnswer>;
+        /**
+         * A signed NoMac link to a running DAEX Cloud Mac's screen
+         * (`POST /cloud/instances/:id/mac-view`), watch only unless `control`.
+         * Account level: no pin, wakes nothing. Null from an older account
+         * server without the route (keep the pane's own video). A refusal
+         * (`mac_not_running`, `not_a_mac`) throws with the server's sentence.
+         */
+        macView?: (instanceId: string, input?: { control?: boolean }) => Promise<CloudMacViewLink | null>;
         /**
          * Enters a friend's invite: the pasted link (https or ade://) or the bare
          * code (no pin: account level). Once per account, never changed, within

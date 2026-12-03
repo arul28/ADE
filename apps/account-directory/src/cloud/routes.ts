@@ -59,7 +59,7 @@ import {
   unmarkKeepLaneStatement,
   type CloudLaneFacts,
 } from "./lanesWithoutComputer";
-import { parseDiskUsageReport, recordDiskUsage, withUseFacts } from "./diskUsage";
+import { computerSpendFacts, listShownComputersWithSpend, parseDiskUsageReport, recordDiskUsage, withUseFacts } from "./diskUsage";
 import { handleAgent37Webhook, isAgent37WebhookRequest, parseActivityReport, readComputerStatus, recordActivity } from "./computerStatus";
 import { ignoredFilesStatement, keepIdleComputer, parseIgnoredFiles, recordIdleUse } from "./idleCleanup";
 import { IDLE_REWOKEN_ACTION, idleSleepBusy, noteIdleRefused, queuedDuringIdleSleep } from "./idleSleep";
@@ -128,7 +128,7 @@ import {
 import { CloudProviderError, TRY_AGAIN_CODE, cloudErrorMessage, type CloudProvider } from "./provider";
 import { createComputerProvider } from "./computerProvider";
 import { templateDriveFor } from "./macDrives";
-import { MAC_DELETE_WAIT_SENTENCES, hiddenMacInstance, isMacRow, macExecRefusal, macStoppedForDelete, macsStoppedByPerson, markMacDeleteAfterSave, touchMac } from "./macProvider";
+import { MAC_DELETE_WAIT_SENTENCES, hiddenMacInstance, isMacRow, macExecRefusal, macStoppedForDelete, macsStoppedByPerson, markMacDeleteAfterSave, touchMac, viewMac } from "./macProvider";
 import { macIdleStopMinutes, macReaches } from "./macSwitch";
 import {
   accountComputerCount,
@@ -156,7 +156,6 @@ import {
   isOwnEnvironment,
   isPendingId,
   listComputers,
-  listShownComputers,
   liveUsedMilli,
   loadAccount,
   newPendingId,
@@ -2021,7 +2020,11 @@ async function handleTemplate(env: CloudEnv, provider: CloudProvider): Promise<R
 }
 
 async function handleList(env: CloudEnv, userId: string, provider: CloudProvider): Promise<Response> {
-  const [rows, targets] = await Promise.all([listShownComputers(env, userId), readUpdateTargets(env)]);
+  // The rows and each computer's settled spend this period, from one snapshot.
+  const [{ rows, settled: spent }, targets] = await Promise.all([
+    listShownComputersWithSpend(env, userId),
+    readUpdateTargets(env),
+  ]);
   // A Mac the switch doesn't reach reads as a plain stopped computer whose wake answers one sentence (`hiddenMacInstance`).
   const macHidden = rows.some(isMacRow) && !await macReaches(env, userId);
   // Agent 37's list is kept a few seconds (`instanceListCache.ts`), except right after this account's rows changed.
@@ -2078,8 +2081,10 @@ async function handleList(env: CloudEnv, userId: string, provider: CloudProvider
       .filter((instance) => owned.has(instance.id))
       .map((instance) => {
         const row = rowById.get(instance.id);
-        if (macHidden && row && isMacRow(row)) return hiddenMacInstance(row);
-        return withUseFacts(withUpdateFacts(instance, row, targets), row, personStopped.has(instance.id));
+        // Unread spend is left out, never shown as 0.
+        const spend = spent ? computerSpendFacts(row, spent.get(instance.id), now) : {};
+        if (macHidden && row && isMacRow(row)) return { ...hiddenMacInstance(row), ...spend };
+        return { ...withUseFacts(withUpdateFacts(instance, row, targets), row, personStopped.has(instance.id)), ...spend };
       }),
   });
 }
@@ -2245,6 +2250,13 @@ const instanceRoutes: Record<string, (request: Request, env: CloudEnv, computer:
     },
   }),
   "POST exec": handleExec,
+  // A link to a running Mac's screen (`viewMac`): watch only unless `control` is true. A Linux computer, or a Mac
+  // that isn't on, is refused with 409; nothing is started for it.
+  "POST mac-view": async (request, env, computer, _provider, { now }) => {
+    const body = await readJson(request);
+    if (!body || (body.control !== undefined && typeof body.control !== "boolean")) return badRequest(UNREADABLE_REQUEST_MESSAGE);
+    return json(await viewMac(env, computer, body.control === true, now));
+  },
   "POST backups": async (_request, _env, computer, provider) => json(await provider.createBackup(computer.instance_id)),
   "POST signed-url": async (request, _env, computer, provider) => {
     const body = await readJson(request);

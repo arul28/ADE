@@ -14,7 +14,8 @@
 import Foundation
 
 public struct WindowListScope: Equatable, Sendable {
-    /// Keep only the windows this lane holds or that sit on its display.
+    /// Keep only the windows this lane holds, and those on its display that
+    /// no lane holds.
     public var laneId: String?
     /// Keep only the windows of this process.
     public var pid: Int32?
@@ -49,8 +50,11 @@ public struct WindowListScope: Equatable, Sendable {
         if let pid, ownerPid != pid { return false }
         if let windowIds, !windowIds.contains(windowId) { return false }
         if let laneId, ownedBy != laneId {
+            // Lanes on a DAEX Cloud Mac share the primary display: a window
+            // another lane holds is that lane's, wherever it sits.
+            guard ownedBy == nil else { return false }
             // A window the user dragged onto the lane's display by hand is an
-            // app on that desktop too, so the display decides, not ownership.
+            // app on that desktop too, so the display decides.
             guard let laneDisplayId, let displayId, displayId == laneDisplayId else { return false }
         }
         return true

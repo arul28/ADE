@@ -1430,6 +1430,53 @@ describe("macDesktopService real input and the lease", () => {
     service.dispose();
   });
 
+  it.each([
+    { isCloudMac: true, usePrimaryDisplay: true },
+    { isCloudMac: false, usePrimaryDisplay: undefined },
+  ])("asks the driver for the primary display only on a DAEX Cloud Mac (cloud: $isCloudMac)", async ({ isCloudMac, usePrimaryDisplay }) => {
+    const driver = createFakeDriver();
+    driver.overrides[MAC_DESKTOP_DRIVER_OPS.createDisplay] = (payload) => ({
+      displayId: 1,
+      name: payload.name,
+      mode: payload.usePrimaryDisplay === true ? "primary-display" : "virtual",
+      width: payload.usePrimaryDisplay === true ? 1440 : payload.width,
+      height: payload.usePrimaryDisplay === true ? 900 : payload.height,
+      scale: 2,
+      origin: { x: 0, y: 0 },
+      createdAt: new Date(0).toISOString(),
+    });
+    const { service } = makeService({ driver, isCloudMac });
+    const status = await service.start({ laneId: "lane-1" });
+    const create = driver.calls.find((call) => call.op === MAC_DESKTOP_DRIVER_OPS.createDisplay);
+    expect(create?.payload.usePrimaryDisplay).toBe(usePrimaryDisplay);
+    // The lane's own screen either way: the Cloud Mac's VM is the lane's.
+    expect(status.display?.mode).toBe("virtual");
+    expect(status.display?.width).toBe(isCloudMac ? 1440 : 2560);
+    service.dispose();
+  });
+
+  it("keeps a DAEX Cloud Mac's screen and its apps when a start asks for another size", async () => {
+    const driver = createFakeDriver();
+    driver.overrides[MAC_DESKTOP_DRIVER_OPS.createDisplay] = (payload) => ({
+      displayId: 1,
+      name: payload.name,
+      mode: "primary-display",
+      width: 1440,
+      height: 900,
+      scale: 2,
+      origin: { x: 0, y: 0 },
+      createdAt: new Date(0).toISOString(),
+    });
+    const { service } = makeService({ driver, isCloudMac: true });
+    await service.start({ laneId: "lane-1" });
+
+    const status = await service.start({ laneId: "lane-1", resolution: "1080p" });
+
+    expect(driver.calls.some((call) => call.op === MAC_DESKTOP_DRIVER_OPS.destroyDisplay)).toBe(false);
+    expect(status.display?.width).toBe(1440);
+    service.dispose();
+  });
+
   it("allows real input and hover without a user card on a DAEX Cloud Mac, while still honouring human takeover", async () => {
     const driver = createFakeDriver();
     const requestChatInput = vi.fn();
