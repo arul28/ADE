@@ -13945,6 +13945,8 @@ export function createAgentChatService(args: {
   }) => void;
   /** Content-free hook: the person put an emoji on a CTO reply. */
   onCtoMessageReaction?: () => void;
+  /** Content-free hook: a scout's home accepted an ask, and what kind of caller sent it. */
+  onScoutAskAccepted?: (event: { from: "chat" | "bot" | "cli" }) => void;
   /** Content-free hook for side chats: opened, or a send to the main chat delivered or lost. */
   onSideChatOutcome?: (event: { sessionId: string; outcome: ChatSideChatOutcome; provider: string }) => void;
   /**
@@ -14127,6 +14129,7 @@ export function createAgentChatService(args: {
     onChatHandoffReplay,
     onSideChatOutcome,
     onCtoMessageReaction,
+    onScoutAskAccepted,
     onCompactionOutcome,
     onCrossMachineMoveOutcome,
     onRemoteWorkStarted,
@@ -84680,6 +84683,7 @@ export function createAgentChatService(args: {
       hops: ask.hops,
       waiting: managed.pendingBotAsks.length,
     });
+    onScoutAskAccepted?.({ from: ask.from.kind });
     drainBotAsks(managed);
     return { accepted: true, requestId, delivery: "live" };
   };

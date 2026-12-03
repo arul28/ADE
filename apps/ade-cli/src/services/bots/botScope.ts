@@ -21,6 +21,7 @@ import path from "node:path";
 import type { AdeRuntime } from "../../bootstrap";
 import type { BufferedEvent } from "../../eventBuffer";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import { reportScoutHosted } from "../../../../desktop/src/main/services/analytics/ctoHomeProductAnalytics";
 import {
   BOT_SETTING_SCOPE,
   botCopyRef,
@@ -334,6 +335,7 @@ export class BotsScope implements BotsScopeHandle {
     });
     this.assertNotDisposed();
     this.sessionBots.set(session.id, botId);
+    reportScoutHosted(runtime.productAnalyticsService);
     return set;
   }
 

@@ -152,7 +152,7 @@ import { chatLivenessReader, createPrMergeAutoSettlementService } from "../../de
 import { createCtoStateService } from "../../desktop/src/main/services/cto/ctoStateService";
 import { createCtoMemoryService } from "../../desktop/src/main/services/cto/ctoMemoryService";
 import { createCtoAccountCopyService, type CtoAccountCopyService } from "../../desktop/src/main/services/cto/ctoAccountCopyService";
-import { reportCtoHomeMove, reportCtoMessageReaction } from "../../desktop/src/main/services/analytics/ctoHomeProductAnalytics";
+import { reportCtoHomeMove, reportCtoMessageReaction, reportScoutAsk } from "../../desktop/src/main/services/analytics/ctoHomeProductAnalytics";
 import { reportCtoWorkAutoClosed } from "../../desktop/src/main/services/analytics/ctoLearningProductAnalytics";
 import { accountRepoScopeKey } from "../../desktop/src/shared/accountSettingsScope";
 import type { RepositoryKeys } from "../../desktop/src/shared/repositoryAliases";
@@ -3951,6 +3951,7 @@ export async function createAdeRuntime(args: {
           event,
         }),
         onCtoMessageReaction: () => reportCtoMessageReaction(productAnalyticsService),
+        onScoutAskAccepted: ({ from }) => reportScoutAsk(productAnalyticsService, from),
         onAutoResumeOutcome: (properties) => captureChatAutoResumeAnalytics({
           analytics: productAnalyticsService,
           properties,

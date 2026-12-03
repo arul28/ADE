@@ -413,7 +413,10 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     const seat = host.runtime.macDesktopService ?? null;
     const ownerId = host.host === "bots" ? botId : chatLaneId;
     if (!seat || !ownerId || !seat.hasDisplaySync(ownerId)) return null;
-    const status = await seat.getStatus({ laneId: ownerId }).catch(() => null);
+    const status = await seat.getStatus({ laneId: ownerId }).catch((error) => {
+      deps.logger.warn("bots.screen_status_failed", { botId, error: errorText(error) });
+      return null;
+    });
     return botComputerScreenOf(status, { ownerId, ownerKind: host.host === "bots" ? "bot" : "lane", projectId: host.projectId });
   };
 
@@ -788,7 +791,11 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
   /** A new scout's first message on its home: its chat is made, and the message goes only into a chat with none yet. */
   const startScoutHere = async (botId: BotId, host: LocalHost, text: string): Promise<{ started: boolean; sessionId: string }> => {
     const sessionId = await scoutSessionId(botId, host, { create: true }) as string;
-    const transcript = await host.chat.readTranscript(sessionId, 5).catch(() => []);
+    // An unreadable transcript still sends: `clientSendId` keeps a resend from landing twice.
+    const transcript = await host.chat.readTranscript(sessionId, 5).catch((error) => {
+      deps.logger.warn("bots.start_transcript_read_failed", { botId, error: errorText(error) });
+      return [];
+    });
     if (transcript.some((entry) => entry.role === "user")) return { started: false, sessionId };
     // The person's own words (a scout the person made): no `sentBy`, so the
     // chat shows and treats it as the person's message.

@@ -160,7 +160,7 @@ import {
   captureClaudePluginsIgnoredAnalytics,
   captureSessionMetadataRegeneratedAnalytics,
 } from "./services/analytics/agentTurnProductAnalytics";
-import { reportCtoMessageReaction } from "./services/analytics/ctoHomeProductAnalytics";
+import { reportCtoMessageReaction, reportScoutAsk } from "./services/analytics/ctoHomeProductAnalytics";
 import { captureChatAccountSwitchedAnalytics, captureFallbackChainAnalytics, captureFeatureUsedAnalytics, capturePendingInputDismissedAnalytics, captureSessionImportAnalytics } from "./services/analytics/featureProductAnalytics";
 import { initPerfRunFromEnv } from "./services/perf/perfLog";
 import { startMetricsSampler } from "./services/perf/metricsSampler";
@@ -5923,6 +5923,7 @@ app.whenReady().then(async () => {
         event,
       }),
       onCtoMessageReaction: () => reportCtoMessageReaction(productAnalyticsService),
+      onScoutAskAccepted: ({ from }) => reportScoutAsk(productAnalyticsService, from),
       onSessionMetadataRegenerated: (event) => captureSessionMetadataRegeneratedAnalytics({
         analytics: productAnalyticsService,
         projectId,
