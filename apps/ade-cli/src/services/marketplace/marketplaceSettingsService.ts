@@ -32,8 +32,9 @@ function sourceInput(value: MarketplaceInputSource): MarketplaceInputSource {
 
 export async function runMarketplaceSettingsRequest(request: MarketplaceRequest, projectRoot: string | null, trash?: (path: string) => Promise<void>): Promise<MarketplaceResult> {
   if (!request || typeof request !== "object") throw new Error("Choose a marketplace action.");
-  if (request.action === "skillFolders" || request.action === "reviewSkillFolder" || request.action === "changeSkillFolder") {
-    const { listSkillFolders, changeSkillFolder } = await import("../skills/skillFolderLibrary");
+  if (request.action === "skillDetails" || request.action === "skillFolders" || request.action === "reviewSkillFolder" || request.action === "changeSkillFolder") {
+    const { listSkillFolders, changeSkillFolder, skillFolderDetails } = await import("../skills/skillFolderLibrary");
+    if (request.action === "skillDetails") return { action: "skillDetails", details: await skillFolderDetails(projectRoot, request.context, request.id) };
     if (request.action === "skillFolders") return { action: "skillFolders", library: await listSkillFolders(projectRoot) };
     if (request.action === "reviewSkillFolder") return { action: "reviewSkillFolder", review: await changeSkillFolder(projectRoot, request) };
     const digest = requiredText(request.digest, 64);

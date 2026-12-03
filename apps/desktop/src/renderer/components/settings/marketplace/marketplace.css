@@ -129,3 +129,28 @@
 .ade-source-code { margin-top: 14px; }
 .ade-source-code pre { margin: 10px 0; padding: 12px; overflow: auto; background: var(--color-bg); border-radius: var(--radius-sm); font-size: 12px; }
 @media (max-width: 600px) { .ade-marketplace-source-manager { grid-template-columns: 1fr; grid-template-rows: auto minmax(0,1fr); } .ade-source-rail { border-right: 0; padding: 8px 14px; display: grid; grid-template-columns: 1fr auto; gap: 6px; } .ade-source-rail nav { grid-column: 1 / -1; grid-row: 2; max-height: 80px; } .ade-source-add { grid-row: 1; grid-column: 2; } }
+.ade-source-rail nav small { overflow-wrap: anywhere; white-space: normal; }
+.ade-source-origin { overflow-wrap: anywhere; }
+.ade-source-manifest li { padding: 0; }
+.ade-manifest-review { width: 100%; display: flex; align-items: center; gap: 10px; text-align: left; padding: 8px 4px; border-radius: var(--radius-sm); }
+.ade-manifest-review > span:last-child { color: var(--kit-text-2); font-size: 12px; }
+.ade-manifest-review:is(:hover,:focus-visible):enabled { background: color-mix(in srgb, var(--color-accent) 9%, transparent); }
+.ade-skill-list { margin: 10px 0; padding: 0; list-style: none; }
+.ade-skill-list button { width: 100%; text-align: left; display: flex; align-items: center; gap: 12px; padding: 12px; border-bottom: 1px solid var(--kit-rule); }
+.ade-skill-list button:hover { background: color-mix(in srgb, var(--color-accent) 7%, transparent); }
+.ade-skill-list button span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ade-skill-list small, .ade-skill-detail code { display: block; color: var(--kit-text-2); }
+.ade-skill-detail { display: grid; gap: 13px; min-width: 0; font-size: 13px; }
+.ade-skill-detail code { font-size: 12px; overflow-wrap: anywhere; white-space: normal; }
+.ade-skill-description { line-height: 1.55; }
+.ade-skill-paths { display: grid; gap: 8px; }
+.ade-skill-paths > div { display: grid; grid-template-columns: minmax(72px, 0.22fr) minmax(0, 1fr); gap: 12px; }
+.ade-skill-paths dd { min-width: 0; }
+.ade-skill-paths dt, .ade-skill-disclosure small { color: var(--kit-text-2); }
+.ade-skill-disclosure summary, .ade-skill-delete { display: flex; gap: 8px; align-items: center; cursor: pointer; width: fit-content; }
+.ade-skill-disclosure ul { margin: 6px 0 0 22px; }
+.ade-skill-transfer { border-top: 1px solid var(--kit-rule); padding-top: 14px; display: grid; gap: 7px; }
+.ade-skill-transfer > label { display: flex; align-items: center; gap: 12px; font-weight: 600; }
+.ade-skill-transfer select { background: var(--color-bg); color: var(--color-fg); border: 1px solid var(--kit-rule); border-radius: var(--radius-sm); padding: 4px 6px; max-width: 100%; }
+.ade-skill-transfer .ade-marketplace-actions { margin-top: 4px; }
+.ade-skill-delete { color: var(--kit-text-2); padding-block: 4px; }

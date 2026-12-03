@@ -130,11 +130,16 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
     } catch (error) { setError(changeError(error)); }
   }
 
-  async function preview(nextSource: MarketplaceInputSource, itemId: string, scope: MarketplaceDestination) {
+  async function preview(nextSource: MarketplaceInputSource, itemId: string, scope: MarketplaceDestination, expectedCommit?: string) {
     setApprovedReviewId(null);
     setFile(null);
     const result = await run({ action: "review", source: nextSource, itemId, scope }, "Preparing review");
     if (result?.action === "review") {
+      if (expectedCommit && result.review.commit !== expectedCommit) {
+        refresh(nextSource);
+        setError("The source has a newer revision. Open its updated manifest to review this item.");
+        return;
+      }
       setReview(result.review);
       setTarget(scope);
     }
@@ -238,7 +243,7 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
 
     </>}
     {managing && <Suspense fallback={<p role="status">Opening marketplaces…</p>}><SourceManager sources={sources} results={results} refresh={refresh}
-      onClose={() => setManaging(false)} canAdd={saved.length < 12}
+      onClose={() => setManaging(false)} review={(entry, id, commit) => { setManaging(false); setQuick(false); void preview(entry, id, "library", commit); }} canAdd={saved.length < 12}
       add={() => { setSource({ url: "" }); setError(null); setManaging(false); setAdding(true); }}
       remove={(entry) => saveSources(saved.filter((s) => sourceKey(s) !== sourceKey(entry)))} /></Suspense>}
     {providerFile && <Suspense fallback={<p role="status">Opening custom provider…</p>}><ProviderEditor file={providerFile} onClose={() => setProviderFile(null)} /></Suspense>}

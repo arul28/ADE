@@ -26,6 +26,7 @@ export type MarketplaceReview = {
 
 export type MarketplaceRequest =
   | { action: "skillFolders" }
+  | { action: "skillDetails"; context: string; id: string }
   | ({ action: "reviewSkillFolder" } & SkillFolderChange)
   | ({ action: "changeSkillFolder"; digest: string } & SkillFolderChange)
   | { action: "list" }
@@ -38,6 +39,7 @@ export type MarketplaceRequest =
 
 export type MarketplaceResult =
   | { action: "skillFolders"; library: SkillFolderLibrary }
+  | { action: "skillDetails"; details: SkillFolderDetails }
   | { action: "reviewSkillFolder"; review: SkillFolderReview }
   | { action: "changedSkillFolder" }
   | { action: "list"; pins: MarketplaceInstallation[]; hasProject: boolean; skills: Array<{ name: string; source: "project" | "user" | "bundled" | "marketplace"; versionDirectory?: string }> }
@@ -48,6 +50,7 @@ export type MarketplaceResult =
 
 export type MarketplaceBridge = (request: MarketplaceRequest) => Promise<MarketplaceResult>;
 
+export type SkillFolderDetails = { name: string; description: string; instructions: string; files: string[]; bytes: number };
 export type SkillFolderScope = "global" | "project";
 export type SkillFolderEntry = { id: string; name: string; scope: SkillFolderScope | "library"; location: string; origin?: string };
 export type SkillFolderLibrary = { context: string; entries: SkillFolderEntry[]; global: string; project: string | null };
