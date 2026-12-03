@@ -4310,11 +4310,14 @@ function normalizeStoredComposerDraft(
   const modelId = typeof value.modelId === "string" ? value.modelId.trim() : "";
   const restoredFor = nonEmptyString(value.restoredFor);
   const updatedAt = nonEmptyString(value.updatedAt) ?? new Date(0).toISOString();
+  // Deleting all the text leaves the editor one line break. Restored, it would
+  // hide the placeholder and make the box a line taller.
+  const storedText = typeof value.text === "string" && value.text !== "\n" ? value.text : "";
   const { attachments, attachmentDraftIds, text } = normalizeStoredDraftAttachmentList({
     rawAttachments: value.attachments,
     rawIds: value.attachmentDraftIds,
     rawOrdinalIds: value.attachmentOrdinalIds,
-    text: typeof value.text === "string" ? value.text : "",
+    text: storedText,
     updatedAt,
   });
   const { fastMode, controls } = launchFastModeAndControls(
