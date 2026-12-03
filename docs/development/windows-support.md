@@ -315,9 +315,12 @@ DAEX's data (chats, settings, saved secrets) stays unless the person ticks
 in `apps/desktop/build/installer.nsh`; unticked by default, never shown on a
 silent uninstall or an update). Ticked, the uninstaller runs this install's
 `ade.cmd reset --all --yes` after removing the service and before deleting its
-files: the same hard reset as Settings > General > Reset or uninstall DAEX, which
-commits unsaved lane work to its branch first and leaves code and repositories.
-A failed reset is reported and the uninstall still finishes.
+files: the same hard reset as Settings > System > Advanced > Reset or uninstall
+DAEX, which commits unsaved lane work to its branch first and leaves code and
+repositories. That reset covers every DAEX version on the computer (Stable and
+Alpha), not only the one being uninstalled, so the page says so and a ticked box
+asks once more before it goes on; No unticks it. A failed reset is reported and
+the uninstall still finishes.
 
 ## Support bundle boundary
 

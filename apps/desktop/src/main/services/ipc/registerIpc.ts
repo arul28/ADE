@@ -5298,16 +5298,19 @@ export function registerIpc({
    * forgot (a sign-out or a switch to another account): their machine is gone
    * from this computer, so the row would only show the old person's machine
    * and project names. Local recents are this computer's own and stay.
+   * `"all"`: a real sign-out forgets every machine, whichever process emptied
+   * the shared machine files first, so every remote recent goes.
    */
-  const forgetRemoteRecentProjectsOn = (removedTargetIds: readonly string[]): void => {
-    if (removedTargetIds.length === 0) return;
-    const removed = new Set(removedTargetIds);
+  const forgetRemoteRecentProjectsOn = (removedTargetIds: readonly string[] | "all"): void => {
+    if (removedTargetIds !== "all" && removedTargetIds.length === 0) return;
+    const removed = removedTargetIds === "all" ? null : new Set(removedTargetIds);
+    const isRemoved = (targetId: string) => removed === null || removed.has(targetId);
     try {
       const state = readGlobalStateForUpdate(globalStatePath);
       const entries = state.recentProjects ?? [];
-      const kept = entries.filter((entry) => !entry.remote || !removed.has(entry.remote.targetId));
+      const kept = entries.filter((entry) => !entry.remote || !isRemoved(entry.remote.targetId));
       const binding = state.lastRemoteProjectBinding;
-      const dropBinding = Boolean(binding && removed.has(binding.targetId));
+      const dropBinding = Boolean(binding && isRemoved(binding.targetId));
       if (kept.length === entries.length && !dropBinding) return;
       const next = { ...state, recentProjects: kept };
       if (dropBinding) delete next.lastRemoteProjectBinding;
@@ -13121,9 +13124,15 @@ export function registerIpc({
   const accountBridge = createAccountBridge({
     getProjectRoot: () => getCtx().project.rootPath ?? null,
     reconcileAccountOwnership: (currentOwnerUserId, reconcileOptions) => {
-      const result = runtimeBridge.reconcileAccountOwnership(currentOwnerUserId, reconcileOptions);
-      forgetRemoteRecentProjectsOn(result.removedTargetIds);
-      return result;
+      const signedOut = !currentOwnerUserId && reconcileOptions?.signedOut === true;
+      try {
+        const result = runtimeBridge.reconcileAccountOwnership(currentOwnerUserId, reconcileOptions);
+        if (!signedOut) forgetRemoteRecentProjectsOn(result.removedTargetIds);
+        return result;
+      } finally {
+        // Even when forgetting a machine failed: the sign-out still happened.
+        if (signedOut) forgetRemoteRecentProjectsOn("all");
+      }
     },
     purgeMachineActivity: (machineKey) =>
       attentionAccountCoordinator.purgeMachineActivity(machineKey),

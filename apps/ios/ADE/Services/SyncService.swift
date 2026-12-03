@@ -11700,6 +11700,9 @@ final class SyncService: ObservableObject {
   /// only expired never comes here.
   func removeAllPairingsForSignOut() {
     removeAccountOwnedPairings(matching: { _ in true }, resetWhenNoneOwned: true, includeDirect: true)
+    // Also a secret no saved profile names (a direct pairing whose first hello
+    // failed): signing out leaves no connection secret behind.
+    _ = keychain.clearAllConnectionTokens()
   }
 
   /// Reconcile saved account-adopted pairings with the current account.

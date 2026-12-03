@@ -4334,6 +4334,9 @@ final class ADETests: XCTestCase {
     )
     service.installSavedProfileForTesting(studio, token: "studio-secret")
     service.installSavedProfileForTesting(cloud, token: "cloud-secret")
+    guard service.hasCredentialForTesting(studio), service.hasCredentialForTesting(cloud) else {
+      throw XCTSkip("The keychain cannot store a token in this build (unsigned); run it on a signed build.")
+    }
     // Writes that began before the account left: a changeset batch of its
     // connection and a project row, both still waiting for the database.
     let epochBeforeLeave = database.replicaEpoch

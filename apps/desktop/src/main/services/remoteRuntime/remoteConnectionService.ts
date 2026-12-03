@@ -821,49 +821,63 @@ export class RemoteConnectionService {
       currentOwnerUserId,
     ) ?? [];
     const forgetAll = !currentOwnerUserId && options.signedOut === true;
-    const removedTargets = forgetAll
-      ? this.registry.removeAll()
-      : currentOwnerUserId ? this.registry.pruneAccountOwned(currentOwnerUserId) : [];
-    const removedCredentials = forgetAll
-      ? this.pairedStore.removeAll()
-      : currentOwnerUserId ? this.pairedStore.pruneAccountOwned(currentOwnerUserId) : [];
-    const removedCredentialIds = new Set<string>();
-    for (const credentials of removedCredentials) {
-      removedCredentialIds.add(credentials.hostIdentity.deviceId);
-      if (credentials.machineKey) removedCredentialIds.add(credentials.machineKey);
-    }
+    // A real sign-out forgets every machine. Gather what this process knows
+    // before any write: the brain may have emptied the shared files first, and
+    // a write that fails below must not skip the teardown.
+    const removedTargetIds = new Set<string>(forgetAll
+      ? [
+        ...this.registry.list().map((target) => target.id),
+        ...this.statusById.keys(),
+        ...this.explicitlyConnectedTargetIds,
+        ...this.manuallyDisconnectedTargetIds,
+      ]
+      : []);
+    let removedCredentials: ReturnType<DesktopPairedMachineStore["removeAll"]> = [];
+    try {
+      const removedTargets = forgetAll
+        ? this.registry.removeAll()
+        : currentOwnerUserId ? this.registry.pruneAccountOwned(currentOwnerUserId) : [];
+      for (const target of removedTargets) removedTargetIds.add(target.id);
+      removedCredentials = forgetAll
+        ? this.pairedStore.removeAll()
+        : currentOwnerUserId ? this.pairedStore.pruneAccountOwned(currentOwnerUserId) : [];
+      const removedCredentialIds = new Set<string>();
+      for (const credentials of removedCredentials) {
+        removedCredentialIds.add(credentials.hostIdentity.deviceId);
+        if (credentials.machineKey) removedCredentialIds.add(credentials.machineKey);
+      }
 
-    // Recover safely from a partial historical write where credentials carry
-    // account provenance but their target does not. A target without its paired
-    // secret is neither usable nor local trust and must disappear with it.
-    const removedTargetIds = new Set(removedTargets.map((target) => target.id));
-    for (const target of this.registry.list()) {
-      const reference = target.pairedMachine;
-      if (
-        !reference
-        || (!removedCredentialIds.has(reference.hostIdentity)
-          && !(reference.machineKey && removedCredentialIds.has(reference.machineKey)))
-      ) continue;
-      if (this.registry.remove(target.id)) removedTargetIds.add(target.id);
-    }
-
-    for (const targetId of removedTargetIds) {
-      this.bumpDisconnectGeneration(targetId);
-      this.pool.disconnect(targetId);
-      this.pool.forgetResults(targetId);
-      this.clearHostUpdatingExpiry(targetId);
-      this.statusById.delete(targetId);
-      this.slowLinkMeasures.delete(targetId);
-      this.linkSummaries.delete(targetId);
-      this.manuallyDisconnectedTargetIds.delete(targetId);
-      this.explicitlyConnectedTargetIds.delete(targetId);
-      this.clearAutomaticReconnectState(targetId);
-      this.endDropRecovery(targetId);
-      this.pool.clearConnectFailure(targetId);
-      this.latencyProbeTargetIds.delete(targetId);
-      this.pairedFallbackSshTrustByTargetId.delete(targetId);
-      this.personFixAccountByTargetId.delete(targetId);
-      this.personFixReleasedFailureByTargetId.delete(targetId);
+      // Recover safely from a partial historical write where credentials carry
+      // account provenance but their target does not. A target without its paired
+      // secret is neither usable nor local trust and must disappear with it.
+      for (const target of this.registry.list()) {
+        const reference = target.pairedMachine;
+        if (
+          !reference
+          || (!removedCredentialIds.has(reference.hostIdentity)
+            && !(reference.machineKey && removedCredentialIds.has(reference.machineKey)))
+        ) continue;
+        if (this.registry.remove(target.id)) removedTargetIds.add(target.id);
+      }
+    } finally {
+      for (const targetId of removedTargetIds) {
+        this.bumpDisconnectGeneration(targetId);
+        this.pool.disconnect(targetId);
+        this.pool.forgetResults(targetId);
+        this.clearHostUpdatingExpiry(targetId);
+        this.statusById.delete(targetId);
+        this.slowLinkMeasures.delete(targetId);
+        this.linkSummaries.delete(targetId);
+        this.manuallyDisconnectedTargetIds.delete(targetId);
+        this.explicitlyConnectedTargetIds.delete(targetId);
+        this.clearAutomaticReconnectState(targetId);
+        this.endDropRecovery(targetId);
+        this.pool.clearConnectFailure(targetId);
+        this.latencyProbeTargetIds.delete(targetId);
+        this.pairedFallbackSshTrustByTargetId.delete(targetId);
+        this.personFixAccountByTargetId.delete(targetId);
+        this.personFixReleasedFailureByTargetId.delete(targetId);
+      }
     }
     for (const targetId of disconnectedRelayTargetIds) {
       if (removedTargetIds.has(targetId)) continue;

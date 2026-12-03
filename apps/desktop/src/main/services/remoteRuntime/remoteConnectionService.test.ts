@@ -1377,6 +1377,44 @@ describe("RemoteConnectionService", () => {
     expect(pool.disconnect).toHaveBeenCalledWith(accountOwned.id);
   });
 
+  it("closes every machine on a real sign-out even when the brain emptied the files first and a write fails", async () => {
+    const live = { ...target("pin-paired", 1_700_000_000), transport: "paired" as const };
+    let targets = [live];
+    const registry = {
+      list: vi.fn(() => targets),
+      get: vi.fn((id: string) => targets.find((entry) => entry.id === id) ?? null),
+      update: vi.fn((_id: string, patch: Partial<RemoteRuntimeTarget>) => ({ ...live, ...patch })),
+      removeAll: vi.fn(() => []),
+      remove: vi.fn(),
+    } as unknown as RemoteTargetRegistry;
+    const pool = {
+      connect: vi.fn(async (entry: RemoteRuntimeTarget) => connectResult(entry)),
+      reconcileAccountRelayOwner: vi.fn(() => []),
+      disconnect: vi.fn(),
+      forgetResults: vi.fn(),
+      onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
+      onEntryConnected: vi.fn(() => () => {}),
+      onDialFailed: vi.fn(() => () => {}),
+      onEntryEvicted: vi.fn(() => () => {}),
+      ...poolConnectStateStubs(),
+    } as unknown as RemoteConnectionPool;
+    const pairedStore = {
+      pruneAccountOwned: vi.fn(() => []),
+      removeAll: vi.fn(() => { throw new Error("disk full"); }),
+    };
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStore as any);
+    await service.connect(live.id, { explicit: true });
+    expect(service.snapshot().connections.map((entry) => entry.target.id)).toEqual([live.id]);
+
+    // The brain signed out first: the shared target file is already empty.
+    targets = [];
+    vi.mocked(pool.disconnect).mockClear();
+    expect(() => service.reconcileAccountOwnership(null, { signedOut: true })).toThrow("disk full");
+
+    expect(pool.disconnect).toHaveBeenCalledWith(live.id);
+  });
+
   it("keeps snapshot pure when a target disappears outside a service command", async () => {
     const connectedTarget = target("externally-removed", 1_700_000_000);
     let targets = [connectedTarget];
