@@ -229,7 +229,7 @@ export function createCrossScopeChats(deps: CrossScopeChatsDeps) {
    * file of a brain that has not written for the give-up age (it never came
    * back: a dev brain on its own socket, a renamed endpoint). A taken entry
    * still inside the give-up age is tried once more; one past it is given up
-   * with the usual note, never delivered late (`pumpOnce`). Returns the
+   * with the usual note, never delivered late (`pumpTarget`). Returns the
    * files taken from; they are deleted only once this brain's file holds
    * their entries, so a restart in between loses nothing.
    */
@@ -574,15 +574,25 @@ export function createCrossScopeChats(deps: CrossScopeChatsDeps) {
     }
   };
 
-  let pumping: Promise<void> | null = null;
-  const pumpOnce = async (): Promise<void> => {
-    const due = outbox.filter((entry) => entry.nextAttemptAt <= now());
-    // One dark machine must not hold up everything queued behind it: after its
-    // first failure in a pass, its other entries wait for the next one.
-    const unreachable = new Set<string>();
-    for (const entry of due) {
-      // Being tried right now (a fresh local report), or settled meanwhile.
-      if (inFlight.has(entry.key) || !outbox.includes(entry)) continue;
+  const targetKeyOf = (entry: OutboxEntry): string => (entry.target.kind === "remote" ? `machine:${entry.target.machineKey}` : "local");
+
+  /**
+   * One target's due entries, oldest first, until none is left that this pass
+   * has not tried: a report queued while the target's delivery ran goes right
+   * after it. One dark machine must not hold up everything queued behind it:
+   * after its first failure in a pass, its other entries wait for the next one.
+   */
+  const pumpTarget = async (targetKey: string): Promise<void> => {
+    const tried = new Set<string>();
+    let unreachable = false;
+    for (;;) {
+      const entry = outbox.find((candidate) => candidate.nextAttemptAt <= now()
+        && !tried.has(candidate.key)
+        // Being tried right now (a fresh local report).
+        && !inFlight.has(candidate.key)
+        && targetKeyOf(candidate) === targetKey);
+      if (!entry) return;
+      tried.add(entry.key);
       // Past the give-up age the report is given up, never delivered: an
       // outbox taken over from a brain silent that long (a stopped dev brain)
       // would otherwise post day-old reports, often about chats deleted since,
@@ -597,20 +607,33 @@ export function createCrossScopeChats(deps: CrossScopeChatsDeps) {
         }
         continue;
       }
-      const targetKey = entry.target.kind === "remote" ? entry.target.machineKey : "local";
-      if (unreachable.has(targetKey)) {
+      if (unreachable) {
         await settle(entry, "failed");
         continue;
       }
       const result = await attempt(entry);
       // Only a transport failure says the machine is dark; "pending" is one
       // child waiting on its own handshake.
-      if (result === "failed" && entry.target.kind === "remote") unreachable.add(targetKey);
+      if (result === "failed" && entry.target.kind === "remote") unreachable = true;
     }
   };
+
+  /** The pass running for each target: `local`, or `machine:<machineKey>`. */
+  const pumping = new Map<string, Promise<void>>();
+  /**
+   * Each target's entries go in order, and the targets go side by side: a
+   * delivery that waits minutes (a sleeping DAEX Cloud Mac starting) holds up
+   * only the reports for that machine. Resolves once every pass running now
+   * has ended.
+   */
   const pump = (): Promise<void> => {
-    pumping ??= pumpOnce().finally(() => { pumping = null; });
-    return pumping;
+    for (const entry of outbox) {
+      if (entry.nextAttemptAt > now()) continue;
+      const targetKey = targetKeyOf(entry);
+      if (pumping.has(targetKey)) continue;
+      pumping.set(targetKey, pumpTarget(targetKey).finally(() => { pumping.delete(targetKey); }));
+    }
+    return Promise.allSettled([...pumping.values()]).then(() => undefined);
   };
 
   const router: ExternalParentRouter = {

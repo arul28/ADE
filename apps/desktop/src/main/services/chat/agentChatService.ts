@@ -130,6 +130,7 @@ import {
   listDraftAttachmentPaths,
   listDueScheduledDrafts,
   nextScheduledDraftFireAt,
+  nextWakeableDraftFireAt,
   releaseStaleSendingDrafts,
   setDraftStatus,
   setDraftStatusIfSending,
@@ -82764,11 +82765,17 @@ export function createAgentChatService(args: {
     await scheduledWorkScheduler?.refreshGlobalPause();
   };
 
-  /** After the machine thawed (an ADE Cloud computer woke): timers armed again from the wall clock. */
+  /**
+   * After the machine thawed (a DAEX Cloud computer woke): timers armed again
+   * from the wall clock, and what came due while it slept (a scheduled send,
+   * a wait's timeout, a webhook retry) runs now.
+   */
   const rearmScheduledWorkAfterFreeze = async (): Promise<void> => {
     await scheduledWorkReady;
     scheduledWorkScheduler?.rearmAfterFreeze();
-    draftScheduler.refresh();
+    draftScheduler.rearmAfterFreeze();
+    chatWaitRegistry.rearmAfterFreeze();
+    chatWebhookRegistry.rearmAfterFreeze();
   };
 
   /**
@@ -94650,6 +94657,11 @@ ${schedule.prompt}`
       const store = draftDb();
       return store ? nextScheduledDraftFireAt(store, localDraftMachineKey()) : null;
     },
+    // Moved-away and stuck sends still retry while awake, but never keep a cloud computer up.
+    wakeAt: (nowMs, minAt) => {
+      const store = draftDb();
+      return store ? nextWakeableDraftFireAt(store, localDraftMachineKey(), nowMs, minAt) : null;
+    },
     deliver: async (entry) => {
       const store = draftDb();
       // Claim before sending: only the runtime whose flip matched a row
@@ -95707,6 +95719,12 @@ ${schedule.prompt}`
     },
     refreshScheduledWork,
     rearmScheduledWorkAfterFreeze,
+    /** This machine's soonest scheduled send (ms since the epoch), so a sleeping computer wakes for it. */
+    nextScheduledDraftAt: (minAt?: number): number | null => draftScheduler.nextWakeAt(minAt),
+    /** The soonest deadline of a chat wait this brain fires (ms since the epoch). */
+    nextChatWaitExpiryAt: (minAt?: number): number | null => chatWaitRegistry.nextExpiryAt(minAt),
+    /** When this brain next posts a chat webhook: a queued retry or an end (ms since the epoch). */
+    nextChatWebhookWakeAt: (minAt?: number): number | null => chatWebhookRegistry.nextWakeAt(minAt),
     readTranscript,
     readToolOutput,
     getCodexGoal,

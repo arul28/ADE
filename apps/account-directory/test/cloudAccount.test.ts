@@ -7,7 +7,7 @@ import { handleCloudBillingPublicRequest, reportExtraHours } from "../src/cloud/
 import { enforcePhoneAllowance, handleNomacWebhook, runPhoneChecks } from "../src/cloud/phones";
 import { revylSpentMicros } from "../src/cloud/phoneRoute";
 import { deleteCloudAccount } from "../src/cloud/accountDeletion";
-import { CLOUD_BACKUP_MAX_ACCOUNT_BYTES, CLOUD_BACKUP_MAX_BYTES, CLOUD_BACKUP_MAX_PART_BYTES, CLOUD_BACKUP_NEVER_SAVED_SENTENCE, CLOUD_CAPSULE_MAX_PART_BYTES, CLOUD_CHAT_MAX_ACCOUNT_BYTES, CLOUD_CHAT_MAX_PART_BYTES, CLOUD_CHAT_MESSAGE_TTL_MS, CLOUD_CHAT_PROOF_MAX_BYTES, CLOUD_CHAT_PROOF_MAX_PER_CHAT, CLOUD_LAUNCH_MAX_DRAFT_BYTES_PER_ACCOUNT, CLOUD_LAUNCH_MAX_FILE_BYTES, CLOUD_LAUNCH_MAX_OPEN_DRAFTS, CLOUD_SESSION_MAX_BYTES, CLOUD_OUTSIDE_AGENT_FREE_MESSAGE, CLOUD_MAC_SHAPE, CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION, CLOUD_FREE_MODELS_TERMS_VERSION, type CloudAccountState, type CloudPhoneState, type CloudCopyRecord, type CloudFreeRecord, type CloudMoveRecord, type CloudIdleHeldKind, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER, CLOUD_LAUNCH_ZEN_QUERY, CLOUD_LAUNCH_CLEANUP_DELETE_REASON, CLOUD_COMPUTER_KEPT_CODE, CLOUD_LAUNCH_FAILED_COMPUTER_KEPT, CLOUD_COMPUTER_DELETE_OWED_CODE, CLOUD_LAUNCH_DELETE_OWED, LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_SIGN_IN_CODE_REFUSED, CLOUD_SIGN_IN_MAX_CODES, CLOUD_SIGN_IN_TOO_MANY_CODES, CLOUD_LAUNCH_COMPUTER_STOPPED, CLOUD_LAUNCH_OUT_OF_CREDITS, CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT, CLOUD_MAC_START_FAILED_SENTENCES, type CloudModelCatalog } from "../src/cloud/contract";
+import { CLOUD_BACKUP_MAX_ACCOUNT_BYTES, CLOUD_BACKUP_MAX_BYTES, CLOUD_BACKUP_MAX_PART_BYTES, CLOUD_BACKUP_NEVER_SAVED_SENTENCE, CLOUD_CAPSULE_MAX_PART_BYTES, CLOUD_CHAT_MAX_ACCOUNT_BYTES, CLOUD_CHAT_MAX_PART_BYTES, CLOUD_CHAT_MESSAGE_TTL_MS, CLOUD_CHAT_PROOF_MAX_BYTES, CLOUD_CHAT_PROOF_MAX_PER_CHAT, CLOUD_LAUNCH_MAX_DRAFT_BYTES_PER_ACCOUNT, CLOUD_LAUNCH_MAX_FILE_BYTES, CLOUD_LAUNCH_MAX_OPEN_DRAFTS, CLOUD_SESSION_MAX_BYTES, CLOUD_OUTSIDE_AGENT_FREE_MESSAGE, CLOUD_MAC_SHAPE, CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION, CLOUD_FREE_MODELS_TERMS_VERSION, type CloudAccountState, type CloudPhoneState, type CloudCopyRecord, type CloudFreeRecord, type CloudMoveRecord, type CloudIdleHeldKind, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER, CLOUD_LAUNCH_ZEN_QUERY, CLOUD_LAUNCH_CLEANUP_DELETE_REASON, CLOUD_COMPUTER_KEPT_CODE, CLOUD_LAUNCH_FAILED_COMPUTER_KEPT, CLOUD_COMPUTER_DELETE_OWED_CODE, CLOUD_LAUNCH_DELETE_OWED, LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_SIGN_IN_CODE_REFUSED, CLOUD_SIGN_IN_MAX_CODES, CLOUD_SIGN_IN_TOO_MANY_CODES, CLOUD_LAUNCH_COMPUTER_STOPPED, CLOUD_LAUNCH_OUT_OF_CREDITS, CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT, CLOUD_MAC_START_FAILED_SENTENCES, CLOUD_PR_WAKE_MAX_AGE_MS, type CloudModelCatalog } from "../src/cloud/contract";
 import { deleteAllAccountChats } from "../src/cloud/chats";
 import { CLOUD_MENTION_SNAPSHOT_MAX_BYTES } from "../../desktop/src/shared/cloudMentionSnapshot";
 import { pruneSponsored } from "../src/cloud/sponsoredReport";
@@ -33,7 +33,8 @@ import { rewardReferralIfDue } from "../src/cloud/referrals";
 import { prepareStopBackupReportId, runCloudMinuteCron } from "../src/cloud/cron";
 import { runLinearRenewalCron } from "../src/cloud/linearRenewal";
 import { nextFireAt } from "../src/cloud/automationSchedule";
-import { createComputer, forkComputer, handleCloudRequest } from "../src/cloud/routes";
+import { createComputer, forkComputer, handleCloudRequest, macTimedWake } from "../src/cloud/routes";
+import { runCloudWakes } from "../src/cloudWake";
 import { handleSignupAnalyticsRequest } from "../src/signupAnalytics";
 import { runAccountErasureRepeats } from "../src/accountErasure";
 import { runStripeBackstop } from "../src/cloud/stripeBackstop";
@@ -447,6 +448,7 @@ describe("ADE Cloud account", () => {
     ["another account saving a chat against a computer", OTHER, "PUT", "/cloud/chats/key-a/chat-a/parts/1", { text: "hello", instanceId: INSTANCE, row: {} }],
     ["another account saving a computer's @ menu", OTHER, "PUT", "/cloud/mentions/key-a", { instanceId: INSTANCE, projectKey: "github.com/acme/web", snapshot: { version: 1, savedAt: NOW, rows: [], files: {} } }],
     ["another account setting a computer's event wakes", OTHER, "PUT", `${instancePath}/event-wakes`, { topics: [] }],
+    ["another account setting a computer's pull request wakes", OTHER, "PUT", `${instancePath}/pr-wakes`, { watches: [] }],
   ])("%s is refused as if it weren't there", async (_label, caller, method, url, body) => {
     const data = harness;
     data.env.CLOUD_CHATS = {} as R2Bucket;
@@ -3253,6 +3255,12 @@ describe("ADE Cloud idle cleanup", () => {
     ["a timed wake-up is booked weeks ahead: in use until it fires", {}, () => {
       harness.insert("cloud_wakes", { user_id: OWNER, instance_id: INSTANCE, wake_url: "https://box.agent37.app", wake_at: NOW + 20 * DAY, updated_at: NOW });
     }, false],
+    ["the server watches a pull request for it: in use until that wakes it", {}, () => {
+      harness.insert("cloud_pr_wakes", { instance_id: INSTANCE, user_id: OWNER, repo_owner: "acme", repo_name: "web", pr_number: 7, updated_at: NOW - DAY });
+    }, false],
+    ["a pull request it sent exactly a month ago: still watched, so still in use", {}, () => {
+      harness.insert("cloud_pr_wakes", { instance_id: INSTANCE, user_id: OWNER, repo_owner: "acme", repo_name: "web", pr_number: 7, updated_at: NOW - CLOUD_PR_WAKE_MAX_AGE_MS });
+    }, false],
   ])("not deleted: %s", async (_label, row, arrange, held) => {
     seedIdle(3 * DAY + HOUR, { ...dueRow, ...row });
     await arrange();
@@ -3280,6 +3288,33 @@ describe("ADE Cloud idle cleanup", () => {
       expect(wakes()).toEqual([]);
       expect(deletes()).toHaveLength(1);
     }
+  });
+
+  it("a pull request watch older than a month, which the server no longer reads, keeps nothing: deleted as announced", async () => {
+    seedIdle(3 * DAY + HOUR, dueRow);
+    harness.insert("cloud_pr_wakes", { instance_id: INSTANCE, user_id: OWNER, repo_owner: "acme", repo_name: "web", pr_number: 7, updated_at: NOW - CLOUD_PR_WAKE_MAX_AGE_MS - 1 });
+
+    await run();
+
+    expect(deletes()).toHaveLength(1);
+    expect(computer(harness).deleted_at).toBe(NOW);
+  });
+
+  it("a warning cleared for a watched pull request stays when the computer's list drops it before the clear's write", async () => {
+    const warned: Row = { idle_warned_at: NOW - HOUR, idle_deletes_at: NOW + 23 * HOUR, idle_emailed_at: NOW - HOUR };
+    seedIdle(2 * DAY + HOUR, warned);
+    harness.insert("cloud_pr_wakes", { instance_id: INSTANCE, user_id: OWNER, repo_owner: "acme", repo_name: "web", pr_number: 7, updated_at: NOW - HOUR });
+    // The clear's read sees the watch; the computer's `PUT []` lands before its write.
+    harness.injectFault((sql) => {
+      if (/set idle_warned_at = null, idle_deletes_at = null/.test(sql)) harness.exec("delete from cloud_pr_wakes where instance_id = ?", INSTANCE);
+      return false;
+    });
+
+    await run();
+    harness.injectFault(null);
+
+    expect(computer(harness)).toMatchObject(warned);
+    expect(harness.rows("select step from cloud_idle_cleanup_log where instance_id = ? and step = 'kept'", INSTANCE)).toEqual([]);
   });
 
   // The kind reaches the desktop and the phone: read from the stored reason
@@ -13743,6 +13778,30 @@ describe("a DAEX Cloud Mac's reads", () => {
       if (call.startsWith("GET /mac/sessions?")) return new Response(JSON.stringify({ sessions: [session] }), { status: 200 });
       return new Response(JSON.stringify({ error: { code: "not_found" } }), { status: 404 });
     });
+  });
+
+  // The brain books its timed wake with no address (a Mac has none): the route takes it while the Mac switch lets
+  // the account reach its Macs, and the cron starts it four minutes ahead; a Linux computer still needs its address.
+  it("a Mac books a timed wake with no address, only while the account reaches its Macs", async () => {
+    const at = NOW + HOUR;
+    const booked = await harness.send(OWNER, "PUT", "/cloud/wake", { instanceId: MAC, at });
+    expect(booked.status).toBe(200);
+    expect(await booked.json()).toEqual({ ok: true, wakeAt: at - 4 * MINUTE });
+    expect(harness.rows("select wake_url, wake_at from cloud_wakes where instance_id = ?", MAC)).toEqual([{ wake_url: "", wake_at: at }]);
+    // Already starting: the cron's start finds nothing to do and settles it.
+    await runCloudWakes(harness.env, { now: at - 4 * MINUTE, wakeMac: macTimedWake(harness.env) });
+    expect(harness.rows("select reason from cloud_power_log where instance_id = ? and action = 'timed_wake'", MAC)).toEqual([{ reason: "awake" }]);
+    // A Mac that failed can't be started by a later tick either: dropped at once, never tried each minute.
+    harness.exec("update cloud_computers set status = 'failed' where instance_id = ?", MAC);
+    expect((await harness.send(OWNER, "PUT", "/cloud/wake", { instanceId: MAC, at })).status).toBe(200);
+    await runCloudWakes(harness.env, { now: at - 4 * MINUTE, wakeMac: macTimedWake(harness.env) });
+    expect(harness.rows("select reason from cloud_power_log where instance_id = ? and action = 'timed_wake' order by rowid", MAC)).toEqual([{ reason: "awake" }, { reason: "gave_up_refused" }]);
+    expect(harness.rows("select 1 from cloud_wakes where instance_id = ?", MAC)).toEqual([]);
+    harness.exec("update cloud_computers set status = 'starting' where instance_id = ?", MAC);
+
+    harness.exec("update cloud_settings set value = 'off' where key = 'mac_computers'");
+    expect((await harness.send(OWNER, "PUT", "/cloud/wake", { instanceId: MAC, at })).status).toBe(409);
+    expect(harness.rows("select 1 from cloud_wakes where instance_id = ?", MAC)).toEqual([]);
   });
 
   // Every app on every device polls the same Mac: a client's read must never cost a provider call per poll,
