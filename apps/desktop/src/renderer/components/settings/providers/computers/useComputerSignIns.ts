@@ -13,6 +13,10 @@
  * and only while the account that started it is still signed in: every answer
  * holds the account's sign-ins, this computer's own too (`isAccountReadCurrent`).
  * An account change clears every answer and reads again.
+ *
+ * The last answers stay in memory, so a page that opens again shows them at
+ * once while it asks again. Never in the web client, and never past an
+ * account change.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AdeAccountMachine, OpenProjectBinding } from "../../../../../shared/types";
@@ -20,7 +24,8 @@ import type { ProviderLoginStatus } from "../../../../../shared/types/providerLo
 import { BRAND } from "../../../../../shared/brand";
 import { fetchAccountMachines } from "../../../../lib/account";
 import { accountReadStamp, isAccountReadCurrent } from "../../../../state/accountScopedStorage";
-import { useAccountOwnedDropEpoch } from "../../../../state/accountOwnedCaches";
+import { registerAccountOwnedCache, useAccountOwnedDropEpoch } from "../../../../state/accountOwnedCaches";
+import { isWebClientMode } from "../../../../lib/webClientMode";
 import { useAdeCloudEnabled } from "../../../../state/cloudAccess";
 import { useRemoteConnectionSnapshot, withMachineTimeout, type ProjectMachine } from "../../../../state/projectMachines";
 import { routedPageFor, settingsMachinePageFor } from "../../SettingsMachinesNav";
@@ -32,6 +37,26 @@ import { rendererRuntimeTarget } from "../../../../lib/platform";
 import { DAEX_CLOUD_COMPUTER_ID, computerLabel, originNames, type ComputerRead, type SignInComputer } from "./computerSignInsModel";
 
 type Target = { computer: SignInComputer; pin: OpenProjectBinding | null; read: "ask" | "offline" | "unreachable" };
+
+/** The last answer of each computer, by its id and pin. */
+const lastAnswers = new Map<string, Extract<ComputerRead, { state: "ok" }>>();
+registerAccountOwnedCache("computerSignIns", () => lastAnswers.clear());
+
+const answerKey = (target: Target) => `${target.computer.id}|${target.pin?.key ?? ""}`;
+
+function keepAnswer(target: Target, read: ComputerRead): void {
+  if (isWebClientMode()) return;
+  const key = answerKey(target);
+  if (read.state !== "ok") lastAnswers.delete(key);
+  // A read that did not ask for the accounts keeps the ones read before.
+  else lastAnswers.set(key, { ...read, instances: read.instances ?? lastAnswers.get(key)?.instances ?? null });
+}
+
+/** What to show while `target` is asked; null when nothing is kept, or not the accounts a page needs. */
+function keptAnswer(target: Target, accounts: boolean): ComputerRead | null {
+  const kept = target.read === "ask" ? lastAnswers.get(answerKey(target)) : undefined;
+  return kept && (!accounts || kept.instances) ? kept : null;
+}
 
 export type ComputerSignIns = {
   /** False when this window can't read sign-ins at all (an older bridge). */
@@ -191,7 +216,7 @@ export function useComputerSignIns({
         const kept = dropped ? undefined : current.get(target.computer.id);
         next.set(target.computer.id, kept && kept.pinKey === (target.pin?.key ?? null)
           ? kept
-          : { pinKey: target.pin?.key ?? null, read: { state: "loading" } });
+          : { pinKey: target.pin?.key ?? null, read: keptAnswer(target, accounts) ?? { state: "loading" } });
       }
       return next;
     });
@@ -201,6 +226,7 @@ export function useComputerSignIns({
       const read = await readOne(target);
       const pinKey = target.pin?.key ?? null;
       if (cancelled || !isAccountReadCurrent(stamp)) return;
+      keepAnswer(target, read);
       setAnswers((current) => new Map(current).set(target.computer.id, { pinKey, read }));
     })).finally(() => {
       if (!cancelled && requestRef.current === request) setRefreshing(false);
@@ -208,7 +234,7 @@ export function useComputerSignIns({
     return () => {
       cancelled = true;
     };
-  }, [askKey, available, dropEpoch, enabled, readOne, tick]);
+  }, [accounts, askKey, available, dropEpoch, enabled, readOne, tick]);
 
   // This computer only: a sign-in made here reads again at once.
   const thisTarget = targets.find((target) => target.computer.kind === "this") ?? null;
@@ -227,7 +253,9 @@ export function useComputerSignIns({
     let cancelled = false;
     const stamp = accountReadStamp();
     void readOne(target).then((read) => {
-      if (!cancelled && isAccountReadCurrent(stamp)) setAnswers((current) => new Map(current).set(target.computer.id, { pinKey: target.pin?.key ?? null, read }));
+      if (cancelled || !isAccountReadCurrent(stamp)) return;
+      keepAnswer(target, read);
+      setAnswers((current) => new Map(current).set(target.computer.id, { pinKey: target.pin?.key ?? null, read }));
     });
     return () => {
       cancelled = true;
@@ -238,10 +266,12 @@ export function useComputerSignIns({
     const map = new Map<string, ComputerRead>();
     for (const target of targets) {
       const answer = answers.get(target.computer.id);
-      map.set(target.computer.id, answer && answer.pinKey === (target.pin?.key ?? null) ? answer.read : { state: target.read !== "ask" ? target.read : available ? "loading" : "failed" });
+      map.set(target.computer.id, answer && answer.pinKey === (target.pin?.key ?? null) ? answer.read
+        : target.read !== "ask" ? { state: target.read }
+          : (available ? keptAnswer(target, accounts) : null) ?? { state: available ? "loading" : "failed" });
     }
     return map;
-  }, [answers, available, targets]);
+  }, [accounts, answers, available, targets]);
 
   const account = useMemo<ProviderLoginStatus | null>(() => {
     const thisRead = thisTarget ? reads.get(thisTarget.computer.id) : undefined;
