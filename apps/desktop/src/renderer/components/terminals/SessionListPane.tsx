@@ -78,7 +78,8 @@ import {
   EMPTY_WORK_SEEN_AT,
   floatReturnedLanes,
   summarizeLaneFocus,
-  workFocusQueue,
+  workFocusQueueBuckets,
+  type WorkFocusQueueBuckets,
   type WorkLaneFocus,
   type WorkLaneFocusStatus,
 } from "./workLaneFocus";
@@ -161,6 +162,7 @@ import { BRAND } from "../../../shared/brand";
 const EMPTY_GRID_SETS: WorkGridSet[] = [];
 const EMPTY_SESSIONS: TerminalSessionSummary[] = [];
 const EMPTY_LANE_IDS: string[] = [];
+const EMPTY_FOCUS_BUCKETS: WorkFocusQueueBuckets = { urgent: [], done: [] };
 
 const WORK_LANE_SORT_LABELS: Record<WorkLaneSortMode, string> = {
   activity: "Recent",
@@ -1239,13 +1241,13 @@ export const SessionListPane = React.memo(function SessionListPane({
   /** By-lane only: fold lanes with nothing waiting on the user into a Working shelf. */
   workFoldBusyLanes?: boolean;
   setWorkFoldBusyLanes?: (enabled: boolean) => void;
-  /** Focus grid: the work area shows every chat that needs the user. */
+  /** Focus grid: the work area shows every unsettled, unsnoozed, non-working agent chat. */
   workFocusGrid?: boolean;
   setWorkFocusGrid?: (enabled: boolean) => void;
   /**
-   * The chats that need the user while Focus is on, in list order
-   * (`workFocusQueue`). Reported up so the Focus grid shows exactly what the
-   * sidebar refuses to fold away.
+   * Every unsettled, unsnoozed, non-working agent chat in lanes Focus left
+   * unfolded (`workFocusQueueBuckets`). Reported up so the Focus grid shows
+   * the same set as the Focus count and unfolded sidebar, with urgent rows first.
    */
   onFocusQueueChange?: (items: readonly WorkFocusQueueItem[]) => void;
   /** Focus grid with the sidebar open: each waiting chat's page mark. */
@@ -2068,13 +2070,14 @@ export const SessionListPane = React.memo(function SessionListPane({
   }, [foldBusyLanesActive, laneFocusByLaneId, workPinnedLaneIdSet]);
 
   /**
-   * The Focus grid's chats: the rows that hold a lane out and so wait on the
-   * user, after the user's own filters. Empty while Focus is off.
+   * The Focus grid's chats: every unsettled, unsnoozed, non-working agent chat
+   * in lanes Focus left unfolded, partitioned into urgent rows and Done rows
+   * after the user's own filters. Empty while Focus is off.
    */
-  const focusQueueIds = useMemo(() => {
-    if (!foldBusyLanesActive) return EMPTY_LANE_IDS;
+  const focusQueueBuckets = useMemo(() => {
+    if (!foldBusyLanesActive) return EMPTY_FOCUS_BUCKETS;
     const filingBuckets = effectiveFilingBucketsProp ?? effectiveSessionFilingBuckets(allSessionsUnfiltered);
-    return workFocusQueue({
+    return workFocusQueueBuckets({
       sessions: allSessions,
       filingBuckets,
       foldedLaneIds,
@@ -2365,7 +2368,7 @@ export const SessionListPane = React.memo(function SessionListPane({
   const focusQueueCount = useWorkFocusQueueReport({
     active: foldBusyLanesActive,
     localSessions: allSessions,
-    localIds: focusQueueIds,
+    localBuckets: focusQueueBuckets,
     foreignRows: visibleForeignRows,
     foldedForeignLaneIds,
     filingBucketsFor: filingBucketsForForeignSessions,
@@ -4380,7 +4383,7 @@ export const SessionListPane = React.memo(function SessionListPane({
               on={foldBusyLanesActive}
               grid={workFocusGrid}
               disabled={isBoard}
-              waitingCount={focusQueueCount}
+              focusCount={focusQueueCount}
               onToggle={() => setWorkFoldBusyLanes(!foldBusyLanesActive)}
               onToggleGrid={setWorkFocusGrid ? () => setWorkFocusGrid(!workFocusGrid) : undefined}
             />

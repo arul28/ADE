@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef } from "react";
 import { useTicker } from "../../lib/ticker";
-import { CircleNotch } from "@phosphor-icons/react";
 import { cn } from "../ui/cn";
+import { ActivityGlyph } from "../ui/ThinkingIndicator";
 import { usePrefersReducedMotion } from "../../hooks/usePrefersReducedMotion";
 import { MarkdownBlock } from "./chatMarkdownBlock";
 import { useRevealedLength, useSplitRevealed } from "./useRevealedText";
@@ -524,12 +524,11 @@ export function ThinkingPreview({
         onClick={onToggleExpanded}
         className="flex max-w-full items-center gap-1.5 py-0.5 text-left text-[length:calc(var(--chat-font-size)*11/14)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-violet-300/40"
       >
-        <CircleNotch
-          size={12}
-          weight="bold"
-          aria-hidden
+        <ActivityGlyph
+          activity="thinking"
+          resting={reducedMotion ? true : undefined}
           data-testid="thinking-spinner"
-          className={cn("shrink-0 text-fg/45", !reducedMotion && "animate-spin")}
+          className="text-fg/55"
         />
         <span
           data-testid="thinking-heading"

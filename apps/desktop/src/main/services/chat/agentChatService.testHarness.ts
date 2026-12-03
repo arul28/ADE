@@ -188,6 +188,16 @@ const mockState = vi.hoisted(() => ({
   openCodeEnvironmentCalls: [] as Array<{ sessionID: string; variables: Record<string, string> }>,
   /** Commands the mocked OpenCode server lists (`command.list`), by bare name. */
   openCodeCommands: [] as string[],
+  /** Skills the mocked OpenCode server lists (`skill.list`). */
+  openCodeSkills: [] as Array<{ id: string; name: string; description?: string; path?: string }>,
+  /** Set: `skill.list` fails with it (an OpenCode server older than `skill.list`). */
+  openCodeSkillListError: null as Error | null,
+  /**
+   * The newest mocked OpenCode server's client and event stream, so a test
+   * can hold or fail one call, or publish an event. Not reset between tests:
+   * the server pool keeps a server across them.
+   */
+  openCodeServer: null as null | { client: any; publish: (event: any) => void },
   /** v2 `session.prompt` calls outside a running turn (no `delivery`), in call order. */
   openCodePromptCalls: [] as Array<{ sessionID: string; text?: string; delivery?: string }>,
   /** v2 `session.command` calls, in call order. */
@@ -590,6 +600,12 @@ vi.mock("@opencode/client", () => ({
         },
         message: { list: vi.fn(async () => ({ data: [] })) },
         command: { list: vi.fn(async () => ({ data: mockState.openCodeCommands.map((name) => ({ name })) })) },
+        skill: {
+          list: vi.fn(async () => {
+            if (mockState.openCodeSkillListError) throw mockState.openCodeSkillListError;
+            return { data: mockState.openCodeSkills.map((skill) => ({ content: "", path: "", ...skill })) };
+          }),
+        },
         mcp: { list: vi.fn(async () => ({ data: [] })) },
         permission: { reply: vi.fn(async () => ({ data: {} })) },
         question: { reply: vi.fn(async () => ({ data: {} })), reject: vi.fn(async () => ({ data: {} })) },
@@ -640,6 +656,7 @@ vi.mock("@opencode/client", () => ({
           },
         },
       };
+      mockState.openCodeServer = { client, publish };
       return client;
     }),
   },
@@ -2397,6 +2414,8 @@ beforeEach(() => {
   mockState.openCodeV2SteerCalls = [];
   mockState.openCodeEnvironmentCalls = [];
   mockState.openCodeCommands = [];
+  mockState.openCodeSkills = [];
+  mockState.openCodeSkillListError = null;
   mockState.openCodePromptCalls = [];
   mockState.openCodeCommandCalls = [];
   mockState.openCodePromptError = null;

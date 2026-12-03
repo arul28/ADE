@@ -9219,6 +9219,12 @@ describe("CTO-gated Linear sync commands", () => {
         "ai.antigravitySignInCancel",
         // A download writes to the machine's tool cache.
         "ai.pinnedToolDownload",
+        // Sharing a lane, changing a guest's rights, re-sending an invite and
+        // stopping a share are the owner's: a controller, never a viewer.
+        "laneShare.create",
+        "laneShare.updateRights",
+        "laneShare.revoke",
+        "laneShare.resendInvite",
         // Making, waking, resizing or deleting a cloud machine spends or
         // deletes: the phone's controller only, never a read-only viewer.
         "cloud.write",
@@ -9247,6 +9253,10 @@ describe("CTO-gated Linear sync commands", () => {
       ]);
       const controllerAllowedActions = new Set<string>([
         "cloud.restoreKeptLane",
+        "laneShare.create",
+        "laneShare.updateRights",
+        "laneShare.revoke",
+        "laneShare.resendInvite",
         "work.runShellBlock",
         "machine.updateImpact",
         "machine.updateAndRestart",

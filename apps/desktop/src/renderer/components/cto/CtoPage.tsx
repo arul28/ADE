@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
+  AgentChatCopilotAutoTier,
+  AgentChatCopilotContextTier,
   AgentChatSession,
   AgentChatSessionSummary,
   ChatSurfacePresentation,
@@ -413,11 +415,17 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
         const modelUpdate = selection.modelId === session.modelId
           ? { reasoningEffort: selection.reasoningEffort }
           : {};
+        // The saved Copilot window and Fusion profile ride along, so "Switch
+        // back" from a backup lands on the main pick's, not the backup's.
+        const contextTier = saved.identity.modelPreferences?.copilotContextTier;
+        const autoTier = saved.identity.modelPreferences?.copilotAutoTier;
         const updated = await window.ade.agentChat.updateSession({
           sessionId: session.id,
           modelId: selection.modelId,
           ...modelUpdate,
           fastMode: nextFastMode,
+          ...(contextTier ? { copilotContextTier: contextTier } : {}),
+          ...(autoTier ? { copilotAutoTier: autoTier } : {}),
         }, ctoPin);
         ctoPrimarySessions.set(sessionCacheKey, updated);
         setSession(updated);
@@ -473,6 +481,60 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
       setSwitchingModel(false);
     }
   }, [ctoIdentity, ctoPin, refreshSession, switchingModel]);
+
+  /**
+   * A Copilot setting of the main model (its context window, or Auto's Fusion
+   * profile). Saved on the identity first (the next fresh thread and the
+   * return from a backup read it there), then applied to the thread when the
+   * thread is on the main model. On a backup the thread keeps the backup's
+   * until it returns.
+   */
+  const handleCopilotSettingChange = useCallback(async (
+    change: { copilotContextTier: AgentChatCopilotContextTier } | { copilotAutoTier: AgentChatCopilotAutoTier },
+    failureTitle: string,
+  ) => {
+    if (!window.ade?.cto || switchingModel || !ctoPin) return;
+    const current = ctoIdentity?.modelPreferences;
+    if (!current) return;
+    // A home change mid-save must not write this home's answers onto the new one.
+    const key = sessionCacheKey;
+    setSwitchingModel(true);
+    try {
+      const saved = await window.ade.cto.updateIdentity({
+        patch: { modelPreferences: { ...current, ...change } },
+      }, ctoPin);
+      if (!isCurrentCto(key)) return;
+      setCtoIdentity(saved.identity);
+      // On a backup the thread keeps the backup's settings until it returns.
+      // This page's copy can be stale (the chain may have moved the thread
+      // while the save ran), so ask where the thread is now; unknown counts
+      // as moved, and the saved choice still applies on the next ensure.
+      const onBackupNow = session && window.ade.agentChat.getFallbackChain
+        ? await window.ade.agentChat.getFallbackChain({ sessionId: session.id }, ctoPin)
+          .then((view) => Boolean(view.fallbackChainState?.origin))
+          .catch(() => true)
+        : Boolean(session?.fallbackChainState?.origin);
+      if (!isCurrentCto(key)) return;
+      if (session?.provider === "copilot" && !onBackupNow && (session.modelId ?? current.modelId) === current.modelId) {
+        const updated = await window.ade.agentChat.updateSession({ sessionId: session.id, ...change }, ctoPin);
+        ctoPrimarySessions.set(key, updated);
+        if (isCurrentCto(key)) setSession(updated);
+      }
+    } catch (err) {
+      // Settings cover the thread's error pane, so the failure is a toast.
+      if (isCurrentCto(key)) {
+        showToast({
+          id: "cto-copilot-setting-failed",
+          tone: "error",
+          title: failureTitle,
+          message: err instanceof Error ? err.message : undefined,
+        });
+      }
+    } finally {
+      setSwitchingModel(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- isCurrentCto reads a ref
+  }, [ctoIdentity, ctoPin, session, sessionCacheKey, switchingModel]);
 
   /** The welcome's pick: save the model, then let the avatar wake before the thread shows. */
   const handleWelcomePick = useCallback((modelId: string) => {
@@ -889,6 +951,8 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
               currentModelId={currentModelId}
               currentReasoningEffort={currentReasoningEffort}
               currentFastMode={currentFastMode}
+              currentContextTier={session?.copilotContextTier ?? null}
+              currentAutoTier={session?.copilotAutoTier ?? null}
               availableModelIds={availableModelIds}
               loadingModels={loadingModels}
               switchingModel={switchingModel}
@@ -897,6 +961,8 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
               fallbackChainState={session?.fallbackChainState ?? null}
               onFallbackChainSaved={handleFallbackChainSaved}
               onAccountChange={handleAccountChange}
+              onContextTierChange={(tier) => void handleCopilotSettingChange({ copilotContextTier: tier }, "Couldn't change the context window")}
+              onAutoTierChange={(tier) => void handleCopilotSettingChange({ copilotAutoTier: tier }, "Couldn't change the Fusion profile")}
               onFastModeChange={(enabled) => void handleFastModeChange(enabled)}
               onOpenProviderSettings={openProviderSettings}
               onIdentityChange={handleIdentityChange}

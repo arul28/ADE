@@ -354,6 +354,14 @@ import {
   mcpElicitationSessionPersistScope,
 } from "./codexMcpElicitation";
 import { discoverCursorSlashCommandsAsync } from "./cursorSlashCommandDiscovery";
+import {
+  buildOpenCodeSlashCommands,
+  discoverOpenCodeSlashCommandsAsync,
+  openCodeCommandKey,
+  openCodeListedSkillId,
+  type OpenCodeListedCommand,
+  type OpenCodeListedSkill,
+} from "./opencodeSlashCommandDiscovery";
 import { nativeBundledSkillInvocation, resolveProviderSlashCommandPrompt } from "./slashCommandPromptExpansion";
 import { resolveSmartLinkPreview } from "./smartLinkPreviewService";
 import { buildCanonicalAgentChatRuntimeEvent } from "./runtimeEvents";
@@ -2033,12 +2041,14 @@ import {
   resolveCursorSdkPolicy,
 } from "./cursorSdkPolicy";
 import {
+  CURSOR_SDK_INLINE_MCP_OMITTED_EVENT,
   CURSOR_SDK_STALE_ACCESS_TOKEN_TEXT,
   classifyCursorSdkErrorText,
   isCursorSdkUsageExhaustedText,
   isCursorSdkStaleAccessTokenText,
   readCursorSdkStaleTokenFailure,
   isCursorSdkBusyErrorText,
+  cursorInlineMcpOmittedNotice,
   cursorSdkRateLimitResetText,
   presentCursorSdkInlineMcpBlocked,
   presentCursorSdkWorkerExit,
@@ -3537,6 +3547,13 @@ type CodexRuntime = {
   stallReconcileInFlight: Set<string>;
   mcpStartupNoticeKeys: Set<string>;
   acceptedSteersByTurnId: Map<string, Map<string, AcceptedCodexSteer>>;
+  /**
+   * The message that opened the current turn, until Codex shows it read it
+   * (any item of the turn: its `userMessage` item comes first). A Stop that
+   * ends the turn before then leaves a bubble Codex never saw; the turn's end
+   * gives the message back as unprocessed instead (`restoreUnreadCodexOpeningPrompt`).
+   */
+  openingPrompt: CodexOpeningPrompt | null;
   acceptedSteersHydrationReady: Promise<void>;
   turnDiagnosticStateByTurnId: Map<string, {
     moderationChecks: number;
@@ -3633,6 +3650,16 @@ type AcceptedCodexSteer = {
   metadata?: AgentChatEventMetadata | null | undefined;
   turnId: string;
   acceptedAt: string;
+};
+
+type CodexOpeningPrompt = Pick<
+  AcceptedCodexSteer,
+  "text" | "displayText" | "attachments" | "contextAttachments" | "metadata"
+> & {
+  /** Null until `turn/start` answers with the turn's id. */
+  turnId: string | null;
+  /** A queued message keeps its own id, so a restored bubble replaces it in place. */
+  steerId?: string;
 };
 
 type ClaudeActiveSubagent = {
@@ -4438,6 +4465,20 @@ type OpenCodeRuntime = {
    * with "Command not found" for a name it does not know.
    */
   commandNames: ReadonlySet<string> | null;
+  /**
+   * OpenCode's commands and skills as the server last listed them, for the
+   * `/` menu and for sending a skill natively. Null until read, and dropped on
+   * `command.updated` / `skill.updated` (a new `SKILL.md`, an MCP server's
+   * skills once it connects, a plugin's commands) and after a gap in the
+   * event stream, so the next read lists what changed.
+   */
+  slashCatalog: { commands: OpenCodeListedCommand[]; skills: OpenCodeListedSkill[] } | null;
+  /**
+   * Bumped on each drop of `slashCatalog` (a `command.updated`, a
+   * `skill.updated`, a reconnect), so a read that raced one does not refill
+   * it and a send waiting on a command (`ensureOpenCodeCommand`) reads again.
+   */
+  slashCatalogGeneration: number;
   stopListening: () => void;
 };
 
@@ -6566,6 +6607,14 @@ type ManagedChatSession = {
    * agent rotation, which by definition produces an agent with no stale run.
    */
   cursorSdkForceExpireNextSend?: boolean;
+  /**
+   * Inline MCP servers this chat's Cursor team policy blocks, learned once a
+   * turn started without them. Each send asks the worker to skip them, so a
+   * new worker does not fail a start on them again, and the chat's notice
+   * names each one once. In memory: after a restart the first turn finds the
+   * block again.
+   */
+  cursorSdkBlockedInlineMcpServers?: string[];
   /** A cloud request key is durable until the remote send is acknowledged. */
   cursorCloudPendingRequest?: PersistedCursorCloudPendingRequest | null;
   /**
@@ -7631,6 +7680,11 @@ function copilotModelOffersLongContext(descriptor: ModelDescriptor | null | unde
   const saved = readCopilotModelCatalogCache()?.descriptors.find((row) =>
     row.id === descriptor.id || row.providerModelId === descriptor.providerModelId);
   return saved?.supportedContextTiers?.includes("long_context") === true;
+}
+
+/** The chat runs Copilot's Auto model (Fusion's profiles apply only there). */
+function copilotSessionOnAuto(session: AgentChatSession): boolean {
+  return (resolveSessionModelDescriptor(session)?.providerModelId ?? session.model) === "auto";
 }
 
 /** The tier a Copilot chat runs: the one asked for, when its model offers it. */
@@ -19787,6 +19841,10 @@ export function createAgentChatService(args: {
   // preferences so the identity file stays the single source of truth. Only
   // writes when something actually changed (avoids version-bump loops). Never
   // throws — a failed persist must not break the model switch.
+  const ctoSessionModelId = (managed: ManagedChatSession): string => managed.session.modelId
+    ?? resolveModelIdFromStoredValue(managed.session.model, managed.session.provider)
+    ?? managed.session.model;
+
   const persistCtoModelPreference = (
     managed: ManagedChatSession,
     modelId: string,
@@ -19806,12 +19864,22 @@ export function createAgentChatService(args: {
       const nextProvider = managed.session.provider;
       const nextModel = managed.session.model;
       const nextReasoning = managed.session.reasoningEffort ?? null;
+      // Copilot's context window is part of the pick; on another provider the
+      // preference has none (the identity normalizer drops it).
+      const nextContextTier = nextProvider === "copilot" ? managed.session.copilotContextTier ?? "default" : null;
+      // So is Copilot Auto's Fusion profile, as the thread runs it: a tier
+      // Copilot refused leaves the thread on its old one (or the default), and
+      // that is what is kept, so the refused tier is not retried on every thread.
+      const onAuto = nextProvider === "copilot" && copilotSessionOnAuto(managed.session);
+      const nextAutoTier = onAuto ? managed.session.copilotAutoTier ?? null : null;
       if (
         prefs
         && prefs.provider === nextProvider
         && prefs.model === nextModel
         && prefs.modelId === modelId
         && (prefs.reasoningEffort ?? null) === nextReasoning
+        && (nextContextTier == null || (prefs.copilotContextTier ?? "default") === nextContextTier)
+        && (!onAuto || (prefs.copilotAutoTier ?? null) === nextAutoTier)
       ) {
         return;
       }
@@ -19821,6 +19889,9 @@ export function createAgentChatService(args: {
           model: nextModel,
           modelId,
           reasoningEffort: nextReasoning,
+          ...(nextContextTier ? { copilotContextTier: nextContextTier } : {}),
+          // Undefined clears a saved tier (the merge keeps the key's value).
+          ...(onAuto ? { copilotAutoTier: nextAutoTier ?? undefined } : {}),
         },
       });
     } catch (error) {
@@ -22452,6 +22523,8 @@ export function createAgentChatService(args: {
         isLive: () => managed.runtime === runtime,
       }),
       commandNames: null,
+      slashCatalog: null,
+      slashCatalogGeneration: 0,
       stopListening: () => {},
     };
     runtime.stopListening = handle.lease.listen({
@@ -22460,6 +22533,8 @@ export function createAgentChatService(args: {
         void reconcileOpenCodeRuntime(managed, runtime);
         // A goal change published in the gap is gone with the stream.
         void readOpenCodeGoal(managed, runtime);
+        // So is a `skill.updated` or `command.updated`.
+        invalidateOpenCodeSlashCatalog(runtime);
       },
       onServerExit: (error) => handleOpenCodeServerExit(managed, runtime, error),
     });
@@ -35341,6 +35416,15 @@ export function createAgentChatService(args: {
       const daybreakArgs = await codexDaybreakTurnArgs(managed, runtime);
       runtime.awaitingTurnStart = true;
       runtime.pendingTurnPlanningApprovalGuarded = planningApprovalGuarded;
+      runtime.openingPrompt = {
+        turnId: null,
+        text: userText,
+        displayText,
+        attachments,
+        contextAttachments,
+        ...(args.metadata ? { metadata: args.metadata } : {}),
+        ...(args.steerId ? { steerId: args.steerId } : {}),
+      };
       result = await runtime.request<{ turn?: { id?: string } }>("turn/start", {
         threadId: managed.session.threadId,
         input,
@@ -35373,6 +35457,7 @@ export function createAgentChatService(args: {
       runtime.turnStartContextConsumed = false;
       runtime.pendingTurnPlanningApprovalGuarded = null;
       runtime.effectiveCollaborationMode = null;
+      runtime.openingPrompt = null;
       if (contextToRestore) restoreConsumedTurnContext(managed, contextToRestore);
       throw error;
     }
@@ -35386,6 +35471,7 @@ export function createAgentChatService(args: {
     persistDeliveredLaneDirectiveKey(managed, args.laneDirectiveKey);
 
     const turnId = typeof result?.turn?.id === "string" ? result.turn.id : null;
+    if (runtime.openingPrompt && !runtime.openingPrompt.turnId) runtime.openingPrompt.turnId = turnId;
     if (turnId) {
       managed.runtime.awaitingTurnStart = false;
       rememberCodexPlanningApprovalGuard(managed.runtime, turnId, planningApprovalGuarded);
@@ -44818,8 +44904,6 @@ export function createAgentChatService(args: {
     }
   };
 
-  /** How many `command.updated` events each OpenCode runtime saw. */
-  const openCodeCommandListVersions = new WeakMap<OpenCodeRuntime, number>();
   /** Callers waiting for the next `command.updated` (`ensureOpenCodeCommand`). */
   const openCodeCommandListWaiters = new WeakMap<OpenCodeRuntime, Set<() => void>>();
 
@@ -44832,9 +44916,16 @@ export function createAgentChatService(args: {
     // OpenCode loads plugin commands (2.4's `/goal`) after the server is up and
     // says so with a bare `command.updated`; a waiting send re-reads the list.
     if (event.type === "command.updated") {
-      openCodeCommandListVersions.set(runtime, (openCodeCommandListVersions.get(runtime) ?? 0) + 1);
+      invalidateOpenCodeSlashCatalog(runtime);
       const waiters = openCodeCommandListWaiters.get(runtime);
       if (waiters) for (const wake of [...waiters]) wake();
+      return;
+    }
+    // A skill that appears after the server loaded the directory (a new
+    // `SKILL.md`, the skills an MCP server publishes once it connects) is
+    // announced with another `skill.updated`; the next `/` read lists it.
+    if (event.type === "skill.updated") {
+      invalidateOpenCodeSlashCatalog(runtime);
       return;
     }
     const parentId = runtime.handle.sessionId;
@@ -45056,6 +45147,87 @@ export function createAgentChatService(args: {
   };
 
 
+  const invalidateOpenCodeSlashCatalog = (runtime: OpenCodeRuntime): void => {
+    runtime.slashCatalog = null;
+    runtime.slashCatalogGeneration += 1;
+  };
+
+  /**
+   * OpenCode's commands and skills for this session's directory, from the
+   * server (`command.list`, `skill.list`), kept until an update drops them.
+   * Bounded like the send's list read; a failed or slow read keeps the last
+   * good list (null if none), and the menu falls back to the files on disk.
+   */
+  const readOpenCodeSlashCatalog = async (
+    managed: ManagedChatSession,
+    runtime: OpenCodeRuntime,
+  ): Promise<OpenCodeRuntime["slashCatalog"]> => {
+    if (runtime.slashCatalog) return runtime.slashCatalog;
+    const generation = runtime.slashCatalogGeneration;
+    const location = { location: { directory: runtime.handle.directory } };
+    // A thunk, so a read that throws before it returns a promise settles as a
+    // failure here rather than escaping `allSettled`.
+    const bounded = <T,>(read: () => Promise<T>, what: string): Promise<T> => withTimeout(
+      Promise.resolve().then(read),
+      OPENCODE_COMMAND_LIST_TIMEOUT_MS,
+      `OpenCode ${what} list timed out after ${OPENCODE_COMMAND_LIST_TIMEOUT_MS}ms.`,
+    );
+    const [commands, skills] = await Promise.allSettled([
+      bounded(() => runtime.handle.client.command.list(location), "command"),
+      bounded(() => runtime.handle.client.skill.list(location), "skill"),
+    ]);
+    for (const failed of [commands, skills]) {
+      if (failed.status === "rejected") {
+        logger.warn("agent_chat.opencode_slash_catalog_failed", {
+          sessionId: managed.session.id,
+          error: boundedLogText(failed.reason instanceof Error ? failed.reason.message : String(failed.reason)),
+        });
+      }
+    }
+    if (commands.status === "rejected" && skills.status === "rejected") return null;
+    const catalog = {
+      commands: commands.status === "fulfilled"
+        ? (commands.value?.data ?? []).map((command) => ({ name: command.name, description: command.description }))
+        : [],
+      skills: skills.status === "fulfilled"
+        ? (skills.value?.data ?? []).map((skill) => ({
+            id: skill.id,
+            name: skill.name,
+            description: skill.description,
+            path: skill.path,
+          }))
+        : [],
+    };
+    // Keep it when the command list answered and no update landed meanwhile
+    // (an update during the read means the list may already be old, so it
+    // must not replace the send's command names either). Cache an empty skill
+    // list only when the server has no `skill.list` endpoint (404/405/501); a
+    // transient timeout or server error leaves `slashCatalog` uncached so the
+    // next menu open or skill send retries and recovers MCP skills.
+    const isSkillsUnsupported = (reason: unknown): boolean => {
+      if (!runtime.handle.client.skill?.list) return true;
+      const status = typeof reason === "object" && reason !== null
+        ? (reason as { status?: unknown; statusCode?: unknown; response?: { status?: unknown } }).status
+          ?? (reason as { statusCode?: unknown }).statusCode
+          ?? (reason as { response?: { status?: unknown } }).response?.status
+        : undefined;
+      if (status === 404 || status === 405 || status === 501) return true;
+      const message = reason instanceof Error ? reason.message : String(reason);
+      return /\b(404|405|501|not found|not implemented|unsupported)\b/i.test(message);
+    };
+    if (
+      commands.status === "fulfilled"
+      && managed.runtime === runtime
+      && runtime.slashCatalogGeneration === generation
+    ) {
+      runtime.commandNames = new Set(catalog.commands.map((command) => openCodeCommandKey(command.name)));
+      if (skills.status === "fulfilled" || isSkillsUnsupported(skills.reason)) {
+        runtime.slashCatalog = catalog;
+      }
+    }
+    return catalog;
+  };
+
   /**
    * Re-read the commands OpenCode runs for this session's directory. A failed
    * read keeps the last good list (null if none), which routes an unknown
@@ -45078,7 +45250,7 @@ export function createAgentChatService(args: {
         `OpenCode command list timed out after ${OPENCODE_COMMAND_LIST_TIMEOUT_MS}ms.`,
       );
       runtime.commandNames = new Set(
-        (listed?.data ?? []).map((command) => slashCommandKey(`/${command.name.replace(/^\//, "")}`)),
+        (listed?.data ?? []).map((command) => openCodeCommandKey(command.name)),
       );
     } catch (error) {
       logger.warn("agent_chat.opencode_command_list_failed", {
@@ -45103,15 +45275,15 @@ export function createAgentChatService(args: {
     runtime: OpenCodeRuntime,
     name: string,
   ): Promise<boolean> => {
-    const key = slashCommandKey(`/${name.replace(/^\//, "")}`);
+    const key = openCodeCommandKey(name);
     const deadline = Date.now() + OPENCODE_RELIED_COMMAND_WAIT_MS;
     for (;;) {
-      const seen = openCodeCommandListVersions.get(runtime) ?? 0;
+      const seen = runtime.slashCatalogGeneration;
       if ((await listOpenCodeCommandNames(managed, runtime))?.has(key)) return true;
       const left = deadline - Date.now();
       if (left <= 0 || managed.runtime !== runtime) return false;
       // An update that landed during the read: read again at once.
-      if ((openCodeCommandListVersions.get(runtime) ?? 0) !== seen) continue;
+      if (runtime.slashCatalogGeneration !== seen) continue;
       await new Promise<void>((resolve) => {
         let waiters = openCodeCommandListWaiters.get(runtime);
         if (!waiters) openCodeCommandListWaiters.set(runtime, waiters = new Set());
@@ -45295,7 +45467,7 @@ export function createAgentChatService(args: {
       // not listed yet: wait for its plugins, and refuse rather than send it
       // to the model as text.
       const reliedName = slash ? slashCommandKey(slash[1]!) : "";
-      if (slash && !compactCall && OPENCODE_RELIED_COMMANDS.has(reliedName) && !commandNames?.has(slashCommandKey(`/${slash[1]!}`))) {
+      if (slash && !compactCall && OPENCODE_RELIED_COMMANDS.has(reliedName) && !commandNames?.has(openCodeCommandKey(slash[1]!))) {
         if (!(await ensureOpenCodeCommand(managed, runtime, reliedName))) {
           throw new Error(openCodeCommandMissingMessage(reliedName));
         }
@@ -45307,7 +45479,7 @@ export function createAgentChatService(args: {
           logger.info("agent_chat.opencode_compact_instructions_ignored", { sessionId: managed.session.id });
         }
         await client.session.compact({ sessionID });
-      } else if (slash && commandNames?.has(slashCommandKey(`/${slash[1]!}`))) {
+      } else if (slash && commandNames?.has(openCodeCommandKey(slash[1]!))) {
         // OpenCode 2.4's goal plugin runs `/goal pause`, `/goal clear` and a
         // bare `/goal` inside the command and starts no execution (a set or a
         // resume posts the goal's prompt, which does), so the turn ends here.
@@ -45321,15 +45493,31 @@ export function createAgentChatService(args: {
           ...(files.length ? { files } : {}),
         });
       } else {
+        // A skill OpenCode lists (its `.opencode/skills`, a config-dir or
+        // MCP server's skill) is attached the way OpenCode's own composer
+        // attaches one, with what the person typed, so OpenCode loads it
+        // itself rather than read DAEX's expansion of the file.
+        // A name OpenCode lists as a command never attaches a skill of the
+        // same name (the command wins everywhere, menu included).
+        const nativeSkillId = slash && !compactCall && !runtime.commandNames?.has(openCodeCommandKey(slash[1]!))
+          ? openCodeListedSkillId(await readOpenCodeSlashCatalog(managed, runtime), slash[1]!)
+          : null;
         // The reverse of the clash above: a cached list named this an OpenCode
         // command, so the send was left unexpanded, and the server no longer
         // lists it. Expand it now rather than send the bare `/name`.
         const sentRaw = slash != null && args.promptText.trim() === slash[0].trim();
-        const body = (sentRaw ? expandAdeSlashCommand(managed, slash[0].trim()) : null) ?? args.promptText;
+        const body = nativeSkillId && slash
+          ? slash[0].trim()
+          : (sentRaw ? expandAdeSlashCommand(managed, slash[0].trim()) : null) ?? args.promptText;
         const text = [pendingContext, `${body}${attachmentHint}`]
           .filter((section): section is string => Boolean(section))
           .join("\n\n");
-        const admitted = await client.session.prompt({ sessionID, text, ...(files.length ? { files } : {}) });
+        const admitted = await client.session.prompt({
+          sessionID,
+          text,
+          ...(files.length ? { files } : {}),
+          ...(nativeSkillId ? { skills: [{ id: nativeSkillId }] } : {}),
+        });
         // The prompt's message id, the point a file rewind restores to
         // (`session.revert.stage`).
         if (typeof admitted?.id === "string" && admitted.id) {
@@ -45562,6 +45750,9 @@ export function createAgentChatService(args: {
     // subagent; the card still lives on, and is answered from, this chat.
     const subagent = subagentForCard(managed, stringOrNull(asRecord(payload.params)?.threadId));
     const subagentField = subagent ? { subagent } : {};
+    // An approval or a question for the turn means the model already ran.
+    const requestTurnId = subagent ? null : extractCodexTurnId(payload.params);
+    if (requestTurnId) noteCodexOpeningPromptRead(runtime, requestTurnId);
 
     // Codex 0.171 removed this request (openai/codex#61382: the server reads
     // its own clock); kept for the previous pin, which may still ask.
@@ -46212,6 +46403,31 @@ export function createAgentChatService(args: {
     });
   };
 
+  /**
+   * A plan still streaming when its turn ends without completing (Stop, a
+   * failure, the process exiting) would stay "live" forever: nothing else
+   * finishes it once the buffer is cleared. Each buffered partial plan gets a
+   * terminal `interrupted` event, with its text kept, and no approval card.
+   */
+  const emitCodexInterruptedPlans = (
+    managed: ManagedChatSession,
+    runtime: CodexRuntime,
+    fallbackTurnId: string | null | undefined,
+  ): void => {
+    for (const [planItemId, planText] of runtime.planTextByItemId) {
+      const planTurnId = runtime.itemTurnIdByItemId.get(planItemId) ?? fallbackTurnId ?? undefined;
+      emitChatEvent(managed, {
+        type: "plan",
+        steps: [],
+        streamingText: planText,
+        state: "interrupted",
+        ...(planTurnId ? { turnId: planTurnId } : {}),
+        itemId: planItemId,
+      });
+    }
+    runtime.planTextByItemId.clear();
+  };
+
   const emitCodexPlanTextApproval = (
     managed: ManagedChatSession,
     runtime: CodexRuntime,
@@ -46416,6 +46632,8 @@ export function createAgentChatService(args: {
     // Output of the turn goes out before its per-command state clears.
     flushBufferedCommandOutput(managed);
     markAcceptedCodexSteersUnprocessed(managed, runtime, interruptedTurnId);
+    // Codex never answered the Stop, so whether it read the message is unknown.
+    runtime.openingPrompt = null;
     rememberInterruptedCodexTurn(runtime, interruptedTurnId);
     rememberTerminalCodexTurn(runtime, interruptedTurnId, managed);
     runtime.awaitingTurnStart = false;
@@ -46426,12 +46644,12 @@ export function createAgentChatService(args: {
     runtime.pendingTurnPlanningApprovalGuarded = null;
     runtime.ignoredTurnIds.delete(interruptedTurnId);
     resetAssistantMessageStream(managed);
+    emitCodexInterruptedPlans(managed, runtime, interruptedTurnId);
     runtime.itemTurnIdByItemId.clear();
     runtime.commandOutputByItemId.clear();
     runtime.commandOutputStorageClosedItemIds.clear();
     runtime.fileDeltaByItemId.clear();
     runtime.fileChangesByItemId.clear();
-    runtime.planTextByItemId.clear();
     runtime.webSearchActionsByItemId.clear();
     runtime.agentMessageScopeByTurn.clear();
     runtime.agentMessageTextByTurn.clear();
@@ -48379,6 +48597,58 @@ export function createAgentChatService(args: {
     return true;
   };
 
+  /**
+   * An item, plan or usage of the opening turn means Codex read its message.
+   * Only that turn's own events count: once `turn/start` named the turn, an
+   * event of that id; while it is still in flight, an event of a turn that has
+   * not ended (a late event of the turn before, or one with no turn at all,
+   * proves nothing, and clearing on it would lose the bubble a Stop restores).
+   */
+  const noteCodexOpeningPromptRead = (runtime: CodexRuntime, itemTurnId: string | null | undefined): void => {
+    const opening = runtime.openingPrompt;
+    if (!opening) return;
+    const normalized = itemTurnId?.trim();
+    if (!normalized) return;
+    if (opening.turnId) {
+      if (normalized === opening.turnId) runtime.openingPrompt = null;
+      return;
+    }
+    if (isTerminalCodexTurn(runtime, normalized) || runtime.ignoredTurnIds.has(normalized)) return;
+    const active = runtime.activeTurnId?.trim();
+    if (!active || normalized === active || isTerminalCodexTurn(runtime, active)) runtime.openingPrompt = null;
+  };
+
+  /**
+   * A turn ended. Stopped before Codex read the message that opened it (no
+   * item of the turn arrived), the message never reached the thread: its
+   * bubble comes back as unprocessed, with Run next / Dismiss, as Muse's
+   * retracted turn and Codex's unread steers do. The steer id is the turn's
+   * own id (or the queued message's id it was sent under), so every client
+   * updates the bubble in place. Any other ending only forgets it, by
+   * clearing `runtime.openingPrompt`.
+   */
+  const restoreUnreadCodexOpeningPrompt = (
+    managed: ManagedChatSession,
+    runtime: CodexRuntime,
+    turnId: string | null | undefined,
+  ): void => {
+    const opening = runtime.openingPrompt;
+    runtime.openingPrompt = null;
+    const normalizedTurnId = turnId?.trim();
+    if (!opening || !normalizedTurnId) return;
+    if (opening.turnId && opening.turnId !== normalizedTurnId) return;
+    emitAcceptedCodexSteerState(managed, {
+      ...opening,
+      steerId: opening.steerId ?? normalizedTurnId,
+      turnId: normalizedTurnId,
+      acceptedAt: "",
+    }, "unprocessed");
+    logger.info("agent_chat.codex_opening_prompt_unread", {
+      sessionId: managed.session.id,
+      turnId: normalizedTurnId,
+    });
+  };
+
   const markAcceptedCodexSteersUnprocessed = (
     managed: ManagedChatSession,
     runtime: CodexRuntime,
@@ -49021,6 +49291,11 @@ export function createAgentChatService(args: {
     const itemType = String(item.type ?? "");
     const explicitTurnId = turnIdHint ?? extractCodexTurnId(item);
     const trackedTurnId = runtime.itemTurnIdByItemId.get(itemId) ?? null;
+    // Before the Stop filter below: an item that lands after Stop still
+    // proves Codex read the turn's opening message. Kept beside the `item/*`
+    // check in the notification handler: thread-read reconcile and the
+    // `codex/event/item_*` methods reach this without passing that check.
+    noteCodexOpeningPromptRead(runtime, explicitTurnId ?? trackedTurnId ?? runtime.activeTurnId);
     if (
       isInterruptedCodexTurn(runtime, explicitTurnId ?? trackedTurnId)
       && itemType !== "contextCompaction"
@@ -50272,6 +50547,9 @@ export function createAgentChatService(args: {
   ): Promise<void> {
     const turnId = stringOrNull(turn.id) ?? fallbackTurnId;
     markAcceptedCodexSteersUnprocessed(managed, runtime, turnId);
+    // Read back from the thread, not seen live: whether the message reached
+    // it is unknown here, so nothing is taken back.
+    runtime.openingPrompt = null;
     rememberTerminalCodexTurn(runtime, turnId, managed);
     runtime.awaitingTurnStart = false;
     runtime.turnStartContextConsumed = false;
@@ -50288,6 +50566,8 @@ export function createAgentChatService(args: {
         emitCodexPlanComplete(managed, planText, planTurnId, planItemId);
         emitCodexPlanTextApproval(managed, runtime, planText, planTurnId);
       }
+    } else {
+      emitCodexInterruptedPlans(managed, runtime, turnId);
     }
     runtime.planTextByItemId.clear();
     runtime.webSearchActionsByItemId.clear();
@@ -50617,6 +50897,17 @@ export function createAgentChatService(args: {
       return;
     }
 
+    // An item, a plan, a diff or token usage for the turn: the model ran, so
+    // it read the message that opened the turn.
+    if (
+      method.startsWith("item/")
+      || method === "turn/plan/updated"
+      || method === "turn/diff/updated"
+      || method === "thread/tokenUsage/updated"
+    ) {
+      noteCodexOpeningPromptRead(runtime, turnIdFromParams ?? runtime.activeTurnId);
+    }
+
     if (method.startsWith("thread/realtime/")) {
       codexVoice.handleNotification(managed, method, params);
       return;
@@ -50855,6 +51146,11 @@ export function createAgentChatService(args: {
       }
       const turnId = resolvedTurnId ?? randomUUID();
       markAcceptedCodexSteersUnprocessed(managed, runtime, turnId);
+      if (mapCodexTurnStatus(turn?.status) === "interrupted") {
+        restoreUnreadCodexOpeningPrompt(managed, runtime, resolvedTurnId);
+      } else {
+        runtime.openingPrompt = null;
+      }
       rememberTerminalCodexTurn(runtime, turnId, managed);
       runtime.awaitingTurnStart = false;
       runtime.turnStartContextConsumed = false;
@@ -50881,6 +51177,8 @@ export function createAgentChatService(args: {
             planTurnId,
           );
         }
+      } else {
+        emitCodexInterruptedPlans(managed, runtime, turnId);
       }
       runtime.planTextByItemId.clear();
       runtime.webSearchActionsByItemId.clear();
@@ -51120,6 +51418,7 @@ export function createAgentChatService(args: {
       const turnId = resolvedAbortTurnId ?? randomUUID();
       flushBufferedCommandOutput(managed);
       markAcceptedCodexSteersUnprocessed(managed, runtime, turnId);
+      restoreUnreadCodexOpeningPrompt(managed, runtime, resolvedAbortTurnId);
       rememberInterruptedCodexTurn(runtime, turnId);
       rememberTerminalCodexTurn(runtime, turnId, managed);
       runtime.awaitingTurnStart = false;
@@ -51130,12 +51429,12 @@ export function createAgentChatService(args: {
       runtime.pendingTurnPlanningApprovalGuarded = null;
       runtime.ignoredTurnIds.delete(turnId);
       resetAssistantMessageStream(managed);
+      emitCodexInterruptedPlans(managed, runtime, turnId);
       runtime.itemTurnIdByItemId.clear();
       runtime.commandOutputByItemId.clear();
       runtime.commandOutputStorageClosedItemIds.clear();
       runtime.fileDeltaByItemId.clear();
       runtime.fileChangesByItemId.clear();
-      runtime.planTextByItemId.clear();
       runtime.webSearchActionsByItemId.clear();
       runtime.agentMessageScopeByTurn.clear();
       runtime.agentMessageTextByTurn.clear();
@@ -52161,6 +52460,7 @@ export function createAgentChatService(args: {
       stallReconcileInFlight: new Set<string>(),
       mcpStartupNoticeKeys: new Set<string>(),
       acceptedSteersByTurnId: new Map<string, Map<string, AcceptedCodexSteer>>(),
+      openingPrompt: null,
       acceptedSteersHydrationReady: Promise.resolve(),
       turnDiagnosticStateByTurnId: new Map(),
       pendingPlanFollowups: [],
@@ -52328,6 +52628,7 @@ export function createAgentChatService(args: {
         forgetThisRuntimeIfStillCurrent("process_error");
         return;
       }
+      emitCodexInterruptedPlans(managed, runtime, runtime.activeTurnId ?? runtime.startedTurnId);
       keepChatSessionOpen(managed, {
         message,
         turnId: runtime.activeTurnId,
@@ -52356,6 +52657,7 @@ export function createAgentChatService(args: {
         forgetThisRuntimeIfStillCurrent("exited");
         return;
       }
+      emitCodexInterruptedPlans(managed, runtime, runtime.activeTurnId ?? runtime.startedTurnId);
       keepChatSessionOpen(managed, {
         message,
         turnId: runtime.activeTurnId,
@@ -65160,12 +65462,12 @@ export function createAgentChatService(args: {
       managed.runtime.turnStartContextConsumed = false;
       managed.runtime.canAttachResumedTurnStart = false;
       managed.runtime.pendingTurnPlanningApprovalGuarded = null;
+      emitCodexInterruptedPlans(managed, managed.runtime, requestedTurnId);
       managed.runtime.itemTurnIdByItemId.clear();
       managed.runtime.commandOutputByItemId.clear();
       managed.runtime.commandOutputStorageClosedItemIds.clear();
       managed.runtime.fileDeltaByItemId.clear();
       managed.runtime.fileChangesByItemId.clear();
-      managed.runtime.planTextByItemId.clear();
       managed.runtime.webSearchActionsByItemId.clear();
       managed.runtime.agentMessageScopeByTurn.clear();
       managed.runtime.agentMessageTextByTurn.clear();
@@ -67111,6 +67413,28 @@ export function createAgentChatService(args: {
     runtime.sdk.bridge.onEvent = (event, meta) => {
       if (!managed.runtime || managed.runtime !== runtime) return;
       const isCloud = meta?.runtime === "cloud";
+      // The worker started this turn without inline MCP servers the Cursor team
+      // policy blocked. Not stream activity: the run has not streamed yet.
+      const eventRecord = asRecord(event);
+      if (eventRecord?.type === CURSOR_SDK_INLINE_MCP_OMITTED_EVENT) {
+        const known = managed.cursorSdkBlockedInlineMcpServers ?? [];
+        const fresh = (Array.isArray(eventRecord.servers) ? eventRecord.servers : [])
+          .filter((name): name is string => typeof name === "string" && name.length > 0 && !known.includes(name));
+        if (!fresh.length) return;
+        managed.cursorSdkBlockedInlineMcpServers = [...known, ...fresh];
+        logger.warn("agent_chat.cursor_sdk_inline_mcp_blocked", {
+          sessionId: managed.session.id,
+          servers: fresh,
+        });
+        emitChatEvent(managed, {
+          type: "system_notice",
+          noticeKind: "warning",
+          severity: "warning",
+          message: cursorInlineMcpOmittedNotice(fresh, CTO_MCP_SERVER_NAME),
+          ...(runtime.activeTurnId ? { turnId: runtime.activeTurnId } : {}),
+        });
+        return;
+      }
       if (!isCloud && !isCursorSdkTerminalErrorEvent(event)) {
         noteCursorSdkStreamActivity(runtime, runtime.activeTurnId, meta?.runId ?? null);
       }
@@ -68471,6 +68795,9 @@ export function createAgentChatService(args: {
           ? `${cursorLocalIdempotencyKey(managed, turnId)}:recovery`
           : cursorLocalIdempotencyKey(managed, turnId),
         mode: cursorSdkModeForPolicy(policy),
+        ...(managed.cursorSdkBlockedInlineMcpServers?.length
+          ? { skipInlineMcpServers: [...managed.cursorSdkBlockedInlineMcpServers] }
+          : {}),
       });
       let result: unknown;
       try {
@@ -71010,6 +71337,9 @@ export function createAgentChatService(args: {
           const why = eventData.reason === "policy_rejected" ? " (your Copilot plan or policy does not allow it)" : "";
           emitChatEvent(target, { type: "system_notice", noticeKind: "warning", severity: "warning", message: `Copilot could not switch to ${failedName} Auto profile${why}. The previous profile remains active.` });
           emitSessionModeMeta(target);
+          // The CTO keeps the profile that runs, not the refused one, or every
+          // fresh thread would ask for it again.
+          if (target.session.identityKey === "cto") persistCtoModelPreference(target, ctoSessionModelId(target), { keepsChain: false });
         }
         if (eventRecord.type === "session.task_complete" && target.session.claudeGoal) {
           const success = eventData.success === true;
@@ -82891,14 +83221,31 @@ export function createAgentChatService(args: {
         const keepsAdoptedChain = managed.ctoChainAdoptedAwaitingReconcile === true && !explicitModel;
         const modelDiffers = Boolean(desiredModelId && desiredModelId !== managed.session.modelId);
         const reasoningDiffers = desiredReasoning !== (managed.session.reasoningEffort ?? null);
+        // Copilot's context window rides on the same pick. Only an explicit
+        // tier reconciles: a preference written before the setting existed
+        // leaves the thread's own tier alone.
+        const desiredContextTier = prefs?.copilotContextTier;
+        const contextTierDiffers = desiredContextTier !== undefined
+          && (modelDiffers || desiredContextTier !== (managed.session.copilotContextTier ?? "default"));
+        // Copilot Auto's Fusion profile too, the same way.
+        const desiredAutoTier = prefs?.copilotAutoTier;
+        const desiredDescriptor = desiredModelId ? getModelById(desiredModelId) ?? resolveModelAlias(desiredModelId) ?? null : null;
+        const desiredOnAuto = desiredDescriptor
+          ? desiredDescriptor.family === "github-copilot" && desiredDescriptor.providerModelId === "auto"
+          : managed.session.provider === "copilot" && copilotSessionOnAuto(managed.session);
+        const autoTierDiffers = desiredAutoTier !== undefined
+          && desiredOnAuto
+          && desiredAutoTier !== (managed.session.copilotAutoTier ?? null);
         // A failed reconcile keeps the flag (on disk too): the next try still keeps the carried chain.
         let reconciled = true;
-        if (!onFallback && (modelDiffers || reasoningDiffers)) {
+        if (!onFallback && (modelDiffers || reasoningDiffers || contextTierDiffers || autoTierDiffers)) {
           try {
             await applySessionUpdate({
               sessionId: managed.session.id,
               ...(desiredModelId ? { modelId: desiredModelId } : {}),
               reasoningEffort: desiredReasoning,
+              ...(contextTierDiffers ? { copilotContextTier: desiredContextTier } : {}),
+              ...(autoTierDiffers ? { copilotAutoTier: desiredAutoTier } : {}),
             }, { keepsChain: keepsAdoptedChain, releasesLimit: true });
           } catch (error) {
             reconciled = false;
@@ -82973,6 +83320,11 @@ export function createAgentChatService(args: {
       model: preferredModel,
       ...(resolvedModelId ? { modelId: resolvedModelId } : {}),
       reasoningEffort: args.reasoningEffort ?? pref?.reasoningEffort ?? null,
+      // The pick's context window (Copilot); creation drops it to the default
+      // on a model with no long tier.
+      ...(pref?.copilotContextTier && provider === "copilot" ? { copilotContextTier: pref.copilotContextTier } : {}),
+      // Copilot Auto's Fusion profile; creation drops it on any other model.
+      ...(pref?.copilotAutoTier && provider === "copilot" ? { copilotAutoTier: pref.copilotAutoTier } : {}),
       ...(args.permissionMode ? { permissionMode: args.permissionMode } : {}),
       identityKey: args.identityKey
     });
@@ -88064,6 +88416,26 @@ export function createAgentChatService(args: {
         }
       }
 
+      // The CTO's fallback chain moves carry its window: a backup runs on the
+      // standard one, and the return to the main model gets the main pick's
+      // window (and Auto's Fusion profile) back, including a change saved
+      // while it was away. The chain itself knows neither.
+      if (
+        modelChanged
+        && policy.expectedChain !== undefined
+        && managed.session.identityKey === "cto"
+        && managed.session.provider === "copilot"
+        && ctoStateService
+      ) {
+        const main = ctoStateService.getIdentity().modelPreferences;
+        const returnsToMain = Boolean(descriptor && main?.modelId === descriptor.id);
+        if (copilotContextTier === undefined) {
+          managed.session.copilotContextTier = copilotContextTierFor(descriptor, returnsToMain ? main?.copilotContextTier : "default");
+        }
+        if (copilotAutoTier === undefined && returnsToMain && main?.copilotAutoTier && descriptor?.providerModelId === "auto") {
+          managed.session.copilotAutoTier = main.copilotAutoTier;
+        }
+      }
       if (managed.session.provider === "copilot") {
         if (modelChanged && !copilotModelOffersLongContext(descriptor)) {
           managed.session.copilotContextTier = "default";
@@ -88206,10 +88578,7 @@ export function createAgentChatService(args: {
       // A reasoning-only change on the CTO thread must also land in identity
       // modelPreferences, or the next ensured session resurrects the old tier.
       if (managed.session.identityKey === "cto" && prev !== next) {
-        const currentModelId = managed.session.modelId
-          ?? resolveModelIdFromStoredValue(managed.session.model, managed.session.provider)
-          ?? managed.session.model;
-        persistCtoModelPreference(managed, currentModelId, policy);
+        persistCtoModelPreference(managed, ctoSessionModelId(managed), policy);
       }
     }
 
@@ -88423,6 +88792,9 @@ export function createAgentChatService(args: {
       if (runtime?.kind === "copilot" && runtime.contextTier !== managed.session.copilotContextTier) {
         await sendCopilotModelSettings(managed, runtime.modelId, "context_tier");
       }
+      // The CTO's window is part of its model pick: a change from anywhere
+      // lands in the identity, or the next fresh thread starts on the old one.
+      if (managed.session.identityKey === "cto") persistCtoModelPreference(managed, ctoSessionModelId(managed), policy);
     }
     if (copilotAutoTier !== undefined && managed.session.provider === "copilot") {
       const tier = normalizeCopilotAutoTier(copilotAutoTier);
@@ -88454,6 +88826,9 @@ export function createAgentChatService(args: {
           }
         }
       }
+      // The CTO's profile is part of its model pick, kept as it now runs (a
+      // tier the plan refused is not saved), so the next fresh thread uses it.
+      if (managed.session.identityKey === "cto") persistCtoModelPreference(managed, ctoSessionModelId(managed), policy);
     }
 
     const requestedMusePermissionMode = normalizePersistedMusePermissionMode(requestedMusePermissionModeArg);
@@ -89298,8 +89673,26 @@ export function createAgentChatService(args: {
         : mergeSlashCommands([await filesystemBackedCommands(), localCommands, copilotSlashCommandRows(null)]);
     }
 
-    // Droid and OpenCode can both use the same filesystem-backed prompt and
-    // skill list even when their native runtimes do not auto-list it.
+    if (provider === "opencode") {
+      // OpenCode's own commands and skills: its `.opencode` and config-dir
+      // files (listed before the chat's server is up), then what a live server
+      // lists, which adds plugin commands and MCP servers' skills. An embedded
+      // personal chat gets no DAEX skills: neither DAEX's skill files nor a
+      // bundled skill the server happens to list.
+      const noAdeSkills = managed != null && adeSkillCatalogFor(managed.session) === "none";
+      const rt = managed?.runtime?.kind === "opencode" ? managed.runtime : null;
+      const [files, live, adeRows] = await Promise.all([
+        discoverOpenCodeSlashCommandsAsync(laneWorktreePath, { env: managed ? sessionProviderLookupEnv(managed) : process.env }),
+        rt ? readOpenCodeSlashCatalog(managed!, rt) : Promise.resolve(null),
+        noAdeSkills ? Promise.resolve([]) : filesystemBackedCommands(),
+      ]);
+      const openCodeRows = buildOpenCodeSlashCommands({ files, live, laneWorktreePath })
+        .filter((command) => !noAdeSkills || !isAdeBundledSkillSlashCommand(command));
+      return mergeSlashCommands([adeRows, localCommands, openCodeRows]);
+    }
+
+    // Droid uses the same filesystem-backed prompt and skill list even when
+    // its native runtime does not auto-list it.
     return mergeSlashCommands([await filesystemBackedCommands(), localCommands]);
   };
 
@@ -90048,6 +90441,8 @@ export function createAgentChatService(args: {
    * - **Cursor**: Task tool lifecycle envelopes use the returned child
    *   `agentId` when present and always retain the Task call `taskId`; we
    *   match either identity because startup failures may not return an agent.
+   * - **ACP with `storedSubagentTranscript`** (Antigravity): the dialect
+   *   reads the child's own log on this machine, live session or not.
    * - **ACP with `subagentTranscript`** (Qwen): the dialect asks the live
    *   session and maps the agent's own record.
    * - **Everything else (droid, lmstudio, …)**: `null`.
@@ -90094,9 +90489,54 @@ export function createAgentChatService(args: {
       });
     }
 
+    // An ACP agent whose subagents' transcripts sit in its own files on this
+    // machine (`AcpDialect.storedSubagentTranscript`, Antigravity's
+    // conversation logs): read while the child runs, after it ended, and with
+    // the chat's agent process closed alike. Nothing is opened or resumed.
+    const acpDialect = provider && isAcpChatProvider(provider) ? acpDialectFor(provider) : null;
+    const storedAcpTranscript = acpDialect?.storedSubagentTranscript;
+    if (provider && storedAcpTranscript) {
+      // Only a subagent this chat lists: the agent's folder holds every
+      // conversation on this machine, other chats' included. Check live
+      // in-memory state first so active polling avoids rescanning the parent log.
+      const ownIds = new Set<string>();
+      for (const subagent of subagentStates.get(normalizedSessionId)?.values() ?? []) {
+        ownIds.add(subagent.taskId);
+        if (subagent.agentId) ownIds.add(subagent.agentId);
+      }
+      const requestedIds = [normalizedAgentId, normalizedTaskId].filter((value): value is string => value != null);
+      if (!requestedIds.some((id) => ownIds.has(id))) {
+        for (const subagent of await getTrackedSubagents(normalizedSessionId, signal)) {
+          ownIds.add(subagent.taskId);
+          if (subagent.agentId) ownIds.add(subagent.agentId);
+        }
+      }
+      for (const id of new Set(requestedIds.filter((value) => ownIds.has(value)))) {
+        if (signal?.aborted) break;
+        let transcript: AgentChatSubagentTranscriptMessage[];
+        try {
+          transcript = await storedAcpTranscript({ subagentId: id, ...(signal ? { signal } : {}) });
+        } catch (error) {
+          logger.warn("agent_chat.acp_subagent_transcript_failed", {
+            sessionId: normalizedSessionId,
+            agentId: id,
+            provider,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return [];
+        }
+        if (!transcript.length) continue;
+        return sliceTranscriptMessages(transcript, {
+          ...(normalizedLimit !== undefined ? { limit: normalizedLimit } : {}),
+          ...(normalizedOffset !== undefined ? { offset: normalizedOffset } : {}),
+        });
+      }
+      return [];
+    }
+
     // An ACP agent that serves a subagent's own transcript (`AcpDialect.subagentTranscript`,
     // Qwen's `agent_trace`). Only a live session is asked: opening one to read would resume it.
-    if (provider && isAcpChatProvider(provider) && acpDialectFor(provider).subagentTranscript) {
+    if (provider && acpDialect?.subagentTranscript) {
       const runtime = managed?.runtime?.kind === "acp" && !managed.closed ? managed.runtime : null;
       const read = runtime?.dialect.subagentTranscript;
       if (!runtime || !read) return [];

@@ -154,7 +154,7 @@ Read `AgentChatEvent` in `shared/types/chat.ts` for fields. Notes per type:
 ## Compaction divider
 
 One line per `compactionId` (`ContextCompactDivider.tsx`; iOS
-`WorkContextCompactDivider.swift`): Running (spinner, tokens, elapsed from the
+`WorkContextCompactDivider.swift`): Running (`compacting` æ-morph glyph, tokens, elapsed from the
 first `started`), Done (`481k → 6k`, a summary button), Cancelled (Stop or the
 provider cancelled; **Retry**), Failed (with weekly/usage limit and account when
 known; **Retry**). A compaction-only turn draws just that line.
@@ -407,8 +407,9 @@ between distinct blocks is a display join). `mergeAdjacentThoughtRows`
 
 ### Live thinking preview
 
-`ThinkingPreview.tsx`: one live reasoning row (`deriveLiveThinkingRowKey`) shows
-a spinner, `<assistant> is thinking · 12s` and up to four lines of the newest
+`ThinkingPreview.tsx` (iOS `WorkReasoningCard.swift`): one live reasoning row
+(`deriveLiveThinkingRowKey`) shows the `thinking` æ-morph glyph,
+`<assistant> is thinking · 12s` and up to four lines of the newest
 text; afterwards it collapses to `Thought` (`for Ns` when measured ≥ 1 s). Only
 the last ~4,000 characters stay mounted. Reduced motion drops the animation.
 

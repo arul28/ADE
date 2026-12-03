@@ -23500,12 +23500,17 @@ final class ADETests: XCTestCase {
       .steered
     )
     XCTAssertEqual(
-      workDeliveryBadgeState(deliveryState: "unprocessed", processed: false),
+      workDeliveryBadgeState(deliveryState: "unprocessed", processed: false, steerId: "steer-1"),
       .notSteered
+    )
+    XCTAssertEqual(
+      workDeliveryBadgeState(deliveryState: "unprocessed", processed: false),
+      .stoppedUnread
     )
     XCTAssertEqual(WorkDeliveryBadge.State.steering.label, "Steering…")
     XCTAssertEqual(WorkDeliveryBadge.State.steered.label, "Steered")
     XCTAssertEqual(WorkDeliveryBadge.State.notSteered.label, "Not steered — turn ended first")
+    XCTAssertEqual(WorkDeliveryBadge.State.stoppedUnread.label, "Stopped before the agent read it")
   }
 
   func testProviderNeutralRecoveryFeedbackDoesNotAssumeCodex() {
@@ -23534,6 +23539,12 @@ final class ADETests: XCTestCase {
     let presentation = WorkActivityIndicator.derivePresentation(from: transcript)
     XCTAssertEqual(presentation?.label, "Grepping")
     XCTAssertEqual(presentation?.detail, "apps/ios")
+    XCTAssertEqual(presentation?.kind, .searching)
+    XCTAssertEqual(WorkActivityIndicator.activityKind(forTool: "search_replace"), .editing)
+    XCTAssertEqual(WorkActivityIndicator.activityKind(forTool: "ApplyPatch"), .editing)
+    XCTAssertEqual(WorkActivityIndicator.activityKind(forTool: "Create"), .editing)
+    XCTAssertEqual(WorkActivityIndicator.activityKind(forTool: "SpawnAgent"), .subagent)
+    XCTAssertEqual(WorkActivityIndicator.activityKind(forTool: "spawn_worker"), .subagent)
   }
 
   func testWorkActivityIndicatorFallsBackToWorkingForActiveStatus() {

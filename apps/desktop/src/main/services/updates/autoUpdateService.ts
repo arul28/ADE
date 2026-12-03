@@ -1,6 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { app } from "electron";
+import {
+  attachBackgroundDebInstall,
+  attachBackgroundDebInstallIfDebUpdater,
+  type DebUpdaterClass,
+  type DebUpdaterInternals,
+} from "./debBackgroundInstall";
 import type { AppUpdater, UpdateInfo } from "electron-updater";
 import {
   DEFAULT_AUTO_UPDATE_PREFERENCES,
@@ -137,6 +143,12 @@ type AutoUpdaterLike = {
   downloadUpdate?: (cancellationToken?: CancellationTokenLike) => Promise<unknown>;
   quitAndInstall: (isSilent?: boolean, isForceRunAfter?: boolean) => void;
   quitAndInstallCalled?: boolean;
+  /**
+   * Set on a Linux `DebUpdater` only (`attachBackgroundDebInstall`): installs
+   * the downloaded .deb without blocking the main thread. The next
+   * `quitAndInstall` then only relaunches and quits.
+   */
+  installDebInBackground?: () => Promise<void>;
   on: (event: string, listener: (...args: any[]) => void) => unknown;
   removeListener: (event: string, listener: (...args: any[]) => void) => unknown;
 };
@@ -212,8 +224,13 @@ function lazyElectronAutoUpdater(logger?: Pick<Logger, "warn">): AutoUpdaterLike
   const load = (): AutoUpdaterLike => {
     if (real) return real;
     // Resolved through require so the module stays external and loads here.
-    const loaded = (require("electron-updater") as { autoUpdater: AppUpdater }).autoUpdater as unknown as AutoUpdaterLike;
+    const electronUpdater = require("electron-updater") as { autoUpdater: AppUpdater; DebUpdater?: DebUpdaterClass };
+    const loaded = electronUpdater.autoUpdater as unknown as AutoUpdaterLike;
     relaunchAppImageWithoutInheritedFiles(loaded);
+    const { DebUpdater } = electronUpdater;
+    if (process.platform === "linux" && DebUpdater && loaded instanceof (DebUpdater as unknown as new () => object)) {
+      attachBackgroundDebInstall(loaded as unknown as DebUpdaterInternals, DebUpdater);
+    }
     real = loaded;
     for (const apply of replay.splice(0)) apply(loaded);
     written.clear();
@@ -732,7 +749,7 @@ export function createAutoUpdateService({
   logger,
   currentVersion,
   globalStatePath,
-  updater = lazyElectronAutoUpdater(logger),
+  updater: injectedUpdater,
   beforeQuitAndInstall,
   stopOwnedRuntimeCooperatively,
   rollbackQuitAndInstall,
@@ -777,6 +794,10 @@ export function createAutoUpdateService({
   latestByTrack,
   readUpdateBlockReport,
 }: CreateAutoUpdateServiceArgs) {
+  // The default updater attaches the .deb install itself when it loads.
+  // Reading its fields here would load electron-updater on every launch.
+  if (injectedUpdater && platform === "linux") attachBackgroundDebInstallIfDebUpdater(injectedUpdater);
+  const updater = injectedUpdater ?? lazyElectronAutoUpdater(logger);
   updater.logger = null;
   // Manual download is required so ADE can preflight the updater cache volume
   // after discovering the artifact size but before bytes are written.
@@ -1018,6 +1039,7 @@ export function createAutoUpdateService({
   let autoApplyDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
   let idleSinceMs: number | null = null;
   let installQuitArmed = false;
+  let backgroundInstallInProgress = false;
   /** Cancels whatever `onInstallHandoff` put on screen for the armed install. */
   let cancelInstallHandoff: (() => void) | null = null;
   let activityCheckFailed = false;
@@ -2713,6 +2735,18 @@ export function createAutoUpdateService({
             version: snapshot.version ?? installVersion,
           });
         }
+        // A Linux .deb installs here, before the quit deadline is armed: the
+        // polkit prompt waits on the person, and the deadline must not
+        // force-quit in the middle of dpkg. A failure lands in the catch below.
+        if (updater.installDebInBackground) {
+          updater.quitAndInstallCalled = false;
+          backgroundInstallInProgress = true;
+          try {
+            await updater.installDebInBackground();
+          } finally {
+            backgroundInstallInProgress = false;
+          }
+        }
         // Mark the quit before entering electron-updater: it calls app.quit()
         // synchronously, and ADE's before-quit handler must recognize this
         // consented path instead of opening the normal quit confirmation.
@@ -3025,6 +3059,9 @@ export function createAutoUpdateService({
     },
     isInstallQuitArmed(): boolean {
       return installQuitArmed;
+    },
+    isBackgroundInstallInProgress(): boolean {
+      return backgroundInstallInProgress;
     },
     notifyQuitHandoffStarted(): void {
       installQuitArmed = false;

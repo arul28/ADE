@@ -12,16 +12,19 @@
  * work and no row that actually needs the user. A raised hand, a stale run, a
  * missed wake, or a failure nobody has acknowledged keeps the whole lane out,
  * with every row still visible, so the user sees the context of the thing
- * asking for them. A clean finish does not: Done is not a request, so it neither
- * holds its lane open nor claims a Focus tile.
+ * asking for them. A clean finish does not block a busy lane from folding: an
+ * older unsettled Done row must not pin live work out of the Working shelf.
+ * Once a lane is unfolded, however, every unsettled, unsnoozed non-working
+ * agent chat in it (including Done) is on the user's desk and joins the Focus
+ * count and Focus grid, with urgent rows ranked ahead of Done.
  *
  * A finished helper that an agent launched (its nesting parent, or the
  * `launchedBySessionId` of a `--no-parent` chat) is the launcher's business while
  * the launcher is busy in the same lane: it takes no part in the fold, just like a
- * finished nested row. A clean finish takes no part anywhere; the one finish that
- * still asks is a failure, and while the launcher works that failure is deferred
- * too. Once the launcher finishes, an unacknowledged failure holds the lane out
- * again until the user looks.
+ * finished nested row. A clean finish never blocks a busy lane from folding; the
+ * one finish that still holds a busy lane out is a failure, and while the launcher
+ * works that failure is deferred too. Once the launcher finishes, an unacknowledged
+ * failure holds the lane out again until the user looks.
  *
  * A finished chat with a scheduled wake still to come is Waiting, not Done: it
  * will start again on its own (a subagent polling CI, a /loop). A parent whose
@@ -149,13 +152,14 @@ function workRowFocus(args: {
       const wake = scheduledWakeState(args.session.nextWakeAt, args.nowMs);
       if (wake === "pending") return { status: "waiting", holdsOut: false };
       if (wake === "overdue") return { status: "done", holdsOut: true, missedWake: true };
-      // A clean finish is Done, not a request. It never holds its lane out and
-      // never claims a Focus tile: there is nothing here for a person to answer.
+      // A clean finish does not hold a busy lane out of the Working shelf.
+      // Once its lane is unfolded, it joins the Focus queue's `done` bucket.
       return { status: "done", holdsOut: false, resting: true };
     }
     case "failed":
-      // A failure is an error nobody has acknowledged yet. It keeps its lane
-      // open, and gets a tile, until the user has left it since it failed.
+      // An unacknowledged failure holds its lane out and ranks as urgent until
+      // the user has left it; once seen, it drops into `done` if its lane stays
+      // unfolded.
       return { status: "done", holdsOut: !args.seen, failed: true };
     case "stopped":
     case "ended":
@@ -444,37 +448,46 @@ export function stampWorkSeenAt(
   return trimmed;
 }
 
-/**
- * The chats the Focus grid shows: the rows that actually need the user, from
- * every lane Focus left unfolded.
- *
- * Built from the same `holdsOut` flag as the fold, so the grid and the sidebar
- * cannot disagree: every tile holds its lane out, and no row gets a tile without
- * one. The reverse is not exact — a nested row or a plain shell can hold a lane
- * out with no tile, which is the sidebar's business, not a request on this desk.
- * A clean finish is Done, not a request, so it never claims a Focus slot — the
- * sidebar's inbox already shows it, and a lane that has only finished rows never
- * folds. A Working or Waiting row stays out of the grid even when its lane is
- * unfolded; the sidebar still shows it, which is where the user sees why it is
- * not a tile. Plain shells are
- * not agents and never get a tile. A nested row (subagent, attached shell) gets
- * a tile only while it asks for the user or a wake it promised came due; a
- * finished one is the parent's business. A finished helper whose launcher is
- * busy in its lane (`summarizeLaneFocus`) gets no tile either, so the grid and
- * the sidebar agree.
- */
-export function workFocusQueue(args: {
+export type WorkFocusQueueBuckets = {
+  /** Rows that actively ask for the user: Needs you, missed wakes, stale/stalled runs, unacknowledged failures. */
+  urgent: string[];
+  /** Unsettled, unsnoozed Done rows in unfolded lanes (clean finishes, stopped, ended, acknowledged failures). */
+  done: string[];
+};
+
+export type WorkFocusQueueArgs = {
   sessions: readonly TerminalSessionSummary[];
   filingBuckets: ReadonlyMap<string, SessionFilingBucket>;
   foldedLaneIds: ReadonlySet<string>;
   laneWaiting: (laneId: string) => boolean;
-  /** The leave stamps `summarizeLaneFocus` reads, so an acknowledged failure stops asking. */
+  /** The leave stamps `summarizeLaneFocus` reads, so an acknowledged failure stops ranking as urgent. */
   seenAtBySessionId: Readonly<Record<string, string>>;
   nestedSessionIds: ReadonlySet<string>;
   /** Same set as `summarizeLaneFocus`: a parent kept busy by a subagent gets no tile. */
   busySubagentParentIds?: ReadonlySet<string>;
   nowMs?: number;
-}): string[] {
+};
+
+/**
+ * The chats in Focus, split into urgent interrupts (`urgent`) and unsettled
+ * finished chats (`done`), from every lane Focus left unfolded.
+ *
+ * Every agent chat that is not Working, Waiting, Snoozed, or Settled belongs
+ * on the user's desk — matching the unfolded Focus sidebar 1:1. Urgent rows
+ * (`Needs you`, overdue wakes, stale/stalled runs, unacknowledged failures)
+ * come first so they land on page 1 of the Focus grid, followed by unsettled
+ * Done rows.
+ *
+ * Busy-lane folding (`summarizeLaneFocus`) still uses `holdsOut` alone, so an
+ * older unsettled Done row never stops a lane with live work from folding into
+ * the Working shelf; once a lane folds, `foldedLaneIds` excludes it here too.
+ * Plain shells are not agents and never get a tile. A nested row (subagent,
+ * attached shell) gets a tile only while it asks for the user or a wake it
+ * promised came due; a finished one is the parent's business. A finished helper
+ * whose launcher is busy in its lane (`summarizeLaneFocus`) gets no tile
+ * either.
+ */
+export function workFocusQueueBuckets(args: WorkFocusQueueArgs): WorkFocusQueueBuckets {
   const sessionsByLaneId = new Map<string, TerminalSessionSummary[]>();
   for (const session of args.sessions) {
     if (args.foldedLaneIds.has(session.laneId)) continue;
@@ -497,27 +510,27 @@ export function workFocusQueue(args: {
     );
     for (const session of laneSessions) laneBySessionId.set(session.id, lane);
   }
-  const ids: string[] = [];
+  const urgent: string[] = [];
+  const done: string[] = [];
   for (const session of args.sessions) {
     const lane = laneBySessionId.get(session.id);
     if (!lane || !isAgentSession(session)) continue;
     const row = lane.rowBySessionId.get(session.id);
     if (!row) continue;
-    if (row.status === "needs_you") {
-      ids.push(session.id);
-      continue;
-    }
-    if (row.missedWake) {
-      ids.push(session.id);
+    if (row.status === "needs_you" || row.missedWake) {
+      urgent.push(session.id);
       continue;
     }
     if (args.nestedSessionIds.has(session.id)) continue;
     if (deferredToBusyLauncher(session, row, lane.busyIds)) continue;
-    // One rule with the fold: a row that holds its lane out is the row on the
-    // user's desk. That covers the stale or stalled run (filed as working but
-    // possibly stuck, so the user is the one who has to look) and the failure
-    // nobody has left yet. A clean finish holds nothing out and gets no tile.
-    if (row.holdsOut) ids.push(session.id);
+    // Urgent interrupts (stale/stalled runs, unacknowledged failures) lead;
+    // remaining unsettled Done rows follow so the Focus count and grid match
+    // everything on the user's desk.
+    if (row.holdsOut) {
+      urgent.push(session.id);
+      continue;
+    }
+    if (row.status === "done") done.push(session.id);
   }
-  return ids;
+  return { urgent, done };
 }

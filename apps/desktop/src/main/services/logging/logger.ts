@@ -18,6 +18,10 @@ const ROTATION_CHECK_INTERVAL_MS = 60_000;
 const FLUSH_INTERVAL_MS = 500;
 const FLUSH_BATCH_SIZE = 500;
 const IDLE_CLOSE_MS = 30_000;
+const ROTATION_RETRY_BACKOFF_MS = 60_000;
+// What Windows returns when another process (antivirus, an editor, `tail`)
+// holds the active log open without delete sharing.
+const LOCKED_FILE_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
 
 export type FileLoggerOptions = {
   maxFileBytes?: number;
@@ -31,6 +35,11 @@ export type FileLoggerOptions = {
    * until the process exits; the next write reopens it.
    */
   idleCloseMs?: number;
+  /**
+   * How long to wait before trying to rotate again after the active log was
+   * locked. Lines keep going to the active log meanwhile.
+   */
+  rotationRetryBackoffMs?: number;
 };
 
 export type Logger = {
@@ -58,6 +67,15 @@ function resolveMinLevel(): number {
 function getRotatedLogFilePath(logFilePath: string): string {
   const parsed = path.parse(logFilePath);
   return path.join(parsed.dir, `${parsed.name}.1${parsed.ext}`);
+}
+
+function getStagingLogFilePath(logFilePath: string): string {
+  const parsed = path.parse(logFilePath);
+  return path.join(parsed.dir, `${parsed.name}.rotating${parsed.ext}`);
+}
+
+function errorCode(err: unknown): string | undefined {
+  return (err as NodeJS.ErrnoException | null)?.code;
 }
 
 const CONSOLE_FN_BY_LEVEL: Record<LogLevel, typeof console.log> = {
@@ -105,6 +123,7 @@ export function createFileLogger(
   const minLevel = resolveMinLevel();
   const logDir = path.dirname(logFilePath);
   const rotatedLogFilePath = getRotatedLogFilePath(logFilePath);
+  const stagingLogFilePath = getStagingLogFilePath(logFilePath);
   const maxFileBytes = options.maxFileBytes ?? MAX_LOG_FILE_BYTES;
   const rotationCheckWriteInterval = options.rotationCheckWriteInterval
     ?? ROTATION_CHECK_WRITE_INTERVAL;
@@ -113,6 +132,7 @@ export function createFileLogger(
   const flushIntervalMs = options.flushIntervalMs ?? FLUSH_INTERVAL_MS;
   const flushBatchSize = options.flushBatchSize ?? FLUSH_BATCH_SIZE;
   const idleCloseMs = options.idleCloseMs ?? IDLE_CLOSE_MS;
+  const rotationRetryBackoffMs = options.rotationRetryBackoffMs ?? ROTATION_RETRY_BACKOFF_MS;
 
   let writesSinceRotateCheck = 0;
   let lastRotateCheckAt = Date.now();
@@ -127,6 +147,7 @@ export function createFileLogger(
   let logDirReady = false;
   let logStream: fs.WriteStream | null = null;
   let idleCloseTimer: NodeJS.Timeout | null = null;
+  let rotationBlockedUntil = 0;
 
   const shouldCheckRotation = (): boolean => {
     if (writesSinceRotateCheck >= rotationCheckWriteInterval) return true;
@@ -171,25 +192,75 @@ export function createFileLogger(
     stream.end(() => resolve());
   });
 
+  // Moves the active log aside as the staging file. Returns false when there
+  // is nothing to stage. A locked active log (Windows) cannot be renamed, so
+  // fall back to copy-then-truncate in place; if that fails too, throw and
+  // leave both logs as they were.
+  const stageActiveLog = (): boolean => {
+    try {
+      fs.renameSync(logFilePath, stagingLogFilePath);
+      return true;
+    } catch (err) {
+      const code = errorCode(err);
+      if (code === "ENOENT") return false;
+      if (!code || !LOCKED_FILE_CODES.has(code)) throw err;
+    }
+    try {
+      fs.copyFileSync(logFilePath, stagingLogFilePath);
+      fs.truncateSync(logFilePath, 0);
+      return true;
+    } catch (err) {
+      try {
+        fs.rmSync(stagingLogFilePath, { force: true });
+      } catch {
+        // A copy left behind is promoted or overwritten on the next rotation.
+      }
+      throw err;
+    }
+  };
+
+  // The previous `.1` is replaced only by a rename over it, never deleted
+  // first, so a failure here (or a crash) always leaves either the old `.1`
+  // or the staged history on disk.
+  const promoteStagedLog = (): void => {
+    try {
+      fs.renameSync(stagingLogFilePath, rotatedLogFilePath);
+    } catch (err) {
+      if (errorCode(err) !== "ENOENT") throw err;
+    }
+  };
+
+  // Never throws: a failed rotation backs off and leaves the active log in
+  // place, so the caller still writes its batch there.
   const rotateIfNeeded = async (upcomingWriteBytes: number): Promise<void> => {
-    refreshEstimatedFileSizeIfNeeded();
+    try {
+      refreshEstimatedFileSizeIfNeeded();
+    } catch {
+      return; // The size is unknown; try again on a later flush.
+    }
     const currentFileSize = estimatedFileSize ?? 0;
     if (currentFileSize < maxFileBytes && currentFileSize + upcomingWriteBytes <= maxFileBytes) return;
+    if (Date.now() < rotationBlockedUntil) return;
 
     await closeLogStream();
 
     try {
-      fs.unlinkSync(rotatedLogFilePath);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      // History a failed or interrupted rotation left staged goes to `.1`
+      // first; if that fails, the active log is not staged over it.
+      promoteStagedLog();
+      stageActiveLog();
+      promoteStagedLog();
+    } catch {
+      // Back off so a log that stays locked is not retried on every flush;
+      // lines keep going to the (oversized) active log until then. Clear the
+      // cached size so a failure after stageActiveLog() truncated the active
+      // log re-stats the file on the next flush instead of rotating early.
+      estimatedFileSize = null;
+      rotationBlockedUntil = Date.now() + rotationRetryBackoffMs;
+      return;
     }
 
-    try {
-      fs.renameSync(logFilePath, rotatedLogFilePath);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-    }
-
+    rotationBlockedUntil = 0;
     estimatedFileSize = 0;
   };
 
@@ -245,7 +316,7 @@ export function createFileLogger(
       if (!ensureLogDir()) return;
       await rotateIfNeeded(bytes);
       await writePayload(payload);
-      estimatedFileSize = (estimatedFileSize ?? 0) + bytes;
+      if (estimatedFileSize !== null) estimatedFileSize += bytes;
     } catch {
       // Last ditch: avoid crashing the app on log write failures.
     } finally {
@@ -302,7 +373,7 @@ export function createFileLogger(
     try {
       if (!ensureLogDir()) return;
       fs.appendFileSync(logFilePath, payload);
-      estimatedFileSize = (estimatedFileSize ?? 0) + Buffer.byteLength(payload, "utf8");
+      if (estimatedFileSize !== null) estimatedFileSize += Buffer.byteLength(payload, "utf8");
     } catch {
       // Same contract as flush(): never crash the app over a log write.
     }

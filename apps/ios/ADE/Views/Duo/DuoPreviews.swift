@@ -35,6 +35,7 @@ enum DuoPreviewRouter {
       CloudAtRestPreviews.view,
       AccountProjectScreenPreviews.view,
       DeletedArchivedPreviews.view,
+      LaneSharePreviews.view,
     ]
     for provider in providers {
       if let view = provider(name) { return view }

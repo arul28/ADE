@@ -9993,7 +9993,14 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           browserMockChatListeners.delete(listener);
         };
       },
-      slashCommands: resolvedArg([]),
+      // The repo's own skills, so a reply that names `/quality` draws its chip.
+      slashCommands: resolvedArg(["context", "quality", "test", "ship", "finalize"].map((name) => ({
+        name: `/${name}`,
+        description: `Run the ${name} skill`,
+        source: "local",
+        kind: "skill",
+        origin: "project",
+      }))),
       listClaudePlugins: resolvedArg([]),
       listCodexPlugins: resolvedArg([]),
       listCodexHooks: resolvedArg([]),

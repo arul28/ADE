@@ -6,7 +6,9 @@ import {
   isCursorSdkBackoffErrorText,
   isCursorSdkStaleAccessTokenText,
   isCursorSdkTransportErrorText,
+  readCursorSdkBlockedInlineMcpServers,
   readCursorSdkStaleTokenFailure,
+  sendCursorSdkSkippingBlockedInlineMcp,
 } from "./cursorSdkProtocol";
 import { isUsageLimitChatError } from "../../../shared/chatAutoResume";
 
@@ -152,5 +154,143 @@ describe("cursorSdkResultWithStreamFailure", () => {
     };
 
     expect(cursorSdkResultWithStreamFailure(result, { message: "stream failed" }, "cloud")).toBe(result);
+  });
+});
+
+/** The SDK's refusal as it reaches the worker: wrapped in an UnknownAgentError. */
+function inlineMcpBlocked(servers: Array<{ name: string; reason: string; message: string }>): Error {
+  const message = `Inline mcpServers were rejected by team MCP policy and were not started: ${
+    servers.map((server) => `${server.name} (${server.reason}): ${server.message}`).join("; ")
+  }`;
+  const blocked = Object.assign(new Error(message), { name: "InlineMcpServersBlockedError", servers });
+  return Object.assign(new Error(message, { cause: blocked }), { name: "UnknownAgentError" });
+}
+
+describe("readCursorSdkBlockedInlineMcpServers", () => {
+  it.each([
+    ["the SDK's servers list", inlineMcpBlocked([{ name: "daex-cto", reason: "teamPolicy", message: "Blocked (admin)" }]), ["daex-cto"]],
+    ["several servers", inlineMcpBlocked([
+      { name: "daex-cto", reason: "teamPolicy", message: "Blocked; ask an admin" },
+      { name: "caller-docs", reason: "teamPolicy", message: "Blocked" },
+    ]), ["daex-cto", "caller-docs"]],
+    ["only the text, as a plain error", new Error(
+      "Inline mcpServers were rejected by team MCP policy and were not started: daex-cto (teamPolicy): Blocked; caller-docs (allowlist): Not on the list",
+    ), ["daex-cto", "caller-docs"]],
+    ["only the text, as a string", "UnknownAgentError: Inline mcpServers were rejected by team MCP policy and were not started: daex-cto (teamPolicy): x", ["daex-cto"]],
+    ["the error's name with no servers it can read", Object.assign(new Error("blocked"), { name: "InlineMcpServersBlockedError", servers: [{}] }), []],
+    ["the text with no server list", new Error("Inline mcpServers were rejected by team MCP policy"), []],
+    ["another failure", new Error("network unreachable"), null],
+    ["nothing", undefined, null],
+  ])("reads %s", (_label, error, expected) => {
+    expect(readCursorSdkBlockedInlineMcpServers(error)).toEqual(expected);
+  });
+});
+
+describe("sendCursorSdkSkippingBlockedInlineMcp", () => {
+  type Servers = Record<string, unknown> | undefined;
+  const cto = { type: "http", url: "http://127.0.0.1:1/mcp" };
+  const docs = { type: "http", url: "http://127.0.0.1:2/mcp" };
+  const refusal = inlineMcpBlocked([{ name: "daex-cto", reason: "teamPolicy", message: "Blocked" }]);
+  const outage = new Error("network unreachable");
+
+  /** Refuses any start carrying a server the policy blocks, as Cursor does. */
+  const policy = (blocked: string[]) => (servers: Servers) => {
+    const refused = blocked.filter((name) => servers && Object.hasOwn(servers, name));
+    if (refused.length) {
+      throw inlineMcpBlocked(refused.map((name) => ({ name, reason: "teamPolicy", message: "Blocked" })));
+    }
+  };
+
+  it.each<{
+    name: string;
+    servers: Servers;
+    skip: string[];
+    respond: (servers: Servers, attempt: number) => void;
+    outcome: { result: string; newlyBlocked: string[] } | { rejects: unknown };
+    sent: Servers[];
+  }>([
+    {
+      name: "retries once without the blocked server, keeping the others, and reports it",
+      servers: { "daex-cto": cto, "caller-docs": docs },
+      skip: [],
+      respond: policy(["daex-cto"]),
+      outcome: { result: "run-1", newlyBlocked: ["daex-cto"] },
+      sent: [{ "daex-cto": cto, "caller-docs": docs }, { "caller-docs": docs }],
+    },
+    {
+      name: "lets a CTO chat whose only inline server is blocked run with none",
+      servers: { "daex-cto": cto },
+      skip: [],
+      respond: policy(["daex-cto"]),
+      outcome: { result: "run-1", newlyBlocked: ["daex-cto"] },
+      sent: [{ "daex-cto": cto }, undefined],
+    },
+    {
+      name: "leaves a known blocked server out up front and reports nothing new",
+      servers: { "daex-cto": cto, "caller-docs": docs },
+      skip: ["daex-cto"],
+      respond: policy(["daex-cto"]),
+      outcome: { result: "run-1", newlyBlocked: [] },
+      sent: [{ "caller-docs": docs }],
+    },
+    {
+      name: "drops every inline server when the refusal names none it sent",
+      servers: { "daex-cto": cto, "caller-docs": docs },
+      skip: [],
+      respond: (servers) => {
+        if (servers) throw new Error("Inline mcpServers were rejected by team MCP policy");
+      },
+      outcome: { result: "run-1", newlyBlocked: ["daex-cto", "caller-docs"] },
+      sent: [{ "daex-cto": cto, "caller-docs": docs }, undefined],
+    },
+    {
+      name: "throws a second refusal instead of trying again",
+      servers: { "daex-cto": cto, "caller-docs": docs },
+      skip: [],
+      respond: () => { throw refusal; },
+      outcome: { rejects: refusal },
+      sent: [{ "daex-cto": cto, "caller-docs": docs }, { "caller-docs": docs }],
+    },
+    {
+      name: "throws a refusal without retrying when the chat has no inline servers",
+      servers: undefined,
+      skip: [],
+      respond: () => { throw refusal; },
+      outcome: { rejects: refusal },
+      sent: [undefined],
+    },
+    {
+      name: "throws a refusal without retrying when every inline server is already skipped",
+      servers: { "daex-cto": cto },
+      skip: ["daex-cto"],
+      respond: () => { throw refusal; },
+      outcome: { rejects: refusal },
+      sent: [undefined],
+    },
+    {
+      name: "reports no block when the retry fails for another reason, so the next turn finds it again",
+      servers: { "daex-cto": cto },
+      skip: [],
+      respond: (servers, attempt) => {
+        policy(["daex-cto"])(servers);
+        if (attempt > 1) throw outage;
+      },
+      outcome: { rejects: outage },
+      sent: [{ "daex-cto": cto }, undefined],
+    },
+  ])("$name", async ({ servers, skip, respond, outcome, sent: expectedSent }) => {
+    const sent: Servers[] = [];
+    const run = sendCursorSdkSkippingBlockedInlineMcp({
+      servers,
+      skip,
+      send: async (next) => {
+        sent.push(next);
+        respond(next, sent.length);
+        return "run-1";
+      },
+    });
+    if ("rejects" in outcome) await expect(run).rejects.toBe(outcome.rejects);
+    else await expect(run).resolves.toEqual(outcome);
+    expect(sent).toEqual(expectedSent);
   });
 });

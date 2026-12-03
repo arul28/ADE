@@ -653,31 +653,6 @@ h6 {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shell-sidebar-item-active-rail) 55%, transparent);
 }
 
-/* The computers chip: a Home row's and the project sidebar's (one style). */
-.ade-welcome-machines-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 22px;
-  padding: 0 8px;
-  border: 1px solid var(--kit-card-edge);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--color-fg) 4%, transparent);
-  color: var(--kit-text-2);
-  font: inherit;
-  font-size: 11px;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.ade-welcome-machines-chip:hover,
-.ade-welcome-machines-chip[aria-expanded="true"] { color: var(--color-fg); border-color: color-mix(in srgb, var(--color-fg) 20%, transparent); }
-.ade-welcome-machines-chip .kit-dot { width: 5px; height: 5px; }
-.ade-project-sidebar-tabs .ade-welcome-machines-chip {
-  align-self: center;
-  flex-shrink: 0;
-  margin-left: auto;
-}
-
 /* Help and the settings cog sit together at the far end of the footer. */
 .ade-project-sidebar-footer-help,
 .ade-project-sidebar-footer-settings {
@@ -3819,18 +3794,6 @@ button, [role="button"] {
   display: none;
 }
 
-/* A chip takes the theme accent; on the accent-coloured bubble that tint is
-   lost, so there it is white glass instead. */
-.ade-chat-message-card-user [data-chip-kind] {
-  border-color: rgba(255, 255, 255, 0.34);
-  background-color: rgba(255, 255, 255, 0.16);
-  color: #ffffff;
-}
-.ade-chat-message-card-user [data-chip-kind][role="button"]:hover {
-  border-color: rgba(255, 255, 255, 0.5);
-  background-color: rgba(255, 255, 255, 0.26);
-}
-
 .ade-chat-message-card-assistant {
   background:
     linear-gradient(180deg, color-mix(in srgb, var(--chat-panel-bg-strong) 96%, transparent) 0%, color-mix(in srgb, var(--chat-panel-bg) 94%, transparent) 100%);
@@ -5412,43 +5375,26 @@ button, [role="button"] {
   animation: ade-thinking-pulse 1.6s infinite;
 }
 
-/* ThinkingIndicator (components/ui/ThinkingIndicator.tsx): a sparkle that
-   melts into a circle and back, a twinkle at the turn, a sheen across the
-   label. Every loop is stepped at 20 changes a second, on the work beat
-   (lib/workBeat.ts), and moves only transform or opacity, so the compositor
-   runs it, the main thread paints nothing per step, and all of them change in
-   one frame. The indicator is `data-loop-clock="off"`: the stepped loop clock
-   would seek each loop from the main thread instead. A step count applies to
-   each keyframe segment, so each segment gets 20 x its seconds: 24 steps for
-   a 1.2 s segment, 16 for 0.8 s.
-   - The shape morph is a strip of its 80 shapes (drawn once, in the
-     component) behind a one-shape window; one step moves the strip one shape.
-     A worker that drew the glyph into an OffscreenCanvas sent frames of its
-     own, which the display drew apart from the sheen's: about 37 window
-     composites a second for one working chat instead of 21.
+/* ThinkingIndicator & ActivityGlyph (components/ui/ThinkingIndicator.tsx):
+   the DAEX "æ" ribbon morphing into semantic state icons, plus a sheen across
+   the label. Every loop is stepped at 20 changes a second, on the work beat
+   (lib/workBeat.ts), and moves only transform, so the compositor runs it, the
+   main thread paints nothing per step, and all of them change in one frame.
+   The indicator is `data-loop-clock="off"`: the stepped loop clock would seek
+   each loop from the main thread instead.
+   - The shape morph is a strip of its 80 shapes (32:24 cell, drawn once per
+     activity kind in `daexActivityGlyph.ts`) behind a one-shape window; one
+     step moves the strip one shape (`1.6em`).
    - The sheen is the label's bright copy (the window's `::before`) seen through
      a soft gradient window. The window is 250% of the label wide and slides
      right while the copy slides left by the same distance, so the text holds
-     still and only the light moves: the same band, at the same steps, as the
-     `background-position` sweep it replaces.
+     still and only the light moves.
    Measured with `loop-cost.mjs thinking` (docs/perf/macos-baseline.md). */
 /* In em, not %: a transform that depends on the box's size is not composited.
-   One shape is the glyph box, 1.3em (ThinkingIndicator.tsx); the strip is 80. */
+   One shape is the glyph box, 1.6em x 1.2em (ThinkingIndicator.tsx); the strip is 80. */
 @keyframes ade-thinking-glyph-strip {
   from { transform: translateX(0); }
-  to { transform: translateX(calc(-80 * 1.3em)); }
-}
-/* The twinkle shows from 1.2 s to 2.8 s of its 4 s loop, 16 steps up and 16
-   down, one every 50 ms (the work beat). Each hidden hold is one `step-end`
-   step, 1.2 s long: a whole number of beats. A hold timed `steps(16)` (75 ms
-   steps) or the default `ease` put the loop's step instants or frame requests
-   off the beat, where they cost frames of their own. */
-@keyframes ade-thinking-twinkle {
-  0% { opacity: 0; transform: rotate(0deg) scale(0.2); animation-timing-function: step-end; }
-  30% { opacity: 0; transform: rotate(0deg) scale(0.2); animation-timing-function: steps(16, jump-none); }
-  50% { opacity: 1; transform: rotate(90deg) scale(1); animation-timing-function: steps(16, jump-none); }
-  70% { opacity: 0; transform: rotate(0deg) scale(0.2); animation-timing-function: step-end; }
-  100% { opacity: 0; transform: rotate(0deg) scale(0.2); }
+  to { transform: translateX(calc(-80 * 1.6em)); }
 }
 /* The window's -60% is the gradient's 100% `background-position` (its 250%
    width less the label's, 150% of the label); the copy's 150% undoes it. */
@@ -5465,14 +5411,10 @@ button, [role="button"] {
   to { opacity: 1; transform: translateY(0); }
 }
 .ade-thinking-glyph-strip {
-  width: calc(80 * 1.3em);
+  width: calc(80 * 1.6em);
   /* steps(80, end) shows offsets 0 .. 79/80 of the strip: one shape per 50 ms,
      the work beat (lib/workBeat.ts). */
   animation: ade-thinking-glyph-strip 4s steps(80, end) infinite;
-}
-.ade-thinking-twinkle {
-  transform-origin: 79% 21%;
-  animation: ade-thinking-twinkle 4s infinite;
 }
 .ade-thinking-label {
   --ade-thinking-spread: 2.5em;
@@ -5503,25 +5445,22 @@ button, [role="button"] {
   color: var(--color-fg);
   animation: ade-thinking-sheen-text 2s steps(40, jump-none) infinite;
 }
-/* ADE is not the focused app: no loops at all. Every part rests where its loop
-   starts (the sheen at its 0% position, as the old sweep did). The label keeps
-   its slide-in. */
+/* ADE is not the focused app or the indicator is off-screen: no loops at all.
+   Every part rests at frame 0 (the crisp DAEX æ mark). The label keeps its
+   slide-in. */
 .ade-thinking-indicator[data-resting] .ade-thinking-glyph-strip,
-.ade-thinking-indicator[data-resting] .ade-thinking-twinkle,
+.ade-activity-glyph[data-resting] .ade-thinking-glyph-strip,
 .ade-thinking-indicator[data-resting] .ade-thinking-sheen-window,
 .ade-thinking-indicator[data-resting] .ade-thinking-sheen-window::before {
   animation: none;
 }
-.ade-thinking-indicator[data-resting] .ade-thinking-twinkle { opacity: 0; }
 @media (prefers-reduced-motion: reduce) {
   .ade-thinking-glyph-strip,
-  .ade-thinking-twinkle,
   .ade-thinking-label,
   .ade-thinking-sheen-window,
   .ade-thinking-sheen-window::before {
     animation: none;
   }
-  .ade-thinking-twinkle { opacity: 0.5; transform: none; }
 }
 
 .ade-shimmer-text {

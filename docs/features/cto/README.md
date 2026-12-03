@@ -533,10 +533,27 @@ then gets one visible opening turn (`CTO_INTRO_PROMPT`).
 ## Settings
 
 Look (live preview, name, shape, colour, eyes, energy, personality; autosaved via
-`cto.updateIdentity` with the pin), Brain (main model, effort, Fast, backups,
-Refresh context, home machine, cross-machine switch), Memory (rules, skills,
-notes with byte meters, about you, open work, archive), Routines, Instructions
-(standing instructions and the folded assembled prompt).
+`cto.updateIdentity` with the pin), Brain (main model, effort, Fast, context
+window, Fusion profile, backups, Refresh context, home machine, cross-machine switch), Memory
+(rules, skills, notes with byte meters, about you, open work, archive),
+Routines, Instructions (standing instructions and the folded assembled prompt).
+
+The context window choice exists only on Copilot, for a model whose catalog on
+the home machine offers a long tier (read by the pin). It is stored as
+`modelPreferences.copilotContextTier`, applied to a new thread, reconciled on
+`ensureIdentitySession`, and restored when the thread returns from a backup (a
+backup runs on its own window; the chain itself doesn't know Copilot's windows,
+so `applySessionUpdate` sets it on the CTO's chain moves). Every other CTO
+provider's model has one fixed window, so there is nothing to choose.
+
+The Fusion profile row shows when the main model is Copilot's Auto. It offers
+the tiers the home machine's Copilot account may pick (the catalog's Auto row,
+`copilotAutoTiers`; Standard and Intelligence when the machine reported none),
+leaves out tiers the plan refuses, and warns that High and Max run several
+billed passes per message. It is stored as `modelPreferences.copilotAutoTier`,
+applied to a new thread, reconciled on `ensureIdentitySession`, and sent with
+"Switch back". A change from anywhere is written back as the thread runs it,
+so a tier Copilot refused is not saved.
 
 ### Routine checks
 

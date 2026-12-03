@@ -357,12 +357,14 @@ const fakes = vi.hoisted(() => {
       debuggerInstances.push(this);
     }
   }
+  const onWebContentsCreated = vi.fn((_wc: FakeWebContents): void => undefined);
   // Replace FakeWebContents.debugger with the tracked variant.
   class TrackedFakeWebContents extends FakeWebContents {
     constructor() {
       super();
       this.debugger = new TrackedFakeDebugger();
       webContentsInstances.push(this);
+      onWebContentsCreated(this);
     }
   }
   class TrackedFakeWebContentsView extends FakeWebContentsView {
@@ -377,11 +379,11 @@ const fakes = vi.hoisted(() => {
     }
   }
 
-  let activeImpl: (method: string, params?: Record<string, unknown>) => Promise<unknown> = async () => ({});
+  let activeImpl: (method: string, params?: Record<string, unknown>, sessionId?: string) => Promise<unknown> = async () => ({});
   // Override sendCommand on the prototype to delegate to the shared activeImpl, so future
   // instances pick it up automatically without per-instance patching races.
-  OriginalFakeDebugger.prototype.sendCommand = function (method: string, params?: Record<string, unknown>) {
-    return activeImpl(method, params);
+  OriginalFakeDebugger.prototype.sendCommand = function (method: string, params?: Record<string, unknown>, sessionId?: string) {
+    return activeImpl(method, params, sessionId);
   };
 
   return {
@@ -424,7 +426,7 @@ const fakes = vi.hoisted(() => {
     dispatchRequestError: (details: Record<string, unknown>) => {
       requestErrorHandlers.at(-1)?.(details);
     },
-    setSendCommand: (impl: (method: string, params?: Record<string, unknown>) => Promise<unknown>) => {
+    setSendCommand: (impl: (method: string, params?: Record<string, unknown>, sessionId?: string) => Promise<unknown>) => {
       activeImpl = impl;
     },
     resetSendCommand: () => {
@@ -456,6 +458,7 @@ const fakes = vi.hoisted(() => {
     sessionEventHandlers,
     appGetPath,
     appIsReady,
+    onWebContentsCreated,
     dispatchWillDownload: (
       item: FakeDownloadItem,
       downloadWebContents: FakeWebContents | null = webContentsInstances[0] ?? null,
@@ -2046,6 +2049,71 @@ describe("createBuiltInBrowserService — bounds and status dedupe", () => {
     }
   });
 
+  it("keeps a restored tab's saved URL persisted when initial load pauses on HTTP sign-in", async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-browser-restore-auth-"));
+    const stateFilePath = path.join(tempDir, "browser-state.json");
+    try {
+      fakes.appIsReady.mockReturnValue(true);
+      fakes.appGetPath.mockImplementation((name: string) => (
+        name === "downloads" ? "/Users/test/Downloads" : tempDir
+      ));
+      const projectRootByWindow = new Map<number, string>();
+      const firstWin = fakeBrowserWindow();
+      projectRootByWindow.set(firstWin.id, "/Users/ade/project-alpha");
+      const firstBrowserWin = firstWin as unknown as Parameters<ReturnType<typeof createBuiltInBrowserService>["attachToWindow"]>[0];
+      const firstService = createBuiltInBrowserService({
+        stateFilePath,
+        getProjectRootForWindow: (candidate) => projectRootByWindow.get(candidate.id) ?? null,
+      });
+      await firstService.createTab({ url: "https://auth-restore.test/protected", activate: true }, firstBrowserWin);
+      await firstService.flushStorage();
+      firstService.dispose();
+
+      fakes.clearWebContentsInstances();
+      const restoredWin = fakeBrowserWindow();
+      projectRootByWindow.set(restoredWin.id, "/Users/ade/project-alpha");
+      const restoredBrowserWin = restoredWin as unknown as Parameters<ReturnType<typeof createBuiltInBrowserService>["attachToWindow"]>[0];
+      // Simulate a restored page that pauses on HTTP Basic Auth before committing a URL.
+      fakes.onWebContentsCreated.mockImplementation((wc) => {
+        wc.loadURL = vi.fn().mockImplementation((url: string) => {
+          wc.emit(
+            "login",
+            { preventDefault: vi.fn() },
+            { url },
+            { isProxy: false, scheme: "basic", host: "auth-restore.test", port: 443, realm: "Protected" },
+            vi.fn(),
+          );
+          return new Promise<void>(() => undefined);
+        });
+      });
+      const restoredService = createBuiltInBrowserService({
+        stateFilePath,
+        getProjectRootForWindow: (candidate) => projectRootByWindow.get(candidate.id) ?? null,
+      });
+      restoredService.attachToWindow(restoredBrowserWin);
+      const status = await restoredService.setBounds({
+        x: 0,
+        y: 0,
+        width: 800,
+        height: 600,
+        visible: false,
+      }, restoredBrowserWin);
+
+      expect(status.tabs.map((tab) => tab.url)).toEqual(["https://auth-restore.test/protected"]);
+      expect(status.tabs[0]?.pendingHttpAuth?.host).toBe("auth-restore.test");
+      await restoredService.flushStorage();
+      const persisted = JSON.parse(fs.readFileSync(stateFilePath, "utf8")) as {
+        collections: Record<string, { tabs: Array<{ url: string }> }>;
+      };
+      const savedUrls = Object.values(persisted.collections).flatMap((col) => col.tabs.map((t) => t.url));
+      expect(savedUrls).toEqual(["https://auth-restore.test/protected"]);
+      restoredService.dispose();
+    } finally {
+      fakes.onWebContentsCreated.mockReset();
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it("does not resurrect restored browser views after the service is disposed", async () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-browser-disposed-restore-"));
     const stateFilePath = path.join(tempDir, "browser-state.json");
@@ -2949,7 +3017,8 @@ describe("createBuiltInBrowserService — bounds and status dedupe", () => {
     const secure = send("https://accounts.google.com/", {
       "User-Agent": "Mozilla/5.0 (Macintosh) AppleWebKit/537.36 (KHTML, like Gecko) ade-desktop/1.2.3 Chrome/152.0.7977.169 Electron/44.10.1 Safari/537.36",
     });
-    expect(secure?.["User-Agent"]).toBe("Mozilla/5.0 (Macintosh) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.7977.169 Safari/537.36");
+    // Chrome's reduced UA; the full build goes only in the full-version hint.
+    expect(secure?.["User-Agent"]).toBe("Mozilla/5.0 (Macintosh) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36");
     expect(secure?.["sec-ch-ua"]).toContain("\"Google Chrome\"");
     expect(secure?.["sec-ch-ua-mobile"]).toBe("?0");
 
@@ -2960,6 +3029,9 @@ describe("createBuiltInBrowserService — bounds and status dedupe", () => {
 
     // Hints only go to secure contexts, as in Chrome; a clean request passes through untouched.
     expect(send("http://example.test/", { "User-Agent": "Mozilla/5.0 Chrome/152.0 Safari/537.36" })).toBeUndefined();
+    // A UA set on purpose (a device preset or a custom one) is what the page reads from script too: kept as it is.
+    const preset = "Mozilla/5.0 (Linux; Android 16; Pixel 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.7444.101 Mobile Safari/537.36";
+    expect(send("http://example.test/", { "User-Agent": preset })).toBeUndefined();
   });
 
   it("allows only narrow Google account auth permissions", async () => {
@@ -4634,6 +4706,62 @@ describe("createBuiltInBrowserService — bounds and status dedupe", () => {
     }
   });
 
+  it("types into the cross-site frame that holds an unfocused tab's focus", async () => {
+    const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ade-browser-frame-input-"));
+    try {
+      const commands: Array<{ method: string; params?: Record<string, unknown>; sessionId?: string }> = [];
+      fakes.setSendCommand(async (method, params, sessionId) => {
+        commands.push({ method, params, sessionId });
+        const expression = typeof params?.expression === "string" ? params.expression : "";
+        // The top document's focus is a cross-site card frame; inside it, a field.
+        if (method === "Runtime.evaluate" && expression.includes("contentDocument") && expression.startsWith("(() =>")) {
+          return sessionId ? { result: { type: "object" } } : { result: { objectId: "focused-iframe" } };
+        }
+        if (method === "DOM.describeNode") return { node: { frameId: "CARD-FRAME" } };
+        if (method === "Target.attachToTarget") return { sessionId: "CARD-SESSION" };
+        if (method === "Runtime.evaluate" && expression.includes("\"focus\":true")) {
+          return {
+            result: {
+              value: {
+                target: {
+                  index: 0, tagName: "iframe", role: null, label: "Card", text: null, value: "",
+                  placeholder: null, selector: "iframe#card", testId: null, href: null, disabled: false,
+                  frame: { x: 0, y: 0, width: 300, height: 40 }, center: { x: 150, y: 20 },
+                },
+              },
+            },
+          };
+        }
+        return {};
+      });
+      const projectRootByWindow = new Map<number, string>();
+      const service = createBuiltInBrowserService({
+        onEvent: collector.onEvent,
+        getProjectRootForWindow: (win) => projectRootByWindow.get(win.id) ?? null,
+      });
+      const win = fakeBrowserWindow();
+      projectRootByWindow.set(win.id, projectRoot);
+      const browserWin = win as unknown as Parameters<typeof service.attachToWindow>[0];
+      await service.createTab({ url: "https://checkout.test", activate: true }, browserWin);
+      const tabId = service.getStatus(browserWin).activeTabId ?? "";
+
+      await service.typeText({ tabId, text: "4242", observe: false }, browserWin);
+      await service.dispatchKey({ tabId, key: "Tab", observe: false }, browserWin);
+      await service.fill({ tabId, selector: "iframe#card", text: "12/34", observe: false }, browserWin);
+
+      const input = commands.filter((command) => command.method.startsWith("Input."));
+      expect(input.map((command) => [command.method, command.sessionId])).toEqual([
+        ["Input.insertText", "CARD-SESSION"],
+        ["Input.dispatchKeyEvent", "CARD-SESSION"],
+        ["Input.dispatchKeyEvent", "CARD-SESSION"],
+        ["Input.insertText", "CARD-SESSION"],
+      ]);
+      expect(commands.filter((command) => command.method === "Target.detachFromTarget")).toHaveLength(3);
+    } finally {
+      fs.rmSync(projectRoot, { recursive: true, force: true });
+    }
+  });
+
   it("keeps a personal tab attached while dispatching input without a source window", async () => {
     const win = fakeBrowserWindow();
     const browserWin = win as unknown as ServiceBrowserWindow;
@@ -4665,6 +4793,222 @@ describe("createBuiltInBrowserService — bounds and status dedupe", () => {
       expect(result.trace).toMatchObject({ action: "scroll", status: "ok" });
       expect(inputSurfaceCounts).toEqual([1]);
       expect(win.contentView.children).toHaveLength(0);
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it("a remote viewer answers a tab's HTTP sign-in by its id, and a stale id is refused", async () => {
+    const service = createBuiltInBrowserService({ onEvent: collector.onEvent });
+    try {
+      await service.createTab({ url: "https://intranet.test/", activate: true });
+      const tabId = service.getStatus().activeTabId!;
+      const wc = fakes.webContentsInstances.at(-1)!;
+      const callback = vi.fn();
+      wc.emit(
+        "login",
+        { preventDefault: vi.fn() },
+        { url: "https://intranet.test/", pid: 1, isRequestForNavigation: true, firstAuthAttempt: true },
+        { isProxy: false, scheme: "basic", host: "intranet.test", port: 443, realm: "Staff" },
+        callback,
+      );
+      const pending = service.getStatus().tabs[0]!.pendingHttpAuth!;
+      expect(pending).toMatchObject({ origin: "https://intranet.test", realm: "Staff", isProxy: false });
+      expect(service.captureTabFrameForRuntime({ tabId })?.pendingHttpAuth).toMatchObject({ id: pending.id });
+
+      await expect(service.sendTabInputForRuntime({
+        tabId,
+        event: { type: "httpAuth", challengeId: "stale", username: "a", password: "b" },
+      })).resolves.toEqual({ ok: false });
+      expect(callback).not.toHaveBeenCalled();
+
+      await expect(service.sendTabInputForRuntime({
+        tabId,
+        event: { type: "httpAuth", challengeId: pending.id, username: "alice", password: "pw" },
+      })).resolves.toEqual({ ok: true });
+      expect(callback).toHaveBeenCalledWith("alice", "pw");
+      expect(service.getStatus().tabs[0]!.pendingHttpAuth).toBeNull();
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it("an agent's navigation and actions stop waiting when the page asks for an HTTP sign-in", async () => {
+    const service = createBuiltInBrowserService({ onEvent: collector.onEvent });
+    try {
+      await service.createTab({ url: "https://start.test/", activate: true });
+      const tabId = service.getStatus().activeTabId!;
+      const wc = fakes.webContentsInstances.at(-1)!;
+      const challenge = (host: string, callback: ReturnType<typeof vi.fn>) => wc.emit(
+        "login",
+        { preventDefault: vi.fn() },
+        { url: `https://${host}/`, pid: 1, isRequestForNavigation: true, firstAuthAttempt: true },
+        { isProxy: false, scheme: "basic", host, port: 443, realm: "Private" },
+        callback,
+      );
+      // Chromium holds the load until someone answers the sign-in.
+      const pageCallback = vi.fn();
+      wc.loadURL = vi.fn(() => {
+        challenge("private.test", pageCallback);
+        return new Promise<void>(() => {});
+      });
+
+      const status = await service.navigate({ url: "https://private.test/", tabId });
+      expect(status.tabs.find((tab) => tab.id === tabId)?.pendingHttpAuth).toMatchObject({ host: "private.test" });
+
+      // Moving the tab on cancels it.
+      wc.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false, url: "https://elsewhere.test/" });
+      expect(pageCallback).toHaveBeenCalledWith();
+      expect(service.getStatus().tabs[0]!.pendingHttpAuth).toBeNull();
+
+      // A click whose page then asks for a sign-in fails with what to do, not a hang.
+      fakes.setSendCommand(async (method) => {
+        if (method === "Input.dispatchMouseEvent") {
+          challenge("click.test", vi.fn());
+          return new Promise(() => {});
+        }
+        return {};
+      });
+      await expect(service.click({ tabId, x: 5, y: 5, observe: false })).rejects.toThrow(
+        /https:\/\/click\.test \(realm "Private"\) asks for an HTTP sign-in .*Only a person can sign in/,
+      );
+      expect(service.getStatus().tabs[0]!.pendingHttpAuth).toMatchObject({ host: "click.test" });
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it("a remote viewer's typing reaches the cross-site frame that holds an unfocused tab's focus", async () => {
+    const commands: Array<{ method: string; params?: Record<string, unknown>; sessionId?: string }> = [];
+    fakes.setSendCommand(async (method, params, sessionId) => {
+      commands.push({ method, params, sessionId });
+      const expression = typeof params?.expression === "string" ? params.expression : "";
+      if (method === "Runtime.evaluate" && expression.includes("contentDocument") && expression.startsWith("(() =>")) {
+        return sessionId ? { result: { type: "object" } } : { result: { objectId: "focused-iframe" } };
+      }
+      if (method === "DOM.describeNode") return { node: { frameId: "SSO-FRAME" } };
+      if (method === "Target.attachToTarget") return { sessionId: "SSO-SESSION" };
+      return {};
+    });
+    const service = createBuiltInBrowserService({ onEvent: collector.onEvent });
+    try {
+      await service.createTab({ url: "https://checkout.test/", activate: true });
+      const tabId = service.getStatus().activeTabId!;
+      const wc = fakes.webContentsInstances.at(-1)! as unknown as { insertText: ReturnType<typeof vi.fn>; sendInputEvent: ReturnType<typeof vi.fn> };
+      wc.insertText = vi.fn();
+      wc.sendInputEvent = vi.fn();
+
+      await expect(service.sendTabInputForRuntime({ tabId, event: { type: "text", text: "4242" } })).resolves.toEqual({ ok: true });
+      await expect(service.sendTabInputForRuntime({ tabId, event: { type: "key", key: "Up" } })).resolves.toEqual({ ok: true });
+
+      expect(commands.filter((command) => command.method.startsWith("Input.")).map((command) => [
+        command.method,
+        command.sessionId,
+        command.params?.text ?? command.params?.key,
+      ])).toEqual([
+        ["Input.insertText", "SSO-SESSION", "4242"],
+        ["Input.dispatchKeyEvent", "SSO-SESSION", "ArrowUp"],
+        ["Input.dispatchKeyEvent", "SSO-SESSION", "ArrowUp"],
+      ]);
+      expect(wc.insertText).not.toHaveBeenCalled();
+      expect(wc.sendInputEvent).not.toHaveBeenCalled();
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it("an agent's and a remote viewer's clicks over a cross-site frame of an unfocused tab go to that frame, at its own pixels", async () => {
+    const commands: Array<{ method: string; params?: Record<string, unknown>; sessionId?: string }> = [];
+    fakes.setSendCommand(async (method, params, sessionId) => {
+      commands.push({ method, params, sessionId });
+      // The top document's point lands on a card <iframe> drawn at (40, 80); inside it, a field.
+      if (method === "DOM.getNodeForLocation") return { backendNodeId: 9 };
+      if (method === "DOM.describeNode") {
+        return sessionId ? { node: { nodeName: "INPUT" } } : { node: { nodeName: "IFRAME", frameId: "CARD-FRAME" } };
+      }
+      if (method === "DOM.getBoxModel") return { model: { content: [40, 80, 440, 80, 440, 240, 40, 240], width: 400, height: 160 } };
+      if (method === "Target.attachToTarget") return { sessionId: "CARD-SESSION" };
+      return {};
+    });
+    const service = createBuiltInBrowserService({ onEvent: collector.onEvent });
+    try {
+      await service.createTab({ url: "https://checkout.test/", activate: true });
+      const tabId = service.getStatus().activeTabId!;
+      const wc = fakes.webContentsInstances.at(-1)! as unknown as {
+        sendInputEvent: ReturnType<typeof vi.fn>;
+        executeJavaScript: (code: string) => Promise<unknown>;
+      };
+      wc.sendInputEvent = vi.fn();
+      wc.executeJavaScript = async () => [1000, 500];
+      const frameClicks = () => commands
+        .filter((command) => command.method === "Input.dispatchMouseEvent")
+        .map((command) => [command.sessionId, command.params?.type, command.params?.x, command.params?.y]);
+
+      await service.click({ tabId, x: 100, y: 120, observe: false });
+      expect(frameClicks()).toEqual([
+        ["CARD-SESSION", "mouseMoved", 60, 40],
+        ["CARD-SESSION", "mousePressed", 60, 40],
+        ["CARD-SESSION", "mouseReleased", 60, 40],
+      ]);
+
+      commands.length = 0;
+      // A tenth across and a quarter down a 1000x500 page: (100, 125).
+      await expect(service.sendTabInputForRuntime({ tabId, event: { type: "click", x: 0.1, y: 0.25 } })).resolves.toEqual({ ok: true });
+      expect(frameClicks()).toEqual([
+        ["CARD-SESSION", "mouseMoved", 60, 45],
+        ["CARD-SESSION", "mousePressed", 60, 45],
+        ["CARD-SESSION", "mouseReleased", 60, 45],
+      ]);
+      // Nothing reached the outer page.
+      expect(wc.sendInputEvent).not.toHaveBeenCalled();
+      expect(commands.filter((command) => command.method === "Target.detachFromTarget")).toHaveLength(1);
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it("a remote viewer's fast typing into a cross-site frame lands in order, with the debugger attached throughout", async () => {
+    let wc: { debugger: { isAttached: () => boolean } } | null = null;
+    const steps: string[] = [];
+    let releaseFirst: () => void = () => {};
+    fakes.setSendCommand(async (method, params, sessionId) => {
+      const expression = typeof params?.expression === "string" ? params.expression : "";
+      if (method === "Runtime.evaluate" && expression.includes("contentDocument") && expression.startsWith("(() =>")) {
+        return sessionId ? { result: { type: "object" } } : { result: { objectId: "focused-iframe" } };
+      }
+      if (method === "DOM.describeNode") return { node: { frameId: "CARD-FRAME" } };
+      if (method === "Target.attachToTarget") return { sessionId: "CARD-SESSION" };
+      if (method === "Input.insertText") {
+        steps.push(`send ${String(params?.text)}${wc?.debugger.isAttached() ? "" : " (detached)"}`);
+        // The first keystroke is slow to land; the second arrives meanwhile.
+        if (params?.text === "4") {
+          return new Promise((resolve) => {
+            releaseFirst = () => {
+              steps.push("landed 4");
+              resolve({});
+            };
+          });
+        }
+      }
+      return {};
+    });
+    const service = createBuiltInBrowserService({ onEvent: collector.onEvent });
+    try {
+      await service.createTab({ url: "https://checkout.test/", activate: true });
+      const tabId = service.getStatus().activeTabId!;
+      wc = fakes.webContentsInstances.at(-1)! as unknown as { debugger: { isAttached: () => boolean } };
+
+      const first = service.sendTabInputForRuntime({ tabId, event: { type: "text", text: "4" } });
+      const second = service.sendTabInputForRuntime({ tabId, event: { type: "text", text: "2" } });
+      await vi.waitFor(() => expect(steps).toContain("send 4"));
+      // A turn of the event loop: room for the second keystroke to overtake, if it could.
+      await new Promise((resolve) => setImmediate(resolve));
+      releaseFirst();
+
+      await expect(Promise.all([first, second])).resolves.toEqual([{ ok: true }, { ok: true }]);
+      expect(steps).toEqual(["send 4", "landed 4", "send 2"]);
+      // The last borrow let the debugger go.
+      expect(wc.debugger.isAttached()).toBe(false);
     } finally {
       service.dispose();
     }

@@ -1196,6 +1196,11 @@ function createWorkToolsNamespace(call: MiscCall): AdeNamespace<"workTools"> {
     // show`; a desktop that has the chat open does.
     onShowRequest: () => () => {},
     acknowledgeShow: async () => ({ ok: false }),
+    // Watching (and driving) a browser tab on the connected machine, through
+    // the same commands the phone uses. A viewer that is not a controller
+    // still reads frames; its input and layout size are refused there.
+    readBrowserTabFrame: (args: unknown) => call("workTools.readBrowserTabFrame", args, null),
+    sendBrowserTabInput: (args: unknown) => call("workTools.sendBrowserTabInput", args, { ok: false }),
     // The web client has no browser to light up.
     listDevServers: async () => ({ servers: [] }),
     onDevServer: () => () => {},

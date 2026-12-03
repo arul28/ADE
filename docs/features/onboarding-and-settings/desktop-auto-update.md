@@ -21,7 +21,7 @@ Paths are relative to `apps/desktop/src/` unless they start with `apps/`.
 - `updateTransaction.ts`, `runtimeRestartVerification.ts`: the post-update
   transaction.
 - `installOnQuit.ts`, `windowsInstallProgress.ts`, `remoteUpdateInstall.ts`,
-  `updateWorkspace.ts`, `nativeUpdateInstall.ts`.
+  `updateWorkspace.ts`, `nativeUpdateInstall.ts`, `debBackgroundInstall.ts`.
 - `clientUpdateGate.ts`, `shared/clientUpdateGate.ts`: the minimum-build gate.
 - `appBundleOwnership.ts`, `registerAppBundleOwnershipIpc.ts`,
   `app/AppBundleOwnershipBanner.tsx`: a root-owned app bundle on macOS.
@@ -108,6 +108,16 @@ from the build's publish config and must match `ADE_RELEASE_REPOSITORY` (default
   terminal ([Remote runtime](../remote-runtime/README.md#machineupdateandrestart)).
 - `ADE_WINDOWS_PUBLIC_RELEASE_ENABLED=1` gates publishing Windows release
   assets; the build fails closed on Authenticode.
+- **64-bit PowerShell from the 32-bit NSIS installer.** `installer.nsh`
+  resolves PowerShell through `$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe`
+  on 64-bit Windows hosts (falling back to `$SYSDIR`), so Windows-on-ARM
+  installs never run x86 WOW64 PowerShell and hang.
+
+**Linux**: `.deb` builds use `manualInstallOnly` by default so updates go
+through the package manager. When `DebUpdater` runs in-app,
+`debBackgroundInstall.ts` executes `pkexec`/`dpkg` asynchronously off the main
+thread (holding manual quits while `dpkg` runs) instead of blocking Electron's
+event loop with `spawnSync`.
 
 **`daex brain update --apply-staged` updates the app too.** On Windows with an
 app installed, `applyWindowsDesktopUpdate` verifies the installer's sha512 and

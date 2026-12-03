@@ -99,6 +99,9 @@ enum ADEAnalyticsFeature: String, CaseIterable {
   case threadComment = "thread_comment"
   /// A lane's dev server opened in a desktop browser from the phone: `completed` only.
   case devServerOpen = "dev_server_open"
+  /// The lane's machine took a lane share change made on the phone (invite,
+  /// rights, resend, stop): `completed` only. Never an email or a grant id.
+  case laneShare = "lane_share"
   /// A machine in Settings › Machines was removed from the account (signed
   /// out), forgotten (hidden, still signed in) or shown again. Carries an
   /// `ADEAnalyticsMachineAction`; outcome `completed` or `failure`.

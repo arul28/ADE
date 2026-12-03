@@ -47,15 +47,15 @@ import {
   useThreadEntityLookup,
 } from "./threadEntities";
 
-// File links read as code that happens to be clickable: a quiet tint, the
-// file glyph, and an underline only on hover. A border plus an underline plus
-// a glyph on every path made a dense paragraph look like a form.
+// File links read as code that happens to be clickable: the file glyph, and
+// a tint and underline only on hover, like the chips (`chipStyles.css`). A
+// border plus an underline plus a glyph on every path looked like a form.
 const PATH_LINK_BASE =
   "inline-flex max-w-full cursor-pointer items-baseline gap-1 whitespace-normal [overflow-wrap:anywhere] rounded-md align-baseline"
   + " decoration-1 underline-offset-[3px] transition-colors hover:underline focus-visible:outline-none focus-visible:ring-1";
 const PATH_LINK_TONE = {
-  neutral: "bg-(color:--chat-ink)/[0.06] text-(color:--chat-ink)/88 decoration-(color:--chat-ink)/40 hover:bg-(color:--chat-ink)/[0.1] hover:text-(color:--chat-ink) focus-visible:ring-(color:--chat-ink)/30",
-  accent: "bg-sky-400/[0.08] text-sky-200/95 decoration-sky-300/45 hover:bg-sky-400/[0.14] hover:text-sky-100 focus-visible:ring-sky-300/40 [[data-theme=light]_&]:text-fg [[data-theme=light]_&]:hover:text-fg",
+  neutral: "text-(color:--chat-ink)/88 decoration-(color:--chat-ink)/40 hover:bg-(color:--chat-ink)/[0.1] hover:text-(color:--chat-ink) focus-visible:ring-(color:--chat-ink)/30",
+  accent: "text-sky-200/95 decoration-sky-300/45 hover:bg-sky-400/[0.14] hover:text-sky-100 focus-visible:ring-sky-300/40 [[data-theme=light]_&]:text-fg [[data-theme=light]_&]:hover:text-fg",
 } as const;
 
 function WorkspacePathLink({
@@ -493,9 +493,12 @@ export const MarkdownBlock = React.memo(function MarkdownBlock({
   const openFenceTail = useMemo(() => (tailMarkdown ? streamingOpenCodeFence(tailMarkdown) : null), [tailMarkdown]);
 
   const components: MarkdownComponents = useMemo(() => ({
-    ...(thought
-      ? { hr: () => <div aria-hidden data-thought-fragment-gap="" className="h-[0.6lh]" /> }
-      : {}),
+    // The `prose-hr:` classes below never applied (no typography plugin), so a
+    // divider sat flush against the text above and below it, drawn in full
+    // text colour. It gets its room and a faint rule here.
+    hr: thought
+      ? () => <div aria-hidden data-thought-fragment-gap="" className="h-[0.6lh]" />
+      : () => <hr className="my-5 border-0 border-t border-(color:--chat-ink)/[0.1]" />,
     p: ({ children, node }) => (
       paragraphHasProofCitation(node as MarkdownNode | undefined)
         ? <div data-proof-citation-paragraph="" className="my-3">{children}</div>

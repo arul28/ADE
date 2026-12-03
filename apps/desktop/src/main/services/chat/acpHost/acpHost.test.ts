@@ -430,6 +430,101 @@ describe("session entry policy", () => {
     expect(plan.suppressReplay).toBe(true);
   });
 
+  it("raises every Antigravity ask_question question, in order, past eight", () => {
+    const asked = Array.from({ length: 12 }, (_, index) => ({
+      question: `Question ${index + 1}?`,
+      options: index === 9 ? ["(Recommended) Yes", "No"] : ["A", "B"],
+      is_multi_select: index === 10,
+    }));
+    const questions = acpDialectFor("antigravity").asyncQuestions?.("ask_question", { questions: asked });
+    expect(questions?.map((entry) => entry.question)).toEqual(asked.map((entry) => entry.question));
+    expect(questions?.[9]?.options).toEqual([{ label: "Yes", recommended: true }, { label: "No" }]);
+    expect(questions?.[10]?.multiSelect).toBe(true);
+  });
+
+  // Antigravity's rejoin: `session/resume` of a session agy cannot read is
+  // -32603 "…; retry, or load it with session/load", so `session/load` decides.
+  describe("a stored session session/load cannot give back", () => {
+    type LoadOutcome = "internal_error" | "process_exit" | "internal_error_then_exit";
+    const openRejoin = (
+      load: LoadOutcome,
+      freshNew: "ok" | "fails" = "ok",
+      dialect: AcpDialect = acpDialectFor("antigravity"),
+    ) => {
+      const agents: MockAcpAgent[] = [];
+      const spawn = () => {
+        const agent = createMockAcpAgent();
+        const fresh = agents.length > 0;
+        agent.on(ACP_METHOD.sessionResume, () => ({ error: { code: -32603, message: "Failed to read session; retry, or load it with session/load" } }));
+        agent.on(ACP_METHOD.sessionLoad, () => {
+          if (load !== "process_exit") return { error: { code: -32603, message: "Internal error" } };
+          // The stored session takes the agent down: no answer, the process is gone.
+          agent.exit(1);
+          return new Promise(() => {});
+        });
+        agent.on(ACP_METHOD.sessionNew, fresh && freshNew === "fails"
+          ? () => ({ error: { code: -32000, message: "Authentication required" } })
+          : !fresh && load === "internal_error_then_exit"
+            // agy answered the load, then died before the fallback session/new.
+            ? () => {
+              agent.exit(1);
+              return new Promise(() => {});
+            }
+            : respondWithSession(fresh ? "fresh-session" : "same-process-session"));
+        agents.push(agent);
+        return agent.child;
+      };
+      const harness = makeHarness(dialect);
+      return { agents, opened: harness.open({ existingSessionId: "dead-session", adeHasTranscript: true, spawnOverride: spawn }) };
+    };
+
+    it.each<[LoadOutcome, number, string]>([
+      // A load agy failed inside: the process lives, so the new session opens on it.
+      ["internal_error", 1, "same-process-session"],
+      // A load that killed agy: the new session opens on a fresh process.
+      ["process_exit", 2, "fresh-session"],
+      // A load agy failed inside, and then it died under the fallback: a fresh process.
+      ["internal_error_then_exit", 2, "fresh-session"],
+    ])("opens a new session when the load ends in %s, never retrying the dead id", async (load, processes, sessionId) => {
+      const { agents, opened } = openRejoin(load);
+      const session = await withDeadline("open", opened);
+      expect(session.sessionId).toBe(sessionId);
+      // `mode: "new"` is what tells the chat its earlier turns must be carried over.
+      expect(session.entryPlan.mode).toBe("new");
+      expect(agents).toHaveLength(processes);
+      expect(agents[0]!.methodsReceived()).toEqual([
+        ACP_METHOD.initialize,
+        ACP_METHOD.sessionResume,
+        ACP_METHOD.sessionLoad,
+        ...(load === "process_exit" ? [] : [ACP_METHOD.sessionNew]),
+      ]);
+      if (processes === 2) expect(agents[1]!.methodsReceived()).toEqual([ACP_METHOD.initialize, ACP_METHOD.sessionNew]);
+    });
+
+    it("fails the open when the fresh process's session/new fails, with no further process", async () => {
+      const { agents, opened } = openRejoin("process_exit", "fails");
+      await expect(withDeadline("open", opened)).rejects.toThrow(/Authentication required/);
+      expect(agents).toHaveLength(2);
+      expect(agents[1]!.methodsReceived()).toEqual([ACP_METHOD.initialize, ACP_METHOD.sessionNew]);
+    });
+
+    it.each<[LoadOutcome, RegExp]>([
+      ["internal_error", /Internal error/],
+      ["process_exit", /ACP connection closed/],
+    ])("keeps the stored session of a dialect without the opt-in when the load ends in %s", async (load, message) => {
+      // Devin Cloud and the rest: the stored session may be paid, remote work
+      // that is still good, so the open fails and the id is never dropped.
+      const { agents, opened } = openRejoin(load, "ok", { ...acpDialectFor("antigravity"), loadFailureOpensNewSession: undefined });
+      await expect(withDeadline("open", opened)).rejects.toThrow(message);
+      expect(agents).toHaveLength(1);
+      expect(agents[0]!.methodsReceived()).toEqual([
+        ACP_METHOD.initialize,
+        ACP_METHOD.sessionResume,
+        ACP_METHOD.sessionLoad,
+      ]);
+    });
+  });
+
 
 
 
@@ -552,6 +647,81 @@ describe("stream translation", () => {
         { text: "step two", status: "in_progress", priority: "low" },
       ],
       turnId: "turn-1",
+    });
+  });
+
+  describe("text around tool rows", () => {
+    const say = (text: string, messageId?: string): AcpSessionUpdate =>
+      ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text }, ...(messageId ? { messageId } : {}) });
+    const run = (toolCallId: string): AcpSessionUpdate => ({
+      sessionUpdate: "tool_call",
+      toolCallId,
+      title: "ls",
+      kind: "execute",
+      status: "in_progress",
+      rawInput: { command: "ls" },
+    });
+    const progress = (toolCallId: string, status: "in_progress" | "completed"): AcpSessionUpdate => ({
+      sessionUpdate: "tool_call_update",
+      toolCallId,
+      status,
+      content: [{ type: "content", content: { type: "text", text: "." } }],
+    });
+
+    /** Each text message's whole text, in the order the messages started. */
+    function messages(updates: AcpSessionUpdate[]): string[] {
+      const byId = new Map<string, string>();
+      for (const event of translateAll(updates)) {
+        if (event.type !== "text") continue;
+        byId.set(event.messageId!, `${byId.get(event.messageId!) ?? ""}${event.text}`);
+      }
+      return [...byId.values()];
+    }
+
+    it.each([
+      {
+        label: "progress and completion of a tool already on screen leave the reply one text",
+        updates: [run("bg"), say("First."), progress("bg", "in_progress"), say(" Second"), progress("bg", "completed"), say(" tail.")],
+        expected: ["First. Second tail."],
+      },
+      {
+        label: "a new tool inside an open inline code span keeps the span whole",
+        updates: [say("keyring `0"), run("t1"), say("640` done.")],
+        expected: ["keyring `0640` done."],
+      },
+      {
+        // One newline is not a blank line: the span can still close.
+        label: "a new tool after a newline inside an open inline code span keeps the span whole",
+        updates: [say("Use `first\n"), run("t1"), say("second` done.")],
+        expected: ["Use `first\nsecond` done."],
+      },
+      {
+        label: "a blank line ends an open inline code span, so a new tool splits the reply",
+        updates: [say("Use `first\n\n"), run("t1"), say("Done.")],
+        expected: ["Use `first\n\n", "Done."],
+      },
+      {
+        label: "a new tool inside an open fence keeps the fence whole",
+        updates: [say("```bash\necho hi\n"), run("t1"), say("ls\n```\n")],
+        expected: ["```bash\necho hi\nls\n```\n"],
+      },
+      {
+        label: "a preamble, a new tool, then a reply are two messages",
+        updates: [say("Let me check that."), run("t1"), progress("t1", "completed"), say("Done.")],
+        expected: ["Let me check that.", "Done."],
+      },
+      {
+        label: "a named message resumed after a new tool starts a paragraph",
+        updates: [say("Let me check that.", "m1"), run("t1"), say("Done.", "m1")],
+        expected: ["Let me check that.\n\nDone."],
+      },
+      {
+        label: "a named message inside open code goes on without a break",
+        updates: [say("keyring `0", "m1"), run("t1"), say("640`", "m1")],
+        expected: ["keyring `0640`"],
+      },
+    ])("$label", ({ updates, expected }) => {
+      expect(messages(updates)).toEqual(expected);
     });
   });
 
@@ -1051,6 +1221,19 @@ describe("unified diff", () => {
 
   it("returns nothing when the text did not change", () => {
     expect(buildUnifiedDiff("f.ts", "same", "same")).toBe("");
+  });
+
+  it.each([
+    { path: "src/f.ts", minus: "--- a/src/f.ts", plus: "+++ b/src/f.ts" },
+    { path: "my notes.md", minus: "--- a/my notes.md\t", plus: "+++ b/my notes.md\t" },
+    { path: "tab\there.txt", minus: "--- \"a/tab\\there.txt\"", plus: "+++ \"b/tab\\there.txt\"" },
+    { path: "say \"hi\".txt", minus: "--- \"a/say \\\"hi\\\".txt\"", plus: "+++ \"b/say \\\"hi\\\".txt\"" },
+    { path: "C:\\repo\\f.ts", minus: "--- \"a/C:\\\\repo\\\\f.ts\"", plus: "+++ \"b/C:\\\\repo\\\\f.ts\"" },
+    { path: "bell\u0007\u001b.txt", minus: "--- \"a/bell\\a\\033.txt\"", plus: "+++ \"b/bell\\a\\033.txt\"" },
+    { path: "résumé.md", minus: "--- a/résumé.md", plus: "+++ b/résumé.md" },
+  ])("writes the header path $path as git does", ({ path, minus, plus }) => {
+    const [first, second] = buildUnifiedDiff(path, "a\n", "b\n").split("\n");
+    expect([first, second]).toEqual([minus, plus]);
   });
 });
 

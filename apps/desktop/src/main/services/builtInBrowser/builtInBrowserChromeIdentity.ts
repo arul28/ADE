@@ -15,20 +15,58 @@
  * header and the script never disagree — a mismatch between the two is itself
  * an automation tell.
  *
- * ADE's own app window keeps its own UA; only browser-tab sessions get this.
+ * The UA is Chrome's reduced one (`Chrome/<major>.0.0.0`), as every real
+ * Chrome sends since UA reduction; the full build stays in the high-entropy
+ * hints (`Sec-CH-UA-Full-Version-List`, `getHighEntropyValues`), as in Chrome.
+ *
+ * Web workers (dedicated, shared and service) read only the app-wide
+ * `app.userAgentFallback`, never a session's UA. A page whose worker disagrees
+ * with its script fails Cloudflare Turnstile (error 600010), so the fallback
+ * is Chrome's too (`configureAppChromeUserAgentFallback`, at app start), and
+ * DAEX's own app window keeps its native UA through a pin on its session.
  */
 
 /** Chromium 152's GREASE brand, as its `navigator.userAgentData.brands` reports it. */
 const CHROMIUM_GREASE_BRAND = "Not?A_Brand";
 
-/** Strip every token Chrome would not send: Electron's and the app's own name. */
+/**
+ * Chrome's reduced UA on this engine: every token Chrome would not send
+ * (Electron's and the app's own name) dropped, and the Chrome version reduced
+ * to `<major>.0.0.0`. A UA with no `Chrome/` token is returned as it was.
+ */
 export function chromeUserAgent(userAgent: string): string {
   return userAgent
     .replace(/ Electron\/\S+/g, "")
     // Electron inserts `<app name>/<version>` between the engine and `Chrome/`.
     .replace(/(\(KHTML, like Gecko\))((?: [^\s()/]+\/[^\s()]+)+?)(?= Chrome\/)/, "$1")
+    .replace(/ Chrome\/(\d+)(?:\.\d+)*/, " Chrome/$1.0.0.0")
     .replace(/\s{2,}/g, " ")
     .trim();
+}
+
+type UserAgentFallbackApp = { userAgentFallback: string };
+type UserAgentSession = { setUserAgent: (userAgent: string) => void };
+
+/**
+ * Make Chrome's identity the app-wide fallback, which is the only UA web
+ * workers read, while DAEX's own app window keeps its native UA.
+ *
+ * The default session follows the fallback too, so it is pinned to the native
+ * UA first. Call once after `app` is ready (`session.defaultSession` needs it)
+ * and before any window or browser session exists. Returns whether anything
+ * changed; a second call is a no-op because the fallback is already Chrome's.
+ */
+export function configureAppChromeUserAgentFallback(
+  electronApp: UserAgentFallbackApp,
+  defaultSession: UserAgentSession,
+): boolean {
+  const nativeUserAgent = electronApp.userAgentFallback;
+  if (!nativeUserAgent || !/ Chrome\//.test(nativeUserAgent)) return false;
+  const chrome = chromeUserAgent(nativeUserAgent);
+  if (chrome === nativeUserAgent) return false;
+  defaultSession.setUserAgent(nativeUserAgent);
+  electronApp.userAgentFallback = chrome;
+  return true;
 }
 
 /** The Chromium build this Electron ships, e.g. "152.0.7977.169". */
@@ -79,8 +117,8 @@ function headerName(headers: Record<string, string>, lower: string): string | un
 /**
  * One request's headers, rewritten to Chrome's identity.
  *
- * - The UA loses any Electron or app token (a CDP device preset sets its own
- *   UA and is left alone, because it already carries no such token). A
+ * - Electron's own UA becomes Chrome's reduced one (a CDP device preset sets
+ *   its own UA and is left alone, because it carries no Electron token). A
  *   request whose UA is not Chrome's at all (a Safari device preset) is not
  *   touched.
  * - A Sec-CH-UA that is present gains the Google Chrome brand; one that is
@@ -105,7 +143,10 @@ export function withChromeIdentityHeaders(
   // sends its own identity through CDP, with no Chrome hints on purpose:
   // adding Chrome's brand would contradict it.
   if (uaKey && !/ Chrome\//.test(requestHeaders[uaKey]!)) return null;
-  if (uaKey) {
+  // Only Electron's own UA is rewritten. A UA without the Electron token was
+  // set on purpose (a device preset or a custom UA through CDP) and the page
+  // reads the same one from script, so the header must keep it as it is.
+  if (uaKey && / Electron\//.test(requestHeaders[uaKey]!)) {
     const cleaned = chromeUserAgent(requestHeaders[uaKey]!);
     if (cleaned !== requestHeaders[uaKey]) edit()[uaKey] = cleaned;
   }
