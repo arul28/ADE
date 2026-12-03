@@ -16,7 +16,8 @@ import {
 } from "../../../shared/types/bots";
 import type { RecentProjectSummary } from "../../../shared/types";
 import { botsSnapshot, noteBotMade, refreshBots, useBotIds } from "../../state/botsStore";
-import { useCloudAccount } from "../../state/cloudAccountStore";
+import { retryCloudAccountRead, useCloudAccount, useCloudAccountReadFailed } from "../../state/cloudAccountStore";
+import { useAdeCloudEnabled } from "../../state/cloudAccess";
 import { ADE_CLOUD_PLAN_ANCHOR, adeCloudSettingsRoute } from "../settings/settingsHash";
 import { Dialog } from "../ui/dialog";
 import { cn } from "../ui/cn";
@@ -112,9 +113,20 @@ export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => 
   // plan's are in use (the account as already read; no new call).
   const cloudPicked = !adopt && where?.id === "cloud";
   const cloudAccount = useCloudAccount(cloudPicked);
+  const cloudOn = useAdeCloudEnabled(cloudPicked);
+  const cloudReadFailed = useCloudAccountReadFailed(cloudPicked);
   const cloudLine = cloudPicked ? botCloudComputersLine(cloudAccountComputers(cloudAccount)) : null;
+  // Until the plan's limit is known, DAEX Cloud waits (reading, or failed with
+  // Retry); a full plan blocks. Never fails open. Other homes never wait on it.
+  const cloudState: "off" | "reading" | "failed" | "known" = !cloudPicked
+    ? "known"
+    : !cloudOn
+      ? "off"
+      : cloudLine
+        ? "known"
+        : cloudReadFailed ? "failed" : "reading";
   const cloudFull = cloudLine?.full ?? false;
-  const blocked = !cleanName || busy || full || (adopt ? false : !where || cloudFull);
+  const blocked = !cleanName || busy || full || (adopt ? false : !where || cloudFull || cloudState !== "known");
 
   const adoptChat = async (from: NewBotAdopt, botName: string) => {
     const missing = `Needs an update on ${from.machineId === THIS_MACHINE_ID ? "this computer" : from.machineName}.`;
@@ -238,6 +250,20 @@ export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => 
               );
             })}
           </div>
+          {cloudState === "reading" ? (
+            <div className="mt-1 px-0.5 text-[11.5px] text-[var(--kit-text-3)]" role="status" data-testid="new-bot-cloud-reading">
+              {`Reading your ${BRAND.CLOUD_NAME} plan…`}
+            </div>
+          ) : cloudState === "failed" || cloudState === "off" ? (
+            <div className="mt-1 flex items-center gap-2 px-0.5 text-[11.5px] text-[var(--kit-crit)]" role="status" data-testid="new-bot-cloud-failed">
+              <span className="min-w-0 flex-1">
+                {cloudState === "off" ? `${BRAND.CLOUD_NAME} isn't available in this window.` : `Couldn't read your ${BRAND.CLOUD_NAME} plan.`}
+              </span>
+              {cloudState === "failed" ? (
+                <button type="button" className="shrink-0 rounded-md border border-accent/25 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/15" onClick={retryCloudAccountRead}>Retry</button>
+              ) : null}
+            </div>
+          ) : null}
           {cloudLine ? (
             <div className={cn("mt-1 flex items-center gap-2 px-0.5 text-[11.5px]", cloudFull ? "text-[var(--kit-warn)]" : "text-[var(--kit-text-3)]")} data-testid="new-bot-cloud-line">
               <span className="min-w-0 flex-1">{cloudLine.text}</span>

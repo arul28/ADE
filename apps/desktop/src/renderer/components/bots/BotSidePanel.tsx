@@ -24,6 +24,7 @@ import { listBotChildren } from "./botAgentChatApi";
 import type { BotHomeView } from "./botHome";
 import { BotAppsPanel } from "./BotAppsPanel";
 import { BotComputerPanel } from "./BotComputerPanel";
+import { BotReadFailed } from "./BotReadFailed";
 
 export type BotPanelTab = "activity" | "apps" | "memory" | "computer";
 
@@ -52,23 +53,34 @@ function noteLines(text: string | null | undefined): string[] {
 function useBotActivity(bot: BotSummary, home: BotHomeView, turnsFinished: number, visible: boolean) {
   const [children, setChildren] = useState<AgentChatSessionSummary[]>([]);
   const [needs, setNeeds] = useState<CtoNeedsSnapshot["needs"]>([]);
+  // A failed read is said with Retry, never shown as "Nothing running".
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const target = home.live ? home.target : null;
   useEffect(() => {
     setChildren([]);
     setNeeds([]);
+    setError(null);
   }, [home.key]);
   useEffect(() => {
     if (!visible || !target) return undefined;
     let cancelled = false;
-    void listBotChildren(bot.id, target).then((rows) => { if (!cancelled) setChildren(rows); }).catch(() => {});
+    const fail = (err: unknown) => { if (!cancelled) setError(errorMessage(err)); };
+    setError(null);
+    void listBotChildren(bot.id, target).then((rows) => { if (!cancelled) setChildren(rows); }).catch(fail);
     void window.ade.bots.call<CtoNeedsSnapshot>({ botId: bot.id, method: "getNeeds" }, target)
       .then((snapshot) => { if (!cancelled) setNeeds(Array.isArray(snapshot?.needs) ? snapshot.needs : []); })
-      .catch(() => {});
+      .catch(fail);
     return () => { cancelled = true; };
     // Keyed on the home's key: a rebuilt target for the same home reads nothing again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bot.id, home.key, turnsFinished, visible]);
-  return { children, needs };
+  }, [bot.id, home.key, turnsFinished, visible, attempt]);
+  const retry = useCallback(() => setAttempt((value) => value + 1), []);
+  return { children, needs, error, retry };
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error && err.message ? err.message : String(err);
 }
 
 /** What `bots.call({ method: "chat.listOutputs" })` answers: the PRs and proof of the scout's chat and the chats it started. */
@@ -82,15 +94,24 @@ const PROOF_SHOWN = 6;
  * turns ends. A home whose DAEX is older than this call answers nothing, and
  * the sections stay away. Never read while a cloud home rests.
  */
-function useBotOutputs(bot: BotSummary, home: BotHomeView, turnsFinished: number, visible: boolean): BotOutputs | null {
+function useBotOutputs(
+  bot: BotSummary,
+  home: BotHomeView,
+  turnsFinished: number,
+  visible: boolean,
+): { outputs: BotOutputs | null; error: string | null; retry: () => void } {
   const [outputs, setOutputs] = useState<BotOutputs | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const target = home.live ? home.target : null;
   useEffect(() => {
     setOutputs(null);
+    setError(null);
   }, [home.key]);
   useEffect(() => {
     if (!visible || !target) return undefined;
     let cancelled = false;
+    setError(null);
     void window.ade.bots.call<Partial<BotOutputs> | null>({ botId: bot.id, method: "chat.listOutputs", args: {} }, target)
       .then((answer) => {
         if (cancelled) return;
@@ -99,12 +120,13 @@ function useBotOutputs(bot: BotSummary, home: BotHomeView, turnsFinished: number
           proof: Array.isArray(answer?.proof) ? answer.proof : [],
         });
       })
-      .catch(() => {});
+      .catch((err) => { if (!cancelled) setError(errorMessage(err)); });
     return () => { cancelled = true; };
     // Keyed on the home's key: a rebuilt target for the same home reads nothing again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bot.id, home.key, turnsFinished, visible]);
-  return outputs;
+  }, [bot.id, home.key, turnsFinished, visible, attempt]);
+  const retry = useCallback(() => setAttempt((value) => value + 1), []);
+  return { outputs, error, retry };
 }
 
 const PR_STATE_WORD: Record<PrSummary["state"], string> = { open: "Open", draft: "Draft", merged: "Merged", closed: "Closed" };
@@ -263,8 +285,9 @@ function BotActivityTab({
   onOpenSettings: (section?: string) => void;
 }) {
   const navigate = useNavigate();
-  const { children, needs } = useBotActivity(bot, home, turnsFinished, true);
-  const outputs = useBotOutputs(bot, home, turnsFinished, true);
+  const activity = useBotActivity(bot, home, turnsFinished, true);
+  const { children, needs } = activity;
+  const { outputs, error: outputsError, retry: retryOutputs } = useBotOutputs(bot, home, turnsFinished, true);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const memory = useCtoMemory(null);
   const refreshMemory = memory.refresh;
@@ -325,8 +348,16 @@ function BotActivityTab({
           </ul>
         ) : null}
         {openChildren.length > shown.length ? <p className="ade-cto-more">+{openChildren.length - shown.length} more</p> : null}
-        {!working && shown.length === 0 ? <CtoEmptyLine icon={<Coffee size={14} />}>Nothing running</CtoEmptyLine> : null}
+        {!working && shown.length === 0 ? (
+          activity.error
+            ? <BotReadFailed what="what it's running" message={activity.error} onRetry={activity.retry} testId="bot-activity-read-failed" />
+            : <CtoEmptyLine icon={<Coffee size={14} />}>Nothing running</CtoEmptyLine>
+        ) : null}
       </section>
+
+      {outputsError && !outputs ? (
+        <BotReadFailed what="its PRs and proof" message={outputsError} onRetry={retryOutputs} testId="bot-outputs-read-failed" />
+      ) : null}
 
       {needs.length > 0 ? (
         <section className="ade-cto-section" aria-label="Waiting on you">
@@ -417,10 +448,12 @@ function BotActivityTab({
               See all <CaretRight size={9} weight="bold" aria-hidden />
             </button>
           </div>
-          <CtoOpenWorkList items={memory.memory?.openWork ?? []} onChange={onOpenWork} compact />
+          {memory.error && !memory.memory && !memory.loading
+            ? <BotReadFailed what="its open work" message={memory.error} onRetry={() => void refreshMemory()} />
+            : <CtoOpenWorkList items={memory.memory?.openWork ?? []} onChange={onOpenWork} compact />}
         </section>
       ) : home.kind === "none" ? (
-        <CtoEmptyLine icon={<Coffee size={14} />} hint="Choose where it lives in its settings">No home yet</CtoEmptyLine>
+        <CtoEmptyLine icon={<Coffee size={14} />} hint="Choose where it lives in the Computer tab">No home yet</CtoEmptyLine>
       ) : null}
     </>
   );
@@ -449,6 +482,14 @@ function BotRestingActivity({ bot }: { bot: BotSummary }) {
     </section>
   );
   if (!copy) {
+    if (copyRead.state.status === "failed") {
+      return (
+        <>
+          {nowSection}
+          <BotReadFailed what="what it saved" message={copyRead.state.message} onRetry={copyRead.retry} testId="bot-resting-activity-read-failed" />
+        </>
+      );
+    }
     return (
       <>
         {nowSection}
@@ -527,6 +568,9 @@ function BotMemoryTab({
   if (home.resting) {
     const copy = copyRead.state.data?.available ? copyRead.state.data.copy : null;
     if (copy) return <CtoCopyBody copy={copy} origin={bot.project?.origin ?? null} active homeName={BRAND.CLOUD_NAME} />;
+    if (copyRead.state.status === "failed") {
+      return <BotReadFailed what="its notes" message={copyRead.state.message} onRetry={copyRead.retry} testId="bot-memory-read-failed" />;
+    }
     return (
       <CtoEmptyLine icon={<Notebook size={14} />}>
         {copyRead.state.status === "loading" ? "Loading…" : "Nothing saved yet."}
@@ -549,6 +593,8 @@ function BotMemoryTab({
         <ul className="ade-cto-notes">
           {notes.slice(0, 12).map((note, index) => <li key={`${index}:${note}`} title={note}>{note}</li>)}
         </ul>
+      ) : memory.error && !memory.memory && !memory.loading ? (
+        <BotReadFailed what="its notes" message={memory.error} onRetry={() => void refreshMemory()} testId="bot-memory-read-failed" />
       ) : (
         <CtoEmptyLine icon={<Notebook size={14} />} hint={memory.loading ? undefined : `Tell ${bot.name} something worth keeping`}>
           {memory.loading ? "Loading…" : "No notes yet"}

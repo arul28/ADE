@@ -20,6 +20,7 @@ import { CtoCopyBody } from "../cto/CtoAccountCopyView";
 import { getModelById } from "../../../shared/modelRegistry";
 import { botPath } from "./BotsPage";
 import { useLocalDeviceId } from "./botHome";
+import { BotReadFailed } from "./BotReadFailed";
 
 /**
  * A scout's settings: the CTO's (Look, Brain, Memory, Routines,
@@ -85,10 +86,15 @@ export function BotSettings({
   // wakes it ("Wake to change"; any call to its computer wakes it). Opening a
   // section never does.
   const [waking, setWaking] = useState(false);
+  const [wakeError, setWakeError] = useState<string | null>(null);
   const wake = useCallback(() => {
     if (!home.resting || !home.target || waking) return;
     setWaking(true);
-    void window.ade.bots.call({ botId: bot.id, method: "getState" }, home.target).catch(() => {});
+    setWakeError(null);
+    // A failed wake says so and gives the button back; it never stays "Waking…".
+    void window.ade.bots.call({ botId: bot.id, method: "getState" }, home.target)
+      .catch((err) => setWakeError(ipcErrorMessage(err) || `Couldn't wake its ${BRAND.CLOUD_NAME} computer.`))
+      .finally(() => setWaking(false));
   }, [bot.id, home.resting, home.target, waking]);
 
   const onIdentityChange = useCallback(async (patch: CtoIdentityPatch) => {
@@ -147,12 +153,13 @@ export function BotSettings({
           modelId={currentModelId}
           canWake={Boolean(home.target)}
           waking={waking}
+          wakeError={wakeError}
           onWake={wake}
         />
       );
     }
     return <p className="ade-modern-muted">Loading…</p>;
-  }, [bot, bridge, currentModelId, home.label, home.offline, home.resting, home.target, wake, waking]);
+  }, [bot, bridge, currentModelId, home.label, home.offline, home.resting, home.target, wake, wakeError, waking]);
 
   const extraSections = useMemo<CtoSettingsExtraSection[]>(() => [
     { id: "project", label: "Project", icon: <FolderSimple size={15} />, render: () => <ProjectSection bot={bot} /> },
@@ -204,6 +211,7 @@ function RestingPane({
   modelId,
   canWake,
   waking,
+  wakeError,
   onWake,
 }: {
   bot: BotSummary;
@@ -211,6 +219,7 @@ function RestingPane({
   modelId: string;
   canWake: boolean;
   waking: boolean;
+  wakeError: string | null;
   onWake: () => void;
 }) {
   const copyRead = useAdeCloudAccountRead(pane === "brain" ? null : { call: "botCopy" as const, botId: bot.id });
@@ -221,10 +230,14 @@ function RestingPane({
       ? <p className="ade-modern-muted" role="status">Waking its {BRAND.CLOUD_NAME} computer…</p>
       : (
         <div className="flex items-center gap-2">
-          <button type="button" className="kit-btn" data-size="sm" onClick={onWake} data-testid="bot-wake-to-change">Wake to change</button>
-          <span className="ade-modern-muted">
-            {pane === "brain" ? `Its ${BRAND.CLOUD_NAME} computer's sign-ins decide what it can run on.` : "Changes are made on its computer."}
-          </span>
+          <button type="button" className="kit-btn" data-size="sm" onClick={onWake} data-testid="bot-wake-to-change">{wakeError ? "Try again" : "Wake to change"}</button>
+          {wakeError ? (
+            <span className="text-[12px] text-[var(--kit-crit)]" role="alert" data-testid="bot-wake-failed">{wakeError}</span>
+          ) : (
+            <span className="ade-modern-muted">
+              {pane === "brain" ? `Its ${BRAND.CLOUD_NAME} computer's sign-ins decide what it can run on.` : "Changes are made on its computer."}
+            </span>
+          )}
         </div>
       );
   if (pane === "brain") {
@@ -240,7 +253,9 @@ function RestingPane({
   }
   return (
     <div className="flex flex-col gap-3">
-      {copy ? <CtoCopyBody copy={copy} origin={bot.project?.origin ?? null} active homeName={BRAND.CLOUD_NAME} /> : (
+      {copy ? <CtoCopyBody copy={copy} origin={bot.project?.origin ?? null} active homeName={BRAND.CLOUD_NAME} /> : copyRead.state.status === "failed" ? (
+        <BotReadFailed what="what its computer saved" message={copyRead.state.message} onRetry={copyRead.retry} testId="bot-settings-read-failed" />
+      ) : (
         <p className="ade-modern-muted">{copyRead.state.status === "loading" ? "Loading…" : "Nothing saved from its computer yet."}</p>
       )}
       {action}

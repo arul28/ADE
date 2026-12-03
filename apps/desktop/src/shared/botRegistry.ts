@@ -111,6 +111,8 @@ export function parseBotPinId(id: unknown): { kind: "bot"; botId: BotId } | { ki
  */
 export function parseBotPins(value: unknown): string[] {
   if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+  // Another version is not this build's list: no pins (docs/features/bots/README.md).
+  if ((value as { v?: unknown }).v !== 1) return [];
   const ids = (value as { ids?: unknown }).ids;
   if (!Array.isArray(ids)) return [];
   const out: string[] = [];

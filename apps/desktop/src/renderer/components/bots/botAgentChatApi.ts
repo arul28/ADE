@@ -264,7 +264,7 @@ function createBotChatPush(
     held = null;
     for (const payload of queued) take(payload);
   };
-  const useDrain = () => {
+  const startDrain = () => {
     if (!stopDrain && listeners.size) stopDrain = drain.subscribe(fanout);
   };
   const retryLater = () => {
@@ -280,7 +280,7 @@ function createBotChatPush(
     const onChatEvent = window.ade.bots.onChatEvent;
     if (!onChatEvent) {
       // The hosted web client has no push.
-      useDrain();
+      startDrain();
       return;
     }
     const home = target();
@@ -301,7 +301,7 @@ function createBotChatPush(
       }
       stopPush = null;
       held = null;
-      if (state === "unsupported" && reason === "older_home") useDrain();
+      if (state === "unsupported" && reason === "older_home") startDrain();
       else retryLater();
     });
   };

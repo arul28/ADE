@@ -3,7 +3,7 @@ import { BellSlash, DotsThree, PushPin, PushPinSlash, SpinnerGap } from "@phosph
 import { BRAND } from "../../../shared/brand";
 import { botBadges } from "../../../shared/botRegistry";
 import { isBotId, type BotId, type BotSummary } from "../../../shared/types/bots";
-import { botActivityLine, isBotSendQueued, setBotPinned, useBotPins, useBotsById, useBotsLoad } from "../../state/botsStore";
+import { botActivityLine, isBotSendQueued, refreshBots, setBotPinned, useBotPins, useBotsById, useBotsLoad } from "../../state/botsStore";
 import { cn } from "../ui/cn";
 import { ContextMenu, type ContextMenuEntry } from "../ui/ContextMenu";
 import { BotAvatar } from "./avatar/BotAvatar";
@@ -30,8 +30,9 @@ export function botRowLine(bot: BotSummary, home: { label: string; offline: bool
 }
 
 const LINE_TONE: Record<BotRowLine["tone"], string> = {
-  warn: "text-amber-300/90",
-  live: "text-sky-300/80",
+  // The theme's status tones, readable on both themes.
+  warn: "text-warning",
+  live: "text-info",
   muted: "text-muted-fg/45",
   plain: "text-muted-fg/45",
 };
@@ -136,7 +137,7 @@ export function BotRailList({
 }) {
   const byId = useBotsById();
   const pins = useBotPins();
-  const { load } = useBotsLoad();
+  const { load, message } = useBotsLoad();
   const resolveHome = useBotHomeResolver(active);
   const sections = useMemo(() => botRailSections(byId.values(), query, pins, pinnedChats.ids), [byId, pinnedChats.ids, pins, query]);
   const [menu, setMenu] = useState<RowMenu>(null);
@@ -163,7 +164,19 @@ export function BotRailList({
   const errorNode = pinError ? <p className="px-2 pb-1 font-sans text-[10.5px] text-[var(--kit-crit)]" role="alert">{pinError}</p> : null;
   if (sections.length === 0) {
     // The search found none, or there are none yet: the chats below still list.
-    if (query.trim() || load !== "ready") return null;
+    if (query.trim() || (load !== "ready" && load !== "unavailable")) return null;
+    if (load === "unavailable") {
+      // The first read failed: not "none yet".
+      return (
+        <div className="mb-2 px-2 pb-1 pt-2" data-testid="bot-rail-read-failed">
+          <div className="px-0 pb-1 font-sans text-[10px] font-medium uppercase tracking-[0.08em] text-muted-fg/40">{BRAND.BOTS_TAB_LABEL}</div>
+          <p className="flex items-center gap-2 px-0.5 font-sans text-[11px] leading-5 text-[var(--kit-crit)]" role="status" title={message ?? undefined}>
+            <span className="min-w-0 truncate">{`Couldn't load your ${BRAND.BOTS_NOUN}.`}</span>
+            <button type="button" className="shrink-0 rounded px-1 text-muted-fg/70 hover:bg-fg/[0.06] hover:text-fg" onClick={() => void refreshBots()}>Retry</button>
+          </p>
+        </div>
+      );
+    }
     return (
       <div className="mb-2 px-2 pb-1 pt-2">
         <div className="px-0 pb-1 font-sans text-[10px] font-medium uppercase tracking-[0.08em] text-muted-fg/40">{BRAND.BOTS_TAB_LABEL}</div>

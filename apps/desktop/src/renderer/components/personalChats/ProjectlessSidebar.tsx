@@ -4,6 +4,7 @@ import { BRAND } from "../../../shared/brand";
 import { MENU_ITEM_CLASS, MENU_SURFACE_CLASS } from "../ui/paneMenuTokens";
 import type { PersonalChatRow } from "./personalChatMachines";
 import { cn } from "../ui/cn";
+import { Z_LAYERS } from "../ui/zLayers";
 import { ToolLogo } from "../terminals/ToolLogos";
 import { providerChatAccent } from "../chat/chatSurfaceTheme";
 import { providerToolType, relativeTime, sessionRowDetail, sessionRowStatus, sessionTitle } from "./sessionHelpers";
@@ -302,7 +303,8 @@ export function ProjectlessSidebar({
             {scouts && newMenuOpen ? (
               <div
                 role="menu"
-                className={cn(MENU_SURFACE_CLASS, "absolute right-0 top-9 z-50 w-[168px]")}
+                className={cn(MENU_SURFACE_CLASS, "absolute right-0 top-9 w-[168px]")}
+                style={{ zIndex: Z_LAYERS.popover }}
                 data-testid="rail-new-menu"
               >
                 <button

@@ -147,6 +147,16 @@ describe("reading the bot registry rows", () => {
     expect(parsed.bots[0]!.look.color).not.toBe("chartreuse");
   });
 
+  // The pins row is written by the phone and the desktop alike: only version 1 is this build's list.
+  it.each<[string, unknown, string[]]>([
+    ["a v1 list", { v: 1, ids: [ID] }, [ID]],
+    ["a newer version", { v: 2, ids: [ID] }, []],
+    ["a list with no version", { ids: [ID] }, []],
+  ])("reads the account's pins from %s", (_label, value, pins) => {
+    const parsed = parseBotRows([row("bot", ID, record(ID)), row("bots.pins", ID, value)]);
+    expect(parsed.pins).toEqual(pins);
+  });
+
   it.each([null, 7, "text", [], { v: 1 }])("never throws on a value like %j", (value) => {
     const rows = (["bot", "deleted", "project", "home", "brain", "mute", "status", "read"] as const).map((part) => row(part, ID, value));
     expect(() => parseBotRows(rows)).not.toThrow();

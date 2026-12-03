@@ -23,6 +23,8 @@ import { useBotHomeProjectPin, useBotScreenPin } from "./useBotHomeProjectPin";
 import { useAdeCloudAccountRead } from "../../lib/adeCloudAccountRead";
 import { isWebClientMode } from "../../lib/webClientMode";
 import { BotScreenWebView } from "./BotScreenWebView";
+import { BotReadFailed } from "./BotReadFailed";
+import { RemoteOrLaneTool } from "../terminals/remoteWorkToolPanels";
 
 /** What `bots.call({ method: "computerView" })` answers (`screen` from homes that know it). */
 type BotComputerView = { botId: string; sessionId: string | null; laneId: string | null; toolUse: SessionToolUse[]; screen?: BotComputerScreen | null };
@@ -49,6 +51,7 @@ export function BotComputerPanel({ bot, home, turnsFinished }: { bot: BotSummary
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
   const [moving, setMoving] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const target = home.live ? home.target : null;
   // A resting cloud home: what its computer had open at its last save, from the account copy (wakes nothing).
   const copyRead = useAdeCloudAccountRead(home.resting ? { call: "botCopy" as const, botId: bot.id } : null);
@@ -73,7 +76,7 @@ export function BotComputerPanel({ bot, home, turnsFinished }: { bot: BotSummary
     return () => { cancelled = true; };
     // Keyed on the home's key: a rebuilt target for the same home reads nothing again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bot.id, home.key, turnsFinished]);
+  }, [bot.id, home.key, turnsFinished, attempt]);
 
   // A home that names its screen shows it in its own section, so its desktop use is not listed twice.
   const knowsScreen = view != null && "screen" in view;
@@ -103,6 +106,9 @@ export function BotComputerPanel({ bot, home, turnsFinished }: { bot: BotSummary
     if (home.resting) {
       // What it had open at its last save: a record, never live, and never "asleep".
       if (savedUses.length === 0) {
+        if (copyRead.state.status === "failed") {
+          return <BotReadFailed what="what it had open" message={copyRead.state.message} onRetry={copyRead.retry} testId="bot-computer-read-failed" />;
+        }
         return (
           <CtoEmptyLine icon={<Monitor size={14} />} hint={`What it opens shows here while its ${BRAND.CLOUD_NAME} computer works.`}>
             {copyRead.state.status === "loading" ? "Loading…" : "Nothing open"}
@@ -129,7 +135,7 @@ export function BotComputerPanel({ bot, home, turnsFinished }: { bot: BotSummary
         </section>
       );
     }
-    if (error) return <CtoEmptyLine icon={<Monitor size={14} />} tone="crit" hint={error}>Couldn't read what it has open</CtoEmptyLine>;
+    if (error) return <BotReadFailed what="what it has open" message={error} onRetry={() => setAttempt((value) => value + 1)} testId="bot-computer-read-failed" />;
     if (uses.length === 0 && !screen) {
       return <CtoEmptyLine icon={<Monitor size={14} />}>{target && !view ? "Loading…" : "Nothing open"}</CtoEmptyLine>;
     }
@@ -359,6 +365,27 @@ function BotToolViewer({
   if (!mapped) {
     cannot = `${sessionToolUseLabel(use)} has no live view here.`;
   } else if (machineKey) {
+    if (workCopy && mapped.tool === "browser") {
+      // The browser has no device row to pick a machine by: its pane is
+      // mounted on the work copy's machine directly, through that machine's
+      // own pin once this window reaches it. Never the home's or the tab's.
+      const Browser = WORK_TOOL_COMPONENTS.browser;
+      return (
+        <div className="ade-bot-viewer" data-testid="bot-tool-viewer" data-tool="browser">
+          <RemoteOrLaneTool
+            use={workCopy}
+            testId="bot-browser-remote"
+            renderLane={() => null}
+            renderRemote={(remote, remotePin) => (
+              <Browser
+                key={`${remotePin.key}:${remote.workCopyLaneId}`}
+                {...viewerProps({ laneId: remote.workCopyLaneId, runtimePin: remotePin, sessionId, remoteWork, deviceMachines: {} })}
+              />
+            )}
+          />
+        </div>
+      );
+    }
     if (!workCopy || !mapped.kind) {
       cannot = `${bot.name} drives this on ${use.machineName ?? "another computer"}; its live view shows from a chat there.`;
     } else {
@@ -370,6 +397,8 @@ function BotToolViewer({
         isChat: false,
         isViewer: false,
       };
+      // The pane picks the work copy on `machine` and reads it through that
+      // machine's own pin (`RemoteOrLaneTool`); `homePin` is only the chat's.
       props = viewerProps({ laneId: workCopy.workCopyLaneId, runtimePin: homePin, sessionId, remoteWork, deviceMachines: { [mapped.kind]: machine } });
     }
   } else if (homePin && laneId) {

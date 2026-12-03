@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { useNavigate } from "react-router-dom";
 import { GearSix, SidebarSimple } from "@phosphor-icons/react";
 import { BRAND } from "../../../shared/brand";
-import { getAppDefaultModelDescriptor } from "../../../shared/modelRegistry";
+import { getAppDefaultModelDescriptor, getModelById, resolveChatProviderForDescriptor } from "../../../shared/modelRegistry";
 import type { BotAvatarState, BotId, BotSummary } from "../../../shared/types/bots";
 import type { AgentChatSessionSummary, ChatSurfacePresentation } from "../../../shared/types";
 import { botActivityLine, markBotRead, refreshBots, useBot, useBotSendQueued, useBotsLoad } from "../../state/botsStore";
@@ -22,6 +22,7 @@ import { useBotHomeProjectPin } from "./useBotHomeProjectPin";
 import { useBotHome, type BotHomeView } from "./botHome";
 import { BotSidePanel, type BotPanelTab } from "./BotSidePanel";
 import { BotSettings } from "./BotSettings";
+import { BotReadFailed } from "./BotReadFailed";
 import { botPath } from "./BotsPage";
 import { noteBotPageOpen } from "../../hooks/useBotAttention";
 import { registerBotCaptureTarget } from "./botCaptureTarget";
@@ -106,10 +107,13 @@ function summaryOf(value: unknown, bot: BotSummary): AgentChatSessionSummary | n
  */
 function restingSummary(bot: BotSummary): AgentChatSessionSummary {
   const modelId = bot.brain?.modelId || getAppDefaultModelDescriptor()?.id || "";
+  // The model's own agent (Codex, Grok, ...); Claude only for an id this build does not know.
+  const descriptor = modelId ? getModelById(modelId) : null;
+  const provider = (descriptor ? resolveChatProviderForDescriptor(descriptor).provider : "claude") as AgentChatSessionSummary["provider"];
   return {
     sessionId: bot.status?.sessionId ?? `bot-pending:${bot.id}`,
     laneId: "",
-    provider: "claude",
+    provider,
     model: modelId,
     modelId,
     title: null,
@@ -137,7 +141,7 @@ export function BotPage({
   onBornShown?: () => void;
 }) {
   const bot = useBot(botId);
-  const { load } = useBotsLoad();
+  const { load, message } = useBotsLoad();
 
   // A scout page opened: read the registry again (on the hosted web client
   // the main way a status raised elsewhere shows up).
@@ -151,9 +155,14 @@ export function BotPage({
         <div className="ade-cto-main">
           <div className="ade-cto-stage">
             <div className="ade-cto-waking"><div className="ade-cto-waking-inner">
-              <p className="ade-cto-status-word" role="status">
-                <span>{load === "ready" || load === "unavailable" ? `This ${BRAND.BOT_NOUN} isn't on your account.` : "Loading…"}</span>
-              </p>
+              {load === "unavailable" ? (
+                // The first registry read failed: not "isn't on your account".
+                <BotReadFailed what={`your ${BRAND.BOTS_NOUN}`} message={message} onRetry={() => void refreshBots()} testId="bot-page-read-failed" />
+              ) : (
+                <p className="ade-cto-status-word" role="status">
+                  <span>{load === "ready" ? `This ${BRAND.BOT_NOUN} isn't on your account.` : "Loading…"}</span>
+                </p>
+              )}
             </div></div>
           </div>
         </div>
@@ -334,7 +343,8 @@ function BotPageBody({
     writePanelOpen(open);
   }, []);
   const docked = pageWidth === 0 || pageWidth >= CTO_PANEL_DOCK_MIN_WIDTH;
-  const panelAvailable = !settings && home.kind !== "none";
+  // A scout with no home still gets the panel: its Computer tab is where it is given one (Move).
+  const panelAvailable = !settings;
   const panelShown = panelAvailable && panelOpen;
   const accent = BOT_PAGE_ACCENT;
 
@@ -357,7 +367,16 @@ function BotPageBody({
 
   const stage = (() => {
     if (home.kind === "none") {
-      return <CtoStateCard look={bot.look} name={bot.name} avatar="idle" status="No home yet" statusHint={`Choose where this ${BRAND.BOT_NOUN} lives in its settings.`} action={{ label: "Settings", onClick: () => navigate(botPath(botId, true)) }} />;
+      return (
+        <CtoStateCard
+          look={bot.look}
+          name={bot.name}
+          avatar="idle"
+          status="No home yet"
+          statusHint={`Choose the computer this ${BRAND.BOT_NOUN} lives on.`}
+          action={{ label: "Choose a computer", onClick: () => { setPanelTab("computer"); setPanelOpen(true); } }}
+        />
+      );
     }
     if (home.offline) {
       return (
@@ -543,7 +562,6 @@ function BotHeaderPill({
           aria-pressed={panelOpen}
           aria-label={panelOpen ? "Hide panel" : "Show panel"}
           title={panelOpen ? "Hide panel" : "Show panel"}
-          disabled={home.kind === "none"}
           onClick={onTogglePanel}
         >
           <SidebarSimple size={14} weight={panelOpen ? "fill" : "regular"} style={{ transform: "scaleX(-1)" }} />
