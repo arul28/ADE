@@ -14,8 +14,8 @@
  *   `readyTimeoutMs`, so the next press starts fresh; one still loading gets
  *   up to `loadTimeoutMs` from the press.
  * - A project picked in the pop-up's own menu (`picked`) is the one later
- *   presses start in, until the person changes the project in DAEX or the
- *   pop-up's window goes.
+ *   presses start in, while DAEX still shows the project it was picked over
+ *   and the pop-up's window lives.
  * - Shown: the key again, Escape, a click into another app, another DAEX
  *   window taking the keyboard, or an open in a project window hides it. Not
  *   while the pop-up's own file dialog has the keyboard. Every hide is logged

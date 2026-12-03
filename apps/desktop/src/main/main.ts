@@ -2866,7 +2866,7 @@ app.whenReady().then(async () => {
     knownLocalRoots: string[];
   }>();
   /** Tells the quick prompt its pop-up is on another project now (`registerQuickPrompt`). */
-  let onQuickPromptProjectPicked: ((popupWindowId: number) => void) | null = null;
+  let quickPromptPicks: Pick<ReturnType<typeof registerQuickPrompt>, "popupMayPick" | "popupProjectPicked"> | null = null;
   /**
    * A project opened from the quick prompt pop-up (its project menu) binds the
    * pop-up's own session, and no project window's: not the foreground
@@ -2878,6 +2878,8 @@ app.whenReady().then(async () => {
   ): boolean => {
     const session = windowId != null ? quickPromptPopupSessions.get(windowId) : undefined;
     if (windowId == null || !session) return false;
+    // Opened too late: the pop-up is on a later press's project.
+    if (!quickPromptPicks?.popupMayPick(windowId)) return true;
     const root = "root" in next ? next.root : null;
     const known = session.knownLocalRoots;
     quickPromptPopupSessions.set(windowId, {
@@ -2885,7 +2887,7 @@ app.whenReady().then(async () => {
       remote: "remote" in next ? next.remote : null,
       knownLocalRoots: root && !known.some((entry) => pathsEqual(entry, root)) ? [root, ...known] : known,
     });
-    onQuickPromptProjectPicked?.(windowId);
+    quickPromptPicks.popupProjectPicked(windowId);
     return true;
   };
   /** Each window's repository tabs, as its renderer last sent them (S5). */
@@ -11881,7 +11883,7 @@ app.whenReady().then(async () => {
     const key = session.binding?.key ?? (session.project ? `local:${session.project.rootPath}` : null);
     return { ownerWindowId: win.id, key, project: session.project, binding: session.binding };
   };
-  const quickPrompt = registerQuickPrompt({
+  quickPromptPicks = registerQuickPrompt({
     logger: getMachineMainLogger(),
     globalStatePath,
     savedSettings: saved.quickPrompt,
@@ -11920,7 +11922,6 @@ app.whenReady().then(async () => {
       void openAdeWindow().catch(() => undefined);
     },
   });
-  onQuickPromptProjectPicked = quickPrompt.popupProjectPicked;
   // The account bridge is available on the welcome screen, before any project
   // context has initialized the API-key service. Bind the machine credential
   // store once here so a sign-out from that screen still purges account keys.

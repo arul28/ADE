@@ -8299,6 +8299,7 @@ const adeBridge = {
        * prompt sent meanwhile still goes to the project on screen.
        */
       pickProject: async (pick: import("../shared/quickPrompt").QuickPromptProjectPick): Promise<void> => {
+        ipcRenderer.send(IPC.quickPromptPopupPicking);
         if (pick.kind === "local") await ipcRenderer.invoke(IPC.projectSwitchToPath, { rootPath: pick.rootPath });
         else if (pick.kind === "remote") await ipcRenderer.invoke(IPC.remoteRuntimeOpenProject, { id: pick.targetId, projectId: pick.projectId });
         else await ipcRenderer.invoke(IPC.adeCloudOpenProject, { binding: pick.binding });

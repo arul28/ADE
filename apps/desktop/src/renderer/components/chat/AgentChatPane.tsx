@@ -14429,7 +14429,7 @@ export function AgentChatPane({
       setMentionLabels(orKeepEmptyRecord(saved.mentionLabels));
       setDraft(saved.text);
       updateSubmittedDraftTextEdit(saved.submittedDraftTextEdit);
-      draftAttachmentOwnerBindingRef.current = saved.attachmentOwnerBinding;
+      draftAttachmentOwnerBindingRef.current = draftHasFiles(saved) ? saved.attachmentOwnerBinding : null;
       setAttachmentsWithIds(saved.attachments, saved.attachmentDraftIds);
       restoredComposerRef.current = saved.restoredFor
         ? {
@@ -22343,8 +22343,7 @@ export function AgentChatPane({
     enabled: showDraftLaunchControls,
     machine: draftAttachmentMachine,
     scopeKey: composerDraftStorageKeyValue,
-    // Not before the saved draft is in: its files name the machine that holds them.
-    scopeReady: draftMachineSelectionReconciled && hydratedComposerDraftStorageKey === composerDraftStorageKeyValue,
+    scopeReady: draftMachineSelectionReconciled,
     attachments,
     setAttachments: setAttachmentsRenumbered,
     replaceAttachmentPaths,

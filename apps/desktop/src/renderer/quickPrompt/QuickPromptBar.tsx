@@ -74,8 +74,8 @@ export function QuickPromptBar({
 }: {
   mode: QuickPromptMode;
   onModeChange: (mode: QuickPromptMode) => void;
-  /** Attaches the picture to the box on screen; null while there is none. */
-  onScreenshot: ((file: File) => void) | null;
+  /** Attaches the picture to the box it was taken for, false when that is gone; null while there is none. */
+  onScreenshot: ((file: File) => boolean) | null;
   onMenuClosed: () => void;
   onPicking: (picking: boolean) => void;
 }) {
@@ -85,7 +85,7 @@ export function QuickPromptBar({
     setCapturing(true);
     void screenshotFile()
       .then((file) => {
-        if (file) onScreenshot(file);
+        if (file && !onScreenshot(file)) showToast({ id: "quick-prompt-screenshot", tone: "error", title: QUICK_PROMPT_COPY.screenshotFailed });
       })
       .finally(() => setCapturing(false));
   };

@@ -32,9 +32,13 @@ export async function takeQuickPromptScreenshot(
         : { width: Math.round(width * scale), height: Math.round(height * scale) },
     });
     if (refused) return { ok: false, reason: "permission" };
-    // Windows can leave `display_id` empty; with one screen there is nothing to choose.
+    // Windows can leave `display_id` empty: then both lists are in the system's
+    // order, and the person sees the picture before they send it.
+    const displays = screen.getAllDisplays();
     const source = sources.find((entry) => entry.display_id === String(display.id))
-      ?? (sources.length === 1 ? sources[0] : undefined);
+      ?? (sources.length === displays.length && sources.every((entry) => !entry.display_id)
+        ? sources[displays.findIndex((entry) => entry.id === display.id)]
+        : undefined);
     const png = source && !source.thumbnail.isEmpty() ? source.thumbnail.toPNG() : null;
     const fitted = png
       ? fitPngToLimit(png, { fromBuffer: (bytes) => nativeImage.createFromBuffer(bytes) }, LEGACY_MAX_CHAT_ATTACHMENT_BYTES)

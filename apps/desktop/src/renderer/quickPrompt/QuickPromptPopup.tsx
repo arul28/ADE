@@ -530,8 +530,12 @@ function QuickPromptPopup() {
           onPicking={(picking) => { draftMoveRef.current = { picking, carried: null }; }}
           onScreenshot={(onCto ? ctoComposer.ready : view.kind === "composer" && chatComposer.ready)
             ? (file) => {
-                (onCto ? ctoComposer : chatComposer).handleRef.current?.attachFiles([file]);
+                // Taken over another project's box, or over one that closed meanwhile: not attached.
+                const box = (onCto ? ctoComposer : chatComposer).handleRef.current;
+                if (!box || projectKeyRef.current !== projectKey) return false;
+                box.attachFiles([file]);
                 focusComposer();
+                return true;
               }
             : null}
         />

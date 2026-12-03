@@ -74,6 +74,8 @@ export function registerQuickPrompt(args: {
   openProjectWindow: () => void;
 }): {
   dispose: () => void;
+  /** Whether a project the pop-up asked for may still take it: not once a later press showed it again. */
+  popupMayPick: (popupWindowId: number) => boolean;
   /** The pop-up's own "open project" call bound its window session to another project. */
   popupProjectPicked: (popupWindowId: number) => void;
 } {
@@ -100,6 +102,9 @@ export function registerQuickPrompt(args: {
   const rememberPopupProject = (target: QuickPromptProjectTarget): void => {
     if (target.key && target.binding) popupProjects.set(target.key, target.binding);
   };
+
+  /** A project picked in the pop-up is opening (another machine's can take seconds). */
+  let pickPending = false;
 
   // ── The pop-up window. Another DAEX window taking the keyboard hides it;
   // that listener exists only while a pop-up does.
@@ -147,7 +152,10 @@ export function registerQuickPrompt(args: {
         rememberPopupProject(target);
       }
     },
-    sendShow: (handle, show) => handle.send(IPC.quickPromptPopupShow, show),
+    sendShow: (handle, show) => {
+      pickPending = false;
+      handle.send(IPC.quickPromptPopupShow, show);
+    },
     sendHidden: (handle) => handle.send(IPC.quickPromptPopupHidden),
     target: () => args.windowTarget(args.ownerWindow()),
     placement: (zoomFactor) => {
@@ -319,6 +327,9 @@ export function registerQuickPrompt(args: {
   popupOn(IPC.quickPromptPopupPointer, (event, through) => {
     if (popupWindow && popupWindow.webContentsId === event.sender.id) popupWindow.setPointerThrough(through === true);
   });
+  popupOn(IPC.quickPromptPopupPicking, (event) => {
+    if (popupWindow && popupWindow.webContentsId === event.sender.id) pickPending = true;
+  });
   ipcMain.handle(IPC.quickPromptPopupOpenInMain, (event, input: unknown) => {
     if (!fromPopup(event, IPC.quickPromptPopupOpenInMain)) throw new Error("Only the quick prompt may ask.");
     const open = readQuickPromptOpenInMain(input);
@@ -356,6 +367,7 @@ export function registerQuickPrompt(args: {
   app.once("will-quit", dispose);
   return {
     dispose,
+    popupMayPick: (popupWindowId) => pickPending && popupWindow?.window.id === popupWindowId,
     popupProjectPicked: (popupWindowId) => {
       const handle = popupWindow;
       if (!handle || handle.isDestroyed() || handle.window.id !== popupWindowId) return;

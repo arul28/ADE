@@ -127,6 +127,7 @@ export const IPC = {
   quickPromptPopupBusy: "ade.quickPrompt.popup.busy",
   quickPromptPopupHold: "ade.quickPrompt.popup.hold",
   quickPromptPopupPointer: "ade.quickPrompt.popup.pointer",
+  quickPromptPopupPicking: "ade.quickPrompt.popup.picking",
   quickPromptPopupOpenInMain: "ade.quickPrompt.popup.openInMain",
   quickPromptPopupScreenshot: "ade.quickPrompt.popup.screenshot",
   attentionGetSnapshot: "ade.attention.getSnapshot",
