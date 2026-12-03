@@ -224,7 +224,7 @@ export type ComputerRow = {
   /**
    * The bot this computer is home to (migration 0096, `botComputers.ts`): from a `bot` launch's
    * metadata, or a CTO home computer's (`ade_cto_home`). One live computer per bot and account.
-   * Kept in `cloud_bot_computers`, not on the row: a whole-row read selects `COMPUTER_ROW`.
+   * Kept in `cloud_bot_computers`, not on the row: set only on rows read through `withBotLinks`.
    */
   bot_id?: string | null;
   /** That bot's project note when the computer was made (a `github-repo` event topic may name only it). */
@@ -621,19 +621,38 @@ export async function writeSetting(env: CloudEnv, key: string, value: string, no
 /* ---- Computers ---- */
 
 /**
- * The bot link of the computer row `alias` names (`cloud_bot_computers`, migration 0096,
- * `botComputers.ts`) as the row's `bot_id` and `bot_project_origin`, so a whole-row read
- * answers them as before. Its own table: `cloud_computers` is at D1's column cap.
+ * Puts each computer's bot link (`cloud_bot_computers`, migration 0096, `botComputers.ts`) on its row as
+ * `bot_id` / `bot_project_origin`, in one read. Never as columns of a whole-row read: `cloud_computers` is
+ * at 99 columns, and D1 refuses a result past 100 (`too many columns in result set`).
  */
-export const computerBotColumns = (alias: string): string =>
-  `(select b.bot_id from cloud_bot_computers b where b.instance_id = ${alias}.instance_id) as bot_id, `
-  + `(select b.bot_project_origin from cloud_bot_computers b where b.instance_id = ${alias}.instance_id) as bot_project_origin`;
-/** A whole computer row with its bot link: `select ${COMPUTER_ROW} from cloud_computers where …` (no alias). */
-export const COMPUTER_ROW = `cloud_computers.*, ${computerBotColumns("cloud_computers")}`;
+export async function withBotLinks<T extends Pick<ComputerRow, "instance_id"> & Partial<Pick<ComputerRow, "bot_id" | "bot_project_origin">>>(
+  env: CloudDb,
+  rows: T[],
+): Promise<T[]> {
+  if (rows.length === 0) return rows;
+  const links = (await env.DB.prepare("select instance_id, bot_id, bot_project_origin from cloud_bot_computers where instance_id in (select value from json_each(?))")
+    .bind(JSON.stringify([...new Set(rows.map((row) => row.instance_id))])).all<{ instance_id: string; bot_id: string; bot_project_origin: string | null }>()).results ?? [];
+  const byId = new Map(links.map((link) => [link.instance_id, link]));
+  for (const row of rows) {
+    const link = byId.get(row.instance_id);
+    row.bot_id = link?.bot_id ?? null;
+    row.bot_project_origin = link?.bot_project_origin ?? null;
+  }
+  return rows;
+}
+
+/** `withBotLinks` for one row, or none. */
+export async function withBotLink<T extends Pick<ComputerRow, "instance_id"> & Partial<Pick<ComputerRow, "bot_id" | "bot_project_origin">>>(
+  env: CloudDb,
+  row: T | null,
+): Promise<T | null> {
+  if (row) await withBotLinks(env, [row]);
+  return row;
+}
 
 export async function ownedComputer(env: CloudEnv, userId: string, instanceId: string): Promise<ComputerRow | null> {
-  return env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where instance_id = ? and user_id = ? and deleted_at is null`)
-    .bind(instanceId, userId).first<ComputerRow>();
+  return await withBotLink(env, await env.DB.prepare("select * from cloud_computers where instance_id = ? and user_id = ? and deleted_at is null")
+    .bind(instanceId, userId).first<ComputerRow>());
 }
 
 /**
@@ -738,9 +757,9 @@ export function handOverQueuedMessagesStatements(
 }
 
 export async function listComputers(env: CloudDb, userId: string): Promise<ComputerRow[]> {
-  const rows = await env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where user_id = ? and deleted_at is null`)
+  const rows = await env.DB.prepare("select * from cloud_computers where user_id = ? and deleted_at is null")
     .bind(userId).all<ComputerRow>();
-  return rows.results ?? [];
+  return await withBotLinks(env, rows.results ?? []);
 }
 
 /**

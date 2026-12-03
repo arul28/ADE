@@ -16,7 +16,6 @@ import { macReaches } from "./macSwitch";
 import { userKeys } from "./seal";
 import { listSessionRows } from "./sessionCopies";
 import type { CloudEnv, ComputerRow } from "./store";
-import { COMPUTER_ROW } from "./store";
 
 /**
  * `GET /cloud/projects/overview?origin=`: one project's whole ADE Cloud view
@@ -94,7 +93,7 @@ export async function handleProjectOverview(url: URL, env: CloudEnv, userId: str
 
   // Both lists are the account's own, indexed by user (`idx_cloud_computers_user`) and bounded.
   const [computers, kept, chats, sessions, git, macShown] = await Promise.all([
-    env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where user_id = ? and deleted_at is null order by created_at desc limit 500`).bind(userId).all<ComputerRow>(),
+    env.DB.prepare("select * from cloud_computers where user_id = ? and deleted_at is null order by created_at desc limit 500").bind(userId).all<ComputerRow>(),
     env.DB.prepare("select * from cloud_lanes_without_computer where user_id = ? order by created_at desc limit 500").bind(userId).all<LaneKeptRow>(),
     listSavedChats(env, keys, userId, { project: origin, limit: OVERVIEW_CHATS }),
     listSessionRows(env, keys, userId, { project: origin, limit: OVERVIEW_SESSIONS }),

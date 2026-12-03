@@ -4,9 +4,10 @@
 -- `cloud_bot_computers`: the bot a computer is home to, one row per computer
 -- (`instance_id`, the `cloud_computers` key). Its own table because
 -- `cloud_computers` is at 99 columns and D1 refuses a table's 101st
--- (test/migrationsSchema.test.ts keeps it that way). Every whole-row read of a
--- computer reads it back as `bot_id` / `bot_project_origin`
--- (`computerBotColumns`, src/cloud/store.ts).
+-- (test/verifyDeploymentConfig.test.ts keeps it that way). D1 also refuses a
+-- result past 100 columns, so the link is never selected beside `c.*`:
+-- `withBotLinks` (src/cloud/store.ts) reads it and puts it on the rows as
+-- `bot_id` / `bot_project_origin`.
 --
 -- `bot_id`: written by the reservation's own batch from a `bot` launch's
 -- metadata (`ade_bot_id`), or from a CTO home computer's (`ade_cto_home` + its

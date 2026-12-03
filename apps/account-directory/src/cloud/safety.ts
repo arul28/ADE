@@ -12,7 +12,6 @@ import { OWNER_PHONE_BETA_PATH, handleOwnerPhoneBeta } from "./phoneBeta";
 import { stopAccountPhones } from "./phones";
 import { CloudProviderError, TRY_AGAIN_CODE, type CloudProvider } from "./provider";
 import {
-  COMPUTER_ROW,
   isPendingId,
   listComputers,
   logCloud,
@@ -113,7 +112,7 @@ export async function enforceBlockOnComputer(env: CloudEnv, provider: CloudProvi
 export async function enforceBlockAfterCreate(env: CloudEnv, provider: CloudProvider, userId: string, instanceId: string, now: number): Promise<void> {
   try {
     if (!(await isCloudBlocked(env, userId))) return;
-    const computer = await env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where instance_id = ? and deleted_at is null`).bind(instanceId).first<ComputerRow>();
+    const computer = await env.DB.prepare("select * from cloud_computers where instance_id = ? and deleted_at is null").bind(instanceId).first<ComputerRow>();
     if (computer) await enforceBlockOnComputer(env, provider, computer, now);
     await reportCloudAbuse(env, "blocked_computer_made", userId, { instanceId }, now);
   } catch (error) {

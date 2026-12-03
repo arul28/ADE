@@ -76,7 +76,6 @@ import { freePlanGithubOf } from "./freePlanGithub";
 import { FILE_ID, handleGetFile, handlePutFile, r2KeyOf, r2PrefixOf } from "./launchFiles";
 import { LAUNCH_AGENT_STAGE, launchComputerInUse } from "./launchComputerUse";
 import {
-  COMPUTER_ROW,
   boughtPlanIdOf,
   LAUNCH_COMPUTER_DELETED,
   LEGACY_LAUNCH_COMPUTER_DELETED,
@@ -564,7 +563,7 @@ export async function withMacFacts(env: CloudEnv, record: CloudLaunchRecord, use
     return plain;
   }
   if (!record.instanceId || !(record.state === "making" || record.state === "joining")) return { ...record, mac: null };
-  const row = await env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where instance_id = ? and deleted_at is null`).bind(record.instanceId).first<ComputerRow>();
+  const row = await env.DB.prepare("select * from cloud_computers where instance_id = ? and deleted_at is null").bind(record.instanceId).first<ComputerRow>();
   if (!row || !isMacRow(row) || row.mac_state === "running") return { ...record, mac: null };
   // The person stopped the Mac while its launch still joins: the card says so as Settings does.
   const personStopped = (await macsStoppedByPerson(env, [row])).has(row.instance_id);
@@ -2042,12 +2041,12 @@ async function deleteOwedComputers(env: CloudEnv, provider: CloudProvider, now: 
   await finishAfterSteps(env, now, markSql);
   const [macs, owedRows] = await Promise.all([
     env.DB.prepare(`
-      select ${COMPUTER_ROW} from cloud_computers where mac_delete_after_save_at is not null and deleted_at is null and coalesce(${owedSql}, 0) <> 1
+      select * from cloud_computers where mac_delete_after_save_at is not null and deleted_at is null and coalesce(${owedSql}, 0) <> 1
         and coalesce(${markSql("$.refusedAt")}, 0) <= ?
       order by mac_delete_after_save_at limit ?
     `).bind(now - MAC_DELETE_REFUSED_RETRY_MS, UNJOINED_PER_TICK).all<ComputerRow>(),
     env.DB.prepare(`
-      select ${COMPUTER_ROW} from cloud_computers where mac_delete_after_save_at is not null and deleted_at is null and coalesce(${owedSql}, 0) = 1
+      select * from cloud_computers where mac_delete_after_save_at is not null and deleted_at is null and coalesce(${owedSql}, 0) = 1
       order by coalesce(json_extract(mac_delete_after_save_json, '$.triedAt'), mac_delete_after_save_at) limit ?
     `).bind(UNJOINED_PER_TICK).all<ComputerRow>(),
   ]);
@@ -2152,7 +2151,7 @@ async function runAfterSteps(env: CloudEnv, computer: ComputerRow, after: AfterS
  */
 async function finishAfterSteps(env: CloudEnv, now: number, markSql: (path: string) => string): Promise<void> {
   const rows = (await env.DB.prepare(`
-    select ${COMPUTER_ROW} from cloud_computers where deleted_at is not null and mac_delete_after_save_at is not null
+    select * from cloud_computers where deleted_at is not null and mac_delete_after_save_at is not null
       and ${markSql("$.after")} is not null and ${markSql("$.afterDone")} is null
     order by coalesce(${markSql("$.afterTriedAt")}, mac_delete_after_save_at) limit ?
   `).bind(UNJOINED_PER_TICK).all<ComputerRow>()).results ?? [];

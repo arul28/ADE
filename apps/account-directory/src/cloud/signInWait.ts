@@ -1,6 +1,6 @@
 import { CLOUD_SIGN_IN_END_GRACE_MS, cloudSignInWaitMsFor } from "./contract";
 import { cloudSizeFor, cloudSizeForTier, usesHours } from "./plans";
-import { COMPUTER_ROW, logCloud, reportCloudFailure, settleStatements, stretchChargeEnd, type CloudEnv, type ComputerRow, type StatusGuard } from "./store";
+import { logCloud, reportCloudFailure, settleStatements, stretchChargeEnd, type CloudEnv, type ComputerRow, type StatusGuard } from "./store";
 
 /**
  * A launch's provider sign-in wait is free time on its computer: a launch
@@ -188,7 +188,7 @@ export async function chargeSignInWait(env: CloudEnv, launch: SignInWaitLaunch, 
   const start = launch.sign_in_free_at;
   if (start == null || launch.sign_in_charged_at != null || !launch.instance_id) return;
   try {
-    const computer = await env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where instance_id = ? and deleted_at is null`).bind(launch.instance_id).first<ComputerRow>();
+    const computer = await env.DB.prepare("select * from cloud_computers where instance_id = ? and deleted_at is null").bind(launch.instance_id).first<ComputerRow>();
     if (!computer || computer.free_wake_started_at !== start || computer.free_wake_until == null) return;
     const freeEnd = Math.min(now, computer.free_wake_until);
     const guard = windowGuard(computer.instance_id, start);

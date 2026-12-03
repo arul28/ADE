@@ -131,7 +131,6 @@ import { templateDriveFor } from "./macDrives";
 import { MAC_DELETE_WAIT_SENTENCES, hiddenMacInstance, isMacRow, macExecRefusal, macStoppedForDelete, macsStoppedByPerson, markMacDeleteAfterSave, touchMac } from "./macProvider";
 import { macIdleStopMinutes, macReaches } from "./macSwitch";
 import {
-  COMPUTER_ROW,
   accountComputerCount,
   accountComputerCountSql,
   cloudOffers,
@@ -957,7 +956,7 @@ async function replayAndFinish(env: CloudEnv, provider: CloudProvider, userId: s
  * flight: 409 `create_in_progress`, and the client asks again in a moment.
  */
 async function replayRequest(env: CloudEnv, provider: CloudProvider, userId: string, requestId: string, now: number): Promise<ReplayOutcome | null> {
-  const row = await env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where user_id = ? and request_id = ? and deleted_at is null and mac_delete_after_save_at is null order by created_at desc limit 1`)
+  const row = await env.DB.prepare("select * from cloud_computers where user_id = ? and request_id = ? and deleted_at is null and mac_delete_after_save_at is null order by created_at desc limit 1")
     .bind(userId, requestId).first<ComputerRow>();
   if (!row) return null;
   if (!isPendingId(row.instance_id)) {

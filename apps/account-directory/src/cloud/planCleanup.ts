@@ -18,7 +18,6 @@ import { laneFactsOf, laneFactsOfRow, markKeepLaneStatement, mergeLaneFacts, nam
 import { CLOUD_PLANS, cloudSizeFor, isMeteredStatus, tierOf } from "./plans";
 import { CloudProviderError, type CloudProvider } from "./provider";
 import {
-  COMPUTER_ROW,
   boughtPlanIdOf,
   hasAccountTest,
   countedDiskGb,
@@ -530,7 +529,7 @@ export async function runPlanCleanupPicks(env: CloudEnv, provider: CloudProvider
 /** The picked computers still to free: on the account, not kept by this pick, and not claimed by a run still going. */
 async function waitingPicks(env: CloudEnv, userId: string, choice: PlanCleanupChoice, now: number): Promise<CleanupComputerRow[]> {
   const rows = (await env.DB.prepare(`
-    select ${COMPUTER_ROW} from cloud_computers
+    select * from cloud_computers
     where user_id = ? and deleted_at is null and instance_id in (select value from json_each(?))
       and (plan_cleanup_failed_at is null or plan_cleanup_failed_at < ?)
       and (plan_cleanup_claimed_at is null or plan_cleanup_claimed_at < ?)

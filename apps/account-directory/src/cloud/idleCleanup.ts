@@ -22,7 +22,6 @@ import { cloudSizeFor, isRestingStatus, tierOf } from "./plans";
 import { BACKUP_NEVER_SAVED_CODE, BACKUP_STATE_CODES, saveBeforeDelete } from "./planCleanup";
 import { CloudProviderError, type CloudProvider } from "./provider";
 import {
-  COMPUTER_ROW, computerBotColumns,
   deleteComputer,
   groupByUser,
   isOutOfHoursFor,
@@ -31,6 +30,8 @@ import {
   logCloud,
   planIdOf,
   reportCloudFailure,
+  withBotLink,
+  withBotLinks,
   type AccountRow,
   type CloudEnv,
   type ComputerRow,
@@ -566,18 +567,20 @@ export async function runIdleCleanup(env: CloudEnv, provider: CloudProvider, now
   await clearMovedPast(env, waitUntil, now);
   // A computer with a timed wake-up booked is in use until it fires (that wake counts as use).
   const candidates = ((await env.DB.prepare(`
-    select c.*, ${computerBotColumns("c")} from cloud_computers c
+    select * from cloud_computers c
     where c.deleted_at is null and c.awake_since is null and coalesce(c.last_awake_at, c.created_at) <= ?
       and not ${bookedWakeOf("c", now)}
   `).bind(now - MIN_IDLE_TO_WARN_MS).all<ComputerRow>()).results ?? []).filter((computer) => !isPendingId(computer.instance_id));
   if (candidates.length === 0) return;
+  // A scout's computer is named as one in its emails (`labelOf`).
+  await withBotLinks(env, candidates);
   const byUser = groupByUser(candidates);
   const userIds = JSON.stringify([...byUser.keys()]);
   const [accounts, owned] = await Promise.all([
     // An account the owner blocked is left as it is: a save would wake its stopped computers.
     env.DB.prepare(`select * from cloud_accounts where deleted_at is null and user_id in (select value from json_each(?)) and ${notBlockedSql("cloud_accounts.user_id")}`)
       .bind(userIds).all<AccountRow>(),
-    env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where deleted_at is null and user_id in (select value from json_each(?))`).bind(userIds).all<ComputerRow>(),
+    env.DB.prepare("select * from cloud_computers where deleted_at is null and user_id in (select value from json_each(?))").bind(userIds).all<ComputerRow>(),
   ]);
   const ownedBy = groupByUser(owned.results ?? []);
   // A server move waiting on its old computer (`timing: "idle"`) hasn't made the new one yet, so no row says `moving_from`.
@@ -633,11 +636,11 @@ async function hasBookedWake(env: CloudEnv, computer: Pick<ComputerRow, "instanc
 
 /** The computer and its account read again, when its save is still due: the tick's read can be a minute old. */
 async function freshDue(env: CloudEnv, instanceId: string, now: number): Promise<Fresh | null> {
-  const computer = await env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where instance_id = ? and deleted_at is null`).bind(instanceId).first<ComputerRow>();
+  const computer = await withBotLink(env, await env.DB.prepare("select * from cloud_computers where instance_id = ? and deleted_at is null").bind(instanceId).first<ComputerRow>());
   if (!computer || await isCloudBlocked(env, computer.user_id)) return null;
   const [account, owned, scheduled] = await Promise.all([
     env.DB.prepare("select * from cloud_accounts where user_id = ? and deleted_at is null").bind(computer.user_id).first<AccountRow>(),
-    env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where user_id = ? and deleted_at is null`).bind(computer.user_id).all<ComputerRow>(),
+    env.DB.prepare("select * from cloud_computers where user_id = ? and deleted_at is null").bind(computer.user_id).all<ComputerRow>(),
     hasBookedWake(env, computer, now),
   ]);
   if (!account) return null;

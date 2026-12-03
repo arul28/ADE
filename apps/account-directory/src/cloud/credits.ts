@@ -18,7 +18,7 @@
 
 import { CLOUD_PHONE_MAX_MINUTES } from "../../../desktop/src/shared/cloudPhone";
 import type { PhoneRow } from "./phones";
-import { COMPUTER_ROW, liveUsedMilli, type AccountRow, type CloudEnv, type ComputerRow } from "./store";
+import { liveUsedMilli, type AccountRow, type CloudEnv, type ComputerRow } from "./store";
 
 /** What a running iPhone uses: one credit (a thousand thousandths) a minute. */
 export const PHONE_CREDIT_MILLI_PER_MINUTE = 1000;
@@ -182,7 +182,7 @@ export async function unsettledPhoneMilli(env: Pick<CloudEnv, "DB">, account: Pi
 export async function accountWithUnsettledPhones(env: Pick<CloudEnv, "DB">, userId: string, now: number): Promise<{ account: AccountRow | null; liveUsedMilli: number | null }> {
   const [accounts, computers, phones] = await env.DB.batch([
     env.DB.prepare("select * from cloud_accounts where user_id = ?").bind(userId),
-    env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where user_id = ? and deleted_at is null`).bind(userId),
+    env.DB.prepare("select * from cloud_computers where user_id = ? and deleted_at is null").bind(userId),
     liveCreditPhonesRead(env.DB, userId),
   ]);
   const account = (accounts?.results?.[0] as AccountRow | undefined) ?? null;

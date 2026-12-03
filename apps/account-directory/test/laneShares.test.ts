@@ -8,6 +8,7 @@ import { handleSignupAnalyticsRequest } from "../src/signupAnalytics";
 import type { LaneShareConnectResponse, LaneShareGiverView, LaneShareHostResponse, LaneShareRedeemResponse } from "../src/laneShares/contract";
 import { cleanupLaneShares, closeLaneSharesForAccount } from "../src/laneShares/routes";
 import { ISSUER, jwksEndpoint, mintToken, OAUTH_CLIENT_ID } from "./jwks";
+import { D1_LIMITS } from "./sqliteD1";
 
 /**
  * Lane sharing's access rules, through the real route handler on the real
@@ -37,12 +38,12 @@ type SqliteStatement = {
   all(...params: unknown[]): Array<Record<string, unknown>>;
 };
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
-  DatabaseSync: new (path: string) => { exec(sql: string): void; prepare(sql: string): SqliteStatement };
+  DatabaseSync: new (path: string, options?: { limits?: { column?: number } }) => { exec(sql: string): void; prepare(sql: string): SqliteStatement };
 };
 
 /** D1 over node:sqlite with every migration applied; a batch is one transaction, as on D1. */
 function sqliteD1() {
-  const db = new DatabaseSync(":memory:");
+  const db = new DatabaseSync(":memory:", D1_LIMITS);
   const dir = path.join(__dirname, "../migrations");
   for (const file of fs.readdirSync(dir).filter((name) => name.endsWith(".sql")).sort()) {
     db.exec(fs.readFileSync(path.join(dir, file), "utf8"));

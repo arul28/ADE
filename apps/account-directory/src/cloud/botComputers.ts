@@ -12,8 +12,7 @@
  *   computes.
  *
  * `cloud_bot_computers` keeps it (migration 0096; `cloud_computers` is at D1's
- * column cap), and a whole-row read answers it as the row's `bot_id`
- * (`COMPUTER_ROW`). One live computer per bot and account: the reservation's
+ * column cap), and `withBotLinks` puts it on a row read as `bot_id`. One live computer per bot and account: the reservation's
  * insert refuses a second (`LIVE_BOT_COMPUTER_SQL`) and its link is written in
  * the same batch under the same guard, and the backfill for an older row
  * writes the link only while no other live computer holds the bot, in one
@@ -24,7 +23,7 @@ import { BRAND } from "../../../desktop/src/shared/brand";
 import { ctoBotIdFor, ctoBotScopeFor } from "../../../desktop/src/shared/botRegistry";
 import { isBotId } from "../../../desktop/src/shared/types/bots";
 import { CLOUD_BOT_METADATA, CLOUD_CTO_HOME_METADATA, CLOUD_LANE_METADATA } from "./contract";
-import { COMPUTER_ROW, PENDING_TIMEOUT_MS, type CloudDb, type ComputerRow } from "./store";
+import { PENDING_TIMEOUT_MS, withBotLink, type CloudDb, type ComputerRow } from "./store";
 
 export type CloudBotFacts = {
   botId: string | null;
@@ -115,10 +114,10 @@ export function botFactsApplied(
 
 /** The account's live computer home to `botId`, made (not a reservation), or null. */
 export async function liveBotComputer(env: CloudDb, userId: string, botId: string): Promise<ComputerRow | null> {
-  return await env.DB.prepare(`
-    select ${COMPUTER_ROW} from cloud_computers
+  return await withBotLink(env, await env.DB.prepare(`
+    select * from cloud_computers
     where instance_id in (select instance_id from cloud_bot_computers where user_id = ? and bot_id = ?)
       and deleted_at is null and mac_delete_after_save_at is null and instance_id not like 'pending:%'
     order by created_at desc limit 1
-  `).bind(userId, botId).first<ComputerRow>();
+  `).bind(userId, botId).first<ComputerRow>());
 }

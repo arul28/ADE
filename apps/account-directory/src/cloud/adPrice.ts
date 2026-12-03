@@ -22,7 +22,7 @@ import { readCloudSettings, settingChangedAt, type CloudSettings } from "./setti
 import { readConsent, sponsoredRequester, startsOnFor, yesHolds, type ConsentRow, type SponsoredRequester } from "./sponsoredConsent";
 import { freeRuleCharges, smallLookUntil } from "./sponsoredSmall";
 import { adTerms, gravitySwitches, pricingV3Mode, pricingV3Reaches, type PricingV3Mode, type SponsoredMode } from "./sponsoredSwitch";
-import { COMPUTER_ROW, isPendingId, loadAccount, logCloud, reportCloudFailure, restartStretchAtStatements, shownPlanIdOf, statusGuard, type AccountRow, type ComputerRow } from "./store";
+import { isPendingId, loadAccount, logCloud, reportCloudFailure, restartStretchAtStatements, shownPlanIdOf, statusGuard, type AccountRow, type ComputerRow } from "./store";
 
 /**
  * Pricing v3: the ad price (`docs/features/ade-cloud/README.md`, "Plans,
@@ -388,7 +388,7 @@ export function computerPriceStatements(env: GravityEnv, computer: ComputerRow, 
 export async function syncAccountPrices(env: GravityEnv, account: AccountRow, now: number, { instanceIds }: { instanceIds?: readonly string[] } = {}): Promise<number> {
   try {
     const { ctx } = await adContextFor(env, account);
-    const rows = await env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where user_id = ? and deleted_at is null`).bind(account.user_id).all<ComputerRow>();
+    const rows = await env.DB.prepare("select * from cloud_computers where user_id = ? and deleted_at is null").bind(account.user_id).all<ComputerRow>();
     const computers = (rows.results ?? []).filter((computer) => !instanceIds || instanceIds.includes(computer.instance_id));
     if (!ctx.v3 && !computers.some((computer) => computer.ad_full_milli != null)) return 0;
     const targets = await targetsOf(env, computers.map((computer) => computer.instance_id));
@@ -424,7 +424,7 @@ export async function syncAdPricesInTick(env: GravityEnv, tickRows: ComputerRow[
     }
     // The rows as the tick's own status changes left them: a computer it just woke is awake now.
     const computers = switches.mode === "off" || tickRows.length === 0 ? tickRows
-      : (await env.DB.prepare(`select ${COMPUTER_ROW} from cloud_computers where deleted_at is null and instance_id in (select value from json_each(?))`)
+      : (await env.DB.prepare("select * from cloud_computers where deleted_at is null and instance_id in (select value from json_each(?))")
         .bind(JSON.stringify(tickRows.map((computer) => computer.instance_id))).all<ComputerRow>()).results ?? [];
     const running = computers.filter((computer) => computer.awake_since != null && isMeteredStatus(computer.status));
     const candidates = switches.mode === "off"

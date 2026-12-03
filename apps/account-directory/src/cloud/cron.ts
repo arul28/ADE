@@ -28,7 +28,7 @@ import { computersJoiningLaunches } from "./launches";
 import { computersInJobs } from "./jobs";
 import { runCloudAutoUpdates, updateBootStatements } from "./updates";
 import {
-  computerBotColumns,
+  withBotLinks,
   PENDING_TIMEOUT_MS,
   adoptionStatements,
   deleteComputer,
@@ -130,12 +130,13 @@ async function runComputerTick(env: CloudEnv, now: number, options: { provider?:
   const key = env.AGENT37_API_KEY?.trim();
   if (!key && !env.NOMAC_API_KEY?.trim()) return;
   const rows = await env.DB.prepare(`
-    select c.*, ${computerBotColumns("c")}, m.last_seen_at as last_seen_at
+    select c.*, m.last_seen_at as last_seen_at
     from cloud_computers c
     left join machines m on m.user_id = c.user_id and m.machine_key = c.machine_key
     where c.deleted_at is null
   `).all<TickComputer>();
-  const computers = rows.results ?? [];
+  // Each one's bot link (`withBotLinks`): a CTO home already its bot's skips the backfill below.
+  const computers = await withBotLinks(env, rows.results ?? []);
   // The router: a Mac's row goes to NoMac, every other computer to Agent 37 (`createComputerProvider`).
   const provider = options.provider ?? createComputerProvider(env);
   if (!provider) return;

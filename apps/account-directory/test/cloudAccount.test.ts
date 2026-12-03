@@ -51,6 +51,7 @@ import { replaceMachineCopies } from "../src/accountProjects/store";
 import { cloneOriginOf, projectKeysOf } from "../src/cloud/repositoryAddresses";
 import { gzipSync } from "node:zlib";
 import { ctoBotIdFor, ctoBotScopeFor } from "../../desktop/src/shared/botRegistry";
+import { D1_LIMITS } from "./sqliteD1";
 
 /**
  * ADE Cloud's money and ownership contracts, through the real routes, cron and
@@ -83,14 +84,14 @@ type SqliteStatement = {
   all(...params: unknown[]): Array<Record<string, unknown>>;
 };
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
-  DatabaseSync: new (path: string) => { exec(sql: string): void; prepare(sql: string): SqliteStatement };
+  DatabaseSync: new (path: string, options?: { limits?: { column?: number } }) => { exec(sql: string): void; prepare(sql: string): SqliteStatement };
 };
 
 type Row = Record<string, unknown>;
 
 /** D1 over node:sqlite with every migration applied; a batch is one transaction, as on D1. */
 function sqliteD1() {
-  const db = new DatabaseSync(":memory:");
+  const db = new DatabaseSync(":memory:", D1_LIMITS);
   const dir = path.join(__dirname, "../migrations");
   for (const file of fs.readdirSync(dir).filter((name) => name.endsWith(".sql")).sort()) {
     db.exec(fs.readFileSync(path.join(dir, file), "utf8"));
@@ -427,9 +428,12 @@ function shareCaches(): void {
 
 const usedMilli = (data: Harness, user = OWNER): number => data.row("select used_milli from cloud_accounts where user_id = ?", user).used_milli as number;
 const meteredMilli = (data: Harness, id = INSTANCE): number => Number(data.row("select coalesce(sum(metered_milli), 0) as total from cloud_computer_days where instance_id = ?", id).total);
-const computer = (data: Harness, id = INSTANCE): Row => data.row(`
-  select c.*, b.bot_id, b.bot_project_origin from cloud_computers c left join cloud_bot_computers b on b.instance_id = c.instance_id where c.instance_id = ?
-`, id);
+/** A computer's row with its bot link (`cloud_bot_computers`), as `withBotLinks` reads it: one query would pass D1's 100 columns. */
+const computer = (data: Harness, id = INSTANCE): Row => {
+  const row = data.row("select * from cloud_computers where instance_id = ?", id);
+  const link = data.rows("select bot_id, bot_project_origin from cloud_bot_computers where instance_id = ?", id)[0];
+  return row && { ...row, bot_id: link?.bot_id ?? null, bot_project_origin: link?.bot_project_origin ?? null };
+};
 const providerCalls = (data: Harness, pattern: RegExp) => data.net.calls.filter((call) => pattern.test(`${call.method} ${call.url}`));
 
 beforeEach(async () => {
@@ -2467,7 +2471,7 @@ describe("ADE Cloud earned hours, referrals and the free plan per computer", () 
 
     // The second read rolls the period while the first, holding the old row, is about to.
     let second: CloudAccountState | null = null;
-    landBefore(/as bot_project_origin from cloud_computers where user_id = \? and deleted_at is null/, async () => { second = await stateOf(); });
+    landBefore(/select \* from cloud_computers where user_id = \? and deleted_at is null/, async () => { second = await stateOf(); });
     const first = await stateOf();
 
     expect(balance(OWNER)).toEqual({ earned_granted_milli: 20_000, earned_used_milli: 10_000 });

@@ -334,10 +334,11 @@ describe("wrangler secret list invocation", () => {
  * D1 refuses a table's 101st column ("too many columns"), and it refuses the
  * whole migration then, so every account-directory deploy stops at its
  * migrations until a fix lands (deploy-web.yml, 2026-12-03: migration 0096 put
- * `cloud_computers` at 101). SQLite's own cap is 2000, so nothing else here
- * sees it. A table stays at 90 columns or fewer: room for an urgent column
- * while its facts move to a side table. A table already past 90 is listed at
- * its count, and takes no column more.
+ * `cloud_computers` at 101). The test databases carry D1's limit too
+ * (`D1_LIMITS`), so a query whose result passes 100 columns fails in the suite.
+ * A table stays at 90 columns or fewer: room for an urgent column, and for a
+ * `c.*` read with a few more beside it, while its facts move to a side table.
+ * A table already past 90 is listed at its count, and takes no column more.
  */
 describe("D1 schema limits", () => {
   const D1_MAX_COLUMNS = 100;
