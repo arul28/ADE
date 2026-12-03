@@ -66,6 +66,7 @@ export type AgentChatCodexApprovalPolicy =
   | "untrusted"
   | "on-request"
   | "on-failure"
+  | "auto-review"
   | "never";
 
 export type AgentChatCodexSandbox =
@@ -76,6 +77,7 @@ export type AgentChatCodexSandbox =
 export type AgentChatOpenCodePermissionMode =
   | "plan"
   | "edit"
+  | "auto"
   | "full-auto"
   | "config-toml";
 

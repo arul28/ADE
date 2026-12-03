@@ -238,6 +238,7 @@ import {
 import { ARCHIVE_ITEM_KINDS, type ArchiveItemKind } from "../../desktop/src/shared/types/archive";
 import { archiveKindCountParts } from "../../desktop/src/shared/archive";
 import {
+  GENERIC_BY_LEVEL,
   permissionLevelRank,
   SESSION_PERMISSION_FIELDS,
   sessionPermissionLevel,
@@ -2758,6 +2759,8 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
     --machine <name>       Start it on another of your machines (daex help machines).
     --reasoning-effort <v> Reasoning tier. Alias: --effort.
     --permissions <mode>   default | auto | plan | edit | full-auto | config-toml.
+                           auto: the provider's own reviewer answers for you.
+                           OpenCode, Droid and Pi have none.
     --droid-permission-mode <m>
                            Droid only: read-only | auto-low | auto-medium | auto-high | agi.
     --copilot-permission-mode <m>
@@ -2808,9 +2811,10 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
   reports back to it. --no-report: it does not report back. --no-parent: a
   separate chat, only when the user asks. --parent <sessionId> names a
   different parent.
-  Without --permissions, both modes start where a chat would: a full-auto
-  parent's subagent runs full-auto, otherwise the project's default (full
-  access unless configured), never above the agent that started it.
+  Without --permissions, both modes start where a chat would: an Auto
+  or full-auto parent's subagent runs as its parent does, otherwise the
+  project's default (full access unless configured), never above the agent
+  that started it.
 `,
   lanes: `${ADE_BANNER}
   Lanes
@@ -3613,6 +3617,7 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
     codex plan        -> codexSandbox=read-only, codexApprovalPolicy=on-request.
     codex edit        -> codexSandbox=workspace-write, codexApprovalPolicy=untrusted.
     codex default     -> codexSandbox=workspace-write, codexApprovalPolicy=on-request.
+    codex auto        -> codexSandbox=workspace-write, codexApprovalPolicy=auto-review.
     claude full-auto  -> bypassPermissions.
     cursor full-auto  -> full-auto native mode.
     droid full-auto   -> auto-high autonomy.
@@ -9877,7 +9882,14 @@ function codexPermissionPreview(permissionMode: string): JsonObject | null {
       codexApprovalPolicy: "untrusted",
     };
   }
-  if (permissionMode === "plan" || permissionMode === "auto") {
+  if (permissionMode === "auto") {
+    return {
+      codexConfigSource: "flags",
+      codexSandbox: "workspace-write",
+      codexApprovalPolicy: "auto-review",
+    };
+  }
+  if (permissionMode === "plan") {
     return {
       codexConfigSource: "flags",
       codexSandbox: "read-only",
@@ -45176,12 +45188,6 @@ const UNIFORM_GENERIC_PERMISSION_LEVELS: Readonly<Record<string, PermissionLevel
   "full-auto": "full-auto",
   default: "ask",
 };
-const GENERIC_PERMISSION_WORD_BY_LEVEL: Readonly<Record<PermissionLevel, string>> = {
-  plan: "plan",
-  ask: "default",
-  "auto-edit": "edit",
-  "full-auto": "full-auto",
-};
 
 /**
  * The note for a chat the host started below the asked-for mode (see
@@ -45199,7 +45205,7 @@ function permissionLoweredNotice(
   // An unreadable posture counts as the top rung, so it never reads as lowered.
   const applied = sessionPermissionLevel(session as SessionPermissionFields, "full-auto");
   if (permissionLevelRank(applied) >= permissionLevelRank(requestedLevel)) return null;
-  return `note: ${BRAND.NAME} started this chat at '${GENERIC_PERMISSION_WORD_BY_LEVEL[applied]}', not '${requestedMode}': `
+  return `note: ${BRAND.NAME} started this chat at '${GENERIC_BY_LEVEL[applied]}', not '${requestedMode}': `
     + "an agent cannot start a chat with more access than its own chat or parent has.";
 }
 

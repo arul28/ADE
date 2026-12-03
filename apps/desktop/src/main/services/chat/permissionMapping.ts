@@ -1,14 +1,15 @@
-import type { AgentChatPermissionMode } from "../../../shared/types/chat";
+import type { AgentChatCodexApprovalPolicy, AgentChatPermissionMode } from "../../../shared/types/chat";
 
-export function mapPermissionToClaude(mode: AgentChatPermissionMode | undefined): "default" | "plan" | "acceptEdits" | "bypassPermissions" {
+export function mapPermissionToClaude(mode: AgentChatPermissionMode | undefined): "default" | "auto" | "plan" | "acceptEdits" | "bypassPermissions" {
   if (mode === "full-auto") return "bypassPermissions";
+  if (mode === "auto") return "auto";
   if (mode === "edit") return "acceptEdits";
   if (mode === "default") return "default";
   return "plan";
 }
 
 export function mapPermissionToCodex(mode: AgentChatPermissionMode | undefined): {
-  approvalPolicy: "untrusted" | "on-request" | "on-failure" | "never";
+  approvalPolicy: AgentChatCodexApprovalPolicy;
   sandbox: "read-only" | "workspace-write" | "danger-full-access";
 } | null {
   if (mode === "full-auto") {
@@ -16,6 +17,9 @@ export function mapPermissionToCodex(mode: AgentChatPermissionMode | undefined):
   }
   if (mode === "edit") {
     return { approvalPolicy: "untrusted", sandbox: "workspace-write" };
+  }
+  if (mode === "auto") {
+    return { approvalPolicy: "auto-review", sandbox: "workspace-write" };
   }
   if (mode === "config-toml") {
     return null;

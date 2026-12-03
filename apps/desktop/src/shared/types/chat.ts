@@ -436,13 +436,23 @@ export type AgentChatReloadClaudePluginsResult = {
   agents: Array<{ name: string; description?: string }>;
   errorCount: number;
 };
-export type AgentChatCodexApprovalPolicy = "untrusted" | "on-request" | "on-failure" | "never";
+/**
+ * `auto-review` is DAEX's own value for Codex's Auto: `on-request` with Codex's
+ * reviewer answering the requests (`approvals_reviewer = "auto_review"`). One
+ * value, so every copy of a chat's policy carries the reviewer with it; it is
+ * split where it reaches Codex (`codexApprovalPolicy.ts`).
+ */
+export type AgentChatCodexApprovalPolicy = "untrusted" | "on-request" | "on-failure" | "auto-review" | "never";
 export type AgentChatCodexSandbox = "read-only" | "workspace-write" | "danger-full-access";
 export type AgentChatCodexConfigSource = "flags" | "config-toml";
 export type AgentChatCodexCollaborationMode = "default" | "plan";
-export type AgentChatOpenCodePermissionMode = "plan" | "edit" | "full-auto" | "config-toml";
+/**
+ * OpenCode's words, shared by the ACP agents. `auto` is theirs alone
+ * (`offersAutoInOpenCodeWords`); OpenCode has no reviewer and runs it as `edit`.
+ */
+export type AgentChatOpenCodePermissionMode = "plan" | "edit" | "auto" | "full-auto" | "config-toml";
 export const AGENT_CHAT_OPENCODE_PERMISSION_MODE_VALUES = [
-  "plan", "edit", "full-auto", "config-toml",
+  "plan", "edit", "auto", "full-auto", "config-toml",
 ] as const satisfies readonly AgentChatOpenCodePermissionMode[];
 export type AgentChatDroidPermissionMode = "read-only" | "auto-low" | "auto-medium" | "auto-high" | "agi";
 /** GitHub Copilot SDK approval level. Missing values are treated as `ask`. */
@@ -3320,6 +3330,8 @@ export function droidPermissionModeFromLegacyPermissionMode(
     case "edit":
       return "auto-low";
     case "default":
+    // Droid has no reviewer; a carried-over Auto is its nearest level below.
+    case "auto":
       return "auto-medium";
     case "full-auto":
       return "auto-high";

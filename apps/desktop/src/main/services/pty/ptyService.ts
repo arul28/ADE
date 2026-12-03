@@ -8677,6 +8677,7 @@ export function createPtyService({
     codexApprovalPolicy: args.codexApprovalPolicy === "untrusted"
       || args.codexApprovalPolicy === "on-request"
       || args.codexApprovalPolicy === "on-failure"
+      || args.codexApprovalPolicy === "auto-review"
       || args.codexApprovalPolicy === "never"
       ? args.codexApprovalPolicy
       : undefined,

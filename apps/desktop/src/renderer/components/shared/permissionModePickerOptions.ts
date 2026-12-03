@@ -13,12 +13,13 @@ import {
   type AgentChatDevinPermissionMode,
 } from "../../../shared/types/chat";
 import {
+  type CodexPermissionPreset,
   DROID_PERMISSION_OPTIONS as BASE_DROID_PERMISSION_OPTIONS,
   MUSE_PERMISSION_OPTIONS as BASE_MUSE_PERMISSION_OPTIONS,
 } from "../../lib/nativeLaunchControls";
-import type { PermissionOption, SafetyLevel } from "./permissionOptions";
+import { getPermissionOptions, type PermissionOption, type SafetyLevel } from "./permissionOptions";
 import { modelPermissionOptions, PI_PERMISSION_MODE_LABELS, type PiPermissionMode } from "../../../shared/modelPermissions";
-import { offersConfigFilePermissionMode } from "../../../shared/providerCapabilities";
+import { offersAutoInOpenCodeWords, offersConfigFilePermissionMode } from "../../../shared/providerCapabilities";
 import type {
   PermissionModeIconKind,
   PermissionModePickerOption,
@@ -44,7 +45,7 @@ export const CLAUDE_MODE_OPTIONS: Array<PermissionModePickerOption<AgentChatClau
   { value: "bypassPermissions", label: "Bypass", detail: "Full access: no sandbox, no prompts, no limits.", tone: "red", icon: "full" },
 ];
 
-export type CodexPermissionPreset = "default" | "edit" | "plan" | "full-auto" | "config-toml" | "custom";
+export type { CodexPermissionPreset };
 
 const CODEX_PRESET_PRESENTATION: Record<
   Exclude<CodexPermissionPreset, "custom">,
@@ -52,6 +53,7 @@ const CODEX_PRESET_PRESENTATION: Record<
 > = {
   default: { triggerLabel: "Default", tone: "green", icon: "manual" },
   edit: { triggerLabel: "Edit", tone: "amber", icon: "edit" },
+  auto: { triggerLabel: "Auto", tone: "amber", icon: "auto" },
   plan: { triggerLabel: "Plan", tone: "purple", icon: "plan" },
   "full-auto": { triggerLabel: "Full", tone: "red", icon: "full" },
   "config-toml": { triggerLabel: "Config", tone: "slate", icon: "config" },
@@ -61,10 +63,15 @@ function isCodexPreset(value: string): value is Exclude<CodexPermissionPreset, "
   return Object.prototype.hasOwnProperty.call(CODEX_PRESET_PRESENTATION, value);
 }
 
-export function codexPermissionPickerOption(option: PermissionOption): PermissionModePickerOption<Exclude<CodexPermissionPreset, "custom">> {
+function codexPermissionPickerOption(option: PermissionOption): PermissionModePickerOption<Exclude<CodexPermissionPreset, "custom">> {
   const value = isCodexPreset(option.value) ? option.value : "default";
   return { value, label: option.label, detail: option.detail, ...CODEX_PRESET_PRESENTATION[value] };
 }
+
+/** The Codex presets every picker offers, in one order and wording. */
+export const CODEX_PERMISSION_OPTIONS = getPermissionOptions({ family: "openai", isCliWrapped: true })
+  .filter((option) => isCodexPreset(option.value))
+  .map(codexPermissionPickerOption);
 
 export function cursorPermissionPickerOption(value: string, label: string): PermissionModePickerOption<string> {
   const normalized = value.trim().toLowerCase();
@@ -91,6 +98,7 @@ export const COPILOT_PERMISSION_OPTIONS: Array<PermissionModePickerOption<AgentC
 export const OPENCODE_PERMISSION_OPTIONS: Array<PermissionModePickerOption<AgentChatOpenCodePermissionMode>> = [
   { value: "plan", label: "Plan", detail: "Read-only plan agent.", tone: "purple", icon: "plan" },
   { value: "edit", label: "Edit", detail: "Allow edits; ask for the rest.", tone: "amber", icon: "edit" },
+  { value: "auto", label: "Auto", detail: "The agent's own reviewer approves; it may still ask.", tone: "amber", icon: "auto" },
   { value: "full-auto", label: "Full auto", detail: "Full access: no sandbox, no prompts, no limits.", tone: "red", icon: "full" },
   { value: "config-toml", label: "Config", detail: "Use OpenCode config files.", tone: "slate", icon: "config" },
 ];
@@ -99,14 +107,16 @@ export const OPENCODE_PERMISSION_OPTIONS: Array<PermissionModePickerOption<Agent
  * The OpenCode-words picker as `provider` offers it (OpenCode and the ACP
  * agents share it; Pi has its own tiers, `PI_PERMISSION_OPTIONS`): "Config"
  * only where the profile records a config-files mode
- * (`PROVIDER_CONFIG_FILE_PERMISSIONS`).
+ * (`PROVIDER_CONFIG_FILE_PERMISSIONS`), "Auto" only where the agent has its own
+ * reviewer (`PROVIDER_AUTO_PERMISSION`).
  */
 export function openCodePermissionOptionsFor(
   provider: string | null | undefined,
 ): Array<PermissionModePickerOption<AgentChatOpenCodePermissionMode>> {
-  return offersConfigFilePermissionMode(provider)
-    ? OPENCODE_PERMISSION_OPTIONS
-    : OPENCODE_PERMISSION_OPTIONS.filter((option) => option.value !== "config-toml");
+  return OPENCODE_PERMISSION_OPTIONS.filter((option) =>
+    option.value === "config-toml" ? offersConfigFilePermissionMode(provider)
+      : option.value === "auto" ? offersAutoInOpenCodeWords(provider)
+        : true);
 }
 
 /**
