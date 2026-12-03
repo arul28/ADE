@@ -13,6 +13,8 @@
 // the PR opens on GitHub: the click always lands somewhere.
 
 import { createContext, useContext } from "react";
+import { openIssueRef } from "../../lib/issueNavigation";
+import { resolveProjectGitHubNumber } from "../issues/githubIssueStore";
 
 import { githubRepoIdentityFromOrigin } from "../../../shared/accountProject";
 import { captureError } from "../../../shared/sentry/capture";
@@ -220,6 +222,40 @@ export function openPrInProjectOrGitHub(repo: GithubRepoSlug, number: number): v
     .then((opened) => {
       if (!opened) openPrOnGitHub(repo, number);
     });
+}
+
+/**
+ * A bare `#123` (or `ade://pr/123`) in a scout's transcript: a number of the
+ * chat's own project, which may be an issue. Asked of GitHub through the
+ * chat's machine first: an issue opens as one, a PR on its project's PRs tab
+ * (else GitHub). False when the chat names no project: the caller's route.
+ */
+export function openBareNumberOfChatProject(
+  number: number,
+  scope: { binding: OpenProjectBinding | null; pin: OpenProjectBinding | null; rootPath: string | null },
+): boolean {
+  const repo = slugOfBinding(scope.binding);
+  const pin = scope.pin;
+  const projectRoot = scope.rootPath ?? pin?.rootPath ?? null;
+  if (!repo || !pin || !projectRoot) return false;
+  void resolveProjectGitHubNumber(projectRoot, number, pin)
+    .catch((error: unknown) => {
+      // Still opens, as a PR of the chat's project.
+      console.warn("[chips] GitHub lookup of a bare number failed; opening it as a PR", error);
+      return null;
+    })
+    .then((resolved) => {
+      if (resolved?.issue && !resolved.issue.isPullRequest) {
+        openIssueRef({
+          ref: { provider: "github", owner: resolved.owner, repo: resolved.repo, number, url: resolved.issue.url },
+          source: "chip",
+          pin,
+        });
+        return;
+      }
+      openPrInProjectOrGitHub(resolved ? { owner: resolved.owner, repo: resolved.repo } : repo, number);
+    });
+  return true;
 }
 
 /** The repository and number of a `https://github.com/<owner>/<repo>/pull/<n>` link. */

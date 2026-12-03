@@ -6,6 +6,7 @@ import { captureError } from "../../../shared/sentry/capture";
 import type { AgentChatSessionSummary, OpenProjectBinding } from "../../../shared/types";
 import type { BotId } from "../../../shared/types/bots";
 import { useAppStore } from "../../state/appStore";
+import { accountReadStamp, isAccountReadCurrent } from "../../state/accountScopedStorage";
 import { useBot, useBotsLoad } from "../../state/botsStore";
 import { navigateToAppTarget } from "../../lib/openExternal";
 import { showToast } from "../app/toast/toastStore";
@@ -21,7 +22,7 @@ import { useBotHome } from "./botHome";
 import { useBotHomeProjectPin } from "./useBotHomeProjectPin";
 import { botChatFallbackPath, botPath } from "./BotsPage";
 
-/** How long the project copy may take to resolve before the old page takes over. */
+/** How long the project copy may take to resolve before the page says it is still looking. */
 const PIN_WAIT_MS = 5_000;
 
 /**
@@ -64,8 +65,11 @@ export function BotChildChatPage({ botId, sessionId }: { botId: BotId; sessionId
   useEffect(() => {
     if (summary || !target) return undefined;
     let cancelled = false;
+    // An answer that lands after a change of account is not this account's.
+    const stamp = accountReadStamp();
     void listBotChildren(botId, target)
       .then((rows) => {
+        if (!isAccountReadCurrent(stamp)) return;
         rememberBotChildren(botId, rows);
         if (!cancelled) setSummary(rows.find((row) => row.sessionId === sessionId) ?? null);
       })
@@ -81,24 +85,22 @@ export function BotChildChatPage({ botId, sessionId }: { botId: BotId; sessionId
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [botId, home.key, sessionId, summary]);
 
-  // No pin reaches this chat: another kind of scout (its chats live in its
-  // home's scouts space): the project-less chats page, at once. A live home
-  // whose project copy does not answer: the same, after a wait. A resting
-  // DAEX Cloud home stays here: that page cannot read a project's chat, and
-  // the pin (and the chat) arrive once the home is back.
+  // Another kind of scout: its chats live in its home's scouts space, which
+  // the project-less chats page reads. A CTO's chat stays here whatever its
+  // home is doing (that page cannot read a project's chat): it opens once the
+  // project copy resolves, and after a while the page says it is still looking.
   const machineId = home.target?.machineId ?? null;
-  const fallbackNow = Boolean(bot) && bot?.kind !== "cto";
+  const otherScout = Boolean(bot) && bot?.kind !== "cto";
   useEffect(() => {
-    if (pin || !machineId) return undefined;
-    const fallback = () => navigate(botChatFallbackPath(machineId, sessionId), { replace: true });
-    if (fallbackNow) {
-      fallback();
-      return undefined;
-    }
-    if (!home.live) return undefined;
-    const timer = window.setTimeout(fallback, PIN_WAIT_MS);
+    if (otherScout && machineId) navigate(botChatFallbackPath(machineId, sessionId), { replace: true });
+  }, [otherScout, machineId, navigate, sessionId]);
+  const [slowPin, setSlowPin] = useState(false);
+  useEffect(() => {
+    setSlowPin(false);
+    if (pin || !home.live) return undefined;
+    const timer = window.setTimeout(() => setSlowPin(true), PIN_WAIT_MS);
     return () => window.clearTimeout(timer);
-  }, [fallbackNow, home.live, machineId, navigate, pin, sessionId]);
+  }, [home.live, home.key, pin]);
 
   // A scout that is not on the account (deleted, a stale link): its own page
   // says so.
@@ -204,7 +206,9 @@ export function BotChildChatPage({ botId, sessionId }: { botId: BotId; sessionId
                   ? `This chat opens once ${bot.name} is working again.`
                   : !machineId
                     ? `This chat opens once ${bot.name} has a computer.`
-                    : "Opening the chat…"}
+                    : slowPin
+                      ? `Still looking for ${projectName ?? "the project"} on ${bot.name}'s computer…`
+                      : "Opening the chat…"}
             </span>
           </div>
         )}

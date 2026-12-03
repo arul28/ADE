@@ -302,6 +302,9 @@ export function PersonalChatsPage({
           event.detail.url,
           navigate,
           () => showToast({ tone: "error", title: `${BRAND.NAME} Browser couldn't open that link. Try again.` }),
+          // A chat on another machine: its `localhost` is that machine's,
+          // reached from this desktop's browser.
+          event.detail.runtimePin ?? null,
         );
         return;
       }

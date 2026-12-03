@@ -30,7 +30,7 @@ import { chatMachineId, chatSettingsMachineId, openChatDeeplinkTarget } from "./
 import { openPrInChatToolsPane } from "./chatPrPaneRequests";
 import { canHostVisitingPr, githubVisitingPrId, openVisitingPr } from "./chatVisitingPrs";
 import { findPrOnOtherMachines, githubReaderPins, readGitHubPr } from "./chatPrLocator";
-import { githubPullFromUrl, openPrInProjectOrGitHub, openScoutTranscriptLink } from "./chatPrProjectOpen";
+import { githubPullFromUrl, openBareNumberOfChatProject, openPrInProjectOrGitHub, openScoutTranscriptLink } from "./chatPrProjectOpen";
 import { laneDisplayName } from "../../../shared/laneDisplayName";
 import type { ChatWorkspacePathOpener } from "./chatWorkspacePaths";
 import type { MachineFacts } from "./useMachineFacts";
@@ -238,11 +238,13 @@ export function openChipTarget(chip: Chip, context: ChipActionContext): void {
   const source = chip.source;
 
   const pr = pullRequestTarget(chip, context.prTarget);
-  // A PR that names its repository. A bare `#123` may be an issue: it keeps
-  // its own route below, which tells the two apart.
-  if (pr && context.prOpensInProject && pr.owner && pr.repo) {
-    openPrInProjectOrGitHub({ owner: pr.owner, repo: pr.repo }, pr.number);
-    return;
+  if (pr && context.prOpensInProject) {
+    if (pr.owner && pr.repo) {
+      openPrInProjectOrGitHub({ owner: pr.owner, repo: pr.repo }, pr.number);
+      return;
+    }
+    // A bare `#123` names the chat's own project and may be an issue.
+    if (openBareNumberOfChatProject(pr.number, scope)) return;
   }
   if (pr) {
     // Unknown here: a link goes to GitHub, an `ade://pr` / bare `#123` keeps its

@@ -202,10 +202,12 @@ the scout page's own (`.ade-cto-header`, same height and wash): a pill
 centred on the column reads "<title> in <project>", with Back to the scout
 (same scroll, through the tab's memory) at the left and Open in Work at the
 right, which brings that same project copy (local or on another machine) to
-the front and opens the chat in its Work tab. Other scouts' chats, and a CTO
-whose copy does not answer within 5 s, use the old page. A resting DAEX Cloud
-home's chat stays on this page and opens once the home is live again (the old
-page cannot read a project's chat, and reading never wakes the computer). The iPhone lists
+the front and opens the chat in its Work tab. Other scouts' chats use the old
+page. A CTO's chat always stays on this page, since the old page cannot read
+a project's chat: a copy slower than 5 s shows "Still looking", and a resting
+DAEX Cloud home's chat opens once the home is live again (reading never wakes
+the computer). A bare `#123` in the transcript is asked of GitHub first, so an
+issue opens as an issue. The iPhone lists
 these chats in Now without opening them.
 
 In a narrow window (under 768 px) the rail overlays the pane. Opening a scout
