@@ -171,7 +171,7 @@ export type CopilotSdkWorkerRequest =
   | { type: "respond_elicitation"; requestId: string; payload: { waiterId: string; result: ElicitationResult; byPerson?: boolean } }
   /** Carries a shell password: the worker hands it to Copilot and logs nothing of it. */
   | { type: "respond_shell_auth"; requestId: string; payload: { waiterId: string; result: ShellAuthenticationResponse } }
-  | { type: "utility"; requestId: string; payload: { cwd: string; prompt: string; model?: string; systemMessage?: string } };
+  | { type: "utility"; requestId: string; payload: { cwd: string; prompt: string; model?: string; reasoningEffort?: string | null; systemMessage?: string } };
 
 export type CopilotSdkWorkerResponse =
   | { type: "response"; requestId: string; ok: true; result?: unknown }

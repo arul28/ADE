@@ -417,13 +417,16 @@ async function runCursorTask(args: ProviderTaskRunnerArgs): Promise<ProviderTask
   // The pool forks a worker before it can report an unsupported platform, so
   // keep the win32-arm64 blocker on the near side of the fork.
   assertCursorSdkSupportedOnThisPlatform();
-  // Standard speed for background tasks. The in-memory catalog maps it to the
-  // model's own speed parameter; a model without one (or no catalog loaded
-  // yet) sends nothing, and a chat name never waits on a catalog fetch.
-  const modelParams = args.backgroundUtility
+  // Standard speed and lowest reasoning effort for background tasks. The
+  // in-memory catalog maps them to the model's own parameters; a model without
+  // them (or no catalog loaded yet) sends nothing, and a chat name never waits
+  // on a catalog fetch.
+  const effort = resolveTaskReasoningEffort(args);
+  const modelParams = args.backgroundUtility || effort
     ? resolveCursorSdkModelSelectionParams({
       modelSdkId: args.descriptor.providerModelId,
-      serviceTier: "standard",
+      ...(effort ? { reasoningEffort: effort } : {}),
+      ...(args.backgroundUtility ? { serviceTier: "standard" } : {}),
     })
     : undefined;
   const result = await runCursorSdkLocalPrompt({
@@ -560,10 +563,12 @@ async function runCopilotTask(args: ProviderTaskRunnerArgs): Promise<ProviderTas
     baseEnv,
   });
   try {
+    const effort = resolveTaskReasoningEffort(args);
     const response = await acquired.pooled.utility({
       cwd: args.cwd,
       prompt: combinedPrompt,
       model: args.descriptor.providerModelId === "auto" ? undefined : args.descriptor.providerModelId,
+      ...(effort ? { reasoningEffort: effort } : {}),
       systemMessage: "Return only the requested metadata. Do not use tools or access external resources.",
     });
     const record = response && typeof response === "object" ? response as Record<string, unknown> : {};

@@ -79,7 +79,7 @@ export type CopilotSdkPooled = {
   /** `stopBackground`: also cancel the session's running background agents. `keepQueue`: Copilot keeps its queue. */
   abort(chatId: string, options?: { stopBackground?: boolean; keepQueue?: boolean }): Promise<void>;
   disconnect(chatId: string): Promise<void>;
-  utility(args: { cwd: string; prompt: string; model?: string; systemMessage?: string }): Promise<unknown>;
+  utility(args: { cwd: string; prompt: string; model?: string; reasoningEffort?: string | null; systemMessage?: string }): Promise<unknown>;
   accountQuota(gitHubToken?: string): Promise<unknown>;
   dispose(): void;
 };

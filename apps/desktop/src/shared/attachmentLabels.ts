@@ -131,6 +131,12 @@ export function labelAttachmentsByRef<T extends LabelableAttachment>(
 
 const ATTACHMENT_TOKEN_RE = /\[(?:Image #(\d{1,4})|File #(\d{1,4}): ([^\][\r\n]{1,240}))\]/g;
 
+/** Remove `[Image #k]` / `[File #k: name]` attachment placeholders from prompt text. */
+export function stripAttachmentTokens(text: string): string {
+  if (!text || !text.includes("[")) return text;
+  return text.replace(ATTACHMENT_TOKEN_RE, " ");
+}
+
 /** Every `[Image #k]` / `[File #k: name]` token in `text`, in document order. */
 export function parseAttachmentTokens(text: string): AttachmentTokenMatch[] {
   if (!text || !text.includes("[")) return [];

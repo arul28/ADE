@@ -1,3 +1,4 @@
+import { stripAttachmentTokens } from "./attachmentLabels";
 import { DEFAULT_LANE_BRANCH_PREFIX } from "./laneBranchName";
 
 export const GENERIC_LANE_FALLBACK_NAME = "parallel-task";
@@ -106,7 +107,7 @@ function tokensFromUrl(url: string): string {
  * original casing so this can feed both a lowercase lane slug and a readable session title.
  */
 export function cleanPromptForNaming(prompt: string): string {
-  return String(prompt ?? "")
+  return stripAttachmentTokens(String(prompt ?? ""))
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/`([^`]+)`/g, "$1")
     .replace(NAMING_URL_RE, (match) => ` ${tokensFromUrl(match)} `)

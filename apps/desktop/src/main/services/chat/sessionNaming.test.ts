@@ -160,6 +160,27 @@ describe("buildSessionIntelligenceModelCandidates", () => {
     ["devin: SWE-2 Flash Medium first when the account lists it, then the chat's own model",
       { availableModels: acp("devin", "adaptive", "swe-2-flash-medium"), provider: "devin", sessionModelId: "devin/adaptive" },
       ["devin/swe-2-flash-medium", "devin/adaptive"]],
+    ["antigravity: Hydrogen before Carbon on Gemini 4",
+      {
+        availableModels: acp("antigravity", "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "claude-sonnet-5-5"),
+        provider: "antigravity",
+        sessionModelId: "antigravity/gemini-4-neon",
+      },
+      ["antigravity/gemini-4-hydrogen", "antigravity/gemini-4-neon"]],
+    ["antigravity: Carbon chat steps down to Hydrogen",
+      {
+        availableModels: acp("antigravity", "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"),
+        provider: "antigravity",
+        sessionModelId: "antigravity/gemini-4-carbon",
+      },
+      ["antigravity/gemini-4-hydrogen", "antigravity/gemini-4-carbon"]],
+    ["antigravity: Claude chat stays on Anthropic (Sonnet below Opus), never Gemini Hydrogen",
+      {
+        availableModels: acp("antigravity", "gemini-4-hydrogen", "claude-opus-5-5", "claude-sonnet-5-5"),
+        provider: "antigravity",
+        sessionModelId: "antigravity/claude-opus-5-5",
+      },
+      ["antigravity/claude-sonnet-5-5", "antigravity/claude-opus-5-5"]],
     ["antigravity: Flash Lite before Flash, never an image model or another runtime's Gemini",
       {
         availableModels: [
