@@ -65,7 +65,8 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
   const [source, setSource] = useState<MarketplaceInputSource>({ url: "" });
   const [review, setReview] = useState<MarketplaceReview | null>(null);
   const [target, setTarget] = useState<MarketplaceDestination>("library");
-  const [approved, setApproved] = useState(false);
+  const [approvedReviewId, setApprovedReviewId] = useState<string | null>(null);
+  const approved = approvedReviewId != null && approvedReviewId === review?.reviewId;
   const [file, setFile] = useState<{ name: string; text: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -108,7 +109,7 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
   }
 
   async function preview(nextSource: MarketplaceInputSource, itemId: string, scope: MarketplaceDestination) {
-    setApproved(false);
+    setApprovedReviewId(null);
     setFile(null);
     const result = await run({ action: "review", source: nextSource, itemId, scope }, "Preparing review");
     if (result?.action === "review") {
@@ -129,7 +130,8 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
 
   async function change(pin: MarketplaceInstallation, action: "enable" | "disable" | "rollback" | "uninstall", scope = destinationOf(pin.scope)) {
     if (action === "uninstall" && !(await confirmDialog({ title: `Uninstall ${pin.current.name}?`, message: DESTINATIONS[scope], confirmLabel: "Uninstall", destructive: true }))) return;
-    const result = await run({ action, key: pin.key, scope }, "Updating library");
+    const libraryVersion = action === "enable" && pin.scope === "library" && scope !== "library" ? pin.current.directory : undefined;
+    const result = await run({ action, key: pin.key, scope, libraryVersion }, "Updating library");
     if (result?.action === "changed") setReload((value) => value + 1);
   }
 
@@ -259,7 +261,7 @@ function MarketplaceLibrary({ storageKey }: { storageKey: string }) {
           </button></li>)}
         </ul>
         <pre className="ade-marketplace-content" tabIndex={0} aria-label={file?.name ?? "Main file preview"}>{file?.text ?? review.item.content}</pre>
-        {review.reviewId ? <label className="kit-row"><input type="checkbox" checked={approved} onChange={(event) => setApproved(event.target.checked)} /> I reviewed this item and its source</label> : null}
+        {review.reviewId ? <label className="kit-row"><input type="checkbox" checked={approved} disabled={!!busy} onChange={(event) => setApprovedReviewId(event.target.checked ? review.reviewId : null)} /> I reviewed this item and its source</label> : null}
       </div> : null}
     </Dialog>
   </ModernPage>;

@@ -29,7 +29,7 @@ export type MarketplaceRequest =
   | { action: "apply"; source: MarketplaceInputSource; itemId: string; scope: MarketplaceDestination; reviewId: string }
   | { action: "file"; source: MarketplaceInputSource; itemId: string; revision: string; path: string }
   | { action: "content"; key: string; scope: MarketplaceDestination }
-  | { action: "enable" | "disable" | "rollback" | "uninstall"; key: string; scope: MarketplaceDestination };
+  | { action: "enable" | "disable" | "rollback" | "uninstall"; key: string; scope: MarketplaceDestination; libraryVersion?: string };
 
 export type MarketplaceResult =
   | { action: "list"; pins: MarketplaceInstallation[]; hasProject: boolean; skills: Array<{ name: string; source: "project" | "user" | "bundled" | "marketplace"; versionDirectory?: string }> }

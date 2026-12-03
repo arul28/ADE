@@ -138,6 +138,7 @@ export function marketplaceInstallations(root: string, cwd: string | null): Mark
 
 function effectivePins(root: string, cwd: string | null): Map<string, MarketplaceInstallation> {
   const result = new Map<string, MarketplaceInstallation>();
+  if (!cwd || !fs.existsSync(path.join(root, "library.sqlite")) || !projectScope(cwd)) return result;
   for (const pin of marketplaceInstallations(root, cwd)) {
     if (pin.scope !== "library") result.set(pin.key, pin);
   }
@@ -298,13 +299,17 @@ export async function applyMarketplaceInstall(root: string, review: ReviewedInst
 
 export function changeMarketplaceInstall(
   root: string, key: string, scope: string, operation: "enable" | "disable" | "rollback" | "uninstall",
+  libraryVersion?: string,
 ): MarketplaceInstallation | null {
   if (!fs.existsSync(path.join(root, "library.sqlite"))) throw new Error("No marketplace items are installed.");
   const { result, unused } = transaction(root, (db) => {
     const ownPin = lookup(db, key, scope);
     const inherited = scope.startsWith("repo:") || scope.startsWith("local:") ? lookup(db, key, "all") : null;
     const library = operation === "enable" && scope !== "library" ? lookup(db, key, "library") : null;
-    const existing = ownPin ?? inherited ?? library;
+    if (libraryVersion != null && (!library?.enabled || library.current.directory !== libraryVersion)) {
+      throw new Error("The library revision changed. Refresh the library and choose it again.");
+    }
+    const existing = (libraryVersion != null ? library : null) ?? ownPin ?? inherited ?? library;
     if (!existing) throw new Error("No installation matches that key and destination.");
     if (operation === "uninstall") {
       if (!ownPin) throw new Error("This item is inherited from all projects. Disable it here to opt out.");
@@ -312,11 +317,12 @@ export function changeMarketplaceInstall(
       return { result: null, unused: [ownPin.current.directory, ownPin.previous?.directory] };
     }
     if (operation === "rollback" && (!ownPin || !ownPin.previous)) throw new Error("There is no previous revision for this destination.");
+    const replacesPin = libraryVersion != null && ownPin && ownPin.current.directory !== libraryVersion;
     const next = operation === "rollback" && ownPin?.previous
       ? { ...ownPin, current: ownPin.previous, previous: ownPin.current }
-      : { ...existing, scope, enabled: operation === "enable", previous: ownPin?.previous ?? null };
+      : { ...existing, scope, enabled: operation === "enable", previous: replacesPin ? ownPin.current : ownPin?.previous ?? null };
     write(db, next);
-    return { result: next, unused: [] };
+    return { result: next, unused: replacesPin ? [ownPin.previous?.directory] : [] };
   });
   removeUnusedVersions(root, unused);
   return result;

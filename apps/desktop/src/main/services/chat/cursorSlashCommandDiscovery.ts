@@ -66,7 +66,7 @@ function cursorRootsByPrecedence(cwd: string): string[] {
   return ancestorConfigRoots(cwd, ".cursor");
 }
 
-function cursorSkillRootsByPrecedence(cwd: string): string[] {
+function cursorSkillRootsByPrecedence(cwd: string, includeMarketplace: boolean): string[] {
   const roots: string[] = [];
   const seen = new Set<string>();
   for (const root of [...getAgentSkillRootCandidates({
@@ -74,7 +74,7 @@ function cursorSkillRootsByPrecedence(cwd: string): string[] {
     dirname: moduleDir,
     home: os.homedir(),
     includeDeepSourceFallbacks: true,
-  }), ...marketplaceAgentSkillRoots(cwd)]) {
+  }), ...(includeMarketplace ? marketplaceAgentSkillRoots(cwd) : [])]) {
     const resolved = path.resolve(root);
     if (seen.has(resolved)) continue;
     seen.add(resolved);
@@ -110,7 +110,7 @@ function finishCursorSlashCommands(found: readonly DiscoveredCursorSlashCommand[
   });
 }
 
-export function discoverCursorSlashCommands(cwd: string): DiscoveredCursorSlashCommand[] {
+export function discoverCursorSlashCommands(cwd: string, includeMarketplace = true): DiscoveredCursorSlashCommand[] {
   const found: DiscoveredCursorSlashCommand[] = [];
   for (const root of cursorRootsByPrecedence(cwd)) {
     for (const command of discoverMarkdownCommandFiles(path.join(root, "commands"))) {
@@ -121,7 +121,7 @@ export function discoverCursorSlashCommands(cwd: string): DiscoveredCursorSlashC
     }
   }
   found.push(...CURSOR_BUILT_IN_SUBAGENT_COMMANDS);
-  for (const root of cursorSkillRootsByPrecedence(cwd)) {
+  for (const root of cursorSkillRootsByPrecedence(cwd, includeMarketplace)) {
     for (const command of discoverSkillCommands(root)) {
       found.push({ ...command, source: "skill" });
     }
@@ -130,7 +130,7 @@ export function discoverCursorSlashCommands(cwd: string): DiscoveredCursorSlashC
 }
 
 /** The async twin of `discoverCursorSlashCommands`, for the chat-switch RPC: same list, yielding between files. */
-export async function discoverCursorSlashCommandsAsync(cwd: string): Promise<DiscoveredCursorSlashCommand[]> {
+export async function discoverCursorSlashCommandsAsync(cwd: string, includeMarketplace = true): Promise<DiscoveredCursorSlashCommand[]> {
   const found: DiscoveredCursorSlashCommand[] = [];
   for (const root of cursorRootsByPrecedence(cwd)) {
     for (const command of await discoverMarkdownCommandFilesAsync(path.join(root, "commands"))) {
@@ -141,7 +141,7 @@ export async function discoverCursorSlashCommandsAsync(cwd: string): Promise<Dis
     }
   }
   found.push(...CURSOR_BUILT_IN_SUBAGENT_COMMANDS);
-  for (const root of cursorSkillRootsByPrecedence(cwd)) {
+  for (const root of cursorSkillRootsByPrecedence(cwd, includeMarketplace)) {
     for (const command of await discoverSkillCommandsAsync(root)) {
       found.push({ ...command, source: "skill" });
     }

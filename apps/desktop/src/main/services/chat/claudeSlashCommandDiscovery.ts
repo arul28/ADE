@@ -51,7 +51,7 @@ function claudeRootsByPrecedence(cwd: string): string[] {
   return ancestorConfigRoots(cwd, ".claude");
 }
 
-function skillRootsByPrecedence(cwd: string): string[] {
+function skillRootsByPrecedence(cwd: string, includeMarketplace: boolean): string[] {
   const roots: string[] = [];
   const seen = new Set<string>();
   const addRoot = (root: string): void => {
@@ -72,7 +72,7 @@ function skillRootsByPrecedence(cwd: string): string[] {
   const filteredAdeRoots = filterAdeAgentSkillRoots(adeRoots);
   const agentRootFor = new Map(adeRoots.map((root, index) => [root, filteredAdeRoots[index] ?? root]));
   for (const root of getAgentSkillRootCandidates(options)) addRoot(agentRootFor.get(root) ?? root);
-  for (const root of marketplaceAgentSkillRoots(cwd)) addRoot(root);
+  if (includeMarketplace) for (const root of marketplaceAgentSkillRoots(cwd)) addRoot(root);
   return roots;
 }
 
@@ -80,8 +80,8 @@ function skillRootsByPrecedence(cwd: string): string[] {
  * The memo key for one folder: the withheld skills are part of it, because
  * they decide which ADE roots the walk reads (`skillRootsByPrecedence`).
  */
-function discoveryKey(cwd: string): string {
-  return `${pathKey(cwd)}\0${adeWithheldAgentSkills().join(",")}\0${marketplaceAgentSkillRoots(cwd).join("\0")}`;
+function discoveryKey(cwd: string, includeMarketplace: boolean): string {
+  return `${pathKey(cwd)}\0${adeWithheldAgentSkills().join(",")}\0${includeMarketplace ? marketplaceAgentSkillRoots(cwd).join("\0") : ""}`;
 }
 
 /**
@@ -156,11 +156,11 @@ function sweepExpiredDiscovery(now: number): void {
   }
 }
 
-export function discoverClaudeSlashCommands(cwd: string): DiscoveredClaudeSlashCommand[] {
+export function discoverClaudeSlashCommands(cwd: string, includeMarketplace = true): DiscoveredClaudeSlashCommand[] {
   // Keyed on `pathKey`, not the raw cwd: `C:\proj` and `c:\proj` are the same
   // project, and keying on the spelling gives each of them its own entry and
   // its own full walk — the miss this memo exists to prevent.
-  const key = discoveryKey(cwd);
+  const key = discoveryKey(cwd, includeMarketplace);
   const now = Date.now();
   const cached = discoveryCache.get(key);
   if (cached && now - cached.at < DISCOVERY_TTL_MS) return cached.value.slice();
@@ -168,10 +168,10 @@ export function discoverClaudeSlashCommands(cwd: string): DiscoveredClaudeSlashC
   // hold a full command list (22.7MB of files' worth of metadata) for the
   // process lifetime.
   sweepExpiredDiscovery(now);
-  const value = discoverClaudeSlashCommandsUncached(cwd);
+  const value = discoverClaudeSlashCommandsUncached(cwd, includeMarketplace);
   // The root walk reads the withheld-skill state as it goes; if that changed
   // during the walk, its result belongs to no single state. Do not keep it.
-  if (discoveryKey(cwd) === key) storeDiscovery(key, value);
+  if (discoveryKey(cwd, includeMarketplace) === key) storeDiscovery(key, value);
   // Callers mutate the array (filter/map chains are fine, but nothing stops a
   // sort in place), so never hand out the cached instance itself.
   return value.slice();
@@ -184,8 +184,8 @@ export function discoverClaudeSlashCommands(cwd: string): DiscoveredClaudeSlashC
  * long as it runs. It shares the memo, the TTL and the key with the synchronous
  * call, and a second ask while a walk is running waits for that walk.
  */
-export async function discoverClaudeSlashCommandsAsync(cwd: string): Promise<DiscoveredClaudeSlashCommand[]> {
-  const key = discoveryKey(cwd);
+export async function discoverClaudeSlashCommandsAsync(cwd: string, includeMarketplace = true): Promise<DiscoveredClaudeSlashCommand[]> {
+  const key = discoveryKey(cwd, includeMarketplace);
   const cached = discoveryCache.get(key);
   if (cached && Date.now() - cached.at < DISCOVERY_TTL_MS) return cached.value.slice();
   let walk = discoveryInFlight.get(key);
@@ -193,7 +193,7 @@ export async function discoverClaudeSlashCommandsAsync(cwd: string): Promise<Dis
     const generation = discoveryGeneration;
     const startedStamp = discoveryWrites;
     sweepExpiredDiscovery(Date.now());
-    const started: Promise<DiscoveredClaudeSlashCommand[]> = discoverClaudeSlashCommandsUncachedAsync(cwd)
+    const started: Promise<DiscoveredClaudeSlashCommand[]> = discoverClaudeSlashCommandsUncachedAsync(cwd, includeMarketplace)
       .then((value) => {
         // A walk can finish after a newer listing for this folder was stored (a
         // sync walk, say), and its own listing may be the older one. Keep the newer entry.
@@ -201,7 +201,7 @@ export async function discoverClaudeSlashCommandsAsync(cwd: string): Promise<Dis
         const storedSinceStart = stored !== undefined && stored.stamp > startedStamp;
         // A withheld-skill change during the walk leaves a result that belongs
         // to no single state, as in the synchronous path.
-        if (generation === discoveryGeneration && !storedSinceStart && discoveryKey(cwd) === key) {
+        if (generation === discoveryGeneration && !storedSinceStart && discoveryKey(cwd, includeMarketplace) === key) {
           storeDiscovery(key, value);
         }
         return value;
@@ -215,20 +215,20 @@ export async function discoverClaudeSlashCommandsAsync(cwd: string): Promise<Dis
   return (await walk).slice();
 }
 
-function discoverClaudeSlashCommandsUncached(cwd: string): DiscoveredClaudeSlashCommand[] {
+function discoverClaudeSlashCommandsUncached(cwd: string, includeMarketplace: boolean): DiscoveredClaudeSlashCommand[] {
   return mergeClaudeSlashCommands(
     claudeRootsByPrecedence(cwd).map((root) => discoverMarkdownCommandFiles(path.join(root, "commands"))),
-    skillRootsByPrecedence(cwd).map((root) => discoverSkillCommands(root)),
+    skillRootsByPrecedence(cwd, includeMarketplace).map((root) => discoverSkillCommands(root)),
   );
 }
 
-async function discoverClaudeSlashCommandsUncachedAsync(cwd: string): Promise<DiscoveredClaudeSlashCommand[]> {
+async function discoverClaudeSlashCommandsUncachedAsync(cwd: string, includeMarketplace: boolean): Promise<DiscoveredClaudeSlashCommand[]> {
   const commandLists: DiscoveredMarkdownSlashCommand[][] = [];
   for (const root of claudeRootsByPrecedence(cwd)) {
     commandLists.push(await discoverMarkdownCommandFilesAsync(path.join(root, "commands")));
   }
   const skillLists: DiscoveredMarkdownSlashCommand[][] = [];
-  for (const root of skillRootsByPrecedence(cwd)) {
+  for (const root of skillRootsByPrecedence(cwd, includeMarketplace)) {
     skillLists.push(await discoverSkillCommandsAsync(root));
   }
   return mergeClaudeSlashCommands(commandLists, skillLists);
@@ -513,6 +513,7 @@ export function renderClaudeSlashCommandEntries(
 export function resolveClaudeSlashCommandInvocation(
   cwd: string,
   input: string,
+  includeMarketplace = true,
 ): ResolvedClaudeSlashCommandInvocation | null {
   const parsed = parseSlashCommandInput(input);
   if (!parsed) return null;
@@ -524,7 +525,7 @@ export function resolveClaudeSlashCommandInvocation(
     if (resolvedFile) break;
   }
   if (!resolvedFile) {
-    for (const root of skillRootsByPrecedence(cwd)) {
+    for (const root of skillRootsByPrecedence(cwd, includeMarketplace)) {
       resolvedFile = resolveSkillCommandFile(root, name);
       if (resolvedFile) break;
     }

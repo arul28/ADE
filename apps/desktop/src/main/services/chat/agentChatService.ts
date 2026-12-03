@@ -22663,11 +22663,7 @@ export function createAgentChatService(args: {
     runtimeBudget.enforce(managed.session.id);
 
     const runtimeEnv = buildAgentRuntimeEnv(managed);
-    const skillRoots = [
-      ...(isPersonalSession(managed.session) ? [] : getAgentSkillRootsWithSource({ cwd: managed.laneWorktreePath })
-        .filter(({ source, root }) => source === "project" && fs.existsSync(root)).map(({ root }) => root)),
-      ...existingAgentSkillRoots(runtimeEnv),
-    ];
+    const skillRoots = existingAgentSkillRoots(runtimeEnv);
     // Pi is the one provider where ADE replaces native discovery entirely
     // (`noSkills: true` + `additionalSkillPaths`), so an empty root list here
     // means the session has no skills at all rather than falling back.
@@ -41538,7 +41534,7 @@ export function createAgentChatService(args: {
     resolveManagedClaudeOutputStyle(managed);
     const projectSlashCommands = (() => {
       try {
-        return discoverClaudeSlashCommands(managed.laneWorktreePath)
+        return discoverClaudeSlashCommands(managed.laneWorktreePath, adeSkillCatalogFor(managed.session) !== "none")
           .filter(isDispatchableClaudeSdkSlashCommand)
           // `disable-model-invocation` is the author saying the model must not
           // reach for this one. Listing it here would be ADE handing the model
@@ -54760,7 +54756,7 @@ export function createAgentChatService(args: {
   } => {
     const projectSlashCommands = (() => {
       try {
-        return discoverClaudeSlashCommands(laneWorktreePath)
+        return discoverClaudeSlashCommands(laneWorktreePath, adeSkillCatalogFor(session) !== "none")
           .filter(isDispatchableClaudeSdkSlashCommand)
           // See the twin in `buildClaudeBackgroundSystemPrompt`: a skill that
           // declares `disable-model-invocation` must not be advertised to the
@@ -66065,6 +66061,7 @@ export function createAgentChatService(args: {
       trimmedInput: trimmed,
       slashCommand: extractLeadingSlashCommand(trimmed),
       harnessCommandNames: harnessSlashCommandNames(managed),
+      includeMarketplace: adeSkillCatalogFor(managed.session) !== "none",
       env: sessionProviderLookupEnv(managed),
     });
   };
@@ -91519,8 +91516,9 @@ export function createAgentChatService(args: {
       if (laneWorktreePath && filePath.startsWith(laneWorktreePath)) return "project";
       return "user";
     };
+    const includeMarketplace = !managed || adeSkillCatalogFor(managed.session) !== "none";
     const claudeCommandFiles = async (): Promise<AgentChatSlashCommand[]> =>
-      (await discoverClaudeSlashCommandsAsync(laneWorktreePath))
+      (await discoverClaudeSlashCommandsAsync(laneWorktreePath, includeMarketplace))
         .filter(isDispatchableClaudeSdkSlashCommand)
         .map((cmd) => ({
           name: cmd.name,
@@ -91586,7 +91584,7 @@ export function createAgentChatService(args: {
     }
 
     if (provider === "cursor") {
-      const cursorCommands: AgentChatSlashCommand[] = (await discoverCursorSlashCommandsAsync(laneWorktreePath))
+      const cursorCommands: AgentChatSlashCommand[] = (await discoverCursorSlashCommandsAsync(laneWorktreePath, includeMarketplace))
         .map((cmd) => ({
           name: cmd.name,
           description: cmd.description,

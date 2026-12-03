@@ -85,7 +85,8 @@ export async function runMarketplaceSettingsRequest(request: MarketplaceRequest,
     return { action: "content", content: content.toString("utf8") };
   }
   if (request.action === "enable" || request.action === "disable" || request.action === "rollback" || request.action === "uninstall") {
-    return { action: "changed", pin: changeMarketplaceInstall(root, requiredText(request.key, 64), scope, request.action) };
+    return { action: "changed", pin: changeMarketplaceInstall(root, requiredText(request.key, 64), scope, request.action,
+      request.libraryVersion == null ? undefined : requiredText(request.libraryVersion, 96)) };
   }
   throw new Error("Choose a marketplace action.");
 }
