@@ -25,6 +25,7 @@ struct SettingsIntegrationsPage: View {
   /// so a connect or disconnect on the pushed screen shows here on return.
   @State private var linearChecked = false
   @State private var appSearchQuery = ""
+  @State private var appFilter: ConnectAppsFilter = .popular
 
   private var connected: Bool { syncService.connectionState == .connected }
   private var machine: String { syncService.machineDisplayName }
@@ -57,59 +58,115 @@ struct SettingsIntegrationsPage: View {
 
   // MARK: - Connected apps (account-wide, works with no computer awake)
 
-  private var filteredComposioApps: [ComposioCuratedAppEntry] {
-    let needle = appSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    let base = composioStore.allDisplayApps
-    guard !needle.isEmpty else { return base }
-    return base.filter {
-      $0.name.lowercased().contains(needle)
-        || $0.description.lowercased().contains(needle)
-        || $0.slug.lowercased().contains(needle)
+  private var searchNeedle: String {
+    appSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+  }
+
+  private var shownApps: [ComposioCuratedAppEntry] {
+    let needle = searchNeedle
+    if !needle.isEmpty {
+      // The live catalogue holds about a thousand apps: a search shows the best few.
+      return Array(composioStore.allDisplayApps.lazy.filter {
+        $0.name.lowercased().contains(needle) || $0.description.lowercased().contains(needle) || $0.slug.contains(needle)
+      }.prefix(40))
+    }
+    switch appFilter {
+    case .popular: return ComposioCuratedAppEntry.curated.filter { $0.popular }
+    case .all: return ComposioCuratedAppEntry.curated
+    case .connected: return composioStore.connectedApps
+    case .category(let category): return ComposioCuratedAppEntry.curated.filter { $0.category == category }
     }
   }
 
   private var composioAppsSection: some View {
-    let activeCount = composioStore.connections.filter { $0.status == "active" }.count
-    return SettingsIntegrationCard(
-      name: "Connect apps",
-      tagline: "Sign in once and use your apps across \(Brand.name) chats, bots, and devices.",
-      status: activeCount > 0
-        ? IntegrationSummary(label: "\(activeCount) connected", tone: .ok)
-        : (composioStore.loading ? .checking : IntegrationSummary(label: "Ready to connect", tone: .neutral))
-    ) {
-      ADESettingsIconTile(symbol: "app.connected.to.app.below.fill", tint: .blue, size: 42)
-    } rows: {
-      if let error = composioStore.errorMessage {
-        ADESettingsRow(title: "Couldn't load apps", hint: error, symbol: "exclamationmark.triangle", tint: .amber) {
-          Button("Retry") {
-            Task { await composioStore.load(sync: true) }
-          }
-          .buttonStyle(ADEKitButtonStyle(prominent: false))
-        }
-      }
+    VStack(alignment: .leading, spacing: 12) {
       HStack(spacing: 8) {
-        Image(systemName: "magnifyingglass")
-          .foregroundStyle(ADEColor.textMuted)
-        TextField("Search apps…", text: $appSearchQuery)
-          .textInputAutocapitalization(.never)
-          .autocorrectionDisabled(true)
+        Text("Connect apps")
+          .font(.system(size: 20, weight: .semibold))
+          .foregroundStyle(ADEColor.textPrimary)
+          .lineLimit(1)
+          .accessibilityAddTraits(.isHeader)
+        Spacer(minLength: 8)
+        connectedAppsButton
       }
-      .padding(.horizontal, ADEKit.inset)
-      .padding(.vertical, 10)
-
-      ForEach(filteredComposioApps) { app in
-        let count = composioStore.activeCount(for: app.slug)
-        ADESettingsLink(
-          title: app.name,
-          hint: app.description,
-          symbol: app.symbol,
-          value: count > 1 ? "\(count) accounts" : (count == 1 ? "Connected" : nil),
-          tint: count > 0 ? .green : .slate
-        ) {
-          SettingsComposioAppDetailPage(app: app, store: composioStore)
+      appSearchField
+      if searchNeedle.isEmpty {
+        ConnectAppsFilterBar(filter: $appFilter)
+      }
+      if let error = composioStore.errorMessage {
+        ADESettingsNotice(message: error, actionTitle: "Retry", action: {
+          Task { await composioStore.load(sync: true) }
+        })
+      }
+      if shownApps.isEmpty {
+        Text(searchNeedle.isEmpty ? "No apps connected yet." : "No apps match.")
+          .font(.system(size: 14))
+          .foregroundStyle(ADEColor.textMuted)
+          .frame(maxWidth: .infinity, minHeight: 72)
+      } else {
+        ADESettingsRows {
+          ForEach(shownApps) { app in
+            ConnectAppRow(app: app, connectedCount: composioStore.activeCount(for: app.slug)) {
+              SettingsComposioAppDetailPage(app: app, store: composioStore)
+            }
+          }
         }
       }
     }
+  }
+
+  /// The connected apps' own icons, overlapping, and how many there are.
+  @ViewBuilder
+  private var connectedAppsButton: some View {
+    let apps = composioStore.connectedApps
+    if apps.isEmpty {
+      if composioStore.loading { ProgressView().controlSize(.small) }
+    } else {
+      Button {
+        appSearchQuery = ""
+        appFilter = appFilter == .connected ? .popular : .connected
+      } label: {
+        HStack(spacing: 8) {
+          ADEBrandTileStack(brands: apps.prefix(4).map(\.brand), size: 24, ring: ADEColor.pageBackground)
+          Text("\(apps.count) connected")
+            .font(.system(size: 14))
+            .foregroundStyle(ADEColor.textSecondary)
+          ADESettingsChevron()
+        }
+        .fixedSize()
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityAddTraits(appFilter == .connected ? [.isSelected] : [])
+    }
+  }
+
+  private var appSearchField: some View {
+    HStack(spacing: 9) {
+      Image(systemName: "magnifyingglass")
+        .font(.system(size: 15))
+        .foregroundStyle(ADEColor.textMuted)
+      TextField("Search apps", text: $appSearchQuery)
+        .font(.system(size: 16))
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled(true)
+        .submitLabel(.search)
+      if !appSearchQuery.isEmpty {
+        Button { appSearchQuery = "" } label: {
+          Image(systemName: "xmark.circle.fill")
+            .foregroundStyle(ADEColor.textMuted)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Clear search")
+        .padding(.trailing, -14)
+      }
+    }
+    .padding(.horizontal, 14)
+    .frame(minHeight: 44)
+    .background(ADEKit.track, in: Capsule(style: .continuous))
   }
 
   // MARK: - GitHub
@@ -272,6 +329,97 @@ struct SettingsIntegrationsPage: View {
   }
 }
 
+/// What the Connect apps list shows.
+private enum ConnectAppsFilter: Hashable {
+  case popular, all, connected
+  case category(ComposioAppCategory)
+
+  /// `connected` has its own button, beside the title.
+  static let tabs: [ConnectAppsFilter] = [.popular, .all] + ComposioAppCategory.allCases.map { .category($0) }
+
+  var label: String {
+    switch self {
+    case .popular: return "Popular"
+    case .all: return "All"
+    case .connected: return "Connected"
+    case .category(let category): return category.label
+    }
+  }
+}
+
+/// The categories as one row of pills that scrolls to the screen's edges.
+private struct ConnectAppsFilterBar: View {
+  @Binding var filter: ConnectAppsFilter
+
+  var body: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 8) {
+        ForEach(ConnectAppsFilter.tabs, id: \.self) { tab in
+          let selected = filter == tab
+          Button { filter = tab } label: {
+            Text(tab.label)
+              .font(.system(size: 14, weight: selected ? .semibold : .regular))
+              .foregroundStyle(selected ? ADEColor.pageBackground : ADEColor.textPrimary)
+              .padding(.horizontal, 14)
+              .frame(minHeight: 34)
+              .background(selected ? ADEColor.textPrimary : ADEKit.track, in: Capsule(style: .continuous))
+              .frame(minHeight: 44)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityAddTraits(selected ? [.isSelected] : [])
+        }
+      }
+    }
+    .scrollClipDisabled()
+    .padding(.vertical, -5)
+  }
+}
+
+/// One app: its icon, what agents do with it, and whether it is connected.
+private struct ConnectAppRow<Destination: View>: View {
+  let app: ComposioCuratedAppEntry
+  let connectedCount: Int
+  @ViewBuilder var destination: () -> Destination
+
+  var body: some View {
+    ADESettingsPageLink(title: app.name, destination: destination) { _, _ in
+      HStack(spacing: 13) {
+        ADEBrandTile(brand: app.brand, size: 40)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(app.name)
+            .font(.system(size: 16, weight: .medium))
+            .foregroundStyle(ADEColor.textPrimary)
+          Text(app.description)
+            .font(.system(size: 13))
+            .foregroundStyle(ADEColor.textSecondary)
+            .multilineTextAlignment(.leading)
+            .lineLimit(2)
+        }
+        .layoutPriority(1)
+        Spacer(minLength: 8)
+        if connectedCount > 0 {
+          HStack(spacing: 5) {
+            Image(systemName: "checkmark")
+              .font(.system(size: 12, weight: .bold))
+              .foregroundStyle(ADEColor.success)
+            Text(connectedCount > 1 ? "\(connectedCount) accounts" : "Connected")
+              .font(.system(size: 13))
+              .foregroundStyle(ADEColor.textSecondary)
+          }
+          .fixedSize()
+          .layoutPriority(2)
+        } else {
+          ADESettingsChevron()
+        }
+      }
+      .padding(.horizontal, ADEKit.inset)
+      .padding(.vertical, 11)
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+}
+
 /// One integration as one card (desktop `IntegrationsHome` rows): its logo
 /// tile, name, status and what it is for, then the card's own rows.
 struct SettingsIntegrationCard<Mark: View, Rows: View>: View {
@@ -369,30 +517,105 @@ private struct SettingsLinearConnectionPage: View {
 
 // MARK: - Composio account-wide apps (works with no computer awake)
 
+enum ComposioAppCategory: String, CaseIterable {
+  case communication, productivity, dev, google, microsoft, social, design, crm, finance
+
+  var label: String {
+    switch self {
+    case .communication: return "Communication"
+    case .productivity: return "Productivity"
+    case .dev: return "Developer tools"
+    case .google: return "Google"
+    case .microsoft: return "Microsoft"
+    case .social: return "Social"
+    case .design: return "Design & files"
+    case .crm: return "CRM & marketing"
+    case .finance: return "Finance"
+    }
+  }
+}
+
+/// An app the account can connect. The curated ones match the desktop's
+/// `COMPOSIO_CURATED_APPS`, and each has its icon in the asset catalog
+/// (`ComposioLogo_<slug>`).
 struct ComposioCuratedAppEntry: Identifiable, Equatable {
   let slug: String
   let name: String
   let description: String
-  let symbol: String
+  /// Nil for an app from the live catalogue.
+  var category: ComposioAppCategory?
+  var popular = false
+  var note: String?
   var id: String { slug }
 
-  static let popular: [ComposioCuratedAppEntry] = [
-    .init(slug: "gmail", name: "Gmail", description: "Read, search, draft, and send emails.", symbol: "envelope.fill"),
-    .init(slug: "googlecalendar", name: "Google Calendar", description: "Check your schedule and create events.", symbol: "calendar"),
-    .init(slug: "googledrive", name: "Google Drive", description: "Search, read, and organize files.", symbol: "externaldrive.fill"),
-    .init(slug: "outlook", name: "Outlook", description: "Read, search, and send Microsoft mail.", symbol: "envelope.badge.fill"),
-    .init(slug: "microsoft_teams", name: "Microsoft Teams", description: "Read channels, reply, and schedule meetings.", symbol: "person.3.fill"),
-    .init(slug: "slack", name: "Slack", description: "Read channels, search threads, and post messages.", symbol: "bubble.left.and.bubble.right.fill"),
-    .init(slug: "discord", name: "Discord", description: "Read servers, channels, and send messages.", symbol: "message.fill"),
-    .init(slug: "zoom", name: "Zoom", description: "Schedule meetings and view recordings.", symbol: "video.fill"),
-    .init(slug: "instagram", name: "Instagram", description: "Publish posts and read insights.", symbol: "camera.fill"),
-    .init(slug: "linkedin", name: "LinkedIn", description: "Publish posts and manage your presence.", symbol: "briefcase.fill"),
-    .init(slug: "youtube", name: "YouTube", description: "Browse channels and manage videos.", symbol: "play.rectangle.fill"),
-    .init(slug: "asana", name: "Asana", description: "Track projects, tasks, and updates.", symbol: "checklist"),
-    .init(slug: "figma", name: "Figma", description: "Inspect files, comments, and components.", symbol: "paintbrush.fill"),
-    .init(slug: "hubspot", name: "HubSpot", description: "Manage contacts, deals, and tickets.", symbol: "person.crop.circle.badge.checkmark"),
-    .init(slug: "salesforce", name: "Salesforce", description: "Query leads, accounts, and opportunities.", symbol: "chart.bar.fill"),
-    .init(slug: "quickbooks", name: "QuickBooks", description: "Inspect invoices and bookkeeping.", symbol: "dollarsign.circle.fill"),
+  var brand: ADEBrand { .connectedApp(slug: slug, name: name) }
+
+  static let curated: [ComposioCuratedAppEntry] = [
+    .init(slug: "gmail", name: "Gmail", description: "Read, search, draft, and send emails.", category: .google, popular: true),
+    .init(slug: "googlecalendar", name: "Google Calendar", description: "Check your schedule and create events.", category: .google, popular: true),
+    .init(slug: "googledrive", name: "Google Drive", description: "Search, organize, and share files.", category: .google, popular: true),
+    .init(slug: "googledocs", name: "Google Docs", description: "Read, create, and edit documents.", category: .google),
+    .init(slug: "googlesheets", name: "Google Sheets", description: "Read and update spreadsheets.", category: .google),
+    .init(slug: "googleslides", name: "Google Slides", description: "Read and build slide decks.", category: .google),
+    .init(slug: "googlemeet", name: "Google Meet", description: "Create and manage video meetings.", category: .google),
+    .init(slug: "googletasks", name: "Google Tasks", description: "View and manage your task lists.", category: .google),
+    .init(slug: "googlephotos", name: "Google Photos", description: "Search and manage photos and albums.", category: .google),
+    .init(slug: "google_analytics", name: "Google Analytics", description: "Query traffic and conversion reports.", category: .google),
+    .init(slug: "google_search_console", name: "Search Console", description: "Check search rankings and indexing.", category: .google),
+    .init(slug: "google_maps", name: "Google Maps", description: "Look up places, routes, and directions.", category: .google),
+    .init(slug: "notebook_lm", name: "NotebookLM", description: "Work with notebooks and sources.", category: .google),
+    .init(slug: "outlook", name: "Outlook", description: "Read and send mail, check your calendar.", category: .microsoft, popular: true),
+    .init(slug: "microsoft_teams", name: "Microsoft Teams", description: "Read channels, reply, and set meetings.", category: .microsoft, popular: true),
+    .init(slug: "one_drive", name: "OneDrive", description: "Browse, read, and upload cloud files.", category: .microsoft),
+    .init(slug: "share_point", name: "SharePoint", description: "Search team sites and documents.", category: .microsoft),
+    .init(slug: "excel", name: "Microsoft Excel", description: "Read and update Excel workbooks.", category: .microsoft),
+    .init(slug: "microsoft_word", name: "Microsoft Word", description: "Read and create Word documents.", category: .microsoft),
+    .init(slug: "microsoft_powerpoint", name: "PowerPoint", description: "Read and edit PowerPoint decks.", category: .microsoft),
+    .init(slug: "onenote", name: "OneNote", description: "Search and create notes.", category: .microsoft),
+    .init(slug: "microsoft_todo", name: "Microsoft To Do", description: "Check and manage your To Do tasks.", category: .microsoft),
+    .init(slug: "slack", name: "Slack", description: "Search channels and post messages.", category: .communication, popular: true),
+    .init(slug: "discord", name: "Discord", description: "Read channels and send messages.", category: .communication, popular: true),
+    .init(slug: "zoom", name: "Zoom", description: "Schedule meetings and find recordings.", category: .communication, popular: true),
+    .init(slug: "whatsapp", name: "WhatsApp", description: "Send WhatsApp Business messages.", category: .communication, note: "Requires a WhatsApp Business account."),
+    .init(slug: "fathom", name: "Fathom", description: "Pull meeting notes and transcripts.", category: .communication),
+    .init(slug: "instagram", name: "Instagram", description: "Publish posts and reply to comments.", category: .social, popular: true, note: "Meta's API requires an Instagram Business or Creator account."),
+    .init(slug: "linkedin", name: "LinkedIn", description: "Publish posts and manage your page.", category: .social, popular: true),
+    .init(slug: "youtube", name: "YouTube", description: "Browse channels and manage videos.", category: .social, popular: true),
+    .init(slug: "reddit", name: "Reddit", description: "Read threads and post replies.", category: .social),
+    .init(slug: "facebook", name: "Facebook", description: "Manage pages, posts, and comments.", category: .social),
+    .init(slug: "pinterest", name: "Pinterest", description: "Create and organize boards and pins.", category: .social),
+    .init(slug: "twitch", name: "Twitch", description: "Manage streams, clips, and channel info.", category: .social),
+    .init(slug: "eventbrite", name: "Eventbrite", description: "Manage events and attendees.", category: .social),
+    .init(slug: "asana", name: "Asana", description: "Track projects and tasks.", category: .productivity, popular: true),
+    .init(slug: "calendly", name: "Calendly", description: "Check availability and bookings.", category: .productivity),
+    .init(slug: "basecamp", name: "Basecamp", description: "Read projects, to-dos, and messages.", category: .productivity),
+    .init(slug: "wrike", name: "Wrike", description: "Manage folders, projects, and tasks.", category: .productivity),
+    .init(slug: "ticktick", name: "TickTick", description: "View and create tasks and reminders.", category: .productivity),
+    .init(slug: "typeform", name: "Typeform", description: "Inspect forms and read responses.", category: .productivity),
+    .init(slug: "productboard", name: "Productboard", description: "Review features, notes, and roadmaps.", category: .productivity),
+    .init(slug: "dub", name: "Dub", description: "Create and track short links.", category: .productivity),
+    .init(slug: "figma", name: "Figma", description: "Inspect files, comments, and components.", category: .design, popular: true),
+    .init(slug: "canva", name: "Canva", description: "Browse designs, folders, and export assets.", category: .design),
+    .init(slug: "dropbox", name: "Dropbox", description: "Search, read, and organize files.", category: .design),
+    .init(slug: "box", name: "Box", description: "Browse folders, files, and shared links.", category: .design),
+    .init(slug: "zeplin", name: "Zeplin", description: "Inspect design specs and comments.", category: .design),
+    .init(slug: "hubspot", name: "HubSpot", description: "Manage contacts, deals, and tickets.", category: .crm, popular: true),
+    .init(slug: "salesforce", name: "Salesforce", description: "Query leads, accounts, and reports.", category: .crm),
+    .init(slug: "zendesk", name: "Zendesk", description: "Search support tickets and draft replies.", category: .crm),
+    .init(slug: "mailchimp", name: "Mailchimp", description: "Manage audiences and campaigns.", category: .crm),
+    .init(slug: "kit", name: "Kit", description: "Manage subscribers and broadcasts.", category: .crm),
+    .init(slug: "metaads", name: "Meta Ads", description: "Check ad campaigns and spend.", category: .crm),
+    .init(slug: "googleads", name: "Google Ads", description: "Query ad campaigns and metrics.", category: .crm),
+    .init(slug: "greenhouse", name: "Greenhouse", description: "Review candidates and hiring stages.", category: .crm),
+    .init(slug: "quickbooks", name: "QuickBooks", description: "Check invoices and bookkeeping.", category: .finance),
+    .init(slug: "ynab", name: "YNAB", description: "Check budgets and transactions.", category: .finance),
+    .init(slug: "splitwise", name: "Splitwise", description: "View shared expenses and balances.", category: .finance),
+    .init(slug: "gumroad", name: "Gumroad", description: "Check products and sales.", category: .finance),
+    .init(slug: "harvest", name: "Harvest", description: "Log time and check invoices.", category: .finance),
+    .init(slug: "wakatime", name: "WakaTime", description: "View coding activity and stats.", category: .finance),
+    .init(slug: "pagerduty", name: "PagerDuty", description: "Check incidents and on-call schedules.", category: .dev),
+    .init(slug: "bitbucket", name: "Bitbucket", description: "Browse repositories and pull requests.", category: .dev),
+    .init(slug: "crowdin", name: "Crowdin", description: "Manage translation projects.", category: .dev),
   ]
 }
 
@@ -457,7 +680,7 @@ final class ComposioAppsStore: ObservableObject {
   var allDisplayApps: [ComposioCuratedAppEntry] {
     var seen = Set<String>()
     var list: [ComposioCuratedAppEntry] = []
-    for app in ComposioCuratedAppEntry.popular {
+    for app in ComposioCuratedAppEntry.curated {
       if seen.insert(app.slug).inserted { list.append(app) }
     }
     for conn in connections where seen.insert(conn.toolkitSlug).inserted {
@@ -466,14 +689,18 @@ final class ComposioAppsStore: ObservableObject {
       list.append(ComposioCuratedAppEntry(
         slug: conn.toolkitSlug,
         name: displayName,
-        description: "Connected to your \(Brand.name) account.",
-        symbol: "app.connected.to.app.below.fill"
+        description: "Connected to your \(Brand.name) account."
       ))
     }
     for item in catalogItems where seen.insert(item.slug).inserted {
       list.append(item)
     }
     return list
+  }
+
+  /// The apps with a working account, in the list's order.
+  var connectedApps: [ComposioCuratedAppEntry] {
+    allDisplayApps.filter { activeCount(for: $0.slug) > 0 }
   }
 
   func activeCount(for slug: String) -> Int {
@@ -544,8 +771,7 @@ final class ComposioAppsStore: ObservableObject {
           ComposioCuratedAppEntry(
             slug: $0.slug,
             name: $0.name,
-            description: $0.description ?? "Connect \($0.name).",
-            symbol: "app.connected.to.app.below.fill"
+            description: $0.description ?? "Connect \($0.name)."
           )
         }
       }
@@ -589,6 +815,14 @@ final class ComposioAppsStore: ObservableObject {
     permissions: ComposioTierPolicyDTO? = nil,
     allowedActions: [String]? = nil
   ) async {
+    // The row shows the new value at once; a save that fails reads the old one back.
+    if let index = connections.firstIndex(where: { $0.id == connectionId }) {
+      if let label { connections[index].label = label }
+      if let whereScope { connections[index].whereScope = whereScope }
+      if let permissions { connections[index].permissions = permissions }
+      if let allowedActions { connections[index].allowedActions = allowedActions }
+    }
+    if isFixture { return }
     var body: [String: Any] = [:]
     if let label { body["label"] = label }
     if let whereScope {
@@ -602,10 +836,14 @@ final class ComposioAppsStore: ObservableObject {
       ]
     }
     if let allowedActions { body["allowedActions"] = allowedActions }
-    guard let (_, status) = await send("PATCH", path: encodedConnectionPath(connectionId), body: body) else { return }
-    if (200..<300).contains(status) {
+    guard let (_, status) = await send("PATCH", path: encodedConnectionPath(connectionId), body: body) else {
+      let failure = errorMessage
       await load(sync: false)
-    } else {
+      errorMessage = errorMessage ?? failure
+      return
+    }
+    await load(sync: false)
+    if !(200..<300).contains(status) {
       errorMessage = "Couldn't save connection settings."
     }
   }
@@ -683,193 +921,256 @@ private final class ComposioWebAuthAnchor: NSObject, ASWebAuthenticationPresenta
   }
 }
 
+/// One app: its icon and what it is for, the button that signs in, then each
+/// connected account with its own rules.
 private struct SettingsComposioAppDetailPage: View {
   let app: ComposioCuratedAppEntry
   @ObservedObject var store: ComposioAppsStore
-  @State private var newLabel = ""
 
   private var accounts: [ComposioConnectionItem] { store.accounts(for: app.slug) }
 
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 16) {
-        if let error = store.errorMessage {
-          ADESettingsNotice(message: error)
-        }
-
-        VStack(alignment: .leading, spacing: 10) {
-          Text(app.name)
-            .font(.system(size: 20, weight: .semibold))
-            .foregroundStyle(ADEColor.textPrimary)
-          Text(app.description)
-            .font(.system(size: 14))
-            .foregroundStyle(ADEColor.textMuted)
-          HStack(spacing: 10) {
-            TextField("Optional label (e.g. Work)", text: $newLabel)
-              .textFieldStyle(.roundedBorder)
-            Button(store.connecting ? "Connecting…" : (accounts.isEmpty ? "Connect" : "Add account")) {
-              let label = newLabel
-              newLabel = ""
-              Task { await store.connect(app: app, label: label) }
+    ADESettingsPage(title: app.name) {
+      VStack(alignment: .leading, spacing: 18) {
+        HStack(spacing: 14) {
+          ADEBrandTile(brand: app.brand, size: 56)
+          VStack(alignment: .leading, spacing: 3) {
+            Text(app.description)
+              .font(.system(size: 16))
+              .foregroundStyle(ADEColor.textPrimary)
+            if let note = app.note {
+              Text(note)
+                .font(.system(size: 13))
+                .foregroundStyle(ADEColor.textSecondary)
             }
-            .buttonStyle(ADEKitButtonStyle(prominent: true))
-            .disabled(store.connecting || !store.configured)
+          }
+          .fixedSize(horizontal: false, vertical: true)
+          Spacer(minLength: 0)
+        }
+        Button(connectTitle) {
+          Task { await store.connect(app: app, label: nil) }
+        }
+        .buttonStyle(ADEKitButtonStyle(prominent: accounts.isEmpty, wide: true))
+        .disabled(store.connecting || !store.configured)
+      }
+
+      if let error = store.errorMessage {
+        ADESettingsNotice(message: error)
+      }
+
+      if accounts.isEmpty {
+        ADESettingsSection("What agents can do") {
+          ADESettingsRows {
+            ADESettingsValueRow(title: "Read", value: "Run automatically")
+            ADESettingsValueRow(title: "Write & send", value: "Ask first")
+            ADESettingsValueRow(title: "Delete", value: "Ask first")
           }
         }
-        .padding(ADEKit.inset)
-        .adeKitCard(padding: nil)
-
+      } else {
         ForEach(accounts) { account in
           SettingsComposioAccountCard(app: app, account: account, store: store)
         }
-
-        Text("Connected through Composio. Disconnecting removes your account here and requests token revocation from \(app.name).")
-          .font(.system(size: 12))
-          .foregroundStyle(ADEColor.textMuted)
-          .padding(.horizontal, 4)
       }
-      .padding(ADEKit.inset)
+
+      Text("Sign-in runs through Composio. Disconnect removes the account here and asks \(app.name) to revoke access.")
+        .font(.system(size: 12.5))
+        .foregroundStyle(ADEColor.textMuted)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 4)
+        .padding(.top, -14)
     }
-    .navigationTitle(app.name)
-    .navigationBarTitleDisplayMode(.inline)
     .task { await store.load(sync: false) }
+  }
+
+  private var connectTitle: String {
+    if store.connecting { return "Connecting…" }
+    return accounts.isEmpty ? "Connect \(app.name)" : "Add another account"
   }
 }
 
+/// One connected account as one card: who it is, where it works, and what
+/// agents may do with it.
 private struct SettingsComposioAccountCard: View {
   let app: ComposioCuratedAppEntry
   let account: ComposioConnectionItem
   @ObservedObject var store: ComposioAppsStore
-  @State private var editedLabel: String
+  @State private var renaming = false
+  @State private var draftName = ""
+  @State private var confirmsDisconnect = false
 
-  init(app: ComposioCuratedAppEntry, account: ComposioConnectionItem, store: ComposioAppsStore) {
-    self.app = app
-    self.account = account
-    self.store = store
-    _editedLabel = State(initialValue: account.label.isEmpty ? (account.accountHint ?? "") : account.label)
+  private static let readOptions = [("auto", "Run automatically"), ("off", "Off")]
+  private static let actionOptions = [("ask", "Ask first"), ("auto", "Run automatically"), ("off", "Off")]
+
+  private var title: String {
+    if !account.label.isEmpty { return account.label }
+    return account.accountHint ?? app.name
   }
 
-  private var whereSummary: String {
-    guard let scope = account.whereScope else { return "Everywhere" }
-    if scope.mode == "everywhere" { return "Everywhere" }
-    if scope.mode == "only" {
-      if scope.machines == ["__ade_cloud__"] { return "Only \(Brand.cloudName)" }
-      return scope.machines.isEmpty ? "No machines" : "Only \(scope.machines.count) machine(s)"
+  private var status: (text: String, tone: ADEKitTone) {
+    switch account.status {
+    case "active": return ("Connected", .ok)
+    case "initializing": return ("Waiting for sign-in…", .warn)
+    case "expired": return ("Sign-in expired", .warn)
+    case "revoked": return ("Disconnected", .warn)
+    default: return ("Needs attention", .warn)
     }
-    return scope.machines.isEmpty ? "Everywhere" : "Everywhere except \(scope.machines.count)"
+  }
+
+  /// The account's own address. Its status shows here when it needs a look.
+  private var subtitle: String {
+    if account.status == "active", let hint = account.accountHint, hint != title { return hint }
+    return status.text
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      HStack(spacing: 8) {
-        TextField(app.name, text: $editedLabel)
-          .font(.system(size: 15, weight: .semibold))
-          .textFieldStyle(.roundedBorder)
-          .onSubmit { saveLabel() }
-        if editedLabel.trimmingCharacters(in: .whitespacesAndNewlines) != account.label {
-          Button("Save") { saveLabel() }
-            .font(.system(size: 13, weight: .semibold))
-        }
-        Button("Disconnect", role: .destructive) {
-          Task { await store.disconnect(connectionId: account.id) }
-        }
-        .font(.system(size: 13, weight: .medium))
+    ADESettingsRows {
+      header
+      menuRow("Where", value: whereSummary, options: [("everywhere", "Everywhere"), ("cloud", "\(Brand.cloudName) only")], selected: whereChoice) { choice in
+        save(whereScope: ComposioWhereScopeDTO(
+          mode: choice == "cloud" ? "only" : "everywhere",
+          machines: choice == "cloud" ? ["__ade_cloud__"] : []
+        ))
       }
+      tierRow("Read", \.read, Self.readOptions)
+      tierRow("Write & send", \.write, Self.actionOptions)
+      tierRow("Delete", \.delete, Self.actionOptions)
+      ForEach(account.allowedActions, id: \.self) { slug in
+        allowedRow(slug)
+      }
+      ADESettingsActionRow(title: "Disconnect account", destructive: true) { confirmsDisconnect = true }
+        .confirmationDialog("Disconnect \(title)?", isPresented: $confirmsDisconnect, titleVisibility: .visible) {
+          Button("Disconnect", role: .destructive) {
+            Task { await store.disconnect(connectionId: account.id) }
+          }
+        } message: {
+          Text("Agents lose access to this \(app.name) account.")
+        }
+    }
+    .alert("Rename account", isPresented: $renaming) {
+      TextField(account.accountHint ?? app.name, text: $draftName)
+      Button("Cancel", role: .cancel) {}
+      Button("Save") {
+        let name = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name != account.label else { return }
+        Task { await store.updateConnection(connectionId: account.id, label: name) }
+      }
+    }
+  }
 
-      HStack {
-        Text(account.status == "active" ? "Connected" : "Waiting for sign-in…")
-          .font(.system(size: 12))
+  private var header: some View {
+    HStack(spacing: 11) {
+      Circle()
+        .fill(status.tone.color)
+        .frame(width: 9, height: 9)
+        .accessibilityLabel(status.text)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(title)
+          .font(.system(size: 17, weight: .semibold))
+          .foregroundStyle(ADEColor.textPrimary)
+        Text(subtitle)
+          .font(.system(size: 13))
+          .foregroundStyle(ADEColor.textSecondary)
+      }
+      .lineLimit(1)
+      Spacer(minLength: 8)
+      Button("Rename") {
+        draftName = account.label
+        renaming = true
+      }
+      .font(.system(size: 14))
+      .foregroundStyle(ADEColor.textSecondary)
+      .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+      .contentShape(Rectangle())
+      .buttonStyle(.plain)
+    }
+    .padding(.horizontal, ADEKit.inset)
+    .padding(.vertical, 8)
+  }
+
+  private func allowedRow(_ slug: String) -> some View {
+    let action = Self.actionName(slug, toolkit: account.toolkitSlug)
+    return ADESettingsRow(title: action, hint: "Always allowed") {
+      Button {
+        let next = account.allowedActions.filter { $0 != slug }
+        Task { await store.updateConnection(connectionId: account.id, allowedActions: next) }
+      } label: {
+        Image(systemName: "minus.circle")
+          .font(.system(size: 18))
           .foregroundStyle(ADEColor.textMuted)
-        Spacer()
-        ADEMenu {
-          Button("Everywhere") {
-            Task {
-              await store.updateConnection(
-                connectionId: account.id,
-                whereScope: ComposioWhereScopeDTO(mode: "everywhere", machines: [])
-              )
-            }
-          }
-          Button("Only \(Brand.cloudName)") {
-            Task {
-              await store.updateConnection(
-                connectionId: account.id,
-                whereScope: ComposioWhereScopeDTO(mode: "only", machines: ["__ade_cloud__"])
-              )
-            }
-          }
-        } label: {
-          Label(whereSummary, systemImage: "desktopcomputer")
-            .font(.system(size: 12, weight: .medium))
-        }
+          .frame(width: 44, height: 44, alignment: .trailing)
+          .contentShape(Rectangle())
       }
-
-      tierRow(title: "Read", options: [("auto", "Auto"), ("off", "Off")], value: account.permissions.read) { next in
-        var updated = account.permissions
-        updated.read = next
-        Task { await store.updateConnection(connectionId: account.id, permissions: updated) }
-      }
-      tierRow(title: "Write & send", options: [("ask", "Ask first"), ("auto", "Auto"), ("off", "Off")], value: account.permissions.write) { next in
-        var updated = account.permissions
-        updated.write = next
-        Task { await store.updateConnection(connectionId: account.id, permissions: updated) }
-      }
-      tierRow(title: "Delete", options: [("ask", "Ask first"), ("auto", "Auto"), ("off", "Off")], value: account.permissions.delete) { next in
-        var updated = account.permissions
-        updated.delete = next
-        Task { await store.updateConnection(connectionId: account.id, permissions: updated) }
-      }
-
-      if !account.allowedActions.isEmpty {
-        VStack(alignment: .leading, spacing: 6) {
-          Text("Always allowed actions")
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(ADEColor.textMuted)
-          ForEach(account.allowedActions, id: \.self) { slug in
-            HStack {
-              Text(slug.replacingOccurrences(of: "_", with: " ").capitalized)
-                .font(.system(size: 13))
-                .foregroundStyle(ADEColor.textPrimary)
-              Spacer()
-              Button("Remove", role: .destructive) {
-                let next = account.allowedActions.filter { $0 != slug }
-                Task { await store.updateConnection(connectionId: account.id, allowedActions: next) }
-              }
-              .font(.system(size: 12))
-            }
-          }
-        }
-      }
+      .buttonStyle(.plain)
+      .padding(.vertical, -8)
+      .accessibilityLabel("Stop always allowing \(action)")
     }
-    .padding(ADEKit.inset)
-    .adeKitCard(padding: nil)
   }
 
-  private func saveLabel() {
-    let trimmed = editedLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard trimmed != account.label else { return }
-    Task { await store.updateConnection(connectionId: account.id, label: trimmed) }
+  private func tierRow(_ title: String, _ key: WritableKeyPath<ComposioTierPolicyDTO, String>, _ options: [(String, String)]) -> some View {
+    let current = account.permissions[keyPath: key]
+    return menuRow(title, value: options.first { $0.0 == current }?.1 ?? current, options: options, selected: current) { next in
+      var updated = account.permissions
+      updated[keyPath: key] = next
+      Task { await store.updateConnection(connectionId: account.id, permissions: updated) }
+    }
   }
 
-  private func tierRow(
-    title: String,
-    options: [(String, String)],
+  private func menuRow(
+    _ title: String,
     value: String,
-    onChange: @escaping (String) -> Void
+    options: [(String, String)],
+    selected: String?,
+    onPick: @escaping (String) -> Void
   ) -> some View {
-    HStack {
-      Text(title)
-        .font(.system(size: 14, weight: .medium))
-        .foregroundStyle(ADEColor.textPrimary)
-      Spacer()
-      Picker(title, selection: Binding(get: { value }, set: { onChange($0) })) {
-        ForEach(options, id: \.0) { option in
-          Text(option.1).tag(option.0)
+    ADESettingsRow(title: title) {
+      ADEMenu {
+        Picker(title, selection: Binding(get: { selected ?? "" }, set: onPick)) {
+          ForEach(options, id: \.0) { Text($0.1).tag($0.0) }
         }
+        .pickerStyle(.inline)
+        .labelsHidden()
+      } label: {
+        ADESettingsMenuLabel(text: value)
+          .frame(minHeight: 44)
+          .contentShape(Rectangle())
       }
-      .pickerStyle(.segmented)
-      .frame(maxWidth: 210)
+      .padding(.vertical, -8)
+      .accessibilityLabel("\(title), \(value)")
     }
+  }
+
+  // MARK: - Where
+
+  private var whereChoice: String? {
+    guard let scope = account.whereScope, scope.mode != "everywhere" else { return "everywhere" }
+    if scope.mode == "only" { return scope.machines == ["__ade_cloud__"] ? "cloud" : nil }
+    return scope.machines.isEmpty ? "everywhere" : nil
+  }
+
+  private var whereSummary: String {
+    switch whereChoice {
+    case "everywhere": return "Everywhere"
+    case "cloud": return "\(Brand.cloudName) only"
+    default: break
+    }
+    let count = account.whereScope?.machines.count ?? 0
+    if account.whereScope?.mode == "except" { return "All but \(count)" }
+    return count == 1 ? "1 computer" : "\(count) computers"
+  }
+
+  private func save(whereScope: ComposioWhereScopeDTO) {
+    Task { await store.updateConnection(connectionId: account.id, whereScope: whereScope) }
+  }
+
+  /// "GMAIL_CREATE_EMAIL_DRAFT" as "Create email draft" (desktop `humanizeComposioToolSlug`).
+  private static func actionName(_ slug: String, toolkit: String) -> String {
+    let prefix = toolkit.uppercased().filter { $0.isLetter || $0.isNumber } + "_"
+    let upper = slug.uppercased()
+    let rest = upper.hasPrefix(prefix)
+      ? String(upper.dropFirst(prefix.count))
+      : upper.firstIndex(of: "_").map { String(upper[upper.index(after: $0)...]) } ?? upper
+    let words = rest.replacingOccurrences(of: "_", with: " ").lowercased()
+    return words.prefix(1).uppercased() + words.dropFirst()
   }
 }
 

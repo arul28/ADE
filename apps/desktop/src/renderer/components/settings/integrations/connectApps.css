@@ -1,115 +1,67 @@
 /*
- * Settings › Integrations: unified "Connect apps" catalogue, per-app detail
- * pages (Composio + This Mac native apps), and the Where machine-scoping picker.
+ * Settings › Integrations: the "Connect apps" catalogue, the page of each app,
+ * and the Where picker.
  */
 
-/* ── Unified "Connect apps" home (Grok Bot-inspired clean catalogue) ── */
-.ade-ca-home {
-  gap: 16px;
-}
+/* ── Catalogue ── */
+.ade-ca-home { gap: 14px; }
 
 .ade-ca-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  flex-wrap: wrap;
-}
-
-.ade-ca-header-text {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
 }
 
 .ade-ca-title {
   margin: 0;
+  white-space: nowrap;
   font-size: 18px;
-  font-weight: 650;
+  font-weight: 600;
   letter-spacing: -0.015em;
   color: var(--color-fg);
 }
 
-.ade-ca-subtitle {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--kit-text-3, var(--color-muted-fg));
-}
-
-.ade-ca-connected-pill {
+.ade-ca-connected {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 30px;
-  padding: 0 11px 0 8px;
+  height: 32px;
+  margin-right: -8px;
+  padding: 0 8px;
+  border: 0;
   border-radius: 999px;
-  border: 1px solid var(--kit-card-edge, var(--color-border));
-  background: var(--kit-card-bg, var(--color-surface));
-  color: var(--kit-text-2, var(--color-fg));
+  background: transparent;
+  color: var(--kit-text-2, var(--color-muted-fg));
   font: inherit;
-  font-size: 12px;
-  font-weight: 550;
+  font-size: 13px;
+  white-space: nowrap;
   cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
 }
-
-.ade-ca-connected-pill:hover {
+.ade-ca-connected:hover,
+.ade-ca-connected[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--color-fg) 7%, transparent);
   color: var(--color-fg);
-  border-color: color-mix(in srgb, var(--color-fg) 22%, transparent);
 }
 
-.ade-ca-connected-pill[aria-pressed="true"] {
-  color: var(--color-fg);
-  border-color: color-mix(in srgb, var(--color-accent) 55%, transparent);
-  background: color-mix(in srgb, var(--color-accent) 14%, var(--kit-card-bg, var(--color-surface)));
-}
+.ade-ca-stack { display: inline-flex; isolation: isolate; }
+.ade-ca-stack > span { display: inline-flex; }
+/* Each icon is cut to its left neighbour by a ring in the page's color. */
+.ade-ca-stack > span > span { box-shadow: 0 0 0 2px var(--color-bg); }
+.ade-ca-stack > span + span { margin-left: -4px; }
 
-.ade-ca-connected-pill:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-
-.ade-ca-mini-stack {
-  display: inline-flex;
-  align-items: center;
-}
-
-.ade-ca-mini-dot {
-  display: inline-grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-  font-size: 10px;
-  font-weight: 700;
-  color: #fff;
-  box-shadow: 0 0 0 1.5px var(--kit-card-bg, var(--color-surface));
-}
-
-.ade-ca-mini-dot + .ade-ca-mini-dot {
-  margin-left: -4px;
-}
-
-/* Single full-width rounded search bar */
 .ade-ca-search {
   display: flex;
   align-items: center;
-  gap: 9px;
-  height: 36px;
-  padding: 0 13px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--color-fg) 4%, transparent);
+  gap: 10px;
+  height: 38px;
+  padding: 0 14px;
   border: 1px solid var(--kit-card-edge, var(--color-border));
+  border-radius: 999px;
   color: var(--kit-text-3, var(--color-muted-fg));
-  transition: border-color 140ms ease, background 140ms ease;
 }
-
-.ade-ca-search:focus-within {
-  border-color: color-mix(in srgb, var(--color-accent) 60%, transparent);
-  background: var(--kit-card-bg, var(--color-surface));
-}
-
+.ade-ca-search:focus-within { border-color: color-mix(in srgb, var(--color-fg) 32%, transparent); }
+.ade-ca-search > svg { flex: none; }
 .ade-ca-search > input {
   flex: 1 1 auto;
   min-width: 0;
@@ -121,451 +73,304 @@
   outline: none;
   color: var(--color-fg);
   font: inherit;
-  font-size: 13px;
+  font-size: 13.5px;
 }
 
-/* Clean pill category tabs */
-.ade-ca-tabs {
+.ade-ca-tabs { display: flex; gap: 6px; min-width: 0; }
+.ade-ca-tabs-main {
   display: flex;
-  flex-wrap: wrap;
+  flex: none;
   gap: 6px;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .ade-ca-tab {
+  flex: none;
   display: inline-flex;
   align-items: center;
-  height: 29px;
-  padding: 0 12px;
+  gap: 6px;
+  height: 32px;
+  padding: 0 13px;
+  border: 0;
   border-radius: 999px;
-  border: 1px solid transparent;
-  background: color-mix(in srgb, var(--color-fg) 5%, transparent);
-  color: var(--kit-text-2, var(--color-muted-fg));
+  background: color-mix(in srgb, var(--color-fg) 6%, transparent);
+  color: var(--kit-text-2, var(--color-secondary-fg));
   font: inherit;
-  font-size: 12.5px;
-  font-weight: 520;
+  font-size: 13px;
+  white-space: nowrap;
   cursor: pointer;
-  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.ade-ca-tab:hover,
+.ade-ca-tab[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--color-fg) 11%, transparent);
+  color: var(--color-fg);
+}
+.ade-ca-tab[aria-selected="true"],
+.ade-ca-tab[data-picked="true"] {
+  background: var(--color-fg);
+  color: var(--color-bg);
 }
 
-.ade-ca-tab:hover {
-  background: color-mix(in srgb, var(--color-fg) 10%, transparent);
+.ade-ca-menu {
+  min-width: 190px;
+  padding: 5px;
+  border: 1px solid var(--kit-card-edge, var(--color-border));
+  border-radius: 12px;
+  background: var(--color-card, var(--color-surface));
+  box-shadow: 0 14px 36px -12px rgba(0, 0, 0, 0.45);
+}
+.ade-ca-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-fg);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.ade-ca-menu-item:hover { background: color-mix(in srgb, var(--color-fg) 8%, transparent); }
+
+.ade-ca-group { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.ade-ca-group-label {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 550;
   color: var(--color-fg);
 }
 
-.ade-ca-tab[aria-selected="true"] {
-  background: var(--color-fg);
-  color: var(--color-bg);
-  font-weight: 600;
-}
-
-.ade-ca-tab:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-
-.ade-ca-section-label {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--kit-text-2, var(--color-secondary-fg));
-  margin-top: 2px;
-}
-
-.ade-ca-empty {
-  padding: 28px 18px;
-  border-radius: 12px;
-  border: 1px dashed var(--kit-card-edge, var(--color-border));
-  text-align: center;
-  font-size: 12.5px;
-  color: var(--kit-text-3, var(--color-muted-fg));
-}
-
-/* 2-column clean app grid */
+/* The rows have no box of their own. Their padding hangs outside the column,
+   so the icons line up with the title and the hover plane reaches past them. */
 .ade-ca-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  column-gap: 4px;
+  margin: 0 -12px;
 }
 
-@container integrationhome (max-width: 600px) {
-  .ade-ca-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.ade-ca-card {
-  display: flex;
-  min-width: 0;
-  border-radius: 13px;
-  border: 1px solid var(--kit-card-edge, var(--color-border));
-  background: var(--kit-card-bg, var(--color-surface));
-  transition: border-color 140ms ease, background 140ms ease;
-}
-
-.ade-ca-card:hover {
-  border-color: color-mix(in srgb, var(--color-fg) 20%, transparent);
-  background: color-mix(in srgb, var(--color-fg) 3%, var(--kit-card-bg, var(--color-surface)));
-}
-
-.ade-ca-card[data-connected="true"] {
-  border-color: color-mix(in srgb, var(--color-fg) 14%, transparent);
-}
-
-.ade-ca-card-hit {
-  flex: 1 1 auto;
+.ade-ca-row {
   display: flex;
   align-items: center;
   gap: 12px;
   min-width: 0;
-  padding: 11px 13px;
+  padding: 11px 12px;
   border: 0;
-  border-radius: 12px;
+  border-radius: 14px;
   background: transparent;
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
 }
+.ade-ca-row:hover:not(:disabled) { background: color-mix(in srgb, var(--color-fg) 5%, transparent); }
+.ade-ca-row:disabled { opacity: 0.5; cursor: default; }
 
-.ade-ca-card-hit:disabled {
-  opacity: 0.52;
-  cursor: default;
-}
-
-.ade-ca-card-hit:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: -2px;
-}
-
-.ade-ca-icon {
-  position: relative;
-  flex: none;
-  width: 36px;
-  height: 36px;
-  border-radius: 9px;
-  overflow: hidden;
-  display: inline-grid;
-  place-items: center;
-  color: #fff;
-  font-size: 13px;
-  font-weight: 700;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
-}
-
-.ade-ca-icon > img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  padding: 5px;
-  background: #fff;
-}
-
-.ade-ca-glyph {
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-}
-
-.ade-ca-card-text {
+.ade-ca-row-text {
   flex: 1 1 auto;
-  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
 }
-
-.ade-ca-card-name {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--color-fg);
+.ade-ca-row-name,
+.ade-ca-row-desc {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ade-ca-row-name { font-size: 13.5px; font-weight: 550; color: var(--color-fg); }
+.ade-ca-row-desc { font-size: 12px; color: var(--kit-text-3, var(--color-muted-fg)); }
 
-.ade-ca-card-desc {
-  font-size: 11.5px;
-  line-height: 1.35;
-  color: var(--kit-text-3, var(--color-muted-fg));
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ade-ca-card-status {
+.ade-ca-row-connect,
+.ade-ca-row-on {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 11px;
+  gap: 6px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.ade-ca-row-connect {
+  height: 28px;
+  padding: 0 14px;
   border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 560;
-  color: var(--color-fg);
   background: color-mix(in srgb, var(--color-fg) 7%, transparent);
-  border: 1px solid color-mix(in srgb, var(--color-fg) 10%, transparent);
+  color: var(--color-fg);
+}
+.ade-ca-row:hover:not(:disabled) .ade-ca-row-connect { background: color-mix(in srgb, var(--color-fg) 13%, transparent); }
+.ade-ca-row-on { color: var(--kit-text-2, var(--color-muted-fg)); }
+.ade-ca-row-on > svg { color: var(--color-success, #22c55e); }
+
+/* Two columns in a small window: the description takes a second line, and the
+   check says "Connected" on its own. */
+@container integrationhome (min-width: 441px) and (max-width: 680px) {
+  .ade-ca-row { gap: 10px; }
+  .ade-ca-row-desc {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    line-height: 1.35;
+  }
+  .ade-ca-row-connect { padding: 0 11px; }
+  .ade-ca-row-on > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@container integrationhome (max-width: 440px) {
+  .ade-ca-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
-.ade-ca-card-status[data-connected="true"] {
-  padding: 0 6px;
-  border-color: transparent;
-  background: transparent;
-  color: var(--kit-text-2, var(--color-secondary-fg));
+/* A built-in's or connector's mark on its maker's colors, the size of an app icon. */
+.ade-ca-mark {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 24%;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+.ade-ca-mark > .ade-pv-mark3d { width: 100%; height: 100%; }
+.ade-ca-mark[data-plain="true"] {
+  background: color-mix(in srgb, var(--color-fg) 9%, transparent);
+  color: var(--kit-text-2, var(--color-muted-fg));
 }
 
-.ade-ca-card-status[data-connected="true"] > svg {
-  color: #22C55E;
+.ade-ca-empty {
+  padding: 36px 18px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--kit-text-3, var(--color-muted-fg));
 }
 
-/* Quiet bottom footer */
 .ade-ca-footer {
   display: flex;
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 10px;
-  padding-top: 8px;
+  gap: 8px;
+  padding-top: 14px;
 }
-
 .ade-ca-footer-btn {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   height: 34px;
   padding: 0 16px;
+  border: 0;
   border-radius: 999px;
-  border: 1px solid var(--kit-card-edge, var(--color-border));
-  background: color-mix(in srgb, var(--color-fg) 5%, transparent);
-  color: var(--color-fg);
-  font: inherit;
-  font-size: 12.5px;
-  font-weight: 560;
-  cursor: pointer;
-  transition: background 140ms ease, border-color 140ms ease;
-}
-
-.ade-ca-footer-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--color-fg) 10%, transparent);
-  border-color: color-mix(in srgb, var(--color-fg) 22%, transparent);
-}
-
-.ade-ca-footer-btn:disabled {
-  opacity: 0.48;
-  cursor: default;
-}
-
-.ade-ca-footer-btn:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-
-/* ── Composio & Mac App Detail Pages ── */
-.ade-app-detail-hero {
-  padding: 18px;
-  border-radius: var(--radius-lg, 14px);
-}
-
-.ade-app-detail-head {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  flex-wrap: wrap;
-}
-
-.ade-app-logo-box {
-  position: relative;
-  flex: none;
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
-  overflow: hidden;
-  display: inline-grid;
-  place-items: center;
-  color: #fff;
-  font-size: 15px;
-  font-weight: 700;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
-}
-
-.ade-app-logo-box > img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  padding: 6px;
-  background: #fff;
-}
-
-.ade-app-detail-title {
-  flex: 1 1 220px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.ade-app-detail-title h2 {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 650;
-  color: var(--color-fg);
-}
-
-.ade-app-detail-title p {
-  margin: 0;
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: var(--kit-text-3, var(--color-muted-fg));
-}
-
-.ade-app-detail-note {
-  color: var(--kit-text-2, var(--color-secondary-fg)) !important;
-  font-size: 12px !important;
-}
-
-.ade-app-detail-cta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-}
-
-.ade-app-accounts-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.ade-app-account-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px;
-  border-radius: 12px;
-}
-
-.ade-app-account-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.ade-app-account-id {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 1 1 200px;
-  min-width: 0;
-}
-
-.ade-app-label-input {
-  flex: 1 1 150px;
-  min-width: 0;
-  height: 28px;
-  padding: 0 8px;
-  border-radius: 7px;
-  border: 1px solid transparent;
-  background: transparent;
+  background: color-mix(in srgb, var(--color-fg) 6%, transparent);
   color: var(--color-fg);
   font: inherit;
   font-size: 13px;
-  font-weight: 600;
-}
-
-.ade-app-label-input:hover {
-  border-color: var(--kit-card-edge, var(--color-border));
-}
-
-.ade-app-label-input:focus {
-  outline: none;
-  border-color: var(--color-accent);
-  background: var(--color-bg);
-}
-
-.ade-app-account-status {
-  font-size: 11.5px;
-  color: var(--kit-text-3, var(--color-muted-fg));
-  white-space: nowrap;
-}
-
-.ade-app-account-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.ade-app-allowed {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--kit-rule, color-mix(in srgb, var(--color-fg) 8%, transparent));
-}
-
-.ade-app-allowed-label {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--kit-text-3, var(--color-muted-fg));
-}
-
-.ade-app-allowed-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.ade-app-allowed-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 7px 0 9px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  color: var(--color-fg);
-  background: color-mix(in srgb, var(--color-fg) 6%, transparent);
-  border: 1px solid var(--kit-card-edge, var(--color-border));
-}
-
-.ade-app-allowed-chip > button {
-  display: inline-grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--kit-text-3, var(--color-muted-fg));
   cursor: pointer;
 }
+.ade-ca-footer-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--color-fg) 11%, transparent); }
+.ade-ca-footer-btn:disabled { opacity: 0.48; cursor: default; }
 
-.ade-app-allowed-chip > button:hover {
-  background: color-mix(in srgb, var(--color-fg) 12%, transparent);
-  color: var(--color-fg);
+.ade-ca-connected:focus-visible,
+.ade-ca-tab:focus-visible,
+.ade-ca-menu-item:focus-visible,
+.ade-ca-row:focus-visible,
+.ade-ca-footer-btn:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
 }
 
-.ade-app-empty-connect {
+/* ── An app's own page ── */
+.ade-app-page { display: flex; flex-direction: column; gap: 22px; }
+.ade-app-hero {
   display: flex;
   align-items: center;
-  gap: 10px;
   flex-wrap: wrap;
+  gap: 16px;
+  padding: 6px 0 4px;
 }
+.ade-app-hero-text { flex: 1 1 220px; min-width: 0; }
+.ade-app-hero-text > h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--color-fg);
+}
+.ade-app-hero-text > p {
+  margin: 3px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--kit-text-2, var(--color-muted-fg));
+}
+.ade-app-hero-actions { display: flex; align-items: center; gap: 6px; }
 
-.ade-app-empty-connect > input {
-  flex: 1 1 220px;
+.ade-app-account { display: flex; flex-direction: column; gap: 8px; }
+.ade-app-account-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   min-width: 0;
 }
-
+/* The name is its own field: it reads as a heading until it is pointed at. */
+.ade-app-account-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 30px;
+  margin-left: -8px;
+  padding: 0 8px;
+  border-radius: 8px;
+  color: var(--kit-text-3, var(--color-muted-fg));
+  cursor: text;
+}
+.ade-app-account-name:hover,
+.ade-app-account-name:focus-within { background: color-mix(in srgb, var(--color-fg) 7%, transparent); }
+.ade-app-account-name > input {
+  field-sizing: content;
+  min-width: 3ch;
+  max-width: 260px;
+  padding: 0;
+  border: 0 !important;
+  background: transparent;
+  box-shadow: none !important;
+  outline: none;
+  color: var(--color-fg);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+}
+.ade-app-account-status {
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--kit-text-2, var(--color-muted-fg));
+}
+.ade-app-account-hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--kit-text-3, var(--color-muted-fg));
+}
+.ade-app-default { font-size: 12.5px; color: var(--kit-text-2, var(--color-muted-fg)); }
 .ade-app-trust-line {
-  margin: 0;
-  font-size: 11.5px;
+  margin: -10px 0 0;
+  font-size: 12px;
   color: var(--kit-text-3, var(--color-muted-fg));
 }
 

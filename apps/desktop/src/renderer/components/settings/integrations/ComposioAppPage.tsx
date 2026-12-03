@@ -11,19 +11,20 @@
  */
 
 import { useEffect, useState } from "react";
-import { ArrowsClockwise, Plus, Trash, X } from "@phosphor-icons/react";
+import { ArrowsClockwise, PencilSimple, Plus } from "@phosphor-icons/react";
 import {
   composioCuratedApp,
-  composioLogoUrl,
   humanizeComposioToolSlug,
   type ComposioActionPolicy,
   type ComposioConnectionRecord,
   type ComposioConnectionStatus,
   type ComposioReadPolicy,
 } from "../../../../shared/composioConnections";
+import { BRAND } from "../../../../shared/brand";
 import { Button } from "../../ui/Button";
 import { Banner } from "../../ui/notice";
-import { ModernRow, ModernRows, ModernSection } from "../primitives";
+import { ModernRow, ModernRows } from "../primitives";
+import { ComposioAppIcon } from "./appIcons";
 import { WhereScopePicker } from "./WhereScopePicker";
 import type { ComposioConnectionsState } from "./useComposioConnections";
 
@@ -94,7 +95,7 @@ function ReadTierControl({
   );
 }
 
-function AccountCard({
+function Account({
   connection,
   appName,
   state,
@@ -119,119 +120,100 @@ function AccountCard({
   };
 
   const { tone: statusTone, text: statusText } = CONNECTION_STATUS_VIEW[connection.status];
+  const hint = connection.accountHint && connection.accountHint !== label ? connection.accountHint : null;
+
+  const save = (patch: Parameters<ComposioConnectionsState["update"]>[1]) => {
+    setBusy(true);
+    void state.update(connection.id, patch).finally(() => setBusy(false));
+  };
 
   return (
-    <div className="ade-app-account-card kit-panel">
-      <div className="ade-app-account-head">
-        <div className="ade-app-account-id">
-          <i className="ade-ig-dot" data-tone={statusTone} />
+    <section className="ade-app-account">
+      <header className="ade-app-account-head">
+        <label className="ade-app-account-name">
           <input
             type="text"
-            className="ade-app-label-input"
             value={label}
-            placeholder={`${appName} account label (e.g. Work, Personal)`}
-            aria-label="Account label"
+            placeholder={appName}
+            aria-label="Account name"
             disabled={busy}
             onChange={(e) => setLabel(e.target.value)}
             onBlur={() => void commitLabel()}
-            onKeyDown={(e) => { if (e.key === "Enter") void commitLabel(); }}
+            onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
           />
-          <span className="ade-app-account-status">{statusText}</span>
-        </div>
-        <div className="ade-app-account-actions">
-          <WhereScopePicker
-            value={connection.where}
-            machines={state.machines}
-            disabled={busy}
-            onChange={(where) => {
-              setBusy(true);
-              void state.update(connection.id, { where }).finally(() => setBusy(false));
-            }}
-          />
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            onClick={() => {
-              setBusy(true);
-              void state.disconnect(connection.id).finally(() => setBusy(false));
-            }}
-          >
-            <Trash size={12} /> Disconnect
-          </Button>
-        </div>
-      </div>
+          <PencilSimple size={12} aria-hidden />
+        </label>
+        <span className="ade-app-account-status">
+          <i className="ade-ig-dot" data-tone={statusTone} aria-hidden />
+          {statusText}
+          {hint ? <span className="ade-app-account-hint">{hint}</span> : null}
+        </span>
+        <Button
+          size="sm"
+          variant="ghost"
+          casing="sentence"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true);
+            void state.disconnect(connection.id).finally(() => setBusy(false));
+          }}
+        >
+          Disconnect
+        </Button>
+      </header>
 
       <ModernRows>
         <ModernRow
-          title="Read"
-          hint="Search, list, and read items in this account."
+          title="Where"
+          hint="The computers that can use this account."
           control={(
-            <ReadTierControl
-              value={connection.permissions.read}
+            <WhereScopePicker
+              value={connection.where}
+              machines={state.machines}
               disabled={busy}
-              onChange={(read) => {
-                setBusy(true);
-                void state.update(connection.id, { permissions: { read } }).finally(() => setBusy(false));
-              }}
+              onChange={(where) => save({ where })}
             />
           )}
+        />
+        <ModernRow
+          title="Read"
+          hint="Search, list, and read items in this account."
+          control={<ReadTierControl value={connection.permissions.read} disabled={busy} onChange={(read) => save({ permissions: { read } })} />}
         />
         <ModernRow
           title="Write & send"
-          hint="Send messages, create drafts, post updates, or edit items."
-          control={(
-            <ActionTierControl
-              value={connection.permissions.write}
-              disabled={busy}
-              onChange={(write) => {
-                setBusy(true);
-                void state.update(connection.id, { permissions: { write } }).finally(() => setBusy(false));
-              }}
-            />
-          )}
+          hint="Send messages, create drafts, or edit items."
+          control={<ActionTierControl value={connection.permissions.write} disabled={busy} onChange={(write) => save({ permissions: { write } })} />}
         />
         <ModernRow
           title="Delete"
-          hint="Remove emails, files, events, or records."
-          control={(
-            <ActionTierControl
-              value={connection.permissions.delete}
-              disabled={busy}
-              onChange={(del) => {
-                setBusy(true);
-                void state.update(connection.id, { permissions: { delete: del } }).finally(() => setBusy(false));
-              }}
-            />
-          )}
+          hint="Remove items from this account."
+          control={<ActionTierControl value={connection.permissions.delete} disabled={busy} onChange={(del) => save({ permissions: { delete: del } })} />}
         />
-      </ModernRows>
-
-      {connection.allowedActions.length > 0 ? (
-        <div className="ade-app-allowed">
-          <span className="ade-app-allowed-label">Always allowed actions</span>
-          <div className="ade-app-allowed-chips">
-            {connection.allowedActions.map((slug) => (
-              <span key={slug} className="ade-app-allowed-chip">
-                {humanizeComposioToolSlug(slug, connection.toolkitSlug)}
-                <button
-                  type="button"
-                  aria-label={`Remove ${slug}`}
+        {connection.allowedActions.map((slug) => {
+          const action = humanizeComposioToolSlug(slug, connection.toolkitSlug);
+          return (
+            <ModernRow
+              key={slug}
+              title={action}
+              hint="Always allowed. Agents do this without asking."
+              control={(
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  casing="sentence"
+                  aria-label={`Stop always allowing ${action}`}
                   disabled={busy}
-                  onClick={() => {
-                    const next = connection.allowedActions.filter((a) => a !== slug);
-                    setBusy(true);
-                    void state.update(connection.id, { allowedActions: next }).finally(() => setBusy(false));
-                  }}
+                  onClick={() => save({ allowedActions: connection.allowedActions.filter((a) => a !== slug) })}
                 >
-                  <X size={10} weight="bold" />
-                </button>
-              </span>
-            ))}
-          </div>
-        </div>
-      ) : null}
-    </div>
+                  Remove
+                </Button>
+              )}
+            />
+          );
+        })}
+      </ModernRows>
+    </section>
   );
 }
 
@@ -245,10 +227,9 @@ export function ComposioAppPage({
   const curated = composioCuratedApp(slug);
   const remote = state.remoteCatalog.find((c) => c.slug === slug);
   const appName = curated?.name ?? remote?.name ?? slug;
-  const description = curated?.description ?? remote?.description ?? "Connect this app to your DAEX account.";
+  const description = curated?.description ?? remote?.description ?? `Connect ${appName} to your ${BRAND.NAME} account.`;
   const accounts = state.connections.filter((c) => c.toolkitSlug === slug);
   const [connecting, setConnecting] = useState(false);
-  const [newLabel, setNewLabel] = useState("");
   const { reload } = state;
 
   const hasInitializing = accounts.some((a) => a.status === "initializing");
@@ -267,52 +248,37 @@ export function ComposioAppPage({
     await state.connect({
       toolkitSlug: slug,
       appName,
-      label: newLabel.trim() || undefined,
     });
-    setNewLabel("");
     setConnecting(false);
   };
 
   return (
-    <div className="ade-ig-page">
-      <div className="ade-app-detail-hero kit-card">
-        <div className="ade-app-detail-head">
-          <span
-            className="ade-app-logo-box"
-            style={{ background: curated?.accent ?? "var(--color-accent)" }}
-          >
-            <img
-              src={composioLogoUrl(slug)}
-              alt=""
-              onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
-            />
-            <span>{curated?.glyph ?? appName.slice(0, 2).toUpperCase()}</span>
-          </span>
-          <div className="ade-app-detail-title">
-            <h2>{appName}</h2>
-            <p>{description}</p>
-            {curated?.note ? <p className="ade-app-detail-note">{curated.note}</p> : null}
-          </div>
-          <div className="ade-app-detail-cta">
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => void state.reload(true)}
-            >
-              <ArrowsClockwise size={13} /> Refresh
-            </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={connecting || !state.configured}
-              onClick={() => void handleConnect()}
-            >
-              <Plus size={13} weight="bold" />
-              {accounts.length > 0 ? "Add another account" : `Connect ${appName}`}
-            </Button>
-          </div>
+    <div className="ade-ig-page ade-app-page">
+      <header className="ade-app-hero">
+        <ComposioAppIcon slug={slug} name={appName} size={56} />
+        <div className="ade-app-hero-text">
+          <h2>{appName}</h2>
+          <p>{description}</p>
+          {curated?.note ? <p>{curated.note}</p> : null}
         </div>
-      </div>
+        <div className="ade-app-hero-actions">
+          {accounts.length > 0 ? (
+            <Button size="md" variant="ghost" casing="sentence" aria-label="Refresh" onClick={() => void state.reload(true)}>
+              <ArrowsClockwise size={14} />
+            </Button>
+          ) : null}
+          <Button
+            size="md"
+            variant={accounts.length > 0 ? "outline" : "primary"}
+            casing="sentence"
+            disabled={connecting || !state.configured}
+            onClick={() => void handleConnect()}
+          >
+            {accounts.length > 0 ? <Plus size={13} weight="bold" /> : null}
+            {connecting ? "Opening sign-in…" : accounts.length > 0 ? "Add another account" : `Connect ${appName}`}
+          </Button>
+        </div>
+      </header>
 
       {!state.configured ? (
         <Banner
@@ -337,42 +303,18 @@ export function ComposioAppPage({
         />
       ) : null}
 
-      <ModernSection
-        group={`app-${slug}`}
-        title={accounts.length > 0 ? `Connected accounts (${accounts.length})` : "Connect an account"}
-        hint={accounts.length > 0
-          ? "Each account has its own label, Where setting, and Read / Write / Delete rules."
-          : `Sign in to ${appName} in your browser. Your connection syncs across your devices and DAEX Cloud.`}
-      >
-        {accounts.length > 0 ? (
-          <div className="ade-app-accounts-stack">
-            {accounts.map((conn) => (
-              <AccountCard key={conn.id} connection={conn} appName={appName} state={state} />
-            ))}
-          </div>
-        ) : (
-          <div className="ade-app-empty-connect">
-            <input
-              type="text"
-              className="kit-input"
-              placeholder="Optional label (e.g. Work, Personal)"
-              value={newLabel}
-              onChange={(e) => setNewLabel(e.target.value)}
-            />
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={connecting || !state.configured}
-              onClick={() => void handleConnect()}
-            >
-              {connecting ? "Opening sign-in…" : `Connect ${appName}`}
-            </Button>
-          </div>
-        )}
-      </ModernSection>
+      {accounts.length > 0 ? (
+        accounts.map((conn) => <Account key={conn.id} connection={conn} appName={appName} state={state} />)
+      ) : (
+        <ModernRows>
+          <ModernRow title="Read" hint="Agents search and read items in your account." control={<span className="ade-app-default">Runs automatically</span>} />
+          <ModernRow title="Write & send" hint="You approve each message, draft, or edit." control={<span className="ade-app-default">Asks first</span>} />
+          <ModernRow title="Delete" hint="You approve each one." control={<span className="ade-app-default">Asks first</span>} />
+        </ModernRows>
+      )}
 
       <p className="ade-app-trust-line">
-        Connected through Composio. Disconnecting removes your account here and requests token revocation from {appName}.
+        Sign-in runs through Composio. Disconnect removes the account here and asks {appName} to revoke access.
       </p>
     </div>
   );

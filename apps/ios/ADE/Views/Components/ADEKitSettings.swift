@@ -699,6 +699,16 @@ struct ADEBrand: Equatable {
     }
   }
 
+  /// An app the account connects. Its icon fills the tile; one without art in
+  /// the bundle shows its first letter.
+  static func connectedApp(slug: String, name: String) -> ADEBrand {
+    let asset = "ComposioLogo_\(slug)"
+    guard UIImage(named: asset) != nil else {
+      return make([0xFFFFFF, 0xEDEDF0], nil, ink: 0x3F3F46, monogram: name.first.map { String($0).uppercased() } ?? "?")
+    }
+    return make([0xFFFFFF, 0xFFFFFF], asset, ink: nil, scale: 1)
+  }
+
   static let github = make([0xEFFCFF, 0xD8F8FF], "ProviderGitHub", ink: 0x24292F)
   static let linear = make([0x303C9A, 0x252D7C], "LinearLogo", ink: 0xFFFFFF, scale: 0.5)
   static let jira = make([0xEAFBFF, 0xDFF9FF], "BrandJira", ink: 0x2684FF, scale: 0.5)
@@ -753,6 +763,8 @@ struct ADEBrandTileStack: View {
   let brands: [ADEBrand]
   var size: CGFloat = 26
   var limit = 5
+  /// The color behind the stack, drawn around each tile.
+  var ring: Color = ADEKit.surface
 
   var body: some View {
     HStack(spacing: -size * 0.3) {
@@ -760,7 +772,7 @@ struct ADEBrandTileStack: View {
         ADEBrandTile(brand: brand, size: size)
           .overlay(
             RoundedRectangle(cornerRadius: size * 0.27 + 1.5, style: .continuous)
-              .strokeBorder(ADEKit.surface, lineWidth: 1.5)
+              .strokeBorder(ring, lineWidth: 1.5)
               .padding(-1.5)
           )
       }

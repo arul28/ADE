@@ -362,26 +362,6 @@
 }
 
 /* ── Shared Connection Approval & Composio Connect cards ── */
-.ade-cap-logo {
-  position: relative;
-  display: inline-grid;
-  place-items: center;
-  border-radius: 7px;
-  overflow: hidden;
-  color: #fff;
-  font-size: 11px;
-  font-weight: 700;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
-}
-.ade-cap-logo > img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  padding: 3px;
-  background: #fff;
-}
 .ade-cap-actions-list {
   display: flex;
   flex-direction: column;
