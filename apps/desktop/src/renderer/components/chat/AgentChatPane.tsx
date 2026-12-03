@@ -2573,9 +2573,7 @@ function draftMovedToProject(
   const ownText = own?.text.trim() ? own.text.trimEnd() : "";
   return {
     ...moving,
-    text: ownText && moving.text.trim() ? `${ownText}
-
-${moving.text}` : ownText || moving.text,
+    text: ownText && moving.text.trim() ? `${ownText}\n\n${moving.text}` : ownText || moving.text,
     mentionLabels: { ...own?.mentionLabels, ...moving.mentionLabels },
     attachments: files.attachments,
     attachmentDraftIds: files.attachmentDraftIds,
@@ -14391,8 +14389,8 @@ export function AgentChatPane({
       const memory = draftsPerSessionRef.current;
       if (takeDraftMoveRef.current?.()) movingDraft = latestComposerDraftSnapshotRef.current?.snapshot ?? null;
       const left = memory.get(companionStateKey);
-      if (left) memory.set(`${previousProject.root} ${companionStateKey}`, left);
-      const own = memory.get(`${draftRoot} ${companionStateKey}`);
+      if (left) memory.set(`${previousProject.root}\u0000${companionStateKey}`, left);
+      const own = memory.get(`${draftRoot}\u0000${companionStateKey}`);
       if (own) memory.set(companionStateKey, own);
       else memory.delete(companionStateKey);
     }
@@ -14410,7 +14408,7 @@ export function AgentChatPane({
     if (moved && movingDraft && previousProject) {
       const emptied = emptiedDraft(movingDraft);
       for (const storageKey of previousProject.storageKeys) writeComposerDraftSnapshot(storageKey, emptied);
-      draftsPerSessionRef.current.set(`${previousProject.root} ${companionStateKey}`, composerDraftMemoryFromSnapshot(emptied));
+      draftsPerSessionRef.current.set(`${previousProject.root}\u0000${companionStateKey}`, composerDraftMemoryFromSnapshot(emptied));
     }
     const saved = moved ?? own;
     composerDraftHydratingRef.current = true;

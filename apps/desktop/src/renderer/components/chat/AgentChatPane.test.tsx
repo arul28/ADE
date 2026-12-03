@@ -1118,6 +1118,7 @@ function renderAutoCreateDraftPane(args?: {
   onDraftMachineChange?: React.ComponentProps<typeof AgentChatPane>["onDraftMachineChange"];
   onImportedSession?: React.ComponentProps<typeof AgentChatPane>["onImportedSession"];
   initialDraftMachineId?: string | null;
+  popupHost?: React.ComponentProps<typeof AgentChatPane>["popupHost"];
   laneId?: string | null;
   lanes?: any[];
   project?: { rootPath: string; displayName?: string };
@@ -1164,6 +1165,7 @@ function renderAutoCreateDraftPane(args?: {
                 onLaneChange={args?.onLaneChange ?? vi.fn()}
                 onDraftMachineChange={args?.onDraftMachineChange}
                 initialDraftMachineId={args?.initialDraftMachineId}
+                popupHost={args?.popupHost}
                 onSessionCreated={args?.onSessionCreated}
                 onLaunchCliSession={args?.onLaunchCliSession}
                 onImportedSession={args?.onImportedSession}
@@ -4314,6 +4316,48 @@ describe("AgentChatPane submit recovery", () => {
         { path: "/tmp/project-under-test/pasted-text.txt", type: "file", intent: "user_prompt" },
       ]));
     });
+  });
+
+  // The quick prompt's box stays mounted as it goes from project to project.
+  it("keeps each project's draft when the quick prompt's box changes project, and takes the typed text along on a pick", async () => {
+    installAdeMocks({ sessions: [] });
+    let picked = false;
+    const draft = (text: string) => JSON.stringify({
+      version: 1, text, modelId: "openai/gpt-5.5", reasoningEffort: null, fastMode: false, executionMode: "focused", controls: {},
+      attachments: [], contextAttachments: [], iosContextItems: [], appControlContextItems: [], builtInBrowserContextItems: [],
+      draftLaunchTargetId: null, updatedAt: "2026-05-27T00:00:00.000Z",
+    });
+    for (const [projectRoot, text] of [["/tmp/project-under-test", "Draft A"], ["/tmp/project-b", "Draft B"]] as const) {
+      window.localStorage.setItem(composerDraftStorageKeyForTest({ projectRoot, companionStateKey: "draft:lane-1" }), draft(text));
+    }
+    const show = (rootPath: string) => act(async () => {
+      useAppStore.setState({
+        project: { rootPath } as any,
+        projectBinding: { kind: "local", key: `local:${rootPath}`, rootPath, displayName: rootPath },
+      });
+    });
+    const box = () => document.querySelector<HTMLTextAreaElement>("textarea")!;
+    renderAutoCreateDraftPane({
+      popupHost: {
+        onDraftLaunched: vi.fn(),
+        onParallelLaunched: vi.fn(),
+        composerHandleRef: { current: null },
+        takeDraftMove: () => { const taken = picked; picked = false; return taken; },
+      },
+    });
+    expect(await screen.findByDisplayValue("Draft A")).toBeTruthy();
+    fireEvent.change(box(), { target: { value: "Typed in A" } });
+
+    await show("/tmp/project-b");
+    await waitFor(() => expect(box().value).toBe("Draft B"));
+    await show("/tmp/project-under-test");
+    await waitFor(() => expect(box().value).toBe("Typed in A"));
+
+    picked = true;
+    await show("/tmp/project-b");
+    await waitFor(() => expect(box().value).toBe("Draft B\n\nTyped in A"));
+    await show("/tmp/project-under-test");
+    await waitFor(() => expect(box().value).toBe(""));
   });
 
   it("hydrates persisted draft context without keeping screenshot data URLs in storage", async () => {
