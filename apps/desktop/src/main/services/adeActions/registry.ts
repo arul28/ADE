@@ -341,6 +341,12 @@ import { requestProjectSecretFromUser } from "../secrets/projectSecretRequest";
 import { runWithSecrets } from "../secrets/secretExec";
 import { buildPasswordsDomainService } from "../passwords/passwordsDomain";
 import { buildMessagesDomain, type MessagesBridge } from "../messagesIntegration/messagesDomain";
+import { createComposioAccountClient } from "../../../shared/composioAccountClient";
+import { buildComposioAppsDomain } from "../composio/composioAppsDomain";
+import { readComposioActiveCache, writeComposioActiveCache } from "../composio/composioAppsCache";
+import { createMacAppsService } from "../macApps/macAppsService";
+import { buildMacAppsDomain } from "../macApps/macAppsDomain";
+import { getOrCreateLocalAccountMachineIdentity } from "../account/localMachineIdentity";
 import { buildIntegrationConnectAdapters } from "../integrations/integrationConnectAdapters";
 import { buildProviderLoginsDomainService } from "../providerLogins/providerLoginActions";
 import { noteCloudComputerMade, observeCloudComputerLists, observeCloudComputerMakes } from "../providerLogins/providerLoginCloudComputers";
@@ -692,7 +698,7 @@ type OpaqueService = Record<string, unknown>;
  * (buildMachineAccountDomainServices).
  */
 export type AccountDomainRuntime = Pick<AdeRuntime, "logger">
-  & Partial<Pick<AdeRuntime, "accountAuthService" | "accountVaultStore" | "accountSettingsStore" | "agentChatService" | "getCloudDesktop" | "productAnalyticsService" | "passwordService" | "laneService" | "sessionService">>
+  & Partial<Pick<AdeRuntime, "accountAuthService" | "accountVaultStore" | "accountSettingsStore" | "agentChatService" | "builtInBrowserService" | "getCloudDesktop" | "productAnalyticsService" | "passwordService" | "laneService" | "sessionService">>
   & { projectRoot?: string | null };
 
 function toService(value: unknown): OpaqueService | null {
@@ -5396,12 +5402,93 @@ function savedChatReads(credentials: CloudAccessDeps): {
  * every scope answers the same; which actions are served this way is
  * `ADE_ACTION_MACHINE_SCOPED`. The vault opens only ADE Cloud and MCP server items.
  */
+const composioWarmSyncByHome = new Map<string, number>();
+const COMPOSIO_WARM_SYNC_TTL_MS = 5 * 60_000;
+
+function buildComposioAppsDomainService(runtime: AccountDomainRuntime): OpaqueService | null {
+  const layout = resolveMachineAdeLayout();
+  const signedIn = () => runtime.accountAuthService?.getStatus().signedIn === true;
+  const client = createComposioAccountClient({
+    getBaseUrl: () => getSharedAccountDirectoryBaseUrl({
+      projectRoots: () => (runtime.projectRoot ? [runtime.projectRoot] : []),
+    }),
+    getAccessToken: async () => (signedIn() ? await runtime.accountAuthService!.getAccessToken().catch(() => null) : null),
+    getMachineKey: () => {
+      try {
+        return getOrCreateLocalAccountMachineIdentity({ secretsDir: layout.secretsDir }).machineKey;
+      } catch {
+        return null;
+      }
+    },
+  });
+  const warmActiveCache = () => {
+    if (!signedIn()) return;
+    const now = Date.now();
+    const lastWarm = composioWarmSyncByHome.get(layout.adeDir) ?? 0;
+    const cached = readComposioActiveCache(layout.adeDir);
+    if (now - lastWarm > COMPOSIO_WARM_SYNC_TTL_MS && now - cached.updatedAt > COMPOSIO_WARM_SYNC_TTL_MS) {
+      composioWarmSyncByHome.set(layout.adeDir, now);
+      void client.listConnections(false)
+        .then((res) => writeComposioActiveCache(layout.adeDir, res.connections))
+        .catch((error: unknown) => {
+          runtime.logger?.warn?.("composio.warm_cache_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+    }
+  };
+  return toService(buildComposioAppsDomain({
+    adeHome: layout.adeDir,
+    client,
+    warmActiveCache,
+    requestChatInput: runtime.agentChatService ? (input) => runtime.agentChatService!.requestChatInput(input) : null,
+    wakeChatOnApproval: runtime.agentChatService
+      ? async (chatSessionId, prompt) => {
+          await runtime.agentChatService!.sendMessage({ sessionId: chatSessionId, text: prompt });
+        }
+      : undefined,
+  }));
+}
+
+let sharedMacAppsService: ReturnType<typeof createMacAppsService> | null = null;
+function getSharedMacAppsService(runtime?: AccountDomainRuntime) {
+  const browser = runtime?.builtInBrowserService;
+  const messagesBridge = browser && "messagesSetSettings" in browser && typeof browser.messagesSetSettings === "function"
+    ? {
+        status: () => browser.messagesStatus(),
+        setSettings: (patch: Parameters<typeof browser.messagesSetSettings>[0]) =>
+          browser.messagesSetSettings(patch),
+      }
+    : null;
+  if (messagesBridge) {
+    return createMacAppsService({
+      userDataDir: resolveMachineAdeLayout().adeDir,
+      messagesBridge,
+    });
+  }
+  if (!sharedMacAppsService) {
+    sharedMacAppsService = createMacAppsService({
+      userDataDir: resolveMachineAdeLayout().adeDir,
+    });
+  }
+  return sharedMacAppsService;
+}
+
+function buildMacAppsDomainService(runtime: AccountDomainRuntime): OpaqueService | null {
+  return toService(buildMacAppsDomain({
+    service: getSharedMacAppsService(runtime),
+    requestChatInput: runtime.agentChatService ? (input) => runtime.agentChatService!.requestChatInput(input) : null,
+  }));
+}
+
 export function buildMachineAccountDomainServices(runtime: AccountDomainRuntime): {
   cloud: OpaqueService;
   account_vault: OpaqueService | null;
   account_settings: OpaqueService | null;
   provider_logins: OpaqueService | null;
   passwords: OpaqueService | null;
+  composio_apps: OpaqueService | null;
+  mac_apps: OpaqueService | null;
 } {
   return {
     cloud: buildCloudDomainService(runtime),
@@ -5413,6 +5500,10 @@ export function buildMachineAccountDomainServices(runtime: AccountDomainRuntime)
     provider_logins: toService(buildProviderLoginsDomainService()),
     // Settings › Passwords & Secrets and the browser's fill with no project open.
     passwords: buildPasswordsDomainService(runtime),
+    // Account-wide Composio app connections & 3-tier approval bridge.
+    composio_apps: buildComposioAppsDomainService(runtime),
+    // This Mac native apps (Messages, Contacts, Notes, Reminders, Calendar, Mail, Location).
+    mac_apps: buildMacAppsDomainService(runtime),
   };
 }
 
@@ -5646,8 +5737,11 @@ export function getAdeActionDomainServices(
           authenticatorCode: runtime.passwordService
             ? async (site, username) => await runtime.passwordService!.currentCode({ site, username })
             : undefined,
+          resolveContactHandles: (query) => getSharedMacAppsService().resolveContactHandlesIfConnected(query),
         }))
       : null,
+    mac_apps: buildMacAppsDomainService(runtime),
+    composio_apps: buildComposioAppsDomainService(runtime),
     integration_connect: buildIntegrationConnectDomainService(runtime),
     cloud: buildCloudDomainService(runtime),
     cloud_phone: toService(cloudPhoneDomainFor(runtime)),

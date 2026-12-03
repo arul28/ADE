@@ -361,3 +361,161 @@
   .ade-icc-row[data-fields="3"] .ade-icc-input { flex: none; }
 }
 
+/* ── Shared Connection Approval & Composio Connect cards ── */
+.ade-cap-logo {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 7px;
+  overflow: hidden;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+}
+.ade-cap-logo > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  padding: 3px;
+  background: #fff;
+}
+.ade-cap-actions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ade-cap-action {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--color-fg) 4%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-fg) 8%, transparent);
+}
+.ade-cap-action[data-tier="delete"] {
+  border-color: rgba(220, 38, 38, 0.34);
+  background: rgba(220, 38, 38, 0.08);
+}
+.ade-cap-action-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ade-cap-action-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--color-fg);
+}
+.ade-cap-account-pill {
+  font-size: 11px;
+  color: color-mix(in srgb, var(--color-fg) 68%, transparent);
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-fg) 6%, transparent);
+}
+.ade-cap-tier-pill {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ig-accent) 20%, transparent);
+  color: var(--color-fg);
+}
+.ade-cap-tier-pill[data-tier="delete"] {
+  background: rgba(220, 38, 38, 0.22);
+  color: #FCA5A5;
+}
+.ade-cap-fields {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 10px;
+  font-size: 11.5px;
+}
+.ade-cap-field {
+  display: contents;
+}
+.ade-cap-field dt {
+  color: color-mix(in srgb, var(--color-fg) 52%, transparent);
+  font-weight: 500;
+}
+.ade-cap-field dd {
+  margin: 0;
+  color: color-mix(in srgb, var(--color-fg) 88%, transparent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ade-cap-expand {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: color-mix(in srgb, var(--color-fg) 68%, transparent);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.ade-cap-expand:hover {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-fg) 6%, transparent);
+}
+.ade-cap-buttons {
+  margin-top: 2px;
+}
+.ade-cap-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--color-fg) 14%, transparent);
+  background: color-mix(in srgb, var(--color-fg) 6%, transparent);
+  color: var(--color-fg);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 580;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ade-cap-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-fg) 12%, transparent);
+}
+.ade-cap-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.ade-cap-btn-danger {
+  border-color: rgba(220, 38, 38, 0.55);
+  background: #DC2626;
+  color: #fff;
+}
+.ade-cap-btn-danger:hover:not(:disabled) {
+  background: #B91C1C;
+}
+.ade-cap-btn-ghost {
+  border-color: transparent;
+  background: transparent;
+  color: color-mix(in srgb, var(--color-fg) 72%, transparent);
+}
+.ade-cap-btn-ghost:hover:not(:disabled) {
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-fg) 8%, transparent);
+}
+

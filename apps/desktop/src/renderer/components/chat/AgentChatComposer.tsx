@@ -263,6 +263,7 @@ import {
   projectSecretComposerNote,
 } from "../../../shared/projectSecretRequest";
 import { IntegrationConnectComposer } from "./IntegrationConnectCard";
+import { ComposioConnectComposer, ConnectionApprovalComposer } from "./ConnectionApprovalCard";
 import { McpServerRequestComposer } from "./McpServerCard";
 import { MachineRemovalComposer } from "./MachineRemovalCard";
 import { readNativeInputCard } from "../../../shared/nativeInputCards";
@@ -10744,6 +10745,36 @@ function AgentChatComposerImpl({
               error={pendingInputError ?? null}
               chatProvider={sessionProvider}
               onAnswer={(answers) => { void onApproval("accept", null, answers); }}
+            />
+          );
+        }
+
+        if (askQuestionRequest && nativeCard?.kind === "connection-approval") {
+          return (
+            <ConnectionApprovalComposer
+              key={askQuestionRequest.itemId ?? askQuestionRequest.requestId}
+              request={askQuestionRequest}
+              card={nativeCard.card}
+              responding={approvalResponding ?? false}
+              error={pendingInputError ?? null}
+              chatProvider={sessionProvider}
+              onAnswer={(answers) => { void onApproval("accept", null, answers); }}
+              onDecline={() => { void onApproval("decline"); }}
+            />
+          );
+        }
+
+        if (askQuestionRequest && nativeCard?.kind === "composio-connect") {
+          return (
+            <ComposioConnectComposer
+              key={askQuestionRequest.itemId ?? askQuestionRequest.requestId}
+              request={askQuestionRequest}
+              card={nativeCard.card}
+              responding={approvalResponding ?? false}
+              error={pendingInputError ?? null}
+              chatProvider={sessionProvider}
+              onConnect={(answers) => { void onApproval("accept", null, answers); }}
+              onDecline={() => { void onApproval("decline"); }}
             />
           );
         }

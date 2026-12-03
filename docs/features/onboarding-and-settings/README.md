@@ -29,6 +29,8 @@ Detail docs:
 - [harness-presets.md](./harness-presets.md): saved harness + model-provider
   pairings.
 - [mcp-servers.md](./mcp-servers.md): account MCP servers.
+- [composio-connections.md](./composio-connections.md): connected third-party
+  apps (Composio) and "This Mac" native apps.
 - [project-health.md](./project-health.md), [project-move.md](./project-move.md):
   project checks and moving a project folder.
 
@@ -211,8 +213,11 @@ Renderer components are under `renderer/components/`.
   `providers/ProviderContextPanel.tsx`, `PiProvidersPanel.tsx`,
   `OAuthConnectModal.tsx`, `providers/cliTools.ts`.
 - Integrations: `integrations/` (`IntegrationsHome.tsx`,
+  `ComposioAppPage.tsx`, `MacAppDetailPage.tsx`, `WhereScopePicker.tsx`,
+  `useComposioConnections.ts`, `useMacApps.ts`,
   `MachineIntegrationWarning.tsx` for a computer stuck on DAEX MCP,
-  `IntegrationChrome.tsx`), `mcp/` (MCP servers and the catalogue dialog;
+  `IntegrationChrome.tsx`; [composio-connections.md](./composio-connections.md)),
+  `mcp/` (MCP servers and the catalogue dialog;
   [mcp-servers.md](./mcp-servers.md)),
   `GitHubIntegrationSection.tsx`, `GitHubSection.tsx`,
   `github/GitHubAppInstallPanel.tsx`, `LinearIntegrationSection.tsx`,

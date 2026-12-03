@@ -105,6 +105,7 @@ import { buildJiraPlan } from "./cliJira";
 import { decodeTerminalInputEscapes } from "./terminalInputEscapes";
 import { buildIssuePlan } from "./cliIssue";
 import { buildCodePlan, buildMessagesPlan, buildPasswordsPlan, formatPasswords, formatPasswordsCode, formatSecretsExec } from "./cliPasswords";
+import { buildAppsPlan, buildMacAppPlan, runAppsMcpStdio } from "./cliApps";
 import { flagValueVerbRepair, withFlagValueVerbsMoved } from "./cliFlagValueVerbs";
 import fs from "node:fs";
 import net from "node:net";
@@ -1476,6 +1477,7 @@ export type CliPlan =
   | { kind: "triage"; agent: boolean; provider: TriageProviderName | null }
   | { kind: "serve"; rest: string[] }
   | { kind: "rpc-stdio"; rest: string[] }
+  | { kind: "apps-mcp-stdio"; rest: string[] }
   | { kind: "pty-host-worker" }
   | { kind: "usage-ledger-worker" }
   | { kind: "sdk-worker"; worker: SdkWorkerName }
@@ -2063,7 +2065,6 @@ export const CLI_COMMAND_ALIASES: Record<string, string> = {
   "mac-desk": "mac-desktop",
   desk: "mac-desktop",
   app: "app-control",
-  apps: "app-control",
   electron: "app-control",
   "ade-browser": "browser",
   "built-in-browser": "browser",
@@ -5391,6 +5392,53 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
   follows its Read Texts switch. Every text you send is shown to the person
   on a card in your chat first, unless they turned on Send Without Asking.
   From a cloud lane, these reach the Mac the person is using.
+`,
+  apps: `${ADE_BANNER}
+  ${BRAND.NAME} connected apps (Composio one-click OAuth apps)
+
+    $ daex apps list --text                          List connected apps, labels, Where & tiers
+    $ daex apps connect <app> --reason "…"           Ask the person in chat to connect an app
+    $ daex apps approvals --text                     List open approval requests
+    $ daex apps mcp                                  Secret-free stdio MCP bridge for agents
+`,
+  contacts: `${ADE_BANNER}
+  ${BRAND.NAME} Contacts (This Mac)
+
+    $ daex contacts search --query "Kira" --text     Search contacts on this Mac
+`,
+  notes: `${ADE_BANNER}
+  ${BRAND.NAME} Notes (This Mac)
+
+    $ daex notes list --query "roadmap" --text       Search or list Apple Notes
+    $ daex notes create --title "…" --body "…"       Create a note (asks approval by default)
+    $ daex notes delete <id>                         Delete a note (asks approval by default)
+`,
+  reminders: `${ADE_BANNER}
+  ${BRAND.NAME} Reminders (This Mac)
+
+    $ daex reminders list --text                     List open reminders
+    $ daex reminders create --name "…" [--due "…"]   Add a reminder (asks approval by default)
+    $ daex reminders complete <id>                   Mark a reminder done
+    $ daex reminders delete <id>                     Delete a reminder
+`,
+  calendar: `${ADE_BANNER}
+  ${BRAND.NAME} Calendar (This Mac)
+
+    $ daex calendar list --days 7 --text             List upcoming events
+    $ daex calendar create --title "…" --start "…" --end "…"
+    $ daex calendar delete <id>
+`,
+  mail: `${ADE_BANNER}
+  ${BRAND.NAME} Mail (This Mac)
+
+    $ daex mail list --query "invoice" --text        Search recent Apple Mail messages
+    $ daex mail draft --to "…" --subject "…" --body "…"
+    $ daex mail send --to "…" --subject "…" --body "…"
+`,
+  location: `${ADE_BANNER}
+  ${BRAND.NAME} Location (This Mac)
+
+    $ daex location --text                           Read this Mac's current location
 `,
   integrations: `${ADE_BANNER}
   ${BRAND.NAME} integrations
@@ -26349,7 +26397,6 @@ function buildCliPlanAsTyped(command: string[], options: CliPlanOptions): CliPla
   if (
     primary === "app-control" ||
     primary === "app" ||
-    primary === "apps" ||
     primary === "electron"
   )
     return buildAppControlPlan(args);
@@ -26384,6 +26431,18 @@ function buildCliPlanAsTyped(command: string[], options: CliPlanOptions): CliPla
     return buildCodePlan(args);
   if (primary === "messages" || primary === "texts" || primary === "imessage")
     return buildMessagesPlan(args);
+  if (primary === "apps")
+    return buildAppsPlan(args);
+  if (
+    primary === "contacts"
+    || primary === "notes"
+    || primary === "reminders"
+    || primary === "calendar"
+    || primary === "mail"
+    || primary === "location"
+  ) {
+    return buildMacAppPlan(primary, args);
+  }
   if (primary === "integrations" || primary === "integration")
     return buildIntegrationsPlan(args);
   if (primary === "cloud") {
@@ -46593,6 +46652,21 @@ async function runParsedCli(
     }
     if (plan.kind === "rpc-stdio") {
       await runNativeRpcStdio(parsed.options);
+      return { output: "", exitCode: 0 };
+    }
+    if (plan.kind === "apps-mcp-stdio") {
+      await runAppsMcpStdio(async (action, args) => {
+        const res = await executePlan(
+          {
+            kind: "execute",
+            label: `apps ${action}`,
+            steps: [actionStep("result", "composio_apps", action, args)],
+            minTimeoutMs: 55_000,
+          },
+          parsed.options,
+        );
+        return unwrapActionEnvelope(res);
+      });
       return { output: "", exitCode: 0 };
     }
     if (plan.kind === "pty-host-worker") {
