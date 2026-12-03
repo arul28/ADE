@@ -1001,6 +1001,8 @@ export function GitHubTab({
         }}
         detail={{
           selectedItem,
+          pendingTargetNumber: !selectedItem ? selectedPrTarget?.prNumber ?? null : null,
+          pendingTargetMissing: Boolean(snapshot) && !loading,
           selectedBucketMismatch,
           selectedStack,
           displayedItems,

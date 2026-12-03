@@ -28,7 +28,8 @@ import type { ContextMenuEntry } from "../ui/ContextMenu";
 import type { ChatRuntimeScope } from "./ChatRuntimeScope";
 import { chatMachineId, chatSettingsMachineId, openChatDeeplinkTarget } from "./chatDeeplinks";
 import { openPrInChatToolsPane } from "./chatPrPaneRequests";
-import { canHostVisitingPr, openVisitingPr } from "./chatVisitingPrs";
+import { canHostVisitingPr, githubVisitingPrId, openVisitingPr } from "./chatVisitingPrs";
+import { findPrOnOtherMachines, readGitHubPr } from "./chatPrLocator";
 import { laneDisplayName } from "../../../shared/laneDisplayName";
 import type { ChatWorkspacePathOpener } from "./chatWorkspacePaths";
 import type { MachineFacts } from "./useMachineFacts";
@@ -81,8 +82,10 @@ function pullRequestTarget(chip: Chip, prTarget: DeeplinkPrTarget | null): PullR
 /**
  * A PR opens without taking the person out of the chat they are reading: this
  * chat's PR in its own PR tool, and another lane's PR as a visiting tab in the
- * same tool (`chatVisitingPrs`), with a button to that lane's chat. A chat whose
- * PR tool is not on screen (another page, a side chat) opens the lane's most
+ * same tool (`chatVisitingPrs`), with a button to that lane's chat. The PR may
+ * live on another machine (a DAEX Cloud chat's PR) or on none: the visiting tab
+ * then reads it through that machine, or straight from GitHub. A chat whose PR
+ * tool is not on screen (another page, a side chat) opens the lane's most
  * recent chat with the PR; with no chat there, DAEX's PR page; else GitHub.
  */
 async function openPullRequest(
@@ -105,6 +108,8 @@ async function openPullRequest(
     && (!target.repo || repo.toLowerCase() === target.repo.toLowerCase());
   const pr = prs.find((row) => row.githubPrNumber === target.number && sameRepo(row.repoOwner, row.repoName)) ?? null;
   if (!pr) {
+    if (scope.sessionId && canHostVisitingPr(scope.sessionId)
+      && await openPrFromElsewhere(scope.sessionId, target, scope)) return;
     fallback();
     return;
   }
@@ -118,6 +123,9 @@ async function openPullRequest(
       openVisitingPr(scope.sessionId, {
         prId: pr.id,
         prNumber: pr.githubPrNumber,
+        prPin: null,
+        github: null,
+        mergeBlockedReason: null,
         laneId: lane.id,
         laneName: laneDisplayName(lane),
         ownerSessionId: latestChat?.id ?? null,
@@ -135,6 +143,60 @@ async function openPullRequest(
     }
   }
   navigateToAppTarget({ kind: "pr", prId: pr.id, prNumber: pr.githubPrNumber, repoOwner: pr.repoOwner, repoName: pr.repoName });
+}
+
+/**
+ * A PR the chat's machine has no row for, shown beside the chat anyway: through
+ * the machine that holds its row when that machine is reachable, else from
+ * GitHub (an offline owner only holds back the merge). False when GitHub does
+ * not know it as a pull request either: the caller's own route takes over.
+ */
+async function openPrFromElsewhere(
+  hostSessionId: string,
+  target: PullRequestChipTarget,
+  scope: ChatRuntimeScope,
+): Promise<boolean> {
+  const lookup = { number: target.number, owner: target.owner, repo: target.repo };
+  const found = await findPrOnOtherMachines(lookup, scope.pin?.key ?? scope.binding?.key ?? null).catch(() => null);
+  const owner = found?.laneChats[0] ?? null;
+  const common = {
+    prNumber: target.number,
+    laneId: found?.pr.laneId ?? null,
+    laneName: found?.lane ? laneDisplayName(found.lane) : null,
+    ownerSessionId: owner?.id ?? null,
+    ownerTitle: owner?.title?.trim() || null,
+    pinKey: scope.binding?.key ?? null,
+  };
+  if (found && !found.blockedReason && found.machine.pin) {
+    openVisitingPr(hostSessionId, {
+      ...common,
+      prId: found.pr.id,
+      prPin: found.machine.pin,
+      github: null,
+      mergeBlockedReason: null,
+    });
+    requestWorkTool("pr");
+    return true;
+  }
+  const facts = await readGitHubPr(
+    found ? { number: target.number, owner: found.pr.repoOwner, repo: found.pr.repoName } : lookup,
+    scope.pin,
+  ).catch(() => null);
+  if (!facts) return false;
+  openVisitingPr(hostSessionId, {
+    ...common,
+    prId: githubVisitingPrId(facts.owner, facts.repo, target.number),
+    prPin: null,
+    github: {
+      owner: facts.owner,
+      repo: facts.repo,
+      title: facts.title ?? found?.pr.title ?? null,
+      state: facts.state ?? found?.pr.state ?? "open",
+    },
+    mergeBlockedReason: found?.blockedReason ?? null,
+  });
+  requestWorkTool("pr");
+  return true;
 }
 
 /** True when a click on the chip does something. */

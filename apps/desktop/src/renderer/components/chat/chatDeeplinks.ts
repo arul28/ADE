@@ -3,10 +3,9 @@ import { THIS_MACHINE_ID } from "../../../shared/machineIdentity";
 import { navigateToAppTarget, openAdeDeeplink } from "../../lib/openExternal";
 import { rootAppStoreApi } from "../../state/appStore";
 import { machineEntryForBinding } from "../../state/crossMachineLanes";
-import { isActiveBindingPin } from "../../lib/chatMachineRouting";
 import type { ChatRuntimeScope } from "./ChatRuntimeScope";
 import { openIssueRef } from "../../lib/issueNavigation";
-import { resolveProjectGitHubIssueNumber } from "../issues/githubIssueStore";
+import { resolveProjectGitHubNumber } from "../issues/githubIssueStore";
 
 /**
  * Opening the `ade://` links that appear inside a chat — a chip in a reply, a
@@ -79,40 +78,44 @@ export function openChatDeeplinkTarget(
     });
     return;
   }
-  // `#1407` in an agent's reply names a PR with no repo. A deeplink must name
-  // the repo to parse, so that one opens through the in-app PR route, which
-  // resolves the number against this project's PRs.
+  // `#1407` in an agent's reply names a PR with no repo. It is the project's
+  // repository's `#1407`, and the PR route gets that repository with it: a
+  // number alone leaves the PRs page with nothing to show until the PR turns
+  // up in the list it happens to have loaded.
   //
   // GitHub numbers issues and pull requests from one sequence, so `#1407` may
-  // be an issue. On the tab's own machine (where the project's repo is known)
-  // ask first: an issue opens in the issue viewer, where you are; anything else
-  // keeps the PR route.
+  // be an issue: an issue opens in the issue viewer, where you are; anything
+  // else takes the PR route. The question is GitHub's, so any copy of the
+  // project can ask it: the tab's own, else the chat's.
   if (target.kind === "pr" && !target.repoOwner) {
     const prNumber = target.prNumber;
-    const openPr = () => navigateToAppTarget({ kind: "pr", prNumber });
+    const openPr = (repo?: { owner: string; repo: string } | null) => navigateToAppTarget({
+      kind: "pr",
+      prNumber,
+      ...(repo ? { repoOwner: repo.owner, repoName: repo.repo } : {}),
+    });
     const state = rootAppStoreApi.getState();
     const projectRoot = state.projectBinding?.kind === "remote"
       ? state.projectBinding.rootPath ?? null
       : state.project?.rootPath ?? null;
-    const chatPin = scope.pin;
-    if (!chatPin || !isActiveBindingPin(chatPin, state.projectBinding) || !projectRoot) {
+    const askPin = state.projectBinding ?? scope.pin;
+    if (!askPin || !projectRoot) {
       openPr();
       return;
     }
-    // The chat runs on the tab's copy here, so that machine asks GitHub.
-    void resolveProjectGitHubIssueNumber(projectRoot, prNumber, chatPin)
+    void resolveProjectGitHubNumber(projectRoot, prNumber, askPin)
       .then((resolved) => {
-        if (!resolved) {
-          openPr();
+        if (resolved?.issue && !resolved.issue.isPullRequest) {
+          openIssueRef({
+            ref: { provider: "github", owner: resolved.owner, repo: resolved.repo, number: prNumber, url: resolved.issue.url },
+            source: "chip",
+            pin: scope.pin,
+          });
           return;
         }
-        openIssueRef({
-          ref: { provider: "github", owner: resolved.owner, repo: resolved.repo, number: prNumber, url: resolved.issue.url },
-          source: "chip",
-          pin: scope.pin,
-        });
+        openPr(resolved);
       })
-      .catch(openPr);
+      .catch(() => openPr());
     return;
   }
   // A lane id names a lane on the chat's machine; a pinned chat's lane is not
