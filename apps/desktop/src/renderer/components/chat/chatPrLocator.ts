@@ -1,7 +1,8 @@
 import type { LaneSummary, OpenProjectBinding, PrState, PrSummary, TerminalSessionSummary } from "../../../shared/types";
 import { listPrsCoalesced } from "../../lib/prReadCache";
 import { projectStateKeyForBinding, rootAppStoreApi } from "../../state/appStore";
-import { buildAllMachineLanes, machineBlockedReason, routableMachines, type LaneMachine } from "../../state/laneMachineRouting";
+import { buildAllMachineLanes, machineBlockedReason, type LaneMachine } from "../../state/laneMachineRouting";
+import { buildPrMachineIndex } from "../prs/state/prMachines";
 import { loadGitHubIssue, resolveProjectGitHubNumber } from "../issues/githubIssueStore";
 
 /**
@@ -44,8 +45,10 @@ function newestFirst(a: TerminalSessionSummary, b: TerminalSessionSummary): numb
 
 /**
  * The PR's row on any machine of this project other than `skipPinKey` (the
- * chat's machine, already asked). A reachable owner beats an offline copy. A
- * number with no repository resolves only when every candidate is one repo's PR.
+ * chat's machine, already asked). Owners come from the PRs page's own index
+ * (`buildPrMachineIndex`), so both surfaces agree on who owns a PR and when it
+ * is offline. A number with no repository resolves only when every candidate
+ * is one repo's PR.
  */
 export async function findPrOnOtherMachines(
   target: PrLookupTarget,
@@ -57,31 +60,40 @@ export async function findPrOnOtherMachines(
     activeLanes: state.lanes ?? [],
     machines: state.crossMachineLanesByMachineId ?? {},
   });
+  const index = buildPrMachineIndex(all);
   const candidates: PrOnMachine[] = [];
-  // The machines the PRs page links rows to, so both surfaces agree on owners.
-  for (const machine of routableMachines(all.machines)) {
-    if (machine.pin && machine.pin.key === skipPinKey) continue;
-    // The tab's machine keeps its rows in its own list, not in the union.
-    const rows = machine.isActiveBinding
-      ? await listPrsCoalesced({ pin: machine.pin, projectRoot: state.project?.rootPath ?? null }).catch((error: unknown) => {
+  const chatsOf = (pr: PrSummary, sessions: readonly TerminalSessionSummary[]) =>
+    sessions.filter((row) => row.laneId === pr.laneId && !row.ptyId).sort(newestFirst);
+
+  // The tab's machine keeps its rows in its own list, not in the index.
+  const bound = index.boundMachine;
+  if (bound?.pin && bound.pin.key !== skipPinKey) {
+    const rows = await listPrsCoalesced({ pin: bound.pin, projectRoot: state.project?.rootPath ?? null })
+      .catch((error: unknown) => {
         console.warn("[chips] PR lookup on the tab's machine failed", error);
-        return [];
-      })
-      : all.prsByMachineId.get(machine.machineId) ?? [];
+        return [] as PrSummary[];
+      });
+    const sessions = state.sessionsCacheByProject[projectStateKeyForBinding(bound.pin)] ?? [];
     for (const pr of rows) {
       if (!pr.laneId || pr.unmapped || !matches(pr, target)) continue;
-      const lanes = all.lanesByMachineId.get(machine.machineId) ?? [];
-      const sessions = machine.isActiveBinding
-        ? (machine.pin ? state.sessionsCacheByProject[projectStateKeyForBinding(machine.pin)] ?? [] : [])
-        : all.sessionsByMachineId.get(machine.machineId) ?? [];
       candidates.push({
         pr,
-        machine,
-        lane: lanes.find((lane) => lane.id === pr.laneId) ?? null,
-        laneChats: sessions.filter((row) => row.laneId === pr.laneId && !row.ptyId).sort(newestFirst),
-        blockedReason: machineBlockedReason(machine),
+        machine: bound,
+        lane: (index.lanesByMachineId.get(bound.machineId) ?? []).find((lane) => lane.id === pr.laneId) ?? null,
+        laneChats: chatsOf(pr, sessions),
+        blockedReason: machineBlockedReason(bound),
       });
     }
+  }
+  for (const link of index.foreignByCoord.values()) {
+    if (link.machine.pin?.key === skipPinKey || !matches(link.pr, target)) continue;
+    candidates.push({
+      pr: link.pr,
+      machine: link.machine,
+      lane: link.lane,
+      laneChats: chatsOf(link.pr, all.sessionsByMachineId.get(link.machine.machineId) ?? []),
+      blockedReason: link.offlineMessage,
+    });
   }
   if (!target.owner || !target.repo) {
     const repos = new Set(candidates.map(({ pr }) => `${pr.repoOwner}/${pr.repoName}`.toLowerCase()));
