@@ -771,6 +771,15 @@ import {
   syncAccountAnalyticsIdentity,
 } from "./services/account/accountAuthService";
 import { getSharedAccountAttestationConfig, getSharedAccountAuthService, getSharedAccountDirectoryBaseUrl, setAccountConfigRootSkip } from "./services/account/sharedAccountAuthService";
+import {
+  finishMachineWipe,
+  otherDaexHomesOnThisComputer,
+  postMachineWipeReceipt,
+  runMachineWipe,
+  systemCommandRunner,
+  watchMachineWipeReceipt,
+  wipeUserHome,
+} from "./services/account/machineWipe";
 import { createRemoteProviderSignIn, type ClaudePassRunner } from "./services/account/remoteProviderSignIn";
 import { startCloudBootLaunch, takeCloudLaunch } from "./services/account/cloudBootLaunch";
 import { createProviderReady } from "./services/account/cloudLaunchSignInWait";
@@ -872,7 +881,7 @@ import { createHelpCatalog, filterHelpTextForScope } from "./help/catalog";
 import { remoteCommandAvailability } from "./services/remoteMcp/remoteMcpCommandPolicy";
 import { isSyntheticCallerId, syntheticCallerId } from "../../desktop/src/shared/syntheticCallerId";
 import { formatProofDuration, hasDrawerOwner, proofIdleCutLabel } from "../../desktop/src/shared/proofProvenance";
-import { ADE_DIR_NAMES, hasAdeDirIn, resolveLaneAdeDir, resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
+import { ADE_DIR_NAMES, defaultHomeSpellings, hasAdeDirIn, resolveLaneAdeDir, resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
 
 /** The catalogue's names for the `mcp servers` help, wrapped to fit the terminal's usual width. */
 function catalogueNameLines(): string {
@@ -31766,6 +31775,51 @@ async function runServe(
     repositoryKeys: (own) => repositoryKeysOnThisComputer(own, machineAccountStoresForRecords().accountUserId()),
   });
   const localDeviceIdPath = path.join(layout.secretsDir, "sync-device-id");
+  // After a "Sign out and wipe" (`machineWipe.ts`): sweep once more before any
+  // project opens, and send a receipt the last brain could not. One failed
+  // read when this computer was never wiped.
+  if (!embedded) {
+    const wipeResumeDeps: Parameters<typeof finishMachineWipe>[0] = {
+      adeHome: layout.adeDir,
+      platform: process.platform,
+      projectRoots: () => new ProjectRegistry(layout).list().map((project) => project.rootPath),
+      prepareCarriedSignInRemoval: async () => {
+        const [{ setOpenCodeCredentialWriter }, { createOpenCodeCarryWriter }] = await Promise.all([
+          import("../../desktop/src/main/services/providerLogins/providerLoginApply"),
+          import("../../desktop/src/main/services/opencode/openCodeCarryWriter"),
+        ]);
+        setOpenCodeCredentialWriter(createOpenCodeCarryWriter(headlessProjectLogger));
+      },
+      sendReceipt: (receipt, gaps) => postMachineWipeReceipt(receipt, gaps),
+      userHome: wipeUserHome(),
+      otherDaexHomes: () => otherDaexHomesOnThisComputer(layout.adeDir, wipeUserHome(), [...defaultHomeSpellings(null), ...defaultHomeSpellings("alpha")]),
+      run: systemCommandRunner,
+      logger: headlessProjectLogger,
+    };
+    const wipeResume = await finishMachineWipe(wipeResumeDeps).catch((error: unknown) => {
+      headlessProjectLogger.warn("account.machine_wipe_resume_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      // Unknown state: never start DAEX over a home the next start may sweep.
+      return "blocked" as const;
+    });
+    // The wipe swept but could not record it: DAEX must not run over a home
+    // the next start would sweep again. A home it cannot write is unusable anyway.
+    if (wipeResume === "unsaved") {
+      headlessProjectLogger.error("account.machine_wipe_resume_unsaved", {});
+      throw new Error(`${BRAND.NAME} could not record that this computer's wipe finished, so it did not start. Check that ${layout.adeDir} can be written, then start ${BRAND.NAME} again.`);
+    }
+    // A full sweep is still owed: anything DAEX wrote now would be removed by it.
+    if (wipeResume === "blocked") {
+      headlessProjectLogger.error("account.machine_wipe_resume_blocked", {});
+      throw new Error(`${BRAND.NAME} is still wiping this computer and could not read part of ${layout.adeDir} (the folder itself, projects.json or provider-logins). Make it readable, or remove the file it cannot read, then start ${BRAND.NAME} again.`);
+    }
+    // The receipt waits for the desktop app's cleanup, which may come long
+    // after this start: send it when the marker changes (no timer).
+    if (wipeResume === "pending") {
+      watchMachineWipeReceipt(layout.adeDir, () => finishMachineWipe(wipeResumeDeps), headlessProjectLogger);
+    }
+  }
   // `--profile` was read at the top of the function, before the identity notes.
   const projectRegistry = new ProjectRegistry(layout);
   projectRegistry.setFolderReadSkip((projectId) => projectOpenStrikes.blocked(projectId) !== null);
@@ -32972,6 +33026,8 @@ async function runServe(
   // handler verifies PINs against these and the RPC surface below mutates the
   // same instances, so both see the same in-memory state.
   const brainMachineSyncStores = resolveBrainMachineSyncStores(layout.secretsDir);
+  /** Told when a pairing is dropped for a wiped computer (`onPublished` below). */
+  const droppedDeviceListeners = new Set<(deviceId: string) => void>();
   // Same file the per-scope sync services read; another store instance is fine
   // because every read reloads the file. The path doubles as the machine-wide
   // key for the shared relay tunnel client, so a projectless brain and a later
@@ -33251,6 +33307,10 @@ async function runServe(
   sharedSyncListener?.setFallbackConnectionHandler(
     createBrainProjectActionsSyncHandler({
       logger: headlessProjectLogger,
+      subscribeDroppedDevices: (listener) => {
+        droppedDeviceListeners.add(listener);
+        return () => droppedDeviceListeners.delete(listener);
+      },
       onRemoteUse: noteSyncRemoteUse,
       // A lane share guest goes to its project's host (the router set below).
       routeLaneShareGuest: async (handoff) => (await sharedSyncListener?.routeLaneShareGuest(handoff)) ?? false,
@@ -35647,6 +35707,7 @@ async function runServe(
         return status;
       },
     };
+    let machineWipeStarted = false;
     const startAccountMachinePublisher = (): void => {
       if (accountMachinePublisher) return;
       accountMachinePublisher = createBrainAccountMachinePublisherService({
@@ -35716,6 +35777,54 @@ async function runServe(
         // list out of it, like every other account store.
         onPublished: (event) => {
           if (syncEnabled) getAccountProjectSync().afterHeartbeat(event);
+          // A computer this account signed out and wiped may still hold a
+          // pairing with this one. Drop it, and close it if it is connected.
+          for (const deviceId of event.wipedDeviceIds) {
+            const paired = brainMachineSyncStores.pairingStore.hasPairingRecord(deviceId);
+            if (paired) brainMachineSyncStores.pairingStore.revoke(deviceId);
+            // The projectless ingress: its sockets never reread the store, and
+            // it remembers every id so a hello in flight cannot pair it again.
+            for (const listener of droppedDeviceListeners) listener(deviceId);
+            if (!paired) continue;
+            void activeSyncHostScopeWithoutBooting()
+              .then((scope) => scope?.runtime.syncService?.forgetDevice(deviceId))
+              .catch((error: unknown) => {
+                // The stored pairing is gone already; only the live close failed.
+                headlessProjectLogger.warn("account.wiped_device_close_failed", {
+                  deviceId,
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              });
+            headlessProjectLogger.info("account.wiped_device_pairing_dropped", { deviceId });
+          }
+        },
+        // Another computer of the account asked this one to sign out and wipe
+        // its DAEX data. The server already revoked it; this removes what it
+        // holds, then stops the brain so nothing writes again.
+        onWipeRequested: (wipe) => {
+          // Once per brain: a publisher rebuilt on a sync-host handoff can see
+          // the same refusal again while the first wipe still runs.
+          if (machineWipeStarted) return;
+          machineWipeStarted = true;
+          void runMachineWipe({
+            adeHome: layout.adeDir,
+            platform: process.platform,
+            projectRoots: () => projectRegistry.list().map((project) => project.rootPath),
+            signReceipt: wipe.signReceipt,
+            signOut: () => brainAccountAuthService.signOut(),
+            sendReceipt: (receipt, gaps) => postMachineWipeReceipt(receipt, gaps),
+      userHome: wipeUserHome(),
+      otherDaexHomes: () => otherDaexHomesOnThisComputer(layout.adeDir, wipeUserHome(), [...defaultHomeSpellings(null), ...defaultHomeSpellings("alpha")]),
+            run: systemCommandRunner,
+            logger: headlessProjectLogger,
+          }, wipe).catch((error: unknown) => {
+            headlessProjectLogger.warn("account.machine_wipe_failed", {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }).finally(() => {
+            finish({ requested: true });
+            setTimeout(() => process.exit(0), 10_000).unref();
+          });
         },
         captureAnalytics: (input) => {
           brainProductAnalytics.captureInternal(input);

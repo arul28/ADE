@@ -209,6 +209,11 @@ import { applyBrowserMockProjectMove } from "./browserMockProjectMove";
 import { applyBrowserMockProviderLogins } from "./browserMockProviderLogins";
 import { browserMockCtoSpawnEvents } from "./browserMockCtoSpawns";
 
+import type { AdeAccountMachine, AdeAccountMachineWipe } from "../shared/types/account";
+
+/** "Sign out and wipe" asked in this preview session, by machine key. */
+const mockMachineWipes = new Map<string, AdeAccountMachineWipe>();
+
 // The browser preview holds no power locks, so it reports the honest default.
 const MOCK_KEEP_AWAKE_SNAPSHOT = INERT_KEEP_AWAKE_SNAPSHOT;
 /** Mutable, so a pick in the mock's Settings sticks for the session. */
@@ -7090,7 +7095,10 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           return {
             state: "ok" as const,
             message: null,
-            machines: [
+            // "Sign out and wipe" in the preview: the row leaves the list and
+            // its status shows below it, as the directory answers.
+            ...(mockMachineWipes.size > 0 ? { wipes: [...mockMachineWipes.values()].reverse() } : {}),
+            machines: ([
               {
                 inventory: {
                   providers: [
@@ -7123,8 +7131,24 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
                 online: false,
               },
               ...browserMockOfflineMacAccountMachines(),
-            ],
+            ] as AdeAccountMachine[]).filter((machine) => !mockMachineWipes.has(machine.machineKey)),
           };
+        },
+        removeMachine: async (machineKey: string) => ({ ok: true as const, machineKey }),
+        wipeMachine: async (machineKey: string) => {
+          if (machineKey === "mk_studio") throw new Error("This is the computer you are using. Sign out of DAEX here from the Account page instead.");
+          const wipe = {
+            machineKey,
+            deviceId: `dev_${machineKey}`,
+            name: machineKey === "mk_mini" ? "Mac mini" : machineKey,
+            requestedAt: Date.now(),
+            deliveredAt: null,
+            confirmedAt: null,
+            state: "pending" as const,
+            gaps: [],
+          };
+          mockMachineWipes.set(machineKey, wipe);
+          return { ok: true as const, machineKey, wipe };
         },
         renameMachine: async (machineKey: string, customName: string | null) => ({
           machineKey,

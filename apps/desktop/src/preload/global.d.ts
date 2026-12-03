@@ -5290,6 +5290,7 @@ declare global {
         ) => () => void;
         /** "Remove from account": the machine leaves the list and is signed out. */
         removeMachine: (machineKey: string) => Promise<AdeAccountMachineRemovalResult>;
+        wipeMachine: (machineKey: string) => Promise<AdeAccountMachineRemovalResult>;
         /**
          * "Forget": hide a machine from the account's list on every device; it
          * stays signed in. Account-wide, so no pin. Optional: older preloads lack it.

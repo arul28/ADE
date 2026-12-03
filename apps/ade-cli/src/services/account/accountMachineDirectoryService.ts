@@ -23,6 +23,7 @@ import {
   createAccountDirectoryCorrelationId,
   fetchAccountMachines,
   parseAccountMachine,
+  parseAccountMachineWipe,
   readBoundedAccountDirectoryJson,
   resolveTrustedAccountDirectoryBaseUrl,
   selectAccountMachine,
@@ -132,7 +133,15 @@ export type AccountMachineListOptions = {
   timeoutMs?: number;
 };
 
-export type AccountMachineDeleteOptions = AccountMachineListOptions;
+export type AccountMachineDeleteOptions = AccountMachineListOptions & {
+  /**
+   * Also ask the computer to wipe its DAEX data ("Sign out and wipe"). The
+   * server revokes it in the same step; the wipe runs on its next register.
+   */
+  wipe?: boolean;
+  /** This computer's machine key, so the server refuses a wipe of the caller itself. */
+  fromMachineKey?: string | null;
+};
 export type AccountMachineRenameOptions = AccountMachineListOptions;
 
 /**
@@ -175,6 +184,14 @@ export class AccountMachineDirectoryAnswerError extends Error {
  * response mask the removal outcome; anything unreadable falls back to the
  * generic status error.
  */
+/** The server refused a wipe; the message is the server's own sentence. */
+export class AccountMachineWipeRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AccountMachineWipeRefusedError";
+  }
+}
+
 async function readActivityPurgeFailure(
   response: Response,
 ): Promise<{ detail: string | null } | null> {
@@ -315,6 +332,8 @@ export class AccountMachineDirectoryService {
       body?: unknown;
       action: "remove a machine from your DAEX account" | "rename a machine" | "forget a machine";
       cancelledMessage: string;
+      /** A 409 that carries the server's own sentence is a refused wipe, said as such. */
+      wipeRefusalsAreAnswers?: boolean;
     },
     options: AccountMachineListOptions = {},
   ): Promise<Response> {
@@ -409,6 +428,11 @@ export class AccountMachineDirectoryService {
         ) {
           throw new AccountMachineDirectoryAnswerError("cloud_computer", ACCOUNT_MACHINE_CLOUD_COMPUTER_ERROR);
         }
+        const said = body && typeof body === "object" && typeof (body as Record<string, unknown>).error === "string"
+          ? ((body as Record<string, unknown>).error as string).trim()
+          : "";
+        // A wipe the server refused names why (this computer, a DAEX Cloud computer).
+        if (request.wipeRefusalsAreAnswers && said) throw new AccountMachineWipeRefusedError(said);
         throw new Error("Machine directory returned 409.");
       }
       if (response.status === 401 || response.status === 403) {
@@ -416,7 +440,9 @@ export class AccountMachineDirectoryService {
       }
       return response;
     } catch (error) {
-      if (error instanceof AccountMachineDirectoryAnswerError) throw error;
+      if (error instanceof AccountMachineDirectoryAnswerError || error instanceof AccountMachineWipeRefusedError) {
+        throw error;
+      }
       if (error instanceof Error && /account session expired|directory returned/i.test(error.message)) {
         throw error;
       }
@@ -452,11 +478,19 @@ export class AccountMachineDirectoryService {
   ): Promise<AdeAccountMachineRemovalResult> {
     const machineKey = machineKeyValue.trim();
     if (!machineKey) throw new Error("Machine key is required.");
+    const wipeQuery = options.wipe
+      ? `?${new URLSearchParams({ wipe: "1", ...(options.fromMachineKey?.trim() ? { from: options.fromMachineKey.trim() } : {}) })}`
+      : "";
     const response = await this.sendMachineRequest(machineKey, {
       method: "DELETE",
+      ...(wipeQuery ? { suffix: wipeQuery, wipeRefusalsAreAnswers: true } : {}),
       action: "remove a machine from your DAEX account",
       cancelledMessage: "Machine removal was cancelled.",
     }, options);
+    if (options.wipe && response.status === 404) {
+      await response.body?.cancel().catch(() => {});
+      throw new AccountMachineWipeRefusedError(`That computer is no longer on your ${BRAND.NAME} account.`);
+    }
     if (!response.ok) {
       // A partial removal (roster row gone, Activity left behind) has to read
       // as a failure, or the UI reports success over a feed that still shows
@@ -478,6 +512,7 @@ export class AccountMachineDirectoryService {
         ? { grantsRevoked: record.grantsRevoked }
         : {}),
       ...(typeof record.grantsUnknown === "boolean" ? { grantsUnknown: record.grantsUnknown } : {}),
+      ...(options.wipe ? { wipe: parseAccountMachineWipe(record.wipe) } : {}),
     };
   }
 
