@@ -38,8 +38,7 @@ import { SceneAnswerContext, SceneFrame } from "./SceneFrame";
 import { TranscriptChip } from "./ChipText";
 import { useChatRuntimeScope } from "./ChatRuntimeScope";
 import { useChatLinkContextMenu } from "./useChatLinkContextMenu";
-import { ChipPrOpensInProjectContext, openScoutTranscriptLink } from "./chatPrProjectOpen";
-import { useChatPaneScope } from "./agentChatApi";
+import { openScoutTranscriptLink, useScoutTranscriptLinks } from "./chatPrProjectOpen";
 import { chipFromDeeplinkTarget, isKnownDeeplinkTarget } from "../../../shared/chips";
 import { parseDeeplink } from "../../../shared/deeplinks";
 import {
@@ -460,10 +459,9 @@ export const MarkdownBlock = React.memo(function MarkdownBlock({
   runtimePinRef.current = runtimePin;
   // A scout's transcript: a PR link opens its project's PRs tab, and on the
   // Scouts tab (no browser pane there) a page opens in the system browser.
-  const scoutTranscript = useContext(ChipPrOpensInProjectContext);
-  const onScoutsTab = useChatPaneScope()?.kind === "bot";
-  const scoutLinksRef = useRef({ scout: scoutTranscript, onScoutsTab });
-  scoutLinksRef.current = { scout: scoutTranscript, onScoutsTab };
+  const scoutLinks = useScoutTranscriptLinks();
+  const scoutLinksRef = useRef(scoutLinks);
+  scoutLinksRef.current = scoutLinks;
   // Right-click on a link: copy it, or send it to a browser of your choosing.
   const { onContextMenu: onLinkContextMenu, menu: linkContextMenu } = useChatLinkContextMenu(runtimePin);
   // Lanes, chats, models and the rest that this reply names. The lookup only
@@ -718,10 +716,11 @@ export const MarkdownBlock = React.memo(function MarkdownBlock({
           rel="noreferrer"
           onClick={(event) => {
             event.preventDefault();
-            if (scoutLinksRef.current.scout && typeof href === "string") {
-              openScoutTranscriptLink(href, { onScoutsTab: scoutLinksRef.current.onScoutsTab, runtimePin: runtimePinRef.current });
-              return;
-            }
+            if (
+              scoutLinksRef.current.scout
+              && typeof href === "string"
+              && openScoutTranscriptLink(href, { onScoutsTab: scoutLinksRef.current.onScoutsTab, runtimePin: runtimePinRef.current })
+            ) return;
             openUrlInAdeBrowser(href, { runtimePin: runtimePinRef.current });
           }}
           onContextMenu={(event) => onLinkContextMenu(event, href)}

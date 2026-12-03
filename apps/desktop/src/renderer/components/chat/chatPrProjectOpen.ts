@@ -12,7 +12,7 @@
 // (`sameRepository` and the account's project list). With no copy anywhere,
 // the PR opens on GitHub: the click always lands somewhere.
 
-import { createContext } from "react";
+import { createContext, useContext } from "react";
 
 import { githubRepoIdentityFromOrigin } from "../../../shared/accountProject";
 import { captureError } from "../../../shared/sentry/capture";
@@ -23,17 +23,32 @@ import {
   canOpenUrlOnThisMachine,
   navigateToAppTarget,
   openExternalUrl,
-  openUrlInAdeBrowser,
 } from "../../lib/openExternal";
 import { readAccountProjectList, sameRepositoryNow } from "../../state/accountProjectListStore";
 import { useAppStore } from "../../state/appStore";
 import { originUrlForBinding, rememberedLocalOrigin } from "../lanes/laneMachines";
+import { useChatPaneScope } from "./agentChatApi";
 
 /**
  * True inside a scout's transcript (`persistent_identity`): a PR chip there
  * opens the PR on its project's PRs tab (`openPrInItsProject`).
  */
 export const ChipPrOpensInProjectContext = createContext(false);
+
+/**
+ * True when the transcript is drawn on the Scouts tab, where no browser pane
+ * is on screen: a chat with the bots scope, or a scout's started chat read
+ * through its project's copy (`BotChildChatPage`, which provides it).
+ */
+export const OnScoutsTabContext = createContext(false);
+
+/** How links in this transcript open: a scout's rules, and whether it is on the Scouts tab. */
+export function useScoutTranscriptLinks(): { scout: boolean; onScoutsTab: boolean } {
+  const scout = useContext(ChipPrOpensInProjectContext);
+  const scoutsTab = useContext(OnScoutsTabContext);
+  const paneScope = useChatPaneScope();
+  return { scout, onScoutsTab: scoutsTab || paneScope?.kind === "bot" };
+}
 
 type Place =
   | { kind: "active"; slug: GithubRepoSlug }
@@ -114,22 +129,53 @@ async function knownCopyPlace(target: GithubRepoSlug): Promise<Place | null> {
 }
 
 let openSeq = 0;
+// Project switches from PR clicks run one after another, so an older click's
+// switch can never land after a newer one's and leave its project in front.
+let switchQueue: Promise<unknown> = Promise.resolve();
+
+function pathKey(rootPath: string): string {
+  const unified = rootPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  return /^[a-z]:\//i.test(unified) ? unified.toLowerCase() : unified;
+}
+
+/**
+ * The project tab in front is `binding`'s copy: the same machine's project
+ * for another machine, the same checkout (or the same repository) here.
+ */
+export function projectInFrontIs(binding: OpenProjectBinding): boolean {
+  // The tab in front, on purpose: this asks which project the window shows.
+  const state = useAppStore.getState();
+  const front = state.projectBinding;
+  if (!front || front.kind !== binding.kind) return false;
+  if (front.kind === "remote" && binding.kind === "remote") {
+    return front.targetId === binding.targetId && front.projectId === binding.projectId;
+  }
+  if (pathKey(front.rootPath) === pathKey(binding.rootPath)) return true;
+  const wanted = slugOfBinding(binding);
+  return wanted !== null && sameRepo(slugOfBinding(front), wanted);
+}
 
 /**
  * Opens PR `number` of `repo` on its project's PRs tab, switching to (or
  * opening) that project first. Resolves false, having done nothing, when
  * DAEX has no copy of the repository: the caller opens GitHub. A newer chip
- * click while this one looks up the project wins.
+ * click while this one is under way wins, and so does a project the person
+ * picked meanwhile: the PRs route goes only to the project it was meant for.
  */
 export async function openPrInItsProject(repo: GithubRepoSlug, number: number): Promise<boolean> {
   const seq = ++openSeq;
   const place = openTabPlace(repo) ?? await knownCopyPlace(repo);
   if (seq !== openSeq) return true;
   if (!place) return false;
-  const state = useAppStore.getState();
-  try {
+  const switched = switchQueue.catch(() => undefined).then(async () => {
+    if (seq !== openSeq) return;
+    const state = useAppStore.getState();
     if (place.kind === "local") await state.switchProjectToPath(place.rootPath);
     else if (place.kind === "remote") await state.switchRemoteProject(place.targetId, place.projectId);
+  });
+  switchQueue = switched;
+  try {
+    await switched;
   } catch (error) {
     console.warn("[chips] could not open the PR's project; opening GitHub", error);
     captureError(error, { level: "warning", handled: true, fingerprint: ["scout-pr-open", "switch-project"] });
@@ -137,6 +183,7 @@ export async function openPrInItsProject(repo: GithubRepoSlug, number: number): 
   }
   if (seq !== openSeq) return true;
   const now = useAppStore.getState();
+  if (!sameRepo(slugOfBinding(now.projectBinding), place.slug)) return true;
   // Home (New Tab) covers the tab in front.
   if (now.isNewTabOpen) now.cancelNewTab();
   // The project's own address of the repository, so its PR rows match the
@@ -170,25 +217,27 @@ export function githubPullFromUrl(url: string | null | undefined): { repo: Githu
 }
 
 /**
- * A link clicked in a scout's transcript. A PR opens on its project's PRs
- * tab. On the Scouts tab (`onScoutsTab`) no browser pane is on screen, so any
- * other web page opens in the system browser; a link only the chat's machine
- * can reach (its `localhost`) still goes to DAEX's browser.
+ * A link clicked in a scout's transcript, when the scout's rules own it: a
+ * PR opens on its project's PRs tab; on the Scouts tab (`onScoutsTab`) no
+ * browser pane is on screen, so any other web page opens in the system
+ * browser. Returns false for everything else (a link only the chat's machine
+ * can reach, any link off the Scouts tab): the caller opens it its usual way,
+ * which keeps the person's link setting.
  */
 export function openScoutTranscriptLink(
   url: string,
   options: { onScoutsTab: boolean; runtimePin: OpenProjectBinding | null },
-): void {
+): boolean {
   const pr = githubPullFromUrl(url);
   if (pr) {
     openPrInProjectOrGitHub(pr.repo, pr.number);
-    return;
+    return true;
   }
   if (options.onScoutsTab && canOpenUrlOnThisMachine(url, { runtimePin: options.runtimePin })) {
     openExternalUrl(url);
-    return;
+    return true;
   }
-  openUrlInAdeBrowser(url, { runtimePin: options.runtimePin });
+  return false;
 }
 
 /** The scout's own project's repository, for a bare `#123` that names none. */

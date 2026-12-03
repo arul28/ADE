@@ -4101,7 +4101,7 @@ function browserMockScoutChildEvents(sessionId: string): any[] {
   const turnId = "mock-scout-child-turn";
   return [
     { sessionId, timestamp: at(0), event: { type: "user_message", text: "Make the browser preview match the desktop Work tab, then report back.", turnId } },
-    { sessionId, timestamp: at(30_000), event: { type: "text", turnId, itemId: "mock-scout-child-text", text: "The preview now draws the same Work header and tools pane. Two mock flags were missing; both are added, and the scout's reply lists what changed." } },
+    { sessionId, timestamp: at(30_000), event: { type: "text", turnId, itemId: "mock-scout-child-text", text: "The preview now draws the same Work header and tools pane. Two mock flags were missing; both are added in [#191](https://github.com/acme/ade/pull/191)." } },
     { sessionId, timestamp: at(31_000), event: { type: "done", turnId, status: "completed", model: "opus" } },
   ];
 }

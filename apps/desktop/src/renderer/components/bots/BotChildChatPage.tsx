@@ -9,6 +9,7 @@ import { useBot, useBotsLoad } from "../../state/botsStore";
 import { navigateToAppTarget } from "../../lib/openExternal";
 import { showToast } from "../app/toast/toastStore";
 import { AgentChatPane } from "../chat/AgentChatPane";
+import { ChipPrOpensInProjectContext, OnScoutsTabContext, projectInFrontIs } from "../chat/chatPrProjectOpen";
 import { BOT_PAGE_ACCENT } from "../cto/ctoLook";
 import "../cto/ctoPage.css";
 import { ProviderLogo } from "../shared/ProviderLogos";
@@ -30,6 +31,8 @@ async function openChatInWork(pin: OpenProjectBinding, sessionId: string, laneId
   const state = useAppStore.getState();
   if (pin.kind === "local") await state.switchProjectToPath(pin.rootPath);
   else await state.switchRemoteProject(pin.targetId, pin.projectId);
+  // The person picked another project while this one opened: leave it be.
+  if (!projectInFrontIs(pin)) return;
   const now = useAppStore.getState();
   if (now.isNewTabOpen) now.cancelNewTab();
   navigateToAppTarget({ kind: "chat", sessionId, laneId });
@@ -169,19 +172,25 @@ export function BotChildChatPage({ botId, sessionId }: { botId: BotId; sessionId
       </div>
       <div className="ade-bot-child-pane">
         {pin ? (
-          <AgentChatPane
-            key={`${pin.key}:${sessionId}`}
-            laneId={summary?.laneId ?? null}
-            runtimePin={pin}
-            lockSessionId={sessionId}
-            lockSessionProvider={summary?.provider ?? null}
-            initialSessionSummary={summary}
-            hideSessionTabs
-            hideWorkspaceChrome
-            hideSurfaceHeader
-            hideLaneToolDrawers
-            presentation={presentation}
-          />
+          // A scout's transcript on the Scouts tab: PR links open the PR's
+          // project, other pages the system browser (no browser pane here).
+          <ChipPrOpensInProjectContext.Provider value>
+            <OnScoutsTabContext.Provider value>
+              <AgentChatPane
+                key={`${pin.key}:${sessionId}`}
+                laneId={summary?.laneId ?? null}
+                runtimePin={pin}
+                lockSessionId={sessionId}
+                lockSessionProvider={summary?.provider ?? null}
+                initialSessionSummary={summary}
+                hideSessionTabs
+                hideWorkspaceChrome
+                hideSurfaceHeader
+                hideLaneToolDrawers
+                presentation={presentation}
+              />
+            </OnScoutsTabContext.Provider>
+          </ChipPrOpensInProjectContext.Provider>
         ) : (
           <div className="ade-bot-child-waiting" role="status">
             <SpinnerGap size={18} className="animate-spin" aria-hidden />

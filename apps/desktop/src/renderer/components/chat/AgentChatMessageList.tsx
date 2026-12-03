@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { AssistantReplyFooter, UserMessageReaction, type AgentChatReactHandler } from "./ChatMessageReactions";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -7740,6 +7740,8 @@ function AgentChatMessageListMain({
   // Then one row per schedule (`foldScheduledWorkRows`), and an ended turn's
   // schedules move onto its turn-end line (`moveScheduledWorkToTurnEnds`).
   const ctoSurface = surfaceProfile === "persistent_identity";
+  // A scout's started chat (`BotChildChatPage`) is a scout transcript too.
+  const scoutTranscriptAround = useContext(ChipPrOpensInProjectContext);
   const scheduledWorkAtTurnEnd = useMemo(
     () => moveScheduledWorkToTurnEnds(foldScheduledWorkRows(allGroupedRows.filter((row) => {
       if (row.event.type === "work_log_group") {
@@ -10326,7 +10328,7 @@ function AgentChatMessageListMain({
   const showJumpToLatest = hasNewerHistory || (!stickToBottom && !sessionEnded);
 
   return (
-    <ChipPrOpensInProjectContext.Provider value={ctoSurface}>
+    <ChipPrOpensInProjectContext.Provider value={ctoSurface || scoutTranscriptAround}>
     <ChatWorkspacePathProvider value={workspacePaths}>
     <ProofCitationProvider artifacts={proofArtifacts} allowLocalArtifactProtocol={allowLocalProofArtifactProtocol}>
     <SceneAnswerContext.Provider value={sceneAnswers}>

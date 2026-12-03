@@ -297,8 +297,9 @@ export function openChipTarget(chip: Chip, context: ChipActionContext): void {
     return;
   }
   if (source.origin === "url") {
-    if (context.prOpensInProject) openScoutTranscriptLink(source.url, { onScoutsTab: context.onScoutsTab === true, runtimePin: scope.pin });
-    else openLinkFromUi(source.url, null, { runtimePin: scope.pin });
+    const ownedByScout = context.prOpensInProject === true
+      && openScoutTranscriptLink(source.url, { onScoutsTab: context.onScoutsTab === true, runtimePin: scope.pin });
+    if (!ownedByScout) openLinkFromUi(source.url, null, { runtimePin: scope.pin });
     return;
   }
   if (source.origin === "path") {

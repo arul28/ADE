@@ -282,7 +282,10 @@ export function PersonalChatsPage({
 
   // A link opens beside the chat when the Browser panel is already showing
   // there. Otherwise, with the Browser tab open, it opens in that tab: the
-  // same personal tabs, full size. With neither, the panel opens here.
+  // same personal tabs, full size. With neither, the panel opens here. A
+  // scout's page in `content` has no panel to show, so the Browser tab.
+  const hasContentRef = useRef(content != null);
+  hasContentRef.current = content != null;
   const toolPanelRef = useRef(toolPanel);
   toolPanelRef.current = toolPanel;
   const browserTabOpenRef = useRef(browserTabOpen);
@@ -292,8 +295,13 @@ export function PersonalChatsPage({
       const event = rawEvent as CustomEvent<OpenBuiltInBrowserDetail>;
       if (!event.detail?.url || isWebClientMode()) return;
       event.preventDefault();
-      if (toolPanelRef.current !== "browser" && browserTabOpenRef.current) {
-        openUrlInBrowserTab(event.detail.url, navigate, () => setError(`${BRAND.NAME} Browser couldn't open that link. Try again.`));
+      if (hasContentRef.current || (toolPanelRef.current !== "browser" && browserTabOpenRef.current)) {
+        openUrlInBrowserTab(
+          event.detail.url,
+          navigate,
+          () => setError(`${BRAND.NAME} Browser couldn't open that link. Try again.`),
+          event.detail.runtimePin ?? null,
+        );
         return;
       }
       setToolPanel("browser");
