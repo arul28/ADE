@@ -20,6 +20,7 @@ import {
   cloudSavedChatUrl,
   type CloudSavedChatRowInput,
 } from "../../../../desktop/src/shared/cloudSavedChats";
+import { PROOF_COMPARE_FENCE_LANGUAGE } from "../../../../desktop/src/shared/proofCitation";
 
 /** Under the server's 8 MiB limit, with room for redaction to grow a part. */
 const PART_BUDGET_BYTES = 6 * 1024 * 1024;
@@ -135,6 +136,33 @@ const restoringChats = new Set<string>();
  * removes the mark. Kept in memory: the prepare uploads the chat at once.
  */
 const stoppedForRest = new Set<string>();
+
+/**
+ * Hears each chat whose newly saved part cites proof (`ade-proof://` or a
+ * proof-compare block), so the cited pictures go up soon after, not only at
+ * the next rest (`CloudRestSave.saveProof`).
+ */
+const citedProofListeners = new Set<(sessionId: string) => void>();
+
+export function onCloudChatCitedProof(listener: (sessionId: string) => void): () => void {
+  citedProofListeners.add(listener);
+  return () => citedProofListeners.delete(listener);
+}
+
+/** Whether a saved part's text may cite proof; the proof save reads the citations itself. */
+function partCitesProof(text: string): boolean {
+  return text.includes("ade-proof:") || text.includes(PROOF_COMPARE_FENCE_LANGUAGE);
+}
+
+function noteCitedProof(sessionId: string): void {
+  for (const listener of citedProofListeners) {
+    try {
+      listener(sessionId);
+    } catch {
+      // A listener's failure never touches the upload.
+    }
+  }
+}
 
 /** ADE stops the turn of this chat for a sleep, a stop or a delete (`prepare-stop`). */
 export function noteCloudChatStoppedForRest(sessionId: string): void {
@@ -591,6 +619,7 @@ export function createCloudChatUploader(deps: CloudChatUploaderDeps): CloudChatU
       entry.laneColor = row.laneColor ?? null;
       persist();
       sent = true;
+      if (partCitesProof(delta.text)) noteCitedProof(sessionId);
       if (mode === "turn" || !delta.more) return sent;
     }
   }

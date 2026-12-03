@@ -387,11 +387,14 @@ export const ReasoningEffortPicker = memo(function ReasoningEffortPicker({
     [family, onChange, rememberReasoning, useFamilyDefaults],
   );
 
+  // A click picks its level, also the level already shown: clicking it again
+  // used to clear the level, which read as "Auto" and silently sent no level
+  // (the provider's own default) from then on.
   const handleSelect = useCallback(
     (tier: string) => {
-      commitEffort(displayedEffort === tier ? null : tier);
+      commitEffort(tier);
     },
-    [commitEffort, displayedEffort],
+    [commitEffort],
   );
 
   const restoreTrackPosition = useCallback(
@@ -1063,5 +1066,9 @@ export function resolveDisplayedReasoningEffort(args: {
   if (args.rememberedForFamily) {
     return args.tiers.includes(args.rememberedForFamily) ? args.rememberedForFamily : validModelDefault;
   }
-  return null;
+  // Nothing set: the model's own default when its ladder lists one, so a model
+  // with no "Auto" level (Claude) shows the level it runs on, and an owner
+  // that sends this value sends that level rather than none. Null only for a
+  // model that names no default: there the provider's own choice runs (Auto).
+  return validModelDefault;
 }
