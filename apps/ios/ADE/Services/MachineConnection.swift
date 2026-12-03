@@ -814,11 +814,12 @@ final class MachineConnection {
   }
 
   func supportsAction(_ action: String) -> Bool {
-    commandDescriptorsByAction[action] != nil
+    commandDescriptorsByAction[botsCallBaseAction(action)] != nil
   }
 
+  /// A scout chat's action (`bots.call:<id>:<method>`) is checked as `bots.call`.
   func commandDescriptor(for action: String) -> SyncRemoteCommandDescriptor? {
-    commandDescriptorsByAction[action]
+    commandDescriptorsByAction[botsCallBaseAction(action)]
   }
 
   // MARK: - Heartbeat

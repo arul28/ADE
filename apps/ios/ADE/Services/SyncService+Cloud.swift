@@ -1037,6 +1037,8 @@ extension SyncService {
     // And its saved Git summaries, CLI and shell copies, and Linear answers.
     CloudAtRestStore.shared.reset()
     AccountLinearCache.shared.reset()
+    // And its scouts (the registry is the account's).
+    BotsStore.shared.reset()
     // An account project scope is the last account's project.
     clearAccountProjectScope()
     // The last account's ADE Cloud computers and wake messages go too.

@@ -12,6 +12,18 @@ struct PersonalChatsScreen: View {
   /// Back to the Hub from the Duo's Chats window; nil when the list is
   /// pushed (the ‹ then pops it).
   var onClose: (() -> Void)? = nil
+  /// The Scouts tab: every scout above the chats (`BotsListSection`). The
+  /// scouts are read from the account on appear, after this phone's writes
+  /// and when the app comes to the front; never on a timer.
+  var scouts = false
+  @ObservedObject private var bots = BotsStore.shared
+  @Environment(\.scenePhase) private var scenePhase
+  @State private var newScoutPresented = false
+  @State private var madeScoutId: String?
+  #if DEBUG
+  /// The preview screens' plain chats; nil reads the machines.
+  var fixtureChats: [AgentChatSessionSummary]? = nil
+  #endif
   @Environment(\.dismiss) private var dismiss
   @State private var searchText = ""
   @State private var loading = false
@@ -26,6 +38,9 @@ struct PersonalChatsScreen: View {
   /// Chats of the machines whose work lists (`fleetMachineListsWork`): an
   /// offline, parked or disconnected computer's chats are not listed.
   private var rows: [PersonalChatRowEntry] {
+    #if DEBUG
+    if let fixtureChats { return fixtureChats.map { PersonalChatRowEntry(summary: $0, machineKey: nil) } }
+    #endif
     var result = !syncService.focusedMachineListsWork ? [] : (sessionsByMachine[primaryMachineKey] ?? syncService.personalChatSessions).map {
       PersonalChatRowEntry(summary: $0, machineKey: syncService.focusedMachineKey)
     }
@@ -69,10 +84,12 @@ struct PersonalChatsScreen: View {
   var body: some View {
     ZStack {
       ADEColor.pageBackground.ignoresSafeArea()
-      if loading && rows.isEmpty {
+      if !scouts && loading && rows.isEmpty {
         ProgressView("Loading chats…")
           .tint(ADEColor.accent)
           .foregroundStyle(ADEColor.textSecondary)
+      } else if scouts {
+        chatList
       } else if visibleSessions.isEmpty && searchText.isEmpty && !failedMachineNames.isEmpty && errorMessage == nil {
         // A machine that did not answer is not "no chats".
         ADENoticeCard(
@@ -106,7 +123,7 @@ struct PersonalChatsScreen: View {
             if let onClose { onClose() } else { dismiss() }
           }
           .accessibilityLabel("Back to all projects")
-          Text("Chats")
+          Text(scouts ? Brand.botsTabLabel : "Chats")
             .font(.system(size: 22, weight: .heavy, design: .rounded))
             .foregroundStyle(ADEColor.textPrimary)
             .lineLimit(1)
@@ -121,7 +138,7 @@ struct PersonalChatsScreen: View {
       HStack(spacing: 8) {
         LaneHeaderSearchField(
           searchText: $searchText,
-          prompt: "Search chats",
+          prompt: scouts ? "Search \(Brand.botsNoun) and chats" : "Search chats",
           filterLabel: "Chat filters"
         ) {
           Toggle("Show archived", isOn: $showsArchived)
@@ -151,6 +168,24 @@ struct PersonalChatsScreen: View {
     .navigationDestination(isPresented: $newChatPresented) {
       PersonalChatNewScreen()
     }
+    .navigationDestination(item: $madeScoutId) { id in
+      BotScreen(botId: id)
+    }
+    .sheet(isPresented: $newScoutPresented) {
+      NewBotSheet(store: bots) { id in
+        madeScoutId = id
+      }
+      .environmentObject(machineFleet)
+    }
+    .task {
+      guard scouts else { return }
+      await bots.reload()
+    }
+    .onChange(of: scenePhase) { _, phase in
+      guard scouts, phase == .active else { return }
+      Task { await bots.reload() }
+    }
+
     .safeAreaInset(edge: .top, spacing: 0) {
       // A small tinted capsule, not a full-width band: the band also tinted
       // the bar above it into one beige slab.
@@ -200,6 +235,14 @@ struct PersonalChatsScreen: View {
     ScrollView {
       // One kit panel, hairlines between rows.
       LazyVStack(spacing: 0) {
+        if scouts {
+          BotsListSection(store: bots, searchText: searchText, onNewScout: { newScoutPresented = true })
+          BotsSectionHeader(title: "Chats", count: visibleSessions.isEmpty ? nil : visibleSessions.count)
+            .padding(.top, 14)
+          if visibleSessions.isEmpty {
+            scoutsChatsEmptyLine
+          }
+        }
         ForEach(Array(visibleSessions.enumerated()), id: \.element.id) { index, entry in
           let summary = entry.summary
           if index > 0 {
@@ -263,6 +306,28 @@ struct PersonalChatsScreen: View {
     }
     .refreshable { await refresh() }
     .scrollIndicators(.hidden)
+  }
+
+  /// The Scouts tab with no plain chats: one quiet line under the header.
+  private var scoutsChatsEmptyLine: some View {
+    HStack(spacing: 10) {
+      if loading && rows.isEmpty {
+        ProgressView().controlSize(.small)
+      }
+      Text(searchText.isEmpty
+        ? (loading && rows.isEmpty ? "Loading chats…" : (failedMachineNames.isEmpty ? "No chats yet. Chats here aren't tied to a project." : failedMachinesMessage))
+        : "No matching chats")
+        .font(.footnote)
+        .foregroundStyle(ADEColor.textSecondary)
+        .fixedSize(horizontal: false, vertical: true)
+      Spacer(minLength: 8)
+      if searchText.isEmpty && canCreateChat {
+        Button("New chat") { newChatPresented = true }
+          .font(.footnote.weight(.semibold))
+      }
+    }
+    .padding(.horizontal, ADEKit.inset)
+    .padding(.vertical, 10)
   }
 
   private var emptyState: some View {

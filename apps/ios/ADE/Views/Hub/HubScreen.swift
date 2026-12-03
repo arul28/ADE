@@ -18,6 +18,7 @@ struct HubScreen: View {
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   var syncService: SyncService { syncPublishes.service }
   @EnvironmentObject var machineFleet: MachineFleet
+  @ObservedObject var bots = BotsStore.shared
   // Every other machine's projects, lanes and chats folded into this one list
   // (one list of projects, chats from all machines inside).
   @State var fleetMerge = HubFleetMerge()
@@ -274,7 +275,7 @@ struct HubScreen: View {
           }
         }
         .navigationDestination(isPresented: $personalChatsPresented) {
-          PersonalChatsScreen()
+          PersonalChatsScreen(scouts: true)
         }
       }
       .hubHeaderStaysOnTop()
@@ -500,8 +501,10 @@ struct HubScreen: View {
   /// The toolbar's actions, shared by every form of the Hub.
   private var hubToolbarActions: HubToolbarActions {
     HubToolbarActions(
-      chatsAvailable: syncService.supportsPersonalChats,
-      chatsAttentionCount: chatsAttentionCount,
+      // Scouts live on the account, so the entry shows with or without a
+      // machine that has personal chats.
+      chatsAvailable: syncService.supportsPersonalChats || AccountService.shared.isSignedIn,
+      chatsAttentionCount: chatsAttentionCount + bots.attentionCount,
       onAdd: { addProjectSheetPresented = true },
       onOpenChats: { personalChatsPresented = true },
       onOpenActivity: { syncService.attentionDrawerPresented = true },
@@ -528,7 +531,7 @@ struct HubScreen: View {
       title: { HubLiveConnectionMenu() },
       projects: { rosterList },
       composer: { composerBar },
-      chatsDestination: { PersonalChatsScreen() }
+      chatsDestination: { PersonalChatsScreen(scouts: true) }
     )
   }
 

@@ -115,6 +115,8 @@ struct WorkSmartLink: Equatable {
     case setting
     /// A desktop page from the open list (`ade://open/<place>`).
     case place
+    /// A scout on the account, from an `@bot:` mention.
+    case bot
 
     /// Single-cell glyphs, matching `CHIP_GLYPH` on the desktop.
     var glyph: String {
@@ -143,6 +145,7 @@ struct WorkSmartLink: Equatable {
       case .image: return "🖼"
       case .setting: return "⚙"
       case .place: return "↪"
+      case .bot: return "◕"
       }
     }
 
@@ -174,6 +177,7 @@ struct WorkSmartLink: Equatable {
       case .image: return "photo"
       case .setting: return "gearshape"
       case .place: return "arrow.right.circle"
+      case .bot: return "pawprint"
       }
     }
   }
@@ -427,6 +431,8 @@ struct WorkChatMention: Equatable {
     /// the expansion tells the agent it may only read from it.
     case machine
     case mcp
+    /// A scout on the account, by its id (`@bot:<id>`): the mention asks it.
+    case bot
 
     /// Token prefix per kind. `term` and `mac` are deliberately short for
     /// typing, matching `CHAT_MENTION_TOKEN_PREFIX` on the desktop.
@@ -438,6 +444,7 @@ struct WorkChatMention: Equatable {
       case .pullRequest: return "pr"
       case .machine: return "mac"
       case .mcp: return "mcp"
+      case .bot: return "bot"
       }
     }
 
@@ -449,6 +456,7 @@ struct WorkChatMention: Equatable {
       case "pr": return .pullRequest
       case "mac": return .machine
       case "mcp": return .mcp
+      case "bot": return .bot
       default: return nil
       }
     }
@@ -462,6 +470,7 @@ struct WorkChatMention: Equatable {
       case "pr": return .pullRequest
       case "machine": return .machine
       case "mcp": return .mcp
+      case "bot": return .bot
       default: return nil
       }
     }
@@ -476,6 +485,7 @@ struct WorkChatMention: Equatable {
       case .pullRequest: return .pullRequest
       case .machine: return .machine
       case .mcp: return .mcp
+      case .bot: return .bot
       }
     }
   }
@@ -497,6 +507,7 @@ struct WorkChatMention: Equatable {
     case .pullRequest: return "PR \(short)"
     case .machine: return "Machine \(short)"
     case .mcp: return "MCP \(id)"
+    case .bot: return "\(Brand.botNoun.prefix(1).uppercased())\(Brand.botNoun.dropFirst()) \(short)"
     }
   }
 }
@@ -512,7 +523,7 @@ enum WorkChatMentionDetector {
   // and the token must sit at a word boundary so emails and `foo@chat:bar`
   // substrings never match.
   private static let regex = try! NSRegularExpression(
-    pattern: "(?:^|[\\s(\\[{,])@(chat|lane|term|pr|mac|mcp):([A-Za-z0-9._-]+)",
+    pattern: "(?:^|[\\s(\\[{,])@(chat|lane|term|pr|mac|mcp|bot):([A-Za-z0-9._-]+)",
     options: []
   )
 
@@ -1859,6 +1870,7 @@ struct WorkComposerSuggestion: Identifiable, Equatable {
       case .pullRequest: return .pullRequests
       case .machine: return .machines
       case .mcp: return .mcpServers
+      case .bot: return .bots
       case nil: return .files
       }
     }
@@ -1887,6 +1899,7 @@ struct WorkComposerSuggestion: Identifiable, Equatable {
 enum WorkComposerSuggestionSection: String, CaseIterable, Equatable {
   case models
   case chats
+  case bots
   case lanes
   case terminals
   case pullRequests
@@ -1897,13 +1910,14 @@ enum WorkComposerSuggestionSection: String, CaseIterable, Equatable {
 
   /// The desktop's `AT_SECTION_ORDER`: models lead, then the entities.
   static let atMenuOrder: [WorkComposerSuggestionSection] = [
-    .models, .chats, .lanes, .files, .terminals, .pullRequests, .machines, .mcpServers,
+    .models, .chats, .bots, .lanes, .files, .terminals, .pullRequests, .machines, .mcpServers,
   ]
 
   var title: String {
     switch self {
     case .models: return "Models"
     case .chats: return "Chats"
+    case .bots: return Brand.botsTabLabel
     case .lanes: return "Lanes"
     case .terminals: return "Terminals"
     case .pullRequests: return "Pull requests"
@@ -1918,6 +1932,7 @@ enum WorkComposerSuggestionSection: String, CaseIterable, Equatable {
     switch self {
     case .models: return "cpu"
     case .chats: return WorkSmartLink.Kind.chat.symbolName
+    case .bots: return WorkSmartLink.Kind.bot.symbolName
     case .lanes: return WorkSmartLink.Kind.lane.symbolName
     case .terminals: return WorkSmartLink.Kind.terminal.symbolName
     case .pullRequests: return WorkSmartLink.Kind.pullRequest.symbolName
@@ -1935,6 +1950,7 @@ enum WorkComposerSuggestionSection: String, CaseIterable, Equatable {
     // same list), plus `file`, which only this menu has.
     let prefixes: [(String, WorkComposerSuggestionSection)] = [
       ("chat", .chats), ("chats", .chats),
+      ("bot", .bots), ("bots", .bots), ("scout", .bots), ("scouts", .bots),
       ("lane", .lanes), ("lanes", .lanes),
       ("term", .terminals), ("terminal", .terminals), ("terminals", .terminals),
       ("pr", .pullRequests), ("prs", .pullRequests),
@@ -1959,6 +1975,7 @@ enum WorkComposerSuggestionSection: String, CaseIterable, Equatable {
   var mentionKindWord: String? {
     switch self {
     case .chats: return "chat"
+    case .bots: return "bot"
     case .lanes: return "lane"
     case .terminals: return "terminal"
     case .pullRequests: return "pr"
@@ -2238,6 +2255,8 @@ final class WorkComposerSuggestionController: ObservableObject {
   private var atFiles: [WorkComposerSuggestion] = []
   private var atMentions: [WorkComposerSuggestion] = []
   private var atFilter: WorkComposerSuggestionSection?
+  /// The `@` query after its section word: the account's scouts filter on it.
+  private var atRest = ""
   private var atFilesPending = false
   private var atMentionsPending = false
   private var mentionTask: Task<Void, Never>?
@@ -2588,6 +2607,14 @@ final class WorkComposerSuggestionController: ObservableObject {
   private func scheduleAtFetch(query: String) {
     let parsed = WorkComposerSuggestionSection.parseAtQuery(query)
     atFilter = parsed.filter
+    atRest = parsed.rest
+    if !BotsStore.shared.loaded, !BotsStore.shared.loading, parsed.filter == nil || parsed.filter == .bots {
+      // One account read the first time the menu wants scouts.
+      Task { [weak self] in
+        await BotsStore.shared.reload()
+        self?.recombineAt()
+      }
+    }
     atGeneration += 1
     let generation = atGeneration
     // A chat whose ADE Cloud computer has no live link: the computer is asked
@@ -2762,6 +2789,11 @@ final class WorkComposerSuggestionController: ObservableObject {
       switch section {
       case .models: all = Self.modelSuggestions(query: match.query).rows
       case .files: all = atFiles
+      case .bots:
+        // The scouts are the account's: when the host lists none (an older
+        // brain), the phone's own registry read answers.
+        let listed = atMentions.filter { $0.section == .bots }
+        all = listed.isEmpty ? Self.accountBotSuggestions(query: atRest, bots: BotsStore.shared.bots) : listed
       default: all = atMentions.filter { $0.section == section }
       }
       // A filtered or opened section lists every row it has.
@@ -2777,6 +2809,23 @@ final class WorkComposerSuggestionController: ObservableObject {
 
   /// Rows a section shows before its "Show more" row.
   static let collapsedRowCap = 3
+
+  /// `@bot:<id>` rows for the account's scouts whose name matches `query`.
+  nonisolated static func accountBotSuggestions(query: String, bots: [BotSummary]) -> [WorkComposerSuggestion] {
+    let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
+    return bots
+      .filter { needle.isEmpty || $0.name.lowercased().contains(needle) }
+      .map { bot in
+        WorkComposerSuggestion(
+          id: "mention:bot:\(bot.id)",
+          kind: .at,
+          title: bot.name,
+          subtitle: bot.project?.name ?? Brand.botsName,
+          insertText: WorkChatMentionDetector.formatToken(kind: .bot, id: bot.id),
+          mentionKind: .bot
+        )
+      }
+  }
 
   private func scheduleFileFetch(query: String) {
     fetchTask?.cancel()

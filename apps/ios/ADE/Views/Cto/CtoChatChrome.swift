@@ -34,6 +34,9 @@ final class CtoLiveModel: ObservableObject {
   /// Fixture only: answers a "Learned" card's Undo without a host. Nil sends
   /// `cto.undoLearned` to the CTO's home machine.
   var fixtureUndoLearned: ((_ learnId: String, _ changeId: String) async -> CtoUndoLearnedResult)? = nil
+  /// A scout's thread: its Undo goes to that scout's home (`bots.call`
+  /// `undoLearned`), never the project CTO's machine.
+  var scoutUndoLearned: ((_ learnId: String, _ changeId: String) async throws -> CtoUndoLearnedResult)? = nil
 
   init() {}
 
@@ -563,7 +566,8 @@ struct CtoLearnedCard: View {
   @State private var note: String? = nil
 
   private var canUndo: Bool {
-    live?.fixtureUndoLearned != nil || SyncService.shared?.ctoHomeSupportsAction("cto.undoLearned") == true
+    live?.fixtureUndoLearned != nil || live?.scoutUndoLearned != nil
+      || SyncService.shared?.ctoHomeSupportsAction("cto.undoLearned") == true
   }
 
   var body: some View {
@@ -664,6 +668,8 @@ struct CtoLearnedCard: View {
       let result: CtoUndoLearnedResult
       if let fixture = live?.fixtureUndoLearned {
         result = await fixture(model.learnId, change.id)
+      } else if let scoutUndo = live?.scoutUndoLearned {
+        result = try await scoutUndo(model.learnId, change.id)
       } else if let sync = SyncService.shared {
         result = try await sync.undoCtoLearned(learnId: model.learnId, changeId: change.id)
       } else {

@@ -1,0 +1,925 @@
+import SwiftUI
+
+// One scout's page (desktop `BotPage`): the CTO's calm chat, as quiet as the
+// CTO's, under a header pill (its avatar, name and one status phrase). The
+// pill opens its profile (Activity, Apps, Memory, Computer); the gear opens
+// its settings.
+//
+// Every call goes to the scout's home (`SyncService.botsCall`), never to the
+// project tab's machine:
+// - A DAEX Cloud home that is not connected rests. Its chat is the account's
+//   saved copy, a send goes to the account's queue and shows as on its way,
+//   and nothing says asleep or offline. Opening it wakes nothing.
+// - One of the person's own computers that can't be reached: "Machine
+//   offline", and nothing is called until it is back.
+
+/// What `bots.call` `computerView` answers.
+struct BotComputerSnapshot: Decodable, Equatable {
+  var botId: String
+  var sessionId: String?
+  var laneId: String?
+  var toolUse: [SessionToolUse]
+
+  private enum CodingKeys: String, CodingKey { case botId, sessionId, laneId, toolUse }
+
+  init(botId: String, sessionId: String?, laneId: String?, toolUse: [SessionToolUse]) {
+    self.botId = botId
+    self.sessionId = sessionId
+    self.laneId = laneId
+    self.toolUse = toolUse
+  }
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    botId = (try? container.decode(String.self, forKey: .botId)) ?? ""
+    sessionId = try? container.decodeIfPresent(String.self, forKey: .sessionId)
+    laneId = try? container.decodeIfPresent(String.self, forKey: .laneId)
+    toolUse = (try? container.decodeIfPresent([SessionToolUse].self, forKey: .toolUse)) ?? []
+  }
+}
+
+/// The chat summary from the home's `ensureSession` answer (a summary, or the
+/// session itself), with the fields the chat views need filled in.
+func botSessionSummary(from raw: Any, bot: BotSummary) -> AgentChatSessionSummary? {
+  guard var object = raw as? [String: Any] else { return nil }
+  let sessionId = (object["sessionId"] as? String) ?? (object["id"] as? String)
+  guard let sessionId = nonEmptyTrimmed(sessionId) else { return nil }
+  object["sessionId"] = sessionId
+  if !(object["laneId"] is String) { object["laneId"] = "" }
+  if !(object["provider"] is String) { object["provider"] = "claude" }
+  if !(object["model"] is String) { object["model"] = bot.brain?.modelId ?? "" }
+  if !(object["status"] is String) { object["status"] = "idle" }
+  if !(object["startedAt"] is String) { object["startedAt"] = (object["createdAt"] as? String) ?? bot.record.createdAt }
+  if !(object["lastActivityAt"] is String) { object["lastActivityAt"] = bot.record.createdAt }
+  object["botId"] = bot.id
+  guard let data = try? JSONSerialization.data(withJSONObject: object) else { return nil }
+  return try? JSONDecoder().decode(AgentChatSessionSummary.self, from: data)
+}
+
+/// A resting home's chat, as the account's saved copy names it.
+func botRestingSummary(_ bot: BotSummary, sessionId: String) -> AgentChatSessionSummary {
+  AgentChatSessionSummary(
+    sessionId: sessionId,
+    laneId: "",
+    provider: "claude",
+    model: bot.brain?.modelId ?? "",
+    modelId: bot.brain?.modelId,
+    title: bot.name,
+    goal: nil,
+    reasoningEffort: bot.brain?.reasoningEffort,
+    botId: bot.id,
+    status: bot.status?.working == true ? "active" : "idle",
+    startedAt: bot.record.createdAt,
+    lastActivityAt: bot.status?.lastReplyAt ?? bot.record.createdAt
+  )
+}
+
+/// The page's reads of the scout's home: identity, memory, activity, its
+/// computer. Each one runs only while the home is live (a read never wakes a
+/// resting cloud computer); a write wakes it, as on desktop.
+@MainActor
+final class BotPageModel: ObservableObject {
+  let botId: String
+  @Published var identity: CtoIdentity?
+  @Published var memory: CtoMemory?
+  @Published var children: [AgentChatSessionSummary] = []
+  @Published var needs: [CtoNeed] = []
+  @Published var computer: BotComputerSnapshot?
+  @Published var routines: [AgentChatScheduledWorkItem] = []
+  @Published var loading: Set<String> = []
+  @Published var errors: [String: String] = [:]
+  /// Bumped after each saved write: the settings pages say "Saved".
+  @Published var savedTick = 0
+  /// The preview screens: no host.
+  var isFixture = false
+
+  init(botId: String) { self.botId = botId }
+
+  private func read<T>(_ key: String, _ body: () async throws -> T, apply: (T) -> Void) async {
+    guard !isFixture else { return }
+    loading.insert(key)
+    defer { loading.remove(key) }
+    do {
+      apply(try await body())
+      errors.removeValue(forKey: key)
+    } catch {
+      errors[key] = error.localizedDescription
+    }
+  }
+
+  func loadIdentity(_ bot: BotSummary, sync: SyncService) async {
+    guard sync.botHomeView(bot).live else { return }
+    await read("identity", { try await sync.botsCall(bot, method: "getState", as: CtoSnapshot.self) }) { identity = $0.identity }
+  }
+
+  func loadMemory(_ bot: BotSummary, sync: SyncService) async {
+    guard sync.botHomeView(bot).live else { return }
+    await read("memory", { try await sync.botsCall(bot, method: "getMemory", as: CtoMemory.self) }) { memory = $0 }
+  }
+
+  func loadActivity(_ bot: BotSummary, sync: SyncService) async {
+    guard sync.botHomeView(bot).live else { return }
+    await read("children", { try await sync.botsCall(bot, method: "chat.listChildren", as: [AgentChatSessionSummary].self) }) { children = $0 }
+    await read("needs", { try await sync.botsCall(bot, method: "getNeeds", as: CtoNeedsSnapshot.self) }) { needs = $0.needs }
+  }
+
+  func loadComputer(_ bot: BotSummary, sync: SyncService) async {
+    guard sync.botHomeView(bot).live else { return }
+    await read("computer", { try await sync.botsCall(bot, method: "computerView", as: BotComputerSnapshot.self) }) { computer = $0 }
+  }
+
+  func loadRoutines(_ bot: BotSummary, sync: SyncService) async {
+    guard sync.botHomeView(bot).live else { return }
+    await read("routines", { try await sync.botsCall(bot, method: "chat.listScheduledWork", as: [AgentChatScheduledWorkItem].self) }) { routines = $0 }
+  }
+
+  func setRoutinePaused(_ item: AgentChatScheduledWorkItem, paused: Bool, bot: BotSummary, sync: SyncService) async throws {
+    _ = try await sync.botsCall(bot, method: "chat.setScheduledWorkItemPaused", args: ["scheduleId": item.id, "paused": paused])
+    savedTick += 1
+    await loadRoutines(bot, sync: sync)
+  }
+
+  func updateIdentity(_ patch: CtoIdentityPatch, bot: BotSummary, sync: SyncService) async throws {
+    let data = try JSONEncoder().encode(patch)
+    let patchArgs = (try JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+    let snapshot = try await sync.botsCall(bot, method: "updateIdentity", args: ["patch": patchArgs], as: CtoSnapshot.self)
+    identity = snapshot.identity
+    savedTick += 1
+  }
+
+  func updateNotes(scope: String, text: String, baseHash: String?, bot: BotSummary, sync: SyncService) async throws {
+    var args: [String: Any] = ["scope": scope, "text": text]
+    if let baseHash { args["baseHash"] = baseHash }
+    memory = try await sync.botsCall(bot, method: "updateNotes", args: args, as: CtoMemory.self)
+    savedTick += 1
+  }
+
+  func noteSaved() { savedTick += 1 }
+}
+
+/// The page's state that a call decides. Home states (none, offline) are
+/// read from the registry and the connection, never stored here.
+enum BotScreenPhase: Equatable {
+  case loading
+  case chat(AgentChatSessionSummary)
+  /// A cloud scout with no chat yet: its first message makes its computer.
+  case firstMessage
+  /// The first message is on its way to a computer that is starting.
+  case starting
+  case failed(String)
+}
+
+/// Fixture input for the preview screens.
+struct BotScreenFixture {
+  var bot: BotSummary
+  var phase: BotScreenPhase
+  var home: BotHomeView
+  /// The thread drawn for `.chat` (no host to read it from).
+  var thread: AnyView? = nil
+  /// Page reads already answered.
+  var model: BotPageModel? = nil
+  /// Opens the profile sheet on this tab.
+  var profileTab: BotProfileTab? = nil
+}
+
+struct BotScreen: View {
+  let botId: String
+  var fixture: BotScreenFixture? = nil
+
+  @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
+  private var syncService: SyncService { syncPublishes.service }
+  @EnvironmentObject private var machineFleet: MachineFleet
+  @ObservedObject private var store = BotsStore.shared
+  @Environment(\.dismiss) private var dismiss
+  @StateObject private var live = CtoLiveModel()
+  @StateObject private var model: BotPageModel
+  @State private var phase: BotScreenPhase = .loading
+  @State private var attempt = 0
+  @State private var profileOpen = false
+  @State private var settingsOpen = false
+  @State private var headerClip: BotAvatarState = .signature
+  @State private var headerPlayKey = 0
+  @State private var firstDraft = ""
+  @State private var firstFocused = false
+  @State private var firstAttachments: [WorkChatInputAttachment] = []
+  @State private var firstSending = false
+  @State private var firstError: String?
+
+  init(botId: String, fixture: BotScreenFixture? = nil) {
+    self.botId = botId
+    self.fixture = fixture
+    let model = fixture?.model ?? BotPageModel(botId: botId)
+    model.isFixture = fixture != nil
+    _model = StateObject(wrappedValue: model)
+    if let fixture { _phase = State(initialValue: fixture.phase) }
+  }
+
+  private var bot: BotSummary? { fixture?.bot ?? store.bot(botId) }
+
+  private func homeView(_ bot: BotSummary) -> BotHomeView {
+    fixture?.home ?? syncService.botHomeView(bot)
+  }
+
+  var body: some View {
+    Group {
+      if let bot {
+        page(bot)
+      } else {
+        CtoStateCard(
+          look: nil,
+          name: Brand.botsName,
+          state: .idle,
+          line: "This \(Brand.botNoun) was deleted",
+          actionTitle: "Back",
+          action: { dismiss() }
+        )
+        .navigationTitle("")
+      }
+    }
+    .adeScreenBackground()
+  }
+
+  @ViewBuilder
+  private func page(_ bot: BotSummary) -> some View {
+    let view = homeView(bot)
+    stage(bot, view: view)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .safeAreaInset(edge: .top, spacing: 0) {
+        BotHeaderBar(
+          bot: bot,
+          home: view,
+          live: live,
+          status: statusPhrase(bot, view: view),
+          clip: headerClip(bot, view: view),
+          playKey: headerPlayKey,
+          onBack: { dismiss() },
+          onProfile: { profileOpen = true },
+          onSettings: { settingsOpen = true }
+        )
+      }
+      .environment(\.ctoBotAvatar, CtoBotAvatarContext(look: bot.look, cloudHome: view.kind == .cloud, homeOffline: view.offline))
+      .environment(\.ctoLiveModel, live)
+      .tint(bot.look.color.color)
+      .navigationTitle("")
+      .navigationBarBackButtonHidden(true)
+      .toolbar(.hidden, for: .navigationBar)
+      .toolbar(.hidden, for: .tabBar)
+      .adeRootTabBarHidden()
+      .task(id: loadKey(bot, view: view)) {
+        wireLive(bot)
+        await load(bot, view: view)
+      }
+      .task(id: bot.status?.lastReplySeq ?? -1) {
+        // Opening a scout marks its replies read (`bots.read.<id>`).
+        guard fixture == nil else { return }
+        await store.markRead(bot)
+      }
+      .onAppear {
+        if fixture?.profileTab != nil { profileOpen = true }
+      }
+      .onChange(of: live.turnActive) { wasActive, active in
+        // The header plays `done` or `failed` once when a turn ends.
+        guard wasActive, !active else { return }
+        headerClip = live.lastTurnFailed ? .failed : .done
+        headerPlayKey += 1
+      }
+      .sheet(isPresented: $profileOpen) {
+        BotProfileSheet(
+          bot: bot,
+          home: view,
+          model: model,
+          status: statusPhrase(bot, view: view) ?? (view.kind == .cloud ? Brand.cloudName : view.label),
+          working: live.turnActive || (view.resting && bot.status?.working == true),
+          liveStep: live.liveStep,
+          initialTab: fixture?.profileTab,
+          onOpenSettings: {
+            profileOpen = false
+            settingsOpen = true
+          }
+        )
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(ADEColor.pageBackground)
+        .environmentObject(syncService)
+        .environmentObject(machineFleet)
+      }
+      .sheet(isPresented: $settingsOpen) {
+        BotSettingsScreen(botId: bot.id, model: model, fixture: fixture, onDeleted: {
+          settingsOpen = false
+          dismiss()
+        })
+        .environmentObject(syncService)
+        .environmentObject(machineFleet)
+      }
+  }
+
+  // MARK: Stage
+
+  @ViewBuilder
+  private func stage(_ bot: BotSummary, view: BotHomeView) -> some View {
+    let legacy = BotRegistry.legacyAvatar(for: bot.look, base: nil)
+    if view.kind == .none {
+      CtoStateCard(
+        look: legacy,
+        name: bot.name,
+        state: .idle,
+        line: "No home yet",
+        message: "Choose where this \(Brand.botNoun) lives in its settings.",
+        actionTitle: "Settings",
+        action: { settingsOpen = true }
+      )
+    } else if view.offline {
+      CtoStateCard(
+        look: legacy,
+        name: bot.name,
+        state: .asleep,
+        line: "Machine offline",
+        message: "\(bot.name) lives on \(view.label). It answers once that computer is back."
+      )
+    } else {
+      switch phase {
+      case .loading:
+        CtoStateCard(look: legacy, name: bot.name, state: .thinking, line: "Opening…")
+      case .chat(let summary):
+        if let thread = fixture?.thread {
+          thread
+        } else {
+          WorkSessionDestinationView(
+            sessionId: summary.sessionId,
+            initialOpeningPrompt: nil,
+            initialSession: makePersonalChatSessionStub(summary),
+            initialChatSummary: summary,
+            transitionNamespace: nil,
+            isLive: view.live || view.resting,
+            navigationChrome: .embedded,
+            showsLaneActions: false,
+            navigationTitleOverride: bot.name,
+            compactComposer: true,
+            // One never-ending chat: new input redirects the running turn.
+            liveRedirectOnlySends: true
+          )
+          .environmentObject(syncService)
+          .id("\(view.fleetKey ?? "none")|\(summary.sessionId)")
+        }
+      case .firstMessage:
+        firstMessagePage(bot, view: view)
+      case .starting:
+        CtoStateCard(
+          look: legacy,
+          name: bot.name,
+          state: .thinking,
+          line: "On its way",
+          message: "\(bot.name)'s \(Brand.cloudName) computer is starting. Your message goes to it as soon as it's up."
+        )
+      case .failed(let message):
+        CtoStateCard(
+          look: legacy,
+          name: bot.name,
+          state: .error,
+          line: "Couldn't open the chat",
+          detail: message,
+          message: "\(Brand.name) tried a few times. Nothing was lost.",
+          actionTitle: "Try again",
+          action: { attempt += 1 }
+        )
+      }
+    }
+  }
+
+  /// A cloud scout with no chat yet: the person tells it its job, which
+  /// starts its computer.
+  private func firstMessagePage(_ bot: BotSummary, view: BotHomeView) -> some View {
+    VStack(spacing: 0) {
+      GeometryReader { space in
+        ScrollView {
+          VStack(spacing: 12) {
+            BotAvatarView(look: bot.look, size: 112, state: .signature, label: bot.name)
+            Text("What should \(bot.name) do?")
+              .font(.system(.title2, design: .rounded).weight(.bold))
+              .foregroundStyle(ADEColor.textPrimary)
+              .multilineTextAlignment(.center)
+            Text("Tell it its job. Its \(Brand.cloudName) computer starts with this first message.")
+              .font(.subheadline)
+              .foregroundStyle(ADEColor.textSecondary)
+              .multilineTextAlignment(.center)
+              .frame(maxWidth: 340)
+          }
+          .padding(.horizontal, 24)
+          .padding(.vertical, 28)
+          .frame(maxWidth: .infinity, minHeight: space.size.height)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+      }
+      if let firstError {
+        Text(firstError)
+          .font(.caption)
+          .foregroundStyle(ADEColor.danger)
+          .padding(.horizontal, 20)
+          .padding(.bottom, 8)
+      }
+      ADEPlainGlassComposer(
+        text: $firstDraft,
+        isFocused: $firstFocused,
+        attachments: $firstAttachments,
+        placeholder: "Message \(bot.name)…",
+        acceptsPastedImages: false,
+        sendEnabled: !firstSending && !firstDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        sending: firstSending,
+        sendAccessibilityLabel: "Send to \(bot.name)",
+        dictationTargetId: "bot-first-\(bot.id)",
+        onSend: { Task { await sendFirstMessage(bot, view: view) } },
+        menu: { startDictation in
+          ADEMenu {
+            if SpeechDictationService.isAvailable {
+              Button(action: startDictation) { Label("Dictate", systemImage: "mic") }
+            }
+          } label: {
+            Image(systemName: "ellipsis")
+              .font(.system(size: 15, weight: .semibold))
+              .foregroundStyle(ADEColor.textSecondary)
+              .frame(width: 36, height: 36)
+              .contentShape(Circle())
+              .frame(minWidth: 44, minHeight: 44)
+          }
+          .accessibilityLabel("Composer options")
+        },
+        controls: { EmptyView() }
+      )
+      .padding(.horizontal, 16)
+      .padding(.bottom, 10)
+    }
+  }
+
+  // MARK: Loading
+
+  private func loadKey(_ bot: BotSummary, view: BotHomeView) -> String {
+    "\(view.kind)|\(view.fleetKey ?? "")|\(view.live)|\(bot.status?.sessionId ?? "")|\(attempt)"
+  }
+
+  private func wireLive(_ bot: BotSummary) {
+    let legacy = BotRegistry.legacyAvatar(for: bot.look, base: nil)
+    if live.look != legacy { live.look = legacy }
+    if live.name != bot.name { live.name = bot.name }
+    let sync = syncService
+    live.scoutUndoLearned = { learnId, changeId in
+      guard let current = BotsStore.shared.bot(bot.id) else { return CtoUndoLearnedResult(undone: false, note: "This \(Brand.botNoun) was deleted.") }
+      return try await sync.botsCall(current, method: "undoLearned", args: ["learnId": learnId, "changeId": changeId], as: CtoUndoLearnedResult.self)
+    }
+  }
+
+  @MainActor
+  private func load(_ bot: BotSummary, view: BotHomeView) async {
+    guard fixture == nil else { return }
+    live.offline = view.offline
+    switch view.kind {
+    case .none:
+      return
+    case .machine:
+      guard view.live, let fleetKey = view.fleetKey else { return }
+      await ensure(bot, fleetKey: fleetKey)
+    case .cloud:
+      if view.live, let fleetKey = view.fleetKey {
+        await ensure(bot, fleetKey: fleetKey)
+        return
+      }
+      if store.pendingFirstMessages[bot.id] != nil {
+        phase = .starting
+        return
+      }
+      if let sessionId = nonEmptyTrimmed(bot.status?.sessionId), let chatKey = syncService.botChatFleetKey(view) {
+        // Resting: the saved copy, read from the account. Nothing wakes.
+        syncService.setBotChatScope(sessionId: sessionId, botId: bot.id, homeFleetKey: chatKey)
+        live.sessionId = sessionId
+        phase = .chat(botRestingSummary(bot, sessionId: sessionId))
+        return
+      }
+      phase = .firstMessage
+    }
+  }
+
+  /// Opens the scout's never-ending chat on its live home, delivering a held
+  /// first message first. A few quick retries cover a home that just woke.
+  @MainActor
+  private func ensure(_ bot: BotSummary, fleetKey: String) async {
+    if case .chat(let current) = phase, current.botId == bot.id, syncService.botChatId(for: current.sessionId) == bot.id,
+       syncService.routedRemoteMachineChat(current.sessionId)?.machineKey == fleetKey || fleetKey == syncService.focusedMachineKey {
+      // Already open on this home.
+      return
+    }
+    phase = .loading
+    if let pending = store.takeFirstMessage(for: bot.id) {
+      do {
+        _ = try await syncService.botsCall(bot, method: "chat.startScout", args: ["text": pending])
+      } catch {
+        store.holdFirstMessage(pending, for: bot.id)
+        phase = .failed(error.localizedDescription)
+        return
+      }
+    }
+    var args: [String: Any] = [:]
+    if let modelId = bot.brain?.modelId { args["modelId"] = modelId }
+    if let effort = bot.brain?.reasoningEffort { args["reasoningEffort"] = effort }
+    var lastError: Error?
+    for tryIndex in 0..<4 {
+      if tryIndex > 0 { try? await Task.sleep(nanoseconds: 800_000_000) }
+      guard !Task.isCancelled else { return }
+      do {
+        let raw = try await syncService.botsCall(bot, method: "ensureSession", args: args)
+        guard let summary = botSessionSummary(from: raw, bot: bot) else {
+          throw BotRegistryRefusal(message: "The \(Brand.botNoun)'s chat didn't open.")
+        }
+        syncService.setBotChatScope(sessionId: summary.sessionId, botId: bot.id, homeFleetKey: fleetKey)
+        live.sessionId = summary.sessionId
+        phase = .chat(summary)
+        return
+      } catch {
+        lastError = error
+      }
+    }
+    phase = .failed(lastError?.localizedDescription ?? "The \(Brand.botNoun)'s chat didn't open.")
+  }
+
+  /// A new cloud scout's first message. A connected brain takes it (it
+  /// queues the message and starts the computer); with none, the phone
+  /// starts the computer itself and holds the message until it is up.
+  @MainActor
+  private func sendFirstMessage(_ bot: BotSummary, view: BotHomeView) async {
+    let text = firstDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty, !firstSending else { return }
+    firstSending = true
+    firstError = nil
+    defer { firstSending = false }
+    do {
+      if view.fleetKey == nil && !syncService.hasLiveBotsBrain {
+        try await syncService.startBotCloudComputer(bot)
+        store.holdFirstMessage(text, for: bot.id)
+      } else {
+        _ = try await syncService.botsCall(bot, method: "chat.startScout", args: ["text": text])
+      }
+      firstDraft = ""
+      firstFocused = false
+      ADEHaptics.success()
+      phase = .starting
+      // The brain writes the scout's chat and home rows: read them.
+      await store.reload()
+    } catch {
+      ADEHaptics.error()
+      firstError = error.localizedDescription
+    }
+  }
+
+  // MARK: Header
+
+  private func statusPhrase(_ bot: BotSummary, view: BotHomeView) -> String? {
+    if view.offline { return "Machine offline" }
+    if view.kind == .none { return "No home yet" }
+    if live.awaitingInput || bot.status?.needsYou == true { return "Needs you" }
+    if live.turnActive || (view.resting && bot.status?.working == true) { return live.liveStep ?? "Working" }
+    if phase == .starting || store.pendingFirstMessages[bot.id] != nil { return "On its way" }
+    return nil
+  }
+
+  private func headerClip(_ bot: BotSummary, view: BotHomeView) -> BotAvatarState {
+    if view.offline { return .still }
+    if live.turnActive || (view.resting && bot.status?.working == true) { return .thinking }
+    return headerClip
+  }
+}
+
+/// The page's header: back, the pill (avatar, name, one status phrase; it
+/// opens the profile) and the settings gear, floating over the thread.
+struct BotHeaderBar: View {
+  let bot: BotSummary
+  let home: BotHomeView
+  @ObservedObject var live: CtoLiveModel
+  let status: String?
+  let clip: BotAvatarState
+  let playKey: Int
+  let onBack: () -> Void
+  let onProfile: () -> Void
+  let onSettings: () -> Void
+
+  private var shownStatus: String { status ?? (home.kind == .cloud ? Brand.cloudName : home.label) }
+
+  var body: some View {
+    HStack(alignment: .center, spacing: 8) {
+      Button(action: onBack) {
+        WorkChatGlassCircleLabel(systemName: "chevron.left", glyphSize: 18)
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("Back")
+
+      Button {
+        ADEHaptics.light()
+        onProfile()
+      } label: {
+        HStack(spacing: 9) {
+          BotAvatarView(look: bot.look, size: 34, state: clip, playKey: playKey, offline: home.offline)
+          VStack(alignment: .leading, spacing: 0) {
+            Text(bot.name)
+              .font(.subheadline.weight(.semibold))
+              .foregroundStyle(ADEColor.textPrimary)
+              .lineLimit(1)
+            Text(shownStatus)
+              .font(.caption2.weight(.medium))
+              .foregroundStyle(status == "Needs you" ? ADEColor.warning : (home.offline ? ADEColor.warning : ADEColor.textSecondary))
+              .lineLimit(1)
+          }
+          Spacer(minLength: 0)
+        }
+        .padding(.leading, 5)
+        .padding(.trailing, 14)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .dynamicTypeSize(...workComposerMaxDynamicType)
+        .workChatGlass(in: Capsule(style: .continuous))
+        .contentShape(Capsule())
+      }
+      .buttonStyle(.plain)
+      .layoutPriority(1)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel("\(bot.name), \(shownStatus)")
+      .accessibilityHint("Opens \(bot.name)'s activity, apps, memory and computer.")
+      .accessibilityAddTraits(.isHeader)
+
+      Button(action: onSettings) {
+        WorkChatGlassCircleLabel(systemName: "gearshape", glyphSize: 17)
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("\(bot.name) settings")
+    }
+    .padding(.horizontal, 12)
+    .padding(.top, 2)
+    .padding(.bottom, 6)
+  }
+}
+
+// MARK: - Profile (Activity, Apps, Memory, Computer)
+
+enum BotProfileTab: String, CaseIterable, Hashable {
+  case activity, apps, memory, computer
+  var title: String {
+    switch self {
+    case .activity: return "Activity"
+    case .apps: return "Apps"
+    case .memory: return "Memory"
+    case .computer: return "Computer"
+    }
+  }
+}
+
+struct BotProfileSheet: View {
+  @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
+  private var syncService: SyncService { syncPublishes.service }
+  let bot: BotSummary
+  let home: BotHomeView
+  @ObservedObject var model: BotPageModel
+  let status: String
+  let working: Bool
+  let liveStep: String?
+  var initialTab: BotProfileTab? = nil
+  let onOpenSettings: () -> Void
+  @State private var tab: BotProfileTab = .activity
+
+  var body: some View {
+    ScrollView {
+      VStack(spacing: 0) {
+        VStack(spacing: 6) {
+          BotAvatarView(look: bot.look, size: 96, state: home.offline ? .still : (working ? .thinking : .still), offline: home.offline, label: "\(bot.name), \(status.lowercased())")
+          Text(bot.name)
+            .font(.system(.title3, design: .rounded).weight(.bold))
+            .foregroundStyle(ADEColor.textPrimary)
+            .lineLimit(1)
+          Text(status)
+            .font(.subheadline)
+            .foregroundStyle(ADEColor.textSecondary)
+            .lineLimit(1)
+        }
+        .padding(.top, 22)
+        ADEKitSegmented(selection: $tab, options: BotProfileTab.allCases.map { ($0, $0.title) })
+          .padding(.top, 16)
+        VStack(alignment: .leading, spacing: 0) {
+          switch tab {
+          case .activity: activity
+          case .apps: apps
+          case .memory: memory
+          case .computer: computer
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 8)
+        Color.clear.frame(height: 24)
+      }
+      .padding(.horizontal, 20)
+    }
+    .scrollBounceBehavior(.basedOnSize)
+    .onAppear { if let initialTab { tab = initialTab } }
+    .task(id: tab) { await load(tab) }
+  }
+
+  @MainActor
+  private func load(_ tab: BotProfileTab) async {
+    switch tab {
+    case .activity:
+      await model.loadActivity(bot, sync: syncService)
+      await model.loadMemory(bot, sync: syncService)
+    case .memory:
+      await model.loadMemory(bot, sync: syncService)
+    case .computer:
+      await model.loadComputer(bot, sync: syncService)
+    case .apps:
+      break
+    }
+  }
+
+  /// One sentence for a part the home has to answer while it can't.
+  private var unreachableLine: String? {
+    if home.offline { return "Its work is on \(home.label). It shows here once that computer is back." }
+    if home.resting { return "Its chats and routines show here while its computer is awake." }
+    return nil
+  }
+
+  @ViewBuilder
+  private var activity: some View {
+    if let unreachableLine, home.offline {
+      CtoEmptyLine(symbol: "cup.and.saucer", text: unreachableLine)
+    } else {
+      CtoSectionTitle(title: "Now")
+      let open = model.children.filter { $0.endedAt == nil && $0.status != "ended" && ($0.status == "active" || $0.awaitingInput == true) }
+      if working {
+        HStack(spacing: 10) {
+          BotAvatarView(look: bot.look, size: 20)
+          Text(liveStep ?? "Working")
+            .font(.subheadline)
+            .foregroundStyle(ADEColor.textPrimary)
+            .lineLimit(1)
+        }
+        .frame(minHeight: 36)
+      }
+      if !open.isEmpty {
+        ADESettingsRows {
+          ForEach(open.prefix(6), id: \.sessionId) { child in
+            HStack(spacing: 10) {
+              WorkProviderBareLogo(provider: child.provider, fallbackSymbol: providerIcon(child.provider), tint: providerTint(child.provider), size: 15)
+                .frame(width: 24)
+              Text(child.title?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil ?? "Untitled chat")
+                .font(.subheadline)
+                .foregroundStyle(ADEColor.textPrimary)
+                .lineLimit(1)
+              Spacer(minLength: 8)
+              ADEKitTag(text: child.awaitingInput == true ? "Needs you" : "Working", tone: child.awaitingInput == true ? .warn : .ok)
+            }
+            .padding(.horizontal, ADEKit.inset)
+            .frame(minHeight: 44)
+          }
+        }
+      } else if !working {
+        CtoEmptyLine(symbol: "cup.and.saucer", text: model.loading.contains("children") ? "Loading…" : "Nothing running")
+      }
+      if !model.needs.isEmpty {
+        CtoSectionTitle(title: "Waiting on you", count: model.needs.count)
+        ADESettingsRows {
+          ForEach(model.needs) { need in
+            VStack(alignment: .leading, spacing: 2) {
+              Text(need.line)
+                .font(.subheadline)
+                .foregroundStyle(ADEColor.textPrimary)
+                .lineLimit(2)
+              Text(need.childTitle)
+                .font(.footnote)
+                .foregroundStyle(ADEColor.textMuted)
+                .lineLimit(1)
+            }
+            .padding(.horizontal, ADEKit.inset)
+            .padding(.vertical, 9)
+          }
+        }
+      }
+      if home.live {
+        CtoSectionTitle(title: "Open work")
+        let items = (model.memory?.openWork ?? []).filter { $0.doneAt == nil }
+        if items.isEmpty {
+          CtoEmptyLine(symbol: "checklist", text: "Nothing open")
+        } else {
+          ADESettingsRows {
+            ForEach(items.prefix(6)) { item in
+              Text(item.title ?? item.text)
+                .font(.subheadline)
+                .foregroundStyle(ADEColor.textPrimary)
+                .lineLimit(2)
+                .padding(.horizontal, ADEKit.inset)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+          }
+        }
+      } else if let unreachableLine {
+        CtoEmptyLine(symbol: "cup.and.saucer", text: unreachableLine)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var apps: some View {
+    CtoSectionTitle(title: "Apps")
+    // The connected apps' sign-ins and per-scout switches are desktop pages.
+    Text("Apps \(bot.name) can use are connected from \(Brand.name) on a computer; the phone can't sign in to them.")
+      .font(.subheadline)
+      .foregroundStyle(ADEColor.textSecondary)
+      .fixedSize(horizontal: false, vertical: true)
+      .padding(.vertical, 6)
+  }
+
+  @ViewBuilder
+  private var memory: some View {
+    if let unreachableLine, !home.live {
+      CtoEmptyLine(symbol: "bookmark", text: unreachableLine)
+    } else {
+      CtoSectionTitle(title: "Notes") {
+        Button("Edit", action: onOpenSettings)
+          .font(.footnote.weight(.semibold))
+      }
+      let lines = (model.memory?.memory ?? "")
+        .split(separator: "\n")
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+        .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+        .map { $0.hasPrefix("- ") ? String($0.dropFirst(2)) : $0 }
+      if lines.isEmpty {
+        CtoEmptyLine(
+          symbol: "bookmark",
+          text: model.loading.contains("memory") ? "Loading…" : "No notes yet",
+          hint: model.loading.contains("memory") ? nil : "Tell \(bot.name) something worth keeping"
+        )
+      } else {
+        ADESettingsRows {
+          ForEach(Array(lines.prefix(30).enumerated()), id: \.offset) { _, line in
+            Text(line)
+              .font(.subheadline)
+              .foregroundStyle(ADEColor.textPrimary)
+              .padding(.horizontal, ADEKit.inset)
+              .padding(.vertical, 9)
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }
+        }
+      }
+      if let error = model.errors["memory"] {
+        ADESettingsNotice(message: error, tone: .crit).padding(.top, 10)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var computer: some View {
+    CtoSectionTitle(title: "Open now")
+    // A viewer only, as on desktop; the screen itself streams on a computer.
+    Text("The phone shows what \(bot.name) has open; watching its screen needs \(Brand.name) on a computer.")
+      .font(.footnote)
+      .foregroundStyle(ADEColor.textMuted)
+      .fixedSize(horizontal: false, vertical: true)
+      .padding(.bottom, 8)
+    if home.offline {
+      CtoEmptyLine(symbol: "display", text: "\(home.label) is offline.")
+    } else if !home.live {
+      CtoEmptyLine(symbol: "display", text: "Nothing open", hint: "It shows what \(bot.name) has open while its computer is awake.")
+    } else if let error = model.errors["computer"] {
+      CtoEmptyLine(symbol: "display", text: "Couldn't read what it has open", hint: error)
+    } else {
+      let uses = model.computer?.toolUse ?? []
+      if uses.isEmpty {
+        CtoEmptyLine(symbol: "display", text: model.computer == nil ? "Loading…" : "Nothing open")
+      } else {
+        ADESettingsRows {
+          ForEach(uses, id: \.self) { use in
+            HStack(spacing: 10) {
+              Group {
+                switch sessionToolUseGlyph(use) {
+                case .symbol(let name): Image(systemName: name)
+                case .asset(let name): Image(name).renderingMode(.template).resizable().scaledToFit().frame(width: 15, height: 15)
+                case .simulator, .cloudPhone: Image(systemName: "iphone")
+                }
+              }
+              .font(.system(size: 14))
+              .foregroundStyle(ADEColor.textSecondary)
+              .frame(width: 24)
+              VStack(alignment: .leading, spacing: 1) {
+                Text(sessionToolUseLabel(use))
+                  .font(.subheadline)
+                  .foregroundStyle(ADEColor.textPrimary)
+                  .lineLimit(1)
+                Text(use.held ? "Held now" : "Used \(relativeTimestamp(use.lastUsedAt))")
+                  .font(.footnote)
+                  .foregroundStyle(ADEColor.textMuted)
+              }
+              Spacer(minLength: 0)
+            }
+            .padding(.horizontal, ADEKit.inset)
+            .frame(minHeight: 48)
+          }
+        }
+      }
+    }
+  }
+}
+
+private extension String {
+  var nonEmptyOrNil: String? { isEmpty ? nil : self }
+}

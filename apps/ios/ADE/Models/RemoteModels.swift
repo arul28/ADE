@@ -1855,6 +1855,8 @@ struct AgentChatSessionSummary: Codable, Identifiable, Equatable {
   /// leftover `cursorCloudAgentId`, matching desktop `cursorSessionRunsInCloud`.
   var cursorRuntime: String? = nil
   var identityKey: String?
+  /// The scout whose never-ending chat this is (`bots.*`). Older hosts omit it.
+  var botId: String? = nil
   var surface: String?
   var automationId: String?
   var automationRunId: String?
@@ -2019,6 +2021,7 @@ struct AgentChatSessionSummary: Codable, Identifiable, Equatable {
       lhs.chatGoal == rhs.chatGoal,
       lhs.lastTurnInterrupted == rhs.lastTurnInterrupted,
       lhs.identityKey == rhs.identityKey,
+      lhs.botId == rhs.botId,
       lhs.surface == rhs.surface,
       lhs.automationId == rhs.automationId,
       lhs.automationRunId == rhs.automationRunId,
@@ -4672,6 +4675,10 @@ struct AgentChatEventEnvelope: Decodable, Identifiable, Equatable {
   /// guest's message never reads as the owner's own. Empty when the guest has
   /// no public name; nil for the owner's own messages.
   var userMessageGuestAuthorName: String?
+  /// The scout that wrote a `user_message` (`metadata.botReply`, its answer to
+  /// this chat's ask, or `metadata.sentBy.kind == "bot"`): drawn with that
+  /// scout's face and name, never as the reader's bubble.
+  var userMessageBotAuthor: WorkBotAuthor?
   /// True for the hand-off ADE sends a rebuilt provider thread
   /// (`metadata.kind == "continuity_recovery"`). Never a bubble: the user did
   /// not write it. Same rule as desktop `foldContinuityRecovery`.
@@ -4778,6 +4785,7 @@ struct AgentChatEventEnvelope: Decodable, Identifiable, Equatable {
     var metadataMarksRecoveryHandOff = false
     var metadataMarksRestartResume = false
     var metadataGuestAuthorName: String?
+    var metadataBotAuthor: WorkBotAuthor?
     var clientSendId: String?
     var messageId: String?
     var steerId: String?
@@ -4786,6 +4794,18 @@ struct AgentChatEventEnvelope: Decodable, Identifiable, Equatable {
     private struct MessageAuthor: Decodable {
       var kind: String?
       var name: String?
+    }
+
+    private struct BotLookFields: Decodable {
+      var animal: String?
+      var color: String?
+    }
+
+    private struct BotSender: Decodable {
+      var kind: String?
+      var botId: String?
+      var name: String?
+      var look: BotLookFields?
     }
 
     private struct ScheduledWake: Decodable {
@@ -4871,6 +4891,13 @@ struct AgentChatEventEnvelope: Decodable, Identifiable, Equatable {
            author.kind == "guest" {
           metadataGuestAuthorName = (author.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        if let reply = try? metadata.decodeIfPresent(BotSender.self, forKey: MetadataKey("botReply")),
+           let botId = nonEmptyTrimmed(reply.botId) {
+          metadataBotAuthor = WorkBotAuthor(botId: botId, name: reply.name, animal: reply.look?.animal, color: reply.look?.color, reply: true)
+        } else if let sender = try? metadata.decodeIfPresent(BotSender.self, forKey: MetadataKey("sentBy")),
+                  sender.kind == "bot", let botId = nonEmptyTrimmed(sender.botId) {
+          metadataBotAuthor = WorkBotAuthor(botId: botId, name: sender.name, animal: nil, color: nil, reply: false)
+        }
       }
     }
   }
@@ -4942,6 +4969,7 @@ struct AgentChatEventEnvelope: Decodable, Identifiable, Equatable {
     userMessageAdeReason = rawEvent?.type == "user_message" ? rawEvent?.metadataHostContinuationReason : nil
     userMessageAdeReasonLabel = rawEvent?.type == "user_message" ? rawEvent?.metadataHostContinuationLabel : nil
     userMessageGuestAuthorName = rawEvent?.type == "user_message" ? rawEvent?.metadataGuestAuthorName : nil
+    userMessageBotAuthor = rawEvent?.type == "user_message" ? rawEvent?.metadataBotAuthor : nil
     userMessageIsRecoveryHandOff = rawEvent?.type == "user_message" && rawEvent?.metadataMarksRecoveryHandOff == true
     userMessageIsRestartResume = rawEvent?.type == "user_message" && rawEvent?.metadataMarksRestartResume == true
     userMessageClientSendId = rawEvent?.type == "user_message" ? rawEvent?.clientSendId.flatMap { nonEmptyTrimmed($0) } : nil
@@ -5512,6 +5540,42 @@ func workUserMessageReactionKey(steerId: String?, messageId: String?, turnId: St
   if let messageId = nonEmptyTrimmed(messageId) { return "message:\(messageId)" }
   if let turnId = nonEmptyTrimmed(turnId) { return "turn:\(turnId)" }
   return nil
+}
+
+/// A scout that wrote a `user_message` (desktop `FoldedMessage.bot`): its id,
+/// its name and the look the host saved with the row (nil: the registry's,
+/// or the one its id gives).
+struct WorkBotAuthor: Equatable, Hashable {
+  var botId: String
+  var displayName: String
+  var animal: String?
+  var color: String?
+  /// Its answer to an ask this chat made (`botReply`), not a scout asking.
+  var reply: Bool
+
+  init(botId: String, name: String?, animal: String?, color: String?, reply: Bool) {
+    self.botId = botId
+    let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    displayName = trimmed.isEmpty ? botId : trimmed
+    self.animal = animal
+    self.color = color
+    self.reply = reply
+  }
+
+  /// Parses `metadata.botReply`, else `metadata.sentBy` with `kind: "bot"`.
+  init?(metadata: [String: Any]) {
+    if let reply = metadata["botReply"] as? [String: Any], let botId = nonEmptyTrimmed(reply["botId"] as? String) {
+      let look = reply["look"] as? [String: Any]
+      self.init(botId: botId, name: reply["name"] as? String, animal: look?["animal"] as? String, color: look?["color"] as? String, reply: true)
+      return
+    }
+    if let sender = metadata["sentBy"] as? [String: Any], sender["kind"] as? String == "bot",
+       let botId = nonEmptyTrimmed(sender["botId"] as? String) {
+      self.init(botId: botId, name: sender["name"] as? String, animal: nil, color: nil, reply: false)
+      return
+    }
+    return nil
+  }
 }
 
 let agentChatAdeAuthoredMetadataKeys = [

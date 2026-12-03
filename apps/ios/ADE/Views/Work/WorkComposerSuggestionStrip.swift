@@ -112,6 +112,7 @@ struct WorkComposerSuggestionStrip: View {
     case .pullRequests: return Color(uiColor: .systemIndigo)
     case .machines: return ADEColor.textSecondary
     case .mcpServers: return Color(uiColor: .systemTeal)
+    case .bots: return Color(uiColor: .systemOrange)
     }
   }
 
@@ -284,6 +285,7 @@ struct WorkComposerSuggestionStrip: View {
     case .pullRequests: kind = "Pull request"
     case .machines: kind = "Machine"
     case .mcpServers: kind = "MCP server"
+    case .bots: kind = Brand.botNoun.capitalized
     case .files: kind = suggestion.isDirectory ? "Folder" : "File"
     case .commands: kind = "Command"
     }

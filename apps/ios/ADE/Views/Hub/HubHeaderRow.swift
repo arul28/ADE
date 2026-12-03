@@ -87,16 +87,16 @@ struct HubHeaderRow<Title: View>: View {
       )
       .accessibilityHint("Opens the Activity drawer.")
     icon(
-      "bubble.left.and.bubble.right",
+      "pawprint",
       tier: tier,
       badge: actions.chatsAvailable ? actions.chatsAttentionCount : 0,
       action: actions.onOpenChats
     )
     .disabled(!actions.chatsAvailable)
     .accessibilityLabel(actions.chatsAttentionCount > 0
-      ? "Chats, \(actions.chatsAttentionCount) awaiting input"
-      : "Chats")
-    .accessibilityHint("Opens conversations that are not linked to a project.")
+      ? "\(Brand.botsTabLabel), \(actions.chatsAttentionCount) need you"
+      : Brand.botsTabLabel)
+    .accessibilityHint("Opens your \(Brand.botsNoun) and the chats that aren't linked to a project.")
     icon("gearshape", tier: tier, action: actions.onOpenSettings)
       .accessibilityLabel("Settings")
   }

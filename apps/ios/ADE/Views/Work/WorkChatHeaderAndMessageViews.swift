@@ -517,6 +517,8 @@ struct WorkChatMessageBubble: View, Equatable {
   var body: some View {
     if message.role == "assistant" {
       assistantRow
+    } else if let bot = message.botAuthor {
+      WorkBotMessageRow(author: bot, text: message.markdown)
     } else if let adeReason = message.adeReason {
       WorkAdeMessageRow(reason: adeReason, hostLabel: message.adeReasonLabel, text: message.markdown)
     } else {
@@ -879,6 +881,9 @@ func workChipNavigationURL(_ chip: WorkChip) -> URL? {
       return nil
     case .mcp:
       // MCP server mentions are named pointers, not navigation targets.
+      return nil
+    case .bot:
+      // A scout opens from the Scouts tab; the phone has no scout link route.
       return nil
     }
   }
@@ -2867,6 +2872,56 @@ func workAdeMessageReasonLabel(_ reason: String) -> String {
   case "cto_child_report": return "A chat it started reported back"
   case "cto_review": return "Reviewed a correction"
   default: return "Sent a message for you"
+  }
+}
+
+/// A message a scout wrote into this chat: its answer to an ask this chat
+/// made, or (on a scout's own page) a scout asking. Drawn as that scout, with
+/// its still face and name, never as the reader's bubble (desktop
+/// `FoldedMessageRow`, source `bot`).
+struct WorkBotMessageRow: View {
+  let author: WorkBotAuthor
+  let text: String
+  @ObservedObject private var bots = BotsStore.shared
+
+  /// The look the host saved with the row, else the registry's, else the one its id gives.
+  private var look: BotLook {
+    if author.animal != nil || author.color != nil {
+      return BotLook(animal: author.animal, color: author.color, seed: author.botId)
+    }
+    return bots.bot(author.botId)?.look ?? defaultBotLookFor(author.botId)
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 8) {
+        // A still: nothing in a transcript animates.
+        BotAvatarView(look: look, size: 24, state: .still)
+        Text(author.displayName)
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(ADEColor.textPrimary)
+          .lineLimit(1)
+        Text(author.reply ? "answered" : "asked")
+          .font(.caption)
+          .foregroundStyle(ADEColor.textMuted)
+        Spacer(minLength: 0)
+      }
+      Text(text)
+        .font(.body)
+        .foregroundStyle(ADEColor.textPrimary)
+        .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    .padding(12)
+    .background(look.color.color.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 16, style: .continuous)
+        .stroke(look.color.color.opacity(0.22), lineWidth: 0.8)
+    )
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel("\(author.displayName) \(author.reply ? "answered" : "asked"): \(text)")
+    .adeInspectable("Work.Chat.BotMessageRow", metadata: ["botId": author.botId])
   }
 }
 

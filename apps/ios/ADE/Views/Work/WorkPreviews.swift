@@ -1869,6 +1869,20 @@ enum ADEPreviewScreen: String, CaseIterable {
   case ctoOffline = "cto-offline"
   /// A scout's avatar: the twelve animals at 24, 40 and 120 pt, and one playing each clip. See `BotAvatarView.swift`.
   case botAvatar = "bot-avatar"
+  /// The Scouts tab and a scout's screens over fixture rows. See `BotsPreviews.swift`.
+  case botsList = "bots-list"
+  case botsListEmpty = "bots-list-empty"
+  case botsNew = "bots-new"
+  case botScreen = "bot-screen"
+  case botScreenOffline = "bot-screen-offline"
+  case botScreenFirst = "bot-screen-first"
+  case botProfileComputer = "bot-profile-computer"
+  case botProfileApps = "bot-profile-apps"
+  case botSettings = "bot-settings"
+  case botSettingsLook = "bot-settings-look"
+  case botSettingsBrain = "bot-settings-brain"
+  case botSettingsMemory = "bot-settings-memory"
+  case botSettingsOffline = "bot-settings-offline"
   /// The launch update gate: the phone's cover (App Store, TestFlight) and a
   /// machine's card (from the phone, too old, ADE Cloud). See `UpdateGateViews.swift`.
   case updateGatePhone = "update-gate-phone"
@@ -2258,6 +2272,32 @@ struct ADEPreviewScreenHost: View {
       CtoPreviewHost(screen: screen)
     case .botAvatar:
       BotAvatarPreviewScreen()
+    case .botsList:
+      BotsListPreviewScreen()
+    case .botsListEmpty:
+      BotsListPreviewScreen(empty: true)
+    case .botsNew:
+      NewBotPreviewScreen()
+    case .botScreen:
+      BotScreenPreviewScreen(variant: .chat)
+    case .botScreenOffline:
+      BotScreenPreviewScreen(variant: .offline)
+    case .botScreenFirst:
+      BotScreenPreviewScreen(variant: .firstMessage)
+    case .botProfileComputer:
+      BotScreenPreviewScreen(variant: .profileComputer)
+    case .botProfileApps:
+      BotScreenPreviewScreen(variant: .profileApps)
+    case .botSettings:
+      BotSettingsPreviewScreen()
+    case .botSettingsLook:
+      BotSettingsPreviewScreen(route: .look)
+    case .botSettingsBrain:
+      BotSettingsPreviewScreen(route: .brain)
+    case .botSettingsMemory:
+      BotSettingsPreviewScreen(route: .memory)
+    case .botSettingsOffline:
+      BotSettingsPreviewScreen(route: .memory, offline: true)
     case .updateGatePhone:
       PhoneUpdateGatePreviewHost()
     case .updateGatePhoneTestFlight:

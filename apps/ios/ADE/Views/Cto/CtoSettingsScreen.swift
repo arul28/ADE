@@ -231,8 +231,13 @@ struct CtoLookPage: View {
   @State private var hexDraft = ""
   @FocusState private var nameFocused: Bool
 
+  @ObservedObject private var bots = BotsStore.shared
+  /// The project CTO's registry record, when it has one: then it has an
+  /// animal look, and the page offers Animal and Colour.
+  private var ctoBot: BotSummary? { SyncService.shared?.activeProjectCtoBotId.flatMap { bots.bot($0) } }
+
   private var look: CtoResolvedLook { CtoResolvedLook(live.look) }
-  private var accent: Color { look.color }
+  private var accent: Color { ctoBot?.look.color.color ?? look.color }
   private let tileColumns = [GridItem(.adaptive(minimum: 72, maximum: 96), spacing: 10)]
 
   var body: some View {
@@ -251,64 +256,69 @@ struct CtoLookPage: View {
           .background(ADEKit.track, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
           .accessibilityLabel("Name")
 
-        CtoSectionTitle(title: "Shape")
-        LazyVGrid(columns: tileColumns, spacing: 10) {
-          ForEach(CtoAvatarShape.allCases) { shape in
-            tile(selected: look.shape == shape, label: shape.label) {
-              CtoAvatarView(look: lookWith(shape: shape), state: .idle, size: 46, motion: .still)
-            } action: { change { $0.shape = shape } }
-          }
-        }
-
-        CtoSectionTitle(title: "Colour")
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 5), spacing: 12) {
-          ForEach(ctoAvatarSwatches) { swatch in
-            Button {
-              change { $0.hex = swatch.hex }
-            } label: {
-              Circle()
-                .fill(ctoColor(hex: swatch.hex))
-                .frame(width: 34, height: 34)
-                .overlay(
-                  Circle().strokeBorder(ADEColor.textPrimary.opacity(look.hex == swatch.hex ? 0.9 : 0), lineWidth: 2).padding(-4)
-                )
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .contentShape(Rectangle())
+        if let animal = ctoBot {
+          // An animal look: the scout picker, not the shape, eyes and energy.
+          BotLookPicker(look: Binding(get: { animal.look }, set: { next in Task { await saveAnimal(next) } }))
+        } else {
+          CtoSectionTitle(title: "Shape")
+          LazyVGrid(columns: tileColumns, spacing: 10) {
+            ForEach(CtoAvatarShape.allCases) { shape in
+              tile(selected: look.shape == shape, label: shape.label) {
+                CtoAvatarView(look: lookWith(shape: shape), state: .idle, size: 46, motion: .still)
+              } action: { change { $0.shape = shape } }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(swatch.name)
-            .accessibilityAddTraits(look.hex == swatch.hex ? .isSelected : [])
           }
-        }
-        HStack(spacing: 10) {
-          Circle().fill(ctoColor(hex: ctoNormalizedHex(hexDraft) ?? look.hex)).frame(width: 22, height: 22)
-          TextField("#7c9cff", text: $hexDraft)
-            .font(.body.monospaced())
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .submitLabel(.done)
-            .onSubmit { saveHex() }
-            .accessibilityLabel("Custom colour")
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 46)
-        .background(ADEKit.track, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .padding(.top, 10)
 
-        CtoSectionTitle(title: "Eyes")
-        LazyVGrid(columns: tileColumns, spacing: 10) {
-          ForEach(CtoAvatarEyes.allCases) { eyes in
-            tile(selected: look.eyes == eyes, label: eyes.label) {
-              CtoAvatarView(look: lookWith(eyes: eyes), state: .idle, size: 46, motion: .still)
-            } action: { change { $0.eyes = eyes } }
+          CtoSectionTitle(title: "Colour")
+          LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 5), spacing: 12) {
+            ForEach(ctoAvatarSwatches) { swatch in
+              Button {
+                change { $0.hex = swatch.hex }
+              } label: {
+                Circle()
+                  .fill(ctoColor(hex: swatch.hex))
+                  .frame(width: 34, height: 34)
+                  .overlay(
+                    Circle().strokeBorder(ADEColor.textPrimary.opacity(look.hex == swatch.hex ? 0.9 : 0), lineWidth: 2).padding(-4)
+                  )
+                  .frame(maxWidth: .infinity, minHeight: 44)
+                  .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              .accessibilityLabel(swatch.name)
+              .accessibilityAddTraits(look.hex == swatch.hex ? .isSelected : [])
+            }
           }
-        }
+          HStack(spacing: 10) {
+            Circle().fill(ctoColor(hex: ctoNormalizedHex(hexDraft) ?? look.hex)).frame(width: 22, height: 22)
+            TextField("#7c9cff", text: $hexDraft)
+              .font(.body.monospaced())
+              .textInputAutocapitalization(.never)
+              .autocorrectionDisabled()
+              .submitLabel(.done)
+              .onSubmit { saveHex() }
+              .accessibilityLabel("Custom colour")
+          }
+          .padding(.horizontal, 14)
+          .frame(height: 46)
+          .background(ADEKit.track, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+          .padding(.top, 10)
 
-        CtoSectionTitle(title: "Energy")
-        Picker("Energy", selection: Binding(get: { look.energy }, set: { value in change { $0.energy = value } })) {
-          ForEach(CtoAvatarEnergy.allCases) { energy in Text(energy.label).tag(energy) }
+          CtoSectionTitle(title: "Eyes")
+          LazyVGrid(columns: tileColumns, spacing: 10) {
+            ForEach(CtoAvatarEyes.allCases) { eyes in
+              tile(selected: look.eyes == eyes, label: eyes.label) {
+                CtoAvatarView(look: lookWith(eyes: eyes), state: .idle, size: 46, motion: .still)
+              } action: { change { $0.eyes = eyes } }
+            }
+          }
+
+          CtoSectionTitle(title: "Energy")
+          Picker("Energy", selection: Binding(get: { look.energy }, set: { value in change { $0.energy = value } })) {
+            ForEach(CtoAvatarEnergy.allCases) { energy in Text(energy.label).tag(energy) }
+          }
+          .pickerStyle(.segmented)
         }
-        .pickerStyle(.segmented)
 
         CtoSectionTitle(title: "Personality")
         VStack(spacing: 0) {
@@ -324,6 +334,9 @@ struct CtoLookPage: View {
     .scrollDismissesKeyboard(.interactively)
     .background(ADEColor.pageBackground.ignoresSafeArea())
     .ctoSettingsPage(title: "Look", store: store)
+    .environment(\.ctoBotAvatar, ctoBot.map {
+      CtoBotAvatarContext(look: $0.look, cloudHome: $0.home?.isCloud == true, homeOffline: SyncService.shared?.ctoHomeIsOffline == true)
+    })
     .onAppear {
       nameDraft = store.identity?.name ?? live.name
       hexDraft = look.hex
@@ -388,6 +401,22 @@ struct CtoLookPage: View {
     .buttonStyle(.plain)
     .accessibilityLabel(label)
     .accessibilityAddTraits(selected ? .isSelected : [])
+  }
+
+  /// A new animal or colour: the registry record (every client draws it from
+  /// there), then the CTO's old avatar for clients that read only that.
+  @MainActor
+  private func saveAnimal(_ next: BotLook) async {
+    guard var record = ctoBot?.record, record.look != next else { return }
+    record.look = next
+    do {
+      try await bots.write(BotRegistryWrite(part: .bot, botId: record.id, value: record.json))
+    } catch {
+      return
+    }
+    var patch = CtoIdentityPatch()
+    patch.avatar = BotRegistry.legacyAvatar(for: next, base: live.look)
+    await store.updateIdentity(patch)
   }
 
   private func personalityRow(_ personality: CtoPersonality) -> some View {
