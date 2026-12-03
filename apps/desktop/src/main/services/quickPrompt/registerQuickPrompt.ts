@@ -45,7 +45,7 @@ export function registerQuickPrompt(args: {
   globalStatePath: string;
   /** `quickPrompt` from the state file main read at launch. */
   savedSettings: unknown;
-  /** The installed stable app: the only one whose key may be on before the person chooses. */
+  /** The normal installed app (Stable or Beta track): the only one whose key may be on before the person chooses. */
   mayBeOnByDefault: boolean;
   /** The pop-up's page: DAEX's renderer at the quick prompt route. */
   popupUrl: () => string;

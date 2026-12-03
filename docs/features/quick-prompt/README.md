@@ -9,9 +9,10 @@ pasted images, and pasted links that become chips. After Send the pop-up says
 **Started** with an **Open** button; the person stays in the app they were
 in, and **Open** opens the chat in a DAEX window.
 
-On a Mac it is **on by default** with Option+Space, in the installed stable app
-only. Beta and source builds often run beside it, and a Mac hands one key to
-every app that asks, so there it stays off until the person turns it on. A
+On a Mac it is **on by default** with Option+Space, in the normal installed app
+only (Stable or Beta, which are two update tracks of one install). Alpha and
+source builds run beside it, and a Mac hands one key to every app that asks, so
+there it stays off until the person turns it on. A
 person who turned it off keeps it off. On Windows it is **off** until the
 person turns it on, with a one-click "Use Ctrl+Shift+Space" (Windows keeps
 Alt+Space for the window menu, and Ctrl+Alt is AltGr on many layouts). The

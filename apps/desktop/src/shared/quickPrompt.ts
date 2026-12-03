@@ -16,8 +16,8 @@ import type { AppNavigationTarget, OpenProjectBinding } from "./types";
 
 /**
  * Whether the quick prompt is on before the person chooses. Only in the
- * installed stable app (`mayBeOnByDefault`): Beta and source builds run beside
- * it, and a Mac hands one key to every app that asks for it.
+ * normal installed app, on either update track (`mayBeOnByDefault`): Alpha and
+ * source builds run beside it, and a Mac hands one key to every app that asks.
  */
 export const QUICK_PROMPT_ON_BY_DEFAULT: Readonly<Record<KeyboardPlatform, boolean>> = {
   mac: true,
