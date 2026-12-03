@@ -9,6 +9,7 @@ import { nonAsarFs } from "../../../../../desktop/src/main/services/shared/nonAs
 import { openKvDb } from "../../../../../desktop/src/main/services/state/kvDb";
 import { loadNodeSqlite } from "../../../../../desktop/src/main/services/projects/readOnlySqlite";
 import { ProjectRegistry } from "../projectRegistry";
+import { followRenamedProject, repairRenamedProject } from "../renamedFolder";
 import { carryCodexTrust } from "./moveAgentHistory";
 import { rewritePathsInDatabase } from "./moveDatabase";
 import { relativeToRoot } from "./moveGitLinks";
@@ -152,6 +153,59 @@ function tmpIgnoresCase(): boolean {
     fs.rmSync(probe, { recursive: true, force: true });
   }
 }
+
+describe("a project folder renamed by hand", () => {
+  it.each([
+    { name: "opened under its old name", openAs: "old", openedByOlderDaex: false },
+    { name: "opened under its new name", openAs: "new", openedByOlderDaex: false },
+    { name: "that an older DAEX opened as a new project", openAs: "new", openedByOlderDaex: true },
+  ] as const)("keeps its lanes, chats, links and registration when $name", async ({ openAs, openedByOlderDaex }) => {
+    const oldRoot = path.join(tmp, "Proj");
+    const newRoot = path.join(tmp, "Renamed");
+    const { outsideLane } = await makeProject(oldRoot);
+    const oldId = new ProjectRegistry().findByRootPath(oldRoot)!.projectId;
+    new ProjectRegistry().setDisplayName(oldId, "My project");
+    fs.renameSync(oldRoot, newRoot);
+
+    const db = await openKvDb(path.join(newRoot, ".ade", "ade.db"), logger);
+    const now = "2026-10-02T00:00:00.000Z";
+    db.run("insert into terminal_sessions(id, lane_id, title, status, started_at, transcript_path) values ('chat-old', 'lane-primary', 'Old chat', 'completed', ?, ?)", [now, path.join(oldRoot, ".ade", "t.jsonl")]);
+    if (openedByOlderDaex) {
+      new ProjectRegistry().add(newRoot, { catalogVisibility: "recent", registrationSource: "test" });
+      db.run("insert into projects(id, root_path, display_name, default_base_ref, created_at, last_opened_at) values ('project-2', ?, 'Renamed', 'main', ?, ?)", [newRoot, now, now]);
+      db.run(
+        `insert into lanes(id, project_id, name, lane_type, base_ref, branch_ref, worktree_path, is_edit_protected, status, created_at)
+         values ('lane-primary-2', 'project-2', 'Primary', 'primary', 'main', 'main', ?, 0, 'active', ?)`,
+        [newRoot, now],
+      );
+    }
+
+    await followRenamedProject(openAs === "old" ? oldRoot : newRoot);
+    await repairRenamedProject({ db: { all: (sql, params) => db.all(sql, params), run: (sql, params) => db.runChanged(sql, params) }, projectRoot: newRoot });
+
+    const projectId = openedByOlderDaex ? "project-2" : "project-1";
+    expect(db.get("select root_path as root from projects where id = ?", [projectId])).toEqual({ root: newRoot });
+    expect(db.all("select worktree_path as folder from lanes where project_id = ? and status = 'active' order by worktree_path", [projectId]))
+      .toEqual([{ folder: outsideLane }, { folder: newRoot }, { folder: path.join(newRoot, ".ade", "worktrees", "alpha") }].sort((a, b) => a.folder.localeCompare(b.folder)));
+    expect(db.get("select l.project_id as project, t.transcript_path as file from terminal_sessions t join lanes l on l.id = t.lane_id where t.id = 'chat-old'"))
+      .toEqual({ project: projectId, file: path.join(newRoot, ".ade", "t.jsonl") });
+    db.close();
+    for (const lane of [path.join(newRoot, ".ade", "worktrees", "alpha"), outsideLane]) {
+      expect(commonDir(lane)).toBe(fs.realpathSync(path.join(newRoot, ".git")));
+    }
+    const registry = new ProjectRegistry();
+    expect(registry.list().map((record) => record.rootPath)).toEqual([newRoot]);
+    expect(registry.getFollowingMoves(oldId)).toMatchObject({ rootPath: newRoot, displayName: "My project" });
+  });
+
+  it("is not a rename while the old folder is still there", async () => {
+    const root = path.join(tmp, "Proj");
+    await makeProject(root);
+    fs.cpSync(root, path.join(tmp, "Copy"), { recursive: true });
+    expect(await followRenamedProject(path.join(tmp, "Copy"))).toBeNull();
+    expect(new ProjectRegistry().list().map((record) => record.rootPath)).toEqual([root]);
+  });
+});
 
 // DARWIN-GATE: the preflight reads the drives with macOS `diskutil` and `du`.
 describe.skipIf(process.platform !== "darwin")("preflightProjectMove for a rename in place", () => {

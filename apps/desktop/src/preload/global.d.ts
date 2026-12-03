@@ -1678,7 +1678,7 @@ declare global {
         getSnapshot: (pin: OpenProjectBinding) => Promise<AdeProjectSnapshot>;
         initializeOrRepair: (pin: OpenProjectBinding) => Promise<AdeCleanupResult>;
         runIntegrityCheck: (pin: OpenProjectBinding) => Promise<AdeCleanupResult>;
-        onMissing: (cb: (data: { rootPath: string }) => void) => () => void;
+        onMissing: (cb: (data: { rootPath: string; movedTo?: string }) => void) => () => void;
         onStateEvent: (cb: (event: AdeProjectEvent) => void, pin: OpenProjectBinding) => () => void;
       };
       /**

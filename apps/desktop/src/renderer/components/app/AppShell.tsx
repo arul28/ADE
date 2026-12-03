@@ -916,6 +916,13 @@ ${githubReaderPin.key}`;
     const unsub = window.ade.project.onMissing((payload) => {
       const missingPath =
         typeof payload?.rootPath === "string" ? payload.rootPath.trim() : "";
+      const movedTo = payload?.movedTo;
+      if (movedTo) {
+        // The person renamed the folder: its tab follows, and never sits beside a second one.
+        useAppStore.getState().setOpenProjectTabRoots((roots) =>
+          roots.includes(missingPath) ? [...new Set(roots.map((root) => (root === missingPath ? movedTo : root)))] : roots);
+        return;
+      }
       if (missingPath && missingPath === project?.rootPath) {
         setProjectMissing(true);
       }

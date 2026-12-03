@@ -74,8 +74,20 @@ export function remapGlobalStateForMove(state: GlobalState, record: ProjectMoveR
   };
   return {
     ...state,
-    recentProjects: (state.recentProjects ?? []).map(moveEntry),
+    // The new folder can be listed already: the person opened it first.
+    recentProjects: (state.recentProjects ?? []).map(moveEntry).filter((entry, index, all) =>
+      entry.remote || entry.rootPath !== record.destinationRoot || all.findIndex((other) => !other.remote && other.rootPath === entry.rootPath) === index),
     lastProjectRoot: state.lastProjectRoot ? move(state.lastProjectRoot) : state.lastProjectRoot,
+    ...(state.lastRepositoryTabs
+      ? {
+          lastRepositoryTabs: {
+            ...state.lastRepositoryTabs,
+            activeId: state.lastRepositoryTabs.activeId ? move(state.lastRepositoryTabs.activeId) : state.lastRepositoryTabs.activeId,
+            tabs: state.lastRepositoryTabs.tabs.map((tab) =>
+              tab.copy?.kind === "local" ? { ...tab, id: move(tab.id), copy: { ...tab.copy, rootPath: move(tab.copy.rootPath) } } : tab),
+          },
+        }
+      : {}),
     ...(state.updateWorkspace
       ? {
           updateWorkspace: {

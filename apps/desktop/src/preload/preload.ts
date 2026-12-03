@@ -6667,10 +6667,10 @@ const adeBridge = {
       callPinnedOrBoundRuntimeActionOr(pin, "ade_project", "runIntegrityCheck", {}, () =>
         ipcRenderer.invoke(IPC.projectStateRunIntegrityCheck),
       ),
-    onMissing: (cb: (data: { rootPath: string }) => void) => {
+    onMissing: (cb: (data: { rootPath: string; movedTo?: string }) => void) => {
       const listener = (
         _event: Electron.IpcRendererEvent,
-        payload: { rootPath: string },
+        payload: { rootPath: string; movedTo?: string },
       ) => cb(payload);
       ipcRenderer.on(IPC.projectMissing, listener);
       return () => ipcRenderer.removeListener(IPC.projectMissing, listener);
