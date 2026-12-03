@@ -42,8 +42,6 @@ import { BRAND } from "../../../shared/brand";
 import { setCloudAdsOn, showCloudAdsAnswerFailure } from "./sponsored/cloudAdsAnswer";
 import { cloudAccountNow } from "../../state/cloudAccountStore";
 import { accountReadStamp, isAccountReadCurrent, useAccountScope } from "../../state/accountScopedStorage";
-import { useAccountProjectList } from "../../state/accountProjectListStore";
-import { sameRepository } from "../../../shared/repositoryAliases";
 export { ADE_CLOUD_MACHINE_ID };
 
 /**
@@ -188,13 +186,10 @@ export function useAdeCloudDraft({
     index.computers.slice(),
     (computer) => `${computer.instanceId}:${computer.laneId}:${computer.laneName}:${computer.projectOrigin ?? ""}:${computer.state}`,
   );
-  /** This project's lanes on ADE Cloud, by name: under any address of a renamed repository. */
-  const accountProjects = useAccountProjectList();
+  /** This project's lanes on ADE Cloud, by name. */
   const projectLanes = useMemo<AdeCloudLaneComputer[]>(
-    () => (origin
-      ? computers.filter((computer) => sameRepository(computer.projectOrigin, origin, accountProjects.state === "ready" ? accountProjects.projects : null))
-      : []),
-    [accountProjects, computers, origin],
+    () => (origin ? computers.filter((computer) => computer.projectOrigin === origin) : []),
+    [computers, origin],
   );
 
   const tiers = useMemo<CloudTier[]>(() => cloudTiers(cloudCatalogOf(account)), [account]);

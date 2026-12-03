@@ -35,7 +35,8 @@ export function publishAccountProjectList(next: AccountProjectListState | null):
   for (const listener of accountProjectListListeners) listener();
 }
 
-function subscribeAccountProjectList(listener: () => void): () => void {
+/** Calls `listener` whenever the list is published again. Returns the unsubscribe. */
+export function subscribeAccountProjectList(listener: () => void): () => void {
   accountProjectListListeners.add(listener);
   return () => accountProjectListListeners.delete(listener);
 }

@@ -100,7 +100,7 @@ import { subscribeAdeCloudAccess } from "./cloudAccess";
 import { claimSessionsLiveFirst, machineIsCloudResting, rowShowsConnected } from "./cloudRestingRows";
 import { sessionTurnLive } from "../../shared/sessionStatusPresentation";
 import { useStableBinding } from "./laneMachineRouting";
-import { useAccountProjectList, useThisMachineKey } from "./accountProjectListStore";
+import { subscribeAccountProjectList, useAccountProjectList, useThisMachineKey } from "./accountProjectListStore";
 import { cloudConnectionMachineKey, isCloudConnectionTarget, isSavedChatsMachineId } from "./cloudSavedChats";
 import { isAdeCloudBinding } from "../../shared/adeCloud/binding";
 import { cloudMachineResting } from "../../shared/adeCloud";
@@ -3273,6 +3273,13 @@ function attach(): void {
   // index can arrive after the first read, so its change reads again (forced:
   // that first read is usually inside the 30 s wait). It changes rarely.
   runtime.disposers.push(subscribeAdeCloudLaneComputers(() => {
+    if (connectionSnapshotSeen) scheduleCloudSavedChatsRefresh(savedChatsContext, { force: true });
+  }));
+  // The saved-chat filter joins a renamed repository's addresses through the
+  // account's project list (`sameRepositoryNow`). A list that lands, or gains
+  // an address, after a read reads again, or chats under the other address
+  // stay hidden until the next cadence.
+  runtime.disposers.push(subscribeAccountProjectList(() => {
     if (connectionSnapshotSeen) scheduleCloudSavedChatsRefresh(savedChatsContext, { force: true });
   }));
   retargetTabFeed();
