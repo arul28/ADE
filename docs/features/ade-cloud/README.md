@@ -350,7 +350,8 @@ server with `ADE_ACCOUNT_DIRECTORY_URL`.
 - **Proof in a saved chat** (`cloudProofSave.ts`): cited pictures go as WebP
   (≤2,000 px), videos as one still; at most 40 a save. Stored beside the chat
   (`/cloud/chats/:machine/:chat/proof/:artifact`), pictures only, ≤3 MB, 60 per
-  chat. Clients show it instead of "asleep" without waking; a video offers
+  chat. A picture quoted from another chat is read from that chat's copy
+  (same account and project). Clients show it instead of "asleep" without waking; a video offers
   **Wake to play**.
 
 ### Send to an asleep or deleted computer (the message queue)

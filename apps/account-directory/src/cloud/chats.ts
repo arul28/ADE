@@ -67,6 +67,8 @@ const DEFAULT_PAGE_PARTS = 6;
 const PAGE_TARGET_BYTES = 8 * 1024 * 1024;
 /** A page reads at most this many parts per part it returns, empty ones included. */
 const PAGE_READS_PER_PART = 8;
+/** How many of a project's other chats are asked for a proof the chat itself doesn't hold. */
+const PROOF_HOLDER_COPIES = 20;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -460,19 +462,40 @@ async function handlePutProof(request: Request, env: CloudEnv, userId: string, m
   return json({ ok: true, bytes: sealed.byteLength });
 }
 
+/** The same account's newest other copy in this chat's project that holds the proof, or null. */
+async function proofHolder(env: CloudEnv, bucket: R2Bucket, own: CopyRow, artifactId: string): Promise<CopyRow | null> {
+  if (!own.project_key) return null;
+  const { results } = await env.DB.prepare(`
+    select * from cloud_chat_copies where user_id = ? and project_key = ? and r2_key <> ?
+    order by updated_at desc limit ?
+  `).bind(own.user_id, own.project_key, own.r2_key, PROOF_HOLDER_COPIES).all<CopyRow>();
+  const held = await Promise.all(results.map((copy) => bucket.head(proofKey(copy.r2_key, artifactId))));
+  return results.find((_copy, index) => held[index] != null) ?? null;
+}
+
 /**
  * `GET /cloud/chats/:machine/:chat/proof/:artifact`: the saved picture,
  * opened, with a fixed type from what its bytes are (never from the request
  * or the computer), `nosniff`, shown inline and cached only privately. Read
  * under the caller's own account like the transcript, and by a moved chat's
- * old machine key too. 404 when nothing was saved.
+ * old machine key too. A chat can cite a picture another chat's computer made
+ * (an agent's report quoted here): its own copy never holds that one, so the
+ * project's newest other copies answer for it. 404 when nothing was saved.
  */
 async function handleGetProof(env: CloudEnv, userId: string, machineKey: string, chatId: string, artifactId: string, now: number): Promise<Response> {
   const bucket = bucketFor(env);
   if (!bucket) return unavailable();
-  const row = await copyRow(env, userId, machineKey, chatId) ?? await movedRow(env, userId, machineKey, chatId);
-  if (!row) return notFound();
-  const object = await bucket.get(proofKey(row.r2_key, artifactId));
+  const own = await copyRow(env, userId, machineKey, chatId) ?? await movedRow(env, userId, machineKey, chatId);
+  if (!own) return notFound();
+  let row = own;
+  let object = await bucket.get(proofKey(row.r2_key, artifactId));
+  if (!object) {
+    const other = await proofHolder(env, bucket, own, artifactId);
+    if (other) {
+      row = other;
+      object = await bucket.get(proofKey(row.r2_key, artifactId));
+    }
+  }
   if (!object) return fail("not_found", "That proof isn't saved.", 404);
   const keys = await userKeys(env, userId, now);
   if (!keys) return unavailable();
