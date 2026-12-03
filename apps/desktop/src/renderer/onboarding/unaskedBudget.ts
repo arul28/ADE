@@ -8,8 +8,10 @@ import { createLocalStore, finiteNumber } from "./localStore";
  * never brings a What's new, a tip and a survey on top of each other.
  *
  * - **At most one a day**, whichever kind it is. A situational suggestion
- *   (a real signal, like usage running low) is never held back by the
- *   budget, but it spends it, so nothing else follows it that day.
+ *   (a real signal, like usage running low) is not held back by the budget,
+ *   but it spends it, so nothing else follows it that day. In the account's
+ *   first week it is held back by the day's gap too
+ *   (`situationalSuggestions.ts`, from `unaskedAccountAgeMs`).
  * - **A new account's first three days are quiet.** The person is learning
  *   ADE; the tour and their own work come first.
  *
@@ -19,7 +21,7 @@ import { createLocalStore, finiteNumber } from "./localStore";
  */
 
 /** A little under a day, so a daily habit is not missed by minutes. */
-const UNASKED_GAP_MS = 20 * 3_600_000;
+export const UNASKED_GAP_MS = 20 * 3_600_000;
 /** A new account sees nothing unasked for this long. */
 const NEW_ACCOUNT_QUIET_MS = 3 * 24 * 3_600_000;
 
@@ -38,6 +40,11 @@ export function setUnaskedAccountCreatedAt(createdAt: number | null): void {
   accountCreatedAt = createdAt;
   // A timer armed before the account was known re-plans with its quiet days.
   lastShownStore.notify();
+}
+
+/** How old the signed-in account is; null when signed out or its creation time is unknown. */
+export function unaskedAccountAgeMs(now = Date.now()): number | null {
+  return accountCreatedAt != null ? now - accountCreatedAt : null;
 }
 
 export function lastUnaskedAt(): number {

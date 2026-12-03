@@ -7606,6 +7606,7 @@ export function createLaneService({
       runtimeOptions = { ...runtimeOptions, signal: gitWrite.signal };
       try {
         const issuesAndCreator = { linearIssue, githubIssue, jiraIssue, createdBy };
+        const fromIssue = Boolean(linearIssue || githubIssue || jiraIssue);
         const requestedStartPoint = startPoint?.trim() ?? "";
         if (requestedStartPoint) {
           // An exact commit (History's "create a lane here"): no start resolution.
@@ -7623,6 +7624,7 @@ export function createLaneService({
             ...issuesAndCreator,
           }, runtimeOptions);
           if (!runtimeOptions.origin) markFeatureFound("lanes");
+          if (!runtimeOptions.origin && fromIssue) markFeatureFound("issues");
           return {
             ...lane,
             createdFrom: {
@@ -7710,6 +7712,7 @@ export function createLaneService({
           }
         }
         if (!runtimeOptions.origin) markFeatureFound("lanes");
+        if (!runtimeOptions.origin && fromIssue) markFeatureFound("issues");
         return {
           ...lane,
           createdFrom: {

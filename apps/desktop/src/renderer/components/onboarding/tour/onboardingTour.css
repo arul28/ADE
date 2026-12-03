@@ -1,7 +1,7 @@
 /*
  * The guided tour (OnboardingTourHost): ADE's violet cursor, a ring around the
  * control, a small kit card beside it with a caret, the pill that offers
- * "Show me", and the closing "You're all set" card. Nothing here blocks: the
+ * "Show me", and the closing card. Nothing here blocks: the
  * layer lets every pointer event through except the cards' and the pill's own.
  *
  * Read steps and do-it steps look different on purpose. A read step's ring is
@@ -318,7 +318,55 @@
   flex: none;
 }
 
-/* The closing card: centred, a little wider, the same solid surface. */
+/* DAEX Cloud on the "where it runs" card: the mark, what the account gets,
+   and, while it is locked, the one step that opens it. */
+.ade-tour-cloud {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 0 11px;
+  margin: 6px 0 2px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: color-mix(in srgb, #8b5cf6 11%, transparent);
+}
+
+.ade-tour-cloud-mark {
+  position: relative;
+  display: inline-flex;
+}
+
+.ade-tour-cloud-mark > svg:last-child:not(:first-child) {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  color: var(--color-fg);
+}
+
+.ade-tour-cloud-text {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--kit-text-2);
+}
+
+.ade-tour-cloud-text b {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-fg);
+}
+
+.ade-tour-cloud-actions {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 2;
+  gap: 4px;
+  margin-top: 7px;
+}
+
+/* The closing card: centred, wide enough for three things side by side. */
 .ade-tour-finish-wrap {
   position: absolute;
   inset: 0;
@@ -329,62 +377,210 @@
 }
 
 .ade-tour-finish.ade-tour-card {
-  width: min(400px, 100%);
-  gap: 8px;
-  padding: 20px 20px 16px;
+  width: min(700px, 100%);
+  gap: 0;
+  padding: 20px 24px 18px;
 }
 
+/* The welcome card's serif, so setup and the tour's end read as one voice. */
 .ade-tour-finish-title {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 600;
-  line-height: 24px;
-  letter-spacing: -0.01em;
+  margin: 6px 0 0;
+  font-family: ui-serif, "New York", "Iowan Old Style", Georgia, "Times New Roman", serif;
+  font-size: 30px;
+  font-weight: 400;
+  line-height: 36px;
+  letter-spacing: -0.015em;
   color: var(--color-fg);
 }
 
-.ade-tour-finish-list {
+.ade-tour-offers {
   display: flex;
-  flex-direction: column;
-  margin: 6px 0 0;
+  gap: 24px;
+  margin: 18px 0 0;
   padding: 0;
   list-style: none;
-  border-top: 1px solid var(--kit-rule);
 }
 
-.ade-tour-finish-list li {
+.ade-tour-offers li {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 44px;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--kit-rule);
-}
-
-.ade-tour-finish-list li > svg {
-  flex: none;
-  color: #8b5cf6;
-}
-
-.ade-tour-finish-text {
-  display: flex;
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
   flex-direction: column;
   font-size: 12px;
-  line-height: 16px;
+  line-height: 17.5px;
   color: var(--kit-text-2);
 }
 
-.ade-tour-finish-text b {
+.ade-tour-offers b {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 12px 0 2px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--color-fg);
+}
+
+/* Each thing stands on the same dark stage, like a window at night. */
+.ade-tour-offer-art {
+  position: relative;
+  display: flex;
+  height: 118px;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #2b2350;
+  color: #f4f1ff;
+}
+
+.ade-tour-offer-art[data-art="models"] {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 0 14px;
+}
+
+.ade-tour-offer-chip {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px 6px 7px;
+  border-radius: 8px;
+  background: #44396f;
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.ade-tour-offer-chip + .ade-tour-offer-chip {
+  margin-left: 18px;
+}
+
+.ade-tour-iphone {
+  position: absolute;
+  top: 18px;
+  display: grid;
+  width: 84px;
+  height: 170px;
+  grid-template-columns: repeat(3, 16px);
+  grid-auto-rows: 16px;
+  align-content: start;
+  justify-content: center;
+  gap: 8px;
+  padding-top: 25px;
+  border: 3px solid #7a6fa3;
+  border-radius: 20px;
+  background: #0c0918;
+}
+
+.ade-tour-iphone::before {
+  content: "";
+  position: absolute;
+  top: 7px;
+  left: 50%;
+  width: 24px;
+  height: 7px;
+  border-radius: 4px;
+  background: #7a6fa3;
+  transform: translateX(-50%);
+}
+
+.ade-tour-iphone i {
+  border-radius: 5px;
+  background: #8b5cf6;
+}
+
+.ade-tour-iphone i:nth-child(3n) { background: #f0abfc; }
+.ade-tour-iphone i:nth-child(4n) { background: #fcd34d; }
+.ade-tour-iphone i:nth-child(5n) { background: #7dd3fc; }
+
+/* The one step that opens it all. */
+.ade-tour-unlock {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 16px;
+  padding: 10px 10px 10px 14px;
+  border-radius: 10px;
+  background: color-mix(in srgb, #8b5cf6 13%, transparent);
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--color-fg);
+}
+
+.ade-tour-unlock > span {
+  flex: 1;
+}
+
+.ade-tour-unlock .kit-btn {
+  flex: none;
 }
 
 .ade-tour-finish-actions {
   display: flex;
-  justify-content: flex-end;
-  margin-top: 8px;
+  align-items: center;
+  gap: 6px;
+  margin-top: 20px;
+}
+
+.ade-tour-finish-actions p {
+  flex: 1;
+  margin: 0;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--kit-text-3);
+}
+
+.ade-tour-finish-actions .kit-btn {
+  flex: none;
+}
+
+/* The words beside the ringed help button. */
+.ade-tour-ring-label {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: #8b5cf6;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+@media (max-width: 620px) {
+  .ade-tour-finish-wrap {
+    align-items: flex-end;
+  }
+
+  .ade-tour-offers {
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .ade-tour-offer-art {
+    display: none;
+  }
+
+  .ade-tour-offers b {
+    margin-top: 0;
+  }
+
+  .ade-tour-unlock,
+  .ade-tour-finish-actions {
+    flex-wrap: wrap;
+  }
+
+  .ade-tour-unlock > span,
+  .ade-tour-finish-actions p {
+    flex-basis: 100%;
+  }
 }
 
 @keyframes ade-tour-fade-in {

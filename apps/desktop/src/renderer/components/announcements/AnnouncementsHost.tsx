@@ -2,6 +2,7 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSPr
 import { ArrowLeft, ArrowRight, X } from "@phosphor-icons/react";
 import { Dialog } from "../ui/dialog";
 import { useAppStore } from "../../state/appStore";
+import { cloudAccountReady, useCloudAccount } from "../../state/cloudAccountStore";
 import { selectEffectiveThemeId, useAppearanceStore } from "../../state/appearanceStore";
 import { resolveTheme, resolveThemeById } from "../../../shared/theme";
 import { bundledReleaseNotes } from "../../../shared/bundledReleaseNotes";
@@ -75,7 +76,7 @@ import { BRAND } from "../../../shared/brand";
  * A page added before the account was created never shows by itself.
  *
  * Cost: with nothing due (the usual case) this renders nothing and holds one
- * storage subscription. With pages due it checks the conditions every few
+ * storage subscription and one on the account the header already reads. With pages due it checks the conditions every few
  * seconds until it shows, then stops.
  */
 
@@ -84,6 +85,8 @@ const SETTLE_MS = 4_000;
 const CHECK_INTERVAL_MS = 3_000;
 /** The person must not have typed or clicked for this long before the modal may open over their work. */
 const INPUT_QUIET_MS = 8_000;
+/** How long a showing waits to learn what the account has. */
+const ACCOUNT_WAIT_MS = 5_000;
 
 type NotesPage = {
   digest: ReleaseNotesDigest | null;
@@ -108,7 +111,9 @@ type Showing = {
 export function AnnouncementsHost() {
   useAnnouncementSeenSync();
   const seen = useSeenAnnouncements();
-  const due = useMemo(() => dueAnnouncements(seen), [seen]);
+  // Some pages are only for accounts that have the feature: what is due changes when the account is read.
+  useCloudAccount();
+  const anyDue = dueAnnouncements(seen).length > 0;
   const inProject = useAppStore((state) => Boolean(state.project) && !state.showWelcome);
   const [showing, setShowing] = useState<Showing | null>(null);
   const [shownThisLaunch, setShownThisLaunch] = useState(false);
@@ -137,7 +142,7 @@ export function AnnouncementsHost() {
       const inputWatch = watchInput();
       // The account's copy is read while the splash plays, and the pages are
       // picked once it is in (or given up on), like the in-project showing.
-      const accountRead = reconcileSeenAnnouncements();
+      const accountRead = Promise.all([reconcileSeenAnnouncements(), cloudAccountReady(ACCOUNT_WAIT_MS)]);
       // The page likely to show first loads while the splash plays too.
       const loader = firstPageLoader();
       void loader.prepare(dueAnnouncements());
@@ -206,7 +211,7 @@ export function AnnouncementsHost() {
   }, []);
 
   // Wait for a quiet moment inside a project, once per launch and once a week.
-  const waiting = !showing && !shownThisLaunch && inProject && due.length > 0;
+  const waiting = !showing && !shownThisLaunch && inProject && anyDue;
   useEffect(() => {
     if (!waiting) return undefined;
     const since = Date.now();
@@ -214,7 +219,7 @@ export function AnnouncementsHost() {
     // Pages seen on another computer or in ADE Web are not due here: the
     // account's copy is read (or given up on) before anything shows.
     let accountRead = false;
-    void reconcileSeenAnnouncements().then(() => {
+    void Promise.all([reconcileSeenAnnouncements(), cloudAccountReady(ACCOUNT_WAIT_MS)]).then(() => {
       accountRead = true;
     });
     // The first page loads while the project settles (`firstPageLoader`).
@@ -366,6 +371,13 @@ function useGlowColors(): CSSProperties {
   }, [customThemes, mode, scenePalette, themeId]);
 }
 
+/** More pages than this are listed by name. */
+const NAMED_PAGES_FROM = 6;
+
+function keepInView(node: HTMLButtonElement | null): void {
+  node?.scrollIntoView({ block: "nearest", inline: "center" });
+}
+
 type ModalItem = { key: string; title: string; page: AnnouncementPageDef | null };
 
 function AnnouncementsModal({
@@ -447,7 +459,12 @@ function AnnouncementsModal({
         footer={(
           <div className="ade-whats-new-foot">
             {items.length > 1 ? (
-              <div className="ade-whats-new-dots" aria-label={`Page ${index + 1} of ${items.length}`}>
+              <div
+                className="ade-whats-new-dots"
+                // From Help there is a page for every feature: they go by name, not as a row of dots.
+                data-named={items.length > NAMED_PAGES_FROM ? "true" : undefined}
+                aria-label={`Page ${index + 1} of ${items.length}`}
+              >
                 {items.map((entry, entryIndex) => (
                   <button
                     key={entry.key}
@@ -456,8 +473,11 @@ function AnnouncementsModal({
                     data-active={entryIndex === index ? "true" : undefined}
                     aria-label={entry.title}
                     aria-current={entryIndex === index ? "step" : undefined}
+                    ref={entryIndex === index ? keepInView : undefined}
                     onClick={() => setIndex(entryIndex)}
-                  />
+                  >
+                    {items.length > NAMED_PAGES_FROM ? entry.title : null}
+                  </button>
                 ))}
               </div>
             ) : (

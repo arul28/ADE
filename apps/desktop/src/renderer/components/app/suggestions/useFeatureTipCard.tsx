@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { APP_BANNER_PRIORITY, useAppBanner } from "../../ui/notice/appBannerStore";
-import { adeTipGroup, machineTipOrder, runTipAction, tipOfferedAsCard, tipsLeadingFrom, type AdeTip } from "../../../onboarding/adeTips";
+import { adeTipGroup, machineTipOrder, runTipAction, tipOfferedAsCard, tipsForMoments, tipsLeadingFrom, type AdeTip } from "../../../onboarding/adeTips";
 import { foundFeaturesNow, isFeatureFound } from "../../../onboarding/foundFeatures";
 import {
   answerTipCard,
@@ -11,12 +11,19 @@ import {
   suggestionsTestMode,
   useSuggestionRulesVersion,
 } from "../../../onboarding/situationalSuggestions";
+import { noteTipMoment, tipMomentsNow, useTipMomentsVersion, watchWindowReturns } from "../../../onboarding/tipMoments";
+import { isWindowFocused, subscribeWindowFocus } from "../../../lib/windowFocus";
 import { useGoTo } from "../../onboarding/spotlight/useGoTo";
 import { BRAND } from "../../../../shared/brand";
 
 /**
  * Now and then, one of ADE Tips' tips as the corner card: a feature the user
  * has not tried, with the same "Try it" ADE Tips has (go there, ring it).
+ *
+ * A tip that answers a moment (`tipMoments.ts`: a message about an iPhone app,
+ * a usage limit) goes first and may come soon. With no moment, any tip not
+ * tried yet may still come, but only well into a session, so it does not use
+ * up the few cards a week before a moment had its chance.
  *
  * It asks for the corner a while into a project session, so the project
  * settles first and a situational suggestion with a real signal gets it
@@ -30,6 +37,10 @@ import { BRAND } from "../../../../shared/brand";
  */
 
 const ASK_AFTER_MS = 90_000;
+/** With no moment to answer, the session is this old first. */
+const ASK_ANYWAY_AFTER_MS = 15 * 60_000;
+/** A tip never lands the second its moment does: a message just sent needs time to start its agent. */
+const AFTER_MOMENT_MS = 10_000;
 const ASK_AFTER_TEST_MS = 4_000;
 /** How long the project stays quiet after a turn before a tip may ask. */
 const QUIET_AFTER_TURN_MS = 30_000;
@@ -46,6 +57,7 @@ function useAgentBusy(agentWorking: boolean): boolean {
     const turnEnded = wasWorkingRef.current && !agentWorking;
     wasWorkingRef.current = agentWorking;
     if (!turnEnded) return undefined;
+    if (!isWindowFocused()) noteTipMoment("finished-while-away");
     setQuiet(true);
     const timer = window.setTimeout(() => setQuiet(false), QUIET_AFTER_TURN_MS);
     return () => window.clearTimeout(timer);
@@ -55,24 +67,33 @@ function useAgentBusy(agentWorking: boolean): boolean {
 
 /**
  * The tip to offer next, of those not tried, shown or already found: first
- * one that follows from a feature found lately (a paired phone leads to the
- * simulator on it), else the first in this computer's random order.
+ * one that answers a moment (`timely`), then one that follows from a feature
+ * found lately (a paired phone leads to the simulator on it), else the first
+ * in this computer's random order.
  */
-function nextTip(): AdeTip | null {
+function nextTip(): { tip: AdeTip; timely: boolean } | null {
   const done = doneTipIds();
   const found = foundFeaturesNow();
   const open = (tip: AdeTip) => tipOfferedAsCard(tip) && !done.has(tip.id) && !isFeatureFound(tip.id);
-  return tipsLeadingFrom(found).find(open) ?? machineTipOrder().find(open) ?? null;
+  const timely = tipsForMoments(tipMomentsNow()).find(open);
+  if (timely) return { tip: timely, timely: true };
+  const tip = tipsLeadingFrom(found).find(open) ?? machineTipOrder().find(open);
+  return tip ? { tip, timely: false } : null;
 }
 
 export function useFeatureTipCard(enabled: boolean, agentWorking: boolean): void {
   const goTo = useGoTo();
   const rulesVersion = useSuggestionRulesVersion();
+  const momentsVersion = useTipMomentsVersion();
   const [tip, setTip] = useState<AdeTip | null>(null);
   /** When this project session began: the first ask waits for it to settle. */
   const sessionStartRef = useRef(0);
   const [retry, setRetry] = useState(0);
   const busy = useAgentBusy(agentWorking);
+
+  useEffect(() => (
+    enabled ? watchWindowReturns(subscribeWindowFocus, isWindowFocused) : undefined
+  ), [enabled]);
 
   useEffect(() => {
     if (!enabled) {
@@ -84,7 +105,11 @@ export function useFeatureTipCard(enabled: boolean, agentWorking: boolean): void
     if (tip || busy) return undefined;
     const allowedAt = nextTipCardAt(now);
     if (allowedAt == null) return undefined;
-    const settle = sessionStartRef.current + (suggestionsTestMode() ? ASK_AFTER_TEST_MS : ASK_AFTER_MS);
+    const settle = suggestionsTestMode()
+      ? sessionStartRef.current + ASK_AFTER_TEST_MS
+      : nextTip()?.timely
+        ? Math.max(sessionStartRef.current + ASK_AFTER_MS, now + AFTER_MOMENT_MS)
+        : sessionStartRef.current + ASK_ANYWAY_AFTER_MS;
     const onVisible = () => {
       if (document.hidden) return;
       document.removeEventListener("visibilitychange", onVisible);
@@ -97,15 +122,15 @@ export function useFeatureTipCard(enabled: boolean, agentWorking: boolean): void
         return;
       }
       const next = nextTip();
-      if (next && claimTipCard(next.id)) setTip(next);
+      if (next && claimTipCard(next.tip.id)) setTip(next.tip);
     };
     const timer = window.setTimeout(ask, Math.max(0, settle - now, allowedAt - now));
     return () => {
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-    // `rulesVersion`: an answer or a suggestion changes when the next tip may come.
-  }, [busy, enabled, retry, rulesVersion, tip]);
+    // `rulesVersion`: an answer or a suggestion changes when the next tip may come; `momentsVersion`: a moment brings it forward.
+  }, [busy, enabled, momentsVersion, retry, rulesVersion, tip]);
 
   const icon = useMemo(() => {
     if (!tip) return null;

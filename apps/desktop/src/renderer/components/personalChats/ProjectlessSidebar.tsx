@@ -296,6 +296,7 @@ export function ProjectlessSidebar({
               onClick={scouts ? () => setNewMenuOpen((open) => !open) : onNewChat}
               aria-haspopup={scouts ? "menu" : undefined}
               aria-expanded={scouts ? newMenuOpen : undefined}
+              data-onboarding-anchor={scouts ? "new-scout" : undefined}
               data-testid="rail-new-button"
             >
               <Plus size={13} weight="bold" /> New

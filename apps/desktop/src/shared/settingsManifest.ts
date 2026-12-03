@@ -266,7 +266,7 @@ export const SETTINGS_TABS: readonly SettingsTab[] = [
   // ── System ──────────────────────────────────────────────────────────────
   // No description: the page is the machines themselves.
   { id: "machines", label: "Machines", group: "machines" },
-  { id: "advanced", label: "Advanced", description: "The background service, the ade command, reports and reset.", group: "machines" },
+  { id: "advanced", label: "Advanced", description: `The background service, the ${BRAND.CLI} command, reports and reset.`, group: "machines" },
 ] as const;
 
 /**
