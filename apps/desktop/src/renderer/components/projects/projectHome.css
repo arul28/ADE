@@ -87,3 +87,9 @@
   padding: 0 14px 8px;
 }
 .ade-project-issue-actions .kit-card-head-action { margin: 0; }
+.ade-project-issue-filters { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 14px 6px; }
+.ade-project-issue-filters :is(input, select) {
+  min-width: 0; max-width: 100%; border: 1px solid var(--kit-rule); border-radius: var(--radius-sm);
+  background: var(--color-bg); color: var(--color-fg); padding: 3px 6px; font: inherit; font-size: 12px;
+}
+.ade-project-issue-filters input { flex: 1 1 9em; }

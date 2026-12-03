@@ -13,6 +13,8 @@
 
 Choose **Home** in the project’s top bar, before the machine indicators, to see
 work from its checkout copies. The sidebar keeps the list you were browsing.
+The Issues card searches linked issues by title, identifier or assignee and filters by tracker status.
+**Browse Linear issues** opens the full Linear browser. **New Linear issue** opens the issue form.
 **New chat** opens the project’s editable Work composer. DAEX remembers the last page for each open project. Home
 starts with **All machines** and marks which machines reported so an offline
 checkout does not look idle. The machine menu scopes chat and lane activity.
