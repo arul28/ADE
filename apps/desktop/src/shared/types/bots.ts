@@ -102,8 +102,41 @@ export function botColorById(id: BotColorId): BotColor {
   return BOT_COLORS.find((color) => color.id === id) ?? BOT_COLORS[0];
 }
 
-/** How a bot looks: one of the animals on a soft disc of its colour (twins are told apart by the colour). */
-export type BotLook = { animal: BotAnimal; color: BotColorId };
+/**
+ * The closed list of skins: the animal's own art turned round the colour
+ * wheel, in 60° steps of HSL hue (`hue`, degrees). `natural` is the art as
+ * drawn. The owner approved this look from a test sheet made with
+ * ImageMagick's `-modulate 100,100,<100 + hue / 1.8>` (HSL), so every screen
+ * rotates hue in HSL, keeping each pixel's saturation, lightness and alpha.
+ * Never reorder; append only.
+ */
+export const BOT_SKINS = [
+  { id: "natural", hue: 0 },
+  { id: "hue60", hue: 60 },
+  { id: "hue120", hue: 120 },
+  { id: "hue180", hue: 180 },
+  { id: "hue240", hue: 240 },
+  { id: "hue300", hue: 300 },
+] as const;
+export type BotSkin = (typeof BOT_SKINS)[number];
+export type BotSkinId = BotSkin["id"];
+export const BOT_SKIN_IDS: readonly BotSkinId[] = BOT_SKINS.map((skin) => skin.id);
+
+export function isBotSkinId(value: unknown): value is BotSkinId {
+  return typeof value === "string" && (BOT_SKIN_IDS as readonly string[]).includes(value);
+}
+
+export function botSkinById(id: BotSkinId | null | undefined): BotSkin {
+  return BOT_SKINS.find((skin) => skin.id === id) ?? BOT_SKINS[0];
+}
+
+/**
+ * How a bot looks: one of the animals in one of its skins. `color` is kept in
+ * the record for older builds and is shown nowhere (owner, 2026-12-03: no
+ * disc). `skin` is absent on records written before skins, which read as
+ * `natural`.
+ */
+export type BotLook = { animal: BotAnimal; color: BotColorId; skin?: BotSkinId };
 
 /**
  * What the avatar plays. `still` is the one frame (every size ≤ 24 px, off

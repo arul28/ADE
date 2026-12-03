@@ -37,11 +37,14 @@ import {
 } from "./cli";
 import { BRAND } from "../../desktop/src/shared/brand";
 import { accountRepoScopeKey } from "../../desktop/src/shared/accountSettingsScope";
-import { defaultBotLookFor, newBotId, normalizeBotName } from "../../desktop/src/shared/botRegistry";
+import { defaultBotLookFor, firstFreeBotSkin, newBotId, normalizeBotName } from "../../desktop/src/shared/botRegistry";
 import {
   BOT_ANIMALS,
   BOT_ASK_MAX_TEXT_CHARS,
   isBotAnimal,
+  isBotSkinId,
+  BOT_SKIN_IDS,
+  type BotSkinId,
   isBotId,
   type BotHome,
   type BotProjectNote,
@@ -65,10 +68,10 @@ export const SCOUTS_HELP_BODY = `  ${BRAND.BOTS_NAME}: the person's permanent he
                                                      into your chat, or here with --wait
     $ daex scouts send <id|name> --text "…"          A message into its chat, marked as not the person's own
     $ daex scouts chat <id|name> read|status|pending  Its chat; also send|steer|interrupt --text "…"
-    $ daex scouts create --name "…" [--animal <a>] [--home this|<machine>|cloud]
+    $ daex scouts create --name "…" [--animal <a>] [--skin <s>] [--home this|<machine>|cloud]
         [--project <repo|name>] [--job "…"]          Make one (the person's terminal only)
     $ daex scouts rename <id|name> --name "…"
-    $ daex scouts look <id|name> --animal <a>
+    $ daex scouts look <id|name> [--animal <a>] [--skin <s>]
     $ daex scouts project <id|name> <repo|name> | --none
     $ daex scouts brain <id|name> --model <id> [--effort <level>]
     $ daex scouts home <id|name> this|<machine>|cloud Move it to another computer
@@ -401,6 +404,7 @@ function buildCreatePlan(args: string[]): CliPlan {
   if (!name) throw new CliUsageError(`scouts create needs --name "…" (letters, numbers and spaces).`);
   const animal = readValue(args, ["--animal"]);
   if (animal && !isBotAnimal(animal)) throw new CliUsageError(`--animal must be one of: ${BOT_ANIMALS.join(", ")}.`);
+  const skin = readSkin(args);
   const home = readHomeChoice(readValue(args, ["--home", "--where"]));
   const project = readValue(args, ["--project"]);
   const job = readValue(args, ["--job", "--text"])?.trim().slice(0, BOT_ASK_MAX_TEXT_CHARS) || null;
@@ -423,7 +427,10 @@ function buildCreatePlan(args: string[]): CliPlan {
             value: {
               v: 1, id, kind: "bot", name,
               // Screens show no colour; the record keeps the default one.
-              look: { animal: isBotAnimal(animal) ? animal : fallback.animal, color: fallback.color },
+              look: (() => {
+                const chosen = isBotAnimal(animal) ? animal : fallback.animal;
+                return { animal: chosen, color: fallback.color, skin: skin ?? firstFreeBotSkin(chosen, taken) };
+              })(),
               createdAt: at,
               createdBy: { kind: "person" },
             },
@@ -499,15 +506,24 @@ function buildRenamePlan(args: string[]): CliPlan {
   return editPlan("scouts rename", ref, (bot) => ({ part: "bot", botId: bot.id, value: { ...recordOf(bot), name } }), (bot) => `Renamed ${bot.name} to ${name} (${bot.id}).`);
 }
 
+function readSkin(args: string[]): BotSkinId | null {
+  const skin = readValue(args, ["--skin"]);
+  if (skin && !isBotSkinId(skin)) throw new CliUsageError(`--skin must be one of: ${BOT_SKIN_IDS.join(", ")}.`);
+  return skin && isBotSkinId(skin) ? skin : null;
+}
+
 function buildLookPlan(args: string[]): CliPlan {
   const animal = readValue(args, ["--animal"]);
+  const skin = readSkin(args);
   const ref = needRef(args, "look");
-  if (!animal || !isBotAnimal(animal)) throw new CliUsageError(`scouts look needs --animal, one of: ${BOT_ANIMALS.join(", ")}.`);
+  if (animal && !isBotAnimal(animal)) throw new CliUsageError(`--animal must be one of: ${BOT_ANIMALS.join(", ")}.`);
+  if (!animal && !skin) throw new CliUsageError(`scouts look needs --animal (${BOT_ANIMALS.join(", ")}) or --skin (${BOT_SKIN_IDS.join(", ")}).`);
+  const nextAnimal = animal && isBotAnimal(animal) ? animal : null;
   return editPlan("scouts look", ref, (bot) => ({
     part: "bot",
     botId: bot.id,
-    value: { ...recordOf(bot), look: { ...bot.look, animal } },
-  }), (bot) => `${bot.name} is now a ${animal}.`);
+    value: { ...recordOf(bot), look: { ...bot.look, ...(nextAnimal ? { animal: nextAnimal } : {}), ...(skin ? { skin } : {}) } },
+  }), (bot) => `${bot.name} is now a ${nextAnimal ?? bot.look.animal}${skin ? ` (${skin})` : ""}.`);
 }
 
 function buildProjectPlan(args: string[]): CliPlan {

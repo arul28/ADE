@@ -42,6 +42,8 @@ import {
   BOT_REGISTRY_PARTS,
   isBotAnimal,
   isBotColorId,
+  isBotSkinId,
+  BOT_SKINS,
   isBotId,
   type BotAnimal,
   type BotBrain,
@@ -50,6 +52,7 @@ import {
   type BotHome,
   type BotId,
   type BotLook,
+  type BotSkinId,
   type BotProjectNote,
   type BotRecord,
   type BotRegistryParse,
@@ -233,17 +236,31 @@ function lookHash(seed: string): number {
  * 4. If `taken` holds that exact animal and colour (a twin), step the colour
  *    index by +1, +2, … (mod 12) to the first pair not taken; if all twelve
  *    are taken, keep step 3's pair.
+ * 5. `skin` = the first of `BOT_SKINS`, in order, that no look in `taken`
+ *    with the same animal wears (a look with no skin wears `natural`); if
+ *    all six are worn, `natural`.
  */
 export function defaultBotLookFor(seed: string, taken: readonly BotLook[] = []): BotLook {
   const hash = lookHash(seed);
   const animal = BOT_ANIMALS[hash % BOT_ANIMALS.length]!;
   const colorIndex = Math.floor(hash / BOT_ANIMALS.length) % BOT_COLORS.length;
   const takenColors = new Set(taken.filter((look) => look.animal === animal).map((look) => look.color));
+  let color: BotLook["color"] = BOT_COLORS[colorIndex]!.id;
   for (let step = 0; step < BOT_COLORS.length; step += 1) {
-    const color = BOT_COLORS[(colorIndex + step) % BOT_COLORS.length]!.id;
-    if (!takenColors.has(color)) return { animal, color };
+    const candidate = BOT_COLORS[(colorIndex + step) % BOT_COLORS.length]!.id;
+    if (!takenColors.has(candidate)) { color = candidate; break; }
   }
-  return { animal, color: BOT_COLORS[colorIndex]!.id };
+  return { animal, color, skin: firstFreeBotSkin(animal, taken) };
+}
+
+/**
+ * Twins are told apart by skin now that no colour is drawn: the first skin no
+ * look in `taken` with this animal wears (no skin counts as `natural`);
+ * `natural` when there is no twin or all six are worn.
+ */
+export function firstFreeBotSkin(animal: BotAnimal, taken: readonly BotLook[]): BotSkinId {
+  const worn = new Set(taken.filter((look) => look.animal === animal).map((look) => look.skin ?? "natural"));
+  return BOT_SKINS.find((candidate) => !worn.has(candidate.id))?.id ?? "natural";
 }
 
 /**
@@ -257,6 +274,8 @@ export function normalizeBotLook(value: unknown, seed: string): BotLook {
   return {
     animal: isBotAnimal(source.animal) ? source.animal : fallback.animal,
     color: isBotColorId(source.color) ? source.color : fallback.color,
+    // No skin, or one a newer build added: the art as drawn.
+    skin: isBotSkinId(source.skin) ? source.skin : "natural",
   };
 }
 

@@ -86,7 +86,7 @@ import { normalizeLaneStart } from "../../../../shared/laneStart";
 import {
   BOT_ANIMALS,
   BOT_ASK_MAX_TEXT_CHARS,
-  BOT_COLOR_IDS,
+  BOT_SKIN_IDS,
   BOTS_MADE_BY_BOTS_PER_DAY,
   BOTS_MAX_PER_ACCOUNT,
   isBotId,
@@ -94,11 +94,12 @@ import {
   type BotId,
   type BotLook,
   type BotProjectNote,
+  type BotSkinId,
   type BotRegistryWrite,
   type BotsCallRequest,
   type BotSummary,
 } from "../../../../shared/types/bots";
-import { defaultBotLookFor, newBotId, normalizeBotName } from "../../../../shared/botRegistry";
+import { defaultBotLookFor, firstFreeBotSkin, newBotId, normalizeBotName } from "../../../../shared/botRegistry";
 import { BRAND } from "../../../../shared/brand";
 import { accountRepoScopeKey } from "../../../../shared/accountSettingsScope";
 import { settleAbortMessage } from "../../sessions/settleTerminalSession";
@@ -3262,9 +3263,9 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
       job: z.string().trim().max(BOT_ASK_MAX_TEXT_CHARS).optional().describe("Its first message: what the person wants it to do."),
       project: z.string().trim().optional().describe("Its project (a repository such as github.com/owner/repo, or a project's name); omit for none."),
       animal: z.enum(BOT_ANIMALS).optional(),
-      color: z.enum(BOT_COLOR_IDS as [string, ...string[]]).optional(),
+      skin: z.enum(BOT_SKIN_IDS as [string, ...string[]]).optional().describe("The animal's colouring: natural (as drawn) or its hue turned 60, 120, 180, 240 or 300 degrees."),
     }),
-    execute: async ({ name, job, project, animal, color }) => {
+    execute: async ({ name, job, project, animal, skin }) => {
       const scouts = deps.bots;
       if (!scouts) return noScouts;
       if (!scouts.personAskedThisTurn()) {
@@ -3291,7 +3292,8 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
         const self = live.find((bot) => bot.id === selfId) ?? null;
         const taken = live.map((bot) => bot.look);
         const fallback = defaultBotLookFor(cleanName, taken);
-        const look: BotLook = { animal: animal ?? fallback.animal, color: (color as BotLook["color"] | undefined) ?? fallback.color };
+        const chosenAnimal = animal ?? fallback.animal;
+        const look: BotLook = { animal: chosenAnimal, color: fallback.color, skin: (skin as BotSkinId | undefined) ?? firstFreeBotSkin(chosenAnimal, taken) };
         const id = newBotId();
         const at = new Date(nowMs).toISOString();
         const note: BotProjectNote = project?.trim()
