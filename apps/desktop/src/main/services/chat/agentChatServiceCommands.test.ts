@@ -6,6 +6,7 @@ import {
   createClaudeStreamFixture,
   createService,
   detectAllAuth,
+  flushAllQueuedTranscriptWrites,
   fs,
   installClaudeResponseFixture,
   installRealTranscriptParser,
@@ -1884,6 +1885,7 @@ describe("createAgentChatService", () => {
       vi.mocked(claudeSdkResumeSessionCompat).mockClear();
       // The kept thread outlives a restart: a new service knows it only from disk.
       service.forceDisposeAll();
+      await flushAllQueuedTranscriptWrites();
       const { service: restarted } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
 
       const back = await restarted.updateSession({ sessionId: session.id, modelId: "anthropic/claude-sonnet-5" });
