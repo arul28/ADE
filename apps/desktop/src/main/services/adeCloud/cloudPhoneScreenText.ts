@@ -37,7 +37,47 @@ export type Screen = {
   width: number;
   height: number;
   elements: ScreenElement[];
+  /**
+   * The tree came in the panel's own portrait space while the screen shows
+   * it landscape (Revyl's, seen 2026-12-03): its frames are turned into the
+   * screen here, and a point aimed at that tree goes back with `toPanel`.
+   * Null when its frames already fit the screen.
+   */
+  turned: Turn | null;
 };
+
+type Frame = { x: number; y: number; width: number; height: number };
+
+/**
+ * Which way a landscape screen's page lies on its portrait panel, and the
+ * screen's size in points. `ccw`: the page's top is the panel's right edge (a
+ * rotated iPhone); `cw`: its left edge (an open iPhone Duo's inner panel).
+ */
+export type Turn = { direction: "ccw" | "cw"; screen: { width: number; height: number } };
+
+/** A frame on the portrait panel as the landscape screen shows it. */
+function toScreen(frame: Frame, turn: Turn): Frame {
+  const { width, height } = turn.screen;
+  return turn.direction === "ccw"
+    ? { x: frame.y, y: height - (frame.x + frame.width), width: frame.height, height: frame.width }
+    : { x: width - (frame.y + frame.height), y: frame.x, width: frame.height, height: frame.width };
+}
+
+/** A point on the landscape screen as the portrait panel takes it (`toScreen`, undone). */
+export function toPanel(point: { x: number; y: number }, turn: Turn): { x: number; y: number } {
+  const { width, height } = turn.screen;
+  return turn.direction === "ccw"
+    ? { x: Math.round(height - point.y), y: Math.round(point.x) }
+    : { x: Math.round(point.y), y: Math.round(width - point.x) };
+}
+
+/** A swipe's direction on the landscape screen as the panel's. */
+export function swipeOnPanel(direction: string, turn: Turn): string {
+  const map: Record<string, string> = turn.direction === "ccw"
+    ? { up: "right", down: "left", left: "up", right: "down" }
+    : { up: "left", down: "right", left: "down", right: "up" };
+  return map[direction] ?? direction;
+}
 
 /** iOS's element types as the screen text names them. */
 const KINDS: Record<string, string> = {
@@ -75,18 +115,51 @@ const CONTAINERS = new Set(["Application", "Window", "Group", "Other", "ScrollVi
 const text = (value: unknown): string | null => (typeof value === "string" && value.trim() ? value.trim().replace(/\s+/g, " ") : null);
 const num = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
 
-/** The tree Revyl answered (a list of roots, or one root) as the screen's elements, top to bottom. */
-export function screenOf(raw: unknown, fallback: { width: number; height: number } | null): Screen {
+const frameOf = (node: AxNode): Frame => ({ x: num(node.frame?.x), y: num(node.frame?.y), width: num(node.frame?.width), height: num(node.frame?.height) });
+
+/** Whether every frame under the roots fits a `width` x `height` screen (a point of slack). */
+function framesFit(roots: AxNode[], width: number, height: number): boolean {
+  let fits = true;
+  const visit = (node: AxNode, root: boolean): void => {
+    if (!fits) return;
+    if (!root) {
+      const frame = frameOf(node);
+      if (frame.width > 0 && frame.height > 0 && (frame.x + frame.width > width + 1 || frame.y + frame.height > height + 1)) fits = false;
+    }
+    if (Array.isArray(node.children)) for (const child of node.children) if (child && typeof child === "object") visit(child as AxNode, false);
+  };
+  for (const root of roots) visit(root, true);
+  return fits;
+}
+
+/**
+ * The tree Revyl answered (a list of roots, or one root) as the screen's
+ * elements, top to bottom, in the screen's own points. `screen`: the screen's
+ * real size when the phone said (its root can be stale after a fold, or
+ * swapped); `landscape`: which way a landscape screen lies on its panel. A
+ * tree whose frames overflow the screen but fit it on its side came in the
+ * panel's space and is turned (`Screen.turned`): seen for the home screen and
+ * system alerts, while an app's own tree comes in the screen's points.
+ * `full`: elements off the screen too, marked `offscreen`.
+ */
+export function screenOf(
+  raw: unknown,
+  fallback: { width: number; height: number } | null,
+  { full = false, screen = null, landscape = "ccw" }: { full?: boolean; screen?: { width: number; height: number } | null; landscape?: Turn["direction"] } = {},
+): Screen {
   const roots = (Array.isArray(raw) ? raw : raw && typeof raw === "object" ? [raw] : []) as AxNode[];
   const app = roots.map((root) => text(root.AXLabel)).find(Boolean) ?? null;
   const rootFrame = roots[0]?.frame;
-  const width = num(rootFrame?.width) || fallback?.width || 0;
-  const height = num(rootFrame?.height) || fallback?.height || 0;
+  const width = screen?.width || num(rootFrame?.width) || fallback?.width || 0;
+  const height = screen?.height || num(rootFrame?.height) || fallback?.height || 0;
+  const turned: Turn | null = width > height && !framesFit(roots, width, height) && framesFit(roots, height, width)
+    ? { direction: landscape, screen: { width, height } }
+    : null;
   const elements: ScreenElement[] = [];
   const visit = (node: AxNode): void => {
     const type = text(node.type) ?? text(node.role)?.replace(/^AX/, "") ?? "Other";
     const traits = Array.isArray(node.traits) ? node.traits.filter((trait): trait is string => typeof trait === "string") : [];
-    const frame = { x: num(node.frame?.x), y: num(node.frame?.y), width: num(node.frame?.width), height: num(node.frame?.height) };
+    const frame = turned ? toScreen(frameOf(node), turned) : frameOf(node);
     const label = text(node.AXLabel) ?? text(node.title);
     const id = text(node.AXUniqueId);
     const value = text(node.AXValue);
@@ -96,9 +169,10 @@ export function screenOf(raw: unknown, fallback: { width: number; height: number
     const onScreen = frame.width > 0 && frame.height > 0
       && (!width || (centerX >= 0 && centerX <= width))
       && (!height || (centerY >= 0 && centerY <= height));
-    if (!CONTAINERS.has(type) && onScreen && (label || id || value)) {
+    if (!CONTAINERS.has(type) && (onScreen || (full && frame.width > 0 && frame.height > 0)) && (label || id || value)) {
       const kind = KINDS[type] ?? type.toLowerCase();
       const state: string[] = [];
+      if (!onScreen) state.push("offscreen");
       if (node.enabled === false) state.push("disabled");
       if (traits.includes("IsEditing")) state.push("focused");
       if (traits.includes("Selected")) state.push("selected");
@@ -119,7 +193,7 @@ export function screenOf(raw: unknown, fallback: { width: number; height: number
     if (Array.isArray(node.children)) for (const child of node.children) if (child && typeof child === "object") visit(child as AxNode);
   };
   for (const root of roots) visit(root);
-  return { app, width, height, elements };
+  return { app, width, height, elements, turned };
 }
 
 /** One element as a line: `kind "label" #id state @x,y`. */
@@ -136,7 +210,13 @@ function elementLine(element: ScreenElement): string {
 /** The whole screen as text, or the elements whose words hold `find`. */
 export function screenText(screen: Screen, find?: string): string {
   const head = `${screen.app ? `app ${JSON.stringify(screen.app)} ` : ""}screen ${screen.width}x${screen.height} (points)`;
-  if (!screen.elements.length) return `${head}\nNothing on the screen can be read yet. If it is still loading, read it again in a moment.`;
+  if (!screen.elements.length) {
+    // Landscape, some apps (Safari) answer an empty tree for as long as they stay turned (seen 2026-12-03).
+    if (screen.width > screen.height) {
+      return `${head}\nNothing on the screen can be read as text while it is landscape in this app (the cloud iPhone reads some apps only upright). daex apple screenshot shows it upright; tap by points from it (@x,y, in this landscape screen's points), or turn it back with daex apple control orientation portrait to read it.`;
+    }
+    return `${head}\nNothing on the screen can be read yet. If it is still loading, read it again in a moment.`;
+  }
   if (find) {
     const wanted = find.toLowerCase();
     const found = screen.elements.filter((element) => [element.label, element.id, element.value].some((word) => word?.toLowerCase().includes(wanted)));

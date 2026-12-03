@@ -4503,7 +4503,8 @@ export type CloudPrWakesResult = { watches: number; serverWatched: boolean };
 /**
  * Who runs the phones: NoMac or Revyl. Every ADE surface drives either the
  * same way; the server picks for each start (NoMac first, Revyl second and
- * only on a paid plan, or a tester's own pick) and every phone keeps its own.
+ * only on a paid plan, Revyl first for a paid start that needs what only it
+ * does, or a tester's own pick) and every phone keeps its own.
  */
 export const CLOUD_PHONE_PROVIDERS = ["nomac", "revyl"] as const;
 export type CloudPhoneProvider = (typeof CLOUD_PHONE_PROVIDERS)[number];
@@ -4522,19 +4523,43 @@ export type CloudPhoneProviderChoiceAnswer = { ok: true; provider: CloudPhonePro
 
 /**
  * What a cloud iPhone can do beyond what every one does (its screen as text,
- * steps, screenshots, builds, installs, controls, logs, recordings). Each
- * provider has some of these; people and agents see only these names and
- * never the provider's. A start never picks its provider by them (NoMac
- * first, then Revyl), and the brain refuses one the live phone lacks.
+ * steps, screenshots, builds, installs, controls, logs, recordings, and a
+ * Duo's fold closed or open). Each provider has some of these; people and
+ * agents see only these names and never the provider's. A start that needs
+ * one goes to a provider that has it (`routeForNeeds`): NoMac first when it
+ * can, Revyl when only it can, which a paid plan may use and Free may not;
+ * the brain refuses a command the live phone can't do.
  */
-export const CLOUD_PHONE_ABILITIES = ["tests", "perf", "uninstall", "storekit", "locale", "timezone", "statusBar", "launchEnv", "shake", "orientation"] as const;
+export const CLOUD_PHONE_ABILITIES = ["tests", "perf", "uninstall", "storekit", "locale", "timezone", "statusBar", "launchEnv", "shake", "orientation", "pinch", "foldBook"] as const;
 export type CloudPhoneAbility = (typeof CLOUD_PHONE_ABILITIES)[number];
 export const isCloudPhoneAbility = (value: unknown): value is CloudPhoneAbility => (CLOUD_PHONE_ABILITIES as readonly unknown[]).includes(value);
 
 /** Each provider's abilities. The one place that says what runs where. */
 export const CLOUD_PHONE_PROVIDER_ABILITIES: Readonly<Record<CloudPhoneProvider, readonly CloudPhoneAbility[]>> = {
-  nomac: ["tests", "uninstall", "storekit", "locale", "timezone", "statusBar", "launchEnv"],
-  revyl: ["perf", "shake", "orientation", "launchEnv"],
+  nomac: ["tests", "uninstall", "storekit", "locale", "timezone", "statusBar", "launchEnv", "foldBook"],
+  revyl: ["perf", "shake", "orientation", "launchEnv", "uninstall", "pinch"],
+};
+
+/**
+ * The models each provider runs (`CLOUD_PHONE_DEVICES`). A start for a model
+ * only one provider runs goes there, as a need does. Both run all of them
+ * today (the Duo: NoMac's `iphone-duo`, Revyl's "iPhone Duo" on iOS 27.1).
+ */
+export const CLOUD_PHONE_PROVIDER_DEVICES: Readonly<Record<CloudPhoneProvider, readonly CloudPhoneDevice[]>> = {
+  nomac: ["iphone", "iphone-pro-max", "iphone-duo", "ipad"],
+  revyl: ["iphone", "iphone-pro-max", "iphone-duo", "ipad"],
+};
+
+/**
+ * A Duo's postures each provider folds it to: `closed` (the outer screen),
+ * `book` (half open, the inner screen) and `open` (flat, the inner screen).
+ * Revyl folds only folded or unfolded.
+ */
+export const CLOUD_PHONE_FOLDS = ["closed", "book", "open"] as const;
+export type CloudPhoneFold = (typeof CLOUD_PHONE_FOLDS)[number];
+export const CLOUD_PHONE_PROVIDER_FOLDS: Readonly<Record<CloudPhoneProvider, readonly CloudPhoneFold[]>> = {
+  nomac: ["closed", "book", "open"],
+  revyl: ["closed", "open"],
 };
 
 /** What of `needs` the provider's phone can't do. */
@@ -4553,6 +4578,8 @@ export const CLOUD_PHONE_ABILITY_WORDS: Readonly<Record<CloudPhoneAbility, strin
   launchEnv: "pass launch arguments and env values to an app it launches",
   shake: "shake",
   orientation: "rotate",
+  pinch: "pinch to zoom",
+  foldBook: "fold an iPhone Duo half open (book)",
 };
 
 /**
@@ -4596,7 +4623,7 @@ export const CLOUD_PHONE_BUILD_NEED_WORDS: Readonly<Record<CloudPhoneBuildNeed, 
 export const CLOUD_PHONE_BUILD_GAP_MS = 24 * 60 * 60_000;
 
 /** The phone models a cloud iPhone can be (ADE's names; each provider maps them to its own). */
-export const CLOUD_PHONE_DEVICES = ["iphone", "iphone-pro-max", "ipad"] as const;
+export const CLOUD_PHONE_DEVICES = ["iphone", "iphone-pro-max", "iphone-duo", "ipad"] as const;
 export type CloudPhoneDevice = (typeof CLOUD_PHONE_DEVICES)[number];
 export const isCloudPhoneDevice = (value: unknown): value is CloudPhoneDevice => (CLOUD_PHONE_DEVICES as readonly unknown[]).includes(value);
 
@@ -4661,6 +4688,15 @@ export type CloudPhoneState = {
    * the next start's first provider can do. Absent from an older server.
    */
   abilities?: CloudPhoneAbility[];
+  /**
+   * With no phone running: what else a new phone can do on this plan when a
+   * start (or the command that starts it) needs it, beyond `abilities`
+   * (`routeForNeeds` sends it to a phone that can). Absent from an older
+   * server, and for a tester's pick (which never moves).
+   */
+  onRequest?: CloudPhoneAbility[];
+  /** With no phone running: what only a paid plan's phone can do (Free's start that needs one is refused). Absent as `onRequest`. */
+  paidOnly?: CloudPhoneAbility[];
   /**
    * What builds use: the live phone's, or each stop of the route a new phone
    * would take, first one first (a project with Metal shaders moves past one
