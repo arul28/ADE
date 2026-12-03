@@ -1,0 +1,178 @@
+/* "On each computer" (a provider's page) and "On this computer" (a machine's page). */
+
+.ade-where-card {
+  container: where / inline-size;
+}
+
+.ade-where-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.ade-where-row {
+  display: grid;
+  grid-template-columns: minmax(150px, 0.8fr) minmax(0, 1fr) minmax(0, 1.3fr);
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--kit-rule);
+  min-width: 0;
+}
+
+.ade-where-row:first-child {
+  border-top: none;
+}
+
+.ade-where-who {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.ade-where-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ade-where-accounts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--color-fg);
+}
+
+.ade-where-accounts > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ade-where-how {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  min-width: 0;
+  text-align: right;
+  font-size: 12px;
+  color: var(--kit-text-2);
+}
+
+.ade-where-how[data-tone="none"],
+.ade-where-how[data-tone="unknown"],
+.ade-where-how[data-tone="off"] {
+  color: var(--kit-text-3);
+}
+
+.ade-where-note {
+  font-size: 11px;
+  color: var(--kit-text-3);
+}
+
+.ade-where-muted {
+  color: var(--kit-text-3);
+}
+
+.ade-where-label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ade-where-signin {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--kit-rule);
+  min-width: 0;
+}
+
+.ade-where-signin:first-child {
+  border-top: none;
+}
+
+.ade-where-signin-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.ade-where-signin-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ade-where-sub {
+  font-size: 11px;
+  color: var(--kit-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ade-where-group-title {
+  padding: 10px 14px 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--kit-text-2);
+}
+
+.ade-where-sectiontitle {
+  padding: 12px 14px 4px;
+}
+
+.ade-where-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--kit-rule);
+}
+
+.ade-where-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 14px;
+  background: var(--kit-panel-bg);
+  min-width: 0;
+}
+
+.ade-where-stat-figure {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--color-fg);
+}
+
+.ade-where-stat-label {
+  font-size: 11px;
+  color: var(--kit-text-2);
+}
+
+@container where (max-width: 560px) {
+  .ade-where-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .ade-where-how {
+    align-items: flex-start;
+    text-align: left;
+  }
+  .ade-where-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

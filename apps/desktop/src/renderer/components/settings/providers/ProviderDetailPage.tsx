@@ -54,6 +54,10 @@ import { usePinnedToolStatus } from "../../../hooks/usePinnedToolStatus";
 import { PinnedToolStatusRow } from "./bodies/PinnedToolStatusRow";
 import { signInMachineWords } from "./signInSheetParts";
 import { ReportIssueButton } from "../../app/ReportIssueButton";
+import { useSettingsMachines } from "../machines/settingsMachinesContext";
+import { useComputerSignIns } from "./computers/useComputerSignIns";
+import { providerWhere, WHERE_PROVIDERS } from "./computers/computerSignInsModel";
+import { ProviderComputersPanel } from "./computers/ProviderComputersPanel";
 
 /**
  * Whether the status payload already says this provider's runtime is on the
@@ -189,6 +193,20 @@ export function ProviderDetailPage({
   // login, so they are the only ones with an Accounts panel.
   const multiAccountProvider = isProviderInstanceProvider(descriptor.id) ? descriptor.id : null;
   const signInsProvider = !multiAccountProvider && descriptor.id !== "claude" && isProviderLoginProvider(descriptor.id) ? descriptor.id : null;
+  // Where each sign-in of this provider is, on every computer of the account
+  // (read-only). One read per computer on open and on Refresh; never DAEX Cloud's.
+  const whereProvider = isProviderLoginProvider(descriptor.id) && WHERE_PROVIDERS.includes(descriptor.id) ? descriptor.id : null;
+  const computerSignIns = useComputerSignIns({ claude: whereProvider === "claude", enabled: whereProvider != null });
+  const { computers, reads, account: signInAccount, names: signInNames } = computerSignIns;
+  const where = useMemo(
+    () => (whereProvider && computerSignIns.available && computers.length > 0
+      ? providerWhere({ provider: whereProvider, computers, reads, account: signInAccount, names: signInNames, now: Date.now() })
+      : null),
+    [computerSignIns.available, computers, reads, signInAccount, signInNames, whereProvider],
+  );
+  // The sign-in below acts on the page's computer: say which one when the account has more than one.
+  const { machines } = useSettingsMachines();
+  const namesSignInMachine = machines.filter((machine) => !machine.isAdeCloud).length > 1;
   // ADE's pinned copy of this provider on the page's machine. Muse keeps its
   // own download row (MuseAuthActions), so it is not read twice. Opening the
   // page is an ask (`open`): a missing copy the machine shows signs of using
@@ -280,6 +298,11 @@ export function ProviderDetailPage({
           <header className="kit-card-head">
             <SignIn size={14} />
             {descriptor.signInTitle ?? (connected ? `${descriptor.label} account` : `Sign in to ${descriptor.label}`)}
+            {namesSignInMachine ? (
+              <span className="kit-tag" title={`Sign-in and sign-out here act on ${signInMachineWords(isThisMachine, machineName)}`} data-ph-mask="">
+                {isThisMachine ? "This computer" : machineName}
+              </span>
+            ) : null}
           </header>
           <div className="kit-card-body ade-pv-signin-body">
             {SignInList ? <SignInList ctx={ctx} /> : null}
@@ -295,7 +318,17 @@ export function ProviderDetailPage({
       {multiAccountProvider ? (
         <ProviderAccountsPanel provider={multiAccountProvider} providerLabel={descriptor.label} />
       ) : signInsProvider ? (
-        <ProviderSignInsPanel provider={signInsProvider} providerLabel={descriptor.label} />
+        <ProviderSignInsPanel provider={signInsProvider} providerLabel={descriptor.label} whereOf={where?.whereOf ?? null} />
+      ) : null}
+
+      {where ? (
+        <ProviderComputersPanel
+          providerLabel={descriptor.label}
+          where={where}
+          showSignIns={!signInsProvider}
+          refreshing={computerSignIns.refreshing}
+          onRefresh={computerSignIns.refresh}
+        />
       ) : null}
 
       <div className="ade-pv-provider-body">

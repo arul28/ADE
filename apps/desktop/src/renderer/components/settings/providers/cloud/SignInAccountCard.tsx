@@ -20,6 +20,8 @@ import { SettingsToggle } from "../../primitives";
 import { AccountCardFrame, CardOverflowMenu, accountCardLine as line } from "./accountCardParts";
 import type { SignInCardModel } from "./adeCloudPageModel";
 import { BRAND } from "../../../../../shared/brand";
+import type { WhereLabel } from "../computers/computerSignInsModel";
+import { WhereTag } from "../computers/ProviderComputersPanel";
 
 export type SignInCardPlace =
   | { kind: "ade-cloud" }
@@ -34,6 +36,7 @@ export function SignInAccountCard({
   onSwitch,
   onRemove,
   where = { kind: "ade-cloud" },
+  whereLabel = null,
 }: {
   card: SignInCardModel;
   /** A write for this card waits: its controls wait too. */
@@ -43,6 +46,8 @@ export function SignInAccountCard({
   onSwitch?: (next: boolean) => void;
   onRemove: () => void;
   where?: SignInCardPlace;
+  /** The computers this sign-in is on, read-only ("Everywhere", "Only Work server"). */
+  whereLabel?: WhereLabel | null;
 }) {
   const onComputer = where.kind !== "ade-cloud";
   // An own computer's page shows the account's shared sign-ins to everyone;
@@ -84,6 +89,7 @@ export function SignInAccountCard({
       menu={<CardOverflowMenu title={card.title} busy={busy} items={[{ label: "Remove", onSelect: onRemove, danger: true }]} />}
     >
       <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0, opacity: card.on ? 1 : 0.7 }}>
+        {whereLabel ? <span style={{ display: "flex", minWidth: 0, marginBottom: 2 }}><WhereTag label={whereLabel} /></span> : null}
         <span style={line}>{card.sourceLine}</span>
         {card.renewedLine ? <span style={line}>{card.renewedLine}</span> : null}
         {card.renewsNowLine ? <span style={{ ...line, color: COLORS.textSecondary }}>{card.renewsNowLine}</span> : null}

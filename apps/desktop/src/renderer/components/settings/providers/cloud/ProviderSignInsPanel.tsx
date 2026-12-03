@@ -38,10 +38,20 @@ import { useThisComputerPin } from "./useAdeCloudSignIns";
 import { useAdeCloudEnabled } from "../../../../state/cloudAccess";
 import { useAccountMachineNames, withMachineNames } from "./useAccountMachineNames";
 import { BRAND } from "../../../../../shared/brand";
+import type { WhereLabel } from "../computers/computerSignInsModel";
 
 const noteStyle: React.CSSProperties = { fontSize: 12, fontFamily: SANS_FONT, color: COLORS.textMuted, lineHeight: 1.45 };
 
-export function ProviderSignInsPanel({ provider, providerLabel }: { provider: ProviderLoginProvider; providerLabel: string }) {
+export function ProviderSignInsPanel({
+  provider,
+  providerLabel,
+  whereOf = null,
+}: {
+  provider: ProviderLoginProvider;
+  providerLabel: string;
+  /** Each card's read-only "where" (the computers it is on), from "On each computer". */
+  whereOf?: ((keys: readonly string[]) => WhereLabel) | null;
+}) {
   const { pin, isThisMachine, machineName } = useSettingsMachineScope();
   const pageKey = pin?.key ?? null;
   const { accountPin, keyringIsThisComputer } = useThisComputerPin();
@@ -178,6 +188,7 @@ export function ProviderSignInsPanel({ provider, providerLabel }: { provider: Pr
                     key={card.key}
                     card={card}
                     busy={busy.has(`use:${card.key}`) || busy.has(`remove:${card.key}`)}
+                    whereLabel={whereOf ? whereOf(card.keys) : null}
                     where={cloudComputer
                       ? { kind: "cloud-computer", inUseHere: inUseHere(card) }
                       : { kind: "own-computer", inUseHere: inUseHere(card), machineWords }}
