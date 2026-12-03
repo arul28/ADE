@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type RefObject, type TransitionEvent } from "react";
 import { useWindowFocused } from "../../lib/windowFocus";
 import { alignLoopsToBeat } from "../../lib/workBeat";
 import { cn } from "./cn";
@@ -202,6 +202,7 @@ export const ThinkingIndicator = memo(function ThinkingIndicator({
     if (box.style.width === nextWidth) return;
     // While it grows, the new label is clipped, not shown as "Calling to…".
     if (box.style.width && Number.parseFloat(box.style.width) < nextEm) box.dataset.growing = "true";
+    else delete box.dataset.growing;
     box.style.width = nextWidth;
   }, [label]);
   return (
@@ -216,9 +217,7 @@ export const ThinkingIndicator = memo(function ThinkingIndicator({
       <span
         ref={boxRef}
         className="ade-thinking-label-box min-w-0"
-        onTransitionEnd={(event) => {
-          if (event.propertyName === "width") delete event.currentTarget.dataset.growing;
-        }}
+        onTransitionEnd={endGrowing}
       >
         <span ref={textRef} key={label} className="ade-thinking-label relative inline-block max-w-full truncate align-top font-medium">
           {label}
@@ -229,6 +228,10 @@ export const ThinkingIndicator = memo(function ThinkingIndicator({
     </span>
   );
 });
+
+function endGrowing(event: TransitionEvent<HTMLSpanElement>): void {
+  if (event.propertyName === "width") delete event.currentTarget.dataset.growing;
+}
 
 /**
  * False while the element is outside the viewport or clipped away by a
