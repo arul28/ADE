@@ -5317,12 +5317,22 @@ export function registerIpc({
       const kept = entries.filter((entry) => !entry.remote || !isRemoved(entry.remote.targetId));
       const binding = state.lastRemoteProjectBinding;
       const dropBinding = Boolean(binding && isRemoved(binding.targetId));
+      // The saved tab strip a launch restores names those machines too.
+      const savedTabs = state.lastRepositoryTabs;
+      const tabsKept = Array.isArray(savedTabs?.tabs)
+        ? savedTabs.tabs.filter((tab) => tab?.copy?.kind !== "remote" || !isRemoved(tab.copy.binding?.targetId ?? ""))
+        : null;
+      const dropTabs = Boolean(savedTabs && tabsKept && tabsKept.length !== savedTabs.tabs.length);
       // "all" also notes the time, so the launch check below does not repeat it.
       const forgottenAt = removed === null
         ? Math.max(Date.now(), readMachinesForgottenAt() ?? 0)
         : null;
-      if (kept.length === entries.length && !dropBinding && forgottenAt === null) return;
+      if (kept.length === entries.length && !dropBinding && !dropTabs && forgottenAt === null) return;
       const next = { ...state, recentProjects: kept };
+      if (dropTabs && savedTabs && tabsKept) {
+        const activeKept = tabsKept.some((tab) => tab.id === savedTabs.activeId);
+        next.lastRepositoryTabs = { ...savedTabs, tabs: tabsKept, activeId: activeKept ? savedTabs.activeId : null };
+      }
       if (forgottenAt !== null) next.remoteRecentsForgottenAt = forgottenAt;
       if (dropBinding) delete next.lastRemoteProjectBinding;
       writeGlobalState(globalStatePath, next);

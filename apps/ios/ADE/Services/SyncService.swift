@@ -11255,6 +11255,7 @@ final class SyncService: ObservableObject {
     // The secret this pairing saved before its hello, to take back out if a
     // sign-out lands while it runs.
     var savedSecretHostKey: String??
+    var savedSecret: String?
     do {
       try ensureDatabaseReady()
     } catch {
@@ -11473,6 +11474,7 @@ final class SyncService: ObservableObject {
           self.keychain.saveToken(secret)
           self.keychain.saveToken(secret, hostKey: self.profileStorageKey(profile))
           savedSecretHostKey = .some(self.profileStorageKey(profile))
+          savedSecret = secret
         },
         hello: {
           try await self.hello(
@@ -11524,10 +11526,12 @@ final class SyncService: ObservableObject {
       LiveActivityService.shared.start()
       ProductAnalytics.shared.capturePairingOutcome(.connected)
     } catch {
-      if pairingSignOutGeneration != signOutGenerationAtStart, let hostKey = savedSecretHostKey {
+      if pairingSignOutGeneration != signOutGenerationAtStart, let hostKey = savedSecretHostKey, let savedSecret {
         // The secret saved before the hello outlived the sign-out's cleanup.
-        keychain.clearToken()
-        keychain.clearToken(hostKey: hostKey)
+        // Only while it is still this pairing's: a newer pairing of the same
+        // computer may have saved its own since.
+        if keychain.loadToken() == savedSecret { keychain.clearToken() }
+        if keychain.loadToken(hostKey: hostKey) == savedSecret { keychain.clearToken(hostKey: hostKey) }
       }
       guard isCurrentConnectAttempt(connectAttemptGeneration) else { return }
       let friendlyMessage = SyncUserFacingError.message(for: error)
@@ -11719,6 +11723,9 @@ final class SyncService: ObservableObject {
 
   func removeAllPairingsForSignOut() {
     pairingSignOutGeneration &+= 1
+    // Ends any connection attempt, a first pairing still in its hello too:
+    // with no computer saved yet, nothing below would stop it saving one.
+    disconnect(suspendAutoReconnect: false)
     removeAccountOwnedPairings(matching: { _ in true }, resetWhenNoneOwned: true, includeDirect: true)
     // Also a secret no saved profile names (a direct pairing whose first hello
     // failed): signing out leaves no connection secret behind.
