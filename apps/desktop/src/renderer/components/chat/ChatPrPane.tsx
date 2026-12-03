@@ -200,6 +200,14 @@ export type ChatPrPaneProps = {
    * when a pull request exists.
    */
   variant?: "pane" | "tools";
+  /**
+   * Another lane's PR shown in a chat's PR tool (`chatVisitingPrs`): `laneId`,
+   * `sessionId` and `runtimePin` name that PR's lane and chat, and the pane shows
+   * only this PR, with no create form, link row, switcher or stack offer.
+   */
+  visitingPrId?: string | null;
+  /** The PR the pane settled on, each time it changes. */
+  onPrChange?: (pr: PrSummary | null) => void;
 };
 
 /** A sleeping computer's PR, read from GitHub by the window's own machine; only actions that touch the lane's files wake it. */
@@ -256,6 +264,8 @@ const ChatPrPaneLive = React.memo(function ChatPrPaneLive({
   onClose,
   runtimePin = null,
   variant = "pane",
+  visitingPrId = null,
+  onPrChange,
 }: ChatPrPaneProps) {
   const navigate = useNavigate();
   // Also rendered from the Work view area, which has no chat scope above it,
@@ -339,7 +349,8 @@ const ChatPrPaneLive = React.memo(function ChatPrPaneLive({
       pinnedPrIdRef.current = null;
     }
     // A PR pill elsewhere (header, session card, lane divider) asked for this one.
-    const requestedPrId = takeChatPrSelection(laneId, sessionId ?? null);
+    // A visiting pane leaves it for the lane's own chat.
+    const requestedPrId = visitingPrId ? null : takeChatPrSelection(laneId, sessionId ?? null);
     if (requestedPrId) pinnedPrIdRef.current = requestedPrId;
     let cached: PrSummary | null = null;
     // Published together with the selected PR, and only once the request is
@@ -351,6 +362,19 @@ const ChatPrPaneLive = React.memo(function ChatPrPaneLive({
     try {
       if (typeof window.ade.prs.listAll === "function") {
         const allPrs = await withChatPin(runtimePinRef.current, (chatPin) => window.ade.prs.listAll(chatPin));
+        if (visitingPrId) {
+          cached = allPrs.find((entry) => entry.id === visitingPrId) ?? null;
+          if (!requestIsCurrent()) return;
+          setLinkedPrs(cached ? [cached] : []);
+          setCurrentPr(cached);
+          setLoading(false);
+          if (options.live && cached && !cached.unmapped) {
+            const refreshed = await refreshLinkedPrCoalesced(cached, { projectRoot, pin: runtimePinRef.current });
+            if (!requestIsCurrent()) return;
+            setCurrentPr(refreshed);
+          }
+          return;
+        }
         const scopedPrs = selectPrsForChatInLane(allPrs, laneId, sessionId);
         const visiblePrs = selectChatPrs(laneForPr, scopedPrs, sessionId);
         nextLinkedPrs = visiblePrs;
@@ -360,8 +384,9 @@ const ChatPrPaneLive = React.memo(function ChatPrPaneLive({
           ?? selectPrimaryLanePr(laneForPr, scopedPrs);
       } else {
         const legacy = await withChatPin(runtimePinRef.current, (chatPin) => window.ade.prs.getForLane(laneId, chatPin));
-        nextLinkedPrs = legacy ? [legacy] : [];
-        cached = selectPrimaryLanePr(laneForPr, legacy ? [legacy] : []);
+        const kept = legacy && (!visitingPrId || legacy.id === visitingPrId) ? legacy : null;
+        nextLinkedPrs = kept ? [kept] : [];
+        cached = visitingPrId ? kept : selectPrimaryLanePr(laneForPr, kept ? [kept] : []);
       }
       if (!requestIsCurrent()) return;
       setLinkedPrs(nextLinkedPrs);
@@ -380,7 +405,12 @@ const ChatPrPaneLive = React.memo(function ChatPrPaneLive({
     // See ChatGitToolbar: read via ref, but the identity must still follow the
     // pin so the effects keyed on it re-read from the new machine.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [laneForPr, laneId, projectRoot, runtimePinKey, sessionId, setCurrentPr]);
+  }, [laneForPr, laneId, projectRoot, runtimePinKey, sessionId, setCurrentPr, visitingPrId]);
+
+  // The visiting tab reads merged state from the PR the pane holds.
+  const onPrChangeRef = useRef(onPrChange);
+  onPrChangeRef.current = onPrChange;
+  useEffect(() => { onPrChangeRef.current?.(pr); }, [pr]);
 
   // The inline creator hands us the freshly-created PR the moment createFromLane
   // resolves — swap to the details view instantly rather than waiting for the
@@ -545,7 +575,7 @@ const ChatPrPaneLive = React.memo(function ChatPrPaneLive({
   // Only read when the selected PR is stacked and the chat has an identity.
   useEffect(() => {
     setStackLinkError(null);
-    if (!sessionId || !pr?.stack || typeof window.ade.prs.getStackLinkOffer !== "function") {
+    if (!sessionId || visitingPrId || !pr?.stack || typeof window.ade.prs.getStackLinkOffer !== "function") {
       setStackOffer(null);
       return;
     }
@@ -560,7 +590,7 @@ const ChatPrPaneLive = React.memo(function ChatPrPaneLive({
         if (!cancelled) setStackOffer(null);
       });
     return () => { cancelled = true; };
-  }, [pr?.id, pr?.stack, sessionId]);
+  }, [pr?.id, pr?.stack, sessionId, visitingPrId]);
 
   const stackOfferKey = stackOffer ? `${stackOffer.sessionId}:${stackOffer.stackNumber}` : null;
   const visibleStackOffer = stackOffer && stackOfferKey !== dismissedOfferKey ? stackOffer : null;
@@ -658,10 +688,10 @@ const ChatPrPaneLive = React.memo(function ChatPrPaneLive({
     setCurrentPr(entry);
   }, [linkedPrs, setCurrentPr]);
   const prSwitcher = useMemo<PrSwitcher | null>(
-    () => (linkedPrs.length > 1 && pr
+    () => (linkedPrs.length > 1 && pr && !visitingPrId
       ? { prs: linkedPrs, selectedId: pr.id, onSelect: selectLinkedPr }
       : null),
-    [linkedPrs, pr, selectLinkedPr],
+    [linkedPrs, pr, selectLinkedPr, visitingPrId],
   );
 
   // The embedded detail view reads description, timeline, files, commits and
@@ -710,6 +740,13 @@ const ChatPrPaneLive = React.memo(function ChatPrPaneLive({
             </PrsProvider>
           </div>
         </div>
+      );
+    }
+    if (visitingPrId) {
+      return (
+        <p className="px-4 py-6 text-center text-[12px] leading-relaxed text-fg/40">
+          This pull request is no longer listed for its lane.
+        </p>
       );
     }
     return (
