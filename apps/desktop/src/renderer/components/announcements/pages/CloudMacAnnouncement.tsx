@@ -12,7 +12,7 @@ export default function CloudMacAnnouncement({ close }: AnnouncementPageProps) {
       headline="Your own cloud Mac."
       sentence="Build and test Apple apps with Xcode from any computer. Your agent keeps working on it when you close your laptop."
       action={{ tipId: "cloud-mac", label: "Try it in a new chat" }}
-      picture={{ src: picture, width: 1600, height: 864, alt: "A chat whose agent built an iPhone app and ran its tests on a Mac in the cloud" }}
+      picture={{ src: picture, width: 1600, height: 843, alt: "A chat that built an iPhone app, with the Mac's screen live beside it" }}
     />
   );
 }
