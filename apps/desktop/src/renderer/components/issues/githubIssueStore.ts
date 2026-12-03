@@ -69,6 +69,8 @@ export type GitHubIssueDetail = {
   closedAt: string | null;
   /** GitHub numbers issues and pull requests from one sequence. */
   isPullRequest: boolean;
+  /** For a pull request: when it merged (a closed one that never merged has none). */
+  mergedAt?: string | null;
 };
 
 export type GitHubIssueComment = {
@@ -110,7 +112,14 @@ export function normalizeGitHubIssue(owner: string, repo: string, raw: GitHubIss
     updatedAt: raw.updated_at ?? "",
     closedAt: raw.closed_at ?? null,
     isPullRequest: raw.pull_request != null,
+    mergedAt: pullRequestMergedAt(raw.pull_request),
   };
+}
+
+function pullRequestMergedAt(value: unknown): string | null {
+  if (!value || typeof value !== "object") return null;
+  const mergedAt = (value as { merged_at?: unknown }).merged_at;
+  return typeof mergedAt === "string" && mergedAt ? mergedAt : null;
 }
 
 /** The lane-issue shape chat attachments and lane links carry. */
@@ -723,11 +732,25 @@ export async function resolveProjectGitHubIssueNumber(
   /** The machine that asks GitHub. Null: no machine is online, nothing is asked. */
   pin: GitHubIssuePin,
 ): Promise<{ owner: string; repo: string; issue: GitHubIssueDetail } | null> {
+  const resolved = await resolveProjectGitHubNumber(projectRoot, number, pin);
+  if (!resolved?.issue || resolved.issue.isPullRequest) return null;
+  return { owner: resolved.owner, repo: resolved.repo, issue: resolved.issue };
+}
+
+/**
+ * The same read, keeping a pull request too: the project's repository and
+ * what GitHub says `#number` is there (`issue` null when GitHub did not
+ * answer). Null when the project has no GitHub repository or no machine can ask.
+ */
+export async function resolveProjectGitHubNumber(
+  projectRoot: string | null,
+  number: number,
+  pin: GitHubIssuePin,
+): Promise<{ owner: string; repo: string; issue: GitHubIssueDetail | null } | null> {
   if (!projectRoot || pin === null) return null;
   const repo = await loadProjectRepo(projectRoot, pin);
   if (!repo) return null;
   const issue = await loadGitHubIssue(projectRoot, repo.owner, repo.name, number, { pin }).catch(() => null);
-  if (!issue || issue.isPullRequest) return null;
   return { owner: repo.owner, repo: repo.name, issue };
 }
 

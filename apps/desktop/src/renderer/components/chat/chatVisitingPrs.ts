@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
-import { deleteAccountOwnedKeys, registerAccountOwnedCache } from "../../state/accountOwnedCaches";
+import type { OpenProjectBinding, PrState } from "../../../shared/types";
+import { isAccountOwnedCopyKey, registerAccountOwnedCache } from "../../state/accountOwnedCaches";
 import { usePinTargetsTab } from "../../state/crossMachineLanes";
 
 /**
@@ -11,17 +12,38 @@ import { usePinTargetsTab } from "../../state/crossMachineLanes";
  *
  * One visiting PR per host chat, held in memory only: it stays while the
  * person switches chats and comes back, until they close it, open another
- * visiting PR, or the app restarts. The PR row lives on the chat's own machine
- * (the chip looked it up there), so every read and merge goes through the
- * host chat's pin, recorded here as `pinKey`.
+ * visiting PR, or the app restarts.
+ *
+ * A pull request is GitHub's, wherever its lane lives. When a reachable
+ * machine holds the PR's row (the chat's own, or another one such as a DAEX
+ * Cloud computer that is awake), the tab reads and merges through that
+ * machine (`prPin`), which also knows the lane and its chat. Otherwise the tab
+ * shows the PR straight from GitHub by its coordinates (`github`), the way the
+ * PRs page shows a PR no machine has a row for; an owner that is offline only
+ * holds back the merge (`mergeBlockedReason`), never the view.
  */
 export type VisitingPr = {
+  /** The row's id on `prPin`'s machine, or `github:<owner>/<repo>#<n>` for a GitHub-only PR. */
   prId: string;
   prNumber: number;
-  /** The PR's lane, on the host chat's machine. */
-  laneId: string;
+  /** The machine holding the PR's row; null: the host chat's own machine. Unused for a GitHub-only PR. */
+  prPin: OpenProjectBinding | null;
+  /** Set for a PR shown from GitHub alone, with no machine's row behind the tab. */
+  github: { owner: string; repo: string; title: string | null; state: PrState } | null;
+  /** Why merging waits (the lane's machine is offline); null when it can merge. */
+  mergeBlockedReason: string | null;
+  /** The PR's lane on its machine; null when no reachable machine knows it. */
+  laneId: string | null;
+  /** The machine that owns the lane, when it is not `prPin`'s (a GitHub-only PR whose owner is offline). */
+  laneMachineId: string | null;
+  /**
+   * Every copy the entry's facts were read through (the GitHub reader, the
+   * owner's lane list). Any of them another machine's: the entry is the
+   * account's and goes with it.
+   */
+  sourceKeys: readonly string[];
   /** The lane's name as the UI shows it, read at the click (a fallback when the live list is not there). */
-  laneName: string;
+  laneName: string | null;
   /** The chat working on the PR: the lane's most recent chat. Null when the lane has none. */
   ownerSessionId: string | null;
   ownerTitle: string | null;
@@ -120,9 +142,19 @@ export function useVisitingPr(
   return sameCopy ? entry : null;
 }
 
-// A PR on another machine's copy belongs to the account that read it.
+/** The id a GitHub-only visiting PR is known by. */
+export function githubVisitingPrId(owner: string, repo: string, number: number): string {
+  return `github:${owner.toLowerCase()}/${repo.toLowerCase()}#${number}`;
+}
+
+// A PR read through another machine's copy belongs to the account that read it.
 registerAccountOwnedCache("chatVisitingPrs", () => {
-  const before = visitingByHostSessionId.size;
-  deleteAccountOwnedKeys(visitingByHostSessionId, (host) => visitingByHostSessionId.get(host)?.pinKey ?? null);
-  if (visitingByHostSessionId.size !== before) emit();
+  let dropped = false;
+  for (const [host, entry] of [...visitingByHostSessionId]) {
+    if ([entry.pinKey, entry.prPin?.key, ...entry.sourceKeys].some((key) => isAccountOwnedCopyKey(key))) {
+      visitingByHostSessionId.delete(host);
+      dropped = true;
+    }
+  }
+  if (dropped) emit();
 });

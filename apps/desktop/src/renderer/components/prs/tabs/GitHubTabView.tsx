@@ -114,6 +114,13 @@ type GitHubTabViewList = {
 
 type GitHubTabViewDetail = {
   selectedItem: GitHubPrListItem | null;
+  /**
+   * The PR a link asked for that no row is shown for yet (its number); the
+   * pane says it is looking instead of asking the person to pick one.
+   */
+  pendingTargetNumber?: number | null;
+  /** The list has loaded with no repository to read that PR from. */
+  pendingTargetMissing?: boolean;
   selectedBucketMismatch: boolean;
   selectedStack: GitHubPrStack | null;
   displayedItems: GitHubPrListItem[];
@@ -598,7 +605,13 @@ function GitHubTabDetail({
           color: COLORS.textDim,
         }}
       >
-        {detail.displayedItems.length === 0 ? (
+        {detail.pendingTargetNumber != null ? (
+          <span>
+            {detail.pendingTargetMissing
+              ? `Couldn't find pull request #${detail.pendingTargetNumber} here`
+              : `Looking for pull request #${detail.pendingTargetNumber}…`}
+          </span>
+        ) : detail.displayedItems.length === 0 ? (
           // Nothing to select: say so, and offer the next step.
           <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
             <span>No pull requests yet</span>
