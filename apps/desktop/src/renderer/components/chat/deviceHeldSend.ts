@@ -70,10 +70,9 @@ function rememberCopyForSend(key: string, copy: Promise<string>): void {
  * Throws a sentence when either can't reach the machine: nothing is sent,
  * and each file and comment that did not go stays here. `stagedHeldPaths`
  * are the stand-in paths of the files copied (empty when none was held), for
- * `releaseSentHeldAttachments`. `commentsHandedOver` says the store's
- * comments changed, so the send reads them again. `pin` is where those writes
- * landed (the send's pin when nothing was written): the message must go there
- * too. A resting chat's pin can stop naming its computer once that is awake.
+ * `releaseSentHeldAttachments`. `pin` is where those writes landed (the
+ * send's pin when nothing was written): the message must go there too. A
+ * resting chat's pin can stop naming its computer once that is awake.
  */
 export async function prepareDeviceHeldForSend(args: {
   api: AgentChatApi;
@@ -91,7 +90,6 @@ export async function prepareDeviceHeldForSend(args: {
 }): Promise<{
   attachments: AgentChatFileRef[];
   stagedHeldPaths: string[];
-  commentsHandedOver: boolean;
   pin: OpenProjectBinding | null;
 }> {
   const { api, sessionId, pin } = args;
@@ -164,15 +162,12 @@ export async function prepareDeviceHeldForSend(args: {
     }
   }
 
-  const commentsHandedOver = Boolean(
-    sessionId && (args.carriesComments || !args.machineRests) && threadCommentsHeldOnDevice(sessionId),
-  );
-  if (sessionId && commentsHandedOver) {
+  if (sessionId && (args.carriesComments || !args.machineRests) && threadCommentsHeldOnDevice(sessionId)) {
     try {
       await handOverHeldThreadComments(sessionId, pin, api.threadComments, onSendMachine);
     } catch (error) {
       throw notReached("comments", args.machineName, error);
     }
   }
-  return { attachments, stagedHeldPaths, commentsHandedOver, pin: landedPin };
+  return { attachments, stagedHeldPaths, pin: landedPin };
 }

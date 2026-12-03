@@ -5845,7 +5845,6 @@ export function AgentChatPane({
   const freedChatLaneRef = useRef<CloudLaneWithoutComputer | null>(null);
   // The last message this pane queued for a chat whose computer is gone or asleep (`sendThroughCloudQueue`).
   const [cloudQueueSend, setCloudQueueSend] = useState<CloudQueueSend | null>(null);
-  const cloudQueueSendInFlightRef = useRef(false);
   /** The ADE Cloud account from the shared computers read, when the draft has read it. */
   const adeCloudAccountRef = useRef<CloudAccountState | null>(null);
   // The cloud model (`devin_version`) and VM OS for the next Devin Cloud launch.
@@ -14166,6 +14165,23 @@ export function AgentChatPane({
   // say) stops checking for it. A send that has not shown up goes back in its
   // chat's saved draft, with its attachments and context, so reopening the
   // chat finds it, unless a newer draft is already there.
+  /** Takes text its chat now has out of that chat's draft: the box, or the saved draft once the pane shows another chat. */
+  const takeSentTextFromDraft = useCallback((storageKey: string, chatId: string, sent: string) => {
+    if (composerDraftStorageKeyRef.current === storageKey) {
+      // Text typed while the send was out stays in the box.
+      if (stripPendingAttachmentTokens(draftStore.get()) !== sent) return;
+      draftStore.set(draftTextLeftAfterSend(draftStore.get(), sent));
+      draftsPerSessionRef.current.delete(chatId);
+      return;
+    }
+    flushPendingComposerDraftWrite();
+    const saved = readComposerDraftSnapshot(storageKey, initialNativeControls);
+    if (!saved || stripPendingAttachmentTokens(saved.text) !== sent) return;
+    const next = { ...saved, text: draftTextLeftAfterSend(saved.text, sent), updatedAt: new Date().toISOString() };
+    writeComposerDraftSnapshot(storageKey, next);
+    draftsPerSessionRef.current.set(chatId, composerDraftMemoryFromSnapshot(next));
+  }, [draftStore, flushPendingComposerDraftWrite, initialNativeControls]);
+
   const putUnsentSendInSavedDraft = useCallback((storageKey: string, restore: UnsentSendRestore, clientSendId?: string | null) => {
     // A send a pane already saw in its chat is delivered: its words never go
     // back, or the next Enter sends them a second time.
@@ -18221,6 +18237,7 @@ export function AgentChatPane({
     const send = window.ade?.cloud?.sendChatMessage;
     if (!send) return "unsupported";
     const sentDraft = stripPendingAttachmentTokens(draftStore.get());
+    const draftStorageKeyAtSend = composerDraftStorageKeyRef.current;
     const text = sentDraft.trim();
     if (attachments.length > 0 || contextAttachments.length > 0) {
       setError({ message: `Files can't go with this message while the chat moves to a new ${BRAND.CLOUD_NAME} computer. Send the text first, then the files once it is up.`, kind: "hint" });
@@ -18233,8 +18250,6 @@ export function AgentChatPane({
       setError({ message: "This chat is still loading. Send again in a moment.", kind: "hint" });
       return "refused";
     }
-    if (cloudQueueSendInFlightRef.current) return "refused";
-    cloudQueueSendInFlightRef.current = true;
     const messageId = newClientSendId();
     // The box's agent: a model picked on another agent moves the chat to it, so the message shows as that
     // agent's and a gone computer's launch starts on it.
@@ -18253,11 +18268,12 @@ export function AgentChatPane({
       savedChatLocation(chatForeignPin, chat.chatId, () => false) ?? { chatId: chat.chatId, row: { provider } },
       { ...picked, ...(modelId ? { modelId } : {}) },
     );
+    setChatSending(chat.chatId, true);
     try {
       const answer = await send({ ...chat, messageId, text, provider, modelId: modelId || null, ...(settings ? { settings } : {}), ...(sizeId ? { sizeId } : {}) });
       if (answer.state === "unsupported") return "unsupported";
       if (answer.state === "refused") {
-        setError({ message: answer.message, kind: "status" });
+        setError({ message: answer.message, kind: "status", sessionId: chat.chatId });
         return "refused";
       }
       // Queued: the chat shows it as its own queued row (`adeCloudChatQueue.ts`),
@@ -18268,20 +18284,16 @@ export function AgentChatPane({
       sentPromptHistory.record(text);
       // A size picked while the send was out stays for the next send.
       if (sizeId && peekNewComputerSize(chat.machineKey) === sizeId) pickNewComputerSize(chat.machineKey, null);
-      // Text typed while the send was out stays in the box.
-      if (stripPendingAttachmentTokens(draftStore.get()) === sentDraft) {
-        draftStore.set(draftTextLeftAfterSend(draftStore.get(), sentDraft));
-        draftsPerSessionRef.current.delete(chat.chatId);
-      }
+      takeSentTextFromDraft(draftStorageKeyAtSend, chat.chatId, sentDraft);
       setCloudQueueSend({ chatId: chat.chatId, wake: answer.wake.state, launchId: answer.wake.launchId ?? null, text });
       return "sent";
     } catch (sendError) {
       setError({ message: errorMessage(sendError), kind: "status", sessionId: chat.chatId });
       return "refused";
     } finally {
-      cloudQueueSendInFlightRef.current = false;
+      setChatSending(chat.chatId, false);
     }
-  }, [attachments.length, buildDeferredSessionUpdate, chatForeignPin, contextAttachments.length, draftStore, modelId, selectedSession?.provider, sentPromptHistory, sessionProvider]);
+  }, [attachments.length, buildDeferredSessionUpdate, chatForeignPin, contextAttachments.length, draftStore, modelId, selectedSession?.provider, sentPromptHistory, sessionProvider, setChatSending, takeSentTextFromDraft]);
 
   // Apply the pick on a limited chat after its model and controls render.
   const latestComposerPick = useRef(0);
@@ -18389,8 +18401,8 @@ export function AgentChatPane({
         setError({ message: PENDING_INPUT_SEND_BLOCKED_MESSAGE, kind: "status" });
         return;
       }
-      submitInFlightRef.current = true;
-      setBusy(true);
+      const draftStorageKeyAtSend = composerDraftStorageKeyRef.current;
+      setChatSending(selectedSessionId, true);
       setError(null);
       try {
         const result = await withChatPin(chatApiPin(chatRuntimePinRef.current, isBoundScopePaneRef.current), (chatPin) => agentChatApiRef.current.messageSubagent({
@@ -18398,13 +18410,12 @@ export function AgentChatPane({
           taskId: subagentView.taskId,
           text,
         }, chatPin));
-        if (result.delivered) updateComposerDraft("");
-        else setError(result.reason ?? "The subagent did not take the message.");
+        if (result.delivered) takeSentTextFromDraft(draftStorageKeyAtSend, selectedSessionId, draft);
+        else setError({ message: result.reason ?? "The subagent did not take the message.", kind: "failure", sessionId: selectedSessionId });
       } catch (messageError) {
-        setError(errorMessage(messageError));
+        setError({ message: errorMessage(messageError), kind: "failure", sessionId: selectedSessionId });
       } finally {
-        submitInFlightRef.current = false;
-        setBusy(false);
+        setChatSending(selectedSessionId, false);
       }
       return;
     }
@@ -18569,7 +18580,7 @@ export function AgentChatPane({
         if (!issueContextKept) {
           // An older DAEX on the chat's computer queued the words but not the issues.
           putBackQueued({ contextAttachments: queuedContextAttachments });
-          setError({ message: QUEUED_ISSUES_NOT_KEPT_MESSAGE, kind: "status" });
+          setError({ message: QUEUED_ISSUES_NOT_KEPT_MESSAGE, kind: "status", sessionId: selectedSessionId });
         }
       } catch (queueError) {
         putBackQueued({
@@ -18578,7 +18589,7 @@ export function AgentChatPane({
           attachmentDraftIds: queuedAttachmentDraftIds,
           contextAttachments: queuedContextAttachments,
         });
-        setError(errorMessage(queueError));
+        setError({ message: errorMessage(queueError), kind: "failure", sessionId: selectedSessionId });
       }
       return;
     }
@@ -18609,6 +18620,11 @@ export function AgentChatPane({
         ? await sendThroughCloudQueue({ machineKey: queueRoute.machineKey, chatId: selectedSessionId })
         : "unsupported";
       if (queued !== "unsupported") return;
+      // The box is another chat's now; this one's text is still in its draft.
+      if (renderSelectedSessionIdRef.current !== selectedSessionId) {
+        noteUnsentElsewhere();
+        return;
+      }
       if (queueRoute.unsupported.kind === "freed_lane") startFreedLaneChat(queueRoute.unsupported.lane);
       else setError({ message: queueRoute.unsupported.message, kind: queueRoute.unsupported.tone });
       return;
@@ -19876,6 +19892,7 @@ export function AgentChatPane({
     initialNativeControls,
     noteCloudQueuedSendBubble,
     putUnsentSendInSavedDraft,
+    takeSentTextFromDraft,
     startFreedLaneChat,
     sendThroughCloudQueue,
     chatForeignPin,
@@ -19952,7 +19969,6 @@ export function AgentChatPane({
     launchRoutesSends,
     subagentView,
     selectedSubagentCapability,
-    updateComposerDraft,
     queueSendUntilProjectOpens,
   ]);
 
