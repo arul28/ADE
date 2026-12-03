@@ -352,6 +352,16 @@ home's own model list first, and a model the scout can't run on where it runs
   machine's brain may only read and ask), only the row is saved. A scout in the
   bots scope picks it up the next time its home makes sure of its chat while
   it is idle (its next message or ask).
+- **Before its home exists:** the new-scout sheet (desktop and iPhone) offers
+  the same picker for every home: one of the person's computers lists that
+  computer's models (its machine pin), DAEX Cloud lists the account server's
+  `GET /cloud/models`, which needs no computer. The pick is the `brain` row,
+  written with the scout's other rows. A DAEX Cloud home that rests or is not
+  made yet keeps the picker in Settings › Brain too (row only, nothing woken),
+  and `daex scouts brain` saves the row when the home doesn't answer, checked
+  against this build's models. The computer's bots scope starts the scout's
+  chat on `bot.brain` (`botScope.ts` `host`) and applies a newer row on a
+  registry change (`syncBrain`), so the first turn runs on the pick.
 - **Gap:** a project's CTO reads its model from the identity's
   `modelPreferences` only, not the `brain` row. A brain change made away from
   its home saves the row but leaves the CTO on its old model until it is

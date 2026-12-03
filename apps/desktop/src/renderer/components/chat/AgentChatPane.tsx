@@ -5045,7 +5045,7 @@ export function AgentChatPane({
   // The chat API this pane talks to. A ref so every callback below reads the
   // current one without joining its dependency list; the scope a pane is given
   // does not change over its life.
-  const agentChatApiRef = useRef<AgentChatApi & Pick<MachineBoundAgentChatApi, "consumeSavedAsDraft" | "consumeQueuedByAccount">>(
+  const agentChatApiRef = useRef<AgentChatApi & Pick<MachineBoundAgentChatApi, "consumeSavedAsDraft" | "consumeQueuedByAccount" | "holdsSend">>(
     chatScope?.agentChat ?? savedChatAwareAgentChatApi(window.ade?.agentChat),
   );
   agentChatApiRef.current = chatScope?.agentChat ?? savedChatAwareAgentChatApi(window.ade?.agentChat);
@@ -19637,6 +19637,13 @@ export function AgentChatPane({
       // the list, so that waits for the task after the frame: one frame later.
       const listPatchSessionId = sessionId;
       const listPatchStartsNewTurn = !turnActive;
+      // A message the chat's API holds for a resting computer (a scout's
+      // DAEX Cloud home): no turn starts from here, so the chat never reads
+      // as running for it ("Thinking", Stop), not even while the call is out.
+      const sendHeld = !turnActive && agentChatApiRef.current.holdsSend?.({
+        attachments: selectedAttachments,
+        contextAttachments: selectedContextAttachments,
+      }) === true;
       pendingSendListPatchRef.current?.flush();
       // A shared lane can keep the message as a draft for the owner: no turn
       // starts, so the chat's row goes back to how it was before the send.
@@ -19656,6 +19663,7 @@ export function AgentChatPane({
         flush: runAfterNextPaint(() => {
           if (pendingSendListPatchRef.current === listPatch) pendingSendListPatchRef.current = null;
           touchSession(listPatchSessionId, submittedAt);
+          if (sendHeld) return;
           patchSessionSummary(
             listPatchSessionId,
             activeTurnSessionSummaryPatch(submittedAt, listPatchStartsNewTurn),
@@ -19709,7 +19717,7 @@ export function AgentChatPane({
           // Shows the turn as starting until its first event arrives (see
           // `useComposerSendStart`); this send's own failure drops it below.
           // Codex's /goal can answer with no turn, so it is left out.
-          if (!isCodexGoalSlashCommand) {
+          if (!isCodexGoalSlashCommand && !sendHeld) {
             noteChatSendStarting(
               sessionId,
               sendAttemptId,

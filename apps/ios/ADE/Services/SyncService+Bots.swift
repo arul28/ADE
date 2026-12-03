@@ -1346,6 +1346,10 @@ final class BotsStore: ObservableObject {
   /// First messages of new cloud scouts whose computer was not up yet. Kept on
   /// disk so an app quit loses none, tagged with the account that wrote them.
   @Published private(set) var heldFirstMessages: [HeldFirstMessage] = BotsStore.readHeld()
+  /// First messages a connected brain took for a new cloud scout (that brain
+  /// keeps and sends them, not this phone), kept only to show them "on its
+  /// way" until the scout's chat exists, so a reopened page never asks again.
+  @Published private(set) var sentFirstMessages: [HeldFirstMessage] = BotsStore.readHeld(key: BotsStore.sentKey)
 
   private var rows: [BotRegistryRowInput] = []
   private var generation = 0
@@ -1471,6 +1475,8 @@ final class BotsStore: ObservableObject {
     pinError = nil
     heldFirstMessages = []
     Self.writeHeld([])
+    sentFirstMessages = []
+    Self.writeHeld([], key: Self.sentKey)
   }
 
   private func apply(rows next: [BotRegistryRowInput]) {
@@ -1617,23 +1623,55 @@ final class BotsStore: ObservableObject {
     return held.text
   }
 
-  private static let heldKey = "daex.bots.heldFirstMessages.v1"
+  /// Notes a first message a connected brain took (display only: nothing here sends it).
+  func noteFirstMessageSent(_ text: String, for botId: String) {
+    guard let owner = AccountService.shared.identity?.userId else { return }
+    let dayAgo = Date().addingTimeInterval(-24 * 60 * 60)
+    var next = sentFirstMessages.filter { entry in
+      entry.botId != botId && (Self.heldDate(entry.heldAt).map { $0 > dayAgo } ?? false)
+    }
+    next.append(HeldFirstMessage(owner: owner, botId: botId, text: text, heldAt: BotRegistry.nowISO()))
+    sentFirstMessages = next
+    Self.writeHeld(next, key: Self.sentKey)
+  }
 
-  private static func readHeld() -> [HeldFirstMessage] {
-    guard let data = UserDefaults.standard.data(forKey: heldKey),
+  /// The first message on its way to a new cloud scout: held on this phone,
+  /// or taken by a connected brain (until the scout's chat exists, a day at most).
+  func firstMessageOnItsWay(for botId: String) -> String? {
+    guard let owner = AccountService.shared.identity?.userId else { return nil }
+    if let held = heldFirstMessages.first(where: { $0.botId == botId && $0.owner == owner }) { return held.text }
+    guard let sent = sentFirstMessages.first(where: { $0.botId == botId && $0.owner == owner }),
+          let at = Self.heldDate(sent.heldAt), at > Date().addingTimeInterval(-24 * 60 * 60) else { return nil }
+    // Its chat exists (or answered): the chat itself shows the message from here.
+    if let bot = bot(botId), nonEmptyTrimmed(bot.status?.sessionId) != nil || (bot.status?.lastReplySeq ?? 0) > 0 { return nil }
+    return sent.text
+  }
+
+  /// `BotRegistry.nowISO()` writes fractional seconds.
+  private static func heldDate(_ text: String) -> Date? {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return formatter.date(from: text) ?? ISO8601DateFormatter().date(from: text)
+  }
+
+  private static let heldKey = "daex.bots.heldFirstMessages.v1"
+  private static let sentKey = "daex.bots.sentFirstMessages.v1"
+
+  private static func readHeld(key: String = heldKey) -> [HeldFirstMessage] {
+    guard let data = UserDefaults.standard.data(forKey: key),
           let held = try? JSONDecoder().decode([HeldFirstMessage].self, from: data) else { return [] }
     return held
   }
 
-  private static func writeHeld(_ held: [HeldFirstMessage]) {
+  private static func writeHeld(_ held: [HeldFirstMessage], key: String = heldKey) {
     #if DEBUG
     // The preview screens never touch this phone's saved state.
     if ADEPreviewScreen.requested != nil { return }
     #endif
     if held.isEmpty {
-      UserDefaults.standard.removeObject(forKey: heldKey)
+      UserDefaults.standard.removeObject(forKey: key)
     } else if let data = try? JSONEncoder().encode(held) {
-      UserDefaults.standard.set(data, forKey: heldKey)
+      UserDefaults.standard.set(data, forKey: key)
     }
   }
 

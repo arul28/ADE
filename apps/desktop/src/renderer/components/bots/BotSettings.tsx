@@ -16,9 +16,9 @@ import type { CtoHomeBridge } from "../cto/ctoHomeBridge";
 import { botRecordOf, renameBot } from "./avatar/botLookRegistry";
 import type { BotHomeView } from "./botHome";
 import { useBotModelOptions } from "./useBotModelOptions";
+import { BotBrainPicker } from "./BotBrainPicker";
 import { useAdeCloudAccountRead } from "../../lib/adeCloudAccountRead";
 import { CtoCopyBody } from "../cto/CtoAccountCopyView";
-import { getModelById } from "../../../shared/modelRegistry";
 import { botPath } from "./BotsPage";
 import { useBotProjectOptions } from "./botProjectOptions";
 import { useLocalDeviceId } from "./botHome";
@@ -149,6 +149,7 @@ export function BotSettings({
           bot={bot}
           pane={pane}
           modelId={currentModelId}
+          brain={{ reasoningEffort: currentEffort, availableModelIds, loadingModels, catalogScopeKey, switchingModel, onModelChange }}
           canWake={Boolean(home.target)}
           waking={waking}
           wakeError={wakeError}
@@ -157,7 +158,7 @@ export function BotSettings({
       );
     }
     return <p className="ade-modern-muted">Loading…</p>;
-  }, [bot, bridge, currentModelId, home.label, home.offline, home.resting, home.target, wake, wakeError, waking]);
+  }, [availableModelIds, bot, bridge, catalogScopeKey, currentEffort, currentModelId, home.label, home.offline, home.resting, home.target, loadingModels, onModelChange, switchingModel, wake, wakeError, waking]);
 
   const extraSections = useMemo<CtoSettingsExtraSection[]>(() => [
     { id: "project", label: "Project", icon: <FolderSimple size={15} />, render: () => <ProjectSection bot={bot} /> },
@@ -207,6 +208,7 @@ function RestingPane({
   bot,
   pane,
   modelId,
+  brain,
   canWake,
   waking,
   wakeError,
@@ -215,6 +217,15 @@ function RestingPane({
   bot: BotSummary;
   pane: CtoSettingsSection;
   modelId: string;
+  /** Its brain while the computer rests or is not made: a pick is the registry row, read when it next starts. */
+  brain: {
+    reasoningEffort: string | null;
+    availableModelIds: string[];
+    loadingModels: boolean;
+    catalogScopeKey: string;
+    switchingModel: boolean;
+    onModelChange: (modelId: string, reasoningEffort: string | null) => Promise<void>;
+  };
   canWake: boolean;
   waking: boolean;
   wakeError: string | null;
@@ -222,6 +233,7 @@ function RestingPane({
 }) {
   const copyRead = useAdeCloudAccountRead(pane === "brain" ? null : { call: "botCopy" as const, botId: bot.id });
   const copy = copyRead.state.data?.available ? copyRead.state.data.copy : null;
+  const [brainError, setBrainError] = useState<string | null>(null);
   const action = !canWake
     ? <p className="ade-modern-muted">Its {BRAND.CLOUD_NAME} computer starts with its first message; change these then.</p>
     : waking
@@ -239,13 +251,39 @@ function RestingPane({
         </div>
       );
   if (pane === "brain") {
-    const label = modelId ? getModelById(modelId)?.displayName ?? modelId : null;
+    // The pick is the account's brain row, saved now, computer or not; the
+    // computer reads it when it starts (or wakes) and runs its next turn on it.
+    const hint = brain.loadingModels
+      ? "Reading its models…"
+      : brainError
+        ? <span style={{ color: "var(--kit-crit)" }}>{brainError}</span>
+        : brain.switchingModel
+          ? "Saving…"
+          : canWake
+            ? "Used from its next turn. Its computer stays asleep."
+            : `Its ${BRAND.CLOUD_NAME} computer starts on this with its first message.`;
     return (
       <ModernSection group={CTO_SETTINGS_GROUP} anchor="bot.brain.resting" title="Brain">
         <ModernRows>
-          <ModernRow title="Main model" hint={label ? "What it last ran on" : "It picks one when its computer starts"} control={<span className="text-[12.5px] text-fg">{label ?? "Not chosen yet"}</span>} />
+          <ModernRow
+            title="Main model"
+            hint={hint}
+            control={(
+              <BotBrainPicker
+                modelId={modelId}
+                reasoningEffort={brain.reasoningEffort}
+                availableModelIds={brain.availableModelIds}
+                catalogScopeKey={brain.catalogScopeKey}
+                disabled={brain.switchingModel || brain.loadingModels || brain.availableModelIds.length === 0}
+                emptyLabel={brain.availableModelIds.length ? "Not chosen yet" : "No models listed"}
+                onChange={(next, effort) => {
+                  setBrainError(null);
+                  void brain.onModelChange(next, effort).catch((err) => setBrainError(ipcErrorMessage(err) || "Couldn't save."));
+                }}
+              />
+            )}
+          />
         </ModernRows>
-        <div className="mt-3">{action}</div>
       </ModernSection>
     );
   }
