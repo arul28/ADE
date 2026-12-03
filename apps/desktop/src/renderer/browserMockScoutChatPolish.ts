@@ -352,3 +352,102 @@ export function browserMockScoutStallEvents(sessionId: string, enabled: boolean)
 
   return out;
 }
+
+/**
+ * `?mockScoutNotes=1`: seeds the scout chat with `cto_learned` rows across
+ * project_notes, user_notes, and rules so before/after screenshots clearly show
+ * quiet project-note rows vs single-line visible rules and person notes.
+ */
+export function browserMockScoutNotesEvents(sessionId: string, enabled: boolean): any[] {
+  if (!enabled || (sessionId !== "mock-cto-session" && sessionId !== "mock-bot-session-1")) return [];
+  const out: any[] = [];
+  let seq = 1;
+  const push = (event: any) => {
+    const offset = seq * 10_000;
+    out.push({
+      sessionId,
+      sequence: seq,
+      timestamp: new Date(POLISH_BASE_MS + offset).toISOString(),
+      event,
+    });
+    seq += 1;
+  };
+
+  push({
+    type: "user_message",
+    messageId: "notes-u1",
+    turnId: "notes-t1",
+    text: "Keep track of the release branch notes, my PR preference, and that rule about quiet turns.",
+  });
+  push({
+    type: "text",
+    turnId: "notes-t1",
+    itemId: "notes-m1",
+    text: "Got it — I saved the project note, noted your preference, and added the rule.",
+  });
+  // 1. Project note updated (should be quiet: ONLY "Updated a note", click opens full text + Undo)
+  push({
+    type: "cto_learned",
+    turnId: "notes-t1",
+    learnId: "learn-project-updated",
+    changes: [
+      {
+        id: "ch-proj-1",
+        area: "project_notes",
+        op: "changed",
+        text: "Scout chat polish lane (0a199e60) carries 4 separate commits covering quotes, spacing, reply-to jumps, reactions, noReply guard, stall pills, and quiet note updates across desktop, web, and iOS.",
+        previous: "Scout chat polish lane carries Parts 1-5 only.",
+      },
+    ],
+  });
+  // 2. Project note saved (should be quiet: ONLY "Saved a note", click opens full text + Undo)
+  push({
+    type: "cto_learned",
+    turnId: "notes-t1",
+    learnId: "learn-project-added",
+    changes: [
+      {
+        id: "ch-proj-2",
+        area: "project_notes",
+        op: "added",
+        text: "DerivedData for lane iOS simulator builds stays at .ade/cache/ios-simulator/DerivedData on /Volumes/Dev so internal disk space is preserved.",
+      },
+    ],
+  });
+  // 3. Note about the person (MUST stay visible on one clean line)
+  push({
+    type: "cto_learned",
+    turnId: "notes-t1",
+    learnId: "learn-user-note",
+    changes: [
+      {
+        id: "ch-user-1",
+        area: "user_notes",
+        op: "added",
+        text: "Prefers concise summaries with before/after screenshots and never wants PRs opened without asking.",
+      },
+    ],
+  });
+  // 4. Rule (MUST stay visible on one clean line)
+  push({
+    type: "cto_learned",
+    turnId: "notes-t1",
+    learnId: "learn-rule-1",
+    changes: [
+      {
+        id: "ch-rule-1",
+        area: "rules",
+        op: "added",
+        text: "Never end a person-authored turn silently with noReply; always reply in words or react with 👀.",
+      },
+    ],
+  });
+  push({
+    type: "done",
+    turnId: "notes-t1",
+    status: "completed",
+    model: "claude-opus-5-5",
+  });
+
+  return out;
+}

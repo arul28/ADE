@@ -377,6 +377,12 @@ enum CtoPreviewData {
       envelope(12, .done(status: "completed", summary: "", usage: WorkUsageSummary(turnCount: 1, inputTokens: 18_420, outputTokens: 1_120, cacheReadTokens: 9_200, cacheCreationTokens: 0, costUsd: 0.04), turnId: "t1", model: "claude-sonnet-5", modelId: "anthropic/claude-sonnet-5"), minutesAgo: 29),
       envelope(13, .ctoLearned(learnId: "learn-t1", changes: learnedChanges(undoneLast: true), turnId: "t1"), minutesAgo: 12),
       envelope(14, .systemNotice(kind: AgentChatNoticeKind.ctoContextRefreshed.rawValue, message: "Fresh context — notes, open work, the story so far and the newest messages carried over.", detail: nil, turnId: nil, steerId: nil), minutesAgo: 10),
+      envelope(36, .ctoLearned(learnId: "learn-note-only", changes: [
+        CtoLearnedChange(id: "ch-note-only", area: .projectNotes, op: .changed, text: "Scout chat polish lane keeps 4 separate commits covering quotes, spacing, reactions, noReply, stall pills, and quiet notes.", previous: "Old lane note"),
+      ], turnId: "t1"), minutesAgo: 9.5),
+      envelope(37, .ctoLearned(learnId: "learn-user-only", changes: [
+        CtoLearnedChange(id: "ch-user-only", area: .userNotes, op: .added, text: "Prefers concise summaries with before/after screenshots."),
+      ], turnId: "t1"), minutesAgo: 9.4),
       stallCheck,
       envelope(33, .toolCall(tool: "mcp__ade__getChatStatus", argsText: #"{"sessionId":"child-1"}"#, itemId: "tc-stall-1", parentItemId: nil, turnId: "t-stall-1"), minutesAgo: 8.95),
       envelope(34, .toolResult(tool: "mcp__ade__getChatStatus", resultText: #"{"status":"running","summary":"Still running test suite"}"#, itemId: "tc-stall-1", parentItemId: nil, turnId: "t-stall-1", status: .completed, sources: nil, sourceRefsOmittedForMobile: nil), minutesAgo: 8.9),

@@ -706,8 +706,10 @@ struct CtoToolChipView: View {
 // MARK: - Learned
 
 /// What one turn learned, as one line in the thread like the "Tracking" and
-/// "Scheduled" chips: "Learned 4 things", or the one thing itself. A tap
-/// opens the list, with an Undo per change (desktop `CtoLearnedRow`).
+/// "Scheduled" chips. Project notes show only the short label ("Saved a note",
+/// "Updated a note", "Dropped a note") with no note text until tapped; rules
+/// and notes about the person keep one clean line of text visible on the pill.
+/// A tap opens the full text with Undo per change (desktop `CtoLearnedRow`).
 struct CtoLearnedCard: View {
   let model: WorkCtoLearnedModel
   let accent: Color
@@ -715,12 +717,67 @@ struct CtoLearnedCard: View {
 
   @State private var open = false
 
-  private var summary: String {
-    if model.changes.count == 1, let only = model.changes.first { return only.text }
-    return "\(model.changes.count) things"
+  private static func verb(for change: CtoLearnedChange) -> String {
+    switch (change.area, change.op) {
+    case (.projectNotes, .added): return "Saved a note"
+    case (.projectNotes, .changed): return "Updated a note"
+    case (.projectNotes, .removed): return "Dropped a note"
+    case (.userNotes, .added): return "Noted about you"
+    case (.userNotes, .changed): return "Updated a note about you"
+    case (.userNotes, .removed): return "Forgot about you"
+    case (.rules, .added): return "New rule"
+    case (.rules, .changed): return "Sharpened a rule"
+    case (.rules, .removed): return "Dropped a rule"
+    case (.skill, .added): return "Saved a skill"
+    case (.skill, .changed): return "Updated a skill"
+    case (.skill, .removed): return "Deleted a skill"
+    }
+  }
+
+  private static func singleLine(_ text: String) -> String {
+    text
+      .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
+      .joined(separator: " ")
+  }
+
+  private var isProjectNotesOnly: Bool {
+    !model.changes.isEmpty && model.changes.allSatisfy { $0.area == .projectNotes }
+  }
+
+  private var primary: CtoLearnedChange? {
+    model.changes.first(where: { $0.area != .projectNotes }) ?? model.changes.first
+  }
+
+  private var labelText: String {
+    guard let primary else { return "Learned" }
+    if isProjectNotesOnly {
+      if model.changes.count == 1 { return Self.verb(for: primary) }
+      if model.changes.allSatisfy({ $0.op == .added }) { return "Saved \(model.changes.count) notes" }
+      if model.changes.allSatisfy({ $0.op == .removed }) { return "Dropped \(model.changes.count) notes" }
+      return "Updated \(model.changes.count) notes"
+    }
+    return Self.verb(for: primary)
+  }
+
+  private var previewText: String? {
+    guard !isProjectNotesOnly, let primary else { return nil }
+    let line = Self.singleLine(primary.text)
+    return line.isEmpty ? nil : line
+  }
+
+  private var moreCount: Int {
+    guard !isProjectNotesOnly else { return 0 }
+    return max(0, model.changes.count - 1)
   }
 
   private var allUndone: Bool { !model.changes.isEmpty && model.changes.allSatisfy(\.undone) }
+
+  private var accessibilitySummary: String {
+    var parts = [labelText]
+    if let previewText { parts.append(previewText) }
+    if moreCount > 0 { parts.append("+\(moreCount) more") }
+    return parts.joined(separator: ": ")
+  }
 
   var body: some View {
     Button {
@@ -730,16 +787,25 @@ struct CtoLearnedCard: View {
         Image(systemName: "lightbulb")
           .font(.system(size: 11, weight: .semibold))
           .foregroundStyle(accent)
-        Text("Learned")
+        Text(labelText)
           .font(.footnote.weight(.semibold))
           .foregroundStyle(ADEColor.textPrimary.opacity(0.82))
+          .strikethrough(allUndone && previewText == nil, color: ADEColor.textMuted)
           .fixedSize()
-        Text(summary)
-          .font(.footnote)
-          .foregroundStyle(ADEColor.textSecondary)
-          .strikethrough(allUndone, color: ADEColor.textMuted)
-          .lineLimit(1)
-          .truncationMode(.tail)
+        if let previewText {
+          Text(previewText)
+            .font(.footnote)
+            .foregroundStyle(ADEColor.textSecondary)
+            .strikethrough(allUndone || primary?.op == .removed, color: ADEColor.textMuted)
+            .lineLimit(1)
+            .truncationMode(.tail)
+        }
+        if moreCount > 0 {
+          Text("+\(moreCount)")
+            .font(.caption.weight(.medium))
+            .foregroundStyle(ADEColor.textMuted)
+            .fixedSize()
+        }
       }
       .padding(.horizontal, 10)
       .frame(minHeight: 28)
@@ -752,8 +818,8 @@ struct CtoLearnedCard: View {
     .buttonStyle(.plain)
     .padding(.vertical, -8)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .accessibilityLabel("Learned: \(summary)")
-    .accessibilityHint("Shows what it learned, with Undo.")
+    .accessibilityLabel(accessibilitySummary)
+    .accessibilityHint("Shows details, with Undo.")
     .accessibilityIdentifier("Cto.Learned")
     .sheet(isPresented: $open) {
       CtoLearnedList(model: model, accent: accent, live: live)

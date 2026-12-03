@@ -213,7 +213,7 @@ import { applyBrowserMockProjectMove } from "./browserMockProjectMove";
 import { applyBrowserMockProviderLogins } from "./browserMockProviderLogins";
 import { applyBrowserMockComputerSignIns } from "./browserMockComputerSignIns";
 import { browserMockCtoSpawnEvents } from "./browserMockCtoSpawns";
-import { browserMockScoutChatPolishEvents, browserMockScoutStallEvents } from "./browserMockScoutChatPolish";
+import { browserMockScoutChatPolishEvents, browserMockScoutNotesEvents, browserMockScoutStallEvents } from "./browserMockScoutChatPolish";
 
 import type { AdeAccountMachine, AdeAccountMachineWipe } from "../shared/types/account";
 
@@ -4049,6 +4049,7 @@ function getMockChatTranscriptEvents(sessionId: string): any[] {
     ...browserMockCtoSpawnEvents(sessionId, BROWSER_MOCK_CTO_SPAWNS),
     ...browserMockScoutChatPolishEvents(sessionId, BROWSER_MOCK_SCOUT_CHAT_POLISH),
     ...browserMockScoutStallEvents(sessionId, BROWSER_MOCK_SCOUT_STALL),
+    ...browserMockScoutNotesEvents(sessionId, BROWSER_MOCK_SCOUT_NOTES),
     ...browserMockScoutReplyEvents(sessionId),
     ...(browserMockSentEvents.get(sessionId) ?? []),
   ];
@@ -4099,6 +4100,7 @@ const BROWSER_MOCK_SPONSORED = browserMockParam("mockSponsored");
 const BROWSER_MOCK_CTO_SPAWNS = browserMockParam("mockCtoSpawns");
 const BROWSER_MOCK_SCOUT_CHAT_POLISH = browserMockFlag("mockScoutChatPolish");
 const BROWSER_MOCK_SCOUT_STALL = browserMockFlag("mockScoutStall");
+const BROWSER_MOCK_SCOUT_NOTES = browserMockFlag("mockScoutNotes");
 function browserMockSponsoredTurnEvents(sessionId: string): any[] {
   if (!BROWSER_MOCK_SPONSORED || !/^(cloud-chat-1|mock-session-codex-1)$/.test(sessionId)) return [];
   const at = (offsetMs: number) => new Date(Date.now() - 60_000 + offsetMs).toISOString();
