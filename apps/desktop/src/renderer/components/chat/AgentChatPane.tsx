@@ -24967,12 +24967,15 @@ export function AgentChatPane({
         footer={isEmptyState || appPanelOpen
           ? undefined
           : composerWithTypographyRoot}
-        onDragOver={handleChatPaneDragOver}
-        onDragOverCapture={clearChatPaneDropActive}
-        onDragLeave={handleChatPaneDragLeave}
-        onDrop={handleChatPaneDrop}
-        onDropCapture={clearChatPaneDropActive}
-        dropOverlay={chatPaneDropActive ? <ChatAttachmentDropOverlay variant="pane" /> : undefined}
+        // The pop-up's pane is its whole transparent window, so a pane-wide
+        // drop target would tint the empty screen around the box. There only
+        // the composer takes a drop.
+        onDragOver={popupDraftLayout ? undefined : handleChatPaneDragOver}
+        onDragOverCapture={popupDraftLayout ? undefined : clearChatPaneDropActive}
+        onDragLeave={popupDraftLayout ? undefined : handleChatPaneDragLeave}
+        onDrop={popupDraftLayout ? undefined : handleChatPaneDrop}
+        onDropCapture={popupDraftLayout ? undefined : clearChatPaneDropActive}
+        dropOverlay={chatPaneDropActive && !popupDraftLayout ? <ChatAttachmentDropOverlay variant="pane" /> : undefined}
         footerClassName={compactShell ? "px-0 pb-0 pt-0" : undefined}
         overlayFooter
         bodyClassName="flex min-h-0 flex-col overflow-hidden"
