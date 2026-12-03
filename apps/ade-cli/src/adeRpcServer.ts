@@ -1654,7 +1654,7 @@ const CTO_OPERATOR_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: "noReply",
-    description: "End this turn with no reply: a child chat, a schedule or DAEX woke you and the person needs nothing new (progress, a push, a PR opened, checks running, a review round, a conflict the child fixed). Call it last; text after it is not shown.",
+    description: "End this turn with no written reply: only when a child chat, a schedule or DAEX woke you and the person needs nothing new, or after you already left 👀 or replied in words. Refused if the person wrote in this turn without a reply or reaction yet. Call it last; text after it is not shown.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

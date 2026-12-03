@@ -1232,6 +1232,8 @@ import {
 import {
   clipReplyToPreview,
   ctoLookingReactTarget,
+  ctoNoReplyRefusal,
+  ctoSilentPersonTurnFallback,
   ctoTurnEndsQuiet,
   isCtoReviewMessage,
   newCtoQuietTurnState,
@@ -28832,6 +28834,30 @@ export function createAgentChatService(args: {
     options: CommitChatEventOptions = {},
   ): void => {
     let decoratedEvent = event.type === "error" ? decorateAgentCliError(managed, event) : event;
+    if (decoratedEvent.type === "done" && managed.session.identityKey === "cto") {
+      // Never leave the person with silence when they wrote in this turn: if
+      // the turn completed with neither visible words nor a reaction (across
+      // any provider), emit a fallback reaction (or brief reply if no target
+      // key is in memory) right before committing `done`.
+      const fallback = ctoSilentPersonTurnFallback(managed.ctoTurn, decoratedEvent);
+      if (fallback) {
+        if (managed.ctoTurn) managed.ctoTurn.quiet = null;
+        if (fallback.kind === "reaction") {
+          commitChatEvent(managed, {
+            type: "user_message_reaction",
+            targetKey: fallback.targetKey,
+            emoji: fallback.emoji,
+            ...(decoratedEvent.turnId ? { turnId: decoratedEvent.turnId } : {}),
+          }, options);
+        } else {
+          commitChatEvent(managed, {
+            type: "text",
+            text: fallback.text,
+            ...(decoratedEvent.turnId ? { turnId: decoratedEvent.turnId } : {}),
+          }, options);
+        }
+      }
+    }
     if (decoratedEvent.type === "done") {
       // What the completion chime needs to stay silent, stamped where it is
       // known: a quiet CTO ending (read before the step below clears it) and
@@ -75806,6 +75832,9 @@ export function createAgentChatService(args: {
   const endCtoTurnQuietly = (args: { sessionId: string }): { quiet: boolean; note?: string } => {
     const turn = runningCtoTurn(args.sessionId, "noReply");
     if ("note" in turn) return { quiet: false, note: turn.note };
+    flushBufferedText(turn.managed, "interleave");
+    const refusal = ctoNoReplyRefusal(turn.managed.ctoTurn);
+    if (refusal) return { quiet: false, note: refusal };
     endCtoTurnWithoutText(turn.managed, turn.turnId);
     return { quiet: true };
   };

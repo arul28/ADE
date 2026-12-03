@@ -4194,9 +4194,10 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
 
   defineLazyTool(tools, "noReply", () => core({
     description:
-      "End this turn with no reply. Use it when a child chat, a schedule or DAEX woke you and the person needs "
-      + "nothing new: progress, a push, a PR opened, checks running, a review round, a conflict the child fixed. "
-      + "Call it last and write nothing after it; any text after it is not shown.",
+      "End this turn with no written reply. Use it only when a child chat, a schedule or DAEX woke you and the person "
+      + "needs nothing new (progress, a push, a PR opened, checks running, a review round, a conflict the child fixed), "
+      + "or after you already left 👀 or replied in words. Refused if the person wrote in this turn without a reply or "
+      + "reaction yet. Call it last and write nothing after it; any text after it is not shown.",
     inputSchema: z.object({}),
     execute: async () => {
       if (!deps.endTurnQuietly) return { success: false, error: "Ending quietly is not available on this runtime." };

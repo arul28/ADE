@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { AgentChatEvent, AgentChatProvider } from "../../../shared/types/chat";
-import { newCtoQuietTurnState, startCtoQuietTurn, stepCtoQuietTurn, type CtoQuietTurnState } from "./ctoQuietTurn";
+import {
+  ctoNoReplyRefusal,
+  ctoSilentPersonTurnFallback,
+  newCtoQuietTurnState,
+  startCtoQuietTurn,
+  stepCtoQuietTurn,
+  type CtoQuietTurnState,
+} from "./ctoQuietTurn";
 
 const said = (text: string, turnId?: string): AgentChatEvent => ({ type: "text", text, ...(turnId ? { turnId } : {}) });
 const done = (turnId: string): AgentChatEvent => ({ type: "done", turnId, status: "completed" });
@@ -71,7 +78,13 @@ describe("stepCtoQuietTurn", () => {
       start: quietIn("t-1"),
       events: [person("m-1", { deliveryState: "delivered" }), said("answer", "t-1")],
       shown: ["answer"],
-      end: { quiet: null, reactTarget: "message:m-1", replyTarget: { targetKey: "message:m-1", preview: "hi" } },
+      end: {
+        quiet: null,
+        reactTarget: "message:m-1",
+        replyTarget: { targetKey: "message:m-1", preview: "hi" },
+        personWroteInTurn: true,
+        personRespondedInTurn: true,
+      },
     },
     {
       name: "a steer that comes back unread stops being the reaction target",
@@ -94,6 +107,7 @@ describe("stepCtoQuietTurn", () => {
         correction: "No, never push straight to main",
         replyTarget: { targetKey: "message:m-1", preview: "No, never push straight to main" },
         midTaskTargets: [{ targetKey: "message:m-2", preview: "thanks" }],
+        personWroteInTurn: true,
       },
     },
     {
@@ -120,6 +134,8 @@ describe("stepCtoQuietTurn", () => {
         reactTarget: "message:m-1",
         reviewPending: false,
         replyTarget: { targetKey: "message:m-1", preview: "hi" },
+        personWroteInTurn: true,
+        personRespondedInTurn: true,
       },
     },
   ])("$name", ({ start, events, shown, end }) => {
@@ -150,5 +166,73 @@ describe("stepCtoQuietTurn", () => {
     stepCtoQuietTurn(state, done("t-2"), "opencode");
     startCtoQuietTurn(state);
     expect(stepCtoQuietTurn(state, said("hello", "t-3"), "opencode")).toBe(false);
+  });
+
+  it("refuses noReply when the person wrote in a turn without a reply or reaction, allows it after 👀 or words, and allows wakes", () => {
+    const state = newCtoQuietTurnState();
+    // Wake turn (child report): noReply allowed.
+    const childWake: AgentChatEvent = {
+      type: "user_message",
+      text: "Child finished",
+      metadata: { hostContinuation: { reason: "cto_child_report" } },
+    };
+    stepCtoQuietTurn(state, childWake, "claude");
+    expect(ctoNoReplyRefusal(state)).toBeNull();
+
+    // Mid-task person steer arrives inside that wake turn: now noReply is refused.
+    stepCtoQuietTurn(state, { type: "user_message", text: "Can you also check staging?", steerId: "s-1", deliveryState: "delivered" }, "claude");
+    expect(ctoNoReplyRefusal(state)).toContain("cannot end silently");
+
+    // Reacting with 👀 satisfies the turn so 👀 + noReply still works.
+    stepCtoQuietTurn(state, { type: "user_message_reaction", targetKey: "steer:s-1", emoji: "👀", turnId: "t-1" }, "claude");
+    expect(ctoNoReplyRefusal(state)).toBeNull();
+
+    // Another person message mid-turn reopens the requirement.
+    stepCtoQuietTurn(state, { type: "user_message", text: "And run the smoke test", steerId: "s-2", deliveryState: "delivered" }, "claude");
+    expect(ctoNoReplyRefusal(state)).toContain("cannot end silently");
+
+    // Replying in words (e.g. replyNow) satisfies the turn.
+    stepCtoQuietTurn(state, said("Queued the smoke test too.", "t-1"), "claude");
+    expect(ctoNoReplyRefusal(state)).toBeNull();
+
+    stepCtoQuietTurn(state, done("t-1"), "claude");
+    expect(ctoNoReplyRefusal(state)).toBeNull();
+  });
+
+  it("produces a fallback reaction (👀 after delegation, 👍 otherwise) or short text if a person turn finishes silently", () => {
+    const completedDone = (turnId: string): Extract<AgentChatEvent, { type: "done" }> => ({
+      type: "done",
+      turnId,
+      status: "completed",
+    });
+
+    const delegated = newCtoQuietTurnState();
+    stepCtoQuietTurn(delegated, { type: "user_message", text: "Fix the sidebar", messageId: "m-1", turnId: "t-1" }, "codex");
+    stepCtoQuietTurn(delegated, { type: "tool_call", tool: "mcp__ade__spawnChat", itemId: "tc-1", args: {}, turnId: "t-1" }, "codex");
+    expect(ctoSilentPersonTurnFallback(delegated, completedDone("t-1"))).toEqual({
+      kind: "reaction",
+      targetKey: "message:m-1",
+      emoji: "👀",
+    });
+
+    const plain = newCtoQuietTurnState();
+    stepCtoQuietTurn(plain, { type: "user_message", text: "Sounds good", messageId: "m-2", turnId: "t-2" }, "antigravity");
+    expect(ctoSilentPersonTurnFallback(plain, completedDone("t-2"))).toEqual({
+      kind: "reaction",
+      targetKey: "message:m-2",
+      emoji: "👍",
+    });
+    // Interrupted / failed turns never fabricate a fallback.
+    expect(ctoSilentPersonTurnFallback(plain, { type: "done", turnId: "t-2", status: "interrupted" })).toBeNull();
+    expect(ctoSilentPersonTurnFallback(plain, { type: "done", turnId: "t-2", status: "failed" })).toBeNull();
+
+    // Without a reactTarget key, falls back to a brief text acknowledgement.
+    const noKey = newCtoQuietTurnState();
+    stepCtoQuietTurn(noKey, { type: "user_message", text: "Hand this off" }, "claude");
+    stepCtoQuietTurn(noKey, { type: "subagent_started", taskId: "sub-1", description: "Helper task", turnId: "t-3" }, "claude");
+    expect(ctoSilentPersonTurnFallback(noKey, completedDone("t-3"))).toEqual({
+      kind: "text",
+      text: "Passed that along — I'll follow up once it's done.",
+    });
   });
 });
