@@ -58,6 +58,8 @@ export function registerVisitingPrHost(hostSessionId: string): () => void {
   hostSessionIdOnScreen = hostSessionId;
   return () => {
     if (hostSessionIdOnScreen === hostSessionId) hostSessionIdOnScreen = null;
+    // The person left this chat: a PR merged from its visiting tab has done its job.
+    closeVisitingPrIfMerged(hostSessionId);
   };
 }
 
@@ -94,8 +96,7 @@ export function markVisitingPrMerged(hostSessionId: string, prId: string): void 
   emit();
 }
 
-/** The person left the host chat: a merged visiting PR has done its job. */
-export function closeVisitingPrIfMerged(hostSessionId: string | null | undefined): void {
+function closeVisitingPrIfMerged(hostSessionId: string | null | undefined): void {
   if (!hostSessionId || !visitingByHostSessionId.get(hostSessionId)?.merged) return;
   closeVisitingPr(hostSessionId);
 }

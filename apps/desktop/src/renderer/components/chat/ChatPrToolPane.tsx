@@ -10,10 +10,9 @@ import { cn } from "../ui/cn";
 import { WORK_TOOL_CHROME_BUTTON, WORK_TOOL_CHROME_CHIP, WORK_TOOL_CHROME_ROW } from "../terminals/workToolChrome";
 import { ChatPrPane } from "./ChatPrPane";
 import { chatMachineId } from "./chatDeeplinks";
-import { openPrInChatToolsPane } from "./chatPrPaneRequests";
+import { openPrInChatToolsPane, subscribeChatPrSelections } from "./chatPrPaneRequests";
 import {
   closeVisitingPr,
-  closeVisitingPrIfMerged,
   markVisitingPrMerged,
   showVisitingPrTab,
   useVisitingPr,
@@ -47,8 +46,15 @@ export function ChatPrToolPane({ laneId, branchName, sessionTitle, sessionId, ru
     if (pr) setOwnPr({ sessionId, number: pr.githubPrNumber });
   }, [sessionId]);
 
-  // A merged visiting PR has done its job once the person leaves this chat.
-  useEffect(() => () => closeVisitingPrIfMerged(sessionId), [sessionId]);
+  // This chat's own PR asked for (its header pill, a same-lane chip): show the
+  // own tab, whose pane then takes the held selection on mount.
+  const showingVisiting = visiting?.showing === "visiting";
+  useEffect(() => {
+    if (!sessionId || !showingVisiting) return undefined;
+    return subscribeChatPrSelections((requestedLaneId) => {
+      if (requestedLaneId === laneId) showVisitingPrTab(sessionId, "own");
+    });
+  }, [laneId, sessionId, showingVisiting]);
 
   const own = (
     <ChatPrPane
