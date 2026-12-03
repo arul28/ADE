@@ -418,7 +418,7 @@ function chatTarget(chat: CopyRow): QueueTarget {
  * The target a send names: the saved chat, or the row a fork restore moved
  * it to (an older client still names the old machine key), or a saved CLI
  * session with that id, or a chat with no saved copy on a computer a move
- * took (`movedChatTarget`).
+ * took (`movedChatTarget`) or a scout launch made (`scoutChatTarget`).
  */
 async function resolveTarget(env: CloudEnv, userId: string, machineKey: string, chatId: string): Promise<QueueTarget | null> {
   const direct = await copyRow(env, userId, machineKey, chatId);
@@ -436,7 +436,7 @@ async function resolveTarget(env: CloudEnv, userId: string, machineKey: string, 
     order by case when machine_key = ? then 0 else 1 end, updated_at desc limit 1
   `).bind(userId, chatId, machineKey)
     .first<{ machine_key: string; session_id: string; instance_id: string | null; project_key: string | null; lane_id: string | null }>();
-  if (!cli) return await movedChatTarget(env, userId, machineKey, chatId);
+  if (!cli) return await movedChatTarget(env, userId, machineKey, chatId) ?? await scoutChatTarget(env, userId, machineKey, chatId);
   return {
     kind: "cli",
     machine_key: cli.machine_key,
@@ -496,6 +496,33 @@ async function movedChatTarget(env: CloudEnv, userId: string, machineKey: string
     instance_id: move.source_instance_id,
     project_key: null,
     lane_id: move.lane_id,
+    facts: async () => ({ provider: null, model: null, laneName: null, projectId: null, laneColor: null }),
+  };
+}
+
+/**
+ * A scout's chat with no saved copy yet, on the live computer a scout launch
+ * made (`cloud_bot_computers.launched`): a new scout's chat has had no turn,
+ * so nothing is saved until its first message, which the person's computer
+ * keeps for it and sends here (`queuePersonStart`). The computer finds the
+ * chat by its id. A person's general computer (a CTO home) is never one.
+ */
+async function scoutChatTarget(env: CloudEnv, userId: string, machineKey: string, chatId: string): Promise<QueueTarget | null> {
+  const computer = await env.DB.prepare(`
+    select c.machine_key, c.instance_id from cloud_computers c
+      join cloud_bot_computers b on b.instance_id = c.instance_id and b.user_id = c.user_id and b.launched = 1
+    where c.user_id = ? and lower(c.machine_key) = lower(?) and c.deleted_at is null and c.mac_delete_after_save_at is null
+    order by c.created_at desc limit 1
+  `).bind(userId, machineKey).first<{ machine_key: string; instance_id: string }>();
+  if (!computer) return null;
+  return {
+    kind: "chat",
+    bare: true,
+    machine_key: computer.machine_key,
+    chat_id: chatId,
+    instance_id: computer.instance_id,
+    project_key: null,
+    lane_id: null,
     facts: async () => ({ provider: null, model: null, laneName: null, projectId: null, laneColor: null }),
   };
 }

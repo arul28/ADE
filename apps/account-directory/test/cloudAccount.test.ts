@@ -8300,6 +8300,26 @@ describe("DAEX Scouts: a bot's cloud computer", () => {
     expect(stored()).toEqual(["b-1"]);
   });
 
+  // A new scout's chat has had no turn, so no saved copy: its first message (kept by the person's computer until the
+  // scout's computer names the chat) must still queue on the computer a scout launch made, and only there.
+  it("a chat with no saved copy takes a message on its scout's own launched computer, never on a person's general one", async () => {
+    harness.env.CLOUD_CHAT_MASTER_KEY = Buffer.alloc(32, 9).toString("base64");
+    harness.env.CLOUD_CHATS = memoryBucket();
+    seedComputer(harness, { machine_key: "key-a", ade_features: "chat_queue", bot_id: BOT });
+    provide(harness, INSTANCE, "running");
+    const send = (messageId: string) => harness.send(OWNER, "POST", "/cloud/chats/key-a/chat-new/messages", { messageId, text: "Reply with one word." });
+    // Linked but not made by a scout launch (a CTO home, a person's general computer): no chat there to find.
+    expect((await send("p-0")).status).toBe(404);
+    harness.exec("update cloud_bot_computers set launched = 1 where instance_id = ?", INSTANCE);
+    expect((await send("p-1")).status).toBe(201);
+    const drained = await (await harness.send(OWNER, "GET", `/cloud/instances/${INSTANCE}/messages`)).json() as { messages: Array<Row> };
+    expect(drained.messages).toEqual([expect.objectContaining({ messageId: "p-1", chatId: "chat-new" })]);
+    // Gone, or another account's: nothing to queue on.
+    expect((await harness.send(OTHER, "POST", "/cloud/chats/key-a/chat-new/messages", { messageId: "p-2", text: "Hi." })).status).toBe(404);
+    harness.exec("update cloud_computers set deleted_at = ?, status = 'deleted' where instance_id = ?", NOW, INSTANCE);
+    expect((await send("p-3")).status).toBe(404);
+  });
+
   // A deleted scout frees its own computer (`botComputerRelease.ts`), decided on the server: only a computer a
   // scout launch made, only when the relay holds the scout's tombstone and no live scout is homed on it, and only
   // through the person's own delete while it rests with its work saved. Every other case keeps it, deleting nothing.
