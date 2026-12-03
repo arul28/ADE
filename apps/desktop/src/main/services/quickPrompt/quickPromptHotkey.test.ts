@@ -97,6 +97,6 @@ describe("sanitizeQuickPromptSettings", () => {
     ["Option with a digit types a character on a Mac", "mac", { enabled: true, accelerator: "Alt+7" }, { enabled: false, accelerator: null }],
     ["an unreadable value is the default", "windows", "nonsense", { enabled: false, accelerator: null }],
   ])("%s", (_name, platform, raw, expected) => {
-    expect(sanitizeQuickPromptSettings(raw, platform)).toEqual(expected);
+    expect(sanitizeQuickPromptSettings(raw, platform, false)).toEqual(expected);
   });
 });

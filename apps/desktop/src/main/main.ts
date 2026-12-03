@@ -11860,6 +11860,7 @@ app.whenReady().then(async () => {
     logger: getMachineMainLogger(),
     globalStatePath,
     savedSettings: saved.quickPrompt,
+    mayBeOnByDefault: app.isPackaged && deeplinkChannel === null,
     popupUrl: () => `${getRendererUrl()}${QUICK_PROMPT_ROUTE_HASH}`,
     popupWebPreferences: adeWindowWebPreferences,
     decoratePopup: installEditableContextMenu,

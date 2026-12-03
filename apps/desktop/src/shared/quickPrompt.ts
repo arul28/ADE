@@ -14,9 +14,13 @@ import type { KeyboardPlatform } from "./keybindingEditor";
 import { sanitizeRendererProjectBinding } from "./projectBinding";
 import type { AppNavigationTarget, OpenProjectBinding } from "./types";
 
-/** The rollout switch: whether the quick prompt is on before the person chooses (off everywhere until the owner has used the real box). */
+/**
+ * Whether the quick prompt is on before the person chooses. Only in the
+ * normal installed app, on either update track (`mayBeOnByDefault`): Alpha and
+ * source builds run beside it, and a Mac hands one key to every app that asks.
+ */
 export const QUICK_PROMPT_ON_BY_DEFAULT: Readonly<Record<KeyboardPlatform, boolean>> = {
-  mac: false,
+  mac: true,
   windows: false,
   linux: false,
 };
@@ -65,13 +69,14 @@ function usableAccelerator(value: unknown, platform: KeyboardPlatform): string |
   return trimmed && !acceleratorShapeRefusal(trimmed, platform) ? trimmed : null;
 }
 
-export function defaultQuickPromptSettings(platform: KeyboardPlatform): QuickPromptSettings {
+export function defaultQuickPromptSettings(platform: KeyboardPlatform, mayBeOnByDefault: boolean): QuickPromptSettings {
+  const on = mayBeOnByDefault && QUICK_PROMPT_ON_BY_DEFAULT[platform];
   // Off by default, so no key is saved: the suggestion stays a suggestion. On
   // by default, the suggested key still has to pass the shape check.
-  const accelerator = QUICK_PROMPT_ON_BY_DEFAULT[platform]
+  const accelerator = on
     ? usableAccelerator(QUICK_PROMPT_SUGGESTED_ACCELERATOR[platform], platform)
     : null;
-  return { enabled: QUICK_PROMPT_ON_BY_DEFAULT[platform] && accelerator != null, accelerator };
+  return { enabled: on && accelerator != null, accelerator };
 }
 
 /**
@@ -80,8 +85,8 @@ export function defaultQuickPromptSettings(platform: KeyboardPlatform): QuickPro
  * main would otherwise register it, and unregistering it later would release
  * a hotkey another part of DAEX holds.
  */
-export function sanitizeQuickPromptSettings(raw: unknown, platform: KeyboardPlatform): QuickPromptSettings {
-  const fallback = defaultQuickPromptSettings(platform);
+export function sanitizeQuickPromptSettings(raw: unknown, platform: KeyboardPlatform, mayBeOnByDefault: boolean): QuickPromptSettings {
+  const fallback = defaultQuickPromptSettings(platform, mayBeOnByDefault);
   if (!raw || typeof raw !== "object") return fallback;
   const record = raw as { enabled?: unknown; accelerator?: unknown };
   const saved = usableAccelerator(record.accelerator, platform);
