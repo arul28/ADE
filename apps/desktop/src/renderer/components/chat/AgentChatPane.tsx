@@ -185,7 +185,6 @@ import {
   getLocalProviderDefaultEndpoint,
   getModelById,
   getRuntimeModelRefForDescriptor,
-  listModelDescriptorsForProvider,
   modelSupportsFastMode,
   modelSupportsUltrafast,
   parseLocalProviderFromModelId,
@@ -15996,7 +15995,11 @@ export function AgentChatPane({
     }
     const desc = resolveScopedModelDescriptor(prepared.modelId, modelCatalogScopeKey);
     if (!desc) throw new Error("Select a model before launching a CLI session.");
-    if (desc.family === "cursor" && desc.cursorAvailability?.cli !== true) {
+    if (
+      desc.family === "cursor"
+      && desc.cursorAvailability?.cli !== true
+      && !(adeCloudModeRef.current && desc.id === "cursor/auto")
+    ) {
       throw new Error("This Cursor model is available for chat only. Choose a Cursor CLI model for a CLI session.");
     }
     const provider = desc.family === "cursor" ? "cursor" : resolveCliProviderForModel(desc) ?? "opencode";
@@ -20729,41 +20732,26 @@ export function AgentChatPane({
   const adeCloudMode = (adeCloudPicked || adeCloudTabDraft || adeCloudStartOnDraft) && adeCloud.available;
   adeCloudModeRef.current = adeCloudMode;
   adeCloudAccountRef.current = adeCloud.account;
-  // A new chat on ADE Cloud lists the models ADE Cloud runs (`GET /cloud/models`,
-  // account-level), not the models of a computer that may not be online.
-  // Antigravity's login is carried from a person's own computer, so its live
-  // runtime list leads when present and curated fallback rows cover an older
-  // `/cloud/models` response that returned no Antigravity rows.
+  // A new chat on ADE Cloud lists the account server's catalog (`GET /cloud/models`;
+  // see `resolveAdeCloudDraftModelIds`).
   const adeCloudModelCatalog = useCloudModelCatalog(adeCloudMode && showDraftLaunchControls && !selectedSessionId).catalog;
   const adeCloudModelIds = useMemo<string[] | null>(() => {
-    if (!adeCloudModelCatalog) return null;
-    // Reference `runtimeCatalogVersion` so an ACP catalog load or picker Refresh
-    // updates the Antigravity rows in place.
-    void runtimeCatalogVersion;
-    const antigravityFallbackIds = listModelDescriptorsForProvider("antigravity")
-      .filter((descriptor) => !descriptor.deprecated)
-      .map((descriptor) => descriptor.id);
-    const ids = resolveAdeCloudDraftModelIds(
-      adeCloudModelCatalog,
-      runtimeCatalogModelIds(modelCatalogScopeKey),
-      antigravityFallbackIds,
-    );
-    return ids.length > 0 ? filterCursorModelIdsForDraftKind(ids, workDraftKind, modelCatalogScopeKey) : null;
-  }, [adeCloudModelCatalog, modelCatalogScopeKey, runtimeCatalogVersion, workDraftKind]);
+    const ids = resolveAdeCloudDraftModelIds(adeCloudModelCatalog);
+    return ids.length > 0 ? ids : null;
+  }, [adeCloudModelCatalog]);
   // ADE Cloud signs a provider in on its own computer (a pass the account
   // keeps, or the setup card's sign-in step), so the sign-ins of the tab's
   // machine, which may be offline, don't gate the picker: every provider ADE
   // Cloud lists is one to pick, and a click selects its model.
   const adeCloudProviderAuthStatus = useMemo<Partial<Record<ProviderFamily, "ok">> | null>(() => {
     if (!adeCloudModelIds) return null;
-    void runtimeCatalogVersion;
     const status: Partial<Record<ProviderFamily, "ok">> = {};
     for (const id of adeCloudModelIds) {
       const descriptor = resolveScopedModelDescriptor(id, modelCatalogScopeKey);
       if (descriptor) status[isPiRoutedModel(descriptor) ? "pi" : descriptor.family] = "ok";
     }
     return Object.keys(status).length > 0 ? status : null;
-  }, [adeCloudModelIds, modelCatalogScopeKey, runtimeCatalogVersion]);
+  }, [adeCloudModelIds, modelCatalogScopeKey]);
   const adeCloudIndex = adeCloud.index;
   // Every ADE Cloud computer (a lane's, a CTO home, one made without a lane)
   // is part of ADE Cloud, not a computer to pick: ADE Cloud is one Run on
@@ -24193,6 +24181,8 @@ export function AgentChatPane({
             mentionModelIds={handoffAvailableModelIds}
             catalogScopeKey={modelCatalogScopeKey}
             constrainModelSelection={composerConstrainModelSelection}
+            skipRuntimeCatalogFilter={cursorCloudSessionActive || adeCloudDraftAuthStatus != null}
+            {...(adeCloudDraftAuthStatus ? { cursorAvailabilityMode: "all" as const } : {})}
             modelUnavailableMessage={cursorCloudSessionActive ? undefined : constrainedModelSelectionError ?? undefined}
             {...(adeCloudDraftAuthStatus
               ? { providerAuthStatus: adeCloudDraftAuthStatus, providerRuntimeMissing: {} }

@@ -128,6 +128,12 @@ export type ModelPickerProps = {
   runtimePin?: OpenProjectBinding | null;
   constrainToAvailableModelIds?: boolean;
   /**
+   * The constrained allow-list belongs to a cloud catalog (DAEX Cloud, Cursor
+   * Cloud), not `runtimePin`'s machine, so `runtimePin`'s local runtime catalog
+   * must not filter rows out of it.
+   */
+  skipRuntimeCatalogFilter?: boolean;
+  /**
    * Fast mode lives inside the picker (a per-row affordance plus a " Fast"
    * suffix on the trigger) so every surface that mounts a ModelPicker gets it
    * without building its own chip. Omitting `onFastModeChange` (and, on a
@@ -250,6 +256,7 @@ export const ModelPicker = memo(function ModelPicker({
   onRuntimeCatalogRefreshed,
   runtimePin,
   constrainToAvailableModelIds = false,
+  skipRuntimeCatalogFilter = false,
   fastMode,
   fastTier,
   effectiveFastTier = null,
@@ -521,20 +528,18 @@ export const ModelPicker = memo(function ModelPicker({
       constrainToAvailableModelIds ? "available-only" : catalogMode,
       catalogScopeKey,
     );
-    // A constrained picker (DAEX Cloud, Cursor Cloud, fallback chain) owns its
-    // exact allow-list: another machine's local runtime catalog must never
-    // filter those rows out.
-    if (constrainToAvailableModelIds) return selectorModels;
+    if (constrainToAvailableModelIds && skipRuntimeCatalogFilter) return selectorModels;
     const fallbackModels = filterFallbackModelsToRuntimeCatalog(
       selectorModels,
       catalogModels.models,
     );
     if (catalogModels.models.length === 0) return fallbackModels;
+    if (constrainToAvailableModelIds) return fallbackModels;
     const merged = new Map<string, ModelDescriptor>();
     for (const model of fallbackModels) merged.set(model.id, model);
     for (const model of catalogModels.models) merged.set(model.id, model);
     return [...merged.values()];
-  }, [models, availableModelIds, value, filter, catalogMode, catalogModels.models, catalogScopeKey, constrainToAvailableModelIds]);
+  }, [models, availableModelIds, value, filter, catalogMode, catalogModels.models, catalogScopeKey, constrainToAvailableModelIds, skipRuntimeCatalogFilter]);
 
   const effectiveValue = useMemo<string>(() => {
     if (value && value.length > 0) return value;

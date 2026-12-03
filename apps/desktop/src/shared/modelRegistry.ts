@@ -447,6 +447,31 @@ const LOCAL_PROVIDER_ENDPOINTS: Record<LocalProviderFamily, string> = {
   lmstudio: "http://127.0.0.1:1234",
 };
 
+function antigravityRow(
+  providerModelId: string,
+  shortId: string,
+  displayName: string,
+  reasoningTiers?: readonly string[],
+): ModelDescriptor {
+  return {
+    id: `antigravity/${providerModelId}`,
+    shortId,
+    displayName,
+    family: "antigravity",
+    authTypes: ["cli-subscription"],
+    contextWindow: 200_000,
+    maxOutputTokens: 32_000,
+    capabilities: reasoningTiers?.length ? ALL_CAPS : NO_REASONING,
+    ...(reasoningTiers?.length ? { reasoningTiers: [...reasoningTiers] } : {}),
+    color: ACP_PROVIDER_MODEL_COLORS.antigravity,
+    providerRoute: "antigravity-acp",
+    providerModelId,
+    cliCommand: "antigravity",
+    isCliWrapped: true,
+    previewTier: true,
+  };
+}
+
 export const MODEL_REGISTRY: ModelDescriptor[] = [
   // ---- Anthropic (CLI-wrapped via claude) ----
   // Claude chat surfaces use the native Agent SDK effort ladder. Keep these
@@ -1441,143 +1466,14 @@ export const MODEL_REGISTRY: ModelDescriptor[] = [
   // once `agy acp` has reported the account's catalog. Only models whose
   // effort ladder is verified carry `reasoningTiers`: `agy` drops a model
   // given an effort it does not accept.
-  {
-    id: "antigravity/gemini-4-neon",
-    shortId: "antigravity-gemini-4-neon",
-    aliases: ["antigravity-gemini-4-neon"],
-    displayName: "Gemini 4 Neon",
-    family: "antigravity",
-    authTypes: ["cli-subscription"],
-    contextWindow: 200_000,
-    maxOutputTokens: 32_000,
-    capabilities: ALL_CAPS,
-    reasoningTiers: ["low", "medium", "high", "xhigh"],
-    color: "#3186FF",
-    providerRoute: "antigravity-acp",
-    providerModelId: "gemini-4-neon",
-    cliCommand: "antigravity",
-    isCliWrapped: true,
-    previewTier: true,
-  },
-  {
-    id: "antigravity/gemini-4-carbon",
-    shortId: "antigravity-gemini-4-carbon",
-    aliases: ["antigravity-gemini-4-carbon"],
-    displayName: "Gemini 4 Carbon",
-    family: "antigravity",
-    authTypes: ["cli-subscription"],
-    contextWindow: 200_000,
-    maxOutputTokens: 32_000,
-    capabilities: NO_REASONING,
-    color: "#3186FF",
-    providerRoute: "antigravity-acp",
-    providerModelId: "gemini-4-carbon",
-    cliCommand: "antigravity",
-    isCliWrapped: true,
-    previewTier: true,
-  },
-  {
-    id: "antigravity/gemini-4-hydrogen",
-    shortId: "antigravity-gemini-4-hydrogen",
-    aliases: ["antigravity-gemini-4-hydrogen"],
-    displayName: "Gemini 4 Hydrogen",
-    family: "antigravity",
-    authTypes: ["cli-subscription"],
-    contextWindow: 200_000,
-    maxOutputTokens: 32_000,
-    capabilities: NO_REASONING,
-    color: "#3186FF",
-    providerRoute: "antigravity-acp",
-    providerModelId: "gemini-4-hydrogen",
-    cliCommand: "antigravity",
-    isCliWrapped: true,
-    previewTier: true,
-  },
-  {
-    id: "antigravity/gemini-pro-orchestrator-neon",
-    shortId: "antigravity-orchestrator-neon",
-    aliases: ["antigravity-orchestrator-neon"],
-    displayName: "Orchestrator (Neon)",
-    family: "antigravity",
-    authTypes: ["cli-subscription"],
-    contextWindow: 200_000,
-    maxOutputTokens: 32_000,
-    capabilities: NO_REASONING,
-    color: "#3186FF",
-    providerRoute: "antigravity-acp",
-    providerModelId: "gemini-pro-orchestrator-neon",
-    cliCommand: "antigravity",
-    isCliWrapped: true,
-    previewTier: true,
-  },
-  {
-    id: "antigravity/gemini-pro-orchestrator",
-    shortId: "antigravity-orchestrator-carbon",
-    aliases: ["antigravity-orchestrator-carbon"],
-    displayName: "Orchestrator (Carbon)",
-    family: "antigravity",
-    authTypes: ["cli-subscription"],
-    contextWindow: 200_000,
-    maxOutputTokens: 32_000,
-    capabilities: NO_REASONING,
-    color: "#3186FF",
-    providerRoute: "antigravity-acp",
-    providerModelId: "gemini-pro-orchestrator",
-    cliCommand: "antigravity",
-    isCliWrapped: true,
-    previewTier: true,
-  },
-  {
-    id: "antigravity/gemini-pro-orchestrator-argon",
-    shortId: "antigravity-orchestrator-argon",
-    aliases: ["antigravity-orchestrator-argon"],
-    displayName: "Orchestrator (Argon)",
-    family: "antigravity",
-    authTypes: ["cli-subscription"],
-    contextWindow: 200_000,
-    maxOutputTokens: 32_000,
-    capabilities: NO_REASONING,
-    color: "#3186FF",
-    providerRoute: "antigravity-acp",
-    providerModelId: "gemini-pro-orchestrator-argon",
-    cliCommand: "antigravity",
-    isCliWrapped: true,
-    previewTier: true,
-  },
-  {
-    id: "antigravity/claude-opus-5-5",
-    shortId: "antigravity-claude-opus-5-5",
-    aliases: ["antigravity-claude-opus-5-5"],
-    displayName: "Claude Opus 5.5",
-    family: "antigravity",
-    authTypes: ["cli-subscription"],
-    contextWindow: 200_000,
-    maxOutputTokens: 32_000,
-    capabilities: NO_REASONING,
-    color: "#3186FF",
-    providerRoute: "antigravity-acp",
-    providerModelId: "claude-opus-5-5",
-    cliCommand: "antigravity",
-    isCliWrapped: true,
-    previewTier: true,
-  },
-  {
-    id: "antigravity/claude-sonnet-5-5",
-    shortId: "antigravity-claude-sonnet-5-5",
-    aliases: ["antigravity-claude-sonnet-5-5"],
-    displayName: "Claude Sonnet 5.5",
-    family: "antigravity",
-    authTypes: ["cli-subscription"],
-    contextWindow: 200_000,
-    maxOutputTokens: 32_000,
-    capabilities: NO_REASONING,
-    color: "#3186FF",
-    providerRoute: "antigravity-acp",
-    providerModelId: "claude-sonnet-5-5",
-    cliCommand: "antigravity",
-    isCliWrapped: true,
-    previewTier: true,
-  },
+  antigravityRow("gemini-4-neon", "antigravity-gemini-4-neon", "Gemini 4 Neon", ["low", "medium", "high", "xhigh"]),
+  antigravityRow("gemini-4-carbon", "antigravity-gemini-4-carbon", "Gemini 4 Carbon"),
+  antigravityRow("gemini-4-hydrogen", "antigravity-gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+  antigravityRow("gemini-pro-orchestrator-neon", "antigravity-orchestrator-neon", "Orchestrator (Neon)"),
+  antigravityRow("gemini-pro-orchestrator", "antigravity-orchestrator-carbon", "Orchestrator (Carbon)"),
+  antigravityRow("gemini-pro-orchestrator-argon", "antigravity-orchestrator-argon", "Orchestrator (Argon)"),
+  antigravityRow("claude-opus-5-5", "antigravity-claude-opus-5-5", "Claude Opus 5.5"),
+  antigravityRow("claude-sonnet-5-5", "antigravity-claude-sonnet-5-5", "Claude Sonnet 5.5"),
 
   // ---- Cursor SDK models: discovered at runtime via @cursor/sdk (see cursorModelsDiscovery + getResolvedAvailableModels) ----
 
@@ -1615,7 +1511,6 @@ let byAlias = new Map<string, ModelDescriptor>();
 let servedCuratedRows: ModelDescriptor[] = [];
 /** `MODEL_REGISTRY` as curated, with no live overlay. The overlay is built from these. */
 let curatedById = new Map<string, ModelDescriptor>();
-let bySdkModelId = new Map<string, ModelDescriptor>();
 let dynamicOpenCodeById = new Map<string, ModelDescriptor>();
 let dynamicOpenCodeByAlias = new Map<string, ModelDescriptor>();
 let dynamicPiById = new Map<string, ModelDescriptor>();
@@ -1651,7 +1546,11 @@ function rebuildCuratedAcpLiveRows(): void {
       if (!curated || !tiers.length) continue;
       const defaultEffort = [live.defaultReasoningEffort, curated.defaultReasoningEffort]
         .find((effort): effort is string => Boolean(effort) && tiers.includes(effort as string));
-      const merged: ModelDescriptor = { ...curated, reasoningTiers: [...tiers] };
+      const merged: ModelDescriptor = {
+        ...curated,
+        capabilities: { ...curated.capabilities, reasoning: true },
+        reasoningTiers: [...tiers],
+      };
       if (defaultEffort) merged.defaultReasoningEffort = defaultEffort;
       else delete merged.defaultReasoningEffort;
       next.set(curatedId, merged);
@@ -1743,17 +1642,8 @@ function rebuildServedIndexes(): void {
 
 function rebuildIndexes() {
   curatedById = new Map<string, ModelDescriptor>();
-  bySdkModelId = new Map<string, ModelDescriptor>();
   for (const m of MODEL_REGISTRY) {
     curatedById.set(m.id, m);
-    // Runtimes share wire ids (e.g. Claude and Antigravity both run `claude-opus-5-5`);
-    // never let an unpriced ACP row overwrite a priced row in `bySdkModelId`.
-    const existing = bySdkModelId.get(m.providerModelId);
-    const hasPrice = m.inputPricePer1M != null && m.outputPricePer1M != null;
-    const existingHasPrice = existing?.inputPricePer1M != null && existing?.outputPricePer1M != null;
-    if (!existing || hasPrice || !existingHasPrice) {
-      bySdkModelId.set(m.providerModelId, m);
-    }
   }
   rebuildCuratedAcpLiveRows();
 }
@@ -3713,7 +3603,12 @@ export function shorthandModelNameRefusal(modelRef: unknown): string | null {
     && (row.providerModelId.toLowerCase() === lower
       || row.shortId.toLowerCase() === lower
       || (row.aliases ?? []).some((alias) => alias.trim().toLowerCase() === lower)));
-  if (meant.length === 1 && meant[0]!.providerModelId.toLowerCase() === lower) return null;
+  if (
+    meant.length > 0
+    && meant.every((row) => row.providerModelId.toLowerCase() === lower && row.displayName === meant[0]!.displayName)
+  ) {
+    return null;
+  }
   if (!meant.length) {
     return `"${raw}" is not a full model name. Pick one from \`ade models catalog --text\` and pass its full name.`;
   }
@@ -4249,11 +4144,8 @@ export function enrichModelRegistry(enrichments: Map<string, ModelEnrichment>): 
 export function getModelPricing(providerModelId: string): { input: number; output: number } | undefined {
   const override = _dynamicPricingOverrides[providerModelId];
   if (override) return override;
-  const model = bySdkModelId.get(providerModelId);
-  if (model?.inputPricePer1M != null && model?.outputPricePer1M != null) {
-    return { input: model.inputPricePer1M, output: model.outputPricePer1M };
-  }
-  return undefined;
+  const listPrice = getModelListPrice(providerModelId);
+  return listPrice ? { input: listPrice.input, output: listPrice.output } : undefined;
 }
 
 /**

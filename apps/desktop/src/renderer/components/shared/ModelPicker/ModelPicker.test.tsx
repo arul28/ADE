@@ -2594,33 +2594,16 @@ describe("ModelPicker", () => {
         providers: [
           { provider: "claude", label: "Claude", remoteSignIn: "url_paste" as const, defaultModelId: SONNET.id, models: [{ id: SONNET.id, displayName: SONNET.displayName, reasoningTiers: [], defaultReasoningEffort: null, fast: false }] },
           { provider: "cursor", label: "Cursor", remoteSignIn: "api_key" as const, defaultModelId: "cursor/auto", models: [{ id: "cursor/auto", displayName: "Auto", reasoningTiers: [], defaultReasoningEffort: null, fast: false }] },
-          { provider: "pi", label: "Pi", remoteSignIn: "api_key" as const, defaultModelId: null, models: [] },
           // Simulates an older account-directory deploy where Antigravity had no static models.
           { provider: "antigravity", label: "Antigravity", remoteSignIn: "desktop" as const, defaultModelId: null, models: [] },
         ],
       };
-      const fallbackOnly = resolveAdeCloudDraftModelIds(cloudCatalog, [], ["antigravity/gemini-4-neon"]);
-      expect(fallbackOnly).toEqual([SONNET.id, "cursor/auto", "antigravity/gemini-4-neon"]);
-      const livePreferred = resolveAdeCloudDraftModelIds(
-        cloudCatalog,
-        [
-          "antigravity/gemini-4-neon",
-          "antigravity/gemini-4-carbon",
-          "pi/default/openrouter/gpt-5",
-          "pi/default/ollama/llama-3.3",
-          "ollama/llama-3.3",
-        ],
-        ["antigravity/gemini-4-neon"],
-      );
-      expect(livePreferred).toEqual([
-        SONNET.id,
-        "cursor/auto",
-        "pi/default/openrouter/gpt-5",
-        "antigravity/gemini-4-neon",
-        "antigravity/gemini-4-carbon",
-      ]);
+      const cloudIds = resolveAdeCloudDraftModelIds(cloudCatalog);
+      expect(cloudIds).toContain(SONNET.id);
+      expect(cloudIds).toContain("cursor/auto");
+      expect(cloudIds).toContain("antigravity/gemini-4-neon");
 
-      // Local runtime catalog reports a different Antigravity model; a constrained DAEX Cloud picker keeps its allow-list.
+      // Local runtime catalog reports a different Antigravity model; a cloud-constrained picker keeps its allow-list.
       const modelCatalog = vi.fn(async (): Promise<AgentChatModelCatalog> => ({
         groups: [{
           key: "antigravity",
@@ -2658,9 +2641,11 @@ describe("ModelPicker", () => {
 
       const { onChange } = renderPicker({
         models: [],
-        availableModelIds: livePreferred,
+        availableModelIds: cloudIds,
         constrainToAvailableModelIds: true,
-        providerAuthStatus: { anthropic: "ok", antigravity: "ok" },
+        skipRuntimeCatalogFilter: true,
+        cursorAvailabilityMode: "all",
+        providerAuthStatus: { anthropic: "ok", cursor: "ok", antigravity: "ok" },
         providerRuntimeMissing: {},
       });
 
