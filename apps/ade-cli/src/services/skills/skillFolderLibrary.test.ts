@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import fsSync from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -49,4 +50,18 @@ it("keeps the original and removes the new copy when Trash fails; the move can b
   expect((await skillFolderDetails(project, library.context, entry.id)).description).toBe("Describe a release.");
   expect((await changeSkillFolder(project, change)).digest).toBe(review.digest);
   expect((await listSkillFolders(home)).project).toBeNull();
+});
+
+it("removes a partially written skill and permits retrying the reviewed copy", async () => {
+  const { project, library, entry, text } = await fixture();
+  const change = { id: entry.id, context: library.context, operation: "copy" as const, destination: "global" as const };
+  const review = await changeSkillFolder(project, change);
+  vi.spyOn(fsSync, "writeFileSync").mockImplementationOnce((fd) => {
+    if (typeof fd !== "number") throw Error("Expected an open destination file");
+    fsSync.writeSync(fd, "partial");
+    throw Error("Disk full");
+  });
+  await expect(changeSkillFolder(project, change, review.digest)).rejects.toThrow("Disk full");
+  await changeSkillFolder(project, change, review.digest);
+  expect(await fs.readFile(path.join(review.to!, "SKILL.md"), "utf8")).toBe(text);
 });

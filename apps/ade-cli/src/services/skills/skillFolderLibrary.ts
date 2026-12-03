@@ -1,5 +1,5 @@
 import fs from "node:fs/promises";
-import { writeFileSync } from "node:fs";
+import fsSync from "node:fs";
 import { parseSkillFile } from "./agentSkillCatalogService";
 import os from "node:os";
 import path from "node:path";
@@ -180,8 +180,13 @@ export async function changeSkillFolder(project: string | null, change: SkillFol
       const publish = () => {
         const dest = path.join(target, "SKILL.md");
         const { bytes, mode } = files.get("SKILL.md")!;
-        writeFileSync(dest, bytes, { flag: "wx", mode });
+        const fd = fsSync.openSync(dest, "wx", mode);
         createdFiles.push(dest);
+        try {
+          fsSync.writeFileSync(fd, bytes);
+        } finally {
+          fsSync.closeSync(fd);
+        }
       };
       if (change.operation === "move" && source.pin) {
         changeMarketplaceInstall(source.base, source.pin.key, source.pin.scope, "uninstall", undefined, { expectedVersion: source.pin.directory, publish });
