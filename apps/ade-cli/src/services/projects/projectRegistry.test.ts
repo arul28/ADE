@@ -587,6 +587,22 @@ describe("ProjectRegistry", () => {
     }]);
     clock.mockReturnValue(startMs + 15 * 60_000);
     expect(registry.get(registered.projectId)).toMatchObject({ accountProjectId: `ap_${"b".repeat(32)}`, githubRepoId: 77 });
+
+    // A sync that read the list before the origin changed brings links worked
+    // out for the old origin: they are skipped, and the origin is not put back.
+    registry.setAccountLinks([{
+      projectId: registered.projectId,
+      githubRepoId: 9,
+      accountProjectId: `ap_${"d".repeat(32)}`,
+      accountProjectUserId: "user-1",
+      gitOriginUrl: "https://github.com/someone-else/other.git",
+    }]);
+    clock.mockReturnValue(startMs + 16 * 60_000);
+    expect(registry.get(registered.projectId)).toMatchObject({
+      gitOriginUrl: "https://github.com/arul28/Renamed.git",
+      accountProjectId: `ap_${"b".repeat(32)}`,
+      githubRepoId: 77,
+    });
   });
 
   it("sends a repository key to this machine's one checkout of it, and never guesses between two", () => {

@@ -328,7 +328,9 @@ function cachedSshHostname(remote: SshRemote): SshConfigLookup | null {
     if (!inFlight.has(key)) void resolveSshHostname(remote).catch(() => null);
     return null;
   }
-  if (cached.expiresAt <= Date.now() && !inFlight.has(key)) void resolveSshHostname(remote).catch(() => null);
+  // A failure of the short synchronous lookup is retried at once with the
+  // async lookup's longer limit (a slow Windows host), not after it expires.
+  if ((cached.expiresAt <= Date.now() || cached.syncFailure) && !inFlight.has(key)) void resolveSshHostname(remote).catch(() => null);
   return { hostname: cached.hostname, failed: cached.failed, missing: cached.missing };
 }
 

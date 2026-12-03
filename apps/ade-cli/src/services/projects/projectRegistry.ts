@@ -580,6 +580,14 @@ export class ProjectRegistry {
         const index = file.projects.findIndex((record) => record.projectId === link.projectId);
         const record = index >= 0 ? file.projects[index] : undefined;
         if (!record || !differs(record, link)) continue;
+        // Links worked out for an origin this checkout no longer has (a
+        // registration saved a newer one after the sync read the list) are
+        // skipped, not written over it: the next sync links it from the
+        // origin it has now.
+        if (link.gitOriginUrl != null) {
+          const now = normalizeGitRemoteIdentity(withCanonicalOrigin(record).gitOriginUrl);
+          if (now && now !== normalizeGitRemoteIdentity(link.gitOriginUrl)) continue;
+        }
         const next: ProjectRecord = { ...record };
         if (link.githubRepoId !== undefined) {
           if (link.githubRepoId === null) delete next.githubRepoId;
