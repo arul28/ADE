@@ -171,6 +171,7 @@ import { plainErrorText } from "../../lib/plainError";
 import { PENDING_SELECTION_TTL_MS, takePendingWorkSessionSelection } from "../../lib/workSessionRequests";
 import { BRAND } from "../../../shared/brand";
 import { markFoundHere } from "../../onboarding/foundFeatures";
+import { noteTipMoment } from "../../onboarding/tipMoments";
 
 const BULK_SESSION_DELETE_CONCURRENCY = 4;
 
@@ -1033,7 +1034,9 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
           setContextMenu((current) => (current?.session.id === session.id ? null : current));
           setInfoPopover((current) => (current?.session.id === session.id ? null : current));
           // An older machine returns nothing: keep its Undo.
-          showDeletedChatToast(session, label, pin ?? null, result?.recoverable !== false);
+          const recoverable = result?.recoverable !== false;
+          showDeletedChatToast(session, label, pin ?? null, recoverable);
+          if (recoverable) noteTipMoment("deleted-chat");
           // Refresh is post-delete housekeeping; a failure here must not be
           // reported as "Delete failed" because the delete itself succeeded.
           await work.refresh({ showLoading: false, force: true }).catch((refreshErr: unknown) => {

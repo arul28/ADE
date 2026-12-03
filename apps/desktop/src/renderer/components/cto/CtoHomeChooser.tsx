@@ -156,7 +156,7 @@ export function CtoHomeChooser({
 
   return (
     <div className="flex h-full items-center justify-center overflow-auto p-6" data-testid="cto-home-chooser">
-      <div className="flex w-full min-w-0 max-w-[400px] flex-col items-center">
+      <div data-onboarding-anchor="cto-home" className="flex w-full min-w-0 max-w-[400px] flex-col items-center">
         <CtoAvatar look={look} state={job ? "thinking" : changing ? "idle" : "asleep"} size={64} motion="lazy" />
         <h1 className="m-0 mt-3 max-w-full truncate text-[17px] font-semibold tracking-[-0.01em] text-fg">
           {job ? `Setting up ${name} on ${BRAND.CLOUD_NAME}` : changing ? `Move ${name}` : `Where should ${name} live?`}

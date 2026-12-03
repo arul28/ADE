@@ -26,13 +26,35 @@ export type TipMoment =
   | "chart"
   | "dev-server"
   | "show-me"
+  | "outside-app"
+  | "issue"
+  | "pull-request"
+  | "new-branch"
+  | "past-changes"
+  | "other-computer"
+  | "sign-in"
+  | "mcp"
+  | "document"
+  | "teammate"
+  | "remember"
+  | "side-question"
+  | "overnight"
+  | "from-phone"
+  | "earlier-chat"
+  | "shell-command"
+  | "own-model"
+  | "windows-app"
+  | "api-cost"
+  | "point-at"
   | "long-message"
   // What just happened.
   | "usage-limit"
   | "finished-while-away"
   | "came-back"
+  | "deleted-chat"
   // True for as long as it holds, read when a tip is picked.
-  | "credits-low";
+  | "credits-low"
+  | "month-turn";
 
 /** Long enough to outlast the turn the message started: no tip shows while an agent works. */
 export const TIP_MOMENT_MS = 2 * 3_600_000;
@@ -60,10 +82,17 @@ function creditsLow(): boolean {
   return cloudHoursLeftMilli(account) <= account.hours.includedMilli * CREDITS_LOW_SHARE;
 }
 
+/** The last day of a month and the first two of the next: when a month is worth looking back on. */
+function monthTurning(now: number): boolean {
+  const tomorrow = new Date(now + 24 * 3_600_000).getDate();
+  return tomorrow <= 3;
+}
+
 /** The moments that count now, newest first. */
 export function tipMomentsNow(now = Date.now()): TipMoment[] {
   const fresh = [...noted].filter(([, at]) => now - at < TIP_MOMENT_MS).map(([moment]) => moment).reverse();
   if (creditsLow()) fresh.push("credits-low");
+  if (monthTurning(now)) fresh.push("month-turn");
   return fresh;
 }
 
@@ -96,6 +125,26 @@ const MESSAGE_MOMENTS: ReadonlyArray<readonly [TipMoment, RegExp]> = [
   ["chart", /\b(chart|graph|diagram|plot|compare .{1,40} in a table)\b/i],
   ["dev-server", /\b(dev server|localhost|npm run dev|watch the (terminal|logs?))\b/i],
   ["show-me", /\b(screenshots?|screen recording|record a video|show me (it|that) work)/i],
+  ["outside-app", /\b(gmail|slack|notion|figma|google (docs?|drive|calendar|sheets?)|my (emails?|inbox|calendar))\b/i],
+  ["issue", /\b((linear|jira) (issue|ticket)s?|github issues?)\b/i],
+  ["pull-request", /\b(open (a|the) (pr|pull request)|pull request|merge (it|this|the pr)|review comments?|ci (is )?(fail[a-z]*|red))\b/i],
+  ["new-branch", /\b(new|separate|another) (git )?(branch|worktree)\b/i],
+  ["past-changes", /\b(git (log|history|blame)|what changed|who changed|which commit)\b/i],
+  ["other-computer", /\b((my|the) (other|work|home) (computer|machine|laptop|pc)|my (mac mini|mac studio|macbook|server|desktop)|over ssh)\b/i],
+  ["sign-in", /\b((log|sign) ?in (to|with)|passwords?|credentials|2fa|api keys?)\b/i],
+  ["mcp", /\bmcp\b/i],
+  ["document", /\b(docx|xlsx|pptx|(word|excel|powerpoint) (doc|document|file)s?|spreadsheets?)\b/i],
+  ["teammate", /\b(teammate|co-?worker|colleague|co-?founder)s?\b/i],
+  ["remember", /\b(remember (that|this|to|when)|from now on)\b/i],
+  ["side-question", /\b(quick question|by the way|btw)\b/i],
+  ["overnight", /\b(overnight|while i('m| am)? (sleep|asleep|away|out)|going to (bed|sleep)|when i wake)\b/i],
+  ["from-phone", /\b(on|from) my phone\b/i],
+  ["earlier-chat", /\b((last|previous|earlier|old) (chat|conversation|session)|we talked about|last time)\b/i],
+  ["shell-command", /\b((what|which|give me the) commands?|commands? (i|to) (should )?run)\b/i],
+  ["own-model", /\b(openrouter|ollama|lm studio|my own (key|model))\b/i],
+  ["windows-app", /\b(windows|desktop|native) app\b/i],
+  ["api-cost", /\b(api (bill|costs?|spend(ing)?)|too expensive)\b/i],
+  ["point-at", /\b((in|on) (the|that|this) (screenshot|image|picture|video)|(first|second|third|last) paragraph)\b/i],
 ];
 
 /** Reads a message the person is sending, once. Only the moments' names are kept. */

@@ -17,6 +17,7 @@ import {
   type RelayRouteHealth,
 } from "../../lib/thisComputerOffline";
 import { openConnectionsPanel } from "../../lib/connectionsPanel";
+import { useTourOpen } from "../../onboarding/useTourOpen";
 import { isFreshSince } from "../../lib/parkedFreshness";
 import {
   deriveGithubAccountAuthState,
@@ -137,6 +138,7 @@ export function IntegrationBanners({
   navigate,
 }: IntegrationBannersProps): null {
   const dismissals = useBannerDismissals();
+  const tourOpen = useTourOpen();
   const { repo: issueRepo } = useProjectGitHubRepo();
   const issueAccess = useGitHubIssueWriteAccess(currentProjectRoot ? issueRepo : null);
 
@@ -585,8 +587,9 @@ export function IntegrationBanners({
     // sign-ins and keys (Settings > ADE Cloud says what is missing).
     //
     // Nothing signed in, but the free models work: say that instead, and name
-    // no provider (there are many).
-    const aiBannerApplies = Boolean(currentProjectRoot) && aiStatusLoaded && !isAdeCloudTargetId(machineId);
+    // no provider (there are many). Not during the guided tour: its first-chat
+    // step says the same.
+    const aiBannerApplies = Boolean(currentProjectRoot) && !tourOpen && aiStatusLoaded && !isAdeCloudTargetId(machineId);
     if (aiBannerApplies && freeModelsReady) {
       list.push({
         id: "free-models",
@@ -709,6 +712,7 @@ export function IntegrationBanners({
     aiStatusLoaded,
     hasAnyAiProvider,
     freeModelsReady,
+    tourOpen,
     navigate,
     loadAppStatus,
     loadedScope,

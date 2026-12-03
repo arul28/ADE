@@ -101,6 +101,7 @@ import historyShot from "../components/onboarding/tips/assets/history.webp";
 import importShot from "../components/onboarding/tips/assets/import.webp";
 import integrationsShot from "../components/onboarding/tips/assets/integrations.webp";
 import iosSimulatorShot from "../components/onboarding/tips/assets/ios-simulator.webp";
+import issuesShot from "../components/onboarding/tips/assets/issues.webp";
 import keyboardShot from "../components/onboarding/tips/assets/keyboard.webp";
 import lanesShot from "../components/onboarding/tips/assets/lanes.webp";
 import machinesShot from "../components/onboarding/tips/assets/machines.webp";
@@ -153,7 +154,7 @@ export const ADE_TIP_GROUPS: readonly AdeTipGroup[] = [
   { id: "agents", label: "Agents", blurb: "What your agents can do, and how to steer them.", icon: Robot, hue: "#8b5cf6" },
   { id: "brain", label: "Project brain", blurb: "A lead for each project, and work that runs while you're away.", icon: Brain, hue: "#f59e0b" },
   { id: "machines", label: "Machines", blurb: "Every computer you own, and your phone, from one window.", icon: Laptop, hue: "#0ea5e9" },
-  { id: "integrations", label: "Integrations", blurb: "Your tracker, other agents and other AI apps.", icon: PlugsConnected, hue: "#22c55e" },
+  { id: "integrations", label: "Integrations", blurb: "Your apps, your issues and your other AI tools.", icon: PlugsConnected, hue: "#22c55e" },
   { id: "git", label: "Git", blurb: `Lanes, files, pull requests and history, without leaving ${BRAND.NAME}.`, icon: GitBranch, hue: "#f0643c" },
   { id: "yours", label: "Make it yours", blurb: "Home, themes, music and how Work is laid out.", icon: PaintBrush, hue: "#ec4899" },
   { id: "safety", label: "Safety", blurb: "Keys kept out of chats, proof of the work, and a screen of their own.", icon: ShieldCheck, hue: "#14b8a6" },
@@ -353,7 +354,7 @@ const TIP_LIST = [
   },
   {
     id: "comments", group: "agents", icon: ChatCenteredText, title: "Comments on replies",
-    size: "screen", shot: { src: commentsShot, alt: "A comment on a line of an agent's reply, set to send with the next message" },
+    size: "screen", shot: { src: commentsShot, alt: "A comment typed on a screenshot an agent posted: make the yellow button green" },
     sentence: "Comment on any part of a reply, an image or a video, then send your comments to the chat.",
     action: inOpenChat(
       at("[data-thread-comment-key]", "Select a few words in this reply, then pick Comment."),
@@ -385,7 +386,7 @@ const TIP_LIST = [
   },
   {
     id: "side-chats", group: "agents", icon: ChatsCircle, title: "Side chats",
-    size: "screen", shot: { src: sideChatShot, alt: "A read-only side chat beside the main chat, sending a note back to it" },
+    size: "screen", shot: { src: sideChatShot, alt: "A question in a side chat, and the note it sent to the main chat" },
     sentence: "Type /side to ask a quick question in a read-only side chat that already knows the conversation.",
     action: inOpenChat(
       inChatComposer("Type /side and your question. The side chat knows this conversation and changes nothing."),
@@ -421,7 +422,7 @@ const TIP_LIST = [
   {
     id: "parallel-models", group: "agents", icon: SquareSplitHorizontal, title: "One prompt, several models", size: "wide",
     sentence: "Send the same prompt to several models at once, each in its own lane, and keep the best answer.",
-    action: draft(spot("composer-controls", "Open the menu here and pick Parallel models.")),
+    action: draft(spot("composer-more", "Open this menu and pick Parallel models.")),
   },
   {
     id: "another-account", group: "agents", icon: UserSwitch, title: "Continue on another account", size: "small",
@@ -432,7 +433,7 @@ const TIP_LIST = [
     // Keeps its first id, so a "done" stored before Android joined it still holds.
     id: "ios-simulator", group: "agents", icon: DeviceMobileCamera, title: "Phone simulators", size: "wide",
     shot: { src: iosSimulatorShot, alt: "iPhone Duo in the simulator, half open" },
-    sentence: `Run your app on an Android emulator or the iOS simulator inside ${BRAND.NAME}, foldables and iPhone Duo included.`,
+    sentence: `Run your app on an Android emulator or an iPhone simulator inside ${BRAND.NAME}.`,
     desktopOnly: true,
     action: inAChat(
       "Open a chat, then Tools: Apple Development and Android Development run your app.",
@@ -456,13 +457,17 @@ const TIP_LIST = [
   // Project brain
   {
     id: "cto", group: "brain", icon: Crown, title: "CTO",
-    size: "screen", shot: { src: ctoShot, alt: "The CTO saying hi, with starters and what it remembers" },
+    size: "screen", shot: { src: ctoShot, alt: "The CTO" },
     sentence: `One CTO for each project. It remembers what you tell it, runs work on a schedule, and lives on any of your computers, or on ${BRAND.CLOUD_NAME} with a paid plan.`,
-    action: page("/cto", spot("composer", "Tell your CTO something to remember, or give it something to do every morning.")),
+    action: page(
+      "/cto",
+      spot("composer", "Tell your CTO something to remember, or give it something to do every morning."),
+      spot("cto-home", "Pick where your CTO lives first, then tell it something to remember."),
+    ),
   },
   {
     id: "automations", group: "brain", icon: Lightning, title: "Automations",
-    size: "screen", shot: { src: automationsShot, alt: "The automation builder: an issue opens a lane and runs an agent" },
+    size: "screen", shot: { src: automationsShot, alt: "An automation template: run an agent every weekday morning" },
     sentence: "Run an agent on a schedule or when a PR, issue or webhook fires. Start with a template.",
     action: page("/automations", at('[data-tour="automations.createTrigger"]', "Create one: a schedule, a PR, an issue or a webhook starts an agent.")),
   },
@@ -486,12 +491,12 @@ const TIP_LIST = [
     id: "sign-in-once", group: "machines", icon: Key, title: "Sign in once",
     size: "screen", shot: { src: signInOnceShot, alt: `Providers on ${BRAND.CLOUD_NAME}: Codex, Cursor, Droid, Copilot and Pi, each signed in from MacBook or Mac Studio` },
     // Only what `providerLoginCarry.ts` carries: Claude's own login and Muse's never travel.
-    sentence: `Sign in to Codex, Cursor, Copilot and most other agents once, and the sign-in follows your account to your other computers and ${BRAND.CLOUD_NAME}. Claude and Muse sign-ins are never copied.`,
+    sentence: `Sign in to an agent once, and your other computers and ${BRAND.CLOUD_NAME} have it too. Claude and Muse are the exceptions.`,
     action: setting("agents.providers", `Sign in to a provider here. Pick ${BRAND.CLOUD_NAME} at the top to see where each sign-in came from.`),
   },
   {
     id: "keep-awake", group: "machines", icon: Moon, title: "Keep awake",
-    size: "screen", shot: { src: awakeShot, alt: "The keep awake setting: never, while away, or with the lid closed" },
+    size: "screen", shot: { src: awakeShot, alt: "The keep awake choices: while I'm away, or even with the lid closed" },
     sentence: "Keep this computer awake so agents keep working while you are away.",
     action: setting("general.keep-awake", "Keep this computer awake while agents work."),
   },
@@ -518,8 +523,8 @@ const TIP_LIST = [
   },
   {
     id: "beta-track", group: "machines", icon: Flask, title: "Beta track", size: "wide",
-    shot: { src: betaShot, alt: `${BRAND.NAME} 1.2.138-beta.2 with the Beta chip, above the Update track choice of Stable or Beta` },
-    sentence: "Get new features first: the Beta track is built from main every few hours, on every machine you pick.",
+    shot: { src: betaShot, alt: "The Beta update track: new builds every few hours" },
+    sentence: "Get new features first. Beta gets a new build every few hours.",
     card: false,
     action: setting("general.update-track", "Switch to Beta to get new features first."),
   },
@@ -538,15 +543,21 @@ const TIP_LIST = [
   // Integrations
   {
     id: "issues", group: "integrations", icon: ListChecks, title: "Linear, GitHub and Jira issues",
-    size: "screen", shot: { src: integrationsShot, alt: "Settings, Integrations: GitHub connected, with Linear and Jira beside it" },
+    size: "screen", shot: { src: issuesShot, alt: "Linear and GitHub in Settings, Integrations" },
     sentence: "Connect your tracker and start a chat straight from an issue.",
     action: setting("integrations.linear", "Connect Linear here. GitHub and Jira are under All integrations."),
   },
   {
+    id: "connect-apps", group: "integrations", icon: SquaresFour, title: "Connect your apps",
+    size: "screen", shot: { src: integrationsShot, alt: "Settings, Integrations: GitHub and Gmail connected, and a Connect button beside Google Drive" },
+    sentence: "Connect Gmail, Slack, Notion and dozens more once, and every agent can use them.",
+    action: setting("integrations.apps", "Pick an app and connect it. Every agent can use it."),
+  },
+  {
     id: "mcp-once", group: "integrations", icon: Plugs, title: "One MCP setup for every agent",
     size: "screen", shot: { src: mcpShot, alt: "Settings, MCP servers found on this computer, ready to import" },
-    sentence: `Pick an MCP server from the catalogue or add your own, once; every ${BRAND.NAME} agent gets it, on every computer.`,
-    action: setting("mcp.servers", "Pick one from the catalogue or add your own; every agent gets it, on every computer."),
+    sentence: `Add an MCP server once, or import one you already have. Every ${BRAND.NAME} agent gets it, on every computer.`,
+    action: setting("mcp.servers", "Add a server, or import one this computer has. Every agent gets it."),
   },
   {
     id: "connect-cards", group: "integrations", icon: Cards, title: "Connect from the chat", size: "wide",
@@ -554,12 +565,12 @@ const TIP_LIST = [
     action: draft(spot("composer", "Ask the agent to set up GitHub, Linear or an MCP server; it asks with a card here.")),
   },
   {
-    id: "cloud-agents", group: "integrations", icon: Cloud, title: "Cursor and Devin cloud agents", size: "small",
+    id: "cloud-agents", group: "integrations", icon: Cloud, title: "Cursor and Devin cloud agents", size: "wide",
     sentence: "Once Cursor or Devin is connected, their cloud agents show in the top bar for this project.",
     action: setting("agents.providers", "Connect Cursor or Devin here."),
   },
   {
-    id: "ade-mcp", group: "integrations", icon: Plug, title: `${BRAND.NAME} MCP`, size: "small",
+    id: "ade-mcp", group: "integrations", icon: Plug, title: `${BRAND.NAME} MCP`, size: "wide",
     sentence: `Let ChatGPT, Claude and other AI apps start and follow your chats, and see their screenshots.`,
     action: setting("ade-mcp.server", `Let other AI apps use ${BRAND.NAME} on your computers.`),
   },
@@ -573,13 +584,13 @@ const TIP_LIST = [
   },
   {
     id: "prs", group: "git", icon: GitPullRequest, title: "Pull requests",
-    size: "screen", shot: { src: prsShot, alt: "A pull request with its branch, changes and checks" },
+    size: "screen", shot: { src: prsShot, alt: "A pull request that is up to date, with its checks passing, ready to merge" },
     sentence: "Checks, reviews and merges for this project, without opening GitHub.",
     action: page("/prs", at('[data-tour="prs.list"]', "Every PR in this project, with its checks and reviews.")),
   },
   {
     id: "history", group: "git", icon: GitBranch, title: "History graph",
-    size: "screen", shot: { src: historyShot, alt: "The history graph across lanes, with a commit selected" },
+    size: "screen", shot: { src: historyShot, alt: "The history graph, with a commit on each row" },
     sentence: "Every branch and commit in this project, drawn as one graph.",
     action: page(
       "/history",
@@ -590,13 +601,13 @@ const TIP_LIST = [
   },
   {
     id: "files", group: "git", icon: FileCode, title: "Files",
-    size: "screen", shot: { src: filesShot, alt: "The file editor on a lane, beside the project's files" },
+    size: "screen", shot: { src: filesShot, alt: "A Word document open in the file editor" },
     sentence: "Edit every lane's files with a diff for each change; Word, Excel, PowerPoint and diagrams open the way they look.",
     action: page("/files", at('[data-tour="files.fileTree"]', "This lane's files. Open one to edit it and see its diff.")),
   },
   {
     id: "share-lane", group: "git", icon: UsersThree, title: "Share a lane",
-    size: "screen", shot: { src: shareLaneShot, alt: "A guest's message in the owner's chat, marked From Alex" },
+    size: "screen", shot: { src: shareLaneShot, alt: "Two people writing to the same agent" },
     sentence: "Invite someone to one lane. They work in its real chats on your computer, and their messages are marked as theirs.",
     action: {
       ...page(
@@ -649,7 +660,7 @@ const TIP_LIST = [
   },
   {
     id: "music", group: "yours", icon: MusicNotes, title: "Music", size: "wide",
-    shot: { src: musicShot, alt: "An album open in the Music tab, ready to play" },
+    shot: { src: musicShot, alt: "Two albums in the Music tab" },
     sentence: `Play, pause and skip what you are listening to without leaving ${BRAND.NAME}.`,
     card: false,
     action: {
@@ -664,7 +675,7 @@ const TIP_LIST = [
   },
   {
     id: "keyboard", group: "yours", icon: Keyboard, title: "Your own shortcuts", size: "wide",
-    shot: { src: keyboardShot, alt: "Settings, Keyboard: shortcuts for the command palette, Browser, Work and Files" },
+    shot: { src: keyboardShot, alt: "Two keyboard shortcuts: Ctrl K, and Ctrl Shift B" },
     sentence: "Rebind any shortcut in Settings, Keyboard. They are saved for this computer, in every project.",
     card: false,
     desktopOnly: true,
@@ -672,8 +683,8 @@ const TIP_LIST = [
   },
   {
     id: "quick-slots", group: "yours", icon: GridNine, title: "Quick slots", size: "wide",
-    shot: { src: quickSlotsShot, alt: "Quick slots: nine numbered actions like New chat, Model picker and Git" },
-    sentence: "Put nine actions or models on one key plus a digit, so the ones you use most are a chord away.",
+    shot: { src: quickSlotsShot, alt: "Quick slots: hold Ctrl and Shift, then tap a digit" },
+    sentence: "Put nine actions or models on one key plus a digit.",
     card: false,
     desktopOnly: true,
     action: setting("keyboard.quick-slots", "Fill a slot with an action or a model, then press the leader key and its digit."),
@@ -693,7 +704,7 @@ const TIP_LIST = [
   {
     id: "your-month", group: "yours", icon: CalendarDots, title: "Your month", size: "wide",
     sentence: "See your active days, pull requests and tokens for the month, and share them as a picture.",
-    action: setting("stats.usage", "Your month is at the top of Usage."),
+    action: { ...setting("stats.usage", ""), spots: [at(".usage-month", "Your month. Once you've worked a few days, share it as a picture.")] },
   },
   {
     id: "move-project", group: "yours", icon: FolderSimple, title: "Rename or move a project", size: "wide",
@@ -715,7 +726,7 @@ const TIP_LIST = [
   },
   {
     id: "secrets", group: "safety", icon: LockKey, title: "Passwords & Secrets",
-    size: "screen", shot: { src: secretsShot, alt: "Passwords & Secrets: three logins, one with a live 2FA code" },
+    size: "screen", shot: { src: secretsShot, alt: "A saved GitHub login with its live 2FA code" },
     sentence: "Logins, 2FA codes, passkeys and API keys, encrypted on your account. Agents use them without seeing them.",
     action: setting("passwords.logins", "Add a login or a key here. Agents use them without seeing them."),
   },
@@ -787,15 +798,37 @@ const MOMENT_TIPS: Record<TipMoment, readonly AdeTipId[]> = {
   "android-app": ["ios-simulator"],
   later: ["scheduled-sends", "automations"],
   undo: ["rewind"],
-  "other-model": ["at-menu", "parallel-models"],
+  "other-model": ["at-menu", "parallel-models", "handoff"],
   chart: ["scenes"],
   "dev-server": ["terminal-watch"],
   "show-me": ["proof", "chat-tools"],
+  "outside-app": ["connect-apps"],
+  issue: ["issues"],
+  "pull-request": ["pr-watch", "prs", "stacked-prs"],
+  "new-branch": ["lanes"],
+  "past-changes": ["history"],
+  "other-computer": ["connect-machine", "other-machine-commands", "sign-in-once"],
+  "sign-in": ["secrets"],
+  mcp: ["mcp-once", "connect-cards", "ade-mcp"],
+  document: ["files"],
+  teammate: ["share-lane", "deep-links"],
+  remember: ["cto"],
+  "side-question": ["side-chats"],
+  overnight: ["ade-cloud", "keep-awake", "phone"],
+  "from-phone": ["phone", "web-app", "simulator-on-phone"],
+  "earlier-chat": ["search", "import-chats"],
+  "shell-command": ["run-code-block"],
+  "own-model": ["custom-provider"],
+  "windows-app": ["private-desktop"],
+  "api-cost": ["spend-cap"],
+  "point-at": ["comments"],
   "long-message": ["voice"],
   "usage-limit": ["backup-models", "free-models", "another-account"],
   "finished-while-away": ["notifications", "phone"],
   "came-back": ["capture-gesture"],
+  "deleted-chat": ["recently-deleted"],
   "credits-low": ["invite"],
+  "month-turn": ["your-month"],
 };
 
 /** The tips that answer these moments, the newest moment's first. */

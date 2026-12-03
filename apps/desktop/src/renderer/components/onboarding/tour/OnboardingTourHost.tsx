@@ -30,6 +30,7 @@ import {
 import { FLOATS_OVER_BROWSER_PROPS, modalOpen } from "../../ui/overlayState";
 import { useLaneChatHandoff } from "../../../lib/laneChatHandoff";
 import { AdeTourCursorArt } from "./AdeTourCursorArt";
+import { subscribeToolInstalled } from "../../../lib/toolsCacheEvents";
 import { FIRST_CHAT_PROMPT, pickFirstChatModel, type FirstChatModel } from "./firstChat";
 import { setOpenDraftModel } from "../../chat/draftModelSeam";
 import {
@@ -136,6 +137,8 @@ type FirstChatSetup = {
   model: FirstChatModel | null;
   /** Nothing is signed in on this machine: the draft starts on a free model by itself (`useFreeModelsDraft`). */
   free: boolean;
+  /** The free model's program is still downloading, so Send is off for now. */
+  downloading: boolean;
   noAgents: boolean;
 } | null;
 
@@ -165,7 +168,7 @@ function useFirstChatPrefill(active: boolean): FirstChatSetup {
     const check = () => {
       // Wait for Work's chats list to say there is nothing yet.
       if (firstChatSetup || !noChatsToOpen()) return;
-      firstChatSetup = { model: null, free: false, noAgents: false };
+      firstChatSetup = { model: null, free: false, downloading: false, noAgents: false };
       watch?.dispose();
       // A reload keeps the draft's text: filling it again would ask twice.
       if (!readOnboardingProgress().tour.firstChatFilled) {
@@ -176,7 +179,12 @@ function useFirstChatPrefill(active: boolean): FirstChatSetup {
         .then(async (status) => {
           const free = status.freeModels?.nothingSignedIn === true;
           const model = free ? null : pickFirstChatModel(status);
-          firstChatSetup = { model, free, noAgents: !free && !(status.availableModelIds ?? []).length };
+          firstChatSetup = {
+            model,
+            free,
+            downloading: free && status.opencodeBinaryInstalled === false,
+            noAgents: !free && !(status.availableModelIds ?? []).length,
+          };
           if (!cancelled) setSetup(firstChatSetup);
           if (model) await setOpenDraftModel({ modelId: model.id, rememberLaunchDefaults: false });
         })
@@ -189,11 +197,21 @@ function useFirstChatPrefill(active: boolean): FirstChatSetup {
     };
   }, [active, handOff, primaryLaneId]);
 
+  const downloading = setup?.downloading === true;
+  useEffect(() => {
+    if (!active || !downloading) return undefined;
+    return subscribeToolInstalled("opencode", () => {
+      if (firstChatSetup) firstChatSetup = { ...firstChatSetup, downloading: false };
+      setSetup(firstChatSetup);
+    });
+  }, [active, downloading]);
+
   return setup;
 }
 
 function firstChatLine(setup: FirstChatSetup): string | null {
   if (!setup) return null;
+  if (setup.downloading) return "Your first question will run on a free model, so there's nothing to set up. It's downloading now and takes about a minute.";
   if (setup.free) return "We filled in a first question on a free model, so there's nothing to set up. Press Send to ask it.";
   if (setup.model) {
     return `We filled in a first question on ${setup.model.label}, which is quick and cheap. Nothing runs until you send it.`;

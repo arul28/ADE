@@ -9735,7 +9735,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
       },
       getFallbackChain: async (args: any = {}) => mockFallbackChainView(String(args?.sessionId ?? "")),
       setFallbackChain: async (args: any = {}) => setMockFallbackChain(args),
-      create: async (args: any = {}) => (BROWSER_MOCK_DEMO ? createBrowserMockDemoChat(args) : { id: "mock" }),
+      create: async (args: any = {}) => createBrowserMockDemoChat(args),
       launchCli: resolvedArg({ sessionId: "mock-cli", ptyId: "mock-pty", pid: null, attachedLinearIssueIds: [] } as any),
       suggestLaneName: resolvedArg("browser-mock-chat"),
       generateAutoLaneIdentity: async (args: any = {}) => ({

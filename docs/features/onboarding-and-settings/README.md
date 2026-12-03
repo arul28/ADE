@@ -425,10 +425,15 @@ walks it as a new user
    chats** pill (off by default) opens a per-chat picker.
 5. **Into DAEX**: chosen projects join recents and open as tabs. On first open
    `useOnboardingChatImport` imports up to 25 chats from the last 30 days into
-   the lane each ran in, minus the excluded ones (`excludedKeys`).
-6. **The tour** (`onboarding/tour/`): six cards inside a project the person
-   opened, never on Home. With no chats, step 5 is **Send your first chat** on a
-   cheap model (not saved as last-used). Leaving pauses it; **Skip tour** ends
+   the lane each ran in, minus the excluded ones (`excludedKeys`). Setup lands
+   in the first project, not on Home.
+6. **The tour** (`onboarding/tour/`): five cards inside a project, never on
+   Home: where work runs (with DAEX Cloud, or the one step that unlocks it),
+   the first chat, the chats list, the tools, and what DAEX gives for free with
+   a ring on the DAEX Tips button. With no chats, step 2 is **Send your first
+   chat** on a cheap model (not saved as last-used), or on a free model when
+   nothing is signed in; DAEX never sends it. The free offers come from the
+   account server (`useFreeOffers.ts`). Leaving pauses the tour; **Skip tour** ends
    it and every hint; "Show me around again" restarts it. A tour still
    unfinished three days after onboarding started lapses: it counts as skipped
    at that moment (`tourLapsedAt` in `onboardingProgress.ts`, decided on read,
@@ -445,7 +450,10 @@ CTO first run is the model picker: a project with no stored CTO model opens on
 
 `renderer/components/announcements/`: each page is a component in `pages/`
 with one entry at the top of `ANNOUNCEMENT_PAGES` (`announcementPages.ts`,
-through `lazyPage`). The default component takes `{ close }`.
+through `lazyPage`). The default component takes `{ close }` and draws
+`WhatsNewFeature`: a headline, one or two sentences, a button that runs a DAEX
+Tip's "Try it", and one still picture (`pages/assets/<id>.webp`, 1600x1120, made
+of the app's real screens with made-up data).
 
 - **Once per page per account**, keyed by `id`: a local copy and the account
   setting `announcements.seen` merge across devices
@@ -457,6 +465,8 @@ through `lazyPage`). The default component takes `{ close }`.
   pages then the release notes show after the splash.
 - A self-opening showing waits for its first page's code to load, so the window
   never opens empty. Help › What's new shows every page at once.
+- **iPhone**: `apps/ios/ADE/App/WhatsNew.swift` has its own few pages, for what
+  matters on a phone.
 
 ### The agree line and the privacy policy notice
 
@@ -488,6 +498,16 @@ never while a chat or CLI turn runs in the open project (`useAgentBusy`). Tips
 with `card: false` never become cards; DAEX Web never offers a `desktopOnly`
 tip.
 
+**Moments** (`renderer/onboarding/tipMoments.ts`) decide which tip comes next: a
+message about an iPhone app, a usage limit, a chat that finished while the
+person was away. A tip that answers a moment goes first and may come 90 seconds
+into a session; with no moment, any untried tip may come after 15 minutes. A
+moment never adds a card and never gets around the limits above. To add one:
+name it in `TipMoment`, call `noteTipMoment` where the thing already happens (or
+add a pattern to `MESSAGE_MOMENTS`), and list its tips in `MOMENT_TIPS`
+(`adeTips.ts`). Moments live in memory for two hours and keep no text: no timer,
+poll or IPC.
+
 Testing: `npm run dev:desktop -- --first-run --keep`, and the dev palette
 commands **Dev: Suggestions test mode** and **Dev: Reset Tips, suggestions
 and What's new**.
@@ -495,7 +515,7 @@ and What's new**.
 **Found features** (`shared/foundFeatures.ts`): a tip is *found* the first
 time its feature does its job, on any machine (a phone pairs, a PR is opened,
 a scheduled send goes out). Not when Try is clicked, and nothing is backfilled.
-ADE Tips shows a "12 of 50 found" dial, a ring on each group chip and a check
+DAEX Tips shows a "12 of 50 found" dial, a ring on each group chip and a check
 on found tiles; Help shows the count. Tip cards and the Home widget skip found
 tips and favour one that follows from a recent find (`TIP_LEADS_TO`).
 

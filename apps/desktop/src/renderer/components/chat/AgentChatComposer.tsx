@@ -1642,6 +1642,7 @@ function ComposerOverflowMenu({
         <button
           ref={setTriggerNode}
           type="button"
+          data-onboarding-anchor="composer-more"
           data-testid="composer-overflow-menu-button"
           aria-haspopup="menu"
           aria-expanded={open || submenuOpen}
