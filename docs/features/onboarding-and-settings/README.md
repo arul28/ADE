@@ -1033,3 +1033,29 @@ ticked, and each machine re-checks right before deleting
 (`projectRemovalGuard.ts`: only an exact registered root holding no home, DAEX
 home or other project). This computer's folders go to the Trash; others are
 deleted for good. Offline machines are never called.
+
+## Portable settings files
+
+**Settings → General** offers **Import settings** and **Export settings** on
+desktop and web, including when no project is open. The exported JSON lists the
+chosen appearance, Focus grid, keyboard, chat display, and completion sound
+preferences. Import shows the current and proposed values and where each value
+will be saved. Choose the fields to merge. Keyboard overrides are checked
+against the current platform and existing bindings. Use **Undo settings import**
+to restore the values immediately after importing.
+
+The iPhone Settings list reads and writes the same file format for its local
+color scheme. Its preview lists fields the phone cannot apply. A custom desktop
+theme can be used on desktop and web through the shared theme importer.
+
+`daex settings export <file>` and `daex settings import <file> --text` cover
+account chat display and completion sound preferences through this computer's
+brain. Use `--category chat` or `--category notifications` to select a subset.
+The import preview prints a review ID. Apply the specific preview with
+`--apply <review-id> --rollback-file <file>`, then import the rollback file if
+you want to restore the previous values.
+
+Settings files contain an allowlisted set of plain values. Credentials, tokens,
+vault contents, machine identities, account entitlements, source trust, and
+approval grants are excluded. Project paths and provider account references
+stay with the projects and computers that own them.

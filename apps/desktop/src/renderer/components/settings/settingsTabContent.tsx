@@ -510,6 +510,7 @@ type TabGroupId = keyof typeof TAB_GROUPS;
  * `TabContent` handles it directly.
  */
 const MarketplacePage = React.lazy(() => import("./marketplace/MarketplacePage"));
+const PortableSettingsSection = React.lazy(() => import("./PortableSettingsSection").then(({ PortableSettingsSection }) => ({ default: PortableSettingsSection })));
 
 const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
   account: [
@@ -528,6 +529,10 @@ const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
   // computer; the project's come through the tab's binding (unpinned), which
   // is the machine that owns the project.
   general: [
+    {
+      entryIds: ["general.portable-settings"],
+      render: () => <React.Suspense fallback={null}><SettingsColumn wide><PortableSettingsSection /></SettingsColumn></React.Suspense>,
+    },
     {
       entryIds: ["overview.attention", "overview.glance", "general.about", "general.update-track", "general.auto-updates", "general.update-other-machines"],
       render: () => <SettingsColumn wide><GeneralPage /></SettingsColumn>,

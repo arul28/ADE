@@ -1491,6 +1491,7 @@ export type CliPlan =
   | { kind: "cursor-cloud"; rest: string[] }
   | { kind: "deeplink"; rest: string[] }
   | { kind: "skill"; rest: string[] }
+  | { kind: "portable-settings"; rest: string[] }
   | {
       kind: "chat-wait";
       sessionId: string;
@@ -21955,6 +21956,7 @@ function formatSettingsFind(value: unknown): string {
 }
 
 function buildSettingsPlan(args: string[]): CliPlan {
+  if (args[0] === "import" || args[0] === "export") return { kind: "portable-settings", rest: args };
   const sub = firstPositional(args) ?? "get";
   if (sub === "find" || sub === "search" || sub === "where") {
     const query = args.filter((arg) => !arg.startsWith("--")).join(" ").trim();
@@ -47040,6 +47042,43 @@ async function runParsedCli(
         }
         throw error;
       }
+    }
+    if (plan.kind === "portable-settings") {
+      const { readPortableAccountSettingReply, runPortableSettingsCommand } = await import("./commands/portableSettings");
+      return await runPortableSettingsCommand(plan.rest, async () => {
+        if (parsed.options.headless || parsed.options.machine) {
+          throw new CliUsageError("Connect to this computer's DAEX brain to transfer account preferences.");
+        }
+        const connection = await createConnection({ ...parsed.options, role: "cto" }, { autoRegisterProject: false, machineRuntimeOnly: true });
+        const call = async (action: string, argsList: unknown[]) => unwrapActionEnvelope(
+          await connection.request("accountSettings.call", { action, argsList }),
+        );
+        try {
+          const status = unwrapActionEnvelope(await connection.request("account.call", { action: "status", args: {} }));
+          const accountUserId = isRecord(status) && status.signedIn === true ? asString(status.userId) : null;
+          if (!accountUserId) throw new CliUsageError("Sign in to DAEX to transfer your account preferences from the CLI.");
+          return {
+            accountUserId,
+            read: async (key) => readPortableAccountSettingReply(
+              await connection.request("accountSettings.call", { action: "get", argsList: ["all", key] }),
+            ),
+            write: async (key, value, owner) => {
+              if (await call("set", ["all", key, value, { expectedAccountUserId: owner }]) !== true) {
+                throw new CliExecutionError("The account refused this settings change.", {});
+              }
+            },
+            remove: async (key, owner) => {
+              if (await call("remove", ["all", key, { expectedAccountUserId: owner }]) !== true) {
+                throw new CliExecutionError("The account refused to restore this setting.", {});
+              }
+            },
+            close: async () => { await connection.close(); },
+          };
+        } catch (error) {
+          await connection.close();
+          throw error;
+        }
+      }, parsed.options.text);
     }
     if (plan.kind === "skill") {
       try {

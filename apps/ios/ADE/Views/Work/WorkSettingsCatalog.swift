@@ -124,6 +124,7 @@ enum WorkSettingsCatalog {
     "integrations.mcp-trello": Setting(path: "App › Integrations › Trello", locked: true),
     "overview.attention": Setting(path: "General › Needs attention", locked: false),
     "overview.glance": Setting(path: "General › You and this machine", locked: false),
+    "general.portable-settings": Setting(path: "General › Import settings and export settings", locked: false),
     "general.background-service": Setting(path: "System › Advanced › Background service", locked: true),
     "general.quit-confirmation": Setting(path: "System › Advanced › Ask before quitting", locked: true),
     "storage.diagnostics": Setting(path: "System › Advanced › Service status", locked: true),
