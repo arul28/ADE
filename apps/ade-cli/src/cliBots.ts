@@ -578,13 +578,16 @@ function buildBrainPlan(args: string[]): CliPlan {
     if (error) throw new CliToolError(`Its home's models could not be read (${error}), so nothing changed. Try again when its home is on.`, { code: "home_unreachable" });
     const models = modelIdsOf(values.models);
     const found = models.find((entry) => entry.id === model || entry.id.split("/").pop() === model);
-    if (!found) {
-      throw new CliToolError(`Its home can't run ${model}. It can run: ${models.map((entry) => entry.id).join(", ") || "none it reported"}.`, { code: "model_not_on_home" });
-    }
     // By where the scout runs: no OpenCode in the bots scope (every scout but a project's CTO).
+    // Checked before "not on its home": a bots-scope home leaves OpenCode out of its list, and
+    // the person should read the reason, not a list of everything else.
     const bot = resolveScoutRef(registryOf(values.list).bots, ref);
-    const refusal = botBrainRefusal(bot, found.id);
+    const refusal = botBrainRefusal(bot, found?.id ?? model);
     if (refusal) throw new CliToolError(`${refusal} Nothing changed.`, { code: "model_not_for_scouts" });
+    if (!found) {
+      const runnable = models.filter((entry) => botBrainRefusal(bot, entry.id) === null);
+      throw new CliToolError(`Its home can't run ${model}. It can run: ${runnable.map((entry) => entry.id).join(", ") || "none it reported"}.`, { code: "model_not_on_home" });
+    }
     if (effort && found.efforts.length && !found.efforts.includes(effort)) {
       throw new CliToolError(`${found.id} takes effort ${found.efforts.join(", ")}, not ${effort}.`, { code: "bad_effort" });
     }

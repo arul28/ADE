@@ -12,11 +12,12 @@ import { cn } from "../ui/cn";
 export function BotsTabBadge({ needsYouOnly = false, className }: { needsYouOnly?: boolean; className?: string }) {
   const { needsYou, unread } = useBotsBadges();
   if (needsYou > 0) {
+    const label = needsYou === 1 ? `1 ${BRAND.BOT_NOUN} needs you` : `${needsYou} ${BRAND.BOTS_NOUN} need you`;
     return (
       <span
         className={cn("ml-1 inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-amber-400/90 px-1 font-sans text-[9.5px] font-semibold tabular-nums text-black/80", className)}
-        aria-label={`${needsYou} ${needsYou === 1 ? BRAND.BOT_NOUN : BRAND.BOTS_NOUN} need you`}
-        title={`${needsYou} ${needsYou === 1 ? BRAND.BOT_NOUN : BRAND.BOTS_NOUN} need you`}
+        aria-label={label}
+        title={label}
         data-testid="bots-tab-badge"
         data-kind="needs-you"
       >

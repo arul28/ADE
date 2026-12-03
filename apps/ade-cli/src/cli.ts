@@ -33864,6 +33864,7 @@ async function runServe(
       },
       localDeviceId,
       logger: headlessProjectLogger,
+      runtimeSocketPath: socketPath,
     });
     router = createBotHostRouter({
       registry,
