@@ -158,3 +158,8 @@ button.ade-where-toggle:hover { background: var(--kit-hover); }
 .ade-on-list .ade-mx-srow-icon { width: 20px; height: 20px; border-radius: 6px; background: transparent; color: var(--kit-text-3); }
 .ade-on-list .ade-mx-srow-text { grid-template-columns: minmax(0, auto) minmax(0, 1fr); align-items: baseline; gap: 10px; justify-content: start; }
 .ade-on-list .ade-mx-srow-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ade-on-list button.ade-mx-srow { width: 100%; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.ade-on-list button.ade-mx-srow + .ade-mx-srow { border-top: 1px solid var(--kit-rule); }
+.ade-on-list .ade-mx-srow + button.ade-mx-srow { border-top: 1px solid var(--kit-rule); }
+.ade-on-list button.ade-mx-srow:hover { background: var(--kit-hover); }
+.ade-on-list .ade-mx-srow-control > svg { flex: none; color: var(--kit-text-3); }

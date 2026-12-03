@@ -1,7 +1,8 @@
 /**
  * Settings › Machines › a computer › "On this computer": what that computer
  * has, as four tiles with counts. A tile opens its list under them; all are
- * closed at first, and one is open at a time. Read-only.
+ * closed at first, and one is open at a time. An AI tool opens its page on
+ * that computer.
  *
  *  - AI sign-ins: the computer's own `provider_logins.status` and its Claude
  *    and Codex accounts, through its pin (`useComputerSignIns`, that computer only).
@@ -16,7 +17,7 @@
  * Everything reads once when the page opens; Refresh asks again. No timer.
  */
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { ArrowClockwise, Key, Password, Plug, UserCircle } from "@phosphor-icons/react";
+import { ArrowClockwise, CaretRight, Key, Password, Plug, UserCircle } from "@phosphor-icons/react";
 import type { PasswordItemSummary, PasswordsStatus } from "../../../../shared/types/passwords";
 import { ACCOUNT_SCOPE_ALL, accountDeviceSettingKey } from "../../../../shared/accountSettingsScope";
 import { MCP_OFF_SETTING_KEY, MCP_SERVERS_SETTING_KEY, MCP_TRANSPORT_LABEL, normalizeMcpOffList, normalizeMcpRegistry, type McpRegistryServer } from "../../../../shared/mcpRegistry";
@@ -162,16 +163,28 @@ type Tile = {
 
 const PEEK_LOGOS = 6;
 
-function ItemRow({ icon, title, value, side }: { icon: ReactNode; title: string; value?: string | null; side?: string | null }) {
+function ItemRow({ icon, title, value, side, onOpen, openLabel }: {
+  icon: ReactNode;
+  title: string;
+  value?: string | null;
+  side?: string | null;
+  /** The whole row opens its page. */
+  onOpen?: () => void;
+  openLabel?: string;
+}) {
+  const Row = onOpen ? "button" : "div";
   return (
-    <div className="ade-mx-srow">
+    <Row className="ade-mx-srow" {...(onOpen ? { type: "button" as const, onClick: onOpen, "aria-label": openLabel } : {})}>
       <span className="ade-mx-srow-icon" aria-hidden>{icon}</span>
       <span className="ade-mx-srow-text">
         <span className="ade-mx-srow-title" data-ph-mask="">{title}</span>
         {value ? <span className="ade-mx-srow-value" data-ph-mask="" title={value}>{value}</span> : null}
       </span>
-      <span className="ade-mx-srow-control">{side ? <span className="ade-mx-srow-hint">{side}</span> : null}</span>
-    </div>
+      <span className="ade-mx-srow-control">
+        {side ? <span className="ade-mx-srow-hint">{side}</span> : null}
+        {onOpen ? <CaretRight size={11} weight="bold" aria-hidden /> : null}
+      </span>
+    </Row>
   );
 }
 
@@ -180,7 +193,7 @@ function namesPeek(names: readonly string[]): string {
 }
 
 export function MachineOnThisComputer({ scope, machine }: { scope: SettingsMachinePage; machine: ProjectMachine | null }) {
-  const { openTab } = useSettingsMachines();
+  const { openMachine, openTab } = useSettingsMachines();
   const [tick, setTick] = useState(0);
   const [openId, setOpenId] = useState<Tile["id"] | null>(null);
   const listId = useId();
@@ -246,10 +259,14 @@ export function MachineOnThisComputer({ scope, machine }: { scope: SettingsMachi
           title={humanizeProvider(provider)}
           value={row.held.map((held) => held.name).filter(Boolean).join(", ") || null}
           side={[...new Set(row.held.map((held) => held.how))].join(" · ")}
+          {...(scope.online ? {
+            openLabel: `Open ${humanizeProvider(provider)} on ${hereWords}`,
+            onOpen: () => openMachine(scope.machineId, "agents", { provider }),
+          } : {})}
         />
       )),
       empty: read.state === "loading" ? "Checking…" : aiKnown ? "None" : unknownWords,
-      more: null,
+      more: scope.online ? { count: 0, label: "All AI tools", onOpen: () => openMachine(scope.machineId, "agents") } : null,
     },
     {
       id: "logins",
@@ -346,7 +363,7 @@ export function MachineOnThisComputer({ scope, machine }: { scope: SettingsMachi
       {open ? (
         <div id={listId} className="ade-mx-group-rows ade-on-list" role="region" aria-label={open.label}>
           {open.rows.length ? open.rows : <ItemRow icon={open.icon} title={open.empty} />}
-          {open.rows.length && open.more ? (
+          {open.more && (open.rows.length || open.id === "ai") ? (
             <div className="ade-mx-srow">
               <span className="ade-mx-srow-icon" aria-hidden />
               <span className="ade-mx-srow-text">

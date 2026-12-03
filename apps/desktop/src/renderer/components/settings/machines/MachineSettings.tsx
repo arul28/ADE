@@ -107,8 +107,8 @@ export function MachineSettings({
       <MachineGroup title="Chats and agents">
         <MachineRow
           icon={<Brain size={14} />}
-          title="Providers"
-          value="Sign-ins and models"
+          title="AI tools"
+          value="Sign-ins, versions and settings"
           control={machineSectionAvailable("machine", scope) ? <RowLink onClick={() => openMachine(scope.machineId, "agents")} /> : elsewhere}
         />
         <ContinueRow scope={machineRowScope} reach={machineReach} />
