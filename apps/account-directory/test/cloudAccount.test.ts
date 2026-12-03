@@ -7431,6 +7431,7 @@ describe("ADE Cloud iPhone", () => {
     { name: "a free plan's lost NoMac answer is not called busy", pick: "auto", free: true, revyl: "on", nomac: "down", needs: undefined, status: 502, code: "phone_unavailable", asked: ["nomac"], phones: 0, revylSpentUsd: 0 },
     { name: "a paid start that needs what only Revyl does goes straight to Revyl", pick: "auto", free: false, revyl: "on", nomac: "ok", needs: ["perf"], status: 503, code: "phone_unavailable", asked: ["revyl"], phones: 0, revylSpentUsd: 0 },
     { name: "a free start that needs what only a paid plan's iPhone does starts nothing and says what to try", pick: "auto", free: true, revyl: "on", nomac: "ok", needs: ["orientation"], status: 402, code: "phone_needs_paid", asked: [], phones: 0, revylSpentUsd: 0 },
+    { name: "a paid account the test tool has acting as Free routes as Free", pick: "auto", free: false, testFree: true, revyl: "on", nomac: "ok", needs: ["orientation"], status: 402, code: "phone_needs_paid", asked: [], phones: 0, revylSpentUsd: 0 },
     { name: "a paid plan past its Revyl limit is busy for a need only Revyl does, never on NoMac that can't", pick: "auto", free: false, revyl: "on", nomac: "ok", needs: ["orientation"], status: 503, code: "phone_busy", asked: [], phones: 1, revylSpentUsd: 20 },
     { name: "needs no one phone does start nothing", pick: "auto", free: false, revyl: "on", nomac: "ok", needs: ["tests", "perf"], status: 409, code: "phone_lacks", asked: [], phones: 0, revylSpentUsd: 0 },
     { name: "a need both do stays on NoMac first", pick: "auto", free: false, revyl: "on", nomac: "ok", needs: ["launchEnv"], status: 200, code: null, asked: ["nomac"], phones: 1, revylSpentUsd: 0 },
@@ -7442,8 +7443,10 @@ describe("ADE Cloud iPhone", () => {
     { name: "an account off the beta list starts nothing", pick: "none", free: false, revyl: "on", nomac: "ok", needs: undefined, status: 403, code: "phone_not_on_account", asked: [], phones: 0, revylSpentUsd: 0 },
     { name: "a paid plan past its Revyl limit (its own price) is NoMac's alone, and busy with no upgrade line", pick: "auto", free: false, revyl: "on", nomac: "refused", needs: undefined, status: 503, code: "phone_busy", asked: ["nomac"], phones: 1, revylSpentUsd: 20 },
     { name: "a paid plan under its Revyl limit still falls back to Revyl", pick: "auto", free: false, revyl: "on", nomac: "refused", needs: undefined, status: 503, code: "phone_unavailable", asked: ["nomac", "revyl"], phones: 1, revylSpentUsd: 19.9 },
-  ] as const)("which provider starts the phone: $name", async ({ pick, free, revyl, nomac, needs, status, code, asked, phones, revylSpentUsd }) => {
+  ] as const)("which provider starts the phone: $name", async (row) => {
+    const { pick, free, revyl, nomac, needs, status, code, asked, phones, revylSpentUsd } = row;
     seedPhoneTester(pick, revyl, { free });
+    if ("testFree" in row) harness.exec("update cloud_accounts set test_plan = 'free', test_until = ? where user_id = ?", clock + 86_400_000, OWNER);
     // What the account's Revyl phones already cost this period (Pro's limit is its $20).
     if (revylSpentUsd > 0) seedPhone("ses_revyl_spent", 1, PERIOD + HOUR, "ended", false, { provider: "revyl", cost_micros: Math.round(revylSpentUsd * 1_000_000) });
     const calls = phoneStartNetwork(nomac);
