@@ -9760,7 +9760,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
             case "chat.listChildren": if (botId === BROWSER_MOCK_BOT_IDS.cto && BROWSER_MOCK_SCOUT_PR_LINKS) {
               return [
                 { sessionId: "mock-session-claude-1", title: "Claude · Browser preview parity", provider: "claude", model: "opus", status: "active", statusNote: "Polishing the browser mocks", startedAt: minutesAgo(50), lastActivityAt: minutesAgo(1), laneId: "lane-main", parentSessionId: `${botId}-chat` },
-                { sessionId: "mock-session-codex-1", title: "Codex · Fix the token refresh that signs people out after the laptop sleeps overnight", provider: "codex", model: "gpt-5", status: "active", awaitingInput: true, statusNote: "Wants a decision on the token refresh", startedAt: minutesAgo(70), lastActivityAt: minutesAgo(5), laneId: "lane-main", parentSessionId: `${botId}-chat` },
+                { sessionId: "mock-session-codex-1", title: "Codex · Fix the token refresh that signs people out after the laptop sleeps overnight", provider: "codex", model: "gpt-5", status: "active", awaitingInput: true, statusNote: "Wants a decision on the token refresh", startedAt: minutesAgo(70), lastActivityAt: minutesAgo(5), laneId: "lane-auth", parentSessionId: `${botId}-chat` },
               ];
             }
             return botId === BROWSER_MOCK_BOT_IDS.release

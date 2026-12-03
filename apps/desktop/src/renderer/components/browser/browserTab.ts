@@ -1,5 +1,4 @@
 import { navigateUrlInAdeBrowser } from "../../lib/openExternal";
-import type { OpenProjectBinding } from "../../../shared/types";
 import { isWebClientMode } from "../../lib/webClientMode";
 import { useAppStore } from "../../state/appStore";
 
@@ -26,21 +25,19 @@ export function browserTabAvailable(): boolean {
  *
  * The Browser tab shows the `personal` tab collection, so the page opens there:
  * the same tabs a project-less chat's agent sees. Failures stay in ADE (no
- * surprise system-browser window); `onFailure` reports them. `runtimePin`
- * is the machine the link came from (a chat's `localhost` is its machine's).
+ * surprise system-browser window); `onFailure` reports them.
  */
 export function openUrlInBrowserTab(
   url: string,
   navigate: (path: string) => void,
   onFailure?: () => void,
-  runtimePin: OpenProjectBinding | null = null,
 ): void {
   useAppStore.getState().setBrowserTabOpen(true);
   navigate(BROWSER_TAB_ROUTE);
   navigateUrlInAdeBrowser(url, { newTab: true, tabCollection: "personal" }, {
     fallbackToExternal: false,
     onFailure,
-  }, runtimePin);
+  });
 }
 
 /**

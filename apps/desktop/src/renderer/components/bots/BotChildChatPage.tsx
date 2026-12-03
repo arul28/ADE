@@ -202,7 +202,9 @@ export function BotChildChatPage({ botId, sessionId }: { botId: BotId; sessionId
                 ? `${bot.name}'s computer is offline. This chat opens once it is back.`
                 : home.resting
                   ? `This chat opens once ${bot.name} is working again.`
-                  : "Opening the chat…"}
+                  : !machineId
+                    ? `This chat opens once ${bot.name} has a computer.`
+                    : "Opening the chat…"}
             </span>
           </div>
         )}

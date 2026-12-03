@@ -296,11 +296,12 @@ export function PersonalChatsPage({
       if (!event.detail?.url || isWebClientMode()) return;
       event.preventDefault();
       if (hasContentRef.current || (toolPanelRef.current !== "browser" && browserTabOpenRef.current)) {
+        // The page moves to the Browser tab, so a failure is a toast: this
+        // page's banner is not on screen there.
         openUrlInBrowserTab(
           event.detail.url,
           navigate,
-          () => setError(`${BRAND.NAME} Browser couldn't open that link. Try again.`),
-          event.detail.runtimePin ?? null,
+          () => showToast({ tone: "error", title: `${BRAND.NAME} Browser couldn't open that link. Try again.` }),
         );
         return;
       }

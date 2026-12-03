@@ -30,7 +30,7 @@ import { chatMachineId, chatSettingsMachineId, openChatDeeplinkTarget } from "./
 import { openPrInChatToolsPane } from "./chatPrPaneRequests";
 import { canHostVisitingPr, githubVisitingPrId, openVisitingPr } from "./chatVisitingPrs";
 import { findPrOnOtherMachines, githubReaderPins, readGitHubPr } from "./chatPrLocator";
-import { githubPullFromUrl, openPrInProjectOrGitHub, openScoutTranscriptLink, repoOfChatBinding } from "./chatPrProjectOpen";
+import { githubPullFromUrl, openPrInProjectOrGitHub, openScoutTranscriptLink } from "./chatPrProjectOpen";
 import { laneDisplayName } from "../../../shared/laneDisplayName";
 import type { ChatWorkspacePathOpener } from "./chatWorkspacePaths";
 import type { MachineFacts } from "./useMachineFacts";
@@ -238,13 +238,11 @@ export function openChipTarget(chip: Chip, context: ChipActionContext): void {
   const source = chip.source;
 
   const pr = pullRequestTarget(chip, context.prTarget);
-  if (pr && context.prOpensInProject) {
-    // A bare `#123` names no repository: the scout's own project's.
-    const repo = pr.owner && pr.repo ? { owner: pr.owner, repo: pr.repo } : repoOfChatBinding(scope.binding);
-    if (repo) {
-      openPrInProjectOrGitHub(repo, pr.number);
-      return;
-    }
+  // A PR that names its repository. A bare `#123` may be an issue: it keeps
+  // its own route below, which tells the two apart.
+  if (pr && context.prOpensInProject && pr.owner && pr.repo) {
+    openPrInProjectOrGitHub({ owner: pr.owner, repo: pr.repo }, pr.number);
+    return;
   }
   if (pr) {
     // Unknown here: a link goes to GitHub, an `ade://pr` / bare `#123` keeps its

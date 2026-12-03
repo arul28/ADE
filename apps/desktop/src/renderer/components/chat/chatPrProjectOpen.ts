@@ -51,7 +51,6 @@ export function useScoutTranscriptLinks(): { scout: boolean; onScoutsTab: boolea
 }
 
 type Place =
-  | { kind: "active"; slug: GithubRepoSlug }
   | { kind: "local"; rootPath: string; slug: GithubRepoSlug }
   | { kind: "remote"; targetId: string; projectId: string; slug: GithubRepoSlug };
 
@@ -98,8 +97,13 @@ function repositoryAddresses(target: GithubRepoSlug): GithubRepoSlug[] {
 /** An open tab of the repository: the one in front first. */
 function openTabPlace(target: GithubRepoSlug): Place | null {
   const state = useAppStore.getState();
-  const active = slugOfBinding(state.projectBinding);
-  if (sameRepo(active, target)) return { kind: "active", slug: active! };
+  const front = state.projectBinding;
+  const active = slugOfBinding(front);
+  if (front && sameRepo(active, target)) {
+    return front.kind === "remote"
+      ? { kind: "remote", targetId: front.targetId, projectId: front.projectId, slug: active! }
+      : { kind: "local", rootPath: front.rootPath, slug: active! };
+  }
   for (const tab of state.openRemoteProjectTabs) {
     const slug = slugOfBinding(tab);
     if (sameRepo(slug, target)) return { kind: "remote", targetId: tab.targetId, projectId: tab.projectId, slug: slug! };
@@ -160,8 +164,9 @@ export function projectInFrontIs(binding: OpenProjectBinding): boolean {
  * Opens PR `number` of `repo` on its project's PRs tab, switching to (or
  * opening) that project first. Resolves false, having done nothing, when
  * DAEX has no copy of the repository: the caller opens GitHub. A newer chip
- * click while this one is under way wins, and so does a project the person
- * picked meanwhile: the PRs route goes only to the project it was meant for.
+ * click while this one is under way wins. The PRs route goes only to the
+ * project it was meant for: when another one ends up in front (picked by the
+ * person meanwhile), it resolves false and the PR opens on GitHub.
  */
 export async function openPrInItsProject(repo: GithubRepoSlug, number: number): Promise<boolean> {
   const seq = ++openSeq;
@@ -171,20 +176,27 @@ export async function openPrInItsProject(repo: GithubRepoSlug, number: number): 
   const switched = switchQueue.catch(() => undefined).then(async () => {
     if (seq !== openSeq) return;
     const state = useAppStore.getState();
+    // Read at run time: a switch queued before this click may have moved the
+    // window off the repository that was in front when it was clicked.
+    if (sameRepo(slugOfBinding(state.projectBinding), place.slug)) return;
     if (place.kind === "local") await state.switchProjectToPath(place.rootPath);
-    else if (place.kind === "remote") await state.switchRemoteProject(place.targetId, place.projectId);
+    else await state.switchRemoteProject(place.targetId, place.projectId);
   });
   switchQueue = switched;
   try {
     await switched;
   } catch (error) {
+    // A newer click owns the window: no GitHub page for this one.
+    if (seq !== openSeq) return true;
     console.warn("[chips] could not open the PR's project; opening GitHub", error);
     captureError(error, { level: "warning", handled: true, fingerprint: ["scout-pr-open", "switch-project"] });
     return false;
   }
   if (seq !== openSeq) return true;
   const now = useAppStore.getState();
-  if (!sameRepo(slugOfBinding(now.projectBinding), place.slug)) return true;
+  // Another project ended up in front (the person picked one meanwhile, or
+  // the switch did not land): the PR still opens, on GitHub.
+  if (!sameRepo(slugOfBinding(now.projectBinding), place.slug)) return false;
   // Home (New Tab) covers the tab in front.
   if (now.isNewTabOpen) now.cancelNewTab();
   // The project's own address of the repository, so its PR rows match the
@@ -241,7 +253,3 @@ export function openScoutTranscriptLink(
   return false;
 }
 
-/** The scout's own project's repository, for a bare `#123` that names none. */
-export function repoOfChatBinding(binding: OpenProjectBinding | null | undefined): GithubRepoSlug | null {
-  return slugOfBinding(binding);
-}
