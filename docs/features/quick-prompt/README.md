@@ -112,6 +112,27 @@ the tab's project as the pin would make Work remember it for the chat, and
 every call to the chat would go to this computer ("Chat session '…' was not
 found") until the cloud computer's slice listed it.
 
+**Parallel models** works in the pop-up too. Its send runs in the box as in
+the Work tab (new lanes, one chat each, the prompt sent to every chat), and
+is handed to the host once every chat took its prompt
+(`QuickPromptDraftHost.onParallelLaunched`), never before. A failure shows in
+the box as it does in the Work tab, with the new lanes cleaned up. The card
+says "Started 3 chats in 3 lanes" and names the lanes, and hides like a
+started chat. **Open** sends `{ kind: "route" }` with the Lanes view the Work
+tab goes to after a parallel launch (`/lanes?laneIds=…&workFocus=1`), so it
+goes through the same Open path (main checks the window first, a refusal
+keeps the card). With lanes on another machine than the tab's, the Work tab
+goes nowhere and the card offers no Open.
+
+A send in the pop-up never changes the route itself. Every route change a
+send can reach goes through the host: `openLaunchedDraftSession` hands a
+chat to `onDraftLaunched` (and `suppressDraftLaunchNavigation` stops the rest),
+and the parallel send hands its chats to `onParallelLaunched`. The other
+routes in the chat pane need something the pop-up never has: a selected
+chat (the plan hand-off, a subagent's parent), the web client (its DAEX Cloud
+setup cards), or a click on a Settings link, which `RouteForwarder` hands to
+a project window on purpose.
+
 A same-lane chat, Cursor and Devin Cloud reach the pop-up only once their
 launch answered. A new lane (here or on another machine) and a new DAEX Cloud
 lane are handed over at once, with their launch id

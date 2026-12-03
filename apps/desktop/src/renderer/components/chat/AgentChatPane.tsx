@@ -1735,11 +1735,28 @@ export type QuickPromptDraftLaunch = {
 };
 
 /**
- * The quick prompt pop-up as the host of a Work draft: the box and its launch
- * shelf only, at the top (no wordmark, no activity panel, no Shell), and a
- * chat it starts is handed to `onDraftLaunched` instead of opening.
+ * A parallel launch the pop-up's draft started: one chat per model, each in
+ * its own new lane, handed over once every chat took its prompt (never
+ * before). `route`: the Lanes view the Work tab goes to after a parallel
+ * launch; null when those lanes are on another machine than the tab's, where
+ * the Work tab goes nowhere either.
  */
-export type QuickPromptDraftHost = { onDraftLaunched: (launch: QuickPromptDraftLaunch) => void };
+export type QuickPromptParallelLaunch = {
+  chats: Array<{ laneId: string; laneName: string; sessionId: string }>;
+  route: string | null;
+};
+
+/**
+ * The quick prompt pop-up as the host of a Work draft: the box and its launch
+ * shelf only, at the top (no wordmark, no activity panel, no Shell). What a
+ * send starts is handed to the host instead of opening: a chat to
+ * `onDraftLaunched`, a parallel launch to `onParallelLaunched`. A send in the
+ * pop-up never changes the route.
+ */
+export type QuickPromptDraftHost = {
+  onDraftLaunched: (launch: QuickPromptDraftLaunch) => void;
+  onParallelLaunched: (launch: QuickPromptParallelLaunch) => void;
+};
 
 /** A launched chat's lane as every screen names it (the primary lane is "Main checkout"); its id when the lane isn't listed. */
 function launchLaneDisplayName(lane: { name: string; laneType?: string | null } | null | undefined, laneId: string): string {
@@ -5013,6 +5030,7 @@ export function AgentChatPane({
   ambientTurnContext?: () => string | null;
 }) {
   const onDraftLaunched = popupHost?.onDraftLaunched;
+  const onParallelLaunched = popupHost?.onParallelLaunched;
   const popupDraftLayout = popupHost != null;
   // The chat API this pane talks to. A ref so every callback below reads the
   // current one without joining its dependency list; the scope a pane is given
@@ -18611,6 +18629,7 @@ export function AgentChatPane({
       setParallelLaunchStatus("Naming lanes…");
       setError(null);
       const createdLaneIds: string[] = [];
+      const createdLaneNames: string[] = [];
       const sentLaneIds: string[] = [];
       const sessionByLane = new Map<string, string>();
       try {
@@ -18649,6 +18668,7 @@ export function AgentChatPane({
             launchBinding,
           );
           createdLaneIds.push(childLane.id);
+          createdLaneNames.push(childLane.name || laneName);
           childLaneNamings.push({ laneId: childLane.id, suffix });
           await persistParallelLaunchState(buildParallelLaunchState({
             parentLaneId: laneId,
@@ -18783,8 +18803,19 @@ export function AgentChatPane({
         const q = new URLSearchParams();
         q.set("laneIds", createdLaneIds.join(","));
         q.set("workFocus", "1");
-        if (canRefreshPinnedProject(launchBinding)) {
-          navigate(`/lanes?${q.toString()}`);
+        const lanesRoute = canRefreshPinnedProject(launchBinding) ? `/lanes?${q.toString()}` : null;
+        if (onParallelLaunched) {
+          // The pop-up shows what started and opens the Lanes view in a
+          // project window on request; it never leaves for it on its own.
+          onParallelLaunched({
+            chats: createdLaneIds.flatMap((childLaneId, index) => {
+              const sessionId = sessionByLane.get(childLaneId);
+              return sessionId ? [{ laneId: childLaneId, laneName: createdLaneNames[index] ?? childLaneId, sessionId }] : [];
+            }),
+            route: lanesRoute,
+          });
+        } else if (lanesRoute) {
+          navigate(lanesRoute);
         }
       } catch (submitError) {
         setParallelLaunchStatus(createdLaneIds.length > 0 ? "Cleaning up new lanes…" : null);
@@ -19731,6 +19762,7 @@ export function AgentChatPane({
   }, [
     buildDeferredSessionUpdate,
     countSentMessages,
+    onParallelLaunched,
     initialNativeControls,
     noteCloudQueuedSendBubble,
     putUnsentSendInSavedDraft,

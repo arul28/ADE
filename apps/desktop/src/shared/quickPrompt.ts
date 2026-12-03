@@ -251,6 +251,9 @@ export const QUICK_PROMPT_COPY = {
   startedOpenAwaitsComputer: `Starting the ${BRAND.CLOUD_NAME} computer…`,
   startedMachineUnknown: `It's in the Work tab. ${BRAND.NAME} can't tell which machine it's on, so it can't open it from here.`,
   newPrompt: "New prompt",
+  /** A parallel launch: one chat per model, each in its own new lane. */
+  startedParallel: (chats: number) => `Started ${chats} chats in ${chats} lanes`,
+  startedInLanes: (laneNames: readonly string[]) => `In ${laneNames.join(", ")}`,
   startedInProject: (laneName: string, projectName: string | null) =>
     projectName ? `In ${laneName} in ${projectName}` : `In ${laneName} in the project it was sent from`,
   openFailed: `${BRAND.NAME} couldn't open it. Try again, or find it in the Work tab.`,

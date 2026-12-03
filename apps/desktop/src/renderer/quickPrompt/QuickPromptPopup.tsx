@@ -26,7 +26,7 @@ import {
   useChatLaunchStatusLine,
 } from "../state/chatLaunchStore";
 import { useChatLaunchSync } from "../state/useChatLaunchSync";
-import type { QuickPromptDraftHost, QuickPromptDraftLaunch } from "../components/chat/AgentChatPane";
+import type { QuickPromptDraftHost, QuickPromptDraftLaunch, QuickPromptParallelLaunch } from "../components/chat/AgentChatPane";
 import type { WorkPtyLaunchResult } from "../components/terminals/cliLaunch";
 
 /** The route the pop-up lives on; anything else is opened in a project window. */
@@ -55,7 +55,22 @@ const OPEN_LAYER_SELECTOR = "[role='menu'], [role='listbox'], [role='dialog'], [
 type Started = QuickPromptDraftLaunch;
 /** Where a started chat's launch is: one handed over before its result is followed to it. */
 type StartedPhase = "starting" | "started" | "failed" | "cancelled";
-type View = { kind: "waiting" } | { kind: "no-project" } | { kind: "composer" } | { kind: "started"; started: Started };
+type View =
+  | { kind: "waiting" }
+  | { kind: "no-project" }
+  | { kind: "composer" }
+  | { kind: "started"; started: Started }
+  | { kind: "parallel"; launch: QuickPromptParallelLaunch };
+
+/** A card over the box: what a send started. */
+function isCardView(view: View): boolean {
+  return view.kind === "started" || view.kind === "parallel";
+}
+
+/** A card whose launch has no result yet, or failed: it stays over its project's box. A parallel launch is handed over with its result. */
+function cardAwaitsResult(view: View): boolean {
+  return view.kind === "started" && launchAwaitsResult(view.started);
+}
 
 function popupBridge() {
   return window.ade?.quickPrompt?.popup ?? null;
@@ -205,8 +220,8 @@ function QuickPromptPopup() {
         const zoomFactor = applyStoredZoom();
         // A launch card stays only over its own project's box; another
         // project's press gets its own box, and the launch goes on in Work.
-        const keepsCard = sameProject && viewRef.current.kind === "started" && launchAwaitsResult(viewRef.current.started);
-        if (viewRef.current.kind === "started" && !keepsCard) setComposerKey((key) => key + 1);
+        const keepsCard = sameProject && cardAwaitsResult(viewRef.current);
+        if (isCardView(viewRef.current) && !keepsCard) setComposerKey((key) => key + 1);
         let session: { project: ProjectInfo | null; binding: OpenProjectBinding | null } | null = null;
         try {
           session = await window.ade.app.getWindowSession();
@@ -243,7 +258,7 @@ function QuickPromptPopup() {
       // A launch still starting, or one that failed, keeps its card: the next
       // show says how it went. One that started gives way to a fresh box.
       const current = viewRef.current;
-      if (current.kind === "started" && !launchAwaitsResult(current.started)) {
+      if (isCardView(current) && !cardAwaitsResult(current)) {
         setView({ kind: "composer" });
         setComposerKey((key) => key + 1);
       }
@@ -373,6 +388,19 @@ function QuickPromptPopup() {
       const laneName = lane ? laneDisplayName(lane) : launch.laneName;
       setView({ kind: "started", started: { ...launch, laneName } });
     },
+    // Handed over once every chat took its prompt: it has started.
+    onParallelLaunched: (launch) => {
+      if (projectKeyRef.current !== projectKey) {
+        const projectName = projectKey ? projectNamesRef.current.get(projectKey) ?? null : null;
+        showToast({
+          tone: "success",
+          title: QUICK_PROMPT_COPY.startedParallel(launch.chats.length),
+          message: QUICK_PROMPT_COPY.startedInProject(launch.chats.map((chat) => chat.laneName).join(", "), projectName),
+        });
+        return;
+      }
+      setView({ kind: "parallel", launch });
+    },
   }), [projectKey]);
 
   const openStarted = useCallback((started: Started, pin: OpenProjectBinding | null): Promise<boolean> => {
@@ -391,7 +419,11 @@ function QuickPromptPopup() {
   // box's own launch shelf, shows there.
   const showComposerAgain = useCallback(() => setView({ kind: "composer" }), []);
 
-  const showsComposer = view.kind === "composer" || view.kind === "started";
+  const showsComposer = view.kind === "composer" || isCardView(view);
+  const newPrompt = () => {
+    setView({ kind: "composer" });
+    setComposerKey((key) => key + 1);
+  };
   return (
     <div className="flex h-full w-full flex-col items-stretch">
       <RouteForwarder projectKey={projectKey} />
@@ -403,10 +435,7 @@ function QuickPromptPopup() {
           key={view.started.sessionId}
           started={view.started}
           onOpen={(pin) => openStarted(view.started, pin)}
-          onNewPrompt={() => {
-            setView({ kind: "composer" });
-            setComposerKey((key) => key + 1);
-          }}
+          onNewPrompt={newPrompt}
           onGone={showComposerAgain}
           onPutBack={() => {
             const launchId = view.started.launchId;
@@ -420,12 +449,22 @@ function QuickPromptPopup() {
           }}
         />
       ) : null}
+      {view.kind === "parallel" ? (
+        <ParallelStartedCard
+          key={view.launch.chats.map((chat) => chat.sessionId).join(",")}
+          launch={view.launch}
+          // The Lanes view the Work tab goes to after a parallel launch, in the
+          // project window main picks; refused, the card stays.
+          onOpen={(route) => openInMain({ kind: "route", route, projectKey })}
+          onNewPrompt={newPrompt}
+        />
+      ) : null}
       {showsComposer ? (
         // Kept mounted under "Started" (hidden), so a launch it is still
         // finishing keeps running; a new key gives the next prompt a fresh box.
         <div
           className="relative min-h-0 flex-1"
-          style={view.kind === "started" ? { display: "none" } : undefined}
+          style={isCardView(view) ? { display: "none" } : undefined}
         >
           <WorkStartSurface
             key={composerKey}
@@ -579,52 +618,11 @@ function StartedCard({
     if (launchPhase === "gone") onGone();
   }, [launchPhase, onGone]);
   const statusLine = useChatLaunchStatusLine(started.launchId);
-  const timerRef = useRef<number | null>(null);
-  // One rule: the card never hides on its own while something holds it. The
-  // pointer on it; the person working it with the keyboard (the Open that
-  // takes the focus when the card appears is not them); an Open on its way,
-  // or one that failed (the card and its pin stay to try again).
-  const holdsRef = useRef(new Set<"pointer" | "keyboard" | "open">());
-  // A card that left (a successful Open hides the pop-up first) never arms
-  // again: an answer that comes back after it would start a timer nothing
-  // clears, and hide a pop-up shown again since.
-  const mountedRef = useRef(false);
   // Only a chat that started hides on its own; a launch still starting or one
   // that failed stays until the person acts or presses Escape.
-  const autoHides = phase === "started";
-  const arm = useCallback(() => {
-    if (timerRef.current != null) window.clearTimeout(timerRef.current);
-    timerRef.current = mountedRef.current && autoHides && holdsRef.current.size === 0
-      ? window.setTimeout(() => popupBridge()?.hide("sent-timeout"), STARTED_HIDE_MS)
-      : null;
-  }, [autoHides]);
-  const pause = useCallback(() => {
-    if (timerRef.current != null) window.clearTimeout(timerRef.current);
-    timerRef.current = null;
-  }, []);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-  useEffect(() => {
-    arm();
-    return pause;
-  }, [arm, pause]);
-  const hold = (reason: "pointer" | "keyboard" | "open", on: boolean) => {
-    if (on) holdsRef.current.add(reason);
-    else holdsRef.current.delete(reason);
-    if (holdsRef.current.size > 0) pause();
-    else arm();
-  };
+  const { holdHandlers, openHeld } = useCardAutoHide(phase === "started");
   const open = () => {
-    if (!pin) return;
-    hold("open", true);
-    // A refused Open keeps its hold: the card stays until the person acts.
-    void onOpen(pin).then((opened) => {
-      if (opened) hold("open", false);
-    });
+    if (pin) openHeld(() => onOpen(pin));
   };
   const [retrying, setRetrying] = useState(false);
   const retry = () => {
@@ -651,17 +649,11 @@ function StartedCard({
       : phase === "cancelled"
         ? null
         : where;
-  const quietButton = "rounded-md px-2.5 py-1 text-[12px] text-muted-fg transition-colors hover:bg-fg/10 hover:text-fg";
-  const mainButton = "rounded-md bg-accent px-3 py-1 text-[12px] font-medium text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-50";
   return (
     <div className="flex justify-center px-6 pt-6" data-quick-prompt-solid="" data-quick-prompt-started="">
       <div
         className="ade-liquid-glass ade-liquid-glass-menu flex w-full max-w-[560px] items-center gap-3 rounded-xl px-4 py-3"
-        onMouseEnter={() => hold("pointer", true)}
-        onMouseLeave={() => hold("pointer", false)}
-        onKeyDown={(event) => {
-          if (event.key !== "Escape") hold("keyboard", true);
-        }}
+        {...holdHandlers}
         role={phase === "failed" ? "alert" : "status"}
       >
         <div className="min-w-0 flex-1">
@@ -672,22 +664,22 @@ function StartedCard({
         </div>
         {phase === "failed" ? (
           <>
-            <button type="button" className={quietButton} onClick={onPutBack}>
+            <button type="button" className={CARD_QUIET_BUTTON} onClick={onPutBack}>
               {QUICK_PROMPT_COPY.putBack}
             </button>
-            <button type="button" autoFocus className={mainButton} disabled={retrying} onClick={retry}>
+            <button type="button" autoFocus className={CARD_MAIN_BUTTON} disabled={retrying} onClick={retry}>
               {QUICK_PROMPT_COPY.retry}
             </button>
           </>
         ) : (
           <>
             {phase !== "starting" ? (
-              <button type="button" className={quietButton} onClick={onNewPrompt}>
+              <button type="button" className={CARD_QUIET_BUTTON} onClick={onNewPrompt}>
                 {QUICK_PROMPT_COPY.newPrompt}
               </button>
             ) : null}
             {(pin || awaitsComputer) && phase !== "cancelled" ? (
-              <button type="button" autoFocus className={mainButton} disabled={!pin} onClick={open}>
+              <button type="button" autoFocus className={CARD_MAIN_BUTTON} disabled={!pin} onClick={open}>
                 {pin ? QUICK_PROMPT_COPY.startedOpen : QUICK_PROMPT_COPY.startedOpenAwaitsComputer}
               </button>
             ) : null}
@@ -696,6 +688,112 @@ function StartedCard({
       </div>
     </div>
   );
+}
+
+/**
+ * A parallel launch's card: every chat took its prompt before it was handed
+ * over, so it says Started at once and hides like a started chat. Open shows
+ * the new lanes in a project window, the view the Work tab goes to after a
+ * parallel launch; with no such view (the lanes are on another machine than
+ * the tab's), Open is not offered.
+ */
+function ParallelStartedCard({
+  launch,
+  onOpen,
+  onNewPrompt,
+}: {
+  launch: QuickPromptParallelLaunch;
+  /** Resolves true once a window took the route. */
+  onOpen: (route: string) => Promise<boolean>;
+  onNewPrompt: () => void;
+}) {
+  const { holdHandlers, openHeld } = useCardAutoHide(true);
+  const route = launch.route;
+  return (
+    <div className="flex justify-center px-6 pt-6" data-quick-prompt-solid="" data-quick-prompt-started="">
+      <div
+        className="ade-liquid-glass ade-liquid-glass-menu flex w-full max-w-[560px] items-center gap-3 rounded-xl px-4 py-3"
+        {...holdHandlers}
+        role="status"
+      >
+        <div className="min-w-0 flex-1">
+          <div className="text-[13px] font-medium text-fg">{QUICK_PROMPT_COPY.startedParallel(launch.chats.length)}</div>
+          <div className="truncate text-[12px] text-muted-fg">
+            {QUICK_PROMPT_COPY.startedInLanes(launch.chats.map((chat) => chat.laneName))}
+          </div>
+        </div>
+        <button type="button" className={CARD_QUIET_BUTTON} onClick={onNewPrompt}>
+          {QUICK_PROMPT_COPY.newPrompt}
+        </button>
+        {route ? (
+          <button type="button" autoFocus className={CARD_MAIN_BUTTON} onClick={() => openHeld(() => onOpen(route))}>
+            {QUICK_PROMPT_COPY.startedOpen}
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+const CARD_QUIET_BUTTON = "rounded-md px-2.5 py-1 text-[12px] text-muted-fg transition-colors hover:bg-fg/10 hover:text-fg";
+const CARD_MAIN_BUTTON = "rounded-md bg-accent px-3 py-1 text-[12px] font-medium text-accent-fg transition-opacity hover:opacity-90 disabled:opacity-50";
+
+/**
+ * A card's hide after `STARTED_HIDE_MS`, by one rule: it never hides on its
+ * own while something holds it. The pointer on it; the person working it with
+ * the keyboard (the Open that takes the focus when the card appears is not
+ * them); an Open on its way, or one that failed (the card stays to try
+ * again). `autoHides`: the card's chat or chats have started. A card that
+ * left (a successful Open hides the pop-up first) never arms again: an answer
+ * that comes back after it would start a timer nothing clears, and hide a
+ * pop-up shown again since.
+ */
+function useCardAutoHide(autoHides: boolean) {
+  const timerRef = useRef<number | null>(null);
+  const holdsRef = useRef(new Set<"pointer" | "keyboard" | "open">());
+  const mountedRef = useRef(false);
+  const arm = useCallback(() => {
+    if (timerRef.current != null) window.clearTimeout(timerRef.current);
+    timerRef.current = mountedRef.current && autoHides && holdsRef.current.size === 0
+      ? window.setTimeout(() => popupBridge()?.hide("sent-timeout"), STARTED_HIDE_MS)
+      : null;
+  }, [autoHides]);
+  const pause = useCallback(() => {
+    if (timerRef.current != null) window.clearTimeout(timerRef.current);
+    timerRef.current = null;
+  }, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    arm();
+    return pause;
+  }, [arm, pause]);
+  const hold = (reason: "pointer" | "keyboard" | "open", on: boolean) => {
+    if (on) holdsRef.current.add(reason);
+    else holdsRef.current.delete(reason);
+    if (holdsRef.current.size > 0) pause();
+    else arm();
+  };
+  return {
+    holdHandlers: {
+      onMouseEnter: () => hold("pointer", true),
+      onMouseLeave: () => hold("pointer", false),
+      onKeyDown: (event: { key: string }) => {
+        if (event.key !== "Escape") hold("keyboard", true);
+      },
+    },
+    /** Runs an Open under the hold; a refused one keeps it, so the card stays until the person acts. */
+    openHeld: (open: () => Promise<boolean>) => {
+      hold("open", true);
+      void open().then((opened) => {
+        if (opened) hold("open", false);
+      });
+    },
+  };
 }
 
 function NoProjectPlate({ onOpen }: { onOpen: () => void }) {
