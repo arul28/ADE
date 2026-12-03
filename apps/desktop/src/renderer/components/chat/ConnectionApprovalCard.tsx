@@ -26,7 +26,6 @@ import type { PendingInputRequest } from "../../../shared/types";
 import {
   CONNECTION_APPROVAL_QUESTION_ID,
   composioCuratedApp,
-  composioLogoUrl,
   type ComposioApprovalActionItem,
   type ComposioConnectCardMetadata,
   type ConnectionApprovalCardMetadata,
@@ -36,7 +35,7 @@ import { ownQuestionValue } from "../../../shared/pendingInputAnswers";
 import { cardAskerFamily, providerDisplayName } from "../../../shared/pendingInputLabels";
 import { navigateToAppTarget, openExternalUrl } from "../../lib/openExternal";
 import { integrationThemeVars } from "../settings/integrations/integrationBrand";
-import { MacAppGlyph } from "../settings/integrations/MacAppDetailPage";
+import { ComposioAppIcon, MacAppIcon } from "../settings/integrations/appIcons";
 import { useChatRuntimeScope } from "./ChatRuntimeScope";
 import { chatSettingsMachineId } from "./chatDeeplinks";
 import { CardBannerButtons, CardError, CardHeading, CardReceipt, cardEscapeHandler } from "./composerCardParts";
@@ -46,20 +45,17 @@ const BATCH_COLLAPSE_PREVIEW = 3;
 function resolveAppVisual(slug: string, source: "composio" | "mac_app"): {
   name: string;
   accent: string;
-  glyph: string;
   macId: MacAppId | null;
 } {
   if (source === "mac_app" && slug in MAC_APPS_META) {
     const id = slug as MacAppId;
     const meta = MAC_APPS_META[id];
-    return { name: meta.name, accent: meta.accent, glyph: meta.name.slice(0, 2).toUpperCase(), macId: id };
+    return { name: meta.name, accent: meta.accent, macId: id };
   }
   const curated = composioCuratedApp(slug);
-  if (curated) {
-    return { name: curated.name, accent: curated.accent, glyph: curated.glyph, macId: null };
-  }
+  if (curated) return { name: curated.name, accent: curated.accent, macId: null };
   const label = slug.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
-  return { name: label || "Connected app", accent: "#6366F1", glyph: (label || "AP").slice(0, 2).toUpperCase(), macId: null };
+  return { name: label || "Connected app", accent: "#6366F1", macId: null };
 }
 
 function AppCardLogo({
@@ -72,26 +68,9 @@ function AppCardLogo({
   size?: number;
 }) {
   const visual = resolveAppVisual(slug, source);
-  return (
-    <span
-      className="ade-cap-logo"
-      style={{ background: visual.accent, width: size, height: size }}
-      aria-hidden
-    >
-      {visual.macId ? (
-        <MacAppGlyph id={visual.macId} size={Math.round(size * 0.56)} />
-      ) : (
-        <>
-          <img
-            src={composioLogoUrl(slug)}
-            alt=""
-            onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
-          />
-          <span>{visual.glyph}</span>
-        </>
-      )}
-    </span>
-  );
+  return visual.macId
+    ? <MacAppIcon id={visual.macId} size={size} />
+    : <ComposioAppIcon slug={slug} name={visual.name} size={size} />;
 }
 
 function formatCountdown(expiresAt: number, now: number): string {

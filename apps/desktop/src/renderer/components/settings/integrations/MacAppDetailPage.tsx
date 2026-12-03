@@ -9,15 +9,6 @@
 
 import { useState } from "react";
 import {
-  AddressBook,
-  CalendarBlank,
-  ChatCircleText,
-  CheckSquare,
-  EnvelopeSimple,
-  MapPin,
-  NotePencil,
-} from "@phosphor-icons/react";
-import {
   MAC_APPS_META,
   type MacAppId,
 } from "../../../../shared/types/macAppsIntegration";
@@ -25,19 +16,8 @@ import { Button } from "../../ui/Button";
 import { Banner } from "../../ui/notice";
 import { ModernRow, ModernRows, ModernSection, SettingsToggle } from "../primitives";
 import { ActionTierControl } from "./ComposioAppPage";
+import { MacAppIcon } from "./appIcons";
 import type { MacAppsState } from "./useMacApps";
-
-export function MacAppGlyph({ id, size = 18 }: { id: MacAppId; size?: number }) {
-  switch (id) {
-    case "messages": return <ChatCircleText size={size} weight="fill" />;
-    case "contacts": return <AddressBook size={size} weight="fill" />;
-    case "notes": return <NotePencil size={size} weight="fill" />;
-    case "reminders": return <CheckSquare size={size} weight="fill" />;
-    case "calendar": return <CalendarBlank size={size} weight="fill" />;
-    case "mail": return <EnvelopeSimple size={size} weight="fill" />;
-    case "location": return <MapPin size={size} weight="fill" />;
-  }
-}
 
 export function MacAppDetailPage({
   id,
@@ -57,28 +37,25 @@ export function MacAppDetailPage({
   };
 
   return (
-    <div className="ade-ig-page">
-      <div className="ade-app-detail-hero kit-card">
-        <div className="ade-app-detail-head">
-          <span className="ade-app-logo-box" style={{ background: meta.accent }}>
-            <MacAppGlyph id={id} size={22} />
-          </span>
-          <div className="ade-app-detail-title">
-            <h2>{meta.name}</h2>
-            <p>{meta.permissionHint}</p>
-          </div>
-          <div className="ade-app-detail-cta">
-            <Button
-              size="sm"
-              variant={status?.connected ? "outline" : "primary"}
-              disabled={busy || !status?.supported}
-              onClick={() => void apply({ connected: !status?.connected })}
-            >
-              {status?.connected ? "Disconnect" : "Connect"}
-            </Button>
-          </div>
+    <div className="ade-ig-page ade-app-page">
+      <header className="ade-app-hero">
+        <MacAppIcon id={id} size={56} />
+        <div className="ade-app-hero-text">
+          <h2>{meta.name}</h2>
+          <p>{meta.permissionHint}</p>
         </div>
-      </div>
+        <div className="ade-app-hero-actions">
+          <Button
+            size="md"
+            variant={status?.connected ? "outline" : "primary"}
+            casing="sentence"
+            disabled={busy || !status?.supported}
+            onClick={() => void apply({ connected: !status?.connected })}
+          >
+            {status?.connected ? "Disconnect" : `Connect ${meta.name}`}
+          </Button>
+        </div>
+      </header>
 
       {status?.connected && status.access === "needs_full_disk_access" ? (
         <Banner
@@ -175,6 +152,7 @@ export function MacAppDetailPage({
                   <Button
                     size="sm"
                     variant="outline"
+                    casing="sentence"
                     onClick={() => void window.ade.app.openSystemSettingsPane(meta.permissionPane!)}
                   >
                     Open System Settings
