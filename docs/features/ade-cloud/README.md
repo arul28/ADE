@@ -1986,8 +1986,8 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   on, and it asks again for what it may not do. Any provider, any computer
   (`settleUnclaimedPendingInput`).
 - **A chat an agent starts on a new cloud lane** has nobody to answer its
-  prompts, so a full-auto chat's one runs at full auto too unless the command
-  names a mode (`withCallerAccess`).
+  prompts, so an Auto or full-auto chat's one runs at that level too unless the
+  command names a mode (`withCallerAccess`).
 - **Typing** in a cloud chat sends `chat.warmupModel` (`sdkOnly`) at most every
   30 s (`CLOUD_TYPING_PING_MS`); it keeps an awake computer awake (within 20
   minutes of real work, `CLOUD_TYPING_KEEPS_AWAKE_MS`) but never wakes one.

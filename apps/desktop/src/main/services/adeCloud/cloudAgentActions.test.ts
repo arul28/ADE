@@ -263,6 +263,7 @@ describe("ADE Cloud agent actions: approvals", () => {
   // A level the starter named stays, and a starter that asks first gives nothing more.
   it.each([
     ["a full-auto chat's cloud chat runs at full auto", "full-auto", {}, { permissionMode: "full-auto", claudePermissionMode: "bypassPermissions" }],
+    ["an Auto chat's cloud chat runs on Auto", "auto", {}, { permissionMode: "auto", claudePermissionMode: "auto" }],
     ["the access it names stays", "full-auto", { permissionMode: "plan" }, { permissionMode: "plan", claudePermissionMode: undefined }],
     ["a chat that asks first gives no more than the default", "ask", {}, { permissionMode: undefined, claudePermissionMode: undefined }],
   ] as const)("%s", async (_label, level, named, expected) => {

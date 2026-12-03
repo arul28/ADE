@@ -287,17 +287,17 @@ const CLOUD_LANE_PERSON_PLACE =
   `Start it in the ${BRAND.NAME} app (pick ${BRAND.CLOUD_NAME} under Run on in a new chat), or ask for it in a ${BRAND.NAME} chat, where ${BRAND.NAME} can ask you.`;
 
 /**
- * A chat a full-auto chat starts on DAEX Cloud with no access mode named runs
- * at full auto too, as its subagent here would. The default asks before each
+ * A chat an Auto or full-auto chat starts on DAEX Cloud with no access mode
+ * named runs at that level too, as its subagent here would. The default asks before each
  * command: nobody watches that computer, so it slept at its first prompt.
  */
 function withCallerAccess(
   create: ChatLaunchChatArgs["create"],
   callerLevel: PermissionLevel | null,
 ): ChatLaunchChatArgs["create"] {
-  if (callerLevel !== "full-auto") return create;
+  if (callerLevel !== "full-auto" && callerLevel !== "auto") return create;
   if (SESSION_PERMISSION_FIELDS.some((field) => create[field] != null) || create.cursorConfigValues != null) return create;
-  return { ...create, permissionMode: "full-auto", ...permissionFieldsForLevel(create.provider, "full-auto") };
+  return { ...create, permissionMode: callerLevel, ...permissionFieldsForLevel(create.provider, callerLevel) };
 }
 
 export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
