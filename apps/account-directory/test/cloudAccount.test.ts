@@ -1374,7 +1374,8 @@ describe("ADE Cloud account", () => {
     }],
     ["a deleted account loses its plan, computers, machine list and saved chats even with analytics off", async () => {
       harness.exec("update cloud_accounts set plan = 'paid', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
-      seedComputer(harness);
+      // A scout's computer: its bot link names the account too.
+      seedComputer(harness, { bot_id: `bot_${"a".repeat(26)}` });
       // The account's own desktop, a removed one, and the computer's logs and daily usage.
       harness.insert("machines", { user_id: OWNER, machine_key: "key-desk", name: "Studio", reachable_endpoints: "[\"10.0.0.2\"]", last_seen_at: NOW - DAY });
       harness.insert("revoked_machines", { user_id: OWNER, machine_key: "key-old", device_id: "dev-old", revoked_at: NOW - DAY });

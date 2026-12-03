@@ -226,6 +226,8 @@ export async function forgetDeletedAccountComputers(env: Pick<CloudEnv, "DB">, u
     // `or ignore` only keeps a clash from failing the whole deletion.
     env.DB.prepare("update or ignore cloud_account_days set user_id = ? where user_id = ?").bind(gone, userId),
     env.DB.prepare("delete from cloud_account_days where user_id = ?").bind(userId),
+    // A deleted computer's bot link (`cloud_bot_computers`) goes: it holds the account ID, and only a live computer's counts.
+    env.DB.prepare("delete from cloud_bot_computers where user_id = ? and instance_id not in (" + liveComputers + ")").bind(userId, userId),
     // Last: the day rows above tell the live computers by the account ID.
     env.DB.prepare(`
       update cloud_computers set user_id = ?, name = null, machine_key = null, request_id = null, moving_from = null,
