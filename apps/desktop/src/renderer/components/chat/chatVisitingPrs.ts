@@ -34,6 +34,8 @@ export type VisitingPr = {
   mergeBlockedReason: string | null;
   /** The PR's lane on its machine; null when no reachable machine knows it. */
   laneId: string | null;
+  /** The machine that owns the lane, when it is not `prPin`'s (a GitHub-only PR whose owner is offline). */
+  laneMachineId: string | null;
   /** The lane's name as the UI shows it, read at the click (a fallback when the live list is not there). */
   laneName: string | null;
   /** The chat working on the PR: the lane's most recent chat. Null when the lane has none. */

@@ -14,6 +14,9 @@ import { PrDetailPane } from "../prs/detail/PrDetailPane";
 import { PrsProvider } from "../prs/state/PrsContext";
 import { buildProvisionalGithubPrItem, buildSyntheticUnmappedPr } from "../prs/tabs/githubTabModel";
 import { openExternalUrl } from "../../lib/openExternal";
+import { useActiveProjectRoot } from "../../state/appStore";
+import { useGitHubIssuePin } from "../issues/githubIssueStore";
+import { readGitHubPr } from "./chatPrLocator";
 import { chatMachineId } from "./chatDeeplinks";
 import { openPrInChatToolsPane, subscribeChatPrSelections } from "./chatPrPaneRequests";
 import {
@@ -197,7 +200,7 @@ function VisitingPrBody({ hostSessionId, visiting, facts, runtimePin }: {
       return;
     }
     if (laneId) {
-      navigateToAppTarget({ kind: "lane", laneId, machineId: chatMachineId({ pin: prPin }) });
+      navigateToAppTarget({ kind: "lane", laneId, machineId: visiting.laneMachineId ?? chatMachineId({ pin: prPin }) });
       return;
     }
     if (github) openExternalUrl(`https://github.com/${github.owner}/${github.repo}/pull/${visiting.prNumber}`);
@@ -219,7 +222,7 @@ function VisitingPrBody({ hostSessionId, visiting, facts, runtimePin }: {
       </div>
       <div className="min-h-0 min-w-0 flex-1">
         {github ? (
-          <VisitingGitHubPr key={visiting.prId} visiting={visiting} github={github} />
+          <VisitingGitHubPr key={visiting.prId} hostSessionId={hostSessionId} visiting={visiting} github={github} />
         ) : (
           <ChatPrPane
             key={visiting.prId}
@@ -241,8 +244,33 @@ function VisitingPrBody({ hostSessionId, visiting, facts, runtimePin }: {
  * coordinates: the same detail view the PRs page gives a PR it has no row for.
  * Its reads go through the project's repository reader (any online copy).
  */
-function VisitingGitHubPr({ visiting, github }: { visiting: VisitingPr; github: NonNullable<VisitingPr["github"]> }) {
+function VisitingGitHubPr({ hostSessionId, visiting, github }: {
+  hostSessionId: string;
+  visiting: VisitingPr;
+  github: NonNullable<VisitingPr["github"]>;
+}) {
   const navigate = useNavigate();
+  const projectRoot = useActiveProjectRoot();
+  const readerPin = useGitHubIssuePin();
+  // The summary the pane shows (title, state), read again after the pane acts
+  // (a merge, a title edit), since the pane draws those from this row.
+  const [summary, setSummary] = useState({ title: github.title, state: github.state });
+  const refresh = useCallback(async () => {
+    const fresh = await readGitHubPr(
+      { number: visiting.prNumber, owner: github.owner, repo: github.repo },
+      projectRoot,
+      readerPin ? [readerPin] : [],
+      { force: true },
+    ).catch((error: unknown) => {
+      console.warn("[chips] GitHub re-read of a visiting PR failed", error);
+      return null;
+    });
+    if (!fresh?.state) return;
+    setSummary((previous) => {
+      if (fresh.state === "merged" && previous.state !== "merged") markVisitingPrMerged(hostSessionId, visiting.prId);
+      return { title: fresh.title ?? previous.title, state: fresh.state ?? previous.state };
+    });
+  }, [github.owner, github.repo, hostSessionId, projectRoot, readerPin, visiting.prId, visiting.prNumber]);
   const coords = useMemo(
     () => ({ repoOwner: github.owner, repoName: github.repo, githubPrNumber: visiting.prNumber }),
     [github.owner, github.repo, visiting.prNumber],
@@ -251,10 +279,10 @@ function VisitingGitHubPr({ visiting, github }: { visiting: VisitingPr; github: 
     const item = buildProvisionalGithubPrItem({ prNumber: visiting.prNumber, repoOwner: github.owner, repoName: github.repo });
     if (!item) return null;
     return {
-      ...buildSyntheticUnmappedPr({ ...item, title: github.title ?? item.title, state: github.state }, "visiting-github"),
+      ...buildSyntheticUnmappedPr({ ...item, title: summary.title ?? item.title, state: summary.state }, "visiting-github"),
       conflictAnalysis: null,
     };
-  }, [github.owner, github.repo, github.state, github.title, visiting.prNumber]);
+  }, [github.owner, github.repo, summary.state, summary.title, visiting.prNumber]);
   if (!pr) return null;
   return (
     <PrsProvider active={false}>
@@ -271,7 +299,7 @@ function VisitingGitHubPr({ visiting, github }: { visiting: VisitingPr; github: 
         githubCoords={coords}
         mergeBlockedReason={visiting.mergeBlockedReason}
         autoOpenMergeCard={false}
-        onRefresh={async () => {}}
+        onRefresh={refresh}
         onNavigate={(path) => navigate(path)}
       />
     </PrsProvider>

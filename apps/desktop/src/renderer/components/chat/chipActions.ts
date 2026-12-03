@@ -29,7 +29,7 @@ import type { ChatRuntimeScope } from "./ChatRuntimeScope";
 import { chatMachineId, chatSettingsMachineId, openChatDeeplinkTarget } from "./chatDeeplinks";
 import { openPrInChatToolsPane } from "./chatPrPaneRequests";
 import { canHostVisitingPr, githubVisitingPrId, openVisitingPr } from "./chatVisitingPrs";
-import { findPrOnOtherMachines, readGitHubPr } from "./chatPrLocator";
+import { findPrOnOtherMachines, githubReaderPins, readGitHubPr } from "./chatPrLocator";
 import { laneDisplayName } from "../../../shared/laneDisplayName";
 import type { ChatWorkspacePathOpener } from "./chatWorkspacePaths";
 import type { MachineFacts } from "./useMachineFacts";
@@ -127,6 +127,7 @@ async function openPullRequest(
         github: null,
         mergeBlockedReason: null,
         laneId: lane.id,
+        laneMachineId: null,
         laneName: laneDisplayName(lane),
         ownerSessionId: latestChat?.id ?? null,
         ownerTitle: latestChat?.title?.trim() || null,
@@ -157,14 +158,18 @@ async function openPrFromElsewhere(
   scope: ChatRuntimeScope,
 ): Promise<boolean> {
   const lookup = { number: target.number, owner: target.owner, repo: target.repo };
-  const found = await findPrOnOtherMachines(lookup, scope.pin?.key ?? scope.binding?.key ?? null).catch((error: unknown) => {
+  const found = await findPrOnOtherMachines(lookup, scope.binding).catch((error: unknown) => {
     console.warn("[chips] PR lookup on other machines failed", error);
     return null;
   });
+  // The person may have moved to another chat while the lookup ran: that chat's
+  // tools are not this click's to change.
+  if (!canHostVisitingPr(hostSessionId)) return true;
   const owner = found?.laneChats[0] ?? null;
   const common = {
     prNumber: target.number,
     laneId: found?.pr.laneId ?? null,
+    laneMachineId: found?.machine.machineId ?? null,
     laneName: found?.lane ? laneDisplayName(found.lane) : null,
     ownerSessionId: owner?.id ?? null,
     ownerTitle: owner?.title?.trim() || null,
@@ -183,11 +188,13 @@ async function openPrFromElsewhere(
   }
   const facts = await readGitHubPr(
     found ? { number: target.number, owner: found.pr.repoOwner, repo: found.pr.repoName } : lookup,
-    scope.binding,
+    scope.rootPath,
+    githubReaderPins(scope.binding),
   ).catch((error: unknown) => {
     console.warn("[chips] GitHub read of the PR failed", error);
     return null;
   });
+  if (!canHostVisitingPr(hostSessionId)) return true;
   if (!facts) return false;
   openVisitingPr(hostSessionId, {
     ...common,

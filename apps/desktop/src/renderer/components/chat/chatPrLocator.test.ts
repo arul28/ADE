@@ -55,42 +55,51 @@ afterEach(() => rootAppStoreApi.setState(initial, true));
  * an offline one; the chip then shows GitHub's view instead.
  */
 describe("findPrOnOtherMachines", () => {
+  // The chat runs on "laptop", one of the project's machines unless a row says otherwise.
+  const laptop = machine("laptop", true, []);
   it.each([
     {
       label: "an online owner is pinned",
-      machines: [machine("cloud", true, [pr(7, "app", "l1")])],
+      machines: [laptop, machine("cloud", true, [pr(7, "app", "l1")])],
       target: { number: 7, owner: "acme", repo: "app" },
-      skip: null,
+      chat: "laptop",
       expected: { machineId: "cloud", pinKey: "remote:cloud:proj", blocked: false },
     },
     {
       label: "an offline owner is found but blocked",
-      machines: [machine("cloud", false, [pr(7, "app", "l1")])],
+      machines: [laptop, machine("cloud", false, [pr(7, "app", "l1")])],
       target: { number: 7, owner: null, repo: null },
-      skip: null,
+      chat: "laptop",
       expected: { machineId: "cloud", pinKey: "remote:cloud:proj", blocked: true },
     },
     {
       label: "the chat's own machine is not asked again",
       machines: [machine("cloud", true, [pr(7, "app", "l1")])],
       target: { number: 7, owner: null, repo: null },
-      skip: "remote:cloud:proj",
+      chat: "cloud",
       expected: null,
     },
     {
       label: "a bare number two repositories share resolves to nothing",
-      machines: [machine("cloud", true, [pr(7, "app", "l1")]), machine("studio", true, [pr(7, "docs", "l2")])],
+      machines: [laptop, machine("cloud", true, [pr(7, "app", "l1")]), machine("studio", true, [pr(7, "docs", "l2")])],
       target: { number: 7, owner: null, repo: null },
-      skip: null,
+      chat: "laptop",
       expected: null,
     },
-  ])("$label", async ({ machines, target, skip, expected }) => {
+    {
+      label: "a chat in another project never reads this project's machines",
+      machines: [laptop, machine("cloud", true, [pr(7, "app", "l1")])],
+      target: { number: 7, owner: "acme", repo: "app" },
+      chat: "elsewhere",
+      expected: null,
+    },
+  ])("$label", async ({ machines, target, chat, expected }) => {
     rootAppStoreApi.setState({
       projectBinding: null,
       lanes: [],
       crossMachineLanesByMachineId: Object.fromEntries(machines.map((entry) => [entry.machineId, entry])),
     });
-    const found = await findPrOnOtherMachines(target, skip);
+    const found = await findPrOnOtherMachines(target, binding(chat));
     expect(found ? {
       machineId: found.machine.machineId,
       pinKey: found.machine.pin?.key ?? null,

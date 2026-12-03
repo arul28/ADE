@@ -1,7 +1,7 @@
 import type { LaneSummary, OpenProjectBinding, PrState, PrSummary, TerminalSessionSummary } from "../../../shared/types";
 import { listPrsCoalesced } from "../../lib/prReadCache";
 import { projectStateKeyForBinding, rootAppStoreApi } from "../../state/appStore";
-import { buildAllMachineLanes, machineBlockedReason, type LaneMachine } from "../../state/laneMachineRouting";
+import { buildAllMachineLanes, machineBlockedReason, routableMachines, type AllMachineLanes, type LaneMachine } from "../../state/laneMachineRouting";
 import { buildPrMachineIndex } from "../prs/state/prMachines";
 import { loadGitHubIssue, resolveProjectGitHubNumber } from "../issues/githubIssueStore";
 
@@ -10,6 +10,11 @@ import { loadGitHubIssue, resolveProjectGitHubNumber } from "../issues/githubIss
  * machine. A PR row lives in the database of the machine that owns its lane,
  * so a DAEX Cloud chat's PR is unknown to the laptop; the PR itself is
  * GitHub's, so when no reachable machine has its row it is read from GitHub.
+ *
+ * Everything here is about the chat's project. The account's machine union in
+ * the store describes the project tab in front; it is used only when the
+ * chat's own copy is one of its machines, so a chat in another project never
+ * resolves against the front tab's repository or machines.
  */
 
 export type PrLookupTarget = { number: number; owner: string | null; repo: string | null };
@@ -24,14 +29,6 @@ export type PrOnMachine = {
   blockedReason: string | null;
 };
 
-/** The project tab's root on its machine: the key its GitHub caches use. */
-export function activeProjectRoot(): string | null {
-  const state = rootAppStoreApi.getState();
-  return state.projectBinding?.kind === "remote"
-    ? state.projectBinding.rootPath ?? null
-    : state.project?.rootPath ?? null;
-}
-
 function matches(pr: PrSummary, target: PrLookupTarget): boolean {
   if (pr.githubPrNumber !== target.number) return false;
   if (target.owner && pr.repoOwner.toLowerCase() !== target.owner.toLowerCase()) return false;
@@ -43,23 +40,32 @@ function newestFirst(a: TerminalSessionSummary, b: TerminalSessionSummary): numb
   return Date.parse(b.lastActivityAt ?? b.startedAt) - Date.parse(a.lastActivityAt ?? a.startedAt);
 }
 
-/**
- * The PR's row on any machine of this project other than `skipPinKey` (the
- * chat's machine, already asked). Owners come from the PRs page's own index
- * (`buildPrMachineIndex`), so both surfaces agree on who owns a PR and when it
- * is offline. A number with no repository resolves only when every candidate
- * is one repo's PR.
- */
-export async function findPrOnOtherMachines(
-  target: PrLookupTarget,
-  skipPinKey: string | null,
-): Promise<PrOnMachine | null> {
+/** The project's machines, when the chat's copy (`chatBinding`) is one of them; else null. */
+function chatProjectMachines(chatBinding: OpenProjectBinding | null): AllMachineLanes | null {
+  if (!chatBinding) return null;
   const state = rootAppStoreApi.getState();
   const all = buildAllMachineLanes({
     activeBinding: state.projectBinding ?? null,
     activeLanes: state.lanes ?? [],
     machines: state.crossMachineLanesByMachineId ?? {},
   });
+  return all.machines.some((machine) => machine.pin?.key === chatBinding.key) ? all : null;
+}
+
+/**
+ * The PR's row on any machine of the chat's project other than the chat's own
+ * (`chatBinding`, already asked). Owners come from the PRs page's own index
+ * (`buildPrMachineIndex`), so both surfaces agree on who owns a PR and when it
+ * is offline. A number with no repository resolves only when every candidate
+ * is one repo's PR.
+ */
+export async function findPrOnOtherMachines(
+  target: PrLookupTarget,
+  chatBinding: OpenProjectBinding | null,
+): Promise<PrOnMachine | null> {
+  const all = chatProjectMachines(chatBinding);
+  if (!all) return null;
+  const state = rootAppStoreApi.getState();
   const index = buildPrMachineIndex(all);
   const candidates: PrOnMachine[] = [];
   const chatsOf = (pr: PrSummary, sessions: readonly TerminalSessionSummary[]) =>
@@ -67,8 +73,8 @@ export async function findPrOnOtherMachines(
 
   // The tab's machine keeps its rows in its own list, not in the index.
   const bound = index.boundMachine;
-  if (bound?.pin && bound.pin.key !== skipPinKey) {
-    const rows = await listPrsCoalesced({ pin: bound.pin, projectRoot: state.project?.rootPath ?? null })
+  if (bound?.pin && bound.pin.key !== chatBinding?.key) {
+    const rows = await listPrsCoalesced({ pin: bound.pin, projectRoot: bound.pin.rootPath })
       .catch((error: unknown) => {
         console.warn("[chips] PR lookup on the tab's machine failed", error);
         return [] as PrSummary[];
@@ -86,7 +92,7 @@ export async function findPrOnOtherMachines(
     }
   }
   for (const link of index.foreignByCoord.values()) {
-    if (link.machine.pin?.key === skipPinKey || !matches(link.pr, target)) continue;
+    if (link.machine.pin?.key === chatBinding?.key || !matches(link.pr, target)) continue;
     candidates.push({
       pr: link.pr,
       machine: link.machine,
@@ -102,36 +108,60 @@ export async function findPrOnOtherMachines(
   return candidates.find((candidate) => !candidate.blockedReason) ?? candidates[0] ?? null;
 }
 
+/**
+ * The copies that may ask GitHub for the chat's project, reachable ones only:
+ * the chat's own when its machine is online, then the project's other online
+ * machines. A sleeping computer is not asked (a read must not wake it).
+ */
+export function githubReaderPins(chatBinding: OpenProjectBinding | null): OpenProjectBinding[] {
+  if (!chatBinding) return [];
+  const all = chatProjectMachines(chatBinding);
+  if (!all) return [chatBinding];
+  const online = routableMachines(all.machines).filter((machine) => machine.online && machine.pin);
+  const chatMachine = online.find((machine) => machine.pin?.key === chatBinding.key) ?? null;
+  return [chatMachine, ...online.filter((machine) => machine !== chatMachine)]
+    .flatMap((machine) => (machine?.pin ? [machine.pin] : []));
+}
+
 /** `title` and `state` are null when GitHub did not answer (the coordinates still hold). */
 export type GitHubPrFacts = { owner: string; repo: string; title: string | null; state: PrState | null };
 
 /**
  * What GitHub says the PR is: its repository (the chip's, else the project's),
- * title and state. Null when GitHub did not answer, or `#number` is an issue.
+ * title and state, asked through the first of `pins` that answers. Null when
+ * `#number` is an issue, or no copy answered and the repository is unknown.
  */
 export async function readGitHubPr(
   target: PrLookupTarget,
-  /** The machine that asks GitHub (the chat's binding); any copy gives the same answer. */
-  pin: OpenProjectBinding | null,
+  /** The chat's project root: the key the GitHub caches use. */
+  projectRoot: string | null,
+  pins: readonly OpenProjectBinding[],
+  options: { force?: boolean } = {},
 ): Promise<GitHubPrFacts | null> {
-  const projectRoot = activeProjectRoot();
-  const askPin = pin;
-  if (target.owner && target.repo) {
-    // A failed read is in the issue cache's entry; the coordinates still open the PR.
-    const issue = await loadGitHubIssue(projectRoot, target.owner, target.repo, target.number, { pin: askPin }).catch(() => null);
-    if (issue && !issue.isPullRequest) return null;
-    return { owner: target.owner, repo: target.repo, title: issue?.title ?? null, state: githubPrState(issue) };
+  for (const pin of pins) {
+    if (target.owner && target.repo) {
+      const issue = await loadGitHubIssue(projectRoot, target.owner, target.repo, target.number, { pin, force: options.force })
+        .catch((error: unknown) => {
+          console.warn("[chips] GitHub read of a PR failed", error);
+          return null;
+        });
+      if (!issue) continue;
+      if (!issue.isPullRequest) return null;
+      return { owner: target.owner, repo: target.repo, title: issue.title, state: githubPrState(issue) };
+    }
+    const resolved = await resolveProjectGitHubNumber(projectRoot, target.number, pin).catch((error: unknown) => {
+      console.warn("[chips] GitHub lookup of a PR number failed", error);
+      return null;
+    });
+    if (!resolved?.issue) continue;
+    if (!resolved.issue.isPullRequest) return null;
+    return { owner: resolved.owner, repo: resolved.repo, title: resolved.issue.title, state: githubPrState(resolved.issue) };
   }
-  const resolved = await resolveProjectGitHubNumber(projectRoot, target.number, askPin).catch((error: unknown) => {
-    console.warn("[chips] GitHub lookup of a PR number failed", error);
-    return null;
-  });
-  if (!resolved?.issue?.isPullRequest) return null;
-  return { owner: resolved.owner, repo: resolved.repo, title: resolved.issue.title, state: githubPrState(resolved.issue) };
+  // No copy answered: a known repository still opens the PR by its coordinates.
+  return target.owner && target.repo ? { owner: target.owner, repo: target.repo, title: null, state: null } : null;
 }
 
-function githubPrState(issue: { state: "open" | "closed"; mergedAt?: string | null } | null): PrState | null {
-  if (!issue) return null;
+function githubPrState(issue: { state: "open" | "closed"; mergedAt?: string | null }): PrState {
   if (issue.mergedAt) return "merged";
   return issue.state === "closed" ? "closed" : "open";
 }

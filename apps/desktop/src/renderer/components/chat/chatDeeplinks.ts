@@ -6,7 +6,7 @@ import { machineEntryForBinding } from "../../state/crossMachineLanes";
 import type { ChatRuntimeScope } from "./ChatRuntimeScope";
 import { openIssueRef } from "../../lib/issueNavigation";
 import { resolveProjectGitHubNumber } from "../issues/githubIssueStore";
-import { activeProjectRoot } from "./chatPrLocator";
+import { isActiveBindingPin } from "../../lib/chatMachineRouting";
 
 /**
  * Opening the `ade://` links that appear inside a chat — a chip in a reply, a
@@ -51,7 +51,8 @@ export function chatSettingsMachineId(scope: Pick<ChatRuntimeScope, "pin">): str
 export function openChatDeeplinkTarget(
   url: string,
   target: DeeplinkTarget,
-  scope: Pick<ChatRuntimeScope, "laneId" | "pin">,
+  /** `rootPath`: the chat's project root on its machine, when the surface knows it. */
+  scope: Pick<ChatRuntimeScope, "laneId" | "pin"> & { rootPath?: string | null },
 ): void {
   // A bare SHA in a reply names no lane. It is a commit of the lane this chat
   // works in, on the machine this chat runs on. Without that, the click has
@@ -95,13 +96,21 @@ export function openChatDeeplinkTarget(
       prNumber,
       ...(repo ? { repoOwner: repo.owner, repoName: repo.repo } : {}),
     });
-    const projectRoot = activeProjectRoot();
-    const askPin = scope.pin;
-    if (!askPin || !projectRoot) {
+    // The chat's project, asked through the chat's machine. A surface that
+    // does not say its project root (a scene) only asks when the chat runs on
+    // the tab's copy, whose root is the tab's.
+    const state = rootAppStoreApi.getState();
+    const tabRoot = state.projectBinding?.kind === "remote"
+      ? state.projectBinding.rootPath ?? null
+      : state.project?.rootPath ?? null;
+    const chatPin = scope.pin;
+    const projectRoot = scope.rootPath
+      ?? (chatPin && isActiveBindingPin(chatPin, state.projectBinding) ? tabRoot : null);
+    if (!chatPin || !projectRoot) {
       openPr();
       return;
     }
-    void resolveProjectGitHubNumber(projectRoot, prNumber, askPin)
+    void resolveProjectGitHubNumber(projectRoot, prNumber, chatPin)
       .then((resolved) => {
         if (resolved?.issue && !resolved.issue.isPullRequest) {
           openIssueRef({
