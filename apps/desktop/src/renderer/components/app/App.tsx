@@ -365,11 +365,11 @@ function isLanesRoutePath(pathname: string): boolean {
 }
 
 /**
- * CTO and History open over the page you were on: they fill the main area,
+ * Project Home, CTO and History open over the page you were on: they fill the main area,
  * and that page stays mounted behind them with its list still in the sidebar.
  */
 function isOverlayRoutePath(pathname: string): boolean {
-  return pathname === "/cto" || pathname.startsWith("/cto/")
+  return pathname === "/home" || pathname === "/cto" || pathname.startsWith("/cto/")
     || pathname === "/history" || pathname.startsWith("/history/");
 }
 
@@ -740,11 +740,6 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
                   <Routes location={pageLocation ?? undefined}>
                     <Route path="/" element={<Navigate to="/work" replace />} />
                     <Route path="/onboarding" element={<Navigate to="/work" replace />} />
-                    <Route path="/home" element={
-                      <PageErrorBoundary>
-                        <React.Suspense fallback={LazyFallback}><ProjectHomePage active={pageActive} /></React.Suspense>
-                      </PageErrorBoundary>
-                    } />
                     <Route path="/files" element={
                       <PageErrorBoundary>
                         <React.Suspense fallback={LazyFallback}><FilesTab active={pageActive} /></React.Suspense>
@@ -785,6 +780,11 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
             {active && overlayOpen && !isCtoRoute ? (
               <div className="ade-project-page h-full min-h-0 w-full">
                 <Routes location={route}>
+                  <Route path="/home" element={
+                    <PageErrorBoundary>
+                      <React.Suspense fallback={LazyFallback}><ProjectHomePage active={active} /></React.Suspense>
+                    </PageErrorBoundary>
+                  } />
                   <Route path="/history" element={
                     <PageErrorBoundary>
                       <React.Suspense fallback={LazyFallback}><HistoryPage active={active} /></React.Suspense>

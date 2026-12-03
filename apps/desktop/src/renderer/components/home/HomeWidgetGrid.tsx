@@ -329,6 +329,7 @@ export function HomeWidgetGrid({
   style,
   renderWidget,
   fixedItems,
+  minColumnWidth,
   onPackedWidth,
 }: {
   /** The page's card-look overrides (opacity and blur tokens), scoped to the widgets. */
@@ -336,6 +337,7 @@ export function HomeWidgetGrid({
   renderWidget: (ctx: WidgetRenderContext) => ReactNode;
   /** A project supplies its own cards and keeps the account dashboard's layout separate. */
   fixedItems?: readonly HomeLayoutItem[];
+  minColumnWidth?: number;
   onPackedWidth?: (width: number | null) => void;
 }) {
   const layout = useHomeLayoutStore((s) => s.layout);
@@ -375,8 +377,8 @@ export function HomeWidgetGrid({
   // engine at all): pack for the shipped page's size until it has one.
   const metrics = useMemo(() => {
     if (!box) return null;
-    return box.width < 1 || box.height < 1 ? gridMetrics(1120, 640) : gridMetrics(box.width, box.height);
-  }, [box]);
+    return box.width < 1 || box.height < 1 ? gridMetrics(1120, 640, minColumnWidth) : gridMetrics(box.width, box.height, minColumnWidth);
+  }, [box, minColumnWidth]);
   useEffect(() => {
     if (!fixed && metrics) setMetrics(metrics);
   }, [fixed, metrics, setMetrics]);

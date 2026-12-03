@@ -68,30 +68,13 @@
 .ade-project-home-cto p { margin: 0; overflow-wrap: anywhere; }
 .ade-home-overflow-widget + .ade-home-overflow-widget { margin-top: 12px; }
 
-.ade-project-sidebar[data-home-rail] .ade-project-sidebar-tabs {
-  height: auto;
-  flex-direction: column;
-  padding: 6px 0;
-}
-.ade-project-sidebar[data-home-rail] .ade-project-sidebar-tab {
-  flex: none;
-  height: 38px;
-  gap: 0;
-}
-.ade-project-sidebar[data-home-rail] .ade-project-sidebar-tab-label,
-.ade-project-sidebar[data-home-rail] .ade-project-sidebar-footer-label { display: none; }
-.ade-project-sidebar[data-home-rail] .ade-project-sidebar-tab::after {
-  inset: 8px auto 8px 0;
-  width: 2px;
-  height: auto;
-  border-radius: 0 2px 2px 0;
-}
-.ade-project-sidebar[data-home-rail] .ade-project-sidebar-footer {
-  flex-direction: column;
-  padding-inline: 0;
-}
-.ade-project-sidebar[data-home-rail] .ade-project-sidebar-footer-item { margin-inline: 0; }
-
 @container welcome (max-width: 480px) {
   .ade-project-home .ade-home-hero { flex-wrap: wrap; gap: 10px; }
+}
+
+.ade-project-home .ade-home { justify-content: center; }
+.ade-project-home .ade-home-grid-host { flex: 0 1 440px; }
+@container welcome (max-width: 630px) {
+  .ade-project-home .ade-home-hero { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .ade-project-home .ade-home-actions { flex-wrap: wrap; }
 }
