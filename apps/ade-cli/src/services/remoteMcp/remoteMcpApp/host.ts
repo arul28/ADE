@@ -112,11 +112,26 @@ if (typeof ResizeObserver === "function") {
   ro.observe(document.body);
 }
 
+let readOnly = false;
+export function setReadOnly(v: boolean): void {
+  readOnly = v;
+}
 export function canCallTools(): boolean {
   return !!hostCaps.serverTools;
 }
+/** Whether write tools (`chat_send`, `chat_respond`, `chat_interrupt`) are allowed on this connection. */
+export function canWrite(): boolean {
+  return canCallTools() && !readOnly;
+}
 export function callTool(name: string, args: Json): Promise<ToolResult | null> {
   return request("tools/call", { name, arguments: args }, 180000) as Promise<ToolResult | null>;
+}
+/** Calls a typed tool, throws its message on error, and unwraps `structuredContent.result`. */
+export async function callResult<T>(name: string, args: Json, failText: string): Promise<T> {
+  const res = await callTool(name, args);
+  if (!res || res.isError) throw new Error(resultText(res) || failText);
+  const env = isObj(res.structuredContent) ? res.structuredContent : {};
+  return env.result as T;
 }
 export function openLink(url: string): void {
   if (!/^(https?:|ade:)/i.test(url)) return;
