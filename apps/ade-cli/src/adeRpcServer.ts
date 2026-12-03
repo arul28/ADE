@@ -1629,19 +1629,32 @@ const CTO_OPERATOR_TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: "replyNow",
-    description: "Answer the person right away while you keep working: only when they wrote mid-task and asked something or changed the plan. One or two sentences, then continue.",
+    description: "Answer the person right away while you keep working: only when they wrote mid-task and asked something or changed the plan. One or two sentences, then continue. Automatically links to their mid-task message; pass replyTo to link a specific earlier message.",
     inputSchema: {
       type: "object",
       required: ["message"],
       additionalProperties: false,
       properties: {
-        message: { type: "string", minLength: 1, maxLength: 600 }
+        message: { type: "string", minLength: 1, maxLength: 600 },
+        replyTo: { type: "string", minLength: 1, maxLength: 200 }
+      }
+    }
+  },
+  {
+    name: "replyTo",
+    description: "Mark which earlier person message your next reply answers, when you are not simply answering their newest message. Pass the message key or a short phrase from their message; shows a faint ↩ preview above your reply.",
+    inputSchema: {
+      type: "object",
+      required: ["target"],
+      additionalProperties: false,
+      properties: {
+        target: { type: "string", minLength: 1, maxLength: 200 }
       }
     }
   },
   {
     name: "noReply",
-    description: "End this turn with no reply: a child chat, a schedule or DAEX woke you and the person needs nothing new (progress, a push, a PR opened, checks running, a review round, a conflict the child fixed). Call it last; text after it is not shown.",
+    description: "End this turn with no written reply: only when a child chat, a schedule or DAEX woke you and the person needs nothing new, or after you already left 👀 or replied in words. Refused if the person wrote in this turn without a reply or reaction yet. Call it last; text after it is not shown.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -6175,7 +6188,8 @@ async function runCtoOperatorBridgeTool(
     ctoMemoryService: runtime.ctoMemoryService ?? null,
     readHistory: (historyArgs) => agentChatService.readCtoHistory(historyArgs),
     readProjectStatus: () => runtime.ctoStateService.readProjectStatus(),
-    postInterimReply: ({ text }) => agentChatService.postCtoInterimReply({ sessionId: ctoChatSessionId, text }),
+    postInterimReply: ({ text, replyTo }) => agentChatService.postCtoInterimReply({ sessionId: ctoChatSessionId, text, ...(replyTo ? { replyTo } : {}) }),
+    setReplyTarget: async ({ target }) => agentChatService.setCtoReplyTarget({ sessionId: ctoChatSessionId, target }),
     endTurnQuietly: async () => agentChatService.endCtoTurnQuietly({ sessionId: ctoChatSessionId }),
     reactToMessage: async ({ emoji }) => agentChatService.reactToCtoMessage({ sessionId: ctoChatSessionId, emoji }),
     // Same caller as `replyNow`: the service refuses a chat this CTO did not start.

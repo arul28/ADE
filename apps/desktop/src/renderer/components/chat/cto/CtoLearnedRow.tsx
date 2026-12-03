@@ -12,11 +12,15 @@ import "./ctoChat.css";
 
 /** The verb a change reads as, by what it changed and how. */
 const VERB: Record<CtoLearnedArea, Record<CtoLearnedChange["op"], string>> = {
-  project_notes: { added: "Remembered", changed: "Updated a note", removed: "Forgot" },
+  project_notes: { added: "Saved a note", changed: "Updated a note", removed: "Dropped a note" },
   user_notes: { added: "Noted about you", changed: "Updated a note about you", removed: "Forgot about you" },
   rules: { added: "New rule", changed: "Sharpened a rule", removed: "Dropped a rule" },
   skill: { added: "Saved a skill", changed: "Updated a skill", removed: "Deleted a skill" },
 };
+
+function singleLineSummary(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
 
 function changeTitle(change: CtoLearnedChange): string {
   const parts = [change.text];
@@ -26,9 +30,12 @@ function changeTitle(change: CtoLearnedChange): string {
 }
 
 /**
- * What one CTO turn changed in its rules, skills and notes: one quiet line
- * ("Remembered · <the note>"), the whole text on hover and on click. A single
- * change has its Undo on the line; several list their own Undo when opened.
+ * What one CTO turn changed in its rules, skills and notes.
+ *
+ * Project notes stay quiet in the closed row (just the short label, e.g.
+ * "Updated a note", with full text and Undo inside when clicked). Rules and
+ * notes about the person (and skills) keep their text visible on one clean
+ * line so changes that shape how the scout treats the person are never hidden.
  * Undo goes to the chat's machine (its pin); the host draws the row again
  * with the change marked undone, so this row keeps no undone state of its own
  * beyond the call in flight.
@@ -65,6 +72,9 @@ export function CtoLearnedRow({ learnId, changes }: { learnId: string; changes: 
   const single = changes.length === 1;
   const allUndone = changes.every((change) => change.undone);
   const more = changes.length - 1;
+  const isProjectNotesOnly = changes.every((change) => change.area === "project_notes");
+  const primary = changes.find((change) => change.area !== "project_notes") ?? first;
+  const showInlineUndo = single && !isProjectNotesOnly;
 
   const undoControl = (change: CtoLearnedChange) => (change.undone ? (
     <span className="ade-cto-learned-undone">Undone</span>
@@ -92,11 +102,19 @@ export function CtoLearnedRow({ learnId, changes }: { learnId: string; changes: 
           onClick={() => setOpen((value) => !value)}
         >
           <Lightbulb size={12} weight="regular" className="ade-cto-learned-icon" aria-hidden />
-          <span className="ade-cto-learned-verb">{VERB[first.area][first.op]}</span>
-          <span className="ade-cto-learned-text" data-op={first.op}>{first.text}</span>
+          <span className="ade-cto-learned-verb">{VERB[primary.area][primary.op]}</span>
+          {!isProjectNotesOnly ? (
+            <span className="ade-cto-learned-text" data-op={primary.op}>
+              {singleLineSummary(primary.text)}
+            </span>
+          ) : null}
           {more > 0 ? <span className="ade-cto-learned-more">+{more} more</span> : null}
         </button>
-        {single ? undoControl(first) : null}
+        {showInlineUndo
+          ? undoControl(primary)
+          : allUndone
+            ? <span className="ade-cto-learned-undone">Undone</span>
+            : null}
       </div>
       {open ? (
         <ul id={detailId} className="ade-cto-learned-list">
@@ -113,7 +131,7 @@ export function CtoLearnedRow({ learnId, changes }: { learnId: string; changes: 
                 {change.detail ? <span className="ade-cto-learned-aside">{change.detail}</span> : null}
                 {change.previous ? <span className="ade-cto-learned-aside">Was: {change.previous}</span> : null}
               </span>
-              {single ? null : undoControl(change)}
+              {showInlineUndo ? null : undoControl(change)}
             </li>
           ))}
         </ul>

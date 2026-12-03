@@ -2,8 +2,22 @@ import {
   userMessageReactionKey,
   type AgentChatEvent,
   type AgentChatProvider,
+  type AgentChatReplyTo,
 } from "../../../shared/types/chat";
+import { extractTypedUserPreviewText } from "../../../shared/chatOutputContext";
 import { isPersonAuthoredUserMessage } from "./crossMachineHandoffSource";
+
+const REPLY_TO_PREVIEW_MAX_CHARS = 140;
+
+/** One-line cleaned preview of what the person typed, for a scout's `replyTo` mark. */
+export function clipReplyToPreview(text: string): string {
+  const flat = extractTypedUserPreviewText(text).replace(/\s+/g, " ").trim();
+  if (!flat) return "";
+  const chars = Array.from(flat);
+  return chars.length > REPLY_TO_PREVIEW_MAX_CHARS
+    ? `${chars.slice(0, REPLY_TO_PREVIEW_MAX_CHARS - 1).join("").trimEnd()}…`
+    : flat;
+}
 
 /**
  * The CTO chat's quiet-turn state: what `noReply` and `react` set, and what
@@ -29,10 +43,54 @@ export type CtoQuietTurnState = {
   correction: string | null;
   /** A review turn's message is in: that turn writes no text, whenever it starts. */
   reviewPending: boolean;
+  /** The person's message that started this turn (auto-attached as `replyTo` on replies when known). */
+  replyTarget: AgentChatReplyTo | null;
+  /** Explicitly chosen by the scout via `replyTo` tool for its next reply; cleared once attached. */
+  explicitReplyTo: AgentChatReplyTo | null;
+  /** Mid-task person messages received during the running turn (used by `replyNow` to auto-link). */
+  midTaskTargets: AgentChatReplyTo[];
+  /** Mid-task target keys already answered via `replyNow` in this turn. */
+  answeredMidTaskKeys: Set<string>;
+  /** True once a person-authored message reached the running turn (start or mid-task steer). */
+  personWroteInTurn: boolean;
+  /** True once the scout replied in visible words or reacted after the newest person message in this turn. */
+  personRespondedInTurn: boolean;
+  /** True when the turn spawned or messaged a child/helper so silent fallback can choose 👀 vs 👍. */
+  delegatedInTurn: boolean;
 };
 
 export function newCtoQuietTurnState(): CtoQuietTurnState {
-  return { quiet: null, reactTarget: null, correction: null, reviewPending: false };
+  return {
+    quiet: null,
+    reactTarget: null,
+    correction: null,
+    reviewPending: false,
+    replyTarget: null,
+    explicitReplyTo: null,
+    midTaskTargets: [],
+    answeredMidTaskKeys: new Set(),
+    personWroteInTurn: false,
+    personRespondedInTurn: false,
+    delegatedInTurn: false,
+  };
+}
+
+/**
+ * Picks the person message a scout's final reply should auto-link to:
+ * - If any mid-task message has NOT yet been answered via `replyNow`, link to
+ *   the newest unanswered mid-task message (avoiding a misleading `↩` pointing
+ *   back to the opening message when the reply answers the message directly above).
+ * - Otherwise (no mid-task messages, or all mid-task messages were already
+ *   answered via `replyNow`), link to the turn's opening `replyTarget`.
+ */
+export function resolveCtoFinalReplyTarget(state: CtoQuietTurnState): AgentChatReplyTo | null {
+  for (let i = state.midTaskTargets.length - 1; i >= 0; i -= 1) {
+    const entry = state.midTaskTargets[i]!;
+    if (!state.answeredMidTaskKeys.has(entry.targetKey)) {
+      return entry;
+    }
+  }
+  return state.replyTarget;
 }
 
 /** The host-continuation reason of the hidden review turn after a correction. */
@@ -112,6 +170,55 @@ export function startCtoQuietTurn(state: CtoQuietTurnState): void {
   state.reviewPending = false;
 }
 
+const DELEGATION_TOOL_RE = /(?:^|__|:)(?:spawnChat|messageChat|sendToChat|respondToChat|Agent|subagent)$/i;
+
+/**
+ * Refusal note when the scout tries to call `noReply` on a turn the person
+ * wrote in without replying in words or reacting (e.g. 👀) first.
+ */
+export function ctoNoReplyRefusal(state: CtoQuietTurnState | undefined): string | null {
+  if (!state || state.quiet?.review) return null;
+  if (state.personWroteInTurn && !state.personRespondedInTurn) {
+    return "Not done: the person wrote in this turn, so you cannot end silently with noReply. Reply briefly in words or call react (for example 👀 while a helper works, or 👍 to acknowledge).";
+  }
+  return null;
+}
+
+export type CtoSilentPersonTurnFallback =
+  | { kind: "reaction"; targetKey: string; emoji: "👀" | "👍" }
+  | { kind: "text"; text: string };
+
+/**
+ * Fallback response emitted right before `done` when a CTO turn where the
+ * person wrote finishes cleanly (`completed`) with neither visible words nor
+ * a reaction (across any provider).
+ */
+export function ctoSilentPersonTurnFallback(
+  state: CtoQuietTurnState | undefined,
+  event: Extract<AgentChatEvent, { type: "done" }>,
+): CtoSilentPersonTurnFallback | null {
+  if (event.status !== "completed" || !state || state.quiet?.review) return null;
+  if (!state.personWroteInTurn || state.personRespondedInTurn) return null;
+  // Codex's turn-completion path can clear `reactTarget` when marking the
+  // session idle just before committing `done`, so also check the turn's
+  // recorded person-message targets.
+  const targetKey = state.reactTarget
+    ?? state.midTaskTargets[state.midTaskTargets.length - 1]?.targetKey
+    ?? state.replyTarget?.targetKey
+    ?? null;
+  if (targetKey) {
+    return {
+      kind: "reaction",
+      targetKey,
+      emoji: state.delegatedInTurn ? "👀" : "👍",
+    };
+  }
+  return {
+    kind: "text",
+    text: state.delegatedInTurn ? "Passed that along — I'll follow up once it's done." : "Got it.",
+  };
+}
+
 /**
  * Whether the turn a `done` with this id ends was closed quietly (`noReply`,
  * a reaction, the hidden review). Read before `stepCtoQuietTurn` clears it;
@@ -131,6 +238,13 @@ export function stepCtoQuietTurn(state: CtoQuietTurnState, event: AgentChatEvent
   if (event.type === "done") {
     state.reactTarget = null;
     state.reviewPending = false;
+    state.replyTarget = null;
+    state.explicitReplyTo = null;
+    state.midTaskTargets = [];
+    state.answeredMidTaskKeys.clear();
+    state.personWroteInTurn = false;
+    state.personRespondedInTurn = false;
+    state.delegatedInTurn = false;
     // A turn the person stopped starts no hidden review.
     if (event.status === "interrupted") state.correction = null;
     if (state.quiet && (!state.quiet.turnId || event.turnId === state.quiet.turnId)) state.quiet = null;
@@ -141,6 +255,20 @@ export function stepCtoQuietTurn(state: CtoQuietTurnState, event: AgentChatEvent
     if (ctoTurnReadsPersonMessage(event, provider)) {
       state.reactTarget = key;
       state.reviewPending = false;
+      state.personWroteInTurn = true;
+      state.personRespondedInTurn = false;
+      const preview = clipReplyToPreview(event.displayText?.trim() || event.text);
+      if (key && preview) {
+        const target: AgentChatReplyTo = { targetKey: key, preview };
+        if (event.metadata?.ctoMidTask === true || (state.replyTarget && state.replyTarget.targetKey !== key)) {
+          state.midTaskTargets = [
+            ...state.midTaskTargets.filter((entry) => entry.targetKey !== key),
+            target,
+          ];
+        } else {
+          state.replyTarget = target;
+        }
+      }
       const correction = ctoCorrectionExcerpt(event.text);
       if (correction) state.correction = correction;
     } else if (event.metadata?.hostContinuation?.reason === CTO_REVIEW_REASON) {
@@ -158,9 +286,24 @@ export function stepCtoQuietTurn(state: CtoQuietTurnState, event: AgentChatEvent
     if (ctoTurnReadsNewMessage(event, provider)) state.quiet = null;
     return false;
   }
+  if (event.type === "user_message_reaction") {
+    if (state.personWroteInTurn) state.personRespondedInTurn = true;
+    return false;
+  }
+  if (event.type === "subagent_started") {
+    state.delegatedInTurn = true;
+    return false;
+  }
+  if (event.type === "tool_call" && DELEGATION_TOOL_RE.test(event.tool)) {
+    state.delegatedInTurn = true;
+    return false;
+  }
   if ((event.type === "text" || (event.type === "reasoning" && state.quiet?.review)) && state.quiet) {
     const eventTurnId = event.turnId?.trim() || null;
-    return !state.quiet.turnId || !eventTurnId || eventTurnId === state.quiet.turnId;
+    if (!state.quiet.turnId || !eventTurnId || eventTurnId === state.quiet.turnId) return true;
+  }
+  if (event.type === "text" && event.text.trim().length > 0 && state.personWroteInTurn) {
+    state.personRespondedInTurn = true;
   }
   return false;
 }

@@ -496,10 +496,21 @@ func parseWorkChatTranscript(_ raw: String) -> [WorkChatEnvelope] {
           event = .unknown(type: type)
         }
       case "assistant_message_reaction":
-        // Same rule as the sync decoder: a missing key or an emoji outside the set draws nothing.
-        if let targetKey = nonEmptyTrimmed(optionalString(eventDict["targetKey"])),
-           let emoji = normalizedChatReactionEmoji(eventDict["emoji"] as? String) {
-          event = .assistantMessageReaction(targetKey: targetKey, emoji: emoji)
+        // Same rule as the sync decoder: a missing key or an unrecognised non-removal emoji draws nothing.
+        if let targetKey = nonEmptyTrimmed(optionalString(eventDict["targetKey"])) {
+          let removed = (eventDict["removed"] as? Bool) ?? false
+          let rawEmoji = eventDict["emoji"] as? String
+          let emoji = removed ? nil : normalizedChatReactionEmoji(rawEmoji)
+          let isRemoval = removed || (rawEmoji?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true)
+          if isRemoval || emoji != nil {
+            let partDict = eventDict["part"] as? [String: Any]
+            let part = partDict.flatMap {
+              workNormalizedChatReactionPart(id: optionalString($0["id"]), quote: optionalString($0["quote"]))
+            }
+            event = .assistantMessageReaction(targetKey: targetKey, emoji: emoji, removed: isRemoval, part: part)
+          } else {
+            event = .unknown(type: type)
+          }
         } else {
           event = .unknown(type: type)
         }
@@ -1256,6 +1267,13 @@ func parseWorkChatTranscript(_ raw: String) -> [WorkChatEnvelope] {
           turnId: turnId,
           phase: optionalString(eventDict["phase"])
         )
+        if let replyDict = eventDict["replyTo"] as? [String: Any],
+           let replyTargetKey = nonEmptyTrimmed(optionalString(replyDict["targetKey"])) {
+          parsed.assistantReplyTo = WorkChatReplyTo(
+            targetKey: replyTargetKey,
+            preview: optionalString(replyDict["preview"]) ?? ""
+          )
+        }
         parsed.threadCommentMessageKey = workThreadCommentMessageKey(
           messageId: eventDict["messageId"] as? String,
           turnId: turnId,

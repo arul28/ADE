@@ -275,9 +275,12 @@ private func combineWorkChatEventSignature(_ event: WorkChatEvent, into hasher: 
     hasher.combine(learnId)
     hasher.combine(changes)
     combineOptional(turnId, into: &hasher)
-  case .assistantMessageReaction(let targetKey, let emoji):
+  case .assistantMessageReaction(let targetKey, let emoji, let removed, let part):
     hasher.combine(targetKey)
-    hasher.combine(emoji)
+    combineOptional(emoji, into: &hasher)
+    hasher.combine(removed)
+    combineOptional(part?.id, into: &hasher)
+    combineOptional(part?.quote, into: &hasher)
   case .assistantText(let text, let turnId, let itemId):
     combineLongTextSignature(text, into: &hasher)
     combineOptional(turnId, into: &hasher)

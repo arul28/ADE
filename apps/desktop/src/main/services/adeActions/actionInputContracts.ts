@@ -1018,8 +1018,8 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       example: "daex actions run chat.resolveUnprocessedMessage --input-json '{\"sessionId\":\"chat-123\",\"steerId\":\"steer-456\",\"action\":\"run_next\"}'",
     },
     reactToMessage: {
-      description: "Put the person's emoji on one of the CTO's messages, replacing their earlier one there. It starts no turn: the CTO reads it as feedback in its next turn.",
-      input: "object { sessionId: string, targetKey: string, emoji: \"👍\" | \"👎\" | \"❤️\" | \"😂\" | \"🎉\" | \"✅\" | \"👀\" | \"😢\" }",
+      description: "Put, replace, or remove (emoji: null) the person's emoji on a scout's message or on one quoted part of it. 👍 on a scout's latest question approves and starts work after a brief debounce; 👎 interrupts/asks what went wrong; other emojis stay quiet feedback.",
+      input: "object { sessionId: string, targetKey: string, emoji: ChatReactionEmoji | null, part?: { id?: string, quote: string } }",
       example: "daex actions run chat.reactToMessage --input-json '{\"sessionId\":\"chat-123\",\"targetKey\":\"message:msg-456\",\"emoji\":\"👍\"}'",
     },
     recoverContinuity: {

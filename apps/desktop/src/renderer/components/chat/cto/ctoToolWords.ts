@@ -101,10 +101,14 @@ export type CtoToolChip = {
   /** The entry it came from; stable key for the row. */
   id: string;
   kind: CtoChipKind;
-  /** "Scheduled", "Tracking", … */
+  /** "Scheduled", "Tracking", "Closed to-do", … */
   verb: string;
-  /** What it was about, already clipped. Null when the call named nothing readable. */
+  /** Short title or clipped description. Null when the call named nothing readable. */
   text: string | null;
+  /** Optional secondary detail (e.g. a closed to-do item's outcome). */
+  detail?: string | null;
+  /** Full untruncated hover text for the chip. */
+  tooltip?: string | null;
   /** The call failed: the chip says it did not happen. */
   failed: boolean;
   /**
@@ -113,6 +117,13 @@ export type CtoToolChip = {
    * "Started a new task" row itself.
    */
   remote?: CtoRemoteSpawn;
+};
+
+/** Metadata for a `trackWork` call linked to a chat session, used to merge into a same-turn spawn row. */
+export type CtoTrackedChatInfo = {
+  sessionId: string;
+  title: string | null;
+  text: string | null;
 };
 
 /** Where a chat `spawnChat` started on another machine or ADE Cloud runs. */
@@ -177,14 +188,230 @@ export function hasCtoChipEntries(entries: readonly ChatWorkLogEntry[]): boolean
   return entries.some(isCtoChipEntry);
 }
 
+/**
+ * If a finished, succeeded `trackWork` call linked a chat session, returns that
+ * chat's sessionId and the item's title/description; otherwise null (PR links,
+ * unlinked items, running calls, or failed/declined calls stay separate chips).
+ */
+export function ctoTrackedChatForEntry(entry: ChatWorkLogEntry): CtoTrackedChatInfo | null {
+  if (entry.entryKind !== "tool" || entryToolName(entry) !== "trackWork" || entry.status === "running") return null;
+  if (isFailedToolEntry(entry)) return null;
+  const result = ctoToolResultRecord(entry.result);
+  if (result?.declined === true || result?.cancelled === true) return null;
+  const args = record(entry.args) ?? {};
+  const payload = record(result?.result) ?? record(result?.item) ?? result;
+  const link = record(payload?.link);
+  const linkKind = str(link?.kind);
+  if (linkKind && linkKind !== "chat") return null;
+  const sessionId = str(link?.sessionId) ?? str(args.chatSessionId);
+  if (!sessionId) return null;
+  return {
+    sessionId,
+    title: str(payload?.title) ?? str(args.title),
+    text: str(payload?.text) ?? str(args.text),
+  };
+}
+
+function rowTurnId(row: ChatTranscriptGroupedEnvelope): string | null {
+  const event = row.event;
+  if (event.type === "work_log_group") return event.turnId ?? event.entries[0]?.turnId ?? null;
+  if (event.type === "subagent_card_grid") {
+    for (const member of event.members) {
+      if ("turnId" in member.event && typeof member.event.turnId === "string" && member.event.turnId) {
+        return member.event.turnId;
+      }
+    }
+    return null;
+  }
+  return "turnId" in event && typeof event.turnId === "string" && event.turnId ? event.turnId : null;
+}
+
+/**
+ * Matches `trackWork` calls to chats started in the SAME turn by chat session id
+ * (`chatSessionId` / `link.sessionId`), across both local spawns (`subagent_spawn_anchor` /
+ * `subagent_result_card` / `subagent_card_grid`) and remote/DAEX Cloud spawns (`spawnChat` entries).
+ *
+ * Rows are segmented into turns chronologically (delimited by `done` rows and
+ * explicit `turnId` changes) because `subagent_spawn_anchor` / `subagent_result_card`
+ * rows do not carry `turnId` directly.
+ */
+export function deriveCtoTurnTrackedSpawns(rows: readonly ChatTranscriptGroupedEnvelope[]): {
+  trackedByRowKey: Map<string, Map<string, CtoTrackedChatInfo>>;
+  suppressedSessionIdsByRowKey: Map<string, Set<string>>;
+} {
+  type TurnBucket = {
+    startedIds: Set<string>;
+    spawnRowKeys: string[];
+    trackEntries: Array<{ rowKey: string; info: CtoTrackedChatInfo }>;
+  };
+
+  const buckets: TurnBucket[] = [];
+  let current: TurnBucket | null = null;
+  let currentTurnId: string | null = null;
+  const ensureBucket = (): TurnBucket => {
+    if (!current) {
+      current = { startedIds: new Set(), spawnRowKeys: [], trackEntries: [] };
+      buckets.push(current);
+    }
+    return current;
+  };
+
+  for (const row of rows) {
+    const tid = rowTurnId(row);
+    // Start a new turn bucket when an explicit turnId changes to a different turn.
+    if (tid && currentTurnId && tid !== currentTurnId) {
+      current = null;
+      currentTurnId = null;
+    }
+    if (tid && !currentTurnId) currentTurnId = tid;
+
+    const event = row.event;
+    if (event.type === "subagent_spawn_anchor" || event.type === "subagent_result_card") {
+      const sid = event.childSessionId?.trim();
+      if (sid) {
+        const bucket = ensureBucket();
+        bucket.startedIds.add(sid);
+        bucket.spawnRowKeys.push(row.key);
+      }
+    } else if (event.type === "subagent_card_grid") {
+      for (const member of event.members) {
+        const sid = member.event.childSessionId?.trim();
+        if (sid) {
+          const bucket = ensureBucket();
+          bucket.startedIds.add(sid);
+          bucket.spawnRowKeys.push(row.key);
+          bucket.spawnRowKeys.push(member.key);
+        }
+      }
+    } else if (event.type === "work_log_group") {
+      for (const entry of event.entries) {
+        const spawn = ctoRemoteSpawnForEntry(entry);
+        if (spawn?.remote.sessionId) {
+          const bucket = ensureBucket();
+          bucket.startedIds.add(spawn.remote.sessionId);
+          bucket.spawnRowKeys.push(row.key);
+        }
+        const info = ctoTrackedChatForEntry(entry);
+        if (info) {
+          ensureBucket().trackEntries.push({ rowKey: row.key, info });
+        }
+      }
+    } else if (event.type === "done") {
+      // Turn ends here; subsequent rows belong to the next turn.
+      current = null;
+      currentTurnId = null;
+    }
+  }
+
+  const trackedByRowKey = new Map<string, Map<string, CtoTrackedChatInfo>>();
+  const suppressedSessionIdsByRowKey = new Map<string, Set<string>>();
+
+  for (const bucket of buckets) {
+    if (!bucket.startedIds.size || !bucket.trackEntries.length) continue;
+    const matchedInTurn = new Map<string, CtoTrackedChatInfo>();
+    for (const { rowKey, info } of bucket.trackEntries) {
+      if (!bucket.startedIds.has(info.sessionId)) continue;
+      matchedInTurn.set(info.sessionId, info);
+      let suppressed = suppressedSessionIdsByRowKey.get(rowKey);
+      if (!suppressed) {
+        suppressed = new Set<string>();
+        suppressedSessionIdsByRowKey.set(rowKey, suppressed);
+      }
+      suppressed.add(info.sessionId);
+    }
+    if (!matchedInTurn.size) continue;
+    for (const spawnKey of bucket.spawnRowKeys) {
+      trackedByRowKey.set(spawnKey, matchedInTurn);
+    }
+  }
+  return { trackedByRowKey, suppressedSessionIdsByRowKey };
+}
+
+const STALL_STEER_TOOLS = new Set([
+  "messageChat",
+  "sendToChat",
+  "respondToChat",
+  "steerChat",
+  "approveChat",
+]);
+
+/**
+ * Derives a concise quiet-turn outcome label for each `cto_stall_nudge` pill
+ * (keyed by that user-message row's `key`).
+ *
+ * Only completed quiet turns receive a `"Checked · …"` label: running, failed,
+ * or interrupted turns return nothing so a pill never falsely claims "Checked".
+ */
+export function deriveCtoStallNudgeOutcomes(
+  rows: readonly ChatTranscriptGroupedEnvelope[],
+): Map<string, string> {
+  const outcomes = new Map<string, string>();
+  for (let i = 0; i < rows.length; i += 1) {
+    const start = rows[i]!;
+    if (
+      start.event.type !== "user_message"
+      || start.event.metadata?.hostContinuation?.reason !== "cto_stall_nudge"
+    ) {
+      continue;
+    }
+    let completed = false;
+    let repliedInWords = false;
+    let flaggedForPerson = false;
+    let sentFix = false;
+    let startedTask = false;
+    let checkedSomething = false;
+    for (let j = i + 1; j < rows.length; j += 1) {
+      const next = rows[j]!;
+      const ev = next.event;
+      if (ev.type === "user_message") break;
+      if (ev.type === "done") {
+        completed = ev.status === "completed";
+        break;
+      }
+      if (ev.type === "text" && ev.text.trim().length > 0) {
+        repliedInWords = true;
+      } else if (ev.type === "subagent_spawn_anchor" || ev.type === "subagent_result_card" || ev.type === "subagent_card_grid" || ev.type === "subagent_started") {
+        startedTask = true;
+      } else if (ev.type === "work_log_group") {
+        for (const entry of ev.entries) {
+          if (entry.entryKind !== "tool" || entry.status === "running" || isFailedToolEntry(entry)) continue;
+          const name = entryToolName(entry);
+          if (name && name !== "noReply") checkedSomething = true;
+          if (name === "setNeed") {
+            const args = record(entry.args);
+            if (typeof args?.line === "string" && args.line.trim().length > 0) flaggedForPerson = true;
+          } else if (STALL_STEER_TOOLS.has(name)) {
+            sentFix = true;
+          } else if (name === "spawnChat") {
+            startedTask = true;
+          }
+        }
+      }
+    }
+    if (!completed || repliedInWords) continue;
+    if (flaggedForPerson) outcomes.set(start.key, "Checked · flagged for you");
+    else if (sentFix) outcomes.set(start.key, "Checked · sent it a fix");
+    else if (startedTask) outcomes.set(start.key, "Checked · started a task");
+    else if (checkedSomething) outcomes.set(start.key, "Checked · still working");
+  }
+  return outcomes;
+}
+
 /** True when a tool group has at least one finished state change to draw as a chip. */
-export function drawsCtoChips(entries: readonly ChatWorkLogEntry[]): boolean {
-  return hasCtoChipEntries(entries) && ctoChipsForEntries(entries).length > 0;
+export function drawsCtoChips(
+  entries: readonly ChatWorkLogEntry[],
+  suppressedTrackedSessionIds?: ReadonlySet<string>,
+): boolean {
+  return hasCtoChipEntries(entries) && ctoChipsForEntries(entries, suppressedTrackedSessionIds).length > 0;
 }
 
 /** A tool group in the CTO thread that draws chips: it stays visible under the turn fold. */
-export function keepCtoChipRowsVisible(row: ChatTranscriptGroupedEnvelope): boolean {
-  return row.event.type === "work_log_group" && drawsCtoChips(row.event.entries);
+export function keepCtoChipRowsVisible(
+  row: ChatTranscriptGroupedEnvelope,
+  suppressedTrackedSessionIdsByRowKey?: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
+  if (row.event.type !== "work_log_group") return false;
+  return drawsCtoChips(row.event.entries, suppressedTrackedSessionIdsByRowKey?.get(row.key));
 }
 
 const FAILED_VERB: Record<CtoChipKind, string> = {
@@ -193,7 +420,7 @@ const FAILED_VERB: Record<CtoChipKind, string> = {
   paused: "Couldn't pause",
   resumed: "Couldn't resume",
   tracking: "Couldn't track",
-  done: "Couldn't finish",
+  done: "Couldn't close to-do",
   started: "Couldn't start",
 };
 
@@ -201,7 +428,10 @@ const FAILED_VERB: Record<CtoChipKind, string> = {
  * The chip for one finished state-changing CTO call, or null while it runs
  * (the working line shows it then) and for every other tool.
  */
-export function ctoChipForEntry(entry: ChatWorkLogEntry): CtoToolChip | null {
+export function ctoChipForEntry(
+  entry: ChatWorkLogEntry,
+  suppressedTrackedSessionIds?: ReadonlySet<string>,
+): CtoToolChip | null {
   if (!isCtoChipEntry(entry)) return null;
   if (entry.status === "running") return null;
   const name = entryToolName(entry);
@@ -216,6 +446,10 @@ export function ctoChipForEntry(entry: ChatWorkLogEntry): CtoToolChip | null {
     const title = spawnTitle(record(entry.args) ?? {}, ctoToolResultRecord(entry.result));
     return { id: entry.id, kind: "started", verb: FAILED_VERB.started, text: title ? clipWords(title) : null, failed: true };
   }
+  if (name === "trackWork" && suppressedTrackedSessionIds?.size) {
+    const tracked = ctoTrackedChatForEntry(entry);
+    if (tracked && suppressedTrackedSessionIds.has(tracked.sessionId)) return null;
+  }
   const args = record(entry.args) ?? {};
   const result = ctoToolResultRecord(entry.result);
   const payload = record(result?.result) ?? record(result?.item) ?? result;
@@ -225,6 +459,8 @@ export function ctoChipForEntry(entry: ChatWorkLogEntry): CtoToolChip | null {
 
   let kind: CtoChipKind;
   let text: string | null = null;
+  let detail: string | null = null;
+  let tooltip: string | null = null;
   switch (name) {
     case "scheduleWork":
       kind = "scheduled";
@@ -239,14 +475,32 @@ export function ctoChipForEntry(entry: ChatWorkLogEntry): CtoToolChip | null {
       text = str(payload?.title) ?? (args.scheduleId ? null : "every routine on that chat");
       break;
     }
-    case "trackWork":
+    case "trackWork": {
       kind = "tracking";
-      text = str(args.text) ?? str(payload?.text);
+      const title = str(payload?.title) ?? str(args.title);
+      const description = str(args.text) ?? str(payload?.text);
+      text = title ?? description;
+      if (title && description && description !== title) {
+        tooltip = `${failed ? FAILED_VERB.tracking : "Tracking"} · ${title}\n${description}`;
+      } else if (text) {
+        tooltip = `${failed ? FAILED_VERB.tracking : "Tracking"} · ${text}`;
+      }
       break;
-    case "finishWork":
+    }
+    case "finishWork": {
       kind = "done";
-      text = str(payload?.text) ?? str(args.outcome);
+      const title = str(payload?.title);
+      const description = str(payload?.text);
+      const outcome = str(payload?.outcome) ?? str(args.outcome);
+      const primary = title ?? description;
+      text = primary ?? outcome;
+      detail = primary && outcome && outcome !== primary ? clipWords(outcome, 64) : null;
+      const fullHead = `${failed ? FAILED_VERB.done : "Closed to-do"}${text ? ` · ${text}` : ""}`;
+      const fullTail = primary && outcome && outcome !== primary ? ` — ${outcome}` : "";
+      const extraDesc = title && description && description !== title ? `\n${description}` : "";
+      tooltip = `${fullHead}${fullTail}${extraDesc}`;
       break;
+    }
     default:
       return null;
   }
@@ -256,22 +510,29 @@ export function ctoChipForEntry(entry: ChatWorkLogEntry): CtoToolChip | null {
     paused: "Paused",
     resumed: "Resumed",
     tracking: "Tracking",
-    done: "Done",
+    done: "Closed to-do",
     started: "Started a new task",
   };
+  const verb = failed ? FAILED_VERB[kind] : verbs[kind];
+  const clipped = text ? clipWords(text) : null;
   return {
     id: entry.id,
     kind,
-    verb: failed ? FAILED_VERB[kind] : verbs[kind],
-    text: text ? clipWords(text) : null,
+    verb,
+    text: clipped,
+    ...(detail ? { detail } : {}),
+    ...(tooltip ? { tooltip } : {}),
     failed,
   };
 }
 
-export function ctoChipsForEntries(entries: readonly ChatWorkLogEntry[]): CtoToolChip[] {
+export function ctoChipsForEntries(
+  entries: readonly ChatWorkLogEntry[],
+  suppressedTrackedSessionIds?: ReadonlySet<string>,
+): CtoToolChip[] {
   const chips: CtoToolChip[] = [];
   for (const entry of entries) {
-    const chip = ctoChipForEntry(entry);
+    const chip = ctoChipForEntry(entry, suppressedTrackedSessionIds);
     if (chip) chips.push(chip);
   }
   return chips;
@@ -339,6 +600,8 @@ export function ctoStepWords(toolName: string, rawArgs: unknown): string | null 
     case "replyNow":
       // A short visible reply mid-turn; it lands as an ordinary text row, never a chip.
       return "Replying";
+    case "replyTo":
+      return "Linking reply";
     case "noReply":
       return "Wrapping up";
     case "react":

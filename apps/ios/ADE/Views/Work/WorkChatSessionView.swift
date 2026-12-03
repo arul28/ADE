@@ -689,6 +689,16 @@ private struct WorkOptionalSyncServiceObject: ViewModifier {
   }
 }
 
+/// Optimistic reaction overrides for one assistant message key before the host event lands.
+struct WorkAssistantReactionOverride: Equatable, Hashable {
+  /// `nil` = no whole-message override; `.some(nil)` = optimistic removal; `.some(emoji)` = optimistic emoji.
+  var whole: String?? = nil
+  /// Per-part overrides by part id (`nil` value = optimistic removal).
+  var parts: [String: WorkAssistantPartReaction?] = [:]
+
+  var isEmpty: Bool { whole == nil && parts.isEmpty }
+}
+
 /// Live values a transcript row reads beyond its own render entry. Each one
 /// is folded only into the revisions of the rows that draw it, so a streaming
 /// flip, an in-flight action or a keyboard resize reconfigures those rows and
@@ -706,14 +716,16 @@ struct WorkChatTranscriptRowInputs: Equatable {
   var cardExpansion = WorkCardExpansionState()
   /// The person's reactions not yet in the transcript, by reaction key. Each
   /// row folds in only the one for its own answer.
-  var assistantReactionOverrides: [String: String] = [:]
+  var assistantReactionOverrides: [String: WorkAssistantReactionOverride] = [:]
+  /// Row briefly highlighted after tapping a scout's `↩ <preview>` reply-to link.
+  var highlightedReplyEntryId: String? = nil
 }
 
 /// The optimistic reaction a row draws for its answer, if there is one.
 private func workAssistantReactionOverride(
   _ entry: WorkTimelineRenderEntry,
-  overrides: [String: String]
-) -> String? {
+  overrides: [String: WorkAssistantReactionOverride]
+) -> WorkAssistantReactionOverride? {
   guard !overrides.isEmpty else { return nil }
   let key: String?
   switch entry.payload {
@@ -792,9 +804,13 @@ func workChatTranscriptRowRevision(
   var hasher = Hasher()
   var touched = false
   if let reaction = workAssistantReactionOverride(entry, overrides: inputs.assistantReactionOverrides) {
-    // A pick not yet in the transcript adds the pill under its answer.
+    // A pick not yet in the transcript adds/updates/removes pills under its answer.
     hasher.combine("reaction")
     hasher.combine(reaction)
+    touched = true
+  }
+  if inputs.highlightedReplyEntryId == entry.sourceEntryId {
+    hasher.combine("reply-highlight")
     touched = true
   }
   guard case .entry(let timelineEntry) = entry.payload else {
@@ -1157,10 +1173,18 @@ struct WorkChatSessionView: View {
   /// Set on the CTO thread only, while its chat takes reactions (not
   /// archived, and its machine knows `chat.reactToMessage`): sends the
   /// person's emoji for one answer, by its reaction key. Nil elsewhere.
-  var onReactToAssistantMessage: (@MainActor (_ targetKey: String, _ emoji: String) async throws -> Void)? = nil
+  var onReactToAssistantMessage: (@MainActor (_ targetKey: String, _ emoji: String?, _ part: WorkChatReactionPart?) async throws -> Void)? = nil
   /// The person's reactions shown before their machine's event arrives, by
-  /// reaction key. Pruned once the transcript shows the same emoji.
-  @State var assistantReactionOverrides: [String: String] = [:]
+  /// reaction key. Pruned once the transcript shows the same state.
+  @State var assistantReactionOverrides: [String: WorkAssistantReactionOverride] = [:]
+  /// Briefly highlighted entry id after tapping a scout's `↩ <preview>` link.
+  @State var highlightedReplyEntryId: String? = nil
+  /// Pending reply-to target while older history is loading.
+  @State var pendingReplyJumpTargetKey: String? = nil
+  /// Bounded number of older transcript pages fetched while seeking a reply-to target.
+  @State var pendingReplyJumpPagesLoaded = 0
+  /// Guards against overlapping older-page loads during a reply-to jump.
+  @State var pendingReplyJumpLoading = false
   /// A refused reaction says why here.
   @State var reactionToast: ADEToastMessage?
   /// The CTO thread's "Waiting on you" card shows (it stands above the pill
@@ -1706,16 +1730,22 @@ struct WorkChatSessionView: View {
     timelinePresentation.visibleEntries
   }
 
+  var ctoTurnTrackedSpawns: CtoTurnTrackedSpawns {
+    guard ctoLive != nil else { return .empty }
+    return ctoDeriveTurnTrackedSpawns(entries: visibleTimeline, activity: turnToolActivity)
+  }
+
   var visibleTimelineRenderEntries: [WorkTimelineRenderEntry] {
     let entries = timelinePresentation.renderEntries
     guard ctoLive != nil else { return entries }
     // The CTO thread shows its replies, not its work: drop the rows here, not
     // in the row view, so they leave no empty row (and its spacing) behind.
     let activity = turnToolActivity
+    let suppressed = ctoTurnTrackedSpawns.suppressedSessionIdsByTurn
     return ctoVisibleEntriesCache.entries(key: frame.map { "\(session.id)#\($0.revision)" }) {
       entries.filter { entry in
         guard case .entry(let timelineEntry) = entry.payload else { return true }
-        return !ctoThreadHidesEntry(timelineEntry, activity: activity)
+        return !ctoThreadHidesEntry(timelineEntry, activity: activity, suppressedTrackedSessionIdsByTurn: suppressed)
       }
     }
   }
@@ -2116,6 +2146,13 @@ struct WorkChatSessionView: View {
         let entry = entries[index]
         let base = rowRevisions[entry.id] ?? workChatTranscriptRowRevision(entry)
         var revision = workChatTranscriptRowRevision(entry, base: base, inputs: inputs)
+        if let highlighted = highlightedReplyEntryId,
+           entry.id == highlighted || entry.sourceEntryId == highlighted {
+          var hasher = Hasher()
+          hasher.combine(revision)
+          hasher.combine("reply-highlight")
+          revision = hasher.finalize()
+        }
         if entry.id == sponsoredInlineHost?.rowId {
           // The reply that ends the finished turn carries the inline sponsored line's place.
           var hasher = Hasher()
@@ -2254,7 +2291,8 @@ struct WorkChatSessionView: View {
       latestTurnEndTurnId: timelineSnapshot.latestTurnEndTurnId,
       viewportHeightBucket: Int(transcriptVisibleHeight.rounded()),
       cardExpansion: cardExpansionSnapshot,
-      assistantReactionOverrides: assistantReactionOverrides
+      assistantReactionOverrides: assistantReactionOverrides,
+      highlightedReplyEntryId: highlightedReplyEntryId
     )
   }
 
@@ -3136,6 +3174,7 @@ struct WorkChatSessionView: View {
             .environment(\.workChatAccentHexOverride, ctoLive.map { CtoResolvedLook($0.look).hex })
             .environment(\.workCtoDisplayName, ctoLive?.name)
             .environment(\.workAssistantReactions, assistantReactionContext)
+            .environment(\.workReplyJump, replyJumpContext)
             .modifier(
               WorkChatTranscriptEnvironmentModifier(
                 provider: chatSummaryContext.provider,
@@ -3753,8 +3792,17 @@ struct WorkChatSessionView: View {
         }
         .environment(\.workSkillInstructions, skillInstructions)
         .adeToast($reactionToast)
-        .onChange(of: timelinePresentation.signature) { _, _ in pruneAssistantReactionOverrides() }
-        .onChange(of: session.id) { _, _ in assistantReactionOverrides = [:] }
+        .onChange(of: timelinePresentation.signature) { _, _ in
+          pruneAssistantReactionOverrides()
+          resolvePendingReplyJumpIfLoaded()
+        }
+        .onChange(of: session.id) { _, _ in
+          assistantReactionOverrides = [:]
+          highlightedReplyEntryId = nil
+          pendingReplyJumpTargetKey = nil
+          pendingReplyJumpPagesLoaded = 0
+          pendingReplyJumpLoading = false
+        }
         .onAppear { bindSkillInstructions() }
         .onChange(of: session.id) { _, _ in bindSkillInstructions() }
         .sheet(item: $skillInstructions.request) { request in

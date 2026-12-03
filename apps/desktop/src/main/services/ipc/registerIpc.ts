@@ -113,7 +113,7 @@ import {
   findRecentProjectForRepo,
   type RepoProjectCopyOnMachine,
 } from "../projects/repoProjectResolver";
-import { isAgentChatTurnRecoveryAction, normalizeChatReactionEmoji } from "../../../shared/types/chat";
+import { isAgentChatTurnRecoveryAction, normalizeChatReactionEmoji, normalizeChatReactionPart } from "../../../shared/types/chat";
 import { isAgentChatStopMode } from "../../../shared/chatStopModes";
 import {
   convertImageBufferToJpeg,
@@ -10307,13 +10307,20 @@ export function registerIpc({
   ): Promise<AgentChatReactToMessageResult> => {
     const ctx = ensureAgentChatContext();
     const record = requireRecord(arg, "Agent chat reaction request");
-    const emoji = normalizeChatReactionEmoji(record.emoji);
-    if (!emoji) throw new AdeExpectedError("Pick a reaction from the set.", "user");
+    const emoji = record.emoji === null || record.emoji === "" ? null : normalizeChatReactionEmoji(record.emoji);
+    if (record.emoji !== null && record.emoji !== "" && !emoji) {
+      throw new AdeExpectedError("Pick a reaction from the set.", "user");
+    }
+    const part = record.part == null ? undefined : normalizeChatReactionPart(record.part);
+    if (record.part != null && !part) {
+      throw new AdeExpectedError("The selected part of the message could not be read.", "user");
+    }
     // The service checks the target's length and finds it in the transcript.
     return await ctx.agentChatService.reactToMessage({
       sessionId: parseAgentChatRecoveryIdentifier(record.sessionId, "sessionId"),
       targetKey: typeof record.targetKey === "string" ? record.targetKey : "",
       emoji,
+      ...(part ? { part } : {}),
     });
   });
 
