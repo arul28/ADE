@@ -59567,11 +59567,13 @@ export function createAgentChatService(args: {
       ? presetLaunch.effort
       : undefined;
     const requestedEffort = normalizeReasoningEffort(reasoningEffort) ?? presetLaunchEffort;
-    const rawEffort = effectiveProvider === "codex"
-      ? requestedEffort
-        ?? resolvedDescriptor?.defaultReasoningEffort
-        ?? DEFAULT_REASONING_EFFORT
-      : requestedEffort;
+    // No level named: the model's own default, stored on the chat, so every
+    // client shows the level it runs on (never "Auto" for a model that has
+    // none) and a CLI or SDK create matches one made in the composer. A model
+    // that names no default keeps none (the provider decides); Codex has its own.
+    const rawEffort = requestedEffort
+      ?? resolvedDescriptor?.defaultReasoningEffort
+      ?? (effectiveProvider === "codex" ? DEFAULT_REASONING_EFFORT : null);
     const normalizedReasoningEffort = validateSessionReasoningEffort({
       provider: effectiveProvider,
       effort: rawEffort,

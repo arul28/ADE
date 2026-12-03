@@ -16,14 +16,14 @@ struct WorkProofCitationContext {
   /// Asks the chat's host about a cited id the list does not hold (filed after
   /// the list was read, or by another chat). The chat asks once per id.
   var resolveMissing: (@MainActor (String) async -> Void)? = nil
-  /// The picture the chat's resting ADE Cloud computer saved for a cited id
-  /// (a still for a video), from the account with no wake. Answers nil for a
-  /// chat with a live link.
-  var savedProof: (@MainActor (String) async -> CloudSavedChatProof?)? = nil
+  /// The picture the chat's ADE Cloud computer saved for a cited id (a still
+  /// for a video), from the account with no wake, awake or not. `fresh` asks
+  /// again past a kept "none". Answers nil for a chat on any other machine.
+  var savedProof: (@MainActor (String, Bool) async -> CloudSavedChatProof?)? = nil
   /// Wakes the chat's own computer: a saved video's "Wake to play".
   var wakeComputer: (@MainActor () async -> Void)? = nil
-  /// The chat's link reads connected. `savedProof` answers nil then, so a
-  /// citation asks again when this turns false (the computer went to sleep).
+  /// The chat's link reads connected. A citation asks the account again when
+  /// this turns false (the computer went to sleep, having saved its pictures).
   var linkLive = false
 }
 
@@ -61,19 +61,27 @@ struct WorkProofCitationView: View {
     if let citations, let artifact = citations.artifactsById[artifactId] ?? citations.lookup?(artifactId) {
       let content = citations.content[artifactId]
       let failed = Self.isError(content)
+      // A cloud chat's saved picture is the picture: shown first, awake or
+      // not, so it never wakes the computer. A video plays only from it.
+      let savedFirst = saved.map { $0.source == .image || !citations.linkLive } ?? false
       VStack(alignment: .leading, spacing: 6) {
         Group {
-          // The computer can't send it (asleep, deleted): the copy it saved before it rested.
+          // The computer can't send it (asleep, deleted), or the account copy answers first.
           // It stays up while a retry of the live proof loads.
-          if failed || content == nil, let saved {
-            // Once awake, the live proof loads again and takes the saved one's place.
+          if savedFirst || failed || content == nil, let saved {
             savedMedia(saved, label: captionText(artifact)) { await citations.load(artifact, .retry) }
           } else {
             media(artifact: artifact, content: content, load: citations.load)
           }
         }
-        .task(id: artifactId) { await citations.load(artifact, .preview) }
-        .task(id: "\(artifactId)|\(failed)|\(citations.linkLive)") { if failed { await askSaved() } }
+        .task(id: artifactId) {
+          // The account first; only a proof it has no picture for (or a video) is asked of the computer.
+          await askSaved()
+          if saved?.source != .image { await citations.load(artifact, .preview) }
+        }
+        .task(id: "\(artifactId)|\(failed)|\(citations.linkLive)") {
+          if failed || !citations.linkLive { await askSaved(fresh: !citations.linkLive) }
+        }
         captionRows(artifact)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -114,8 +122,8 @@ struct WorkProofCitationView: View {
         }
       }
       .task(id: "\(artifactId)|\(citations?.linkLive ?? false)") {
-        await citations?.resolveMissing?(artifactId)
-        await askSaved()
+        await askSaved(fresh: citations?.linkLive == false)
+        if saved == nil { await citations?.resolveMissing?(artifactId) }
       }
     }
   }
@@ -125,10 +133,10 @@ struct WorkProofCitationView: View {
     return false
   }
 
-  /// Asks the account once for the saved copy; nil (a live chat, nothing saved) leaves the view as it was.
-  private func askSaved() async {
+  /// Asks the account for the saved copy until it has one; nil (not a cloud chat, nothing saved) leaves the view as it was.
+  private func askSaved(fresh: Bool = false) async {
     guard saved == nil, let ask = citations?.savedProof else { return }
-    saved = await ask(artifactId)
+    saved = await ask(artifactId, fresh)
   }
 
   /// The saved picture where the live proof would be. A video shows its
@@ -164,21 +172,26 @@ struct WorkProofCitationView: View {
         }
       }
       HStack(alignment: .firstTextBaseline, spacing: 8) {
-        Text(proof.source == .video ? "A still from the video, saved while its computer rests." : "Saved copy, shown while its computer rests.")
-          .font(.caption2)
-          .foregroundStyle(ADEColor.textMuted)
-        Spacer(minLength: 8)
-        // Asks for the live proof again; the saved copy stays until it comes.
-        Button(retrying ? "Retrying…" : "Retry") {
-          retrying = true
-          Task {
-            await retry()
-            retrying = false
-          }
+        // An awake computer's picture shown from the account needs no note: it is the same picture.
+        if !(citations?.linkLive ?? false) {
+          Text(proof.source == .video ? "A still from the video, saved while its computer rests." : "Saved copy, shown while its computer rests.")
+            .font(.caption2)
+            .foregroundStyle(ADEColor.textMuted)
         }
-        .font(.caption2.weight(.semibold))
-        .buttonStyle(.borderless)
-        .disabled(retrying || waking)
+        Spacer(minLength: 8)
+        // Asks for the live proof again; the saved copy stays until it comes. Nothing to retry while it is awake.
+        if !(citations?.linkLive ?? false) {
+          Button(retrying ? "Retrying…" : "Retry") {
+            retrying = true
+            Task {
+              await retry()
+              retrying = false
+            }
+          }
+          .font(.caption2.weight(.semibold))
+          .buttonStyle(.borderless)
+          .disabled(retrying || waking)
+        }
       }
     }
   }

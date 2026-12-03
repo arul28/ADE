@@ -30946,12 +30946,14 @@ extension SyncService: ChatThreadTransport {
     return cloudAccountMachineKey(fleetKey: key.machineKey)
   }
 
-  /// A proof picture this chat's computer saved before it rested (a still
-  /// for a video). Nil for a chat with a live link: only a chat read through
-  /// the account asks, so the read never wakes the computer.
-  func savedCloudChatProof(sessionId: String, artifactId: String) async -> CloudSavedChatProof? {
-    guard let key = chatThreadKey(for: sessionId), let accountKey = savedCloudChatAccountKey(forThreadKey: key) else { return nil }
-    return await AccountCloudStore.shared.savedProof(accountMachineKey: accountKey, chatId: key.sessionId, artifactId: artifactId, using: self)
+  /// A proof picture this chat's ADE Cloud computer saved with its copy (a
+  /// still for a video), read from the account with no wake. Asked for any
+  /// cloud chat, awake or not, so viewing a picture never wakes the computer
+  /// or keeps it awake. Nil for a chat on any other machine.
+  func savedCloudChatProof(sessionId: String, artifactId: String, fresh: Bool = false) async -> CloudSavedChatProof? {
+    guard let key = chatThreadKey(for: sessionId), isCloudFleetKey(key.machineKey),
+          let accountKey = cloudAccountMachineKey(fleetKey: key.machineKey) else { return nil }
+    return await AccountCloudStore.shared.savedProof(accountMachineKey: accountKey, chatId: key.sessionId, artifactId: artifactId, fresh: fresh, using: self)
   }
 
   /// Wakes the chat's own computer (a saved video's "Wake to play").
