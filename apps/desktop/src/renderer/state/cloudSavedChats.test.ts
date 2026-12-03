@@ -362,7 +362,7 @@ describe("a model change for a chat whose ADE Cloud computer is asleep", () => {
         chatId: "chat-comment-1",
         machineId: syntheticId,
         computerGone: false,
-        row: { provider: "claude", model: null, title: "Chat", updatedAt: 1, lastActivityAt: null, laneId: "lane-1" } as unknown as CloudSavedChatRow,
+        row: { provider: "claude", model: null, title: "Chat", updatedAt: 1, lastActivityAt: null, laneId: "lane-1", projectKey: "github.com/acme/repo", projectId: "proj", projectRoot: "/repo" } as unknown as CloudSavedChatRow,
       },
     }]);
 
@@ -395,5 +395,36 @@ describe("a model change for a chat whose ADE Cloud computer is asleep", () => {
     expect(wakeForSend).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledTimes(2);
     expect(reached).toHaveBeenCalledTimes(1);
+
+    // Step 3: a second project on the same machineKey must NOT reuse proj's cached recentReachedPins entry.
+    const otherProjSyntheticPin: OpenProjectBinding = {
+      ...syntheticPin,
+      key: `${syntheticId}:proj-other`,
+      projectId: "proj-other",
+      rootPath: "/other-repo",
+      displayName: "other-repo",
+    };
+    const otherProjWokePin: OpenProjectBinding = {
+      ...wokePin,
+      key: "env-woke-fresh:proj-other",
+      projectId: "proj-other",
+      rootPath: "/other-repo",
+      displayName: "other-repo",
+    };
+    replaceSavedChatLocations([{
+      pinKey: otherProjSyntheticPin.key,
+      location: {
+        machineKey: "mk-sleep-comment",
+        readMachineKey: "mk-sleep-comment",
+        chatId: "chat-other-proj",
+        machineId: syntheticId,
+        computerGone: false,
+        row: { provider: "claude", model: null, title: "Other", updatedAt: 1, lastActivityAt: null, laneId: "lane-2", projectKey: "github.com/acme/other", projectId: "proj-other", projectRoot: "/other-repo" } as unknown as CloudSavedChatRow,
+      },
+    }]);
+    pinFor.mockResolvedValueOnce(otherProjWokePin);
+    const otherCommentPin = await reach("chat-other-proj", otherProjSyntheticPin, async (callPin) => callPin);
+    expect(otherCommentPin).toBe(otherProjWokePin);
+    expect(pinFor).toHaveBeenCalledTimes(2);
   });
 });

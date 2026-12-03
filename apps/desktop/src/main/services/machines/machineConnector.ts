@@ -206,6 +206,7 @@ export function createMachineConnector(deps: MachineConnectorDeps): MachineConne
         wokeExisting = wake.state === "woken";
         deps.logger?.info?.("machines.connect_force_wake", { targetId: address.targetId, state: wake.state });
       } catch (error) {
+        deps.logger?.warn?.("machines.connect_force_wake_failed", { targetId: address.targetId, error: getErrorMessage(error) });
         return failure(key, "unreachable", `${BRAND.NAME} couldn't wake ${address.name}: ${reasonText(error)}.`);
       }
     }

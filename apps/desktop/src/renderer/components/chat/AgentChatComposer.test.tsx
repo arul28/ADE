@@ -4409,6 +4409,8 @@ describe("the OpenCode Fast chip reads the effort a launch sends", () => {
       },
     });
     expect(pasteAllowed).toBe(true);
+    // Microtasks run between Chromium's paste and input/change events: the pending smart-link paste flag must survive them.
+    await Promise.resolve();
     const nextValue = `See ${url}`;
     fireEvent.change(textarea, { target: { value: nextValue, selectionStart: nextValue.length, selectionEnd: nextValue.length } });
 
