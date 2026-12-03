@@ -552,7 +552,10 @@ describe("createAgentChatService", () => {
 
     // The card outlives the process, its waiter does not: a DAEX Cloud Mac stops
     // while an approval waits, and a brain can crash on any computer.
-    it("continues a chat whose approval a restart cut off, once", async () => {
+    it.each([
+      { decision: "accept" as const, resolution: "accepted" },
+      { decision: "decline" as const, resolution: "declined" },
+    ])("continues a chat whose card a restart cut off, once, on $decision", async ({ decision, resolution }) => {
       const events: AgentChatEventEnvelope[] = [];
       const first = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
       const session = await first.service.createSession({ laneId: "lane-1", provider: "codex", model: "gpt-5.4" });
@@ -580,17 +583,52 @@ describe("createAgentChatService", () => {
       const answer = () => restarted.respondToInput({
         sessionId: session.id,
         itemId: "cut-off-approval",
-        decision: "accept",
+        decision,
       });
       await answer();
       expect(sent()).toHaveLength(1);
       expect(after).toContainEqual(expect.objectContaining({
-        event: expect.objectContaining({ type: "pending_input_resolved", itemId: "cut-off-approval", resolution: "accepted" }),
+        event: expect.objectContaining({ type: "pending_input_resolved", itemId: "cut-off-approval", resolution }),
       }));
       await answer();
       expect(sent()).toHaveLength(1);
       restarted.forceDisposeAll();
       first.service.forceDisposeAll();
+    });
+
+    // The busy list decides whether a DAEX Cloud computer may sleep: a working
+    // agent counted as waiting is cut off in the middle of its turn.
+    it("counts an agent that works on past its open card as busy, not waiting", async () => {
+      const events: AgentChatEventEnvelope[] = [];
+      const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+      const session = await service.createSession({ laneId: "lane-1", provider: "codex", model: "gpt-5.4" });
+      await service.sendMessage({ sessionId: session.id, text: "Run the checks." }, { awaitDispatch: true });
+      await waitForEvent(events, (event): event is AgentChatEventEnvelope =>
+        event.event.type === "status" && event.event.turnStatus === "started" && event.event.turnId === "turn-1");
+      const clock = vi.spyOn(Date, "now");
+      const start = Date.now();
+      const agentRuns = async (itemId: string, at: number) => {
+        clock.mockReturnValue(at);
+        mockState.emitCodexPayload({
+          jsonrpc: "2.0",
+          method: "item/started",
+          params: { turnId: "turn-1", item: { id: itemId, type: "commandExecution", command: "npm test", cwd: "/tmp", status: "inProgress" } },
+        });
+        await waitForEvent(events, (event): event is AgentChatEventEnvelope => event.event.type === "command" && event.event.itemId === itemId);
+      };
+      try {
+        clock.mockReturnValue(start);
+        const asked = service.requestChatInput({ chatSessionId: session.id, title: "Secret needed", body: "To run the checks." });
+        await waitForEvent(events, (event): event is AgentChatEventEnvelope => event.event.type === "approval_request");
+        await agentRuns("same-step", start + 1_000);
+        expect(service.listBusyFacts()).toMatchObject([{ waitingOnPerson: true }]);
+        await agentRuns("next-step", start + 60_000);
+        expect(service.listBusyFacts()).toMatchObject([{ waitingOnPerson: false }]);
+        service.forceDisposeAll();
+        await asked.catch(() => undefined);
+      } finally {
+        clock.mockRestore();
+      }
     });
 
     it("rejects normal chat sends while a pending input request is waiting", async () => {

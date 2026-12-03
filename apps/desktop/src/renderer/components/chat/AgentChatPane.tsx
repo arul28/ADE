@@ -433,6 +433,13 @@ import {
   rowSaysTurnEnded,
 } from "./chatTurnState";
 import { clearChatSendStart, noteChatSendAccepted, noteChatSendStarting } from "./chatSendStarts";
+import {
+  closePendingInputWhile,
+  closingPendingInputsOf,
+  isPendingInputClosing,
+  peekClosingPendingInputs,
+  subscribeClosingPendingInputs,
+} from "./closingPendingInputs";
 import { useComposerSendStart } from "./useComposerSendStart";
 import { registerAccountOwnedCache } from "../../state/accountOwnedCaches";
 import { ModelPicker } from "../shared/ModelPicker/ModelPicker";
@@ -7975,15 +7982,19 @@ export function AgentChatPane({
    * stale: a summary that moves with no new event still repaints the card.
    * Cheap because it walks summaries, never the transcript.
    */
+  const closingInputs = useSyncExternalStore(subscribeClosingPendingInputs, peekClosingPendingInputs, peekClosingPendingInputs);
   const resolvedPendingInputsBySession = useMemo(() => {
     const resolved: Record<string, DerivedPendingInput[]> = {};
     for (const [sessionId, entries] of Object.entries(pendingInputsBySession)) {
       const summary = sessions.find((entry) => entry.sessionId === sessionId)
         ?? (initialSessionSummary?.sessionId === sessionId ? initialSessionSummary : null);
-      resolved[sessionId] = resolvePendingInputs(entries, summary);
+      const open = resolvePendingInputs(entries, summary);
+      resolved[sessionId] = closingInputs.size
+        ? open.filter((entry) => !isPendingInputClosing(closingInputs, sessionId, entry.itemId))
+        : open;
     }
     return resolved;
-  }, [pendingInputsBySession, sessions, initialSessionSummary]);
+  }, [pendingInputsBySession, sessions, initialSessionSummary, closingInputs]);
 
   // Rows in the subagents panel whose subagent has a card open in this chat.
   const waitingSubagentKeys = useMemo(() => {
@@ -8020,7 +8031,10 @@ export function AgentChatPane({
   const composerPendingInput = pendingInput ? pendingInput.request : null;
   const selectedSessionAwaitingInput =
     Boolean(pendingInput)
-    || (Boolean(composerSessionId) && selectedSession?.awaitingInput === true);
+    || (Boolean(composerSessionId)
+      && selectedSession?.awaitingInput === true
+      // The answer that clears it is on its way.
+      && closingPendingInputsOf(closingInputs, composerSessionId).length === 0);
   const turnActive = composerSessionId ? (turnActiveBySession[composerSessionId] ?? false) : false;
   // A send this window made whose turn the transcript does not show yet shows
   // the turn as starting (`useComposerSendStart`).
@@ -17946,17 +17960,28 @@ export function AgentChatPane({
     setInlineApprovalError((current) => (
       current?.sessionId === selectedSessionId && current.itemId === itemId ? null : current
     ));
+    // A card with nothing typed in it closes at once, and the chat shows the
+    // agent at work. One that holds an answer stays until the answer is in, so
+    // a failure loses nothing; so does an accepted card that does its own work
+    // (a sign-in, a removal).
+    const closesAtOnce = !planAction && !answers && !responseText?.trim()
+      && (decision === "decline" || decision === "cancel" || !options?.inlineError);
+    let reportClosed: (went: boolean) => void = () => {};
+    if (closesAtOnce) {
+      closePendingInputWhile(selectedSessionId, itemId, new Promise((resolve) => { reportClosed = resolve; }));
+    }
+    let answered = false;
     try {
       touchSession(selectedSessionId);
       setRespondingApprovalIds((prev) => new Set(prev).add(itemId));
-      const result = await withChatPin(sourcePin, (chatPin) => agentChatApiRef.current.respondToInput({
+      const result = await sendWithCloudWakeMark(selectedSessionId, chatRuntimePinRef.current, () => withChatPin(sourcePin, (chatPin) => agentChatApiRef.current.respondToInput({
         sessionId: selectedSessionId,
         itemId,
         decision,
         responseText,
         ...(answers ? { answers } : {}),
         ...(planAction ? { planAction } : {}),
-      }, chatPin));
+      }, chatPin)));
       const implementationSessionId = typeof result?.implementationSessionId === "string"
         ? result.implementationSessionId.trim()
         : null;
@@ -17967,6 +17992,7 @@ export function AgentChatPane({
         ...prev,
         [selectedSessionId]: (prev[selectedSessionId] ?? []).filter((entry) => entry.itemId !== itemId)
       }));
+      answered = true;
       // A retry that went through clears the banner its own failure raised.
       const staleApprovalError = approvalErrorRef.current;
       approvalErrorRef.current = null;
@@ -17991,6 +18017,7 @@ export function AgentChatPane({
       setError(message);
       return false;
     } finally {
+      reportClosed(answered);
       approvalActionsInFlightRef.current.delete(approvalKey);
       if (planAction) {
         setPlanHandoffStartingFor((current) => (current === approvalKey ? null : current));
@@ -19264,11 +19291,14 @@ export function AgentChatPane({
     // message that is really going out declines anything. A failed decline
     // sends nothing and keeps the draft; a draft edited while the declines
     // were in flight is not sent either.
-    if (pendingToDecline.length > 0) {
+    // A card closed a moment ago may still hold the chat: its answer goes first.
+    const closingAnswers = closingPendingInputsOf(peekClosingPendingInputs(), selectedSessionId);
+    if (pendingToDecline.length > 0 || closingAnswers.length > 0) {
       submitInFlightRef.current = true;
       setBusy(true);
       setError(null);
       try {
+        if ((await Promise.all(closingAnswers)).includes(false)) return;
         for (const entry of pendingToDecline) {
           // Each answer goes to the open chat's machine: stop once that is another chat.
           if (renderSelectedSessionIdRef.current !== selectedSessionId) break;
@@ -19285,7 +19315,7 @@ export function AgentChatPane({
         return;
       }
       if (stripPendingAttachmentTokens(liveDraftRef.current) !== draft || attachmentsRef.current !== attachments) {
-        setError({ message: "The approval was declined, but your message changed while that was sending, so nothing was sent. Send it again.", kind: "status" });
+        setError({ message: "Your message changed while your answer to the card was sending, so the message wasn't sent. Send it again.", kind: "status" });
         return;
       }
     }

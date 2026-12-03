@@ -2025,12 +2025,17 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   live approval card with it, a chat waiting on the person holds the Mac up
   for 15 minutes from the start of the wait (`waiting_on_person`,
   `CLOUD_MAC_WAITING_ON_PERSON_GRACE_MS`), then it stops as usual. A Linux
-  sleep keeps the card in memory: the saved row reads Needs you (status
+  sleep usually keeps the card in memory: the saved row reads Needs you (status
   `waiting`), the saved copy shows the card, and the answer wakes the computer.
-- **A card whose session died with its computer** (a Mac that stopped, a crash)
-  has nothing waiting on it. For a tool approval, a yes tells the agent to go
-  on, and it asks again for what it may not do. Any provider, any computer
-  (`settleUnclaimedPendingInput`).
+  An agent that works on past its open card (`daex secrets request` in the
+  background) is busy, not waiting (`worksPastOpenCard`).
+- **Closing a card** hides it at once and shows the chat at work while the
+  computer wakes; a failed answer brings it back (`closingPendingInputs.ts`).
+- **A card whose session died with its computer** (a Mac that stopped, a crash, a
+  sleep that lost its memory) has nothing waiting on it. Any answer, a no
+  included, continues the chat with a message that says it. A typed key or secret
+  is not saved and never in that message: the agent asks again. Any provider, any
+  computer (`settleUnclaimedPendingInput`).
 - **A chat an agent starts on a new cloud lane** has nobody to answer its
   prompts, so an Auto or full-auto chat's one runs at that level too unless the
   command names a mode (`withCallerAccess`).
