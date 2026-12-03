@@ -2578,6 +2578,7 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
     $ daex skill show <name>                        Print a skill's SKILL.md (JSON: name, description, content, path)
     $ daex skill show <name> --text                 Print just the skill's markdown body
     $ daex skill show <name> <file> --text          Print another file in the skill (references/<topic>.md)
+    $ daex skill marketplace                       Browse and inspect Git catalog items
 
   Flags:
     --text          Human-readable output.
@@ -47045,6 +47046,10 @@ async function runParsedCli(
         // The global parser folds --text/--json into parsed.options.text;
         // forward that choice to the local skill command (default = JSON).
         const rest = [...plan.rest, parsed.options.text ? "--text" : "--json"];
+        if (rest[0] === "marketplace") {
+          const { runMarketplaceCommand } = await import("./commands/marketplace");
+          return await runMarketplaceCommand(rest.slice(1), parsed.options.projectRoot ?? process.cwd());
+        }
         const result = runSkillCommand(rest);
         return { output: result.output, exitCode: result.exitCode };
       } catch (error) {
