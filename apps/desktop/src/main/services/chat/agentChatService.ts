@@ -3332,6 +3332,11 @@ function normalizeModelHandoffHistory(value: unknown): AgentChatModelHandoff[] |
   return history.length ? history.slice(-MAX_MODEL_HANDOFF_HISTORY) : undefined;
 }
 
+/** The chat moved off the provider that lost its thread, so nothing is left to recover. */
+function leftLostThread(provider: string | undefined, recovery: AgentChatContinuityRecovery | undefined): boolean {
+  return recovery?.state === "required" && recovery.provider !== provider;
+}
+
 function normalizeContinuityRecovery(value: unknown): AgentChatContinuityRecovery | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
@@ -25111,9 +25116,7 @@ export function createAgentChatService(args: {
       const codexTokenUsageRecord = asRecord(record.codexTokenUsage);
       const codexTokenUsage = codexTokenUsageRecord ? normalizeCodexThreadTokenUsage(codexTokenUsageRecord) : null;
       const importedFrom = normalizeImportedFrom(record.importedFrom);
-      const savedRecovery = normalizeContinuityRecovery(record.continuityRecovery);
-      // An older build kept it over a move to another provider, which left the chat blocked.
-      const continuityRecovery = savedRecovery?.state === "required" && savedRecovery.provider !== provider ? undefined : savedRecovery;
+      const continuityRecovery = normalizeContinuityRecovery(record.continuityRecovery);
       // ACP: one pointer field, one abstract posture, one discovered-config
       // snapshot, shared by all four providers.
       const acpSessionId = typeof record.acpSessionId === "string" && record.acpSessionId.trim().length
@@ -66965,6 +66968,12 @@ export function createAgentChatService(args: {
   const assertContinuityDispatchAllowed = (managed: ManagedChatSession): void => {
     const recovery = managed.session.continuityRecovery;
     if (recovery?.state !== "required") return;
+    // An older build kept it when the chat moved to another provider.
+    if (leftLostThread(managed.session.provider, recovery)) {
+      settleContinuityRecovery(managed);
+      persistChatState(managed);
+      return;
+    }
     emitContinuityRecoveryNotice(managed, recovery);
     persistChatState(managed);
     throw Object.assign(
@@ -80316,7 +80325,10 @@ export function createAgentChatService(args: {
               persistChatState(managed);
               emitContinuityRecoveryNotice(managed, managed.session.continuityRecovery);
             }
-            return { ok: false, mode: args.mode, reason: classification?.kind ?? "unknown" };
+            // Codex has no such thread, so no retry can find it: rebuild it from history (below).
+            if (classification?.kind !== "thread_missing") {
+              return { ok: false, mode: args.mode, reason: classification?.kind ?? "unknown" };
+            }
           }
         }
       } else if (managed.session.provider === "claude") {
@@ -80517,12 +80529,6 @@ export function createAgentChatService(args: {
     return { ok: false, mode: args.mode, reason: "unsupported_provider" };
     } finally {
       continuityRecoveryInFlight.delete(sessionId);
-      // The person moved the chat to another provider meanwhile.
-      const moved = managedSessions.get(sessionId);
-      if (moved?.session.continuityRecovery && moved.session.continuityRecovery.provider !== moved.session.provider) {
-        settleContinuityRecovery(moved);
-        persistChatState(moved);
-      }
     }
   };
 
@@ -81494,7 +81500,7 @@ export function createAgentChatService(args: {
       ...(liveSession?.threadId || persisted?.threadId
         ? { threadId: liveSession?.threadId ?? persisted?.threadId }
         : {}),
-      ...(liveSession?.continuityRecovery || persisted?.continuityRecovery
+      ...((liveSession?.continuityRecovery || persisted?.continuityRecovery) && !leftLostThread((liveSession ?? persisted)?.provider, liveSession?.continuityRecovery ?? persisted?.continuityRecovery)
         ? { continuityRecovery: liveSession?.continuityRecovery ?? persisted?.continuityRecovery }
         : {}),
       ...(liveSession?.recoveredFromSessionId || persisted?.recoveredFromSessionId
@@ -89946,6 +89952,12 @@ export function createAgentChatService(args: {
       || requestedMcpServers !== undefined
     ) {
       assertNoRerunInFlight(managed);
+    }
+    // A reconnect ends by writing the thread it got onto the chat, over the new model's.
+    const changesModel = (modelId !== undefined && modelId !== managed.session.modelId)
+      || (requestedPresetIdArg !== undefined && (requestedPresetIdArg ?? null) !== (managed.session.presetId ?? null));
+    if (changesModel && continuityRecoveryInFlight.has(sessionId)) {
+      throw markExpected(new Error(`${BRAND.NAME} is reconnecting this chat. Change its model when that is done.`), "user");
     }
     // Checked before anything else changes, so a refusal leaves the chat as
     // it was. Roots are read per send, so a change mid-turn is safe.

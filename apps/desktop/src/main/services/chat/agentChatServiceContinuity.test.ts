@@ -962,12 +962,26 @@ describe("explicit provider-thread continuity recovery", () => {
     expect(events.some((entry) => entry.event.type === "system_notice" && entry.event.message.includes("original AI thread"))).toBe(true);
   });
 
-  it("reconnects by itself when Codex never wrote the thread's rollout", async () => {
+  it.each([
+    { entry: "a send", retry: false },
+    // An older build called it "unknown" and left the chat blocked.
+    { entry: "Try again", retry: true },
+  ])("reconnects a thread whose rollout Codex never wrote via $entry", async ({ retry }) => {
     const session = await createPersistedCodexThread();
+    if (retry) {
+      writePersistedChatState(session.id, {
+        ...readPersistedChatState(session.id),
+        continuityRecovery: { state: "required", reason: "unknown", provider: "codex", originalThreadId: "thread-1", at: new Date().toISOString() },
+      });
+    }
     mockState.codexResponseOverrides.set("thread/resume", { error: { code: -32600, message: "no rollout found for thread id thread-1" } });
     const { service } = createService();
 
-    await expect(service.sendMessage({ sessionId: session.id, text: "Continue." }, { awaitDispatch: true })).rejects.toThrow("no rollout found");
+    if (retry) {
+      await expect(service.recoverContinuity({ sessionId: session.id, mode: "retry_original" })).resolves.toMatchObject({ ok: true });
+    } else {
+      await expect(service.sendMessage({ sessionId: session.id, text: "Continue." }, { awaitDispatch: true })).rejects.toThrow("no rollout found");
+    }
     await vi.waitFor(() => expect(readPersistedChatState(session.id).continuityRecovery).toMatchObject({ state: "reconstructed", originalThreadId: "thread-1" }));
     expect(mockState.codexRequestPayloads.some((payload) => payload.method === "turn/start")).toBe(true);
     service.forceDisposeAll();
@@ -989,12 +1003,19 @@ describe("explicit provider-thread continuity recovery", () => {
         at: new Date().toISOString(),
       },
     });
-    const { service } = createService();
+    const events: AgentChatEventEnvelope[] = [];
+    const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
     if (!olderBuild) await service.updateSession({ sessionId: session.id, modelId: "anthropic/claude-sonnet-5" });
 
+    // The message box reads the summary: it must not hold the send back.
+    expect((await service.getSessionSummary(session.id))?.continuityRecovery).toBeUndefined();
     const sent = await service.sendMessage({ sessionId: session.id, text: "Go on." }).then(() => null, (error: unknown) => error);
     expect(sent).toBeNull();
-    expect((await service.getSessionSummary(session.id))?.continuityRecovery).toBeUndefined();
+    // The old failure card is settled in the transcript.
+    expect(events.filter((entry) => entry.event.type === "system_notice"
+      && typeof entry.event.detail === "object"
+      && entry.event.detail?.kind === "continuity_recovery").at(-1)?.event)
+      .toMatchObject({ detail: { state: "reconstructed", originalThreadId: "thread-1" } });
     service.forceDisposeAll();
   });
 
@@ -1071,7 +1092,7 @@ describe("explicit provider-thread continuity recovery", () => {
     expect(mockState.codexRequestPayloads.filter((payload) => payload.method === "thread/start")).toHaveLength(1);
   });
 
-  it("rejects a concurrent continuity recovery for the same session", async () => {
+  it("rejects a concurrent continuity recovery, and a model change, for the same session", async () => {
     const session = await createPersistedCodexThread();
     writePersistedChatState(session.id, {
       ...readPersistedChatState(session.id),
@@ -1095,6 +1116,8 @@ describe("explicit provider-thread continuity recovery", () => {
     await expect(service.recoverContinuity({ sessionId: session.id, mode: "retry_original" }))
       .resolves.toEqual({ ok: false, mode: "retry_original", reason: "recovery_failed" });
     expect(mockState.codexRequestPayloads.filter((payload) => payload.method === "thread/resume")).toHaveLength(1);
+    // The thread it gets would be written over the new model's.
+    await expect(service.updateSession({ sessionId: session.id, modelId: "anthropic/claude-sonnet-5" })).rejects.toThrow("reconnecting this chat");
 
     mockState.pendingCodexResponses.splice(0).forEach((respond) => respond());
     await expect(first).resolves.toEqual(expect.objectContaining({ ok: true, mode: "retry_original" }));
