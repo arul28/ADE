@@ -299,12 +299,12 @@ export async function applyMarketplaceInstall(root: string, review: ReviewedInst
 
 export function changeMarketplaceInstall(
   root: string, key: string, scope: string, operation: "enable" | "disable" | "rollback" | "uninstall",
-  libraryVersion?: string, expectedVersion?: string,
+  libraryVersion?: string, transfer?: { expectedVersion: string; publish: () => void },
 ): MarketplaceInstallation | null {
   if (!fs.existsSync(path.join(root, "library.sqlite"))) throw new Error("No marketplace items are installed.");
   const { result, unused } = transaction(root, (db) => {
     const ownPin = lookup(db, key, scope);
-    if (expectedVersion && ownPin?.current.directory !== expectedVersion) throw new Error("The installed revision changed. The original pin was kept.");
+    if (transfer && ownPin?.current.directory !== transfer.expectedVersion) throw new Error("The installed revision changed. The original pin was kept.");
     const inherited = scope.startsWith("repo:") || scope.startsWith("local:") ? lookup(db, key, "all") : null;
     const library = operation === "enable" && scope !== "library" ? lookup(db, key, "library") : null;
     if (libraryVersion != null && (!library?.enabled || library.current.directory !== libraryVersion)) {
@@ -315,6 +315,7 @@ export function changeMarketplaceInstall(
     if (operation === "uninstall") {
       if (!ownPin) throw new Error("This item is inherited from all projects. Disable it here to opt out.");
       db.prepare("DELETE FROM pins WHERE key = ? AND scope = ?").run(key, scope);
+      transfer?.publish();
       return { result: null, unused: [ownPin.current.directory, ownPin.previous?.directory] };
     }
     if (operation === "rollback" && (!ownPin || !ownPin.previous)) throw new Error("There is no previous revision for this destination.");

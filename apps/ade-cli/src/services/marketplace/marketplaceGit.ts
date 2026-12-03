@@ -153,8 +153,8 @@ export async function readMarketplaceSnapshot(
     if (!itemId) {
       await describeCatalog(catalog, tree, readBlob);
       const prefix = source.folder ? source.folder + "/" : "";
-      async function readDoc(names: string[]) {
-        const entry = names.map((name) => tree.find((file) => file.path.toLowerCase() === (prefix + name).toLowerCase())).find(Boolean);
+      async function readDoc(names: string[], exact = false) {
+        const entry = names.map((name) => tree.find((file) => exact ? file.path === prefix + name : file.path.toLowerCase() === (prefix + name).toLowerCase())).find(Boolean);
         if (!entry || entry.mode !== "100644" || entry.size == null) return null;
         if (entry.size > MARKETPLACE_MAX_FILE_BYTES) return { path: entry.path, text: "", truncated: true };
         const bytes = await readBlob(entry);
@@ -162,7 +162,7 @@ export async function readMarketplaceSnapshot(
       }
       const docs = includeSourceDocs ? {
         readme: await readDoc(["README.md", "README", "README.txt"]),
-        manifest: await readDoc(catalog.format === "library" ? ["library.json"] : ["marketplace.json"]),
+        manifest: catalog.format === "discovered" ? null : await readDoc(catalog.format === "library" ? ["library.json"] : ["marketplace.json"], true),
       } : undefined;
       return { source, commit, catalog, docs, item: null };
     }

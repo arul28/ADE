@@ -43,7 +43,7 @@ const CATALOG_MEMO_TTL_MS = 5_000;
 const CATALOG_MEMO_MAX_ENTRIES = 32;
 const catalogMemo = new Map<string, MemoizedCatalog>();
 
-function parseSkillFile(content: string, fallbackName: string): ParsedSkillFile {
+export function parseSkillFile(content: string, fallbackName: string): ParsedSkillFile {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(content);
   if (!match) {
     return { name: fallbackName, description: "", body: content };

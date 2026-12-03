@@ -254,10 +254,11 @@ authors can use a Providers export as the file for a `custom-provider` item.
 ### Repository and global skills
 
 In **Settings → Marketplace → Skills**, switch between Repository, Global and
-Marketplace to see skill folders on this computer. **Manage** shows the path
-and offers a copy or move into the repository’s or the user’s DAEX skills
-directory. Existing destination directories are preserved. Review the file
-list before applying. Deleting a folder sends it to the system Trash. Moving
+Marketplace to see skill folders on this computer. Open a skill to read its
+instructions and inspect its files. Choose Repository or Global as the destination.
+**Copy** keeps both folders and their reference files. Each copy can then change
+independently. **Move** transfers the skill and removes the original. Review the
+source and destination paths before confirming. An existing folder is never overwritten. Deleting a folder sends it to the system Trash. Moving
 a Marketplace pin materializes its files before removing that particular pin.
 
 The manager reads portable `SKILL.md` folders, including references, in the

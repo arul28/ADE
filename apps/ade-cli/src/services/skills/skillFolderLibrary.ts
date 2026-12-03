@@ -1,4 +1,6 @@
 import fs from "node:fs/promises";
+import { writeFileSync } from "node:fs";
+import { parseSkillFile } from "./agentSkillCatalogService";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -57,7 +59,7 @@ async function inventory(project: string | null) {
   const home = await fs.realpath(os.homedir());
   project = project ? await fs.realpath(project) : null;
   const globalRoot = path.join(resolveDefaultAdeHome(null, home), "skills");
-  const projectRoot = project ? path.join(resolveProjectAdeDir(project), "skills") : null;
+  const projectRoot = project && project !== home ? path.join(resolveProjectAdeDir(project), "skills") : null;
   const sources = new Map<string, Source>();
   for (const { scope, base, root } of roots(project, home)) {
     try { await directories(base, root); }
@@ -88,6 +90,7 @@ export async function listSkillFolders(project: string | null): Promise<SkillFol
 
 async function snapshot(source: Source) {
   await directories(source.base, source.location);
+  const identity = await fs.stat(source.location, { bigint: true });
   const files = new Map<string, { bytes: Buffer; mode: number }>();
   let total = 0;
   let visited = 0;
@@ -106,7 +109,16 @@ async function snapshot(source: Source) {
   }
   await walk("");
   if (!files.has("SKILL.md")) throw new Error("Missing SKILL.md.");
-  return { files, total };
+  return { files, total, identity: `${identity.dev}:${identity.ino}` };
+}
+
+export async function skillFolderDetails(project: string | null, context: string, id: string) {
+  const library = await inventory(project);
+  const source = library.sources.get(id);
+  if (!source || context !== library.context) throw new Error("The skill or project changed. Reopen Skills.");
+  const { files, total } = await snapshot(source);
+  const parsed = parseSkillFile(files.get("SKILL.md")!.bytes.toString("utf8"), source.name);
+  return { name: parsed.name ?? source.name, description: parsed.description, instructions: parsed.body, files: [...files.keys()], bytes: total };
 }
 
 export async function changeSkillFolder(project: string | null, change: SkillFolderChange, approved?: string, trash?: (location: string) => Promise<void>): Promise<SkillFolderReview> {
@@ -120,23 +132,36 @@ export async function changeSkillFolder(project: string | null, change: SkillFol
   if (writing && (!targetRoot || !base)) throw new Error("Choose a local destination.");
   const target = writing && targetRoot ? path.join(targetRoot, folderName(source.name)) : null;
   if (target && await fs.lstat(target).then(() => true, (error) => { if (missing(error)) return false; throw error; })) throw new Error("A skill folder already exists at the destination.");
-  const { files, total } = await snapshot(source);
-  const digest = createHash("sha256").update(JSON.stringify([library.context, source.id, change.operation, target]));
+  const { files, total, identity } = await snapshot(source);
+  const digest = createHash("sha256").update(JSON.stringify([library.context, source.id, identity, change.operation, target]));
   for (const [name, { bytes, mode }] of files) digest.update(JSON.stringify([name, bytes.length, mode])).update(bytes);
   const review = { from: source.location, to: target, files: [...files.keys()], bytes: total, digest: digest.digest("hex") };
   if (approved === undefined) return review;
   if (!approved || approved !== review.digest) throw new Error("The selected files changed. Review them again.");
   if (change.operation !== "copy" && !source.pin && !trash) throw new Error("This desktop cannot send the original to Trash.");
-  if (target && base && targetRoot) {
-    await directories(base, targetRoot, true);
-    await fs.mkdir(target, { mode: 0o700 });
-    const createdFiles: string[] = [];
-    const createdDirs = new Set<string>([target]);
-    try {
-      // Discovery uses SKILL.md. Publish it after all referenced files exist.
-      for (const name of [...files.keys()].filter((file) => file !== "SKILL.md").concat("SKILL.md")) {
-        const { bytes, mode } = files.get(name)!;
-        const dest = path.join(target, name);
+  const createdFiles: string[] = [];
+  const createdDirs = new Set<string>();
+  let holding: string | null = null;
+  let original: string | null = null;
+  try {
+    if (change.operation !== "copy" && !source.pin) {
+      // Capture the directory by rename. Trash only ever sees this private path.
+      holding = await fs.mkdtemp(path.join(path.dirname(source.location), ".daex-skill-"));
+      const claimed = path.join(holding, source.name);
+      await fs.rename(source.location, claimed);
+      original = claimed;
+      const latest = await snapshot({ ...source, location: claimed });
+      if (latest.identity !== identity || latest.files.size !== files.size || [...latest.files].some(([name, f]) =>
+        f.mode !== files.get(name)?.mode || !files.get(name)?.bytes.equals(f.bytes))) {
+        throw new Error("The original changed. Review its files again.");
+      }
+    }
+    if (target && base && targetRoot) {
+      await directories(base, targetRoot, true);
+      await fs.mkdir(target, { mode: 0o700 });
+      createdDirs.add(target);
+      for (const [name, { bytes, mode }] of files) {
+        if (name === "SKILL.md") continue;
         let parent = target;
         for (const part of name.split("/").slice(0, -1)) {
           parent = path.join(parent, part);
@@ -145,25 +170,35 @@ export async function changeSkillFolder(project: string | null, change: SkillFol
             createdDirs.add(parent);
           }
         }
+        const dest = path.join(target, name);
         const file = await fs.open(dest, "wx", mode);
         createdFiles.push(dest);
         try { await file.writeFile(bytes); } finally { await file.close(); }
       }
-    } catch (error) {
-      for (const file of createdFiles.reverse()) await fs.unlink(file).catch(() => {});
-      for (const dir of [...createdDirs].reverse()) await fs.rmdir(dir).catch(() => {});
-      throw error;
+      // SKILL.md activates the folder. When transferring a pin, check its revision and
+      // publish under the same SQLite write lock so an intervening update wins cleanly.
+      const publish = () => {
+        const dest = path.join(target, "SKILL.md");
+        const { bytes, mode } = files.get("SKILL.md")!;
+        writeFileSync(dest, bytes, { flag: "wx", mode });
+        createdFiles.push(dest);
+      };
+      if (change.operation === "move" && source.pin) {
+        changeMarketplaceInstall(source.base, source.pin.key, source.pin.scope, "uninstall", undefined, { expectedVersion: source.pin.directory, publish });
+      } else publish();
     }
-  }
-  if (change.operation === "move" && source.pin) {
-    changeMarketplaceInstall(source.base, source.pin.key, source.pin.scope, "uninstall", undefined, source.pin.directory);
-  } else if (change.operation !== "copy") {
-    // Recheck immediately before handing the original to the OS, including edits that arrived during copying.
-    const latest = await snapshot(source);
-    if (latest.files.size !== files.size || [...latest.files].some(([name, file]) => !files.get(name)?.bytes.equals(file.bytes) || files.get(name)?.mode !== file.mode)) {
-      throw new Error("The original changed and was kept. Refresh Skills to see both locations.");
+    if (original) { await trash!(original); original = null; }
+  } catch (error) {
+    for (const file of createdFiles.reverse()) await fs.unlink(file).catch(() => {});
+    for (const dir of [...createdDirs].reverse()) await fs.rmdir(dir).catch(() => {});
+    if (original) {
+      const occupied = await fs.lstat(source.location).then(() => true, (cause) => { if (!missing(cause)) throw cause; return false; });
+      if (occupied) throw new Error(`The source path changed. Your original skill was preserved at ${original}.`);
+      await fs.rename(original, source.location);
     }
-    await trash!(source.location);
+    throw error;
+  } finally {
+    if (holding) await fs.rmdir(holding).catch(() => {});
   }
   return review;
 }
