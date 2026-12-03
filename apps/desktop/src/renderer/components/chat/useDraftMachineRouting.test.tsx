@@ -305,7 +305,7 @@ describe("useDraftMachineRouting", () => {
     // Exactly one Primary, and no preserved foreign row. Two Primary rows in
     // one list is the regression this asserts against.
     const laneNames = result.current.selectorLanes.map((lane) => lane.name);
-    expect(laneNames).toEqual(["Auto-create lane", "Primary", "feature-work"]);
+    expect(laneNames).toEqual(["New lane", "Primary", "feature-work"]);
     expect(laneNames.some((name) => name.includes("unavailable"))).toBe(false);
     expect(result.current.executionLanes.map((lane) => lane.id)).toEqual(["mac-primary", "mac-feature"]);
     expect(result.current.selectorValue).toBe("mac-primary");
@@ -427,7 +427,7 @@ describe("useDraftMachineRouting", () => {
     // No catalog yet: no foreign lane on screen, no silent remap, and the
     // launch gate reads "loading" rather than "unavailable".
     expect(result.current.laneCatalogLoading).toBe(true);
-    expect(result.current.selectorLanes.map((lane) => lane.name)).toEqual(["Auto-create lane"]);
+    expect(result.current.selectorLanes.map((lane) => lane.name)).toEqual(["New lane"]);
     expect(result.current.selectorValue).toBe("");
     expect(onLaneChange).not.toHaveBeenCalled();
 

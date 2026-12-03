@@ -18,6 +18,7 @@ import {
   type OpenCodeFastRoutes,
 } from "../../../shared/modelRegistry";
 import { openCodeProviderDisplayName } from "../../../shared/opencodeProviders";
+import { isFreeModelId } from "../../../shared/freeModels";
 import { stableStringify } from "../shared/utils";
 import {
   OPENCODE_UNOFFERED_INTEGRATION_IDS,
@@ -615,6 +616,28 @@ function readOpenCodeModelCapabilities(model: OpenCodeModelInfo): {
   };
 }
 
+/**
+ * A model's base price from OpenCode's catalog, in USD per million tokens
+ * (`ModelCost.input` is `MoneyUSDPerMillionTokens`): the row with no context
+ * tier, else the smallest tier. Null for a model with no price, a zero price
+ * (a free model, or a subscription upstream such as Copilot that reports 0
+ * for every model, where 0 says nothing about cost), or a deprecated one.
+ */
+function openCodeModelBasePrice(
+  model: Pick<OpenCodeModelInfo, "cost" | "status">,
+): { inputPricePer1M: number; outputPricePer1M?: number } | null {
+  if (model.status === "deprecated" || !Array.isArray(model.cost) || !model.cost.length) return null;
+  const base = model.cost.find((entry) => !entry?.tier)
+    ?? [...model.cost].sort((a, b) => (a?.tier?.size ?? 0) - (b?.tier?.size ?? 0))[0];
+  const input = base?.input;
+  if (typeof input !== "number" || !Number.isFinite(input) || input <= 0) return null;
+  const output = base?.output;
+  return {
+    inputPricePer1M: input,
+    ...(typeof output === "number" && Number.isFinite(output) && output >= 0 ? { outputPricePer1M: output } : {}),
+  };
+}
+
 function normalizeOpenCodeProviderModel(
   providerId: string,
   modelId: string,
@@ -760,6 +783,14 @@ function buildInventory(args: {
       descriptor.providerModelId = `${providerId}/${mid}`;
       if (Object.keys(variants.variantKeys).length) descriptor.openCodeVariantKeys = variants.variantKeys;
       if (fastRoutes) descriptor.openCodeFast = fastRoutes;
+      // The price lets a background helper pick the cheapest model on the same
+      // upstream (`cheaperSameRouteModelId`). A free model keeps none: its
+      // helpers are decided by the free-model rules, never by price.
+      const price = isFreeModelId(descriptor.id) ? null : openCodeModelBasePrice(model);
+      if (price) {
+        descriptor.inputPricePer1M = price.inputPricePer1M;
+        if (price.outputPricePer1M != null) descriptor.outputPricePer1M = price.outputPricePer1M;
+      }
       // No catalog read means no way to tell a config-only provider apart.
       if (args.integrations.length && !catalogProviderIds.has(providerId) && !model.cost?.length) {
         descriptor.openCodeSelfDefined = true;

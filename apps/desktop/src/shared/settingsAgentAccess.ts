@@ -51,6 +51,9 @@ export const SETTING_OWNER_ONLY_EXPLANATION: Record<SettingOwnerOnlyReason, stri
 const AGENT_CAN_CHANGE: readonly string[] = [
   "lanes-git.lanes",
   "lanes-git.new-lane-start",
+  // The pattern and its variables (`branchVars`): no variable source runs
+  // code, so an agent may set the whole naming scheme up for the person.
+  "lanes-git.new-lane-branch-pattern",
   "lanes-git.lane-templates",
 ];
 

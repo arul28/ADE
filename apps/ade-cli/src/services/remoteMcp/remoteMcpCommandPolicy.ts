@@ -51,12 +51,12 @@ const BLOCKED_COMMANDS: ReadonlyMap<string, string> = new Map([
 const FULL_ACCESS_COMMANDS: ReadonlySet<string> = new Set([
   "action", "actions", "ade-browser", "cloud", "android", "app", "app-control", "apple", "apps", "archive", "archived", "artifact",
   "artifacts", "auth", "auto-update", "automation", "automations", "browser", "built-in-browser",
-  "builtin-browser", "chat", "chats", "computer", "computer-use", "config", "cursor", "desk", "diff", "diffs",
+  "builtin-browser", "calendar", "chat", "chats", "computer", "computer-use", "config", "contacts", "cursor", "desk", "diff", "diffs",
   "code", "codes", "device", "devices", "disk", "doctor", "drafts", "electron", "file", "files", "gh", "git", "github", "harness", "harnesses",
-  "health", "help", "history", "imessage", "init", "integration", "integrations", "ios", "ios-sim", "issue", "jira", "lane", "lanes", "linear", "link",
-  "mac-desk", "mac-desktop", "machine", "machines", "messages", "models", "new", "notify", "open", "operation",
+  "health", "help", "history", "imessage", "init", "integration", "integrations", "ios", "ios-sim", "issue", "jira", "lane", "lanes", "linear", "link", "location",
+  "mac-desk", "mac-desktop", "machine", "machines", "mail", "messages", "models", "new", "notes", "notify", "open", "operation",
   "operations", "password", "passwords", "pr", "project", "projects", "proof", "provider", "providers", "proxy", "prs", "pty", "quota",
-  "quotas", "report-issue", "router", "scene", "scenes", "screen", "search", "secret", "secrets", "session",
+  "quotas", "reminders", "report-issue", "router", "scene", "scenes", "screen", "search", "secret", "secrets", "session",
   "sessions", "setting", "settings", "shell", "simulator", "skill", "skills", "status", "storage", "sync",
   "term", "terminal", "test", "tests", "texts", "tools", "tools-pane", "triage", "ui", "update", "updates", "usage",
   "version", "windows-desk", "windows-desktop", "work", "work-tools", "worktools",
@@ -82,6 +82,13 @@ const READ_ONLY_COMMANDS: ReadonlyMap<string, ReadonlySet<string> | true> = new 
   ["password", new Set(["list", "ls", "status"])],
   ["integrations", new Set(["status"])],
   ["integration", new Set(["status"])],
+  ["apps", new Set(["list", "status", "approvals"])],
+  ["contacts", new Set(["list", "search"])],
+  ["notes", new Set(["list", "search"])],
+  ["reminders", new Set(["list", "search"])],
+  ["calendar", new Set(["list", "upcoming"])],
+  ["mail", new Set(["list", "search"])],
+  ["location", true],
   // cloud machines: names, states, prices, never the key.
   // Nothing that spends money or deletes is reachable from here.
   ["cloud", new Set(["status", "list", "ls", "machines", "hours", "limits"])],
@@ -248,6 +255,9 @@ export function checkRemoteAdeCommand(
   // git on this computer only, never a connected app.
   if (command === "git" && words[0] === "credential") {
     return { ok: false, reason: "`daex git credential` is git's sign-in helper on this machine and is not available remotely." };
+  }
+  if (command === "apps" && words[0] === "mcp") {
+    return { ok: false, reason: "`daex apps mcp` is a local stdio MCP bridge for agents on this machine and is not available remotely." };
   }
   if (isServiceSignInCommand(command, words)) {
     return { ok: false, reason: `\`daex ${command} ${words.slice(0, 2).join(" ")}\` is not available remotely. ${SERVICE_SIGN_IN_REASON}` };

@@ -1325,7 +1325,9 @@ final class AccountService: ObservableObject {
         )
       }
     }
-    sync.removeFormerAccountData(keepingOwnerId: nil)
+    // The interrupted step was a sign-out, so every saved computer goes, as in
+    // `signOut()`.
+    sync.removeAllPairingsForSignOut()
     UserDefaults.standard.removeObject(forKey: Self.localDataOwnerKey)
     signOutProgress.finish()
   }
@@ -1578,16 +1580,12 @@ final class AccountService: ObservableObject {
     // that request fails, cached Clerk state and subsequent auth events still
     // cannot restore account machines or issue a session token.
     localSignOutState.suppress()
-    let signingOutOwner = identity?.userId ?? revocation?.pending.ownerId
     publishSignedOut()
-    // The person chose to sign out: the computers this phone connected
-    // through the account leave with it, at once, and so does everything they
-    // synced (`resetLocalReplicaAfterAccountLeft`). Only machines paired
-    // directly with a code stay, as the sign-out dialog says. A session that
-    // only expired keeps them (`publishSignedOut` alone).
-    if let signingOutOwner {
-      SyncService.shared?.removeAccountOwnedPairings(ownerId: signingOutOwner)
-    }
+    // The person chose to sign out: every computer this phone saved leaves
+    // with it, at once, however it was paired, and so does everything they
+    // synced (`resetLocalReplicaAfterAccountLeft`), as the sign-out dialog
+    // says. A session that only expired keeps them (`publishSignedOut` alone).
+    SyncService.shared?.removeAllPairingsForSignOut()
     // The chat transcript store closes and deletes its files on its own
     // queue; the marker stays until it has, so a kill before then finishes
     // the sign-out on the next launch.

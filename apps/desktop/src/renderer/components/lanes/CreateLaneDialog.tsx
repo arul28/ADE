@@ -34,7 +34,7 @@ import { linearIssueLaneName, resolveLinearIssueBranchName } from "../../../shar
 import { branchExistsForLinearIssue } from "./linearIssueDisplay";
 import { LinearMark } from "./linearBrand";
 import { LinearIssueSelectModal } from "../app/LinearIssueSelectModal";
-import { laneHoldingBranch, startSourceBranch } from "./laneStartOptions";
+import { laneHolderLabel, laneHoldingBranch, startSourceBranch } from "./laneStartOptions";
 import { isMacPlatform, modifierKeyLabel } from "../../lib/platform";
 import type { LaneMachineOption } from "./laneMachines";
 import { ComposerPopover, LaneCloudSizeChip, LaneMachineChip, LaneTemplateChip } from "./createLaneComposerChips";
@@ -47,8 +47,13 @@ import "./createLaneComposer.css";
 import { isImeComposing } from "../../lib/imeComposition";
 import { BRAND } from "../../../shared/brand";
 import { isInParkedSurface } from "../../lib/parkedSurface";
+import { MenuSettingsFooter } from "../ui/MenuSettingsFooter";
+import { BranchVarsStrip, branchVarsHint, type CreateLaneBranchVars } from "./CreateLaneBranchVars";
 
 export type CreateLaneMode = "new" | "existing";
+
+/** The dialog's popovers, one open at a time: a chip, Auto-fill, or one variable's values. */
+type CreateLaneOpenChip = "color" | "machine" | "size" | "source" | "template" | "ai" | `var:${string}`;
 
 const MODE_LABEL: Record<CreateLaneMode, string> = {
   new: "Create new branch",
@@ -162,6 +167,7 @@ export function CreateLaneDialog({
   onConnectMachine,
   machineRequired = false,
   adeCloud = null,
+  branchVars = null,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -227,6 +233,8 @@ export function CreateLaneDialog({
   machineRequired?: boolean;
   /** ADE Cloud as the lane's place (picked, or fixed by the draft); null without access. */
   adeCloud?: CreateLaneAdeCloud | null;
+  /** The branch pattern's custom variables; null (the usual case) shows nothing extra. */
+  branchVars?: CreateLaneBranchVars | null;
 }) {
   const usedColors = React.useMemo(() => colorsInUse(lanes), [lanes]);
   const usedColorOwners = React.useMemo(() => {
@@ -335,8 +343,13 @@ export function CreateLaneDialog({
   else if (createBranches.length === 0) branchPickerPlaceholder = "No branches found";
   else branchPickerPlaceholder = "Pick a branch…";
 
-  const selectedLinearBranchName = selectedLinearIssue ? resolveLinearIssueBranchName(selectedLinearIssue) : "";
-  const selectedLinearBranchConflict = selectedLinearIssue
+  // A pattern with custom variables names the branch even with an issue
+  // attached; the lane's machine makes that name unique.
+  const patternNamesIssueBranch = Boolean(branchVars?.fields.length);
+  const selectedLinearBranchName = selectedLinearIssue
+    ? (patternNamesIssueBranch ? createBranchName : resolveLinearIssueBranchName(selectedLinearIssue))
+    : "";
+  const selectedLinearBranchConflict = selectedLinearIssue && !patternNamesIssueBranch
     ? branchExistsForLinearIssue(selectedLinearBranchName, createBranches)
     : false;
   React.useEffect(() => {
@@ -365,12 +378,13 @@ export function CreateLaneDialog({
     || (createMode === "existing" && (!createImportBranch || Boolean(importHolder)))
     || selectedLinearBranchConflict;
 
-  const [openChip, setOpenChip] = React.useState<null | "color" | "machine" | "size" | "source" | "template">(null);
+  // One popover open at a time: a chip's name, or `var:<name>` for a variable's values.
+  const [openChip, setOpenChip] = React.useState<CreateLaneOpenChip | null>(null);
   // The open branch picker's search text. Kept here, outside the dialog's
   // body (dropped while its page is parked), so a project switch keeps it;
   // it lives as long as its popover, as before.
   const [pickerQuery, setPickerQuery] = React.useState("");
-  const chipProps = (chip: NonNullable<typeof openChip>) => ({
+  const chipProps = (chip: CreateLaneOpenChip) => ({
     open: openChip === chip,
     mode: createMode,
     onOpenChange: (next: boolean) => {
@@ -581,7 +595,7 @@ export function CreateLaneDialog({
         </div>
 
         <div className="cl-rows">
-          {/* New branch: which branch it starts from, on the remote or local copy */}
+          {/* New branch: its name (with the pattern's variables), and where it starts */}
           {createMode === "new" ? (
             <>
               <span className="cl-label">Branch</span>
@@ -606,29 +620,71 @@ export function CreateLaneDialog({
                     data-tour="lanes.createDialog.branchName"
                   />
                 </label>
-                {createBranchProblem ? <span className="cl-hint" data-tone="warn">{createBranchProblem}</span> : null}
+                {branchVars && branchVars.fields.length > 0 ? (
+                  <BranchVarsStrip branchVars={branchVars} popoverFor={chipProps} onClosePopover={() => setOpenChip(null)} />
+                ) : null}
+                <div className="cl-hint-row">
+                  {createBranchProblem ? (
+                    <span className="cl-hint" data-tone="warn">{createBranchProblem}</span>
+                  ) : branchVars && branchVars.fields.length > 0 ? (
+                    <span
+                      className="cl-hint"
+                      data-tone={branchVars.ai.error || branchVars.requiredMissing.length ? "warn" : undefined}
+                      aria-live="polite"
+                    >
+                      {branchVarsHint(branchVars)}
+                    </span>
+                  ) : <span />}
+                  <MenuSettingsFooter
+                    variant="inline"
+                    entryId="lanes-git.new-lane-branch-pattern"
+                    label="Change naming pattern…"
+                    onBeforeNavigate={() => onOpenChange(false)}
+                    className="cl-pattern-link"
+                  />
+                </div>
               </div>
 
               <span className="cl-label">Start from</span>
               <div className="cl-cell">
-                <LaneStartBranchField
-                  {...chipProps("source")}
-                  start={createStart}
-                  onChange={setCreateStart}
-                  snapshot={newLaneDefaults}
-                  branches={createBranches}
-                  lanes={lanes}
-                  pullRequests={branchPullRequests}
-                  currentUserName={currentGitUserName}
-                  loading={loadingBranches}
-                  query={pickerQuery}
-                  onQueryChange={setPickerQuery}
-                />
-              </div>
-
-              <span className="cl-label">On</span>
-              <div className="cl-cell">
-                <LaneStartOnSwitch start={createStart} onChange={setCreateStart} />
+                <div className="cl-start">
+                  <LaneStartBranchField
+                    {...chipProps("source")}
+                    start={createStart}
+                    onChange={setCreateStart}
+                    snapshot={newLaneDefaults}
+                    branches={createBranches}
+                    lanes={lanes}
+                    pullRequests={branchPullRequests}
+                    currentUserName={currentGitUserName}
+                    loading={loadingBranches}
+                    query={pickerQuery}
+                    onQueryChange={setPickerQuery}
+                  />
+                  <LaneStartOnSwitch start={createStart} onChange={setCreateStart} />
+                </div>
+                <div className="cl-hint-row">
+                  <span className="cl-hint" data-tone={createStart.on === "uncommitted" && uncommittedBlocked ? "warn" : undefined}>
+                    {createStart.on === "uncommitted" && uncommittedBlocked
+                      ? `${startSource || "This branch"} isn't open in any lane, so there are no uncommitted changes to copy.`
+                      : startSource ? laneStartSentence(createStart, startSource) : null}
+                  </span>
+                  {newLaneDefaults && startIsDefault ? (
+                    <span className="cl-default" title="New lane and daex lanes create start this way too. Change it in Settings › Lanes › New lanes.">
+                      Project default
+                    </span>
+                  ) : newLaneDefaults && onMakeStartDefault && startSource && isSavableDefaultLaneStart(createStart) ? (
+                    <button
+                      type="button"
+                      className="cl-default"
+                      data-action="true"
+                      title="Start every new lane this way, including New lane. Saved to your account for this repository."
+                      onClick={onMakeStartDefault}
+                    >
+                      Make default
+                    </button>
+                  ) : null}
+                </div>
                 {startHolder && !onAdeCloud ? (
                   // Only a branch open in a lane has uncommitted changes to bring;
                   // a new ADE Cloud computer starts from the pushed copy.
@@ -639,32 +695,10 @@ export function CreateLaneDialog({
                       onChange={(event) => setCreateStart({ ...createStart, on: event.target.checked ? "uncommitted" : "local" })}
                     />
                     <span>
-                      Bring my uncommitted changes from {startHolder.laneType === "primary" ? "the main checkout" : <b>{startHolder.name}</b>}
+                      Bring my uncommitted changes from <LaneHolderName holder={startHolder} />
                     </span>
                   </label>
                 ) : null}
-                <div className="cl-hint-row">
-                  <span className="cl-hint" data-tone={createStart.on === "uncommitted" && uncommittedBlocked ? "warn" : undefined}>
-                    {createStart.on === "uncommitted" && uncommittedBlocked
-                      ? `${startSource || "This branch"} isn't open in any lane, so there are no uncommitted changes to copy.`
-                      : startSource ? laneStartSentence(createStart, startSource) : null}
-                  </span>
-                  {newLaneDefaults && startIsDefault ? (
-                    <span className="cl-default" title="Auto-create lane and ade lanes create start this way too. Change it in Settings › Lanes › New lanes.">
-                      Project default
-                    </span>
-                  ) : newLaneDefaults && onMakeStartDefault && startSource && isSavableDefaultLaneStart(createStart) ? (
-                    <button
-                      type="button"
-                      className="cl-default"
-                      data-action="true"
-                      title="Start every new lane this way, including Auto-create lane. Saved to your account for this repository."
-                      onClick={onMakeStartDefault}
-                    >
-                      Make default
-                    </button>
-                  ) : null}
-                </div>
               </div>
             </>
           ) : null}
@@ -723,7 +757,7 @@ export function CreateLaneDialog({
                   </span>
                 ) : importHolder ? (
                   <span className="cl-hint" data-tone="warn">
-                    <b>{createImportBranch}</b> is already open in {importHolder.laneType === "primary" ? "the main checkout" : <b>{importHolder.name}</b>}.
+                    <b>{createImportBranch}</b> is already open in <LaneHolderName holder={importHolder} />.
                     {" "}A branch can only be open in one lane at a time.
                   </span>
                 ) : createImportBranch ? (
@@ -733,23 +767,6 @@ export function CreateLaneDialog({
                 ) : (
                   <span className="cl-hint">This lane will use the branch you pick. No new branch is made.</span>
                 )}
-              </div>
-            </>
-          ) : null}
-
-          {/* Machine — only when there is more than one to choose from */}
-          {showMachineSelector && onSelectMachine ? (
-            <>
-              <span className="cl-label">Machine</span>
-              <div className="cl-cell">
-                <LaneMachineChip
-                  popover={chipProps("machine")}
-                  machines={machineOptions}
-                  selectedMachineId={selectedMachineId ?? ""}
-                  onSelectMachine={onSelectMachine}
-                  onConnectMachine={onConnectMachine}
-                  adeCloud={cloudChoice}
-                />
               </div>
             </>
           ) : null}
@@ -779,7 +796,7 @@ export function CreateLaneDialog({
           ) : null}
         </div>
 
-        {/* Extras: attach a Linear issue, use a template */}
+        {/* Extras: attach a Linear issue, use a template, and the machine when there is more than one */}
         <div className="cl-extras">
           {selectedLinearIssue ? (
             <div className="cl-extra" data-set="true" data-wide="true" title={selectedLinearIssue.title}>
@@ -837,6 +854,17 @@ export function CreateLaneDialog({
                 : undefined}
             />
           ) : null}
+
+          {showMachineSelector && onSelectMachine ? (
+            <LaneMachineChip
+              popover={chipProps("machine")}
+              machines={machineOptions}
+              selectedMachineId={selectedMachineId ?? ""}
+              onSelectMachine={onSelectMachine}
+              onConnectMachine={onConnectMachine}
+              adeCloud={cloudChoice}
+            />
+          ) : null}
         </div>
 
       </div>
@@ -854,4 +882,10 @@ export function CreateLaneDialog({
     />
     </>
   );
+}
+
+/** The lane holding a branch, in a sentence: "the main checkout", or the lane's name in bold. */
+function LaneHolderName({ holder }: { holder: LaneSummary }) {
+  const label = laneHolderLabel(holder);
+  return label.isLaneName ? <b>{label.text}</b> : <>{label.text}</>;
 }

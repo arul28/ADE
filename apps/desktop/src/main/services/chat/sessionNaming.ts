@@ -34,6 +34,13 @@ import {
 } from "../../../shared/modelRegistry";
 import type { AgentChatSessionMetadataField } from "../../../shared/types/chat";
 import { parseStructuredOutput } from "../ai/utils";
+import {
+  cheaperSameRouteModelId,
+  isCheaperModel,
+  lighterSameRouteModelId,
+} from "./helperModelSelection";
+
+export { cheaperSameRouteModelId, lighterSameRouteModelId };
 
 /**
  * The word count every naming surface aims for. It is a guideline handed to the
@@ -542,50 +549,6 @@ export function buildNamingModelCandidates(args: {
   }, []);
 }
 
-const COST_TIER_RANK: Record<NonNullable<ModelDescriptor["costTier"]>, number> = { low: 0, medium: 1, high: 2, very_high: 3 };
-
-/**
- * Whether `candidate` is known to cost less than `current`: by input price,
- * else by Copilot's request multiplier, else by the curated tier.
- */
-function isCheaperModel(candidate: ModelDescriptor, current: ModelDescriptor): boolean {
-  if (candidate.inputPricePer1M != null && current.inputPricePer1M != null) {
-    return candidate.inputPricePer1M < current.inputPricePer1M;
-  }
-  if (candidate.billingMultiplier != null && current.billingMultiplier != null) {
-    return candidate.billingMultiplier < current.billingMultiplier;
-  }
-  if (candidate.costTier && current.costTier) return COST_TIER_RANK[candidate.costTier] < COST_TIER_RANK[current.costTier];
-  return false;
-}
-
-/**
- * The cheapest model the chat's own provider serves on the same route and the
- * same upstream (OpenCode and Pi each carry several vendors, so the upstream
- * must match too), for a naming call. Null when none is known to be cheaper
- * than the chat's model, or when the chat's model belongs to another runtime
- * than the chat (an OpenCode chat on a Claude registry row would otherwise
- * name itself through the Claude CLI). A chat's text never goes to another
- * vendor or runtime this way.
- */
-export function cheaperSameRouteModelId(
-  availableModels: ModelDescriptor[],
-  provider: string | null | undefined,
-  sessionModelRef: string | null | undefined,
-): string | null {
-  const current = sessionModelRef?.trim() ? resolveModelDescriptor(sessionModelRef.trim()) : null;
-  if (!current || !provider?.trim() || resolveProviderGroupForModel(current) !== provider.trim()) return null;
-  let best: ModelDescriptor | null = null;
-  for (const candidate of availableModels) {
-    if (candidate.id === current.id || candidate.deprecated) continue;
-    if (candidate.providerRoute !== current.providerRoute || candidate.family !== current.family) continue;
-    if ((candidate.openCodeProviderId ?? null) !== (current.openCodeProviderId ?? null)) continue;
-    if ((candidate.piProviderId ?? null) !== (current.piProviderId ?? null)) continue;
-    if (!isCheaperModel(candidate, current)) continue;
-    if (!best || isCheaperModel(candidate, best)) best = candidate;
-  }
-  return best?.id ?? null;
-}
 
 /**
  * An OpenCode chat or CLI on one of OpenCode's free models. The free tier
@@ -633,9 +596,11 @@ function cheapestPaidOpenCodeModelId(
  * Session intelligence runs on a model from the vendor the chat already talks
  * to: the cheap helper for a Claude, Codex, or Cursor chat (Haiku, Luna,
  * Composer). For every other provider it is the cheapest model the same
- * provider and upstream serve (`cheaperSameRouteModelId`), with the chat's
- * own model behind it, or the chat's own model alone when nothing cheaper is
- * known. A chat's content never goes to another vendor; when the calls fail
+ * provider, upstream and model vendor serve (`cheaperSameRouteModelId`: by
+ * price for Copilot, Muse, OpenCode and Pi), else a lighter tier the same
+ * provider lists (`lighterSameRouteModelId`: Devin, Antigravity, Droid, Qwen,
+ * Kimi, Grok), with the chat's own model behind it, or the chat's own model
+ * alone when nothing lighter is known. A chat's content never goes to another vendor; when the calls fail
  * the caller keeps its deterministic title, and the agent renames the chat or
  * lane itself. An OpenCode chat on a free model runs its helpers on a cheap
  * paid model of a provider connected to the same OpenCode, or none at all
@@ -667,11 +632,12 @@ export function buildSessionIntelligenceModelCandidates(args: {
     const paid = cheapestPaidOpenCodeModelId(args.availableModels, ownRef);
     return paid ? [paid] : [];
   }
-  const cheaper = cheaperSameRouteModelId(args.availableModels, args.provider, own[0] ?? args.sessionModelId ?? args.sessionModel);
+  const lighter = cheaperSameRouteModelId(args.availableModels, args.provider, ownRef)
+    ?? lighterSameRouteModelId(args.availableModels, args.provider, ownRef);
   // An ADE Free Models chat has no helper model: it keeps its deterministic
   // title. Nor does a helper run on an OpenCode free model a paid chat's
   // route also serves: the cheapest same-route model is often one.
-  return (cheaper ? [cheaper, ...own] : own)
+  return (lighter ? [lighter, ...own] : own)
     .filter(backgroundUtilityModelAllowed)
     .filter((id) => !isFreeOpenCodeHelperModel(args.provider, id));
 }

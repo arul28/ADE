@@ -308,15 +308,23 @@ export function createChatWaitRegistry(deps: ChatWaitRegistryDeps) {
     }
   };
 
+  /** The chat a waiter's result goes to: the send's target, else the chat that waits. */
+  const deliverToOf = (waiter: ChatWaiter): string | null | undefined =>
+    waiter.action.kind === "send" ? waiter.action.sessionId : waiter.callerSessionId;
+  /** This brain fires the waiter: its chat neither moved to another machine nor runs on another brain. */
+  const firesHere = (waiter: ChatWaiter): boolean => {
+    const deliverTo = deliverToOf(waiter);
+    return !deliverTo || (!deps.getMovedAwayTarget?.(deliverTo) && !deps.ownedByAnotherBrain(deliverTo));
+  };
+
   const checkOnce = async (): Promise<void> => {
     if (waiters.length === 0) return;
     const nowMs = Date.now();
     const due: Array<{ waiter: ChatWaiter; outcome: "matched" | "expired" }> = [];
     const notices: UserWaitNotice[] = [];
     for (const waiter of [...waiters]) {
-      const deliverTo = waiter.action.kind === "send" ? waiter.action.sessionId : waiter.callerSessionId;
-      if (deliverTo && deps.getMovedAwayTarget?.(deliverTo)) continue;
-      if (deliverTo && deps.ownedByAnotherBrain(deliverTo)) continue;
+      if (!firesHere(waiter)) continue;
+      const deliverTo = deliverToOf(waiter);
       // A text queued for a tracked agent CLI is always due (see
       // `isAgentCliSession`): only `wakeDeferred` below holds it.
       const cliText = isQueuedCliTextWaiter(waiter) && deps.isAgentCliSession?.(waiter.action.sessionId) === true;
@@ -615,6 +623,37 @@ export function createChatWaitRegistry(deps: ChatWaitRegistryDeps) {
       persist();
       syncBackstop();
       return { cancelled: true };
+    },
+
+    /**
+     * The soonest deadline (ms since the epoch) among the waiters this brain
+     * fires, so a sleeping computer wakes for a wait's timeout; null when it
+     * fires none. A time in the past means a wait is due now.
+     */
+    nextExpiryAt(minAt?: number): number | null {
+      let soonest: number | null = null;
+      for (const waiter of waiters) {
+        if (!firesHere(waiter)) continue;
+        const expiresAtMs = Date.parse(waiter.expiresAt);
+        if (!Number.isFinite(expiresAtMs) || (minAt != null && expiresAtMs < minAt)) continue;
+        if (soonest == null || expiresAtMs < soonest) soonest = expiresAtMs;
+      }
+      return soonest;
+    },
+
+    /**
+     * After the machine thawed (a DAEX Cloud computer woke): check every
+     * waiter now, and let each long-poll re-read, rather than wait up to the
+     * 15 s backstop for timers that were frozen.
+     */
+    rearmAfterFreeze(): void {
+      if (disposed) return;
+      for (const waiting of listeners.values()) {
+        for (const listener of [...waiting]) listener();
+      }
+      if (waiters.length === 0) return;
+      syncBackstop();
+      scheduleCheck();
     },
 
     /** Waiters armed before a restart resume watching once the service is ready. */

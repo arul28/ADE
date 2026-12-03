@@ -892,6 +892,11 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       input: "object { sessionId: string, beforeOffset?: number, limit?: number, maxChars?: number }",
       example: "daex actions run chat.readTranscriptPage --input-json '{\"sessionId\":\"chat-123\",\"beforeOffset\":4096,\"limit\":20,\"maxChars\":8000}'",
     },
+    readToolOutput: {
+      description: "Read one tool call's or command's stored output from a chat, by the transcript sequence a compact replay prints after # on its line. Replays leave tool output out; this reads one back.",
+      input: "object { sessionId: string, sequence: number, maxChars?: number }  (maxChars default 20000, cut from the start)",
+      example: "daex actions run chat.readToolOutput --input-json '{\"sessionId\":\"chat-123\",\"sequence\":412}'",
+    },
     getChatEventHistory: {
       description: "Read the recent raw chat event stream, including scheduled work, transcript retractions, tool calls, and metadata events.",
       input: "object { sessionId: string, maxEvents?: number, maxBytes?: number } or argsList [sessionId, options?]",

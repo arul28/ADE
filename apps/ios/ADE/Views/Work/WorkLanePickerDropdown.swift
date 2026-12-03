@@ -1,8 +1,28 @@
 import SwiftUI
 
-/// Synthetic lane id for the draft-composer "Auto-create lane" row. Matches desktop
-/// `AUTO_CREATE_LANE_OPTION_ID`.
+/// Synthetic lane id for the draft-composer "New lane" row. Matches desktop
+/// `AUTO_CREATE_LANE_OPTION_ID`; the id keeps its old name on purpose.
 let workAutoCreateLaneSentinelId = "__ade_auto_create_lane__"
+
+/// What the "New lane" row means, under its section. Matches the desktop lane
+/// menu's definition line (`describeDraftLaneRow`).
+let workNewLaneDefinition = "A new branch and folder, so agents never collide."
+
+/// Where a new lane's branch starts: "from origin/main", "from main", "from
+/// main + changes". Mirrors desktop `describeAutoCreateStart`. Nil while the
+/// branch is not known.
+func workNewLaneStartDetail(_ snapshot: NewLaneDefaultsSnapshot) -> String? {
+  let start = snapshot.defaults.start
+  let source: String
+  switch start.from {
+  case .default: source = plainLaneStartBranch(snapshot.defaultBranch)
+  case .primary: source = plainLaneStartBranch(snapshot.primaryBranch)
+  case .branch: source = plainLaneStartBranch(start.branch)
+  }
+  guard !source.isEmpty else { return nil }
+  let ref = start.on == .remote ? "origin/\(source)" : source
+  return start.on == .uncommitted ? "from \(ref) + changes" : "from \(ref)"
+}
 
 /// Desktop-shaped lane picker for the new-chat welcome screen. Mirrors
 /// `apps/desktop/src/renderer/components/terminals/LaneCombobox.tsx`: a pill
@@ -23,6 +43,9 @@ struct WorkLanePickerDropdown: View {
   /// Floating glass bubble (new-chat page): one line — lane mark, name,
   /// branch, chevron — sized to its content instead of a wide slab.
   var floatingGlass: Bool = false
+  /// Where "New lane" starts ("from origin/main"), shown under that row. Nil
+  /// until the caller has read the project's new-lane defaults.
+  var newLaneStartDetail: String? = nil
 
   @State private var menuPresented = false
   @State private var searchQuery = ""
@@ -40,7 +63,7 @@ struct WorkLanePickerDropdown: View {
   }
 
   private var triggerTitle: String {
-    if isAutoCreateSelected { return "Auto-create lane" }
+    if isAutoCreateSelected { return "New lane" }
     return selectedLane?.displayName ?? emptySelectionTitle
   }
 
@@ -102,7 +125,8 @@ struct WorkLanePickerDropdown: View {
             selectedLaneId = laneId
             menuPresented = false
             searchQuery = ""
-          }
+          },
+          newLaneStartDetail: newLaneStartDetail
         )
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
@@ -250,6 +274,8 @@ struct WorkLanePickerMenu: View {
   var isLaneDisabled: ((LaneSummary) -> Bool)? = nil
   @Binding var searchQuery: String
   let onSelect: (String) -> Void
+  /// Where "New lane" starts ("from origin/main"); nil hides the line.
+  var newLaneStartDetail: String? = nil
 
   @FocusState private var searchFocused: Bool
 
@@ -273,11 +299,23 @@ struct WorkLanePickerMenu: View {
       .background(ADEKit.track, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
       ScrollView {
-        VStack(spacing: 0) {
-          ADESettingsRows {
-            if showsAutoCreateOption {
+        VStack(alignment: .leading, spacing: 0) {
+          if showsAutoCreateOption {
+            // Its own card with a footer that says what it is: there is no
+            // hover on a phone to explain it.
+            ADESettingsRows {
               autoCreateRow
             }
+            Text(workNewLaneDefinition)
+              .font(.footnote)
+              .foregroundStyle(ADEColor.textSecondary)
+              .padding(.horizontal, ADEKit.inset)
+              .padding(.top, 6)
+              .padding(.bottom, 16)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .accessibilityIdentifier("Work.LanePicker.NewLaneFooter")
+          }
+          ADESettingsRows {
             if lanes.isEmpty {
               Text(allLanesEmpty ? "No lanes available" : "No lanes found")
                 .font(.system(size: 14))
@@ -315,9 +353,18 @@ struct WorkLanePickerMenu: View {
           .font(.system(size: 13, weight: .medium))
           .foregroundStyle(ADEColor.textSecondary)
           .frame(width: 18)
-        Text("Auto-create lane")
-          .font(.system(size: 15, weight: isSelected ? .semibold : .regular))
-          .foregroundStyle(ADEColor.textPrimary)
+        VStack(alignment: .leading, spacing: 2) {
+          Text("New lane")
+            .font(.system(size: 15, weight: isSelected ? .semibold : .regular))
+            .foregroundStyle(ADEColor.textPrimary)
+          if let newLaneStartDetail, !newLaneStartDetail.isEmpty {
+            Text(newLaneStartDetail)
+              .font(.adeMono(11.5))
+              .foregroundStyle(ADEColor.textMuted)
+              .lineLimit(1)
+              .truncationMode(.middle)
+          }
+        }
         Spacer(minLength: 8)
         if isSelected {
           Image(systemName: "checkmark")

@@ -44,16 +44,43 @@ function recentOptions(args: unknown): ReadRecentMessagesOptions {
 export function buildMessagesDomain(deps: {
   bridge: MessagesBridge;
   requestChatInput: CardRequestChatInput | null;
-  /** The saved login's authenticator, when the site has one (`passwords.code`). */
   /** The site's saved authenticator code; `username` picks the account when the site has several. */
   authenticatorCode?: (site: string, username: string | null) => Promise<{ code: string; secondsLeft: number; site: string } | null>;
+  /** Optional Mac Contacts resolver so `--from "kira"` resolves names to phone numbers/emails. */
+  resolveContactHandles?: (query: string) => Promise<Array<{ name: string; handles: string[] }>>;
 }) {
   const now = () => Date.now();
   const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
   return {
     status: () => deps.bridge.messagesStatus(),
-    recent: (args?: unknown) => deps.bridge.messagesRecent(recentOptions(args)),
+    async recent(args?: unknown): Promise<MessageRecord[]> {
+      const opts = recentOptions(args);
+      const direct = await deps.bridge.messagesRecent(opts);
+      if (direct.length > 0 || !opts.handle || !deps.resolveContactHandles) {
+        return direct;
+      }
+      // If caller searched by a contact name (not a phone/email), resolve via Mac Contacts!
+      const looksLikePhoneOrEmail = /[+@0-9]{4,}/.test(opts.handle);
+      if (looksLikePhoneOrEmail) return direct;
+      const matches = await deps.resolveContactHandles(opts.handle);
+      const handles = [...new Set(matches.flatMap((m) => m.handles))].slice(0, 6);
+      if (!handles.length) return direct;
+      const batches = await Promise.all(
+        handles.map((handle) => deps.bridge.messagesRecent({ ...opts, handle }).catch(() => [] as MessageRecord[])),
+      );
+      const seen = new Set<string>();
+      const merged: MessageRecord[] = [];
+      for (const batch of batches) {
+        for (const msg of batch) {
+          if (seen.has(msg.guid)) continue;
+          seen.add(msg.guid);
+          merged.push(msg);
+        }
+      }
+      merged.sort((a, b) => String(b.date ?? "").localeCompare(String(a.date ?? "")));
+      return merged.slice(0, opts.limit ?? 20);
+    },
     chats: (args?: unknown) => deps.bridge.messagesChats({ limit: typeof (args as { limit?: unknown })?.limit === "number" ? (args as { limit: number }).limit : 20 }),
 
     /** One text: asked on a card in the agent's chat first, unless the person turned on Send Without Asking. */

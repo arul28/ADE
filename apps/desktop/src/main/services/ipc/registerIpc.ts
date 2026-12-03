@@ -1,4 +1,3 @@
-import type { NewLaneDefaults } from "../../../shared/laneStart";
 import { checkPerson } from "../passwords/personCheck";
 import { readSavedUpdateTrack } from "../../../../../ade-cli/src/services/runtime/updateTrackStore";
 import {
@@ -699,6 +698,8 @@ import type {
   RenameLaneArgs,
   RenameLaneBranchArgs,
   RenameLaneBranchResult,
+  NewLaneDefaultsPatch,
+  ResolveLaneBranchVarsResult,
   LaneBranchNameCheck,
   RebaseAbortArgs,
   RebasePushArgs,
@@ -906,6 +907,8 @@ import type {
 import type { Logger } from "../logging/logger";
 import type { AdeDb } from "../state/kvDb";
 import type { createLaneService } from "../lanes/laneService";
+import { parseResolveLaneBranchVarsArgs } from "../lanes/laneBranchVarResolver";
+import { normalizeLaneBranchVarValues } from "../../../shared/laneBranchName";
 import type { createLaneEnvironmentService } from "../lanes/laneEnvironmentService";
 import type { createLaneTemplateService } from "../lanes/laneTemplateService";
 import type { createPortAllocationService } from "../lanes/portAllocationService";
@@ -1018,6 +1021,17 @@ import { getMachineMainLogger } from "../logging/machineLogger";
 import { startStartupLoopStallWatch, takeStartupLoopStalls } from "../logging/startupLoopStalls";
 import { registerCloudSavedChatsIpc } from "../cloudChats/registerCloudSavedChatsIpc";
 import { createMcpRegistryService } from "../mcp/mcpRegistryService";
+import { createComposioAccountClient } from "../../../shared/composioAccountClient";
+import { clearComposioActiveCache, writeComposioActiveCache } from "../composio/composioAppsCache";
+import { createMacAppsService } from "../macApps/macAppsService";
+import { getOrCreateLocalAccountMachineIdentity } from "../account/localMachineIdentity";
+import type {
+  ComposioApprovalDecision,
+  ComposioApprovalStatus,
+  ComposioTierPolicy,
+  ComposioWhereScope,
+} from "../../../shared/composioConnections";
+import type { MacAppId, MacAppSettings } from "../../../shared/types/macAppsIntegration";
 import type { McpRegistryServer } from "../../../shared/mcpRegistry";
 import type {
   McpRegistryCheck,
@@ -5296,6 +5310,36 @@ export function registerIpc({
   });
 
   /**
+   * Drops the recents that point at projects on machines this computer just
+   * forgot (a sign-out or a switch to another account): their machine is gone
+   * from this computer, so the row would only show the old person's machine
+   * and project names. Local recents are this computer's own and stay.
+   * `"all"`: a real sign-out forgets every machine, whichever process emptied
+   * the shared machine files first, so every remote recent goes.
+   */
+  const forgetRemoteRecentProjectsOn = (removedTargetIds: readonly string[] | "all"): void => {
+    if (removedTargetIds !== "all" && removedTargetIds.length === 0) return;
+    const removed = removedTargetIds === "all" ? null : new Set(removedTargetIds);
+    const isRemoved = (targetId: string) => removed === null || removed.has(targetId);
+    try {
+      const state = readGlobalStateForUpdate(globalStatePath);
+      const entries = state.recentProjects ?? [];
+      const kept = entries.filter((entry) => !entry.remote || !isRemoved(entry.remote.targetId));
+      const binding = state.lastRemoteProjectBinding;
+      const dropBinding = Boolean(binding && isRemoved(binding.targetId));
+      if (kept.length === entries.length && !dropBinding) return;
+      const next = { ...state, recentProjects: kept };
+      if (dropBinding) delete next.lastRemoteProjectBinding;
+      writeGlobalState(globalStatePath, next);
+      clearRecentProjectSummaryCache();
+    } catch (error) {
+      getCtx().logger.warn("account.remote_recents_forget_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  /**
    * Forgets a recent project: this computer's entry for it. A local project
    * also closes here and leaves the background service's list; its folder is
    * never touched.
@@ -8642,7 +8686,7 @@ export function registerIpc({
 
   handle(IPC.lanesGetNewLaneDefaults, async () => ensureLaneContext().laneService.getNewLaneDefaults());
 
-  handle(IPC.lanesSetNewLaneDefaults, async (_event, args: { defaults: Partial<NewLaneDefaults> }) =>
+  handle(IPC.lanesSetNewLaneDefaults, async (_event, args: { defaults: NewLaneDefaultsPatch }) =>
     ensureLaneContext().laneService.setNewLaneDefaults(args));
 
   handle(IPC.lanesSetDefaultTemplate, async (_event, args: { templateId: string | null }) => {
@@ -9107,6 +9151,7 @@ export function registerIpc({
             }),
           }
         : {}),
+      ...(normalizeLaneBranchVarValues(record.branchVars) ? { branchVars: normalizeLaneBranchVarValues(record.branchVars) } : {}),
     };
   };
 
@@ -9780,6 +9825,10 @@ export function registerIpc({
   ): Promise<AutoLaneIdentitySuggestion> => {
     const ctx = ensureAgentChatContext();
     return await ctx.agentChatService.generateAutoLaneIdentity(parseAgentChatSuggestLaneNameArgs(arg));
+  });
+  handle(IPC.agentChatResolveBranchVars, async (_event, arg: unknown): Promise<ResolveLaneBranchVarsResult> => {
+    const ctx = ensureAgentChatContext();
+    return await ctx.agentChatService.resolveBranchVars(parseResolveLaneBranchVarsArgs(arg));
   });
 
   handle(IPC.agentChatParallelLaunchStateGet, async (_event, arg: unknown): Promise<AgentChatParallelLaunchState | null> => {
@@ -13101,7 +13150,17 @@ export function registerIpc({
   // renderer — getToken is deliberately never wired here.
   const accountBridge = createAccountBridge({
     getProjectRoot: () => getCtx().project.rootPath ?? null,
-    reconcileAccountOwnership: runtimeBridge.reconcileAccountOwnership,
+    reconcileAccountOwnership: (currentOwnerUserId, reconcileOptions) => {
+      const signedOut = !currentOwnerUserId && reconcileOptions?.signedOut === true;
+      try {
+        const result = runtimeBridge.reconcileAccountOwnership(currentOwnerUserId, reconcileOptions);
+        if (!signedOut) forgetRemoteRecentProjectsOn(result.removedTargetIds);
+        return result;
+      } finally {
+        // Even when forgetting a machine failed: the sign-out still happened.
+        if (signedOut) forgetRemoteRecentProjectsOn("all");
+      }
+    },
     purgeMachineActivity: (machineKey) =>
       attentionAccountCoordinator.purgeMachineActivity(machineKey),
     purgeAccountCredentials: () => {
@@ -13716,6 +13775,95 @@ export function registerIpc({
       await mcpRegistryService.signOut(String(args?.server ?? "")),
   );
 
+  // All 7 "This Mac" native apps (Messages delegated to MessagesIntegrationService + Contacts, Notes, Reminders, Calendar, Mail, Location).
+  const macAppsService = createMacAppsService({
+    userDataDir: harnessPresetsAdeDir,
+    messagesBridge: {
+      status: () => ensureBuiltInBrowser().messagesStatus(),
+      setSettings: (patch) => ensureBuiltInBrowser().messagesSetSettings(patch),
+    },
+  });
+  handle(IPC.macAppsListStatuses, async () => await macAppsService.listStatuses());
+  handle(IPC.macAppsGetStatus, async (_event, args: { id?: MacAppId }) =>
+    await macAppsService.getStatus(args?.id ?? "messages"),
+  );
+  handle(IPC.macAppsSetSettings, async (_event, args: { id?: MacAppId; patch?: Partial<MacAppSettings> }) =>
+    await macAppsService.setSettings(args?.id ?? "messages", args?.patch ?? {}),
+  );
+
+  // Account-wide Composio Platform app connections (never holds COMPOSIO_API_KEY).
+  const composioClient = createComposioAccountClient({
+    getBaseUrl: () => accountBridge.directoryBaseUrl(),
+    getAccessToken: async () => (accountBridge.status().signedIn ? await accountBridge.getAccessToken().catch(() => null) : null),
+    getMachineKey: () => {
+      try {
+        return getOrCreateLocalAccountMachineIdentity().machineKey;
+      } catch {
+        return null;
+      }
+    },
+  });
+  handle(IPC.composioAppsCatalog, async (_event, args?: { query?: string }) =>
+    await composioClient.listCatalog(args?.query),
+  );
+  handle(IPC.composioAppsList, async (_event, args?: { sync?: boolean }) => {
+    const result = await composioClient.listConnections(args?.sync === true);
+    writeComposioActiveCache(harnessPresetsAdeDir, result.connections);
+    return result;
+  });
+  handle(IPC.composioAppsConnect, async (_event, args: { toolkitSlug: string; appName?: string; label?: string; openBrowser?: boolean }) => {
+    const started = await composioClient.startConnect({
+      toolkitSlug: args.toolkitSlug,
+      appName: args.appName,
+      label: args.label,
+    });
+    if (args.openBrowser !== false && started.redirectUrl) {
+      await openExternalUrl(started.redirectUrl);
+    }
+    return started;
+  });
+  handle(IPC.composioAppsUpdate, async (_event, args: {
+    connectionId: string;
+    label?: string;
+    where?: ComposioWhereScope;
+    permissions?: Partial<ComposioTierPolicy>;
+    allowedActions?: string[];
+  }) => {
+    const connection = await composioClient.updateConnection(args.connectionId, {
+      ...(args.label !== undefined ? { label: args.label } : {}),
+      ...(args.where !== undefined ? { where: args.where } : {}),
+      ...(args.permissions !== undefined ? { permissions: args.permissions } : {}),
+      ...(args.allowedActions !== undefined ? { allowedActions: args.allowedActions } : {}),
+    });
+    return { connection };
+  });
+  handle(IPC.composioAppsDisconnect, async (_event, args: { connectionId: string }) => {
+    await composioClient.disconnect(args.connectionId);
+    const refreshed = await composioClient.listConnections(false).catch((error: unknown) => {
+      console.warn("[composio] post-disconnect cache refresh failed:", error instanceof Error ? error.message : String(error));
+      return null;
+    });
+    if (refreshed) writeComposioActiveCache(harnessPresetsAdeDir, refreshed.connections);
+    return { ok: true, connectionId: args.connectionId };
+  });
+  handle(IPC.composioAppsGetChatPolicy, async (_event, args: { chatSessionId: string }) => ({
+    policy: await composioClient.getChatPolicy(args.chatSessionId),
+  }));
+  handle(IPC.composioAppsSetChatPolicy, async (_event, args: {
+    chatSessionId: string;
+    disabledConnections?: string[];
+    disabledToolkits?: string[];
+    tierOverrides?: Record<string, Partial<ComposioTierPolicy>>;
+  }) => ({
+    policy: await composioClient.setChatPolicy(args.chatSessionId, args),
+  }));
+  handle(IPC.composioAppsListApprovals, async (_event, args?: { chatSessionId?: string; status?: ComposioApprovalStatus }) => ({
+    approvals: await composioClient.listApprovals(args),
+  }));
+  handle(IPC.composioAppsResolveApproval, async (_event, args: { requestId: string; decision: ComposioApprovalDecision }) => ({
+    approval: await composioClient.resolveApproval(args.requestId, args.decision),
+  }));
+
   const accountMigrationRunner = createAccountMigrationRunner({
     accountBridge,
     getAccountMigrationGeneration: () => accountBridge.getMigrationGeneration(),
@@ -13892,6 +14040,7 @@ export function registerIpc({
 
   handle(IPC.accountSignOut, async (): Promise<AdeAccountStatus> => {
     const status = accountBridge.signOut();
+    clearComposioActiveCache(harnessPresetsAdeDir);
     productAnalyticsService?.resetAccountIdentity();
     cloudAccountChanged();
     return status;
@@ -13901,6 +14050,7 @@ export function registerIpc({
   // no pin. The token stays in main; the account server removes the rest.
   handle(IPC.accountDelete, async (): Promise<AdeAccountStatus> => {
     const status = await accountBridge.deleteAccount();
+    clearComposioActiveCache(harnessPresetsAdeDir);
     productAnalyticsService?.resetAccountIdentity();
     cloudAccountChanged();
     return status;

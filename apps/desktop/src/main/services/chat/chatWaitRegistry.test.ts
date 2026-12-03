@@ -74,6 +74,30 @@ describe("chatWaitRegistry", () => {
     expect(await registry.list()).toEqual([]);
   });
 
+  it("reports the soonest deadline it fires and fires an overdue wait at once after a freeze", async () => {
+    const elsewhere = new Set<string>();
+    const { registry, arm, sent } = harness(
+      { caller: { status: "active" }, other: { status: "active" }, worker: { status: "active" } },
+      elsewhere,
+    );
+    const mine = await arm({ callerSessionId: "caller", targetSessionIds: ["worker"], waitFor: "idle", timeoutMinutes: 30 });
+    const theirs = await arm({ callerSessionId: "other", targetSessionIds: ["worker"], waitFor: "idle", timeoutMinutes: 10 });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(registry.nextExpiryAt()).toBe(Date.parse(theirs.expiresAt));
+    // Another brain now runs "other": its wait is that brain's to fire.
+    elsewhere.add("other");
+    expect(registry.nextExpiryAt()).toBe(Date.parse(mine.expiresAt));
+
+    // The computer slept past the deadline; no timer of this brain has run.
+    vi.setSystemTime(Date.parse(mine.expiresAt) + 60_000);
+    registry.rearmAfterFreeze();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ sessionId: "caller", kind: "wake" });
+    expect(String(sent[0]!.text)).toContain("timed out");
+    expect(registry.nextExpiryAt()).toBeNull();
+  });
+
   it("keeps a match seen while the caller cannot take a wake, and wakes it once it can", async () => {
     let callerMidTurn = true;
     const { registry, arm, summaries, sent } = harness(

@@ -22,6 +22,7 @@ import {
   projectSecretSaveAnswers,
 } from "../chat/ProjectSecretCard";
 import { IntegrationConnectComposer } from "../chat/IntegrationConnectCard";
+import { ComposioConnectComposer, ConnectionApprovalComposer } from "../chat/ConnectionApprovalCard";
 import { McpServerRequestComposer } from "../chat/McpServerCard";
 import { MachineRemovalComposer } from "../chat/MachineRemovalCard";
 import { useChatMachineSessions, useCliParentChildRows } from "../chat/chatSubagentRoster";
@@ -584,6 +585,32 @@ function CliCard({
         error={null}
         chatProvider={provider}
         onAnswer={(answers) => { void onAnswer(request, "accept", answers); }}
+      />
+    );
+  }
+  if (nativeCard?.kind === "connection-approval") {
+    return (
+      <ConnectionApprovalComposer
+        request={request}
+        card={nativeCard.card}
+        responding={responding}
+        error={null}
+        chatProvider={provider}
+        onAnswer={(answers) => { void onAnswer(request, "accept", answers); }}
+        onDecline={decline}
+      />
+    );
+  }
+  if (nativeCard?.kind === "composio-connect") {
+    return (
+      <ComposioConnectComposer
+        request={request}
+        card={nativeCard.card}
+        responding={responding}
+        error={null}
+        chatProvider={provider}
+        onConnect={(answers) => { void onAnswer(request, "accept", answers); }}
+        onDecline={decline}
       />
     );
   }

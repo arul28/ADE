@@ -258,7 +258,7 @@ struct SettingsLanesPage: View {
       title: "Branch names",
       hint: snapshot.branchPrefix == nil
         ? "The machine that owns this project needs a newer \(Brand.name) to change branch names."
-        : patternError ?? problem ?? "“Fix login bug” becomes \(laneBranchPatternExample(shown, user: user))"
+        : patternError ?? problem ?? "“Fix login bug” becomes \(laneBranchPatternExample(shown, user: user, vars: snapshot.defaults.branchVars))"
     ) {
       ADEMenu {
         Picker("Branch names", selection: Binding(
@@ -298,7 +298,7 @@ struct SettingsLanesPage: View {
             .buttonStyle(ADEKitButtonStyle())
             .disabled(savingPattern || problem != nil || shown == saved)
         }
-        Text("{slug} is the lane name and goes last. {user} is your git name.")
+        Text("{slug} is the lane name · {user} is your git name · Add any {name} for your own variables; set them up on the desktop.")
           .font(.system(size: 12.5))
           .foregroundStyle(ADEColor.textSecondary)
           .fixedSize(horizontal: false, vertical: true)

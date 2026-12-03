@@ -25,11 +25,11 @@ const CLOUD_CPU_REPORT_MAX_MINUTES = 31 * 24 * 60;
 /** A gap this long between samples means the machine slept: the stretch starts over. */
 const SAMPLE_GAP_MS = 3 * 60_000;
 /**
- * Busy reasons that leave high CPU unexplained: a command in a terminal,
- * someone's use, a timer. Anything else (a chat turn, an agent CLI, setup, a
+ * Busy reasons that leave high CPU unexplained: a command in a terminal (or
+ * a watched one), someone's use, a timer, a Mac waiting on a person's answer. Anything else (a chat turn, an agent CLI, setup, a
  * clone, move or copy, unknown) explains it.
  */
-const UNEXPLAINED_REASONS = new Set(["terminal", "in_use", "schedule"]);
+const UNEXPLAINED_REASONS = new Set(["terminal", "terminal_watch", "in_use", "schedule", "waiting_on_person"]);
 
 export type CpuTimes = { busy: number; total: number };
 

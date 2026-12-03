@@ -227,8 +227,9 @@ both. A **remote project** is a path registered with that machine's runtime
 **Continue on another machine** is the explicit chat handoff
 ([cross-machine session handoff](../sync-and-multi-device/cross-machine-session-handoff.md)).
 
-Direct trust (Nearby + PIN, SSH) lives on this desktop and survives sign-out.
-Account adoption is account-owned: tagged with the Clerk user id and removed on
+Direct trust (Nearby + PIN, SSH) lives on this desktop and survives an account
+switch, but not a sign-out: signing out forgets every saved machine. Account
+adoption is account-owned: tagged with the Clerk user id and removed on
 sign-out or account switch. A changed SSH host key or host pairing identity
 needs explicit trust again.
 

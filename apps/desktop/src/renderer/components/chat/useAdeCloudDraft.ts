@@ -26,7 +26,7 @@ import { cloudMacOfferOf, cloudMacProviderRefusal, cloudMacTimeAt, type CloudCom
 import { pickCloudDefaultTier } from "../../lib/cloudDefaultTier";
 import { useAdeCloudLaneComputers, type AdeCloudLaneComputer } from "../../state/adeCloudLaneIndex";
 import { useCloudMachines } from "../remoteTargets/useCloudMachines";
-import type { NewLaneDraftConfig } from "../lanes/CreateLaneDialogHost";
+import { laneRecipeName, type NewLaneDraftConfig } from "../lanes/CreateLaneDialogHost";
 import { originUrlForBinding, projectOriginMemoryVersion, subscribeProjectOriginMemory } from "../lanes/laneMachines";
 import { settingsRouteFor } from "../settings/settingsManifest";
 import { ADE_CLOUD_FREE_SPACE_ANCHOR, ADE_CLOUD_PLAN_ANCHOR, adeCloudSettingsRoute } from "../settings/settingsHash";
@@ -446,8 +446,10 @@ export function useAdeCloudComposer(input: {
   const shelfLanes = useMemo<RoutedDraftLane[]>(() => {
     const autoRow = input.selectorLanes.find((lane) => isAutoCreateLaneOptionId(lane.id))
       ?? (AUTO_CREATE_LANE_OPTION as RoutedDraftLane);
+    const recipeName = laneRecipeName(input.newLaneConfig);
     return [
-      input.newLaneConfig ? { ...autoRow, name: input.newLaneConfig.name, detail: "New" } : { ...autoRow, detail: null },
+      // A recipe with only a start picked (the lane capsule's start menu) keeps the row's name.
+      recipeName ? { ...autoRow, name: recipeName, detail: "New" } : { ...autoRow, detail: null },
       ...draft.projectLanes.map((lane) => ({ id: lane.laneId, name: lane.laneName } as RoutedDraftLane)),
     ];
   }, [draft.projectLanes, input.selectorLanes, input.newLaneConfig]);

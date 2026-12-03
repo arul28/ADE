@@ -1960,6 +1960,9 @@ export type DynamicPiModelDescriptorOptions = {
   color?: string;
   authTypes?: AuthType[];
   profileId?: string;
+  /** Pi's catalog price, USD per million tokens (pi-ai `ModelCost`). */
+  inputPricePer1M?: number;
+  outputPricePer1M?: number;
 };
 
 /** Stable ADE id for a Pi-backed model: `pi/<profile>/<provider>/<encoded-model>`. */
@@ -2071,6 +2074,8 @@ export function createDynamicPiModelDescriptor(
     ...(options?.reasoningTiers?.length ? { reasoningTiers: [...options.reasoningTiers] } : {}),
     ...(options?.defaultReasoningEffort ? { defaultReasoningEffort: options.defaultReasoningEffort } : {}),
     ...(aliases.length ? { aliases } : {}),
+    ...(options?.inputPricePer1M != null ? { inputPricePer1M: options.inputPricePer1M } : {}),
+    ...(options?.outputPricePer1M != null ? { outputPricePer1M: options.outputPricePer1M } : {}),
     isCliWrapped: false,
   };
 }

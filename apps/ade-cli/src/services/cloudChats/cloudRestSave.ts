@@ -70,6 +70,8 @@ import { isTrackedAgentCliToolType, type TerminalSessionSummary } from "../../..
 import { readGitOriginUrl } from "../../../../desktop/src/main/services/projects/recentProjectSummary";
 import { redactSecrets } from "../../../../desktop/src/main/services/shared/utils";
 import type { AdeRuntime } from "../../bootstrap";
+import { restPrWakeWatches } from "../power/cloudRestWake";
+import { readRuntimePrWatchSnapshots } from "../runtime/runtimeWorkSummary";
 import {
   CROSS_MACHINE_FORK_MAIN_MAX_UNCOMPRESSED,
   CROSS_MACHINE_FORK_SIDEFILES_MAX_UNCOMPRESSED,
@@ -143,6 +145,13 @@ export type CloudRestSaveDeps = {
   proofFfmpeg?: () => Promise<ProofFfmpeg | null>;
   /** Every lane on the computer for its backup (`cloudLaneBackup.ts`). Left out, no backup is made. */
   backupLanes?: () => Promise<{ complete: boolean; lanes: BackupLane[] }>;
+  /**
+   * After each save's PR wake step: whether the server watches this
+   * computer's PRs while it rests. False (no GitHub App sign-in, an older
+   * server, a failed send, or a watch list that could not be read) leaves the
+   * computer to wake itself for them.
+   */
+  onPrWakesSynced?: (serverWatched: boolean) => void;
 };
 
 export type CloudRestSave = {
@@ -163,6 +172,8 @@ type RestSaveState = {
   capsules: Record<string, string>;
   /** The event-wake topics the server holds for this computer, sorted; null before the first write. */
   eventWakes?: string[] | null;
+  /** How many PR watches the server holds for this computer, as last sent; null before the first send or after a failed one. */
+  prWakes?: number | null;
   /** Subagent copy id → the mark of what was saved (message count and last message id). */
   subagents?: Record<string, string>;
   /** Parent chat id → the activity mark its subagents were last read at. */
@@ -173,7 +184,7 @@ type RestSaveState = {
   proofScans?: Record<string, string>;
 };
 
-const emptyState = (machineKey: string | null): RestSaveState => ({ v: 1, machineKey, sessions: {}, git: {}, capsules: {}, eventWakes: null });
+const emptyState = (machineKey: string | null): RestSaveState => ({ v: 1, machineKey, sessions: {}, git: {}, capsules: {}, eventWakes: null, prWakes: null });
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -560,6 +571,7 @@ export function createCloudRestSave(deps: CloudRestSaveDeps): CloudRestSave {
           git: parsed.git ?? {},
           capsules: parsed.capsules ?? {},
           eventWakes: Array.isArray(parsed.eventWakes) ? parsed.eventWakes : null,
+          prWakes: typeof parsed.prWakes === "number" ? parsed.prWakes : null,
           subagents: parsed.subagents ?? {},
           subagentScans: parsed.subagentScans ?? {},
           proofs: parsed.proofs ?? {},
@@ -1008,6 +1020,41 @@ export function createCloudRestSave(deps: CloudRestSaveDeps): CloudRestSave {
           state.eventWakes = null;
           logger.warn("cloud.rest_save_event_wakes_failed", { error: errorText(error) });
         }
+      }
+    }
+    // 6. The open PRs this computer waits on (`daex prs watch`, `daex prs ship`): the server
+    // watches them while it rests and wakes it on news. The whole list at every rest, so the
+    // server's baseline (head, last change, CI pending) is what this computer saw last; an
+    // empty list goes once, to clear the server's.
+    if (idle()) {
+      const reads = runtimes.map((runtime) => readRuntimePrWatchSnapshots(runtime, logger));
+      const { watches, capped } = restPrWakeWatches(reads.flatMap((read) => read.watches));
+      const timeLeft = () => deadline - Date.now();
+      let serverWatched = false;
+      if (reads.some((read) => read.failed)) {
+        // A part of the list is unknown: sending the rest would drop the server's rows
+        // for the PRs that could not be read. The server keeps its last list; the
+        // computer wakes itself for what it can read until the next rest sends a whole one.
+        logger.warn("cloud.rest_save_pr_wakes_skipped", { watches: watches.length, reason: "read_failed" });
+      } else if ((watches.length > 0 || state.prWakes !== 0) && timeLeft() <= 0) {
+        // Out of time: the server keeps its last list and the computer wakes itself.
+        logger.warn("cloud.rest_save_pr_wakes_skipped", { watches: watches.length, reason: "out_of_time" });
+      } else if (watches.length > 0 || state.prWakes !== 0) {
+        try {
+          // An older server (null) has no PR wakes: the computer keeps its own timed wake.
+          const answer = await api.setPrWakes(instanceId, watches, { timeoutMs: timeLeft() });
+          state.prWakes = watches.length;
+          // Past the server's limit some PRs went unsent: the computer keeps its own wake for them.
+          serverWatched = watches.length > 0 && !capped && answer?.serverWatched === true;
+        } catch (error) {
+          state.prWakes = null;
+          logger.warn("cloud.rest_save_pr_wakes_failed", { watches: watches.length, error: errorText(error) });
+        }
+      }
+      try {
+        deps.onPrWakesSynced?.(serverWatched);
+      } catch (error) {
+        logger.warn("cloud.rest_save_pr_wakes_listener_failed", { error: errorText(error) });
       }
     }
     // A terminal gone from the list no longer needs its mark.

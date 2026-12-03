@@ -130,6 +130,7 @@ import {
   listDraftAttachmentPaths,
   listDueScheduledDrafts,
   nextScheduledDraftFireAt,
+  nextWakeableDraftFireAt,
   releaseStaleSendingDrafts,
   setDraftStatus,
   setDraftStatusIfSending,
@@ -386,6 +387,7 @@ import {
   type ChatTextFlushReason,
 } from "../perf/chatTextProbe";
 import { chatEventsPage, chatLifecycleEvents, transcriptEntriesFromEnvelopes, transcriptTurnFailuresFromEnvelopes } from "./chatTranscriptEntries";
+import { findStoredToolOutputAtSequence } from "./chatToolResultLookup";
 import {
   buildFittedTranscriptReplay,
   buildTranscriptReplayDocument,
@@ -394,6 +396,7 @@ import {
   envelopesAfterSequence,
   fitTranscriptReplayTextToBudget,
   MISSED_TURNS_REPLAY_HEADER,
+  type TranscriptReplayMessage,
   type TranscriptReplayOptions,
   replayContextSharePercent,
   replayMaxCharsForProvider,
@@ -406,6 +409,7 @@ import {
   lastHeardTurn,
   normalizeParkedProviderThreads,
   normalizeParkedThreadResume,
+  normalizePendingMissedTurnsRange,
   parkedResumeFailsLoudly,
   parkedThreadCacheTtlMs,
   parkedThreadPointerFor,
@@ -415,6 +419,7 @@ import {
   type ParkedProviderThreads,
   type ParkedThreadPointer,
   type ParkedThreadResume,
+  type PendingMissedTurnsRange,
 } from "./parkedProviderThreads";
 import {
   createClaudeReplayOverflowRecovery,
@@ -616,7 +621,8 @@ import {
   adeFreeOpenCodeProviderBlock,
 } from "../freeModels/adeFreeModelsLaunch";
 import { crossMachineRouteFor, crossMachineRouteNotice, launchRouteTransition, readCrossMachineRoute, readPresetLaunchTarget } from "./chatLaunchRoute";
-import { mcpRegistryLaunchNotices, resolveMcpRegistryForLaunch } from "./mcpRegistryLaunch";
+import { DAEX_APPS_MCP_SERVER_NAME, daexAppsBridgeServer, mcpRegistryLaunchNotices, resolveMcpRegistryForLaunch } from "./mcpRegistryLaunch";
+import { hasActiveComposioApps } from "../composio/composioAppsCache";
 import { assembleAdeChatContextParts, type AdeChatContextPart, type AdeChatContextPreview, type AdeChatMainText } from "./adeChatContextPreview";
 import { providerOwnMcpServerNames } from "../mcp/mcpProviderConfigScan";
 import {
@@ -670,6 +676,10 @@ import {
 } from "../shared/utils";
 import {
   adeBackgroundUtilityProvider,
+  BACKGROUND_UTILITY_CLAUDE_MODEL_ID,
+  BACKGROUND_UTILITY_CODEX_MODEL_ID,
+  BACKGROUND_UTILITY_CURSOR_MODEL_ID,
+  backgroundUtilityModelAllowed,
   backgroundUtilityReasoningEffort,
   NATIVE_TITLE_POLL_MS,
   NATIVE_TITLE_WAIT_MS,
@@ -701,7 +711,7 @@ import {
   resolveCodexComputerUseMcpConfig,
   type CodexComputerUseMcpConfig,
 } from "../../utils/codexComputerUse";
-import { redactGitOutput } from "../../utils/redaction";
+import { redactGitOutput, redactOutgoingChatText } from "../../utils/redaction";
 import type {
   AgentChatApprovalDecision,
   AgentChatAcceptCrossMachineHandoffArgs,
@@ -888,6 +898,8 @@ import type {
   AgentChatSubagentSnapshot,
   AgentChatUsageAccount,
   AgentChatTranscriptEntry,
+  AgentChatToolOutputMissingReason,
+  AgentChatToolOutputRead,
   AgentChatTranscriptTurnFailure,
   AgentChatSurface,
   AgentChatPersonalProfile,
@@ -1911,7 +1923,29 @@ import {
   runNamingAcrossProviders,
   type SessionMetadataConversationEntry,
 } from "./sessionNaming";
+import { branchVarsFallbackModelIds } from "./helperModelSelection";
 import { createSessionMetadataRegenerator, type SessionMetadataRunOptions } from "./sessionMetadataService";
+import {
+  autoLaneIdentityWithBranchVarsJsonSchema,
+  BRANCH_VARS_SYSTEM_PROMPT,
+  branchVarsJsonSchema,
+  branchVarsNeedTools,
+  buildBranchVarsPrompt,
+  buildIdentityBranchVarsAddendum,
+  parseBranchVarsOutput,
+  planBranchVars,
+  type BranchVarsPlan,
+} from "../lanes/laneBranchVarResolver";
+import {
+  extractCustomBranchVars,
+  laneBranchIssue,
+  laneBranchPatternProblem,
+  normalizeLaneBranchVarConfigs,
+  normalizeLaneBranchVarValues,
+  renderConfiguredLaneBranch,
+} from "../../../shared/laneBranchName";
+import { isFreeModelId } from "../../../shared/freeModels";
+import type { ResolveLaneBranchVarsArgs, ResolveLaneBranchVarsResult } from "../../../shared/types/lanes";
 import { createStatusLineStaleRegen } from "./statusLineStaleCheck";
 import { isSelfHostedModelRef } from "./selfHostedModel";
 import {
@@ -3072,6 +3106,8 @@ type PersistedChatState = {
   parkedProviderThreads?: ParkedProviderThreads;
   /** A move back onto a kept thread that the next send must confirm before it sends only the missed turns. */
   parkedThreadResume?: ParkedThreadResume;
+  /** The range the staged missed-turns replay covers, for a native history insert (`PendingMissedTurnsRange`). */
+  pendingMissedTurnsRange?: PendingMissedTurnsRange;
   /** See ManagedChatSession.claudeFreshThreadPending. */
   claudeFreshThreadPending?: true;
   /** CTO only: see ManagedChatSession.ctoRefreshPending. */
@@ -4625,6 +4661,14 @@ type CopilotShellAuthPending = {
 
 type CopilotRuntime = {
   kind: "copilot";
+  /**
+   * While an `importConversation` call is out: the trimmed text of each
+   * imported message whose live echo has not arrived yet. Copilot echoes
+   * every imported message as a `user.message` / `assistant.message` event
+   * before the call answers; the bridge drops those, or they would show again
+   * as this turn's prompt and answer (and take the turn's rewind point).
+   */
+  importedEchoes?: string[];
   poolKey: string;
   poolGeneration: number;
   sdk: CopilotSdkPooled;
@@ -6321,6 +6365,8 @@ type ManagedChatSession = {
   parkedProviderThreads?: ParkedProviderThreads;
   /** See PersistedChatState.parkedThreadResume. */
   parkedThreadResume?: ParkedThreadResume | null;
+  /** See PersistedChatState.pendingMissedTurnsRange. */
+  pendingMissedTurnsRange?: PendingMissedTurnsRange | null;
   /**
    * What a restart did to this chat — its turn ended early, its background
    * work was cancelled — told to the model once, ahead of the next turn's
@@ -13921,9 +13967,16 @@ export function createAgentChatService(args: {
     const adeHome = args.machineAdeHome?.trim();
     if (!adeHome) return null;
     if (managed.session.strictMcpConfig === true || managed.session.sessionProfile === "light") return null;
-    // A personal chat runs outside any project, on its own MCP rules; an
-    // assistant chat is one of those even though it uses the workflow profile.
-    if (isPersonalSession(managed.session)) return null;
+    // A personal chat runs outside any project, on its own MCP rules; still attach
+    // the secret-free `daex-apps` bridge when account-wide connected apps are active.
+    if (isPersonalSession(managed.session)) {
+      if (!hasActiveComposioApps(adeHome)) return null;
+      const support = registryMcpSupport(managed.session.provider);
+      if (!support || support.unsupportedTransports.includes("stdio")) return null;
+      return chatUserMcp.registryServers(chatMcpTarget(managed), {
+        [DAEX_APPS_MCP_SERVER_NAME]: daexAppsBridgeServer(),
+      });
+    }
     const registry = resolveMcpRegistryForLaunch({
       adeHome,
       projectRoot: args.projectRoot,
@@ -20233,9 +20286,19 @@ export function createAgentChatService(args: {
     sourceEnvelopes: readonly AgentChatEventEnvelope[],
     contextWindow: number | null | undefined,
     targetProvider: AgentChatProvider,
+    options?: {
+      /**
+       * The rows are another transcript's, numbered there and numbered again
+       * when this chat appends them (a restore, an import): their sequences
+       * would name the wrong rows of this chat, so the replay names none.
+       */
+      foreignSequences?: boolean;
+    },
   ): AgentChatReplayForkDisclosure | undefined => {
     const fit = buildFittedTranscriptReplay(
-      sourceEnvelopes,
+      options?.foreignSequences
+        ? sourceEnvelopes.map(({ sequence: _sequence, sequenceStart: _sequenceStart, ...envelope }) => envelope)
+        : sourceEnvelopes,
       contextWindow,
       replayMaxCharsForProvider(targetProvider),
       compactReplayOptions(managed.session.id),
@@ -20515,11 +20578,15 @@ export function createAgentChatService(args: {
     ref: string,
     envelopes: readonly AgentChatEventEnvelope[] = readTranscriptEnvelopes(managed, { includeBuffered: true }),
   ): void => {
-    let throughSequence = 0;
+    managed.parkedThreadResume = { provider, ref, throughSequence: newestTranscriptSequence(envelopes) };
+  };
+
+  const newestTranscriptSequence = (envelopes: readonly AgentChatEventEnvelope[]): number => {
+    let newest = 0;
     for (const envelope of envelopes) {
-      if (typeof envelope.sequence === "number" && envelope.sequence > throughSequence) throughSequence = envelope.sequence;
+      if (typeof envelope.sequence === "number" && envelope.sequence > newest) newest = envelope.sequence;
     }
-    managed.parkedThreadResume = { provider, ref, throughSequence };
+    return newest;
   };
 
   /**
@@ -20566,6 +20633,9 @@ export function createAgentChatService(args: {
     if (fit.keptTurnCount < fit.turnCount) return refuse("missed_turns_do_not_fit");
     restoreParkedThreadPointer(managed, parked);
     managed.pendingTranscriptReplay = fit.turnCount > 0 ? fit.text : null;
+    managed.pendingMissedTurnsRange = fit.turnCount > 0
+      ? { provider, afterSequence: parked.heardThroughSequence, throughSequence: newestTranscriptSequence(envelopes) }
+      : null;
     armKeptThreadCheck(managed, provider, parked.ref, envelopes);
     // The thread already holds the conversation up to its own last turn, and
     // the missed turns carry the rest: the tail on top would repeat them.
@@ -20679,6 +20749,128 @@ export function createAgentChatService(args: {
       restoreCtoReactionFeedback(managed.ctoReactionFeedback, consumed.toldReactions);
     }
     persistChatState(managed);
+  };
+
+  /**
+   * Codex can add history natively: `thread/inject_items` appends items to
+   * the thread's model-visible history without starting a turn. A resumed
+   * kept thread's missed turns go in that way, as real user and assistant
+   * messages, instead of as text in front of the person's message. Run while
+   * the thread is idle, after the resume check; only an accepted insert
+   * clears the staged text, so any failure still sends it as before.
+   */
+  const injectMissedTurnsIntoCodexThread = async (
+    managed: ManagedChatSession,
+    runtime: CodexRuntime,
+  ): Promise<void> => {
+    const threadId = managed.session.threadId?.trim();
+    if (!threadId) return;
+    const insert = missedTurnsForNativeInsert(managed, "codex");
+    if (!insert) return;
+    const items = [
+      { type: "message", role: "user", content: [{ type: "input_text", text: insert.header }] },
+      ...insert.messages.map((message) => message.role === "user"
+        ? { type: "message", role: "user", content: [{ type: "input_text", text: message.text }] }
+        : { type: "message", role: "assistant", content: [{ type: "output_text", text: message.text }] }),
+    ];
+    try {
+      // A large history takes Codex longer to write; a timeout falls back to
+      // the text, and one that Codex then applied anyway doubles those turns.
+      const chars = insert.messages.reduce((total, message) => total + message.text.length, insert.header.length);
+      const timeoutMs = Math.min(60_000, CODEX_INLINE_COMMAND_TIMEOUT_MS + Math.ceil(chars / 100_000) * 5_000);
+      await runtime.request("thread/inject_items", { threadId, items }, { timeoutMs });
+    } catch (error) {
+      failNativeMissedTurnsInsert(managed, "codex", error);
+      return;
+    }
+    settleNativeMissedTurnsInsert(managed, "codex", insert);
+  };
+
+  /**
+   * The missed turns a resumed kept thread gets as its own staged text, as
+   * role-tagged messages: the range `resumeParkedProviderThread` recorded,
+   * rebuilt from the transcript. Null (and the range dropped) when the staged
+   * text is no longer those turns for `provider`, so the text goes out as is.
+   */
+  const missedTurnsForNativeInsert = (
+    managed: ManagedChatSession,
+    provider: AgentChatProvider,
+  ): { header: string; messages: TranscriptReplayMessage[] } | null => {
+    const range = managed.pendingMissedTurnsRange;
+    if (!range) return null;
+    const drop = (): null => {
+      managed.pendingMissedTurnsRange = null;
+      persistChatState(managed);
+      return null;
+    };
+    if (
+      range.provider !== provider
+      || managed.session.provider !== provider
+      || !managed.pendingTranscriptReplay?.startsWith(MISSED_TURNS_REPLAY_HEADER)
+    ) {
+      return drop();
+    }
+    const after = envelopesAfterSequence(readTranscriptEnvelopes(managed, { includeBuffered: true }), range.afterSequence);
+    const missed = after?.filter((envelope) => typeof envelope.sequence !== "number" || envelope.sequence <= range.throughSequence);
+    const document = missed ? buildTranscriptReplayDocument(missed, compactReplayOptions(managed.session.id, true)) : null;
+    if (!document?.messages.length) return drop();
+    return { header: document.header, messages: document.messages };
+  };
+
+  /** After a native insert the provider accepted: the staged text must never go out too, a restart included. */
+  const settleNativeMissedTurnsInsert = (
+    managed: ManagedChatSession,
+    provider: AgentChatProvider,
+    inserted: { header: string; messages: TranscriptReplayMessage[] },
+  ): void => {
+    managed.pendingTranscriptReplay = null;
+    managed.pendingMissedTurnsRange = null;
+    persistChatState(managed);
+    logger.info("agent_chat.missed_turns_injected", {
+      sessionId: managed.session.id,
+      provider,
+      messages: inserted.messages.length,
+      chars: inserted.messages.reduce((total, message) => total + message.text.length, inserted.header.length),
+    });
+  };
+
+  const failNativeMissedTurnsInsert = (managed: ManagedChatSession, provider: AgentChatProvider, error: unknown): void => {
+    managed.pendingMissedTurnsRange = null;
+    persistChatState(managed);
+    logger.warn("agent_chat.missed_turns_inject_failed", {
+      sessionId: managed.session.id,
+      provider,
+      error: getErrorMessage(error),
+    });
+  };
+
+  /**
+   * Copilot's native insert (`importConversation`): the missed turns go into
+   * the session's history as real user and assistant messages, no model run.
+   * Their live echoes are dropped by the event bridge (`importedEchoes`).
+   */
+  const importMissedTurnsIntoCopilotSession = async (
+    managed: ManagedChatSession,
+    runtime: CopilotRuntime,
+  ): Promise<void> => {
+    const insert = missedTurnsForNativeInsert(managed, "copilot");
+    if (!insert) return;
+    const messages = [{ role: "user" as const, text: insert.header }, ...insert.messages];
+    // Copilot echoes each imported message before the import call answers,
+    // over the same ordered worker channel, so the filter lives exactly as
+    // long as the call: a message with the same text after it is real.
+    runtime.importedEchoes = messages.map((message) => message.text.trim());
+    try {
+      await runtime.sdk.importConversation(managed.session.id, messages);
+    } catch (error) {
+      runtime.importedEchoes = undefined;
+      failNativeMissedTurnsInsert(managed, "copilot", error);
+      return;
+    }
+    const missedEchoes = runtime.importedEchoes?.length ?? 0;
+    runtime.importedEchoes = undefined;
+    if (missedEchoes) logger.warn("agent_chat.copilot_import_echoes_missing", { sessionId: managed.session.id, missedEchoes });
+    settleNativeMissedTurnsInsert(managed, "copilot", insert);
   };
 
   /**
@@ -22763,6 +22955,19 @@ export function createAgentChatService(args: {
     };
   };
 
+  /** A lane's summary for its branch variables' issue; null (logged) when it can't be read. */
+  const readLaneSummaryForBranchVars = async (laneId: string, purpose: string): Promise<LaneSummary | null> =>
+    await laneService.getSummary(laneId).catch((error: unknown) => {
+      logger.warn("agent_chat.branch_vars_lane_summary_unavailable", {
+        laneId,
+        purpose,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    });
+
+  // Helper models for branch-variable Auto-fill when no chat names one live in `helperModelSelection.ts`.
+
   const generateAutoLaneIdentity = async (
     args: AgentChatSuggestLaneNameArgs,
   ): Promise<AutoLaneIdentitySuggestion> => {
@@ -22778,6 +22983,39 @@ export function createAgentChatService(args: {
     let selectedModelId: string | null = null;
     let attemptCount = 0;
 
+    // The pattern's custom variables (`feature/{version}_{slug}`): this one
+    // fast, tool-less call fills those an AI can answer from the request; a
+    // value that needs tools (`needsTools`) is the lane agent's first step
+    // (`buildBranchNamingDirective`, sent by the launch), and the branch gets
+    // a clean interim name here.
+    // Values the person typed are planned in as explicit: never asked of the AI.
+    let branchNaming: (BranchVarsPlan & { addendum: string; issue: unknown }) | null = null;
+    try {
+      const defaults = laneService.getNewLaneDefaults().defaults;
+      if (extractCustomBranchVars(defaults.branchPattern).length) {
+        const issue = sourceLaneId ? laneBranchIssue(await readLaneSummaryForBranchVars(sourceLaneId, "auto_lane_identity")) : null;
+        const plan = planBranchVars({
+          pattern: defaults.branchPattern,
+          vars: defaults.branchVars,
+          issue,
+          explicitValues: args.branchVars ?? null,
+        });
+        branchNaming = {
+          ...plan,
+          issue,
+          addendum: plan.aiVars.length
+            ? buildIdentityBranchVarsAddendum({ pattern: plan.pattern, names: plan.aiVars, vars: plan.vars, issue, knownValues: plan.values })
+            : "",
+        };
+      }
+    } catch (error) {
+      logger.warn("agent_chat.auto_lane_branch_vars_unavailable", {
+        laneId: sourceLaneId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    let aiBranchVars: Record<string, string> = {};
+
     let cwd = projectRoot;
     try {
       ({ laneWorktreePath: cwd } = resolveLaneLaunchContext({
@@ -22786,7 +23024,11 @@ export function createAgentChatService(args: {
         laneId: sourceLaneId,
         purpose: "name a lane from prompt",
       }));
-    } catch {
+    } catch (error) {
+      logger.warn("agent_chat.auto_lane_identity_cwd_fallback", {
+        laneId: sourceLaneId,
+        error: error instanceof Error ? error.message : String(error),
+      });
       cwd = projectRoot;
     }
     const imagePaths: string[] = [];
@@ -22820,21 +23062,33 @@ export function createAgentChatService(args: {
 
           // Naming runs in the background, but it still must not walk the whole
           // registry when everything is down.
-          const attempt = await runNamingAcrossProviders<{ laneTitle: string; branchFragment: string }>(candidateModelIds, {
+          const naming = branchNaming?.aiVars.length ? branchNaming : null;
+          const attempt = await runNamingAcrossProviders<{
+            identity: { laneTitle: string; branchFragment: string };
+            branchVars: Record<string, string>;
+          }>(candidateModelIds, {
             run: async (descriptor) => {
               const result = await runSessionIntelligencePrompt({
                 cwd,
                 modelId: descriptor.id,
-                systemPrompt: LANE_NAME_FROM_PROMPT_SYSTEM_PROMPT,
+                systemPrompt: naming
+                  ? `${LANE_NAME_FROM_PROMPT_SYSTEM_PROMPT}\n${naming.addendum}`
+                  : LANE_NAME_FROM_PROMPT_SYSTEM_PROMPT,
                 prompt: `Opening request:\n${cutTextAtCodePoint(prompt, 2000)}`,
                 imagePaths,
-                jsonSchema: AUTO_LANE_IDENTITY_JSON_SCHEMA,
+                jsonSchema: naming
+                  ? autoLaneIdentityWithBranchVarsJsonSchema(AUTO_LANE_IDENTITY_JSON_SCHEMA, naming.aiVars, naming.vars)
+                  : AUTO_LANE_IDENTITY_JSON_SCHEMA,
                 taskType: "session_title",
                 providerAccount: namingAccount,
               });
-              const parsed = parseAutoLaneIdentity(result.structuredOutput ?? result.text);
+              const raw = result.structuredOutput ?? result.text;
+              const parsed = parseAutoLaneIdentity(raw);
               if (!parsed || (!parsed.laneTitle && !parsed.branchFragment)) return null;
-              return resolveCoherentAutoLaneIdentity(parsed, fallback);
+              return {
+                identity: resolveCoherentAutoLaneIdentity(parsed, fallback),
+                branchVars: naming ? parseBranchVarsOutput(raw, naming.aiVars, naming.vars).values : {},
+              };
             },
             onFailure: ({ descriptor, provider, providerLevelFailure, error }) => {
               logger.warn("agent_chat.suggest_lane_name_failed", {
@@ -22852,7 +23106,8 @@ export function createAgentChatService(args: {
           attemptCount = attempt.attemptCount;
           selectedModelId = attempt.selectedModelId;
           if (attempt.result) {
-            identity = attempt.result;
+            identity = attempt.result.identity;
+            aiBranchVars = attempt.result.branchVars;
             source = "ai";
           }
       }
@@ -22872,6 +23127,9 @@ export function createAgentChatService(args: {
         temporaryBranch,
         laneTitle: identity.laneTitle,
         branchFragment: identity.branchFragment,
+        // `aiVars` excludes explicit values, so AI answers override agent
+        // defaults while typed values always stand.
+        ...(branchNaming ? { branchVars: { ...branchNaming.values, ...aiBranchVars }, issue: branchNaming.issue } : {}),
       })
       : {
         laneRenameOutcome: "skipped" as const,
@@ -22888,8 +23146,146 @@ export function createAgentChatService(args: {
       laneRenameOutcome: mutation.laneRenameOutcome,
       branchRenameOutcome: mutation.branchRenameOutcome,
       reason: mutation.reason ?? null,
+      ...(branchNaming
+        ? {
+          branchVarCount: branchNaming.aiVars.length + branchNaming.toolVars.length,
+          branchVarsFilled: Object.keys(aiBranchVars).length,
+          branchVarsForAgent: branchNaming.toolVars.length,
+        }
+        : {}),
     });
     return { ...identity, source, ...mutation };
+  };
+
+  /**
+   * Fill the branch pattern's custom variables with AI, for the New lane
+   * dialog's "Auto-fill" (desktop, web and phone). Typed, fixed and issue
+   * values need no model. Variables marked `needsTools` run as a short read-only task
+   * with the provider's tools and MCP servers; the rest as one fast
+   * tool-less call. No model available is an answer, never a throw.
+   */
+  const resolveBranchVars = async (args: ResolveLaneBranchVarsArgs): Promise<ResolveLaneBranchVarsResult> => {
+    const promptHint = String(args?.promptHint ?? "").trim();
+    const laneId = typeof args?.laneId === "string" ? args.laneId.trim() : "";
+    const snapshot = laneService.getNewLaneDefaults();
+    const requestedPattern = typeof args?.pattern === "string" ? args.pattern.trim() : "";
+    if (requestedPattern) {
+      const problem = laneBranchPatternProblem(requestedPattern);
+      if (problem) throw new AdeExpectedError(problem, "user");
+    }
+    const pattern = requestedPattern || snapshot.defaults.branchPattern;
+    const vars = args?.vars ? normalizeLaneBranchVarConfigs(args.vars) : snapshot.defaults.branchVars ?? {};
+    const knownValues = normalizeLaneBranchVarValues(args?.knownValues) ?? {};
+    let issue: unknown = args?.issue ?? null;
+    if (!issue && laneId) issue = laneBranchIssue(await readLaneSummaryForBranchVars(laneId, "resolve_branch_vars"));
+    const plan = planBranchVars({ pattern, vars, issue, explicitValues: knownValues });
+    const finish = (
+      values: Record<string, string>,
+      source: ResolveLaneBranchVarsResult["source"],
+      extra: { notes?: string | null; error?: string | null } = {},
+    ): ResolveLaneBranchVarsResult => {
+      const rendered = renderConfiguredLaneBranch({
+        defaults: { branchPattern: pattern, branchVars: vars, branchFallback: snapshot.defaults.branchFallback },
+        slug: promptHint || "lane",
+        user: snapshot.branchUser ?? null,
+        explicitValues: values,
+      });
+      return { values, missingVars: rendered.missingVars, branchPreview: rendered.branch, source, ...extra };
+    };
+    // Auto-fill asks the AI for every `agent` variable nobody typed, `needsTools` ones too.
+    const aiVars = [...plan.aiVars, ...plan.toolVars];
+    if (!aiVars.length) return finish(plan.values, "deterministic");
+    if (!promptHint) return finish(plan.values, "deterministic", { error: "Describe the lane first, so the AI knows what to fill in." });
+
+    let cwd = projectRoot;
+    if (laneId) {
+      try {
+        ({ laneWorktreePath: cwd } = resolveLaneLaunchContext({ laneService, projectRoot, laneId, purpose: "fill branch variables" }));
+      } catch (error) {
+        logger.warn("agent_chat.resolve_branch_vars_cwd_fallback", {
+          laneId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        cwd = projectRoot;
+      }
+    }
+    const needsTools = branchVarsNeedTools(aiVars, vars);
+    const prompt = buildBranchVarsPrompt({ pattern, names: aiVars, vars, promptHint, issue, knownValues: plan.values });
+    const jsonSchema = branchVarsJsonSchema(aiVars, vars);
+    try {
+      const auth = await detectAuth();
+      const allAvailableModels = getRegistryModels(auth).filter((descriptor) => !descriptor.deprecated);
+      // Only Claude and Codex one-shot runners keep tools & MCP enabled when
+      // `backgroundUtility` is off; every other one-shot runner disables them.
+      const availableModels = needsTools
+        ? allAvailableModels.filter((descriptor) => descriptor.isCliWrapped && (descriptor.family === "anthropic" || descriptor.family === "openai"))
+        : allAvailableModels;
+      const requestedProvider = typeof args?.provider === "string" ? args.provider.trim() : "";
+      const sessionCandidates = sessionHelperModelIds({
+        helper: "lane_name",
+        availableModels,
+        ...(requestedProvider ? { provider: requestedProvider } : {}),
+        sessionModel: String(args?.modelId ?? "").trim(),
+      });
+      // No chat to follow (or the chat's provider can't run tool lookups): any
+      // signed-in compatible provider's cheap helper, never a free or ADE Free model.
+      const candidateModelIds = sessionCandidates.length ? sessionCandidates : branchVarsFallbackModelIds(availableModels);
+      if (!candidateModelIds.length) {
+        return finish(plan.values, "unavailable", {
+          error: needsTools
+            ? "Auto-fill with MCP/integrations requires Claude or Codex signed in on this machine. Start the lane chat so your agent looks it up directly, or type the values."
+            : "No AI model is available. Sign in to a provider, or type the values.",
+        });
+      }
+      const attempt = await runNamingAcrossProviders<{ values: Record<string, string>; notes: string | null }>(candidateModelIds, {
+        run: async (descriptor) => {
+          const result = needsTools
+            // Tools and MCP servers stay on (no `backgroundUtility`), read-only.
+            ? await aiIntegrationService.executeTask({
+              feature: "terminal_summaries",
+              taskType: "session_title",
+              cwd,
+              prompt,
+              systemPrompt: BRANCH_VARS_SYSTEM_PROMPT,
+              model: descriptor.id,
+              jsonSchema,
+              timeoutMs: 180_000,
+              permissionMode: "read-only",
+              oneShot: true,
+            })
+            : await runSessionIntelligencePrompt({
+              cwd,
+              modelId: descriptor.id,
+              systemPrompt: BRANCH_VARS_SYSTEM_PROMPT,
+              prompt,
+              jsonSchema,
+              taskType: "session_title",
+            });
+          const parsed = parseBranchVarsOutput(result.structuredOutput ?? result.text, aiVars, vars);
+          return Object.keys(parsed.values).length || parsed.notes ? parsed : null;
+        },
+        onFailure: ({ descriptor, provider, providerLevelFailure, error }) => {
+          logger.warn("agent_chat.resolve_branch_vars_failed", {
+            laneId: laneId || null,
+            modelId: descriptor.id,
+            provider,
+            providerLevelFailure,
+            needsTools,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        },
+      });
+      if (!attempt.result) {
+        return finish(plan.values, "unavailable", { error: "The AI couldn't fill the branch variables. Type them, or try again." });
+      }
+      return finish({ ...plan.values, ...attempt.result.values }, "ai", { notes: attempt.result.notes });
+    } catch (error) {
+      logger.warn("agent_chat.resolve_branch_vars_unavailable", {
+        laneId: laneId || null,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return finish(plan.values, "unavailable", { error: "No AI model is available. Sign in to a provider, or type the values." });
+    }
   };
 
   // Compatibility surface for chat/terminal title callers. Auto-created lanes
@@ -23965,6 +24361,7 @@ export function createAgentChatService(args: {
         ? { parkedProviderThreads: managed.parkedProviderThreads }
         : {}),
       ...(managed.parkedThreadResume ? { parkedThreadResume: managed.parkedThreadResume } : {}),
+      ...(managed.pendingMissedTurnsRange ? { pendingMissedTurnsRange: managed.pendingMissedTurnsRange } : {}),
       ...(managed.backgroundLossWakePending ? { backgroundLossWakePending: true as const } : {}),
       ...(managed.reportedRestartLossIds?.length ? { reportedRestartLossIds: managed.reportedRestartLossIds } : {}),
       ...(managed.claudeFreshThreadPending ? { claudeFreshThreadPending: true as const } : {}),
@@ -24538,6 +24935,10 @@ export function createAgentChatService(args: {
         ...(() => {
           const parkedThreadResume = normalizeParkedThreadResume(record.parkedThreadResume);
           return parkedThreadResume ? { parkedThreadResume } : {};
+        })(),
+        ...(() => {
+          const pendingMissedTurnsRange = normalizePendingMissedTurnsRange(record.pendingMissedTurnsRange);
+          return pendingMissedTurnsRange ? { pendingMissedTurnsRange } : {};
         })(),
         ...(record.backgroundLossWakePending === true ? { backgroundLossWakePending: true as const } : {}),
         ...(Array.isArray(record.reportedRestartLossIds)
@@ -34339,6 +34740,7 @@ export function createAgentChatService(args: {
     // Kept even with nothing staged: a resumed thread that missed no turns
     // still has to be confirmed before the chat relies on it.
     managed.parkedThreadResume = normalizeParkedThreadResume(persisted?.parkedThreadResume);
+    managed.pendingMissedTurnsRange = normalizePendingMissedTurnsRange(persisted?.pendingMissedTurnsRange);
     if (persisted?.backgroundLossWakePending === true) managed.backgroundLossWakePending = true;
     if (persisted?.reportedRestartLossIds?.length) managed.reportedRestartLossIds = [...persisted.reportedRestartLossIds];
     if (persisted?.claudeFreshThreadPending === true) managed.claudeFreshThreadPending = true;
@@ -35361,6 +35763,12 @@ export function createAgentChatService(args: {
     runtime.turnStartReserved = true;
     runtime.stopRequestedDuringTurnStart = false;
     try {
+      if (!suppressTurnContext) {
+        // The resume check first: a thread Codex did not really reopen gets
+        // the whole chat as text instead, and nothing is inserted.
+        confirmParkedThreadResume(managed);
+        await injectMissedTurnsIntoCodexThread(managed, runtime);
+      }
       const reconstructionContext = suppressTurnContext
         ? ""
         : (() => {
@@ -62159,7 +62567,7 @@ export function createAgentChatService(args: {
         }
       }
       if (restoredWith === "replay") {
-        stageTranscriptReplayOnSession(managed, seeded, descriptor.contextWindow, provider);
+        stageTranscriptReplayOnSession(managed, seeded, descriptor.contextWindow, provider, { foreignSequences: true });
         if (provider === "claude" || provider === "codex" || provider === "opencode") {
           emitChatEvent(managed, {
             type: "system_notice",
@@ -64524,6 +64932,7 @@ export function createAgentChatService(args: {
         seeded,
         options.targetDescriptor.contextWindow,
         options.targetProvider,
+        { foreignSequences: true },
       );
       persistChatState(managed);
       return await persistedImportedChatResult(managed, options.targetProvider, externalSessionId, replayFork);
@@ -71270,6 +71679,21 @@ export function createAgentChatService(args: {
         if (!target || current?.kind !== "copilot") return;
         // A prompt Copilot schedules (`/after`, `/every`) moves to DAEX's scheduler.
         if (event && typeof event === "object") mirrorCopilotScheduleEvent(target, current, event as Record<string, unknown>);
+        if (current.importedEchoes?.length && event && typeof event === "object") {
+          const echoed = event as { type?: unknown; agentId?: unknown; data?: { content?: unknown } };
+          const content = echoed.data?.content;
+          if (
+            (echoed.type === "user.message" || echoed.type === "assistant.message")
+            && !(typeof echoed.agentId === "string" && echoed.agentId)
+            && typeof content === "string"
+          ) {
+            const at = current.importedEchoes.indexOf(content.trim());
+            if (at >= 0) {
+              current.importedEchoes.splice(at, 1);
+              return;
+            }
+          }
+        }
         // Copilot started a turn of its own (its kept queue, its scheduler):
         // DAEX follows it, and this prompt is the turn's first event.
         if (!current.activeTurnId && !current.busy && event && typeof event === "object" && isCopilotTurnPrompt(event as Record<string, unknown>)) {
@@ -72024,21 +72448,34 @@ export function createAgentChatService(args: {
             // state, the conversation tail; a lane directive) rides the prompt
             // as it does on every other provider. Copilot never consumed it, so
             // a CTO on Copilot ran without its notes or its own recent turns.
+            // The resume check first: a session Copilot did not really reopen
+            // gets the whole chat as text instead, and nothing is imported.
+            confirmParkedThreadResume(managed);
+            await importMissedTurnsIntoCopilotSession(managed, runtime);
             undispatchedTurnContext = consumePendingTurnContextPrefix(managed, false);
             const reconstructionContext = undispatchedTurnContext?.composed;
             if (reconstructionContext) promptText = `${reconstructionContext}\n\n${promptText}`;
           }
-          copilotBreadcrumb("turn sent", {
-            model: managed.session.modelId ?? managed.session.model,
-            agentMode: agentMode ?? "interactive",
-            permissionMode: managed.session.copilotPermissionMode ?? null,
-            attachments: attachments.length,
-            command: displayPrompt ? displayPrompt.split(/\s/)[0] : null,
-          });
-          await runtime.sdk.send(managed.session.id, promptText, attachments, undefined, agentMode, displayPrompt);
-          undispatchedTurnContext = null;
-          // Copilot has the prompt: messages a limit held queue behind it.
-          restoreUsageLimitHeldSteers(managed, { promptSentOn: runtime });
+          if (runtime.interrupted || managed.runtime !== runtime) {
+            // A Stop or a teardown while the missed turns went in: the prompt
+            // never goes out, and what the turn consumed is staged again.
+            if (undispatchedTurnContext) restoreConsumedTurnContext(managed, undispatchedTurnContext);
+            undispatchedTurnContext = null;
+            runtime.interrupted = true;
+            settleTurn(true);
+          } else {
+            copilotBreadcrumb("turn sent", {
+              model: managed.session.modelId ?? managed.session.model,
+              agentMode: agentMode ?? "interactive",
+              permissionMode: managed.session.copilotPermissionMode ?? null,
+              attachments: attachments.length,
+              command: displayPrompt ? displayPrompt.split(/\s/)[0] : null,
+            });
+            await runtime.sdk.send(managed.session.id, promptText, attachments, undefined, agentMode, displayPrompt);
+            undispatchedTurnContext = null;
+            // Copilot has the prompt: messages a limit held queue behind it.
+            restoreUsageLimitHeldSteers(managed, { promptSentOn: runtime });
+          }
         }
         runtime.interrupted = runtime.interrupted || await turnIdle;
         const metricsAfter = await runtime.sdk.request<{ totalPremiumRequestCost?: number }>("usage_metrics", { chatId: managed.session.id }).catch(() => null);
@@ -82336,11 +82773,17 @@ export function createAgentChatService(args: {
     await scheduledWorkScheduler?.refreshGlobalPause();
   };
 
-  /** After the machine thawed (an ADE Cloud computer woke): timers armed again from the wall clock. */
+  /**
+   * After the machine thawed (a DAEX Cloud computer woke): timers armed again
+   * from the wall clock, and what came due while it slept (a scheduled send,
+   * a wait's timeout, a webhook retry) runs now.
+   */
   const rearmScheduledWorkAfterFreeze = async (): Promise<void> => {
     await scheduledWorkReady;
     scheduledWorkScheduler?.rearmAfterFreeze();
-    draftScheduler.refresh();
+    draftScheduler.rearmAfterFreeze();
+    chatWaitRegistry.rearmAfterFreeze();
+    chatWebhookRegistry.rearmAfterFreeze();
   };
 
   /**
@@ -93064,6 +93507,91 @@ export function createAgentChatService(args: {
   };
 
   /**
+   * The output of one tool call or command, by the transcript sequence a
+   * compact replay prints after `#` on its line. A replay leaves tool output
+   * out; this is how the model that got it reads one result back
+   * (`daex chat read <chat> --tool <n>`). The stored row, with the storage
+   * caps already applied, cut to `maxChars` from the start.
+   */
+  const readToolOutput = async (args: {
+    sessionId: string;
+    sequence: number;
+    maxChars?: number;
+    signal?: AbortSignal;
+  }): Promise<AgentChatToolOutputRead> => {
+    const sessionId = args.sessionId.trim();
+    const sequence = Math.floor(args.sequence);
+    const notFound = (reason: AgentChatToolOutputMissingReason): AgentChatToolOutputRead => ({
+      sessionId,
+      sequence,
+      found: false,
+      reason,
+    });
+    const row = sessionId ? sessionService.get(sessionId) : null;
+    if (!row || !isChatToolType(row.toolType)) return notFound("chat_not_found");
+    const transcriptPath = await resolveTranscriptPathForSessionId(sessionId, args.signal);
+    if (!transcriptPath) return notFound("not_in_transcript");
+    const hit = await findStoredToolOutputAtSequence({
+      transcriptPath,
+      sessionId,
+      sequence,
+      ...(args.signal ? { signal: args.signal } : {}),
+    });
+    if (!hit) return notFound("not_in_transcript");
+    const maxChars = Math.max(200, Math.min(200_000, Math.floor(args.maxChars ?? 20_000)));
+    // Redacted before the cut, so a secret the cut splits is still found whole.
+    const cut = (raw: string): { output: string; outputChars: number; truncated: boolean } => {
+      const text = redactOutgoingChatText(raw);
+      return text.length <= maxChars
+        ? { output: text, outputChars: text.length, truncated: false }
+        : { output: text.slice(0, maxChars), outputChars: text.length, truncated: true };
+    };
+    if (hit.kind === "command") {
+      const command = hit.command;
+      return {
+        sessionId,
+        sequence,
+        found: true,
+        kind: "command",
+        tool: command.command,
+        status: command.status,
+        ...(typeof command.exitCode === "number" ? { exitCode: command.exitCode } : {}),
+        ...cut(typeof command.output === "string" ? command.output : ""),
+        ...(typeof command.outputOmittedBytes === "number" && command.outputOmittedBytes > 0
+          ? { storedOmittedBytes: command.outputOmittedBytes }
+          : {}),
+      };
+    }
+    const result = hit.result;
+    if (!result) {
+      return { sessionId, sequence, found: false, reason: "no_output", tool: hit.call.tool };
+    }
+    const text = typeof result.result === "string"
+      ? result.result
+      : result.result == null
+        ? ""
+        : (() => {
+          try {
+            return JSON.stringify(result.result, null, 2) ?? "";
+          } catch {
+            return String(result.result);
+          }
+        })();
+    return {
+      sessionId,
+      sequence,
+      found: true,
+      kind: "tool",
+      tool: result.tool || hit.call.tool,
+      ...(result.status ? { status: result.status } : {}),
+      ...cut(text),
+      ...(typeof result.resultOmittedBytes === "number" && result.resultOmittedBytes > 0
+        ? { storedOmittedBytes: result.resultOmittedBytes }
+        : {}),
+    };
+  };
+
+  /**
    * Create a session and fire its first turn without a mounted chat pane.
    *
    * The interactive launch path (`sendMessage`) only drives a turn once a pane
@@ -94137,6 +94665,11 @@ ${schedule.prompt}`
       const store = draftDb();
       return store ? nextScheduledDraftFireAt(store, localDraftMachineKey()) : null;
     },
+    // Moved-away and stuck sends still retry while awake, but never keep a cloud computer up.
+    wakeAt: (nowMs, minAt) => {
+      const store = draftDb();
+      return store ? nextWakeableDraftFireAt(store, localDraftMachineKey(), nowMs, minAt) : null;
+    },
     deliver: async (entry) => {
       const store = draftDb();
       // Claim before sending: only the runtime whose flip matched a row
@@ -94899,6 +95432,7 @@ ${schedule.prompt}`
       pickNewSessionAccount(provider, modelId, "cli.account_balance_pick"),
     suggestLaneNameFromPrompt,
     generateAutoLaneIdentity,
+    resolveBranchVars,
     handoffSession,
     startSideChat,
     endSideChat,
@@ -95193,7 +95727,14 @@ ${schedule.prompt}`
     },
     refreshScheduledWork,
     rearmScheduledWorkAfterFreeze,
+    /** This machine's soonest scheduled send (ms since the epoch), so a sleeping computer wakes for it. */
+    nextScheduledDraftAt: (minAt?: number): number | null => draftScheduler.nextWakeAt(minAt),
+    /** The soonest deadline of a chat wait this brain fires (ms since the epoch). */
+    nextChatWaitExpiryAt: (minAt?: number): number | null => chatWaitRegistry.nextExpiryAt(minAt),
+    /** When this brain next posts a chat webhook: a queued retry or an end (ms since the epoch). */
+    nextChatWebhookWakeAt: (minAt?: number): number | null => chatWebhookRegistry.nextWakeAt(minAt),
     readTranscript,
+    readToolOutput,
     getCodexGoal,
     setCodexGoal,
     setCodexGoalStatus,

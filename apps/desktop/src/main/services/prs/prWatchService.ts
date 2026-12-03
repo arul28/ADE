@@ -4,10 +4,13 @@ import {
   buildPrWatchWakeText,
   evaluatePrWatch,
   holdPrWatchChanges,
+  PR_SHIP_REVIEW_BOT_GRACE_MS,
+  PR_WATCH_NO_CHECKS_GRACE_MS,
   summarizePrWatchChanges,
   type PrChatWatchSummary,
   type PrMergeQueueRemoval,
   type PrWatchRemark,
+  type PrWatchState,
 } from "../../../shared/prWatch";
 import type { AgentChatMessageSessionArgs } from "../../../shared/types/chat";
 import { isMovedAwayChatError } from "../../../shared/crossMachineMoveLock";
@@ -28,6 +31,11 @@ const PR_WATCH_TICK_MS = 60_000;
 const PR_WATCH_DETAIL_REFRESH_MS = 3 * 60_000;
 /** Log a failing wake delivery on the first attempt and every this many after. */
 const PR_WATCH_DELIVERY_FAILURE_LOG_EVERY = 5;
+/**
+ * A watch whose wake failed this many times in a row stops holding a resting
+ * DAEX Cloud computer awake for its deadlines; it tries again at the next wake.
+ */
+const PR_WATCH_REST_DEADLINE_FAILURE_LIMIT = 10;
 
 type PrWatchChatState = {
   archived: boolean;
@@ -65,6 +73,70 @@ export type PrWatchServiceDeps = {
   tickMs?: number;
   now?: () => number;
 };
+
+/**
+ * One live PR watch as a resting DAEX Cloud computer hands it to the account
+ * server, which watches the PR while the computer sleeps and wakes it on news.
+ */
+export type PrWatchRestSnapshot = {
+  repoOwner: string;
+  repoName: string;
+  githubPrNumber: number;
+  headSha: string | null;
+  updatedAt: string | null;
+  /** CI on the head still has news to give: running, or not yet reported and not yet told so. */
+  checksPending: boolean;
+};
+
+/**
+ * Whether the watch still waits on CI for the head: GitHub says checks are
+ * running, or the watch has seen neither a pass nor a failure and has not yet
+ * told the agent that no CI reported.
+ */
+function prWatchChecksPending(state: PrWatchState, pr: Pick<PrSummary, "checksStatus" | "headSha">): boolean {
+  if (pr.checksStatus === "pending") return true;
+  // A head the watch has not recorded yet: nothing about its CI has been told.
+  if (pr.headSha && state.headSha && pr.headSha !== state.headSha) return true;
+  return !state.passed && state.failedChecks.length === 0 && !state.noChecksTold;
+}
+
+const parsedMs = (iso: string | null | undefined): number | null => {
+  const at = iso ? Date.parse(iso) : Number.NaN;
+  return Number.isFinite(at) ? at : null;
+};
+
+/**
+ * When a pass next has news to give that no PR change brings, from the
+ * watch's state alone: the no-CI warning (only while the rollup has not
+ * settled on passing or failing, as `evaluatePrWatch` requires) and Ship's
+ * review-bot grace while it holds news.
+ */
+function prWatchStateDeadlineAt(
+  record: Pick<PrChatWatchRecord, "mode" | "state">,
+  pr: Pick<PrSummary, "checksStatus">,
+  nowMs: number,
+  minAt?: number,
+): number | null {
+  const { state } = record;
+  const deadlines: number[] = [];
+  const noChecksSince = parsedMs(state.noChecksSince);
+  if (
+    noChecksSince !== null && !state.checksSeen && !state.noChecksTold
+    && pr.checksStatus !== "passing" && pr.checksStatus !== "failing"
+  ) {
+    deadlines.push(noChecksSince + PR_WATCH_NO_CHECKS_GRACE_MS);
+  }
+  const headSeenAt = parsedMs(state.headSeenAt);
+  // Past the grace, Ship waits only on CI, which the account server watches.
+  if (
+    record.mode === "ship" && headSeenAt !== null && headSeenAt + PR_SHIP_REVIEW_BOT_GRACE_MS > nowMs
+    && state.held.some((change) => change.kind !== "no_checks")
+  ) {
+    deadlines.push(headSeenAt + PR_SHIP_REVIEW_BOT_GRACE_MS);
+  }
+  const live = minAt == null ? deadlines : deadlines.filter((at) => at >= minAt);
+  return live.length ? Math.min(...live) : null;
+}
 
 type WatchMemory = {
   lastDetailAtMs: number;
@@ -441,6 +513,73 @@ export function createPrWatchService(deps: PrWatchServiceDeps) {
       evaluateInBackground({ prIds, force: true });
     },
     evaluate,
+    /**
+     * Every live watch this machine runs, for a DAEX Cloud computer to hand
+     * over before it rests. Skips the watches a pass would stop or leave
+     * alone (a gone or archived chat, a chat moved to another machine, a
+     * missing PR) and PRs already merged or closed.
+     */
+    listActiveWatchSnapshots(): PrWatchRestSnapshot[] {
+      if (disposed) return [];
+      const records = store.list({ activeOnly: true });
+      if (records.length === 0) return [];
+      const prs = new Map(prService.listAll().map((pr) => [pr.id, pr] as const));
+      const snapshots: PrWatchRestSnapshot[] = [];
+      for (const record of records) {
+        const chat = chatStateFor(record.sessionId);
+        if (!chat || chat.archived) continue;
+        if (deps.isChatMovedAway?.(record.sessionId)) continue;
+        const pr = prs.get(record.prId);
+        if (!pr || pr.state === "merged" || pr.state === "closed") continue;
+        snapshots.push({
+          repoOwner: pr.repoOwner,
+          repoName: pr.repoName,
+          githubPrNumber: pr.githubPrNumber,
+          // The head the watch last recorded, not the row's: a push the watch has not
+          // evaluated yet then differs from GitHub's head, and the server wakes for it.
+          headSha: record.state.headSha ?? pr.headSha ?? null,
+          updatedAt: pr.updatedAt || null,
+          checksPending: prWatchChecksPending(record.state, pr),
+        });
+      }
+      return snapshots;
+    },
+    /**
+     * The soonest moment a live watch on this machine has news no PR change
+     * brings (epoch ms), or null: Ship's review-bot grace ending, the no-CI
+     * warning, a merge or close whose wake still waits to be delivered, or a
+     * pushed head no pass has read yet. A DAEX Cloud computer stays awake
+     * for it, or wakes for it, since the account server can't see it.
+     */
+    nextDeadlineAt(minAt?: number): number | null {
+      if (disposed) return null;
+      const records = store.list({ activeOnly: true });
+      if (records.length === 0) return null;
+      const prs = new Map(prService.listAll().map((pr) => [pr.id, pr] as const));
+      const nowMs = now();
+      const retryAt = nowMs + (deps.tickMs ?? PR_WATCH_TICK_MS);
+      let soonest: number | null = null;
+      for (const record of records) {
+        const chat = chatStateFor(record.sessionId);
+        if (!chat || chat.archived) continue;
+        if (deps.isChatMovedAway?.(record.sessionId)) continue;
+        const pr = prs.get(record.prId);
+        if (!pr) continue;
+        const mem = memory.get(record.id);
+        if ((mem?.deliveryFailures ?? 0) >= PR_WATCH_REST_DEADLINE_FAILURE_LIMIT) continue;
+        let at: number | null;
+        if (pr.state === "merged" || pr.state === "closed") {
+          // Still live on a merged or closed PR: its last wake has not been delivered.
+          at = retryAt;
+        } else if (pr.headSha && pr.headSha !== record.state.headSha && pr.headSha !== mem?.lastHeadSha) {
+          at = retryAt;
+        } else {
+          at = prWatchStateDeadlineAt(record, pr, nowMs, minAt);
+        }
+        if (at !== null && (minAt == null || at >= minAt) && (soonest === null || at < soonest)) soonest = at;
+      }
+      return soonest;
+    },
     dispose(): void {
       disposed = true;
       if (timer) clearInterval(timer);

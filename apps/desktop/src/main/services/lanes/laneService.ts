@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import { AdeExpectedError, carryExpected } from "../../../shared/expectedError";
 import { DELETED_LANE_KEEP_DAYS } from "../../../shared/laneCleanup";
-import { stripDefaultLaneBranchPrefix } from "../../../shared/laneBranchName";
+import { normalizeLaneBranchVarValues, stripDefaultLaneBranchPrefix } from "../../../shared/laneBranchName";
 import path from "node:path";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
@@ -4443,6 +4443,7 @@ export function createLaneService({
     folder?: string;
     branchName?: string | null;
     autoNamedBranch?: boolean;
+    branchVars?: Record<string, string> | null;
     linearIssue?: LaneLinearIssue | null;
     githubIssue?: LaneGitHubIssue | null;
     jiraIssue?: LaneJiraIssue | null;
@@ -4457,6 +4458,8 @@ export function createLaneService({
       branchName: args.branchName,
       autoNamedBranch: args.autoNamedBranch,
       linearIssue: args.linearIssue,
+      issue: args.linearIssue ?? args.githubIssue ?? args.jiraIssue ?? null,
+      branchVars: args.branchVars,
     });
     const worktreePath = path.join(worktreesDir, laneWorktreeFolderName(args.name, laneId));
 
@@ -7578,6 +7581,7 @@ export function createLaneService({
         start,
         branchName,
         autoNamedBranch,
+        branchVars,
         startPoint,
         linearIssue,
         githubIssue,
@@ -7606,6 +7610,7 @@ export function createLaneService({
             startPoint: resolvedHead,
             branchName,
             autoNamedBranch,
+            branchVars: normalizeLaneBranchVarValues(branchVars),
             ...issuesAndCreator,
           }, runtimeOptions);
           if (!runtimeOptions.origin) markFeatureFound("lanes");
@@ -7671,6 +7676,7 @@ export function createLaneService({
           startPoint: resolved.startSha,
           branchName,
           autoNamedBranch,
+          branchVars: normalizeLaneBranchVarValues(branchVars),
           ...issuesAndCreator,
         }, runtimeOptions);
 

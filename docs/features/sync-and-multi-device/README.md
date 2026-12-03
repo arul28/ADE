@@ -684,9 +684,16 @@ names a chat or run (`callerIdentityIsAgent`) and needs
 raises a user-only card in that chat (`machineRemovalRequest.ts`) and exits 0
 (`removed`), 2 (`kept` / `timed_out`) or 3 (`pending_approval`).
 
-Sign-out removes directory visibility and Relay authorization but keeps the
-device-bound paired secret for LAN/Tailscale; forgetting the machine deletes
-trust. Relay peers that advertise `relayReauthorizeV1` renew their account
+A real sign-out on a computer (no session left, from any surface: the window,
+`daex logout`, or a removal or wipe the brain hears) removes directory
+visibility, Relay authorization and every saved machine and pairing, however
+it was added (account, PIN, link or SSH), so a signed-out computer keeps no way
+into the person's machines. Recent projects that pointed at those machines go
+with them (`forgetRemoteRecentProjectsOn` in `registerIpc.ts`). Signing in
+again re-pairs account machines on Connect with no PIN; a PIN or SSH machine is
+added again by hand. An expired or unreadable session is not a sign-out and
+keeps them all. A switch to another account removes only the previous
+account's machines. Relay peers that advertise `relayReauthorizeV1` renew their account
 authorization in place (`relayAuthorization.ts`); older peers close at token
 expiry.
 

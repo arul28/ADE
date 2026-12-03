@@ -42,7 +42,10 @@ import type {
   AccountAuthStatus,
   AccountLoginStartResult,
 } from "../../../../../ade-cli/src/services/account/accountAuthService";
-import type { AccountMachineReconciliationResult } from "../remoteRuntime/remoteConnectionService";
+import type {
+  AccountMachineReconciliationOptions,
+  AccountMachineReconciliationResult,
+} from "../remoteRuntime/remoteConnectionService";
 import type {
   AdeAccountDeviceLoginPoll,
   AdeAccountDeviceLoginStart,
@@ -92,6 +95,7 @@ type AccountBridgeOptions = {
   getProjectRoot: () => string | null;
   reconcileAccountOwnership?: (
     currentOwnerUserId: string | null,
+    options?: AccountMachineReconciliationOptions,
   ) => AccountMachineReconciliationResult;
   /**
    * Clear a removed machine's Activity. Removal deletes one directory row, and
@@ -567,6 +571,8 @@ export type AccountBridge = {
    */
   addAccountProject(origin: string): Promise<AccountProjectChangeResult>;
   removeAccountProject(projectId: string): Promise<AccountProjectChangeResult>;
+  directoryBaseUrl(): string | null;
+  getAccessToken(): Promise<string | null>;
 };
 
 export type AccountBridgePairMachineOptions = {
@@ -659,6 +665,13 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
       accountService.onSignedOut?.(() => {
         purgeAccountCredentials();
         lastUserId = null;
+        // Every sign-out lands here, wherever it started: this window, the
+        // CLI, or the brain hearing this computer was removed or wiped. Only
+        // a session that is really gone forgets the saved machines; an
+        // unreadable credential store also reads as signed out for a moment.
+        if (accountService.getStatus().sessionState === "signed_out") {
+          reconcileLocalMachines(null, { signedOut: true });
+        }
       });
       accountService.onSignedIn?.(() => {
         const nextUserId = accountService.getStatus().userId;
@@ -762,8 +775,11 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
     return machineLogger;
   };
 
-  const reconcileLocalMachines = (currentOwnerUserId: string | null): void => {
-    const result = options.reconcileAccountOwnership?.(currentOwnerUserId);
+  const reconcileLocalMachines = (
+    currentOwnerUserId: string | null,
+    reconcileOptions?: AccountMachineReconciliationOptions,
+  ): void => {
+    const result = options.reconcileAccountOwnership?.(currentOwnerUserId, reconcileOptions);
     if (
       result
       && (result.removedTargetIds.length > 0
@@ -959,7 +975,7 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
       const accountService = service();
       const status = accountService.signOut();
       accountMachineNames.clear();
-      reconcileLocalMachines(null);
+      reconcileLocalMachines(null, { signedOut: true });
       return toAccountStatus(status, configured());
     },
 
@@ -990,7 +1006,7 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
       const accountService = service();
       const status = accountService.signOut();
       accountMachineNames.clear();
-      reconcileLocalMachines(null);
+      reconcileLocalMachines(null, { signedOut: true });
       return toAccountStatus(status, configured());
     },
 
@@ -1293,7 +1309,7 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
       // removal, and this notice ("you did this here") is the right one.
       service().signOut({ reason: "removed_here", removedAt: new Date().toISOString() });
       accountMachineNames.clear();
-      reconcileLocalMachines(null);
+      reconcileLocalMachines(null, { signedOut: true });
       recordMachineAccountAction("this_computer_removed", "completed");
       return { ok: true, machineKey, serverRemoved };
     },
@@ -1372,6 +1388,9 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
       options.logger?.info("account.sync_host_start", { ok: result.ok, state: result.state });
       return result;
     },
+
+    directoryBaseUrl: () => laneShareDirectoryAccess.getDirectoryBaseUrl(),
+    getAccessToken: () => laneShareDirectoryAccess.getAccessToken(),
 
     repairMachinePairing: async (): Promise<AdeAccountMachinePairingRepairResult> => {
       if (!options.callBrainAccountAction) {
