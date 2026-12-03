@@ -572,6 +572,37 @@ describe("suggestLaneNameFromPrompt", () => {
     expect(aiIntegrationService.summarizeTerminal).toHaveBeenCalledWith(expect.objectContaining({
       imagePaths: [fs.realpathSync(imagePath)],
     }));
+
+    // Non-vision providers omit imagePaths when text is present and skip blind image-only calls.
+    vi.mocked(aiIntegrationService.summarizeTerminal).mockClear();
+    vi.mocked(detectAllAuth).mockResolvedValue([
+      { type: "cli-subscription" as any, cli: "claude", authenticated: true, path: "/usr/bin/claude", verified: true },
+    ]);
+    vi.mocked(aiIntegrationService.summarizeTerminal).mockResolvedValueOnce({
+      text: JSON.stringify({ laneTitle: "Settings Panel Spacing", branchFragment: "settings-panel-spacing" }),
+    } as any);
+    await service.generateAutoLaneIdentity({
+      prompt: "[Image #1] Please fix this spacing",
+      provider: "claude",
+      modelId: "anthropic/claude-sonnet-5-5",
+      laneId: "lane-1",
+      temporaryBranch: "ade/1a2b3c4d",
+      attachments: [{ type: "image", path: imagePath }],
+    });
+    expect(aiIntegrationService.summarizeTerminal).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(aiIntegrationService.summarizeTerminal).mock.calls[0]?.[0]?.imagePaths).toBeUndefined();
+
+    vi.mocked(aiIntegrationService.summarizeTerminal).mockClear();
+    const imageOnly = await service.generateAutoLaneIdentity({
+      prompt: "[Image #1]",
+      provider: "claude",
+      modelId: "anthropic/claude-sonnet-5-5",
+      laneId: "lane-1",
+      temporaryBranch: "ade/1a2b3c4d",
+      attachments: [{ type: "image", path: imagePath }],
+    });
+    expect(aiIntegrationService.summarizeTerminal).not.toHaveBeenCalled();
+    expect(imageOnly.source).toBe("deterministic");
   });
 });
 
