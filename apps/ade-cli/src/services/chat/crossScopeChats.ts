@@ -23,6 +23,7 @@
  * other machine can inject turns into a chat by naming it. A repeat is
  * harmless: the parent transcript dedupes by the child's turn id.
  */
+import { isBotAskChildSessionId } from "../../../../desktop/src/main/services/chat/botAskRelay";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -70,6 +71,17 @@ export type CrossScopeChatsDeps = {
     isOpenBlocked(projectId: string): boolean;
   };
   personalChatScope: {
+    runtimeForDelivery(): Promise<AdeRuntime>;
+    peekRuntime(): Promise<AdeRuntime> | null;
+  } | null;
+  /**
+   * The DAEX Scouts scope (`services/bots/botScope.ts`). `ExternalChatScope`
+   * has no bots kind, so it is named as a project with `projectId`
+   * (`BOTS_SCOPE_PROJECT_ID`), which no registered project ever has.
+   */
+  botsScope?: {
+    projectId: string;
+    stateRoot: string;
     runtimeForDelivery(): Promise<AdeRuntime>;
     peekRuntime(): Promise<AdeRuntime> | null;
   } | null;
@@ -333,6 +345,14 @@ export function createCrossScopeChats(deps: CrossScopeChatsDeps) {
         : null;
     };
     const tryProject = async (projectId: string, boot: boolean) => {
+      const bots = deps.botsScope;
+      if (bots && projectId === bots.projectId) {
+        const pendingBots = boot ? bots.runtimeForDelivery() : bots.peekRuntime();
+        const runtime = pendingBots ? await pendingBots.catch(() => null) : null;
+        return runtime && hasChat(runtime, sessionId)
+          ? { scope: { kind: "project", projectId } as const, runtime }
+          : null;
+      }
       const pending = boot ? deps.scopeRegistry.get(projectId) : deps.scopeRegistry.getIfBooted(projectId);
       const scope = pending ? await pending.catch(() => null) : null;
       return scope && hasChat(scope.runtime, sessionId)
@@ -349,6 +369,10 @@ export function createCrossScopeChats(deps: CrossScopeChatsDeps) {
     }
     const personal = await tryPersonal(false);
     if (personal) return personal;
+    if (deps.botsScope) {
+      const bots = await tryProject(deps.botsScope.projectId, false);
+      if (bots) return bots;
+    }
     for (const record of deps.projectRegistry.list()) {
       const found = await tryProject(record.projectId, false);
       if (found) return found;
@@ -378,6 +402,9 @@ export function createCrossScopeChats(deps: CrossScopeChatsDeps) {
 
   /** The scope a child's own project root names, for its failure notice. */
   const scopeOfProjectRoot = (rootPath: string): ExternalChatScope => {
+    if (deps.botsScope && samePathOnPlatform(deps.botsScope.stateRoot, rootPath)) {
+      return { kind: "project", projectId: deps.botsScope.projectId };
+    }
     const record = deps.projectRegistry.list().find((candidate) => samePathOnPlatform(candidate.rootPath, rootPath));
     return record ? { kind: "project", projectId: record.projectId } : { kind: "personal" };
   };
@@ -452,10 +479,13 @@ export function createCrossScopeChats(deps: CrossScopeChatsDeps) {
       child.usedAt = now();
       saveChildren();
     }
-    const readHint = `daex chat read ${child.childSessionId} --machine ${JSON.stringify(child.machineName)}`;
+    // A scout's answer is not a chat to read: no `daex chat read` hint for it.
+    const readHint = isBotAskChildSessionId(child.childSessionId)
+      ? null
+      : `daex chat read ${child.childSessionId} --machine ${JSON.stringify(child.machineName)}`;
     return await deliverLocally(parentChatSessionId, {
       ...wake,
-      wakeText: `${wake.wakeText}\n(It ran on ${child.machineName}. Read it with: ${readHint})`,
+      wakeText: readHint ? `${wake.wakeText}\n(It ran on ${child.machineName}. Read it with: ${readHint})` : wake.wakeText,
       spawnCompletion: { ...wake.spawnCompletion, childMachineName: child.machineName },
     }, child.parentScope);
   };
@@ -470,7 +500,9 @@ export function createCrossScopeChats(deps: CrossScopeChatsDeps) {
     try {
       runtime = scope.kind === "personal"
         ? await deps.personalChatScope?.runtimeForDelivery() ?? null
-        : (await deps.scopeRegistry.get(scope.projectId)).runtime;
+        : deps.botsScope && scope.projectId === deps.botsScope.projectId
+          ? await deps.botsScope.runtimeForDelivery()
+          : (await deps.scopeRegistry.get(scope.projectId)).runtime;
     } catch (error) {
       // The scope did not open (shutting down, refused as too slow): that says
       // nothing about the parent, so try again later.

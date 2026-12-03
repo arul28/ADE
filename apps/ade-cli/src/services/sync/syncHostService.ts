@@ -1227,6 +1227,8 @@ type SyncHostServiceArgs = {
   ctoStateService?: ReturnType<typeof createCtoStateService> | null;
   ctoMemoryService?: CtoMemoryService | null;
   ctoAccountCopyService?: () => CtoAccountCopyService | null;
+  /** DAEX Scouts over sync (`botRemoteCommands.ts`). */
+  bots?: (() => import("./botRemoteCommands").BotsSyncHost | null) | null;
   /**
    * Read-only Work-tools mirror for iOS and the hosted web client.
    *
@@ -2567,6 +2569,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     ctoStateService: args.ctoStateService,
     ctoMemoryService: args.ctoMemoryService,
     ctoAccountCopyService: args.ctoAccountCopyService,
+    bots: args.bots ?? null,
     workToolsStateService: args.workToolsStateService,
     builtInBrowserService: args.builtInBrowserService ?? null,
     computerUseArtifactBrokerService: args.computerUseArtifactBrokerService,

@@ -1,4 +1,6 @@
 import { accountRepoScopeKey as repoScopeKeyOf } from "../../desktop/src/shared/accountSettingsScope";
+import { BRAND } from "../../desktop/src/shared/brand";
+import { BotCallError, type BotHostRouter } from "./services/bots/botHostRouter";
 import { readGitOriginUrl as readCheckoutOriginUrl } from "../../desktop/src/main/services/projects/recentProjectSummary";
 import { repositoryKeysOnThisComputer } from "./services/projects/accountProjectAliases";
 import type { BrainKeepAwakeService } from "./services/power/brainKeepAwakeService";
@@ -423,6 +425,12 @@ export type MultiProjectRpcHandlerOptions = {
   scopeRegistry?: ProjectScopeRegistry;
   disposeScopesOnDispose?: boolean;
   onShutdown?: (() => void) | null;
+  /**
+   * DAEX Scouts (`services/bots/botHostRouter.ts`): `bots.call` on a scout
+   * hosted here, `bots.list`, and `bots.subscribeEvents` (registry and status
+   * changes, machine-level). Absent: no scouts on this runtime.
+   */
+  bots?: Pick<BotHostRouter, "call" | "list" | "subscribe"> | null;
   personalChatScope?: Pick<
     PersonalChatScope,
     "capabilities" | "call" | "streamEvents" | "dispose"
@@ -720,14 +728,18 @@ async function scheduledWakeTimesOf(runtime: AdeRuntime, minAt?: number): Promis
  */
 export async function readMachineNextScheduledWakeAt(args: BootedRuntimeSources & {
   personalChatScope: Partial<Pick<PersonalChatScope, "bootedRuntime">>;
+  /** The DAEX Scouts scope (`botScope.ts`): its scouts' routines, only while it is up. */
+  botsScope?: { bootedRuntime(): Promise<AdeRuntime | null> } | null;
   minAt?: number;
 }): Promise<number | null> {
   const personal = typeof args.personalChatScope.bootedRuntime === "function"
     ? await args.personalChatScope.bootedRuntime()
     : null;
+  const bots = args.botsScope ? await args.botsScope.bootedRuntime().catch(() => null) : null;
   const all = [
     ...(await mapBootedProjectRuntimes(args, (runtime) => scheduledWakeTimesOf(runtime, args.minAt))).flat(),
     ...(personal ? await scheduledWakeTimesOf(personal, args.minAt) : []),
+    ...(bots ? await scheduledWakeTimesOf(bots, args.minAt) : []),
   ];
   return all.length ? Math.min(...all) : null;
 }
@@ -756,6 +768,8 @@ export async function readMachineActivePrWatches(args: BootedRuntimeSources): Pr
  */
 export async function rearmMachineTimersAfterWake(args: BootedRuntimeSources & {
   personalChatScope: Partial<Pick<PersonalChatScope, "bootedRuntime">>;
+  /** The DAEX Scouts scope: its scouts' routines are armed again too, only while it is up. */
+  botsScope?: { bootedRuntime(): Promise<AdeRuntime | null> } | null;
 }): Promise<void> {
   // Each service on its own: one that fails never holds the others back.
   const rearm = async (runtime: AdeRuntime): Promise<void> => {
@@ -788,9 +802,13 @@ export async function rearmMachineTimersAfterWake(args: BootedRuntimeSources & {
   const personal = typeof args.personalChatScope.bootedRuntime === "function"
     ? args.personalChatScope.bootedRuntime().catch(() => null).then((runtime) => (runtime ? rearm(runtime) : undefined))
     : undefined;
+  const bots = args.botsScope
+    ? args.botsScope.bootedRuntime().catch(() => null).then((runtime) => (runtime ? rearm(runtime) : undefined))
+    : undefined;
   await Promise.all([
     mapBootedProjectRuntimes(args, rearm).catch(() => []),
     personal,
+    bots,
   ]);
 }
 
@@ -867,6 +885,10 @@ const RUNTIME_METHODS = new Set([
   "personalChats.streamEvents",
   "personalChats.subscribeEvents",
   "personalChats.unsubscribeEvents",
+  "bots.call",
+  "bots.list",
+  "bots.subscribeEvents",
+  "bots.unsubscribeEvents",
   "machineInfo.get",
   "machine.updateAndRestart",
   "machine.switchUpdateTrack",
@@ -2120,6 +2142,7 @@ export function createMultiProjectRpcRequestHandler(
   const personalChatScope = options.personalChatScope ?? createPersonalChatScope();
   const providerStatus = options.providerStatus ?? createProviderStatusService();
   const sdkCapabilities = () => ({
+    ...(options.bots ? { bots: { version: 1 } } : {}),
     personalChats: personalChatScope.capabilities(),
     providers: providerStatus.capabilities(),
     providerAccounts: { actions: [...PROVIDER_ACCOUNT_ACTIONS] },
@@ -4469,6 +4492,62 @@ export function createMultiProjectRpcRequestHandler(
 
     if (method === "personalChats.call") {
       return await personalChatScope.call(params.action, params.args);
+    }
+
+    // DAEX Scouts. `bots.call` runs on a scout hosted HERE only (the caller
+    // routes by the scout's home); the shared policy decides who may send what.
+    if (method === "bots.call") {
+      const bots = options.bots;
+      if (!bots) throw new JsonRpcError(JsonRpcErrorCode.methodNotFound, `${BRAND.BOTS_NAME} aren't available on this runtime.`);
+      const clientName = callerClientName();
+      const remoteBrain = isAgentRemoteClientName(clientName) || isRemoteBrainCallerClientName(clientName);
+      const identity = callerIdentity();
+      try {
+        return await bots.call(params, {
+          role: callerRole(),
+          userClient: !callerIdentityIsAgent(identity) && isDesktopClientName(clientName) && !remoteBrain,
+          remoteBrain,
+        });
+      } catch (error) {
+        if (error instanceof BotCallError) {
+          const code = error.kind === "params"
+            ? JsonRpcErrorCode.invalidParams
+            : error.kind === "policy" || error.kind === "role"
+              ? JsonRpcErrorCode.policyDenied
+              : JsonRpcErrorCode.toolFailed;
+          throw new JsonRpcError(code, error.message, { code: error.code });
+        }
+        throw error;
+      }
+    }
+
+    if (method === "bots.list") {
+      return options.bots?.list() ?? { bots: [], deleted: [], skipped: [] };
+    }
+
+    // Machine-level: no project binding (the Scouts tab has none). No replay:
+    // a subscriber reads `bots.list` once, then hears what changes.
+    if (method === "bots.subscribeEvents") {
+      const bots = options.bots;
+      if (!bots) throw new JsonRpcError(JsonRpcErrorCode.methodNotFound, `${BRAND.BOTS_NAME} aren't available on this runtime.`);
+      const subscriptionId = `bots-events-${nextSubscriptionId++}`;
+      const eventEpoch = `bots-${process.pid}`;
+      let seq = 0;
+      const unsubscribe = bots.subscribe((payload) => {
+        notifier?.("runtime/event", {
+          subscriptionId,
+          projectId: null,
+          scope: "bots",
+          event: { id: ++seq, timestamp: new Date().toISOString(), category: "runtime", payload },
+          eventEpoch,
+        });
+      });
+      eventSubscriptions.set(subscriptionId, { id: subscriptionId, projectId: null, unsubscribe });
+      return { subscriptionId, eventEpoch };
+    }
+
+    if (method === "bots.unsubscribeEvents") {
+      return unsubscribeRuntimeEvents(params);
     }
 
     if (method === "personalChats.streamEvents") {

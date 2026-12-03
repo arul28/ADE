@@ -195,6 +195,8 @@ type SyncServiceArgs = {
   ctoMemoryService?: CtoMemoryService | null;
   /** The CTO account copy, read when a phone asks (built after this service). */
   ctoAccountCopyService?: () => CtoAccountCopyService | null;
+  /** DAEX Scouts over sync (`botRemoteCommands.ts`). */
+  bots?: (() => import("./botRemoteCommands").BotsSyncHost | null) | null;
   linearCredentialService?: ReturnType<typeof createLinearCredentialService> | null;
   linearOAuthService?: ReturnType<typeof createLinearOAuthService> | null;
   getJiraService?: () => ReturnType<typeof createJiraService> | null;
@@ -1172,6 +1174,7 @@ export function createSyncService(args: SyncServiceArgs) {
     ctoStateService: args.ctoStateService,
     ctoMemoryService: args.ctoMemoryService,
     ctoAccountCopyService: args.ctoAccountCopyService,
+    bots: args.bots ?? null,
     linearCredentialService: args.linearCredentialService,
     linearOAuthService: args.linearOAuthService,
     getLinearIssueTracker: args.getLinearIssueTracker,
@@ -1380,6 +1383,7 @@ export function createSyncService(args: SyncServiceArgs) {
     ctoStateService: args.ctoStateService,
     ctoMemoryService: args.ctoMemoryService,
     ctoAccountCopyService: args.ctoAccountCopyService,
+    bots: args.bots ?? null,
     linearCredentialService: args.linearCredentialService,
     getLinearIssueTracker: args.getLinearIssueTracker,
     // Production always supplies `remoteCommandService` below, so the host's

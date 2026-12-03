@@ -41,6 +41,9 @@ function wake(parentSessionId: string, childTurnId = "turn-1", childSessionId = 
   };
 }
 
+/** The bots scope's sentinel project id (`BOTS_SCOPE_PROJECT_ID`). */
+const BOTS_SCOPE = "daex-bots-scope";
+
 const dirs: string[] = [];
 afterEach(() => {
   configureExternalChatStore(null);
@@ -50,6 +53,7 @@ afterEach(() => {
 function setup(options: {
   personal?: ReturnType<typeof fakeRuntime>;
   project?: ReturnType<typeof fakeRuntime>;
+  bots?: ReturnType<typeof fakeRuntime>;
   deliverRemote?: CrossScopeChatsDeps["deliverRemote"];
   stateDir?: string;
   ownerId?: string;
@@ -70,6 +74,14 @@ function setup(options: {
       ? {
           runtimeForDelivery: async () => options.personal!.runtime,
           peekRuntime: () => Promise.resolve(options.personal!.runtime),
+        }
+      : null,
+    botsScope: options.bots
+      ? {
+          projectId: BOTS_SCOPE,
+          stateRoot: "/home/.daex/bots/state",
+          runtimeForDelivery: async () => options.bots!.runtime,
+          peekRuntime: () => Promise.resolve(options.bots!.runtime),
         }
       : null,
     deliverRemote: options.deliverRemote ?? null,
@@ -362,6 +374,33 @@ describe("cross-scope chat wakes", () => {
     await home.service.pump();
     expect(askers.chats.deliverExternalChildCompletion).toHaveBeenCalledTimes(2);
     expect(restarted.pendingFor("scout-chat")).toEqual([]);
+  });
+
+  it("takes a scout's answer to the scout on another machine that asked, in the bots scope, after the asking brain restarts", async () => {
+    const asked = "bot_bbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const childSessionId = botAskChildSessionId(asked, "req-1");
+    const bots = fakeRuntime(["asking-scout-chat"]);
+    const before = setup({ bots });
+    // Recorded before the ask leaves, with the bots scope as the parent's scope.
+    before.service.recordRemoteChild({
+      parentChatSessionId: "asking-scout-chat",
+      parentScope: { kind: "project", projectId: BOTS_SCOPE },
+      childSessionId,
+      machineKey: "machine-home",
+      machineName: "Studio",
+      wakeToken: "token-1",
+    });
+    const after = setup({ bots, stateDir: before.stateDir });
+    const answer = (({ parentSessionId: _p, childProjectRoot: _r, ...rest }) => rest)(wake("asking-scout-chat", "turn-1", childSessionId));
+
+    await expect(after.service.acceptRemoteWake({ parentChatSessionId: "asking-scout-chat", wakeToken: "token-1", wake: answer })).resolves.toBe("delivered");
+    expect(bots.chats.deliverExternalChildCompletion).toHaveBeenCalledTimes(1);
+    const [delivered] = bots.chats.deliverExternalChildCompletion.mock.calls[0] as unknown as [ExternalParentWake];
+    expect(delivered).toMatchObject({ parentSessionId: "asking-scout-chat", childSessionId });
+    // An answer is not a chat to read on the other machine.
+    expect(delivered.wakeText).not.toContain("daex chat read");
+    // Never routed to a project of that name.
+    expect(after.scopeGet).not.toHaveBeenCalled();
   });
 
   it("refuses an ask to itself and one passed on too often, and caps one scout's asks a day without counting a resend", () => {

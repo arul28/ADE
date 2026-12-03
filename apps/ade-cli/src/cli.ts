@@ -32338,6 +32338,10 @@ async function runServe(
   }
   // This computer's ADE Cloud id, on a cloud computer; empty elsewhere.
   const cloudInstanceId = process.env.ADE_CLOUD_INSTANCE_ID?.trim() ?? "";
+  /** The DAEX Scouts scope, for the cloud timers below (set once the scouts host is built). */
+  let botsScopeForTimers: { bootedRuntime(): Promise<import("./bootstrap").AdeRuntime | null> } | null = null;
+  /** The DAEX Scouts sync host, for the brain's projectless sync ingress (set once built). */
+  let botsSyncHost: import("./services/sync/botRemoteCommands").BotsSyncHost | null = null;
   const cloudDiskGrowModule = cloudKeepAwakeModule && isAdeCloudComputer()
     ? await import("./services/power/cloudDiskGrow")
     : null;
@@ -32549,6 +32553,7 @@ async function runServe(
           readMachineNextScheduledWakeAt({
             ...sources,
             personalChatScope,
+            botsScope: botsScopeForTimers,
             minAt: Date.now() - cloudKeepAwakeModule.CLOUD_OVERDUE_TIMER_IGNORE_MS,
           }),
           // A live cloud iPhone this brain drives: a person's taps reach the phone, never this brain.
@@ -32865,6 +32870,7 @@ async function runServe(
             projectRegistry,
             scopeRegistry: readyProjectScopes,
             personalChatScope,
+            botsScope: botsScopeForTimers,
           });
         },
         // Idle and behind its channel's checked image: update now (it restarts), not sleep.
@@ -33628,6 +33634,8 @@ async function runServe(
         ? machineCloudRelayStore.getRelayWssUrl()
         : null,
       personalChatScope,
+      // Read at each command: the scouts host is built a little later.
+      bots: () => botsSyncHost,
       // The same roster, transcript resolver and project routing a project
       // sync host gets below, so a phone's roster socket that lands here while
       // no project host is attached sees the same roster and chats. Every
@@ -33715,8 +33723,110 @@ async function runServe(
   let releaseRemoteWorkDevices: ((event: RemoteWorkTurnRelease) => void) | null = null;
   /** Bound with the bridge (below): removes what an archived or deleted chat added on other machines. */
   let releaseRemoteWorkOfEndedChat: ((event: RemoteWorkChatEnded) => void) | null = null;
+  // DAEX Scouts (`services/bots/`): the account's registry (machine settings
+  // rows, read from the cache), the bots scope for the scouts this machine
+  // hosts outside a project, and the router every chat service sends scout
+  // calls through. Built here, started below; nothing polls, and the bots
+  // scope boots only when this machine hosts such a scout.
+  // Bound below, where the outbox and the agents' bridge are built.
+  const scoutsLate: {
+    crossScopeChats: import("./services/chat/crossScopeChats").CrossScopeChats | null;
+    bridge: (() => Promise<import("./services/account/agentMachineBridge").AgentMachineBridge>) | null;
+  } = { crossScopeChats: null, bridge: null };
+  const scouts = embedded ? null : await (async () => {
+    const [{ createBotRegistryStore }, { BotsScope, BOTS_SCOPE_PROJECT_ID }, { createBotHostRouter }, { createAboutYouStore }, { createSkillShelf }, { readMachineIdFile }, { resolveBotsStateRoot }] = await Promise.all([
+      import("./services/bots/botRegistryStore"),
+      import("./services/bots/botScope"),
+      import("./services/bots/botHostRouter"),
+      import("../../desktop/src/main/services/cto/aboutYouStore"),
+      import("../../desktop/src/main/services/cto/skillShelf"),
+      import("./services/sync/machineIdFile"),
+      import("./services/projects/machineLayout"),
+    ]);
+    // A dev brain with sync off opens the account stores only with
+    // `ADE_DEV_ACCOUNT_STORES=1`, in its own folder (as its project runtimes do).
+    const devAccountStoresDir = !syncEnabled && process.env.ADE_DEV_ACCOUNT_STORES === "1"
+      ? path.join(layout.adeDir, "dev-account-stores", String(process.pid))
+      : null;
+    let devAccountStores: ReturnType<typeof getMachineAccountStores> | null = null;
+    const accountStores = () => (syncEnabled
+      ? machineAccountStoresForRecords()
+      : devAccountStoresDir
+        ? (devAccountStores ??= getMachineAccountStores(headlessProjectLogger, { adeDir: devAccountStoresDir }))
+        : null);
+    const registry = createBotRegistryStore({ settings: () => accountStores()?.settings ?? null, logger: headlessProjectLogger });
+    const vault = () => accountStores()?.vault ?? null;
+    const aboutYou = createAboutYouStore({ vault, logger: headlessProjectLogger });
+    const skillShelf = createSkillShelf({ vault, logger: headlessProjectLogger });
+    const localDeviceId = () => readMachineIdFile(localDeviceIdPath);
+    const stateDir = path.join(layout.adeDir, "bots");
+    let router: ReturnType<typeof createBotHostRouter> | null = null;
+    const link = (): import("./services/bots/botHostRouter").ScoutsLink | null => router
+      ? {
+          registry,
+          botHost: router.port,
+          aboutYou,
+          skillShelf,
+          localDeviceId,
+          call: router.call,
+          callInProject: router.callInProject,
+          attachChatService: router.attachChatService,
+          mirrorLegacyAvatar: router.mirrorLegacyAvatar,
+        }
+      : null;
+    const botsScope = new BotsScope({
+      registry,
+      link,
+      accountStores,
+      hostsHere: (botId) => {
+        const where = router?.resolve(botId);
+        return where?.kind === "local" && where.host === "bots";
+      },
+      localDeviceId,
+      logger: headlessProjectLogger,
+    });
+    router = createBotHostRouter({
+      registry,
+      projects: { list: () => projectRegistry.list() },
+      scopes: {
+        get: (projectId) => scopeRegistry.get(projectId),
+        getIfBooted: (projectId) => scopeRegistry.getIfBooted(projectId),
+      },
+      botsScope: () => botsScope,
+      localDeviceId,
+      localMachineKey: thisMachineKey,
+      cloudInstanceId: () => cloudInstanceId || null,
+      crossScopeChats: () => scoutsLate.crossScopeChats,
+      machineBridge: async () => (scoutsLate.bridge ? await scoutsLate.bridge() : null),
+      cloudApi: accountCloudApi,
+      serverVersion: VERSION,
+      stateDir,
+      logger: headlessProjectLogger,
+    });
+    const linked = link()!;
+    return {
+      registry,
+      router,
+      botsScope,
+      link: () => linked,
+      stateDir,
+      devAccountStoresDir,
+      botsStateRoot: resolveBotsStateRoot(layout),
+      projectId: BOTS_SCOPE_PROJECT_ID,
+      localDeviceId,
+      syncHost: {
+        list: () => registry.read(),
+        available: () => registry.available(),
+        call: router.call,
+        writeRegistry: (writes: import("../../desktop/src/shared/types/bots").BotRegistryWrite[]) => registry.write(writes),
+      },
+    };
+  })();
+  botsScopeForTimers = scouts?.botsScope ?? null;
+  botsSyncHost = scouts?.syncHost ?? null;
   scopeRegistry = new ProjectScopeRegistry(projectRegistry, {
     runtimeSocketPath: socketPath,
+    ...(scouts ? { scouts: scouts.link } : {}),
     openStrikes: projectOpenStrikes,
     freezeThresholdMs,
     logger: headlessProjectLogger,
@@ -34055,6 +34165,7 @@ async function runServe(
     );
     return agentMachineBridge;
   };
+  if (!embedded) scoutsLate.bridge = getAgentMachineBridge;
   const agentMachineBridgeProxy: import("./multiProjectRpcServer").MultiProjectRpcHandlerOptions["agentMachineBridge"] = embedded
     ? null
     : {
@@ -34271,6 +34382,14 @@ async function runServe(
         isOpenBlocked: (projectId) => scopeRegistry.isOpenBlocked(projectId),
       },
       personalChatScope,
+      botsScope: scouts
+        ? {
+            projectId: scouts.projectId,
+            stateRoot: scouts.botsStateRoot,
+            runtimeForDelivery: () => scouts.botsScope.runtimeForDelivery(),
+            peekRuntime: () => scouts.botsScope.peekRuntime(),
+          }
+        : null,
       deliverRemote: async (machineKey, payload) => (await getAgentMachineBridge()).deliverWake(machineKey, payload),
       stateDir: crossMachineStateDir,
       // Brains sharing this home keep one outbox file each, named by their
@@ -34281,6 +34400,27 @@ async function runServe(
     });
     externalChats.setExternalParentRouter(crossScopeChats.router);
     crossScopeChats.start();
+    scoutsLate.crossScopeChats = crossScopeChats;
+    // DAEX Scouts: the bots scope follows the registry from now on, and boots
+    // only when this machine hosts a scout outside a project.
+    scouts?.botsScope.start();
+    // A DAEX Cloud computer made for one scout takes it in (once).
+    const cloudBotId = scouts && cloudInstanceId
+      ? (await import("./services/bots/cloudBootBot")).cloudBotHomeId()
+      : null;
+    if (scouts && cloudBotId) {
+      const { startCloudBotHome } = await import("./services/bots/cloudBootBot");
+      startCloudBotHome({
+        botId: cloudBotId,
+        registry: scouts.registry,
+        botsScope: scouts.botsScope,
+        cloudInstanceId,
+        localDeviceId: scouts.localDeviceId,
+        localMachineKey: thisMachineKey,
+        stateDir: scouts.stateDir,
+        logger: headlessProjectLogger,
+      });
+    }
     // A cloud card asked from a chat in another project (`--project-root`)
     // is shown in that chat, in the project that holds it.
     const scopedChats = crossScopeChats;
@@ -34774,7 +34914,12 @@ async function runServe(
           const runtime = await bootedProjectRuntime(record.projectId);
           return runtime ? { projectId: record.projectId, runtime } : null;
         }));
-        return booted.filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
+        // The DAEX Scouts scope's chats too, when it is up.
+        const botsRuntime = scouts ? await scouts.botsScope.bootedRuntime() : null;
+        return [
+          ...booted.filter((entry): entry is NonNullable<typeof entry> => Boolean(entry)),
+          ...(scouts && botsRuntime ? [{ projectId: scouts.projectId, runtime: botsRuntime }] : []),
+        ];
       },
       flushChats: (timeoutMs) => uploadPendingCloudChats(timeoutMs),
       accountUserId: () => brainAccountAuthService.getStatus().userId ?? null,
@@ -34829,6 +34974,8 @@ async function runServe(
         return runtime.ptyService.hasLivePty(sessionId) ? "cli" : "cli_ended";
       },
       typeIntoCli: typeIntoCloudCli,
+      // A scout's queued ask goes to the scouts host as an ask (`origin: "bot"`).
+      ...(scouts ? { acceptBotAsk: (ask: import("../../desktop/src/shared/types/bots").BotAskArgs) => scouts.router.port.ask(ask) } : {}),
       signIn: {
         logger: headlessProjectLogger,
         providerReady: cloudProviderReady,
@@ -35044,6 +35191,7 @@ async function runServe(
       crossScopeChats,
       projectRegistry,
       scopeRegistry,
+      bots: scouts?.router ?? null,
       personalChatScope,
       runtimeProfile: runtimeProfile ?? "full",
       embeddedHostToken,
@@ -35425,6 +35573,11 @@ async function runServe(
     // this waits (capped per scope) for the teardowns before the process goes.
     await scopeRegistry.disposeAll("exit");
     await personalChatScope.dispose();
+    scouts?.router.dispose();
+    await scouts?.botsScope.dispose().catch(() => undefined);
+    scouts?.registry.dispose();
+    // The dev stores' folder holds a copy of the vault: it goes with the brain.
+    if (scouts?.devAccountStoresDir) fs.rmSync(scouts.devAccountStoresDir, { recursive: true, force: true });
     try {
       // Scope disposal ends chat sessions, but the shared Cursor one-shot
       // workers belong to no session, so release them here.

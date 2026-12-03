@@ -281,6 +281,18 @@ export function createAccountSettingsStore(args: {
     return scope ? keyIndex.byScope.get(scope) ?? [] : keyIndex.all;
   };
 
+  /** Hears this machine's own writes (`onLocalChange`); a remote pull has `startPeriodicSync`'s callback. */
+  const localChangeListeners = new Set<(scope: string, key: string) => void>();
+  const noteLocalChange = (scope: string, key: string): void => {
+    for (const listener of [...localChangeListeners]) {
+      try {
+        listener(scope, key);
+      } catch {
+        // A listener never breaks a write.
+      }
+    }
+  };
+
   return {
     /** The whole cached view, optionally narrowed to one scope. */
     list(scope?: string): AccountSettingRecord[] {
@@ -329,7 +341,7 @@ export function createAccountSettingsStore(args: {
       options?: AccountSettingsWriteOptions,
     ): boolean {
       const changedAt = new Date(now()).toISOString();
-      return cache.mutate((current, queue) => {
+      const written = cache.mutate((current, queue) => {
         current.rows[cacheKey(scope, key)] = {
           value,
           // Provisional until the relay stamps it. Marked with the local clock so
@@ -340,10 +352,12 @@ export function createAccountSettingsStore(args: {
         };
         queue({ scope, key, value, deleted: false, changedAt });
       }, { expectedAccountUserId: options?.expectedAccountUserId });
+      if (written) noteLocalChange(scope, key);
+      return written;
     },
 
     remove(scope: string, key: string, options?: AccountSettingsWriteOptions): boolean {
-      return cache.mutate((current, queue) => {
+      const removed = cache.mutate((current, queue) => {
         // Keep a tombstone rather than dropping the row, for the same reason the
         // vault store does: a dropped row leaves nothing for a stale page from a
         // pre-delete cursor to lose against, so the key comes back.
@@ -363,6 +377,20 @@ export function createAccountSettingsStore(args: {
           changedAt: new Date(now()).toISOString(),
         });
       }, { expectedAccountUserId: options?.expectedAccountUserId });
+      if (removed) noteLocalChange(scope, key);
+      return removed;
+    },
+
+    /**
+     * Hears each write this machine makes (any caller of this shared store:
+     * a project runtime, the brain's routes, the DAEX Scouts registry). Called
+     * after the cache took the row; returns the stop.
+     */
+    onLocalChange(listener: (scope: string, key: string) => void): () => void {
+      localChangeListeners.add(listener);
+      return () => {
+        localChangeListeners.delete(listener);
+      };
     },
 
     /** Flush what is queued, then take what changed. Single-flight. */

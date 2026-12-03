@@ -37,6 +37,7 @@ import {
 import { SIGN_IN_WAIT_MS, waitForSignIn, type SignInWaitDeps } from "../account/cloudLaunchSignInWait";
 import { saveCloudFiles, withAttachmentPaths, type SavedCloudFile } from "./cloudAttachmentFiles";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import type { BotAskArgs, BotAskResult } from "../../../../desktop/src/shared/types/bots";
 import { resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
 import { applyPickedChatSettings, type ApplyChatSettings } from "./queuedChatSettings";
 
@@ -82,6 +83,12 @@ export type CloudChatQueueDeps = {
   typeIntoCli?: (projectId: string, sessionId: string, message: { text: string; clientMessageId: string }) => Promise<"delivered" | "held" | "deferred" | "ended">;
   /** The provider sign-in wait (`cloudLaunchSignInWait.ts`); left out, nothing waits. */
   signIn?: SignInWaitDeps;
+  /**
+   * DAEX Scouts: a queued ask (`origin: "bot"` with `botAsk`) goes to the
+   * scouts host as an ask (`acceptBotAsk`, idempotent by request id), never
+   * into the chat as plain text. Left out: such a message fails with a sentence.
+   */
+  acceptBotAsk?: (ask: BotAskArgs) => Promise<BotAskResult>;
   /** Holds the computer awake for one named step, up to `ttlMs`. */
   holdFor?: <T>(reason: string, ttlMs: number, run: () => Promise<T>) => Promise<T>;
   sleep?: (ms: number) => Promise<void>;
@@ -165,13 +172,53 @@ export function createCloudChatMessageQueue(deps: CloudChatQueueDeps): CloudChat
 
     const byChat = new Map<string, CloudComputerQueuedMessage[]>();
     for (const message of messages) {
-      const key = `${message.machineKey}/${message.chatId}`;
+      // A scout's asks keep their own order, apart from the person's messages to the same chat.
+      const key = `${message.machineKey}/${message.chatId}${message.origin === "bot" && message.botAsk ? "#bot" : ""}`;
       byChat.set(key, [...(byChat.get(key) ?? []), message]);
     }
     const chats = [...byChat.values()];
     let done = true;
     let next = 0;
+    /**
+     * A scout's queued asks: each goes to the scouts host once (the journal
+     * keeps a restart from sending one twice; the host is idempotent by request
+     * id too). The host queues it behind the scout's turn itself, so nothing
+     * waits for an idle chat here.
+     */
+    const deliverBotAsks = async (list: CloudComputerQueuedMessage[]): Promise<boolean> => {
+      const sessionId = list[0]!.chatId;
+      const logMeta = { chatId: sessionId, reason, botAsk: true };
+      return await deliverInOrder(list, {
+        journal,
+        saveJournal: () => writeMessageJournal(journalFile, journal),
+        claim: async (messageId, claimId) => {
+          await api.claimComputerMessage(instanceId, messageId, claimId);
+        },
+        report: async (messageId, claimId, state, error) => {
+          await api.reportComputerMessage(instanceId, messageId, { claimId, state, sessionId, ...(error ? { error } : {}) });
+        },
+        beforeSend: async () => (deps.acceptBotAsk
+          ? { kind: "go" }
+          : { kind: "failed", error: `This computer's ${BRAND.NAME} can't take ${BRAND.BOT_NOUN} asks. Update ${BRAND.NAME}, then ask again.` }),
+        waitIdle: async () => true,
+        send: async (message) => {
+          const envelope = message.botAsk!;
+          const result = await deps.acceptBotAsk!({
+            botId: envelope.botId as BotAskArgs["botId"],
+            text: message.text,
+            requestId: envelope.requestId,
+            hops: envelope.hops,
+            from: envelope.from as BotAskArgs["from"],
+            replyTo: envelope.replyTo,
+          });
+          if (!result.accepted) throw new Error(result.message);
+        },
+        logger,
+        logMeta,
+      });
+    };
     const deliverChat = async (list: CloudComputerQueuedMessage[]): Promise<boolean> => {
+      if (list.every((message) => message.origin === "bot" && message.botAsk)) return await deliverBotAsks(list);
       const first = list[0]!;
       const sessionId = first.chatId;
       const logMeta = { chatId: sessionId, reason };

@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { botsRemoteCommandDescriptors, isBotsSyncAction, runBotsRemoteCommand, type BotsSyncHost } from "./botRemoteCommands";
 import path from "node:path";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { LANE_SHARE_PROJECT_NOT_OPEN, type LaneShareGuestHandoff } from "./laneShareGuestTypes";
@@ -237,6 +238,8 @@ type BrainProjectActionsSyncHandlerArgs = {
    */
   machineIdentitySigningStore?: MachineIdentitySigningStore;
   personalChatScope?: PersonalChatScopeContract;
+  /** DAEX Scouts over sync (`botRemoteCommands.ts`), read at each call; runtime-scoped. */
+  bots?: (() => BotsSyncHost | null) | null;
   /**
    * Machine-wide roster (the same provider the project host uses). With it,
    * a phone's roster socket parked here gets `roster_snapshot`/`roster_delta`
@@ -1463,6 +1466,18 @@ export function createBrainProjectActionsSyncHandler(
           }
           break;
         }
+        if (isBotsSyncAction(action) && args.bots) {
+          // DAEX Scouts: runtime-scoped, the same handler the project host runs.
+          args.onRemoteUse?.({ action, args: commandArgs });
+          const botsHost = args.bots;
+          await runAcceptedCommand(async () => await runBotsRemoteCommand(
+            botsHost(),
+            action,
+            (commandArgs ?? {}) as Record<string, unknown>,
+            {},
+          ));
+          break;
+        }
         const descriptor = action.startsWith("personalChats.")
           ? personalChatCommandDescriptors(args.personalChatScope).find((entry) => entry.action === action)
           : undefined;
@@ -2246,7 +2261,10 @@ export function createBrainProjectActionsSyncHandler(
           const catalog = await projectCatalog(args.projectCatalogProvider, args.logger);
           if (!isPeerCurrent(lifecycleGeneration)) return;
           const brain = brainMetadata();
-          const personalDescriptors = personalChatCommandDescriptors(args.personalChatScope);
+          const personalDescriptors = [
+            ...personalChatCommandDescriptors(args.personalChatScope),
+            ...(args.bots ? botsRemoteCommandDescriptors() : []),
+          ];
           // Routed project actions are advertised only to roster sockets: the
           // phone's roster connection to a machine with no project host. A
           // replica socket parked here keeps today's limited hello.

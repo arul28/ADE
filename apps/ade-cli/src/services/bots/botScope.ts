@@ -1,0 +1,347 @@
+/**
+ * DAEX Scouts (`bot` in code): the bots scope, where this machine hosts the
+ * scouts whose home it is and that no project runtime here hosts (every
+ * scout but a project's CTO with a checkout here).
+ *
+ * One hidden runtime, like the personal chats' (`personalChatScope.ts`):
+ * state at `$ADE_HOME/bots/state`, each scout's memory at
+ * `botMemoryRoot(state, botId)`, each scout's working folder at
+ * `$ADE_HOME/bots/workspaces/<botId>`. It stays out of the project registry,
+ * so it never shows in a project list.
+ *
+ * It boots at the brain's start only when this machine hosts such a scout;
+ * otherwise on the first call that needs one. Once booted, every hosted
+ * scout has its services set and its one chat (`ensureIdentitySession` with
+ * its `botId`), which starts no agent until a message arrives. It follows the
+ * registry (a scout made, moved here or away, deleted) on the registry's own
+ * change signal. No poll, no timer.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import type { AdeRuntime } from "../../bootstrap";
+import type { BufferedEvent } from "../../eventBuffer";
+import { BRAND } from "../../../../desktop/src/shared/brand";
+import { botCopyRef, botHomeToCtoHomeRecord, ctoBotScopeFor } from "../../../../desktop/src/shared/botRegistry";
+import type { BotId, BotSummary } from "../../../../desktop/src/shared/types/bots";
+import type { RuntimeActivityCounts } from "../../../../desktop/src/shared/types";
+import {
+  botMemoryRoot,
+  createBotServiceRegistry,
+  createBotServices,
+  disposeBotServices,
+  type BotServiceSet,
+  type MutableBotServiceRegistry,
+} from "../../../../desktop/src/main/services/cto/botServices";
+import type { AccountSettingsStore } from "../account/accountSettingsStore";
+import type { AccountVaultStore } from "../account/accountVaultStore";
+import { readRuntimeBusyFacts, summarizeRuntimeActivity } from "../runtime/runtimeWorkSummary";
+import type { CloudBusyFacts } from "../power/cloudKeepAwake";
+import { resolveBotsStateRoot, resolveBotsWorkspacesRoot, resolveMachineAdeLayout } from "../projects/machineLayout";
+import type { BotsScopeHandle, ScoutsLink } from "./botHostRouter";
+import type { BotRegistryStore } from "./botRegistryStore";
+
+/**
+ * The project id the bots scope answers to where a chat's scope is named
+ * (`ExternalChatScope` has no bots kind; `crossScopeChats` treats this id as
+ * the bots scope). Never a real project's id (those are UUIDs).
+ */
+export const BOTS_SCOPE_PROJECT_ID = "daex-bots-scope";
+
+type Logger = {
+  info: (event: string, meta?: Record<string, unknown>) => void;
+  warn: (event: string, meta?: Record<string, unknown>) => void;
+};
+
+const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+export type BotsScopeOptions = {
+  registry: BotRegistryStore;
+  link: () => ScoutsLink | null;
+  /** The machine's account stores (null with sync off or signed out of every store). */
+  accountStores: () => { settings: AccountSettingsStore; vault: AccountVaultStore } | null;
+  /** True when the scout's home is this machine and no project runtime here hosts it (`router.resolve`). */
+  hostsHere: (botId: BotId) => boolean;
+  localDeviceId: () => string | null;
+  localDeviceName?: () => string | null;
+  logger: Logger;
+  createRuntime?: typeof import("../../bootstrap").createAdeRuntime;
+};
+
+export class BotsScope implements BotsScopeHandle {
+  private runtimePromise: Promise<AdeRuntime> | null = null;
+  /** Which scout each chat is (filled when a scout's chat is made or found). */
+  private readonly sessionBots = new Map<string, BotId>();
+  /** One host step per scout at a time (set, then its chat). */
+  private readonly hosting = new Map<BotId, Promise<BotServiceSet>>();
+  private readonly detachers: Array<() => void> = [];
+  private stopRegistry: (() => void) | null = null;
+  private reconciling: Promise<void> | null = null;
+  private reconcileAgain = false;
+  private disposed = false;
+
+  readonly services: MutableBotServiceRegistry;
+
+  constructor(private readonly options: BotsScopeOptions) {
+    this.services = createBotServiceRegistry({
+      sessionBotId: (sessionId) => this.sessionBots.get(sessionId) ?? null,
+    });
+  }
+
+  /** The scouts this machine should host here now. Never throws. */
+  private wanted(): BotSummary[] {
+    try {
+      return this.options.registry.list().filter((bot) => this.options.hostsHere(bot.id));
+    } catch (error) {
+      this.options.logger.warn("bots.scope_wanted_failed", { error: errorText(error) });
+      return [];
+    }
+  }
+
+  /**
+   * At the brain's start: boots only when this machine hosts a scout here,
+   * and follows the registry from then on (no timer: the registry's change
+   * signal rides the settings store's existing sync).
+   */
+  start(): void {
+    if (this.stopRegistry || this.disposed) return;
+    this.stopRegistry = this.options.registry.onChange(() => this.scheduleReconcile());
+    if (this.wanted().length) this.scheduleReconcile();
+  }
+
+  private scheduleReconcile(): void {
+    if (this.disposed) return;
+    if (this.reconciling) {
+      this.reconcileAgain = true;
+      return;
+    }
+    this.reconciling = this.reconcile()
+      .catch((error: unknown) => this.options.logger.warn("bots.scope_reconcile_failed", { error: errorText(error) }))
+      .finally(() => {
+        this.reconciling = null;
+        if (this.reconcileAgain) {
+          this.reconcileAgain = false;
+          this.scheduleReconcile();
+        }
+      });
+  }
+
+  /** Hosts every wanted scout; lets go of the ones that moved away or were deleted. Boots only when one is wanted. */
+  private async reconcile(): Promise<void> {
+    const wanted = this.wanted();
+    const wantedIds = new Set(wanted.map((bot) => bot.id));
+    if (!wanted.length && !this.runtimePromise) return;
+    for (const set of this.services.list()) {
+      if (wantedIds.has(set.botId)) continue;
+      this.services.remove(set.botId);
+      this.hosting.delete(set.botId);
+      for (const [sessionId, botId] of this.sessionBots) if (botId === set.botId) this.sessionBots.delete(sessionId);
+      this.options.logger.info("bots.scope_released", { botId: set.botId });
+      await disposeBotServices(set);
+    }
+    for (const bot of wanted) {
+      if (this.disposed) return;
+      await this.hostScout(bot.id).catch((error: unknown) => {
+        this.options.logger.warn("bots.scope_host_failed", { botId: bot.id, error: errorText(error) });
+      });
+    }
+  }
+
+  /** Boots the scope when needed and hosts the scout: its services, then its chat. */
+  async hostScout(botId: BotId): Promise<{ runtime: AdeRuntime; set: BotServiceSet }> {
+    const runtime = await this.getRuntime();
+    let pending = this.hosting.get(botId);
+    if (!pending) {
+      pending = this.host(botId, runtime);
+      this.hosting.set(botId, pending);
+      pending.catch(() => this.hosting.delete(botId));
+    }
+    return { runtime, set: await pending };
+  }
+
+  private async host(botId: BotId, runtime: AdeRuntime): Promise<BotServiceSet> {
+    const bot = this.options.registry.get(botId);
+    if (!bot) throw new Error(`No ${BRAND.BOT_NOUN} ${botId} is on this account.`);
+    const chat = runtime.agentChatService;
+    if (!chat) throw new Error(`The ${BRAND.BOTS_NOUN}' chat service isn't running here.`);
+    let set = this.services.get(botId);
+    if (!set) {
+      set = this.buildSet(bot, runtime, chat);
+      this.services.add(set);
+    }
+    // Its one chat, made now so its routines and asks have somewhere to land.
+    // A chat starts no agent until a message arrives.
+    const workspace = path.join(resolveBotsWorkspacesRoot(resolveMachineAdeLayout()), botId);
+    fs.mkdirSync(workspace, { recursive: true, mode: 0o700 });
+    const session = await chat.ensureIdentitySession({
+      identityKey: "cto",
+      botId,
+      laneId: await this.laneId(runtime),
+      ...(bot.brain?.modelId ? { modelId: bot.brain.modelId } : {}),
+      ...(bot.brain?.reasoningEffort ? { reasoningEffort: bot.brain.reasoningEffort } : {}),
+      permissionMode: "full-auto",
+    });
+    this.sessionBots.set(session.id, botId);
+    return set;
+  }
+
+  private buildSet(bot: BotSummary, runtime: AdeRuntime, chat: NonNullable<AdeRuntime["agentChatService"]>): BotServiceSet {
+    const link = this.options.link();
+    if (!link) throw new Error(`${BRAND.BOTS_NAME} aren't ready on this computer yet.`);
+    const stores = this.options.accountStores();
+    const origin = bot.project?.origin ?? null;
+    const botId = bot.id;
+    return createBotServices({
+      botId,
+      host: { kind: "machine" },
+      adeDir: botMemoryRoot(runtime.projectRoot, botId),
+      projectId: botId,
+      db: runtime.db,
+      vault: stores?.vault ?? null,
+      settings: stores
+        ? {
+            get: (scope, key) => stores.settings.get(scope, key),
+            set: (scope, key, value) => stores.settings.set(scope, key, value),
+            sync: () => stores.settings.sync(),
+          }
+        : null,
+      aboutYou: link.aboutYou,
+      skillShelf: link.skillShelf,
+      logger: this.options.logger,
+      project: bot.project,
+      projectScope: bot.project
+        ? ctoBotScopeFor({ origin, deviceId: bot.project.localDeviceId ?? null, projectId: null })
+        : null,
+      copyRef: botCopyRef(bot, origin),
+      readHome: () => {
+        const home = this.options.registry.get(botId)?.home ?? null;
+        return home ? botHomeToCtoHomeRecord(home) : null;
+      },
+      deviceId: this.options.localDeviceId,
+      deviceName: this.options.localDeviceName ?? (() => null),
+      chat: {
+        readSources: () => chat.readCtoAccountCopySources(botId),
+        replaceRoutines: (routines) => chat.replaceCtoRoutines(routines, botId),
+        startFreshThread: () => chat.startFreshCtoThread(botId),
+        threadIsBusy: () => chat.isCtoThreadBusy(botId),
+      },
+    });
+  }
+
+  /** A chat event in this scope: a scout's turn ended, so its account copy saves. */
+  noteChatEvent(sessionId: string): void {
+    const botId = this.sessionBots.get(sessionId);
+    if (!botId) return;
+    try {
+      this.services.get(botId)?.accountCopy?.noteTurnEnded();
+    } catch (error) {
+      this.options.logger.warn("bots.scope_copy_note_failed", { botId, error: errorText(error) });
+    }
+  }
+
+  async laneId(runtime: AdeRuntime): Promise<string> {
+    const lanes = await runtime.laneService.list({ includeArchived: false, includeStatus: false });
+    const primary = lanes.find((lane) => lane.laneType === "primary") ?? lanes[0];
+    if (!primary) throw new Error(`The ${BRAND.BOTS_NOUN}' workspace is unavailable.`);
+    return primary.id;
+  }
+
+  /** The runtime if booted; never boots it. */
+  async bootedRuntime(): Promise<AdeRuntime | null> {
+    return await this.runtimePromise?.catch(() => null) ?? null;
+  }
+
+  /** The runtime only if it is already up; never boots it. */
+  peekRuntime(): Promise<AdeRuntime> | null {
+    return this.runtimePromise;
+  }
+
+  /** The runtime, booting it when needed (an answer to an ask a scout here sent). */
+  async runtimeForDelivery(): Promise<AdeRuntime> {
+    return await this.getRuntime();
+  }
+
+  /** Never boots the runtime to answer. */
+  async activitySummary(): Promise<RuntimeActivityCounts> {
+    const runtime = await this.bootedRuntime();
+    return runtime ? summarizeRuntimeActivity(runtime) : { activeAgentTurns: 0, activeWorkSessions: 0 };
+  }
+
+  /** The cloud busy list's read; never boots the runtime. */
+  async busyFacts(): Promise<Pick<CloudBusyFacts, "chats" | "terminals" | "watchedTerminals">> {
+    const runtime = await this.bootedRuntime();
+    return runtime ? readRuntimeBusyFacts(runtime) : { chats: [], terminals: [] };
+  }
+
+  /**
+   * The scope's chat events as they happen (no replay), only while it is up:
+   * a subscriber of `bots.subscribeEvents` with `chatEvents` sees its scouts'
+   * chats stream. Never boots the runtime; answers null when it is down.
+   */
+  async subscribeChatEvents(listener: (event: BufferedEvent, eventEpoch: string) => void): Promise<(() => void) | null> {
+    const runtime = await this.bootedRuntime();
+    if (!runtime) return null;
+    const epoch = runtime.eventBuffer.epoch();
+    return runtime.eventBuffer.subscribe((event) => listener(event, epoch));
+  }
+
+  /** Hear a chat service's scout status changes (the link writes the rows). */
+  private attachStatus(runtime: AdeRuntime): void {
+    const link = this.options.link();
+    const chat = runtime.agentChatService;
+    if (link && chat) this.detachers.push(link.attachChatService(chat));
+  }
+
+  private async getRuntime(): Promise<AdeRuntime> {
+    if (this.disposed) throw new Error(`${BRAND.BOTS_NAME} have stopped on this computer.`);
+    if (this.runtimePromise) return await this.runtimePromise;
+    this.runtimePromise = this.createRuntime();
+    try {
+      const runtime = await this.runtimePromise;
+      this.attachStatus(runtime);
+      return runtime;
+    } catch (error) {
+      this.runtimePromise = null;
+      throw error;
+    }
+  }
+
+  private async createRuntime(): Promise<AdeRuntime> {
+    const layout = resolveMachineAdeLayout();
+    const stateRoot = resolveBotsStateRoot(layout);
+    const workspaceRoot = resolveBotsWorkspacesRoot(layout);
+    fs.mkdirSync(stateRoot, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(workspaceRoot, { recursive: true, mode: 0o700 });
+    const createRuntime = this.options.createRuntime ?? (await import("../../bootstrap")).createAdeRuntime;
+    this.options.logger.info("bots.scope_boot", {});
+    return await createRuntime({
+      projectRoot: stateRoot,
+      workspaceRoot,
+      primaryWorktreePath: workspaceRoot,
+      chatRuntime: "agent",
+      runtimeProfile: "chat",
+      publishPushEvents: false,
+      syncRuntime: { enabled: false },
+      scouts: {
+        link: this.options.link,
+        botsScope: {
+          services: this.services,
+          noteChatEvent: (sessionId) => this.noteChatEvent(sessionId),
+        },
+      },
+    });
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true;
+    this.stopRegistry?.();
+    this.stopRegistry = null;
+    for (const detach of this.detachers.splice(0)) detach();
+    const sets = this.services.list();
+    for (const set of sets) this.services.remove(set.botId);
+    await Promise.all(sets.map((set) => disposeBotServices(set)));
+    const pending = this.runtimePromise;
+    this.runtimePromise = null;
+    const runtime = await pending?.catch(() => null);
+    await runtime?.dispose();
+  }
+}

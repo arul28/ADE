@@ -1,4 +1,5 @@
 import type { ChatLaunchService } from "../../../../desktop/src/main/services/chat/chatLaunchService";
+import { registerBotRemoteCommands, type BotsSyncHost } from "./botRemoteCommands";
 import { isLaneShareGuestCommand } from "./laneShareGuestPolicy";
 import { chatRowsHiddenAfterFailedRead, fallbackUnprojectedChatSession, listSessionsWithChatProjection } from "../../../../desktop/src/main/services/sessions/chatSessionProjection";
 import { cloudMacCliGuidance } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
@@ -732,6 +733,8 @@ type SyncRemoteCommandServiceArgs = {
   ctoMemoryService?: CtoMemoryService | null;
   /** The CTO's account copy, read when a phone asks (the brain builds it after this service). */
   ctoAccountCopyService?: () => CtoAccountCopyService | null;
+  /** DAEX Scouts: the brain's scouts host and registry (`botRemoteCommands.ts`), read at each call. */
+  bots?: (() => BotsSyncHost | null) | null;
   linearCredentialService?: ReturnType<typeof createLinearCredentialService> | null;
   linearOAuthService?: ReturnType<typeof createLinearOAuthService> | null;
   /**
@@ -9454,6 +9457,7 @@ export function createSyncRemoteCommandService(args: SyncRemoteCommandServiceArg
   registerPushRemoteCommands({ args, register });
   registerSyncRemoteCommands({ args, register });
   registerCtoRemoteCommands({ args, register });
+  registerBotRemoteCommands(args, register as Parameters<typeof registerBotRemoteCommands>[1]);
   registerGitAndFileRemoteCommands({ args, register });
   registerTerminalRemoteCommands({ args, register });
   registerArchiveRemoteCommands({ args, register });
