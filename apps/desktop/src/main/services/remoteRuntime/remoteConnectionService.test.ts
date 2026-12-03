@@ -3535,4 +3535,54 @@ describe("uploadChatAttachment", () => {
       filename: "missing.png",
     })).rejects.toThrow(/not sharing this project/i);
   });
+
+  it("retries idempotent chat.createThreadComment after waking a just-slept cloud computer instead of failing outcome unknown", async () => {
+    const computer = target("cloud-comment-wake", 1_700_000_000);
+    const registry = {
+      list: vi.fn(() => [computer]),
+      get: vi.fn((id: string) => (id === computer.id ? computer : null)),
+    } as unknown as RemoteTargetRegistry;
+    let attempts = 0;
+    const pool = {
+      onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
+      onEntryConnected: vi.fn(() => () => {}),
+      onDialFailed: vi.fn(() => () => {}),
+      onEntryEvicted: vi.fn(() => () => {}),
+      connect: vi.fn(async (entry: RemoteRuntimeTarget) => ({
+        ...connectResult(entry),
+        capabilities: { ...connectResult(entry).capabilities, threadCommentClientDedupe: true },
+      })),
+      disconnect: vi.fn(async () => undefined),
+      callActionForTarget: vi.fn(async (
+        _entry: RemoteRuntimeTarget,
+        _projectId: string,
+        request: { domain: string; action: string; args?: Record<string, unknown> },
+      ) => {
+        attempts += 1;
+        if (attempts === 1) throw new RemoteActionOutcomeUnknownError(false);
+        return { domain: request.domain, action: request.action, result: { id: "comment-1" } };
+      }),
+      ...poolConnectStateStubs(),
+    } as unknown as RemoteConnectionPool;
+    const wakeForUse = vi.fn(async () => true as const);
+    const service = new RemoteConnectionService(registry, pool, { wakeForUse }, pairedStoreStub());
+    await service.connect(computer.id);
+    wakeForUse.mockClear();
+
+    const answer = await service.callAction(
+      computer.id,
+      "project-1",
+      {
+        domain: "chat",
+        action: "createThreadComment",
+        args: { sessionId: "chat-1", clientId: "client-comment-1", body: "Please fix" },
+      },
+      { wakeCause: "user" },
+    );
+
+    expect(wakeForUse).toHaveBeenCalled();
+    expect(attempts).toBe(2);
+    expect(answer).toMatchObject({ action: "createThreadComment", result: { id: "comment-1" } });
+  });
 });

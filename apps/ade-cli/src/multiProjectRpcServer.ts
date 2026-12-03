@@ -3631,6 +3631,8 @@ export function createMultiProjectRpcRequestHandler(
           // `chat.sendMessage` drops a repeat of a `clientSendId` it has seen.
           // A client retries a send of unknown outcome only against this.
           clientSendDedupe: true,
+          // `chat.createThreadComment` drops a repeat of a `clientId` it has seen.
+          threadCommentClientDedupe: true,
           // `chat.typeIntoCli` takes `when: "now"` (older desktops' terminal
           // local line) and answers a repeat of a `clientMessageId` once, in both modes.
           agentCliTypeNow: true,

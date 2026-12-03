@@ -31,6 +31,7 @@ import {
   type ThreadCommentError,
   useThreadCommentActions,
 } from "./ThreadCommentControls";
+import { shouldHoldThreadCommentOnDevice } from "../../state/cloudSavedChatsSync";
 import {
   addLocalThreadComment,
   captureThreadCommentBaseline,
@@ -524,9 +525,10 @@ export function ThreadCommentLayer({
       anchor: saving.anchor,
       body,
     };
-    // The chat's ADE Cloud computer rests: the comment stays on this device
-    // until a send carries it, so writing it never wakes the computer.
-    if (machineRests) {
+    // The chat's ADE Cloud computer rests (or is currently offline/saved): the
+    // comment stays on this device until a send carries it, so writing it never
+    // wakes the computer prematurely.
+    if (shouldHoldThreadCommentOnDevice(machineRests, pin)) {
       try {
         holdThreadCommentOnDevice(sessionId, fields);
         discardDraft();

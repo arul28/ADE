@@ -2070,7 +2070,7 @@ async function deleteOwedComputers(env: CloudEnv, provider: CloudProvider, now: 
     try {
       await deleteComputer(env, provider, computer, args, now);
       if (owed) logCloud("cloud.delete_owed_done", { launchId: owed.launchId, instanceId: computer.instance_id, tries: owed.tries + 1 });
-      if (after) await runAfterSteps(env, computer, after, now);
+      if (after) await runAfterSteps(env, computer, after, now, why?.reason);
     } catch (error) {
       if (owed) {
         const tries = owed.tries + 1;
@@ -2112,7 +2112,27 @@ const MAC_DELETE_REFUSED_RETRY_MS = 60 * 60_000;
 const AFTER_STEPS_REPORT_EVERY = 60;
 
 /** A person's delete's after-steps, as its mark keeps them (`MacDeleteAfterSave.after`), read loosely. */
-type AfterSteps = { personDeletedLane?: unknown; laneId?: unknown; machineKey?: unknown };
+type AfterSteps = { personDeletedLane?: unknown; laneId?: unknown; machineKey?: unknown; keepChats?: unknown };
+
+/**
+ * Records a retry mark on an already-closed computer row (`deleted_at is not null`)
+ * when `afterComputerDeleted` did not finish (for example a transient D1 or R2
+ * error deleting saved chats or `@` menus), so `finishAfterSteps` retries it on
+ * later cron ticks without re-invoking the provider's delete.
+ */
+export async function scheduleAfterDeleteRetry(
+  env: CloudEnv,
+  computer: Pick<ComputerRow, "instance_id" | "user_id">,
+  after: { personDeletedLane: boolean; laneId: string | null; machineKey: string | null; keepChats?: boolean },
+  now: number,
+): Promise<void> {
+  await env.DB.prepare(`
+    update cloud_computers
+    set mac_delete_after_save_at = coalesce(mac_delete_after_save_at, ?),
+        mac_delete_after_save_json = ?
+    where instance_id = ? and user_id = ? and deleted_at is not null
+  `).bind(now, JSON.stringify({ after }), computer.instance_id, computer.user_id).run();
+}
 
 /** Merges facts into a marked Mac's mark (`mac_delete_after_save_json`). */
 async function setMarkFacts(env: CloudEnv, computer: Pick<ComputerRow, "instance_id" | "mac_delete_after_save_at">, facts: Record<string, unknown>): Promise<void> {
@@ -2127,11 +2147,17 @@ async function setMarkFacts(env: CloudEnv, computer: Pick<ComputerRow, "instance
  * ran: `afterDone` then. A failure stays for the next tick (`finishAfterSteps`), reported on the first and every
  * `AFTER_STEPS_REPORT_EVERY` more. Never throws.
  */
-async function runAfterSteps(env: CloudEnv, computer: ComputerRow, after: AfterSteps, now: number): Promise<void> {
+async function runAfterSteps(env: CloudEnv, computer: ComputerRow, after: AfterSteps, now: number, reason?: unknown): Promise<void> {
   try {
     // The lane and key as at the delete: the close clears the row's lane.
     const text = (value: unknown, fallback: string | null | undefined) => (typeof value === "string" ? value : fallback ?? null);
-    const finished = await afterComputerDeleted(env, { ...computer, lane_id: text(after.laneId, computer.lane_id), machine_key: text(after.machineKey, computer.machine_key) }, after.personDeletedLane === true);
+    const finished = await afterComputerDeleted(
+      env,
+      { ...computer, lane_id: text(after.laneId, computer.lane_id), machine_key: text(after.machineKey, computer.machine_key) },
+      after.personDeletedLane === true,
+      // Legacy Mac move marks stored `reason: "moved"` before `after.keepChats` existed.
+      { keepChats: after.keepChats === true || reason === "moved" },
+    );
     // Done only when every step went: a step that failed is tried again at the next tick.
     if (!finished) throw new Error("A step after the delete didn't finish.");
     await setMarkFacts(env, computer, { afterDone: true });
@@ -2156,8 +2182,8 @@ async function finishAfterSteps(env: CloudEnv, now: number, markSql: (path: stri
     order by coalesce(${markSql("$.afterTriedAt")}, mac_delete_after_save_at) limit ?
   `).bind(UNJOINED_PER_TICK).all<ComputerRow>()).results ?? [];
   for (const computer of rows) {
-    const why = parseJsonColumn<{ after?: AfterSteps } | null>(computer.mac_delete_after_save_json ?? null, null, { launchId: computer.instance_id, column: "mac_delete_after_save_json" });
-    await runAfterSteps(env, computer, why?.after ?? {}, now);
+    const why = parseJsonColumn<{ after?: AfterSteps; reason?: unknown } | null>(computer.mac_delete_after_save_json ?? null, null, { launchId: computer.instance_id, column: "mac_delete_after_save_json" });
+    await runAfterSteps(env, computer, why?.after ?? {}, now, why?.reason);
   }
 }
 

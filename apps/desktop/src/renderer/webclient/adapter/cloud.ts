@@ -561,6 +561,11 @@ export function createWebCloudNamespace(
         if (!api) throw new Error(`Sign in to ${BRAND.NAME} to delete a saved chat.`);
         await api.deleteSavedChat(machineKey, chatId);
       },
+      deleteLane: async ({ machineKey, laneId }) => {
+        const api = accountClient.cloudApi();
+        if (!api) throw new Error(`Sign in to ${BRAND.NAME} to delete this lane's saved data.`);
+        await api.deleteSavedChatsForLane(machineKey, laneId);
+      },
       // Straight from the account with the person's token: a picture is no read for a connected machine to relay.
       readProof: async ({ machineKey, chatId, artifactId }) => {
         // A failed read throws (the caller remembers only "none saved"); a 404 is null.

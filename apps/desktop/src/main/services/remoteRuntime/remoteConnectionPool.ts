@@ -40,7 +40,7 @@ import { subscribeMachineEvents, type MachineEventRequest } from "../bots/machin
 import type { RemotePtyDataFilter } from "../pty/ptyDataSubscriptions";
 import { bootstrapRemoteRuntime, ensureRemoteProject } from "./remoteBootstrap";
 import type { RemoteTargetRegistry } from "./remoteTargetRegistry";
-import { actionWaitsWhileRunning, isReplaySafeAdeAction } from "../../../shared/adeActionAccess";
+import { actionWaitsWhileRunning, chatWriteDedupeId, isReplaySafeAdeAction } from "../../../shared/adeActionAccess";
 import { checkLinkAlive, SharedLinkChecks, type LinkCheck } from "./remoteLinkLiveness";
 import { REMOTE_PENDING_SILENCE_CHECK_MS } from "../../../shared/remoteConnectionPhase";
 import { RUNNING_REQUEST_MAX_EXTENSION_MS } from "../../../shared/runningRequests";
@@ -466,16 +466,21 @@ function shouldRetryRemoteRuntimeAction(
  */
 export function isDedupedSend(
   request: RemoteRuntimeActionRequest,
-  capabilities: Pick<RemoteRuntimeCapabilities, "clientSendDedupe" | "agentCliTypeNow"> | null | undefined,
+  capabilities: Pick<RemoteRuntimeCapabilities, "clientSendDedupe" | "agentCliTypeNow" | "threadCommentClientDedupe"> | null | undefined,
 ): boolean {
-  if (request.domain !== "chat") return false;
-  const args = request.args as { clientSendId?: unknown; clientMessageId?: unknown } | undefined;
-  const id = request.action === "sendMessage" && capabilities?.clientSendDedupe === true
-    ? args?.clientSendId
-    : request.action === "typeIntoCli" && capabilities?.agentCliTypeNow === true
-      ? args?.clientMessageId
-      : null;
-  return typeof id === "string" && id.trim().length > 0;
+  if (!chatWriteDedupeId(request.domain, request.action, request.args)) return false;
+  switch (request.action) {
+    case "sendMessage":
+      return capabilities?.clientSendDedupe === true;
+    case "typeIntoCli":
+      return capabilities?.agentCliTypeNow === true;
+    case "createThreadComment":
+      return capabilities?.threadCommentClientDedupe === true;
+    case "deleteThreadComment":
+      return true;
+    default:
+      return false;
+  }
 }
 
 /**

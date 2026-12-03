@@ -67,6 +67,13 @@ export type MachineConnectOptions = {
    * make room for it.
    */
   background?: boolean;
+  /**
+   * True: a send or comment write to this cloud computer was just refused
+   * (sleeping, reconnecting, or stale link). Check the account server and wake
+   * it even if a local socket still reads connected. Ignored when `background`
+   * is true or `connect` is false.
+   */
+  forceWakeCheck?: boolean;
 };
 
 /** Machine keys compare without case or surrounding space. */

@@ -4284,4 +4284,146 @@ describe("the OpenCode Fast chip reads the effort a launch sends", () => {
       (window as any).ade = previousAde;
     }
   });
+
+  it("keeps the caret after a pasted DAEX link and never jumps to offset 0 when typing fast before draft catches up", async () => {
+    const firstUrl = "https://ade-app.dev/open?type=session&id=11111111-1111-1111-1111-111111111111";
+    const secondUrl = "https://ade-app.dev/open?type=session&id=22222222-2222-2222-2222-222222222222";
+    const resolveSmartLinkPreview = vi.fn(async ({ url }: { url: string }) => ({
+      url,
+      provider: "ade" as const,
+      kind: "ade_session" as const,
+      label: "Chat link",
+      title: "Chat link",
+    }));
+    (window as any).ade = { agentChat: { resolveSmartLinkPreview } };
+
+    const emitted: string[] = [];
+    const onDraftChange = vi.fn((next: string) => emitted.push(next));
+    const initialDraft = `Check ${firstUrl} and also `;
+    const props = buildComposerProps({
+      draft: initialDraft,
+      turnActive: false,
+      onDraftChange,
+    });
+    const view = render(<AgentChatComposer {...props} />, { wrapper: ChatScope });
+
+    const editor = await waitFor(() => {
+      const el = screen.getByRole("textbox");
+      if (!el.getAttribute("contenteditable")) throw new Error("rich editor not mounted");
+      return el;
+    });
+    editor.focus();
+    // Put caret at end of the paragraph text node after the first chip.
+    const tailText = editor.lastChild as Text;
+    expect(tailText.nodeType).toBe(Node.TEXT_NODE);
+    const sel = window.getSelection()!;
+    const endRange = document.createRange();
+    endRange.setStart(tailText, tailText.textContent!.length);
+    endRange.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(endRange);
+
+    // Simulate Blink's execCommand("insertText") inserting the pasted URL at the caret and firing input.
+    const originalExec = document.execCommand;
+    document.execCommand = vi.fn((command: string, _ui?: boolean, value?: string) => {
+      if (command !== "insertText" || typeof value !== "string") return false;
+      const r = window.getSelection()!.getRangeAt(0);
+      const inserted = document.createTextNode(value);
+      r.insertNode(inserted);
+      const after = document.createRange();
+      after.setStart(inserted, inserted.textContent!.length);
+      after.collapse(true);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(after);
+      fireEvent.input(editor, { inputType: "insertText" });
+      return true;
+    }) as typeof document.execCommand;
+
+    try {
+      fireEvent.paste(editor, {
+        clipboardData: {
+          files: [],
+          items: [],
+          getData: (type: string) => (type === "text/plain" ? secondUrl : ""),
+        },
+      });
+
+      // Synchronously tokenized into a second chip (no 16ms rAF wait!) with caret right after it.
+      const chips = editor.querySelectorAll<HTMLElement>("[data-composer-chip='smart-link']");
+      expect(chips).toHaveLength(2);
+      const pastedDraft = emitted[emitted.length - 1]!;
+      expect(pastedDraft).toBe(`${initialDraft}${secondUrl}`);
+      const postPasteRange = sel.getRangeAt(0);
+      const secondChipIndex = Array.prototype.indexOf.call(editor.childNodes, chips[1]);
+      expect(postPasteRange.startContainer).toBe(editor);
+      expect(postPasteRange.startOffset).toBe(secondChipIndex + 1);
+
+      // User types ", fast" BEFORE React commits the paste's `draft` prop.
+      const fastNode = document.createTextNode(", fast");
+      editor.appendChild(fastNode);
+      const fastRange = document.createRange();
+      fastRange.setStart(fastNode, fastNode.textContent!.length);
+      fastRange.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(fastRange);
+      fireEvent.input(editor, { inputType: "insertText" });
+
+      // React now commits the 1-tick-older `pastedDraft`: it MUST NOT wipe the DOM or jump caret to offset 0!
+      view.rerender(<AgentChatComposer {...props} draft={pastedDraft} />);
+
+      expect(editor.querySelectorAll("[data-composer-chip='smart-link']")).toHaveLength(2);
+      expect(editor.lastChild?.textContent).toBe(", fast");
+      expect(sel.getRangeAt(0).startContainer).toBe(fastNode);
+      expect(sel.getRangeAt(0).startOffset).toBe(", fast".length);
+    } finally {
+      document.execCommand = originalExec;
+    }
+  });
+
+  it("promotes a plain textarea synchronously on smart-link paste with caret placed after the chip", async () => {
+    const url = "https://ade-app.dev/open?type=session&id=33333333-3333-3333-3333-333333333333";
+    (window as any).ade = {
+      agentChat: {
+        resolveSmartLinkPreview: vi.fn(async () => ({
+          url,
+          provider: "ade" as const,
+          kind: "ade_session" as const,
+          label: "Chat link",
+          title: "Chat link",
+        })),
+      },
+    };
+    const Wrapper = () => {
+      const [draft, setDraft] = useState("See ");
+      return <AgentChatComposer {...buildComposerProps({ draft, turnActive: false, onDraftChange: setDraft })} />;
+    };
+    render(<Wrapper />, { wrapper: ChatScope });
+
+    const textarea = screen.getByPlaceholderText("Type to vibecode...") as HTMLTextAreaElement;
+    textarea.focus();
+    const pasteAllowed = fireEvent.paste(textarea, {
+      clipboardData: {
+        files: [],
+        items: [],
+        getData: (type: string) => (type === "text/plain" ? url : ""),
+      },
+    });
+    expect(pasteAllowed).toBe(true);
+    // Microtasks run between Chromium's paste and input/change events: the pending smart-link paste flag must survive them.
+    await Promise.resolve();
+    const nextValue = `See ${url}`;
+    fireEvent.change(textarea, { target: { value: nextValue, selectionStart: nextValue.length, selectionEnd: nextValue.length } });
+
+    // Promoted immediately without needing requestAnimationFrame, with caret at the end after the chip.
+    const editor = screen.getByRole("textbox");
+    expect(editor.getAttribute("contenteditable")).toBe("true");
+    const chip = editor.querySelector<HTMLElement>("[data-composer-chip='smart-link']");
+    expect(chip).toBeTruthy();
+    const sel = window.getSelection()!;
+    expect(sel.rangeCount).toBe(1);
+    const range = sel.getRangeAt(0);
+    const chipIndex = Array.prototype.indexOf.call(editor.childNodes, chip);
+    expect(range.startContainer).toBe(editor);
+    expect(range.startOffset).toBe(chipIndex + 1);
+  });
 });

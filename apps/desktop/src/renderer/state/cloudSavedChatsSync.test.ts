@@ -316,4 +316,46 @@ describe("a lane deleted while a saved chats read is out", () => {
     await read();
     expect(listed()).toEqual({ lanes: ["lane-other"], chats: ["chat-other-lane"] });
   });
+
+  it("ignores orphaned terminal copies of a deleted unkept cloud computer with no saved chats", async () => {
+    const orphanMachineId = `${SAVED_CHATS_MACHINE_PREFIX}key-orphan-term`;
+    window.ade = {
+      cloud: { savedChats: { list: async () => ({ nextCursor: null, chats: [] }) } },
+      adeCloud: {
+        projectOverview: async () => ({
+          origin: "repo-key",
+          lanes: [],
+          truncated: false,
+          chats: [],
+          nextChatCursor: null,
+          sessions: [{
+            machineKey: "key-orphan-term",
+            sessionId: "shell-1",
+            instanceId: "nmj0hbrr94",
+            laneId: "lane-orphan",
+            laneName: "Chat Load Error Investigation",
+            laneColor: null,
+            kind: "shell",
+            toolType: "shell",
+            title: "App Control",
+            status: "exited",
+            updatedAt: 2,
+            lastActivityAt: 2,
+            projectKey: "repo-key",
+            format: "text",
+          }],
+          git: [],
+          deletingSoon: [],
+          checkedAt: 2,
+        }),
+      },
+    } as unknown as typeof window.ade;
+    // Mark lane index fresh with no live computer matching key-orphan-term.
+    const { noteCloudLaneMachines } = await import("./adeCloudLaneIndex");
+    noteCloudLaneMachines([]);
+
+    await refreshCloudSavedChats({ projectKey: "repo-key", isActive: () => true, connections: [] as never });
+
+    expect(useAppStore.getState().crossMachineLanesByMachineId[orphanMachineId]).toBeUndefined();
+  });
 });

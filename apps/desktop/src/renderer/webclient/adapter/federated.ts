@@ -46,6 +46,7 @@ import { CloudApiError } from "../../../shared/cloudApiClient";
 import { CLOUD_CHAT_MESSAGE_MAX_CHARS, cloudChatMessageSettingsOf, isCloudRefusalCode } from "../../../../../account-directory/src/cloud/contract";
 import { BRAND } from "../../../shared/brand";
 import { WOKEN_MACHINE_STILL_STARTING, cloudComputerComingUp, wokenMachineConnectWaitMs } from "../../../shared/wokenMachine";
+import { isCloudMacInstanceId } from "../../../shared/cloudMac";
 import { AdeExpectedError } from "../../../shared/expectedError";
 import { createAccountSettingsNamespace } from "./account";
 import { createWebBots } from "./bots";
@@ -1164,8 +1165,10 @@ export function createFederatedWebAdapter({
       // A person's connect (a click, a send) while the saved connection is
       // down or coming back: the account list may not say yet that the
       // computer went to sleep, and then it would only be dialed. Read it once.
-      if (options?.background !== true && options?.connect !== false && saved
-        && manager.getClient(saved.envId)?.getStatus().state !== "connected") {
+      const personConnect = options?.background !== true && options?.connect !== false;
+      const forceWakeCheck = personConnect && options?.forceWakeCheck === true;
+      if (personConnect && saved
+        && (forceWakeCheck || manager.getClient(saved.envId)?.getStatus().state !== "connected")) {
         await accountClient.loadMachines().catch(() => undefined);
       }
       const machine = accountMachineFor(key) ?? listed;
@@ -1197,11 +1200,11 @@ export function createFederatedWebAdapter({
       // would wait out its timeout. A person's connect asks too while this page
       // has read no ADE Cloud computer yet.
       const liveHere = saved != null && manager.getClient(saved.envId)?.getStatus().state === "connected";
-      const askServer = machine.sleepState !== "asleep" && (
+      const askServer = forceWakeCheck || (machine.sleepState !== "asleep" && (
         (!background && presence === "offline")
         || (presence === "online" && !liveHere
           && (isAdeCloudComputer({ machineKey: key }) || (!background && !adeCloudLaneIndexKnown())))
-      );
+      ));
       const askedComputer = askServer ? await serverComputerOf(key) : null;
       const serverComputer = askedComputer && isSleepingServerComputer(askedComputer) ? askedComputer : null;
       // A background connect never wakes one: it stops here instead of dialing.
@@ -1209,7 +1212,10 @@ export function createFederatedWebAdapter({
         return { ok: false, reason: "unreachable", machineKey: key, message: `${machineDisplayName(machine)} is asleep.` };
       }
       const asleep = !background && (
-        presence === "asleep" || (presence === "offline" && machine.sleepState === "asleep") || serverComputer != null
+        presence === "asleep"
+        || (presence === "offline" && machine.sleepState === "asleep")
+        || serverComputer != null
+        || (forceWakeCheck && askedComputer != null && askedComputer.status.toLowerCase() === "stopping")
       );
       // "Asleep" is also how an ordinary computer with a recent heartbeat
       // reads, and this browser cannot tell the two apart here: a wake that
@@ -1253,9 +1259,11 @@ export function createFederatedWebAdapter({
             (entry) => entry.target.id === environment.envId && entry.reconnectBlocked === "disconnected",
           ));
         };
+        const isCloudMac = machine.platform === "darwin"
+          || (askedComputer != null && isCloudMacInstanceId(askedComputer.id));
         // A failed wake still tries the saved connection once.
         const session = asleep || woke
-          ? await dialWhileWaking(connectOnce, disconnectedSince, woke ? wokenMachineConnectWaitMs(machine.platform === "darwin") : 0)
+          ? await dialWhileWaking(connectOnce, disconnectedSince, woke ? wokenMachineConnectWaitMs(isCloudMac) : 0)
           : await connectOnce();
         return {
           ok: true,

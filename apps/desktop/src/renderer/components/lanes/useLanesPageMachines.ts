@@ -27,6 +27,7 @@ import { reconnectingRowNote, sliceUnconfirmed, sliceUpdatedAtMs, useCrossMachin
 import { isCloudConnectionTarget, isSavedChatsMachineId } from "../../state/cloudSavedChats";
 import {
   COMPUTER_DELETED_ROW_NOTE,
+  DELETED_CLOUD_COMPUTER_MACHINE_ID,
   keptLaneSummary,
   useCloudLaneRowNotes,
   useCloudLanesWithoutComputerRows,
@@ -35,12 +36,6 @@ import {
 } from "../cloudLane/cloudLanesWithoutComputer";
 import { BRAND } from "../../../shared/brand";
 
-/**
- * The machine id of every ADE Cloud lane whose computer was deleted, in the
- * page's row keys (`ade-cloud-deleted:<laneId>`). No machine has this id, so
- * no call can be routed to it: `resolveLaneTarget` refuses these rows.
- */
-const DELETED_CLOUD_COMPUTER_MACHINE_ID = "ade-cloud-deleted";
 const DELETED_CLOUD_COMPUTER_REASON = `This lane's ${BRAND.CLOUD_NAME} computer was deleted.`;
 
 /**
