@@ -16,7 +16,7 @@
  *
  * With `where` (the provider page), each card also names the computers its
  * account is on, and the accounts that are only on other computers follow as
- * slim rows. Those have no actions: every action here runs on the page's machine.
+ * cards with no actions: every action here runs on the page's machine.
  *
  * The routing switches are gated on the fact that makes them meaningful —
  * smart balance on there being more than one account, auto-start on the
@@ -24,7 +24,7 @@
  * as a promise.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowsClockwise, Plus } from "@phosphor-icons/react";
+import { ArrowsClockwise } from "@phosphor-icons/react";
 import { COLORS, SANS_FONT, outlineButton } from "../../../lanes/laneDesignTokens";
 import { ProviderPanel } from "../../providerSectionPrimitives";
 import { SettingsToggle } from "../../primitives/SettingsControls";
@@ -44,14 +44,15 @@ import { HintDot } from "./HintDot";
 import { AccountCard, type CardState, type ClaudeAccountSettingPatch, type RowMenuAction } from "./AccountCard";
 import { useAccountSignInSheet } from "../AccountSignInSheet";
 import { pinnedProviderInstances, useProviderInstances } from "./useProviderInstances";
-import { useSettingsMachineScope } from "../../SettingsMachineScope";
+import { useProvidersPlace, useSettingsMachineScope } from "../../SettingsMachineScope";
 import { checkProviderSignIn } from "../../../../lib/providerSignInCheck";
 import { providerActionMessage } from "../providerErrorMessage";
 import { CompactionSettings } from "../CompactionSettings";
 import { AdeCloudPassLink, passAccountLine, passAccountTitle, useComputerPassRows } from "../cloud/passAccounts";
 import { claudePassKeyOfAccountId, isClaudePassAccountId } from "../../../../../shared/types/providerLogins";
 import { BRAND } from "../../../../../shared/brand";
-import { AccountPlaces, AccountRows, AskComputersButton, type AccountsWhere } from "../computers/AccountPlaces";
+import { AccountPlaces, AccountRows, AddAccountButton, AskComputersButton, type AccountsWhere } from "../computers/AccountPlaces";
+import { ElsewhereAccountCard } from "./ElsewhereAccountCard";
 import { instanceAccountId } from "../computers/computerSignInsModel";
 
 export const SMART_BALANCE_HINT =
@@ -128,6 +129,7 @@ export function ProviderAccountsPanel({
   providerLabel,
   signIn = null,
   where = null,
+  onAddOpened = null,
 }: {
   provider: ProviderInstanceProvider;
   providerLabel: string;
@@ -135,9 +137,12 @@ export function ProviderAccountsPanel({
   signIn?: React.ReactNode;
   /** The computers each account is on. */
   where?: AccountsWhere | null;
+  /** Set when the link here asks to add an account: the sheet opens once, then this runs. */
+  onAddOpened?: (() => void) | null;
 }) {
   // Accounts belong to the machine the Settings page is showing.
   const { pin } = useSettingsMachineScope();
+  const place = useProvidersPlace();
   const { instances, settings, loading, bridgeMissing, error, reload, saveSettings } =
     useProviderInstances(provider);
   // The usage numbers come from the same machine as the accounts.
@@ -160,7 +165,6 @@ export function ProviderAccountsPanel({
   const errorRef = useRef<HTMLDivElement | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const gridWidth = useElementWidth(gridRef);
-  const columns = balancedColumns(instances.length, gridWidth);
 
   // A copy of another account's login is a card, not an account: it adds no
   // quota, so it neither counts in the header nor makes balancing meaningful.
@@ -173,6 +177,12 @@ export function ProviderAccountsPanel({
   // A cloud computer holds each Claude pass as an account; their state comes from its own status, read only then.
   const hasPassAccounts = provider === "claude" && instances.some((instance) => isClaudePassAccountId(instance.id));
   const passRows = useComputerPassRows(hasPassAccounts, pin);
+
+  useEffect(() => {
+    if (!onAddOpened || loading || bridgeMissing) return;
+    openSheet({ existing: null });
+    onAddOpened();
+  }, [bridgeMissing, loading, onAddOpened, openSheet]);
 
   const run = useCallback(
     async (work: () => Promise<unknown>) => {
@@ -336,7 +346,7 @@ export function ProviderAccountsPanel({
   if (bridgeMissing) {
     return signIn || where ? (
       <ProviderPanel title="Accounts" lead={signIn} actions={where ? <AskComputersButton where={where} /> : null}>
-        {where ? <AccountRows accounts={where.accounts} where={where} /> : null}
+        {where ? <AccountRows provider={provider} accounts={where.accounts} where={where} /> : null}
       </ProviderPanel>
     ) : null;
   }
@@ -352,7 +362,13 @@ export function ProviderAccountsPanel({
   const carded = new Set(whereOf.values());
   const elsewhere = !where || (loading && instances.length === 0)
     ? []
-    : where.accounts.filter((account) => !carded.has(account) && account.places.some((place) => place.computer.id !== where.computerId));
+    : where.accounts.filter((account) => !carded.has(account) && account.places.some((entry) => entry.computer.id !== where.computerId));
+  // A saved key is no account with usage: it stays a slim row.
+  const elsewhereCards = elsewhere.filter((account) => account.kind === "account");
+  const columns = balancedColumns(instances.length + elsewhereCards.length, gridWidth);
+  const titles = where?.accounts.map((account) => account.title) ?? [];
+  /** Usage is kept per email, so two accounts with one email have none to show apart. */
+  const usageEmail = (title: string) => (title.includes("@") && titles.filter((entry) => entry === title).length === 1 ? title : null);
 
   return (
     <>
@@ -364,13 +380,11 @@ export function ProviderAccountsPanel({
         actions={
           <>
             {where ? <AskComputersButton where={where} /> : null}
-            <button
-              type="button"
+            <AddAccountButton
+              where={where}
               style={outlineButton({ height: 26, padding: "0 10px", fontSize: 12 })}
-              onClick={() => openSheet({ existing: null })}
-            >
-              <Plus size={11} weight="bold" /> Add account
-            </button>
+              onAddHere={() => openSheet({ existing: null })}
+            />
           </>
         }
       >
@@ -397,6 +411,9 @@ export function ProviderAccountsPanel({
               background: COLORS.recessedBg,
             }}
           >
+            {place === "everywhere" ? (
+              <span style={{ fontSize: 12, fontFamily: SANS_FONT, color: COLORS.textMuted }}>On this computer:</span>
+            ) : null}
             {showSmartBalance ? (
               <RoutingSwitch
                 label="Smart balance"
@@ -485,7 +502,7 @@ export function ProviderAccountsPanel({
                 onSignIn={(target) => openSheet({ existing: target })}
                 replacedNote={replacedNote}
                 places={state.kind !== "copy" && whereOf.has(instance.id)
-                  ? <AccountPlaces account={providerAccountName(instance)} places={whereOf.get(instance.id)!.places} />
+                  ? <AccountPlaces provider={provider} account={providerAccountName(instance)} places={whereOf.get(instance.id)!.places} />
                   : null}
                 pass={isClaudePassAccountId(instance.id)
                   ? {
@@ -496,9 +513,21 @@ export function ProviderAccountsPanel({
               />
             );
           })}
+          {elsewhereCards.map((account) => (
+            <ElsewhereAccountCard
+              key={account.id}
+              provider={provider}
+              name={account.title}
+              email={usageEmail(account.title)}
+              snapshot={snapshot}
+              places={<AccountPlaces provider={provider} account={account.title} places={account.places} />}
+              nowMs={nowMs}
+              reducedMotion={reducedMotion}
+            />
+          ))}
         </div>
 
-        {where ? <AccountRows accounts={elsewhere} where={where} /> : null}
+        {where ? <AccountRows provider={provider} accounts={elsewhere.filter((account) => account.kind !== "account")} where={where} /> : null}
       </ProviderPanel>
 
       {/* Outside the panel: a folded panel must still open its own sheet. */}

@@ -333,9 +333,9 @@ function activePasses(account: ProviderLoginStatus) {
   return (account.claudePasses ?? []).flatMap((pass) => (!pass.unreadable && pass.on && pass.state !== "ended" ? [pass] : []));
 }
 
-function accountTitle(held: HeldAccount, place: AccountPlace): string {
+export function accountTitle(held: HeldAccount, computer: SignInComputer): string {
   if (held.kind === "github") return held.name ? `GitHub CLI login (${held.name})` : "GitHub CLI login";
-  return held.name ?? `Sign-in on ${inSentence(computerLabel(place.computer))}`;
+  return held.name ?? `Sign-in on ${inSentence(computerLabel(computer))}`;
 }
 
 /** Each account once, with the computers it is on. */
@@ -360,7 +360,7 @@ export function providerAccounts({
   const add = (held: HeldAccount, place: AccountPlace) => {
     const known = accounts.get(held.id);
     if (!known) {
-      accounts.set(held.id, { id: held.id, kind: held.kind, title: accountTitle(held, place), group: held.group, keys: [...held.keys], places: [place] });
+      accounts.set(held.id, { id: held.id, kind: held.kind, title: accountTitle(held, place.computer), group: held.group, keys: [...held.keys], places: [place] });
       return;
     }
     known.keys.push(...held.keys.filter((key) => !known.keys.includes(key)));

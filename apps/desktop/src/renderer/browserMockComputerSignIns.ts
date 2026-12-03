@@ -6,7 +6,8 @@
  *
  * `?mockSignIns=on&mockWhere=1` turns it on (it builds on the sign-ins mock,
  * which gives the account's sign-ins, DAEX Cloud and its Claude passes).
- * Without `mockWhere` nothing here runs.
+ * Without `mockWhere` nothing here runs. `mockWhere=one` is an account with
+ * this one computer (and DAEX Cloud).
  *
  * The computers: This computer (Mac Studio), MacBook (online), Work server
  * (online, Windows, its own work account for Codex, Cursor and Claude, and its
@@ -27,13 +28,16 @@ import type { PasswordItemSummary, PasswordsStatus } from "../shared/types/passw
 const DAY = 86_400_000;
 const iso = (ms: number) => new Date(ms).toISOString();
 
-function flag(name: string): boolean {
+function flagValue(name: string): string | null {
   try {
-    return new URLSearchParams(window.location.search).get(name) != null;
+    return new URLSearchParams(window.location.search).get(name);
   } catch {
-    return false;
+    return null;
   }
 }
+
+/** One computer only: no others, and no sign-in from one. */
+const ONE = flagValue("mockWhere") === "one";
 
 type MockComputer = { id: string; name: string; machineKey: string; deviceId: string; arch: string; platform: string; online: boolean; lastSeenAt: number };
 
@@ -42,6 +46,8 @@ const COMPUTERS: readonly MockComputer[] = [
   { id: "mock-work-server", name: "Work server", machineKey: "mk_work_server", deviceId: "dev_work_server", arch: "win32-x64", platform: "win32", online: true, lastSeenAt: Date.now() - 30_000 },
   { id: "mock-old-pc", name: "Old PC", machineKey: "mk_old_pc", deviceId: "dev_old_pc", arch: "win32-x64", platform: "win32", online: false, lastSeenAt: Date.now() - 3 * DAY },
 ];
+
+const OTHERS = ONE ? [] : COMPUTERS;
 
 const THIS_KEY = "mk_studio";
 
@@ -63,12 +69,12 @@ function extraSignIns(): ProviderLoginSignIn[] {
 
 /** The account's sign-ins as `viewer` sees them: every origin keyed, `thisComputer` from its side. */
 function accountSignIns(base: ProviderLoginSignIn[], viewerKey: string): ProviderLoginSignIn[] {
-  return [...base, ...extraSignIns()].map((signIn) => {
+  return [...base, ...(ONE ? [] : extraSignIns())].map((signIn) => {
     const machineKey = signIn.origin.machineKey ?? ORIGIN_KEYS[signIn.origin.label] ?? undefined;
     // The preview's own Codex account (its usage) is dev@example.com.
     const account = signIn.provider === "codex" && machineKey === THIS_KEY ? { email: "dev@example.com", id: null } : signIn.account;
     return { ...signIn, account, origin: { ...signIn.origin, ...(machineKey ? { machineKey } : {}), thisComputer: machineKey === viewerKey } };
-  });
+  }).filter((signIn) => !ONE || signIn.origin.thisComputer);
 }
 
 type Local = { state: ProviderLoginLocalState; key: string | null };
@@ -113,7 +119,8 @@ function rowsFor(base: ProviderLoginProviderStatus[], machineKey: string): Provi
   const locals = LOCALS[machineKey] ?? {};
   return base.map((row) => {
     // As the brain answers: a provider it never copies (Muse) is not looked at.
-    const local: Local | undefined = row.carry === "carried" ? locals[row.provider] : { state: "not_checked", key: null };
+    const saved: Local | undefined = row.carry === "carried" ? locals[row.provider] : { state: "not_checked", key: null };
+    const local: Local | undefined = ONE && saved?.state === "from_account" ? { state: "not_signed_in", key: null } : saved;
     const next: ProviderLoginProviderStatus = local ? { ...row, local: { ...local } } : row;
     if (row.provider !== "copilot" || machineKey === THIS_KEY) return next;
     // MacBook has no GitHub CLI login; Work server has one, never turned on there.
@@ -172,7 +179,7 @@ const SAMPLE_MODELS: Record<string, Array<{ id: string; label: string }>> = {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function applyBrowserMockComputerSignIns(ade: any): void {
-  if (!flag("mockWhere") || !ade?.providerLogins?.status) return;
+  if (flagValue("mockWhere") == null || !ade?.providerLogins?.status) return;
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
   const baseStatus = ade.providerLogins.status;
@@ -219,14 +226,42 @@ export function applyBrowserMockComputerSignIns(ade: any): void {
           claude: { ...status.availableProviders?.claude, auth: { ready: true, mode: "subscription", detail: "Claude Max" } },
           codex: true,
           copilot: true,
+          ...(ONE ? {} : { cursor: true }),
         },
         providerConnections: {
           ...status.providerConnections,
           codex: { ...status.providerConnections?.codex, ...signedIn, blocker: null },
           claude: { ...status.providerConnections?.claude, ...signedIn, blocker: null },
           copilot: { ...status.providerConnections?.copilot, ...signedIn, blocker: null },
+          ...(ONE ? {} : { cursor: { ...status.providerConnections?.cursor, ...signedIn, blocker: null } }),
         },
         models: { ...status.models, ...SAMPLE_MODELS },
+      };
+    };
+  }
+
+  // Work server's own accounts, as this computer's usage pools them: Codex read 2 hours ago, Claude just now.
+  const usage = ade.usage;
+  if (usage?.getSnapshot && !ONE) {
+    const baseUsage = usage.getSnapshot;
+    usage.getSnapshot = async (...args: unknown[]) => {
+      const snapshot = await baseUsage(...args);
+      const email = "work@company.example";
+      const elsewhere = (["claude", "codex"] as const).map((provider) => {
+        const id = `${provider}:elsewhere:${email}`;
+        const machine = { machineKey: "mk_work_server", label: "Work server", checkedAt: iso(Date.now() - (provider === "codex" ? 2 * 3_600_000 : 60_000)) };
+        const window = (windowType: string, percentUsed: number, days: number) => ({
+          provider, windowType, percentUsed, accountId: id, resetsAt: iso(Date.now() + days * DAY), resetsInMs: days * DAY,
+        });
+        return {
+          account: { id, provider, email, plan: "Team", machines: [machine], readingFrom: machine, notSignedInHere: true },
+          windows: provider === "claude" ? [window("five_hour", 22, 0.1), window("weekly", 64, 3)] : [window("weekly", 35, 4)],
+        };
+      });
+      return {
+        ...snapshot,
+        accounts: [...(snapshot?.accounts ?? []), ...elsewhere.map((entry) => entry.account)],
+        windows: [...(snapshot?.windows ?? []), ...elsewhere.flatMap((entry) => entry.windows)],
       };
     };
   }
@@ -279,7 +314,7 @@ export function applyBrowserMockComputerSignIns(ade: any): void {
     account.listMachines = async (...rest: unknown[]) => {
       const result = await baseMachines(...rest);
       if (result?.state !== "ok") return result;
-      const mine = COMPUTERS.map((computer) => ({
+      const mine = OTHERS.map((computer) => ({
         machineKey: computer.machineKey,
         deviceId: computer.deviceId,
         name: computer.name,
@@ -301,14 +336,14 @@ export function applyBrowserMockComputerSignIns(ade: any): void {
     const isCloud = (id: unknown) => typeof id === "string" && id.startsWith("mock-cloud");
     const baseTargets = remote.listTargets;
     remote.listTargets = async () => [
-      ...COMPUTERS.map(target),
+      ...OTHERS.map(target),
       ...((await baseTargets?.()) ?? []).filter((entry: { id?: string }) => isCloud(entry.id)),
     ];
     const baseSnapshot = remote.getConnectionSnapshot;
     remote.getConnectionSnapshot = async () => {
       const snapshot = (await baseSnapshot?.()) ?? { connections: [], connectedCount: 0, updatedAt: Date.now() };
       const cloud = snapshot.connections.filter((entry: { target?: { id?: string } }) => isCloud(entry.target?.id));
-      const connections = [...COMPUTERS.map((computer) => connection(computer, repo)), ...cloud];
+      const connections = [...OTHERS.map((computer) => connection(computer, repo)), ...cloud];
       return {
         ...snapshot,
         connections,

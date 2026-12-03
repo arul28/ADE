@@ -555,3 +555,22 @@
 .ade-pv-mark3d[data-straight="true"] .ade-pv-mark3d-body { transform: none; }
 .ade-pv-mark3d[data-straight="true"]:hover .ade-pv-mark3d-body { transform: translateY(-3px); }
 .ade-pv-mark3d[data-straight="true"] .ade-pv-mark3d-floor { left: 12%; right: 12%; }
+
+/* The way from a provider's page to everything it has on this computer. */
+.ade-pv-provider .ade-pv-computer-settings {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  color: var(--color-fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ade-pv-computer-settings:hover { background: var(--kit-hover); }
+.ade-pv-computer-settings > svg { flex: none; color: var(--kit-text-3); }
+.ade-pv-computer-settings > span { display: grid; flex: 1; min-width: 0; gap: 1px; font-size: 12px; color: var(--kit-text-3); }
+.ade-pv-computer-settings b { font-size: 13px; font-weight: 500; color: var(--color-fg); }
+.ade-pv-computer-settings [data-tone="warn"] { color: var(--kit-warn); }

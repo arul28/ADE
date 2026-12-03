@@ -1,36 +1,16 @@
 /* A provider's accounts and the computers each one is on; "On this computer" on a machine's page. */
 
-.ade-where-account { min-width: 0; }
+.ade-onpc-account { min-width: 0; }
 
-.ade-where-line {
+.ade-onpc-line {
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
 }
 
-.ade-where-toggle {
-  display: flex;
-  flex: 1;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 10px;
-  min-width: 0;
-  padding: 4px 6px;
-  margin: 0 -6px;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--color-fg);
-  font: inherit;
-  text-align: left;
-}
-button.ade-where-toggle { cursor: pointer; }
-button.ade-where-toggle:hover { background: var(--kit-hover); }
-
-.ade-where-account[data-row] .ade-where-toggle { min-height: 40px; }
-
-.ade-where-title {
+.ade-onpc-account[data-row] .ade-onpc-line { min-height: 44px; }
+.ade-onpc-title {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -39,38 +19,72 @@ button.ade-where-toggle:hover { background: var(--kit-hover); }
   font-weight: 500;
 }
 
-.ade-where-chips {
+.ade-onpc-chips {
   display: flex;
   flex: 1;
   flex-wrap: wrap;
-  gap: 4px 10px;
+  align-items: center;
+  gap: 2px;
   min-width: 0;
+  margin-left: -6px;
 }
-.ade-where-account[data-row] .ade-where-chips { justify-content: flex-end; }
+.ade-onpc-account[data-row] .ade-onpc-chips { justify-content: flex-end; }
 
-.ade-where-chip {
+.ade-onpc-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   min-width: 0;
+  font: inherit;
   font-size: 12px;
   color: var(--kit-text-2);
+  border: 0;
+  background: transparent;
+  padding: 3px 6px;
+  border-radius: var(--radius-md);
 }
-.ade-where-chip[data-dim] { color: var(--kit-text-3); }
-.ade-where-chip-name {
+button.ade-onpc-chip { cursor: pointer; }
+button.ade-onpc-chip:hover { background: var(--kit-hover); color: var(--color-fg); }
+.ade-onpc-chip[data-dim] { color: var(--kit-text-3); }
+.ade-onpc-note { font-size: 12px; color: var(--kit-text-3); }
+.ade-onpc-more {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  cursor: pointer;
+}
+.ade-onpc-more:hover { background: var(--kit-hover); }
+.ade-onpc-gap-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--kit-text-2);
+  font: inherit;
+  cursor: pointer;
+}
+.ade-onpc-gap-link:hover { color: var(--color-fg); text-decoration: underline; }
+.ade-onpc-menu-title { padding: 4px 8px 6px; font-size: 11.5px; color: var(--kit-text-3); }
+.ade-onpc-menu-note { font-size: 11px; color: var(--kit-text-3); }
+.ade-onpc-chip-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ade-where-cloud { display: inline-grid; place-items: center; flex: none; }
+.ade-onpc-cloud { display: inline-grid; place-items: center; flex: none; }
 
-.ade-where-caret { flex: none; color: var(--kit-text-3); transition: transform 120ms ease; }
-.ade-where-account[data-open] .ade-where-caret { transform: rotate(180deg); }
+.ade-onpc-caret { flex: none; color: var(--kit-text-3); transition: transform 120ms ease; }
+.ade-onpc-account[data-open] .ade-onpc-caret { transform: rotate(180deg); }
 @media (prefers-reduced-motion: reduce) {
-  .ade-where-caret { transition: none; }
+  .ade-onpc-caret { transition: none; }
 }
 
-.ade-where-details {
+.ade-onpc-details {
   display: grid;
   gap: 10px;
   margin: 4px 0 8px;
@@ -81,16 +95,16 @@ button.ade-where-toggle:hover { background: var(--kit-hover); }
   line-height: 1.45;
   color: var(--kit-text-3);
 }
-.ade-where-detail { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.ade-where-detail-text { display: grid; flex: 1; min-width: 0; }
-.ade-where-detail-name { color: var(--color-fg); }
-.ade-where-lines { display: grid; gap: 4px; }
+.ade-onpc-detail { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ade-onpc-detail-text { display: grid; flex: 1; min-width: 0; }
+.ade-onpc-detail-name { color: var(--color-fg); }
+.ade-onpc-lines { display: grid; gap: 4px; }
 
 /* Rows under the usage cards. */
-.ade-where-rest { display: grid; min-width: 0; }
-.ade-where-rest > .ade-where-account + .ade-where-account { border-top: 1px solid var(--kit-rule); }
+.ade-onpc-rest { display: grid; min-width: 0; }
+.ade-onpc-rest > .ade-onpc-account + .ade-onpc-account { border-top: 1px solid var(--kit-rule); }
 
-.ade-where-gaps {
+.ade-onpc-gaps {
   display: flex;
   flex-wrap: wrap;
   gap: 2px 16px;
@@ -98,7 +112,7 @@ button.ade-where-toggle:hover { background: var(--kit-hover); }
   font-size: 12px;
   color: var(--kit-text-3);
 }
-.ade-where-gaps > span { display: inline-flex; align-items: center; gap: 4px; }
+.ade-onpc-gaps > span { display: inline-flex; align-items: center; gap: 4px; }
 
 /* ── Machines › a computer › "On this computer" ── */
 

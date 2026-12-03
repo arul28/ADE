@@ -3,6 +3,8 @@
  * Kimi, Devin, Qwen, Antigravity, OpenCode, Pi, Muse): its own sign-in on the
  * page's computer, then each account once, with the computers it is on.
  *
+ * - On the page of one of several computers (`useProvidersPlace`), only the
+ *   accounts that computer is signed in with.
  * - A row the DAEX account has a copy of has a menu to remove that copy; on a
  *   cloud computer's page it can also be picked for DAEX Cloud (the choice is
  *   account-wide). A row with no copy (a GitHub CLI login, a saved key) has no
@@ -22,7 +24,7 @@ import React, { useCallback, useMemo, useRef } from "react";
 import { UserCircle } from "@phosphor-icons/react";
 import type { ProviderLoginProvider, ProviderLoginStatus } from "../../../../../shared/types/providerLogins";
 import { COLORS, SANS_FONT, outlineButton } from "../../../lanes/laneDesignTokens";
-import { useSettingsMachineScope } from "../../SettingsMachineScope";
+import { useProvidersPlace, useSettingsMachineScope } from "../../SettingsMachineScope";
 import { signInMachineWords } from "../signInSheetParts";
 import { COPILOT_REPO_LINE, keyringAllowWords } from "./adeCloudSignInModel";
 import { inUseCard, previousPick, signInCardGroups, type SignInCardModel } from "./adeCloudPageModel";
@@ -37,6 +39,7 @@ import { useAdeCloudEnabled } from "../../../../state/cloudAccess";
 import { useAccountMachineNames, withMachineNames } from "./useAccountMachineNames";
 import { BRAND } from "../../../../../shared/brand";
 import { AccountPlaces, AccountRows, AskComputersButton, type AccountsWhere } from "../computers/AccountPlaces";
+import { accountTitle, computerRow, originNames, type SignInComputer } from "../computers/computerSignInsModel";
 import { CardOverflowMenu } from "./accountCardParts";
 import { NoticeBadge } from "../../../ui/notice/NoticeParts";
 
@@ -55,7 +58,8 @@ export function ProviderSignInsPanel({
   /** The computers each account is on. */
   where?: AccountsWhere | null;
 }) {
-  const { pin, isThisMachine, machineName } = useSettingsMachineScope();
+  const { machineId, pin, isThisMachine, machineName } = useSettingsMachineScope();
+  const oneComputer = useProvidersPlace() === "computer";
   const pageKey = pin?.key ?? null;
   const { accountPin, keyringIsThisComputer } = useThisComputerPin();
   const { held, hold } = useHeldWrites();
@@ -100,7 +104,16 @@ export function ProviderSignInsPanel({
   const row = status?.providers.find((entry) => entry.provider === provider) ?? null;
   // A provider the account doesn't carry (Muse) has no copies to manage: only where it is signed in.
   const carried = status != null && row?.carry === "carried";
-  const cards = carried ? groups.flatMap((group) => group.cards.map((card) => ({ card, group: group.title }))) : [];
+  // One computer's own page: what that computer itself is signed in with, from its own read.
+  const computer: SignInComputer = { id: machineId, name: machineName, kind: isThisMachine ? "this" : "own", online: true, lastSeenAt: null, machineKey: null, platform: "unknown" };
+  const hereNow = oneComputer && status
+    ? computerRow(provider, computer, { state: "ok", status, instances: null }, status, originNames(machineNames), now).held
+    : [];
+  const heldAs = (card: SignInCardModel) => hereNow.find((entry) => entry.keys.some((key) => card.keys.includes(key)));
+  const cards = (carried ? groups.flatMap((group) => group.cards.map((card) => ({ card, group: group.title }))) : [])
+    .filter(({ card }) => !oneComputer || heldAs(card) != null);
+  // A sign-in the account has no copy of. The GitHub CLI login has its own row below.
+  const uncopied = hereNow.filter((entry) => !(entry.kind === "github" && ghCli) && !cards.some(({ card }) => heldAs(card) === entry));
   const cloudComputer = status?.thisComputer.cloudComputer === true;
   const keychain = carried && provider === "antigravity" ? row.keychain ?? null : null;
   // Copilot's GitHub CLI login: on an own computer its row, on a cloud computer where to turn it on.
@@ -115,7 +128,7 @@ export function ProviderSignInsPanel({
   const matched = new Set(cards.map(({ card }) => accountOf(card)));
   const elsewhere = where?.accounts.filter((account) => !matched.has(account)) ?? [];
   // Nothing to show: no sign-in to offer, no account anywhere, no keyring to allow, no GitHub CLI login.
-  if (!signIn && !where && !cards.length && !keychain && !ghCli && !ghCliCloudLine && !unreadableKey) return null;
+  if (!signIn && !where && !cards.length && !uncopied.length && !keychain && !ghCli && !ghCliCloudLine && !unreadableKey) return null;
 
   const machineWords = signInMachineWords(isThisMachine, machineName);
   const keyringWords = keyringAllowWords(keychain?.store);
@@ -146,7 +159,7 @@ export function ProviderSignInsPanel({
       <header className="kit-card-head">
         <UserCircle size={14} />
         Accounts
-        {cards.length + elsewhere.length ? <span className="kit-card-head-count">{cards.length + elsewhere.length}</span> : null}
+        {cards.length + uncopied.length + elsewhere.length ? <span className="kit-card-head-count">{cards.length + uncopied.length + elsewhere.length}</span> : null}
         {where ? <span style={{ marginLeft: "auto", display: "inline-flex" }}><AskComputersButton where={where} /></span> : null}
       </header>
       {signIn}
@@ -177,20 +190,24 @@ export function ProviderSignInsPanel({
             }}
           />
         ) : null}
-        <AccountRows accounts={elsewhere} where={where}>
-          {cards.length ? cards.map(({ card, group }) => {
+        <AccountRows provider={provider} accounts={elsewhere} where={where}>
+          {cards.length || uncopied.length ? [...uncopied.map((entry) => (
+            <AccountPlaces key={entry.id} provider={provider} account={accountTitle(entry, computer)} title={accountTitle(entry, computer)} places={[]} note={entry.how} lines={entry.note} />
+          )), ...cards.map(({ card, group }) => {
             const places = accountOf(card)?.places ?? [];
             // Pi holds one sign-in per model provider, and its local state names only one of them.
-            const here = inUseHere(card) || places.some((place) => place.computer.id === where?.computerId);
+            const here = oneComputer || inUseHere(card) || places.some((place) => place.computer.id === where?.computerId);
             return (
               <AccountPlaces
                 key={card.key}
+                provider={provider}
                 account={card.title}
                 title={group ? `${card.title} · ${group.replace(/^Pi · /, "")}` : card.title}
                 places={places}
+                note={heldAs(card)?.how}
                 badge={(
                   <>
-                    {here && cards.length > 1 ? <NoticeBadge tone="accent">In use here</NoticeBadge> : null}
+                    {here && !where && !oneComputer && cards.length > 1 ? <NoticeBadge tone="accent">In use here</NoticeBadge> : null}
                     {card.expiredLine ? <NoticeBadge tone="warning">Expired</NoticeBadge> : null}
                   </>
                 )}
@@ -242,7 +259,7 @@ export function ProviderSignInsPanel({
                 )}
               />
             );
-          }) : null}
+          })] : null}
         </AccountRows>
         {provider === "copilot" && cards.length > 0 ? <span style={noteStyle}>{COPILOT_REPO_LINE}</span> : null}
         {provider === "pi" ? <span style={noteStyle}>Pi's Claude sign-in stays on each computer.</span> : null}

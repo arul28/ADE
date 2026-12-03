@@ -755,6 +755,9 @@ export function SettingsPage({
         next.set("tab", "machines");
         setSection("machines");
       }
+    } else if (adeCloudPlace && openProvider && searchParams.get("from") === "provider") {
+      next.set("provider", openProvider);
+      next.delete("machine");
     } else if (adeCloudPlace && !openProvider) {
       next.delete("machine");
     }

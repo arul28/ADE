@@ -1320,11 +1320,13 @@ function MachineProvidersSection({
   const selectedAcpProvider = selectedDescriptor && acpLoginCommand(selectedDescriptor.id)
     ? (selectedDescriptor.id as AcpSettingsProviderId)
     : null;
+  // Only a page about one computer shows them.
+  const place = useProvidersPlace();
   useEffect(() => {
-    if (!selectedAcpProvider) return;
+    if (!selectedAcpProvider || place === "everywhere") return;
     if (acpDiagnostics[selectedAcpProvider]) return;
     void loadAcpDiagnostics(selectedAcpProvider);
-  }, [acpDiagnostics, loadAcpDiagnostics, selectedAcpProvider]);
+  }, [acpDiagnostics, loadAcpDiagnostics, place, selectedAcpProvider]);
 
   const terminalSignIn = signInRequest?.kind === "terminal" ? providerSignIn(signInRequest.provider) : null;
 
