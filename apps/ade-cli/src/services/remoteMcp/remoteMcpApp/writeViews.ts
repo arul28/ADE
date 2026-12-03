@@ -1,5 +1,5 @@
-/** chat_respond, chat_send and chat_start: confirmation with chat identity and live follow-up actions. */
-import { buildChatMetaBar, type ChatMetaBits } from "./chatViews";
+/** `chat_respond`, `chat_send` and `chat_start`: confirmation with chat identity and live follow-up actions. */
+import { buildChatMetaBar, metaFrom, type ChatMetaBits } from "./chatMeta";
 import { h, safeLink, str } from "./dom";
 import { drill, scoped } from "./frame";
 import { canCallTools, openLink } from "./host";
@@ -26,18 +26,11 @@ export function respondLine(r: Partial<RespondResult>): WriteLine {
 }
 export function startLine(r: Partial<StartResult>): WriteLine {
   const title = chatName(r.title, r.sessionId);
-  const meta: ChatMetaBits = {
-    lane: str(r.lane),
-    laneId: str(r.laneId),
-    provider: str(r.provider),
-    model: str(r.model) ?? str(r.modelId),
-    reasoningEffort: str(r.reasoningEffort),
-    fastMode: r.fastMode,
-    access: str(r.access),
-  };
+  const meta = metaFrom(r);
   if (r.phase === "failed" || r.phase === "cancelled") {
     return { line: (r.phase === "failed" ? "Could not start " : "Cancelled ") + title, tone: "crit", note: str(r.error), link: safeLink(r.link), sessionId: str(r.sessionId), title: str(r.title), meta };
   }
+  // "running" is the chat working on its prompt; "setting_up" is its lane still being made.
   const settingUp = r.phase === "setting_up";
   return {
     line: (settingUp ? "Starting · " : "Started · ") + title,
@@ -61,14 +54,18 @@ export function sendLine(r: Partial<SendResult>): WriteLine {
 export function viewWrite(w: WriteLine, scope: Scope): HTMLElement {
   const canDrill = !!(w.sessionId && canCallTools());
   const metaBar = w.meta ? buildChatMetaBar(w.meta, scope, { flushBottom: true }) : null;
-  const head = h("div", { cls: "head" + (metaBar ? " has-body" : ""), style: "height:auto;min-height:40px;padding:6px 12px" },
+  const followUp = canDrill
+    ? (w.active
+      ? h("button", { cls: "btn sm", type: "button", onclick: () => drill("chat_status", scoped(scope, { session: w.sessionId }), "status") }, "Track")
+      : h("button", { cls: "btn sm ghost", type: "button", onclick: () => drill("chat_read", scoped(scope, { session: w.sessionId }), "chat", w.title ?? undefined) }, "Read"))
+    : null;
+  const head = h("div", { cls: "head write-head" + (metaBar ? " has-body" : "") },
     h("span", { cls: "dot big" + (w.active ? " pulse" : ""), "data-s": w.tone }),
-    h("span", { cls: "grow", style: "display:flex;flex-direction:column;min-width:0" },
-      h("span", { cls: "trunc", style: "font-weight:550" }, w.line),
+    h("span", { cls: "grow col-stack" },
+      h("span", { cls: "trunc write-title" }, w.line),
       w.note ? h("span", { cls: "small dim trunc" }, w.note) : null),
     scope.machineName ? h("span", { cls: "chip" }, scope.machineName) : null,
-    canDrill && w.active ? h("button", { cls: "btn sm", type: "button", onclick: () => drill("chat_status", scoped(scope, { session: w.sessionId }), "status") }, "Track") : null,
-    canDrill && !w.active ? h("button", { cls: "btn sm ghost", type: "button", onclick: () => drill("chat_read", scoped(scope, { session: w.sessionId }), "chat", w.title ?? undefined) }, "Read") : null,
+    followUp,
     w.link ? h("button", { cls: "btn sm ghost", type: "button", onclick: () => openLink(w.link!) }, "Open ↗") : null);
   return h("section", { cls: "card", "aria-label": w.line }, head, metaBar);
 }

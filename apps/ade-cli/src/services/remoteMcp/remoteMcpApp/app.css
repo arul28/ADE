@@ -64,7 +64,8 @@ button.row:hover{background:var(--hover)}
 .dot[data-s=ok]{background:var(--ok)}.dot[data-s=warn]{background:var(--warn)}.dot[data-s=crit]{background:var(--crit)}
 .dot[data-s=accent]{background:var(--accent)}.dot[data-s=info]{background:var(--ade-info)}
 .dot.big{width:8px;height:8px}
-.dot.pulse{animation:adePulse 1.6s ease-in-out infinite}
+/* Snapshot cards never auto-refresh, so pulse briefly rather than looping forever. */
+.dot.pulse{animation:adePulse 1.6s ease-in-out 4}
 @keyframes adePulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.82)}}
 .tag{display:inline-flex;align-items:center;gap:4px;height:18px;padding:0 6px;border-radius:4px;font-family:var(--mono);font-size:10px;letter-spacing:.04em;background:color-mix(in srgb,var(--fg) 7%,transparent);color:var(--t2);white-space:nowrap;flex:none}
 .tag[data-t=ok]{background:color-mix(in srgb,var(--ok) 14%,transparent);color:var(--ok)}
@@ -72,6 +73,7 @@ button.row:hover{background:var(--hover)}
 .tag[data-t=crit]{background:color-mix(in srgb,var(--crit) 14%,transparent);color:var(--crit)}
 .tag[data-t=accent]{background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent)}
 .tag[data-t=info]{background:color-mix(in srgb,var(--ade-info) 14%,transparent);color:var(--ade-info)}
+/* Small text on its own tint: deepened in light so it stays readable (4.5:1). */
 :root[data-theme=light] .tag[data-t=ok]{color:color-mix(in srgb,var(--ok) 72%,#000)}
 :root[data-theme=light] .tag[data-t=warn]{color:color-mix(in srgb,var(--warn) 72%,#000)}
 :root[data-theme=light] .tag[data-t=crit]{color:color-mix(in srgb,var(--crit) 80%,#000)}
@@ -108,17 +110,24 @@ button.row:hover{background:var(--hover)}
 .meta-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:6px 12px;border-bottom:1px solid var(--rule);background:color-mix(in srgb,var(--fg) 1.5%,transparent);font-size:11px;color:var(--t2);min-width:0}
 .meta-bar.flush-b{border-bottom:0}
 .meta-item{display:inline-flex;align-items:center;gap:5px;min-width:0;white-space:nowrap}
-.meta-sep{color:color-mix(in srgb,var(--fg) 22%,transparent);user-select:none}
 .empty-note{display:flex;align-items:center;gap:8px;padding:8px 12px;font-size:12px;color:var(--t3)}
+.head-extra{display:inline-flex;align-items:center;gap:6px}
+.col-stack{display:flex;flex-direction:column;min-width:0}
+.write-head{height:auto;min-height:40px;padding:6px 12px}
+.write-title{font-weight:550}
+.sent-ok{color:var(--ok)}
+.conflicts{border-top:1px solid var(--rule)}
 
 /* Progressive-disclosure transcript */
 .tx:focus-visible,.diff:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .tx-wrap{position:relative;display:flex;flex-direction:column;min-width:0}
-.tx{position:relative;display:flex;flex-direction:column;gap:12px;padding:12px 14px 14px;max-height:260px;overflow:auto;scroll-behavior:smooth}
+.tx{--ft:0px;--fb:0px;position:relative;display:flex;flex-direction:column;gap:12px;padding:12px 14px 14px;max-height:260px;overflow:auto;-webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 var(--ft),#000 calc(100% - var(--fb)),transparent 100%);mask-image:linear-gradient(to bottom,transparent 0,#000 var(--ft),#000 calc(100% - var(--fb)),transparent 100%)}
 .tx[data-expanded=true]{max-height:560px}
-.tx[data-ft=true]{-webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 24px,#000 100%);mask-image:linear-gradient(to bottom,transparent 0,#000 24px,#000 100%)}
-.tx[data-fb=true]{-webkit-mask-image:linear-gradient(to bottom,#000 0,#000 calc(100% - 24px),transparent 100%);mask-image:linear-gradient(to bottom,#000 0,#000 calc(100% - 24px),transparent 100%)}
-.tx[data-ft=true][data-fb=true]{-webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 24px,#000 calc(100% - 24px),transparent 100%);mask-image:linear-gradient(to bottom,transparent 0,#000 24px,#000 calc(100% - 24px),transparent 100%)}
+.tx[data-ft=true]{--ft:24px}
+.tx[data-fb=true]{--fb:24px}
+.tx-msgs{display:flex;flex-direction:column;gap:12px}
+.tx-note{text-align:center}
+.foot.no-rule{border-top:0}
 .u{align-self:flex-end;max-width:84%;padding:8px 12px;border-radius:14px;color:var(--fg);font-size:12.5px;line-height:1.48;white-space:pre-wrap;word-break:break-word;background:color-mix(in srgb,var(--fg) 8%,transparent);border:1px solid color-mix(in srgb,var(--fg) 10%,transparent)}
 :root[data-theme=light] .u{background:color-mix(in srgb,var(--fg) 6.5%,transparent);border-color:color-mix(in srgb,var(--fg) 9%,transparent)}
 .u code{background:color-mix(in srgb,var(--fg) 10%,transparent)}

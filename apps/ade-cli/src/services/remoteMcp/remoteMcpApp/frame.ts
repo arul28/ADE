@@ -65,12 +65,22 @@ export function frame(scope: Scope, title: string, count: string | number | null
     ctxNodes.length ? h("span", { cls: "ctx" }, ctxNodes) : null);
   return h("section", { cls: "card" + (opts.compact ? " compact" : ""), "aria-label": title }, head, body);
 }
-/** A single sleek quiet line when a read returns nothing, instead of an empty box. */
-export function emptyFrame(scope: Scope, title: string, message: string, action?: Node | null): HTMLElement {
+/** Updates a card's visible title and accessible label together. */
+export function setFrameTitle(card: HTMLElement, title: string): void {
+  const lbl = card.querySelector(".head .lbl");
+  if (lbl) lbl.textContent = title;
+  card.setAttribute("aria-label", title);
+}
+/** A single compact header-only card with inline summary nodes. */
+export function compactFrame(scope: Scope, title: string, ...nodes: Array<Node | null | undefined>): HTMLElement {
   return frame(scope, title, null, null, {
     compact: true,
-    headExtra: h("span", { cls: "empty-inline" }, h("span", { cls: "dim" }, "· " + message), action ?? null),
+    headExtra: h("span", { cls: "empty-inline" }, nodes.filter((n): n is Node => !!n)),
   });
+}
+/** A single sleek quiet line when a read returns nothing, instead of an empty box. */
+export function emptyFrame(scope: Scope, title: string, message: string, action?: Node | null): HTMLElement {
+  return compactFrame(scope, title, h("span", { cls: "dim" }, "· " + message), action);
 }
 export function listBody(items: HTMLElement[], limit: number, emptyText: string): HTMLElement {
   const box = h("div", { cls: "body flush", role: "list" });

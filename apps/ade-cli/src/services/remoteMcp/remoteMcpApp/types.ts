@@ -1,5 +1,6 @@
 /** The result shapes the views read, as `remoteMcpTools.ts` and `remoteMcpProtocol.ts` document them. */
 import type { ChatInboxItem, ChatInboxQuestion } from "../../../cliChatInbox";
+import type { ChatTurnStatusSnapshot } from "../../../../../desktop/src/shared/chatTurnStatus";
 import type { AgentChatTranscriptEntry } from "../../../../../desktop/src/shared/types/chat";
 import type { BranchDiffChanges, DiffChanges, FileChange, FilePatch } from "../../../../../desktop/src/shared/types/git";
 import type { LaneStatus, LaneSummary } from "../../../../../desktop/src/shared/types/lanes";
@@ -26,7 +27,14 @@ export type AppBootData = {
 type ProjectRef = { id: string; name: string; path?: string };
 export type MachineRef = { key: string; name: string };
 /** A typed tool's structuredContent; `machine` when another computer answered. */
-export type Envelope = { project: ProjectRef | null; result: unknown; next?: string; machine?: MachineRef; view?: string };
+export type Envelope = {
+  project: ProjectRef | null;
+  result: unknown;
+  next?: string;
+  machine?: MachineRef;
+  view?: string;
+  readOnly?: boolean;
+};
 /** `machine: "all"`: one row per computer; `result` is that computer's Envelope. */
 export type FanOutRow = { machine: MachineRef; ok: boolean; result?: Envelope; error?: string };
 export type MachineRow = {
@@ -40,7 +48,7 @@ export type ChatRow = {
   sessionId: string; laneId?: string | null; title?: string | null; provider?: string; model?: string | null;
   status?: string; lastActivityAt?: string | null; currentTurnStartedAt?: string | null; lastOutputPreview?: string | null;
 };
-export type PrRow = Pick<PrSummary, "githubPrNumber" | "githubUrl" | "title" | "state" | "checksStatus" | "reviewStatus" | "updatedAt" | "createdAt">;
+export type PrRow = Pick<PrSummary, "id" | "githubPrNumber" | "githubUrl" | "title" | "state" | "checksStatus" | "reviewStatus" | "updatedAt" | "createdAt">;
 export type LaneRow = Pick<LaneSummary, "id" | "name" | "laneType" | "baseRef" | "branchRef" | "archivedAt"> & { status?: Partial<LaneStatus> };
 /** `pr_get_checks` (adeRpcServer.ts): each check as `mapCheckToSummary` writes it. */
 export type CheckRow = Pick<PrCheck, "name" | "status" | "conclusion"> & { url: string | null };
@@ -57,27 +65,15 @@ export type TranscriptRead = {
   totalEntries: number;
   nextCursor?: number | null;
 };
-export type ChatStatusTool = { name?: string; detail?: string };
-export type ChatStatusAsk = { title?: string; description?: string };
-export type ChatStatusResult = {
-  sessionId?: string | null;
-  phase?: string | null;
+/** `chat_status`: flat `ChatTurnStatusSnapshot` enriched with `CHAT_SETTING_FIELDS`, `access`, `link`, `usageLimitResume`. */
+export type ChatStatusResult = Partial<ChatTurnStatusSnapshot> & {
   title?: string | null;
   laneId?: string | null;
   lane?: string | null;
-  provider?: string | null;
   model?: string | null;
-  modelId?: string | null;
   reasoningEffort?: string | null;
   fastMode?: boolean | null;
   access?: string | null;
-  instanceLabel?: string | null;
-  currentTool?: string | ChatStatusTool | null;
-  ask?: string | ChatStatusAsk | null;
-  subagents?: unknown[];
-  turnElapsedMs?: number | null;
-  ownedElsewhere?: { machineName?: string; deviceName?: string } | null;
-  cliSession?: { status?: string; exitCode?: number | null } | null;
   usageLimitResume?: { status?: string; resumeAt?: string } | null;
   link?: string | null;
 };
@@ -107,7 +103,6 @@ export type ProofReviewResult = {
   chatSessionId?: string | null;
   media?: string | null;
   title?: string | null;
-  caption?: string | null;
   createdAt?: string | null;
   width?: number | null;
   height?: number | null;

@@ -1,10 +1,11 @@
-/** prs_list, prs_show and prs_checks. */
-import { mdBlocks } from "./chatViews";
+/** `prs_list`, `prs_show` and `prs_checks`. */
 import { h, listButton, isObj, num, rel, rows, safeLink, str } from "./dom";
 import { drill, emptyFrame, frame, listBody, scoped } from "./frame";
-import { callTool, canCallTools, openLink, reportSize } from "./host";
+import { callResult, canCallTools, openLink, reportSize } from "./host";
+import { mdBlocks } from "./markdown";
 import type { CheckRow, ChecksResult, PrDetail, PrRow, Scope } from "./types";
 
+/** One GitHub check: its tone and word. */
 function checkState(c: CheckRow): [string, string] {
   const co = String(c.conclusion ?? "").toLowerCase();
   if (c.status !== "completed") return ["warn", "pending"];
@@ -14,6 +15,7 @@ function checkState(c: CheckRow): [string, string] {
   if (!co) return ["warn", "pending"];
   return ["", co];
 }
+/** A PR's rolled-up `checksStatus` (passing | failing | pending | none). */
 function checksTone(s: unknown): string {
   return s === "passing" ? "ok" : s === "failing" ? "crit" : s === "pending" ? "warn" : "";
 }
@@ -45,10 +47,11 @@ export function viewChecks(r: unknown, scope: Scope): HTMLElement {
       h("span", { style: "flex:" + pass + ";background:var(--ok)" }), h("span", { style: "flex:" + fail + ";background:var(--crit)" }),
       h("span", { style: "flex:" + pend + ";background:var(--warn)" }),
       h("span", { style: "flex:" + Math.max(0, total - pass - fail - pend) + ";background:var(--track)" })) : null,
-    listBody(items, 10, "No checks on this pull request."));
+    listBody(items, 10, ""));
   const st = str(res.checksStatus);
   return frame(scope, "Checks" + prLabel(res.prId), null, body, { headExtra: st ? h("span", { cls: "tag", "data-t": checksTone(st) }, st) : null });
 }
+/** " · #123" for a PR number; nothing for a URL or a DAEX id. */
 function prLabel(prId: unknown): string {
   const id = str(prId);
   return id && /^\d+$/.test(id) ? " · #" + id : "";
@@ -61,12 +64,13 @@ function reviewWord(s: unknown): string {
   return w && w !== "none" ? w : "";
 }
 export function viewPrList(r: unknown, scope: Scope): HTMLElement {
-  const prs = rows<PrRow & { id?: string }>(r);
+  const prs = rows<PrRow>(r);
   if (!prs.length) return emptyFrame(scope, "Pull requests", "No pull requests");
   const canDrill = canCallTools();
   const items = prs.map((p) => {
     const url = safeLink(p.githubUrl);
-    const prRef = p.githubPrNumber ? String(p.githubPrNumber) : str(p.id);
+    // Prefer DAEX's unique PR id so multi-repo projects with shared PR numbers never hit ambiguity.
+    const prRef = str(p.id) ?? (p.githubPrNumber ? String(p.githubPrNumber) : null);
     const inner = [h("span", { cls: "dot big", style: "background:" + prStateColor(String(p.state ?? "")) }),
       h("span", { cls: "grow trunc" }, h("span", { cls: "mono dim" }, p.githubPrNumber ? "#" + p.githubPrNumber + " " : ""), str(p.title) || "Pull request"),
       reviewWord(p.reviewStatus) ? h("span", { cls: "tag" }, reviewWord(p.reviewStatus)) : null,
@@ -87,7 +91,7 @@ export function viewPrList(r: unknown, scope: Scope): HTMLElement {
       ? listButton({ cls: "row", onclick: () => openLink(url) }, inner)
       : h("div", { cls: "row", role: "listitem" }, inner);
   });
-  return frame(scope, "Pull requests", prs.length, listBody(items, 10, "No pull requests."));
+  return frame(scope, "Pull requests", prs.length, listBody(items, 10, ""));
 }
 export function viewPrShow(r: unknown, scope: Scope): HTMLElement {
   const pr = (isObj(r) ? r : {}) as Partial<PrDetail>;
@@ -114,6 +118,7 @@ export function viewPrShow(r: unknown, scope: Scope): HTMLElement {
     body.appendChild(h("div", { cls: "rule" }));
     const desc = mdBlocks(text.length > 6000 ? text.slice(0, 6000) + "…" : text, h("div", { cls: "prbody a", "data-open": "false" }));
     body.appendChild(desc);
+    // Long descriptions open on request; a short one shows whole.
     requestAnimationFrame(() => {
       if (desc.scrollHeight <= desc.clientHeight + 4) { desc.dataset.open = "true"; return; }
       const more = h("button", { cls: "pr-more", type: "button", "aria-expanded": "false" }, "Show more");
@@ -130,22 +135,24 @@ export function viewPrShow(r: unknown, scope: Scope): HTMLElement {
   return frame(scope, "Pull request" + prLabel(pr.prId).replace(" · ", " "), null, body);
 }
 
-const prRowsCache: Record<string, Promise<Array<PrRow & { id?: string }>>> = {};
+/**
+ * `prs show` answers with the detail only; its title, state, review, checks
+ * and link come from the PR's row in `prs_list`, read once when the card opens.
+ */
+const prRowsCache: Record<string, Promise<PrRow[]>> = {};
 function fillPrSummary(el: HTMLElement, prId: string | null, scope: Scope): void {
   if (!prId || !canCallTools()) return;
   const key = (scope.projectId ?? "") + "|" + (scope.machineKey ?? "");
-  const list = prRowsCache[key] ?? (prRowsCache[key] = callTool("prs_list", scoped(scope, { state: "all", limit: 200 })).then((res) => {
-    if (!res || res.isError) throw new Error("prs_list failed");
-    const env = res.structuredContent;
-    return rows<PrRow & { id?: string }>(isObj(env) ? env.result : null);
-  }));
+  const list = prRowsCache[key] ?? (prRowsCache[key] = callResult<unknown>("prs_list", scoped(scope, { state: "all", limit: 200 }), "prs_list failed")
+    .then((res) => rows<PrRow>(res)));
   list.then((prs) => {
+    // Matches either DAEX's id for the PR or its GitHub PR number.
     const row = prs.find((p) => p.id === prId || String(p.githubPrNumber ?? "") === prId);
     if (!row) return;
     const state = String(row.state ?? "");
     const review = reviewWord(row.reviewStatus);
     const url = safeLink(row.githubUrl);
-    const prRef = row.githubPrNumber ? String(row.githubPrNumber) : str(row.id) ?? prId;
+    const prRef = str(row.id) ?? (row.githubPrNumber ? String(row.githubPrNumber) : prId);
     el.replaceChildren(
       h("div", { cls: "prtitle" }, h("span", { cls: "dot big", style: "background:" + prStateColor(state) }),
         h("span", { cls: "grow" }, str(row.title) || "Pull request"),
@@ -159,5 +166,6 @@ function fillPrSummary(el: HTMLElement, prId: string | null, scope: Scope): void
         h("span", { cls: "small dim num" }, rel(row.updatedAt ?? row.createdAt))));
     el.hidden = false;
     reportSize();
+    // A failed read is not remembered, so the next card asks again.
   }, () => { delete prRowsCache[key]; });
 }

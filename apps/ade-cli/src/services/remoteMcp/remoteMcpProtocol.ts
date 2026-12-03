@@ -911,11 +911,16 @@ export function createRemoteMcpProtocol(deps: {
       }
       case "tools/call": {
         // The tool's old name runs as today's from here on (logs, forwarding).
-        return reply(await cancels.run(connection.id, id as string | number, () => routeToolCall(
+        const toolResult = await cancels.run(connection.id, id as string | number, () => routeToolCall(
           connection,
           params.name === LEGACY_TOOL_NAME ? { ...params, name: TOOL_NAME } : params,
           context,
-        )));
+        ));
+        // Let the MCP App view disable/hide write controls on read-only connections.
+        const scopedResult = connection.scope === "read" && toolResult.structuredContent
+          ? { ...toolResult, structuredContent: { ...toolResult.structuredContent, readOnly: true } }
+          : toolResult;
+        return reply(scopedResult);
       }
       case "resources/list":
         return reply({

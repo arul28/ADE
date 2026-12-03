@@ -15,14 +15,15 @@
  * or `remoteMcpProtocol.ts` (`machines_list`, `machine: "all"`); `types.ts`
  * names them.
  */
-import { viewChatList, viewChatRead, viewChatStatus, viewChatWait } from "./chatViews";
+import { viewChatList, viewChatRead } from "./chatViews";
 import { h, isObj, mount, rows, str } from "./dom";
 import { NO_SCOPE, renderNote, setRenderer, state, viewKv, viewText } from "./frame";
-import { PROTOCOL, applyCtx, ctx, hostCaps, notify, reportSize, request, resultText, setNotificationHandler } from "./host";
+import { PROTOCOL, applyCtx, ctx, hostCaps, notify, reportSize, request, resultText, setNotificationHandler, setReadOnly } from "./host";
 import { viewInbox } from "./inboxView";
 import { viewDiffChanges, viewDiffPatch, viewGitStatus, viewLanes } from "./laneViews";
 import { viewChecks, viewPrList, viewPrShow } from "./prViews";
 import { viewProofReview } from "./proofView";
+import { viewChatStatus, viewChatWait } from "./runTrackerView";
 import type { Envelope, FanOutRow, Json, MachineRef, Scope, ToolResult } from "./types";
 import { viewMachines, viewUsage } from "./usageViews";
 import { respondLine, sendLine, startLine, viewWrite } from "./writeViews";
@@ -95,6 +96,7 @@ function currentTool(sc: unknown): string | null {
 function render(): void {
   const res: ToolResult = state.result ?? {};
   const sc = res.structuredContent;
+  setReadOnly(isObj(sc) && sc.readOnly === true);
   const tool = currentTool(sc);
   const title = (tool && TITLES[tool]) || "DAEX";
   try {

@@ -311,7 +311,7 @@ const CHAT_FIELDS = [
   // parent. Without them a CLI row reads as a chat that never has events.
   "kind", "exitCode", "parentSessionId",
 ] as const;
-const CHAT_WAIT_SUMMARY_FIELDS = [...CHAT_FIELDS, "awaitingInput", "pendingInputItemId"] as const;
+const CHAT_WAIT_SUMMARY_FIELDS = [...CHAT_FIELDS, "reasoningEffort", "awaitingInput", "pendingInputItemId"] as const;
 /** What a proof review tells a remote model; the local paths stay on the computer. */
 const PROOF_REVIEW_FIELDS = [
   "artifactId", "chatSessionId", "media", "title", "createdAt", "width", "height", "durationSeconds",

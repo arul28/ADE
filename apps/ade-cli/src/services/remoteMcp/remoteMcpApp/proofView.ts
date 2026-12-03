@@ -1,7 +1,8 @@
-/** proof_review: renders screenshots and video keyframe sheets inline with paging, switching and feedback. */
+/** `proof_review`: renders screenshots and video keyframe sheets inline with zoom, paging, switching and feedback. */
+import { createComposer } from "./composer";
 import { h, isObj, num, rel, rows, safeLink, str } from "./dom";
 import { drill, emptyFrame, frame, scoped, state } from "./frame";
-import { callTool, canCallTools, openLink, reportSize, resultText } from "./host";
+import { canCallTools, canWrite, openLink, reportSize, resultText } from "./host";
 import type { ProofFrame, ProofOther, ProofReviewResult, Scope } from "./types";
 
 const SAFE_IMAGE_MIME = /^image\/(png|jpeg|jpg|webp|gif)$/i;
@@ -33,7 +34,8 @@ export function viewProofReview(r: unknown, scope: Scope): HTMLElement {
   const p = (isObj(r) ? r : {}) as Partial<ProofReviewResult>;
   const imgSrc = extractImageSrc();
   const errNote = str(p.sheetError) ?? str(p.cropError);
-  const title = str(p.title) ?? str(p.caption) ?? (p.media === "video" ? "Recording" : "Proof");
+  const explicitTitle = str(p.title);
+  const title = explicitTitle ?? (p.media === "video" ? "Recording" : "Proof");
   const other = rows<ProofOther>(p.otherProof);
   const frames = rows<ProofFrame>(p.frames).filter((f) => str(f.step));
   const findings = Array.isArray(p.findings)
@@ -45,9 +47,11 @@ export function viewProofReview(r: unknown, scope: Scope): HTMLElement {
   const link = safeLink(p.link);
   const sessionId = str(p.chatSessionId) ?? str(state.args.session);
   const artifactId = str(p.artifactId) ?? str(state.args.proof);
-  const canAct = canCallTools();
+  const canRead = canCallTools();
+  const writable = !!(sessionId && canWrite());
+  const fallbackNote = !imgSrc ? (errNote ?? str(resultText(state.result))) : null;
 
-  if (!imgSrc && !errNote && !findings.length) {
+  if (!imgSrc && !fallbackNote && !findings.length && !link && !other.length && !explicitTitle) {
     return emptyFrame(scope, "Proof", "No capture available");
   }
 
@@ -55,20 +59,27 @@ export function viewProofReview(r: unknown, scope: Scope): HTMLElement {
 
   if (imgSrc) {
     const img = h("img", { src: imgSrc, alt: title });
-    const stage = h("div", { cls: "proof-stage", "data-zoom": "false", title: "Click to toggle full size" }, img);
-    stage.addEventListener("click", () => {
+    const stage = h("div", {
+      cls: "proof-stage", role: "button", tabindex: "0", "aria-expanded": "false",
+      "aria-label": "Toggle full-size preview for " + title, "data-zoom": "false", title: "Click to toggle full size",
+    }, img);
+    const toggleZoom = () => {
       const zoomed = stage.dataset.zoom !== "true";
       stage.dataset.zoom = String(zoomed);
+      stage.setAttribute("aria-expanded", String(zoomed));
       reportSize();
+    };
+    stage.addEventListener("click", toggleZoom);
+    stage.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); toggleZoom(); }
     });
     img.addEventListener("load", () => reportSize());
     body.appendChild(stage);
-  } else if (errNote) {
-    body.appendChild(h("div", { cls: "small dim" }, errNote));
+  } else if (fallbackNote) {
+    body.appendChild(h("div", { cls: "small dim" }, fallbackNote));
   }
 
   const metaBits: Array<Node | string | null> = [];
-  if (str(p.caption) && str(p.caption) !== title) metaBits.push(h("span", null, str(p.caption)!));
   if (p.media === "video" && dur) metaBits.push(h("span", { cls: "tag" }, "video · " + dur));
   else if (p.width && p.height) metaBits.push(h("span", { cls: "mono small dim" }, `${p.width}×${p.height}`));
   if (p.createdAt) metaBits.push(h("span", { cls: "small dim" }, rel(p.createdAt)));
@@ -89,7 +100,7 @@ export function viewProofReview(r: unknown, scope: Scope): HTMLElement {
     body.appendChild(ul);
   }
 
-  if (canAct && ((pages && pages > 1 && page) || other.length)) {
+  if (canRead && ((pages && pages > 1 && page) || other.length)) {
     const pills = h("div", { cls: "proof-pills" });
     if (pages && pages > 1 && page && (artifactId || sessionId)) {
       const target = artifactId ? { proof: artifactId } : { session: sessionId };
@@ -118,64 +129,24 @@ export function viewProofReview(r: unknown, scope: Scope): HTMLElement {
   }
 
   const foot = h("div", { cls: "foot" });
-  const feedbackWrap = h("div", { cls: "reply-bar", hidden: "" });
-  const live = h("div", { cls: "small", "aria-live": "polite" });
+  let composer: ReturnType<typeof createComposer> | null = null;
 
-  if (canAct && sessionId) {
+  if (writable && sessionId) {
     const okBtn = h("button", { cls: "btn sm primary", type: "button" }, "Looks good");
     const tweakBtn = h("button", { cls: "btn sm", type: "button" }, "Request tweak");
-    const inp = h("input", { cls: "input", type: "text", placeholder: "Describe what to change…", "aria-label": "Feedback" });
-    const go = h("button", { cls: "btn primary", type: "button" }, "Send");
-
-    const setBusy = (busy: boolean, activeBtn?: HTMLButtonElement) => {
-      okBtn.disabled = busy;
-      tweakBtn.disabled = busy;
-      inp.disabled = busy;
-      go.disabled = busy;
-      if (busy && activeBtn) activeBtn.textContent = "Sending…";
-      else {
-        okBtn.textContent = "Looks good";
-        tweakBtn.textContent = "Request tweak";
-        go.textContent = "Send";
-      }
-    };
-
-    const sendNote = (text: string, activeBtn: HTMLButtonElement, doneText: string) => {
-      setBusy(true, activeBtn);
-      live.textContent = "";
-      live.style.color = "";
-      callTool("chat_send", scoped(scope, { session: sessionId, text })).then((res) => {
-        if (!res || res.isError) throw new Error(resultText(res) || "Could not send.");
-        feedbackWrap.hidden = true;
-        inp.value = "";
-        live.className = "small";
-        live.style.color = "var(--ok)";
-        live.textContent = doneText;
-        setBusy(false);
-        reportSize();
-      }).catch((e: unknown) => {
-        setBusy(false);
-        live.className = "err";
-        live.textContent = e instanceof Error ? e.message : "Could not send.";
-        reportSize();
-      });
-    };
-
-    okBtn.addEventListener("click", () => sendNote("Looks good — approved.", okBtn, "Sent · Approved"));
-    const submitTweak = () => {
-      const v = inp.value.trim();
-      if (!v) return;
-      sendNote(v, go, "Sent · " + v);
-    };
-    go.addEventListener("click", submitTweak);
-    inp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); submitTweak(); } });
-    feedbackWrap.append(inp, go);
-
-    tweakBtn.addEventListener("click", () => {
-      feedbackWrap.hidden = !feedbackWrap.hidden;
-      if (!feedbackWrap.hidden) inp.focus();
-      reportSize();
+    composer = createComposer({
+      scope,
+      sessionId,
+      placeholder: "Describe what to change…",
+      ariaLabel: "Feedback",
+      onBusyChange: (busy) => {
+        okBtn.disabled = busy;
+        tweakBtn.disabled = busy;
+        if (!busy) { okBtn.textContent = "Looks good"; tweakBtn.textContent = "Request tweak"; }
+      },
     });
+    okBtn.addEventListener("click", () => composer!.send("Looks good — approved.", "Sent · Approved", okBtn));
+    tweakBtn.addEventListener("click", composer.toggle);
     foot.append(okBtn, tweakBtn);
   }
 
@@ -183,7 +154,7 @@ export function viewProofReview(r: unknown, scope: Scope): HTMLElement {
     foot.append(h("span", { cls: "foot-spacer" }),
       h("button", { cls: "btn sm ghost", type: "button", onclick: () => openLink(link) }, p.media === "video" ? "Watch in DAEX ↗" : "Open ↗"));
   }
-  if (feedbackWrap.childNodes.length) foot.append(feedbackWrap, live);
+  if (composer) foot.append(composer.bar, composer.live);
 
   const wrap = h("div", null, body, foot.childNodes.length ? foot : null);
   return frame(scope, title, null, wrap);
