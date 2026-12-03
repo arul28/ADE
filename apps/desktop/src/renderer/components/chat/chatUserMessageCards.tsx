@@ -27,11 +27,11 @@ function ChatOutputContextQuoteCard({ quote }: { quote: string }) {
   const long = quote.length > 240 || quote.split("\n").length > 4;
   return (
     <div
-      className="my-1 flex min-w-0 gap-2 rounded-md bg-[color:color-mix(in_srgb,var(--chat-accent)_8%,transparent)] py-1.5 pl-2 pr-2.5 font-sans"
+      className="mb-1.5 mt-0.5 flex min-w-0 gap-2 rounded-md bg-black/15 py-1.5 pl-2 pr-2.5 font-sans"
       data-testid="user-message-chat-context-chip"
       title={long && !expanded ? quote : undefined}
     >
-      <span aria-hidden className="w-[3px] shrink-0 self-stretch rounded-full bg-[var(--chat-accent)] opacity-70" />
+      <span aria-hidden className="w-[2.5px] shrink-0 self-stretch rounded-full bg-white/60" />
       <div className="min-w-0 flex-1">
         <div
           className={cn(
@@ -44,7 +44,7 @@ function ChatOutputContextQuoteCard({ quote }: { quote: string }) {
         {long ? (
           <button
             type="button"
-            className="mt-0.5 text-[length:calc(var(--chat-font-size)*10.5/14)] text-[color:color-mix(in_srgb,var(--chat-accent)_70%,white)] hover:underline"
+            className="mt-0.5 text-[length:calc(var(--chat-font-size)*10.5/14)] text-white/75 hover:text-white hover:underline"
             onClick={() => setExpanded((value) => !value)}
           >
             {expanded ? "Show less" : "Show all"}
@@ -57,15 +57,20 @@ function ChatOutputContextQuoteCard({ quote }: { quote: string }) {
 
 /**
  * Prose with "Add to chat" quotes in it: each quote as a card, the text
- * between them as typed. The cards are blocks, so the blank lines the
- * composer put around each quote are dropped instead of drawn as empty rows.
+ * between them as typed. The cards are blocks, so surrounding spaces or blank
+ * lines the composer put around each quote are stripped instead of indenting
+ * the first reply line or drawing empty rows.
  */
 export function ChatContextSegments({ segments }: { segments: ChatOutputContextSegment[] }) {
   return (
     <>
       {segments.map((segment, idx) => {
         if (segment.kind === "context") return <ChatOutputContextQuoteCard key={`chat-context-${idx}`} quote={segment.quote} />;
-        const text = segment.text.replace(/^\s*\n/, "").replace(/\n\s*$/, "");
+        const afterQuote = idx > 0 && segments[idx - 1]?.kind === "context";
+        const beforeQuote = idx + 1 < segments.length && segments[idx + 1]?.kind === "context";
+        let text = segment.text;
+        text = afterQuote ? text.replace(/^\s+/, "") : text.replace(/^\s*\n/, "");
+        text = beforeQuote ? text.replace(/\s+$/, "") : text.replace(/\n\s*$/, "");
         // Each run sits between block cards, so a block of its own reads the
         // same, and its chips (an attached browser tab) still draw as pills.
         return text.trim() ? <ChipText key={`chat-text-${idx}`} text={text} /> : null;
@@ -114,7 +119,7 @@ export function ThreadReviewSentCard({ comments }: { comments: ParsedThreadRevie
       <ol className="flex flex-col gap-2">
         {shown.map((comment) => (
           <li key={comment.n} className="flex min-w-0 gap-2">
-            <span aria-hidden className="w-[3px] shrink-0 self-stretch rounded-full bg-[var(--chat-accent)] opacity-60" />
+            <span aria-hidden className="w-[2.5px] shrink-0 self-stretch rounded-full bg-white/60" />
             <div className="min-w-0 flex-1">
               <div className="line-clamp-2 text-[length:calc(var(--chat-font-size)*11.5/14)] italic leading-[1.5] text-white/85" title={comment.quote}>
                 {comment.quote}
