@@ -5910,18 +5910,18 @@ export function createIosSimulatorService(args: CreateIosSimulatorServiceArgs) {
         };
         return await readAccessibilityElements(shot.deviceUdid);
       };
-      let accessibilityRead: Awaited<ReturnType<typeof readAccessibilityElements>>;
-      try {
-        accessibilityRead = await readAccessibilityElements(shot.deviceUdid);
-        if (accessibilityRead.elements.length === 0 && helperHealthy()) {
-          accessibilityRead = await retryAccessibilityAfterWarmup("empty_tree");
+      const accessibilityRead = await (async () => {
+        let retryReason: string | null = null;
+        try {
+          const initial = await readAccessibilityElements(shot.deviceUdid);
+          if (initial.elements.length > 0 || !helperHealthy()) return initial;
+          retryReason = "empty_tree";
+        } catch (firstError) {
+          if (!canRetryAccessibilityError(firstError)) throw firstError;
+          retryReason = firstError instanceof Error ? firstError.message : String(firstError);
         }
-      } catch (firstError) {
-        if (!canRetryAccessibilityError(firstError)) throw firstError;
-        accessibilityRead = await retryAccessibilityAfterWarmup(
-          firstError instanceof Error ? firstError.message : String(firstError),
-        );
-      }
+        return await retryAccessibilityAfterWarmup(retryReason);
+      })();
       const rawAccessibilityElements = accessibilityRead.elements;
       // The live stream knows the point size of the screen on show; with no
       // stream the device type's profile gives the scale.
