@@ -412,6 +412,29 @@ export function providerAccounts({
   };
 }
 
+/** A provider in one line: how many accounts it has, and the computers with one. */
+export type ProviderWhere = {
+  accounts: number;
+  computers: SignInComputer[];
+  /** A computer has not answered yet. */
+  checking: boolean;
+  /** A computer answered, and can't say whether this provider is signed in there. */
+  unsure: boolean;
+};
+
+export function providerWhere({ accounts, passPlaces, gaps }: ProviderAccounts, listed: readonly SignInComputer[]): ProviderWhere {
+  const found = new Map<string, SignInComputer>();
+  for (const { computer } of [...accounts.flatMap((account) => account.places), ...passPlaces]) found.set(computer.id, computer);
+  return {
+    accounts: accounts.filter((account) => account.kind !== "key").length,
+    // The same order on every card.
+    computers: [...listed.filter((computer) => found.delete(computer.id)), ...found.values()],
+    checking: gaps.some((entry) => entry.label === "Checking"),
+    unsure: gaps.some((entry) => (entry.label === "Not checked" || entry.label === "Signs in separately")
+      && entry.computers.some((computer) => computer.kind === "own")),
+  };
+}
+
 /** The origin name of a sign-in: the account's name for that computer now, else what it was called at capture. */
 export function originNames(machineNames: ReadonlyMap<string, string>): Names {
   return (signIn) => {

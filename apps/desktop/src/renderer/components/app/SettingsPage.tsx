@@ -36,6 +36,7 @@ import { SettingsSearchAnchorsContext } from "../settings/settingsSearchContext"
 import { useSettingsMachinePage } from "../settings/SettingsMachinesNav";
 import { SettingsMachinesContext, settingsMachineNames, type ProviderPageLink, type SettingsMachinesValue } from "../settings/machines/settingsMachinesContext";
 import { providerDescriptor } from "../settings/providers/descriptors";
+import { BRAND } from "../../../shared/brand";
 import { MachinePicker, reachableMachines } from "../settings/ProvidersMachinePicker";
 import { useProjectMachines, type ProjectMachine } from "../../state/projectMachines";
 import { Banner } from "../ui/notice";
@@ -637,7 +638,7 @@ export function SettingsPage({
     ? "only"
     : adeCloudPlace
       ? "ade-cloud"
-      : machines.length < 2 ? "only" : machineNamed ? "computer" : "everywhere";
+      : machines.every((machine) => machine.isThisMachine) ? "only" : machineNamed ? "computer" : "everywhere";
   // The machines are still being read: the page waits for the one it names.
   const machinePending = section === "agents" && machinesEnabled && !machinesSettled
     && machineParam != null && machineParam !== ADE_CLOUD_PLACE_ID && !machineNamed;
@@ -764,13 +765,11 @@ export function SettingsPage({
     const search = next.toString();
     navigate({ pathname: location.pathname, search: search ? `?${search}` : "", hash: "" }, { replace: true });
   };
-  // Providers and Android devices name their machine in the title.
-  // Providers also offers ADE Cloud (`?machine=ade-cloud`), even beside one machine.
-  const offersAdeCloud = section === "agents" && machinesEnabled && cloudEnabled;
+  // Android and Apple devices name their machine in the title.
   // How the tab reaches a machine (`settingsTabPickerKind`).
   const titlePickerKind = settingsTabPickerKind(section);
-  const titlePicker = (section === "agents" || section === "android" || section === "apple") && machinesEnabled && !standalone && providersPlace !== "computer"
-    && (reachableMachines(machines, titlePickerKind).length > 1 || offersAdeCloud);
+  const titlePicker = (section === "android" || section === "apple") && machinesEnabled && !standalone
+    && reachableMachines(machines, titlePickerKind).length > 1;
   // General and Machines list the machines this page already reads.
   const machinesValue = useMemo<SettingsMachinesValue>(() => ({
     machines,
@@ -953,10 +952,9 @@ export function SettingsPage({
                       <span data-ph-mask="">{pageMachine.isThisMachine ? "this computer" : machinesValue.machineNames.get(pageMachine.machineId) ?? pageMachine.machineName}</span>
                     </>
                   )
-                  : titlePicker ? `${activeTab.label} on` : activeTab.label}
+                  : adeCloudPlace ? `${activeTab.label} on ${BRAND.CLOUD_NAME}`
+                    : titlePicker ? `${activeTab.label} on` : activeTab.label}
               </h1>
-              {/* Providers names its machine in its title: one picker for the
-                  machine the providers run on, never a copy per machine. */}
               {titlePicker ? (
                 <span style={{ marginLeft: 8 }} data-ph-mask="">
                   <MachinePicker
@@ -966,7 +964,6 @@ export function SettingsPage({
                     selectedId={pageMachine?.machineId ?? THIS_MACHINE_ID}
                     thisMachineName={thisMachineDeviceName}
                     onPick={(machineId) => navigateToTab(section, undefined, machineId)}
-                    adeCloud={offersAdeCloud ? { selected: adeCloudPlace, onPick: () => navigateToTab(section, undefined, ADE_CLOUD_PLACE_ID) } : null}
                   />
                 </span>
               ) : null}
