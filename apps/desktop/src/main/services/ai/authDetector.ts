@@ -281,7 +281,7 @@ export type CopilotSavedLogin = { host: string; login: string };
 function parseCopilotSavedLogins(raw: string): CopilotSavedLogin[] {
   try {
     const json = raw.split(/\r?\n/).filter((line) => !line.trimStart().startsWith("//")).join("\n");
-    const parsed = JSON.parse(json) as { logged_in_users?: unknown; loggedInUsers?: unknown; lastLoggedInUser?: unknown };
+    const parsed = JSON.parse(json) as { logged_in_users?: unknown; loggedInUsers?: unknown; lastLoggedInUser?: unknown; last_logged_in_user?: unknown };
     const users = Array.isArray(parsed.loggedInUsers) ? parsed.loggedInUsers : parsed.logged_in_users;
     if (!Array.isArray(users)) return [];
     const loginOf = (user: unknown): CopilotSavedLogin => {
@@ -292,7 +292,7 @@ function parseCopilotSavedLogins(raw: string): CopilotSavedLogin[] {
         login: typeof login === "string" ? login.trim() : "",
       };
     };
-    const current = loginOf(parsed.lastLoggedInUser);
+    const current = loginOf(parsed.lastLoggedInUser ?? parsed.last_logged_in_user);
     const isCurrent = (user: CopilotSavedLogin) => Number(user.login === current.login && user.host === current.host);
     return users.map(loginOf).sort((a, b) => isCurrent(b) - isCurrent(a));
   } catch {

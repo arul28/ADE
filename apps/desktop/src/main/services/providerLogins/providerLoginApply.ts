@@ -526,7 +526,7 @@ export async function removeLocalLogins(provider: ProviderLoginProvider, slot: s
     entries = readBackLogins(provider, null, ctx).map((login) => entryOfLocalLogin(provider, "", login, ctx, now));
   }
   if (!entries.length) return "none";
-  for (const entry of entries) if (!entry || (await removeApplied(entry)).kept) return "kept";
+  for (const entry of entries) if (!entry || (await removeWholeLogin(entry)).kept) return "kept";
   return provider !== "pi" && readBackLogins(provider, null, ctx).length ? "kept" : "removed";
 }
 
@@ -859,8 +859,18 @@ export function applyQwenKey(source: string, token: string, ctx: CarryContext, p
  */
 export async function removeApplied(entry: AppliedEntry): Promise<{ kept: number }> {
   let kept = 0;
-  for (const file of entry.files) {
-    if (removeIfOurs(file) === "changed") kept += 1;
+  const taken: Array<{ abs: string; bytes: Buffer }> = [];
+  try {
+    for (const file of entry.files) {
+      const bytes = readBytes(file.abs);
+      const result = removeIfOurs(file);
+      if (result === "changed") kept += 1;
+      if (result === "removed" && bytes) taken.push({ abs: file.abs, bytes });
+    }
+  } catch (error) {
+    // A login is never left with half its files.
+    for (const { abs, bytes } of taken) writePrivateFileAtomic(abs, bytes);
+    throw error;
   }
   /** A login file someone changed since apply wrote it stays, and so does what goes with it. */
   const filesKept = kept > 0;
@@ -931,6 +941,11 @@ export async function removeApplied(entry: AppliedEntry): Promise<{ kept: number
     }
   }
   return { kept };
+}
+
+/** `removeApplied` for a login that leaves whole: one that changed since it was read stays whole. */
+export async function removeWholeLogin(entry: AppliedEntry): Promise<{ kept: number }> {
+  return appliedEntryUnchanged(entry) ? await removeApplied(entry) : { kept: 1 };
 }
 
 /**

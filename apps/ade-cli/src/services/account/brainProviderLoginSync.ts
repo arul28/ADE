@@ -189,6 +189,7 @@ export async function installBrainProviderLoginSync(args: {
         const { instance } = accountStore().create({ provider: "codex" });
         return { id: instance.id, configHome: instance.configHome };
       },
+      remove: (id) => void accountStore().remove(id),
       changed: () => void accountStore().refreshAccounts("codex").catch(() => undefined),
     },
     signOutOfOwnLogin: async (provider) =>

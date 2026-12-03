@@ -25,6 +25,8 @@ import {
   antigravityBundle,
   antigravitySlotFromLogin,
   carryRow,
+  type CarryContext,
+  type ParsedLogin,
 } from "./providerLoginCarry";
 import { readGhHostsGithubCom } from "./providerLoginGhCli";
 import { notifyProviderLoginsChanged } from "./providerLoginHooks";
@@ -93,6 +95,13 @@ function keyringReadMessage(platform: KeyringPlatform, reason: KeychainReadFailu
   }
 }
 
+/** The sign-in in Antigravity's keyring item, or null when it holds none. */
+export function keyringLogin(slot: AntigravityKeychainSlot, token: Buffer, ctx: CarryContext): ParsedLogin | null {
+  const bundle = antigravityBundle(ctx, slot);
+  const parsed = carryRow("antigravity").parse!(bundle, new Map([[bundle.files[0]!.rel, token]]), ctx);
+  return "unreadable" in parsed ? null : parsed.logins[0] ?? null;
+}
+
 export function createAllow(s: SyncShared) {
   const { deps, now, platform, ctx, jobs } = s;
   const { captureOffReason, loadState } = s;
@@ -139,40 +148,32 @@ export function createAllow(s: SyncShared) {
         // Not JSON: parse below refuses it.
       }
     }
-    const bundle = antigravityBundle(ctx, slot);
-    const contents = new Map<string, Buffer>([[bundle.files[0]!.rel, token]]);
-    const row = carryRow("antigravity");
-    const parsed = row.parse!(bundle, contents, ctx);
-    if ("unreadable" in parsed || !parsed.logins.length) throw new Error(`${BRAND.NAME} found the Antigravity item in ${store} but could not read a sign-in from it.`);
+    const login = keyringLogin(slot, token, ctx);
+    if (!login) throw new Error(`${BRAND.NAME} found the Antigravity item in ${store} but could not read a sign-in from it.`);
     const origin12 = originId(machine.machineKey);
     const state = loadState(accountUserId);
     const rows = new Map<string, VaultRow>();
     for (const vaultRow of vault.list(ACCOUNT_SCOPE_ALL)) {
       if (vaultRow.kind === PROVIDER_LOGIN_VAULT_KIND) rows.set(vaultRow.key, vaultRow);
     }
-    let local: ProviderLoginLocalState = "not_checked";
-    let key: string | null = null;
-    for (const login of parsed.logins) {
-      const memo: LoginMemo = {
-        slot: login.slot,
-        key: providerLoginKey("antigravity", origin12, login.slot),
-        contentHash: loginContentHash(login),
-        familyHash: shortHash(login.familySecret),
-        class: login.class,
-        expiresAt: login.expiresAt,
-        account: login.account,
-      };
-      memo.key = jobs.ownKeyOf({ provider: "antigravity", memo, vault, rows, state });
-      const decision = jobs.decide(memo, vault, rows, state, machine);
-      local = decision.push ? jobs.push("antigravity", login, memo, vault, rows, state, machine) : decision.state;
-      key = memo.key;
-    }
+    const memo: LoginMemo = {
+      slot: login.slot,
+      key: providerLoginKey("antigravity", origin12, login.slot),
+      contentHash: loginContentHash(login),
+      familyHash: shortHash(login.familySecret),
+      class: login.class,
+      expiresAt: login.expiresAt,
+      account: login.account,
+    };
+    memo.key = jobs.ownKeyOf({ provider: "antigravity", memo, vault, rows, state });
+    const decision = jobs.decide(memo, vault, rows, state, machine);
+    const local: ProviderLoginLocalState = decision.push ? jobs.push("antigravity", login, memo, vault, rows, state, machine) : decision.state;
     if (local === "removed_from_account") {
       // The person's own earlier choice; the sentence says what to do (ADE-DESKTOP-DT).
       throw new AdeExpectedError(`You removed this Antigravity sign-in from your ${BRAND.NAME} account, so ${BRAND.NAME} won't copy it again. To add one, use Sign in again on this page, then copy it.`, "user");
     }
-    if (local !== "captured" || !key) throw new Error(`${BRAND.NAME} couldn't put the sign-in in your account. Try again in a moment.`);
-    state.keychain = { ...(state.keychain ?? {}), antigravity: { allowedAt: now(), slot, key } };
+    if (local !== "captured") throw new Error(`${BRAND.NAME} couldn't put the sign-in in your account. Try again in a moment.`);
+    state.keychain = { ...(state.keychain ?? {}), antigravity: { allowedAt: now(), slot, key: memo.key, familyHash: memo.familyHash } };
     // The item was just read, so an older "no item" answer is wrong now; left
     // in place, capture would count the copy as signed out and remove it.
     invalidateAntigravityAuthCache();

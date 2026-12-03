@@ -149,6 +149,11 @@ export function computerLabel(computer: SignInComputer): string {
   return computer.kind === "this" ? "This computer" : computer.name;
 }
 
+/** The same inside a sentence. */
+export function computerWords(computer: SignInComputer): string {
+  return computer.kind === "this" ? "this computer" : computerLabel(computer);
+}
+
 /** These sign in once on each computer: their login can't be copied. */
 export function signsInOnEach(provider: ProviderLoginProvider): boolean {
   return provider === "claude" || provider === "copilot" || provider === "muse";
@@ -378,7 +383,7 @@ function askedRow(
   if (OWN_STATES.has(state)) {
     // Pi keeps one sign-in per model provider; the local state names only one of them.
     const more = provider === "pi"
-      ? signInsOf(status, provider).filter((signIn) => signIn.origin.thisComputer && signIn.key !== key)
+      ? signInsOf(status, provider).filter((signIn) => signIn.origin.thisComputer && signIn.key !== key && !status.offHere?.some((off) => off.key === signIn.key))
       : [];
     return row([found ? heldSignIn(found, null) : unnamed(null, null), ...more.map((signIn) => heldSignIn(signIn, null))], null);
   }

@@ -364,6 +364,9 @@ const LONG_RUNNING_LOCAL_RUNTIME_ACTION_TIMEOUTS: ReadonlyMap<string, number> = 
   // The Keychain read waits for the person to answer a prompt on that computer
   // (its own limit is 2 min).
   ["provider_logins.allowKeychain", 150_000],
+  // A login leaves only after the account has its newest copy: several passes, each with a sync.
+  ["provider_logins.setOnComputer", 120_000],
+  ["provider_logins.signOutEverywhere", 120_000],
   ["chat.suggestLaneNameFromPrompt", 120_000],
   ["chat.generateAutoLaneIdentity", 120_000],
   // A `needsTools` variable runs a read-only agent task (its own limit is 3 min).

@@ -22,6 +22,7 @@ import {
   type ProviderLoginOffHere,
   type ProviderLoginProvider,
   type ProviderLoginProviderStatus,
+  type ProviderLoginOrigin,
   type ProviderLoginSignIn,
   type ProviderLoginStatus,
 } from "../../../shared/types/providerLogins";
@@ -35,7 +36,7 @@ import {
 import { isRecord } from "../shared/utils";
 import { ACCOUNT_GITHUB_VAULT_KIND, GITHUB_CLI_VAULT_KEY, decodeAccountGithubToken } from "../github/accountGithubTokenItem";
 import { ROTATING_OWNER_RELEASED, type RotatingCredentialVault, type RotatingRenewalVerdict } from "../account/rotatingCredentialOwner";
-import { WHERE_AS_BEFORE_KEY, type WhereScope } from "../../../shared/whereScope";
+import { WHERE_AS_BEFORE_KEY, whereAllowsMachine, type WhereScope } from "../../../shared/whereScope";
 import type { CodexAccountJobs, CodexAccountStore } from "./providerLoginCodexAccounts";
 import { carryRow, type CarryBundle, type CarryContext, type ParsedLogin } from "./providerLoginCarry";
 import type { ProviderLoginRenewer } from "./providerLoginRenew";
@@ -600,6 +601,7 @@ export type SyncJobs = {
   ): { part: NonNullable<ProviderLoginProviderStatus["keychain"]>; key: string | null } | null;
   ghCliStatus(): Promise<ProviderLoginGhCliStatus | null>;
   // which computers have an account (providerLoginWhere.ts)
+  matchCloudSwitch(key: string, where: WhereScope): void;
   whereForPush(provider: ProviderLoginProvider, memo: LoginMemo, vault: ProviderLoginVault, rows: Map<string, VaultRow>, state: ProviderLoginStateFile, machine: ProviderLoginMachine): WhereScope | null | undefined;
   /** The computers the person just chose, else the ones the same account's other copies name. */
   newSignInWhere(
@@ -674,7 +676,8 @@ export type SyncShared = {
   loadState(accountUserId: string): ProviderLoginStateFile;
   saveState(state: ProviderLoginStateFile): void;
   metaFor(vault: ProviderLoginVault, row: VaultRow): LoginMeta;
-  signInsFromVault(vault: ProviderLoginVault | null, origin12: string | null, setting: CloudSetting, deviceId?: string | null): ProviderLoginSignIn[];
+  signInsFromVault(vault: ProviderLoginVault | null, origin12: string | null, setting: CloudSetting, deviceId?: string | null, withOffHere?: boolean): ProviderLoginSignIn[];
+  originOf(row: VaultRow, origin12: string | null): ProviderLoginOrigin;
   liveSignInKeys(vault: ProviderLoginVault): Set<string>;
 };
 
@@ -732,13 +735,38 @@ export function createSyncShared(deps: ProviderLoginSyncDeps): SyncShared {
     return cached.meta;
   }
 
-  function signInsFromVault(vault: ProviderLoginVault | null, origin12: string | null, setting: CloudSetting, deviceId: string | null = null): ProviderLoginSignIn[] {
+  /** The computer that made a sign-in this one has no copy of, as well as it is known here. */
+  function originOf(row: VaultRow, origin12: string | null): ProviderLoginOrigin {
+    const userId = deps.accountUserId();
+    const known = userId ? s.loadState(userId).offHere?.[row.key]?.origin : undefined;
+    const keyOrigin = row.key.split("/")[1]?.slice(0, 12) ?? "";
+    const thisComputer = origin12 !== null && isOriginOf(keyOrigin, origin12);
+    return known ?? { label: thisComputer ? deps.machine()?.label ?? "" : "another computer", platform: "", thisComputer };
+  }
+
+  /** `withOffHere`: also the accounts that are off on this computer, for a page that lists them all. */
+  function signInsFromVault(
+    vault: ProviderLoginVault | null, origin12: string | null, setting: CloudSetting, deviceId: string | null = null, withOffHere = false,
+  ): ProviderLoginSignIn[] {
     if (!vault) return [];
     const signIns: ProviderLoginSignIn[] = [];
     for (const row of vault.list(ACCOUNT_SCOPE_ALL)) {
-      if (row.kind !== PROVIDER_LOGIN_VAULT_KIND || row.deleted || !row.readable || row.withheld) continue;
+      if (row.kind !== PROVIDER_LOGIN_VAULT_KIND || row.deleted || !(row.readable || row.withheld)) continue;
       const parsedKey = parseProviderLoginKey(row.key);
       if (!parsedKey) continue;
+      const onForCloud = !setting.off.includes(row.key) && (!row.where || whereAllowsMachine(row.where, null, true));
+      if (row.withheld) {
+        if (!withOffHere) continue;
+        const userId = deps.accountUserId();
+        signIns.push({
+          key: row.key, provider: parsedKey.provider, slot: parsedKey.slot, class: "renewing",
+          origin: originOf(row, origin12),
+          account: (userId ? s.loadState(userId).offHere?.[row.key]?.account : null) ?? row.account ?? null,
+          capturedAt: null, renewedAt: row.updatedAt, renewedBy: null, expiresAt: null,
+          onForCloud, inUseOnCloud: false, ...(row.where ? { where: row.where } : {}),
+        });
+        continue;
+      }
       let cached = metaMemo.get(row.key);
       if (!cached || cached.updatedAt !== row.updatedAt) {
         cached = { updatedAt: row.updatedAt, meta: readProviderLoginMeta(vault.get(ACCOUNT_SCOPE_ALL, PROVIDER_LOGIN_VAULT_KIND, row.key)) };
@@ -765,7 +793,7 @@ export function createSyncShared(deps: ProviderLoginSyncDeps): SyncShared {
         renewedByCloud: meta.renewedBy?.cloud === true,
         renewsNow: renewsNowOf(row, meta, deviceId),
         expiresAt: iso(meta.expiresAt),
-        onForCloud: !setting.off.includes(row.key),
+        onForCloud,
         inUseOnCloud: false,
         ...(row.where ? { where: row.where } : {}),
       });
@@ -852,6 +880,7 @@ export function createSyncShared(deps: ProviderLoginSyncDeps): SyncShared {
     saveState,
     metaFor,
     signInsFromVault,
+    originOf,
     liveSignInKeys,
   };
   return s;

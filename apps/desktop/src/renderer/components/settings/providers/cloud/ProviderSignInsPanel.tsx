@@ -290,14 +290,15 @@ export function ProviderSignInsPanel({
                     )}
                   </>
                 )}
-                lines={(
+                // Its list of computers says the rest.
+                lines={pick && !card.expiredLine ? null : (
                   <>
                     {/* The computers above say it. */}
                     {places.length ? null : <span>{card.sourceLine}</span>}
                     {card.renewedLine ? <span>{card.renewedLine}</span> : null}
                     {card.renewsNowLine ? <span>{card.renewsNowLine}</span> : null}
                     {card.expiredLine ? <span style={{ color: COLORS.warning }}>{card.expiredLine}.</span> : null}
-                    {cloudComputer || here ? null : <span>To use it here, sign in on {machineWords}.</span>}
+                    {cloudComputer || here || pick ? null : <span>To use it here, sign in on {machineWords}.</span>}
                   </>
                 )}
               />

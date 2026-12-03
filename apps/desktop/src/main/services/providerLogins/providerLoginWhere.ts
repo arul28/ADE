@@ -12,7 +12,7 @@
  */
 
 import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
-import { PROVIDER_LOGINS_CLOUD_SETTING, cloudChoiceKey } from "../../../shared/providerLoginsCloudSetting";
+import { PROVIDER_LOGINS_CLOUD_SETTING, cloudChoiceKey, readCloudSetting } from "../../../shared/providerLoginsCloudSetting";
 import { accountIdentityOf, isProviderLoginProvider, type ProviderLoginOffHere, type ProviderLoginProvider } from "../../../shared/types/providerLogins";
 import { whereAllowsMachine, type WhereScope } from "../../../shared/whereScope";
 import { BRAND } from "../../../shared/brand";
@@ -20,11 +20,13 @@ import { ROTATING_OWNER_RELEASED } from "../account/rotatingCredentialOwner";
 import { noteProviderLoginChanged } from "../ai/providerLoginChanged";
 import { isProviderOffHere } from "../ai/providerOffHere";
 import { isRecord } from "../shared/utils";
-import { entryOfLocalLogin, readBackLoginHashes, removeApplied, writeAppliedState, type AppliedStateFile } from "./providerLoginApply";
+import { entryOfLocalLogin, readBackLoginHashes, removeWholeLogin, writeAppliedState, type AppliedStateFile } from "./providerLoginApply";
 import type { ParsedLogin } from "./providerLoginCarry";
+import { keyringLogin } from "./providerLoginAllow";
+import { antigravityKeychainAccount, decodeKeychainSecret, isKeyringPlatform, readKeychainSecret, type AntigravityKeychainSlot } from "./providerLoginKeychain";
 import { REWRITE_MS } from "./providerLoginCodexAccounts";
 import { notifyProviderLoginsChanged, restartProviderRuntimesWhenIdle } from "./providerLoginHooks";
-import { PROVIDER_LOGIN_VAULT_KIND, parseProviderLoginKey, providerLoginKey, spareOriginIds, type ProviderLoginMachine } from "./providerLoginPayload";
+import { PROVIDER_LOGIN_VAULT_KIND, parseProviderLoginKey, providerLoginKey, shortHash, spareOriginIds, type ProviderLoginMachine } from "./providerLoginPayload";
 import type { OffHereMark, ProviderLoginStateFile } from "./providerLoginState";
 import {
   accountHash,
@@ -35,6 +37,8 @@ import {
   type SyncShared,
   type VaultRow,
 } from "./providerLoginSyncShared";
+
+const KEYRING_ASK_AGAIN_MS = 60 * 60_000;
 
 /** "Use it on", chosen just before a sign-in, is for that sign-in only. */
 const NEXT_WHERE_MS = 30 * 60_000;
@@ -68,7 +72,11 @@ export function createWhere(s: SyncShared) {
   const leaving = new Set<string>();
 
   function noteOffHere(state: ProviderLoginStateFile, key: string, login: Omit<OffHereMark, "at">): void {
-    state.offHere = { ...(state.offHere ?? {}), [key]: { ...login, at: now() } };
+    const vault = deps.vault();
+    const row = vault ? loginRows(vault).get(key) : undefined;
+    const from = vault && row ? metaFor(vault, row)?.origin : undefined;
+    const origin = from ? { label: from.label, machineKey: from.machineKey, platform: from.platform, thisComputer: from.deviceId === deps.machine()?.deviceId } : state.offHere?.[key]?.origin;
+    state.offHere = { ...(state.offHere ?? {}), [key]: { ...login, at: now(), ...(origin ? { origin } : {}) } };
   }
 
   /** This computer stops renewing `key`: the next one that uses it may claim the renewal at once. */
@@ -131,13 +139,27 @@ export function createWhere(s: SyncShared) {
       const same = meta
         ? jobs.ofSameSignIn(meta, memo, state) || (identity !== null && accountIdentityOf(provider, meta.account) === identity)
         : identity !== null && accountIdentityOf(provider, accountOf(vault, row, state)) === identity;
+      // A login that names no account and was renewed here: nobody signed in again.
+      const renewed = identity === null && !state.nextWhere?.[provider] && state.pushed[memo.key] != null && state.pushed[memo.key]!.absentSince == null;
       // Signed in here again to an account that was off here: on for this computer too.
-      if (same) return row.withheld && row.where ? withMachine(row.where, machine.machineKey) : undefined;
+      if (same || renewed) return row.withheld && row.where ? withMachine(row.where, machine.machineKey) : undefined;
     }
     const where = newSignInWhere(provider, memo.account, memo.key, rows, vault, state, machine);
     if (where) return where;
     // A sign-in the first pass finds was made before a sign-in had computers: it keeps the rule it had.
     return state.whereSeen?.includes(provider) ? { mode: "everywhere", machines: [] } : null;
+  }
+
+  /** The older switch for DAEX Cloud, which a cloud computer that is not updated yet reads, says the same as `where`. */
+  function matchCloudSwitch(key: string, where: WhereScope): void {
+    const settings = deps.settings();
+    const raw = settings?.get(ACCOUNT_SCOPE_ALL, PROVIDER_LOGINS_CLOUD_SETTING);
+    const { off } = readCloudSetting(raw);
+    const on = whereAllowsMachine(where, null, true);
+    if (on !== off.includes(key)) return;
+    settings?.set?.(ACCOUNT_SCOPE_ALL, PROVIDER_LOGINS_CLOUD_SETTING, {
+      ...(isRecord(raw) ? raw : {}), v: 1, off: on ? off.filter((entry) => entry !== key) : [...off, key].sort(),
+    });
   }
 
   // ── off on this computer ─────────────────────────────────────────────
@@ -232,7 +254,7 @@ export function createWhere(s: SyncShared) {
       stuck.set(memo.key, "own_settings");
       return "waiting";
     }
-    const remove = () => removeApplied(entry);
+    const remove = () => removeWholeLogin(entry);
     let kept = 1;
     try {
       // Under the machine lock, so no renewal here writes the file back meanwhile.
@@ -262,12 +284,26 @@ export function createWhere(s: SyncShared) {
     return "left";
   }
 
+  let keyringAskedAt = 0;
+
   /** Antigravity's login in the OS keyring, which the person let DAEX copy: capture never sees it, so it leaves here. */
   async function leaveKeyring(state: ProviderLoginStateFile, rows: Map<string, VaultRow>): Promise<void> {
-    const key = state.keychain?.antigravity?.key;
-    if (!key || deps.cloudComputer || !isOffHere(rows.get(key))) return;
+    const allowed = state.keychain?.antigravity;
+    const key = allowed?.key;
+    if (!key || deps.cloudComputer || !isOffHere(rows.get(key)) || !isKeyringPlatform(s.platform)) return;
+    // The read can ask the person, so a "no" is not asked again at each pass.
+    if (stuck.has(key) && now() - keyringAskedAt < KEYRING_ASK_AGAIN_MS) return;
     try {
-      await deps.signOutOfOwnLogin?.("antigravity");
+      keyringAskedAt = now();
+      // The person may have signed in to another account since: that login stays.
+      const slot: AntigravityKeychainSlot = allowed.slot === "business" ? "business" : "personal";
+      const read = await readKeychainSecret({ account: antigravityKeychainAccount(slot), platform: s.platform, env: ctx.env });
+      if (!read.ok && read.reason !== "not_found") throw Object.assign(new Error("The keyring did not answer."), { code: read.reason });
+      const token = read.ok ? decodeKeychainSecret(read.data) : null;
+      const login = token ? keyringLogin(slot, token, ctx) : null;
+      const vault = deps.vault();
+      const family = allowed.familyHash ?? (vault ? metaFor(vault, rows.get(key)!)?.familyHash : null);
+      if (login && (!family || shortHash(login.familySecret) === family)) await deps.signOutOfOwnLogin?.("antigravity");
     } catch (error) {
       stuck.set(key, "in_use");
       deps.logger.warn("provider_login.remove_failed", { provider: "antigravity", code: (error as NodeJS.ErrnoException)?.code ?? null });
@@ -325,12 +361,11 @@ export function createWhere(s: SyncShared) {
       if (!row || (row.deleted && now() - mark.at > ENDED_MARK_MS)) delete state.offHere![key];
     }
     if (!deps.cloudComputer) {
-      const seen = state.turnedOnSeenAt ?? 0;
       for (const asked of turnedOnFor(machine.machineKey)) {
         const row = rows.get(asked.key);
-        if (asked.at <= seen || !row || row.deleted || row.withheld) continue;
+        if (state.turnedOnSeen?.[asked.key] === asked.at || !row || row.deleted || row.withheld) continue;
         turnOnHere(asked.key, state, applied);
-        state.turnedOnSeenAt = Math.max(state.turnedOnSeenAt ?? 0, asked.at);
+        state.turnedOnSeen = { ...(state.turnedOnSeen ?? {}), [asked.key]: asked.at };
       }
     }
     if (JSON.stringify(state) !== before) saveState(state);
@@ -378,7 +413,7 @@ export function createWhere(s: SyncShared) {
   }
 
   return {
-    jobs: { whereForPush, newSignInWhere, ownKeyOf, leaveHere, release, noteOffHere, settleWhere, offHereStatus },
+    jobs: { matchCloudSwitch, whereForPush, newSignInWhere, ownKeyOf, leaveHere, release, noteOffHere, settleWhere, offHereStatus },
     /** For the person's actions (`providerLoginWhereActions.ts`). */
     parts: { stuck, presentKeys, accountOf, turnOnHere, saveApplied },
   };

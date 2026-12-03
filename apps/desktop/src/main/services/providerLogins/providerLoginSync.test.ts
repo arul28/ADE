@@ -58,7 +58,11 @@ describe("provider login capture: stable reads", () => {
     const relay = {
       getAccountVault: vi.fn(async () => ({ items, cursor: null, truncated: false })),
       putAccountVault: vi.fn(async (items: unknown[]) => ({ updatedAt: new Date().toISOString(), results: items.map(() => ({ status: "written" })) })),
-      deleteAccountVaultItem: vi.fn(async () => true),
+      deleteAccountVaultItem: vi.fn(async (_scope: string, _kind: string, key: string) => {
+        const at = items.findIndex((item) => item.key === key);
+        if (at >= 0) items.splice(at, 1);
+        return true;
+      }),
     };
     const vault = createAccountVaultStore({
       adeDir,
@@ -164,7 +168,9 @@ describe("provider login capture: stable reads", () => {
     expect(vault.get("all", "provider_login", key)).toBe(newer);
 
     await sync.remove({ key });
+    await vault.sync();
     await sync.pass();
+    await vault.sync();
     expect(carried("grok")).toEqual({ "auth.json": grokLogin("key-local") });
   });
 
@@ -388,6 +394,13 @@ describe("provider login renewal: the owner renews, nobody else overwrites", () 
     });
     await vault.sync();
     const renewCalls: string[] = [];
+    /** Codex accounts besides the base login, as Settings › Providers › Accounts keeps them. */
+    let codexHomes: Array<{ id: string; configHome: string }> = [];
+    const addCodexHome = () => {
+      const id = `extra-${codexHomes.length + 1}`;
+      codexHomes.push({ id, configHome: path.join(home, id) });
+      return codexHomes.at(-1)!;
+    };
     const sync = createProviderLoginSync({
       adeDir,
       staticOff: null,
@@ -410,16 +423,22 @@ describe("provider login renewal: the owner renews, nobody else overwrites", () 
       },
       cloudComputerExists: async () => true,
       rotatingVault: () => createHeadlessAccountVaultBridge(() => vault),
+      codexAccounts: {
+        list: () => codexHomes,
+        create: addCodexHome,
+        remove: (id) => { codexHomes = codexHomes.filter((account) => account.id !== id); },
+      },
     });
     const codexPath = path.join(home, ".codex", "auth.json");
-    const writeCodex = (data: string) => {
-      fs.mkdirSync(path.dirname(codexPath), { recursive: true });
-      fs.writeFileSync(codexPath, data);
+    const writeCodex = (data: string, file = codexPath) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, data);
       // Settled: older than the 2 s a file needs before capture reads it.
       const seconds = (Date.now() - 10_000) / 1000;
-      fs.utimesSync(codexPath, seconds, seconds);
+      fs.utimesSync(file, seconds, seconds);
     };
-    return { name, home, adeDir, vault, sync, renewCalls, codexPath, writeCodex };
+    const codexExtras = () => codexHomes.map(({ configHome }) => path.join(configHome, "auth.json"));
+    return { name, home, adeDir, vault, sync, renewCalls, codexPath, writeCodex, addCodexHome, codexExtras };
   }
 
   const keyOf = (rows: Map<string, Row>) => [...rows.values()].find((row) => row.key.startsWith("codex/"))!;
@@ -463,6 +482,45 @@ describe("provider login renewal: the owner renews, nobody else overwrites", () 
     await both(2);
     expect(fs.readFileSync(a.codexPath, "utf8")).toContain("refresh-other");
     expect(copy().value).toContain("refresh-2");
+  });
+
+  // The same for a second Codex account, which has a home of its own. And a
+  // copy that came with a DAEX account leaves with it: the next DAEX account
+  // signed in on that computer must never get it as its own.
+  it("never writes another account over a second Codex login that other computers use, and takes its copies away at sign-out", async () => {
+    const relay = makeRelay();
+    const a = await makeComputer("a", { relay, device: "device-a", machineKey: "machine-a", cloud: false });
+    const b = await makeComputer("b", { relay, device: "device-b", machineKey: "machine-b", cloud: false });
+    const both = async (passes: number) => {
+      for (let pass = 0; pass < passes; pass += 1) {
+        for (const computer of [a, b]) {
+          await computer.vault.sync();
+          await computer.sync.pass();
+          await computer.vault.sync();
+        }
+      }
+    };
+    a.writeCodex(codexLogin("base", Date.now() + 90 * HOUR, "refresh-base", "base@example.test"));
+    await both(2);
+    const extra = path.join(a.addCodexHome().configHome, "auth.json");
+    a.writeCodex(codexLogin("second", Date.now() + 90 * HOUR, "refresh-second", "second@example.test"), extra);
+    await both(2);
+    const copy = () => [...relay.rows.values()].find((row) => row.value?.includes("refresh-second"));
+    const onB = () => b.codexExtras().filter((file) => fs.existsSync(file));
+    expect(copy()).toBeTruthy();
+    expect(onB()).toHaveLength(1);
+
+    await a.sync.setOnComputer({ provider: "codex", key: copy()!.key, on: false });
+    expect(fs.existsSync(extra)).toBe(false);
+    a.writeCodex(codexLogin("third", Date.now() + 90 * HOUR, "refresh-third", "third@example.test"), extra);
+    await both(2);
+    expect([...relay.rows.values()].some((row) => row.value?.includes("refresh-third"))).toBe(true);
+    expect(copy()).toBeTruthy();
+
+    const copies = onB();
+    expect(copies.length).toBeGreaterThan(0);
+    b.sync.forgetAccount();
+    await vi.waitFor(() => expect(copies.filter((file) => fs.existsSync(file))).toEqual([]));
   });
 
   it("lets only the owner renew and push, and keeps a non-owner's newer-looking copy off the owner's", async () => {

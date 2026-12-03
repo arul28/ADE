@@ -9,6 +9,7 @@
 import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
 import { PROVIDER_LOGINS_CLOUD_SETTING, cloudChoiceKey } from "../../../shared/providerLoginsCloudSetting";
 import { isClaudePassKey, type ProviderLoginProvider, type ProviderLoginStatus } from "../../../shared/types/providerLogins";
+import { DAEX_CLOUD_WHERE_KEY, whereAllowsMachine } from "../../../shared/whereScope";
 import { isRecord } from "../shared/utils";
 import { notifyProviderLoginsChanged } from "./providerLoginHooks";
 import { PROVIDER_LOGIN_VAULT_KIND, isNewerProviderLoginPayload, isOriginOf, originId, parseProviderLoginKey } from "./providerLoginPayload";
@@ -97,6 +98,14 @@ export function createWrites(s: SyncShared) {
     saveState(state);
   }
 
+  /** On for DAEX Cloud with this switch (the phone's too) means also by the computers the sign-in is for. */
+  async function allowCloud(vault: ProviderLoginVault, key: string): Promise<void> {
+    const row = vault.list(ACCOUNT_SCOPE_ALL).find((entry) => entry.kind === PROVIDER_LOGIN_VAULT_KIND && entry.key === key);
+    if (!row?.where || whereAllowsMachine(row.where, null, true)) return;
+    const told = await vault.setWhere?.([{ scope: ACCOUNT_SCOPE_ALL, kind: PROVIDER_LOGIN_VAULT_KIND, key }], { machine: DAEX_CLOUD_WHERE_KEY, on: true });
+    if (told !== "ok") throw new Error(`${BRAND.NAME} couldn't save that to your account. Try again in a moment.`);
+  }
+
   const writes = {
     /**
      * ADE Cloud uses this sign-in (a vault key; for Claude a pass key), the
@@ -108,6 +117,7 @@ export function createWrites(s: SyncShared) {
       if (args.key && args.key !== "key") {
         const found = existingKey(vault, args.key);
         if (found.provider !== args.provider) throw new Error("That sign-in belongs to another provider.");
+        await allowCloud(vault, args.key);
         setting.inUse[found.place] = args.key;
         setting.off = setting.off.filter((key) => key !== args.key);
       } else if (args.key === "key") {
@@ -122,6 +132,7 @@ export function createWrites(s: SyncShared) {
     async setCloud(args: { key: string; on: boolean }): Promise<ProviderLoginStatus> {
       const { vault } = await writableStores();
       const found = existingKey(vault, args.key);
+      if (args.on) await allowCloud(vault, args.key);
       const setting = cloudSetting();
       setting.off = args.on ? setting.off.filter((key) => key !== args.key) : [...setting.off, args.key];
       // A pass's pick is P6's to change; a carried sign-in switched off stops being the pick.

@@ -64,7 +64,7 @@ export function createWhereActions(s: SyncShared, parts: WhereParts) {
     const machine = deps.staticOff ? null : deps.machine();
     const accountUserId = deps.staticOff ? null : deps.accountUserId();
     if (off || !vault || !machine || !accountUserId) return failed(`${OFF_MESSAGES[off ?? "vault_unavailable"]} Nothing changed.`);
-    await vault.sync?.().catch(() => undefined);
+    await syncNow(vault);
     await jobs.pass([provider]);
     return { vault, machine, accountUserId, state: loadState(accountUserId) };
   }
@@ -88,20 +88,29 @@ export function createWhereActions(s: SyncShared, parts: WhereParts) {
 
   async function setWhere(vault: ProviderLoginVault, keys: readonly string[], change: { machine: string; on: boolean } | { end: true }) {
     if (!vault.setWhere) return "unsupported" as const;
-    return await vault.setWhere(keys.map((key) => ({ scope: ACCOUNT_SCOPE_ALL, kind: PROVIDER_LOGIN_VAULT_KIND, key })), change).catch(() => "unavailable" as const);
+    return await vault.setWhere(keys.map((key) => ({ scope: ACCOUNT_SCOPE_ALL, kind: PROVIDER_LOGIN_VAULT_KIND, key })), change)
+      .catch((error: unknown) => {
+        warn("provider_login.where_failed", error);
+        return "unavailable" as const;
+      });
   }
+  const warn = (event: string, error: unknown): void =>
+    deps.logger.warn(event, { name: error instanceof Error ? error.name : "unknown", code: (error as NodeJS.ErrnoException)?.code ?? null });
+  const syncNow = async (vault: ProviderLoginVault): Promise<void> => {
+    await vault.sync?.().catch((error: unknown) => warn("provider_login.where_sync_failed", error));
+  };
 
   /** Passes until `done`, with the account told in between: a login leaves only after its newest copy is there. */
   async function settle(vault: ProviderLoginVault, provider: ProviderLoginProvider, done: () => boolean): Promise<boolean> {
     for (let round = 0; round < 4; round += 1) {
       await jobs.pass([provider]);
       if (done()) break;
-      await vault.sync?.().catch(() => undefined);
+      await syncNow(vault);
       // A login file written a moment ago is read only once it is stable.
       if (round === 1) await delay(STABLE_AGE_MS + 250);
     }
     // The renewal this computer gave up reaches the account now, not at the next tick.
-    await vault.sync?.().catch(() => undefined);
+    await syncNow(vault);
     return done();
   }
 
@@ -114,6 +123,8 @@ export function createWhereActions(s: SyncShared, parts: WhereParts) {
     const ask = evenIfInUse ? null : askInUse(provider, keys, state);
     if (ask) return ask;
     const words = STUCK_MESSAGES(nameOf(provider));
+    const rows = loginRows(vault);
+    const wereOn = keys.filter((key) => !rows.get(key)?.withheld);
     const told = await setWhere(vault, keys, { machine: machine.machineKey, on: false });
     if (told !== "ok") return failed(WHERE_FAILED[told]);
     for (const key of keys) stuck.delete(key);
@@ -123,7 +134,7 @@ export function createWhereActions(s: SyncShared, parts: WhereParts) {
     const why = keys.map((key) => stuck.get(key)).find(Boolean);
     const finishing: ProviderLoginChange = { result: "finishing", message: `${nameOf(provider)} signs out on this computer in a moment.` };
     if (!why) return finishing;
-    return await setWhere(vault, keys, { machine: machine.machineKey, on: true }) === "ok" ? failed(`${words[why]} Nothing changed.`) : finishing;
+    return await setWhere(vault, wereOn, { machine: machine.machineKey, on: true }) === "ok" ? failed(`${words[why]} Nothing changed.`) : finishing;
   }
 
   async function turnOn(at: Ready, provider: ProviderLoginProvider, key: string, keys: string[], args: { replace: boolean; evenIfInUse: boolean }): Promise<ProviderLoginChange> {
@@ -224,9 +235,18 @@ export function createWhereActions(s: SyncShared, parts: WhereParts) {
     // It stays signed out: no copy in the account takes its place by itself.
     const accountUserId = deps.staticOff ? null : deps.accountUserId();
     if (accountUserId) {
+      while (s.inFlight) await s.inFlight.catch(() => undefined);
       const applied = await jobs.loadApplied(accountUserId);
-      applied.declined = { ...(applied.declined ?? {}), [cloudChoiceKey(provider, slot ?? "base")]: now() };
+      const place = cloudChoiceKey(provider, slot ?? "base");
+      applied.declined = { ...(applied.declined ?? {}), [place]: now() };
       saveApplied(applied);
+      // Only here: a copy that other computers use stays in the account.
+      const state = loadState(accountUserId);
+      for (const key of Object.keys(state.pushed)) {
+        const parsed = parseProviderLoginKey(key);
+        if (parsed?.provider === provider && cloudChoiceKey(provider, parsed.slot) === place) delete state.pushed[key];
+      }
+      saveState(state);
     }
     loginChanged(provider);
     return { result: "done", message: `Signed out of ${name} on this computer.` };
@@ -266,6 +286,8 @@ export function createWhereActions(s: SyncShared, parts: WhereParts) {
       const change = await (async (): Promise<ProviderLoginChange> => {
         if (provider === "copilot") return copilot(on, Boolean(elsewhere), args.evenIfInUse === true);
         const slot = args.slot ?? null;
+        /** A key from an older list can name an account that left: what is here now is another one. */
+        const isHere = (entry: string): boolean => !isCodexAccountKey(entry) && [...(s.localStates.get(provider)?.values() ?? [])].some((local) => local.key === entry);
         const onlyHere = !on && !elsewhere ? () => signOutOnlyHere(provider, slot, args.evenIfInUse === true) : null;
         if (onlyHere && carryRow(provider).carry === "fallback") return await onlyHere();
         if (carryRow(provider).carry !== "carried") {
@@ -275,12 +297,12 @@ export function createWhereActions(s: SyncShared, parts: WhereParts) {
         if ("result" in at) {
           // Not known now whether others have a copy of it: this computer may hold the newest one.
           const off = await captureOffReason();
-          return onlyHere && off && off !== "ade_cloud_unknown" && off !== "vault_unavailable" ? await onlyHere() : at;
+          return onlyHere && !args.key && off && off !== "ade_cloud_unknown" && off !== "vault_unavailable" ? await onlyHere() : at;
         }
         const key = args.key ?? [...presentKeys(at.state)].find((entry) =>
-          entry.startsWith(`${provider}/`) && (!slot || parseProviderLoginKey(entry)?.slot === slot)) ?? null;
+          entry.startsWith(`${provider}/`) && !jobs.codexAccounts?.instanceOf(at.state, new Set([entry])) && (!slot || parseProviderLoginKey(entry)?.slot === slot)) ?? null;
         const keys = key ? keysOfAccount(at.vault, at.state, provider, key) : [];
-        if (onlyHere && !keys.length) return await onlyHere();
+        if (onlyHere && !keys.length && (!args.key || isHere(args.key))) return await onlyHere();
         if (!key || !keys.length) {
           const row = (await jobs.status(provider)).providers[0];
           return failed(`${row?.message ?? "This sign-in is not in your account."} Nothing changed.`);
@@ -357,7 +379,10 @@ export function createWhereActions(s: SyncShared, parts: WhereParts) {
         const id = bytes ? shortHash(bytes) : "";
         if (bytes && tried.has(id)) continue;
         tried.add(id);
-        ended = Boolean(bytes && await deps.endCodexLogin!(bytes).catch(() => false)) && ended;
+        ended = Boolean(bytes && await deps.endCodexLogin!(bytes).catch((error: unknown) => {
+          warn("provider_login.end_failed", error);
+          return false;
+        })) && ended;
       }
       deps.logger.info("provider_login.signed_out_everywhere", { provider, copies: keys.length, ended });
       notifyProviderLoginsChanged();

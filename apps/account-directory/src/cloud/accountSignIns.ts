@@ -93,6 +93,8 @@ function carriedKeysOf(keys: Array<{ kind?: unknown; key?: unknown }>): Map<stri
   const byProvider = new Map<string, string[]>();
   for (const item of keys) {
     if (item.kind !== PROVIDER_LOGIN_KIND || typeof item.key !== "string") continue;
+    // DAEX Cloud uses the main Codex login, not a computer's extra accounts.
+    if (/^codex\/[^/]+\/x\./.test(item.key)) continue;
     const provider = item.key.split("/")[0] ?? "";
     if (isProviderLoginProvider(provider)) byProvider.set(provider, [...(byProvider.get(provider) ?? []), item.key]);
   }

@@ -13,7 +13,7 @@ import { ipcErrorMessage } from "../../../../lib/format";
 import { showToast } from "../../../app/toast/toastStore";
 import { AnchoredMenu } from "../../../ui/AnchoredMenu";
 import { ComputerTile, useOpenOnComputer, type AccountsWhere } from "./AccountPlaces";
-import { computerLabel, signsInOnEach, type ProviderAccount, type SignInComputer } from "./computerSignInsModel";
+import { computerLabel, computerWords, signsInOnEach, type ProviderAccount, type SignInComputer } from "./computerSignInsModel";
 import { useAccountComputers } from "./useAccountComputers";
 
 /** Why a check can't sign a computer in by itself. */
@@ -26,7 +26,7 @@ export function SignInOnPicked({ computers, onClick }: { computers: readonly Sig
     <div className="ade-acm-foot">
       {computers.length > 1 ? <span className="ade-acm-sub ade-acm-next">Their sign-ins open here, one after another.</span> : null}
       <button type="button" className="kit-btn kit-btn-primary ade-acm-go" data-ph-mask="" onClick={onClick}>
-        Sign in on {computers.length === 1 ? computerLabel(computers[0]!).replace("This", "this") : `${computers.length} computers`}
+        Sign in on {computers.length === 1 ? computerWords(computers[0]!) : `${computers.length} computers`}
       </button>
     </div>
   );
@@ -167,10 +167,9 @@ export function SignInUsedOn({ where, resendRef }: { where: AccountsWhere; resen
   const [off, setOff] = useState<ReadonlySet<string>>(new Set());
   const computers = where.computers.filter((computer) => whereKey(computer) || computer.kind === "this");
   const send = async (next: ReadonlySet<string>) => {
-    await window.ade?.providerLogins?.chooseComputers?.(
-      { provider: where.provider, where: next.size ? whereWithout(computers, next) : null },
-      where.signIns.reach(where.computerId)?.pin,
-    );
+    const reach = where.signIns.reach(where.computerId);
+    if (!reach) throw new Error(`${BRAND.NAME} can't reach that computer now. Try again.`);
+    await window.ade?.providerLogins?.chooseComputers?.({ provider: where.provider, where: next.size ? whereWithout(computers, next) : null }, reach.pin);
   };
   const toggle = (id: string) => {
     const next = new Set(off);

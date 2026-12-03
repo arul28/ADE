@@ -13651,7 +13651,8 @@ export function registerIpc({
       : status.codexAccounts?.find((account) => account.instanceId === instanceId)?.key;
     const { reason, message } = status.thisComputer;
     if (reason === "ade_cloud_unknown" || reason === "vault_unavailable") throw new AdeExpectedError(message ?? "Try again in a moment.", "environment");
-    if (!key) return false;
+    // With the copies off, the provider's own logout ends this login.
+    if (reason || !key) return false;
     const { change } = await callLocalMachineDomain("providerLogins.call", "provider_logins", "setOnComputer", {
       provider: "codex", key, on: false, evenIfInUse: true,
     }) as AccountSignInsStatus;

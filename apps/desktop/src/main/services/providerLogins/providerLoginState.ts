@@ -12,7 +12,7 @@ import path from "node:path";
 
 import { writeFileAtomic } from "../state/durableFile";
 import { isRecord } from "../shared/utils";
-import type { ProviderLoginProvider } from "../../../shared/types/providerLogins";
+import type { ProviderLoginOrigin, ProviderLoginProvider } from "../../../shared/types/providerLogins";
 import type { WhereScope } from "../../../shared/whereScope";
 
 export type FileMark = { rel: string; mtimeMs: number; size: number; ino: number } | { rel: string; missing: true };
@@ -46,6 +46,8 @@ export type OffHereMark = {
   familyHash: string;
   contentHash: string;
   at: number;
+  /** The computer the sign-in was made on. */
+  origin?: ProviderLoginOrigin;
 };
 
 /** One Codex account of this computer besides its base login, by account id (`providerLoginCodexAccounts.ts`). */
@@ -71,8 +73,8 @@ export type ProviderLoginStateFile = {
   accountUserId: string | null;
   bundles: Record<string, BundleMarks>;
   pushed: Record<string, PushedLogin>;
-  /** The person's last Allow of an OS keyring read, by provider (a desktop only): when, the slot, and the key it wrote. */
-  keychain?: Record<string, { allowedAt: number; slot: string; key: string }>;
+  /** The person's last Allow of an OS keyring read, by provider (a desktop only): when, the slot, the key it wrote, and which login it was. */
+  keychain?: Record<string, { allowedAt: number; slot: string; key: string; familyHash?: string }>;
   /**
    * The write-back (step 3b), by vault key: the newer copy a cloud computer
    * renewed, which ADE wrote into this computer's login file. `contentHash`
@@ -93,8 +95,8 @@ export type ProviderLoginStateFile = {
    * first pass found was there before, and stays where it is.
    */
   whereSeen?: ProviderLoginProvider[];
-  /** The newest "turn it on there" from another computer that this one took. */
-  turnedOnSeenAt?: number;
+  /** The "turn it on there" requests of other computers that this one took, by vault key, with the time each names. */
+  turnedOnSeen?: Record<string, number>;
   codexAccounts?: Record<string, CodexAccountMark>;
   /** Vault keys of Codex accounts the person turned on here, until each is an account here. */
   codexWanted?: string[];
@@ -117,16 +119,22 @@ function providerLoginStatePath(adeDir: string): string {
 }
 
 export function readProviderLoginState(adeDir: string, accountUserId: string | null): ProviderLoginStateFile {
+  const saved = readSavedLoginState(adeDir);
+  return saved?.accountUserId === accountUserId ? saved : emptyState(accountUserId);
+}
+
+/** What the file holds, whichever account it is of. */
+export function readSavedLoginState(adeDir: string): ProviderLoginStateFile | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(fs.readFileSync(providerLoginStatePath(adeDir), "utf8"));
   } catch {
-    return emptyState(accountUserId);
+    return null;
   }
-  if (!isRecord(parsed) || parsed.v !== 1 || parsed.accountUserId !== accountUserId) return emptyState(accountUserId);
+  if (!isRecord(parsed) || parsed.v !== 1) return null;
   return {
     v: 1,
-    accountUserId,
+    accountUserId: typeof parsed.accountUserId === "string" ? parsed.accountUserId : null,
     bundles: isRecord(parsed.bundles) ? parsed.bundles as Record<string, BundleMarks> : {},
     pushed: isRecord(parsed.pushed) ? parsed.pushed as Record<string, PushedLogin> : {},
     ...(isRecord(parsed.keychain) ? { keychain: parsed.keychain as NonNullable<ProviderLoginStateFile["keychain"]> } : {}),
@@ -134,7 +142,7 @@ export function readProviderLoginState(adeDir: string, accountUserId: string | n
     ...(isRecord(parsed.signedOut) ? { signedOut: parsed.signedOut as Record<string, number> } : {}),
     ...(isRecord(parsed.offHere) ? { offHere: parsed.offHere as Record<string, OffHereMark> } : {}),
     ...(isRecord(parsed.nextWhere) ? { nextWhere: parsed.nextWhere as NonNullable<ProviderLoginStateFile["nextWhere"]> } : {}),
-    ...(typeof parsed.turnedOnSeenAt === "number" ? { turnedOnSeenAt: parsed.turnedOnSeenAt } : {}),
+    ...(isRecord(parsed.turnedOnSeen) ? { turnedOnSeen: parsed.turnedOnSeen as Record<string, number> } : {}),
     ...(isRecord(parsed.codexAccounts) ? { codexAccounts: parsed.codexAccounts as Record<string, CodexAccountMark> } : {}),
     ...(Array.isArray(parsed.codexWanted) ? { codexWanted: parsed.codexWanted as string[] } : {}),
     ...(Array.isArray(parsed.codexStaysOut) ? { codexStaysOut: parsed.codexStaysOut as string[] } : {}),

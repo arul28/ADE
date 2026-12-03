@@ -21,9 +21,10 @@ import fs from "node:fs";
 import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
 import { PROVIDER_LOGINS_CLOUD_SETTING, cloudChoiceKey, readCloudSetting } from "../../../shared/providerLoginsCloudSetting";
 import { isRecord } from "../shared/utils";
-import type { ProviderLoginLocalState, ProviderLoginProvider } from "../../../shared/types/providerLogins";
+import { accountIdentityOf, type ProviderLoginLocalState, type ProviderLoginProvider } from "../../../shared/types/providerLogins";
 import {
   PROVIDER_LOGIN_CARRY,
+  carryRow,
   type CarryBundle,
   type CarryFileSpec,
   type CarryRow,
@@ -335,6 +336,7 @@ export function createCapture(s: SyncShared) {
       deps.logger.warn("provider_login.capture_write_refused", { provider, slot: memo.slot });
       return "not_checked";
     }
+    if (where) jobs.matchCloudSwitch(memo.key, where);
     state.pushed[memo.key] = { pushedHash: memo.contentHash, familyHash: memo.familyHash, pushedAt: now(), absentSince: null, absentPasses: 0 };
     if (state.signedOut?.[memo.key]) delete state.signedOut[memo.key];
     deps.logger.info("provider_login.captured", {
@@ -379,6 +381,7 @@ export function createCapture(s: SyncShared) {
     const origin12 = originId(machine.machineKey);
     // What apply wrote here (a cloud computer's apply, an own computer's sync down) is known before capture looks.
     await jobs.loadApplied(accountUserId);
+    await jobs.codexAccounts?.forgetOthers(accountUserId);
     const state = loadState(accountUserId);
     const before = JSON.stringify(state);
     let accountChanged = false;
@@ -506,10 +509,16 @@ export function createCapture(s: SyncShared) {
       if (!parsedKey || !isOriginOf(parsedKey.origin12, origin12) || seenKeys.has(key)) continue;
       if (providers && !providers.has(parsedKey.provider)) continue;
       if (uncertain.has(parsedKey.provider)) continue;
+      // Off on this computer, or a login DAEX no longer copies (Copilot's): its absence here says nothing about the account's copy.
+      if (isOffHere(rows.get(key)) || carryRow(parsedKey.provider).carry !== "carried") {
+        delete state.pushed[key];
+        continue;
+      }
       pushed.absentSince ??= now();
       pushed.absentPasses += 1;
       if (pushed.absentPasses < 2 || now() - pushed.absentSince < ABSENT_REMOVE_MS) continue;
       const row = rows.get(key);
+      if (row && parsedKey.provider === "codex") jobs.codexAccounts?.keepOut(state, accountIdentityOf("codex", metaFor(vault, row)?.account ?? null));
       if (row && !row.deleted) {
         movePickOffLeavingCopy(vault, row, parsedKey.provider, parsedKey.slot);
         if (vault.remove(ACCOUNT_SCOPE_ALL, PROVIDER_LOGIN_VAULT_KIND, key)) {
@@ -543,7 +552,7 @@ export function createCapture(s: SyncShared) {
     }
 
     // What this first pass found was there before a sign-in could name its computers, and stays where it is.
-    state.whereSeen = [...new Set([...(state.whereSeen ?? []), ...(providers ?? PROVIDER_LOGIN_CARRY.map((row) => row.provider))])].sort();
+    state.whereSeen = [...new Set([...(state.whereSeen ?? []), ...[...(providers ?? PROVIDER_LOGIN_CARRY.map((row) => row.provider))].filter((provider) => !uncertain.has(provider))])].sort();
 
     if (JSON.stringify(state) !== before) {
       try {

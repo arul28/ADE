@@ -224,6 +224,7 @@ export function createProviderLoginSync(deps: ProviderLoginSyncDeps) {
       // An apply in flight for this account stops before its next write, and
       // on a cloud computer the account's sign-ins leave with the account.
       apply.forgetApplied();
+      void codexAccounts?.forgetOthers(null);
       bundleMemos.clear();
       localStates.clear();
       // The next account's settings are pulled again before a turn applies its sign-in.

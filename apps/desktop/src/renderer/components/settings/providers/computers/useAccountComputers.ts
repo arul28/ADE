@@ -18,7 +18,7 @@ import { showToast } from "../../../app/toast/toastStore";
 import { checkboxConfirmDialog, confirmDialog } from "../../../ui/dialog";
 import { pinnedProviderInstances } from "../accounts/useProviderInstances";
 import type { AccountsWhere } from "./AccountPlaces";
-import { accountOfInstance, chosenFor, computerLabel, signInsOf, signsInOnEach, type ProviderAccount, type SignInComputer } from "./computerSignInsModel";
+import { accountOfInstance, chosenFor, computerLabel, computerWords, signInsOf, signsInOnEach, type ProviderAccount, type SignInComputer } from "./computerSignInsModel";
 
 /** A switched login file follows within a pass or two. */
 const FINISHING_MS = 6_000;
@@ -170,7 +170,7 @@ export function useAccountComputers({ where, account, providerLabel, shown, onSi
   });
 
   const change = (computer: SignInComputer, title: string, send: Parameters<typeof answerChange>[1]) =>
-    answerChange({ title, providerLabel, where: computer.kind === "this" ? "this computer" : computerLabel(computer), Who }, send);
+    answerChange({ title, providerLabel, where: computerWords(computer), Who }, send);
 
   const write = async (computer: SignInComputer, on: boolean): Promise<ProviderLoginChange | null> => {
     const bridge = window.ade?.providerLogins;
@@ -189,7 +189,7 @@ export function useAccountComputers({ where, account, providerLabel, shown, onSi
       });
       if (!ok) return null;
     }
-    const done = await change(computer, `Sign out of ${providerLabel} on ${computer.kind === "this" ? "this computer" : computerLabel(computer)}?`, (more) =>
+    const done = await change(computer, `Sign out of ${providerLabel} on ${computerWords(computer)}?`, (more) =>
       bridge.setOnComputer({ provider, key: best?.key ?? null, on, machineKey, ...more }, via.pin));
     if (rival && best && done?.result === "done") await bridge.use({ provider, ...best }, via.pin);
     return done;
@@ -205,7 +205,7 @@ export function useAccountComputers({ where, account, providerLabel, shown, onSi
     const api = reach ? pinnedProviderInstances(reach.pin) : null;
     if (!instance || !api) throw new Error(`Open ${computerLabel(computer)} to sign out there.`);
     const ok = await confirmDialog({
-      title: `Sign out of ${providerLabel} on ${computer.kind === "this" ? "this computer" : computerLabel(computer)}?`,
+      title: `Sign out of ${providerLabel} on ${computerWords(computer)}?`,
       message: `To use ${who} there again, you sign in again. Chats that use it there stop working until then.`,
       confirmLabel: "Sign out",
       destructive: true,

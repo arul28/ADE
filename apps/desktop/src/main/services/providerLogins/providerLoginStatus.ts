@@ -29,7 +29,7 @@ export function createStatus(s: SyncShared) {
     const machine = deps.staticOff ? null : deps.machine();
     const setting = cloudSetting();
     const origin12 = machine ? originId(machine.machineKey) : null;
-    const signIns = signInsFromVault(deps.accountUserId() ? vault : null, origin12, setting, machine?.deviceId ?? null)
+    const signIns = signInsFromVault(deps.accountUserId() ? vault : null, origin12, setting, machine?.deviceId ?? null, true)
       .filter((signIn) => !provider || signIn.provider === provider);
     const accountUserId = deps.staticOff ? null : deps.accountUserId();
     const writtenBack = accountUserId ? loadState(accountUserId).writtenBack ?? {} : {};

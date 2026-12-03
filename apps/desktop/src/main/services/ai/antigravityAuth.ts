@@ -373,6 +373,8 @@ export async function removeAntigravityKeyringItem(env: NodeJS.ProcessEnv = proc
   } finally {
     invalidateAntigravityAuthCache();
   }
+  // A command that found nothing to delete can succeed too.
+  if (await antigravityKeyringItemExists(env, platform)) throw new Error("Antigravity's sign-in is still in the keyring.");
 }
 
 /** The last keyring answer, without asking again: null before the first, and when the check failed. */

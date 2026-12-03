@@ -17,7 +17,7 @@ import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
 import { accountIdentityOf, type ProviderLoginCodexAccount } from "../../../shared/types/providerLogins";
 import { DAEX_CLOUD_WHERE_KEY, type WhereScope } from "../../../shared/whereScope";
 import { noteProviderLoginChanged } from "../ai/providerLoginChanged";
-import { applySignIn, entryOfLocalLogin, removeApplied } from "./providerLoginApply";
+import { applySignIn, entryOfLocalLogin, readBackLogins, removeWholeLogin } from "./providerLoginApply";
 import { carryRow, type CarryContext, type ParsedLogin } from "./providerLoginCarry";
 import { notifyProviderLoginsChanged, restartProviderRuntimesWhenIdle } from "./providerLoginHooks";
 import {
@@ -31,7 +31,7 @@ import {
   shortHash,
   type ProviderLoginMachine,
 } from "./providerLoginPayload";
-import { sameMarks, type CodexAccountMark, type FileMark, type ProviderLoginStateFile } from "./providerLoginState";
+import { readSavedLoginState, sameMarks, type CodexAccountMark, type FileMark, type ProviderLoginStateFile } from "./providerLoginState";
 import {
   ABSENT_REMOVE_MS,
   SHORT_WAIT_LEFT_MS,
@@ -50,6 +50,8 @@ export type CodexAccountStore = {
   /** Every Codex account but the base login. */
   list(): Array<{ id: string; configHome: string }>;
   create(): { id: string; configHome: string };
+  /** Take the account card away; its home stays. */
+  remove(id: string): void;
   /** A login changed in one of these homes: read the accounts' names again. */
   changed?(): void;
 };
@@ -132,6 +134,32 @@ export function createCodexAccounts(s: SyncShared) {
     return true;
   }
 
+  /** An account the person signed out of here stays out, until they use it here again. */
+  function keepOut(state: ProviderLoginStateFile, identity: string | null): void {
+    if (identity) state.codexStaysOut = [...new Set([...(state.codexStaysOut ?? []), shortHash(identity)])];
+  }
+  function letIn(state: ProviderLoginStateFile, identity: string | null): void {
+    if (identity && state.codexStaysOut) state.codexStaysOut = state.codexStaysOut.filter((hash) => hash !== shortHash(identity));
+  }
+
+  /**
+   * The key of a login made in this account's home. A key that holds another
+   * account, which other computers may still use, is never written over.
+   */
+  function ownKeyOf(id: string, identity: string | null, before: CodexAccountMark | undefined, rows: Map<string, VaultRow>, vault: ProviderLoginVault, state: ProviderLoginStateFile, origin12: string): string {
+    const first = `codex/${origin12}/x.${id}`;
+    for (let spare = 1; ; spare += 1) {
+      const key = spare === 1 ? first : `${first}-${spare}`;
+      if (Object.entries(state.codexAccounts ?? {}).some(([other, mark]) => other !== id && mark.key === key)) continue;
+      const row = rows.get(key);
+      if (!row || row.deleted) return key;
+      const account = metaFor(vault, row)?.account ?? state.offHere?.[key]?.account ?? row.account ?? null;
+      if (identity && accountIdentityOf("codex", account) === identity) return key;
+      // This computer's own login there was replaced just now: its key goes to the new one, as the base login's does.
+      if (before?.key === key && !before.copy && !before.off && !row.withheld) return key;
+    }
+  }
+
   async function pass(vault: ProviderLoginVault, state: ProviderLoginStateFile, machine: ProviderLoginMachine): Promise<void> {
     const accounts = store();
     if (!accounts) return;
@@ -145,10 +173,14 @@ export function createCodexAccounts(s: SyncShared) {
     const present = new Set<string>();
     let unsure = false;
     const list = accounts.list();
-    for (const id of Object.keys(marks)) if (!list.some((account) => account.id === id)) delete marks[id];
+    for (const [id, mark] of Object.entries(marks)) {
+      if (list.some((account) => account.id === id)) continue;
+      // The person removed this account here: no copy brings it back.
+      keepOut(state, accountIdentityOf("codex", mark.account));
+      delete marks[id];
+    }
 
     for (const account of list) {
-      const ownKey = `codex/${origin12}/x.${account.id}`;
       let mark: CodexAccountMark | undefined = marks[account.id];
       const login = await readLogin(account);
       const identity = accountIdentityOf("codex", login === "absent" || login === "busy" ? mark?.account : login.account);
@@ -162,8 +194,11 @@ export function createCodexAccounts(s: SyncShared) {
         const row = rows.get(mark.key);
         if (mark.off) {
           // Turned on here again: its copy comes back into the same home.
-          if (row?.readable && !row.withheld && !row.deleted && await apply(vault, row, account.configHome, mark, machine)) {
-            if (identity) present.add(identity);
+          if (!row?.readable || row.withheld || row.deleted) continue;
+          // Also when the write fails: the next pass tries this same home, not a new account.
+          if (identity) present.add(identity);
+          if (await apply(vault, row, account.configHome, mark, machine)) {
+            letIn(state, identity);
             delete state.offHere?.[row.key];
             changed.push(account.id);
           }
@@ -173,7 +208,7 @@ export function createCodexAccounts(s: SyncShared) {
         if (now() - mark.absentSince < ABSENT_REMOVE_MS) continue;
         // Signed out here. Its own login leaves the account; another computer's copy only stays out of this one.
         if (!mark.copy && row && !row.deleted && !row.withheld) vault.remove(ACCOUNT_SCOPE_ALL, PROVIDER_LOGIN_VAULT_KIND, mark.key);
-        if (mark.copy && identity) state.codexStaysOut = [...new Set([...(state.codexStaysOut ?? []), shortHash(identity)])];
+        keepOut(state, identity);
         delete marks[account.id];
         continue;
       }
@@ -184,9 +219,11 @@ export function createCodexAccounts(s: SyncShared) {
       const left = mark?.off ? state.offHere?.[mark.key] : undefined;
       const rewritten = left && sameAccount
         && (now() - left.at < REWRITE_MS || (login.class === "renewing" && left.familyHash === shortHash(login.familySecret)));
+      const before = mark;
       if (mark && !rewritten && (!sameAccount || mark.off || (mark.copy && !mark.owned && local !== mark.localContent))) mark = undefined;
       const fresh = !mark;
-      mark ??= { key: ownKey, copy: false, owned: false, off: false, absentSince: null, account: login.account, accountContent: "", localContent: "", expiresAt: login.expiresAt };
+      if (fresh) letIn(state, identity);
+      mark ??= { key: ownKeyOf(account.id, identity, before, rows, vault, state, origin12), copy: false, owned: false, off: false, absentSince: null, account: login.account, accountContent: "", localContent: "", expiresAt: login.expiresAt };
       marks[account.id] = mark;
       mark.absentSince = null;
       const row = rows.get(mark.key);
@@ -200,7 +237,7 @@ export function createCodexAccounts(s: SyncShared) {
         // Not before the account has the newest copy.
         if (pending.has(mark.key)) continue;
         const entry = entryOfLocalLogin("codex", mark.key, login, ctxFor(account.configHome), now());
-        if (!entry || (await removeApplied(entry)).kept) continue;
+        if (!entry || (await removeWholeLogin(entry)).kept) continue;
         memos.delete(account.id);
         jobs.noteOffHere(state, mark.key, { provider: "codex", slot: "base", account: login.account, familyHash: shortHash(login.familySecret), contentHash: local });
         if (!(mark.copy && !mark.owned)) jobs.release(vault, mark.key);
@@ -219,7 +256,7 @@ export function createCodexAccounts(s: SyncShared) {
         // What the first pass finds was here before: it stays on this computer only. DAEX Cloud uses the base login.
         push({
           vault, row, mark, login, machine,
-          where: jobs.newSignInWhere("codex", login.account, ownKey, rows, vault, state, machine)
+          where: jobs.newSignInWhere("codex", login.account, mark.key, rows, vault, state, machine)
             ?? (firstPass ? { mode: "only", machines: [machine.machineKey] } : { mode: "except", machines: [DAEX_CLOUD_WHERE_KEY] }),
         });
         continue;
@@ -257,7 +294,10 @@ export function createCodexAccounts(s: SyncShared) {
   ): Promise<string[]> {
     const base = baseIdentity(vault, rows, state, machine);
     if (base === "unsure") return [];
-    if (base) present.add(base);
+    if (base) {
+      present.add(base);
+      letIn(state, base);
+    }
     const found = new Map<string, { row: VaultRow; at: number }>();
     for (const row of rows.values()) {
       if (row.deleted || row.withheld || !row.readable) continue;
@@ -273,14 +313,17 @@ export function createCodexAccounts(s: SyncShared) {
       if (at > (found.get(identity)?.at ?? -1)) found.set(identity, { row, at });
     }
     const made: string[] = [];
-    for (const { row } of found.values()) {
+    for (const [identity, { row }] of found) {
       const account = accounts.create();
       const mark = {} as CodexAccountMark;
       // A failed write leaves an account card that is signed out; the next pass writes into that same one.
       state.codexAccounts![account.id] = Object.assign(mark, {
         key: row.key, copy: true, owned: false, off: true, absentSince: null, account: metaFor(vault, row)!.account, accountContent: "", localContent: "", expiresAt: null,
       });
-      if (await apply(vault, row, account.configHome, mark, machine)) made.push(account.id);
+      if (await apply(vault, row, account.configHome, mark, machine)) {
+        letIn(state, identity);
+        made.push(account.id);
+      }
     }
     if (made.length) state.codexWanted = state.codexWanted?.filter((key) => !Object.values(state.codexAccounts!).some((mark) => mark.key === key && !mark.off));
     return made;
@@ -298,6 +341,43 @@ export function createCodexAccounts(s: SyncShared) {
     if (meta) return accountIdentityOf("codex", meta.account) ?? "unnamed";
     const slots = [...(s.localStates.get("codex")?.values() ?? [])];
     return slots.length && slots.every((slot) => slot.state === "not_signed_in") ? null : "unsure";
+  }
+
+  let checkedFor: string | null = null;
+
+  /**
+   * The copies another DAEX account brought here leave with it: at its
+   * sign-out (`accountUserId` null), or at the next account's first pass.
+   */
+  async function forgetOthers(accountUserId: string | null): Promise<void> {
+    if (accountUserId && checkedFor === accountUserId) return;
+    checkedFor = accountUserId;
+    const accounts = store();
+    const saved = readSavedLoginState(deps.adeDir);
+    if (!accounts || !saved?.codexAccounts || saved.accountUserId === accountUserId) return;
+    let removed = false;
+    for (const { id, configHome } of accounts.list()) {
+      const mark = saved.codexAccounts[id];
+      if (!mark?.copy) continue;
+      try {
+        // Not `readLogin`: a copy that came a moment ago leaves too.
+        const [login] = readBackLogins("codex", null, ctxFor(configHome));
+        if (login) {
+          // The person's own sign-in over the copy stays.
+          if (!mark.owned && loginContentHash(login) !== mark.localContent) continue;
+          const entry = entryOfLocalLogin("codex", mark.key, login, ctxFor(configHome), now());
+          if (!entry || (await removeWholeLogin(entry)).kept) throw Object.assign(new Error("The login file changed."), { code: "EBUSY" });
+        }
+        memos.delete(id);
+        accounts.remove(id);
+        removed = true;
+      } catch (error) {
+        deps.logger.warn("provider_login.remove_failed", { provider: "codex", reason: "signed_out", code: (error as NodeJS.ErrnoException)?.code ?? null });
+      }
+    }
+    if (!removed) return;
+    noteProviderLoginChanged("codex");
+    restartProviderRuntimesWhenIdle("codex");
   }
 
   /** Copies here that are about to end, of one account or (a terminal names none) of any. */
@@ -335,11 +415,21 @@ export function createCodexAccounts(s: SyncShared) {
 
   function status(accountUserId: string | null, vault: ProviderLoginVault | null): ProviderLoginCodexAccount[] {
     if (!accountUserId || !vault) return [];
-    const marks = Object.entries(s.loadState(accountUserId).codexAccounts ?? {});
+    const state = s.loadState(accountUserId);
+    const marks = Object.entries(state.codexAccounts ?? {});
+    const machine = deps.machine();
     const list: ProviderLoginCodexAccount[] = [];
     for (const row of codexRows(vault)) {
       const instanceId = marks.find(([, mark]) => mark.key === row.key && !mark.off)?.[0] ?? null;
-      if (row.deleted || row.withheld || (!isCodexAccountKey(row.key) && !instanceId)) continue;
+      if (row.deleted || (!isCodexAccountKey(row.key) && (!instanceId || row.withheld))) continue;
+      if (row.withheld) {
+        const { label, machineKey } = s.originOf(row, machine ? originId(machine.machineKey) : null);
+        list.push({
+          key: row.key, account: state.offHere?.[row.key]?.account ?? row.account ?? null,
+          origin: { label, ...(machineKey ? { machineKey } : {}) }, ...(row.where ? { where: row.where } : {}), instanceId: null,
+        });
+        continue;
+      }
       const meta = metaFor(vault, row);
       if (!meta) continue;
       list.push({
@@ -353,10 +443,10 @@ export function createCodexAccounts(s: SyncShared) {
     return list;
   }
 
-  return { pass, expiring, ensureFresh, instanceOf, status };
+  return { pass, forgetOthers, keepOut, expiring, ensureFresh, instanceOf, status };
 }
 
 /** A login back this soon after it was removed was written by a running CLI: no person signs in again that fast. */
-export const REWRITE_MS = 15_000;
+export const REWRITE_MS = 8_000;
 
 export type CodexAccountJobs = ReturnType<typeof createCodexAccounts>;

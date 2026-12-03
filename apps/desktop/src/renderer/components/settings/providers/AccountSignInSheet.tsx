@@ -150,6 +150,13 @@ function AccountSignInSheet({
     loginRef.current = null;
     setSignedInAs(null);
     setPhase("signing");
+    // With each start: the choice lapses, and a "Try again" must not go to a computer left out.
+    if (useOn && !resuming) {
+      await window.ade?.providerLogins?.chooseComputers?.({ provider, where: notOn.size ? whereWithout(useOn, notOn) : null }, pinRef.current).catch((err: unknown) => {
+        // Going to every computer is what happens anyway.
+        if (notOn.size) throw err;
+      });
+    }
     // On another machine, or in the hosted web client, the browser is not on
     // the account's computer, so a sign-in that returns to its localhost fails.
     const browserOnHost = isThisMachine && !isWebClientMode();
@@ -160,7 +167,7 @@ function AccountSignInSheet({
       return;
     }
     applyLogin(next);
-  }, [api, applyLogin, isThisMachine]);
+  }, [api, applyLogin, isThisMachine, notOn, provider, resuming, useOn]);
 
   /** Start (or restart) a sign-in for an account that exists; a failure ends the sheet's attempt. */
   const runLogin = useCallback((id: string) => {
@@ -217,12 +224,6 @@ function AccountSignInSheet({
       });
       changedRef.current = true;
       instanceIdRef.current = created.instance.id;
-      if (useOn) {
-        await window.ade?.providerLogins?.chooseComputers?.({ provider, where: notOn.size ? whereWithout(useOn, notOn) : null }, pinRef.current).catch((err: unknown) => {
-          // Going to every computer is what happens anyway; a computer left out must be.
-          if (notOn.size) throw err;
-        });
-      }
       if (!aliveRef.current) return;
       await startLogin(created.instance.id);
     } catch (err) {
@@ -232,7 +233,7 @@ function AccountSignInSheet({
     } finally {
       if (aliveRef.current) setBusy(false);
     }
-  }, [api, notOn, provider, providerLabel, startLogin, useOn]);
+  }, [api, provider, providerLabel, startLogin]);
 
   // Reopening sign-in for an account that already exists, or one of several computers.
   const startedRef = useRef(false);

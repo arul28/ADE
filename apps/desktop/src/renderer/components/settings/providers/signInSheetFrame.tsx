@@ -21,6 +21,7 @@ import {
   SignInSheetDialog,
   SignInSteps,
   SignInSuccess,
+  signInMachineWords,
   signInPlace,
   signInRunning,
   useEnterOpensSignInPage,
@@ -148,7 +149,7 @@ export function SignInSheetFrame({
     });
   }, [machine.isThisMachine, providerId, providerLabel, view]);
 
-  const skip: DialogAction[] = queue && queue.at < queue.total ? [{ label: "Skip this computer", onClick: queue.skip, variant: "secondary" }] : [];
+  const skip: DialogAction[] = queue && queue.at < queue.total ? [{ label: "Skip this computer", onClick: () => { queue.skip(); onClose(); }, variant: "secondary" }] : [];
   const actions: DialogAction[] = view.stage === "form" && continueAction
     ? [{ label: continueAction.label, onClick: continueAction.onClick, disabled: continueAction.disabled, variant: "solid" }]
     : running
@@ -165,7 +166,7 @@ export function SignInSheetFrame({
     <SignInSheetDialog
       providerId={providerId}
       title={title}
-      place={`${signInPlace(machine.isThisMachine, machine.machineName)}${queue ? `, ${queue.at} of ${queue.total}` : ""}`}
+      place={queue ? `on ${signInMachineWords(machine.isThisMachine, machine.machineName)}, ${queue.at} of ${queue.total}` : signInPlace(machine.isThisMachine, machine.machineName)}
       turn={view.stage === "done"}
       running={running}
       closeLabel={closeLabel ?? `Close ${providerLabel} sign-in`}

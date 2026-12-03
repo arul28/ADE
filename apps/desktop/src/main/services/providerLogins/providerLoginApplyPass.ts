@@ -25,7 +25,7 @@ import fs from "node:fs";
 import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
 import { cloudChoiceKey } from "../../../shared/providerLoginsCloudSetting";
 import { loginUsability } from "../../../shared/savedLoginUsability";
-import type { ProviderLoginLocalState, ProviderLoginProvider } from "../../../shared/types/providerLogins";
+import { accountIdentityOf, type ProviderLoginLocalState, type ProviderLoginProvider } from "../../../shared/types/providerLogins";
 import { noteProviderLoginChanged } from "../ai/providerLoginChanged";
 import { whereAllowsMachine } from "../../../shared/whereScope";
 import { isRecord } from "../shared/utils";
@@ -39,7 +39,9 @@ import {
   readAppliedState,
   readBackLoginHashes,
   readBackLogins,
+  entryOfLocalLogin,
   removeApplied,
+  removeWholeLogin,
   writeAppliedState,
   type AppliedEntry,
   type AppliedStateFile,
@@ -649,9 +651,17 @@ export function createApplyPass(s: SyncShared) {
         if (have.owned && pending.has(have.source)) continue;
         // A sign-out everywhere leaves nothing in the account to know this login by, so it is read here first.
         const { loginHashes } = have;
-        const leaving = readBackLogins(provider, have.pi?.slot ?? null, ctx).find((login) => loginHashes.includes(loginContentHash(login)));
+        const { owned, accountHash: whose, source: key } = have;
+        const loginsHere = () => readBackLogins(provider, have?.pi?.slot ?? null, ctx);
+        const leaving = loginsHere().find((login) => loginHashes.includes(loginContentHash(login)));
         try {
-          await removeApplied(have);
+          if ((await removeApplied(have)).kept) {
+            // The same login, written again: it leaves too. One renewed here a moment ago goes to the account first.
+            const isOurs = (login: ParsedLogin) => loginHashes.includes(loginContentHash(login));
+            const same = loginsHere().find((login) => isOurs(login) || (owned && whose === accountHash(login.account)));
+            const entry = same && (source.deleted || isOurs(same)) ? entryOfLocalLogin(provider, key, same, ctx, now()) : null;
+            if (same && (!entry || (await removeWholeLogin(entry)).kept)) throw Object.assign(new Error("The login file changed."), { code: "EBUSY" });
+          }
         } catch (error) {
           applyStates.set(place, { state: "failed", key: have.source });
           deps.logger.warn("provider_login.remove_failed", { provider, place, code: (error as NodeJS.ErrnoException)?.code ?? null });
@@ -680,6 +690,7 @@ export function createApplyPass(s: SyncShared) {
         // What the sync down wrote is gone, and nobody wrote another: the person signed out here. It stays signed out.
         if (have && have.loginHashes.length && noLoginHere(provider, place)) {
           state.declined = { ...(state.declined ?? {}), [place]: now() };
+          if (provider === "codex" && source) jobs.codexAccounts?.keepOut(marks, accountIdentityOf("codex", metaFor(vault, source)?.account ?? null));
           deps.logger.info("provider_login.down_declined", { provider, place, reason: "signed_out_here" });
         }
         const outAt = chosenHere ? null : downDeclinedAt(state, marks, origin12, place);
