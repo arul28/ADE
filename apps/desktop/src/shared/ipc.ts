@@ -319,6 +319,10 @@ export const IPC = {
   botsCall: "ade.bots.call",
   botsEvent: "ade.bots.event",
   botsEventStreamLive: "ade.bots.eventStreamLive",
+  /** A scout's chat events pushed from its home (`botChatEventBridge.ts`): subscribe, unsubscribe, and main to window `(subscriptionId, payload | null)`. */
+  botsChatSubscribe: "ade.bots.chat.subscribe",
+  botsChatUnsubscribe: "ade.bots.chat.unsubscribe",
+  botsChatEvent: "ade.bots.chat.event",
   runtimeEvent: "ade.runtime.event",
   /** Main to window: a runtime event stream ended by itself; `{ bindingKey }`. The pump re-subscribes at once. */
   runtimeEventStreamEnded: "ade.runtime.event.streamEnded",

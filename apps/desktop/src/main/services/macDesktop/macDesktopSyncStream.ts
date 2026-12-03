@@ -521,6 +521,39 @@ export function createMacDesktopSyncStream(deps: MacDesktopSyncStreamDeps) {
 
 export type MacDesktopSyncStream = ReturnType<typeof createMacDesktopSyncStream>;
 
+/** What `createMacDesktopSyncStreamFor` reads off a seat service. */
+export type MacDesktopSyncStreamSeat = {
+  startStreamForSubscription(args: { laneId: string; subscriptionId: string }): Promise<{
+    transport?: { url: string | null; width: number | null; height: number | null; codec: string | null } | null;
+  }>;
+  releaseStreamSubscription(subscriptionId: string): Promise<void>;
+  subscribe(listener: (event: MacDesktopEventPayload) => void): () => void;
+  noteStreamActivity(laneId: string): void;
+};
+
+/**
+ * The fan-out for one seat service: each subscription is a stream owner of
+ * its own (`startStreamForSubscription`), and a viewer that keeps receiving
+ * records counts as activity, so a passive viewer does not drop the screen to
+ * the idle rate.
+ */
+export function createMacDesktopSyncStreamFor(seat: MacDesktopSyncStreamSeat, logger: Logger): MacDesktopSyncStream {
+  return createMacDesktopSyncStream({
+    logger,
+    startStream: async ({ laneId, ownerId }) => {
+      const status = await seat.startStreamForSubscription({ laneId, subscriptionId: ownerId });
+      const transport = status.transport;
+      if (!transport?.url) {
+        throw new Error("The Mac Desktop stream did not hand back a loopback URL.");
+      }
+      return { url: transport.url, width: transport.width, height: transport.height, codec: transport.codec };
+    },
+    releaseOwner: (ownerId) => seat.releaseStreamSubscription(ownerId),
+    subscribeEvents: (listener) => seat.subscribe(listener),
+    noteActivity: (laneId) => seat.noteStreamActivity(laneId),
+  });
+}
+
 /**
  * The default reader: one HTTP GET against the lane's loopback stream. The
  * stream server treats it exactly like a desktop reader — its own upstream TCP

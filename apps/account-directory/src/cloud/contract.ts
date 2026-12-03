@@ -1,6 +1,8 @@
 import { BRAND } from "../../../desktop/src/shared/brand";
 import { PRODUCT_NAME_PATTERN } from "../../../desktop/src/shared/brandNames";
 import type { RoutineEventFacts, RoutineEventFilter } from "../../../desktop/src/shared/routineEventFilter";
+import type { SessionToolUse } from "../../../desktop/src/shared/sessionToolUse";
+import type { BotCopyModels } from "../../../desktop/src/shared/botRestingCopy";
 
 /**
  * The ADE Cloud routes this Worker serves. Paths and response shapes only:
@@ -4293,6 +4295,14 @@ export type CloudCtoCopy = {
   tail: string;
   tailTruncated: boolean;
   story: { summary: string; coveredThrough: string | null } | null;
+  /**
+   * DAEX Scouts on DAEX Cloud (`shared/botRestingCopy.ts`): the tools the
+   * scout had open at this save, and its home's model list for the Brain
+   * picker, so screens show both while the computer rests. A record of the
+   * last save, never live. Absent from older copies and servers.
+   */
+  toolUse?: SessionToolUse[];
+  models?: BotCopyModels | null;
 };
 /** `available: false`: no copy for this repository yet (its CTO home hasn't run a turn), or one this ADE can't read. */
 export type CloudCtoCopySummary = { available: boolean; copy: CloudCtoCopy | null };

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { BotSummary } from "../../../shared/types/bots";
-import type { BotComputerScreen } from "../../../shared/botScreen";
+import { BOTS_SCOPE_PROJECT_ID, botScreenPin, type BotComputerScreen } from "../../../shared/botScreen";
 import type { OpenProjectBinding, RecentProjectSummary } from "../../../shared/types";
 import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
 import { remoteProjectBindingKey } from "../../../shared/projectIdentity";
@@ -53,9 +53,8 @@ export function useBotHomeProjectPin(bot: BotSummary, home: BotHomeView): OpenPr
  * The pin a scout's screen is watched through: the home's machine, the
  * runtime that holds the screen (`screen.projectId`). A CTO's lane screen is
  * its project's, so the project pin above when it names that runtime. A
- * scout's own screen is in its home's scouts space: a remote home is
- * addressed by its machine and that id; this computer's scouts space has no
- * local address the renderer can build (a local pin is a folder), so null.
+ * scout's own screen is in its home's bots scope (`botScreenPin`): this
+ * computer's by its local root, another computer's by its saved connection.
  * Never the tab's machine.
  */
 export function useBotScreenPin(
@@ -71,20 +70,16 @@ export function useBotScreenPin(
       if (!homeProjectPin) return null;
       return homeProjectPin.kind === "local" || homeProjectPin.projectId === screen.projectId ? homeProjectPin : null;
     }
-    if (home.kind === "this") return null;
+    if (screen.projectId !== BOTS_SCOPE_PROJECT_ID) return null;
+    if (home.kind === "this") return botScreenPin({ kind: "this", name: home.label });
     const targetId = home.target?.machineId ?? null;
     const connection = targetId ? snapshot?.connections.find((entry) => entry.target.id === targetId) ?? null : null;
     if (!connection) return null;
-    return {
+    return botScreenPin({
       kind: "remote",
-      key: remoteProjectBindingKey(connection.target.id, screen.projectId),
       targetId: connection.target.id,
-      runtimeName: connection.target.name,
-      transport: "paired",
-      hostname: connection.target.hostname,
-      projectId: screen.projectId,
-      rootPath: "",
-      displayName: home.label,
-    };
+      name: home.label,
+      hostname: connection.target.hostname ?? null,
+    });
   }, [home.kind, home.label, home.live, home.target?.machineId, homeProjectPin, screen, snapshot?.connections]);
 }

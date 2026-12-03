@@ -11,6 +11,7 @@ import { resolveMovedProjectRoot } from "../../../../../ade-cli/src/services/pro
 import { thisMachineDisplayName } from "../../../../../ade-cli/src/services/sync/deviceRegistryService";
 import { accountProjectIdForCopy, localLinkOwnership } from "../../../../../ade-cli/src/services/projects/localLinkOwnership";
 import { isMachineScopeRootPath, MACHINE_SCOPE_ROOT_PATH } from "../../../shared/machineScope";
+import { BOTS_SCOPE_ROOT_PATH, isBotsScopeRootPath } from "../../../shared/botScreen";
 import type { DeeplinkOwnership } from "../../../shared/deeplinks";
 import path from "node:path";
 import { IPC } from "../../../shared/ipc";
@@ -486,6 +487,9 @@ function resolveAuthorizedLocalRuntimeRootPath(
   // This computer's own settings (`shared/machineScope.ts`): no project, so
   // any window of this desktop may reach them.
   if (isMachineScopeRootPath(requestedRootPath)) return MACHINE_SCOPE_ROOT_PATH;
+  // This computer's bots scope (a scout's own screen, `shared/botScreen.ts`):
+  // no project either. The brain still lets only the person's own client in.
+  if (isBotsScopeRootPath(requestedRootPath)) return BOTS_SCOPE_ROOT_PATH;
   const roots = collectAuthorizedLocalRuntimeRoots(session);
   const requested = normalizeLocalRuntimeRootPath(requestedRootPath);
   if (requested) {

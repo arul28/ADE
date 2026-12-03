@@ -20,6 +20,7 @@ import { cn } from "../ui/cn";
 import { useBotHomeResolver, type BotHomeView } from "./botHome";
 import { botWhereIdOf, useBotWhereOptions } from "./botWhereOptions";
 import { useBotHomeProjectPin, useBotScreenPin } from "./useBotHomeProjectPin";
+import { useAdeCloudAccountRead } from "../../lib/adeCloudAccountRead";
 
 /** What `bots.call({ method: "computerView" })` answers (`screen` from homes that know it). */
 type BotComputerView = { botId: string; sessionId: string | null; laneId: string | null; toolUse: SessionToolUse[]; screen?: BotComputerScreen | null };
@@ -47,6 +48,12 @@ export function BotComputerPanel({ bot, home, turnsFinished }: { bot: BotSummary
   const [picked, setPicked] = useState<string | null>(null);
   const [moving, setMoving] = useState(false);
   const target = home.live ? home.target : null;
+  // A resting cloud home: what its computer had open at its last save, from the account copy (wakes nothing).
+  const copyRead = useAdeCloudAccountRead(home.resting ? { call: "botCopy" as const, botId: bot.id } : null);
+  const savedUses = useMemo(() => {
+    const copy = home.resting && copyRead.state.data?.available ? copyRead.state.data.copy : null;
+    return [...(copy?.toolUse ?? [])].sort(compareSessionToolUse);
+  }, [copyRead.state.data, home.resting]);
 
   useEffect(() => {
     setView(null);
@@ -92,8 +99,33 @@ export function BotComputerPanel({ bot, home, turnsFinished }: { bot: BotSummary
   const body = (() => {
     if (home.offline) return <CtoEmptyLine icon={<Monitor size={14} />}>{home.label} is offline.</CtoEmptyLine>;
     if (home.resting) {
-      // The account copy does not record what it had open: say so plainly, never asleep.
-      return <CtoEmptyLine icon={<Monitor size={14} />} hint={`What it opens shows here while its ${BRAND.CLOUD_NAME} computer works.`}>Nothing open</CtoEmptyLine>;
+      // What it had open at its last save: a record, never live, and never "asleep".
+      if (savedUses.length === 0) {
+        return (
+          <CtoEmptyLine icon={<Monitor size={14} />} hint={`What it opens shows here while its ${BRAND.CLOUD_NAME} computer works.`}>
+            {copyRead.state.status === "loading" ? "Loading…" : "Nothing open"}
+          </CtoEmptyLine>
+        );
+      }
+      return (
+        <section className="ade-cto-section" aria-label="Last had open" data-testid="bot-computer-saved">
+          <h3 className="ade-cto-section-title">Last had open</h3>
+          <ul className="ade-cto-list" aria-label="Last had open">
+            {savedUses.map((use) => (
+              <li key={sessionToolUseKey(use)}>
+                <div className="ade-cto-row" title={sessionToolUseLabel(use)}>
+                  <span className="ade-cto-row-icon"><ToolGlyph use={use} size={13} plain={false} /></span>
+                  <span className="ade-cto-row-body">
+                    <span className="ade-cto-row-title">{sessionToolUseLabel(use)}</span>
+                    <span className="ade-cto-row-detail">{`Used ${relativeWhen(use.lastUsedAt)}`}</span>
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <p className="ade-cto-more">{`Its live view opens while its ${BRAND.CLOUD_NAME} computer works.`}</p>
+        </section>
+      );
     }
     if (error) return <CtoEmptyLine icon={<Monitor size={14} />} tone="crit" hint={error}>Couldn't read what it has open</CtoEmptyLine>;
     if (uses.length === 0 && !screen) {
@@ -188,11 +220,11 @@ function BotScreenSection({
   const [watching, setWatching] = useState(false);
   const windows = screen.windows;
   const state = [screen.streaming ? "Live" : null, screen.recording ? "Recording" : null].filter(Boolean).join(" · ");
-  // Another computer's screen waits on its brain taking the pin (W10); the pin is already built for it.
-  const canWatch = pin != null && home.kind === "this";
+  // The pin reaches the home's own copy of the screen, here or on another computer.
+  const canWatch = pin != null;
   const cannotWatch = home.kind === "this"
     ? "Live view needs an update to open here."
-    : `Live view needs an update to open ${home.label}'s screen from here.`;
+    : `Connect to ${home.label} to watch its screen from here.`;
   const tool: WorkSidebarTab = screen.seat === "windows-private" || screen.seat === "windows-shared" ? "windows-desktop" : "mac-desktop";
   const Panel = WORK_TOOL_COMPONENTS[tool];
   return (

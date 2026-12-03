@@ -1410,7 +1410,10 @@ import type {
   BuiltInBrowserStatus,
   BuiltInBrowserTabArgs,
   BuiltInBrowserTabTargetArgs,
+  BotChatEventSubscribeResult,
+  BotChatPushState,
   BotEvent,
+  BotId,
   BotMachineTarget,
   BotRegistryParse,
   BotRegistryWrite,
@@ -6914,6 +6917,70 @@ const adeBridge = {
       return () => {
         ipcRenderer.removeListener(IPC.botsEvent, listener);
         removeSettings();
+      };
+    },
+    /**
+     * One scout's chat events, pushed from its home (`target`), as the
+     * buffered payloads `chat.streamEvents` reads. `onState` says whether the
+     * push is live; `unsupported` or `ended` means none comes (the home is not
+     * connected, or older): keep reading the event buffer then.
+     */
+    onChatEvent: (
+      botId: BotId,
+      target: BotMachineTarget,
+      cb: (payload: Record<string, unknown>) => void,
+      onState?: (state: BotChatPushState) => void,
+    ): (() => void) => {
+      let subscriptionId: string | null = null;
+      let done = false;
+      const held: Array<{ id: string; payload: Record<string, unknown> | null }> = [];
+      // A null payload: the home's stream ended (its connection dropped).
+      const take = (payload: Record<string, unknown> | null) => {
+        if (payload) {
+          cb(payload);
+          return;
+        }
+        done = true;
+        ipcRenderer.removeListener(IPC.botsChatEvent, listener);
+        onState?.("ended");
+      };
+      const listener = (_event: Electron.IpcRendererEvent, id: unknown, payload: unknown) => {
+        if (done || typeof id !== "string") return;
+        const value = payload && typeof payload === "object" && !Array.isArray(payload) ? payload as Record<string, unknown> : null;
+        if (subscriptionId == null) {
+          held.push({ id, payload: value });
+          return;
+        }
+        if (id === subscriptionId) take(value);
+      };
+      ipcRenderer.on(IPC.botsChatEvent, listener);
+      void (ipcRenderer.invoke(IPC.botsChatSubscribe, botId, target ?? null) as Promise<BotChatEventSubscribeResult>).then((answer) => {
+        if (answer?.state !== "live") {
+          ipcRenderer.removeListener(IPC.botsChatEvent, listener);
+          if (!done) onState?.("unsupported");
+          done = true;
+          return;
+        }
+        if (done) {
+          void ipcRenderer.invoke(IPC.botsChatUnsubscribe, answer.subscriptionId).catch(() => {});
+          return;
+        }
+        subscriptionId = answer.subscriptionId;
+        onState?.("live");
+        for (const entry of held.splice(0)) {
+          if (done) break;
+          if (entry.id === subscriptionId) take(entry.payload);
+        }
+      }, () => {
+        ipcRenderer.removeListener(IPC.botsChatEvent, listener);
+        if (!done) onState?.("unsupported");
+        done = true;
+      });
+      return () => {
+        if (done) return;
+        done = true;
+        ipcRenderer.removeListener(IPC.botsChatEvent, listener);
+        if (subscriptionId) void ipcRenderer.invoke(IPC.botsChatUnsubscribe, subscriptionId).catch(() => {});
       };
     },
   },

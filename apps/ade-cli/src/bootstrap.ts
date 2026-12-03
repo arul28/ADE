@@ -414,6 +414,7 @@ import {
   requestSessionAttentionForRuntime,
 } from "../../desktop/src/main/services/adeActions/registry";
 import { createSessionToolUseRecord, hostDesktopKind, type SessionToolUseRecord } from "../../desktop/src/main/services/sessions/sessionToolUseRecord";
+import { withRestingCopySources } from "./services/bots/botRestingCopySources";
 import { createLaneWorktreeLockService, LaneWorktreeLockedError, type LaneWorktreeLockService } from "../../desktop/src/main/services/lanes/laneWorktreeLockService";
 import {
   createDefaultBranchAutoPullService,
@@ -4057,7 +4058,14 @@ export async function createAdeRuntime(args: {
           ctoState: ctoStateService,
           ctoMemory: ctoMemoryService,
           // The project's CTO by its scout id (the same chat as no id).
-          readSources: () => chatServiceForCtoCopy.readCtoAccountCopySources(projectScoutId),
+          // On a DAEX Cloud home: also what screens show while it rests (tools, models).
+          readSources: withRestingCopySources({
+            readSources: () => chatServiceForCtoCopy.readCtoAccountCopySources(projectScoutId),
+            chat: () => chatServiceForCtoCopy,
+            toolUse: () => sessionToolUse,
+            sessionId: async () => (await chatServiceForCtoCopy.listBotSessions(projectScoutId))[0]?.sessionId ?? null,
+            logger,
+          }),
           replaceRoutines: (routines) => chatServiceForCtoCopy.replaceCtoRoutines(routines, projectScoutId),
           startFreshThread: () => chatServiceForCtoCopy.startFreshCtoThread(projectScoutId),
           threadIsBusy: () => chatServiceForCtoCopy.isCtoThreadBusy(projectScoutId),

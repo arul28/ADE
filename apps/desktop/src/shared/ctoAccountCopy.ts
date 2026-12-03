@@ -15,6 +15,8 @@
  */
 
 import type { AgentChatFallbackChainInput } from "./chatFallbackChain";
+import type { SessionToolUse } from "./sessionToolUse";
+import type { BotCopyModels } from "./botRestingCopy";
 
 export const CTO_ACCOUNT_COPY_VAULT_KIND = "cto_copy";
 export const CTO_ACCOUNT_COPY_VAULT_KEY = "cto";
@@ -74,6 +76,14 @@ export type CtoAccountCopy = {
    * chain; those carry `identity.fallbackModels` instead.
    */
   fallbackChain?: AgentChatFallbackChainInput;
+  /**
+   * DAEX Scouts on DAEX Cloud: the tools the scout had open at this save and
+   * its home's model list, for screens while the computer rests
+   * (`shared/botRestingCopy.ts`). Only a DAEX Cloud home writes them; a new
+   * home never restores them.
+   */
+  toolUse?: SessionToolUse[];
+  models?: BotCopyModels | null;
 };
 
 export type CtoAccountCopyStory = {

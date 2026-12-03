@@ -6,14 +6,18 @@ import { descriptorsFromAgentChatModelCatalog, resolveScopedModelDescriptor } fr
 import { isPiRoutedModel } from "../shared/ModelPicker/modelFacts";
 import { ctoModelSupportsLiveRedirect } from "../cto/useCtoModelOptions";
 import type { BotHomeView } from "./botHome";
+import { useAdeCloudAccountRead } from "../../lib/adeCloudAccountRead";
+import { catalogFromCopyModels } from "../../../shared/botRestingCopy";
 
 /**
  * The models a scout can run on: its HOME's sign-ins, never this computer's.
  * Read once from the home's chat catalog (`chat.modelCatalog` through
  * `bots.call`) while the home is live, again only when the home changes; no
  * poll. Narrowed to the models a CTO-style chat can run on (a new message
- * mid-turn). A resting cloud home is not read (a call would wake it): the
- * caller shows the model it last had and offers to wake it to change.
+ * mid-turn). A resting cloud home is not read (a call would wake it): its
+ * list comes from the account copy its computer saved after its last turn
+ * (`copy.models`), so the picker works with the computer asleep; a pick is
+ * the registry's brain row, which the home applies from its next turn.
  *
  * `providerAuthStatus` is the home's sign-ins as the picker reads them (a
  * family with a model the home can run is signed in there), so the picker
@@ -29,9 +33,16 @@ export function useBotModelOptions(botId: BotId, home: BotHomeView): {
   const catalogScopeKey = `bot:${botId}`;
   const [state, setState] = useState<{ key: string; ids: string[]; loading: boolean }>({ key: "", ids: [], loading: false });
   const target = home.live ? home.target : null;
+  const copyRead = useAdeCloudAccountRead(home.resting ? { call: "botCopy" as const, botId } : null);
+  const savedModels = home.resting && copyRead.state.data?.available ? copyRead.state.data.copy?.models ?? null : null;
+  const restingLoading = home.resting && copyRead.state.status === "loading";
   useEffect(() => {
     if (!target) {
-      setState({ key: home.key, ids: [], loading: false });
+      // A resting cloud home: the list its computer saved, parsed like a live catalog.
+      const ids = savedModels
+        ? descriptorsFromAgentChatModelCatalog(catalogFromCopyModels(savedModels), ctoModelSupportsLiveRedirect, catalogScopeKey).availableModelIds
+        : [];
+      setState({ key: home.key, ids, loading: restingLoading });
       return undefined;
     }
     let cancelled = false;
@@ -48,7 +59,7 @@ export function useBotModelOptions(botId: BotId, home: BotHomeView): {
     return () => { cancelled = true; };
     // Keyed on the home's key: a rebuilt target for the same home reads nothing again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [botId, home.key]);
+  }, [botId, home.key, savedModels, restingLoading]);
   const current = state.key === home.key ? state : { ids: [] as string[], loading: Boolean(target) };
   const ids = current.ids;
   const providerAuthStatus = useMemo(() => {

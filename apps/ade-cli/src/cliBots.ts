@@ -21,6 +21,7 @@
  * how it gets one. Without `--wait`, from a chat, the answer arrives in that
  * chat as a message.
  */
+import { botBrainRefusal } from "../../desktop/src/shared/botBrain";
 import { randomUUID } from "node:crypto";
 import {
   asString,
@@ -580,6 +581,8 @@ function buildBrainPlan(args: string[]): CliPlan {
     if (!found) {
       throw new CliToolError(`Its home can't run ${model}. It can run: ${models.map((entry) => entry.id).join(", ") || "none it reported"}.`, { code: "model_not_on_home" });
     }
+    const refusal = botBrainRefusal(found.id);
+    if (refusal) throw new CliToolError(`${refusal} Nothing changed.`, { code: "model_not_for_scouts" });
     if (effort && found.efforts.length && !found.efforts.includes(effort)) {
       throw new CliToolError(`${found.id} takes effort ${found.efforts.join(", ")}, not ${effort}.`, { code: "bad_effort" });
     }

@@ -1,7 +1,7 @@
 import { accountRepoScopeKey as repoScopeKeyOf } from "../../desktop/src/shared/accountSettingsScope";
 import { BRAND } from "../../desktop/src/shared/brand";
 import { BotCallError, readBotsCallParams, type BotHostRouter } from "./services/bots/botHostRouter";
-import { BOTS_SCOPE_PROJECT_ID, botsScopeProjectCommandRefusal, isBotsScopeRoot } from "./services/bots/botsScopeRouting";
+import { BOTS_SCOPE_PROJECT_ID, botsScopePersonScreenRefusal, botsScopeProjectCommandRefusal, isBotsScopeRoot } from "./services/bots/botsScopeRouting";
 import { botsCallRefusal } from "../../desktop/src/main/services/adeActions/actionPolicy";
 import { BOT_ASK_MAX_TEXT_CHARS, isBotId, type BotAskArgs } from "../../desktop/src/shared/types/bots";
 import { readGitOriginUrl as readCheckoutOriginUrl } from "../../desktop/src/main/services/projects/recentProjectSummary";
@@ -441,7 +441,12 @@ export type MultiProjectRpcHandlerOptions = {
    * nothing), and a call with that id reaches this runtime only, never boots
    * it. Absent: no scouts on this brain.
    */
-  botsScopeRuntime?: { stateRoot: string; bootedRuntime(): Promise<AdeRuntime | null> } | null;
+  botsScopeRuntime?: {
+    stateRoot: string;
+    bootedRuntime(): Promise<AdeRuntime | null>;
+    /** True for a scout this bots scope hosts: the only screens the person's client may watch here. */
+    hostsScout(botId: string): boolean;
+  } | null;
   personalChatScope?: Pick<
     PersonalChatScope,
     "capabilities" | "call" | "streamEvents" | "dispose"
@@ -2804,6 +2809,46 @@ export function createMultiProjectRpcRequestHandler(
     };
   };
 
+  /**
+   * A scout's screen events (`mac_desktop_event`) for the person's client
+   * watching it through the bots scope's pin, live only: nothing else the
+   * scope does (its chats) rides this feed, and no replay. Never boots the
+   * scope.
+   */
+  const subscribeBotsScopeScreenEvents = async () => {
+    const { runtime, person } = await botsScopeCaller();
+    if (!person) {
+      throw new JsonRpcError(
+        JsonRpcErrorCode.policyDenied,
+        `Only your own ${BRAND.NAME} can watch a ${BRAND.BOT_NOUN}'s screen.`,
+        { kind: "session_scope_denied", method: "runtimeEvents.subscribe", callerSessionId: callerChatSessionId() },
+      );
+    }
+    const subscriptionId = `runtime-events-${nextSubscriptionId++}`;
+    const eventEpoch = runtime.eventBuffer.epoch();
+    const unsubscribe = runtime.eventBuffer.subscribe((event) => {
+      const payload = event.payload && typeof event.payload === "object" ? event.payload as Record<string, unknown> : null;
+      if (payload?.type === "mac_desktop_event") emitRuntimeEvent(subscriptionId, BOTS_SCOPE_PROJECT_ID, event, eventEpoch);
+    });
+    if (disposed) {
+      unsubscribe();
+      throw new JsonRpcError(JsonRpcErrorCode.invalidRequest, "The connection closed before the runtime event subscription was ready.");
+    }
+    eventSubscriptions.set(subscriptionId, {
+      id: subscriptionId,
+      projectId: BOTS_SCOPE_PROJECT_ID,
+      unsubscribe,
+    });
+    return {
+      subscriptionId,
+      nextCursor: runtime.eventBuffer.latestCursor(),
+      hasMore: false,
+      eventEpoch,
+      gap: false,
+      oldestCursor: null,
+    };
+  };
+
   const subscribeRuntimeEvents = async (params: Record<string, unknown>) => {
     const projectId = readProjectId(params);
     if (!projectId) {
@@ -2812,6 +2857,7 @@ export function createMultiProjectRpcRequestHandler(
         "runtimeEvents.subscribe requires projectId.",
       );
     }
+    if (projectId === BOTS_SCOPE_PROJECT_ID) return await subscribeBotsScopeScreenEvents();
     const category =
       params.category == null ? null : readEventCategory(params.category);
     if (params.category != null && !category) {
@@ -2984,7 +3030,8 @@ export function createMultiProjectRpcRequestHandler(
     // applies this newer demand rather than its own. A computer's own
     // settings show no App Control frames (`scopeFor`): nothing to record,
     // and nothing to look up.
-    if (projectId === MACHINE_SCOPE_PROJECT_ID) return { applied: false };
+    // Nor does the bots scope (a scout's screen is a seat stream, not App Control).
+    if (projectId === MACHINE_SCOPE_PROJECT_ID || projectId === BOTS_SCOPE_PROJECT_ID) return { applied: false };
     frameDemand.declare(projectId, readAppControlFrameDemand(params));
     const scope = await scopeFor(projectId);
     if (disposed || !scope.appControl) return { applied: false };
@@ -3407,9 +3454,16 @@ export function createMultiProjectRpcRequestHandler(
    * refused. It never boots the scope: a computer that hosts no scout says so.
    * Lane, Git, PR and test commands are refused with the scout's way instead.
    */
-  const routeBotsScopeCall = async (request: JsonRpcRequest, params: Record<string, unknown>): Promise<unknown> => {
-    const method = typeof request.method === "string" ? request.method : "";
-    if (isAgentRemoteClientName(callerClientName())) {
+  /**
+   * Who is asking the bots scope: refuses another machine's agents and
+   * brains, and a computer that hosts no scout (never boots it). `person` is
+   * the person's own client: no chat and the trusted role, on this computer
+   * or over one of their computers' paired links (the desktop watching a
+   * scout's screen from anywhere); it may only watch and stop a screen.
+   */
+  const botsScopeCaller = async (): Promise<{ runtime: AdeRuntime; callerChat: string | null; scoutChat: boolean; person: boolean }> => {
+    const clientName = callerClientName();
+    if (isAgentRemoteClientName(clientName) || isRemoteBrainCallerClientName(clientName)) {
       throw new JsonRpcError(JsonRpcErrorCode.invalidRequest, `${BRAND.BOTS_NAME} on this computer are not open to another machine's agents.`);
     }
     const runtime = options.botsScopeRuntime ? await options.botsScopeRuntime.bootedRuntime().catch(() => null) : null;
@@ -3418,18 +3472,27 @@ export function createMultiProjectRpcRequestHandler(
     }
     const callerChat = callerChatSessionId();
     const scoutChat = Boolean(callerChat && runtime.sessionService.get(callerChat));
-    // The person's own client on this computer (no chat, the trusted role)
-    // may reach a scout's screen to watch it, and nothing else here.
-    const envelope = method === "ade/actions/call" && params.name === "run_ade_action" ? safeParams(params.arguments) : null;
-    const personViewingScreen = !callerChat
-      && callerHasRoleAtLeast(callerRole(), "cto")
-      && envelope?.domain === "mac_desktop";
-    if (!scoutChat && !personViewingScreen) {
+    const person = !callerChat && !callerIdentityIsAgent(callerIdentity()) && callerHasRoleAtLeast(callerRole(), "cto");
+    return { runtime, callerChat, scoutChat, person };
+  };
+
+  const routeBotsScopeCall = async (request: JsonRpcRequest, params: Record<string, unknown>): Promise<unknown> => {
+    const method = typeof request.method === "string" ? request.method : "";
+    const { runtime, callerChat, scoutChat, person } = await botsScopeCaller();
+    if (!scoutChat && !person) {
       throw new JsonRpcError(
         JsonRpcErrorCode.policyDenied,
         `Only a ${BRAND.BOT_NOUN}'s own chat can run commands in the ${BRAND.BOTS_NAME} scope. Reach a ${BRAND.BOT_NOUN} with \`daex scouts\` instead.`,
         { kind: "session_scope_denied", method, callerSessionId: callerChat ?? null },
       );
+    }
+    if (!scoutChat) {
+      // The person's client: a scout's screen to watch or stop, and nothing else here.
+      const envelope = method === "ade/actions/call" && params.name === "run_ade_action" ? safeParams(params.arguments) : null;
+      const refusal = botsScopePersonScreenRefusal(envelope, (botId) => options.botsScopeRuntime?.hostsScout(botId) === true);
+      if (refusal) {
+        throw new JsonRpcError(JsonRpcErrorCode.policyDenied, refusal, { kind: "session_scope_denied", method, callerSessionId: null });
+      }
     }
     const refusal = botsScopeProjectCommandRefusal(method, params);
     if (refusal) {

@@ -22,7 +22,8 @@ export const CTO_ELIGIBLE_PROVIDERS_COPY = fallbackProviderListText(CTO_LIVE_RED
 
 /**
  * The CTO only runs on a model whose chat can take a new message mid-turn
- * (Claude, Codex, Cursor, OpenCode or Copilot): child reports,
+ * (Claude, Codex, Cursor or Copilot; not OpenCode, see
+ * `SCOUT_UNSUPPORTED_PROVIDERS`): child reports,
  * wakes and the person's follow-ups arrive constantly and must not wait for
  * a turn to end.
  *

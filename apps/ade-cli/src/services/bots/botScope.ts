@@ -40,6 +40,12 @@ import { resolveBotsStateRoot, resolveBotsWorkspacesRoot, resolveMachineAdeLayou
 import type { BotsScopeHandle, ScoutsLink } from "./botHostRouter";
 import type { BotRegistryStore } from "./botRegistryStore";
 import type { BotSeatOwners } from "./botsScopeRouting";
+import type { BotScreenSyncHost } from "../sync/botRemoteCommands";
+import {
+  createMacDesktopSyncStreamFor,
+  type MacDesktopSyncStream,
+} from "../../../../desktop/src/main/services/macDesktop/macDesktopSyncStream";
+import { withRestingCopySources } from "./botRestingCopySources";
 
 // The bots scope runtime's own project id; defined with the routing that
 // answers it (`botsScopeRouting.ts`, kept light for the RPC server) and
@@ -242,7 +248,14 @@ export class BotsScope implements BotsScopeHandle {
       deviceId: this.options.localDeviceId,
       deviceName: this.options.localDeviceName ?? (() => null),
       chat: {
-        readSources: () => chat.readCtoAccountCopySources(botId),
+        // On a DAEX Cloud home: also what screens show while it rests (tools, models).
+        readSources: withRestingCopySources({
+          readSources: () => chat.readCtoAccountCopySources(botId),
+          chat: () => chat,
+          toolUse: () => runtime.sessionToolUse,
+          sessionId: async () => (await chat.listBotSessions(botId))[0]?.sessionId ?? null,
+          logger: this.options.logger,
+        }),
         replaceRoutines: (routines) => chat.replaceCtoRoutines(routines, botId),
         startFreshThread: () => chat.startFreshCtoThread(botId),
         threadIsBusy: () => chat.isCtoThreadBusy(botId),
@@ -281,6 +294,46 @@ export class BotsScope implements BotsScopeHandle {
     workspace: (botId) => (isBotId(botId) ? path.join(resolveBotsWorkspacesRoot(resolveMachineAdeLayout()), botId) : null),
     name: (botId) => (isBotId(botId) ? this.options.registry.get(botId)?.name ?? null : null),
   };
+
+  /** True for a scout this scope hosts now. */
+  hostsScoutNow(botId: string): boolean {
+    return isBotId(botId) && Boolean(this.services.get(botId));
+  }
+
+  /** The sync viewers' fan-out of the scouts' screens, made on first watch, one per runtime. */
+  private screenFanout: { runtime: AdeRuntime; stream: MacDesktopSyncStream } | null = null;
+
+  /**
+   * A scout's own screen for a sync viewer (`bots.screenSubscribe`), or null
+   * when this scope does not host the scout, is down, or holds no screen for
+   * it. Never boots the scope and never starts a screen: a viewer only joins
+   * one the scout has open.
+   */
+  screenHost(botId: BotId): BotScreenSyncHost | null {
+    const runtime = this.bootedRuntimeNow;
+    const seat = runtime?.macDesktopService ?? null;
+    if (!runtime || !seat || !this.hostsScoutNow(botId) || !seat.hasDisplaySync(botId)) return null;
+    return {
+      subscribe: async (args) => {
+        if (this.screenFanout?.runtime !== runtime) {
+          this.screenFanout?.stream.dispose();
+          this.screenFanout = { runtime, stream: createMacDesktopSyncStreamFor(seat, runtime.logger) };
+        }
+        return await this.screenFanout.stream.subscribe({ ...args, laneId: botId });
+      },
+      stop: async () => await seat.stop({ laneId: botId }),
+    };
+  }
+
+  /** Ends one viewer's scout screen stream; only the connection that subscribed may. */
+  unsubscribeScreen(subscriptionId: string, connectionId: string | null): { ok: boolean } {
+    return this.screenFanout?.stream.unsubscribe(subscriptionId, connectionId) ?? { ok: false };
+  }
+
+  /** A sync socket closed: the scout screen streams it held end. */
+  releaseScreenConnection(connectionId: string): void {
+    this.screenFanout?.stream.releaseConnection(connectionId);
+  }
 
   /** The runtime if booted; never boots it. */
   async bootedRuntime(): Promise<AdeRuntime | null> {
@@ -380,6 +433,8 @@ export class BotsScope implements BotsScopeHandle {
     const sets = this.services.list();
     for (const set of sets) this.services.remove(set.botId);
     await Promise.all(sets.map((set) => disposeBotServices(set)));
+    this.screenFanout?.stream.dispose();
+    this.screenFanout = null;
     const pending = this.runtimePromise;
     this.runtimePromise = null;
     this.bootedRuntimeNow = null;

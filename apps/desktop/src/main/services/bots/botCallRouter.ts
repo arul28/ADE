@@ -26,7 +26,7 @@ import { AdeExpectedError } from "../../../shared/expectedError";
 import { sameMachineKey } from "../../../shared/machineAddress";
 import { THIS_MACHINE_ID } from "../../../shared/machineIdentity";
 import { isPeerMissingMethodMessage } from "../../../shared/sentry/expectedFailure";
-import { isBotId, type BotMachineTarget, type BotQueuedSend, type BotsCallRequest } from "../../../shared/types/bots";
+import { isBotId, type BotId, type BotMachineTarget, type BotQueuedSend, type BotsCallRequest } from "../../../shared/types/bots";
 
 /** The brain's machine method (W2, `multiProjectRpcServer.ts`). */
 export const BOTS_CALL_METHOD = "bots.call";
@@ -98,6 +98,22 @@ function queueableSend(req: BotsCallRequest): { chatId: string; text: string } |
   // Attachments, a model change or any other option needs the computer itself.
   if (Object.values(rest).some((value) => value !== undefined && value !== null)) return null;
   return { chatId: sessionId.trim(), text };
+}
+
+/**
+ * `computerView` for a DAEX Cloud home this computer is not connected to: the
+ * computer rests (or another device holds it awake), and either way this read
+ * must not wake it. Nothing is open on a resting computer, so `screen` is null.
+ */
+export function restingComputerView(botId: BotId): {
+  botId: BotId;
+  sessionId: null;
+  laneId: null;
+  toolUse: null;
+  screen: null;
+  resting: true;
+} {
+  return { botId, sessionId: null, laneId: null, toolUse: null, screen: null, resting: true };
 }
 
 function olderBrainError(where: string): AdeExpectedError {
@@ -183,6 +199,11 @@ export function createBotCallRouter(deps: BotCallRouterDeps) {
       }
 
       let targetId = deps.savedTargetId(machineId);
+      // What a resting DAEX Cloud scout has open is nothing: a computer's
+      // screens stop with its brain, so the answer never wakes it to say so.
+      if (cloud && req.method === "computerView" && (!targetId || !deps.isConnected(targetId))) {
+        return restingComputerView(req.botId);
+      }
       if (targetId) {
         if (cloud && !deps.isConnected(targetId)) {
           const send = queueableSend(req);

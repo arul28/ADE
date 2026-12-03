@@ -3721,7 +3721,7 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
   Can fall FROM: Claude, Codex, Cursor, OpenCode, Copilot, Droid, Antigravity.
   Pi, Muse, Qwen, Kimi, Grok and Devin report no usage limit: a chain can fall
   TO them, not past them. On the CTO's chat, steps must be Claude, Codex,
-  Cursor, OpenCode or Copilot models (the CTO runs only there). Not for
+  Cursor or Copilot models (the CTO runs only there). Not for
   subagents, side chats, or provider CLIs in a terminal.
 `,
   "chat resolve-unprocessed": `${ADE_BANNER}
@@ -33855,6 +33855,9 @@ async function runServe(
         writeRegistry: (writes: import("../../desktop/src/shared/types/bots").BotRegistryWrite[]) => registry.write(writes),
         subscribe: linked.subscribe,
         chatTarget: linked.chatTarget,
+        screen: (botId: import("../../desktop/src/shared/types/bots").BotId) => botsScope.screenHost(botId),
+        unsubscribeScreen: (subscriptionId: string, connectionId: string | null) => botsScope.unsubscribeScreen(subscriptionId, connectionId),
+        releaseScreenConnection: (connectionId: string) => botsScope.releaseScreenConnection(connectionId),
       },
     };
   })();
@@ -35254,7 +35257,11 @@ async function runServe(
       // A scout's own `daex` commands: its folder answers the bots scope's id,
       // and its calls reach that runtime only while it is up.
       botsScopeRuntime: scouts
-        ? { stateRoot: scouts.botsStateRoot, bootedRuntime: () => scouts.botsScope.bootedRuntime() }
+        ? {
+            stateRoot: scouts.botsStateRoot,
+            bootedRuntime: () => scouts.botsScope.bootedRuntime(),
+            hostsScout: (botId: string) => scouts.botsScope.hostsScoutNow(botId),
+          }
         : null,
       personalChatScope,
       runtimeProfile: runtimeProfile ?? "full",

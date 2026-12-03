@@ -10,7 +10,69 @@
  * `projectId` (the bots scope's id for a scout, the project's for a CTO).
  */
 import type { DesktopSeatKind, MacDesktopStatus } from "./types/macDesktop";
+import type { OpenProjectBinding } from "./types/core";
 import { desktopProductName, desktopSeatKind } from "./desktopSeat";
+import { remoteProjectBindingKey } from "./projectIdentity";
+
+/**
+ * The bots scope runtime's own project id (its database rows and runtime
+ * identity), what `projects.add` answers for its folder, and the project a
+ * scout's screen pin names. Never a real project's id (those are
+ * `project_…`). Where a chat's scope is named, the bots scope is
+ * `{ kind: "bots" }`, never this id.
+ */
+export const BOTS_SCOPE_PROJECT_ID = "daex-bots-scope";
+
+/**
+ * The root path that names This computer's bots scope in a local pin. Never a
+ * real folder: main sends it to this computer's brain as
+ * `BOTS_SCOPE_PROJECT_ID`, the way `MACHINE_SCOPE_ROOT_PATH` works.
+ */
+export const BOTS_SCOPE_ROOT_PATH = "daex:bots-scope";
+
+export function isBotsScopeRootPath(rootPath: string | null | undefined): boolean {
+  return typeof rootPath === "string" && rootPath.trim() === BOTS_SCOPE_ROOT_PATH;
+}
+
+const screenPins = new Map<string, OpenProjectBinding>();
+
+/**
+ * The pin a scout's own screen is watched through: its home's bots scope.
+ * Every pin-aware `window.ade.macDesktop` call (and its event feed) takes it,
+ * so start, stream and stop all reach that one machine:
+ * - This computer: a local pin whose root is `BOTS_SCOPE_ROOT_PATH`.
+ * - Another computer or a DAEX Cloud computer: its saved connection's target
+ *   id and `BOTS_SCOPE_PROJECT_ID`.
+ * The same home gives the same object, so an effect keyed on the pin does
+ * not restart on every list tick. A CTO's lane screen is not this: it uses
+ * its project copy's pin.
+ */
+export function botScreenPin(
+  home:
+    | { kind: "this"; name: string }
+    | { kind: "remote"; targetId: string; name: string; hostname?: string | null },
+): OpenProjectBinding {
+  const cacheKey = home.kind === "this"
+    ? `this|${home.name}`
+    : `remote|${home.targetId}|${home.name}|${home.hostname ?? ""}`;
+  const cached = screenPins.get(cacheKey);
+  if (cached) return cached;
+  const pin: OpenProjectBinding = home.kind === "this"
+    ? { kind: "local", key: `local:${BOTS_SCOPE_ROOT_PATH}`, rootPath: BOTS_SCOPE_ROOT_PATH, displayName: home.name }
+    : {
+        kind: "remote",
+        key: remoteProjectBindingKey(home.targetId, BOTS_SCOPE_PROJECT_ID),
+        targetId: home.targetId,
+        runtimeName: home.name,
+        transport: "paired",
+        ...(home.hostname ? { hostname: home.hostname } : {}),
+        projectId: BOTS_SCOPE_PROJECT_ID,
+        rootPath: "",
+        displayName: home.name,
+      };
+  screenPins.set(cacheKey, pin);
+  return pin;
+}
 
 export type BotComputerScreenWindow = {
   id: number;

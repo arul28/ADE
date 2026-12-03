@@ -27,9 +27,10 @@ keys and the CLI's `daex bots` alias keep it. Copy says "scout" through
 | `apps/desktop/src/main/services/chat/agentChatService.ts`, `botHostPort.ts`, `botAskRelay.ts` | A session carries `botId`; `ensureIdentitySession({ botId })`; `acceptBotAsk`; the seam to the brain; an ask's answer through the cross-scope outbox. |
 | `apps/desktop/src/main/services/ai/tools/ctoOperatorTools.ts` | A scout's own tools: `listBots`, `askBot`, `createBot`, `updateBot` (core pack). |
 | `apps/ade-cli/src/services/bots/` | The brain: `botRegistryStore.ts`, `botHostRouter.ts` (resolve, call, route by home), `botScope.ts` (the bots scope runtime), `botMigration.ts` (each project's CTO becomes a scout), `cloudBootBot.ts`. |
-| `apps/ade-cli/src/services/bots/botsScopeRouting.ts` | `BOTS_SCOPE_PROJECT_ID`; a scout's own `daex` commands reach the bots scope (`isBotsScopeRoot`); lane, Git, PR and test commands refused there; `BotSeatOwners` (a scout as the owner of its screen). |
-| `apps/desktop/src/shared/botScreen.ts` | `BotComputerScreen`, the screen `computerView` names. |
-| `apps/ade-cli/src/services/sync/botRemoteCommands.ts` | Sync commands `bots.list`, `bots.call`, `bots.registryWrite` for the web client, the iPhone and other machines. |
+| `apps/ade-cli/src/services/bots/botsScopeRouting.ts` | A scout's own `daex` commands reach the bots scope (`isBotsScopeRoot`); lane, Git, PR and test commands refused there; what the person's client may do there (`botsScopePersonScreenRefusal`); `BotSeatOwners` (a scout as the owner of its screen). |
+| `apps/desktop/src/shared/botScreen.ts` | `BotComputerScreen`, the screen `computerView` names; `BOTS_SCOPE_PROJECT_ID`; `botScreenPin(home)`, the pin a client watches a scout's screen through. |
+| `apps/desktop/src/shared/botBrain.ts` | `botBrainRefusal(modelId)` and `botBrainNotice(brain)`: the sentence for a model no scout can run on. |
+| `apps/ade-cli/src/services/sync/botRemoteCommands.ts` | Sync commands `bots.list`, `bots.call`, `bots.registryWrite` and `bots.screenSubscribe` / `screenUnsubscribe` / `screenStop` for the web client, the iPhone and other machines. |
 | `apps/ade-cli/src/cliBots.ts` | `daex scouts` (alias `daex bots`). |
 | `apps/ade-cli/src/services/remoteMcp/remoteMcpTools.ts` | DAEX MCP tools `bots_list` and `bots_ask`. |
 | `apps/account-directory/src/cloud/botComputers.ts`, `ctoCopy.ts` | A scout's DAEX Cloud computer (`kind: "bot"` launches); the account copy and shelf reads that wake nothing. |
@@ -64,15 +65,20 @@ project list, nothing on the account), and a call with that id goes to the bots
 scope's runtime only while it is up: a computer that hosts no scout answers
 "No scout lives on this computer", never boots it. Only a chat that lives in
 that runtime (a scout's chat, its child chats, the shells they start) reaches
-it; the person's own client (trusted role, no chat) may reach `mac_desktop`
-there to watch a scout's screen; another machine's agents and every other
-caller are refused. Inside, the ordinary request handler and action policy
+it; the person's own client (trusted role, no chat: this computer's DAEX or
+another of their computers over its paired link) may watch and stop the screen
+of a scout that lives there and nothing else; another machine's agents and
+brains and every other caller are refused. Inside, the ordinary request handler and action policy
 decide. Lane, Git, PR and test commands are refused with the scout's way (start
 a lane in the project with `createLane`).
 
-Not reached yet: an OpenCode scout's shell carries no chat identity (one
-`opencode serve` serves every chat), so its `daex` commands are refused in the
-bots scope.
+No scout runs on OpenCode: its shells carry no chat identity (one `opencode
+serve` serves every chat), so its `daex` commands would be refused here.
+`SCOUT_UNSUPPORTED_PROVIDERS` (`shared/types/chat.ts`) takes it out of
+`CTO_LIVE_REDIRECT_PROVIDERS`, the gate every brain picker (desktop, web, the
+iPhone's mirror) and every home reads, and `daex scouts brain` and a registry
+write refuse it. A brain saved before that shows `botBrainNotice(brain)` and
+runs on its home's default model.
 
 ### A scout's screen
 
@@ -92,7 +98,21 @@ stopping brain take it with them (no hand-off across a restart).
 `bots.call` `computerView` answers `{ botId, sessionId, laneId, toolUse,
 screen }`; `screen` is a `BotComputerScreen` or null and is read from what the
 seat service already holds (no helper started, no screen made). A project's
-CTO reports its lane's screen there (`ownerKind: "lane"`).
+CTO reports its lane's screen there (`ownerKind: "lane"`). A resting DAEX
+Cloud home (or one this client has no connection to) answers `{ resting: true,
+screen: null }` from `botCallRouter` without waking it.
+
+Watching it takes one route for every home. A desktop addresses the screen
+with `botScreenPin(home)`: on this computer a local pin whose root is the
+`daex:bots-scope` sentinel (main maps it to `BOTS_SCOPE_PROJECT_ID`, nothing
+registered), on another machine a remote pin with that project id. Its
+`mac_desktop` stream, reads and stop and its `runtimeEvents.subscribe` (only
+`mac_desktop_event`s) go there like any project's. The web client and the
+iPhone use the home's sync connection: `bots.screenSubscribe { botId,
+subscriptionId, viewerLabel? }` streams to the socket that asked (the frames
+are the same `macDesktop.streamRecord` / `streamEnded` pushes), and
+`bots.screenUnsubscribe { subscriptionId }` and `bots.screenStop { botId }`
+end it. A screen nobody opened answers a sentence; watching never starts one.
 
 On a home with no desktop app attached, `daex browser open` answers a `next:`
 line: open the page on the scout's (or lane's) own screen with `daex screen
@@ -147,7 +167,8 @@ takes at most 200 asks a day.
 The settings page, `updateBot` and `daex scouts brain` do the same three
 writes: the `brain` row, the identity's `modelPreferences` (`updateIdentity`)
 and the live chat (`chat.updateSession`). The model is checked against the
-home's own model list first.
+home's own model list first, and a model no scout runs on (`botBrainRefusal`)
+is refused with nothing changed.
 
 - **Applied now:** when the chat update lands, the new model runs from the
   scout's next turn. A turn already running finishes on the old one.

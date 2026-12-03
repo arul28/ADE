@@ -34,8 +34,10 @@ import type { CtoHomeBridge } from "../cto/ctoHomeBridge";
  * - Live events: a project's CTO scout's chat lives in that project's
  *   runtime on its home, so they come from that runtime's own pushed chat
  *   stream (`agentChat.onEvent` with the home's project pin). A scout in its
- *   home's scouts space has no pushed chat stream to this window yet, so its
- *   home's event buffer (`chat.streamEvents`) is read, backed off: at most
+ *   home's scouts space gets its chat's events pushed from its home
+ *   (`window.ade.bots.onChatEvent`, the home's `bots.subscribeChatEvents`).
+ *   Only a home whose DAEX is older than that push (or a push that ended) has
+ *   its event buffer (`chat.streamEvents`) read instead, backed off: at most
  *   every 2 s, only while it works or worked in the last 30 s, woken by its
  *   `status` event, a send from here, or the window showing again.
  * - A DAEX Cloud home that rests is read from the account (its saved chat)
@@ -170,6 +172,59 @@ function createBotEventDrain(
   };
 }
 
+/**
+ * One push of the scout's chat events from its home for every listener on the
+ * page, falling back to the backed-off buffer read (`drain`) when the home has
+ * no push (an older DAEX) or the push ends (its connection dropped).
+ */
+function createBotChatPush(
+  botId: BotId,
+  target: () => BotMachineTarget | null,
+  drain: { subscribe: (listener: (event: AgentChatEventEnvelope) => void) => () => void },
+): { subscribe: (listener: (event: AgentChatEventEnvelope) => void) => () => void } {
+  const listeners = new Set<(event: AgentChatEventEnvelope) => void>();
+  let stopPush: (() => void) | null = null;
+  let stopDrain: (() => void) | null = null;
+  const fanout = (envelope: AgentChatEventEnvelope) => {
+    for (const listener of [...listeners]) {
+      try { listener(envelope); } catch { /* a listener's failure is its own */ }
+    }
+  };
+  const fallBack = () => {
+    stopPush?.();
+    stopPush = null;
+    if (!stopDrain && listeners.size) stopDrain = drain.subscribe(fanout);
+  };
+  const start = () => {
+    const home = target();
+    const onChatEvent = window.ade.bots.onChatEvent;
+    if (!home || !onChatEvent) {
+      fallBack();
+      return;
+    }
+    stopPush = onChatEvent(botId, home, (payload) => {
+      const envelope = personalEnvelopeFromPayload(payload);
+      if (envelope) fanout(envelope);
+    }, (state) => {
+      if (state !== "live") fallBack();
+    });
+  };
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      if (listeners.size === 1) start();
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size) return;
+        stopPush?.();
+        stopPush = null;
+        stopDrain?.();
+        stopDrain = null;
+      };
+    },
+  };
+}
+
 function where(): string {
   return `in a ${BRAND.BOT_NOUN}'s chat`;
 }
@@ -189,6 +244,7 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
 
   const drain = createBotEventDrain(botId, (cursor) =>
     call<PersonalChatStreamEventsResult>("streamEvents", { cursor, limit: 200 }));
+  const chatPush = createBotChatPush(botId, () => home.target, drain);
   // A project's CTO scout: one subscription to its project runtime's pushed
   // chat stream on the home, shared by every listener on the page.
   const pushListeners = new Set<(event: AgentChatEventEnvelope) => void>();
@@ -359,7 +415,7 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
       }
       // A project's CTO scout: its project runtime on the home pushes its chat's events.
       if (home.projectPin) return subscribePushed(home.projectPin, listener);
-      return drain.subscribe(listener);
+      return chatPush.subscribe(listener);
     },
   } satisfies PartialAgentChatApi;
   const bound: Pick<MachineBoundAgentChatApi, "consumeQueuedByAccount"> = {

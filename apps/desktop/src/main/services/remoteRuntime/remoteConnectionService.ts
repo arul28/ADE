@@ -154,6 +154,7 @@ import { BRAND } from "../../../shared/brand";
 import { PRODUCT_NAME_PATTERN } from "../../../shared/brandNames";
 import { checkLinkAlive, LINK_PING_TIMEOUT_MS } from "./remoteLinkLiveness";
 import { REMOTE_FAST_REDIAL_WINDOW_MS } from "../../../shared/remoteConnectionPhase";
+import type { MachineEventRequest } from "../bots/machineEventSubscription";
 
 type StatusPatch = Partial<Omit<RemoteRuntimeConnectionStatus, "target">>;
 
@@ -2650,6 +2651,21 @@ export class RemoteConnectionService {
       this.markCallFailure(targetId, error);
       throw error;
     }
+  }
+
+  /**
+   * One machine-level event stream on a saved machine's brain (no project):
+   * a scout's chat push. Never wakes or dials anything new by itself beyond
+   * what a call to the target does.
+   */
+  async subscribeMachineEvents(
+    targetId: string,
+    request: MachineEventRequest,
+    onEvent: (payload: Record<string, unknown>) => void,
+    onEnded: () => void,
+  ): Promise<() => void> {
+    const target = await this.requireTargetForImplicitUse(targetId);
+    return await this.pool.subscribeMachineEventsForTarget(target, request, onEvent, onEnded);
   }
 
   /** Call a machine-scoped runtime RPC that does not require a project. */

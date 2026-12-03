@@ -4,6 +4,7 @@ import {
   botChatPayload,
   botsRemoteCommandDescriptors,
   isBotChatPayload,
+  isBotScreenStreamAction,
   isBotsSyncAction,
   runBotsRemoteCommand,
   type BotsSyncHost,
@@ -298,6 +299,8 @@ export type { BrainProjectCommandRouter };
 
 type BrainPeerState = SyncRosterPeerState & {
   ws: WebSocket;
+  /** This socket's id for the scouts' screen streams it holds (`bots.screenSubscribe`); never off the wire. */
+  screenConnectionId: string;
   lifecycleGeneration: number;
   authenticated: boolean;
   /** Its `hello_ok` went out, so a close now is a reconnect and not a failed connect. */
@@ -1508,11 +1511,22 @@ export function createBrainProjectActionsSyncHandler(
           // DAEX Scouts: runtime-scoped, the same handler the project host runs.
           args.onRemoteUse?.({ action, args: commandArgs });
           const botsHost = args.bots;
+          // A scout's screen streams through this socket, as the project host's sink does.
+          const macDesktopStream = isBotScreenStreamAction(action)
+            ? {
+                connectionId: peer.screenConnectionId,
+                sendRecord: (record: unknown) => send(peer.ws, "macDesktop.streamRecord", record),
+                sendEnded: (ended: unknown) => {
+                  send(peer.ws, "macDesktop.streamEnded", ended);
+                },
+                pendingBytes: () => peer.ws.bufferedAmount,
+              }
+            : undefined;
           await runAcceptedCommand(async () => await runBotsRemoteCommand(
             botsHost(),
             action,
             (commandArgs ?? {}) as Record<string, unknown>,
-            {},
+            macDesktopStream ? { macDesktopStream } : {},
           ));
           break;
         }
@@ -1644,6 +1658,7 @@ export function createBrainProjectActionsSyncHandler(
   return ({ ws, remoteAddress, remotePort, transportOrigin, upgradeHello: upgradeHelloHeader }) => {
     const peer: BrainPeerState = {
       ws,
+      screenConnectionId: randomBytes(16).toString("hex"),
       lifecycleGeneration: 0,
       authenticated: false,
       helloAnswered: false,
@@ -2572,6 +2587,11 @@ export function createBrainProjectActionsSyncHandler(
       peer.envelopeChunks.reset();
       peer.authenticated = false;
       releaseBotsEvents();
+      try {
+        args.bots?.()?.releaseScreenConnection?.(peer.screenConnectionId);
+      } catch (error) {
+        args.logger.warn("sync_brain.bot_screen_release_failed", { error: error instanceof Error ? error.message : String(error) });
+      }
       peer.authKind = null;
       peer.metadata = null;
       peer.pairingRecord = null;

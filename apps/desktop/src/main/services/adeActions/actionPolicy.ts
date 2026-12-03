@@ -696,6 +696,8 @@ export const BOTS_CALL_READ_METHODS = [
   "chat.streamEvents",
   // Reads of the scout's own chat for its page (W2's router serves them; nothing changes).
   "chat.listScheduledWork", "chat.getFallbackChain", "chat.listChildren", "chat.getImageDataUrl", "chat.getContextUsage",
+  // The Activity tab's PRs and proof: what the scout's chat and the chats it started produced.
+  "chat.listOutputs",
 ] as const;
 
 /** `bots.call` methods only the person's own client may send. */

@@ -438,7 +438,7 @@ export function fallbackStepProviderRefusal(session: { identityKey?: string | nu
   return `the CTO runs only on ${fallbackProviderListText(allowed)}, so ${usageLimitResumeProviderLabel(provider)} cannot be one of its backups`;
 }
 
-/** "Claude, Codex, Cursor, OpenCode or Copilot". */
+/** "Claude, Codex, Cursor or Copilot". */
 export function fallbackProviderListText(providers: readonly string[]): string {
   const labels = providers.map((id) => usageLimitResumeProviderLabel(id));
   return labels.length > 1 ? `${labels.slice(0, -1).join(", ")} or ${labels.at(-1)}` : labels[0] ?? "";

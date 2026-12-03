@@ -11,6 +11,7 @@
  * needs it) and writes the rows in order.
  */
 
+import { botBrainRefusal } from "../../../shared/botBrain";
 import { accountRepoScopeKey } from "../../../shared/accountSettingsScope";
 import { BRAND } from "../../../shared/brand";
 import {
@@ -92,6 +93,9 @@ export function readBotRegistryWrite(raw: unknown): BotRegistryWrite {
   if (parsed.skipped.some((skip) => skip.key === key)) {
     refuse(`That ${part} can't be saved for a ${BRAND.BOT_NOUN}: ${BRAND.NAME} can't read it back.`);
   }
+  // A model no scout can run on (OpenCode) is never saved, from any screen or the CLI.
+  const brainRefusal = part === "brain" && isRecordObject(value) ? botBrainRefusal(typeof value.modelId === "string" ? value.modelId : null) : null;
+  if (brainRefusal) refuse(brainRefusal);
   return { part, botId, value } as BotRegistryWrite;
 }
 

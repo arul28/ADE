@@ -49,6 +49,8 @@ import type { CtoStoryRecord } from "./ctoStory";
 import { createCtoArchiveCopySync } from "./ctoArchiveCopySync";
 import { BRAND } from "../../../shared/brand";
 import type { BotCopyRef } from "../../../shared/botRegistry";
+import type { SessionToolUse } from "../../../shared/sessionToolUse";
+import type { BotCopyModels } from "../../../shared/botRestingCopy";
 
 const ENCODED_PREFIX = "gz1:";
 const SAVE_DEBOUNCE_MS = 3_000;
@@ -98,6 +100,9 @@ export type CtoAccountCopySources = {
   routines: CtoAccountCopyRoutine[];
   /** The CTO chat's fallback chain as it travels (`CtoAccountCopy.fallbackChain`); null with no CTO thread. */
   fallbackChain: AgentChatFallbackChainInput | null;
+  /** A DAEX Cloud home only: what screens show while it rests (`CtoAccountCopy.toolUse`, `.models`). */
+  toolUse?: SessionToolUse[];
+  models?: BotCopyModels | null;
 };
 
 export type CtoHomeGate =
@@ -223,6 +228,11 @@ export function encodeCtoAccountCopy(copy: CtoAccountCopy): { value: string; ski
     }
     if (candidate.tail) {
       candidate = { ...candidate, tail: candidate.tail.length < 512 ? "" : candidate.tail.slice(Math.floor(candidate.tail.length / 2)) };
+    } else if (candidate.models) {
+      // What a resting screen shows goes before the memory a new home restores.
+      candidate = { ...candidate, models: null };
+    } else if (candidate.toolUse?.length) {
+      candidate = { ...candidate, toolUse: [] };
     } else if (candidate.story) {
       candidate = { ...candidate, story: null };
     } else if (candidate.skills !== undefined) {
@@ -454,6 +464,8 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
       tail,
       story: readPortableStory(),
       ...(sources.fallbackChain ? { fallbackChain: sources.fallbackChain } : {}),
+      ...(sources.toolUse ? { toolUse: sources.toolUse } : {}),
+      ...(sources.models ? { models: sources.models } : {}),
     };
   };
 

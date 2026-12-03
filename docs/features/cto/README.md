@@ -344,10 +344,13 @@ Continue on <account>). The CTO is never handed off as a new chat
 
 ### Providers that can be the CTO
 
-`CTO_LIVE_REDIRECT_PROVIDERS`: claude, codex, cursor, opencode, copilot, each
-verified live as the CTO (mid-turn messages join the turn, tools load, notes reach
-the model, `replyNow` answers in seconds). Pi and Muse are left out until they
-pass the same check; every other provider is ineligible. The list is its own
+`CTO_LIVE_REDIRECT_PROVIDERS`: claude, codex, cursor, copilot, each verified
+live as the CTO (mid-turn messages join the turn, tools load, notes reach the
+model, `replyNow` answers in seconds). OpenCode passed that check but is left
+out by `SCOUT_UNSUPPORTED_PROVIDERS`: every CTO is a scout, and an OpenCode
+scout's shells carry no chat identity, so its own `daex` commands would be
+refused ([Scouts](../bots/README.md#a-scouts-own-commands)). Pi and Muse are
+left out until they pass the same check; every other provider is ineligible. The list is its own
 contract, not read off the composer. Pickers filter on the launch provider and the
 runtime refuses an ineligible model. Copy: `CTO_ELIGIBLE_PROVIDERS_COPY`.
 

@@ -114,7 +114,7 @@ describe("CTO live-redirect providers", () => {
     ["claude", true],
     ["codex", true],
     ["cursor", true],
-    ["opencode", true],
+    ["opencode", false],
     ["  CURSOR ", true],
     ["muse", false],
     ["copilot", true],

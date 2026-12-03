@@ -31,7 +31,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import type { AdeRuntime } from "../../bootstrap";
+import type { AdeRuntime, BufferedEvent } from "../../bootstrap";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 import { accountRepoScopeKey } from "../../../../desktop/src/shared/accountSettingsScope";
 import { BOT_SETTING_SCOPE, botSettingKey, botLookToLegacyAvatar } from "../../../../desktop/src/shared/botRegistry";
@@ -85,6 +85,9 @@ import { botComputerScreenOf, type BotComputerScreen } from "../../../../desktop
 import { BOTS_SCOPE_PROJECT_ID } from "./botsScopeRouting";
 import type { BotRegistryStore } from "./botRegistryStore";
 import { projectCtoBotId } from "./botMigration";
+import { createBotComputerReleaser } from "./botComputerRelease";
+import type { PrSummary } from "../../../../desktop/src/shared/types/prs";
+import { PROOF_LISTING_ARTIFACT_FILTER, type ComputerUseArtifactView } from "../../../../desktop/src/shared/types/computerUseArtifacts";
 
 type Logger = {
   info: (event: string, meta?: Record<string, unknown>) => void;
@@ -92,6 +95,11 @@ type Logger = {
 };
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+/** `chat.listOutputs`: proof is read per chat, and the newest children are the ones worth a read (the CTO Library's numbers). */
+const OUTPUT_PROOF_CHILD_CAP = 12;
+const OUTPUT_PROOF_PER_CHAT = 12;
+/** A chat push for a scout with no chat yet looks its chat id up at most this often. */
+const CHAT_PUSH_LOOKUP_GAP_MS = 2_000;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
@@ -699,6 +707,44 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
         // The chats this scout started (the Activity tab), from its own runtime.
         const sessions = await chat.listSessions(undefined, { includeIdentity: false, includeAutomation: false, includeArchived: args.includeArchived === true } as never);
         return sessions.filter((session) => session.orchestrationParentSessionId === sessionId);
+      }
+      case "listOutputs": {
+        // The Activity tab's PRs and proof (what the CTO's Library held): PRs on
+        // the lanes of the chats it started, and the proof filed by its chat and
+        // its newest children, all from its own runtime. Reads only.
+        const sessions = await chat.listSessions(undefined, { includeIdentity: false, includeAutomation: false, includeArchived: false } as never);
+        const children = sessions
+          .filter((session) => session.orchestrationParentSessionId === sessionId)
+          .sort((left, right) => (left.startedAt < right.startedAt ? 1 : left.startedAt > right.startedAt ? -1 : 0));
+        const childLanes = new Set(children.map((child) => child.laneId).filter(Boolean));
+        let prs: PrSummary[] = [];
+        try {
+          prs = (host.runtime.prService?.listAll() ?? []).filter((pr) => childLanes.has(pr.laneId));
+        } catch (error) {
+          deps.logger.warn("bots.outputs_prs_failed", { botId, error: errorText(error) });
+        }
+        const owners = [sessionId, ...children.slice(0, OUTPUT_PROOF_CHILD_CAP).map((child) => child.sessionId)];
+        const seen = new Set<string>();
+        const proof: ComputerUseArtifactView[] = [];
+        for (const owner of owners) {
+          let listed: ComputerUseArtifactView[] = [];
+          try {
+            listed = host.runtime.computerUseArtifactBrokerService.listArtifacts({
+              owner: { kind: "chat_session", id: owner },
+              ...PROOF_LISTING_ARTIFACT_FILTER,
+              limit: OUTPUT_PROOF_PER_CHAT,
+            });
+          } catch (error) {
+            deps.logger.warn("bots.outputs_proof_failed", { botId, error: errorText(error) });
+          }
+          for (const artifact of listed) {
+            if (seen.has(artifact.id)) continue;
+            seen.add(artifact.id);
+            proof.push(artifact);
+          }
+        }
+        proof.sort((left, right) => (left.createdAt < right.createdAt ? 1 : left.createdAt > right.createdAt ? -1 : 0));
+        return { prs, proof };
       }
       case "saveTempAttachment": {
         // A fresh name in the runtime's own attachment store; the caller never picks the path.
@@ -1428,7 +1474,16 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     };
   };
 
+  // A scout that moved here off DAEX Cloud frees the computer it left (through the account server).
+  const leftComputers = createBotComputerReleaser({
+    listBots: () => (registry.available() ? registry.read().bots : []),
+    hostsHere: (botId) => resolve(botId).kind === "local",
+    cloudApi: deps.cloudApi,
+    logger,
+  });
+
   const stopRegistry = registry.onChange(() => {
+    leftComputers.noteRegistry();
     // Only a scout whose brain row moved (or not yet seen): status rows change every few seconds.
     for (const botId of brainHosts.keys()) {
       const memo = readBrainMemos().get(botId);
@@ -1437,6 +1492,8 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     emit({ kind: "registry" });
     void flushDeferred().catch((error: unknown) => logger.warn("bots.deferred_asks_flush_failed", { error: errorText(error) }));
   });
+  // A move made while this brain was off: checked once at boot as well.
+  leftComputers.noteRegistry();
 
   /* ── A call into another project on this machine (`callInProject`) ── */
 
@@ -1499,6 +1556,53 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     }
   };
 
+  /**
+   * The live events of one scout's chat, for a client's push
+   * (`bots.subscribeChatEvents`, `botChatEventRpc.ts`): this scout's own chat
+   * only, hosted HERE only (`bot_not_hosted_here` otherwise: the client
+   * subscribes on the scout's home). No replay: the client reads history
+   * itself. A scout with no chat yet learns its chat id from the first event
+   * of a chat it does not know, looked up at most once per
+   * `CHAT_PUSH_LOOKUP_GAP_MS`.
+   */
+  const subscribeChat = async (botId: BotId, listener: (event: BufferedEvent) => void): Promise<() => void> => {
+    const resolution = resolve(botId);
+    if (resolution.kind === "deleted" || resolution.kind === "unknown") {
+      throw new BotCallError(`No live ${BRAND.BOT_NOUN} ${botId} is on this account.`, resolution.kind === "deleted" ? "bot_deleted" : "unknown_bot", "params");
+    }
+    if (resolution.kind !== "local") throw new BotCallError(`This ${BRAND.BOT_NOUN} doesn't live on this computer.`, "bot_not_hosted_here");
+    const host = await localHost(botId, resolution);
+    let sessionId = await scoutSessionId(botId, host, { create: false });
+    let lookedUpAt = 0;
+    let looking = false;
+    let stopped = false;
+    const unsubscribe = host.runtime.eventBuffer.subscribe((event) => {
+      if (stopped || event.category !== "runtime") return;
+      const eventSession = typeof event.payload.sessionId === "string" ? event.payload.sessionId : null;
+      if (!eventSession) return;
+      if (eventSession === sessionId) {
+        listener(event);
+        return;
+      }
+      // Its chat may be new since the subscribe: look once in a while, never per event.
+      if (sessionId || looking || Date.now() - lookedUpAt < CHAT_PUSH_LOOKUP_GAP_MS) return;
+      looking = true;
+      lookedUpAt = Date.now();
+      void scoutSessionId(botId, host, { create: false })
+        .then((found) => {
+          sessionId = found;
+          if (!stopped && found === eventSession) listener(event);
+        })
+        .catch(() => {})
+        .finally(() => { looking = false; });
+    });
+    return () => {
+      if (stopped) return;
+      stopped = true;
+      unsubscribe();
+    };
+  };
+
   /** Where a scout's chat lives on this machine; null when it is hosted elsewhere (or unknown, or deleted). Never boots. */
   const chatScope = (botId: BotId): ExternalChatScope | null => {
     const resolution = resolve(botId);
@@ -1509,6 +1613,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
   return {
     resolve,
     chatScope,
+    subscribeChat,
     call,
     port,
     callInProject,
@@ -1530,6 +1635,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       brainHosts.clear();
       brainMovesPending.clear();
       stopRegistry();
+      leftComputers.dispose();
       listeners.clear();
       for (const slot of statusSlots.values()) {
         if (slot.timer) clearTimeout(slot.timer);

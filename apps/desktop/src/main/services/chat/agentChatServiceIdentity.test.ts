@@ -1225,15 +1225,14 @@ describe("createAgentChatService", () => {
 
       // Droid can only stage a mid-turn message, which is the one thing a CTO
       // thread cannot live with: it would hold every child report until the
-      // turn ends. The switch is refused, so the CTO and its stored preference
-      // stay where they were.
-      await expect(service.updateSession({
-        sessionId: session.id,
-        modelId: "droid/gpt-6-luna",
-      })).rejects.toThrow(/steer a live turn/);
-
-      expect((await service.getSessionSummary(session.id))?.provider).toBe(providerBefore);
-      expect(ctoStateService.getIdentity().modelPreferences?.modelId).not.toBe("droid/gpt-6-luna");
+      // turn ends. OpenCode steers, but every CTO is a scout, and an OpenCode
+      // scout's shells cannot say which chat they belong to. The switch is
+      // refused, so the CTO and its stored preference stay where they were.
+      for (const modelId of ["droid/gpt-6-luna", "opencode/anthropic/claude-sonnet-5"]) {
+        await expect(service.updateSession({ sessionId: session.id, modelId })).rejects.toThrow(/steer a live turn/);
+        expect((await service.getSessionSummary(session.id))?.provider).toBe(providerBefore);
+        expect(ctoStateService.getIdentity().modelPreferences?.modelId).not.toBe(modelId);
+      }
 
       db.close();
     });
@@ -1611,50 +1610,6 @@ describe("createAgentChatService", () => {
      * is unknown until after the first send, so only the teardown can know the
      * tail is owed.
      */
-    it("keeps the CTO's OpenCode session across a model switch, with no tail re-sent", async () => {
-      const { db, ctoStateService, ctoMemoryService } = await createCtoServices();
-      const events: AgentChatEventEnvelope[] = [];
-      const { service } = createService({
-        ctoStateService,
-        ctoMemoryService,
-        onEvent: (event: AgentChatEventEnvelope) => events.push(event),
-      });
-      const session = await service.createSession({
-        laneId: "lane-1",
-        provider: "opencode",
-        model: "",
-        modelId: "opencode/openai/gpt-5.4",
-        identityKey: "cto",
-      });
-      const turn = async (text: string): Promise<{ sessionID: string; text?: string }> => {
-        const before = events.filter((entry) => entry.event.type === "done").length;
-        mockState.openCodePromptCalls.length = 0;
-        await service.sendMessage({ sessionId: session.id, text }, { awaitDispatch: true });
-        await vi.waitFor(() => {
-          expect(mockState.openCodePromptCalls).toHaveLength(1);
-          expect(events.filter((entry) => entry.event.type === "done").length).toBeGreaterThan(before);
-        });
-        return mockState.openCodePromptCalls[0]!;
-      };
-
-      await turn("Remember the code word KIWI-7.");
-      // A thread that has run a turn: its key is a real id and nothing is armed.
-      await turn("Got it?");
-      const settled = await turn("Good.");
-      expect(settled.text).not.toContain("Recent Conversation Tail");
-      await service.updateSession({ sessionId: session.id, modelId: "opencode/anthropic/claude-sonnet-5" });
-      const afterSwitch = await turn("Which code word did I give you?");
-
-      // The same session goes on under the new model; it already holds the
-      // conversation, so nothing of it is sent again.
-      expect(afterSwitch.sessionID).toBe(settled.sessionID);
-      expect(afterSwitch.text).not.toContain("Recent Conversation Tail");
-      expect(afterSwitch.text).not.toContain("KIWI-7");
-
-      service.forceDisposeAll();
-      db.close();
-    });
-
     /**
      * A provider-side conversation reset opens a brand-new Claude conversation
      * under the SAME runtime handle. Nothing the staging looks at moves — the

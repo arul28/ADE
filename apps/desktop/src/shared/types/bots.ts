@@ -353,6 +353,19 @@ export type BotsCallRequest = { botId: BotId; method: BotsCallMethod; args?: unk
  * kept the message and wakes the computer (or makes a new one), which sends
  * it. Never "asleep" on screen: the message is on its way.
  */
+/**
+ * `window.ade.bots.onChatEvent`'s subscribe, as main answers it: `live` while
+ * the home's brain pushes the scout's chat events; `unsupported` when there is
+ * no push to have (the home is not connected, or its DAEX is older), and the
+ * window keeps its backed-off read instead.
+ */
+export type BotChatEventSubscribeResult =
+  | { state: "live"; subscriptionId: string }
+  | { state: "unsupported"; reason: "invalid" | "not_connected" | "older_home" | "failed" | "closed" };
+
+/** What `onChatEvent` tells its caller besides events: the push is live, or it ended or never started. */
+export type BotChatPushState = "live" | "unsupported" | "ended";
+
 export type BotQueuedSend = {
   queued: true;
   messageId: string;

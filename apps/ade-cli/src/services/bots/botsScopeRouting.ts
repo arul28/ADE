@@ -13,13 +13,8 @@ import path from "node:path";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 import { samePathOnPlatform } from "../../../../desktop/src/shared/pathContainment";
 
-/**
- * The bots scope runtime's own project id (its database rows and runtime
- * identity), and what `projects.add` answers for its folder. Never a real
- * project's id (those are `project_…`). Where a chat's scope is named, the
- * bots scope is `{ kind: "bots" }`, never this id.
- */
-export const BOTS_SCOPE_PROJECT_ID = "daex-bots-scope";
+// The bots scope's id lives with the screen pin that addresses it (`shared/botScreen.ts`).
+export { BOTS_SCOPE_PROJECT_ID } from "../../../../desktop/src/shared/botScreen";
 
 function realOrResolved(candidate: string): string {
   const resolved = path.resolve(candidate);
@@ -87,6 +82,40 @@ export function botsScopeProjectCommandRefusal(method: string, params: Record<st
   if (domain ? !PROJECT_ONLY_DOMAINS.has(domain) : !isProjectOnlyTool(name)) return null;
   return `${what} needs a project, and a ${BRAND.BOT_NOUN} has no repository of its own. `
     + `Start a lane in the project instead (your createLane tool); that lane's chat does the lane, Git, PR and test work.`;
+}
+
+/**
+ * What the person's own client (no chat, the trusted role; this computer's
+ * DAEX or another of their computers over its paired link) may do in the bots
+ * scope: watch a scout's screen and stop it. Starting it, opening apps on it,
+ * driving it and recording it stay the scout's own (`daex screen` in its
+ * chat).
+ */
+const PERSON_SCREEN_ACTIONS = new Set(["getStatus", "recheckPermissions", "listWindows", "startStream", "stopStream", "screenshot", "stop"]);
+/** Of those, the reads that may ask about the computer with no scout named. */
+const PERSON_SCREEN_LANE_FREE = new Set(["getStatus", "recheckPermissions", "listWindows"]);
+
+/**
+ * Why the person's client may not run this `run_ade_action` in the bots
+ * scope, or null when it may. `hostsScout` says whether a scout lives in this
+ * bots scope; the screen a call names must be one of theirs.
+ */
+export function botsScopePersonScreenRefusal(
+  envelope: Record<string, unknown> | null,
+  hostsScout: (botId: string) => boolean,
+): string | null {
+  const domain = typeof envelope?.domain === "string" ? envelope.domain : "";
+  const action = typeof envelope?.action === "string" ? envelope.action : "";
+  if (domain !== "mac_desktop" || !PERSON_SCREEN_ACTIONS.has(action)) {
+    return `In the ${BRAND.BOTS_NAME} scope you can watch a ${BRAND.BOT_NOUN}'s screen and stop it; `
+      + `${domain || "that"}${action ? `.${action}` : ""} is the ${BRAND.BOT_NOUN}'s own to do.`;
+  }
+  const args = envelope?.args && typeof envelope.args === "object" && !Array.isArray(envelope.args)
+    ? envelope.args as Record<string, unknown>
+    : {};
+  const owner = typeof args.laneId === "string" ? args.laneId.trim() : "";
+  if (!owner) return PERSON_SCREEN_LANE_FREE.has(action) ? null : `mac_desktop.${action} needs the ${BRAND.BOT_NOUN}'s id as its laneId.`;
+  return hostsScout(owner) ? null : `No ${BRAND.BOT_NOUN} with that id lives on this computer.`;
 }
 
 /**

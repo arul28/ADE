@@ -5,6 +5,7 @@ import {
   MACHINE_SCOPE_ROOT_PATH,
   THIS_COMPUTER_MACHINE_SCOPE_UPDATE_MESSAGE,
 } from "../../../shared/machineScope";
+import { BOTS_SCOPE_PROJECT_ID, BOTS_SCOPE_ROOT_PATH, isBotsScopeRootPath } from "../../../shared/botScreen";
 import { appControlFrameDemandParams, type AppControlFrameDemand } from "../../../shared/appControlFrameDemand";
 import { readWindowsProcessImages } from "../android/androidEmulatorImage";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -111,6 +112,15 @@ const MACHINE_SCOPE_PROJECT_RECORD: RemoteRuntimeProjectRecord = {
   projectId: MACHINE_SCOPE_PROJECT_ID,
   rootPath: MACHINE_SCOPE_ROOT_PATH,
   displayName: "This computer",
+  addedAt: 0,
+  lastOpenedAt: 0,
+  gitOriginUrl: null,
+};
+/** This computer's bots scope as a project record (a scout's own screen pin). */
+const BOTS_SCOPE_PROJECT_RECORD: RemoteRuntimeProjectRecord = {
+  projectId: BOTS_SCOPE_PROJECT_ID,
+  rootPath: BOTS_SCOPE_ROOT_PATH,
+  displayName: BRAND.BOTS_NAME,
   addedAt: 0,
   lastOpenedAt: 0,
   gitOriginUrl: null,
@@ -2342,6 +2352,8 @@ export class LocalRuntimeConnectionPool {
   ): Promise<RemoteRuntimeProjectRecord> {
     // This computer's own settings: the brain's machine scope, never registered.
     if (isMachineScopeRootPath(rootPath)) return MACHINE_SCOPE_PROJECT_RECORD;
+    // This computer's bots scope (a scout's own screen): never registered either.
+    if (isBotsScopeRootPath(rootPath)) return BOTS_SCOPE_PROJECT_RECORD;
     const normalizedRoot = path.resolve(rootPath);
     while (true) {
       this.assertNotDisposed();

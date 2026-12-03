@@ -1248,7 +1248,9 @@ import type {
   SearchRebuildResult,
   AdeUsagePriceOverrides,
   FailedFrontSummary,
+  BotChatPushState,
   BotEvent,
+  BotId,
   BotMachineTarget,
   BotRegistryParse,
   BotRegistryWrite,
@@ -1946,6 +1948,18 @@ declare global {
         registryWrite: (write: BotRegistryWrite) => Promise<AccountSettingsResult<true>>;
         call: <T = unknown>(request: BotsCallRequest, target: BotMachineTarget) => Promise<T>;
         onEvent: (cb: (event: BotEvent) => void) => () => void;
+        /**
+         * One scout's chat events pushed from its home (`target`): buffered
+         * payloads as `chat.streamEvents` reads them. `onState` is `live`, or
+         * `unsupported` / `ended` when no push comes (keep the buffer read).
+         * Absent on the hosted web client.
+         */
+        onChatEvent?: (
+          botId: BotId,
+          target: BotMachineTarget,
+          cb: (payload: Record<string, unknown>) => void,
+          onState?: (state: BotChatPushState) => void,
+        ) => () => void;
       };
       keybindings: {
         get: (pin?: OpenProjectBinding | null) => Promise<KeybindingsSnapshot>;

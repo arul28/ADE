@@ -3,6 +3,7 @@ import { accountRepoScopeKey } from "../../../desktop/src/shared/accountSettings
 import { botCopyRef, ctoBotIdFor, ctoBotScopeFor } from "../../../desktop/src/shared/botRegistry";
 import { isBotId } from "../../../desktop/src/shared/types/bots";
 import { BRAND } from "../../../desktop/src/shared/brand";
+import { normalizeCopyModels, normalizeCopyToolUse } from "../../../desktop/src/shared/botRestingCopy";
 import {
   CLOUD_BOT_SHELF_MAX_SKILLS,
   CLOUD_BOT_SHELF_VAULT,
@@ -124,6 +125,9 @@ export async function decodeCtoCopy(raw: string | null): Promise<CloudCtoCopy | 
     story: story && typeof story.summary === "string" && story.summary.trim()
       ? { summary: clip(story.summary, NOTES_MAX_CHARS), coveredThrough: text(story.coveredThrough) || null }
       : null,
+    // A DAEX Cloud scout's resting view: passed through checked and bounded, left out when the copy has none.
+    ...(Array.isArray(parsed.toolUse) ? { toolUse: normalizeCopyToolUse(parsed.toolUse) } : {}),
+    ...(parsed.models !== undefined ? { models: normalizeCopyModels(parsed.models) } : {}),
   };
 }
 

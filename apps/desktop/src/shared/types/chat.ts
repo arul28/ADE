@@ -6708,6 +6708,17 @@ export function isUnsupportedActiveTurnDispatchModeError(message: string): boole
 }
 
 /**
+ * Providers that steer a live turn but cannot run a scout yet, each with the
+ * reason a person reads (`botBrainRefusal` in `shared/botBrain.ts` says it).
+ * OpenCode: one `opencode serve` serves every chat, so the shells it starts
+ * carry no chat identity, and a scout's own `daex` commands (its screen, its
+ * browser) are refused in the Scouts scope.
+ */
+export const SCOUT_UNSUPPORTED_PROVIDERS: Readonly<Partial<Record<ProviderId, string>>> = {
+  opencode: "its shells don't say which chat they belong to, so its own commands would be refused",
+};
+
+/**
  * Providers a CTO thread may run on: the ones that can redirect a turn that is
  * already running. The CTO is interrupted constantly — by child reports,
  * scheduled wakes and peer notes — and a provider that can only stage the next
@@ -6725,16 +6736,19 @@ export function isUnsupportedActiveTurnDispatchModeError(message: string): boole
  * the message continues on the same agent thread, which is still a redirect of
  * work in flight rather than a wait for the turn boundary.
  *
- * OpenCode qualifies through its own inbox: an inline message is delivered at
- * the running turn's next step boundary, inside the same execution. It is also
- * what puts every model OpenCode reaches (Zen, OpenRouter, local models) in
- * reach of the CTO.
+ * OpenCode steers live through its own inbox, but it is left out on purpose
+ * (`SCOUT_UNSUPPORTED_PROVIDERS`): every CTO is a scout, and a scout's shell
+ * on OpenCode carries no chat identity, so its own `daex` commands are
+ * refused.
  *
  * Muse joins the live turn with `turn/steer`, Copilot with `session.send`
  * `mode: "immediate"` (it interjects during an in-progress turn), and Pi
  * through its SDK's `steer`.
  *
- * In user copy the list reads "Claude, Codex, Cursor, OpenCode or Copilot"
+ * This is the gate every scout model picker reads (desktop, web, the
+ * iPhone's mirror, `daex scouts brain`) and every home enforces (a stored
+ * pick on another provider falls back to the home's default). In user copy
+ * the list reads "Claude, Codex, Cursor or Copilot"
  * (`CTO_ELIGIBLE_PROVIDERS_COPY`).
  */
 // Verified live as the CTO on 2026-11-14: a message sent mid-turn joins the
@@ -6744,6 +6758,7 @@ export function isUnsupportedActiveTurnDispatchModeError(message: string): boole
 export const CTO_LIVE_REDIRECT_PROVIDERS: readonly ProviderId[] = PROFILE_PROVIDER_IDS.filter((provider) => (
   isSupported(PROVIDER_PROFILES[provider].chat.steer.liveRedirect)
   && ACTIVE_TURN_DISPATCH_MODES[provider].some((mode) => mode !== "queue")
+  && !(provider in SCOUT_UNSUPPORTED_PROVIDERS)
 ));
 
 /**

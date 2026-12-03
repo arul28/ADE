@@ -337,8 +337,9 @@ import {
 } from "./syncRemoteCommandService";
 import type { WorkToolsStateService } from "../workTools/workToolsStateService";
 import type { createMacDesktopService } from "../../../../desktop/src/main/services/macDesktop/macDesktopService";
+import { isBotScreenStreamAction } from "./botRemoteCommands";
 import {
-  createMacDesktopSyncStream,
+  createMacDesktopSyncStreamFor,
   type MacDesktopSyncStream,
   type MacDesktopSyncStreamSink,
 } from "../../../../desktop/src/main/services/macDesktop/macDesktopSyncStream";
@@ -2514,30 +2515,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
   const macDesktopService = args.macDesktopService ?? null;
   const ownsMacDesktopSyncStream = !args.macDesktopSyncStream && Boolean(macDesktopService);
   const macDesktopSyncStream = args.macDesktopSyncStream
-    ?? (macDesktopService
-      ? createMacDesktopSyncStream({
-          logger: args.logger,
-          startStream: async ({ laneId, ownerId }) => {
-            const status = await macDesktopService.startStreamForSubscription({
-              laneId,
-              subscriptionId: ownerId,
-            });
-            const transport = status.transport;
-            if (!transport?.url) {
-              throw new Error("The Mac Desktop stream did not hand back a loopback URL.");
-            }
-            return {
-              url: transport.url,
-              width: transport.width,
-              height: transport.height,
-              codec: transport.codec,
-            };
-          },
-          releaseOwner: (ownerId) => macDesktopService.releaseStreamSubscription(ownerId),
-          subscribeEvents: (listener) => macDesktopService.subscribe(listener),
-          noteActivity: (laneId) => macDesktopService.noteStreamActivity(laneId),
-        })
-      : null);
+    ?? (macDesktopService ? createMacDesktopSyncStreamFor(macDesktopService, args.logger) : null);
   const remoteCommandService = args.remoteCommandService ?? createSyncRemoteCommandService({
     attachmentUploads,
     db: args.db,
@@ -7543,12 +7521,16 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
         // also gets the connection id, which the takeover handlers derive the
         // lease's controller id from — the stream fan-out is not a requirement
         // for control, so the id is passed independently of the sink.
+        // A scout's own screen (`bots.screenSubscribe`) rides the same sink
+        // and pushes, from the bots scope's fan-out, with or without this
+        // project's own seat.
+        const botScreenStream = isBotScreenStreamAction(payload.action);
         const macDesktopConnectionId =
-          peer.authenticated && payload.action.startsWith("macDesktop.")
+          peer.authenticated && (payload.action.startsWith("macDesktop.") || botScreenStream)
             ? peer.macDesktopConnectionId
             : undefined;
         const macDesktopStreamSink: MacDesktopSyncStreamSink | undefined =
-          macDesktopSyncStream && macDesktopConnectionId
+          (macDesktopSyncStream || botScreenStream) && macDesktopConnectionId
             ? {
                 connectionId: macDesktopConnectionId,
                 // Hand the transport's own answer back: `send` refuses once the

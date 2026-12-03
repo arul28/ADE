@@ -896,10 +896,12 @@ func workBoardColumnLabel(_ column: String) -> String {
 /// Deliberately separate from `WorkActiveSendCapability` above, exactly as it is
 /// on the desktop. That table governs the composer's staged-message menu; this
 /// is the CTO's own eligibility contract: Cursor qualifies through
-/// interrupt-and-resend, OpenCode through its inbox (an inline message lands
-/// at the next step) and Copilot through an immediate send. Pi and Muse steer in
+/// interrupt-and-resend and Copilot through an immediate send. Pi and Muse steer in
 /// a plain chat but are not CTO providers until they pass the CTO's live check.
-let ctoLiveRedirectProviders: [String] = ["claude", "codex", "cursor", "opencode", "copilot"]
+/// OpenCode steers live but runs no scout (every CTO is one): its shells carry no
+/// chat identity, so a scout's own commands are refused (desktop
+/// `SCOUT_UNSUPPORTED_PROVIDERS`).
+let ctoLiveRedirectProviders: [String] = ["claude", "codex", "cursor", "copilot"]
 
 /// True when `provider` can redirect a turn already in flight, so it is allowed
 /// to be the CTO.

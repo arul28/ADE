@@ -9495,6 +9495,14 @@ export function createSyncRemoteCommandService(args: SyncRemoteCommandServiceArg
      * that loses a race with a new controller simply does not match.
      */
     releaseMacDesktopConnection(connectionId: string): void {
+      // The scouts' screens this socket watched end with it too.
+      try {
+        args.bots?.()?.releaseScreenConnection?.(connectionId);
+      } catch (error) {
+        args.logger.warn("sync.bot_screen_connection_release_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
       const held = macDesktopConnectionLeases.get(connectionId);
       if (!held) return;
       macDesktopConnectionLeases.delete(connectionId);
