@@ -1,6 +1,7 @@
 export const IPC = {
   appPing: "ade.app.ping",
   appSetDockBadgeCount: "ade.app.setDockBadgeCount",
+  appClaimTurnChime: "ade.app.claimTurnChime",
   appSetIgnoreMenuShortcuts: "ade.app.setIgnoreMenuShortcuts",
   appGetInfo: "ade.app.getInfo",
   appRefreshServiceHealth: "ade.app.refreshServiceHealth",
@@ -127,7 +128,9 @@ export const IPC = {
   quickPromptPopupBusy: "ade.quickPrompt.popup.busy",
   quickPromptPopupHold: "ade.quickPrompt.popup.hold",
   quickPromptPopupPointer: "ade.quickPrompt.popup.pointer",
+  quickPromptPopupPicking: "ade.quickPrompt.popup.picking",
   quickPromptPopupOpenInMain: "ade.quickPrompt.popup.openInMain",
+  quickPromptPopupScreenshot: "ade.quickPrompt.popup.screenshot",
   attentionGetSnapshot: "ade.attention.getSnapshot",
   attentionAcknowledge: "ade.attention.acknowledge",
   attentionReportPresence: "ade.attention.reportPresence",
@@ -323,6 +326,25 @@ export const IPC = {
   localRuntimeStreamEvents: "ade.localRuntime.streamEvents",
   personalChatsCall: "ade.personalChats.call",
   personalChatsStreamEvents: "ade.personalChats.streamEvents",
+  /**
+   * Bots (`shared/types/bots.ts`). `list` and `registryWrite` are the
+   * account's registry (account settings rows, `shared/botRegistry.ts`): no
+   * pin. `call` acts on the bot's home and always names it
+   * (`BotMachineTarget`). `event` is main to window: `BotEvent` (or null
+   * for a change of state only) and `{ live }`, whether this computer's
+   * brain's scout stream is subscribed; `eventStreamLive` asks for that once.
+   */
+  botsList: "ade.bots.list",
+  botsRegistryWrite: "ade.bots.registryWrite",
+  botsCall: "ade.bots.call",
+  botsAdoptChat: "ade.bots.adoptChat",
+  botsAlert: "ade.bots.alert",
+  botsEvent: "ade.bots.event",
+  botsEventStreamLive: "ade.bots.eventStreamLive",
+  /** A scout's chat events pushed from its home (`botChatEventBridge.ts`): subscribe, unsubscribe, and main to window `(subscriptionId, payload | null)`. */
+  botsChatSubscribe: "ade.bots.chat.subscribe",
+  botsChatUnsubscribe: "ade.bots.chat.unsubscribe",
+  botsChatEvent: "ade.bots.chat.event",
   runtimeEvent: "ade.runtime.event",
   /** Main to window: a runtime event stream ended by itself; `{ bindingKey }`. The pump re-subscribes at once. */
   runtimeEventStreamEnded: "ade.runtime.event.streamEnded",

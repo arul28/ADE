@@ -15,12 +15,14 @@ import type { CtoRemoteChildNote } from "../../cto/ctoRemoteChildren";
 import { isSecretBearingAdeAction } from "../../adeActions/actionPolicy";
 import { captureError } from "../../../../shared/sentry/capture";
 import { getErrorMessage } from "../../shared/utils";
+import { accountRepoScopeKey } from "../../../../shared/accountSettingsScope";
 import {
   clampActionListForModel,
   clampMachineResultForModel,
   isReadOnlyAdeActionName,
   type CtoCrossMachineDeps,
   type CtoMachineTarget,
+  type CtoProjectTarget,
   type CtoRemoteActionCall,
 } from "./ctoCrossMachine";
 import { executableTool } from "./executableTool";
@@ -158,6 +160,16 @@ export function readOrReport<T>(read: () => Promise<T>, fallback: T): Promise<T>
 
 export type CtoCrossMachineToolDeps = {
   crossMachine?: CtoCrossMachineDeps | null;
+  /**
+   * DAEX Scouts: false when the runtime serves no project (the bots scope):
+   * every lane and chat tool then needs a project, from its `project`
+   * argument or the scout's project note. Absent or true: a project runtime.
+   */
+  hasRuntimeProject?: boolean;
+  /** The runtime's own project origin, so a `project` naming it runs here directly. */
+  runtimeProjectOrigin?: (() => string | null) | null;
+  /** The scout's project note: where its lane and chat tools work when no project is named. */
+  scoutProject?: (() => { origin: string | null; name: string } | null) | null;
   currentSessionId: string;
   laneService: { list: (args: { includeArchived?: boolean }) => Promise<LaneSummary[]> };
   listChats: (
@@ -201,21 +213,57 @@ export type CtoRemoteChatSpawn = {
 
 const NOT_REACHABLE = "Other machines are not reachable from this runtime.";
 
+/** What a scout with no project note is told when a lane or chat tool names no project. */
+export const SCOUT_NO_PROJECT_MESSAGE =
+  "You have no project, so name one: pass project (the repository, e.g. github.com/owner/repo, or the project's name on this machine). "
+  + "The machine must have that project open in DAEX; listMachines shows which machines have which projects.";
+
+/** Same repository, in any spelling (SSH, HTTPS, `.git`, case). Plain text compare for a name. */
+function sameProjectText(left: string, right: string): boolean {
+  const a = accountRepoScopeKey(left);
+  const b = accountRepoScopeKey(right);
+  if (a && b) return a === b;
+  return left.trim().toLowerCase() === right.trim().toLowerCase();
+}
+
 export function createCtoCrossMachineToolKit(deps: CtoCrossMachineToolDeps) {
   /**
    * Resolves a typed tool's `machine` argument. `null` means run here, on the
    * home machine: the argument was omitted, or it names this machine. Throws a
    * message the model can act on for anything else that cannot be reached.
    */
-  const remoteMachine = async (machine: string | undefined): Promise<CtoMachineTarget | null> => {
+  const remoteMachine = async (machine: string | undefined, project?: string | null): Promise<CtoMachineTarget | null> => {
     const query = machine?.trim();
-    if (!query) return null;
-    if (!deps.crossMachine) throw new Error(`${NOT_REACHABLE} Omit machine to work on the home machine.`);
-    const target = await deps.crossMachine.resolveMachine(query);
-    return target.isThisMachine ? null : target;
+    // DAEX Scouts: the project to work in. Named, or the scout's note when
+    // this runtime has no project of its own; refused when there is neither.
+    let wanted: CtoProjectTarget | null = project?.trim() ? { origin: project.trim() } : null;
+    if (!wanted && deps.hasRuntimeProject === false) {
+      const note = deps.scoutProject?.() ?? null;
+      const where = note?.origin?.trim() || note?.name?.trim() || "";
+      if (!where) throw new Error(SCOUT_NO_PROJECT_MESSAGE);
+      wanted = note?.origin?.trim() ? { origin: note.origin.trim(), name: note.name } : { origin: null, name: note?.name ?? where };
+    }
+    const own = deps.runtimeProjectOrigin?.() ?? null;
+    const wantedText = wanted ? (wanted.origin ?? wanted.name ?? "") : "";
+    const isOwnProject = !wanted || (deps.hasRuntimeProject !== false && Boolean(own) && sameProjectText(wantedText, own!));
+    if (isOwnProject) {
+      if (!query) return null;
+      if (!deps.crossMachine) throw new Error(`${NOT_REACHABLE} Omit machine to work on the home machine.`);
+      const target = await deps.crossMachine.resolveMachine(query);
+      return target.isThisMachine ? null : target;
+    }
+    if (!deps.crossMachine) {
+      throw new Error(`Another project is not reachable from this runtime. Work in it from that project's own CTO, or omit project.`);
+    }
+    const base = query ? await deps.crossMachine.resolveMachine(query) : deps.crossMachine.homeMachine();
+    return { ...base, project: wanted };
   };
 
-  const onMachine = (target: CtoMachineTarget) => ({ machineId: target.machineId, machineName: target.name });
+  const onMachine = (target: CtoMachineTarget) => ({
+    machineId: target.machineId,
+    machineName: target.name,
+    ...(target.project ? { project: target.project.origin ?? target.project.name ?? null } : {}),
+  });
 
   const runRemote = async (target: CtoMachineTarget, call: CtoRemoteActionCall): Promise<unknown> => {
     if (!deps.crossMachine) throw new Error(NOT_REACHABLE);

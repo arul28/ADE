@@ -42,6 +42,7 @@ import {
   type MachineAdeLayout,
 } from "../services/projects/machineLayout";
 import { readBrainStartupState } from "../services/runtime/brainStartupState";
+import { isAdeCloudComputer } from "../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { DEFAULT_SYNC_HOST_PORT } from "../services/sync/syncProtocol";
 import {
   describeThisMachineRefusal,
@@ -123,6 +124,7 @@ export type DoctorInput = {
     latestKnownVersion: string | null;
     path: string | null;
     online: boolean;
+    headlessCloud?: boolean;
   };
   brain: DoctorBrainInput;
   wedge: BrainLoopWatchdogBreadcrumb | null;
@@ -847,6 +849,14 @@ function appRow(input: DoctorInput["app"]): DoctorRow {
         detail: `${BRAND.NAME} desktop found at ${input.path}, but its version is unknown. Start the app to record its version.`,
       };
     }
+    if (input.headlessCloud) {
+      return {
+        key: "app",
+        label: "App",
+        status: "ok",
+        detail: "headless cloud brain (desktop app not installed here)",
+      };
+    }
     return {
       key: "app",
       label: "App",
@@ -1456,6 +1466,7 @@ export async function runDoctorCommand<Options extends DoctorCommandOptions>(
       latestKnownVersion,
       path: installedApp.path,
       online,
+      headlessCloud: isAdeCloudComputer(),
     },
     brain: startupState
       ? {

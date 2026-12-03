@@ -83,6 +83,9 @@ struct ADEApp: App {
           .environmentObject(machineFleet)
           .environmentObject(dictationController)
           .environmentObject(accountService)
+          // A preview screen takes links too, so a link's route can be
+          // checked over fixtures (`simctl openurl daex://bot/<id>`).
+          .onOpenURL { DeepLinkRouter.shared.handle($0) }
       } else {
         mainContent
       }

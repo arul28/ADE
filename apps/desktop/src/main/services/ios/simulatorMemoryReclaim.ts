@@ -240,9 +240,11 @@ export type SimulatorReclaimVerdict =
       | "booted_recently";
   };
 
-/** Simulator.app is running: a person may be driving a device in its window. */
+/** Simulator.app (Xcode <=26) or DeviceHub.app (Xcode 27+) is running: a person may be driving a device in its window. */
 export function simulatorAppRunning(psOutput: string): boolean {
-  return psOutput.split("\n").some((line) => /Simulator\.app\/Contents\/MacOS\/Simulator(\s|$)/u.test(line));
+  return psOutput.split("\n").some((line) =>
+    /(?:Simulator\.app\/Contents\/MacOS\/Simulator|DeviceHub\.app\/Contents\/MacOS\/DeviceHub)(\s|$)/u.test(line),
+  );
 }
 
 /**

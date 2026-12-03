@@ -7,8 +7,8 @@ import { usePersonalChatsAcrossMachines, type PersonalChatMachine } from "./pers
 
 // The Chats rail over `window.ade.personalChats` (the IPC boundary these tests
 // fake): each call names the machine it is for.
-const THIS: PersonalChatMachine = { id: "this-mac", name: "This computer", isThisMachine: true };
-const STUDIO: PersonalChatMachine = { id: "target-studio", name: "Studio", isThisMachine: false };
+const THIS: PersonalChatMachine = { id: "this-mac", name: "This computer", isThisMachine: true, machineKey: null };
+const STUDIO: PersonalChatMachine = { id: "target-studio", name: "Studio", isThisMachine: false, machineKey: null };
 
 function chat(sessionId: string, lastActivityAt: string): AgentChatSessionSummary {
   return { sessionId, provider: "claude", title: sessionId, lastActivityAt, status: "idle" } as unknown as AgentChatSessionSummary;

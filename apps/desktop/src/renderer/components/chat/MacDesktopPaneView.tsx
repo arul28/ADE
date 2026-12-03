@@ -18,7 +18,7 @@ import { macDesktopNotParkedSentence } from "./macDesktopActivityText";
 import type { MacDesktopWindow } from "../../../shared/types/macDesktop";
 import { desktopToolProductName } from "../terminals/workTools";
 import { isCloudMacBinding, macDesktopUnsupportedText } from "../terminals/useMacDesktopSupport";
-import { STOP_CONFIRM_COPY } from "./MacDesktopStopConfirm";
+import { STOP_CONFIRM_COPY, stopConfirmCopyFor } from "./MacDesktopStopConfirm";
 import { cn } from "../ui/cn";
 import { MakingDemoPill, RecordingPill, RecordingSavedRow } from "../shared/RecordingReceipt";
 import {
@@ -166,8 +166,11 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
     connectSlow, videoDetailsOpen, setVideoDetailsOpen, laneHostIsLocal, laneNames, live,
     cursorPoint, contentBox, lastFrame, handoverFrame, returnControl, takeControl, realInput, recording, toggleRecording,
     saveScreenshot, openReceipt, nowTick, present, refreshClaimable, claimWindow, releaseWindowById, openApp, closeWindowById,
-    selectWindow, openSettingsPane, checkAgain, readAgain, stopNow, SETTINGS_PANE, desktopTool, hostPlatform, seatKind,
+    selectWindow, openSettingsPane, checkAgain, readAgain, stopNow, SETTINGS_PANE, desktopTool, hostPlatform, seatKind, owner,
   } = controller;
+  // A scout's own screen: its words say scout, and only the scout starts it (from its chat).
+  const scoutScreen = owner === "bot";
+  const ownerNoun = scoutScreen ? BRAND.BOT_NOUN : "lane";
   // The host's own answer, else what the Work tab knows: an unreachable host
   // answers nothing, and the name must still match the tab.
   const platform = status?.platform ?? hostPlatform ?? null;
@@ -180,7 +183,7 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
   // so "Add app" opens an app and a window card offers Close.
   const linuxSeat = seatKind === "linux";
   const windowsMovable = seatKind !== "windows-private" && !linuxSeat;
-  const { action: stopLabel, consequence: stopConsequence } = STOP_CONFIRM_COPY[seatKind];
+  const { action: stopLabel, consequence: stopConsequence } = (scoutScreen ? stopConfirmCopyFor(ownerNoun) : STOP_CONFIRM_COPY)[seatKind];
   // A DAEX Cloud Mac sets its own permissions up at its next start, so it never shows the Allow card.
   const cloudMac = isCloudMacBinding(runtimePin);
   // Hidden entirely when the host cannot host a display. The tab is hidden too
@@ -191,7 +194,7 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
       <WorkToolEmptyLine
         testId="mac-desktop-unsupported"
         title={(status ? macDesktopUnsupportedText(status, runtimePin) : null)
-          ?? (windowsHost ? "This lane's host cannot run a Windows Desktop screen." : "This lane's runtime host cannot host a Mac display.")}
+          ?? (windowsHost ? `This ${ownerNoun}'s host cannot run a Windows Desktop screen.` : `This ${ownerNoun}'s runtime host cannot host a Mac display.`)}
       />
     );
   }
@@ -272,7 +275,7 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
           testId="mac-desktop-starting"
           tone="busy"
           title={`Starting ${desktopName}…`}
-          detail="Making a private screen for this lane."
+          detail={`Making a private screen for this ${ownerNoun}.`}
         />
       );
     }
@@ -326,7 +329,7 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
           lastCheck={permissionCheck}
           onOpenSettings={(kind) => openSettingsPane(SETTINGS_PANE[kind])}
           onCheckAgain={() => void checkAgain()}
-          onStartAnyway={missingPermissions.includes("screenRecording") ? null : () => void start()}
+          onStartAnyway={scoutScreen || missingPermissions.includes("screenRecording") ? null : () => void start()}
         />
       );
     }
@@ -337,7 +340,7 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
           tone="error"
           title={gaveUp ? `${desktopName} did not start` : "Something went wrong"}
           detail={statusError}
-          actions={(
+          actions={scoutScreen ? undefined : (
             <button
               type="button"
               data-testid="mac-desktop-start"
@@ -356,7 +359,9 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
         testId="mac-desktop-off"
         tone="idle"
         title={`${desktopName} is off`}
-        detail="A private screen for this lane's apps."
+        detail={scoutScreen
+          ? `A private screen for this ${ownerNoun}'s apps. It starts when the ${ownerNoun} opens it.`
+          : "A private screen for this lane's apps."}
         footer={appsLeftOpen.length > 0 ? (
           /* The apps the stop could not quit, in the driver's own sentence.
              Nothing at all when every app quit. */
@@ -379,7 +384,7 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
             ))}
           </ul>
         ) : null}
-        actions={(
+        actions={scoutScreen ? undefined : (
           <button
             type="button"
             data-testid="mac-desktop-start"

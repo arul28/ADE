@@ -194,6 +194,9 @@ struct WorkChatMessage: Identifiable, Equatable {
   var adeReasonLabel: String? = nil
   /// Set for a message another person wrote on a shared lane: "From <name>".
   var guestAuthorName: String? = nil
+  /// Set for a message a scout wrote (its answer, or its ask): drawn with
+  /// that scout's face and name.
+  var botAuthor: WorkBotAuthor? = nil
   var attachments: [AgentChatFileRef]? = nil
   var unprocessedResolution: WorkUserMessageResolution? = nil
   /// The CTO's newest reaction on this user message (one of `ctoReactionMeanings`).
@@ -2573,6 +2576,7 @@ struct WorkChatEnvelope: Identifiable, Equatable {
   var userMessageAdeReasonLabel: String? = nil
   /// The other person on a shared lane who wrote this user message (`metadata.author`).
   var userMessageGuestAuthorName: String? = nil
+  var userMessageBotAuthor: WorkBotAuthor? = nil
   var userMessageIsRecoveryHandOff = false
   /// True for the message that continues a chat after ADE restarted
   /// (`workIsRestartResumeScheduleId`). Never a bubble.

@@ -105,6 +105,10 @@ struct WorkChatHeaderMenuModel: Equatable {
   var sessionMuted: Bool = false
   var showsProof: Bool = true
   var showsPinAction: Bool = true
+  /// A plain chat's account pin id (`bots.pins`, the one pin on every
+  /// surface). Set, the pin item is the account Pin/Unpin and reads its own
+  /// state from `BotsStore`; nil, it is the per-machine "Pin to front".
+  var accountPinId: String?
   var showsSessionLink: Bool = true
   /// False for Cursor Cloud chats — Cursor owns the agent name.
   var showsRename: Bool = true
@@ -390,7 +394,14 @@ struct WorkChatRailButtons: View {
 /// The chat's own items (rename, restart, copy, pin, mute, delete), shared by
 /// the phone header's ⋯ menu and the Duo rail's overflow menu so the two can
 /// never offer different actions.
+extension EnvironmentValues {
+  /// "Make this a scout" for the open plain chat (its destination sets it);
+  /// nil for every other chat.
+  @Entry var workChatMakeScout: (() -> Void)? = nil
+}
+
 struct WorkChatSessionMenuItems: View {
+  @Environment(\.workChatMakeScout) private var makeScout
   let model: WorkChatHeaderMenuModel
   /// The rail lists Delete last, after a divider, as a toolbar overflow does.
   var deleteLast: Bool
@@ -405,6 +416,12 @@ struct WorkChatSessionMenuItems: View {
     if model.showsRename {
       Button(action: onRename) {
         Label("Rename", systemImage: "pencil")
+      }
+    }
+
+    if let makeScout {
+      Button(action: makeScout) {
+        Label { Text("Make this a \(Brand.botNoun)") } icon: { Image(uiImage: BotsIconArt.frontFace(size: 18)) }
       }
     }
 
@@ -431,7 +448,9 @@ struct WorkChatSessionMenuItems: View {
       }
     }
 
-    if model.showsPinAction {
+    if let accountPinId = model.accountPinId {
+      WorkChatAccountPinButton(pinId: accountPinId, action: onTogglePinned)
+    } else if model.showsPinAction {
       Button(action: onTogglePinned) {
         Label(model.sessionPinned ? "Unpin from front" : "Pin to front",
               systemImage: model.sessionPinned ? "pin.slash" : "pin")
@@ -517,6 +536,8 @@ struct WorkChatMessageBubble: View, Equatable {
   var body: some View {
     if message.role == "assistant" {
       assistantRow
+    } else if let bot = message.botAuthor {
+      WorkBotMessageRow(author: bot, text: message.markdown)
     } else if let adeReason = message.adeReason {
       WorkAdeMessageRow(reason: adeReason, hostLabel: message.adeReasonLabel, text: message.markdown)
     } else {
@@ -879,6 +900,9 @@ func workChipNavigationURL(_ chip: WorkChip) -> URL? {
       return nil
     case .mcp:
       // MCP server mentions are named pointers, not navigation targets.
+      return nil
+    case .bot:
+      // A scout opens from the Scouts tab; the phone has no scout link route.
       return nil
     }
   }
@@ -2867,6 +2891,72 @@ func workAdeMessageReasonLabel(_ reason: String) -> String {
   case "cto_child_report": return "A chat it started reported back"
   case "cto_review": return "Reviewed a correction"
   default: return "Sent a message for you"
+  }
+}
+
+/// A plain chat's Pin/Unpin in its ⋯: the account pin, the same one as the
+/// Chats row's menu and swipe. Observes the store itself so the gated header
+/// menu needs no pin state of its own. Hidden until the account's pins are
+/// read, so a write never starts from an empty list.
+struct WorkChatAccountPinButton: View {
+  let pinId: String
+  let action: () -> Void
+  @ObservedObject private var bots = BotsStore.shared
+
+  var body: some View {
+    if bots.loaded {
+      BotsPinButton(pinned: bots.isPinned(pinId), action: action)
+    }
+  }
+}
+
+/// A message a scout wrote into this chat: its answer to an ask this chat
+/// made, or (on a scout's own page) a scout asking. Drawn as that scout, with
+/// its still face and name, never as the reader's bubble (desktop
+/// `FoldedMessageRow`, source `bot`).
+struct WorkBotMessageRow: View {
+  let author: WorkBotAuthor
+  let text: String
+  @ObservedObject private var bots = BotsStore.shared
+
+  /// The look the host saved with the row, else the registry's, else the one its id gives.
+  private var look: BotLook {
+    if author.animal != nil || author.color != nil {
+      return BotLook(animal: author.animal, color: author.color, skin: author.skin, seed: author.botId)
+    }
+    return bots.bot(author.botId)?.look ?? defaultBotLookFor(author.botId)
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 8) {
+        // A still: nothing in a transcript animates.
+        BotAvatarView(look: look, size: 24, state: .still)
+        Text(author.displayName)
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(ADEColor.textPrimary)
+          .lineLimit(1)
+        Text(author.reply ? "answered" : "asked")
+          .font(.caption)
+          .foregroundStyle(ADEColor.textMuted)
+        Spacer(minLength: 0)
+      }
+      Text(text)
+        .font(.body)
+        .foregroundStyle(ADEColor.textPrimary)
+        .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    .padding(12)
+    .background(ADEColor.surfaceBackground.opacity(0.7), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: 16, style: .continuous)
+        .stroke(ADEColor.glassBorder, lineWidth: 0.8)
+    )
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel("\(author.displayName) \(author.reply ? "answered" : "asked"): \(text)")
+    .adeInspectable("Work.Chat.BotMessageRow", metadata: ["botId": author.botId])
   }
 }
 

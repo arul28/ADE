@@ -1,5 +1,5 @@
 import React, { useCallback } from "react";
-import type { CtoAvatarLook } from "../../../shared/types";
+import type { CtoDrawnLook } from "./ctoLook";
 import { SuggestionChips, type SuggestionPrompt } from "../personalChats/SuggestionChips";
 import { CtoAvatar } from "./avatar/CtoAvatar";
 
@@ -20,7 +20,7 @@ export function CtoGreeting({
   name,
   sessionId,
 }: {
-  look: CtoAvatarLook;
+  look: CtoDrawnLook;
   name: string;
   sessionId: string;
 }) {

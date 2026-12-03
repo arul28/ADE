@@ -56,7 +56,8 @@ up (or `daex skill show daex-apple references/<file>`):
 | --- | --- |
 | Extra devices, runtimes, device lifecycle, idle power-off, per-device leases, the desktop pane | `references/devices-and-runtimes.md` |
 | iPad windows: `apple window` layouts, sizes, moves | `references/ipad-windows.md` |
-| Rotation, iPhone Duo folding, `duo-skill`, 3D renders | `references/rotation-fold-and-render.md` |
+| Rotation, iPhone Duo folding, `duo-skill`, 3D renders (a Mac's simulator) | `references/rotation-fold-and-render.md` |
+| DAEX Cloud iPhone: every ability by phone, routing by need and plan, the Duo's fold, landscape, limits, what to do when something isn't there | `references/cloud-iphone.md` |
 | Element query edge cases; closing an app with the App Switcher | `references/driving-details.md` |
 | `apple test` output, `--only`, DerivedData | `references/tests.md` |
 | Why captures go through `daex apple`; external drives; how a recording becomes a demo | `references/recording-and-proof-details.md` |
@@ -144,6 +145,9 @@ claim the drawer session. Add `--open-drawer` when a human asked to watch.
 So you do **not** run `xcodebuild` by hand to put an app on a screen, and you
 do not need to know the scheme. Run `"$DAEX_CLI_PATH" apple apps --text` first only
 when you must choose between several targets, then pass `--target <id>`.
+`apple apps` scans the build root, its direct child folders, and `apps/*`. For
+an iOS project in a deeper subfolder (e.g. `samples/MyApp/MyApp.xcodeproj`),
+pass `--project <path> --scheme <SchemeName>` directly to `daex apple launch`.
 A project that has only a `project.yml` (XcodeGen) is generated before the
 build when `xcodegen` is installed there; if it is not, the error says how.
 From Windows or Linux, `daex devices use "ios@<Mac>"` (or `--machine "<Mac>"`)
@@ -153,6 +157,14 @@ There `screenshot --out <path>` copies the shot back to this machine.
 Use `--no-build` when the app is already installed and you only want it in
 front. Use `relaunch` or `terminate` for an app that is already there.
 
+Right after a fresh simulator boot or first launch, `apple snapshot` can
+occasionally report `accessibility:unavailable` while `accessibilityd` finishes
+starting — wait 2–3 seconds and run `apple snapshot` again, or use
+`tap-element` / `wait-for-element`, which retry automatically. For scratch
+screenshots you do not want filed in the proof drawer, pass `--no-proof` to
+`daex apple screenshot` (and pass an absolute `--out` path, since relative
+`--out` paths resolve against your shell's working directory).
+
 ## DAEX Cloud iPhone (any machine)
 
 `ios@cloud` is the account's iPhone in the cloud, not a simulator on any machine,
@@ -160,7 +172,8 @@ so Windows and Linux use it too. `daex devices` lists it only when the account
 has it; otherwise `use ios@cloud` says why: not on this account yet, or this
 machine's DAEX is too old for it (then the person updates DAEX; don't look for
 another cause). It spends
-the account's DAEX Cloud credits (one a minute); a Mac of the person's
+the account's DAEX Cloud credits (`daex cloud status --text` prints the current
+rate; `daex apple status --text` shows minutes left); a Mac of the person's
 (`ios@<Mac>`) spends none, so prefer one that is listed.
 On a DAEX Cloud Mac there is no `ios@cloud`: that Mac runs the simulator itself, so use `daex apple` as it is.
 
@@ -169,23 +182,55 @@ On a DAEX Cloud Mac there is no `ios@cloud`: that Mac runs the simulator itself,
 "$DAEX_CLI_PATH" apple status --text     # access, the minutes the credits have left, what this phone can and can't do
 ```
 
-Cloud iPhones differ in a few abilities (app tests, uninstall, StoreKit,
-locale, time zone, status bar, launch arguments and env values; or perf,
-shake, rotate). `status` and `daex apple --help` list what yours can. A command
-that needs one starts a phone that has it; to pick ahead, `daex apple start
---needs perf,shake`. A running phone never changes: if it lacks what you need,
-the refusal says to `daex apple stop` and run the command again. Never change
-`daex cloud phone-provider <pick>`: it is the account's, for every phone on every
-machine, and a project with Metal shaders moves to a phone that builds it by
-itself. A bare `daex cloud phone-provider` only reads it. `daex apple build`
-checks a compile with no phone only where `status` says a new phone "builds
-before the phone starts"; elsewhere it refuses at once and exits 1. `daex apple perf` reads the launched app's CPU, memory and frame rate
-for about 5 seconds; `control shake` and `control orientation
-landscape|portrait` where the phone has them.
+**Models:** `daex apple start --device iphone|iphone-pro-max|iphone-duo|ipad`
+(iPhone 17 Pro, the default; its Pro Max; the foldable **iPhone Duo**; an iPad
+Pro). Nothing else: a Mac simulator's flags (`--device-type`, `--runtime`,
+`--udid`, `--create`) are refused with this list. Other models or iOS
+versions need a Mac (`daex devices use ios@<Mac>`).
+
+**Abilities differ by phone, and the phone follows what you need.** Every
+cloud iPhone reads the screen, acts, screenshots, records, builds, installs,
+launches, opens links, sets location, appearance, text size, permissions and
+pushes, and folds a Duo closed and open. Beyond that each phone has some of:
+app tests, uninstall, StoreKit, locale, time zone, status bar (one kind), or
+perf, shake, rotate, pinch (the other kind); both pass launch arguments and
+env values. A command that needs one, with no phone running, starts a phone
+that has it (`control orientation landscape`, `perf`, `control shake`, a
+`pinch` step, `test`); to pick ahead, `daex apple start --needs perf,orientation`.
+On the Free plan only the first kind exists: a command that needs the other
+is refused (402) with what a paid plan does and what to try instead. `daex
+apple status` with no phone running lists what a new phone does, what it does
+"when a command needs it", and what "only a paid plan's" does. **A running
+phone never changes:** if it lacks what you need, the refusal says to `daex
+apple stop` and run the command again (its apps and their data go with it).
+Plan the order: do the test-runner work and the rotate work on separate
+phones. Details, limits and what to do instead: `references/cloud-iphone.md`.
+
+Never change `daex cloud phone-provider <pick>`: it is the account's, for every
+phone on every machine (testers only). A bare `daex cloud phone-provider` only
+reads it. `daex apple build` checks a compile with no phone only where
+`status` says a new phone "builds before the phone starts"; elsewhere it
+refuses at once and exits 1. `daex apple perf` reads the launched app's CPU,
+memory and frame rate for about 5 seconds.
+
+**iPhone Duo:** `daex apple start --device iphone-duo` boots **closed** on its
+466x678 outer screen. `daex apple fold open` (flat) or `fold book` (half open)
+uses the 951x669 inner screen; `fold closed` goes back; `daex apple posture`
+says which screen is in use. Some Duos fold only closed and open (`book` is
+refused with a sentence). A fold changes the screen size and every position:
+`snapshot` again before tapping by points. A fold with no phone running starts
+a Duo; on another model it says to stop first.
+
+**Rotate** (`control orientation landscape|portrait`, a phone that rotates):
+landscape is one side only, the home screen never turns (open an app first),
+and some apps (Safari) can't be read as text while landscape: the screen text
+says so; take a `screenshot` (upright) and tap by points from it, or turn it
+back to read. Other apps and system alerts read normally, in landscape points.
 
 ### Spend as little as the work needs
 
-The phone counts one credit a minute from the moment it starts until it
+The phone spends the account's credits at the rate shown in `daex cloud status --text`
+from the moment it starts until it
 stops, in whole minutes rounded up per phone, idle minutes included. Most of
 what an agent spends there is waiting: a phone left up through a build, or
 while you edit code and read screenshots. Before you start one:
@@ -250,8 +295,8 @@ For one command, `daex apple … --machine cloud`. What differs:
 - `screenshot` files to the proof drawer (`--no-proof` skips it). `record stop`
   answers an MP4 link that lasts 7 days, or the video as a file on this
   machine (its `path`, filed to the proof drawer too).
-- Verbs with no cloud answer (iPad windows, the Duo, leases, device settings)
-  are refused with a sentence, and that command exits 1: in a chain
+- Verbs with no cloud answer (iPad windows, leases, simulator management) and
+  a Mac's flags are refused with a sentence, and that command exits 1: in a chain
   (`a && b`) a refusal stops the rest, so run a verb you are unsure of on its
   own. `foreground` answers from the screen text. `act` takes the same words
   as the screen. `show` opens the chat's tools pane on this machine, as it

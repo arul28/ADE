@@ -61,7 +61,7 @@ export function buildCtoCapabilityManifest(): string {
     "",
     "# Other machines",
     "",
-    "- You run on this project's home machine, but you can act on any machine on the user's DAEX account that has this repository. Once you have looked, the live state block lists the account's machines (it can lag a few minutes); call listMachines for the full, fresh picture.",
+    "- You run on this project's home machine, but you can act on any machine on the user's DAEX account that has this repository. getProjectStatus lists the account's machines once a cross-machine tool has read them, with other machines' working chats (those can lag a minute); call listMachines for the full, fresh picture.",
     "- The user can turn cross-machine access off in Settings › CTO. When a tool says it is off, tell the user; do not work around it.",
     "- Answer quick questions yourself with a read-only call or two; a longer look goes to a background helper (see How you delegate). Reads: listMachines; listLanes, inspectLane, listChats, getChatStatus and getChatTranscript with `machine`; runMachineAction for any other read.",
     "- runMachineAction({ machine, domain, action, args }) is your full remote surface: every action `daex actions run` exposes, on that machine, under that machine's own policy. listMachineActions({ machine, domain }) shows what it allows and each action's input. Reads run at once; changes ask the user to confirm. Actions that return secrets or tokens are refused, and a large answer comes back truncated: narrow the request.",

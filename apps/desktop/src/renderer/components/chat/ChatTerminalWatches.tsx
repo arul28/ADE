@@ -5,7 +5,7 @@ import type { OpenProjectBinding, TerminalSessionChangedEvent } from "../../../s
 import { isUnsupportedAdeActionError } from "../../../shared/codedError";
 import { isAdeAvailable } from "../../lib/adeAvailability";
 import { showToast } from "../app/toast/toastStore";
-import { chatReadFailure, requireChatPin, withChatPin, type ChatReadFailure } from "./chatMachinePin";
+import { chatComputerAwayFailure, chatReadFailure, requireChatPin, withChatPin, type ChatReadFailure } from "./chatMachinePin";
 import { useReadRetryOnReconnect } from "../../state/projectMachines";
 import { plainErrorText } from "../../lib/plainError";
 import { BRAND } from "../../../shared/brand";
@@ -23,6 +23,8 @@ export function useChatTerminalWatches(
   sessionId: string | null | undefined,
   pin: OpenProjectBinding | null,
   pinKey: string | null,
+  /** The chat's ADE Cloud computer is asleep or deleted: nothing is read (a read never wakes it). */
+  away: "asleep" | "gone" | null = null,
 ): {
   watches: TerminalWatchSummary[];
   /** The read failed: the pane says so instead of showing no watches. */
@@ -49,6 +51,10 @@ export function useChatTerminalWatches(
     const list = window.ade?.terminal?.listWatches;
     // A host without terminal watches (the web client) shows none.
     if (!chatId || !isAdeAvailable(list)) return undefined;
+    if (away) {
+      setLoadFailure(chatComputerAwayFailure(away));
+      return undefined;
+    }
     let cancelled = false;
     // Session changes can start overlapping reads: only the newest one lands.
     let latest = 0;
@@ -85,7 +91,7 @@ export function useChatTerminalWatches(
       unsubscribe();
     };
     // `reloadNonce` is the Retry action; `retryKey` reads again once a lost link is back.
-  }, [sessionId, pinKey, reloadNonce, retryKey, beginRead]);
+  }, [sessionId, pinKey, reloadNonce, retryKey, beginRead, away]);
 
   const stop = useCallback((watch: TerminalWatchSummary) => {
     const unwatch = window.ade?.terminal?.unwatch;

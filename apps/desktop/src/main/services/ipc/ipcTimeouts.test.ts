@@ -214,7 +214,7 @@ describe("ipcInvokeTimeoutMs", () => {
   });
 
   it("lets remote port forwarding include a cold SSH/runtime bind", () => {
-    expect(ipcInvokeTimeoutMs(IPC.remoteRuntimeEnsurePortForward)).toBe(10 * 60_000);
+    expect(ipcInvokeTimeoutMs(IPC.remoteRuntimeEnsurePortForward)).toBe(12 * 60_000);
   });
 
   it("keeps iOS launch on its extended timeout", () => {

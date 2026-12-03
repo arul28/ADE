@@ -23,9 +23,12 @@ import {
   isGithubRateLimitMessage,
   isGithubAppUserAuthSupported,
   isGithubRepoAccessPending,
+  resolveGithubAppAccountAxis,
   type GithubAccountAuthState,
   type GithubAccountAxisTone,
 } from "../../lib/githubIntegrationStatus";
+import { publishGithubAppInstallationStatus } from "../../lib/githubAppInstallSync";
+import { accountReadStamp, isAccountReadCurrent } from "../../state/accountScopedStorage";
 import { useGithubAppUserAuth } from "../../lib/useGithubAppUserAuth";
 import {
   githubSignInFailureDetail,
@@ -60,6 +63,8 @@ type GitHubAppInstallPanelProps = {
    * sign-in lives here. Absent on onboarding and from older runtimes.
    */
   accountApp?: GitHubAccountAppStatus | null;
+  /** True when the pinned remote machine is an older runtime that cannot use the account App sign-in. */
+  machineCannotUseAccountApp?: boolean;
   /** The account's sign-in changed: re-read the machine's GitHub status. */
   onAccountAppChanged?: () => void;
 };
@@ -68,6 +73,7 @@ export function GitHubAppInstallPanel({
   variant = "settings",
   pin = null,
   accountApp = null,
+  machineCannotUseAccountApp = false,
   onAccountAppChanged,
 }: GitHubAppInstallPanelProps) {
   const compact = variant === "onboarding";
@@ -108,6 +114,7 @@ export function GitHubAppInstallPanel({
     if (!window.ade?.github?.getAppInstallationStatus) return;
     const requestSeq = statusRequestSeqRef.current + 1;
     statusRequestSeqRef.current = requestSeq;
+    const readStamp = accountReadStamp();
     setLoading(true);
     let latestStatus: GitHubAppInstallationStatus | null = null;
     try {
@@ -124,6 +131,9 @@ export function GitHubAppInstallPanel({
         }, pin);
         if (!mountedRef.current || statusRequestSeqRef.current !== requestSeq) return;
         setStatus(latestStatus);
+        if (isAccountReadCurrent(readStamp)) {
+          publishGithubAppInstallationStatus(pin, latestStatus);
+        }
         if (!opts.retryAfterAuthorization || !isGithubRepoAccessPending(latestStatus)) break;
         const retryDelay = POST_AUTH_STATUS_RETRY_DELAYS_MS[attempt];
         if (retryDelay == null) break;
@@ -316,12 +326,6 @@ export function GitHubAppInstallPanel({
     void loadStatus(false);
   }, [loadStatus]);
 
-  // The account axis is "checking" until the account read lands, and nothing
-  // else decides that. `loading` belongs to the REPO status beside it, and
-  // gating on it reported an unread account as `missing` — an offer to
-  // authorize a machine that may already be authorized — whenever the repo
-  // status settled first.
-  const accountChecking = !appAuthLoaded;
   // This machine's own (device-code) App sign-in.
   const ownAccountState = deriveGithubAccountAuthState(appAuth);
   // The ADE account's App sign-in replaces the device code once this machine
@@ -329,12 +333,26 @@ export function GitHubAppInstallPanel({
   // own sign-in, the device-code rows stay as they were (it moves to the
   // account in the background).
   const accountAppUi = useGithubAccountApp();
-  const useAccountFlow = accountAppUi.supported && ownAccountState === "missing" && !accountChecking;
+  const resolvedAccount = resolveGithubAppAccountAxis({
+    appAuth,
+    appAuthLoaded,
+    accountAppStatus: accountAppUi.status,
+    accountAppLoaded: accountAppUi.loaded,
+    machineAccountApp: accountApp,
+    machineCannotUseAccountApp,
+  });
+  const accountChecking = resolvedAccount.state === "checking";
+  const useAccountFlow = resolvedAccount.source === "account" && !accountChecking;
   // Two independent axes, derived by the shared helper so Settings and the
-  // banner can never disagree.
-  const accountState: GithubAccountAuthState = useAccountFlow && accountAppUi.connected ? "valid" : ownAccountState;
+  // banner can never disagree. When the account server is temporarily
+  // unavailable, treat the repo axis as blocked (not missing) so it never
+  // blames the user's setup.
+  const accountState: GithubAccountAuthState =
+    resolvedAccount.state === "checking" || resolvedAccount.state === "unavailable"
+      ? "blocked"
+      : resolvedAccount.state;
   const repoState = deriveGithubRepoConnectionState(status, accountState);
-  const appAuthorized = accountState === "valid";
+  const appAuthorized = resolvedAccount.state === "valid";
   const repoLabel = status?.repo ? `${status.repo.owner}/${status.repo.name}` : null;
 
   const accountSignInDone = useCallback(() => {
@@ -362,6 +380,7 @@ export function GitHubAppInstallPanel({
     setDisconnecting(true);
     try {
       const result = await signOutGithubAccountApp();
+      if (result.superseded) return;
       if (!result.ok) {
         setDeviceError(`${BRAND.NAME} couldn't disconnect GitHub. Check your connection and try again.`);
         return;
@@ -397,7 +416,11 @@ export function GitHubAppInstallPanel({
   const accountFlowBusy = accountPhase.kind === "starting" || accountPhase.kind === "waiting";
   const authBusy = authLoading || Boolean(deviceSession) || (useAccountFlow && accountFlowBusy);
   const account = useAccountFlow
-    ? accountFlowAxis(accountAppUi.connected, accountAppUi.needsReauth, accountAppUi.status?.githubLogin ?? null)
+    ? accountFlowAxis(
+      resolvedAccount.state === "checking" ? "missing" : resolvedAccount.state,
+      resolvedAccount.accountAppSummary?.githubLogin ?? accountAppUi.status?.githubLogin ?? null,
+      accountAppUi.supported,
+    )
     : describeGithubAccountAxis(accountChecking ? "checking" : accountState, appAuth);
   // No button in the states ADE recovers from on its own. Offering one while
   // GitHub has the account paused is what sent users back through the device
@@ -773,8 +796,12 @@ type PillTone = "ok" | "warn" | "pending" | "neutral";
 type PillSpec = { tone: PillTone; color: string; label: string };
 
 /** The account row when the ADE account's sign-in is the one this machine uses. */
-function accountFlowAxis(connected: boolean, needsReauth: boolean, login: string | null) {
-  if (connected) {
+function accountFlowAxis(
+  state: GithubAccountAuthState | "unavailable",
+  login: string | null,
+  directoryAvailable: boolean,
+) {
+  if (state === "valid") {
     return {
       tone: "ok" as const,
       label: "Connected",
@@ -785,21 +812,30 @@ function accountFlowAxis(connected: boolean, needsReauth: boolean, login: string
       note: null,
     };
   }
-  if (needsReauth) {
+  if (state === "unavailable") {
+    return {
+      tone: "neutral" as const,
+      label: "Unavailable",
+      subtext: `${BRAND.NAME} can't reach your account right now. Check again in a moment.`,
+      cta: null,
+      note: null,
+    };
+  }
+  if (state === "needs_reauth") {
     return {
       tone: "warn" as const,
       label: "Connect again",
       subtext: "Your GitHub connection ended. Connect GitHub again to keep live updates.",
-      cta: "reauthorize" as const,
-      note: null,
+      cta: directoryAvailable ? ("reauthorize" as const) : null,
+      note: directoryAvailable ? null : `${BRAND.NAME} can't reach your account right now. Check again in a moment.`,
     };
   }
   return {
     tone: "neutral" as const,
     label: "Not connected",
     subtext: `Sign in once on GitHub. Every computer on your ${BRAND.NAME} account uses this sign-in.`,
-    cta: "authorize" as const,
-    note: null,
+    cta: directoryAvailable ? ("authorize" as const) : null,
+    note: directoryAvailable ? null : `${BRAND.NAME} can't reach your account right now. Check again in a moment.`,
   };
 }
 

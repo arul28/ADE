@@ -11,6 +11,7 @@
  */
 import { formatProofDuration, proofIdleCutLabel } from "../../desktop/src/shared/proofProvenance";
 import { proofCitationMarkdown } from "../../desktop/src/shared/proofCitation";
+import { isBotId } from "../../desktop/src/shared/types/bots";
 import {
   LANE_SCREEN_LINUX_UNSUPPORTED_MESSAGE,
   LINUX_DESKTOP_ENCODER_REQUIREMENT,
@@ -113,7 +114,7 @@ const MAC_DESKTOP_ERROR_HINTS: ReadonlyArray<readonly [code: string, hint: strin
     MAC_DESKTOP_DISPLAY_UNAVAILABLE_CODE,
     "No lane screen could be created. `daex screen status --text` reports the mode it fell back to.",
   ],
-  [MAC_DESKTOP_NO_DISPLAY_CODE, "This lane has no screen yet — run: daex screen start --text"],
+  [MAC_DESKTOP_NO_DISPLAY_CODE, "There is no screen yet. Start it first (daex screen start --text), then open, observe or act on it."],
   [
     // The display exists; there is nothing on it to act on. `start` would not help.
     MAC_DESKTOP_NO_WINDOW_CODE,
@@ -222,14 +223,16 @@ function macDesktopElementLine(element: JsonObject): string {
   const center = firstRecord(element, ["center"]);
   const x = typeof center?.x === "number" ? Math.round(center.x) : null;
   const y = typeof center?.y === "number" ? Math.round(center.y) : null;
-  const name = asString(element.title) ?? asString(element.label) ?? asString(element.value);
+  const rawName = asString(element.title) ?? asString(element.label) ?? asString(element.value);
+  const identifier = asString(element.identifier);
+  const nameSuffix = rawName ? ` "${rawName}"` : identifier ? ` #${identifier}` : "";
   const role = asString(element.role) ?? "?";
   const subrole = asString(element.subrole);
   const point = x == null || y == null ? "" : ` (${x},${y})`;
   const disabled = element.enabled === false ? " [disabled]" : "";
   const focused = element.focused === true ? " [focused]" : "";
   return `[${element.index ?? "?"}] ${role}${subrole ? `/${subrole}` : ""}`
-    + `${name ? ` "${name}"` : ""}${point}${disabled}${focused}`;
+    + `${nameSuffix}${point}${disabled}${focused}`;
 }
 
 /** The `windows` footer every observation and action result ends with. */
@@ -306,7 +309,7 @@ function macDesktopObservationSections(
   const sizeLabel = options.windowCapture === true ? "capture" : "display";
   const header = renderKeyValues(screenTitle(observation, "observation"), [
     ["observation", observation.id],
-    ["lane", observation.laneId],
+    [screenOwnerNoun(observation.laneId), observation.laneId],
     ["seat", asString(observation.seatMode)],
     ["captured", observation.capturedAt],
     ["image", observation.screenshotPath],
@@ -375,6 +378,15 @@ function macDesktopIsOffscreenRegion(
 }
 
 /**
+ * What owns a screen, in the owner rows: a scout's own screen is keyed by the
+ * scout's id where a lane's is keyed by the lane's (`daex screen` in a scout's
+ * chat), so the row says which.
+ */
+function screenOwnerNoun(ownerId: unknown): "scout" | "lane" {
+  return isBotId(typeof ownerId === "string" ? ownerId.trim() : ownerId) ? "scout" : "lane";
+}
+
+/**
  * `7`, or `—` when there is no CoreGraphics display behind the lane.
  *
  * The service answers `displayId: null` in `offscreen-region` mode. The `0`
@@ -416,6 +428,7 @@ export function formatMacDesktopStatus(value: unknown): string {
     display: display as MacDesktopDisplay | null,
     windowsDesktop: windowsDesktop as WindowsDesktopStatus | null,
     linuxDesktop: linuxDesktop as LinuxDesktopHostFacts | null,
+    cloudMac: status.cloudMac === true,
   });
   const seat: DesktopSeatSummary = { ...derived, ...(firstRecord(status, ["seat"]) as Partial<DesktopSeatSummary> | null) };
   const operation = windowsDesktop ? firstRecord(windowsDesktop, ["operation"]) : null;
@@ -433,7 +446,7 @@ export function formatMacDesktopStatus(value: unknown): string {
   // private seat shows the user's wallpaper and taskbar and is still not
   // their screen, so it is stated, not left to be inferred from a picture.
   const seatRows: Array<[string, unknown]> = [
-    ["seat", display ? seat.seatDescription ?? seat.seat : "none (no screen for this lane yet)"],
+    ["seat", display ? seat.seatDescription ?? seat.seat : "none (no screen yet; start it with daex screen start --text)"],
     ["real input", seat.realInputSentence ?? null],
   ];
   const macRows: Array<[string, unknown]> = [
@@ -560,7 +573,7 @@ export function formatMacDesktopOpen(value: unknown): string {
   const result = isRecord(value) ? value : {};
   const windows = firstArray(result, ["windows"]);
   const header = renderKeyValues(screenTitle(result, "open"), [
-    ["lane", result.laneId],
+    [screenOwnerNoun(result.laneId), result.laneId],
     ["app", result.appName],
     ["pid", result.pid],
     ["resolved", result.resolvedPath],
@@ -597,7 +610,7 @@ export function formatMacDesktopOpen(value: unknown): string {
 export function formatMacDesktopScreenshot(value: unknown): string {
   const result = isRecord(value) ? value : {};
   return renderKeyValues(screenTitle(result, "screenshot"), [
-    ["lane", result.laneId],
+    [screenOwnerNoun(result.laneId), result.laneId],
     ["file", result.filePath],
     ["size", result.width && result.height ? `${result.width}x${result.height}` : null],
     ["captured", result.capturedAt],
@@ -641,7 +654,7 @@ export function formatMacDesktopWindowAction(value: unknown): string {
   const action = asString(result.action) ?? "window";
   const lines = [
     renderKeyValues(screenTitle(result, action), [
-      ["lane", result.laneId],
+      [screenOwnerNoun(result.laneId), result.laneId],
       ["window", result.windowId],
       ["closed", action === "close" ? result.closed : null],
       ["note", action === "close" && result.closed === false
@@ -688,6 +701,20 @@ export function formatMacDesktopStop(value: unknown): string {
   return sections.join("\n");
 }
 
+/** `screen quit`: which apps the lane quit, in plain text rather than a truncated JSON array. */
+export function formatMacDesktopQuit(value: unknown): string {
+  const result = isRecord(value) ? value : {};
+  const quit = firstArray(result, ["quit"]);
+  if (!quit.length) return `${screenTitle(result, "quit")}\n\nQuit  (none)`;
+  const rows = quit.map((entry) => {
+    const name = asString(entry.appName) ?? "app";
+    const pid = typeof entry.pid === "number" && entry.pid > 0 ? ` (pid ${entry.pid})` : "";
+    const released = entry.released === true ? " [released]" : "";
+    return `  ${name}${pid}${released}`;
+  });
+  return `${screenTitle(result, "quit")}\n\nQuit  ${quit.length}\n${rows.join("\n")}`;
+}
+
 export function formatMacDesktopWindows(value: unknown): string {
   const windows = firstArray(value, ["windows", "result"]);
   const table = renderTable(
@@ -721,7 +748,7 @@ export function formatMacDesktopWindows(value: unknown): string {
  */
 function macDesktopAnswerLines(result: JsonObject, resolved: JsonObject | null): string[] {
   const isWait = result.action === "wait" || typeof result.waitedMs === "number";
-  const pointAction = result.action === "click" || result.action === "drag";
+  const pointAction = result.action === "click" || result.action === "drag" || result.action === "move";
   return formatActionAnswerLines(result, {
     action: isWait ? "wait" : asString(result.action),
     resolved,
@@ -812,7 +839,7 @@ export function formatMacDesktopRecording(value: unknown): string {
   const idleCut = proofIdleCutLabel(finite(status.idleCutMs));
   const maxDurationMs = finite(status.maxDurationMs);
   return renderKeyValues(screenTitle(record, "recording"), [
-    ["lane", status.laneId],
+    [screenOwnerNoun(status.laneId), status.laneId],
     ["running", status.running],
     ["started", status.startedAt],
     ["file", status.filePath],

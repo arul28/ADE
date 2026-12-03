@@ -69,7 +69,8 @@ export type BrainChatPeer = {
 };
 
 type ChatScopeRequest = {
-  chatScope?: "project" | "personal";
+  /** `"bot"` is readdressed before it gets here (`botChatPayload`). */
+  chatScope?: "project" | "personal" | "bot";
   projectId?: string | null;
   projectRootPath?: string | null;
 };

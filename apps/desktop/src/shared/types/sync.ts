@@ -14,6 +14,7 @@ import type {
 import type { MachineTailnetHttpsRoute } from "./account";
 import type { PersonalChatRemoteCommandAction } from "./personalChats";
 import type { ChatLaunchEvent } from "./chatLaunch";
+import type { BotEvent } from "./bots";
 import type {
   CloneProjectInput,
   CreateProjectInput,
@@ -2509,8 +2510,14 @@ export type SyncTerminalResizePayload = {
 
 export type SyncChatSubscribePayload = {
   sessionId: string;
-  /** Machine-owned chat stream. Personal chat subscribes never require project fields. */
-  chatScope?: "project" | "personal";
+  /**
+   * Machine-owned chat stream. Personal chat subscribes never require project
+   * fields. `"bot"`: a scout's chat, named by `botId` (no project fields); the
+   * host serves it from wherever the scout lives on this machine.
+   */
+  chatScope?: "project" | "personal" | "bot";
+  /** With `chatScope: "bot"`: the scout whose chat this is. */
+  botId?: string;
   maxBytes?: number;
   /**
    * Resume marker: the highest `seq` (see SyncChatEventPayload) the client
@@ -2633,7 +2640,9 @@ export type SyncChatSubscribeUnavailable = {
 export type SyncChatUnsubscribePayload = {
   sessionId: string;
   /** Mirrors SyncChatSubscribePayload.chatScope. */
-  chatScope?: "project" | "personal";
+  chatScope?: "project" | "personal" | "bot";
+  /** Mirrors SyncChatSubscribePayload.botId. */
+  botId?: string;
   /** Cross-project override, mirrors SyncChatSubscribePayload.projectId. */
   projectId?: string;
   projectRootPath?: string;
@@ -3381,6 +3390,15 @@ export type SyncRemoteCommandAction =
   | "chat.modelCatalog"
   | "chat.getChatEventHistoryPage"
   | "agentChat.getEventHistoryPage"
+  // DAEX Scouts (`bot` in code): runtime-scoped, served by the brain's scouts host.
+  | "bots.list"
+  | "bots.call"
+  | "bots.registryWrite"
+  | "bots.adoptChat"
+  // A scout's own screen, live (pushes are `macDesktop.streamRecord` / `macDesktop.streamEnded`).
+  | "bots.screenSubscribe"
+  | "bots.screenUnsubscribe"
+  | "bots.screenStop"
   | "cto.ensureSession"
   | "cto.getState"
   | "cto.getMemory"
@@ -3949,6 +3967,15 @@ export type SyncProviderLoginsChangedEnvelope = SyncEnvelopeWithPayload<"provide
 /** Host to the person's devices: the account's project list changed; read it again. Older clients ignore it. */
 export type SyncAccountProjectsChangedEnvelope = SyncEnvelopeWithPayload<"account_projects_changed", { changedAt: string }>;
 /**
+ * Host to the person's devices (never a lane share guest): a scout changed.
+ * `registry`: the account's scouts changed (one was made, renamed, moved,
+ * deleted, or another machine's scout changed its status row); read
+ * `bots.list` again. `status`: a scout hosted on this machine changed its
+ * status (working, needs you, a new reply, its activity line). Older clients
+ * ignore the type.
+ */
+export type SyncBotsEventEnvelope = SyncEnvelopeWithPayload<"bots_event", BotEvent>;
+/**
  * Host to a lane share guest only: its presence, rights or limits changed.
  * Only the grant id; the guest reads `laneShare.getGuestState` again.
  */
@@ -4050,6 +4077,7 @@ export type SyncEnvelope =
   | SyncPrsUpdatedEnvelope
   | SyncProviderLoginsChangedEnvelope
   | SyncAccountProjectsChangedEnvelope
+  | SyncBotsEventEnvelope
   | SyncLaneShareGuestChangedEnvelope
   | SyncRosterSubscribeEnvelope
   | SyncRosterUnsubscribeEnvelope

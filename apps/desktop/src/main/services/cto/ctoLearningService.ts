@@ -15,6 +15,7 @@ import {
 import { CTO_LEARNED_AREA_LABEL, type CtoLearnedArea, type CtoLearnedChange } from "../../../shared/types/chat";
 import { AdeExpectedError } from "../../../shared/expectedError";
 import { clipText, nowIso, redactSecrets, writeTextAtomic } from "../shared/utils";
+import type { CtoSkillStore } from "./skillShelf";
 import {
   assertBaseHash,
   matchLines,
@@ -57,6 +58,16 @@ type CtoLearningServiceArgs = {
   projectNotesPath: string;
   /** The notes about the person (`<ADE home>/cto/USER.md`). */
   userNotesPath: () => string;
+  /**
+   * DAEX Scouts: the notes about the person through the account-wide store
+   * (`aboutYouStore.ts`), so an undo goes there too. Without it, the file.
+   */
+  userNotes?: { read: () => string; write: (text: string) => void } | null;
+  /**
+   * DAEX Scouts: where skills live (`skillShelfView` in `skillShelf.ts`: the
+   * shared shelf). Without it, `.ade/cto/skills/` as before.
+   */
+  skillStore?: CtoSkillStore | null;
   logger?: Logger | null;
   onChanged?: (() => void) | null;
 };
@@ -72,7 +83,10 @@ const RULE_WHY_SEPARATOR = " — ";
 /** Learned turns kept for Undo, newest first. */
 const LEARNED_TURNS_KEPT = 60;
 const UNDONE_KEPT = 100;
-/** Undone changes shown to the CTO on every turn, newest first. */
+/** Heading of the undone list in the CTO's memory. */
+export const CTO_UNDONE_SECTION_TITLE = "## Undone by the person — never make these changes again";
+
+/** Undone changes in the CTO's memory, newest first. */
 const UNDONE_INJECTED = 8;
 const MATCH_CANDIDATES_SHOWN = 8;
 
@@ -367,9 +381,14 @@ export function createCtoLearningService(args: CtoLearningServiceArgs) {
   const lineFilePath = (area: LineArea): string =>
     area === "rules" ? rulesPath : area === "project_notes" ? args.projectNotesPath : args.userNotesPath();
 
-  const readLineFile = (area: LineArea): string => readFileOrEmpty(lineFilePath(area));
+  const readLineFile = (area: LineArea): string =>
+    area === "user_notes" && args.userNotes ? args.userNotes.read() : readFileOrEmpty(lineFilePath(area));
 
   const writeLineFile = (area: LineArea, content: string): void => {
+    if (area === "user_notes" && args.userNotes) {
+      args.userNotes.write(content);
+      return;
+    }
     const target = lineFilePath(area);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     writeTextAtomic(target, content);
@@ -556,23 +575,66 @@ export function createCtoLearningService(args: CtoLearningServiceArgs) {
 
   const skillPath = (name: string): string => path.join(skillsDir, name, "SKILL.md");
 
-  const readSkillNames = (): string[] => {
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(skillsDir, { withFileTypes: true });
-    } catch {
-      return [];
-    }
-    return entries
-      .filter((entry) => entry.isDirectory() && ctoSkillSlug(entry.name) === entry.name && fs.existsSync(skillPath(entry.name)))
-      .map((entry) => entry.name)
-      .sort();
+  /** `.ade/cto/skills/<name>/SKILL.md`, unless a scout's shared shelf holds them (`args.skillStore`). */
+  const folderSkills: CtoSkillStore = {
+    shared: false,
+    names: () => {
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(skillsDir, { withFileTypes: true });
+      } catch {
+        return [];
+      }
+      return entries
+        .filter((entry) => entry.isDirectory() && ctoSkillSlug(entry.name) === entry.name && fs.existsSync(skillPath(entry.name)))
+        .map((entry) => entry.name)
+        .sort();
+    },
+    read: (name) => {
+      try {
+        return fs.readFileSync(skillPath(name), "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+        throw error;
+      }
+    },
+    updatedAt: (name) => {
+      try {
+        return new Date(fs.statSync(skillPath(name)).mtimeMs).toISOString();
+      } catch {
+        return null;
+      }
+    },
+    write: (name, text) => {
+      fs.mkdirSync(path.dirname(skillPath(name)), { recursive: true });
+      writeTextAtomic(skillPath(name), text);
+    },
+    // Deletes the skill's SKILL.md, and its folder only when nothing else is in it (a file the person added stays).
+    remove: (name) => {
+      fs.rmSync(skillPath(name), { force: true });
+      try {
+        fs.rmdirSync(path.join(skillsDir, name));
+      } catch {
+        // Not empty (the person's own files stay) or already gone.
+      }
+    },
   };
+  const skillStore: CtoSkillStore = args.skillStore ?? folderSkills;
+
+  const readSkillNames = (): string[] => skillStore.names();
+  const readSkillText = (name: string): string => {
+    try {
+      return skillStore.read(name) ?? "";
+    } catch {
+      return "";
+    }
+  };
+  const skillExists = (name: string): boolean => readSkillNames().includes(name);
 
   const summarize = (name: string, text: string): CtoSkillSummary => {
     let updatedAt: string | null = null;
     try {
-      updatedAt = new Date(fs.statSync(skillPath(name)).mtimeMs).toISOString();
+      updatedAt = skillStore.updatedAt(name);
     } catch {
       updatedAt = null;
     }
@@ -580,33 +642,27 @@ export function createCtoLearningService(args: CtoLearningServiceArgs) {
   };
 
   const listSkills = (): CtoSkillSummary[] =>
-    readSkillNames().slice(0, CTO_SKILLS_MAX).map((name) => summarize(name, readFileOrEmpty(skillPath(name))));
+    readSkillNames().slice(0, CTO_SKILLS_MAX).map((name) => summarize(name, readSkillText(name)));
 
   const readSkill = (rawName: string): CtoSkillFile | null => {
     const name = ctoSkillSlug(rawName);
     if (!name) return null;
-    let text: string;
+    let text: string | null;
     try {
-      text = fs.readFileSync(skillPath(name), "utf8");
+      text = skillStore.read(name);
     } catch {
       return null;
     }
+    if (text == null) return null;
     return { ...summarize(name, text), text, hash: textHash(text) };
   };
 
-  const writeSkillFile = (name: string, text: string): void => {
-    fs.mkdirSync(path.dirname(skillPath(name)), { recursive: true });
-    writeTextAtomic(skillPath(name), text);
+  const writeSkillFile = (name: string, text: string, options?: { allProjects?: boolean }): void => {
+    skillStore.write(name, text, options);
   };
 
-  /** Deletes the skill's SKILL.md, and its folder only when nothing else is in it (a file the person added stays). */
   const removeSkillDir = (name: string): void => {
-    fs.rmSync(skillPath(name), { force: true });
-    try {
-      fs.rmdirSync(path.join(skillsDir, name));
-    } catch {
-      // Not empty (the person's own files stay) or already gone.
-    }
+    skillStore.remove(name);
   };
 
   /** The CTO's write: a whole how-to for one kind of task. Saving an existing name sharpens it. */
@@ -615,6 +671,8 @@ export function createCtoLearningService(args: CtoLearningServiceArgs) {
     description: string;
     body: string;
     personAskedAgain?: boolean;
+    /** DAEX Scouts: a shared skill for every scout, not only this project's. */
+    allProjects?: boolean;
   }): CtoSaveSkillResult => {
     const name = ctoSkillSlug(input.name);
     if (!name) return { ok: false, error: "Name the skill with letters or digits, e.g. \"release-a-lane\"." };
@@ -622,7 +680,7 @@ export function createCtoLearningService(args: CtoLearningServiceArgs) {
     if (!description) return { ok: false, error: "Say in one line which tasks the skill is for." };
     const body = redactSecrets(input.body).trim();
     if (!body) return { ok: false, error: "The skill is empty: write the steps." };
-    const exists = fs.existsSync(skillPath(name));
+    const exists = skillExists(name);
     if (!exists && readSkillNames().length >= CTO_SKILLS_MAX) {
       return { ok: false, error: `Skills are full (${CTO_SKILLS_MAX}). Merge two or delete one first.` };
     }
@@ -635,7 +693,12 @@ export function createCtoLearningService(args: CtoLearningServiceArgs) {
     if (bytes > CTO_SKILL_MAX_BYTES) {
       return { ok: false, error: `The skill is ${bytes} bytes; the cap is ${CTO_SKILL_MAX_BYTES}. Cut it to the steps that matter.` };
     }
-    writeSkillFile(name, text);
+    try {
+      writeSkillFile(name, text, { allProjects: input.allProjects === true });
+    } catch (error) {
+      if (error instanceof AdeExpectedError) return { ok: false, error: error.message };
+      throw error;
+    }
     changed();
     return { ok: true, name, created: !exists, bytes };
   };
@@ -644,7 +707,7 @@ export function createCtoLearningService(args: CtoLearningServiceArgs) {
   const writeSkillText = (input: { name: string; text: string; baseHash?: string | null }): CtoSkillFile => {
     const name = ctoSkillSlug(input.name);
     if (!name) throw new AdeExpectedError("Name the skill with letters or digits.", "user");
-    const current = readFileOrEmpty(skillPath(name));
+    const current = readSkillText(name);
     assertBaseHash(current, input.baseHash);
     if (!current && readSkillNames().length >= CTO_SKILLS_MAX) {
       throw new AdeExpectedError(`Skills are full (${CTO_SKILLS_MAX}). Delete one first.`, "user");
@@ -670,7 +733,7 @@ export function createCtoLearningService(args: CtoLearningServiceArgs) {
   /** The CTO deletes a skill: refused when the person undid that delete, unless they asked again. */
   const deleteSkill = (rawName: string, options?: { personAskedAgain?: boolean }): DeleteSkillResult => {
     const name = ctoSkillSlug(rawName);
-    if (!name || !fs.existsSync(skillPath(name))) return { ok: false, error: `No skill is named "${rawName}".` };
+    if (!name || !skillExists(name)) return { ok: false, error: `No skill is named "${rawName}".` };
     if (!options?.personAskedAgain) {
       const refusal = undoneRefusal("skill", "remove", name);
       if (refusal) return { ok: false, error: refusal };
@@ -683,7 +746,7 @@ export function createCtoLearningService(args: CtoLearningServiceArgs) {
   /** The person deletes a skill (Settings, another device, an account copy): never something the CTO learned. */
   const deleteSkillAsPerson = (rawName: string): DeleteSkillResult => {
     const name = ctoSkillSlug(rawName);
-    if (!name || !fs.existsSync(skillPath(name))) return { ok: false, error: `No skill is named "${rawName}".` };
+    if (!name || !skillExists(name)) return { ok: false, error: `No skill is named "${rawName}".` };
     removeSkillDir(name);
     personWroteSkill(name);
     changed();
@@ -696,16 +759,18 @@ export function createCtoLearningService(args: CtoLearningServiceArgs) {
    * Rules in full, the skills index, and what the person undid. Rides every
    * turn, before the notes: rules are standing orders, so they go first.
    */
-  const buildContextSections = (): Array<{ title: string; body: string }> => {
+  const buildContextSections = (): Array<{ id: "rules" | "skills" | "undone"; title: string; body: string }> => {
     const rules = readRules();
     const skills = listSkills();
     const undone = readUndone().slice(-UNDONE_INJECTED).reverse();
-    const sections = [
+    const sections: Array<{ id: "rules" | "skills" | "undone"; title: string; body: string }> = [
       {
+        id: "rules",
         title: `## Rules — ${utf8Bytes(rules)} of ${CTO_RULES_MAX_BYTES} bytes (the person's and yours; follow every one)`,
         body: rules.trim() || "(none yet)",
       },
       {
+        id: "skills",
         title: "## Skills — before you do one of these kinds of task, readSkill it",
         body: skills.length
           ? skills.map((skill) => `- ${skill.name}: ${skill.description || "(no description)"}`).join("\n")
@@ -714,7 +779,8 @@ export function createCtoLearningService(args: CtoLearningServiceArgs) {
     ];
     if (undone.length) {
       sections.push({
-        title: "## Undone by the person — never make these changes again",
+        id: "undone",
+        title: CTO_UNDONE_SECTION_TITLE,
         body: undone
           .map((item) => `- ${CTO_LEARNED_AREA_LABEL[item.area]} ${item.op}: ${clipText(item.text, 200)}`)
           .join("\n"),
@@ -729,7 +795,7 @@ export function createCtoLearningService(args: CtoLearningServiceArgs) {
     rules: readLineFile("rules"),
     project_notes: readLineFile("project_notes"),
     user_notes: readLineFile("user_notes"),
-    skills: new Map(readSkillNames().map((name) => [name, readFileOrEmpty(skillPath(name))])),
+    skills: new Map(readSkillNames().map((name) => [name, readSkillText(name)])),
   });
 
   const baselinePath = path.join(learningDir, "baseline.json");
@@ -878,7 +944,7 @@ export function createCtoLearningService(args: CtoLearningServiceArgs) {
   }
 
   function personWroteSkill(name: string): void {
-    const text = readFileOrEmpty(skillPath(name));
+    const text = readSkillText(name);
     if (baseline) {
       if (text) baseline.skills.set(name, text);
       else baseline.skills.delete(name);
@@ -1044,13 +1110,10 @@ export function createCtoLearningService(args: CtoLearningServiceArgs) {
       let current: string | null;
       try {
         // An empty file is a file: only a missing one reads as absent.
-        current = fs.readFileSync(skillPath(change.text), "utf8");
+        current = skillStore.read(change.text);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
-          logger?.warn("cto_learning.undo_skill_unreadable", { error: error instanceof Error ? error.message : String(error) });
-          return { ok: false, error: "Couldn't read that skill to undo it. Try again, or edit it in Settings › Memory." };
-        }
-        current = null;
+        logger?.warn("cto_learning.undo_skill_unreadable", { error: error instanceof Error ? error.message : String(error) });
+        return { ok: false, error: "Couldn't read that skill to undo it. Try again, or edit it in Settings › Memory." };
       }
       const was = record.before.skills?.[change.text];
       // Already put back: an earlier Undo restored the file but couldn't save
@@ -1064,8 +1127,13 @@ export function createCtoLearningService(args: CtoLearningServiceArgs) {
         return { ok: false, error: `Skills are full (${CTO_SKILLS_MAX}). Delete one in Settings › Memory, then undo.` };
       }
       if (!restored) {
-        if (was == null) removeSkillDir(change.text);
-        else writeSkillFile(change.text, was);
+        try {
+          if (was == null) removeSkillDir(change.text);
+          else writeSkillFile(change.text, was);
+        } catch (error) {
+          if (error instanceof AdeExpectedError) return { ok: false, error: error.message };
+          throw error;
+        }
       }
       if (baseline) {
         if (was == null) baseline.skills.delete(change.text);
@@ -1122,6 +1190,8 @@ export function createCtoLearningService(args: CtoLearningServiceArgs) {
     writeSkillText,
     deleteSkill,
     deleteSkillAsPerson,
+    /** True when skills live on the scouts' shared shelf (the account copy then leaves them out). */
+    skillsShared: skillStore.shared,
     ctoArchived,
     buildContextSections,
     undoneRefusal,

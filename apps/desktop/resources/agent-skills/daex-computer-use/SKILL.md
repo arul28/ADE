@@ -98,6 +98,21 @@ Lane screens (`daex screen`) exist on macOS, Windows and Linux machines. On Linu
 each lane gets its own X display, so nothing you do there touches anyone's
 screen; see **Linux Desktop** below.
 
+**No desktop attached here** (a DAEX Cloud computer, a headless Linux box):
+`daex browser` has no browser to run in, so page actions fail and `open`
+only reaches a DAEX Desktop that has your lane pinned. Browse on your own
+screen instead: `daex screen open https://… --text`, then `daex screen
+observe` / `click` / `type` as below. `daex browser open` prints this as its
+`next:` line when no desktop takes the page.
+
+**A scout** (DAEX Scouts) owns a screen of its own on its home, like a lane:
+`daex screen …` with no `--lane` acts on it, and no other scout or lane can
+see or drive it. With the desktop app open on its home, use `daex browser` as
+usual; with none attached, use `daex screen open <url>`. The person watches
+it from the scout's Computer tab. Stop it when you are done
+(`daex screen stop`); it also goes when your turn ends with nothing left open,
+and a page you leave open goes after an hour nobody watches it.
+
 **Only DAEX's surfaces stay off the user's screen.** Anything else that clicks,
 types or captures — an MCP server, `osascript` or System Events,
 `cliclick`, `screencapture`, a browser-automation CLI, a Chrome you open
@@ -234,6 +249,7 @@ Use these directly; you do not need `--help` for them.
 | What is on screen | `daex screen observe --text` |
 | Click a control by its label | `daex screen click --text "Sign in" --text` |
 | Click a point | `daex screen click --x 900 --y 420 --text` (global points; `--local` for a point read off the screenshot; add `--right` or `--double`); moves no pointer on a Mac or a private Windows seat |
+| Hover / move real pointer | `daex screen hover --x 900 --y 420 --text` (alias `move`; `--local` for display-local coords; re-observes after moving; needs no lease on a DAEX Cloud Mac, Windows private seat, or Linux) |
 | Type, then press Return | `daex screen type "reddit" --submit --text` |
 | Press one key | `daex screen press return --text` (also `tab`, `escape`) |
 | Wait for a label to appear | `daex screen wait --label "Done" --timeout 8000 --text` |
@@ -368,17 +384,32 @@ working in right now (one Chrome window claimed onto the lane while they type
 in another) is refused, because acting on it would take that app's keyboard
 focus — ask for the lease and use `--real`, or open a separate copy.
 
-`--real` is different: it posts through the user's one pointer, which jumps
-onto the lane's screen for every event. On a Mac it sits behind a lease the
-user grants once per chat (a Windows private seat needs none; on the Windows
-shared seat the user's yes covers it). Use it only for what background input
-cannot reach: a control that appears only on hover, or a drop onto another
-app or the Dock. Tell the user their pointer will move before you ask:
+`--real` (and `daex screen hover` / `daex screen move`) is different: it posts
+through the real pointer, which jumps onto the lane's screen for every event.
+On a **DAEX Cloud Mac**, a Windows private seat, or Linux, the lane owns the
+screen and its pointer, so real input and `hover` need **no lease** (a remote
+viewer who clicks Take Control still wins with `MAC_DESKTOP_USER_HAS_CONTROL`).
+On a **local Mac**, real input sits behind a lease the user grants once per
+chat. On the **Windows shared seat**, the user's consent covers supported
+real-input actions (clicks, drags, keys), while agent `hover` and `move`
+require a private Windows seat (or Mac / Cloud Mac / Linux). Use it only for
+what background input cannot reach: a control that appears only on hover, or a
+drop onto another app or the Dock. On a local Mac, tell the user their pointer
+will move before you ask:
 
 ```bash
+# Local Mac only (not needed on a DAEX Cloud Mac):
 daex screen lease --reason "drag the file onto the Dock" --text
+daex screen hover --x 900 --y 420 --text
 daex screen drag --from obs-a1b2:e:3 --to 1200,1400 --real --text
 ```
+
+Note on coordinates and small windows: on macOS, global screen points can have
+negative `x` (for example `-2560..0`) when macOS places the virtual display
+left of the main display — pass `--local` to use display-local image points.
+For small windows on a 2560×1440 screen, use `--window <id>` on `observe` or
+`screenshot`, or `daex proof step --focus x,y,w,h` during recordings so the
+subject fills the frame.
 
 `lease` waits up to about three minutes for the user's answer. Its `outcome`
 line says what happened: granted, declined by the user, or not answered (the

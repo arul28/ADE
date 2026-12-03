@@ -158,6 +158,12 @@ export function registerCloudIpc(args: {
   updateChannel: () => "stable" | "beta" | null;
   /** The account's lane backups of one computer, with no wake (an asleep computer's work check). */
   laneBackups: (machineKey: string) => Promise<CloudLaneBackup[]>;
+  /** A plain-text message for a resting DAEX Cloud chat through the account's queue (DAEX Scouts). */
+  queueChatMessage: (send: { machineKey: string; chatId: string; messageId: string; text: string }) => Promise<
+    | { state: "sent"; messageId: string; wake: { state: "awake" | "waking" | "launching" | "moving"; launchId: string | null } }
+    | { state: "refused"; code: string | null; message: string }
+    | { state: "unsupported" }
+  >;
 } {
   const { logger } = args;
   const account = () => getSharedAccountAuthService();
@@ -628,7 +634,7 @@ export function registerCloudIpc(args: {
     const client = await savedClient().catch(() => null);
     if (!client) return false;
     // The start's cause is log truth only (the power log): who may wake and the price stay as they are.
-    const result = await wakeCloudMachineForUse(client, { machineKey, hostname: target.hostname }, { logger, adProof: use?.adProof ?? null, ...(use?.cause ? { cause: use.cause } : {}), ...(use?.onStarting ? { onStarting: use.onStarting } : {}) }).catch((error: unknown) => {
+    const result = await wakeCloudMachineForUse(client, { machineKey, hostname: target.hostname }, { logger, adProof: use?.adProof ?? null, ...(use?.cause ? { cause: use.cause } : {}), ...(use?.onStarting ? { onStarting: use.onStarting } : {}), notConnected: use?.notConnected === true }).catch((error: unknown) => {
       logger.warn("cloud.wake_for_use_failed", { error: getErrorMessage(error) });
       return null;
     });
@@ -1117,7 +1123,7 @@ export function registerCloudIpc(args: {
       return null;
     });
     if (!client) return { state: "not_cloud" };
-    const result = await wakeCloudMachineForUse(client, { machineKey }, { logger });
+    const result = await wakeCloudMachineForUse(client, { machineKey }, { logger, notConnected: true });
     if (result.state === "woken") sendToAllWindows(IPC.cloudStatusChanged);
     return result.state === "refused" ? { state: "refused", message: result.message } : { state: result.state };
   };
@@ -1130,6 +1136,31 @@ export function registerCloudIpc(args: {
     gitPreflight,
     updateChannel: () => credentials.updateChannel?.() ?? null,
     laneBackups: (machineKey) => accountApi().laneBackups(null, machineKey),
+    /**
+     * A plain-text message for a resting DAEX Cloud chat, through the
+     * account's queue (DAEX Scouts: a send to a scout whose cloud computer
+     * rests). The same refusals as `IPC.cloudChatMessageSend`, as data.
+     */
+    queueChatMessage: async (send: { machineKey: string; chatId: string; messageId: string; text: string }): Promise<
+      | { state: "sent"; messageId: string; wake: { state: "awake" | "waking" | "launching" | "moving"; launchId: string | null } }
+      | { state: "refused"; code: string | null; message: string }
+      | { state: "unsupported" }
+    > => {
+      try {
+        const result = await accountApi().sendChatMessage(send.machineKey, send.chatId, { messageId: send.messageId, text: send.text });
+        if (result.wake.state === "waking" || result.wake.state === "awake") args.noteMachineWakeRequested?.(send.machineKey);
+        if (result.wake.state !== "awake") sendToAllWindows(IPC.cloudStatusChanged);
+        return { state: "sent", messageId: result.message.messageId, wake: { state: result.wake.state, launchId: result.wake.launchId ?? null } };
+      } catch (error) {
+        if (error instanceof CloudApiError) {
+          if ((error.status === 404 && error.code === "not_found") || error.code === "update_needed") return { state: "unsupported" };
+          if (isCloudRefusalCode(error.code) || error.status === 400 || error.status === 409 || error.status === 429) {
+            return { state: "refused", code: error.code || null, message: error.message };
+          }
+        }
+        throw error;
+      }
+    },
   };
 }
 

@@ -33,6 +33,7 @@ Folder names keep `ade` (`docs/features/ade-cloud/`, `docs/features/ade-mcp/`,
 | `apps/desktop/src/main/services/remoteRuntime/`, `services/localRuntime/`, `services/runtime/` | `docs/features/remote-runtime/README.md` | `ade-perf-boot` |
 | `apps/desktop/src/main/services/state/`, `services/startupRecovery/` (keywords: database, recovery, corrupt, durable file) | `docs/features/storage-and-recovery/README.md` | `ade-perf-boot` |
 | `apps/desktop/src/main/services/cto/` | `docs/features/cto/README.md` + `docs/features/linear-integration/README.md` | — |
+| `apps/desktop/src/main/services/bots/`, `apps/ade-cli/src/services/bots/`, `apps/ade-cli/src/cliBots.ts`, `apps/desktop/src/renderer/components/bots/`, `apps/desktop/src/shared/bot*.ts`, `apps/ios/ADE/Views/Bots/` (keywords: scout, scouts, bots, `daex scouts`) | `docs/features/bots/README.md` + `docs/features/cto/README.md` | — |
 | `apps/desktop/src/main/services/ai/` | `docs/features/chat/README.md` + `docs/features/agents/README.md` | `ade-perf-work` |
 | `apps/desktop/src/main/services/chat/` | `docs/features/chat/README.md` | `ade-perf-work` |
 | `apps/ade-cli/src/services/personalChats/`, `apps/desktop/src/main/services/chat/personalSession.ts` (keywords: personal chat, project-less chat, Chats page, assistant/embedded profile) | `docs/features/personal-chats/README.md` + `docs/features/chat/README.md` | `ade-perf-work` |

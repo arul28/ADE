@@ -449,6 +449,12 @@ export type CtoGetStateArgs = Record<string, never>;
 export type CtoEnsureSessionArgs = {
   modelId?: ModelId | null;
   reasoningEffort?: string | null;
+  /**
+   * DAEX Scouts: the scout this session is for. Left out, or this project's
+   * own CTO scout (`ctoBotIdFor`): the project's CTO, as before. Any other
+   * scout lives in its home's scouts scope: reach it with `window.ade.bots.call`.
+   */
+  botId?: string | null;
 };
 
 export type CtoUpdateIdentityArgs = {

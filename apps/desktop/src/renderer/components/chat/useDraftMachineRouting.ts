@@ -432,7 +432,11 @@ export function useDraftMachineRouting({
     onDraftMachineChange?.(nextMachineId === defaultMachineId ? null : nextMachineId);
   }, [defaultMachineId, laneId, machineId, onDraftMachineChange]);
 
+  const routedProjectKeyRef = useRef(projectBinding?.key ?? null);
   useEffect(() => {
+    const projectKey = projectBinding?.key ?? null;
+    const previousProjectKey = routedProjectKeyRef.current;
+    routedProjectKeyRef.current = projectKey;
     // An outside machine change (not the echo of `chooseMachine`) brings its
     // own lane, so it supersedes any remap still waiting on a catalog. A move
     // by "Start on" (no machine handed in) brings no lane: remap from here.
@@ -440,12 +444,21 @@ export function useDraftMachineRouting({
       pendingLaneRemapRef.current = initialDraftMachineId?.trim()
         ? null
         : pendingLaneRemapRef.current ?? { machineId: machineIdRef.current, laneId: laneIdRef.current };
+    } else if (
+      projectKey !== previousProjectKey
+      && !initialDraftMachineId?.trim()
+      && desiredMachineId !== boundMachineId
+    ) {
+      // The quick prompt moved this box to another project and "Start on" named
+      // the same machine: the lane is the last project's. Its machine id is no
+      // machine's, so a lane this project has too is kept, else its main checkout.
+      pendingLaneRemapRef.current = { machineId: `project:${previousProjectKey ?? ""}`, laneId: laneIdRef.current };
     }
     setMachineId((currentMachineId) =>
       currentMachineId === desiredMachineId ? currentMachineId : desiredMachineId,
     );
     setReconciledRoutingInputKey(routingInputKey);
-  }, [desiredMachineId, initialDraftMachineId, routingInputKey]);
+  }, [boundMachineId, desiredMachineId, initialDraftMachineId, projectBinding?.key, routingInputKey]);
 
   useEffect(() => {
     // A disabled draft has no catalog at all (`machineOptions` is empty by

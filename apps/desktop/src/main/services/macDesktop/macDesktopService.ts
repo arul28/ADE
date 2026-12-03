@@ -133,6 +133,7 @@ import {
   type MacDesktopDriverClientFactory,
 } from "./macDesktopSeatProvider";
 import { createMacDesktopStreaming } from "./macDesktopStreaming";
+import { isAdeCloudMac } from "../adeCloud/cloudComputerRules";
 import { createMacDesktopWindows } from "./macDesktopWindows";
 import { createWindowsDesktopOperations } from "../windowsDesktop/windowsDesktopOperations";
 import {
@@ -141,6 +142,7 @@ import {
   registerRemoteWorkDeviceCheck,
   withRemoteWorkLaneResolvers,
 } from "../remoteWork/remoteWorkCopyService";
+import { isBotId } from "../../../shared/types/bots";
 import {
   installLinuxDesktopPackages,
   linuxDesktopInstallCommand,
@@ -272,6 +274,8 @@ export type MacDesktopServiceDeps = {
   writeSetting?: ((key: string, value: unknown) => void) | null;
   /** True when the ADE window asking is on this Mac. Defaults to true. */
   hostIsLocal?: (() => boolean) | null;
+  /** Test seam: override DAEX Cloud Mac detection (defaults to `isAdeCloudMac()`). */
+  isCloudMac?: boolean | null;
   /**
    * The app name macOS puts in its permission UI. Defaults to the shown
    * name of `ADE_DESKTOP_APP_NAME`, then DAEX. Test seam only.
@@ -315,6 +319,11 @@ export type MacDesktopRuntimeService = MacDesktopServiceApi & {
    * call that needs the helper starts it again. Host-local.
    */
   releaseIdleDriver(): boolean;
+  /**
+   * Stops the owner's screen now when nothing on it is in use (no window, no
+   * viewer, no recording, no lease). A scout's turn ending calls it.
+   */
+  releaseIfUnused(laneId: string): Promise<{ released: boolean }>;
   /**
    * The lane whose display holds this process's windows, or null. App Control
    * asks before it attaches, so one lane cannot drive an app another lane
@@ -417,6 +426,7 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
    */
   const seatPlatform = seatAdapter.platform;
   const isMacSeat = seatAdapter.id === "mac-virtual-display";
+  const isCloudMacSeat = isMacSeat && Boolean(deps.isCloudMac ?? isAdeCloudMac());
   const isWindowsSeat = seatPlatform === "win32";
   const isLinuxSeat = seatPlatform === "linux";
   const seatSupported = platform === seatPlatform;
@@ -729,6 +739,23 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
   /** "Mac Desktop" / "Windows Desktop", for the sentences this file writes. */
   const productName = desktopProductName(seatPlatform);
 
+  const leaseFlow = createMacDesktopLeaseFlow({
+    logger: deps.logger,
+    isDarwin: seatSupported,
+    leases,
+    emit,
+    requireDisplay: (laneId) => {
+      requireDisplay(laneId);
+    },
+    activeProvider,
+    ...(deps.requestChatInput ? { requestChatInput: deps.requestChatInput } : {}),
+    platform: seatPlatform,
+    isCloudMac: isCloudMacSeat,
+    seatModeOf: (laneId) => ownership.getDisplay(laneId)?.seatMode ?? null,
+    serviceError: (code, message) => new MacDesktopError(code, message),
+  });
+  const pushLease = leaseFlow.pushLease;
+
   const windowsOps = createWindowsDesktopOperations({
     platform: seatPlatform,
     assertSupported,
@@ -737,13 +764,15 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
     lastStatus: () => lastWindowsDesktopStatus,
     ownership,
     leases,
-    pushLease: (laneId, lease) => leaseFlow.pushLease(laneId, lease),
+    pushLease,
   });
 
   const input = createMacDesktopInput({
     now,
     logger: deps.logger,
     platform: seatPlatform,
+    isCloudMac: isCloudMacSeat,
+    takeCloudMacLease: leaseFlow.takeCloudMacLease,
     takeSharedSeatLease: windowsOps.takeSharedSeatLease,
     emit,
     ensureProvider,
@@ -778,22 +807,6 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
     ownership,
     appControlLaneForProcess: deps.appControlLaneForProcess ?? null,
   });
-
-  const leaseFlow = createMacDesktopLeaseFlow({
-    logger: deps.logger,
-    isDarwin: seatSupported,
-    leases,
-    emit,
-    requireDisplay: (laneId) => {
-      requireDisplay(laneId);
-    },
-    activeProvider,
-    ...(deps.requestChatInput ? { requestChatInput: deps.requestChatInput } : {}),
-    platform: seatPlatform,
-    seatModeOf: (laneId) => ownership.getDisplay(laneId)?.seatMode ?? null,
-    serviceError: (code, message) => new MacDesktopError(code, message),
-  });
-  const pushLease = leaseFlow.pushLease;
 
   // -------------------------------------------------------------------------
   // The driver
@@ -1116,6 +1129,7 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
       signing: signingState(),
       windowsDesktop: windowsOps.withOperation(await readWindowsDesktopStatus()),
       ...(isLinuxSeat ? { linuxDesktop: linuxDesktopStatusFacts() } : {}),
+      ...(isCloudMacSeat ? { cloudMac: true } : {}),
     };
     // `open.newInstance` is the Mac driver's alone: the Windows and Linux
     // seats would drop `--new-instance` without a word.
@@ -1423,10 +1437,11 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
   const isIdle = (laneId: string, atMs: number): boolean => {
     const display = ownership.getDisplay(laneId);
     if (!display) return false;
-    // A screen a chat on another machine opened (its work copy's lane) has no
-    // person here to close what it left open, so open windows only lengthen
-    // its idle window. Stopping it quits only the apps that chat opened.
-    const workCopy = isRemoteWorkLaneId(laneId);
+    // A screen a chat on another machine opened (its work copy's lane), or a
+    // scout's own screen (owned by its id), has no person here to close what
+    // it left open, so open windows only lengthen its idle window. Stopping it
+    // quits only the apps that owner opened.
+    const workCopy = isRemoteWorkLaneId(laneId) || isBotId(laneId);
     if (display.windowCount > 0 && !workCopy) return false;
     if (streamServer.clientCount(laneId) > 0) return false;
     if (recordings.get(laneId)?.running) return false;
@@ -2054,6 +2069,38 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
   }
 
   return Object.assign(api, {
+    /**
+     * Stops the owner's screen now when nothing on it is in use: no window
+     * open, nobody watching, no recording, no input lease. A scout's turn
+     * ending calls it; a screen with a window still open (a page left for the
+     * person) stays, under the idle window. Queued like any stop and checked
+     * again when its turn comes, so a start that ran first keeps the screen.
+     */
+    async releaseIfUnused(laneId: string): Promise<{ released: boolean }> {
+      const trimmed = laneId?.trim();
+      if (!trimmed || !seatSupported || disposed) return { released: false };
+      const unused = (): boolean => {
+        const display = ownership.getDisplay(trimmed);
+        return Boolean(display)
+          && display!.windowCount === 0
+          && streamServer.clientCount(trimmed) === 0
+          && !recordings.get(trimmed)?.running
+          && leases.get(trimmed) == null;
+      };
+      if (!unused()) return { released: false };
+      const result = await runLifecycle(trimmed, "stop", async () => {
+        if (!unused()) return { destroyed: false };
+        return await destroyDisplay(trimmed, "idle");
+      }).catch((error: unknown) => {
+        deps.logger.debug("mac_desktop.release_if_unused_failed", {
+          laneId: trimmed,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return { destroyed: false };
+      });
+      return { released: result.destroyed };
+    },
+
     /**
      * Stops the screen helper while nothing uses it: no lane screen, no input
      * lease, no screen start or stop queued, no long Windows operation, and no

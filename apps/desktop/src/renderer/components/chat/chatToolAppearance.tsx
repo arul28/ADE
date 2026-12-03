@@ -28,6 +28,8 @@ import {
 import type { Icon } from "@phosphor-icons/react";
 import type { ChatSurfaceChipTone } from "../../../shared/types";
 import { describeToolIdentifier } from "./toolPresentation";
+import { BRAND } from "../../../shared/brand";
+import { BotsFrontFaceIcon } from "../bots/BotsCluster";
 
 export type ToolMeta = {
   label: string;
@@ -78,6 +80,12 @@ const TOOL_META: Record<string, ToolMeta> = {
   WebFetch: { label: "Fetch", icon: Globe, badgeCls: "border-indigo-400/25 bg-indigo-400/12 text-indigo-200", category: "web", sourceTone: "accent", getTarget: a => String(a.url ?? "") || null },
   TodoWrite: { label: "Plan", icon: ClipboardText, badgeCls: "border-violet-400/25 bg-violet-400/12 text-violet-200", category: "plan", sourceTone: "accent" },
   TodoRead: { label: "Plan", icon: ClipboardText, badgeCls: "border-violet-400/25 bg-violet-400/12 text-violet-200", category: "plan", sourceTone: "accent" },
+  // Scout tools (`bot` in code; copy says scout). The rows that know the asked
+  // scout draw its face (`ScoutToolFace`); this is the mark everywhere else.
+  listBots: { label: `List ${BRAND.BOTS_NOUN}`, icon: BotsFrontFaceIcon, badgeCls: "border-violet-400/25 bg-violet-400/12 text-violet-200", category: "meta", sourceTone: "accent" },
+  askBot: { label: `Ask a ${BRAND.BOT_NOUN}`, icon: BotsFrontFaceIcon, badgeCls: "border-violet-400/25 bg-violet-400/12 text-violet-200", category: "meta", sourceTone: "accent" },
+  createBot: { label: `New ${BRAND.BOT_NOUN}`, icon: BotsFrontFaceIcon, badgeCls: "border-violet-400/25 bg-violet-400/12 text-violet-200", category: "meta", sourceTone: "accent" },
+  updateBot: { label: `Update ${BRAND.BOT_NOUN}`, icon: BotsFrontFaceIcon, badgeCls: "border-violet-400/25 bg-violet-400/12 text-violet-200", category: "meta", sourceTone: "accent" },
   Task: { label: "Task", icon: Cpu, badgeCls: "border-violet-400/25 bg-violet-400/12 text-violet-200", category: "meta", sourceTone: "accent" },
   TaskCreate: { label: "Create Task", icon: ListChecks, badgeCls: "border-violet-400/25 bg-violet-400/12 text-violet-200", category: "plan", sourceTone: "accent", getTarget: a => String(a.subject ?? a.description ?? "") || null },
   TaskGet: { label: "Get Task", icon: ListChecks, badgeCls: "border-cyan-400/25 bg-cyan-400/12 text-cyan-200", category: "read", sourceTone: "info", getTarget: a => String(a.taskId ?? "") || null },

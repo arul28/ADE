@@ -1,4 +1,5 @@
 import { LANE_SHARE_GRANT_ID_PATTERN } from "./laneShareDirectory";
+import { isBotId } from "./types/bots";
 // ---------------------------------------------------------------------------
 // ADE deeplinks — URL builder + parser shared across main / renderer / CLI.
 // ---------------------------------------------------------------------------
@@ -9,6 +10,7 @@ import { LANE_SHARE_GRANT_ID_PATTERN } from "./laneShareDirectory";
 //   ade://file/<repo-relative-path>[?line=<n>&lane=<uuid>]
 //   ade://commit/<sha>[?lane=<uuid>]
 //   ade://artifact/<id>
+//   ade://bot/<scout id>          (DAEX Scouts; opens /bots/<id>)
 //   ade://repo/<owner>/<repo>/branch/<branch>[?pr=<n>]
 //   ade://pr/<owner>/<repo>/<number>[?tab=overview|files|checks]
 //   ade://linear-issue/<ADE-123>[?branch=<branch>]
@@ -288,8 +290,26 @@ export type DeeplinkLaneShareTarget = {
 };
 
 
+/**
+ * One DAEX scout (`daex://bot/<id>`; `bot` in code). An address only: the
+ * scout belongs to the account, so the link names no machine or project, and
+ * the renderer opens the Scouts page's route for it (`BOT_ROUTE_PREFIX`).
+ */
+export type DeeplinkBotTarget = {
+  kind: "bot";
+  botId: string;
+};
+
+/** The renderer route a scout opens at (the Scouts tab's page for one scout). */
+export const BOT_ROUTE_PREFIX = "/bots/";
+
+export function botRoutePath(botId: string): string {
+  return `${BOT_ROUTE_PREFIX}${encodeURIComponent(botId)}`;
+}
+
 export type DeeplinkTarget =
   | DeeplinkSettingsTarget
+  | DeeplinkBotTarget
   | DeeplinkLaneShareTarget
   | DeeplinkOpenPlaceTarget
   | DeeplinkInviteTarget
@@ -620,6 +640,8 @@ function buildAdeUrl(target: DeeplinkTarget): string {
     }
     case "lane-share":
       return `${ADE_DEEPLINK_SCHEME}://lane-share/${encodeURIComponent(target.grantId)}`;
+    case "bot":
+      return `${ADE_DEEPLINK_SCHEME}://bot/${encodeURIComponent(target.botId)}`;
     case "open":
       return `${ADE_DEEPLINK_SCHEME}://open/${encodeURIComponent(target.place)}`;
     case "invite":
@@ -697,6 +719,10 @@ function buildHttpsUrl(target: Exclude<DeeplinkTarget, DeeplinkOpenPlaceTarget |
     case "lane-share":
       params.set("type", "lane-share");
       params.set("id", target.grantId);
+      break;
+    case "bot":
+      params.set("type", "bot");
+      params.set("id", target.botId);
       break;
   }
   return `${ADE_DEEPLINK_HTTPS_BASE_URL}?${params.toString()}`;
@@ -850,6 +876,10 @@ function parseAdeUrl(url: URL, rawUrl: string): ParseResult {
     return buildLaneShareTarget(pathSegments.length === 1 ? safeDecode(pathSegments[0]) : "", rawUrl);
   }
 
+  if (host === "bot") {
+    return buildBotTarget(pathSegments.length === 1 ? safeDecode(pathSegments[0]) : "", rawUrl);
+  }
+
   if (host === "open") {
     const place = pathSegments[0] ? safeDecode(pathSegments[0]).toLowerCase() : "";
     if (pathSegments.length !== 1 || !OPEN_PLACE_RE.test(place)) {
@@ -859,6 +889,12 @@ function parseAdeUrl(url: URL, rawUrl: string): ParseResult {
   }
 
   return { ok: false, error: { kind: "unknown_type", type: host }, rawUrl };
+}
+
+function buildBotTarget(botIdRaw: string, rawUrl: string): ParseResult {
+  const botId = botIdRaw.trim();
+  if (!isBotId(botId)) return { ok: false, error: { kind: "malformed", reason: "invalid scout id" }, rawUrl };
+  return { ok: true, target: { kind: "bot", botId }, rawUrl };
 }
 
 function buildLaneShareTarget(grantIdRaw: string, rawUrl: string): ParseResult {
@@ -940,6 +976,7 @@ function parseHttpsParams(url: URL, rawUrl: string): ParseResult {
   }
   if (type === "settings") return buildSettingsTarget(url.searchParams.get("id") ?? "", url.searchParams, rawUrl);
   if (type === "lane-share") return buildLaneShareTarget(url.searchParams.get("id") ?? "", rawUrl);
+  if (type === "bot") return buildBotTarget(url.searchParams.get("id") ?? "", rawUrl);
   return { ok: false, error: { kind: "unknown_type", type }, rawUrl };
 }
 
@@ -1181,6 +1218,8 @@ export function describeTarget(target: DeeplinkTarget): string {
       return `${BRAND.NAME} setting`;
     case "lane-share":
       return "shared lane";
+    case "bot":
+      return BRAND.BOT_NOUN;
     case "open":
       return `${BRAND.NAME} ${target.place}`;
     case "invite":
@@ -1272,6 +1311,10 @@ export function deeplinkToNavigationTarget(target: DeeplinkTarget): AppNavigatio
       return { kind: "settings", entryId: target.entryId, machineId: target.machineId ?? null };
     case "lane-share":
       return { kind: "lane-share", grantId: target.grantId };
+    case "bot":
+      // The Scouts tab's page for one scout (W5's route). Account-level: no
+      // project or machine to open first.
+      return { kind: "route", route: botRoutePath(target.botId) };
     case "open":
       return { kind: "open-place", place: target.place };
     case "invite":

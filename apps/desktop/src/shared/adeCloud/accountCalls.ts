@@ -31,6 +31,8 @@ import {
   type CloudAgentLimitsValue,
   type CloudAutomationRun,
   type CloudAutomationSummary,
+  type CloudBotCopySummary,
+  type CloudBotShelf,
   type CloudCtoCopySummary,
   type CloudJiraIssueResult,
   type CloudJiraSearchResult,
@@ -39,6 +41,7 @@ import {
   type CloudSessionCopy,
 } from "../../../../account-directory/src/cloud/contract";
 import { BRAND } from "../brand";
+import { isBotId } from "../types/bots";
 
 export type AdeCloudAccountCall =
   | { call: "account" }
@@ -46,6 +49,10 @@ export type AdeCloudAccountCall =
   | { call: "automations"; origin?: string | null }
   | { call: "automationRuns"; ruleId: string }
   | { call: "cto"; origin: string }
+  /** A scout's memory copy (`GET /cloud/bots/:id/copy`); `origin` names a project CTO's repository (its legacy copy). Wakes nothing. */
+  | { call: "botCopy"; botId: string; origin?: string | null }
+  /** The skills every scout shares and the "about you" notes (`GET /cloud/bots/shelf`). Wakes nothing. */
+  | { call: "botShelf"; origin?: string | null }
   | { call: "limits" }
   | { call: "saveLimits"; update: CloudAgentLimitsUpdate }
   | { call: "accountSecrets"; kind?: CloudAccountSecretKind | null; origin?: string | null }
@@ -68,6 +75,8 @@ export type AdeCloudAccountResults = {
   automations: CloudAutomationSummary[];
   automationRuns: CloudAutomationRun[];
   cto: CloudCtoCopySummary | null;
+  botCopy: CloudBotCopySummary | null;
+  botShelf: CloudBotShelf | null;
   limits: CloudAgentLimitsState | null;
   saveLimits: CloudAgentLimitsState | null;
   accountSecrets: CloudAccountSecrets | null;
@@ -211,6 +220,12 @@ async function dispatch(api: CloudApiClient, call: Record<string, unknown>): Pro
       return await api.automationRuns(id(call.ruleId, "automation"));
     case "cto":
       return await api.ctoCopy(required(call.origin, ORIGIN_MAX, "repository"));
+    case "botCopy": {
+      if (!isBotId(call.botId)) throw new InvalidCall(`That isn't a ${BRAND.BOT_NOUN}'s id.`);
+      return await api.botCopy(call.botId, text(call.origin, ORIGIN_MAX));
+    }
+    case "botShelf":
+      return await api.botShelf(text(call.origin, ORIGIN_MAX));
     case "limits":
       return await api.agentLimits();
     case "saveLimits":

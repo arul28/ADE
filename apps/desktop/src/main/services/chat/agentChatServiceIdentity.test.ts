@@ -1001,6 +1001,54 @@ describe("createAgentChatService", () => {
       db.close();
     });
 
+    // Race: several scouts live in one runtime. Ensures that land at once must
+    // give each scout exactly one chat of its own, and leave the project's CTO
+    // on its own botless chat.
+    it("gives each scout one chat when ensures race, and one chat per scout", async () => {
+      const { db, ctoStateService, ctoMemoryService } = await createCtoServices();
+      const scoutA = "bot_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+      const scoutB = "bot_bbbbbbbbbbbbbbbbbbbbbbbbbb";
+      const scoutSet = (botId: string) => {
+        const adeDir = path.join(tmpRoot, "bots-state", "memory", botId);
+        fs.mkdirSync(adeDir, { recursive: true });
+        const memory = createCtoMemoryService({ adeDir });
+        const state = createCtoStateService({ db, projectId: botId, adeDir, ctoMemoryService: memory });
+        return { botId, host: { kind: "machine" as const }, state, memory, learning: memory, accountCopy: null, kvSuffix: `:${botId}` };
+      };
+      const sets = [scoutSet(scoutA), scoutSet(scoutB)];
+      const botServices = {
+        get: (botId: string) => sets.find((set) => set.botId === botId) ?? null,
+        forSession: () => null,
+        list: () => sets,
+      };
+      const { service } = createService({ ctoStateService, ctoMemoryService, botServices });
+
+      const [a1, b1, a2, b2, cto] = await Promise.all([
+        service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1", botId: scoutA }),
+        service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1", botId: scoutB }),
+        service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1", botId: scoutA }),
+        service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1", botId: scoutB }),
+        service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1" }),
+      ]);
+
+      expect(a2.id).toBe(a1.id);
+      expect(b2.id).toBe(b1.id);
+      expect(new Set([a1.id, b1.id, cto.id]).size).toBe(3);
+      expect(a1.botId).toBe(scoutA);
+      expect(b1.botId).toBe(scoutB);
+      expect(cto.botId).toBeUndefined();
+      expect((await service.listBotSessions(scoutA)).map((entry) => entry.sessionId)).toEqual([a1.id]);
+      expect((await service.listBotSessions(scoutB)).map((entry) => entry.sessionId)).toEqual([b1.id]);
+      expect((await service.listBotSessions()).map((entry) => entry.sessionId)).toEqual([cto.id]);
+
+      // One home at a time: a scout the scope let go of (moved away, deleted)
+      // has no services left here, and its chat refuses a send instead of running.
+      sets.splice(sets.findIndex((set) => set.botId === scoutB), 1);
+      await expect(service.sendMessage({ sessionId: b1.id, text: "Still there?" })).rejects.toThrow(/doesn't live on this computer/);
+
+      db.close();
+    });
+
     // Data-loss path: an older build's backup list becomes the CTO chat's
     // fallback chain once, and is never applied again.
     it("turns the CTO's stored backup list into its fallback chain once", async () => {
@@ -1195,6 +1243,35 @@ describe("createAgentChatService", () => {
       db.close();
     });
 
+    // A scout in the bots scope (its chat carries its id) runs on the same
+    // providers as the project's CTO, OpenCode included: an OpenCode scout's
+    // shell names its own chat (checked live 2026-12-03).
+    it("lets a bots-scope scout run on OpenCode, as the project's CTO does", async () => {
+      const { db, ctoStateService, ctoMemoryService } = await createCtoServices();
+      const scoutId = "bot_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+      const adeDir = path.join(tmpRoot, "bots-state", "memory", scoutId);
+      fs.mkdirSync(adeDir, { recursive: true });
+      const memory = createCtoMemoryService({ adeDir });
+      const state = createCtoStateService({ db, projectId: scoutId, adeDir, ctoMemoryService: memory });
+      const set = { botId: scoutId, host: { kind: "machine" as const }, state, memory, learning: memory, accountCopy: null, kvSuffix: `:${scoutId}` };
+      const { service } = createService({
+        ctoStateService,
+        ctoMemoryService,
+        botServices: { get: (botId: string) => (botId === scoutId ? set : null), forSession: () => null, list: () => [set] },
+      });
+      const openCodeModel = "opencode/anthropic/claude-sonnet-5";
+
+      const scout = await service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1", botId: scoutId });
+      await service.updateSession({ sessionId: scout.id, modelId: openCodeModel });
+      expect((await service.getSessionSummary(scout.id))?.provider).toBe("opencode");
+      // A queue-only provider stays refused for a scout, as for the CTO.
+      await expect(service.updateSession({ sessionId: scout.id, modelId: "droid/gpt-6-luna" })).rejects.toThrow(/steer a live turn/);
+      expect((await service.getSessionSummary(scout.id))?.provider).toBe("opencode");
+
+      service.forceDisposeAll();
+      db.close();
+    });
+
     it("keeps CTO full access when a model switch crosses providers", async () => {
       vi.mocked(mapPermissionToCodex).mockImplementation((mode) => {
         if (mode === "full-auto") return { approvalPolicy: "never", sandbox: "danger-full-access" };
@@ -1235,7 +1312,7 @@ describe("createAgentChatService", () => {
 
       // ensureIdentitySession refreshes the reconstruction context; the durable
       // memory fact must be present so it survives a fresh provider thread.
-      const reconstruction = ctoStateService.buildReconstructionContext();
+      const reconstruction = ctoStateService.buildMemoryContextSections().map((section) => section.text).join("\n");
       expect(reconstruction).toContain("## Notes (project)");
       expect(reconstruction).toContain("The build long-pole is the Windows runner.");
       expect(session.identityKey).toBe("cto");
@@ -1293,9 +1370,10 @@ describe("createAgentChatService", () => {
       return send;
     }
 
-    it("stages the CTO's immutable prefix once per provider thread and the volatile half every turn", async () => {
+    it("stages the CTO's prefix once per provider thread, and each part of its memory again only when it changes", async () => {
       const send = mockClaudeCtoSdk();
       const { db, ctoStateService, ctoMemoryService } = await createCtoServices();
+      ctoMemoryService.remember({ note: "The build long-pole is the Windows runner." });
       const { service } = createService({ ctoStateService, ctoMemoryService });
       const session = await service.createSession({
         laneId: "lane-1",
@@ -1313,30 +1391,92 @@ describe("createAgentChatService", () => {
       const first = await turn("What is on fire?");
       expect(first).toContain("CTO Runtime Identity");
       expect(first).toContain("Immutable DAEX doctrine");
-      expect(first).toContain("DAEX environment knowledge");
       expect(first).toContain("DAEX Architecture");
       expect(first).toContain("CTO Context");
+      expect(first).toContain("## Rules");
+      expect(first).toContain("The build long-pole is the Windows runner.");
+      expect(first).toContain("## Open work");
+      expect(first).toContain("- Running now:");
+      // Status is never sent with a message; the CTO reads it with a tool.
+      expect(first).not.toContain("Project status (captured");
 
       // Turn two talks to the same Claude SDK session, which holds all of the
-      // above verbatim. Only the perishable half rides again.
+      // above verbatim. Only the person's clock rides again.
       const second = await turn("And now?");
-      expect(second).not.toContain("CTO Runtime Identity");
-      expect(second).not.toContain("Immutable DAEX doctrine");
-      expect(second).not.toContain("DAEX Architecture");
-      expect(second).toContain("CTO Context");
-      expect(Buffer.byteLength(second)).toBeLessThan(Buffer.byteLength(first) / 2);
+      for (const held of ["CTO Runtime Identity", "Immutable DAEX doctrine", "DAEX Architecture", "CTO Context", "## Rules", "## Notes (project)", "## Open work", "- Running now:"]) {
+        expect(second).not.toContain(held);
+      }
+      expect(second).toContain("The person's time:");
 
-      // The other way the block goes stale is the prompt changing under a live
-      // thread. That must re-stage on the very next turn rather than wait for a
-      // rotation that may never come.
+      // A changed rule re-sends the rules, and nothing else of the memory.
+      ctoMemoryService.addRule({ rule: "Never merge on a Friday", why: "nobody watches the deploy." });
+      const third = await turn("Noted?");
+      expect(third).toContain("## Rules");
+      expect(third).toContain("Never merge on a Friday");
+      expect(third).not.toContain("## Notes (project)");
+      expect(third).not.toContain("CTO Context");
+      expect(third).not.toContain("CTO Runtime Identity");
+
+      // The prompt changing under a live thread re-stages the static block on
+      // the very next turn, and the identity lines that name it.
       ctoStateService.updateIdentity({ name: "Ada" });
-      const third = await turn("Who are you?");
-      expect(third).toContain("CTO Runtime Identity");
-      expect(third).toContain("You are Ada.");
+      const fourth = await turn("Who are you?");
+      expect(fourth).toContain("CTO Runtime Identity");
+      expect(fourth).toContain("You are Ada.");
+      expect(fourth).toContain("- Name: Ada");
+      expect(fourth).not.toContain("## Rules");
 
-      const fourth = await turn("Carry on.");
-      expect(fourth).not.toContain("CTO Runtime Identity");
-      expect(fourth).toContain("CTO Context");
+      const fifth = await turn("Carry on.");
+      expect(fifth).not.toContain("CTO Runtime Identity");
+      expect(fifth).not.toContain("CTO Context");
+
+      service.forceDisposeAll();
+      db.close();
+    });
+
+    /**
+     * Codex is the one provider that cuts the prefix to a size budget (its
+     * app-server input cap), keeping the tail. A section the cut ate was never
+     * heard, so it must ride the next send; one that survived must not.
+     */
+    it("re-sends the CTO sections a budget cut and only those", async () => {
+      const { db, ctoStateService, ctoMemoryService } = await createCtoServices();
+      const { service } = createService({ ctoStateService, ctoMemoryService });
+      const session = await service.createSession({
+        laneId: "lane-1",
+        provider: "codex",
+        model: "gpt-5.4",
+        identityKey: "cto",
+      });
+      mockState.codexRequestPayloads = [];
+      const turnStarts = () => mockState.codexRequestPayloads.filter((payload) => payload.method === "turn/start");
+      const contextOf = (index: number): string => {
+        const input = (turnStarts()[index]?.params as { input?: Array<{ text?: unknown }> } | undefined)?.input ?? [];
+        return input.map((entry) => (typeof entry.text === "string" ? entry.text : "")).join("\n");
+      };
+
+      // A message near the cap leaves room for only the last lines of the prefix.
+      const big = `${"x".repeat(1_048_576 - 1_200)} end`;
+      await service.sendMessage({ sessionId: session.id, text: big });
+      await vi.waitFor(() => { expect(turnStarts().length).toBeGreaterThanOrEqual(1); });
+      const cut = contextOf(0);
+      // The identity section starts before the cut (its first lines are
+      // gone), so it was not heard whole and counts as not delivered.
+      expect(cut).not.toContain("CTO Runtime Identity");
+      expect(cut).not.toContain("CTO Context");
+      expect(cut).toContain("- Running now:");
+      mockState.emitCodexPayload({
+        jsonrpc: "2.0",
+        method: "turn/completed",
+        params: { turn: { id: `turn-${mockState.codexTurnCounter}`, status: "completed" } },
+      });
+
+      await service.sendMessage({ sessionId: session.id, text: "And now?" });
+      await vi.waitFor(() => { expect(turnStarts().length).toBeGreaterThanOrEqual(2); });
+      const next = contextOf(1);
+      expect(next).toContain("CTO Runtime Identity");
+      expect(next).toContain("CTO Context");
+      expect(next).not.toContain("- Running now:");
 
       service.forceDisposeAll();
       db.close();
@@ -1491,7 +1631,8 @@ describe("createAgentChatService", () => {
       const afterSwitch = String(
         send.mock.calls.map((call) => String(call[0] ?? "")).find((text) => text.includes("After the switch.")) ?? "",
       );
-      expect(afterSwitch).toContain("CTO Context");
+      // The running-model line moved, so it rides again.
+      expect(afterSwitch).toContain("- Running now:");
 
       service.forceDisposeAll();
       db.close();
@@ -1774,16 +1915,13 @@ describe("createAgentChatService", () => {
     });
 
     /**
-     * `runSessionTurn` is the headless path. It used to skip
-     * `refreshCtoLiveStateForTurn` entirely, so a headless turn reached the model with whatever live state the last
-     * interactive send left behind — and with no reconstruction context at all
-     * once that send had consumed it. Stale lanes/PRs/dirty flags are worse
-     * than none here, because the doctrine tells the CTO not to re-derive them.
+     * `runSessionTurn` is the headless path (wakes, routines). It follows the
+     * same rule as a person's message: a section the thread already holds does
+     * not ride again, and one that changed does.
      */
-    it("refreshes the CTO's live state on the headless turn path too", async () => {
+    it("stages the CTO's memory on the headless turn path by the same rule", async () => {
       const send = mockClaudeCtoSdk();
       const { db, ctoStateService, ctoMemoryService } = await createCtoServices();
-      const refreshLiveState = vi.spyOn(ctoStateService, "refreshLiveState");
       const { service } = createService({ ctoStateService, ctoMemoryService });
       const session = await service.createSession({
         laneId: "lane-1",
@@ -1798,20 +1936,17 @@ describe("createAgentChatService", () => {
       await vi.waitFor(() => { expect(send).toHaveBeenCalled(); });
       expect(String(send.mock.calls.at(-1)?.[0] ?? "")).toContain("CTO Runtime Identity");
 
-      // Turn two is headless, on the same intact thread.
-      refreshLiveState.mockClear();
+      // Turn two is headless, on the same intact thread, after a note changed.
+      ctoMemoryService.remember({ note: "Releases go out on Tuesdays." });
       send.mockClear();
       await service.runSessionTurn({ sessionId: session.id, text: "And now?", timeoutMs: 15_000 });
       const headless = String(send.mock.calls.at(-1)?.[0] ?? "");
 
-      expect(refreshLiveState).toHaveBeenCalled();
-      // The volatile half rides the headless turn exactly as it rides an
-      // interactive one.
-      expect(headless).toContain("CTO Context");
-      expect(headless).toContain("## Open work");
-      // And the thread is intact, so the immutable half does not ride again.
+      expect(headless).toContain("Releases go out on Tuesdays.");
+      expect(headless).toContain("The person's time:");
+      expect(headless).not.toContain("CTO Context");
+      expect(headless).not.toContain("## Open work");
       expect(headless).not.toContain("CTO Runtime Identity");
-      expect(headless).not.toContain("DAEX Architecture");
 
       service.forceDisposeAll();
       db.close();
@@ -2548,6 +2683,10 @@ describe("CTO quiet turns (noReply and react)", () => {
     expect(service.endCtoTurnQuietly({ sessionId: session.id })).toEqual({ quiet: true });
     await completeCodexTurn(events, "turn-3", "You're welcome.");
     expect(textOf(events, "turn-3")).toBe("");
+    // Every client's completion chime reads the quiet ending off the `done` itself.
+    const quietOf = (turnId: string) => events.find((envelope) => envelope.event.type === "done" && envelope.event.turnId === turnId)
+      ?.event as Extract<AgentChatEvent, { type: "done" }> | undefined;
+    expect([quietOf("turn-1")?.quiet, quietOf("turn-2")?.quiet, quietOf("turn-3")?.quiet]).toEqual([true, undefined, true]);
   });
 
   it("refuses both tools outside the CTO's own chat", async () => {

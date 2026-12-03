@@ -2329,6 +2329,65 @@ describe("registerRuntimeBridge", () => {
     }
   });
 
+  // DAEX Scouts: a call goes to the scout's home and nowhere else. The
+  // window's binding is never an input, so a scout on another machine never
+  // runs on the machine this tab is bound to, and a call that names no home
+  // (or one this computer does not know) is refused, never sent locally.
+  describe("scout calls", () => {
+    const remoteWindow: OpenProjectBinding = {
+      kind: "remote",
+      key: "remote:target-1:project-1",
+      targetId: "target-1",
+      projectId: "project-1",
+      rootPath: "/remote",
+      displayName: "Remote",
+      runtimeName: "Remote",
+    };
+    const request = { botId: `bot_${"a".repeat(26)}`, method: "getState", args: {} };
+    const keyedTarget: RemoteRuntimeTarget = { ...target, pairedMachine: { hostIdentity: "host-1", machineKey: "mk_remote" } } as RemoteRuntimeTarget;
+
+    function registerWith(binding: OpenProjectBinding | null) {
+      const callSync = vi.fn().mockResolvedValue({ where: "local" });
+      remoteRegistryGetMock.mockImplementation((id: string) => (id === "target-1" ? keyedTarget : null));
+      remoteRegistryListMock.mockReturnValue([keyedTarget]);
+      remoteCallMachineForTargetMock.mockResolvedValue({ where: "remote" });
+      registerRuntimeBridge({
+        appVersion: "1.0.0",
+        globalStatePath: "/tmp/ade-state.json",
+        localRuntimeConnectionPool: { callSync } as any,
+        getWindowSession: () => ({ windowId: 7, project: null, binding }),
+      });
+      return callSync;
+    }
+
+    it.each([
+      { name: "this computer from a window bound to another machine", binding: remoteWindow, machineId: "this-mac", where: "local" },
+      { name: "another machine by its connection from a local window", binding: localBinding(), machineId: "target-1", where: "remote" },
+      { name: "another machine by its account key from a window with no project", binding: null, machineId: "mk_remote", where: "remote" },
+    ])("sends a call for a scout on $name there only", async ({ binding, machineId, where }) => {
+      const callSync = registerWith(binding);
+      await expect(ipcHandlers.get(IPC.botsCall)?.(eventForSender(), request, { machineId })).resolves.toEqual({ where });
+      if (where === "remote") {
+        expect(remoteCallMachineForTargetMock).toHaveBeenCalledWith(keyedTarget, "bots.call", request, {});
+        expect(callSync).not.toHaveBeenCalled();
+      } else {
+        expect(callSync).toHaveBeenCalledWith("bots.call", request);
+        expect(remoteCallMachineForTargetMock).not.toHaveBeenCalled();
+      }
+    });
+
+    it.each([
+      { name: "no target", binding: localBinding(), target: undefined },
+      { name: "an empty machine id", binding: remoteWindow, target: { machineId: "  " } },
+      { name: "a computer this one does not know", binding: localBinding(), target: { machineId: "target-unknown" } },
+    ])("refuses a scout call with $name and sends it nowhere", async ({ binding, target: botTarget }) => {
+      const callSync = registerWith(binding);
+      await expect(ipcHandlers.get(IPC.botsCall)?.(eventForSender(), request, botTarget)).rejects.toThrow(/scout/);
+      expect(callSync).not.toHaveBeenCalled();
+      expect(remoteCallMachineForTargetMock).not.toHaveBeenCalled();
+    });
+  });
+
   it("routes personal chat event polling through the local machine runtime", async () => {
     const callSync = vi.fn().mockResolvedValue({ events: [], nextCursor: 0, hasMore: false });
     registerRuntimeBridge({

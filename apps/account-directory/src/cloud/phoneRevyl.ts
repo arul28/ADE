@@ -33,6 +33,8 @@ const MIN_IDLE_SECONDS = 300;
 const REVYL_DEVICES: Record<CloudPhoneDevice, { model: string; os: string }> = {
   iphone: { model: "iPhone 18 Pro", os: "iOS 27.0" },
   "iphone-pro-max": { model: "iPhone 18 Pro Max", os: "iOS 27.0" },
+  // Revyl's foldable (docs.revyl.com, devices/iphone-duo): folded or unfolded through `set_fold_state`.
+  "iphone-duo": { model: "iPhone Duo", os: "iOS 27.1" },
   ipad: { model: "iPad Pro 13-inch (M4)", os: "iOS 26.2" },
 };
 
@@ -348,6 +350,11 @@ const PROXY_ACTIONS: Record<string, "GET" | "POST"> = {
   set_appearance: "POST",
   set_font_size: "POST",
   set_orientation: "POST",
+  // A Duo's fold (`{ fold_state: "folded" | "unfolded" }`): answers once the device confirmed it, up to 30 s.
+  set_fold_state: "POST",
+  // `{ x, y, scale, duration_ms }`, and `{ bundle_id }` (routes as Revyl's own CLI names them).
+  pinch: "POST",
+  uninstall_app: "POST",
   shake: "POST",
   start_screen_recording: "POST",
   stop_screen_recording: "POST",
@@ -385,7 +392,7 @@ async function routeRevylCall(env: CloudEnv, userId: string, phone: { id: string
       args.recording_id = row.recording_ref;
     }
     // A launch restarts the app, its launch values included: slow on a large app.
-    const slow = name === "install" || name === "launch" || stopping;
+    const slow = name === "install" || name === "launch" || name === "set_fold_state" || name === "uninstall_app" || stopping;
     const response = await workspaceCall(env, workspace, method, `/execution/device-proxy/${encodeURIComponent(phone.ref)}/${name}`, {
       ...(method === "POST" ? { body: args } : {}),
       query,

@@ -348,7 +348,9 @@ On a machine without DAEX Desktop, and with no desktop connected to this chat,
 only `open`, `new-tab`, and `panel` can still land on a Desktop with this lane
 pinned; page actions such as `observe`, `click`, `fill`, `signin`, and
 `screenshot` have no browser to run in. Do not retry a page action after that
-failure.
+failure: open the page on your own screen instead (`daex screen open <url>
+--text`, the lane's screen, or a scout's own screen; see
+**daex-computer-use**). The `next:` line of an `open` nobody took says so.
 
 ```bash
 daex browser open localhost:5173 --new-tab --text

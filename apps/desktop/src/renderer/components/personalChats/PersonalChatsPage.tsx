@@ -6,6 +6,7 @@ import {
   ArrowCounterClockwise,
   ArrowLeft,
   Copy,
+  DotsThree,
   Globe,
   PencilSimple,
   PushPin,
@@ -28,7 +29,7 @@ import { AgentChatApiProvider } from "../chat/agentChatApi";
 import { ChatBuiltInBrowserPanel } from "../chat/ChatBuiltInBrowserPanel";
 import { DraftMachinePicker } from "../chat/DraftMachinePicker";
 import { PersonalTerminalPanel } from "./PersonalTerminalPanel";
-import { ProjectlessSidebar } from "./ProjectlessSidebar";
+import { ChatRailRow, ProjectlessSidebar } from "./ProjectlessSidebar";
 import { CHAT_HEADER_BUTTON, sessionPreview, sessionTitle } from "./sessionHelpers";
 import { SuggestionChips } from "./SuggestionChips";
 import { resolvePersonalChatsCatalogTargetKey, usePersonalChatPaneScope } from "./usePersonalChatPaneScope";
@@ -54,6 +55,25 @@ import { ChatSceneBackdrop } from "./ChatSceneBackdrop";
 import { machineScopedId, parseMachineScopedId } from "../../state/foreignMachineReads";
 import { THIS_MACHINE_ID } from "../../../shared/machineIdentity";
 import { BRAND } from "../../../shared/brand";
+import { botChatPinId } from "../../../shared/botRegistry";
+import { refreshBots, updateBotPins, useBotPins } from "../../state/botsStore";
+import type { BotRailPinnedChats } from "../bots/BotRailList";
+import { BotsFrontFaceIcon } from "../bots/BotsCluster";
+import type { BotId } from "../../../shared/types/bots";
+
+/** A plain chat the person asked to turn into a scout: where it lives and what it's called. */
+export type MakeScoutRequest = {
+  /** The row's machine (`THIS_MACHINE_ID`, a saved target id, or the web client's target id). */
+  machineId: string;
+  /** That machine's account key, when known: the address every surface resolves the same way. */
+  machineKey: string | null;
+  machineName: string;
+  sessionId: string;
+  title: string;
+};
+/** A chat that became a scout in this window (its row id, and the scout it is now). */
+export type AdoptedChat = { rowId: string; botId: BotId };
+const NO_ADOPTED: readonly AdoptedChat[] = [];
 
 type ToolPanel = "browser" | "terminal" | null;
 
@@ -99,7 +119,39 @@ function groupLabel(value: string | null | undefined): string {
 /** The chat last open, across every machine, kept as its row id. */
 const LAST_OPEN_SCOPE = "all-machines";
 
-export function PersonalChatsPage({ standalone = false }: { standalone?: boolean }) {
+export type PersonalChatsPageProps = {
+  standalone?: boolean;
+  /**
+   * The Scouts tab embeds this page: its one rail lists the scouts above the
+   * chats (`railTop`, given the search), "New" offers a scout too, and while
+   * a scout is open `content` takes the chat pane's place. Picking a chat or
+   * starting one calls `onChatOpened` (the tab goes back to its chat route).
+   */
+  railTop?: (query: string, pinnedChats: BotRailPinnedChats) => React.ReactNode;
+  content?: React.ReactNode | null;
+  onChatOpened?: () => void;
+  onNewBot?: () => void;
+  /** "Make this a scout" on a chat's menu (the Scouts tab only). */
+  onMakeScout?: (chat: MakeScoutRequest) => void;
+  /** Chats that became scouts: hidden from the list at once, their pins moved to the scout. */
+  adopted?: readonly AdoptedChat[];
+  /** Where `?chat=` requests land after they are read ("/chats" or "/bots"). */
+  basePath?: string;
+  /** A chat to open, from the route (`/bots/chat/:machine/:sessionId`). */
+  openChat?: { machineId: string; sessionId: string } | null;
+};
+
+export function PersonalChatsPage({
+  standalone = false,
+  railTop,
+  content = null,
+  onChatOpened,
+  onNewBot,
+  onMakeScout,
+  adopted = NO_ADOPTED,
+  basePath = "/chats",
+  openChat = null,
+}: PersonalChatsPageProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const browserTabOpen = useAppStore((state) => state.browserTabOpen) ?? false;
@@ -118,11 +170,18 @@ export function PersonalChatsPage({ standalone = false }: { standalone?: boolean
   // The rail lists archived chats instead of live ones, so they can come back.
   const [showArchived, setShowArchived] = useState(false);
   const {
-    rows: sessions,
+    rows: listedSessions,
     loadByMachine,
     readMachineIds,
     refreshMachine,
   } = usePersonalChatsAcrossMachines(machines, showArchived);
+  // A chat that became a scout is the scout's chat now: it leaves the list
+  // before its machine's next read says so.
+  const sessions = useMemo(() => {
+    if (adopted.length === 0) return listedSessions;
+    const gone = new Set(adopted.map((entry) => entry.rowId));
+    return listedSessions.filter((session) => !gone.has(session.rowId));
+  }, [adopted, listedSessions]);
   // The chat open in the pane, as its row id (machine and session). Leaving
   // the page (or the window) and coming back reopens the one you were in; only
   // New chat starts a draft.
@@ -264,10 +323,19 @@ export function PersonalChatsPage({ standalone = false }: { standalone?: boolean
   useEffect(() => {
     if (!requestedChatId) return;
     selectSession(machineScopedId(boundMachineId ?? THIS_MACHINE_ID, requestedChatId));
-    navigate("/chats", { replace: true });
+    navigate(basePath, { replace: true });
     // selectSession is stable; only a new request should re-run this.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestedChatId]);
+
+  // `/bots/chat/:machine/:sessionId` (a scout's started chat, a link): open it.
+  const openChatKey = openChat ? machineScopedId(openChat.machineId, openChat.sessionId) : null;
+  useEffect(() => {
+    if (!openChatKey) return;
+    selectSession(openChatKey);
+    // selectSession is stable; only a new chat to open should re-run this.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openChatKey]);
 
   const handleSessionCreated = useCallback((session: AgentChatSession) => {
     // Same pane, now locked to the chat its first message created.
@@ -286,21 +354,75 @@ export function PersonalChatsPage({ standalone = false }: { standalone?: boolean
       ? sessions.filter((session) => `${sessionTitle(session)} ${sessionPreview(session)} ${session.machineName ?? ""}`.toLowerCase().includes(needle))
       : sessions;
   }, [query, sessions]);
+  // Pins belong to the account (`bots.pins`), so a chat is named by its
+  // machine's account key, the same on every machine and on the phone. A
+  // machine whose key isn't known yet can't pin or show a pin.
+  const accountPins = useBotPins();
+  const machineKeyById = useMemo(() => new Map(machines.map((machine) => [machine.id, machine.machineKey] as const)), [machines]);
+  const pinIdOf = useCallback(
+    (session: PersonalChatRow) => botChatPinId(machineKeyById.get(session.machineId) ?? null, session.sessionId),
+    [machineKeyById],
+  );
+  const pinOrder = useMemo(() => {
+    const order = new Map<string, number>();
+    if (accountPins.length === 0) return order;
+    const place = new Map(accountPins.map((id, index) => [id, index] as const));
+    for (const session of sessions) {
+      const pinId = pinIdOf(session);
+      const at = pinId ? place.get(pinId) : undefined;
+      if (at !== undefined) order.set(session.rowId, at);
+    }
+    return order;
+  }, [accountPins, pinIdOf, sessions]);
+  // A chat that became a scout: its pin (if any) now names the scout, and its
+  // machine is read again. Done once per adopted chat.
+  const adoptedHandledRef = useRef(new Set<string>());
+  useEffect(() => {
+    for (const entry of adopted) {
+      if (adoptedHandledRef.current.has(entry.rowId)) continue;
+      adoptedHandledRef.current.add(entry.rowId);
+      const session = listedSessions.find((row) => row.rowId === entry.rowId);
+      const pinId = session ? pinIdOf(session) : null;
+      if (pinId) {
+        // After the registry is read again: a pin for a scout not listed yet would be dropped.
+        void refreshBots()
+          .then(() => updateBotPins((current) => current.map((id) => (id === pinId ? entry.botId : id))))
+          .catch(() => undefined);
+      }
+      const target = parseMachineScopedId(entry.rowId);
+      if (target) void refreshMachine(target.machineId);
+      // It is no longer a chat here: leaving the scout's page (a delete, say)
+      // must not show the old chat again from the remembered selection.
+      if (selectedIdRef.current === entry.rowId) selectSession(null);
+    }
+  }, [adopted, listedSessions, pinIdOf, refreshMachine, selectSession]);
+
+  const pinnedRows = useMemo(
+    () => filtered.filter((session) => pinOrder.has(session.rowId))
+      .sort((left, right) => pinOrder.get(left.rowId)! - pinOrder.get(right.rowId)!),
+    [filtered, pinOrder],
+  );
   const grouped = useMemo(() => {
     const groups = new Map<string, PersonalChatRow[]>();
     for (const session of filtered) {
-      const label = session.pinned ? "Pinned" : groupLabel(session.lastActivityAt);
+      if (pinOrder.has(session.rowId)) continue;
+      const label = groupLabel(session.lastActivityAt);
       groups.set(label, [...(groups.get(label) ?? []), session]);
     }
-    // Pinned chats lead the rail; the recency groups follow in their order.
-    return [...groups.entries()].sort(([left], [right]) => (left === "Pinned" ? -1 : right === "Pinned" ? 1 : 0));
-  }, [filtered]);
+    // In the Scouts tab pinned chats sit in the list's Pinned section, with
+    // the pinned scouts; on its own the page leads with them.
+    const recency = [...groups.entries()];
+    return !railTop && pinnedRows.length ? [["Pinned", pinnedRows] as [string, PersonalChatRow[]], ...recency] : recency;
+  }, [filtered, pinOrder, pinnedRows, railTop]);
 
   // The rail's rows in the order they are drawn: what a shift-click range and
   // the arrow keys walk.
   const orderedIds = useMemo(
-    () => grouped.flatMap(([, rows]) => rows.map((session) => session.rowId)),
-    [grouped],
+    () => [
+      ...(railTop ? pinnedRows.map((session) => session.rowId) : []),
+      ...grouped.flatMap(([, rows]) => rows.map((session) => session.rowId)),
+    ],
+    [grouped, pinnedRows, railTop],
   );
   const sessionsById = useMemo(
     () => new Map(sessions.map((session) => [session.rowId, session] as const)),
@@ -375,15 +497,24 @@ export function PersonalChatsPage({ standalone = false }: { standalone?: boolean
       });
       if (!confirmed) return;
     }
+    const pinIds = new Map(ids.map((id) => {
+      const session = sessionsById.get(id);
+      return [id, session ? pinIdOf(session) : null] as const;
+    }));
     const done = await runChatAction(action, ids, ({ machineId, sessionId }) =>
       callPersonalOn<void>(machineId, action, { sessionId }));
+    // A deleted chat takes its pin with it (an archived one keeps it for when it comes back).
+    const unpin = action === "delete" ? done.map((id) => pinIds.get(id)).filter((id): id is string => id != null) : [];
+    if (unpin.some((id) => accountPins.includes(id))) {
+      void updateBotPins((current) => current.filter((id) => !unpin.includes(id))).catch(() => undefined);
+    }
     // An archived or deleted chat leaves the pane; an unarchived one stays open.
     if (selectedId && done.includes(selectedId) && action !== "unarchive") selectSession(null);
     setMultiSelectedIds((current) => {
       if (!done.some((id) => current.has(id))) return current;
       return new Set([...current].filter((id) => !done.includes(id)));
     });
-  }, [runChatAction, selectSession, selectedId, sessionsById]);
+  }, [accountPins, pinIdOf, runChatAction, selectSession, selectedId, sessionsById]);
 
   const renameSession = useCallback((rowId: string, title: string) => {
     setRenamingId(null);
@@ -391,24 +522,17 @@ export function PersonalChatsPage({ standalone = false }: { standalone?: boolean
       callPersonalOn(machineId, "updateSession", { sessionId, title, manuallyNamed: true }));
   }, [runChatAction]);
 
-  // An older host has no `setPinned` (personal-chat capabilities are not
-  // exposed to this page): its refusal hides Pin for that machine's chats
-  // instead of surfacing as an error.
-  const [pinUnsupportedMachines, setPinUnsupportedMachines] = useState<ReadonlySet<string>>(() => new Set());
-  const pinSupportedFor = useCallback(
-    (rows: readonly PersonalChatRow[]) => rows.every((row) => !pinUnsupportedMachines.has(row.machineId)),
-    [pinUnsupportedMachines],
-  );
-  const setPinned = useCallback((ids: string[], pinned: boolean) => {
-    void runChatAction(pinned ? "pin" : "unpin", ids, async ({ machineId, sessionId }) => {
-      try {
-        await callPersonalOn(machineId, "setPinned", { sessionId, pinned });
-      } catch (reason) {
-        if (!errorDetail(reason).includes("Unsupported personal chat action")) throw reason;
-        setPinUnsupportedMachines((current) => (current.has(machineId) ? current : new Set([...current, machineId])));
-      }
-    });
-  }, [runChatAction]);
+  /** Pins or unpins chats on the account: new pins go to the end of the pinned list. */
+  const setPinned = useCallback((rows: readonly PersonalChatRow[], pinned: boolean) => {
+    setRowMenu(null);
+    setError(null);
+    const pinIds = rows.map(pinIdOf).filter((id): id is string => id != null);
+    if (pinIds.length === 0) return;
+    void updateBotPins((current) => (pinned
+      ? [...current, ...pinIds.filter((id) => !current.includes(id))]
+      : current.filter((id) => !pinIds.includes(id))))
+      .catch((reason) => setError(`Could not ${pinned ? "pin" : "unpin"} ${rows.length === 1 ? "this chat" : "those chats"}: ${errorDetail(reason)}`));
+  }, [pinIdOf]);
 
   const stopChats = useCallback((ids: string[]) => {
     void runChatAction("stop", ids, ({ machineId, sessionId }) => callPersonalOn(machineId, "interrupt", { sessionId }));
@@ -475,7 +599,8 @@ export function PersonalChatsPage({ standalone = false }: { standalone?: boolean
     const ids = targets.map((session) => session.rowId);
     const total = targets.length;
     const hint = (count: number) => (total > 1 && count < total ? `${count} of ${total}` : undefined);
-    const unpinned = targets.filter((session) => !session.pinned).map((session) => session.rowId);
+    const pinnable = targets.filter((session) => pinIdOf(session) != null);
+    const unpinned = pinnable.filter((session) => !pinOrder.has(session.rowId));
     const running = targets.filter((session) => session.status === "active").map((session) => session.rowId);
     const archived = targets.filter((session) => session.archivedAt).map((session) => session.rowId);
     const live = targets.filter((session) => !session.archivedAt).map((session) => session.rowId);
@@ -493,7 +618,7 @@ export function PersonalChatsPage({ standalone = false }: { standalone?: boolean
             onSelect: () => setRenamingId(single.rowId),
           }]
         : []),
-      ...(pinSupportedFor(targets)
+      ...(pinnable.length
         ? [unpinned.length
             ? {
                 kind: "item" as const,
@@ -508,8 +633,27 @@ export function PersonalChatsPage({ standalone = false }: { standalone?: boolean
                 key: "unpin",
                 label: "Unpin",
                 icon: PushPinSlash,
-                onSelect: () => setPinned(ids, false),
+                onSelect: () => setPinned(pinnable, false),
               }]
+        : []),
+      ...(single && onMakeScout && !single.archivedAt
+        ? [{
+            kind: "item" as const,
+            key: "make-scout",
+            label: `Make this a ${BRAND.BOT_NOUN}`,
+            icon: BotsFrontFaceIcon,
+            title: `The chat and its history become a ${BRAND.BOT_NOUN}'s chat, living on ${machines.find((machine) => machine.id === single.machineId)?.name ?? "its machine"}`,
+            onSelect: () => {
+              setRowMenu(null);
+              onMakeScout({
+                machineId: single.machineId,
+                machineKey: machineKeyById.get(single.machineId) ?? null,
+                machineName: machines.find((machine) => machine.id === single.machineId)?.name ?? "its machine",
+                sessionId: single.sessionId,
+                title: sessionTitle(single),
+              });
+            },
+          }]
         : []),
       ...(running.length
         ? [{
@@ -579,8 +723,12 @@ export function PersonalChatsPage({ standalone = false }: { standalone?: boolean
   }, [
     browserAvailable,
     clearSelection,
+    machineKeyById,
+    machines,
     navigate,
-    pinSupportedFor,
+    onMakeScout,
+    pinIdOf,
+    pinOrder,
     removeChats,
     rowMenu,
     sessionsById,
@@ -669,11 +817,11 @@ export function PersonalChatsPage({ standalone = false }: { standalone?: boolean
       <span className="min-w-0 flex-1 truncate px-1 font-sans text-[10px] font-medium tabular-nums text-muted-fg/70">
         {selectedRows.length} selected
       </span>
-      {pinSupportedFor(selectedRows) && selectedRows.some((session) => !session.pinned) ? (
+      {selectedRows.some((session) => !pinOrder.has(session.rowId) && pinIdOf(session) != null) ? (
         <button
           type="button"
           className={BULK_ACTION_BUTTON_CLASS}
-          onClick={() => setPinned(selectedRows.filter((session) => !session.pinned).map((session) => session.rowId), true)}
+          onClick={() => setPinned(selectedRows.filter((session) => !pinOrder.has(session.rowId)), true)}
         >
           <PushPin size={10} /> Pin
         </button>
@@ -722,6 +870,41 @@ export function PersonalChatsPage({ standalone = false }: { standalone?: boolean
   );
   const title = selectedSession ? sessionTitle(selectedSession) : "New chat";
 
+  const onRailRowClick = useCallback((id: string, event: React.MouseEvent) => {
+    handleRowClick(id, event);
+    // A plain click opens the chat: the Scouts tab leaves a scout for it.
+    if (!event.shiftKey && !event.metaKey && !event.ctrlKey) onChatOpened?.();
+  }, [handleRowClick, onChatOpened]);
+  const cancelRename = useCallback(() => setRenamingId(null), []);
+  // The pinned chats the Scouts list draws in its Pinned section, beside the pinned scouts.
+  const pinnedChats = useMemo<BotRailPinnedChats>(() => {
+    const byPin = new Map<string, PersonalChatRow>();
+    for (const session of pinnedRows) {
+      const pinId = pinIdOf(session);
+      if (pinId) byPin.set(pinId, session);
+    }
+    return {
+      ids: new Set(byPin.keys()),
+      render: (pinId) => {
+        const session = byPin.get(pinId);
+        if (!session) return null;
+        return (
+          <ChatRailRow
+            session={session}
+            active={!content && session.rowId === selectedId}
+            picked={multiSelectedIds.has(session.rowId)}
+            renaming={renamingId === session.rowId}
+            menuOpen={rowMenu?.anchorId === session.rowId}
+            onRowClick={onRailRowClick}
+            onRowContextMenu={openRowMenu}
+            onRenameCommit={renameSession}
+            onRenameCancel={cancelRename}
+          />
+        );
+      },
+    };
+  }, [cancelRename, content, multiSelectedIds, onRailRowClick, openRowMenu, pinIdOf, pinnedRows, renameSession, renamingId, rowMenu?.anchorId, selectedId]);
+
   return (
     <div className="ade-chat-scene relative flex h-full min-h-0 text-fg" data-testid="personal-chats-page" data-target={paneTargetKey}>
       <ChatSceneBackdrop />
@@ -732,19 +915,21 @@ export function PersonalChatsPage({ standalone = false }: { standalone?: boolean
         loading={loading}
         query={query}
         onQueryChange={setQuery}
-        selectedId={selectedId}
+        selectedId={content ? null : selectedId}
         multiSelectedIds={multiSelectedIds}
-        onRowClick={handleRowClick}
+        onRowClick={onRailRowClick}
         onRowContextMenu={openRowMenu}
         menuOpenId={rowMenu?.anchorId ?? null}
         renamingId={renamingId}
         onRenameCommit={renameSession}
-        onRenameCancel={() => setRenamingId(null)}
+        onRenameCancel={cancelRename}
         showArchived={showArchived}
         onToggleArchived={() => setShowArchived((current) => !current)}
         selectionToolbar={selectionToolbar}
         onListKeyDown={handleListKeyDown}
-        onNewChat={() => { clearSelection(); selectSession(null); }}
+        onNewChat={() => { clearSelection(); selectSession(null); onChatOpened?.(); }}
+        onNewBot={onNewBot}
+        railTop={railTop?.(query, pinnedChats)}
         onBack={() => navigate("/work")}
         mobileListOpen={mobileListOpen}
       />
@@ -759,6 +944,9 @@ export function PersonalChatsPage({ standalone = false }: { standalone?: boolean
         portal
       />
 
+      {content ? (
+        <main className="ade-chat-scene-plane relative flex min-w-0 flex-1 flex-col" data-testid="bots-content">{content}</main>
+      ) : (
       <main className="ade-chat-scene-plane relative flex min-w-0 flex-1 flex-col">
         <div className="flex h-11 shrink-0 items-center gap-2 border-b border-fg/[0.055] px-3">
           <button type="button" className="hidden h-7 w-7 items-center justify-center rounded-md text-muted-fg/55 hover:bg-fg/[0.06] max-md:flex" onClick={() => setMobileListOpen(true)} aria-label="Show chats"><ArrowLeft size={15} /></button>
@@ -773,6 +961,22 @@ export function PersonalChatsPage({ standalone = false }: { standalone?: boolean
           ) : null}
           {browserAvailable ? (
             <button type="button" onClick={() => setToolPanel((current) => current === "browser" ? null : "browser")} className={cn("flex h-7 w-7 items-center justify-center rounded-md border transition-colors", toolPanel === "browser" ? "border-sky-300/25 bg-sky-500/10 text-sky-200" : "border-fg/[0.06] bg-fg/[0.025] text-muted-fg/45 hover:text-fg")} title="Browser" aria-label="Toggle browser"><Globe size={14} /></button>
+          ) : null}
+          {listedSelectedSession ? (
+            <button
+              type="button"
+              onClick={(event) => {
+                const rect = event.currentTarget.getBoundingClientRect();
+                setRowMenu({ x: rect.right - 200, y: rect.bottom + 4, anchorId: listedSelectedSession.rowId, targetIds: [listedSelectedSession.rowId] });
+              }}
+              className={CHAT_HEADER_BUTTON}
+              title="Chat actions"
+              aria-label="Chat actions"
+              aria-haspopup="menu"
+              data-testid="personal-chat-header-menu"
+            >
+              <DotsThree size={14} weight="bold" />
+            </button>
           ) : null}
           <button type="button" onClick={() => setToolPanel((current) => current === "terminal" ? null : "terminal")} className={cn("flex h-7 w-7 items-center justify-center rounded-md border transition-colors", toolPanel === "terminal" ? "border-violet-300/25 bg-violet-500/10 text-violet-200" : "border-fg/[0.06] bg-fg/[0.025] text-muted-fg/45 hover:text-fg")} title="Terminal" aria-label="Toggle terminal"><TerminalWindow size={14} /></button>
         </div>
@@ -871,6 +1075,7 @@ export function PersonalChatsPage({ standalone = false }: { standalone?: boolean
           </AgentChatApiProvider>
         </div>
       </main>
+      )}
     </div>
   );
 }

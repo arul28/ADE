@@ -72,7 +72,7 @@ import {
   type SessionHomeLane,
 } from "../../desktop/src/main/services/externalSessions/sessionHome";
 import { REMOTE_RUNTIME_EVENT_CATEGORIES } from "../../desktop/src/shared/types/remoteRuntime";
-import { createCtoOperatorTools } from "../../desktop/src/main/services/ai/tools/ctoOperatorTools";
+import { createCtoOperatorTools, type CtoScoutToolDeps } from "../../desktop/src/main/services/ai/tools/ctoOperatorTools";
 import { createCtoExecutionLaneResolver } from "../../desktop/src/main/services/ai/tools/ctoExecutionLane";
 import { resolveClaudeCodeExecutable } from "../../desktop/src/main/services/ai/claudeCodeExecutable";
 import { resolveCodexExecutable } from "../../desktop/src/main/services/ai/codexExecutable";
@@ -250,6 +250,16 @@ import {
   isAgentChatDroidPermissionMode,
 } from "../../desktop/src/shared/types/chat";
 import { resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
+import {
+  BOT_ANIMALS,
+  BOT_ASK_MAX_TEXT_CHARS,
+  BOT_SKIN_IDS,
+  BOTS_MADE_BY_BOTS_PER_DAY,
+  BOTS_MAX_PER_ACCOUNT,
+  isBotId,
+} from "../../desktop/src/shared/types/bots";
+import { getMachineAccountStores } from "./services/account/machineAccountStores";
+import { sameRepositoryOnThisComputer } from "./services/projects/accountProjectAliases";
 
 // Cross-surface (desktop + iOS) model picker favorites & recents.
 // Backed by the per-project cr-sqlite CRR DB (runtime.db) so the three surfaces
@@ -380,6 +390,15 @@ const USER_ONLY_CHAT_ACTIONS: ReadonlySet<string> = new Set([
   ...COPILOT_SHELL_AUTH_ACTION_NAMES,
 ]);
 const THREAD_COMMENT_SEND_ACTIONS = new Set(["sendMessage", "steer", "messageSession"]);
+
+/**
+ * Whether two normalized origins are one repository by this machine's copy of
+ * the signed-in account's project list (a rename), for a chat's work copies in
+ * this machine's checkouts. Exact matching when signed out.
+ */
+function remoteWorkSameRepository(logger: Parameters<typeof getMachineAccountStores>[0]): (left: string, right: string) => boolean {
+  return (left, right) => sameRepositoryOnThisComputer(left, right, getMachineAccountStores(logger).accountUserId());
+}
 
 function withoutIncludeThreadComments(args: Record<string, unknown>): Record<string, unknown> {
   if (!("includeThreadComments" in args)) return args;
@@ -1522,6 +1541,14 @@ const STANDALONE_CHAT_HIDDEN_TOOL_NAMES = new Set([
   "spawn_agent",
 ]);
 
+/** DAEX Scouts: the optional project a lane or chat tool works in (the scout's note when omitted). */
+const CTO_PROJECT_ARG_SPEC = {
+  type: "string",
+  minLength: 1,
+  maxLength: 300,
+  description: "The project to work in: its repository (e.g. github.com/owner/repo) or its name. Omit for your own project.",
+} as const;
+
 const CTO_OPERATOR_TOOL_SPECS: ToolSpec[] = [
   {
     name: "get_cto_state",
@@ -1642,7 +1669,19 @@ const CTO_OPERATOR_TOOL_SPECS: ToolSpec[] = [
       additionalProperties: false,
       properties: {
         sessionId: { type: "string", minLength: 1 },
-        line: { anyOf: [{ type: "string", minLength: 1, maxLength: 400 }, { type: "null" }] }
+        line: { anyOf: [{ type: "string", minLength: 1, maxLength: 400 }, { type: "null" }] },
+        project: CTO_PROJECT_ARG_SPEC
+      }
+    }
+  },
+  {
+    name: "getProjectStatus",
+    description: "Read the project's status now, fresh: who waits on the person, machines, lanes, active chats, working chats on other machines, open PRs, scheduled work, automation runs. Call it before you state the status of a lane, chat, PR, machine or routine. Pass project to read another project (or when you have no project).",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        project: CTO_PROJECT_ARG_SPEC
       }
     }
   },
@@ -1654,7 +1693,8 @@ const CTO_OPERATOR_TOOL_SPECS: ToolSpec[] = [
       additionalProperties: false,
       properties: {
         laneId: { type: "string" },
-        includeIdentity: { type: "boolean" }
+        includeIdentity: { type: "boolean" },
+        project: CTO_PROJECT_ARG_SPEC
       }
     }
   },
@@ -1673,7 +1713,8 @@ const CTO_OPERATOR_TOOL_SPECS: ToolSpec[] = [
         droidPermissionMode: { type: "string", enum: [...AGENT_CHAT_DROID_PERMISSION_MODE_VALUES] },
         title: { type: "string" },
         initialPrompt: { type: "string" },
-        openInUi: { type: "boolean" }
+        openInUi: { type: "boolean" },
+        project: CTO_PROJECT_ARG_SPEC
       }
     }
   },
@@ -1685,7 +1726,8 @@ const CTO_OPERATOR_TOOL_SPECS: ToolSpec[] = [
       required: ["sessionId"],
       additionalProperties: false,
       properties: {
-        sessionId: { type: "string", minLength: 1 }
+        sessionId: { type: "string", minLength: 1 },
+        project: CTO_PROJECT_ARG_SPEC
       }
     }
   },
@@ -1712,7 +1754,8 @@ const CTO_OPERATOR_TOOL_SPECS: ToolSpec[] = [
       additionalProperties: false,
       properties: {
         sessionId: { type: "string", minLength: 1 },
-        text: { type: "string", minLength: 1 }
+        text: { type: "string", minLength: 1 },
+        project: CTO_PROJECT_ARG_SPEC
       }
     }
   },
@@ -1724,7 +1767,71 @@ const CTO_OPERATOR_TOOL_SPECS: ToolSpec[] = [
       required: ["sessionId"],
       additionalProperties: false,
       properties: {
-        sessionId: { type: "string", minLength: 1 }
+        sessionId: { type: "string", minLength: 1 },
+        project: CTO_PROJECT_ARG_SPEC
+      }
+    }
+  },
+  {
+    name: "listBots",
+    description: "List the scouts on the person's account: id, name, project, where each lives, whether it is working or waits on the person, and which one is you.",
+    inputSchema: { type: "object", additionalProperties: false, properties: {} }
+  },
+  {
+    name: "askBot",
+    description: "Ask another scout something. Its answer comes back into this chat when it has replied; do not wait or poll. You cannot ask yourself.",
+    inputSchema: {
+      type: "object",
+      required: ["botId", "text"],
+      additionalProperties: false,
+      properties: {
+        botId: { type: "string", minLength: 1 },
+        text: { type: "string", minLength: 1, maxLength: BOT_ASK_MAX_TEXT_CHARS }
+      }
+    }
+  },
+  {
+    name: "createBot",
+    description: `Make a new scout, only when the person asked for one in this chat. At most ${BOTS_MAX_PER_ACCOUNT} scouts per account and ${BOTS_MADE_BY_BOTS_PER_DAY} made by scouts per day. Pass job for its first message.`,
+    inputSchema: {
+      type: "object",
+      required: ["name"],
+      additionalProperties: false,
+      properties: {
+        name: { type: "string", minLength: 1 },
+        job: { type: "string", maxLength: BOT_ASK_MAX_TEXT_CHARS },
+        project: { type: "string" },
+        animal: { type: "string", enum: [...BOT_ANIMALS] },
+        skin: { type: "string", enum: [...BOT_SKIN_IDS] }
+      }
+    }
+  },
+  {
+    name: "updateBot",
+    description: "Change scouts the person asked you to change, several in one call: rename, main model and effort, project (empty clears it), mute. Only when the person asked in this chat. Never deletes a scout. A model must be one the scout's home can run; a refusal lists them.",
+    inputSchema: {
+      type: "object",
+      required: ["changes"],
+      additionalProperties: false,
+      properties: {
+        changes: {
+          type: "array",
+          minItems: 1,
+          maxItems: BOTS_MAX_PER_ACCOUNT,
+          items: {
+            type: "object",
+            required: ["botId"],
+            additionalProperties: false,
+            properties: {
+              botId: { type: "string", minLength: 1 },
+              name: { type: "string", minLength: 1 },
+              modelId: { type: "string", minLength: 1 },
+              reasoningEffort: { type: "string", minLength: 1 },
+              project: { type: "string" },
+              muted: { type: "boolean" }
+            }
+          }
+        }
       }
     }
   },
@@ -2719,6 +2826,17 @@ function resolveChatSessionLaneId(runtime: AdeRuntime, session: SessionState): s
   return laneId.length ? laneId : null;
 }
 
+/**
+ * Whose screen a bound caller's chat acts on: its lane's on a project runtime;
+ * in the bots scope its scout's (`seatOwnerOfChat`), never the one lane every
+ * scout's chat shares there.
+ */
+function resolveChatSeatOwnerId(runtime: AdeRuntime, session: SessionState): string | null {
+  if (!runtime.seatOwnerOfChat) return resolveChatSessionLaneId(runtime, session);
+  const chatSessionId = asOptionalTrimmedString(session.identity.chatSessionId);
+  return chatSessionId ? runtime.seatOwnerOfChat(chatSessionId) : null;
+}
+
 function resolveLaneWorktreePath(runtime: AdeRuntime, laneId: string | null | undefined): string | null {
   const normalizedLaneId = asOptionalTrimmedString(laneId);
   if (!normalizedLaneId) return null;
@@ -2997,8 +3115,8 @@ async function resolveProofDisplayTarget(
 ): Promise<{ laneId: string | null; chatSessionId: string | null }> {
   const ownerKind = asOptionalTrimmedString(toolArgs.ownerKind);
   const ownerId = asOptionalTrimmedString(toolArgs.ownerId);
-  const sessionLaneId = resolveChatSessionLaneId(runtime, session);
-  const inferredLaneId = sessionLaneId
+  const sessionLaneId = resolveChatSeatOwnerId(runtime, session);
+  const inferredLaneId = sessionLaneId || runtime.seatOwnerOfChat
     ? null
     : (await inferUnboundCallerLaneId(runtime, session, asOptionalTrimmedString(toolArgs.callerRoot)))?.laneId ?? null;
   const namedLaneId = session.identity.role === "cto" && isUserClientSession(session)
@@ -5080,7 +5198,14 @@ export function scopeMacDesktopAdeActionArgs(
     ...rest
   } = macDesktopArgs;
   const callerChatSessionId = asOptionalTrimmedString(session.identity.chatSessionId);
-  const sessionLaneId = workCopyLaneId ?? resolveChatSessionLaneId(runtime, session);
+  // The bots scope: a scout's screen is the scout's, not the lane every
+  // scout's chat shares there. The CLI names that shared lane by default
+  // (`ADE_LANE_ID`), which means "my own screen".
+  const scoutSeat = runtime.seatOwnerOfChat ? { chatLaneId: resolveChatSessionLaneId(runtime, session) } : null;
+  const sessionLaneId = workCopyLaneId ?? resolveChatSeatOwnerId(runtime, session);
+  if (scoutSeat && rest.laneId != null && asOptionalTrimmedString(rest.laneId) === scoutSeat.chatLaneId) {
+    delete rest.laneId;
+  }
   if (!sessionLaneId && MAC_DESKTOP_LANE_BOUND_ACTIONS.has(action)) {
     scopeAccessDenied(
       "mac_desktop actions need a resolvable lane for this caller",
@@ -5092,7 +5217,9 @@ export function scopeMacDesktopAdeActionArgs(
   if (sessionLaneId && requestedLaneId && requestedLaneId !== sessionLaneId) {
     throw new JsonRpcError(
       JsonRpcErrorCode.policyDenied,
-      `This chat is bound to lane ${sessionLaneId}; --lane ${requestedLaneId} was ignored.`,
+      scoutSeat
+        ? `This chat acts on its own ${BRAND.BOT_NOUN}'s screen (${sessionLaneId}); --lane ${requestedLaneId} was refused. A ${BRAND.BOT_NOUN} uses only its own screen.`
+        : `This chat is bound to lane ${sessionLaneId}; --lane ${requestedLaneId} was ignored.`,
       {
         kind: "lane_bound",
         method: `run_ade_action:mac_desktop.${action}`,
@@ -6028,7 +6155,13 @@ async function runCtoOperatorBridgeTool(
   const bridgeActor = async () => (await callerRuntimeActor(runtime, session, false)) ?? undefined;
   // The caller is the CTO chat itself; the service refuses any other session.
   const ctoChatSessionId = session.identity.chatSessionId?.trim() || session.identity.callerId;
+  // DAEX Scouts: the scout tools and the project rules, from the chat service
+  // that hosts this scout (absent until it offers them: the tools then say so).
+  const scoutDeps = (agentChatService as {
+    ctoScoutToolDeps?: (sessionId: string) => CtoScoutToolDeps | null;
+  }).ctoScoutToolDeps?.(ctoChatSessionId) ?? null;
   const tools = createCtoOperatorTools({
+    ...(scoutDeps ?? {}),
     currentSessionId: session.identity.callerId || "ade-cli-cto",
     logger: runtime.logger,
     defaultLaneId,
@@ -6041,6 +6174,7 @@ async function runCtoOperatorBridgeTool(
     issueTracker: runtime.linearIssueTracker ?? null,
     ctoMemoryService: runtime.ctoMemoryService ?? null,
     readHistory: (historyArgs) => agentChatService.readCtoHistory(historyArgs),
+    readProjectStatus: () => runtime.ctoStateService.readProjectStatus(),
     postInterimReply: ({ text }) => agentChatService.postCtoInterimReply({ sessionId: ctoChatSessionId, text }),
     endTurnQuietly: async () => agentChatService.endCtoTurnQuietly({ sessionId: ctoChatSessionId }),
     reactToMessage: async ({ emoji }) => agentChatService.reactToCtoMessage({ sessionId: ctoChatSessionId, emoji }),
@@ -6147,7 +6281,11 @@ async function callerIsTrustedCto(runtime: AdeRuntime, session: SessionState): P
   if (!chatSessionId) return !session.identity.runId && !session.identity.stepId && !session.identity.attemptId;
   try {
     const summary = await runtime.agentChatService?.getSessionSummary?.(chatSessionId);
-    return summary?.identityKey === "cto";
+    if (summary?.identityKey !== "cto") return false;
+    // DAEX Scouts: a scout's chat is a CTO identity chat with its bot id; one
+    // with a bot id that is not a scout id is no scout and gets no trust.
+    const botId = typeof summary.botId === "string" ? summary.botId.trim() : "";
+    return !botId || isBotId(botId);
   } catch {
     return false;
   }
@@ -9110,6 +9248,7 @@ async function runTool(args: {
         ended,
         keepUnsynced,
         logger: runtime.logger,
+        sameRepository: remoteWorkSameRepository(runtime.logger),
       });
       return { released: removed.length > 0, removed, ...(kept.length ? { kept } : {}) };
     } catch (error) {
@@ -9126,7 +9265,7 @@ async function runTool(args: {
     if (!owner || !parseForeignCallerSessionId(owner)) {
       throw new JsonRpcError(JsonRpcErrorCode.methodNotFound, `Unsupported tool: ${name}`);
     }
-    const copies = remoteWorkCopiesInRepo(runtime.projectRoot, owner, undefined, runtime.logger);
+    const copies = remoteWorkCopiesInRepo(runtime.projectRoot, owner, undefined, runtime.logger, remoteWorkSameRepository(runtime.logger));
     return { projectRoots: copies.map((copy) => copy.projectRoot) };
   }
 

@@ -1248,6 +1248,16 @@ import type {
   SearchRebuildResult,
   AdeUsagePriceOverrides,
   FailedFrontSummary,
+  BotChatPushPayload,
+  BotChatPushState,
+  BotChatPushUnsupportedReason,
+  BotEvent,
+  BotId,
+  BotMachineTarget,
+  BotRegistryParse,
+  BotLook,
+  BotRegistryChange,
+  BotsCallRequest,
 } from "../shared/types";
 import type {
   ApiCredentialGetArgs,
@@ -1369,6 +1379,13 @@ declare global {
         appVersion?: string | null;
         ping: () => Promise<"pong">;
         setDockBadgeCount: (count: number) => Promise<{ ok: true }>;
+        /**
+         * Asks the app whether this window plays the completion chime for one
+         * ended turn (`sessionId:turnId`): one sound across every window, the
+         * 1.5 s debounce app-wide, and none while any window is focused when
+         * `onlyInBackground` is on. Desktop only; absent on the web client.
+         */
+        claimTurnChime?: (args: { key: string; onlyInBackground: boolean }) => Promise<{ play: boolean }>;
         /** Swallow this window's menu accelerators while a takeover drives. */
         setIgnoreMenuShortcuts: (ignore: boolean) => Promise<{ ok: true }>;
         getInfo: () => Promise<AppInfo>;
@@ -1919,6 +1936,54 @@ declare global {
           request?: PersonalChatStreamEventsArgs,
           target?: PersonalChatMachineTarget | null,
         ) => Promise<PersonalChatStreamEventsResult>;
+      };
+      /**
+       * DAEX Scouts (`bot` in code; `shared/types/bots.ts`, channels `IPC.bots*`).
+       * - `list`, `registryWrite`: the account's registry; no pin (account data).
+       *   `list` never throws; no brain is `{ ok: false, unavailable }`.
+       * - `call`: acts on the scout's home; `target` is required (never the tab's
+       *   machine by default). A send to a resting DAEX Cloud home may answer a
+       *   `BotQueuedSend` (`isBotQueuedSend`) instead of the home's own result.
+       * - `onEvent`: registry and status changes; returns the unsubscribe.
+       */
+      bots: {
+        list: () => Promise<AccountSettingsResult<BotRegistryParse>>;
+        registryWrite: (write: BotRegistryChange) => Promise<AccountSettingsResult<true>>;
+        call: <T = unknown>(request: BotsCallRequest, target: BotMachineTarget) => Promise<T>;
+        /**
+         * Makes a plain chat a scout on the machine it lives on (`target`): the
+         * chat and its history become the scout's chat, under a new chat id
+         * (`sessionId`; the plain chat goes to Recently deleted). Absent only
+         * in the browser preview's "no adopt" mode; a machine whose brain is
+         * older answers that it needs an update.
+         */
+        adoptChat?: (args: {
+          target: BotMachineTarget;
+          sessionId: string;
+          name: string;
+          /** The look picked in the sheet; none gives the default a new scout gets. */
+          look?: BotLook | null;
+        }) => Promise<{ botId: BotId; sessionId: string }>;
+        /**
+         * A scout's "needs you" (`needsYouSince`) or notify-tool message
+         * (`status.notice`) as this desktop's system notification: shown only
+         * while no window is focused, under the account's notification
+         * settings, once per state. Desktop only.
+         */
+        alert?: (request: { botId: BotId; kind: "needs_you" | "message"; name: string; at: string; line?: string | null }) => Promise<void>;
+        onEvent: (cb: (event: BotEvent) => void) => () => void;
+        /**
+         * One scout's chat events pushed from its home (`target`), each a
+         * `BotChatPushPayload`. `onState` is `live`, `ended` (the connection
+         * dropped), or `unsupported` with why (`older_home`: keep the buffer
+         * read). Absent on the hosted web client.
+         */
+        onChatEvent?: (
+          botId: BotId,
+          target: BotMachineTarget,
+          cb: (payload: BotChatPushPayload) => void,
+          onState?: (state: BotChatPushState, reason?: BotChatPushUnsupportedReason) => void,
+        ) => () => void;
       };
       keybindings: {
         get: (pin?: OpenProjectBinding | null) => Promise<KeybindingsSnapshot>;
@@ -2522,7 +2587,7 @@ declare global {
         setCheckMode: (on: boolean) => Promise<{ listening: boolean }>;
         onCheckPressed: (cb: () => void) => () => void;
         /** A project window: a chat or route the pop-up hands it (a chat carries its own pin). */
-        onOpenInWindow: (cb: (open: import("../shared/quickPrompt").QuickPromptOpenInMain) => void) => () => void;
+        onOpenInWindow: (cb: (open: import("../shared/quickPrompt").QuickPromptOpenInWindow) => void) => () => void;
         /** The pop-up window's own half; main refuses these from any other window. */
         popup: {
           /** Main is about to show the pop-up. Read the window session, then answer `ready` once the box is usable. */
@@ -2538,6 +2603,8 @@ declare global {
           setPointerThrough: (through: boolean) => void;
           /** Opens a chat or route in a project window, brings it forward and hides the pop-up. */
           openInMain: (target: import("../shared/quickPrompt").QuickPromptOpenInMain) => Promise<{ ok: boolean }>;
+          pickProject: (picks: readonly import("../shared/quickPrompt").QuickPromptProjectPick[]) => Promise<void>;
+          screenshot: () => Promise<import("../shared/quickPrompt").QuickPromptScreenshot>;
         };
       };
       usage: {

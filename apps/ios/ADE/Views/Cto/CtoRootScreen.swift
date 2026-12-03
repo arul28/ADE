@@ -11,6 +11,9 @@ struct CtoRootScreen: View {
   private var syncService: SyncService { syncPublishes.service }
   @Environment(\.duoLayout) private var duo
   var isTabActive = true
+  /// Pushed onto another stack (the Scouts list, for a project CTO with no
+  /// scout record yet): no stack of its own, and the thread pops back.
+  var pushed = false
 
   @StateObject private var store = CtoStore()
   @StateObject private var live = CtoLiveModel()
@@ -111,9 +114,9 @@ struct CtoRootScreen: View {
   private var wideBody: some View {
     if case .thread = currentContent, !waking, !syncService.ctoHomeNeedsChoice {
       CtoSessionDestinationView(
-        navigationChrome: .embedded,
-        duoPane: duoPane,
-        duoPaneOpen: duoPane.isOpen,
+        navigationChrome: pushed ? .pushedDetail : .embedded,
+        duoPane: pushed ? nil : duoPane,
+        duoPaneOpen: pushed ? false : duoPane.isOpen,
         title: store.name,
         live: live,
         store: store,
@@ -130,6 +133,24 @@ struct CtoRootScreen: View {
         if compactEdgeRail != hasRail { compactEdgeRail = hasRail }
       }
       .environment(\.duoWorkFamily, ctoWorkFamily)
+    } else if pushed {
+        content
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .tint(live.look.ctoAccent)
+          .adeScreenBackground()
+          .navigationTitle("")
+          .navigationBarTitleDisplayMode(.inline)
+          .toolbar {
+            DuoHubBackToolbarItem()
+            if store.snapshot != nil {
+              ToolbarItem(placement: .topBarTrailing) {
+                Button { sheet = .settings(nil) } label: {
+                  Label("\(store.name) settings", systemImage: "gearshape")
+                }
+              }
+            }
+            DuoAppTabsToolbar()
+          }
     } else {
       NavigationStack {
         content

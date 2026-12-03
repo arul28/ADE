@@ -52,8 +52,11 @@ export function classifyCodexResumeFailure(
     return { kind: "transient", rolloutFileFound, detail };
   }
 
-  const threadMissing = /\b(?:no thread|thread not found|unknown thread|not found)\b/u.test(text);
-  if (threadMissing && rolloutFileFound === false) {
+  // "no rollout found for thread id …": Codex looked for the thread's file
+  // itself, so a probe that ran out of time doesn't put it in doubt.
+  const noRollout = /\bno rollout found\b/u.test(text);
+  const threadMissing = noRollout || /\b(?:no thread|thread not found|unknown thread|not found)\b/u.test(text);
+  if (threadMissing && (rolloutFileFound === false || (noRollout && rolloutFileFound === null))) {
     return { kind: "thread_missing", rolloutFileFound, detail };
   }
 

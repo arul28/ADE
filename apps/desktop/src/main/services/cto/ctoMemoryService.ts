@@ -31,6 +31,8 @@ import {
 } from "./ctoNoteText";
 
 export { CTO_MEMORY_TAG_KEYS, noteSimilarity, type CtoMemoryTagKey, type CtoMemoryTags } from "./ctoNoteText";
+import type { AboutYouStore } from "./botServices";
+import type { CtoSkillStore } from "./skillShelf";
 import { createCtoMemoryArchive, ctoNoteKey, type CtoArchiveRecord, type CtoMemoryArchive } from "./ctoMemoryArchive";
 import { coldestFirst, createCtoMemoryArchiveOps, discoveryRecords } from "./ctoMemoryArchiveOps";
 
@@ -56,6 +58,14 @@ type CtoMemoryServiceArgs = {
   onLinkedWorkClosed?: ((count: number) => void) | null;
   /** The archive store; defaults to `.ade/cto/archive.db` (`ctoMemoryArchive.ts`). */
   archive?: CtoMemoryArchive | null;
+  /**
+   * DAEX Scouts: the notes about the person, shared by every scout on every
+   * machine (`aboutYouStore.ts`, whose cache is the same `USER.md`). Without
+   * it, the file as before.
+   */
+  aboutYou?: AboutYouStore | null;
+  /** DAEX Scouts: the shared skill shelf as this scout sees it (`skillShelfView`). Without it, `.ade/cto/skills/`. */
+  skillStore?: CtoSkillStore | null;
 };
 
 /*
@@ -178,6 +188,9 @@ function moveAside(source: string, targetDir: string): void {
   }
 }
 
+/** One part of the CTO's memory as the chat service stages it, sent again only when it changes. */
+export type CtoMemorySectionId = "rules" | "skills" | "undone" | "notes_project" | "notes_user" | "open_work";
+
 export type CtoRememberResult =
   | {
     ok: true;
@@ -215,10 +228,24 @@ export function createCtoMemoryService(args: CtoMemoryServiceArgs) {
   fs.mkdirSync(ctoDir, { recursive: true });
 
   // Rules, skills and the per-turn learning journal (`ctoLearningService.ts`).
+  const aboutYou = args.aboutYou ?? null;
+  /** Writes the notes about the person through the account-wide store; throws when it refuses. */
+  const writeAboutYou = (text: string): void => {
+    if (!aboutYou) return;
+    const answer = aboutYou.write(text, aboutYou.read().revision);
+    if (answer === "refused") {
+      throw new AdeExpectedError(notesFullMessage(utf8Bytes(text), CTO_USER_NOTES_MAX_BYTES), "user");
+    }
+    if (answer === "changed") {
+      throw new AdeExpectedError("The notes about you changed on another device just now. Try again.", "user");
+    }
+  };
   const learning = createCtoLearningService({
     ctoDir,
     projectNotesPath: memoryPath,
     userNotesPath,
+    userNotes: aboutYou ? { read: () => aboutYou.read().text, write: writeAboutYou } : null,
+    skillStore: args.skillStore ?? null,
     logger,
     onChanged: () => args.onChanged?.(),
   });
@@ -249,12 +276,14 @@ export function createCtoMemoryService(args: CtoMemoryServiceArgs) {
 
   /* ── Notes ── */
 
-  const readNotes = (scope: CtoNotesScope): string => readFileOrEmpty(notesPath(scope));
+  const readNotes = (scope: CtoNotesScope): string =>
+    scope === "user" && aboutYou ? aboutYou.read().text : readFileOrEmpty(notesPath(scope));
   const readNoteLines = (scope: CtoNotesScope): string[] => parseNoteLines(readNotes(scope));
 
   const writeNoteLines = (scope: CtoNotesScope, lines: readonly string[]): number => {
     const rendered = renderNotes(lines);
-    writeTextAtomic(notesPath(scope), rendered);
+    if (scope === "user" && aboutYou) writeAboutYou(rendered);
+    else writeTextAtomic(notesPath(scope), rendered);
     args.onChanged?.();
     return utf8Bytes(rendered);
   };
@@ -744,21 +773,24 @@ export function createCtoMemoryService(args: CtoMemoryServiceArgs) {
    * the person, and open work. Rebuilt on every turn; each title carries the
    * byte count so the CTO can see how close to the cap it is.
    */
-  const buildMemoryContextSections = (): Array<{ title: string; body: string }> => {
+  const buildMemoryContextSections = (): Array<{ id: CtoMemorySectionId; title: string; body: string }> => {
     const project = readNotes("project").trim();
     const user = readNotes("user").trim();
     const workLines = openWork.contextLines();
     return [
       ...learning.buildContextSections(),
       {
+        id: "notes_project",
         title: `## Notes (project) — ${utf8Bytes(readNotes("project"))} of ${CTO_PROJECT_NOTES_MAX_BYTES} bytes`,
         body: project || "(none yet)",
       },
       {
+        id: "notes_user",
         title: `## Notes about the person — ${utf8Bytes(readNotes("user"))} of ${CTO_USER_NOTES_MAX_BYTES} bytes`,
         body: user || "(none yet)",
       },
       {
+        id: "open_work",
         title: "## Open work",
         body: workLines.length ? workLines.join("\n") : "(nothing open)",
       },
@@ -832,6 +864,10 @@ export function createCtoMemoryService(args: CtoMemoryServiceArgs) {
     writeSkillText: learning.writeSkillText,
     deleteSkill: learning.deleteSkill,
     deleteSkillAsPerson: learning.deleteSkillAsPerson,
+    /** True when skills live on the scouts' shared shelf (the account copy then leaves them out). */
+    skillsShared: learning.skillsShared,
+    /** True when the notes about the person are the account-wide "about you" (DAEX Scouts). */
+    aboutYouShared: aboutYou != null,
     beginLearningTurn: learning.beginTurn,
     finishLearningTurn: learning.finishTurn,
     undoLearned: learning.undo,

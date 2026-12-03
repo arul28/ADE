@@ -62,6 +62,11 @@ const TOOL_LABEL_OVERRIDES: Record<string, string> = {
   report_status: "Status update",
   report_result: "Result",
   report_validation: "Validation",
+  // Scout tools say `bot` in code; copy says scout.
+  listBots: `List ${BRAND.BOTS_NOUN}`,
+  askBot: `Ask a ${BRAND.BOT_NOUN}`,
+  createBot: `New ${BRAND.BOT_NOUN}`,
+  updateBot: `Update ${BRAND.BOT_NOUN}`,
 };
 
 const TOOL_NAMESPACE_LABELS: Record<string, string> = {

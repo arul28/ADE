@@ -44,6 +44,8 @@ import { useOptionalWebWorkspace, useWebMachines } from "../../webclient/workspa
 import { webRecentProjects } from "../../webclient/workspace/webWorkspaceModel";
 import { ProjectsCard } from "./ProjectWelcomeProjectsCard";
 import { HomeAction, WelcomeHero, useMachineRows } from "./ProjectWelcomeHome";
+import { BotsCluster } from "../bots/BotsCluster";
+import { BotsTabBadge } from "../bots/BotsTabBadge";
 import { HomeWidgetGrid, useHomeGridMetrics } from "../home/HomeWidgetGrid";
 import { gridMetrics } from "../home/homeGridPack";
 import { HomeDataContext, HomeRenderWidgetContext } from "../home/homeData";
@@ -401,7 +403,7 @@ export function ProjectWelcomePage() {
       try {
         const targetId = await workspace.connectMachineEntry(activeWebMachine);
         await workspace.adapter.activateChats(targetId);
-        navigate("/chats");
+        navigate("/bots");
       } catch (error) {
         setRowError(plainErrorText(error, `${BRAND.NAME} couldn't open the chats.`));
       }
@@ -760,7 +762,7 @@ export function ProjectWelcomePage() {
         key: "chat",
         label: "Chat without a project",
         icon: ChatCircleDots,
-        onSelect: () => (webMode ? openWebChats() : navigate("/chats")),
+        onSelect: () => (webMode ? openWebChats() : navigate("/bots")),
       });
     }
     entries.push({
@@ -901,9 +903,21 @@ export function ProjectWelcomePage() {
                 <HomeAction
                   icon={ChatCircleDots}
                   label={webMode && activeWebMachine ? `Chat on ${activeWebMachine.name}` : "Chat without a project"}
-                  onClick={() => (webMode ? openWebChats() : navigate("/chats"))}
+                  onClick={() => (webMode ? openWebChats() : navigate("/bots"))}
                 />
               ) : null}
+              {/* DAEX Scouts: the person's own scouts as its icon, and how many need them. */}
+              <button
+                type="button"
+                className="ade-home-action"
+                title={BRAND.BOTS_NAME}
+                data-testid="home-scouts-button"
+                onClick={() => (webMode && activeWebMachine ? openWebChats() : navigate("/bots"))}
+              >
+                <BotsCluster size={16} />
+                <span className="ade-home-action-label">{BRAND.BOTS_NAME}</span>
+                <BotsTabBadge needsYouOnly />
+              </button>
               {/* The desktop's own browser and Apple Music, each a tab of its
                   own, as square app-icon buttons beside the text actions. */}
               {browserAvailable ? (

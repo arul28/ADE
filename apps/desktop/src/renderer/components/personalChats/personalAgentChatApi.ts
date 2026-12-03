@@ -59,30 +59,35 @@ export function personalEnvelopeFromPayload(payload: Record<string, unknown>): A
   return null;
 }
 
-/** The personal adapter's shape (kept for its callers). */
-export type PersonalAgentChatApi = PartialAgentChatApi;
-
-export function createPersonalAgentChatApi(bridge: PersonalChatsBridge): MachineBoundAgentChatApi {
-  const call = async <T>(action: PersonalChatAction, args?: unknown): Promise<T> => {
-    const request = (args === undefined ? { action } : { action, args }) as PersonalChatCallArgs;
-    return personalCallResult<T>(await bridge.call(request));
-  };
-
-  // One poller for every subscriber (the pane, the rail), started by the first
-  // and stopped by the last.
+/**
+ * The buffered event drain a bound chat adapter reads its live events from
+ * (a machine's personal chats, a scout's chat): one reader for every
+ * subscriber, started by the first and stopped by the last, reading the
+ * runtime's event buffer by cursor. It never reads while the window is
+ * hidden; becoming visible reads again at once from where it stopped, so
+ * nothing is missed. Each event's `payload` is the chat envelope itself (or
+ * wraps it: `personalEnvelopeFromPayload`).
+ */
+export function createChatEventDrain(
+  streamEvents: (cursor: number) => Promise<PersonalChatStreamEventsResult>,
+): { subscribe: (listener: (event: AgentChatEventEnvelope) => void) => () => void } {
   const listeners = new Set<(event: AgentChatEventEnvelope) => void>();
   let cursor = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let polling = false;
+  const hidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
+  const onVisibility = () => {
+    if (!hidden() && listeners.size && timer == null && !polling) void poll();
+  };
   const poll = async () => {
     timer = null;
-    if (!listeners.size || polling) return;
+    if (!listeners.size || polling || hidden()) return;
     polling = true;
     try {
-      const result = await bridge.streamEvents({ cursor, limit: 200 });
+      const result = await streamEvents(cursor);
       cursor = result.nextCursor ?? cursor;
       for (const entry of result.events ?? []) {
-        const envelope = personalEnvelopeFromPayload(entry.payload ?? {});
+        const envelope = personalEnvelopeFromPayload((entry.payload ?? {}) as Record<string, unknown>);
         if (!envelope) continue;
         for (const listener of [...listeners]) {
           try { listener(envelope); } catch { /* a listener's failure is its own */ }
@@ -92,9 +97,39 @@ export function createPersonalAgentChatApi(bridge: PersonalChatsBridge): Machine
       // Transient: the next tick retries. The pane's own recovery re-reads history.
     } finally {
       polling = false;
-      if (listeners.size) timer = setTimeout(() => void poll(), EVENT_POLL_MS);
+      if (listeners.size && !hidden()) timer = setTimeout(() => void poll(), EVENT_POLL_MS);
     }
   };
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      if (listeners.size === 1) {
+        if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
+        if (timer == null && !polling) void poll();
+      }
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size) return;
+        if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
+        if (timer != null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      };
+    },
+  };
+}
+
+/** The personal adapter's shape (kept for its callers). */
+export type PersonalAgentChatApi = PartialAgentChatApi;
+
+export function createPersonalAgentChatApi(bridge: PersonalChatsBridge): MachineBoundAgentChatApi {
+  const call = async <T>(action: PersonalChatAction, args?: unknown): Promise<T> => {
+    const request = (args === undefined ? { action } : { action, args }) as PersonalChatCallArgs;
+    return personalCallResult<T>(await bridge.call(request));
+  };
+
+  const drain = createChatEventDrain((cursor) => bridge.streamEvents({ cursor, limit: 200 }));
 
   const where = "in a chat without a project";
   const unavailable = (name: string) => boundChatRefusal(name, where);
@@ -166,17 +201,7 @@ export function createPersonalAgentChatApi(bridge: PersonalChatsBridge): Machine
     saveTempAttachment: (args: { data: string; filename: string }) =>
       call<{ path: string }>("saveTempAttachment", { base64: args.data, filename: args.filename }),
     getImageDataUrl: (path: string) => call<{ dataUrl: string }>("getImageDataUrl", { path }),
-    onEvent: (listener: (event: AgentChatEventEnvelope) => void) => {
-      listeners.add(listener);
-      if (listeners.size === 1 && timer == null && !polling) void poll();
-      return () => {
-        listeners.delete(listener);
-        if (!listeners.size && timer != null) {
-          clearTimeout(timer);
-          timer = null;
-        }
-      };
-    },
+    onEvent: (listener: (event: AgentChatEventEnvelope) => void) => drain.subscribe(listener),
   } satisfies PersonalAgentChatApi;
   // The one widening: callers see the full project shape, and treat the
   // methods this adapter leaves out as optional by checking for them.

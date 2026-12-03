@@ -393,7 +393,7 @@ describe("ReasoningEffortPicker", () => {
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("clears the effort when the active tier is clicked again", async () => {
+  it("keeps the effort when the active tier is clicked again (never a silent Auto)", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     reasoningByFamilyStore.anthropic = "medium";
@@ -409,8 +409,9 @@ describe("ReasoningEffortPicker", () => {
     const medium = radios.find((el) => el.getAttribute("aria-checked") === "true");
     expect(medium).toBeTruthy();
     await user.click(medium!);
-    expect(onChange).toHaveBeenCalledWith(null);
-    expect(reasoningByFamilyStore.anthropic).toBeUndefined();
+    expect(onChange).toHaveBeenCalledWith("medium");
+    expect(onChange).not.toHaveBeenCalledWith(null);
+    expect(reasoningByFamilyStore.anthropic).toBe("medium");
   });
 
   it("does not open the popover when disabled", async () => {

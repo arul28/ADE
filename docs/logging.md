@@ -279,6 +279,15 @@ is `ade_feature_used` with `feature: "issues"`, `action:
 `renderer/components/app/linear/linearDisplayPreferences.ts`. No value, view,
 team, project or issue crosses; a per-control one-hour dedupe key bounds it.
 
+**Scouts.** The brain records two content-free facts as `ade_feature_used`
+with `feature: "cto"` (`ctoHomeProductAnalytics.ts`): `scout_hosted`
+(`started`, `mode: "automatic"`) when its bots scope makes a scout's chat ready
+on this computer, deduped to one a day, and `scout_ask` (`completed`) when a
+scout's home accepts an ask (`acceptBotAsk`), `mode` `automatic` from an agent
+and `manual` from a terminal, one an hour per mode. Never the scout, its name,
+project or model, the question, the asker or the machine. At most 49 a day per
+installation, under the existing `ade_feature_used` budget.
+
 **Fallback chains.** A chat's fallback chain saved or cleared is
 `ade_feature_used` with `feature: "chat"`, `action: "fallback_chain_set"` and
 `outcome` `enabled` or `disabled`; a usage limit moving a chat down its chain is

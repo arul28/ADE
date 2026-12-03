@@ -599,8 +599,28 @@ h6 {
   border-top: 1px solid var(--shell-sidebar-separator);
 }
 
+/* On a narrow sidebar CTO and History go icon-only first (ProjectSidebar's
+   `useCompactFooter`), so DAEX Scouts keeps its label. A hidden label stays
+   in place at zero width so its width can still be read. */
+.ade-project-sidebar-footer-label {
+  white-space: nowrap;
+}
+
+.ade-project-sidebar-footer-item.ade-project-sidebar-footer-scouts {
+  gap: 5px;
+  padding: 0 6px;
+}
+
+.ade-project-sidebar-footer-label[data-compact] {
+  display: inline-block;
+  width: 0;
+  margin-left: -6px;
+  overflow: hidden;
+}
+
 .ade-project-sidebar-footer-item {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 6px;
   height: 26px;

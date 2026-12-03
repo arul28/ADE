@@ -58,6 +58,13 @@ export const SAVED_CHATS_MACHINE_PREFIX = "cloud-saved:";
  */
 export const SAVED_CHAT_STOPPED_STATUS = "interrupted";
 
+/**
+ * The saved row status of a chat that waits on the person (an approval or a
+ * question). Its computer sleeps meanwhile and keeps the card, so a client
+ * shows the chat as Needs you, not Done.
+ */
+export const SAVED_CHAT_WAITING_STATUS = "waiting";
+
 /** The machine key a saved-chat machine id names, or null. */
 export function savedChatsMachineKey(machineId: string | null | undefined): string | null {
   if (!machineId?.startsWith(SAVED_CHATS_MACHINE_PREFIX)) return null;

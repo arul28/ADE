@@ -49,6 +49,17 @@ export const BRAND = Object.freeze({
   /** Feature names. */
   CLOUD_NAME: `${NAME} Cloud`,
   BETA_NAME: `${NAME} Beta`,
+  /**
+   * The bots feature (code, types, keys and routes say `bot`; copy says
+   * scout). Components read these and never write the word themselves.
+   * A project's automatic one is still named "<Project> CTO".
+   */
+  BOTS_NAME: `${NAME} Scouts`,
+  /** The top-bar tab and the iPhone tab. */
+  BOTS_TAB_LABEL: "Scouts",
+  /** One of them, in running text: "a scout". Capitalise at a sentence start. */
+  BOT_NOUN: "scout",
+  BOTS_NOUN: "scouts",
 } as const);
 
 export type Brand = typeof BRAND;

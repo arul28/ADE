@@ -15,8 +15,9 @@
 //   4. It publishes itself on the tailnet (`tailscale serve --tcp=<port>`) and turns off forwards it
 //      thinks are stale, which is machine-wide state the installed brain relies on. Every tailscale
 //      call answers empty here, so a measurement brain never reads or changes the tailnet config.
-//   5. It talks to ADE's cloud (relay tunnel, push relay, analytics, crash reports). Name lookups for
-//      ade-app.dev, posthog and sentry fail here (ENOTFOUND), so a scratch home never publishes itself.
+//   5. It talks to ADE's cloud (account server, relay tunnel, push relay, analytics, crash reports). Name
+//      lookups and fetches of ade-app.dev, *.workers.dev (the account server and the relays live there),
+//      posthog and sentry fail here (ENOTFOUND), so a scratch home never reaches production, even signed in.
 // Each blocked call runs /usr/bin/true instead (on Windows `cmd.exe /d /c exit 0`), so callers see a normal
 // empty result. Nothing else changes.
 "use strict";
@@ -25,7 +26,7 @@ const childProcess = require("node:child_process");
 const util = require("node:util");
 const dns = require("node:dns");
 
-const BLOCKED_HOSTS = /(^|\.)(ade-app\.dev|posthog\.com|sentry\.io)$/i;
+const BLOCKED_HOSTS = /(^|\.)(ade-app\.dev|workers\.dev|posthog\.com|sentry\.io)$/i;
 const originalLookup = dns.lookup;
 dns.lookup = function guardedLookup(host, ...rest) {
   if (BLOCKED_HOSTS.test(String(host ?? ""))) {
@@ -49,6 +50,25 @@ dns.promises.lookup = function guardedPromisesLookup(host, ...rest) {
   }
   return originalPromisesLookup.call(this, host, ...rest);
 };
+
+// fetch (undici) resolves names itself; refuse the same hosts before it does.
+const originalFetch = globalThis.fetch;
+if (typeof originalFetch === "function") {
+  globalThis.fetch = function guardedFetch(input, init) {
+    let host = "";
+    try {
+      host = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url).hostname;
+    } catch {
+      // Not a URL fetch can read; let fetch report it.
+    }
+    if (BLOCKED_HOSTS.test(host)) {
+      return Promise.reject(Object.assign(new TypeError(`fetch failed (guard-sync-port.cjs: ${host})`), {
+        cause: Object.assign(new Error(`getaddrinfo ENOTFOUND ${host}`), { code: "ENOTFOUND", hostname: host }),
+      }));
+    }
+    return originalFetch.call(this, input, init);
+  };
+}
 
 const guardedPorts = new Set([8787]);
 for (const part of String(process.env.ADE_PERF_GUARD_PORTS ?? "").split(",")) {

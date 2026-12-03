@@ -236,7 +236,7 @@ describe("registerQuickPrompt", () => {
     await expect(send(IPC.quickPromptPopupOpenInMain, popup.webContents.id, open)).resolves.toEqual({ ok: true });
     expect(popup.isVisible()).toBe(false);
     expect(windows.broughtForward).toEqual([remoteWindow]);
-    expect(openedIn(remoteWindow)).toEqual([{ ...open, pin: expect.objectContaining(REMOTE_BINDING) }]);
+    expect(openedIn(remoteWindow)).toEqual([{ ...open, pin: expect.objectContaining(REMOTE_BINDING), project: null }]);
     expect(openedIn(localWindow)).toEqual([]);
 
     popup.destroy();

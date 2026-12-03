@@ -225,7 +225,12 @@ NoMac, everything else to Agent 37. Contract shapes: `CloudMacOffer`,
 - **Updates and the screen.** Each session's start brings a Mac's DAEX to
   its channel's newest build before the brain starts (forward only, bounded,
   `ADE_MIN_VERSION` as the floor), and grants the brain Screen Recording and
-  Accessibility, so `daex screen` drives the Mac's own screen. A brain of a
+  Accessibility, so `daex screen` drives the Mac's own screen (including real
+  pointer input and `daex screen hover` without a user approval card, while
+  still respecting viewer takeovers). A stop keeps `~/drive` (repositories,
+  chats, build caches); Simulator devices on `/` do not survive a stop, and
+  `cloudMacDriveCare` cleans both Xcode's DerivedData and DAEX's per-worktree
+  `ios-simulator/DerivedData` under `~/drive/src/`. A brain of a
   later release brings an older drive's scripts to its own. Details:
   `infra/ade-cloud-mac/README.md`.
 - **Commands and `--machine` calls.** A Mac takes minutes to start, longer
@@ -335,6 +340,8 @@ server with `ADE_ACCOUNT_DIRECTORY_URL`.
 
 - Each copy is sealed with the account's key (`seal.ts`); only the account's
   computers write, every read checks the owner.
+- A chat is marked for its copy when its first turn starts, so one whose first
+  turn still waits on the person has a copy too.
 - The computer writes copies before it rests (`cloudRestSave.ts`: idle step,
   `daex cloud prepare-stop`, `daex cloud save-for-rest`), redacted, skipping
   unchanged ones. Provider history in capsules is redacted string by string so
@@ -343,7 +350,8 @@ server with `ADE_ACCOUNT_DIRECTORY_URL`.
 - **Proof in a saved chat** (`cloudProofSave.ts`): cited pictures go as WebP
   (≤2,000 px), videos as one still; at most 40 a save. Stored beside the chat
   (`/cloud/chats/:machine/:chat/proof/:artifact`), pictures only, ≤3 MB, 60 per
-  chat. Clients show it instead of "asleep" without waking; a video offers
+  chat. A picture quoted from another chat is read from that chat's copy
+  (same account and project). Clients show it instead of "asleep" without waking; a video offers
   **Wake to play**.
 
 ### Send to an asleep or deleted computer (the message queue)
@@ -1822,6 +1830,30 @@ and backups and deletes the computer, keeping the lane. A run that cannot start
 fails before anything is made and the person hears by push (and at most one
 email a day per rule). See [automations](../automations/README.md).
 
+### A scout's computer
+
+A [scout](../bots/README.md) whose home is DAEX Cloud has its own Small
+computer, on every plan including Free (Free pays for unattended time from its
+credits by the normal price rules). `POST /cloud/launches` with
+`kind: "bot"`, `bot: { botId }` makes it: no repository, lane or chat. One
+live computer per scout (409 `bot_has_computer`, `botComputers.ts`); it counts
+toward the plan's computer limit like any other. A CTO home computer made
+before scouts is read as that project's CTO scout from its metadata.
+
+- **Reading never wakes it.** Screens read a resting scout from the account:
+  `GET /cloud/bots/:id/copy` (its memory and story, vault kind `cto_copy`,
+  key `bot.<id>`) and the saved chat. A DAEX Cloud scout is never drawn
+  asleep or offline.
+- **Doing wakes it.** A send, an ask or a run wakes it; a plain-text send to a
+  resting scout is queued (`BotQueuedSend`) like any queued message.
+- **A scout's ask is never a person's act.** A queued message with
+  `origin: "bot"` makes no proof, opens no ad window and resets no meter.
+  Daily bounds per account: `bot_queue_asks` 2,000, `event_filter_checks`
+  20,000, `bot_reads` 60 a minute.
+- **Event wakes** carry the scout's filters, checked on the server first
+  ([Event filters before a wake](../automations/README.md#event-filters-before-a-wake)).
+  A cloud scout takes no signed webhooks.
+
 Other account routes: `POST /cloud/instances/:id/sign-ins` (remote provider
 sign-in, `CLOUD_REMOTE_SIGN_IN`), `POST /cloud/projects/computers/delete` (a
 project's computers, `saveBeforeDelete`). The typed client is
@@ -1937,6 +1969,10 @@ Cloud computers update themselves (image and DAEX) only when idle
 (`updates.ts`): before sleeping, the keep-awake loop asks
 `GET /cloud/instances/:id/update-check`. Only a tested image
 (`auto_update_<channel>`); a computer follows the track of the app that made it.
+While one of the person's own computers is on Beta (`machines.update_track`, its
+heartbeat), every cloud computer is made on Beta, whatever started it, and a
+Stable one moves to Beta at its next idle check (`accountOnBeta`,
+`followAccountTrack`); it never moves back.
 Each brain start posts `POST /cloud/instances/:id/booted`; no report in 15
 minutes rolls back once to `previous_template`. Automatic updates use a free
 window, not the person's credits. Clients show "Updates itself when idle",
@@ -1994,7 +2030,20 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   live approval card with it, a chat waiting on the person holds the Mac up
   for 15 minutes from the start of the wait (`waiting_on_person`,
   `CLOUD_MAC_WAITING_ON_PERSON_GRACE_MS`), then it stops as usual. A Linux
-  sleep keeps the card in memory.
+  sleep usually keeps the card in memory: the saved row reads Needs you (status
+  `waiting`), the saved copy shows the card, and the answer wakes the computer.
+  An agent that works on past its open card (`daex secrets request` in the
+  background) is busy, not waiting (`worksPastOpenCard`).
+- **Closing a card** hides it at once and shows the chat at work while the
+  computer wakes; a failed answer brings it back (`closingPendingInputs.ts`).
+- **A card whose session died with its computer** (a Mac that stopped, a crash, a
+  sleep that lost its memory) has nothing waiting on it. Any answer, a no
+  included, continues the chat with a message that says it. A typed key or secret
+  is not saved and never in that message: the agent asks again. Any provider, any
+  computer (`settleUnclaimedPendingInput`).
+- **A chat an agent starts on a new cloud lane** has nobody to answer its
+  prompts, so an Auto or full-auto chat's one runs at that level too unless the
+  command names a mode (`withCallerAccess`).
 - **Typing** in a cloud chat sends `chat.warmupModel` (`sdkOnly`) at most every
   30 s (`CLOUD_TYPING_PING_MS`); it keeps an awake computer awake (within 20
   minutes of real work, `CLOUD_TYPING_KEEPS_AWAKE_MS`) but never wakes one.

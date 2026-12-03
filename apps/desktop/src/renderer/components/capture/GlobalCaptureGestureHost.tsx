@@ -22,6 +22,10 @@ import {
   readCaptureGestureEnabled,
 } from "./captureGestureLocalSettings";
 import { CaptureFlyIn } from "./CaptureFlyIn";
+import { currentBotCaptureTarget, type BotCaptureTarget } from "../bots/botCaptureTarget";
+import { useMainScout } from "../bots/useMainScout";
+import { isBotsTabRoute } from "../../lib/botsRoute";
+import { BRAND } from "../../../shared/brand";
 
 /**
  * The renderer half of the global capture gesture.
@@ -31,7 +35,8 @@ import { CaptureFlyIn } from "./CaptureFlyIn";
  * while ADE is in the BACKGROUND, so nothing that only exists on the CTO tab
  * could receive it.
  *
- * The target is always the CTO. The shot is staged as a composer attachment,
+ * The target is the CTO, or the scout whose page is open (DAEX Scouts,
+ * `bots/botCaptureTarget.ts`). The shot is staged as a composer attachment,
  * alongside a structured note about ADE's own view when
  * ADE's own window is what got captured.
  */
@@ -48,6 +53,9 @@ export function GlobalCaptureGestureHost() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const locationRef = useRef(location);
+  const mainScout = useMainScout();
+  const mainScoutRef = useRef(mainScout);
+  mainScoutRef.current = mainScout;
   locationRef.current = location;
 
   /** Everything the view-state composer needs, read at capture time. */
@@ -76,8 +84,40 @@ export function GlobalCaptureGestureHost() {
     }));
   }, []);
 
+  /** A scout's page is open: the shot goes to that scout, staged on its home. */
+  const deliverToScout = useCallback(async (shot: CaptureGestureShot, target: BotCaptureTarget): Promise<void> => {
+    const plan = planCaptureAttachments(shot, readViewState(), encodeUtf8Base64);
+    const staged: AgentChatFileRef[] = [];
+    try {
+      const savedImage = await target.saveTempAttachment({ data: plan.image.data, filename: plan.image.filename });
+      staged.push({ path: savedImage.path, type: "image" });
+      if (plan.context) {
+        const savedContext = await target.saveTempAttachment({ data: plan.context.data, filename: plan.context.filename });
+        staged.push({ path: savedContext.path, type: "file" });
+      }
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : String(error));
+      return;
+    }
+    for (const attachment of staged) {
+      window.dispatchEvent(new CustomEvent("ade:agent-chat:add-attachment", {
+        detail: { sessionId: target.sessionId, attachment },
+      }));
+    }
+  }, [readViewState]);
+
   const deliverToComposer = useCallback(async (shot: CaptureGestureShot): Promise<void> => {
     const ade = window.ade;
+    const scout = isBotsTabRoute(locationRef.current.pathname) ? currentBotCaptureTarget() : null;
+    if (scout) {
+      await deliverToScout(shot, scout);
+      return;
+    }
+    const main = mainScoutRef.current;
+    if (main.ctoDeleted) {
+      setNotice(`This project has no CTO. Open ${main.scout?.name ?? `a ${BRAND.BOT_NOUN}`} and capture there.`);
+      return;
+    }
     // The CTO lives on its home machine. Use the page's own resolution of it;
     // without one, open the CTO (which resolves it) rather than guess, because
     // guessing would wake a CTO on whichever machine the tab is bound to.
@@ -137,7 +177,7 @@ export function GlobalCaptureGestureHost() {
         detail: { sessionId: session.id, attachment },
       }));
     }
-  }, [navigate, readViewState]);
+  }, [deliverToScout, navigate, readViewState]);
 
   useEffect(() => {
     // `captureGestureBridgeAvailable()` rather than a property read: the hosted

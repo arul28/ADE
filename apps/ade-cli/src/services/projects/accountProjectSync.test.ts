@@ -75,6 +75,68 @@ describe("account project sync", () => {
     expect(readAccountProjectState(adeDir).published).toBeNull();
   });
 
+  it("links a copy to the account project only while its origin still names the address it was published for", async () => {
+    const record = {
+      projectId: "project-1",
+      rootPath: "/home/dev/app",
+      gitOriginUrl: "https://github.com/octo/app.git",
+      catalogVisibility: "recent",
+      registrationSource: "user",
+      lastOpenedAt: 1,
+      githubRepoId: null,
+    } as unknown as ProjectRecord;
+    const written: Array<Array<{ projectId: string; accountProjectId?: string | null; gitOriginUrl?: string | null }>> = [];
+    const registry = {
+      path: path.join(adeDir, "projects.json"),
+      list: () => [record],
+      setAccountLinks: (links: Array<{ projectId: string; accountProjectId?: string | null; gitOriginUrl?: string | null }>) => {
+        written.push(links);
+        return links.length;
+      },
+      resolveMovedProjectId: () => null,
+    } as unknown as Pick<ProjectRegistry, "list" | "setAccountLinks" | "resolveMovedProjectId" | "path">;
+    let moveDuringPublish = false;
+    const fetchImpl = vi.fn(async (_url: URL | string, init?: RequestInit) => {
+      if (init?.method === "PUT") {
+        // The checkout's origin moves to another repository while the publish is in flight.
+        if (moveDuringPublish) (record as { gitOriginUrl: string }).gitOriginUrl = "https://github.com/octo/other.git";
+        return new Response(JSON.stringify({ cursor: 0, copies: [{ checkoutId: "project-1", status: "linked", projectId: `ap_${"c".repeat(32)}` }] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ projects: [], cursor: 0, reset: true, copies: [] }), { status: 200 });
+    });
+    let now = 1_000_000;
+    const sync = createAccountProjectSync({
+      adeDir,
+      registry,
+      getAccountUserId: () => "account-a",
+      lookupRepo: vi.fn(async () => ({ kind: "not_found" as const })),
+      readFolderStates: vi.fn(async (list: readonly unknown[]) => list.map(() => "present" as const)),
+      isDevTestMachine: () => false,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      now: () => now,
+    });
+    const heartbeat: AccountProjectHeartbeat = {
+      baseUrl: "https://directory.test",
+      accessToken: tokenFor("account-a"),
+      machineKey: "machine-1",
+      accountOwnerId: null,
+      accountProjectsCursor: 0,
+    };
+
+    sync.afterHeartbeat(heartbeat);
+    await sync.idle();
+    expect(written.at(-1)?.[0]).toMatchObject({ accountProjectId: `ap_${"c".repeat(32)}`, gitOriginUrl: "https://github.com/octo/app.git" });
+
+    // A new folder state forces a publish; the origin moves while it runs.
+    moveDuringPublish = true;
+    (record as { lastOpenedAt: number }).lastOpenedAt = 2;
+    (record as { rootPath: string }).rootPath = "/home/dev/app-moved";
+    now += 60 * 60_000;
+    sync.afterHeartbeat(heartbeat);
+    await sync.idle();
+    expect(written.at(-1)?.[0]).toMatchObject({ accountProjectId: null, gitOriginUrl: "https://github.com/octo/other.git" });
+  });
+
   it("counts a project opened on purpose as a copy in a hidden folder, but the first fill adds only real folders", async () => {
     const records = ([
       // [folder, source, name]

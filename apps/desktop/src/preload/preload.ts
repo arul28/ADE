@@ -1410,6 +1410,17 @@ import type {
   BuiltInBrowserStatus,
   BuiltInBrowserTabArgs,
   BuiltInBrowserTabTargetArgs,
+  BotChatEventSubscribeResult,
+  BotChatPushPayload,
+  BotChatPushState,
+  BotChatPushUnsupportedReason,
+  BotEvent,
+  BotId,
+  BotLook,
+  BotMachineTarget,
+  BotRegistryParse,
+  BotRegistryChange,
+  BotsCallRequest,
   PersonalChatCallArgs,
   PersonalChatMachineTarget,
   PersonalChatCallResponse,
@@ -5986,6 +5997,8 @@ const adeBridge = {
     ping: async (): Promise<"pong"> => ipcRenderer.invoke(IPC.appPing),
     setDockBadgeCount: async (count: number): Promise<{ ok: true }> =>
       ipcRenderer.invoke(IPC.appSetDockBadgeCount, { count }),
+    claimTurnChime: async (args: { key: string; onlyInBackground: boolean }): Promise<{ play: boolean }> =>
+      ipcRenderer.invoke(IPC.appClaimTurnChime, args),
     setIgnoreMenuShortcuts: async (ignore: boolean): Promise<{ ok: true }> =>
       ipcRenderer.invoke(IPC.appSetIgnoreMenuShortcuts, { ignore }),
     getInfo: async (): Promise<AppInfo> => ipcRenderer.invoke(IPC.appGetInfo),
@@ -6874,6 +6887,121 @@ const adeBridge = {
         clearProjectScopedReadCaches();
       }
       return result;
+    },
+  },
+  /**
+   * DAEX Scouts (`shared/types/bots.ts`). `list` and `registryWrite` are the
+   * account's registry: no pin, nothing woken. `call` goes to the scout's home
+   * and only there: `target` is required, and main refuses a call without one
+   * rather than sending it to this window's machine.
+   */
+  bots: {
+    list: async (): Promise<AccountSettingsResult<BotRegistryParse>> => ipcRenderer.invoke(IPC.botsList),
+    registryWrite: async (write: BotRegistryChange): Promise<AccountSettingsResult<true>> =>
+      ipcRenderer.invoke(IPC.botsRegistryWrite, write),
+    call: async <T = unknown>(request: BotsCallRequest, target: BotMachineTarget): Promise<T> =>
+      ipcRenderer.invoke(IPC.botsCall, request, target ?? null) as Promise<T>,
+    // A plain chat made a scout on the chat's machine (`botCallRouter.adoptChat`).
+    adoptChat: async (request: { target: BotMachineTarget; sessionId: string; name: string; look?: BotLook | null }): Promise<{ botId: BotId; sessionId: string }> =>
+      ipcRenderer.invoke(IPC.botsAdoptChat, request) as Promise<{ botId: BotId; sessionId: string }>,
+    // A scout's "needs you" or notice as this desktop's system notification (`botDesktopAlert`).
+    alert: async (request: { botId: BotId; kind: "needs_you" | "message"; name: string; at: string; line?: string | null }): Promise<void> => {
+      await ipcRenderer.invoke(IPC.botsAlert, request);
+    },
+    /**
+     * Registry and status changes, from main: this computer's brain's scout
+     * stream (any machine's registry change, this brain's scouts' status) and
+     * this window's own writes. While that stream is down, or the brain is too
+     * old for it, a registry change arrives as the account settings change
+     * notice of the runtime this window streams from instead, so each change
+     * comes once (no poll either way).
+     */
+    onEvent: (cb: (event: BotEvent) => void): (() => void) => {
+      let live = false;
+      let stateHeard = false;
+      const listener = (_event: Electron.IpcRendererEvent, payload: BotEvent | null, state?: { live?: unknown }) => {
+        if (state && typeof state.live === "boolean") {
+          live = state.live;
+          stateHeard = true;
+        }
+        if (payload) cb(payload);
+      };
+      ipcRenderer.on(IPC.botsEvent, listener);
+      void (ipcRenderer.invoke(IPC.botsEventStreamLive) as Promise<unknown>).then((value) => {
+        // A pushed state is newer than this answer.
+        if (!stateHeard) live = value === true;
+      }, () => {});
+      const removeSettings = remoteAccountSettingsChangedFanout.subscribe(() => {
+        if (!live) cb({ kind: "registry" });
+      });
+      return () => {
+        ipcRenderer.removeListener(IPC.botsEvent, listener);
+        removeSettings();
+      };
+    },
+    /**
+     * One scout's chat events, pushed from its home (`target`), as the
+     * buffered payloads `chat.streamEvents` reads. `onState` says whether the
+     * push is live; `unsupported` or `ended` means none comes (the home is not
+     * connected, or older): keep reading the event buffer then.
+     */
+    onChatEvent: (
+      botId: BotId,
+      target: BotMachineTarget,
+      cb: (payload: BotChatPushPayload) => void,
+      onState?: (state: BotChatPushState, reason?: BotChatPushUnsupportedReason) => void,
+    ): (() => void) => {
+      let subscriptionId: string | null = null;
+      let done = false;
+      const held: Array<{ id: string; payload: BotChatPushPayload | null }> = [];
+      // A null payload: the home's stream ended (its connection dropped).
+      const take = (payload: BotChatPushPayload | null) => {
+        if (payload) {
+          cb(payload);
+          return;
+        }
+        done = true;
+        ipcRenderer.removeListener(IPC.botsChatEvent, listener);
+        onState?.("ended");
+      };
+      const listener = (_event: Electron.IpcRendererEvent, id: unknown, payload: unknown) => {
+        if (done || typeof id !== "string") return;
+        const value = payload && typeof payload === "object" && !Array.isArray(payload) ? payload as BotChatPushPayload : null;
+        if (subscriptionId == null) {
+          held.push({ id, payload: value });
+          return;
+        }
+        if (id === subscriptionId) take(value);
+      };
+      ipcRenderer.on(IPC.botsChatEvent, listener);
+      void (ipcRenderer.invoke(IPC.botsChatSubscribe, botId, target ?? null) as Promise<BotChatEventSubscribeResult>).then((answer) => {
+        if (answer?.state !== "live") {
+          ipcRenderer.removeListener(IPC.botsChatEvent, listener);
+          if (!done) onState?.("unsupported", answer?.reason ?? "failed");
+          done = true;
+          return;
+        }
+        if (done) {
+          void ipcRenderer.invoke(IPC.botsChatUnsubscribe, answer.subscriptionId).catch(() => {});
+          return;
+        }
+        subscriptionId = answer.subscriptionId;
+        onState?.("live");
+        for (const entry of held.splice(0)) {
+          if (done) break;
+          if (entry.id === subscriptionId) take(entry.payload);
+        }
+      }, () => {
+        ipcRenderer.removeListener(IPC.botsChatEvent, listener);
+        if (!done) onState?.("unsupported", "failed");
+        done = true;
+      });
+      return () => {
+        if (done) return;
+        done = true;
+        ipcRenderer.removeListener(IPC.botsChatEvent, listener);
+        if (subscriptionId) void ipcRenderer.invoke(IPC.botsChatUnsubscribe, subscriptionId).catch(() => {});
+      };
     },
   },
   personalChats: {
@@ -8264,8 +8392,8 @@ const adeBridge = {
     },
     // A project window: a chat or route the pop-up hands it. A chat carries
     // its own pin (`QuickPromptOpenInMain.pin`), and the open keeps it.
-    onOpenInWindow: (cb: (open: import("../shared/quickPrompt").QuickPromptOpenInMain) => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, open: import("../shared/quickPrompt").QuickPromptOpenInMain) => cb(open);
+    onOpenInWindow: (cb: (open: import("../shared/quickPrompt").QuickPromptOpenInWindow) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, open: import("../shared/quickPrompt").QuickPromptOpenInWindow) => cb(open);
       ipcRenderer.on(IPC.quickPromptOpenInWindow, listener);
       return () => ipcRenderer.removeListener(IPC.quickPromptOpenInWindow, listener);
     },
@@ -8292,6 +8420,32 @@ const adeBridge = {
       setPointerThrough: (through: boolean): void => ipcRenderer.send(IPC.quickPromptPopupPointer, through),
       openInMain: async (target: import("../shared/quickPrompt").QuickPromptOpenInMain): Promise<{ ok: boolean }> =>
         ipcRenderer.invoke(IPC.quickPromptPopupOpenInMain, target),
+      /**
+       * Opens a project for the pop-up with main's own "open project" calls.
+       * Straight to main, not through `project.switchToPath`: this page stays
+       * on its project until main binds the new one and sends a show, so a
+       * prompt sent meanwhile still goes to the project on screen.
+       *
+       * `picks` are the ways to open one project, best first. They are one pick:
+       * told to main once, so a fallback that runs after a later press is dropped too.
+       */
+      pickProject: async (picks: readonly import("../shared/quickPrompt").QuickPromptProjectPick[]): Promise<void> => {
+        ipcRenderer.send(IPC.quickPromptPopupPicking);
+        let failure: unknown = null;
+        for (const pick of picks) {
+          try {
+            if (pick.kind === "local") await ipcRenderer.invoke(IPC.projectSwitchToPath, { rootPath: pick.rootPath });
+            else if (pick.kind === "remote") await ipcRenderer.invoke(IPC.remoteRuntimeOpenProject, { id: pick.targetId, projectId: pick.projectId });
+            else await ipcRenderer.invoke(IPC.adeCloudOpenProject, { binding: pick.binding });
+            return;
+          } catch (error) {
+            failure ??= error;
+          }
+        }
+        throw failure;
+      },
+      screenshot: async (): Promise<import("../shared/quickPrompt").QuickPromptScreenshot> =>
+        ipcRenderer.invoke(IPC.quickPromptPopupScreenshot),
     },
   },
   usage: {

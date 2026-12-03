@@ -1596,15 +1596,59 @@ export type AgentChatBoardMoveMetadata = {
 };
 
 /**
- * The chat that sent a message, when that chat is not the person. Today only
- * the CTO, from its `sendChatMessage`, `steerChat` and `spawnChat` tools, on
- * its own machine or another. It travels in the message's metadata, so the
- * machine that runs the chat reads it the same way.
+ * The chat that sent a message, when that chat is not the person. It travels
+ * in the message's metadata, so the machine that runs the chat reads it the
+ * same way.
+ * - `cto`: a project's CTO, from its `sendChatMessage`, `steerChat` and
+ *   `spawnChat` tools, on its own machine or another.
+ * - `bot`: a bot (`shared/types/bots.ts`): its ask of another bot, or its
+ *   answer delivered back (`botReply`).
+ * - `chat`: an ordinary chat asking a bot through `@bot` / `daex bots ask`.
+ * `requestId` and `hops` are the ask's (`BotAskArgs`); an ask with more than
+ * `BOT_ASK_MAX_HOPS` hops is refused. Ids are plain strings here (a bot id is
+ * `BotId`) so this file needs no import of the bots types.
  */
-export type AgentChatSentByMetadata = {
-  kind: "cto";
-  /** The CTO thread that sent it, on the CTO's machine. */
-  sessionId?: string;
+export type AgentChatSentByMetadata =
+  | {
+    kind: "cto";
+    /** The CTO thread that sent it, on the CTO's machine. */
+    sessionId?: string;
+  }
+  | {
+    kind: "bot";
+    botId: string;
+    /** The bot's name when it sent this. */
+    name: string;
+    /** The bot's thread, on its home. */
+    sessionId?: string;
+    requestId?: string;
+    hops?: number;
+  }
+  | {
+    kind: "chat";
+    sessionId: string;
+    machineKey: string;
+    title?: string;
+    requestId: string;
+    hops: number;
+  };
+
+/**
+ * Set only by the host on a bot's answer delivered into the chat that asked
+ * it (`botAskRelay`): the pane draws it with the bot's look and name, and it
+ * wakes that chat's agent. `outcome`: `answered` (its final text), `no_reply`
+ * (the turn ended with nothing to say) or `failed`. `look` is a snapshot, so
+ * the row draws with no registry read; values a build does not know fall back
+ * to the bot's default look.
+ */
+export type AgentChatBotReplyMetadata = {
+  botId: string;
+  name: string;
+  requestId: string;
+  outcome: "answered" | "no_reply" | "failed";
+  /** The bot's thread on its home, for "open the bot". */
+  sessionId?: string | null;
+  look?: { animal: string; color: string } | null;
 };
 
 /** The metadata a CTO adds to a message it sends to a chat. */
@@ -1645,6 +1689,8 @@ export type AgentChatEventMetadata = Record<string, unknown> & {
    * person's own, and the agent is told who sent it.
    */
   sentBy?: AgentChatSentByMetadata;
+  /** Set only by the host: a bot's answer to an ask this chat made (`AgentChatBotReplyMetadata`). */
+  botReply?: AgentChatBotReplyMetadata;
   /** Marks a synthetic unattended turn started by ADE's durable scheduler. */
   scheduledWake?: AgentChatScheduledWakeMetadata;
   /** Rides a `subagent` completion delivery so the renderer can render its
@@ -2225,6 +2271,18 @@ export type AgentChatEvent =
       terminalReason?: string;
       terminalReasonSource?: "sdk";
       runtime?: AgentChatRuntime;
+      /**
+       * Stamped by the brain when the turn ended telling the person nothing:
+       * the CTO closed it with `noReply`, answered with a reaction only, or it
+       * was the hidden review turn. The completion chime stays silent for it.
+       */
+      quiet?: true;
+      /**
+       * Stamped by the brain when the chat is a subagent another chat spawned
+       * (`spawnKind: "subagent"`). The completion chime skips it unless the
+       * person has it open.
+       */
+      subagent?: true;
     }
   | {
       type: "activity";
@@ -3757,6 +3815,12 @@ export type AgentChatSession = PersonalAttachmentRootsField & {
   /** Set on Devin Cloud chats driven over the ACP relay. */
   devinCloud?: AgentChatDevinCloudConfig | null;
   identityKey?: AgentChatIdentityKey;
+  /**
+   * The bot this identity chat is (`identityKey: "cto"` means "a bot's
+   * never-ending chat"). Set on bots-scope sessions; left out on a project's
+   * CTO session, which its runtime maps to `ctoBotIdFor(<project scope>)`.
+   */
+  botId?: string;
   surface?: AgentChatSurface;
   personalProfile?: AgentChatPersonalProfile;
   automationId?: string | null;
@@ -4013,6 +4077,10 @@ export type AgentChatSessionSummary = PersonalAttachmentRootsField & {
   devinRuntime?: AgentChatRuntime;
   devinCloud?: AgentChatDevinCloudConfig | null;
   identityKey?: AgentChatIdentityKey;
+  /** The bot this identity chat is; see `AgentChatSession.botId`. */
+  botId?: string;
+  /** The bot whose chat started this one, when a bot did (`parentIdentityKey` is then `cto`). */
+  parentBotId?: string | null;
   /**
    * The spawning chat's identity, when it had one — `"cto"` for work the CTO
    * started. Lets a roster badge a chat's origin without resolving the parent
@@ -5063,6 +5131,12 @@ export type AgentChatCreateArgs = PersonalAttachmentRootsField & {
   acpPermissionMode?: AgentChatAcpPermissionMode;
   acpConfigSnapshot?: AgentChatAcpConfigSnapshot | null;
   identityKey?: AgentChatIdentityKey;
+  /**
+   * The bot this identity chat is (`shared/types/bots.ts`), for a chat made
+   * in a bots scope. Left out on a project's CTO session: its runtime maps
+   * that one session to `ctoBotIdFor(<project scope>)`.
+   */
+  botId?: string;
   surface?: AgentChatSurface;
   personalProfile?: AgentChatPersonalProfile;
   automationId?: string | null;
@@ -6672,8 +6746,15 @@ export function isUnsupportedActiveTurnDispatchModeError(message: string): boole
  * `mode: "immediate"` (it interjects during an in-progress turn), and Pi
  * through its SDK's `steer`.
  *
- * In user copy the list reads "Claude, Codex, Cursor, OpenCode or Copilot"
- * (`CTO_ELIGIBLE_PROVIDERS_COPY`).
+ * This is the gate for every CTO and scout, wherever it runs (its project
+ * runtime or its home's bots scope). In user copy the list reads "Claude,
+ * Codex, Cursor, OpenCode or Copilot" (`CTO_ELIGIBLE_PROVIDERS_COPY`).
+ *
+ * OpenCode in the bots scope: verified live on 2026-12-03. A scout's own
+ * `daex` commands get in by the chat they name, and an OpenCode scout's shell
+ * carried `ADE_CHAT_SESSION_ID` and `DAEX_CHAT_SESSION_ID` equal to its own
+ * chat id (set per session, `openCodeSession.ts`), so the earlier bots-scope
+ * exclusion of OpenCode was lifted.
  */
 // Verified live as the CTO on 2026-11-14: a message sent mid-turn joins the
 // same turn, the CTO's tools load, its notes reach the model, and `replyNow`
@@ -6683,6 +6764,7 @@ export const CTO_LIVE_REDIRECT_PROVIDERS: readonly ProviderId[] = PROFILE_PROVID
   isSupported(PROVIDER_PROFILES[provider].chat.steer.liveRedirect)
   && ACTIVE_TURN_DISPATCH_MODES[provider].some((mode) => mode !== "queue")
 ));
+
 
 /**
  * `system_notice.status` of the quiet row ADE writes when it gives the CTO a
@@ -6867,6 +6949,11 @@ export function providerSupportsLiveRedirect(provider: string): boolean {
   return (CTO_LIVE_REDIRECT_PROVIDERS as readonly string[]).includes(
     provider.trim().toLowerCase(),
   );
+}
+
+/** True when an identity chat (`identityKey: "cto"`: a project's CTO or any scout) may run on `provider`. */
+export function ctoMayRunOn(provider: string): boolean {
+  return providerSupportsLiveRedirect(provider);
 }
 
 export type AgentChatSteerArgs = {

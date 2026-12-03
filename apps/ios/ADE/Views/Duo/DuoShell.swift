@@ -420,6 +420,8 @@ private struct DuoAppTabGlyph: View {
   var body: some View {
     if let asset = item.assetImage {
       Label(item.title, image: asset)
+    } else if item.systemImage == BotsIconArt.symbolToken {
+      Label { Text(item.title) } icon: { BotsGlyph(cluster: true) }
     } else {
       Label(item.title, systemImage: item.systemImage ?? "circle")
     }

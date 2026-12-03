@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   handleAccountSettingsRoute,
+  handleDirectoryScoutReleaseFacts,
   MAX_SETTINGS_PER_READ,
 } from "../src/accountSettings";
 import type { AttentionRelayEnv } from "../src/attentionShared";
@@ -270,6 +271,83 @@ describe("account settings store", () => {
       `/attention/account/settings/all/appearance.theme?writtenAt=${encodeURIComponent(longAgo)}&deviceId=device-1`,
     );
     expect(ownDelete.body).toMatchObject({ ok: true, deleted: true });
+  });
+
+  it("holds an account to its scouts cap in the write itself, counting only live scouts", async () => {
+    const scoutId = (n: number) => `bot_${String(n).padStart(26, "0")}`;
+    const scout = (n: number, extra: Record<string, unknown> = {}) =>
+      ({ scope: "all", key: `bots.bot.${scoutId(n)}`, value: { v: 1, id: scoutId(n), name: `Scout ${n}`, ...extra } });
+    // 49 live (two with a `deletedAt` clients read as live), plus one deleted by its record and one by its deleted row: neither counts.
+    expect((await put([...Array.from({ length: 47 }, (_, n) => scout(n)), scout(47, { deletedAt: 1 }), scout(48, { deletedAt: "  " })])).status).toBe(200);
+    expect((await put([
+      scout(90, { deletedAt: "2026-12-01T00:00:00.000Z" }),
+      scout(91),
+      { scope: "all", key: `bots.deleted.${scoutId(91)}`, value: { v: 1, deletedAt: "2026-12-01T00:00:00.000Z" } },
+    ])).status).toBe(200);
+
+    // Two new scouts in one write at 49 (two clients at once): the first takes the last place, the second is refused.
+    const raced = await call("PUT", "/attention/account/settings", {
+      itemResults: true,
+      sentAt: new Date().toISOString(),
+      settings: [scout(60), scout(61)],
+    });
+    expect(raced.body).toMatchObject({ ok: true, written: 1, results: [{ status: "written" }, { status: "rejected", reason: "scouts_limit" }] });
+
+    // At the cap: an older client's new scout gets the sentence, and nothing is stored.
+    const refused = await put([scout(62)]);
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({ ok: false, code: "scouts_limit", error: expect.stringContaining("50 scouts") });
+    const keys = raw.prepare("select setting_key from account_settings where setting_key in (?, ?)").all(`bots.bot.${scoutId(61)}` as never, `bots.bot.${scoutId(62)}` as never);
+    expect(keys).toEqual([]);
+
+    // Editing a scout, deleting one, and other settings still land at the cap; a delete frees a place.
+    expect((await put([scout(3, { name: "Renamed" }), { scope: "all", key: "appearance.theme", value: "dark" }])).status).toBe(200);
+    expect((await put([scout(4, { deletedAt: "2026-12-02T00:00:00.000Z" })])).status).toBe(200);
+    expect((await put([scout(62)])).status).toBe(200);
+
+    // Back at the cap, neither brings a deleted scout back as a 51st: its record
+    // (deleted by `deletedAt` alone) written live again, or removing its deleted row.
+    expect((await put([scout(4)])).status).toBe(409);
+    expect((await call("DELETE", `/attention/account/settings/all/bots.deleted.${scoutId(91)}`)).status).toBe(409);
+  });
+
+  // The account server frees a scout's DAEX Cloud computer on these facts (its `botComputerRelease.ts`):
+  // a scout is deleted only by its tombstone, and a home counts unless its scout is deleted by row or record.
+  it("answers the directory's scout release check: tombstones, and only live scouts' cloud homes", async () => {
+    const id = (letter: string) => `bot_${letter.repeat(26)}`;
+    const home = (instanceId: string) => ({ kind: "cloud", instanceId, deviceId: null, machineKey: `key-${instanceId}`, chosenAt: "2026-12-03T00:00:00.000Z" });
+    const tombstone = { v: 1, deletedAt: "2026-12-03T00:00:00.000Z" };
+    expect((await put([
+      // A rename that raced the delete won the record: the tombstone alone says it is gone.
+      { scope: "all", key: `bots.bot.${id("a")}`, value: { v: 1, id: id("a"), name: "Gone" } },
+      { scope: "all", key: `bots.deleted.${id("a")}`, value: tombstone },
+      { scope: "all", key: `bots.home.${id("a")}`, value: home("i-a") },
+      // Deleted by its record only: not a tombstone, and its home doesn't count.
+      { scope: "all", key: `bots.bot.${id("b")}`, value: { v: 1, id: id("b"), name: "Half", deletedAt: "2026-12-03T00:00:00.000Z" } },
+      { scope: "all", key: `bots.home.${id("b")}`, value: home("i-b") },
+      { scope: "all", key: `bots.bot.${id("c")}`, value: { v: 1, id: id("c"), name: "Live" } },
+      { scope: "all", key: `bots.home.${id("c")}`, value: home("i-c") },
+      { scope: "all", key: `bots.bot.${id("d")}`, value: { v: 1, id: id("d"), name: "Mac" } },
+      { scope: "all", key: `bots.home.${id("d")}`, value: { kind: "machine", deviceId: "dev-1", name: "Mac", chosenAt: "2026-12-03T00:00:00.000Z" } },
+    ])).status).toBe(200);
+    // Another account's tombstone is never this account's answer.
+    expect((await put([{ scope: "all", key: `bots.deleted.${id("c")}`, value: tombstone }], OTHER_USER)).status).toBe(200);
+    const ask = (body: unknown, auth = "directory-secret") => handleDirectoryScoutReleaseFacts(
+      new Request("https://relay.test/directory/scouts/release-facts", { method: "POST", headers: { "x-ade-directory-auth": auth }, body: JSON.stringify(body) }),
+      env,
+      new URL("https://relay.test/directory/scouts/release-facts"),
+      (request) => request.headers.get("x-ade-directory-auth") === "directory-secret" ? { ok: true } : { response: new Response(null, { status: 403 }) },
+      async (_env, clerkUserId) => [clerkUserId],
+    );
+
+    const answer = await ask({ accounts: [{ userId: USER, botIds: [id("a"), id("b"), id("c")] }] });
+    expect(await answer!.json()).toEqual({ ok: true, accounts: [{
+      userId: USER,
+      deleted: [id("a")],
+      cloudHomes: [{ botId: id("c"), instanceId: "i-c", machineKey: "key-i-c" }],
+    }] });
+    expect((await ask({ accounts: [{ userId: USER, botIds: [id("a")] }] }, "wrong"))!.status).toBe(403);
+    expect((await ask({ accounts: [{ userId: USER, botIds: ["bot_not-an-id"] }] }))!.status).toBe(400);
   });
 
   it("rejects a key that carries structure and a value that is too large", async () => {

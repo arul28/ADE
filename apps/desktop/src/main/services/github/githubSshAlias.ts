@@ -316,6 +316,24 @@ function resolveSshHostnameSync(remote: SshRemote): SshConfigLookup {
   return result;
 }
 
+/**
+ * An alias's answer only when ssh already gave one (an expired one still
+ * counts while a background lookup refreshes it); null after starting a
+ * background lookup when there is none. Never waits for ssh.
+ */
+function cachedSshHostname(remote: SshRemote): SshConfigLookup | null {
+  const key = cacheKey(remote);
+  const cached = cache.get(key);
+  if (!cached) {
+    if (!inFlight.has(key)) void resolveSshHostname(remote).catch(() => null);
+    return null;
+  }
+  // A failure of the short synchronous lookup is retried at once with the
+  // async lookup's longer limit (a slow Windows host), not after it expires.
+  if ((cached.expiresAt <= Date.now() || cached.syncFailure) && !inFlight.has(key)) void resolveSshHostname(remote).catch(() => null);
+  return { hostname: cached.hostname, failed: cached.failed, missing: cached.missing };
+}
+
 export type CanonicalGitOrigin = {
   /** The origin with an alias host replaced by `github.com`, else the input. */
   url: string | null;
@@ -331,8 +349,13 @@ type CanonicalLookupMode = {
    * "none" never resolves an alias: for an origin another machine sent. Its
    * host names that machine's ssh config, and the same alias name can point
    * somewhere else here.
+   *
+   * "cached" uses an alias answer ssh already gave and never waits for ssh: an
+   * alias with no answer yet starts a background lookup and comes back with
+   * `lookupFailed`, so a hot synchronous path (the brain's project list) can
+   * fall back to what it already knows.
    */
-  lookup?: "spawn" | "none";
+  lookup?: "spawn" | "none" | "cached";
 };
 
 /** Canonical origins that needed no ssh lookup, by origin text. Bounded like the lookup cache. */
@@ -372,7 +395,8 @@ export function resolveCanonicalGitOrigin(
   }
   // From here the answer can depend on this machine's ssh config: never kept.
   if (mode.lookup === "none") return { url: value, lookupFailed: false };
-  const lookup = resolveSshHostnameSync(remote);
+  const lookup = mode.lookup === "cached" ? cachedSshHostname(remote) : resolveSshHostnameSync(remote);
+  if (!lookup) return { url: value, lookupFailed: true };
   if (lookup.hostname && isGithubRemoteHost(lookup.hostname) && parseGithubRemoteUrl(remote.withGithubHost)) {
     return { url: remote.withGithubHost, lookupFailed: false };
   }

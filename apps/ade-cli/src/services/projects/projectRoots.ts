@@ -300,25 +300,31 @@ function registeredLinkedLaneOwner(startDir: string): string | null {
  * opening a lane does not register it as a second project. A linked worktree
  * no project lists keeps its own path: opening one standalone is allowed.
  */
-/**
- * True when `<rootPath>/.daex` (or `.ade`) is another DAEX install's home, not a project's
- * folder: a Windows profile seen from WSL, or a real home seen from a dev
- * brain. Only a home has a project registry. Opening one as a project would
- * write this brain's state into that install's database.
- */
-export function isOtherAdeInstallHome(
-  rootPath: string,
-  ownAdeDir = resolveMachineAdeDir(),
-): boolean {
-  const ownReal = realpathIfExists(ownAdeDir);
-  return ADE_DIR_NAMES.some((name) => {
-    const adeDir = realpathIfExists(path.join(rootPath, name));
-    return !pathsEqual(adeDir, ownReal) && fs.existsSync(path.join(adeDir, "projects.json"));
-  });
-}
-
 export function normalizeProjectRootPath(rootPath: string): string {
   const managedWorktree = findAdeManagedWorktreeRoot(rootPath);
   if (managedWorktree) return managedWorktree.projectRoot;
   return registeredLinkedLaneOwner(rootPath) ?? realpathIfExists(rootPath);
+}
+
+/**
+ * True when `rootPath` is a DAEX machine home (own or another install's, e.g. a
+ * Windows profile seen from WSL or a real home seen from a dev brain) or a DAEX
+ * Cloud Mac drive root (`~/drive`, which holds `~/drive/.ade` and template
+ * scripts at `~/drive/.daex/{boot,env}.sh`), never a project root.
+ */
+export function isAdeInstallHome(
+  rootPath: string,
+  ownAdeDir = resolveMachineAdeDir(),
+): boolean {
+  const ownReal = realpathIfExists(ownAdeDir);
+  if (ADE_DIR_NAMES.some((name) => {
+    const adeDir = realpathIfExists(path.join(rootPath, name));
+    return pathsEqual(adeDir, ownReal) || fs.existsSync(path.join(adeDir, "projects.json"));
+  })) {
+    return true;
+  }
+  const cloudScriptsDir = path.join(rootPath, ".daex");
+  return !fs.existsSync(path.join(rootPath, ".git"))
+    && fs.existsSync(path.join(cloudScriptsDir, "boot.sh"))
+    && fs.existsSync(path.join(cloudScriptsDir, "env.sh"));
 }

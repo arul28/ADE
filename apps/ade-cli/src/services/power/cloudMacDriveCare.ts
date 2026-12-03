@@ -41,6 +41,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { removeTreeOffProcess } from "../../../../desktop/src/main/services/shared/removeTreeOffProcess";
 import { parseDerivedDataInfoPlist } from "../../../../desktop/src/main/services/ios/xcodeDerivedData";
+import { ADE_DIR_NAMES, isAdeDirName } from "../../../../desktop/src/shared/adeDirNames";
 
 /** Stage A starts below this share of the drive free (the storage guard warns at 15% too). */
 export const STAGE_A_START_FREE = 0.15;
@@ -337,6 +338,44 @@ export function createCloudMacDriveCare(options: {
   };
 
   /**
+   * Matches ONLY DAEX's own per-repo or per-worktree iOS Simulator DerivedData
+   * directory under `~/drive/src/` (`<repo>` or `<org>/<repo>`, optionally
+   * `(.ade|.daex)/worktrees/<name>`, then `(.ade|.daex)/cache/ios-simulator/DerivedData`,
+   * or one direct child of `DerivedData` other than `SourcePackages`).
+   */
+  const isDaexIosDerivedDataPath = (driveReal: string, real: string): boolean => {
+    const srcReal = path.join(driveReal, "src");
+    if (realOrNull(srcReal) !== srcReal || !real.startsWith(`${srcReal}${path.sep}`)) return false;
+    const rel = real.slice(srcReal.length + 1).split(path.sep);
+    const matchTail = (idx: number): boolean => {
+      if (
+        idx + 3 >= rel.length
+        || !isAdeDirName(rel[idx] ?? "")
+        || rel[idx + 1] !== "cache"
+        || rel[idx + 2] !== "ios-simulator"
+        || rel[idx + 3] !== "DerivedData"
+      ) {
+        return false;
+      }
+      if (rel.length === idx + 4) return true;
+      return rel.length === idx + 5 && rel[idx + 4] !== "SourcePackages";
+    };
+    for (const repoDepth of [1, 2]) {
+      if (matchTail(repoDepth)) return true;
+      if (
+        rel.length > repoDepth + 3
+        && isAdeDirName(rel[repoDepth] ?? "")
+        && rel[repoDepth + 1] === "worktrees"
+        && Boolean(rel[repoDepth + 2])
+        && matchTail(repoDepth + 3)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  /**
    * The folder's real path when it is safe to empty: inside the drive, on the
    * drive's device, outside its protected tops and any `.git`, and a folder.
    */
@@ -344,17 +383,23 @@ export function createCloudMacDriveCare(options: {
     const driveReal = realOrNull(drive);
     const real = realOrNull(candidate);
     if (!driveReal || !real) return null;
-    // Only inside the drive's own cache folders, themselves no links: a cache that links anywhere else stays.
+    // Only inside the drive's own cache folders (no links escaping), OR DAEX's own
+    // `ios-simulator/DerivedData` cache directories under `~/drive/src/`.
     const cacheRoot = [".cache", ".pnpm-store"].map((name) => path.join(driveReal, name))
       .find((root) => realOrNull(root) === root && real.startsWith(`${root}${path.sep}`));
-    if (!cacheRoot) return null;
+    const isDaexDerivedData = !cacheRoot && isDaexIosDerivedDataPath(driveReal, real);
+    if (!cacheRoot && !isDaexDerivedData) return null;
     try {
       const stats = fs.lstatSync(real);
       if (!stats.isDirectory() || stats.dev !== fs.statSync(driveReal).dev) return null;
-      // A repository in a cache folder (the folder itself, or one above it, so also any path through a
-      // `.git`) is someone's work, not a cache.
-      for (let dir = real; dir.startsWith(`${cacheRoot}${path.sep}`); dir = path.dirname(dir)) {
-        if (fs.existsSync(path.join(dir, ".git"))) return null;
+      if (cacheRoot) {
+        // A repository in a cache folder (the folder itself, or one above it, so also any path through a
+        // `.git`) is someone's work, not a cache.
+        for (let dir = real; dir.startsWith(`${cacheRoot}${path.sep}`); dir = path.dirname(dir)) {
+          if (fs.existsSync(path.join(dir, ".git"))) return null;
+        }
+      } else if (fs.existsSync(path.join(real, ".git"))) {
+        return null;
       }
     } catch {
       return null;
@@ -376,6 +421,32 @@ export function createCloudMacDriveCare(options: {
     return { current, others };
   };
 
+  /** Repo roots under `~/drive/src/` (one level `<repo>` or two `<org>/<repo>`). */
+  const srcRepoDirs = (): string[] => {
+    const top = childDirs(path.join(drive, "src"));
+    return [...top, ...top.flatMap(childDirs)];
+  };
+
+  /** DAEX's own per-repo / per-worktree iOS Simulator DerivedData directories under `~/drive/src/`. */
+  const daexIosDerivedDataRoots = (): string[] => {
+    const candidates = new Set<string>();
+    const collectFrom = (root: string) => {
+      for (const dot of ADE_DIR_NAMES) {
+        const dd = path.join(root, dot, "cache", "ios-simulator", "DerivedData");
+        if (fs.existsSync(dd)) candidates.add(dd);
+      }
+    };
+    for (const repo of srcRepoDirs()) {
+      collectFrom(repo);
+      for (const dot of ADE_DIR_NAMES) {
+        for (const worktree of childDirs(path.join(repo, dot, "worktrees"))) {
+          collectFrom(worktree);
+        }
+      }
+    }
+    return [...candidates];
+  };
+
   const items: Item[] = [
     {
       id: "xcode_old_build_data",
@@ -392,7 +463,10 @@ export function createCloudMacDriveCare(options: {
             return workspaceGone(plist.workspacePath) || now() - derivedDataLastUsed(folder, plist.lastAccessedAt) >= DERIVED_DATA_STALE_MS;
           })
           : [];
-        return [...others, ...stale].map((target) => ({ path: target, recreate: false }));
+        const staleDaexIos = daexIosDerivedDataRoots().filter(
+          (folder) => now() - derivedDataLastUsed(folder, null) >= DERIVED_DATA_STALE_MS,
+        );
+        return [...others, ...stale, ...staleDaexIos].map((target) => ({ path: target, recreate: false }));
       },
     },
     {
@@ -446,8 +520,7 @@ export function createCloudMacDriveCare(options: {
       family: "git",
       // Compaction only: loose objects into packs, small packs into one. Nothing unreachable goes.
       command: async () => {
-        const src = path.join(drive, "src");
-        const repos = [...childDirs(src), ...childDirs(src).flatMap(childDirs)].filter((dir) => {
+        const repos = srcRepoDirs().filter((dir) => {
           try {
             return fs.lstatSync(path.join(dir, ".git")).isDirectory() && !fs.existsSync(path.join(dir, ".git", "index.lock"));
           } catch {
@@ -465,18 +538,21 @@ export function createCloudMacDriveCare(options: {
       label: "Xcode build data of the projects in use",
       family: "xcode",
       stageB: true,
-      // All of this session's DerivedData but each project's package checkouts (`SourcePackages`, git
-      // clones a build would fetch again) and its plist: the build products, logs and index, and the
-      // module caches beside the projects. Xcode builds it again in full; sources and Simulator data stay.
+      // All of this session's DerivedData (both Xcode's and DAEX's per-worktree ios-simulator DerivedData)
+      // except each project's package checkouts (`SourcePackages`, git clones a build would fetch again)
+      // and its plist: the build products, logs and index, and module caches. Xcode builds it again in full.
       targets: () => {
         const { current } = derivedDataRoots();
-        if (!current) return [];
         // A project's folder has Xcode's plist or package checkouts; the shared module caches have neither.
         const isProject = (folder: string) => fs.existsSync(path.join(folder, "info.plist")) || fs.existsSync(path.join(folder, "SourcePackages"));
-        return childDirs(current).flatMap((folder) => (isProject(folder)
-          ? childDirs(folder).filter((part) => path.basename(part) !== "SourcePackages")
-          : [folder]))
-          .map((target) => ({ path: target, recreate: false }));
+        const xcodeTargets = current
+          ? childDirs(current).flatMap((folder) => (isProject(folder)
+            ? childDirs(folder).filter((part) => path.basename(part) !== "SourcePackages")
+            : [folder]))
+          : [];
+        const daexIosTargets = daexIosDerivedDataRoots().flatMap((folder) =>
+          childDirs(folder).filter((part) => path.basename(part) !== "SourcePackages"));
+        return [...xcodeTargets, ...daexIosTargets].map((target) => ({ path: target, recreate: false }));
       },
     },
   ];

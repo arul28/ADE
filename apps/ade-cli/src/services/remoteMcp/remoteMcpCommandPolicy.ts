@@ -56,7 +56,7 @@ const FULL_ACCESS_COMMANDS: ReadonlySet<string> = new Set([
   "health", "help", "history", "imessage", "init", "integration", "integrations", "ios", "ios-sim", "issue", "jira", "lane", "lanes", "linear", "link", "location",
   "mac-desk", "mac-desktop", "machine", "machines", "mail", "messages", "models", "new", "notes", "notify", "open", "operation",
   "operations", "password", "passwords", "pr", "project", "projects", "proof", "provider", "providers", "proxy", "prs", "pty", "quota",
-  "quotas", "reminders", "report-issue", "router", "scene", "scenes", "screen", "search", "secret", "secrets", "session",
+  "quotas", "reminders", "report-issue", "scout", "scouts", "bot", "bots", "router", "scene", "scenes", "screen", "search", "secret", "secrets", "session",
   "sessions", "setting", "settings", "shell", "simulator", "skill", "skills", "status", "storage", "sync",
   "term", "terminal", "test", "tests", "texts", "tools", "tools-pane", "triage", "ui", "update", "updates", "usage",
   "version", "windows-desk", "windows-desktop", "work", "work-tools", "worktools",
@@ -121,6 +121,11 @@ const READ_ONLY_COMMANDS: ReadonlyMap<string, ReadonlySet<string> | true> = new 
   ["terminal", new Set(["list", "read", "active"])],
   ["history", new Set(["list", "show", "commits"])],
   ["drafts", new Set(["list", "show"])],
+  // DAEX Scouts: the list, one scout and its status. Asking one is a turn of work (full access).
+  ["scouts", new Set(["list", "ls", "show", "status"])],
+  ["scout", new Set(["list", "ls", "show", "status"])],
+  ["bots", new Set(["list", "ls", "show", "status"])],
+  ["bot", new Set(["list", "ls", "show", "status"])],
   ["session", new Set(["show", "actions"])],
   ["linear", new Set(["issue", "issues"])],
   ["jira", new Set(["status", "list", "issue", "projects"])],
@@ -267,6 +272,12 @@ export function checkRemoteAdeCommand(
   if (command === "cloud" && SERVER_ONLY_CLOUD_COMMANDS.has(words[0] ?? "")) {
     return { ok: false, reason: `\`daex cloud ${words[0]}\` is not available remotely. Only DAEX's server runs it, on DAEX Cloud.` };
   }
+  // A connected app reads and asks the person's scouts; making, changing or
+  // writing as the person in one is theirs (DAEX, or their own terminal).
+  // The subcommand as `buildScoutsPlan` reads it: the word right after, else `list`.
+  if (SCOUT_COMMANDS.has(command) && !SCOUT_MCP_SUBCOMMANDS.has(args[1] && !args[1].startsWith("-") ? args[1] : "list")) {
+    return { ok: false, reason: "A connected app can list, show and ask scouts. Making, changing, messaging or deleting one is the person's, in DAEX." };
+  }
   // Renaming, removing or re-pairing account machines outlives revoking the
   // connection, like account tokens; reading the roster is fine.
   if (command === "machines" && !MACHINE_READ_SUBCOMMANDS.has(words[0] ?? "list")) {
@@ -322,6 +333,9 @@ const COMMAND_ALIASES: ReadonlyMap<string, string> = new Map([
 const SERVER_ONLY_CLOUD_COMMANDS: ReadonlySet<string> = new Set(["prepare-stop", "unfreeze", "push-work", "work-state", "save-for-rest", "messages"]);
 /** `ade machines` subcommands that only read the roster. */
 const MACHINE_READ_SUBCOMMANDS: ReadonlySet<string> = new Set(["list", "ls", "show", "view", "get", "info"]);
+const SCOUT_COMMANDS: ReadonlySet<string> = new Set(["scouts", "scout", "bots", "bot"]);
+/** What a connected app may run on scouts (`bots_list`, `bots_ask` and their reads). */
+const SCOUT_MCP_SUBCOMMANDS: ReadonlySet<string> = new Set(["list", "ls", "show", "status", "ask", "help"]);
 const MACHINE_TARGET_FLAG = /^--(?:machine|all-machines|machine-project)(?:=|$)/;
 /** `chat handoff|move --to <machine>`: the machine a chat moves to. */
 const MOVE_DESTINATION_FLAG = /^--to(?:=|$)/;

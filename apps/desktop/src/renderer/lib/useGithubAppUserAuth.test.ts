@@ -2,22 +2,27 @@
 
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AdeAccountStatus, GitHubAppUserAuthStatus } from "../../shared/types";
+import type { AdeAccountStatus, GitHubAccountAppAccountStatus, GitHubAppUserAuthStatus } from "../../shared/types";
 import {
   refreshGithubAppUserAuth,
   resetGithubAppUserAuthForTests,
   useGithubAppUserAuth,
 } from "./useGithubAppUserAuth";
+import {
+  refreshGithubAccountApp,
+  resetGithubAccountAppForTests,
+  useGithubAccountApp,
+} from "./useGithubAccountApp";
 import { makeAppAuth } from "./githubIntegrationStatus.testFixtures";
 
-type Deferred = {
-  promise: Promise<GitHubAppUserAuthStatus>;
-  resolve: (status: GitHubAppUserAuthStatus) => void;
+type Deferred<T = GitHubAppUserAuthStatus> = {
+  promise: Promise<T>;
+  resolve: (status: T) => void;
 };
 
-function deferred(): Deferred {
-  let resolve!: (status: GitHubAppUserAuthStatus) => void;
-  const promise = new Promise<GitHubAppUserAuthStatus>((settle) => {
+function deferred<T = GitHubAppUserAuthStatus>(): Deferred<T> {
+  let resolve!: (status: T) => void;
+  const promise = new Promise<T>((settle) => {
     resolve = settle;
   });
   return { promise, resolve };
@@ -43,6 +48,7 @@ function setReads(reads: Deferred[]): void {
 afterEach(() => {
   cleanup();
   resetGithubAppUserAuthForTests();
+  resetGithubAccountAppForTests();
 });
 
 /**
@@ -267,5 +273,112 @@ describe("useGithubAppUserAuth after an account change", () => {
       await later.promise;
     });
     expect(next.result.current).toMatchObject({ loaded: true, appAuth: { userLogin: "authorized-for-d" } });
+  });
+
+  it("drops cached account App status and ignores an in-flight read from the previous account", async () => {
+    await signIn("account-app-before");
+    const first = deferred<GitHubAccountAppAccountStatus>();
+    const staleInFlight = deferred<GitHubAccountAppAccountStatus>();
+    const nextAccount = deferred<GitHubAccountAppAccountStatus>();
+    const queue = [first, staleInFlight, nextAccount];
+    const getAccountAppStatus = vi.fn(() => {
+      const next = queue.shift();
+      if (!next) throw new Error("unexpected getAccountAppStatus call");
+      return next.promise;
+    });
+    Object.defineProperty(window, "ade", {
+      configurable: true,
+      value: {
+        github: {
+          getAccountAppStatus,
+          startAccountAppSignIn: vi.fn(),
+          readAccountAppSignIn: vi.fn(),
+          signOutAccountApp: vi.fn(),
+        },
+      },
+    });
+    const active = (login: string): GitHubAccountAppAccountStatus => ({
+      available: true,
+      error: null,
+      connected: true,
+      state: "active",
+      stateReason: null,
+      githubLogin: login,
+      connectedAt: 1,
+      origin: "web_flow",
+    });
+
+    await signIn("account-app-a");
+    const page = renderHook(() => useGithubAccountApp());
+    await act(async () => {
+      first.resolve(active("user-a"));
+      await first.promise;
+    });
+    expect(page.result.current).toMatchObject({ loaded: true, connected: true, status: { githubLogin: "user-a" } });
+
+    let staleRefresh: Promise<unknown> | null = null;
+    act(() => {
+      staleRefresh = refreshGithubAccountApp();
+    });
+    await signIn("account-app-b");
+    expect(page.result.current).toMatchObject({ loaded: false, connected: false, status: null });
+
+    await act(async () => {
+      staleInFlight.resolve(active("user-a-stale"));
+      await staleRefresh;
+    });
+    expect(page.result.current).toMatchObject({ loaded: false, connected: false, status: null });
+
+    await act(async () => {
+      nextAccount.resolve(active("user-b"));
+      await nextAccount.promise;
+    });
+    expect(page.result.current).toMatchObject({ loaded: true, connected: true, status: { githubLogin: "user-b" } });
+  });
+
+  it("preserves a known-good account App sign-in across a transient directory unavailable response", async () => {
+    const getAccountAppStatus = vi.fn()
+      .mockResolvedValueOnce({
+        available: true,
+        error: null,
+        connected: true,
+        state: "active",
+        stateReason: null,
+        githubLogin: "arul28",
+        connectedAt: 1,
+        origin: "web_flow",
+      } satisfies GitHubAccountAppAccountStatus)
+      .mockResolvedValueOnce({
+        available: false,
+        error: "unavailable",
+        connected: false,
+        state: null,
+        stateReason: null,
+        githubLogin: null,
+        connectedAt: null,
+        origin: null,
+      } satisfies GitHubAccountAppAccountStatus);
+    Object.defineProperty(window, "ade", {
+      configurable: true,
+      value: {
+        github: {
+          getAccountAppStatus,
+          startAccountAppSignIn: vi.fn(),
+          readAccountAppSignIn: vi.fn(),
+          signOutAccountApp: vi.fn(),
+        },
+      },
+    });
+
+    const page = renderHook(() => useGithubAccountApp());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(page.result.current).toMatchObject({ connected: true, status: { githubLogin: "arul28" } });
+
+    await act(async () => {
+      await refreshGithubAccountApp();
+    });
+    expect(page.result.current).toMatchObject({ connected: true, status: { githubLogin: "arul28" } });
   });
 });

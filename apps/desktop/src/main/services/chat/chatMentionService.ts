@@ -1,5 +1,5 @@
 // Suggestion + expansion backend for composer @-mentions of chats, lanes,
-// terminals, pull requests, and account machines.
+// terminals, pull requests, account machines and the account's scouts.
 //
 // Two responsibilities, deliberately split by cost:
 //   1. `listChatMentionSuggestions` — menu-time. Roster reads only (session
@@ -61,6 +61,8 @@ import type { PrSummary } from "../../../shared/types/prs";
 import type { ChatTerminalPreviewResult, ChatTerminalSession } from "../../../shared/types/sessions";
 import type { McpRegistryServer, McpRegistryState } from "../../../shared/mcpRegistry";
 import { laneDisplayName } from "../../../shared/laneDisplayName";
+import { BRAND } from "../../../shared/brand";
+import type { BotRegistryParse, BotSummary } from "../../../shared/types/bots";
 
 /** Transcript entries pulled for one chat preview. Kept tiny on purpose. */
 const CHAT_PREVIEW_ENTRY_LIMIT = 6;
@@ -156,6 +158,12 @@ export type ChatMentionServiceDeps = {
    * connections. A source left out offers no person rows.
    */
   listPeople?: Partial<Record<ChatMentionPersonSource, ChatMentionPeopleReader>> | null;
+  /**
+   * The account's scouts (`shared/botRegistry.ts`), read from the account
+   * settings store this brain keeps. Null when the account cannot be read.
+   * Absent: no scout rows, and a scout chip expands as unresolved.
+   */
+  listBots?: (() => Promise<BotRegistryParse | null>) | null;
   /** MCP servers as configured on this brain. Never returns secret values. */
   listMcpServers?: (() => Array<{
     server: McpRegistryServer;
@@ -513,6 +521,74 @@ export function createChatMentionService(deps: ChatMentionServiceDeps) {
       .filter((row): row is ChatMentionSuggestion => row != null);
   };
 
+  // ---- Scouts (the account's registry; its own cache, like machines) ----
+
+  type BotRoster = { state: "ok"; bots: BotSummary[]; deleted: Set<string> } | { state: "unavailable" | "unsupported" };
+  let botCache: { at: number; promise: Promise<BotRoster> } | null = null;
+
+  const readBotRoster = async (): Promise<BotRoster> => {
+    const list = deps.listBots;
+    if (!list) return { state: "unsupported" };
+    try {
+      const parsed = await withTimeout(list(), "scout registry read");
+      if (!parsed) return { state: "unavailable" };
+      return { state: "ok", bots: parsed.bots, deleted: new Set(parsed.deleted.map((entry) => entry.id)) };
+    } catch (error) {
+      deps.logger?.warn?.("chat mention scout read failed", { error });
+      return { state: "unavailable" };
+    }
+  };
+
+  /** `fresh` bypasses the menu cache (send time). Only a good read is reused. */
+  const loadBotRoster = (fresh = false): Promise<BotRoster> => {
+    const now = Date.now();
+    if (!fresh && botCache && now - botCache.at < MACHINE_CACHE_TTL_MS) return botCache.promise;
+    const promise = readBotRoster();
+    botCache = { at: now, promise };
+    promise.then((roster) => {
+      if (roster.state !== "ok" && botCache?.promise === promise) botCache = null;
+    }, () => {
+      if (botCache?.promise === promise) botCache = null;
+    });
+    return promise;
+  };
+
+  /** Where a scout lives, as lists say it: DAEX Cloud never reads as asleep or offline. */
+  const botHomeLabel = (bot: BotSummary): string | null => {
+    if (!bot.home) return null;
+    if (bot.home.kind === "cloud") return BRAND.CLOUD_NAME;
+    return bot.home.name?.trim() || null;
+  };
+
+  const botStateLabel = (bot: BotSummary): string => {
+    if (bot.status?.needsYou) return "needs you";
+    if (bot.status?.working) return "working";
+    return "idle";
+  };
+
+  const buildBotCandidates = async (): Promise<ChatMentionSuggestion[]> => {
+    if (!deps.listBots) return [];
+    // Like machines: a cold read gets a short wait, then joins on the next keystroke.
+    let budgetTimer: ReturnType<typeof setTimeout> | null = null;
+    const roster = await Promise.race([
+      loadBotRoster(),
+      new Promise<null>((resolve) => {
+        budgetTimer = setTimeout(() => resolve(null), MACHINE_MENU_WAIT_MS);
+      }),
+    ]).finally(() => {
+      if (budgetTimer) clearTimeout(budgetTimer);
+    });
+    if (!roster || roster.state !== "ok") return [];
+    return roster.bots.map((bot) => ({
+      kind: "bot" as const,
+      id: bot.id,
+      title: mentionFirstLine(bot.name) ?? bot.id,
+      subtitle: [bot.project?.name ?? null, botHomeLabel(bot), botStateLabel(bot)].filter(Boolean).join(" · "),
+      lastActivityAt: mentionEpoch(bot.status?.lastReplyAt ?? null) ?? mentionEpoch(bot.createdAt),
+      bot: { look: { animal: bot.look.animal, color: bot.look.color }, homeKind: bot.home?.kind ?? null },
+    }));
+  };
+
   const candidateBuildersByKind: Record<
     ChatMentionKind,
     (args: ChatMentionSuggestArgs) => Promise<ChatMentionSuggestion[]>
@@ -524,6 +600,7 @@ export function createChatMentionService(deps: ChatMentionServiceDeps) {
     machine: () => buildMachineCandidates(),
     mcp: () => buildMcpCandidates(),
     person: (args) => buildPersonCandidates(args),
+    bot: () => buildBotCandidates(),
   };
 
   /**
@@ -565,7 +642,7 @@ export function createChatMentionService(deps: ChatMentionServiceDeps) {
   };
 
   /**
-   * Every candidate of each kind but machines, unranked: the rows an ADE Cloud
+   * Every candidate of each kind but machines and scouts, unranked: the rows an ADE Cloud
    * computer saves before it rests (`cloudMentionSnapshot.ts`), so its chats'
    * menus read the same while it sleeps. People get a full read (the rest save
    * can wait). A kind whose read throws (the chat, lane or terminal roster) is
@@ -575,7 +652,8 @@ export function createChatMentionService(deps: ChatMentionServiceDeps) {
    * would otherwise hold the whole saved menu back.
    */
   const listMentionSnapshotRows = async (): Promise<{ rows: ChatMentionSuggestion[]; complete: boolean }> => {
-    const kinds = CHAT_MENTION_KINDS.filter((kind) => kind !== "machine");
+    // Machines and scouts are the account's, readable with no computer awake: not saved.
+    const kinds = CHAT_MENTION_KINDS.filter((kind) => kind !== "machine" && kind !== "bot");
     let complete = true;
     const perKind = await Promise.all(kinds.map(async (kind) => {
       try {
@@ -933,8 +1011,57 @@ export function createChatMentionService(deps: ChatMentionServiceDeps) {
     };
   };
 
+  /**
+   * A scout: who it is and how to ask it. The agent asks with the CLI, and
+   * the answer comes back into this chat as a message from the scout, so the
+   * agent never waits on a terminal for it. Context, not a request: the
+   * mention alone asks the scout nothing.
+   */
+  const resolveBotDetail = async (
+    id: string,
+    roster: BotRoster,
+    unresolvedReasons: Map<string, string>,
+  ): Promise<ChatMentionDetail | null> => {
+    const noun = BRAND.BOT_NOUN;
+    if (roster.state !== "ok") {
+      unresolvedReasons.set(
+        `bot:${id}`,
+        roster.state === "unsupported"
+          ? `This ${BRAND.NAME} runtime cannot read the account's ${BRAND.BOTS_NOUN}.`
+          : `The ${BRAND.NAME} account's ${BRAND.BOTS_NOUN} could not be read on this machine.`,
+      );
+      return null;
+    }
+    if (roster.deleted.has(id)) {
+      unresolvedReasons.set(`bot:${id}`, `That ${noun} was deleted.`);
+      return null;
+    }
+    const bot = roster.bots.find((entry) => entry.id === id);
+    if (!bot) return null;
+    const title = mentionFirstLine(bot.name) ?? bot.id;
+    const cli = BRAND.CLI;
+    return {
+      kind: "bot",
+      id: bot.id,
+      title,
+      attributes: [
+        ["botId", bot.id],
+        ["project", bot.project?.name ?? ""],
+        ["home", botHomeLabel(bot) ?? ""],
+        ["state", botStateLabel(bot)],
+      ].filter((pair): pair is [string, string] => pair[1].length > 0),
+      hint:
+        `A ${BRAND.NAME} ${noun} on the person's account: an agent with its own never-ending chat, memory and tools. `
+        + "Mentioning it asks it nothing. When the person wants its help, ask it with "
+        + `\`${cli} ${BRAND.BOTS_NOUN} ask ${bot.id} --text "<the question, complete on its own>"\` `
+        + `(\`${cli} bots ask\` is the same command). `
+        + `Its answer arrives in this chat later as a message from ${title}; do not wait or poll for it. `
+        + `From a terminal with no chat, add \`--wait\` to print the answer there.`,
+    };
+  };
+
   const detailResolversByKind: Record<
-    Exclude<ChatMentionKind, "machine" | "mcp" | "person">,
+    Exclude<ChatMentionKind, "machine" | "mcp" | "person" | "bot">,
     (id: string, roster: MentionRoster) => Promise<ChatMentionDetail | null>
   > = {
     chat: resolveChatDetail,
@@ -968,6 +1095,8 @@ export function createChatMentionService(deps: ChatMentionServiceDeps) {
       terminalsError: null,
     }));
     let machines: Promise<MachineRoster> | null = null;
+    // Read once, fresh, and only when the message names a scout.
+    let bots: Promise<BotRoster> | null = null;
     for (const target of targets) {
       const key = `${target.kind}:${target.id}`;
       try {
@@ -983,6 +1112,9 @@ export function createChatMentionService(deps: ChatMentionServiceDeps) {
           out.set(key, await resolveMcpDetail(target.id));
         } else if (target.kind === "person") {
           out.set(key, await resolvePersonDetail(target.id, reasons));
+        } else if (target.kind === "bot") {
+          bots ??= loadBotRoster(true);
+          out.set(key, await resolveBotDetail(target.id, await bots, reasons));
         } else {
           out.set(key, await detailResolversByKind[target.kind](target.id, roster));
         }

@@ -49,6 +49,7 @@ import { useServeRemoteBrowserCalls } from "../../lib/remoteBrowserCallHost";
 import { isAddressedToThisDesktop } from "../../lib/desktopClient";
 import { subscribeFilesOpenInTools } from "../files/v2/filesOpenRequests";
 import { registerIssueInPlaceHost, subscribeIssueToolRequests } from "../../lib/issueNavigation";
+import { registerVisitingPrHost } from "../chat/chatVisitingPrs";
 import {
   SessionContextMenu,
   type SessionContextMenuLaneActions,
@@ -1701,6 +1702,15 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
   // matters: this page stays mounted behind Lanes and PRs, and a click there
   // must open the issue sheet instead of a tab nobody can see. As with files,
   // this only reveals the tool; the Issues panel drains the request itself.
+  // Another lane's PR clicked in the chat this pane serves opens as a tab in
+  // its PR tool, beside the chat (`chatVisitingPrs`). Only while this page is
+  // active, as with issues: a chat on another page keeps the old route.
+  const toolsPaneChatId = contextTarget?.kind === "chat" ? contextTarget.sessionId : null;
+  useEffect(() => {
+    if (!active || !toolsPaneChatId) return undefined;
+    return registerVisitingPrHost(toolsPaneChatId);
+  }, [active, toolsPaneChatId]);
+
   useEffect(() => {
     if (!active) return undefined;
     const release = registerIssueInPlaceHost();

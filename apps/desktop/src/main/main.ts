@@ -95,6 +95,7 @@ import {
   readDesktopAlertEvent,
   type DesktopAlert,
 } from "./services/attention/desktopAlertPresenter";
+import { botDesktopAlert } from "./services/bots/botDesktopAlert";
 import {
   adeCloudNavigationForCopy,
   appNavigationOwnership,
@@ -159,7 +160,7 @@ import {
   captureClaudePluginsIgnoredAnalytics,
   captureSessionMetadataRegeneratedAnalytics,
 } from "./services/analytics/agentTurnProductAnalytics";
-import { reportCtoMessageReaction } from "./services/analytics/ctoHomeProductAnalytics";
+import { reportCtoMessageReaction, reportScoutAsk } from "./services/analytics/ctoHomeProductAnalytics";
 import { captureChatAccountSwitchedAnalytics, captureFallbackChainAnalytics, captureFeatureUsedAnalytics, capturePendingInputDismissedAnalytics, captureSessionImportAnalytics } from "./services/analytics/featureProductAnalytics";
 import { initPerfRunFromEnv } from "./services/perf/perfLog";
 import { startMetricsSampler } from "./services/perf/metricsSampler";
@@ -2865,6 +2866,31 @@ app.whenReady().then(async () => {
     remote: RemoteOpenProjectBinding | null;
     knownLocalRoots: string[];
   }>();
+  /** Tells the quick prompt its pop-up is on another project now (`registerQuickPrompt`). */
+  let quickPromptPicks: Pick<ReturnType<typeof registerQuickPrompt>, "popupMayPick" | "popupProjectPicked"> | null = null;
+  /**
+   * A project opened from the quick prompt pop-up (its project menu) binds the
+   * pop-up's own session, and no project window's: not the foreground
+   * project, no tab, no "last project". False for any other window.
+   */
+  const bindQuickPromptPopup = (
+    windowId: number | null,
+    next: { root: string } | { remote: RemoteOpenProjectBinding },
+  ): boolean => {
+    const session = windowId != null ? quickPromptPopupSessions.get(windowId) : undefined;
+    if (windowId == null || !session) return false;
+    // Opened too late: the pop-up is on a later press's project.
+    if (!quickPromptPicks?.popupMayPick(windowId)) return true;
+    const root = "root" in next ? next.root : null;
+    const known = session.knownLocalRoots;
+    quickPromptPopupSessions.set(windowId, {
+      root,
+      remote: "remote" in next ? next.remote : null,
+      knownLocalRoots: root && !known.some((entry) => pathsEqual(entry, root)) ? [root, ...known] : known,
+    });
+    quickPromptPicks.popupProjectPicked(windowId);
+    return true;
+  };
   /** Each window's repository tabs, as its renderer last sent them (S5). */
   const windowRepositoryTabs = new Map<number, SavedWindowRepositoryTabs>();
   /**
@@ -3537,6 +3563,7 @@ app.whenReady().then(async () => {
     options: { emit?: boolean; foreground?: boolean } = {},
   ): void => {
     const normalizedRoot = projectRoot ? normalizeProjectRoot(projectRoot) : null;
+    if (normalizedRoot && bindQuickPromptPopup(windowId, { root: normalizedRoot })) return;
     const previousRemoteBinding =
       windowId != null ? (windowProjectBindings.get(windowId) ?? null) : null;
     if (windowId != null) {
@@ -3661,6 +3688,7 @@ app.whenReady().then(async () => {
     windowId: number | null,
     binding: RemoteOpenProjectBinding,
   ): void => {
+    if (bindQuickPromptPopup(windowId, { remote: binding })) return;
     if (windowId != null) {
       windowProjectRoots.set(windowId, null);
       windowProjectBindings.set(windowId, binding);
@@ -5895,6 +5923,7 @@ app.whenReady().then(async () => {
         event,
       }),
       onCtoMessageReaction: () => reportCtoMessageReaction(productAnalyticsService),
+      onScoutAskAccepted: ({ from }) => reportScoutAsk(productAnalyticsService, from),
       onSessionMetadataRegenerated: (event) => captureSessionMetadataRegeneratedAnalytics({
         analytics: productAnalyticsService,
         projectId,
@@ -7968,6 +7997,12 @@ app.whenReady().then(async () => {
    */
   const openDesktopAlert = (alert: DesktopAlert, ownerId: string | null): void => {
     if (ownerId !== readAccountOwnerId()) return;
+    // A scout's alert opens the scout; it is no Activity item to mark seen.
+    if (alert.deepLink) {
+      handleDeeplinkUrl(alert.deepLink, "notification:attention", dispatchOrQueueAppNavigationRequest, (event, fields) =>
+        logMachineEvent(event.endsWith("_failed") ? "warn" : "info", event, fields));
+      return;
+    }
     // Opening it is seeing it: the phone, still waiting out desktop-first,
     // stays quiet. Best effort; a failure only means the phone gets it later.
     void ipcBridge?.markAttentionItemSeen(alert.itemId, alert.alertFingerprint ?? null).catch((error: unknown) => {
@@ -11856,7 +11891,7 @@ app.whenReady().then(async () => {
     const key = session.binding?.key ?? (session.project ? `local:${session.project.rootPath}` : null);
     return { ownerWindowId: win.id, key, project: session.project, binding: session.binding };
   };
-  registerQuickPrompt({
+  quickPromptPicks = registerQuickPrompt({
     logger: getMachineMainLogger(),
     globalStatePath,
     savedSettings: saved.quickPrompt,
@@ -12165,6 +12200,10 @@ app.whenReady().then(async () => {
           mutedSessionIds: muted ? [...others, sessionId] : others,
         },
       };
+    },
+    presentBotAlert: (input) => {
+      const alert = botDesktopAlert(input);
+      if (alert) desktopAlertPresenter.presentLocal(alert);
     },
     openDesktopAlert: (itemId) => {
       const record = typeof itemId === "string" ? toastedDesktopAlerts.get(itemId) : undefined;

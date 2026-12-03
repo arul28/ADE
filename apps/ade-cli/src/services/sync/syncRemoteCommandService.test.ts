@@ -271,7 +271,12 @@ describe("createSyncRemoteCommandService", () => {
   });
 
   it("writes the shared CTO home record under the normalized repository scope", async () => {
-    const accountSettingsStore = { set: vi.fn() };
+    const homes = new Map<string, unknown>();
+    const accountSettingsStore = {
+      set: vi.fn((scope: string, _key: string, value: unknown) => homes.set(scope, value)),
+      get: (scope: string) => homes.get(scope),
+      list: () => [],
+    };
     const { service } = createService({ accountSettingsStore });
 
     const result = await service.execute(makePayload("cto.setHomeMachine", {

@@ -149,11 +149,12 @@ import { isRuntimeTransportTimeoutError, REMOTE_CONNECT_STOPPED_NOTICE } from ".
 import { findMachineProject } from "../../../shared/projectIdentity";
 import { isMachineScopeOlderBrainError, MACHINE_SCOPE_PROJECT_ID, machineScopeDomainAnswered, machineScopeUpdateMessage } from "../../../shared/machineScope";
 // How long a woken machine gets to come back online before the call fails as usual.
-import { CLOUD_WAKE_START_MS, wokenMachineConnectWaitMs, type WokeForUse } from "../../../shared/wokenMachine";
+import { CLOUD_WAKE_START_MS, WOKEN_MACHINE_STILL_STARTING, wokenMachineConnectWaitMs, type WokeForUse } from "../../../shared/wokenMachine";
 import { BRAND } from "../../../shared/brand";
 import { PRODUCT_NAME_PATTERN } from "../../../shared/brandNames";
 import { checkLinkAlive, LINK_PING_TIMEOUT_MS } from "./remoteLinkLiveness";
 import { REMOTE_FAST_REDIAL_WINDOW_MS } from "../../../shared/remoteConnectionPhase";
+import type { MachineEventRequest } from "../bots/machineEventSubscription";
 
 type StatusPatch = Partial<Omit<RemoteRuntimeConnectionStatus, "target">>;
 
@@ -211,6 +212,8 @@ type RemoteConnectionServiceOptions = {
     adProof?: { chatId: string; messageId: string } | null;
     cause?: "machine_call";
     onStarting?: (start: { mac: boolean }) => void;
+    /** No link to it is open: a computer that came up a moment ago is waited for too. */
+    notConnected?: boolean;
   }) => Promise<WokeForUse>;
   /**
    * Whether a cloud computer is asleep or stopped. Asked when a call to it
@@ -2662,6 +2665,21 @@ export class RemoteConnectionService {
     }
   }
 
+  /**
+   * One machine-level event stream on a saved machine's brain (no project):
+   * a scout's chat push. Never wakes or dials anything new by itself beyond
+   * what a call to the target does.
+   */
+  async subscribeMachineEvents(
+    targetId: string,
+    request: MachineEventRequest,
+    onEvent: (payload: Record<string, unknown>) => void,
+    onEnded: () => void,
+  ): Promise<() => void> {
+    const target = await this.requireTargetForImplicitUse(targetId);
+    return await this.pool.subscribeMachineEventsForTarget(target, request, onEvent, onEnded);
+  }
+
   /** Call a machine-scoped runtime RPC that does not require a project. */
   async callMachineMethod<T = unknown>(
     targetId: string,
@@ -3210,7 +3228,8 @@ export class RemoteConnectionService {
     // person's start. Anything else here is a call DAEX or an agent made.
     const startCause: "user" | "machine_call" = cause.via === "connect" || adProof != null || cause.wakeCause === "user" ? "user" : "machine_call";
     const why = adProof ? { adProof } : startCause === "machine_call" ? { cause: "machine_call" as const } : undefined;
-    const use = onStarting ? { ...why, onStarting } : why;
+    // Not for a call that failed: the computer may have answered it, so only one that rests is waited for.
+    const use = { ...why, ...(onStarting ? { onStarting } : {}), ...(cause.via !== "action_retry" && !this.pool.hasEntry(target.id) ? { notConnected: true } : {}) };
     const woke = await this.options.wakeForUse(target, use);
     if (woke) this.options.logger?.info("remote.cloud_woken_for_use", { targetId: target.id, via: cause.via, action: cause.action ?? null, cause: startCause, mac: woke !== true });
     return woke;
@@ -3267,11 +3286,14 @@ export class RemoteConnectionService {
   private async connectWokenMachine(target: RemoteRuntimeTarget, woke: WokeForUse = true, options: { outcomeUnknown?: boolean; waitMs?: number } = {}): Promise<RemoteRuntimeConnectResult> {
     const mac = woke !== true && woke !== false && woke.mac;
     const waitMs = options.waitMs ?? wokenMachineConnectWaitMs(mac);
+    const generation = this.getDisconnectGeneration(target.id);
     const deadline = Date.now() + waitMs;
     for (;;) {
       try {
         return await this.pool.connect(target, { bypassFailureBackoff: true, initiatedBy: "user" });
       } catch (error) {
+        // A Disconnect pressed meanwhile ends the wait.
+        if (!this.isDisconnectGenerationCurrent(target.id, generation)) throw error;
         // Waiting fixes a relay that isn't up yet, not a sign-in or a pairing.
         if (error instanceof PairedRuntimeRelayAuthRequiredError || this.pool.needsUserAction(target.id)) throw error;
         if (Date.now() + WOKEN_MACHINE_RETRY_MS > deadline) {
@@ -3279,14 +3301,17 @@ export class RemoteConnectionService {
             this.options.logger?.info("remote.cloud_woken_connect_timed_out", { targetId: target.id, waitMs, outcomeUnknown: true, error: errorMessage(error) });
             throw new RemoteActionOutcomeUnknownError(false);
           }
-          if (!mac) throw error;
+          // A short wait is for a computer no wake here started: its own failure says more.
+          if (options.waitMs != null) throw error;
           this.options.logger?.info("remote.cloud_woken_connect_timed_out", { targetId: target.id, waitMs, error: errorMessage(error) });
           throw new AdeExpectedError(
-            `${BRAND.NAME} started ${target.name}, but it didn't answer within ${Math.round(waitMs / 60_000)} minutes, so nothing was run there. A Mac can take several minutes to start; try again in a minute.`,
+            `${BRAND.NAME} started ${target.name}, but it didn't answer within ${Math.round(waitMs / 60_000)} minutes, so nothing was run there. ${WOKEN_MACHINE_STILL_STARTING}`,
             "user",
           );
         }
         await new Promise((resolve) => setTimeout(resolve, WOKEN_MACHINE_RETRY_MS));
+        // Pressed between two dials: the next one would open the link again.
+        if (!this.isDisconnectGenerationCurrent(target.id, generation)) throw error;
       }
     }
   }

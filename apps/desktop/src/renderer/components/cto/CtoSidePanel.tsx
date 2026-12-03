@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { CaretRight, Coffee, Notebook, X } from "@phosphor-icons/react";
 import type {
-  CtoAvatarLook,
   CtoAvatarState,
   CtoUpdateOpenWorkArgs,
   LaneSummary,
@@ -10,6 +9,7 @@ import type {
   TerminalToolType,
 } from "../../../shared/types";
 import { ToolLogo } from "../terminals/ToolLogos";
+import { ctoLookAccent, type CtoDrawnLook } from "./ctoLook";
 import { CtoAvatar } from "./avatar/CtoAvatar";
 import { CtoOpenWorkList } from "./CtoOpenWorkList";
 import { CtoRoutineRows } from "./CtoRoutineRows";
@@ -78,7 +78,7 @@ export function CtoSidePanel({
   onClose,
   sheet = false,
 }: {
-  look: CtoAvatarLook;
+  look: CtoDrawnLook;
   name: string;
   statusPhrase: string;
   avatarState: CtoAvatarState;
@@ -156,7 +156,7 @@ export function CtoSidePanel({
       data-sheet={sheet ? "true" : undefined}
       aria-label={`${name} profile`}
       data-testid="cto-side-panel"
-      style={{ "--cto-accent": look.color } as React.CSSProperties}
+      style={{ "--cto-accent": ctoLookAccent(look) } as React.CSSProperties}
     >
       {sheet ? (
         <button type="button" className="ade-cto-panel-close kit-icon-btn" aria-label="Close panel" title="Close panel" onClick={onClose}>

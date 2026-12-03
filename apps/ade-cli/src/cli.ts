@@ -82,6 +82,7 @@ import {
   formatChatLocate,
   locateChatOnAccount,
   routedToLocation,
+  routedToScout,
   restingCloudChatLocation,
   type ChatLocateReport,
 } from "./cliChatLocate";
@@ -339,6 +340,7 @@ import type {
   PendingInputRequest,
 } from "../../desktop/src/shared/types/chat";
 import { buildChatInboxPlan } from "./cliChatInbox";
+import { buildScoutsPlan, SCOUTS_HELP_BODY } from "./cliBots";
 import { runCliTurnHook } from "./cliTurnHook";
 import { CLI_TURN_HOOK_COMMAND } from "../../desktop/src/main/services/pty/cliTurnSignals";
 import {
@@ -504,7 +506,7 @@ import type { ProjectRecord } from "./services/projects/projectRegistry";
 import {
   findAdeManagedWorktreeRoot,
   findLinkedLaneWorktreeRoot,
-  isOtherAdeInstallHome,
+  isAdeInstallHome,
   normalizeProjectRootPath,
   realpathIfExists,
 } from "./services/projects/projectRoots";
@@ -603,6 +605,7 @@ import {
   formatMacDesktopSetup,
   formatMacDesktopStatus,
   formatMacDesktopStop,
+  formatMacDesktopQuit,
   formatMacDesktopWindowAction,
   formatMacDesktopWindows,
   macDesktopErrorHint,
@@ -1145,6 +1148,7 @@ export type FormatterId =
   | "mac-desktop-status"
   | "mac-desktop-setup"
   | "mac-desktop-stop"
+  | "mac-desktop-quit"
   | "mac-desktop-windows"
   | "mac-desktop-observation"
   | "mac-desktop-window-observation"
@@ -1869,6 +1873,7 @@ const TOP_LEVEL_HELP = `${ADE_BANNER}
     $ daex passwords list | status                    Saved logins agents can use (never a value)
     $ daex code --site <host>                         A site's current sign-in code
     $ daex messages recent | send                     The person's texts, on their Mac
+    $ daex scouts list | show | ask | create        ${BRAND.BOTS_NAME}: the person's permanent helpers (alias: bots)
     $ daex integrations status | connect <provider>   See and connect GitHub, Linear and Jira
     $ daex mcp servers | servers add|remove <name>  Read the MCP servers your agents get; ask to add or remove one
     $ daex settings find <words>                    Where a ${BRAND.NAME} setting or page is, as a link the chat shows as a chip
@@ -2091,6 +2096,9 @@ export const CLI_COMMAND_ALIASES: Record<string, string> = {
   gh: "github",
   login: "auth",
   logout: "auth",
+  scout: "scouts",
+  bots: "scouts",
+  bot: "scouts",
 };
 
 // Built on the first read (`help/lazyRecord.ts`): the brain never prints these pages.
@@ -4161,7 +4169,8 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
   Observe, then act by handle:
     $ daex screen observe --text                    Screenshot + numbered elements
     $ daex screen click <handle> --text             Click what you observed
-    $ daex screen click --x 400 --y 300 --text      Click a point (real input)
+    $ daex screen click --x 400 --y 300 --text      Click a point (Mac: background; add --real for real pointer)
+    $ daex screen hover --x 400 --y 300 --text      Move the real pointer to a point (alias: move; add --local for display-local coords)
     $ daex screen type "hello" --submit --text      Type, then press Return
     $ daex screen press s --ctrl --text             One key, with modifiers
     $ daex screen scroll down --amount 5 --text     Scroll the screen or a target
@@ -4173,10 +4182,11 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
   Modifier keys: --ctrl, --alt, --shift, and --win (Windows key, Windows only).
   On Windows --cmd is sent as Ctrl and --opt as Alt; on a Mac --cmd is ⌘.
 
-  Real input (a point click, a drag, --real): a Windows private seat needs no
-  lease. A Mac and the Windows shared seat do: on a Mac run
-  \`daex screen lease --reason "<why>"\` once per chat; on the shared seat the
-  user's yes covers it.
+  Real input (hover/move, --real, or a cross-app drag): a Windows private seat,
+  a Linux screen, and a DAEX Cloud Mac need no lease. A local Mac and the
+  Windows shared seat do: on a local Mac run \`daex screen lease --reason "<why>"\`
+  once per chat; on the Windows shared seat the user's yes covers clicks/drags
+  (hover/move is not supported on the Windows shared desktop).
 
   Capture:
     $ daex screen screenshot --out shot.png --text  Capture without filing proof
@@ -5398,6 +5408,10 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
   on a card in your chat first, unless they turned on Send Without Asking.
   From a cloud lane, these reach the Mac the person is using.
 `,
+  scouts: `${ADE_BANNER}
+  ${BRAND.NAME} ${BRAND.BOTS_TAB_LABEL} (\`daex bots\` is the same)
+
+${SCOUTS_HELP_BODY}`,
   apps: `${ADE_BANNER}
   ${BRAND.NAME} connected apps (Composio one-click OAuth apps)
 
@@ -17350,6 +17364,16 @@ async function runChatHereThenElsewhere(
     );
   }
   const match = report.matches[0];
+  // A scout's chat: through its scout, which this brain sends to the scout's home.
+  if (match?.scope.kind === "bots") {
+    if (!match.scope.botId) {
+      throw new CliUsageError(
+        `Chat ${sessionId} is a ${BRAND.BOT_NOUN}'s chat on ${match.machineName}. Find which with \`daex scouts list --text\`, then use \`daex scouts chat <id> …\`.`,
+      );
+    }
+    process.stderr.write(`· ${BRAND.BOT_NOUN} ${match.scope.botId}\n`);
+    return await runParsedCli(routedToScout(parsed, match.scope.botId, sessionId));
+  }
   if (match && !match.isThisMachine && match.machineKey) {
     process.stderr.write(`· on ${match.machineName}\n`);
     return await runOnMachine(routedToLocation(parsed, match));
@@ -23231,7 +23255,7 @@ ${change}`;
   }
   // The usual order, never a promise: the server decides each start (an overdue plan gets Free's rules, and Revyl
   // can be off or past the plan's allowance), so the plan read here can't say where the next phone lands.
-  return `Cloud iPhone provider: Auto. A new cloud iPhone usually starts on NoMac; paid plans can fall back to Revyl when NoMac is busy. ${BRAND.CLI} apple status names the provider of each phone this period.
+  return `Cloud iPhone provider: Auto. A new cloud iPhone usually starts on NoMac; paid plans can go to Revyl when NoMac is busy or a command needs what only Revyl does (perf, shake, rotate, pinch), while Revyl can start and the monthly allowance lasts. ${BRAND.CLI} apple status names the provider of each phone this period.
 ${change}`;
 }
 
@@ -26370,6 +26394,9 @@ function buildCliPlanAsTyped(command: string[], options: CliPlanOptions): CliPla
   // is deliberately no `ade sends`.
   if (primary === "drafts")
     return buildDraftsPlan(args);
+  // DAEX Scouts (\`bot\` in code); \`daex bots\` is the same family.
+  if (primary === "scouts" || primary === "scout" || primary === "bots" || primary === "bot")
+    return buildScoutsPlan(args, HELP_BY_COMMAND.scouts ?? "");
   if (primary === "linear") return buildLinearPlan(args);
   if (primary === "automations" || primary === "automation") {
     assertAutomationsCliEnabled();
@@ -26578,8 +26605,9 @@ function findProjectRoots(startDir: string): {
 
   let cursor = canonicalStart;
   while (true) {
-    // A repo under a Windows profile from WSL must not resolve to the profile.
-    if (hasAdeDirIn(cursor) && !isOtherAdeInstallHome(cursor)) {
+    // A repo under a Windows profile from WSL or under a DAEX Cloud Mac's `~/drive`
+    // (which holds `~/drive/.ade` and `~/drive/.daex/{boot,env}.sh`) must not resolve there.
+    if (hasAdeDirIn(cursor) && !isAdeInstallHome(cursor)) {
       return { projectRoot: cursor, workspaceRoot: cursor };
     }
     const parent = path.dirname(cursor);
@@ -28244,7 +28272,9 @@ function isMachineRuntimeScopedMethod(method: string): boolean {
     method === "notify.send" ||
     method.startsWith("sync.") ||
     method.startsWith("projects.") ||
-    method.startsWith("personalChats.")
+    method.startsWith("personalChats.") ||
+    method.startsWith("bots.") ||
+    method === "botsRegistry.call"
   );
 }
 
@@ -29212,10 +29242,10 @@ async function createConnection(
   }
 
   // The brain refuses this folder, and an in-process runtime must not open it
-  // either: it would write into the other install's database.
-  if (isOtherAdeInstallHome(roots.projectRoot)) {
+  // either: it would write into a DAEX install's data or a Cloud Mac drive root.
+  if (isAdeInstallHome(roots.projectRoot)) {
     throw new CliToolError(
-      `${roots.projectRoot} is where another ${BRAND.NAME} install keeps its data, so ${BRAND.NAME} will not open it as a project. Run this from a project folder.`,
+      `${roots.projectRoot} is where ${BRAND.NAME} keeps its machine data, so ${BRAND.NAME} will not open it as a project. Run this from a project folder.`,
       undefined,
     );
   }
@@ -32350,6 +32380,12 @@ async function runServe(
   }
   // This computer's ADE Cloud id, on a cloud computer; empty elsewhere.
   const cloudInstanceId = process.env.ADE_CLOUD_INSTANCE_ID?.trim() ?? "";
+  /** The DAEX Scouts scope, for the cloud timers below (set once the scouts host is built). */
+  let botsScopeForTimers: { bootedRuntime(): Promise<import("./bootstrap").AdeRuntime | null> } | null = null;
+  /** The DAEX Scouts sync host, for the brain's projectless sync ingress (set once built). */
+  let botsSyncHost: import("./services/sync/botRemoteCommands").BotsSyncHost | null = null;
+  /** The DAEX Scouts scope's chat folder, for the chat transcript readers (set once built). */
+  let botsChatRoot: { projectId: string; rootPath: string } | null = null;
   const cloudDiskGrowModule = cloudKeepAwakeModule && isAdeCloudComputer()
     ? await import("./services/power/cloudDiskGrow")
     : null;
@@ -32561,6 +32597,7 @@ async function runServe(
           readMachineNextScheduledWakeAt({
             ...sources,
             personalChatScope,
+            botsScope: botsScopeForTimers,
             minAt: Date.now() - cloudKeepAwakeModule.CLOUD_OVERDUE_TIMER_IGNORE_MS,
           }),
           // A live cloud iPhone this brain drives: a person's taps reach the phone, never this brain.
@@ -32877,6 +32914,7 @@ async function runServe(
             projectRegistry,
             scopeRegistry: readyProjectScopes,
             personalChatScope,
+            botsScope: botsScopeForTimers,
           });
         },
         // Idle and behind its channel's checked image: update now (it restarts), not sleep.
@@ -33640,6 +33678,8 @@ async function runServe(
         ? machineCloudRelayStore.getRelayWssUrl()
         : null,
       personalChatScope,
+      // Read at each command: the scouts host is built a little later.
+      bots: () => botsSyncHost,
       // The same roster, transcript resolver and project routing a project
       // sync host gets below, so a phone's roster socket that lands here while
       // no project host is attached sees the same roster and chats. Every
@@ -33651,6 +33691,7 @@ async function runServe(
       foreignChatProvider: createForeignChatTranscriptResolver({
         projectRegistry,
         isOpenBlocked: (projectId) => scopeRegistry.isOpenBlocked(projectId),
+        botsScope: () => botsChatRoot,
       }),
       terminalInputDedupeLedger: brainTerminalInputDedupeLedger,
       // Terminals of open projects only: a terminal never boots a project.
@@ -33727,8 +33768,175 @@ async function runServe(
   let releaseRemoteWorkDevices: ((event: RemoteWorkTurnRelease) => void) | null = null;
   /** Bound with the bridge (below): removes what an archived or deleted chat added on other machines. */
   let releaseRemoteWorkOfEndedChat: ((event: RemoteWorkChatEnded) => void) | null = null;
+  // DAEX Scouts (`services/bots/`): the account's registry (machine settings
+  // rows, read from the cache), the bots scope for the scouts this machine
+  // hosts outside a project, and the router every chat service sends scout
+  // calls through. Built here, started below; nothing polls, and the bots
+  // scope boots only when this machine hosts such a scout.
+  // Bound below, where the outbox and the agents' bridge are built.
+  const scoutsLate: {
+    crossScopeChats: import("./services/chat/crossScopeChats").CrossScopeChats | null;
+    bridge: (() => Promise<import("./services/account/agentMachineBridge").AgentMachineBridge>) | null;
+  } = { crossScopeChats: null, bridge: null };
+  const scouts = embedded ? null : await (async () => {
+    const [{ createBotRegistryStore }, { BotsScope, BOTS_SCOPE_PROJECT_ID }, { createBotHostRouter }, { createAboutYouStore }, { createSkillShelf }, { readMachineIdFile }, { resolveBotsStateRoot }] = await Promise.all([
+      import("./services/bots/botRegistryStore"),
+      import("./services/bots/botScope"),
+      import("./services/bots/botHostRouter"),
+      import("../../desktop/src/main/services/cto/aboutYouStore"),
+      import("../../desktop/src/main/services/cto/skillShelf"),
+      import("./services/sync/machineIdFile"),
+      import("./services/projects/machineLayout"),
+    ]);
+    // A dev brain with sync off opens the account stores only with
+    // `ADE_DEV_ACCOUNT_STORES=1`, in its own folder (as its project runtimes do).
+    const devAccountStoresDir = !syncEnabled && process.env.ADE_DEV_ACCOUNT_STORES === "1"
+      ? path.join(layout.adeDir, "dev-account-stores", String(process.pid))
+      : null;
+    let devAccountStores: ReturnType<typeof getMachineAccountStores> | null = null;
+    const accountStores = () => (syncEnabled
+      ? machineAccountStoresForRecords()
+      : devAccountStoresDir
+        ? (devAccountStores ??= getMachineAccountStores(headlessProjectLogger, { adeDir: devAccountStoresDir }))
+        : null);
+    const registry = createBotRegistryStore({
+      settings: () => accountStores()?.settings ?? null,
+      standalone: Boolean(devAccountStoresDir),
+      logger: headlessProjectLogger,
+    });
+    const vault = () => accountStores()?.vault ?? null;
+    const aboutYou = createAboutYouStore({ vault, logger: headlessProjectLogger });
+    const skillShelf = createSkillShelf({ vault, logger: headlessProjectLogger });
+    const localDeviceId = () => readMachineIdFile(localDeviceIdPath);
+    const stateDir = path.join(layout.adeDir, "bots");
+    // A scout's phone push (`botPush.ts`): the relay's account notify, the path
+    // `daex notify` takes. Through the projects' push publisher when one runs
+    // (one relay identity per brain); else a relay client of its own on the
+    // same identity file, as desktop automations do, so a computer that hosts
+    // only scouts (a DAEX Cloud scout) still sends.
+    let scoutRelay: { send: (notice: import("./services/bots/botPush").BotPushNotice) => Promise<unknown> } | null = null;
+    const sendScoutPush = async (notice: import("./services/bots/botPush").BotPushNotice): Promise<unknown> => {
+      if (!brainAccountAuthService.getStatus().signedIn) throw new Error(`This computer isn't signed in to ${BRAND.NAME}.`);
+      const { peekSharedPushPublisherService, resolvePushRelayStateFile } = await import("./services/push/pushPublisherService");
+      const relayFile = resolvePushRelayStateFile(layout.secretsDir);
+      const publisher = peekSharedPushPublisherService(relayFile);
+      if (publisher) return await publisher.sendCustomNotification({ ...notice, projectId: null });
+      if (!scoutRelay) {
+        const [{ createPushRegistrationStore }, { createPushRelayClient }, { getSignedInAccountAccessToken }] = await Promise.all([
+          import("./services/push/pushRegistrationStore"),
+          import("./services/push/pushRelayClient"),
+          import("./services/account/accountAuthService"),
+        ]);
+        const store = createPushRegistrationStore({ filePath: relayFile, logger: headlessProjectLogger });
+        const client = createPushRelayClient({
+          store,
+          logger: headlessProjectLogger,
+          getAccountAccessToken: (options) => getSignedInAccountAccessToken(brainAccountAuthService, options),
+          getAccountUserId: () => {
+            const status = brainAccountAuthService.getStatus();
+            return status.signedIn ? status.userId?.trim() || null : null;
+          },
+        });
+        scoutRelay = {
+          send: async (next) => await client.sendAccountNotification({ ...next, machineKey: store.getOrCreateIdentity().machineKey, projectSettingsKey: null }),
+        };
+      }
+      return await scoutRelay.send(notice);
+    };
+    let router: ReturnType<typeof createBotHostRouter> | null = null;
+    const link = (): import("./services/bots/botHostRouter").ScoutsLink | null => router
+      ? {
+          registry,
+          botHost: router.port,
+          aboutYou,
+          skillShelf,
+          localDeviceId,
+          call: router.call,
+          callInProject: router.callInProject,
+          attachChatService: router.attachChatService,
+          mirrorLegacyAvatar: router.mirrorLegacyAvatar,
+          attachBrain: router.attachBrain,
+          subscribe: router.subscribe,
+          chatTarget: (botId) => {
+            const scope = router!.chatScope(botId);
+            return scope ? { projectId: scope.kind === "project" ? scope.projectId : BOTS_SCOPE_PROJECT_ID } : null;
+          },
+        }
+      : null;
+    const botsScope = new BotsScope({
+      registry,
+      link,
+      accountStores,
+      hostsHere: (botId) => {
+        const where = router?.resolve(botId);
+        return where?.kind === "local" && where.host === "bots";
+      },
+      localDeviceId,
+      logger: headlessProjectLogger,
+      runtimeSocketPath: socketPath,
+    });
+    router = createBotHostRouter({
+      registry,
+      projects: { list: () => projectRegistry.list() },
+      scopes: {
+        get: (projectId) => scopeRegistry.get(projectId),
+        // The router looks for scouts homed here as it is built, before this
+        // start sets `scopeRegistry`; until then no project is open.
+        getIfBooted: (projectId) => (scopeRegistry === undefined ? null : scopeRegistry.getIfBooted(projectId)),
+      },
+      botsScope: () => botsScope,
+      localDeviceId,
+      localMachineKey: thisMachineKey,
+      // The name its sync device record has (as `sync.getStatus` and the desktop's "This computer" show it), never the network hostname.
+      localMachineName: async () => (await import("./services/sync/deviceRegistryService")).thisMachineDisplayName(),
+      cloudInstanceId: () => cloudInstanceId || null,
+      crossScopeChats: () => scoutsLate.crossScopeChats,
+      machineBridge: async () => (scoutsLate.bridge ? await scoutsLate.bridge() : null),
+      cloudApi: accountCloudApi,
+      serverVersion: VERSION,
+      // A dev brain's own account stores (sync off) stand in for the account.
+      signedIn: () => (syncEnabled ? machineAccountStoresForRecords().accountUserId() !== null : Boolean(devAccountStoresDir)),
+      sendPush: sendScoutPush,
+      stateDir,
+      logger: headlessProjectLogger,
+    });
+    const linked = link()!;
+    return {
+      registry,
+      router,
+      botsScope,
+      link: () => linked,
+      stateDir,
+      devAccountStoresDir,
+      botsStateRoot: resolveBotsStateRoot(layout),
+      projectId: BOTS_SCOPE_PROJECT_ID,
+      localDeviceId,
+      syncHost: {
+        list: () => registry.read(),
+        available: () => registry.available(),
+        call: router.call,
+        adoptChat: router.adoptChat,
+        writeRegistry: (writes: import("../../desktop/src/shared/types/bots").BotRegistryChange[]) => registry.write(writes),
+        subscribe: linked.subscribe,
+        chatTarget: linked.chatTarget,
+        screen: (botId: import("../../desktop/src/shared/types/bots").BotId) => botsScope.screenHost(botId),
+        unsubscribeScreen: (subscriptionId: string, connectionId: string | null) => botsScope.unsubscribeScreen(subscriptionId, connectionId),
+        releaseScreenConnection: (connectionId: string) => botsScope.releaseScreenConnection(connectionId),
+      },
+    };
+  })().catch((error: unknown) => {
+    // Scouts are optional: every chat, lane and terminal on this machine needs
+    // the brain, so it starts without them (as an embedded brain does).
+    headlessProjectLogger.warn("bots.start_failed", { error: error instanceof Error ? error.message : String(error) });
+    captureError(error, { fingerprint: ["scouts-start-failed", error instanceof Error ? error.name : "unknown"] });
+    return null;
+  });
+  botsScopeForTimers = scouts?.botsScope ?? null;
+  botsSyncHost = scouts?.syncHost ?? null;
+  botsChatRoot = scouts ? { projectId: scouts.projectId, rootPath: scouts.botsStateRoot } : null;
   scopeRegistry = new ProjectScopeRegistry(projectRegistry, {
     runtimeSocketPath: socketPath,
+    ...(scouts ? { scouts: scouts.link } : {}),
     openStrikes: projectOpenStrikes,
     freezeThresholdMs,
     logger: headlessProjectLogger,
@@ -33779,6 +33987,7 @@ async function runServe(
       foreignChatProvider: createForeignChatTranscriptResolver({
         projectRegistry,
         isOpenBlocked: (projectId) => scopeRegistry.isOpenBlocked(projectId),
+        botsScope: () => botsChatRoot,
       }),
       personalChatScope,
       // A save from the web or the phone is work, and keeps a cloud machine awake.
@@ -34067,6 +34276,7 @@ async function runServe(
     );
     return agentMachineBridge;
   };
+  if (!embedded) scoutsLate.bridge = getAgentMachineBridge;
   const agentMachineBridgeProxy: import("./multiProjectRpcServer").MultiProjectRpcHandlerOptions["agentMachineBridge"] = embedded
     ? null
     : {
@@ -34283,6 +34493,13 @@ async function runServe(
         isOpenBlocked: (projectId) => scopeRegistry.isOpenBlocked(projectId),
       },
       personalChatScope,
+      botsScope: scouts
+        ? {
+            stateRoot: scouts.botsStateRoot,
+            runtimeForDelivery: () => scouts.botsScope.runtimeForDelivery(),
+            peekRuntime: () => scouts.botsScope.peekRuntime(),
+          }
+        : null,
       deliverRemote: async (machineKey, payload) => (await getAgentMachineBridge()).deliverWake(machineKey, payload),
       stateDir: crossMachineStateDir,
       // Brains sharing this home keep one outbox file each, named by their
@@ -34293,6 +34510,27 @@ async function runServe(
     });
     externalChats.setExternalParentRouter(crossScopeChats.router);
     crossScopeChats.start();
+    scoutsLate.crossScopeChats = crossScopeChats;
+    // DAEX Scouts: the bots scope follows the registry from now on, and boots
+    // only when this machine hosts a scout outside a project.
+    scouts?.botsScope.start();
+    // A DAEX Cloud computer made for one scout takes it in (once).
+    const cloudBotId = scouts && cloudInstanceId
+      ? (await import("./services/bots/cloudBootBot")).cloudBotHomeId()
+      : null;
+    if (scouts && cloudBotId) {
+      const { startCloudBotHome } = await import("./services/bots/cloudBootBot");
+      startCloudBotHome({
+        botId: cloudBotId,
+        registry: scouts.registry,
+        botsScope: scouts.botsScope,
+        cloudInstanceId,
+        localDeviceId: scouts.localDeviceId,
+        localMachineKey: thisMachineKey,
+        stateDir: scouts.stateDir,
+        logger: headlessProjectLogger,
+      });
+    }
     // A cloud card asked from a chat in another project (`--project-root`)
     // is shown in that chat, in the project that holds it.
     const scopedChats = crossScopeChats;
@@ -34342,7 +34580,30 @@ async function runServe(
   };
   const machineAccountDomains = async () => {
     const { buildMachineAccountDomainServices } = await import("../../desktop/src/main/services/adeActions/registry");
-    return buildMachineAccountDomainServices(await getMachineAccountRuntime());
+    const services = buildMachineAccountDomainServices(await getMachineAccountRuntime());
+    if (!scouts) return services;
+    // DAEX Scouts' registry (`botsRegistry.call`, `daex scouts …`): through the
+    // scouts host's own store, so a write is heard at once (status events, the
+    // asks waiting for a cloud home) and a dev brain's own account stores answer too.
+    const { readBotRegistryChange, readBotRegistryWrite, isBotDeleteWrite } = await import("../../desktop/src/main/services/bots/botRegistryWrites");
+    const registry = scouts.registry;
+    const bots = {
+      list: () => registry.read(),
+      registryWrite: async (args?: unknown) => {
+        const raw = isRecord(args) && "write" in args ? args.write : args;
+        // One part of one scout, or the account's pins (`daex scouts pin`).
+        const change = readBotRegistryChange(raw);
+        if (change.part !== "pins" && isBotDeleteWrite(change)) throw new Error(`Only the user deletes a ${BRAND.BOT_NOUN} (bots.deleteBot).`);
+        await registry.write([change]);
+        return { saved: true };
+      },
+      deleteBot: async (args?: unknown) => {
+        const botId = isRecord(args) ? args.botId : null;
+        await registry.write([readBotRegistryWrite({ part: "deleted", botId, value: { v: 1, deletedAt: new Date().toISOString() } })]);
+        return { saved: true };
+      },
+    };
+    return { ...services, bots };
   };
   const getMachineAccountRuntime = (): Promise<AccountDomainRuntime> => {
     machineAccountRuntime ??= (async () => {
@@ -34547,13 +34808,18 @@ async function runServe(
     const { providerLoginSync } = await import("../../desktop/src/main/services/providerLogins/providerLoginSync");
     await providerLoginSync()?.pass(null);
   };
+  // The runtime a queued message's chat runs in: a project's, or the bots
+  // scope's for a scout's chat (`scouts.projectId`, never a registered project).
+  const cloudChatRuntime = async (projectId: string) => (scouts && projectId === scouts.projectId
+    ? await scouts.botsScope.runtimeForDelivery()
+    : (await scopeRegistry.get(projectId)).runtime);
   // Sends one message to a chat; the same `clientSendId` makes a retry safe.
   const sendCloudChatMessage = async (
     projectId: string,
     sessionId: string,
     message: { text: string; clientSendId: string; attachments?: Array<{ path: string; type: "image" | "file" }>; compactFirst?: boolean },
   ) => {
-    const chat = (await scopeRegistry.get(projectId)).runtime.agentChatService;
+    const chat = (await cloudChatRuntime(projectId)).agentChatService;
     if (!chat) throw new Error(`This ${BRAND.NAME} runtime has no chats.`);
     await chat.sendMessage({
       sessionId,
@@ -34566,7 +34832,7 @@ async function runServe(
   // A queued message waits until the chat's running turn is over (an event wait, at most 30 minutes).
   // A tracked agent CLI takes a queued message at its prompt, held for a running turn.
   const typeIntoCloudCli = async (projectId: string, sessionId: string, message: { text: string; clientMessageId: string }) => {
-    const chat = (await scopeRegistry.get(projectId)).runtime.agentChatService;
+    const chat = (await cloudChatRuntime(projectId)).agentChatService;
     if (!chat) throw new Error(`This ${BRAND.NAME} runtime has no chats.`);
     const typed = await chat.typeIntoAgentCliWhenFree({
       sessionId,
@@ -34577,7 +34843,7 @@ async function runServe(
     return typed.outcome;
   };
   const waitCloudChatIdle = async (projectId: string, sessionId: string) => {
-    const chat = (await scopeRegistry.get(projectId)).runtime.agentChatService;
+    const chat = (await cloudChatRuntime(projectId)).agentChatService;
     if (!chat) return false;
     const { waitForChatIdleByEvents } = await import("./services/cloudChats/chatIdleWait");
     return await waitForChatIdleByEvents(chat, sessionId);
@@ -34585,7 +34851,7 @@ async function runServe(
   // The settings picked with a queued message or a fork-continue, applied before the message goes
   // (`cloudChatSessionUpdate`). A failure throws; `applyPickedChatSettings` decides whether the message still goes.
   const applyCloudChatSettings: ApplyChatSettings = async (projectId, sessionId, settings) => {
-    const chat = (await scopeRegistry.get(projectId)).runtime.agentChatService;
+    const chat = (await cloudChatRuntime(projectId)).agentChatService;
     if (!chat) throw new Error("this computer has no chats running");
     const update = cloudChatSessionUpdate(sessionId, settings, await chat.getSessionSummary(sessionId).catch(() => null));
     if (update) await chat.updateSession(update);
@@ -34759,7 +35025,7 @@ async function runServe(
 
   // ADE Cloud computer: the rest save and the queue of messages for its chats.
   if (!embedded && cloudInstanceId && cloudRest && cloudKeepAwake) {
-    const [{ createCloudRestSave }, { createCloudChatMessageQueue }, { uploadPendingCloudChats, uploadSubagentCloudCopy, savedCloudChats }, laneBackup, { normalizeGitRemoteIdentity }, { readGitOriginUrl }] = await Promise.all([
+    const [{ createCloudRestSave }, { createCloudChatMessageQueue }, { uploadPendingCloudChats, uploadSubagentCloudCopy, savedCloudChats, onCloudChatCitedProof }, laneBackup, { normalizeGitRemoteIdentity }, { readGitOriginUrl }] = await Promise.all([
       import("./services/cloudChats/cloudRestSave"),
       import("./services/cloudChats/cloudChatMessageQueue"),
       import("./services/cloudChats/cloudChatUploader"),
@@ -34786,7 +35052,12 @@ async function runServe(
           const runtime = await bootedProjectRuntime(record.projectId);
           return runtime ? { projectId: record.projectId, runtime } : null;
         }));
-        return booted.filter((entry): entry is NonNullable<typeof entry> => Boolean(entry));
+        // The DAEX Scouts scope's chats too, when it is up.
+        const botsRuntime = scouts ? await scouts.botsScope.bootedRuntime() : null;
+        return [
+          ...booted.filter((entry): entry is NonNullable<typeof entry> => Boolean(entry)),
+          ...(scouts && botsRuntime ? [{ projectId: scouts.projectId, runtime: botsRuntime }] : []),
+        ];
       },
       flushChats: (timeoutMs) => uploadPendingCloudChats(timeoutMs),
       accountUserId: () => brainAccountAuthService.getStatus().userId ?? null,
@@ -34806,6 +35077,22 @@ async function runServe(
         logger: headlessProjectLogger,
       }),
     });
+    // A saved part that cites proof: its pictures go up a few seconds later
+    // (one save for the chats noted meanwhile), so a client shows them from
+    // the account and never wakes this computer for them.
+    const citedProofChats = new Set<string>();
+    let citedProofTimer: ReturnType<typeof setTimeout> | null = null;
+    onCloudChatCitedProof((sessionId) => {
+      citedProofChats.add(sessionId);
+      if (citedProofTimer) return;
+      citedProofTimer = setTimeout(() => {
+        citedProofTimer = null;
+        const chatIds = [...citedProofChats];
+        citedProofChats.clear();
+        void restSave.saveProof({ chatIds, budgetMs: 60_000 });
+      }, 3_000);
+      citedProofTimer.unref?.();
+    });
     const chatQueue = createCloudChatMessageQueue({
       instanceId: cloudInstanceId,
       adeHome: layout.adeDir,
@@ -34819,14 +35106,22 @@ async function runServe(
           const scope = await scopeRegistry.get(record.projectId).catch(() => null);
           if (scope?.runtime.sessionService.get(message.chatId)) return { projectId: record.projectId, rootPath: record.rootPath };
         }
+        // A scout's chat (the person's first message to a cloud scout, `sendPersonStart`)
+        // lives in the bots scope. It is booted only for a chat a scout here owns.
+        if (scouts) {
+          const booted = await scouts.botsScope.bootedRuntime();
+          const ownsChat = scouts.syncHost.list().bots.some((bot) => bot.status?.sessionId === message.chatId);
+          const runtime = booted ?? (ownsChat ? await scouts.botsScope.runtimeForDelivery().catch(() => null) : null);
+          if (runtime?.sessionService.get(message.chatId)) return { projectId: scouts.projectId, rootPath: scouts.botsStateRoot };
+        }
         return null;
       },
       chatProvider: async (projectId, sessionId) => {
-        const chat = (await scopeRegistry.get(projectId)).runtime.agentChatService;
+        const chat = (await cloudChatRuntime(projectId)).agentChatService;
         return (await chat?.getSessionSummary(sessionId).catch(() => null))?.provider ?? null;
       },
       chatModelId: async (projectId, sessionId) => {
-        const chat = (await scopeRegistry.get(projectId)).runtime.agentChatService;
+        const chat = (await cloudChatRuntime(projectId)).agentChatService;
         return (await chat?.getSessionSummary(sessionId).catch(() => null))?.modelId ?? null;
       },
       waitForChatIdle: waitCloudChatIdle,
@@ -34834,13 +35129,15 @@ async function runServe(
       applyChatSettings: applyCloudChatSettings,
       // A tracked agent CLI takes the message at its prompt; a sleep keeps its process, a cold restart does not.
       sessionKind: async (projectId, sessionId) => {
-        const { runtime } = await scopeRegistry.get(projectId);
+        const runtime = await cloudChatRuntime(projectId);
         const row = runtime.sessionService.get(sessionId);
         const { isTrackedAgentCliToolType } = await import("../../desktop/src/shared/types/sessions");
         if (!row?.tracked || !isTrackedAgentCliToolType(row.toolType)) return "chat";
         return runtime.ptyService.hasLivePty(sessionId) ? "cli" : "cli_ended";
       },
       typeIntoCli: typeIntoCloudCli,
+      // A scout's queued ask goes to the scouts host as an ask (`origin: "bot"`).
+      ...(scouts ? { acceptBotAsk: (ask: import("../../desktop/src/shared/types/bots").BotAskArgs) => scouts.router.port.ask(ask) } : {}),
       signIn: {
         logger: headlessProjectLogger,
         providerReady: cloudProviderReady,
@@ -35056,6 +35353,17 @@ async function runServe(
       crossScopeChats,
       projectRegistry,
       scopeRegistry,
+      bots: scouts?.router ?? null,
+      botsSync: scouts?.syncHost ?? null,
+      // A scout's own `daex` commands: its folder answers the bots scope's id,
+      // and its calls reach that runtime only while it is up.
+      botsScopeRuntime: scouts
+        ? {
+            stateRoot: scouts.botsStateRoot,
+            bootedRuntime: () => scouts.botsScope.bootedRuntime(),
+            hostsScout: (botId: string) => scouts.botsScope.hostsScoutNow(botId),
+          }
+        : null,
       personalChatScope,
       runtimeProfile: runtimeProfile ?? "full",
       embeddedHostToken,
@@ -35437,6 +35745,11 @@ async function runServe(
     // this waits (capped per scope) for the teardowns before the process goes.
     await scopeRegistry.disposeAll("exit");
     await personalChatScope.dispose();
+    scouts?.router.dispose();
+    await scouts?.botsScope.dispose().catch(() => undefined);
+    scouts?.registry.dispose();
+    // The dev stores' folder holds a copy of the vault: it goes with the brain.
+    if (scouts?.devAccountStoresDir) fs.rmSync(scouts.devAccountStoresDir, { recursive: true, force: true });
     try {
       // Scope disposal ends chat sessions, but the shared Cursor one-shot
       // workers belong to no session, so release them here.
@@ -36029,6 +36342,7 @@ async function runServe(
       if (accountMachinePublisher) return;
       accountMachinePublisher = createBrainAccountMachinePublisherService({
         secretsDir: layout.secretsDir,
+        runningVersion: VERSION,
         projectRoots: accountProjectRoots,
         // The one monitor this brain has, shared with the chat service and with
         // the desktop's forwarded suspend beat. Borrowed rather than owned: the
@@ -41022,7 +41336,11 @@ function formatIosSimSnapshot(value: unknown): string {
       ? `note: the accessibility walk stopped at its cap (${truncatedBy.join(", ") || "a cap"}; limits: ${walkLimits}), so some elements are missing here and from find and tap-element. Scroll or open the part you need, then snapshot again.`
       : "",
     providers.some((provider) => provider.unplaced === true)
-      ? "note: an iPadOS window could not be placed on the screen this time, so rows marked (unplaced) have frames relative to their window; snapshot again, or run daex apple window --fill."
+      && elements.some((element) => isRecord(element.metadata) && element.metadata.ADEUnplaced === true)
+      ? "note: a window could not be placed on the screen this time, so rows marked (unplaced) have frames relative to their window; snapshot again (on iPadOS, daex apple window --fill also fixes it)."
+      : "",
+    !elements.length && providers.some((provider) => provider.source === "accessibility" && provider.available === false)
+      ? "note: accessibility was unavailable for this snapshot (this can happen briefly right after Simulator boot or app launch). Wait 2-3 seconds and snapshot again, or use tap-element / wait-for-element which retry automatically."
       : "",
     elements.some(isInferred)
       ? `note: (inferred) rows are tabs ${BRAND.NAME} placed from the source, as slices of the Tab Bar; the bar showed no tab items. Their frames are guesses and tap-element refuses them.`
@@ -41437,6 +41755,9 @@ function formatBrowserStatus(value: unknown): string {
   if (status.status === "forwarded_to_desktop") {
     const desktop = asString(status.desktopLabel);
     const reason = asString(status.reason);
+    // A scout has no lane to pin; the brain's next step says what it does instead.
+    const nextStep = asString(status.nextStep);
+    const noLaneToPin = Boolean(nextStep && !nextStep.startsWith("Or "));
     return renderKeyValues(`${BRAND.NAME} browser`, [
       ["url", status.url],
       [
@@ -41449,11 +41770,14 @@ function formatBrowserStatus(value: unknown): string {
           ? `waiting for approval on ${desktop ?? "the attached desktop"} — reaching this port needs a yes in ${BRAND.NAME}`
           : status.acknowledged === true
             ? `on ${desktop ?? "the attached desktop"} via tunnel`
-            : `no desktop is attached to this machine; open ${BRAND.NAME} Desktop with this lane pinned`,
+            : noLaneToPin
+              ? "no desktop is attached to this machine"
+              : `no desktop is attached to this machine; open ${BRAND.NAME} Desktop with this lane pinned`,
       ],
       ["request", status.requestId],
       ["note", reason],
-    ]);
+      ...(status.acknowledged === true ? [] : [["next", nextStep] as [string, unknown]]),
+    ], ["next"]);
   }
   const ownTabs = Array.isArray(status.tabs) ? status.tabs.filter(isRecord) : [];
   const otherBrowsers = Array.isArray(status.otherBrowsers) ? status.otherBrowsers.filter(isRecord) : [];
@@ -43456,6 +43780,8 @@ function formatTextOutput(
       return formatMacDesktopSetup(value);
     case "mac-desktop-stop":
       return formatMacDesktopStop(value);
+    case "mac-desktop-quit":
+      return formatMacDesktopQuit(value);
     case "mac-desktop-windows":
       return formatMacDesktopWindows(value);
     case "mac-desktop-observation":

@@ -995,6 +995,7 @@ describe("createFederatedWebAdapter", () => {
         getSnapshot: () => ({ machines: [machine] }),
         // A person's connect to a computer whose saved connection is down reads the account list first.
         loadMachines: async () => ({ machines: [machine] }),
+        cloudApi: () => null,
         onMachinesChanged: () => () => {},
       } as unknown as BrowserAccountClient,
       accountKey: `wake-disconnect-${wake}-${disconnectDuringWake}`,
@@ -1070,6 +1071,88 @@ describe("createFederatedWebAdapter", () => {
       cloudWake.wake.mockReset();
       cloudWake.wake.mockImplementation(() => Promise.resolve());
     }
+  });
+
+  // A scout's chat lives on its home only: a call names that machine and goes
+  // nowhere else, whichever machine the tab shows. A DAEX Cloud home that
+  // rests takes a plain send through the account's queue: never "offline",
+  // never a command to another machine, no wake.
+  it("sends a scout call only to its home, streams its chat live from that home only, and queues a plain send to a resting cloud home", async () => {
+    const fixture = managerFixture();
+    const sent = new Map<string, Array<{ action: string; args: unknown }>>();
+    const liveChats = new Map<string, { payload: Record<string, unknown>; handlers: { snapshot?: (p: unknown) => void; event?: (p: unknown) => void } }>();
+    const machineClient = (targetId: string) => ({
+      getStatus: () => ({ state: "connected", readiness: "ready" }),
+      getCommandDescriptors: () => [{ action: "bots.call" }],
+      sendCommand: vi.fn(async (action: string, args: { method?: string }) => {
+        sent.set(targetId, [...(sent.get(targetId) ?? []), { action, args }]);
+        if (args.method === "chat.getSummary") return { sessionId: `chat-${targetId}` };
+        if (args.method === "chat.streamEvents") return { events: [], nextCursor: 0, hasMore: false };
+        return { from: targetId };
+      }),
+      subscribeChat: vi.fn((sessionId: string, payload: Record<string, unknown>, handlers: { snapshot?: (p: unknown) => void; event?: (p: unknown) => void }) => {
+        liveChats.set(targetId, { payload: { ...payload, sessionId }, handlers });
+        return () => liveChats.delete(targetId);
+      }),
+    });
+    Object.assign(fixture.manager.getClient("machine-a")!, machineClient("machine-a"));
+    Object.assign(fixture.manager.getClient("machine-b")!, machineClient("machine-b"));
+    // machine-c: the scout's DAEX Cloud computer, saved here but resting (no client).
+    const environments = ["machine-a", "machine-b", "machine-c"].map((envId) => ({ envId, machineName: envId, addressCandidates: [] }));
+    Object.assign(fixture.manager, {
+      listEnvironments: vi.fn(() => environments),
+      getConnectionSnapshot: vi.fn(() => ({
+        connections: [{ state: "disconnected", target: { id: "machine-c", name: "Cloud", pairedMachine: { machineKey: "cloud-key", hostIdentity: "dev-c" } } }],
+        connectedCount: 0,
+        updatedAt: 0,
+      })),
+    });
+    const cloudApi = {
+      sendChatMessage: vi.fn(async (_machineKey: string, _chatId: string, message: { messageId: string }) => ({
+        message: { messageId: message.messageId },
+        wake: { state: "waking", launchId: null },
+      })),
+    };
+    const scoutAccount = {
+      getSnapshot: () => ({ machines: [], state: "signed_in" }),
+      onMachinesChanged: () => () => {},
+      cloudApi: () => cloudApi,
+    } as unknown as BrowserAccountClient;
+    const federated = createFederatedWebAdapter({ manager: fixture.manager, accountClient: scoutAccount, accountKey: "scout-routing", fallbackClient: fixture.fallbackClient });
+    await federated.openProject("machine-b", "project-machine-b");
+    const botId = `bot_${"a".repeat(26)}`;
+
+    await expect(federated.ade.bots.call({ botId, method: "getState" }, { machineId: "machine-a" })).resolves.toEqual({ from: "machine-a" });
+    expect(sent.get("machine-a")).toEqual([{ action: "bots.call", args: { botId, method: "getState" } }]);
+    expect(sent.get("machine-b")).toBeUndefined();
+
+    const queued = await federated.ade.bots.call(
+      { botId, method: "chat.send", args: { sessionId: "chat-1", text: "hello" } },
+      { machineId: "machine-c", cloudInstanceId: "box-1" },
+    );
+    expect(queued).toMatchObject({ queued: true, wake: { state: "waking" } });
+    expect(cloudApi.sendChatMessage).toHaveBeenCalledWith("cloud-key", "chat-1", expect.objectContaining({ text: "hello" }));
+    expect(fixture.manager.connectEnvironment).not.toHaveBeenCalledWith("machine-c", expect.anything());
+    expect(sent.get("machine-b")).toBeUndefined();
+
+    // Live chat: the scout's chat is followed on its home's own connection, and its events reach the pane once.
+    await federated.ade.bots.call({ botId, method: "chat.getSummary" }, { machineId: "machine-a" });
+    const stream = (cursor: number) => federated.ade.bots.call<{ events: Array<{ id: number; payload: unknown }>; nextCursor: number }>(
+      { botId, method: "chat.streamEvents", args: { cursor, limit: 200 } },
+      { machineId: "machine-a" },
+    );
+    await stream(0);
+    expect(liveChats.get("machine-a")?.payload).toMatchObject({ sessionId: "chat-machine-a", chatScope: "bot", botId });
+    expect(liveChats.has("machine-b")).toBe(false);
+    const event = { sessionId: "chat-machine-a", timestamp: "2026-12-03T00:00:00.000Z", event: { type: "text", text: "hi" }, seq: 7 };
+    liveChats.get("machine-a")!.handlers.event?.(event);
+    liveChats.get("machine-a")!.handlers.event?.({ ...event, seq: undefined });
+    const read = await stream(0);
+    expect(read.events.map((entry) => entry.payload)).toEqual([event]);
+    expect((await stream(read.nextCursor)).events).toEqual([]);
+    expect(sent.get("machine-b")).toBeUndefined();
+    federated.dispose();
+    expect(liveChats.size).toBe(0);
   });
 });
 

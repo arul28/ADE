@@ -1,5 +1,6 @@
 import type { AgentChatEventEnvelope, PendingInputRequest } from "../../../shared/types/chat";
 import { readPendingInputRequest } from "../../../shared/pendingInputRequest";
+import { BRAND } from "../../../shared/brand";
 import { readMcpServerRequestCard } from "../../../shared/mcpServerRequest";
 
 export type PendingInputRecord = {
@@ -55,6 +56,60 @@ export function readPendingInputRecord(
     }
   }
   return { request, resolvedAs };
+}
+
+/**
+ * Whether nothing ran in the chat since this card: no message and no turn. An
+ * old card in a chat that went on must never start it again.
+ */
+export function pendingInputIsLatestWork(events: readonly AgentChatEventEnvelope[], itemId: string): boolean {
+  let latest = false;
+  for (const { event } of events) {
+    if (event.type === "approval_request") {
+      const recorded = readRecord(readRecord(event.detail)?.request);
+      if (event.itemId === itemId || recorded?.itemId === itemId) latest = true;
+    } else if (event.type === "user_message" || (event.type === "status" && event.turnStatus === "started")) {
+      latest = false;
+    }
+  }
+  return latest;
+}
+
+/**
+ * Whether the options picked on an approval card allow it. A phone answers
+ * with `accept` plus the option it chose, which can be Deny, and each provider
+ * names its own options. An option this does not know allows nothing.
+ */
+export function pickedOptionsAllow(
+  request: PendingInputRequest,
+  answers: Readonly<Record<string, string | string[]>> | null | undefined,
+): boolean {
+  const options = [...(request.options ?? []), ...(request.questions ?? []).flatMap((question) => question.options ?? [])];
+  return Object.values(answers ?? {}).flat().every((picked) => {
+    const option = options.find((candidate) => candidate.value === picked || candidate.label === picked);
+    return /^(always )?(allow|accept|approve|proceed|yes)/i.test(option?.label ?? "");
+  });
+}
+
+/**
+ * What the agent is told when the person answers a card its restart cut off.
+ * Never holds a typed answer: it may be a secret.
+ * - `signed_in`: the card's browser sign-in finished on its own.
+ * - `not_saved`: only the card's asker saves the answer, and it is gone.
+ */
+export function answerAfterRestartMessage(
+  request: PendingInputRequest,
+  outcome: "allowed" | "declined" | "signed_in" | "not_saved",
+): string {
+  const restarted = `${BRAND.NAME} restarted before my answer reached you.`;
+  if (outcome === "allowed") return `I allowed what you asked for, but ${restarted} Run it again and go on.`;
+  const title = request.title?.trim();
+  const card = title ? `your "${title}" card` : "your last card";
+  if (outcome === "signed_in") return `I finished ${card}, but ${restarted} Go on.`;
+  if (outcome === "not_saved") return `I answered ${card}, but ${restarted} Nothing was saved. Ask again if you still need it, and go on.`;
+  return isQuestionShapedPendingInput(request)
+    ? `I closed ${card} without an answer. Don't pick one for me: say in plain text what you need and why, then wait for my reply.`
+    : `I said no to ${card}. Don't ask for it again; go on without it.`;
 }
 
 /**

@@ -30,6 +30,8 @@ import {
   logCloud,
   planIdOf,
   reportCloudFailure,
+  withBotLink,
+  withBotLinks,
   type AccountRow,
   type CloudEnv,
   type ComputerRow,
@@ -280,8 +282,14 @@ function logStep(env: CloudEnv, computer: Pick<ComputerRow, "instance_id" | "use
     .catch((error: unknown) => reportCloudFailure("cloud.idle_cleanup_log_failed", { message: error instanceof Error ? error.message : "unknown" }));
 }
 
-const labelOf = (computer: Pick<ComputerRow, "lane_name" | "name">): string =>
-  computer.lane_name ? `The computer for ${computer.lane_name}` : computer.name ? `${computer.name}` : "A DAEX Cloud computer";
+const labelOf = (computer: Pick<ComputerRow, "lane_name" | "name"> & Partial<Pick<ComputerRow, "bot_id">>): string => {
+  if (computer.bot_id) {
+    // A bot's computer is named "<bot name> · DAEX Scouts" (`launches.ts`): the email names the bot.
+    const botName = computer.name?.split(" · ")[0]?.trim();
+    return `The ${BRAND.CLOUD_NAME} computer for your ${BRAND.BOT_NOUN}${botName && botName !== BRAND.BOT_NOUN ? ` ${botName}` : ""}`;
+  }
+  return computer.lane_name ? `The computer for ${computer.lane_name}` : computer.name ? `${computer.name}` : "A DAEX Cloud computer";
+};
 
 const daysText = (ms: number): string => {
   const days = Math.max(1, Math.floor(ms / DAY));
@@ -291,6 +299,17 @@ const daysText = (ms: number): string => {
 /** The warning email (the first and each follow-up): when, what is saved, which ignored files go, how to keep it. */
 export function idleWarningEmail(computer: ComputerRow, state: Pick<IdleState, "since" | "deletesAt">, now: number): { subject: string; text: string } {
   const label = labelOf(computer);
+  if (computer.bot_id) {
+    // A bot's computer holds no lane: its memory, skills and routines are in the account, and a message brings it back.
+    return {
+      subject: `${label} will be ${idleCleanupWhen(state.deletesAt, now)}`,
+      text: [
+        `${label} hasn't been used for ${daysText(now - state.since)}, so ${BRAND.CLOUD_NAME} will delete it on ${formatCloudDate(state.deletesAt)} (UTC).`,
+        `Its memory, skills and routines stay in your ${BRAND.NAME} account.`,
+        `To keep it, open ${BRAND.NAME} and choose Keep it in Settings › ${BRAND.CLOUD_NAME}, or send your ${BRAND.BOT_NOUN} a message.`,
+      ].join("\n"),
+    };
+  }
   return {
     subject: `${label} will be ${idleCleanupWhen(state.deletesAt, now)}`,
     text: [
@@ -333,6 +352,15 @@ export function idleHeldEmail(computer: ComputerRow, reason: string, retryAt: nu
 
 function idleDeletedEmail(computer: ComputerRow, branch: string | null, laneKept: boolean, idleMs: number): { subject: string; text: string } {
   const label = labelOf(computer);
+  if (computer.bot_id) {
+    return {
+      subject: `${label} was deleted after ${daysText(idleMs)} unused`,
+      text: [
+        `${BRAND.CLOUD_NAME} deleted ${label.charAt(0).toLowerCase()}${label.slice(1)} after ${daysText(idleMs)} without use.`,
+        `Its memory, skills and routines stay in your ${BRAND.NAME} account. Your next message to it makes it a new computer.`,
+      ].join("\n"),
+    };
+  }
   return {
     subject: `${label} was deleted after ${daysText(idleMs)} unused`,
     text: [
@@ -544,6 +572,8 @@ export async function runIdleCleanup(env: CloudEnv, provider: CloudProvider, now
       and not ${bookedWakeOf("c", now)}
   `).bind(now - MIN_IDLE_TO_WARN_MS).all<ComputerRow>()).results ?? []).filter((computer) => !isPendingId(computer.instance_id));
   if (candidates.length === 0) return;
+  // A scout's computer is named as one in its emails (`labelOf`).
+  await withBotLinks(env, candidates);
   const byUser = groupByUser(candidates);
   const userIds = JSON.stringify([...byUser.keys()]);
   const [accounts, owned] = await Promise.all([
@@ -606,7 +636,7 @@ async function hasBookedWake(env: CloudEnv, computer: Pick<ComputerRow, "instanc
 
 /** The computer and its account read again, when its save is still due: the tick's read can be a minute old. */
 async function freshDue(env: CloudEnv, instanceId: string, now: number): Promise<Fresh | null> {
-  const computer = await env.DB.prepare("select * from cloud_computers where instance_id = ? and deleted_at is null").bind(instanceId).first<ComputerRow>();
+  const computer = await withBotLink(env, await env.DB.prepare("select * from cloud_computers where instance_id = ? and deleted_at is null").bind(instanceId).first<ComputerRow>());
   if (!computer || await isCloudBlocked(env, computer.user_id)) return null;
   const [account, owned, scheduled] = await Promise.all([
     env.DB.prepare("select * from cloud_accounts where user_id = ? and deleted_at is null").bind(computer.user_id).first<AccountRow>(),

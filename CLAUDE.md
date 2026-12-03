@@ -111,7 +111,9 @@ phone.
    change an account's limits, add a sponsored tester or flip a server switch
    (ads, the Free rule), use `scripts/cloud-owner.mjs` through
    `daex secrets exec --env CLOUD_OWNER_TOKEN`. It is instant and never
-   touches Stripe. Guide: `docs/features/ade-cloud/account-test-tool.md`.
+   touches Stripe. No `CLOUD_OWNER_TOKEN` in `daex secrets list`? Make one
+   yourself with the "Rotate the owner token" workflow (the guide's "No token
+   yet"); never ask the person for it. Guide: `docs/features/ade-cloud/account-test-tool.md`.
 
 ## Ads invariants
 
@@ -195,6 +197,32 @@ Each provider reaches DAEX in two ways, and they behave differently:
    like Claude.
 4. In your report and in `/quality`, name the providers you changed, the ones
    you checked and left as they are, and the ones you could not check.
+
+## Finish the job
+
+Claude Code does not load `AGENTS.md`, so this is a copy of its **Finish the
+job** section. Keep the two the same.
+
+
+A report never ends with an "open" item that has no real reason. Before you
+write "not checked", "left for later", "gap" or "next steps", do the item, or
+name the one thing that stops you.
+
+1. **An obvious yes is done, not asked.** A change that keeps behavior and
+   makes it better, follows the rule the branch already set, closes a gap the
+   task names, or fixes an edge case you found: do it in this branch. The
+   owner would say yes, so asking or listing it wastes a round trip.
+2. **Use the machines you have.** "Can't build iOS here" or "no browser on
+   this computer" is not a blocker while `daex machines list` shows a Mac or
+   a desktop. Run it there (see **Built for remote machines**).
+3. **Try again before you give up.** A live check that failed once (a click
+   that missed, a page that didn't load) gets another way in before it is
+   called unverified.
+4. **What may stay open, and how to say it.** Only what needs something you
+   can't get: a release that hasn't shipped, a credential the owner holds, a
+   product choice that really goes either way, real hardware nobody has. Say
+   in one line what it waits on and who unblocks it. For a product choice,
+   ask with `daex chat ask` instead of listing it.
 
 ## Subagents
 

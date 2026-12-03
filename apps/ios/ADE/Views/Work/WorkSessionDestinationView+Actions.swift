@@ -1691,9 +1691,34 @@ extension WorkSessionDestinationView {
     }
   }
 
+  /// A plain chat's account pin id, as its Chats row has it.
+  func accountChatPinId(sessionId: String) -> String? {
+    #if DEBUG
+    if BotsStore.shared.inFixtureMode {
+      return BotRegistry.chatPinId(machineKey: "fixture-studio", sessionId: sessionId)
+    }
+    #endif
+    return syncService.chatPinId(fleetKey: personalChatMachineKey, sessionId: sessionId)
+  }
+
   @MainActor
   func toggleCurrentSessionPinned() async {
     guard let current = session ?? initialSession else { return }
+    if personalChat {
+      // A plain chat has one pin, the account's (`bots.pins`), as on its Chats row.
+      let bots = BotsStore.shared
+      guard bots.loaded,
+            let pinId = accountChatPinId(sessionId: current.id)
+      else { return }
+      await bots.setPinned(pinId, !bots.isPinned(pinId))
+      if let line = bots.pinError {
+        ADEHaptics.error()
+        errorMessage = line
+      } else {
+        errorMessage = nil
+      }
+      return
+    }
     let nextPinned = !current.pinned
     do {
       try await syncService.setSessionPinned(sessionId: sessionId, pinned: nextPinned)

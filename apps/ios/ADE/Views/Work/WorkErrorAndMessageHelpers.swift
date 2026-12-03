@@ -259,6 +259,7 @@ struct WorkChatMessageFold {
         )
         if envelope.userMessageFromSideChat { messages[lastIndex].fromSideChat = true }
         if let guest = envelope.userMessageGuestAuthorName { messages[lastIndex].guestAuthorName = guest }
+        if let bot = envelope.userMessageBotAuthor { messages[lastIndex].botAuthor = bot }
         addReactionKey(envelope.userMessageReactionKey, to: lastIndex)
       } else if let duplicateIndex = duplicateUserMessageVariantIndex(
         in: messages,
@@ -275,6 +276,7 @@ struct WorkChatMessageFold {
         )
         if envelope.userMessageFromSideChat { messages[duplicateIndex].fromSideChat = true }
         if let guest = envelope.userMessageGuestAuthorName { messages[duplicateIndex].guestAuthorName = guest }
+        if let bot = envelope.userMessageBotAuthor { messages[duplicateIndex].botAuthor = bot }
         addReactionKey(envelope.userMessageReactionKey, to: duplicateIndex)
       } else {
         metadataTurnKeys.append([])
@@ -294,6 +296,7 @@ struct WorkChatMessageFold {
           adeReason: envelope.userMessageAdeReason,
           adeReasonLabel: envelope.userMessageAdeReasonLabel,
           guestAuthorName: envelope.userMessageGuestAuthorName,
+          botAuthor: envelope.userMessageBotAuthor,
           attachments: attachments
         ))
       }
@@ -1252,6 +1255,7 @@ func makeWorkChatEnvelope(from entry: AgentChatEventEnvelope) -> WorkChatEnvelop
   envelope.userMessageAdeReason = entry.userMessageAdeReason
   envelope.userMessageAdeReasonLabel = entry.userMessageAdeReasonLabel
   envelope.userMessageGuestAuthorName = entry.userMessageGuestAuthorName
+  envelope.userMessageBotAuthor = entry.userMessageBotAuthor
   envelope.userMessageIsRecoveryHandOff = entry.userMessageIsRecoveryHandOff
   envelope.userMessageIsRestartResume = entry.userMessageIsRestartResume
   envelope.userMessageClientSendId = entry.userMessageClientSendId

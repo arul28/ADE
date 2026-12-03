@@ -165,7 +165,22 @@ credits when that switch is on. Out of credits with extra off, a start answers
 ## Providers
 
 - **Order** (`routeOf`): NoMac first; Revyl only on a paid plan, as fallback when
-  NoMac definitely refuses, and only when `CLOUD_PHONE_REVYL=on`. A free plan's
+  NoMac definitely refuses, and only when `CLOUD_PHONE_REVYL=on`.
+- **Routing by need** (`routeForNeeds`, owner 2026-12-03; brings back #2451's
+  idea): a start whose `needs` (or `device`) only some providers do goes to
+  those, NoMac first when it can. A paid plan reaches Revyl for a Revyl-only
+  need while its per-period Revyl limit (`revylLimitMicros`, the plan's price)
+  lasts; past it the answer is 503 `phone_busy` with no limit named. Free is
+  refused with 402 `phone_needs_paid`: what a paid plan's iPhone does, what to
+  try instead (a Mac's simulator, a preview, launch arguments; `INSTEAD`), and
+  that Free's iPhone does the rest. Needs no one phone does together answer 409
+  `phone_lacks` and say to split them. A tester's pick never moves (409 when
+  it can't). A running phone is never swapped for a need: 409 `phone_lacks`
+  says to stop it and run the command again (on Free, the paid-plan answer
+  instead). The brain asks with the command's need (`withPhone`), so
+  `control orientation`, `perf`, `shake` or a `pinch` step on no running phone
+  starts one that can. `GET /cloud/phone` with no phone running adds
+  `onRequest` (what a start that needs it gets on this plan) and `paidOnly`. A free plan's
   refused start answers 503 `phone_busy`. A lost answer (5xx, timeout) is never
   retried elsewhere. Only providers this client can drive count (the brain names
   them in `providers` on `POST /cloud/phone`).
@@ -177,7 +192,34 @@ credits when that switch is on. Out of credits with extra off, a start answers
   switched.
 - **Abilities, not names** (`CLOUD_PHONE_PROVIDER_ABILITIES`): NoMac has `tests`,
   `uninstall`, `storekit`, `locale`, `timezone`, `statusBar`, `launchEnv`; Revyl
-  has `perf` (`daex apple perf`), `shake`, `orientation`, `launchEnv`. Launch
+  has `perf` (`daex apple perf`), `shake`, `orientation`, `launchEnv`,
+  `uninstall` (`uninstall_app`) and `pinch` (multi-touch; NoMac has none).
+- **Models** (`CLOUD_PHONE_DEVICES`, `CLOUD_PHONE_PROVIDER_DEVICES`): `iphone`,
+  `iphone-pro-max`, `iphone-duo`, `ipad`, on both. The Duo is NoMac's
+  `iphone-duo` (iOS 27.2) and Revyl's "iPhone Duo" on iOS 27.1. It boots
+  closed on its 466x678 outer screen; open, the inner screen is 951x669.
+  `daex apple fold closed|book|open` is `control fold`: NoMac's `device_use`
+  `{ fold }` (all three, its screen line names the posture), Revyl's
+  `set_fold_state` `folded|unfolded` (no `book`: refused with a sentence;
+  never retried, it answers once the device confirmed). Status and
+  `daex apple posture` say the fold this brain last made (`CloudPhoneHeld.fold`).
+- **Revyl in landscape** (seen 2026-12-03): its screenshot is the panel's
+  portrait frame with the page sideways, so the driver turns it upright
+  (`uprightScreenshot`, a quarter counterclockwise). Its `health` size is the
+  panel's portrait size and a tree's root can be stale or swapped, so the
+  driver keeps landscape as its own state (a rotation it made XOR a Duo folded
+  open). The home screen's and system alerts' trees come in the panel's space
+  and are turned when their frames overflow the screen but fit it on its side
+  (`screenOf`; a rotated iPhone lies counterclockwise, an open Duo clockwise);
+  an app's own tree comes in the screen's points. A rotated iPhone takes
+  touches in the panel's space (`toPanel`, `swipeOnPanel`); an open Duo in the
+  screen's. Safari answers an empty tree for as long as it is landscape: the
+  screen text says so and points at the upright screenshot.
+- **Revyl mismatches fixed**: keys go as Revyl's CLI sends them (`ENTER` and
+  `BACKSPACE` bare, every other key by name: `Escape`, `ArrowLeft`, chords as
+  `key` + `modifiers`); iOS text size takes content size codes only (a number
+  is refused with the codes); a recording ends by itself after 3 minutes or
+  about 160 MiB, and `record start` says so. Launch
   arguments and env values (`relaunch -- …`, `--env`, which repeats) are for
   that launch only. Each token after `--` is one argument on both phones: NoMac
   reads its launch text as shell words, so the NoMac driver quotes a token that
@@ -185,16 +227,14 @@ credits when that switch is on. Out of credits with extra off, a start answers
   `KEY=VALUE` pairs (`envValues`, shared: split by spaces, commas or lines
   before each `KEY=`, so a value may hold `=`, quotes and, on Revyl, spaces;
   `KEY=` is an empty value). NoMac takes env values only with a build (its
-  later launches keep them), at most 20 (`NOMAC_ENV_MAX`, from its published
-  `simulator-use`), and no value with a space: the driver refuses either
-  before anything goes up and names the launch arguments to use instead. Revyl takes them as `launch_env_vars` (a
+  later launches keep them), and no value with a space (its docs set no count
+  limit any more): the driver refuses one before anything goes up and names the launch arguments to use instead. Revyl takes them as `launch_env_vars` (a
   `launch_env` field is ignored without an error) and also passes each one as
   a `-KEY value` launch argument, so `UserDefaults` reads it too. A brain that sends no
   `launchValues` on its start never lands on a phone that would refuse them:
   it is told to update DAEX. `GET /cloud/phone`
   returns `abilities`; the brain's status adds `lacks`. A missing ability answers
-  "This cloud iPhone can't X." (409 `phone_lacks`). `needs` never picks the
-  provider.
+  "This cloud iPhone can't X." (409 `phone_lacks`) with how to get one that can.
 - **Shared code.** The server owns credits, `stop_at`, the ticks, the allowance,
   the beta list and deletion. `cloudPhoneService.ts` owns start and wait,
   argument checks, packing, proof filing and chat notices, and retries once on
@@ -352,7 +392,10 @@ daex devices                        # lists ios@cloud with the credits left
 daex apple launch --machine cloud   # one command on the phone
 ```
 
-- `start [--device iphone|iphone-pro-max|ipad]`, `stop`, `status` (lists
+- `start [--device iphone|iphone-pro-max|iphone-duo|ipad]` (a Mac simulator's
+  flags, `--device-type`, `--runtime`, `--udid`, `--simulator`, `--create`, are
+  refused by name with the models, never dropped), `fold closed|book|open`,
+  `posture`, `stop`, `status` (lists
   abilities, this period's phones under `recent`, each route stop's Xcode and
   whether it builds before the phone under `builds:`, and for a chat what its
   phones used, `chatUse`; `stop` prints that line too). For a tester (on the
@@ -363,7 +406,11 @@ daex apple launch --machine cloud   # one command on the phone
   on paid plans Revyl when NoMac is busy; the server decides each start);
   with a pick it changes it (the account's, for every phone: an agent never does).
 - `snapshot`, `tap-element --label/--id [--hold-ms]`, `tap x y`,
-  `long-press x y`, `type "text" [--submit]`, `key return|escape|delete|tab|space`,
+  `long-press x y`, `type "text" [--submit]`, `key return|escape|delete|tab|space|up|down|left|right|home|end|pageup|pagedown`
+  (with `--cmd`/`--shift`/`--alt`/`--ctrl` a chord, where the phone does
+  chords), `pinch <scale> --label|x y` (a phone with `pinch`), `snapshot --full`
+  (NoMac saves the whole tree as a file link; Revyl lists elements off the
+  screen too), `uninstall --bundle-id`,
   `swipe`/`scroll`, `button home`, `wait-for-element` (up to 30 s).
 - `screenshot [--out]` files a PNG to proof (`--no-proof` skips; `--out` must be
   inside the project or temp folder). `record start|stop` answers an MP4 link
@@ -391,7 +438,7 @@ daex apple launch --machine cloud   # one command on the phone
   grant, revoke, reset_permissions, location, push, storekit, appearance,
   locale, timezone, text_size, status_bar.
 
-iPad windows, the Duo, leases and device settings are refused with one
+iPad windows, leases and simulator management are refused with one
 sentence. The screen reads as one element per line, `kind "label" #id state @x,y`
 in points.
 

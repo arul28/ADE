@@ -157,6 +157,13 @@ export type CloudRestSaveDeps = {
 export type CloudRestSave = {
   /** One save. Saves run one after another, never two at once. */
   save: (options: CloudRestSaveOptions) => Promise<CloudSaveForRestReport>;
+  /**
+   * Only the proof these chats cite (step 4c), right after an answer cited
+   * it, so a client reads the picture from the account and never wakes this
+   * computer for it. In the same line as the saves, sharing their marks, so
+   * the rest save sends nothing twice. Resolves with how many went up.
+   */
+  saveProof: (options: { chatIds: readonly string[]; budgetMs: number }) => Promise<number>;
 };
 
 type RestSaveState = {
@@ -1075,13 +1082,54 @@ export function createCloudRestSave(deps: CloudRestSaveDeps): CloudRestSave {
     return report;
   };
 
+  /** Saves asked for and not started: a cited-proof save stops for them between files. */
+  let savesWaiting = 0;
+  const runProof = async (chatIds: readonly string[], deadline: number): Promise<number> => {
+    const api = await deps.api().catch(() => null);
+    const machineKey = deps.machineKey();
+    if (!api || !machineKey || !instanceId || chatIds.length === 0) return 0;
+    const state = readState(machineKey);
+    const open = await deps.openRuntimes();
+    const proof = buildChatProofTasks({
+      runtimes: open.map((entry) => entry.runtime),
+      savedChats: deps.savedChats?.() ?? null,
+      state,
+      api,
+      machineKey,
+      instanceId,
+      deadline,
+      // A save before a rest or a stop never waits behind this one past the file in hand.
+      idle: () => savesWaiting === 0,
+      findFfmpeg: deps.proofFfmpeg ?? findProofFfmpeg,
+      logger,
+      onlyChats: new Set(chatIds),
+    });
+    if (proof.tasks.length === 0) return 0;
+    await runLimited(proof.tasks, UPLOAD_PARALLEL, deadline);
+    writeState(state);
+    if (proof.counts.sent > 0) logger.info("cloud.cited_proof_save", { chats: chatIds.length, proofs: proof.counts.sent });
+    return proof.counts.sent;
+  };
+
   return {
     save: (options) => {
       // The caller's budget starts now, not when an earlier save ends (the server's exec has its own limit).
       const deadline = Date.now() + Math.max(5_000, options.budgetMs);
-      const next = queue.catch(() => undefined).then(() => run(options, deadline));
+      savesWaiting += 1;
+      const next = queue.catch(() => undefined).then(() => {
+        savesWaiting -= 1;
+        return run(options, deadline);
+      });
       queue = next;
       return next;
+    },
+    saveProof: ({ chatIds, budgetMs }) => {
+      const next = queue.catch(() => undefined).then(() => runProof(chatIds, Date.now() + Math.max(5_000, budgetMs)));
+      queue = next;
+      return next.catch((error: unknown) => {
+        logger.warn("cloud.cited_proof_save_failed", { error: errorText(error) });
+        return 0;
+      });
     },
   };
 }

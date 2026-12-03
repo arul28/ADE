@@ -786,7 +786,7 @@ private struct DuoHomeFixtureScreen: View {
           title: { title },
           projects: { roster },
           composer: { HubInlineComposer(expanded: $composerExpanded, onCreated: { _ in }) },
-          chatsDestination: { PersonalChatsScreen() }
+          chatsDestination: { PersonalChatsScreen(scouts: true) }
         )
       } else {
         NavigationStack {

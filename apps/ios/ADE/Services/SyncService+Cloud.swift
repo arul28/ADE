@@ -1037,6 +1037,8 @@ extension SyncService {
     // And its saved Git summaries, CLI and shell copies, and Linear answers.
     CloudAtRestStore.shared.reset()
     AccountLinearCache.shared.reset()
+    // And its scouts (the registry is the account's).
+    BotsStore.shared.reset()
     // An account project scope is the last account's project.
     clearAccountProjectScope()
     // The last account's ADE Cloud computers and wake messages go too.
@@ -1862,6 +1864,10 @@ extension SyncService {
       if !entry.chats.contains(where: { $0.id == row.chatId }) {
         let activity = nonEmptyTrimmed(row.lastActivityAt)
           ?? ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: row.updatedAt / 1000))
+        // It waits on the person's answer, which wakes its computer. A deleted
+        // computer took that card with it: the turn was stopped.
+        let waiting = row.status == "waiting"
+        let computerExists = row.computer?.isDeleted != true
         // A subagent chat files under its parent chat, as on the computer.
         let parent = nonEmptyTrimmed(row.parentChatId)
         entry.chats.append(RemoteRosterChat(
@@ -1875,10 +1881,12 @@ extension SyncService {
           toolType: nonEmptyTrimmed(row.toolType) ?? "claude-chat",
           status: .idle,
           lastActivityAt: activity,
-          // As on desktop: a turn its computer's sleep or delete cut reads
-          // Stopped, and a turn that died on an error reads Failed.
+          // As on desktop: a chat that waits on the person reads Needs you, a
+          // turn its computer's sleep or delete cut reads Stopped, and a turn
+          // that died on an error reads Failed.
+          attentionRequestedAt: waiting && computerExists ? activity : nil,
           lastTurnFailedAt: row.status == "failed" ? activity : nil,
-          stoppedForRest: row.status == "interrupted" ? true : nil,
+          stoppedForRest: row.status == "interrupted" || (waiting && !computerExists) ? true : nil,
           savedSettings: row.settings
         ))
       }

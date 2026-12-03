@@ -1,12 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { CLOUD_COMPUTER_UNAVAILABLE_SENTENCE } from "../../../../../account-directory/src/cloud/contract";
-import { WOKEN_MAC_CONNECT_WAIT_MS, wokenMachineConnectWaitMs } from "../../../shared/wokenMachine";
-import { isCloudConnectionTarget, isSavedChatsMachineId, savedChatComputerGone } from "../../state/cloudSavedChats";
+import { WOKEN_MACHINE_STILL_STARTING, wokenMachineConnectWaitMs } from "../../../shared/wokenMachine";
+import { cloudConnectionMachineKey, isCloudConnectionTarget, isSavedChatsMachineId, savedChatComputerGone } from "../../state/cloudSavedChats";
+import { savedChatsMachineKey } from "../../../shared/cloudSavedChats";
 import { useCloudViewOnScreen } from "../../state/crossMachineLanes";
 import { useCloudLaneComputer } from "../../state/adeCloudLaneIndex";
 import { cloudComputerResting, useCloudComputer } from "../remoteTargets/useCloudComputer";
 import { useChatRuntimeScope } from "./ChatRuntimeScope";
 import { clearCloudMachineWakeFailure, useCloudMachineWakeFailure, useCloudMachineWakeInFlight } from "../../lib/cloudMachineWake";
+import { connectMachine } from "../../lib/machineConnect";
 import { Banner } from "../ui/notice";
 import { ipcErrorMessage } from "../../lib/format";
 import { BRAND } from "../../../shared/brand";
@@ -17,6 +19,14 @@ export type ChatMachineWake = {
   resting: boolean;
   /** The chat's machine was an ADE Cloud computer that has been deleted. */
   gone: boolean;
+  /**
+   * The chat's machine is an ADE Cloud computer, awake or not: its cited
+   * pictures are read from the account's saved copy first, so viewing them
+   * never wakes it or keeps it awake (`useSavedChatProof`).
+   */
+  cloud?: boolean;
+  /** That computer's account key, when `cloud`; null when not known. */
+  cloudMachineKey?: string | null;
   /** The chat's machine is a DAEX Cloud Mac: it stops and starts, never sleeps or wakes. */
   mac?: boolean;
   /** A wake from here is under way: the connect, then the wait to read online. */
@@ -96,8 +106,9 @@ export function ChatMachineWakeProvider({ children }: { children: ReactNode }) {
   // sync, which re-renders the chat anyway.
   const gone = offline && scope.sessionId != null && savedChatComputerGone(scope.pin, scope.sessionId);
   const targetId = scope.binding?.kind === "remote" ? scope.binding.targetId : null;
+  const cloud = targetId != null && (isCloudConnectionTarget(targetId) || isSavedChatsMachineId(targetId));
   // An open chat on an ADE Cloud computer is watched for its sleep and its wake.
-  useCloudViewOnScreen(targetId != null && (isCloudConnectionTarget(targetId) || isSavedChatsMachineId(targetId)));
+  useCloudViewOnScreen(cloud);
   // The target the list said is no cloud computer: not watched again.
   const [notCloudTargetId, setNotCloudTargetId] = useState<string | null>(null);
   const { box, known, refresh } = useCloudComputer(scope.binding, offline && !gone && targetId !== notCloudTargetId);
@@ -179,8 +190,7 @@ export function ChatMachineWakeProvider({ children }: { children: ReactNode }) {
       if (options?.pressed) await noteCloudPersonStart(box?.instanceId);
       try {
         if (machineKey && connectCloud) {
-          const result = await connectCloud(machineKey);
-          if (!result.ok) throw new Error(result.message);
+          await connectMachine(machineKey);
         } else if (connect) {
           await connect(targetId);
         }
@@ -199,9 +209,7 @@ export function ChatMachineWakeProvider({ children }: { children: ReactNode }) {
       const mac = box?.os === "mac";
       return await new Promise<boolean>((resolve) => {
         const timer = window.setTimeout(() => {
-          fail(mac
-            ? `Your ${BRAND.CLOUD_NAME} Mac didn't come online within ${Math.round(WOKEN_MAC_CONNECT_WAIT_MS / 60_000)} minutes. It may still be starting: try again in a minute.`
-            : `Your ${BRAND.CLOUD_NAME} computer didn't come back online in time. Try again.`);
+          fail(`Your ${BRAND.CLOUD_NAME} ${mac ? "Mac" : "computer"} hasn't answered yet. ${WOKEN_MACHINE_STILL_STARTING}`);
           settle(false);
         }, wokenMachineConnectWaitMs(mac));
         pendingRef.current = { resolve, timer };
@@ -219,9 +227,12 @@ export function ChatMachineWakeProvider({ children }: { children: ReactNode }) {
   }, [wake]);
 
   const mac = box?.os === "mac";
+  const cloudMachineKey = !cloud || !targetId
+    ? null
+    : cloudConnectionMachineKey(targetId) ?? savedChatsMachineKey(targetId) ?? machineKey;
   const value = useMemo<ChatMachineWake>(
-    () => ({ resting, gone, mac, waking, error, wake, wakeThen }),
-    [error, gone, mac, resting, wake, wakeThen, waking],
+    () => ({ resting, gone, cloud, cloudMachineKey, mac, waking, error, wake, wakeThen }),
+    [cloud, cloudMachineKey, error, gone, mac, resting, wake, wakeThen, waking],
   );
   return <ChatMachineWakeContext.Provider value={value}>{children}</ChatMachineWakeContext.Provider>;
 }
@@ -234,6 +245,8 @@ export function cloudWakeFailureSentence(error: unknown, mac = false): string {
   const reason = ipcErrorMessage(error).trim();
   // The server's whole sentence for a computer it can't wake now: shown as it is.
   if (reason.includes(CLOUD_COMPUTER_UNAVAILABLE_SENTENCE)) return CLOUD_COMPUTER_UNAVAILABLE_SENTENCE;
+  // It was started and is still coming up: not a wake that failed.
+  if (reason.includes(WOKEN_MACHINE_STILL_STARTING)) return `Your ${BRAND.CLOUD_NAME} ${mac ? "Mac" : "computer"} hasn't answered yet. ${WOKEN_MACHINE_STILL_STARTING}`;
   if (mac) return reason ? `Can't start the Mac: ${reason}` : `${BRAND.NAME} couldn't start your ${BRAND.CLOUD_NAME} Mac. Try again.`;
   return reason ? `Can't wake: ${reason}` : `${BRAND.NAME} couldn't wake your ${BRAND.CLOUD_NAME} computer. Try again.`;
 }

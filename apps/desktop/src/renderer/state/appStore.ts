@@ -1918,6 +1918,12 @@ export type AppState = {
    * is on screen falls back to the welcome page, not to this.
    */
   standaloneSettingsOpen: boolean;
+  /**
+   * The machine-level Scouts tab (DAEX Scouts and the chats with no project)
+   * is in the tab strip. Survives project transitions.
+   */
+  botsTabOpen: boolean;
+  /** The old name of `botsTabOpen` (the Chats tab it replaced); always the same value. */
   personalChatsTabOpen: boolean;
   /** The machine-level Browser top tab is in the tab strip. Survives project transitions, like Chats. */
   browserTabOpen: boolean;
@@ -2249,6 +2255,9 @@ export type AppState = {
    */
   openAdeCloudProject: (project: AdeCloudBindingProject, options?: { activate?: boolean }) => Promise<void>;
   setStandaloneSettingsOpen: (open: boolean) => void;
+  setBotsTabOpen: (open: boolean) => void;
+  closeBotsTab: () => void;
+  /** Old names of `setBotsTabOpen` / `closeBotsTab`. */
   setPersonalChatsTabOpen: (open: boolean) => void;
   closePersonalChatsTab: () => void;
   setBrowserTabOpen: (open: boolean) => void;
@@ -2696,7 +2705,7 @@ const createAppState: StateCreator<AppState> = (set, get) => {
       const restoredSelection =
         prev.laneSelectionByProject[project.rootPath] ?? { laneId: null, sessionId: null };
       const cachedLanes = prev.laneCacheByProject[project.rootPath];
-      // personalChatsTabOpen and browserTabOpen are deliberately omitted so the machine-level Chats and Browser tabs survive project transitions.
+      // botsTabOpen (and its alias personalChatsTabOpen) and browserTabOpen are deliberately omitted so the machine-level Scouts and Browser tabs survive project transitions.
       return {
         projectHydrated: true,
         showWelcome: false,
@@ -2769,6 +2778,7 @@ const createAppState: StateCreator<AppState> = (set, get) => {
   gitFolderTrustPrompt: null,
   isNewTabOpen: false,
   standaloneSettingsOpen: false,
+  botsTabOpen: false,
   personalChatsTabOpen: false,
   browserTabOpen: false,
   musicTabOpen: false,
@@ -3684,9 +3694,10 @@ const createAppState: StateCreator<AppState> = (set, get) => {
     await get().switchRemoteProject(binding.targetId, binding.projectId, { adeCloudProject: project });
   },
   setStandaloneSettingsOpen: (standaloneSettingsOpen) => set({ standaloneSettingsOpen }),
-  setPersonalChatsTabOpen: (personalChatsTabOpen) =>
-    set({ personalChatsTabOpen }),
-  closePersonalChatsTab: () => set({ personalChatsTabOpen: false }),
+  setBotsTabOpen: (open) => set({ botsTabOpen: open, personalChatsTabOpen: open }),
+  closeBotsTab: () => set({ botsTabOpen: false, personalChatsTabOpen: false }),
+  setPersonalChatsTabOpen: (open) => set({ botsTabOpen: open, personalChatsTabOpen: open }),
+  closePersonalChatsTab: () => set({ botsTabOpen: false, personalChatsTabOpen: false }),
   setBrowserTabOpen: (browserTabOpen) => {
     if (browserTabOpen && !get().browserTabOpen) captureHomeTabOpened("browser");
     set({ browserTabOpen });
@@ -4860,6 +4871,7 @@ export function createProjectAppStore(
     showWelcome: false,
     isNewTabOpen: false,
     standaloneSettingsOpen: false,
+    botsTabOpen: false,
     personalChatsTabOpen: false,
     browserTabOpen: false,
     musicTabOpen: false,

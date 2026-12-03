@@ -20,6 +20,32 @@ secrets (`daex secrets exec`; the old `ade` command name works the same). Agents
 daex secrets exec --env CLOUD_OWNER_TOKEN -- node scripts/cloud-owner.mjs show you@example.com
 ```
 
+### No token yet
+
+The token lives only as a Worker secret, so nobody can read it back. When
+`daex secrets list` has no `CLOUD_OWNER_TOKEN`, an agent makes a new one with
+the **Rotate the owner token** workflow (`.github/workflows/owner-token.yml`).
+It sets a new token on the production Worker (the old one stops working),
+checks the server takes it, and returns it encrypted to a key only the agent
+holds. The value is never printed:
+
+```bash
+dir=$(mktemp -d) && cd "$dir"
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out key.pem
+openssl pkey -in key.pem -pubout | base64 -w0 > pub.b64
+gh workflow run owner-token.yml -f public_key="$(cat pub.b64)"
+sleep 5; run=$(gh run list --workflow owner-token.yml --limit 1 --json databaseId --jq '.[0].databaseId')
+gh run watch "$run" --exit-status
+gh run download "$run" -n owner-token -D .
+openssl pkeyutl -decrypt -inkey key.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in owner-token.enc \
+  | daex secrets set CLOUD_OWNER_TOKEN --stdin
+cd / && rm -rf "$dir"
+```
+
+Then `daex secrets exec --env CLOUD_OWNER_TOKEN -- node scripts/cloud-owner.mjs show <account>`
+works on every computer of the account. Rotate only when the token is
+missing or leaked, never to test.
+
 An account's own sign-in never reaches these routes. Every change is written
 to `cloud_owner_log` and shown by `show`.
 
@@ -64,7 +90,9 @@ Free account acting as Max is never charged for Max.
 
 Things that still follow the real plan: idle cleanup's timing and plan
 cleanup after a real downgrade (it waits while a test of the plan, computers
-or hours runs). The iPhone draws from the credits in force, so a test's hours
+or hours runs). Acting as Free also gives the DAEX Cloud iPhone Free's routes (no
+second provider, Free's refusals); acting as a paid plan never opens paid routes
+to a Free account. The iPhone draws from the credits in force, so a test's hours
 reach it too: a running phone is held to the new credits at once (set,
 cleared, reset, or the test's end).
 

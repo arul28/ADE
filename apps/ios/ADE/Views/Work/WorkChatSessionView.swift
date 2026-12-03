@@ -1615,7 +1615,9 @@ struct WorkChatSessionView: View {
   }
 
   var composerPlaceholderText: String {
-    workChatComposerPlaceholder(pendingInputs: pendingInputs, sessionStatus: sessionStatus)
+    // A scout's thread names the scout, unless a prompt above is waiting.
+    if let named = ctoLive?.composerPlaceholder, !hasPendingInputGate, pendingInputs.isEmpty { return named }
+    return workChatComposerPlaceholder(pendingInputs: pendingInputs, sessionStatus: sessionStatus)
   }
 
   /// Stable id of the first blocking pending input awaiting a reply, or nil when
@@ -3071,8 +3073,8 @@ struct WorkChatSessionView: View {
       content: artifactContent,
       load: onLoadArtifact,
       resolveMissing: onResolveMissingProof,
-      savedProof: { [syncServiceReference, sessionId = session.id] id in
-        await syncServiceReference.service?.savedCloudChatProof(sessionId: sessionId, artifactId: id)
+      savedProof: { [syncServiceReference, sessionId = session.id] id, fresh in
+        await syncServiceReference.service?.savedCloudChatProof(sessionId: sessionId, artifactId: id, fresh: fresh)
       },
       wakeComputer: { [syncServiceReference, sessionId = session.id] in
         // The person's own "Wake to play": Pricing v3 counts it as use (at most 1.5 s).

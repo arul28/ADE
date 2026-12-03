@@ -83,7 +83,8 @@ type CitedArtifactState =
   | { status: "unreadable"; retry: () => void }
   | { status: "ready"; artifact: ComputerUseArtifactView };
 
-function useCitedProofArtifact(artifactId: string): CitedArtifactState {
+/** `enabled` false: nothing is read (a cloud chat's saved copy answers first). */
+function useCitedProofArtifact(artifactId: string, enabled = true): CitedArtifactState {
   const { artifactsById } = useContext(ProofCitationContext);
   const scope = useChatRuntimeScope();
   const known = artifactsById.get(artifactId) ?? null;
@@ -101,7 +102,7 @@ function useCitedProofArtifact(artifactId: string): CitedArtifactState {
   };
 
   useEffect(() => {
-    if (known) return;
+    if (known || !enabled) return;
     let cancelled = false;
     const cached = fetchedArtifacts.get(key);
     // A lookup begun while the machine was offline may still be pending when it
@@ -126,7 +127,7 @@ function useCitedProofArtifact(artifactId: string): CitedArtifactState {
     return () => {
       cancelled = true;
     };
-  }, [artifactId, attempt, key, known, online, scope.pin]);
+  }, [artifactId, attempt, enabled, key, known, online, scope.pin]);
 
   if (known) return { status: "ready", artifact: known };
   if (!fetched || fetched.key !== key) return { status: "loading" };
@@ -298,13 +299,53 @@ export function CitedProofSlot({ artifactId, caption, compact, fallback }: {
   compact?: boolean;
   fallback?: React.ReactNode;
 }) {
-  const state = useCitedProofArtifact(artifactId);
   const scope = useChatRuntimeScope();
-  // Read only once the record could not be read: a cloud computer asleep, or deleted.
   const machine = useChatMachineWake();
-  // A cloud computer asleep or deleted: the copy it saved before it rested, read from the account.
-  const saved = useSavedChatProof(artifactId, state.status === "unreadable" && fallback == null);
+  const reach = chatMachineReach(machine);
+  // A cloud chat's picture comes from the account's saved copy first, its
+  // computer awake or not, so viewing it never wakes the computer or keeps it
+  // awake. The computer is asked only when no copy is saved (not cited yet,
+  // or a file the save could not make small enough), and for a video while
+  // the computer is awake, since only the computer plays it.
+  const saved = useSavedChatProof(artifactId, fallback == null);
+  const savedShown = saved.status === "ready" && !(saved.proof.source === "video" && reach == null);
+  const state = useCitedProofArtifact(artifactId, !(saved.status === "loading" || savedShown));
   if (fallback != null && state.status !== "ready") return <>{fallback}</>;
+  // Shown first, or (a video while the computer is awake) when the live read failed.
+  if (saved.status === "ready" && (savedShown || state.status === "unreadable")) {
+    const label = caption?.trim() || (saved.proof.source === "video" ? "Video proof" : "Proof");
+    const retry = state.status === "unreadable" ? state.retry : () => undefined;
+    // Marked as the live picture is, so Comment works on it too; it has no file path to attach.
+    const mediaAttributes = threadMediaAttributes({
+      kind: saved.proof.source === "video" ? "video" : "image",
+      source: `ade-proof://${artifactId}`,
+      label,
+      attachPath: null,
+    });
+    return (
+      <span data-proof-citation={artifactId} className="block min-w-0" {...mediaAttributes}>
+        <SavedProofPicture
+          proof={saved.proof}
+          label={label}
+          compact={compact}
+          onWake={reach === "asleep" || reach === "waking" ? () => void machine.wakeThen(retry, { pressed: true }) : reach == null && state.status === "unreadable" ? retry : null}
+        />
+        {caption?.trim() ? (
+          <span className="mt-1.5 block min-w-0 font-sans text-[length:calc(var(--chat-font-size)*11.5/14)] not-italic leading-5 text-fg/70">
+            {caption.trim()}
+          </span>
+        ) : null}
+      </span>
+    );
+  }
+  if (saved.status === "loading") {
+    return (
+      <CitationPlaceholder>
+        <SpinnerGap size={14} className="animate-spin" aria-hidden />
+        {caption?.trim() || "Loading proof"}
+      </CitationPlaceholder>
+    );
+  }
   if (state.status === "loading") {
     return (
       <CitationPlaceholder>
@@ -325,33 +366,6 @@ export function CitedProofSlot({ artifactId, caption, compact, fallback }: {
     const cited = caption?.trim() ? ` It was cited as "${caption.trim()}".` : "";
     const { retry } = state;
     // A cloud computer asleep or deleted says so; anything else is a failed read.
-    const reach = chatMachineReach(machine);
-    if (saved.status === "ready") {
-      const label = caption?.trim() || (saved.proof.source === "video" ? "Video proof" : "Proof");
-      return (
-        <span data-proof-citation={artifactId} className="block min-w-0">
-          <SavedProofPicture
-            proof={saved.proof}
-            label={label}
-            compact={compact}
-            onWake={reach === "asleep" || reach === "waking" ? () => void machine.wakeThen(retry, { pressed: true }) : null}
-          />
-          {caption?.trim() ? (
-            <span className="mt-1.5 block min-w-0 font-sans text-[length:calc(var(--chat-font-size)*11.5/14)] not-italic leading-5 text-fg/70">
-              {caption.trim()}
-            </span>
-          ) : null}
-        </span>
-      );
-    }
-    if (saved.status === "loading") {
-      return (
-        <CitationPlaceholder>
-          <SpinnerGap size={14} className="animate-spin" aria-hidden />
-          {caption?.trim() || "Loading proof"}
-        </CitationPlaceholder>
-      );
-    }
     const text = reach
       ? `${chatMachineMediaSentence(reach, "proof", scope.machineName, machine.error, machine.mac)}${reach === "waking" ? "" : cited}`
       : `Couldn't load this proof from ${scope.isRemote ? scope.machineName : "this computer"}.${cited}`;
