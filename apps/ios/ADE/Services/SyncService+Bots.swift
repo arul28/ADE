@@ -111,11 +111,14 @@ struct BotProjectNote: Hashable {
   var localDeviceId: String??
   /// A project's CTO only: every address of a renamed repository (`BotProjectNote.addresses`).
   var addresses: [String] = []
+  /// When it was made the project's main scout; `.some(nil)`: turned off. Absent: a CTO is main, another scout isn't.
+  var mainAt: String??
 
   var json: [String: Any] {
     var out: [String: Any] = ["origin": origin as Any? ?? NSNull(), "name": name]
     if let localDeviceId { out["localDeviceId"] = localDeviceId as Any? ?? NSNull() }
     if !addresses.isEmpty { out["addresses"] = addresses }
+    if let mainAt { out["mainAt"] = mainAt as Any? ?? NSNull() }
     return out
   }
 }
@@ -542,6 +545,52 @@ enum BotRegistry {
     return merged
   }
 
+  // MARK: A project's main scout (desktop `projectMainScout`, `mainScoutNotes`)
+
+  /// The scouts of the repository at `scope`, by any of its known addresses.
+  private static func scouts(ofProject scope: String, in registry: BotRegistryParse) -> [BotSummary] {
+    func scopes(_ bot: BotSummary) -> [String] {
+      [accountRepoScopeKey(bot.project?.origin)].compactMap { $0 } + (bot.project?.addresses ?? [])
+    }
+    let cto = registry.bots.first { $0.record.kind == .cto && scopes($0).contains(scope) }
+    let known = Set([scope] + (cto.map(scopes) ?? []))
+    return registry.bots.filter { !known.isDisjoint(with: scopes($0)) }
+  }
+
+  private static func mainStamp(_ bot: BotSummary) -> String? {
+    guard let project = bot.project else { return nil }
+    if let mainAt = project.mainAt { return mainAt }
+    return bot.record.kind == .cto ? "" : nil
+  }
+
+  /// The project's main scout. `none`: it has none by the person's choice, not only because its CTO isn't read yet.
+  static func mainScout(ofProject scope: String, in registry: BotRegistryParse) -> (scout: BotSummary?, none: Bool) {
+    let scouts = scouts(ofProject: scope, in: registry)
+    var main: (scout: BotSummary, at: String)?
+    for bot in scouts {
+      guard let at = mainStamp(bot) else { continue }
+      if main.map({ at > $0.at }) ?? true { main = (bot, at) }
+    }
+    let ctoKnown = registry.isDeleted(ctoBotId(scope: scope)) || scouts.contains { $0.record.kind == .cto }
+    return (main?.scout, main == nil && ctoKnown)
+  }
+
+  /// Makes a scout its project's main scout, or leaves the project with none:
+  /// off is written on every scout that would take its place.
+  static func mainScoutWrites(_ bot: BotSummary, main: Bool, in registry: BotRegistryParse) -> [BotRegistryWrite] {
+    guard let project = bot.project, let scope = accountRepoScopeKey(project.origin) else { return [] }
+    func write(_ bot: BotSummary, _ note: BotProjectNote, _ mainAt: String?) -> BotRegistryWrite {
+      var note = note
+      note.mainAt = .some(mainAt)
+      return BotRegistryWrite(part: .project, botId: bot.id, value: note.json)
+    }
+    if main { return [write(bot, project, nowISO())] }
+    return scouts(ofProject: scope, in: registry).compactMap { other in
+      guard let note = other.project, mainStamp(other) != nil else { return nil }
+      return write(other, note, nil)
+    }
+  }
+
   /// `.none`: unreadable. `.some(nil)`: no project.
   private static func readProject(_ value: Any?) -> BotProjectNote?? {
     if value is NSNull { return .some(nil) }
@@ -556,6 +605,7 @@ enum BotRegistry {
     if let addresses = object["addresses"] as? [Any] {
       note.addresses = Array(addresses.compactMap { $0 as? String }.filter { $0.hasPrefix("repo:") }.prefix(projectAddressesMax))
     }
+    if let mainAt = nonEmpty(object["mainAt"]) { note.mainAt = .some(mainAt) } else if object["mainAt"] is NSNull { note.mainAt = .some(nil) }
     return .some(note)
   }
 

@@ -20,6 +20,7 @@ import {
   botHomeToCtoHomeRecord,
   ctoBotIdFor,
   ctoBotScopeFor,
+  isSameProject,
   botSettingKey,
   BOT_PINS_SETTING_KEY,
   parseBotPins,
@@ -132,6 +133,7 @@ export const BOTS_LIMIT_CODE = "scouts_limit";
  *   and saying so beats a write that seems to do nothing.
  * - A model no scout can run on (one that can't take a new message
  *   mid-turn, `botBrainRefusal`) is refused, from every screen and the CLI.
+ * - A project's CTO stays with its project: only `mainAt` changes in its note.
  * - A project CTO's home also writes the old `cto.homeMachine` record in its
  *   repository's scope (each address of a renamed one), so the CTO's home
  *   check and an older desktop or phone see the move.
@@ -184,7 +186,17 @@ export function planBotRegistryWrite(
     if (refusal) refuse(refusal);
   }
 
-  const rows: BotRegistryRowWrite[] = [{ scope: BOT_SETTING_SCOPE, key, value: write.value }];
+  let value: unknown = write.value;
+  if (write.part === "project" && live?.kind === "cto" && live.project) {
+    if (!isSameProject(write.value, live.project)) {
+      refuse(`${live.name} is ${live.project.name}'s CTO and stays with it. It can still work in other projects: ask it to.`);
+    }
+    // The addresses a brain proved are only ever added to (an edit may hold older ones).
+    const addresses = [...new Set([...(live.project.addresses ?? []), ...(write.value?.addresses ?? [])])].sort();
+    value = { ...live.project, ...write.value, ...(addresses.length ? { addresses } : {}) };
+  }
+
+  const rows: BotRegistryRowWrite[] = [{ scope: BOT_SETTING_SCOPE, key, value }];
   if (write.part === "home" && write.botId.startsWith("cto_")) {
     const scopes = new Set([accountRepoScopeKey(live?.project?.origin ?? null), ...(live?.project?.addresses ?? [])]);
     const legacy = botHomeToCtoHomeRecord(write.value as BotHome);

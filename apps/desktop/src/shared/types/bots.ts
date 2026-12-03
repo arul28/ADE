@@ -182,8 +182,18 @@ export type BotHost = { kind: "project"; projectId: string; origin: string | nul
  * (`repo:<host>/<owner>/<name>`), when it has more than one because GitHub
  * renamed or moved it. Written by a brain that proved them (`repositoryKeys`),
  * so every client shows one CTO for the repository (`BotRegistryParse.merged`).
+ *
+ * `mainAt`: when the person made it the project's main scout, the one the
+ * project's sidebar shows (`projectMainScout`); null when they turned that off.
+ * Absent: a project's CTO is main until another scout is, any other scout isn't.
  */
-export type BotProjectNote = { origin: string | null; name: string; localDeviceId?: string | null; addresses?: string[] } | null;
+export type BotProjectNote = {
+  origin: string | null;
+  name: string;
+  localDeviceId?: string | null;
+  addresses?: string[];
+  mainAt?: string | null;
+} | null;
 
 /** The bot's main model and effort. No account or provider-instance ids: those are per machine. */
 export type BotBrain = { modelId: string | null; reasoningEffort: string | null };
@@ -315,7 +325,7 @@ export type BotRegistryParse = {
   /** Live bots, oldest first (then by id). */
   bots: BotSummary[];
   /** Deleted bots: their ids stay taken for good. */
-  deleted: Array<{ id: BotId; deletedAt: string }>;
+  deleted: Array<{ id: BotId; deletedAt: string; /** A deleted CTO's: its project has none now. */ project?: BotProjectNote }>;
   /** Rows left out, for a log line or a diagnostics view. */
   skipped: BotRowSkip[];
   /**

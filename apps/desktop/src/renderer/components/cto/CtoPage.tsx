@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import type {
   AgentChatCopilotAutoTier,
   AgentChatCopilotContextTier,
@@ -30,6 +31,9 @@ import { CtoAvatar, deriveCtoAvatarState, useCtoAvatarState } from "./avatar/Cto
 import { resolveCtoAvatarLook } from "./avatar/ctoAvatarLook";
 import { CtoLookProvider, ctoLookAccent, rememberCtoLook, type CtoDrawnLook } from "./ctoLook";
 import { renameBot, useCtoBot } from "../bots/avatar/botLookRegistry";
+import { scoutRoute, useMainScout } from "../bots/useMainScout";
+import type { BotSummary } from "../../../shared/types/bots";
+import { DEFAULT_CTO_AVATAR_LOOK } from "../../../shared/types/cto";
 import { CtoHeaderPill } from "./CtoHeaderPill";
 import { CtoSidePanel, type CtoPanelTab } from "./CtoSidePanel";
 import { CtoWelcome } from "./CtoWelcome";
@@ -109,6 +113,27 @@ function useContainerWidth(): [React.RefCallback<HTMLDivElement>, number] {
 }
 
 export function CtoPage({ active = true }: { active?: boolean } = {}) {
+  const { scout, ctoDeleted } = useMainScout();
+  return ctoDeleted ? <DeletedCtoPage main={scout} /> : <CtoThreadPage active={active} />;
+}
+
+/** The person deleted this project's CTO: nothing is read or started for it. */
+function DeletedCtoPage({ main }: { main: BotSummary | null }) {
+  const navigate = useNavigate();
+  return (
+    <CtoStateCard
+      look={main?.look ?? DEFAULT_CTO_AVATAR_LOOK}
+      name={main?.name ?? "No CTO"}
+      avatar="idle"
+      status={main ? `This project's main ${BRAND.BOT_NOUN}` : "You deleted this project's CTO"}
+      action={main
+        ? { label: `Open ${main.name}`, onClick: () => navigate(scoutRoute(main.id)) }
+        : { label: `New ${BRAND.BOT_NOUN}`, onClick: () => navigate("/bots?new=1") }}
+    />
+  );
+}
+
+function CtoThreadPage({ active }: { active: boolean }) {
   const ctoHome = useCtoHome(active);
   const cloudIndex = useAdeCloudLaneComputers();
   /** Every CTO call carries this. Null until the home is reachable: call nothing then. */

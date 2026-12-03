@@ -4090,9 +4090,16 @@ export async function createAdeRuntime(args: {
         })
       : null;
     if (ctoAccountCopy && chatServiceForCtoCopy) {
+      // Its chat and memory stay in the project's files, but a CTO the person deleted runs nothing.
+      const ctoDeleted = (): string | null => (projectScoutId && scoutsLinkAtOpen?.registry.isDeleted(projectScoutId)
+        ? `You deleted this project's CTO. Add a ${BRAND.BOT_NOUN} in ${BRAND.BOTS_TAB_LABEL} to have a new one.`
+        : null);
       chatServiceForCtoCopy.setCtoAccountCopyHooks({
-        homeGate: (ctoName) => ctoAccountCopy.homeGate(ctoName),
-        routineHoldReason: () => ctoAccountCopy.routineHoldReason(),
+        homeGate: async (ctoName) => {
+          const message = ctoDeleted();
+          return message ? { ok: false, message } : await ctoAccountCopy.homeGate(ctoName);
+        },
+        routineHoldReason: () => ctoDeleted() ?? ctoAccountCopy.routineHoldReason(),
         carriedTail: () => ctoAccountCopy.carriedTail(),
         dropCarriedTail: () => ctoAccountCopy.dropCarriedTail(),
         applyCarriedRoutines: () => ctoAccountCopy.applyCarriedRoutines(),

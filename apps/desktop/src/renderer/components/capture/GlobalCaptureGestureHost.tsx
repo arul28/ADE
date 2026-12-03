@@ -23,7 +23,9 @@ import {
 } from "./captureGestureLocalSettings";
 import { CaptureFlyIn } from "./CaptureFlyIn";
 import { currentBotCaptureTarget, type BotCaptureTarget } from "../bots/botCaptureTarget";
+import { useMainScout } from "../bots/useMainScout";
 import { isBotsTabRoute } from "../../lib/botsRoute";
+import { BRAND } from "../../../shared/brand";
 
 /**
  * The renderer half of the global capture gesture.
@@ -51,6 +53,9 @@ export function GlobalCaptureGestureHost() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const locationRef = useRef(location);
+  const mainScout = useMainScout();
+  const mainScoutRef = useRef(mainScout);
+  mainScoutRef.current = mainScout;
   locationRef.current = location;
 
   /** Everything the view-state composer needs, read at capture time. */
@@ -106,6 +111,11 @@ export function GlobalCaptureGestureHost() {
     const scout = isBotsTabRoute(locationRef.current.pathname) ? currentBotCaptureTarget() : null;
     if (scout) {
       await deliverToScout(shot, scout);
+      return;
+    }
+    const main = mainScoutRef.current;
+    if (main.ctoDeleted) {
+      setNotice(`This project has no CTO. Open ${main.scout?.name ?? `a ${BRAND.BOT_NOUN}`} and capture there.`);
       return;
     }
     // The CTO lives on its home machine. Use the page's own resolution of it;

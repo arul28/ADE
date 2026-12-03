@@ -2,9 +2,10 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Bell, FolderSimple, Trash } from "@phosphor-icons/react";
 import { BRAND } from "../../../shared/brand";
-import type { AgentChatSessionSummary, CtoIdentity, CtoSnapshot, RecentProjectSummary } from "../../../shared/types";
-import type { BotProjectNote, BotSummary } from "../../../shared/types/bots";
-import { writeBotPart } from "../../state/botsStore";
+import { isSameProject } from "../../../shared/botRegistry";
+import type { AgentChatSessionSummary, CtoIdentity, CtoSnapshot } from "../../../shared/types";
+import type { BotSummary } from "../../../shared/types/bots";
+import { setMainScout, useProjectMainScout, writeBotPart } from "../../state/botsStore";
 import { ipcErrorMessage } from "../../lib/format";
 import { ModernRow, ModernRows, ModernSection, SettingsToggle } from "../settings/primitives";
 import { confirmDialog } from "../ui/dialog/confirm";
@@ -19,6 +20,7 @@ import { useAdeCloudAccountRead } from "../../lib/adeCloudAccountRead";
 import { CtoCopyBody } from "../cto/CtoAccountCopyView";
 import { getModelById } from "../../../shared/modelRegistry";
 import { botPath } from "./BotsPage";
+import { useBotProjectOptions } from "./botProjectOptions";
 import { useLocalDeviceId } from "./botHome";
 import { BotReadFailed } from "./BotReadFailed";
 
@@ -34,10 +36,6 @@ import { BotReadFailed } from "./BotReadFailed";
  *   is woken for those sections with a short "Waking…", never shown asleep;
  *   an own computer that is off says where they are.
  */
-
-function sameProject(a: BotProjectNote, b: BotProjectNote): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
 
 export function BotSettings({
   bot,
@@ -265,45 +263,25 @@ function RestingPane({
 
 function ProjectSection({ bot }: { bot: BotSummary }) {
   const localDeviceId = useLocalDeviceId();
-  const [projects, setProjects] = useState<RecentProjectSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    void window.ade?.project?.listRecent?.()
-      .then((rows) => { if (!cancelled) setProjects(Array.isArray(rows) ? rows : []); })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, []);
-  const options = useMemo(() => {
-    const seen = new Set<string>();
-    const out: Array<{ key: string; note: NonNullable<BotProjectNote> }> = [];
-    if (bot.project) {
-      const key = bot.project.origin ? `origin:${bot.project.origin.toLowerCase()}` : `local:${bot.project.name}`;
-      seen.add(key);
-      out.push({ key, note: bot.project });
-    }
-    for (const project of projects) {
-      if (project.exists === false) continue;
-      const origin = project.gitOriginUrl?.trim() || null;
-      const key = origin ? `origin:${origin.toLowerCase()}` : `local:${project.displayName}`;
-      if (seen.has(key) || (!origin && (!localDeviceId || project.kind === "remote"))) continue;
-      seen.add(key);
-      out.push({ key, note: { origin, name: project.displayName, ...(origin ? {} : { localDeviceId }) } });
-    }
-    return out;
-  }, [bot.project, localDeviceId, projects]);
-  const selected = options.find((option) => sameProject(option.note, bot.project))?.key ?? "";
+  const options = useBotProjectOptions(localDeviceId, bot.project);
+  const selected = options.find((option) => isSameProject(option.note, bot.project))?.key ?? "";
+  const isCto = bot.kind === "cto";
+  const { scout: mainScout } = useProjectMainScout(bot.project);
   return (
     <ModernSection group={CTO_SETTINGS_GROUP} anchor="bot.project" title="Project" hint={`The repository ${bot.name} starts lanes in by default`}>
       <ModernRows>
         <ModernRow
           title="Default project"
-          hint={error ? <span style={{ color: "var(--kit-crit)" }}>{error}</span> : "Optional. It can still work anywhere you ask."}
+          hint={error
+            ? <span style={{ color: "var(--kit-crit)" }}>{error}</span>
+            : isCto ? "A CTO stays with its project. It can still work anywhere you ask." : "Optional. It can still work anywhere you ask."}
           control={(
             <select
               className="kit-input"
               style={{ width: 220 }}
               aria-label="Default project"
+              disabled={isCto}
               value={selected}
               onChange={(event) => {
                 const note = options.find((option) => option.key === event.target.value)?.note ?? null;
@@ -316,6 +294,22 @@ function ProjectSection({ bot }: { bot: BotSummary }) {
             </select>
           )}
         />
+        {bot.project ? (
+          <ModernRow
+            title={`Main ${BRAND.BOT_NOUN}`}
+            hint={`Shows at the bottom left of ${bot.project.name}`}
+            control={(
+              <SettingsToggle
+                label={`Main ${BRAND.BOT_NOUN} of ${bot.project.name}`}
+                checked={mainScout?.id === bot.id}
+                onChange={(next) => {
+                  setError(null);
+                  void setMainScout(bot, next).catch((err) => setError(ipcErrorMessage(err) || "Couldn't save."));
+                }}
+              />
+            )}
+          />
+        ) : null}
       </ModernRows>
     </ModernSection>
   );
@@ -352,7 +346,7 @@ function DeleteSection({ bot, onDeleted }: { bot: BotSummary; onDeleted: () => v
     const confirmed = await confirmDialog({
       title: `Delete ${bot.name}?`,
       message: bot.kind === "cto"
-        ? `It leaves every computer and this project's CTO is not made again. Its chat and memory stay in the project's own files.`
+        ? `It leaves every computer, and this project's CTO is not made again. Any ${BRAND.BOT_NOUN} can be the project's main one instead. Its chat and memory stay in the project's own files.`
         : `Its chat, memory and routines go for good, on every computer.`,
       confirmLabel: "Delete",
       cancelLabel: "Keep it",

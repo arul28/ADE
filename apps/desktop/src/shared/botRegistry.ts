@@ -557,11 +557,77 @@ function readProject(value: unknown): BotProjectNote | undefined {
     name: value.name.trim(),
     ...(typeof localDeviceId === "string" || localDeviceId === null ? { localDeviceId } : {}),
     ...(addresses.length ? { addresses } : {}),
+    ...(isNonEmptyString(value.mainAt) || value.mainAt === null ? { mainAt: value.mainAt } : {}),
   };
 }
 
 /** The most addresses of one repository a CTO's project note holds. */
 export const BOT_PROJECT_ADDRESSES_MAX = 20;
+
+/* ── A project's main scout ── */
+
+type ProjectNote = NonNullable<BotProjectNote>;
+
+/** Whether two notes name one project: a repository by any of its known addresses, or one computer's folder. */
+export function isSameProject(left: BotProjectNote | undefined, right: BotProjectNote | undefined): boolean {
+  if (!left || !right) return false;
+  const scopesOf = (note: ProjectNote) => [accountRepoScopeKey(note.origin), ...(note.addresses ?? [])].filter(Boolean);
+  const scopes = scopesOf(left);
+  if (scopes.length) return scopesOf(right).some((scope) => scopes.includes(scope));
+  return !accountRepoScopeKey(right.origin) && left.name === right.name && (left.localDeviceId ?? null) === (right.localDeviceId ?? null);
+}
+
+/** The scouts whose project this is, a renamed repository's old addresses included. */
+function scoutsOfProject(registry: Pick<BotRegistryParse, "bots" | "deleted">, project: ProjectNote) {
+  // Only a CTO's note lists the addresses, a deleted one's included.
+  const ctos = [...registry.bots.filter((bot) => bot.kind === "cto"), ...registry.deleted.filter((bot) => bot.id.startsWith("cto_"))];
+  const known = ctos.find((bot) => bot.project?.addresses && isSameProject(bot.project, project))?.project ?? project;
+  return {
+    scouts: registry.bots.filter((bot) => isSameProject(bot.project, known)),
+    ctoDeleted: registry.deleted.some((bot) => bot.id.startsWith("cto_") && isSameProject(bot.project, known)),
+  };
+}
+
+export type ProjectMainScout = {
+  /** The scout the project's sidebar shows; null when there is none, or none is known yet. */
+  scout: BotSummary | null;
+  /** The person deleted the project's CTO: it has none, and gets none again. */
+  ctoDeleted: boolean;
+  /** The project has no main scout by the person's choice; false while its CTO is only not read yet. */
+  none: boolean;
+};
+
+/**
+ * A project's main scout: the one the person made main last, else its CTO,
+ * which starts as main. A deleted scout leaves the place to the one before it.
+ */
+export function projectMainScout(registry: Pick<BotRegistryParse, "bots" | "deleted">, project: ProjectNote): ProjectMainScout {
+  const { scouts, ctoDeleted } = scoutsOfProject(registry, project);
+  const cto = scouts.find((bot) => bot.kind === "cto") ?? null;
+  let scout: BotSummary | null = cto && cto.project?.mainAt === undefined ? cto : null;
+  for (const bot of scouts) {
+    const at = bot.project?.mainAt;
+    if (at && at > (scout?.project?.mainAt ?? "")) scout = bot;
+  }
+  return { scout, ctoDeleted: ctoDeleted && !cto, none: !scout && (cto !== null || ctoDeleted) };
+}
+
+/**
+ * The project notes that make a scout its project's main scout, or leave the
+ * project with none: off is written on every scout that would take its place.
+ */
+export function mainScoutNotes(
+  registry: Pick<BotRegistryParse, "bots" | "deleted">,
+  bot: Pick<BotSummary, "id" | "project">,
+  main: boolean,
+  now: string,
+): Array<{ part: "project"; botId: BotId; value: ProjectNote }> {
+  if (!bot.project) return [];
+  if (main) return [{ part: "project", botId: bot.id, value: { ...bot.project, mainAt: now } }];
+  return scoutsOfProject(registry, bot.project).scouts
+    .filter((other) => other.project && (other.project.mainAt || (other.kind === "cto" && other.project.mainAt === undefined)))
+    .map((other) => ({ part: "project", botId: other.id, value: { ...other.project!, mainAt: null } }));
+}
 
 /**
  * The CTO ids that stand for another CTO (`BotRegistryParse.merged`). `bots`
@@ -711,6 +777,7 @@ export function parseBotRows(rows: readonly BotRegistryRowInput[]): BotRegistryP
   }
 
   const deletedAt = new Map<BotId, string>();
+  const deletedCtoProjects = new Map<BotId, BotProjectNote>();
   const records = new Map<BotId, BotRecord>();
   for (const entry of parsed) {
     if (entry.part === "deleted") {
@@ -745,6 +812,8 @@ export function parseBotRows(rows: readonly BotRegistryRowInput[]): BotRegistryP
   for (const entry of parsed) {
     if (entry.part === "bot" || entry.part === "deleted") continue;
     if (deletedAt.has(entry.id)) {
+      const project = entry.part === "project" && entry.id.startsWith("cto_") ? readProject(entry.row.value) : null;
+      if (project) deletedCtoProjects.set(entry.id, project);
       skipped.push({ key: entry.key, reason: "deleted" });
       continue;
     }
@@ -799,7 +868,7 @@ export function parseBotRows(rows: readonly BotRegistryRowInput[]): BotRegistryP
   const merged = mergedCtos(live);
   const bots = live.filter((bot) => !merged[bot.id]);
   const deleted = [...deletedAt.entries()]
-    .map(([id, at]) => ({ id, deletedAt: at }))
+    .map(([id, at]) => ({ id, deletedAt: at, ...(deletedCtoProjects.has(id) ? { project: deletedCtoProjects.get(id) } : {}) }))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   skipped.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   // A pinned scout that is gone is dropped here; a chat's pin is dropped by the list that can't find it.
