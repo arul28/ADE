@@ -5,6 +5,7 @@ import { laneDisplayName } from "../../../shared/laneDisplayName";
 import { navigateToAppTarget } from "../../lib/openExternal";
 import { useMachineLabelForBinding } from "../../state/adeCloudLaneIndex";
 import { useLanesForPin, usePinTargetsTab, useSessionsForPin } from "../../state/crossMachineLanes";
+import { Chip } from "../ui/Chip";
 import { cn } from "../ui/cn";
 import { WORK_TOOL_CHROME_BUTTON, WORK_TOOL_CHROME_CHIP, WORK_TOOL_CHROME_ROW } from "../terminals/workToolChrome";
 import { ChatPrPane } from "./ChatPrPane";
@@ -38,10 +39,12 @@ const TAB_ON = "bg-fg/[0.09] text-fg";
  */
 export function ChatPrToolPane({ laneId, branchName, sessionTitle, sessionId, runtimePin }: ChatPrToolPaneProps) {
   const visiting = useVisitingPr(sessionId, runtimePin);
+  const facts = useVisitingFacts(visiting, runtimePin);
   // The own PR's number, for the first tab's label; known once that tab has shown it.
+  // A null (the pane still loading) keeps the last number rather than flicker.
   const [ownPr, setOwnPr] = useState<{ sessionId: string | null; number: number } | null>(null);
   const onOwnPr = useCallback((pr: PrSummary | null) => {
-    setOwnPr(pr ? { sessionId, number: pr.githubPrNumber } : null);
+    if (pr) setOwnPr({ sessionId, number: pr.githubPrNumber });
   }, [sessionId]);
 
   // A merged visiting PR has done its job once the person leaves this chat.
@@ -58,7 +61,7 @@ export function ChatPrToolPane({ laneId, branchName, sessionTitle, sessionId, ru
       onPrChange={onOwnPr}
     />
   );
-  if (!visiting || !sessionId) return own;
+  if (!visiting || !facts || !sessionId) return own;
 
   const ownNumber = ownPr && ownPr.sessionId === sessionId ? ownPr.number : null;
   return (
@@ -73,21 +76,24 @@ export function ChatPrToolPane({ laneId, branchName, sessionTitle, sessionId, ru
         >
           {ownNumber ? `This chat · #${ownNumber}` : "This chat"}
         </button>
-        <VisitingTab hostSessionId={sessionId} visiting={visiting} runtimePin={runtimePin} />
+        <VisitingTab hostSessionId={sessionId} visiting={visiting} facts={facts} />
       </div>
       <div className="min-h-0 min-w-0 flex-1">
         {visiting.showing === "own" ? own : (
-          <VisitingPrBody hostSessionId={sessionId} visiting={visiting} runtimePin={runtimePin} />
+          <VisitingPrBody hostSessionId={sessionId} visiting={visiting} facts={facts} runtimePin={runtimePin} />
         )}
       </div>
     </div>
   );
 }
 
+type VisitingFacts = { laneName: string; ownerTitle: string | null; ownerWorking: boolean };
+
 /** The visiting PR's lane name and owning chat, live from the chat machine's lists. */
-function useVisitingFacts(visiting: VisitingPr, runtimePin: OpenProjectBinding | null) {
+function useVisitingFacts(visiting: VisitingPr | null, runtimePin: OpenProjectBinding | null): VisitingFacts | null {
   const lanes = useLanesForPin(runtimePin);
   const sessions = useSessionsForPin(runtimePin);
+  if (!visiting) return null;
   const lane = lanes?.find((row) => row.id === visiting.laneId) ?? null;
   const owner = visiting.ownerSessionId
     ? sessions?.find((row) => row.id === visiting.ownerSessionId) ?? null
@@ -100,12 +106,12 @@ function useVisitingFacts(visiting: VisitingPr, runtimePin: OpenProjectBinding |
   };
 }
 
-function VisitingTab({ hostSessionId, visiting, runtimePin }: {
+function VisitingTab({ hostSessionId, visiting, facts }: {
   hostSessionId: string;
   visiting: VisitingPr;
-  runtimePin: OpenProjectBinding | null;
+  facts: VisitingFacts;
 }) {
-  const { laneName, ownerTitle, ownerWorking } = useVisitingFacts(visiting, runtimePin);
+  const { laneName, ownerTitle, ownerWorking } = facts;
   const on = visiting.showing === "visiting";
   return (
     <div className={cn("flex min-w-0 items-center rounded-[7px]", on && TAB_ON)}>
@@ -146,12 +152,13 @@ function VisitingTab({ hostSessionId, visiting, runtimePin }: {
   );
 }
 
-function VisitingPrBody({ hostSessionId, visiting, runtimePin }: {
+function VisitingPrBody({ hostSessionId, visiting, facts, runtimePin }: {
   hostSessionId: string;
   visiting: VisitingPr;
+  facts: VisitingFacts;
   runtimePin: OpenProjectBinding | null;
 }) {
-  const { laneName, ownerTitle } = useVisitingFacts(visiting, runtimePin);
+  const { laneName, ownerTitle } = facts;
   const onTab = usePinTargetsTab(runtimePin);
   const machineLabel = useMachineLabelForBinding(runtimePin);
 
@@ -180,7 +187,7 @@ function VisitingPrBody({ hostSessionId, visiting, runtimePin }: {
           {ownerTitle ? <>From chat <span className="text-fg/80">"{ownerTitle}"</span> · {laneName}</> : <>From {laneName}</>}
         </span>
         {onTab ? null : (
-          <span className="shrink-0 rounded-[5px] bg-fg/[0.06] px-1.5 py-px text-[11px]">{machineLabel}</span>
+          <Chip className="shrink-0">{machineLabel}</Chip>
         )}
         <button type="button" className={cn(WORK_TOOL_CHROME_CHIP, "ml-auto shrink-0")} onClick={goToChat}>
           {visiting.ownerSessionId ? "Go to chat" : "Open lane"}

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { deleteAccountOwnedKeys, registerAccountOwnedCache } from "../../state/accountOwnedCaches";
-import { useAppStore } from "../../state/appStore";
+import { usePinTargetsTab } from "../../state/crossMachineLanes";
 
 /**
  * Another lane's pull request, shown in this chat's PR tool.
@@ -112,9 +112,11 @@ export function useVisitingPr(
     subscribe,
     () => (hostSessionId ? visitingByHostSessionId.get(hostSessionId) ?? null : null),
   );
-  const tabKey = useAppStore((state) => state.projectBinding?.key ?? null);
+  const entryOnTab = usePinTargetsTab(entry?.pinKey ? { key: entry.pinKey } : null);
+  const paneOnTab = usePinTargetsTab(pin);
   if (!entry) return null;
-  return (entry.pinKey ?? null) === (pin?.key ?? tabKey) ? entry : null;
+  const sameCopy = (entry.pinKey ?? null) === (pin?.key ?? null) || (entryOnTab && paneOnTab);
+  return sameCopy ? entry : null;
 }
 
 // A PR on another machine's copy belongs to the account that read it.

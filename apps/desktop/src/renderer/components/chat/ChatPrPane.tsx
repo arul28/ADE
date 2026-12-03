@@ -363,25 +363,18 @@ const ChatPrPaneLive = React.memo(function ChatPrPaneLive({
       if (typeof window.ade.prs.listAll === "function") {
         const allPrs = await withChatPin(runtimePinRef.current, (chatPin) => window.ade.prs.listAll(chatPin));
         if (visitingPrId) {
+          // Picked by id: the PR need not be linked to the lane's chat.
           cached = allPrs.find((entry) => entry.id === visitingPrId) ?? null;
-          if (!requestIsCurrent()) return;
-          setLinkedPrs(cached ? [cached] : []);
-          setCurrentPr(cached);
-          setLoading(false);
-          if (options.live && cached && !cached.unmapped) {
-            const refreshed = await refreshLinkedPrCoalesced(cached, { projectRoot, pin: runtimePinRef.current });
-            if (!requestIsCurrent()) return;
-            setCurrentPr(refreshed);
-          }
-          return;
+          nextLinkedPrs = cached ? [cached] : [];
+        } else {
+          const scopedPrs = selectPrsForChatInLane(allPrs, laneId, sessionId);
+          const visiblePrs = selectChatPrs(laneForPr, scopedPrs, sessionId);
+          nextLinkedPrs = visiblePrs;
+          const pinnedId = pinnedPrIdRef.current;
+          cached = (pinnedId ? visiblePrs.find((entry) => entry.id === pinnedId) : null)
+            ?? pickPrimaryPr(visiblePrs)
+            ?? selectPrimaryLanePr(laneForPr, scopedPrs);
         }
-        const scopedPrs = selectPrsForChatInLane(allPrs, laneId, sessionId);
-        const visiblePrs = selectChatPrs(laneForPr, scopedPrs, sessionId);
-        nextLinkedPrs = visiblePrs;
-        const pinnedId = pinnedPrIdRef.current;
-        cached = (pinnedId ? visiblePrs.find((entry) => entry.id === pinnedId) : null)
-          ?? pickPrimaryPr(visiblePrs)
-          ?? selectPrimaryLanePr(laneForPr, scopedPrs);
       } else {
         const legacy = await withChatPin(runtimePinRef.current, (chatPin) => window.ade.prs.getForLane(laneId, chatPin));
         const kept = legacy && (!visitingPrId || legacy.id === visitingPrId) ? legacy : null;
