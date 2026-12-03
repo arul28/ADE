@@ -3725,6 +3725,7 @@ describe("AccountAuthService when the credential store cannot be written", () =>
     // Clerk's refresh tokens work once.
     let liveGrant = "refresh-old";
     let exchanges = 0;
+    let duringExchange: (() => void) | null = null;
     const service = createAccountAuthService({
       credentialStore: store,
       getOAuthConfig: () => ({ issuer: "https://clerk.example.test", clientId: "client-public" }),
@@ -3735,6 +3736,8 @@ describe("AccountAuthService when the credential store cannot be written", () =>
         }
         exchanges += 1;
         liveGrant = `refresh-${exchanges}`;
+        await Promise.resolve();
+        duringExchange?.();
         return jsonResponse({
           access_token: jwt({ sub: "user_old", exp: Math.floor((nowMs + 3_600_000) / 1000) }),
           refresh_token: liveGrant,
@@ -3749,17 +3752,38 @@ describe("AccountAuthService when the credential store cannot be written", () =>
     const first = await service.getAccessToken();
     await expect(service.getAccessToken()).resolves.toBe(first);
     expect(exchanges).toBe(1);
+    const journaledToken = () => JSON.parse(store.getSync(ACCOUNT_SESSION_ROTATION_JOURNAL_KEY)!).oldRefreshTokenHash;
+    const storedToken = journaledToken();
 
-    // Still not saved an hour later: the next refresh spends the unsaved grant.
+    // Still not saved an hour later: the next refresh spends the unsaved grant,
+    // and the journal still names the spent one in the store.
     nowMs += 3_600_000;
     const second = await service.getAccessToken();
     expect(exchanges).toBe(2);
+    expect(journaledToken()).toBe(storedToken);
 
     refusing.on = false;
     nowMs += 60_000;
     await expect(service.getAccessToken()).resolves.toBe(second);
     expect(JSON.parse(store.getSync(ACCOUNT_SESSION_CREDENTIAL_KEY)!)).toMatchObject({ refreshToken: "refresh-2" });
     expect(store.getSync(ACCOUNT_SESSION_ROTATION_JOURNAL_KEY)).toBeNull();
+
+    // The store works again in the middle of a refresh: another call must not
+    // save the pair that refresh just spent.
+    refusing.on = true;
+    nowMs += 3_600_000;
+    await service.getAccessToken();
+    nowMs += 3_600_000;
+    let overlapping: Promise<string> | null = null;
+    duringExchange = () => {
+      duringExchange = null;
+      refusing.on = false;
+      nowMs += 60_000;
+      overlapping = service.getAccessToken();
+    };
+    await service.getAccessToken();
+    await overlapping;
+    expect(JSON.parse(store.getSync(ACCOUNT_SESSION_CREDENTIAL_KEY)!)).toMatchObject({ refreshToken: "refresh-4" });
   });
 });
 

@@ -1328,7 +1328,6 @@ export function createAccountAuthService(args: {
   let unsavedRotation: {
     record: AccountSessionRecord;
     replacesRaw: string;
-    spentGeneration: string | null;
     nextSaveAtMs: number;
   } | null = null;
   /**
@@ -1757,7 +1756,7 @@ export function createAccountAuthService(args: {
     lastObservedSignedIn = false;
     lastObservedUserId = null;
     setSessionReadState("missing");
-    rotationJournal.clear("grant_rejected", accountTokenGeneration(session.refreshToken));
+    rotationJournal.clear("grant_rejected", storedTokenGeneration(raw));
     logSessionMutation({
       action: "mark_dead",
       reason: "refresh_grant_rejected",
@@ -2705,6 +2704,14 @@ export function createAccountAuthService(args: {
     return notice ? { ...status, signedOutNotice: notice } : status;
   };
 
+  /**
+   * What the journal names: the token in the store. A refresh of an unsaved
+   * pair keeps the entry for it, so nobody takes the store's spent token for a
+   * dead sign-in.
+   */
+  const storedTokenGeneration = (raw: string): string | null =>
+    accountTokenGeneration(parseStoredSession(raw)?.refreshToken);
+
   /** Tries the save again, never during a refresh: that one writes a newer pair over the same bytes. */
   const saveUnsavedRotation = (): void => {
     const unsaved = unsavedRotation;
@@ -2713,7 +2720,7 @@ export function createAccountAuthService(args: {
       unsaved.record,
       unsaved.replacesRaw,
       "refresh_token_rotated",
-      unsaved.spentGeneration,
+      storedTokenGeneration(unsaved.replacesRaw),
     );
     if (outcome === "write_failed") unsaved.nextSaveAtMs = now() + UNSAVED_ROTATION_RETRY_MS;
     else unsavedRotation = null;
@@ -2952,7 +2959,7 @@ export function createAccountAuthService(args: {
           config = refreshRecord.oauthConfig
             ? normalizeOAuthConfig(refreshRecord.oauthConfig)
             : await resolveOAuthConfig();
-          const tokenGeneration = accountTokenGeneration(refreshRecord.refreshToken) ?? "";
+          const tokenGeneration = storedTokenGeneration(refreshSnapshot.raw) ?? "";
           // Compare-and-swap the journal before talking to Clerk. A live peer
           // already exchanging this grant must be waited out: Clerk refresh
           // tokens are single-use, and a second POST is what produced the
@@ -3075,7 +3082,7 @@ export function createAccountAuthService(args: {
           refreshed,
           refreshSnapshot.raw,
           "refresh_token_rotated",
-          accountTokenGeneration(refreshSnapshot.session.refreshToken),
+          storedTokenGeneration(refreshSnapshot.raw),
         );
         // `persistRefreshedSessionIfCurrent` owns the journal from here: it
         // clears the entry on `persisted` and on `superseded_by_peer`, and
@@ -3094,7 +3101,6 @@ export function createAccountAuthService(args: {
           unsavedRotation = {
             record: refreshed,
             replacesRaw: refreshSnapshot.raw,
-            spentGeneration: accountTokenGeneration(refreshSnapshot.session.refreshToken),
             nextSaveAtMs: now() + UNSAVED_ROTATION_RETRY_MS,
           };
           return refreshed;
