@@ -78,3 +78,12 @@
   .ade-project-home .ade-home-hero { align-items: flex-start; flex-direction: column; gap: 8px; }
   .ade-project-home .ade-home-actions { flex-wrap: wrap; }
 }
+
+.ade-project-issue-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 0 14px 8px;
+}
+.ade-project-issue-actions .kit-card-head-action { margin: 0; }
