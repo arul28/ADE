@@ -3286,11 +3286,14 @@ export class RemoteConnectionService {
   private async connectWokenMachine(target: RemoteRuntimeTarget, woke: WokeForUse = true, options: { outcomeUnknown?: boolean; waitMs?: number } = {}): Promise<RemoteRuntimeConnectResult> {
     const mac = woke !== true && woke !== false && woke.mac;
     const waitMs = options.waitMs ?? wokenMachineConnectWaitMs(mac);
+    const generation = this.getDisconnectGeneration(target.id);
     const deadline = Date.now() + waitMs;
     for (;;) {
       try {
         return await this.pool.connect(target, { bypassFailureBackoff: true, initiatedBy: "user" });
       } catch (error) {
+        // A Disconnect pressed meanwhile ends the wait.
+        if (!this.isDisconnectGenerationCurrent(target.id, generation)) throw error;
         // Waiting fixes a relay that isn't up yet, not a sign-in or a pairing.
         if (error instanceof PairedRuntimeRelayAuthRequiredError || this.pool.needsUserAction(target.id)) throw error;
         if (Date.now() + WOKEN_MACHINE_RETRY_MS > deadline) {

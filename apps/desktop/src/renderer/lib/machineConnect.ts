@@ -14,12 +14,19 @@ import {
   type MachineConnectOptions,
 } from "../../shared/machineAddress";
 import type { OpenProjectBinding } from "../../shared/types/core";
+import { WOKEN_MACHINE_STILL_STARTING } from "../../shared/wokenMachine";
+
+/** A cloud computer can take 14 minutes to start after hours asleep; one connect waits `WOKEN_MACHINE_CONNECT_WAIT_MS`. */
+const SLOW_START_ROUNDS = 3;
 
 /** The address of the machine; throws a `MachineConnectError` with the plain sentence when it can't. */
 export async function connectMachine(machineKey: string, options?: MachineConnectOptions): Promise<MachineAddress> {
-  const result = await window.ade.machines.connect(machineKey, options);
-  if (!result.ok) throw new MachineConnectError(result);
-  return result.address;
+  for (let round = 1; ; round += 1) {
+    const result = await window.ade.machines.connect(machineKey, options);
+    if (result.ok) return result.address;
+    // Still coming up: waited for again, not a failure yet.
+    if (round >= SLOW_START_ROUNDS || !result.message.includes(WOKEN_MACHINE_STILL_STARTING)) throw new MachineConnectError(result);
+  }
 }
 
 /**

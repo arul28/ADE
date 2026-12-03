@@ -8,6 +8,7 @@ import { useCloudLaneComputer } from "../../state/adeCloudLaneIndex";
 import { cloudComputerResting, useCloudComputer } from "../remoteTargets/useCloudComputer";
 import { useChatRuntimeScope } from "./ChatRuntimeScope";
 import { clearCloudMachineWakeFailure, useCloudMachineWakeFailure, useCloudMachineWakeInFlight } from "../../lib/cloudMachineWake";
+import { connectMachine } from "../../lib/machineConnect";
 import { Banner } from "../ui/notice";
 import { ipcErrorMessage } from "../../lib/format";
 import { BRAND } from "../../../shared/brand";
@@ -189,8 +190,7 @@ export function ChatMachineWakeProvider({ children }: { children: ReactNode }) {
       if (options?.pressed) await noteCloudPersonStart(box?.instanceId);
       try {
         if (machineKey && connectCloud) {
-          const result = await connectCloud(machineKey);
-          if (!result.ok) throw new Error(result.message);
+          await connectMachine(machineKey);
         } else if (connect) {
           await connect(targetId);
         }
