@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type RefObject, type TransitionEvent } from "react";
 import { useWindowFocused } from "../../lib/windowFocus";
 import { alignLoopsToBeat } from "../../lib/workBeat";
 import { cn } from "./cn";
@@ -181,6 +181,39 @@ export const ThinkingIndicator = memo(function ThinkingIndicator({
   useLayoutEffect(() => {
     if (!resting) alignLoopsToBeat(rootRef.current);
   }, [resting, label, activity]);
+  // The label's box glides to each new label's width (CSS `width` transition),
+  // so the text after the indicator (the elapsed timer) slides once instead of
+  // jumping on every swap. The width is set in em so a chat font-size change
+  // scales it with the text.
+  const boxRef = useRef<HTMLSpanElement>(null);
+  // The label's text alone: the label span also holds the sheen window
+  // (absolute, 250% wide), which would count in the span's scrollWidth.
+  const textRef = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const box = boxRef.current;
+    const text = textRef.current;
+    if (!box || !text) return;
+    // offsetWidth, not getBoundingClientRect: an ancestor's transform (a list
+    // entrance) would scale the rect.
+    const textWidth = text.offsetWidth;
+    // Not laid out (a hidden pane): let the box size itself until it is.
+    if (textWidth === 0) {
+      box.style.width = "";
+      delete box.dataset.growing;
+      return;
+    }
+    const style = getComputedStyle(box);
+    const fontSize = Number.parseFloat(style.fontSize) || 14;
+    const nextEm = (textWidth + 1) / fontSize;
+    const nextWidth = `${nextEm}em`;
+    if (box.style.width === nextWidth) return;
+    // While it grows, the new label is clipped, not shown as "Calling to…".
+    // With no transition (reduced motion) no transitionend would clear it.
+    const animates = style.transitionDuration.split(",").some((value) => Number.parseFloat(value) > 0);
+    if (animates && box.style.width && Number.parseFloat(box.style.width) < nextEm) box.dataset.growing = "true";
+    else delete box.dataset.growing;
+    box.style.width = nextWidth;
+  }, [label]);
   return (
     <span
       ref={rootRef}
@@ -190,14 +223,24 @@ export const ThinkingIndicator = memo(function ThinkingIndicator({
       data-loop-clock="off"
     >
       <ActivityGlyphStrip activity={activity} resting={resting} />
-      <span key={label} className="ade-thinking-label relative min-w-0 truncate font-medium">
-        {label}
-        {/* The bright copy is the window's `::before` (`content: attr(data-label)`), so the label's text is in the DOM once. */}
-        <span className="ade-thinking-sheen-window" data-label={label} aria-hidden />
+      <span
+        ref={boxRef}
+        className="ade-thinking-label-box min-w-0"
+        onTransitionEnd={endGrowing}
+      >
+        <span key={label} className="ade-thinking-label relative inline-block max-w-full truncate align-top font-medium">
+          <span ref={textRef}>{label}</span>
+          {/* The bright copy is the window's `::before` (`content: attr(data-label)`), so the label's text is in the DOM once. */}
+          <span className="ade-thinking-sheen-window" data-label={label} aria-hidden />
+        </span>
       </span>
     </span>
   );
 });
+
+function endGrowing(event: TransitionEvent<HTMLSpanElement>): void {
+  if (event.propertyName === "width") delete event.currentTarget.dataset.growing;
+}
 
 /**
  * False while the element is outside the viewport or clipped away by a

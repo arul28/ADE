@@ -3727,6 +3727,7 @@ describe("adeRpcServer", () => {
     ["a retired id", "ade-cli", { provider: "claude", modelId: "claude-opus-4-8" }, "anthropic/claude-opus-5"],
     ["an old Claude id Claude Code would remap", "ade-cli", { provider: "claude", model: "claude-sonnet-4-5" }, "claude-sonnet-5"],
     ["a full name", "ade-cli", { provider: "claude", model: "claude-fable-5-2" }, null],
+    ["a wire id shared across providers", "ade-cli", { provider: "claude", model: "claude-opus-5-5" }, null],
     ["Cursor's own bare Claude-like id", "ade-cli", { provider: "cursor", model: "claude-4.6-sonnet-medium" }, null],
     ["a Devin pick with its harness id beside it", "ade-cto-remote", { provider: "devin", model: "opus", modelId: "devin/opus" }, null],
     ["a saved short name from the desktop app", "ade-desktop-local", { provider: "claude", model: "opus" }, null],

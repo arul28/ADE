@@ -30,6 +30,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState } from 
 import { remoteProjectBindingKey } from "../../shared/projectIdentity";
 import { decorateLifecycleSlices, useLifecycleRowDecorator } from "./sessionLifecycleOptimism";
 import { forwardSignalToSentry } from "../../shared/sentry/logBridge";
+import { isLocalRuntimeRootRefusal } from "../../shared/localRuntimeRootRefusal";
 import type {
   AgentChatSession,
   LaneSummary,
@@ -100,6 +101,7 @@ import { subscribeAdeCloudAccess } from "./cloudAccess";
 import { claimSessionsLiveFirst, machineIsCloudResting, rowShowsConnected } from "./cloudRestingRows";
 import { sessionTurnLive } from "../../shared/sessionStatusPresentation";
 import { useStableBinding } from "./laneMachineRouting";
+import { subscribeAccountProjectList, useAccountProjectList, useThisMachineKey, type AccountProjectListState } from "./accountProjectListStore";
 import { cloudConnectionMachineKey, isCloudConnectionTarget, isSavedChatsMachineId } from "./cloudSavedChats";
 import { isAdeCloudBinding } from "../../shared/adeCloud/binding";
 import { cloudMachineResting } from "../../shared/adeCloud";
@@ -230,16 +232,39 @@ const pendingForeignOptimisticSessionsByBinding = new Map<
   Map<string, PendingForeignOptimisticSession>
 >();
 
+const NO_LINKED_ROOTS: ReadonlySet<string> = new Set();
+
+/**
+ * Whether a recent project is a checkout of the tab's repository: the same
+ * origin, or a folder the account lists as a copy of the tab's account project
+ * on this computer (`linkedRoots`). A repository renamed on its host has two
+ * origins, and this computer's checkouts can hold either; the account project
+ * joins them, as it joins other machines' copies (`otherMatchedCheckouts`).
+ * A linked folder must be a checkout of its own, never a worktree.
+ */
+function isCheckoutOfRepository(
+  candidate: RecentProjectSummary,
+  originIdentity: string | null,
+  linkedRoots: ReadonlySet<string>,
+): boolean {
+  if (candidate.kind === "remote" || candidate.exists === false) return false;
+  if (originIdentity && normalizeGitRemoteIdentity(candidate.gitOriginUrl) === originIdentity) return true;
+  return linkedRoots.has(candidate.rootPath) && !candidate.worktreeOf;
+}
+
 export function resolveThisMachineBindingForOrigin(
   projects: readonly RecentProjectSummary[],
   originUrl: string | null | undefined,
+  linkedRoots: ReadonlySet<string> = NO_LINKED_ROOTS,
 ): Extract<OpenProjectBinding, { kind: "local" }> | null {
   const originIdentity = normalizeGitRemoteIdentity(originUrl);
-  if (!originIdentity) return null;
-  const localProject = projects.find((candidate) =>
-    candidate.kind !== "remote"
-    && candidate.exists !== false
-    && normalizeGitRemoteIdentity(candidate.gitOriginUrl) === originIdentity);
+  if (!originIdentity && linkedRoots.size === 0) return null;
+  // A checkout with the tab's own origin first: main accepts it on the origin
+  // alone. A linked checkout on the other origin only when there is none.
+  const localProject = (originIdentity
+    ? projects.find((candidate) => isCheckoutOfRepository(candidate, originIdentity, NO_LINKED_ROOTS))
+    : undefined)
+    ?? projects.find((candidate) => isCheckoutOfRepository(candidate, originIdentity, linkedRoots));
   if (!localProject) return null;
   return {
     kind: "local",
@@ -251,6 +276,24 @@ export function resolveThisMachineBindingForOrigin(
 }
 
 /**
+ * The folders the account lists on `machineKey`, by account project, as a
+ * stable string (sorted): `[[accountProjectId, [rootPath, …]], …]`.
+ */
+function accountCopiesOnMachineKey(list: AccountProjectListState, machineKey: string | null): string {
+  if (!machineKey || list.state !== "ready") return "[]";
+  const byProject: Array<[string, string[]]> = [];
+  for (const project of list.projects) {
+    const roots = project.copies
+      .filter((copy) => copy.machineKey === machineKey && copy.rootPath)
+      .map((copy) => copy.rootPath)
+      .sort();
+    if (roots.length > 0) byProject.push([project.id, roots]);
+  }
+  byProject.sort((a, b) => a[0].localeCompare(b[0]));
+  return JSON.stringify(byProject);
+}
+
+/**
  * This computer's checkouts of the repository, other than `exceptRootPath`.
  * Lane worktrees and folders that are gone are not checkouts.
  */
@@ -258,16 +301,15 @@ function resolveThisMachineCheckoutsForOrigin(
   projects: readonly RecentProjectSummary[],
   originUrl: string | null | undefined,
   exceptRootPath: string | null,
+  linkedRoots: ReadonlySet<string> = NO_LINKED_ROOTS,
 ): Array<Extract<OpenProjectBinding, { kind: "local" }>> {
   const originIdentity = normalizeGitRemoteIdentity(originUrl);
-  if (!originIdentity) return [];
+  if (!originIdentity && linkedRoots.size === 0) return [];
   return projects
     .filter((candidate) =>
-      candidate.kind !== "remote"
-      && candidate.exists !== false
-      && !candidate.worktreeOf
+      !candidate.worktreeOf
       && candidate.rootPath !== exceptRootPath
-      && normalizeGitRemoteIdentity(candidate.gitOriginUrl) === originIdentity)
+      && isCheckoutOfRepository(candidate, originIdentity, linkedRoots))
     .map((candidate) => ({
       kind: "local" as const,
       key: `local:${candidate.rootPath}`,
@@ -2141,6 +2183,10 @@ async function readThisMachine(
   } catch (error) {
     if (generation !== runtime.generation) return;
     const message = error instanceof Error ? error.message : String(error);
+    if (isLocalRuntimeRootRefusal(message)) {
+      refuseLocalCopy(binding, slotId);
+      return;
+    }
     store.mergeCrossMachineLanes({
       machineId: slotId,
       machineName: THIS_MACHINE_NAME,
@@ -2211,11 +2257,10 @@ async function runRefresh(): Promise<void> {
         await readUnionTarget(target, generation, depth, sessionRead);
       }
     });
+  const thisMachine = thisMachineMainBinding();
   await Promise.all([
     ...workers,
-    ...(scope.boundTargetId && scope.thisMachineBinding
-      ? [readThisMachine(scope.thisMachineBinding, generation, depth)]
-      : []),
+    ...(thisMachine ? [readThisMachine(thisMachine, generation, depth)] : []),
     ...thisMachineOtherCheckouts().map(({ slotId, binding }) =>
       readThisMachine(binding, generation, depth, slotId)),
   ]);
@@ -2263,8 +2308,7 @@ function readUnionTarget(
 function bindingForUnionSlot(slotId: string, targets: readonly UnionReadTarget[] = resolveReadTargets()): OpenProjectBinding | null {
   const target = targets.find((candidate) => candidate.slotId === slotId);
   if (target) return bindingForUnionTarget(target);
-  const scope = runtime.scope;
-  if (slotId === THIS_MACHINE_ID && scope.boundTargetId && scope.thisMachineBinding) return scope.thisMachineBinding;
+  if (slotId === THIS_MACHINE_ID) return thisMachineMainBinding();
   return thisMachineOtherCheckouts().find((checkout) => checkout.slotId === slotId)?.binding ?? null;
 }
 
@@ -2288,9 +2332,8 @@ function wantedSessionFeeds(targets: readonly UnionReadTarget[]): Map<string, { 
     wanted.set(binding.key, { slotId: target.slotId, binding });
   }
   const scope = runtime.scope;
-  if (scope.boundTargetId && scope.thisMachineBinding) {
-    wanted.set(scope.thisMachineBinding.key, { slotId: THIS_MACHINE_ID, binding: scope.thisMachineBinding });
-  }
+  const thisMachine = thisMachineMainBinding();
+  if (thisMachine) wanted.set(thisMachine.key, { slotId: THIS_MACHINE_ID, binding: thisMachine });
   for (const { slotId, binding } of thisMachineOtherCheckouts()) wanted.set(binding.key, { slotId, binding });
   if (scope.tabBinding) wanted.delete(scope.tabBinding.key);
   return wanted;
@@ -2366,10 +2409,37 @@ function resolveOtherCheckoutTargets(): UnionReadTarget[] {
 
 /** This computer's other checkouts of the repository, each under its own slot. */
 function thisMachineOtherCheckouts(): Array<{ slotId: string; binding: Extract<OpenProjectBinding, { kind: "local" }> }> {
-  return (runtime.scope.thisMachineOtherBindings ?? []).map((binding) => ({
-    slotId: checkoutSlotId(THIS_MACHINE_ID, binding.rootPath),
-    binding,
-  }));
+  return (runtime.scope.thisMachineOtherBindings ?? [])
+    .filter((binding) => !refusedLocalCopyKeys.has(binding.key))
+    .map((binding) => ({
+      slotId: checkoutSlotId(THIS_MACHINE_ID, binding.rootPath),
+      binding,
+    }));
+}
+
+/** This computer's copy a tab on another machine reads as "This computer", unless main refused it. */
+function thisMachineMainBinding(): Extract<OpenProjectBinding, { kind: "local" }> | null {
+  const scope = runtime.scope;
+  if (!scope.boundTargetId || !scope.thisMachineBinding) return null;
+  return refusedLocalCopyKeys.has(scope.thisMachineBinding.key) ? null : scope.thisMachineBinding;
+}
+
+/**
+ * This computer's folders main refused to this window in the current scope
+ * (`isLocalRuntimeRootRefusal`). The folder list comes from this computer's
+ * recent projects as they were when the tab's repository was resolved; a
+ * folder whose origin changed since, or that main does not count as the
+ * tab's repository, is refused on every read. That answer is not a machine
+ * failure: the folder leaves the union quietly, until the scope changes.
+ */
+const refusedLocalCopyKeys = new Set<string>();
+
+function refuseLocalCopy(binding: Extract<OpenProjectBinding, { kind: "local" }>, slotId: string): void {
+  if (refusedLocalCopyKeys.has(binding.key)) return;
+  refusedLocalCopyKeys.add(binding.key);
+  forwardSignalToSentry("work.local_copy_refused", { slot: slotId === THIS_MACHINE_ID ? "this_machine" : "other_checkout" });
+  sessionFeeds.syncSessionFeeds(wantedSessionFeeds(resolveReadTargets()));
+  rootAppStoreApi.getState().dropCrossMachineLanes([slotId]);
 }
 
 /**
@@ -2531,9 +2601,7 @@ function resolveRefillIntendedMachineIds(
     }
   }
   for (const target of targets) intended.add(target.slotId);
-  if (runtime.scope.boundTargetId && runtime.scope.thisMachineBinding) {
-    intended.add(THIS_MACHINE_ID);
-  }
+  if (thisMachineMainBinding()) intended.add(THIS_MACHINE_ID);
   for (const { slotId } of thisMachineOtherCheckouts()) intended.add(slotId);
   return Array.from(intended).sort();
 }
@@ -3274,6 +3342,13 @@ function attach(): void {
   runtime.disposers.push(subscribeAdeCloudLaneComputers(() => {
     if (connectionSnapshotSeen) scheduleCloudSavedChatsRefresh(savedChatsContext, { force: true });
   }));
+  // The saved-chat filter joins a renamed repository's addresses through the
+  // account's project list (`sameRepositoryNow`). A list that lands, or gains
+  // an address, after a read reads again, or chats under the other address
+  // stay hidden until the next cadence.
+  runtime.disposers.push(subscribeAccountProjectList(() => {
+    if (connectionSnapshotSeen) scheduleCloudSavedChatsRefresh(savedChatsContext, { force: true });
+  }));
   retargetTabFeed();
   // The refresh loop stops itself while the window is hidden, so coming back is
   // the only thing that can restart it. Returning to the surface is also when a
@@ -3508,6 +3583,7 @@ export function startCrossMachineLaneSync(scope: CrossMachineLaneScope): () => v
     resetMachineTracking();
     keptReadClocks = null;
     resetSliceFreshness();
+    refusedLocalCopyKeys.clear();
     runtime.scope = scope;
     // The new scope starts from what this window (or this account's saved
     // copy) last knew of its repository's other machines, not from nothing.
@@ -3545,6 +3621,7 @@ export function resetCrossMachineLaneSyncForTest(): void {
   pendingForeignPinsByBinding.clear();
   retainedSlots.clear();
   projectListReadAtMs.clear();
+  refusedLocalCopyKeys.clear();
   runtime.scope = {
     scopeKey: null,
     repoDisplayName: null,
@@ -3597,8 +3674,37 @@ export function useCrossMachineLaneSync(active = true): void {
   const thisMachineBinding = localRepoIdentity?.scopeKey === scopeKey
     ? localRepoIdentity.thisMachineBinding
     : null;
+  // A renamed repository (arul28/ADE became arul28/DAEX) has two origins: this
+  // checkout reads the new one, another machine's brain still reports the one
+  // it registered. Both brains stamp the same account project id on their
+  // copy, so the id joins them (`resolveProjectMatch`). A remote tab gets the
+  // id from its bound copy. A local tab takes it from this computer's own copy
+  // in the account list (this machine key, this folder): the id this brain
+  // registered, never an address joined on the list alone.
+  const isLocalTab = projectBinding?.kind !== "remote";
+  // Also for a tab on another machine: this computer's own copies of its
+  // account project join under a renamed repository's other origin.
+  const thisMachineKey = useThisMachineKey(Boolean(projectRoot) || Boolean(boundTargetId));
+  const accountProjectList = useAccountProjectList();
+  // Keyed on content: the list publishes again on any change anywhere on the
+  // account, and the identity effect below restarts on this value.
+  const thisMachineAccountCopiesKey = useMemo(
+    () => accountCopiesOnMachineKey(accountProjectList, thisMachineKey),
+    [accountProjectList, thisMachineKey],
+  );
+  const thisMachineAccountCopies = useMemo(
+    () => new Map<string, ReadonlySet<string>>(
+      (JSON.parse(thisMachineAccountCopiesKey) as Array<[string, string[]]>).map(([id, roots]) => [id, new Set(roots)]),
+    ),
+    [thisMachineAccountCopiesKey],
+  );
+  const listedAccountProjectId = useMemo(() => {
+    if (!isLocalTab || !thisMachineKey || !projectRoot || accountProjectList.state !== "ready") return null;
+    return accountProjectList.projects.find((project) =>
+      project.copies.some((copy) => copy.machineKey === thisMachineKey && copy.rootPath === projectRoot))?.id ?? null;
+  }, [accountProjectList, isLocalTab, projectRoot, thisMachineKey]);
   const repoAccountProjectId = localRepoIdentity?.scopeKey === scopeKey
-    ? localRepoIdentity.accountProjectId ?? null
+    ? localRepoIdentity.accountProjectId ?? listedAccountProjectId
     : null;
   const thisMachineOtherBindings = localRepoIdentity?.scopeKey === scopeKey
     ? localRepoIdentity.thisMachineOtherBindings
@@ -3645,10 +3751,12 @@ export function useCrossMachineLaneSync(active = true): void {
       projects: readonly RecentProjectSummary[],
       originUrl: string | null | undefined,
       exceptRootPath: string | null,
+      accountProjectId: string | null | undefined,
     ) => {
-      const checkouts = resolveThisMachineCheckoutsForOrigin(projects, originUrl, exceptRootPath);
+      const linkedRoots = (accountProjectId && thisMachineAccountCopies.get(accountProjectId)) || undefined;
+      const checkouts = resolveThisMachineCheckoutsForOrigin(projects, originUrl, exceptRootPath, linkedRoots);
       if (exceptRootPath) return { thisMachineBinding: null, thisMachineOtherBindings: checkouts };
-      const first = resolveThisMachineBindingForOrigin(projects, originUrl);
+      const first = resolveThisMachineBindingForOrigin(projects, originUrl, linkedRoots);
       return {
         thisMachineBinding: first,
         thisMachineOtherBindings: checkouts.filter((checkout) => checkout.key !== first?.key),
@@ -3662,7 +3770,7 @@ export function useCrossMachineLaneSync(active = true): void {
         const project = projects.find((candidate) => candidate.rootPath === projectRoot);
         commitIdentity({
           originUrl: project?.gitOriginUrl ?? null,
-          ...localCheckouts(projects, project?.gitOriginUrl, projectRoot),
+          ...localCheckouts(projects, project?.gitOriginUrl, projectRoot, listedAccountProjectId),
         });
         return;
       }
@@ -3710,14 +3818,14 @@ export function useCrossMachineLaneSync(active = true): void {
               scopeKey,
               originUrl: knownOrigin,
               accountProjectId: null,
-              ...localCheckouts(projects, knownOrigin, null),
+              ...localCheckouts(projects, knownOrigin, null, null),
             });
         return;
       }
       commitIdentity({
         originUrl: boundProject?.gitOriginUrl ?? null,
         accountProjectId: boundProject?.accountProjectId ?? null,
-        ...localCheckouts(projects, boundProject?.gitOriginUrl, null),
+        ...localCheckouts(projects, boundProject?.gitOriginUrl, null, boundProject?.accountProjectId),
       });
     };
     // Recents are stable for the life of this effect — opening a local project
@@ -3764,7 +3872,7 @@ export function useCrossMachineLaneSync(active = true): void {
       cancelled = true;
       unsubscribe?.();
     };
-  }, [boundProjectId, boundTargetId, projectRoot, scopeKey, tabOrigin]);
+  }, [boundProjectId, boundTargetId, listedAccountProjectId, projectRoot, scopeKey, tabOrigin, thisMachineAccountCopies]);
 
   useEffect(
     () => {

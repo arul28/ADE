@@ -5502,9 +5502,10 @@ button, [role="button"] {
   from { transform: translateX(150%); }
   to { transform: translateX(0); }
 }
+/* A new label fades in where it stands: no slide, so the line never moves. */
 @keyframes ade-thinking-label-in {
-  from { opacity: 0; transform: translateY(70%); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 .ade-thinking-glyph-strip {
   width: calc(80 * 1.6em);
@@ -5515,8 +5516,19 @@ button, [role="button"] {
 .ade-thinking-label {
   --ade-thinking-spread: 2.5em;
   color: color-mix(in srgb, var(--color-fg) 55%, transparent);
-  --ade-thinking-label-in: ade-thinking-label-in 0.28s cubic-bezier(0.4, 0, 0.2, 1) both;
+  --ade-thinking-label-in: ade-thinking-label-in 0.2s ease-out both;
   animation: var(--ade-thinking-label-in);
+}
+/* Holds the label; its width (set from ThinkingIndicator.tsx) glides between
+   labels so the timer after it slides once instead of jittering. */
+.ade-thinking-label-box {
+  display: inline-block;
+  overflow: hidden;
+  white-space: nowrap;
+  transition: width 0.22s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.ade-thinking-label-box[data-growing] > .ade-thinking-label {
+  text-overflow: clip;
 }
 .ade-thinking-sheen-window {
   position: absolute;
@@ -5551,6 +5563,9 @@ button, [role="button"] {
   animation: none;
 }
 @media (prefers-reduced-motion: reduce) {
+  .ade-thinking-label-box {
+    transition: none;
+  }
   .ade-thinking-glyph-strip,
   .ade-thinking-label,
   .ade-thinking-sheen-window,

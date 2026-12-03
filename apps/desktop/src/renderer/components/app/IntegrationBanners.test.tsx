@@ -11,6 +11,8 @@ import { IntegrationBanners, type IntegrationBannersProps } from "./IntegrationB
 import { AppBannerHost } from "../ui/notice";
 import { resetAppBannersForTests } from "../ui/notice/appBannerStore";
 import { useAppStore } from "../../state/appStore";
+import { resetGithubAccountAppForTests } from "../../lib/useGithubAccountApp";
+import { publishGithubAppInstallationStatus } from "../../lib/githubAppInstallSync";
 
 /** The registrar plus the one host that draws what it registers. */
 function Harness(props: IntegrationBannersProps) {
@@ -157,6 +159,7 @@ describe("IntegrationBanners", () => {
   afterEach(() => {
     cleanup();
     resetAppBannersForTests();
+    resetGithubAccountAppForTests();
     useAppStore.setState({ projectBinding: null });
   });
 
@@ -304,6 +307,104 @@ describe("IntegrationBanners", () => {
     await act(async () => {});
 
     expect(screen.getByText("GitHub App not authorized")).toBeTruthy();
+  });
+
+  it("shows the repo install banner (and clears it when Settings publishes an installed status) while account App is connected", async () => {
+    const binding = { kind: "local" as const, key: "local:/project/a", rootPath: "/project/a", displayName: "a" };
+    setAdeMock({
+      getAppInstallationStatus: vi.fn(async () => makeInstall({
+        relayConfigured: true,
+        installed: false,
+        state: "not_installed",
+      })),
+      getAppUserAuthStatus: vi.fn(async () => makeAppAuth({ tokenStored: false, credentialState: "missing" })),
+      getAccountAppStatus: vi.fn(async () => ({
+        available: true,
+        error: null,
+        connected: true,
+        state: "active",
+        stateReason: null,
+        githubLogin: "arul28",
+        connectedAt: 1,
+        origin: "web_flow",
+      })),
+      startAccountAppSignIn: vi.fn(),
+      readAccountAppSignIn: vi.fn(),
+      signOutAccountApp: vi.fn(),
+      onStatusChanged: vi.fn(() => () => {}),
+    });
+
+    await act(async () => {
+      render(<Harness {...baseProps()} />);
+    });
+    await act(async () => {});
+
+    expect(screen.queryByText("GitHub App not authorized")).toBeNull();
+    expect(screen.getByText("o/r isn't connected to the DAEX GitHub App")).toBeTruthy();
+
+    await act(async () => {
+      publishGithubAppInstallationStatus(binding, makeInstall({
+        relayConfigured: true,
+        installed: true,
+        state: "configured",
+        webhookState: "active",
+      }));
+    });
+
+    expect(screen.queryByText("o/r isn't connected to the DAEX GitHub App")).toBeNull();
+  });
+
+  it("ignores an older in-flight banner read that settles after a newer Settings install broadcast", async () => {
+    const binding = { kind: "local" as const, key: "local:/project/a", rootPath: "/project/a", displayName: "a" };
+    let resolveSlowInstall!: (value: GitHubAppInstallationStatus) => void;
+    const slowInstall = new Promise<GitHubAppInstallationStatus>((resolve) => {
+      resolveSlowInstall = resolve;
+    });
+    setAdeMock({
+      getAppInstallationStatus: vi.fn(() => slowInstall),
+      getAppUserAuthStatus: vi.fn(async () => makeAppAuth({ tokenStored: false, credentialState: "missing" })),
+      getAccountAppStatus: vi.fn(async () => ({
+        available: true,
+        error: null,
+        connected: true,
+        state: "active",
+        stateReason: null,
+        githubLogin: "arul28",
+        connectedAt: 1,
+        origin: "web_flow",
+      })),
+      startAccountAppSignIn: vi.fn(),
+      readAccountAppSignIn: vi.fn(),
+      signOutAccountApp: vi.fn(),
+      onStatusChanged: vi.fn(() => () => {}),
+    });
+
+    await act(async () => {
+      render(<Harness {...baseProps()} />);
+    });
+
+    // Settings publishes a fresh installed status before the banner's initial read settles.
+    await act(async () => {
+      publishGithubAppInstallationStatus(binding, makeInstall({
+        relayConfigured: true,
+        installed: true,
+        state: "configured",
+        webhookState: "active",
+      }));
+    });
+
+    await act(async () => {
+      resolveSlowInstall(makeInstall({
+        relayConfigured: true,
+        installed: false,
+        state: "not_installed",
+      }));
+      await slowInstall;
+    });
+    await act(async () => {});
+
+    expect(screen.queryByText("o/r isn't connected to the DAEX GitHub App")).toBeNull();
+    expect(screen.queryByText("GitHub App not authorized")).toBeNull();
   });
 });
 

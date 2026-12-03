@@ -1136,6 +1136,7 @@ import {
   setSharedAccountRefreshBroker,
 } from "../../../../../ade-cli/src/services/account/sharedAccountAuthService";
 import { readLocalAccountMachineKey } from "../../../../../ade-cli/src/services/account/accountMachineSignOut";
+import { readMachinesForgottenAt, recordMachinesForgotten } from "../remoteRuntime/machinesForgottenMarker";
 import { setCloudApiMachineIdentity } from "../../../shared/cloudApiClient";
 import { resolveMachineAdeLayout } from "../../../../../ade-cli/src/services/projects/machineLayout";
 import { getMachineProviderInstanceStore } from "../../../../../ade-cli/src/services/providerInstances/providerInstanceStore";
@@ -5199,33 +5200,50 @@ export function registerIpc({
       // A tab bound to another machine may hold no origin (restored from older
       // saved state). That machine's project list, already in the connection
       // snapshot, still names it: no network call, so this stays synchronous.
-      const peerOrigin = (): string | null => {
+      const peerProject = () => {
         if (binding?.kind !== "remote") return null;
         try {
           const connection = runtimeBridge.snapshot().connections.find((entry) => entry.target.id === binding.targetId);
-          const origin = connection?.projects?.find((project) => project.projectId === binding.projectId)?.gitOriginUrl;
-          return typeof origin === "string" && origin.trim() ? origin.trim() : null;
+          return connection?.projects?.find((project) => project.projectId === binding.projectId) ?? null;
         } catch {
           // The bridge is still being built (a check during its own setup): no snapshot yet.
           return null;
         }
+      };
+      const peerOrigin = (): string | null => {
+        const origin = peerProject()?.gitOriginUrl;
+        return typeof origin === "string" && origin.trim() ? origin.trim() : null;
       };
       const activeOrigin = binding?.gitOriginUrl
         ?? (binding?.kind === "local" ? readGitOriginUrl(binding.rootPath) : peerOrigin())
         ?? (session?.project?.rootPath
           ? readGitOriginUrl(session.project.rootPath)
           : null);
+      // A renamed repository's two origins join through the registry's links
+      // (GitHub repository id, account project): this tab's folder's own, or
+      // the ones its machine reported for a tab on another machine.
+      const peer = binding?.kind === "remote" ? peerProject() : null;
       return authorizeRecentProjectRuntimeRoot({
         requestedRootPath,
         activeGitOriginUrl: activeOrigin,
         activeOriginIsPeer: binding?.kind === "remote",
+        activeRootPath: binding?.kind === "local" ? binding.rootPath : session?.project?.rootPath ?? null,
+        activePeerLinks: peer ? { githubRepoId: peer.githubRepoId ?? null, accountProjectId: peer.accountProjectId ?? null } : null,
         localRecentProjects: listLocalRecentProjectSummaries(),
         // A chat on another machine keeps its work copy in this machine's
         // checkout of the repository, which this window may never have opened
         // (not a recent project). Still the same repository as the binding.
         findRegisteredProject: (rootPath) => {
           const record = (localProjectRegistryForAuthorization ??= new ProjectRegistry()).findAtRootPath(rootPath);
-          return record ? { rootPath: record.rootPath, gitOriginUrl: record.gitOriginUrl } : null;
+          return record
+            ? {
+              rootPath: record.rootPath,
+              gitOriginUrl: record.gitOriginUrl,
+              ...(record.githubRepoId ? { githubRepoId: record.githubRepoId } : {}),
+              ...(record.accountProjectId ? { accountProjectId: record.accountProjectId } : {}),
+              ...(record.accountProjectUserId ? { accountProjectUserId: record.accountProjectUserId } : {}),
+            }
+            : null;
         },
         logger: getCtx().logger,
       });
@@ -5354,8 +5372,23 @@ export function registerIpc({
       const kept = entries.filter((entry) => !entry.remote || !isRemoved(entry.remote.targetId));
       const binding = state.lastRemoteProjectBinding;
       const dropBinding = Boolean(binding && isRemoved(binding.targetId));
-      if (kept.length === entries.length && !dropBinding) return;
+      // The saved tab strip a launch restores names those machines too.
+      const savedTabs = state.lastRepositoryTabs;
+      const tabsKept = Array.isArray(savedTabs?.tabs)
+        ? savedTabs.tabs.filter((tab) => tab?.copy?.kind !== "remote" || !isRemoved(tab.copy.binding?.targetId ?? ""))
+        : null;
+      const dropTabs = Boolean(savedTabs && tabsKept && tabsKept.length !== savedTabs.tabs.length);
+      // "all" also notes the time, so the launch check below does not repeat it.
+      const forgottenAt = removed === null
+        ? Math.max(Date.now(), readMachinesForgottenAt() ?? 0)
+        : null;
+      if (kept.length === entries.length && !dropBinding && !dropTabs && forgottenAt === null) return;
       const next = { ...state, recentProjects: kept };
+      if (dropTabs && savedTabs && tabsKept) {
+        const activeKept = tabsKept.some((tab) => tab.id === savedTabs.activeId);
+        next.lastRepositoryTabs = { ...savedTabs, tabs: tabsKept, activeId: activeKept ? savedTabs.activeId : null };
+      }
+      if (forgottenAt !== null) next.remoteRecentsForgottenAt = forgottenAt;
       if (dropBinding) delete next.lastRemoteProjectBinding;
       writeGlobalState(globalStatePath, next);
       clearRecentProjectSummaryCache();
@@ -13185,7 +13218,10 @@ export function registerIpc({
         return result;
       } finally {
         // Even when forgetting a machine failed: the sign-out still happened.
-        if (signedOut) forgetRemoteRecentProjectsOn("all");
+        if (signedOut) {
+          recordMachinesForgotten();
+          forgetRemoteRecentProjectsOn("all");
+        }
       }
     },
     purgeMachineActivity: (machineKey) =>
@@ -13259,6 +13295,23 @@ export function registerIpc({
       warn: (message, meta) => getCtx().logger.warn(message, meta),
     },
   });
+  // A sign-out the brain handled while this app was closed: the remote recents
+  // belong to machines that are no longer saved. Only while still signed out;
+  // a newer sign-in keeps the recents it made.
+  try {
+    const forgottenAt = readMachinesForgottenAt();
+    if (
+      forgottenAt !== null
+      && forgottenAt > (readGlobalState(globalStatePath).remoteRecentsForgottenAt ?? 0)
+      && accountBridge.status().sessionState === "signed_out"
+    ) {
+      forgetRemoteRecentProjectsOn("all");
+    }
+  } catch (error) {
+    getCtx().logger.warn("account.remote_recents_launch_check_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
   // DAEX Cloud calls from this app name this computer (`X-ADE-Machine-Key`), so
   // a computer removed from the account is told so. The brain signs it out.
   setCloudApiMachineIdentity({ machineKey: () => readLocalAccountMachineKey() });

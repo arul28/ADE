@@ -12,6 +12,7 @@ import { thisMachineDisplayName } from "../../../../../ade-cli/src/services/sync
 import { accountProjectIdForCopy, localLinkOwnership } from "../../../../../ade-cli/src/services/projects/localLinkOwnership";
 import { isMachineScopeRootPath, MACHINE_SCOPE_ROOT_PATH } from "../../../shared/machineScope";
 import { BOTS_SCOPE_ROOT_PATH, isBotsScopeRootPath } from "../../../shared/botScreen";
+import { LOCAL_RUNTIME_ROOT_REFUSED_MESSAGE } from "../../../shared/localRuntimeRootRefusal";
 import type { DeeplinkOwnership } from "../../../shared/deeplinks";
 import path from "node:path";
 import { IPC } from "../../../shared/ipc";
@@ -2319,9 +2320,7 @@ export function registerRuntimeBridge({
         authorizeLocalRuntimeRoot,
       );
       if (!rootPath) {
-        throw new Error(
-          "Local runtime project is not available for this window.",
-        );
+        throw new Error(LOCAL_RUNTIME_ROOT_REFUSED_MESSAGE);
       }
       return await localRuntimeConnectionPool.listActionRegistryForRoot(rootPath);
     },
@@ -2357,9 +2356,7 @@ export function registerRuntimeBridge({
         authorizeLocalRuntimeRoot,
       );
       if (!rootPath) {
-        throw new Error(
-          "Local runtime project is not available for this window.",
-        );
+        throw new Error(LOCAL_RUNTIME_ROOT_REFUSED_MESSAGE);
       }
       const actionRequest = withRuntimeActionClientMetadata(
         { ...request!, domain, action },
@@ -2398,9 +2395,7 @@ export function registerRuntimeBridge({
         authorizeLocalRuntimeRoot,
       );
       if (!rootPath) {
-        throw new Error(
-          "Local runtime project is not available for this window.",
-        );
+        throw new Error(LOCAL_RUNTIME_ROOT_REFUSED_MESSAGE);
       }
       return await localRuntimeConnectionPool.callSyncForRoot(
         rootPath,
@@ -2429,9 +2424,7 @@ export function registerRuntimeBridge({
         authorizeLocalRuntimeRoot,
       );
       if (!rootPath) {
-        throw new Error(
-          "Local runtime project is not available for this window.",
-        );
+        throw new Error(LOCAL_RUNTIME_ROOT_REFUSED_MESSAGE);
       }
       const request = normalizeRuntimeStreamEventsRequest(arg?.request);
       const requestedRootPath = normalizeLocalRuntimeRootPath(arg?.rootPath);

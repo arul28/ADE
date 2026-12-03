@@ -2,6 +2,9 @@ import type { BrowserWindowConstructorOptions } from "electron";
 
 export const ADE_WINDOWS_APP_USER_MODEL_ID = "com.ade.desktop";
 
+/** The colour a DAEX window paints before its page does (the dark theme's), so a load never flashes. */
+export const ADE_WINDOW_BACKGROUND_COLOR = "#0F0D14";
+
 /**
  * Windows caption-strip geometry and colour.
  *

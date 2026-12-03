@@ -158,6 +158,7 @@ enum WorkSettingsCatalog {
     "chat.fast-mode": Setting(path: "App › Chat › Fast mode", locked: true),
     "chat.prompt-suggestions": Setting(path: "App › Chat › Next prompt suggestions", locked: false),
     "keyboard.shortcuts": Setting(path: "App › Keyboard › Keyboard shortcuts", locked: false),
+    "keyboard.quick-prompt": Setting(path: "App › Keyboard › Quick prompt", locked: true),
     "keyboard.quick-slots": Setting(path: "App › Keyboard › Quick slots", locked: false),
     "keyboard.model-profiles": Setting(path: "App › Keyboard › Model profiles", locked: false),
     "chat.smart-decisions": Setting(path: "App › Chat › Smart decisions (Jev)", locked: false),

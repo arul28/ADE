@@ -4,12 +4,16 @@ import "../shared/envAliasesInit";
 import { describeDaexEnvAliasConflicts, takeDaexEnvAliasConflicts } from "../shared/envAliases";
 import { closeAllCloudPhoneViews } from "./services/adeCloud/registerCloudPhoneViewIpc";
 import { isCloudPhoneViewWindow } from "./services/adeCloud/cloudPhoneViewHost";
+import { isQuickPromptWindow } from "./services/quickPrompt/quickPromptWindow";
+import { registerQuickPrompt, type QuickPromptProjectTarget } from "./services/quickPrompt/registerQuickPrompt";
+import { QUICK_PROMPT_ROUTE_HASH } from "../shared/quickPromptRoute";
+import { focusedProjectWindow, focusedWindowExceptPopup, isProjectWindow, liveProjectWindows, markProjectWindow } from "./projectWindows";
 import { stripInheritedProviderHomeEnv, stripParentClaudeSessionEnv } from "../shared/parentAgentEnv";
 import { createLocalPasswordsAccess, registerBrowserTabPasswordsIpc } from "./services/passwords/localPasswordsBridge";
 import { createMessagesIntegrationService } from "./services/messagesIntegration/messagesIntegrationService";
 import { readMessagesInWorker, sendMessage, terminateMessagesReadWorkers } from "./services/messages";
 import { startMachineWipeWatch } from "./services/account/machineWipeDesktop";
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerSaveBlocker, protocol, safeStorage, screen, session, type WebContents } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerSaveBlocker, protocol, safeStorage, screen, session, type WebContents, type WebPreferences } from "electron";
 import { initMainSentry, isMainSentryStarted } from "./sentry/initMain";
 import { reportsAsPackagedRelease } from "./sentry/releaseBuild";
 import {
@@ -162,6 +166,7 @@ import { initPerfRunFromEnv } from "./services/perf/perfLog";
 import { startMetricsSampler } from "./services/perf/metricsSampler";
 import { registerPerfIpcHandlers } from "./services/perf/perfIpc";
 import {
+  ADE_WINDOW_BACKGROUND_COLOR,
   ADE_WINDOWS_APP_USER_MODEL_ID,
   macTrafficLightPosition,
   windowChromeOptions,
@@ -638,11 +643,13 @@ import { currentProjectAdeDir, resolveDefaultAdeHome, resolveProjectAdeDir } fro
 
 /**
  * ADE's own windows: every BrowserWindow but the hidden offscreen ones that
- * paint a cloud iPhone. For counting and picking windows ("the last window",
- * "a window to show this in"); broadcasts may still reach every window.
+ * paint a cloud iPhone, and the quick prompt pop-up. For counting and picking
+ * windows ("the last window", "a window to show this in"); broadcasts may
+ * still reach every window. The pop-up is left out so it can never be "another
+ * window" that keeps DAEX running after the last project window closes.
  */
 function adeWindows(): BrowserWindow[] {
-  return BrowserWindow.getAllWindows().filter((win) => !isCloudPhoneViewWindow(win));
+  return BrowserWindow.getAllWindows().filter((win) => !isCloudPhoneViewWindow(win) && !isQuickPromptWindow(win));
 }
 
 /**
@@ -1235,6 +1242,29 @@ function isAllowedAdeBrowserWebviewNavigation(rawUrl: string): boolean {
  */
 const pageTitledWindows = new WeakSet<BrowserWindow>();
 
+/** The web preferences of a window that shows DAEX's own page (project windows and the quick prompt pop-up). */
+function adeWindowWebPreferences(): WebPreferences {
+  return {
+    preload: path.join(__dirname, "../preload/preload.cjs"),
+    contextIsolation: true,
+    nodeIntegration: false,
+    webviewTag: true,
+    // The renderer gates the channel badge/notice synchronously at first
+    // paint, so the channel has to arrive without an IPC round trip. argv is
+    // the deterministic carrier: this runs long after
+    // applyPackagedChannelDefaults(), and unlike the inherited environment it
+    // does not depend on when Chromium snapshotted process.env.
+    additionalArguments: [
+      `${PACKAGE_CHANNEL_ARGV_PREFIX}${normalizeAppPackageChannel(process.env.ADE_PACKAGE_CHANNEL)}`,
+      // Same reason: the "Beta" label next to the logo is drawn at first paint.
+      `${UPDATE_TRACK_ARGV_PREFIX}${updateTrackOfVersion(app.getVersion())}`,
+      // The boot splash plays its full reveal once per version, decided at first paint.
+      `${APP_VERSION_ARGV_PREFIX}${app.getVersion()}`,
+      ...(isMainSentryStarted() ? [SENTRY_ENABLED_ARGV] : []),
+    ],
+  };
+}
+
 async function createWindow(args: {
   logger?: Logger;
   /**
@@ -1326,28 +1356,11 @@ async function createWindow(args: {
     icon,
     ...windowChromeOptions(process.platform),
     // Match renderer dark theme to avoid a flash on load.
-    backgroundColor: "#0F0D14",
-    webPreferences: {
-      preload: path.join(__dirname, "../preload/preload.cjs"),
-      contextIsolation: true,
-      nodeIntegration: false,
-      webviewTag: true,
-      // The renderer gates the channel badge/notice synchronously at first
-      // paint, so the channel has to arrive without an IPC round trip. argv is
-      // the deterministic carrier: this runs long after
-      // applyPackagedChannelDefaults(), and unlike the inherited environment it
-      // does not depend on when Chromium snapshotted process.env.
-      additionalArguments: [
-        `${PACKAGE_CHANNEL_ARGV_PREFIX}${normalizeAppPackageChannel(process.env.ADE_PACKAGE_CHANNEL)}`,
-        // Same reason: the "Beta" label next to the logo is drawn at first paint.
-        `${UPDATE_TRACK_ARGV_PREFIX}${updateTrackOfVersion(app.getVersion())}`,
-        // The boot splash plays its full reveal once per version, decided at first paint.
-        `${APP_VERSION_ARGV_PREFIX}${app.getVersion()}`,
-        ...(isMainSentryStarted() ? [SENTRY_ENABLED_ARGV] : []),
-      ],
-    },
+    backgroundColor: ADE_WINDOW_BACKGROUND_COLOR,
+    webPreferences: adeWindowWebPreferences(),
   });
 
+  markProjectWindow(win);
   markMainBoot("firstBrowserWindowMs");
   if (restoredBounds && restoreState?.maximized && !restoreState.fullScreen && !args.hidden) win.maximize();
   if (args.onWindowStateChange) trackMainWindowState(win, args.onWindowStateChange);
@@ -2511,6 +2524,7 @@ app.whenReady().then(async () => {
 
   const broadcastPtyData = (payload: PtyDataEvent) => {
     for (const win of BrowserWindow.getAllWindows()) {
+      if (isQuickPromptWindow(win)) continue;
       if (!shouldSendPtyDataToWebContents(win.webContents, payload.ptyId)) continue;
       try {
         win.webContents.send(IPC.ptyData, payload);
@@ -2838,6 +2852,45 @@ app.whenReady().then(async () => {
   };
   const windowPendingProjectRoots = new Map<number, Map<string, number>>();
   const windowProjectBindings = new Map<number, RemoteOpenProjectBinding>();
+  /**
+   * The quick prompt pop-up's window session, by its window id: a copy of the
+   * project window's it opened over, taken at each press
+   * (`registerQuickPrompt`). Kept apart from the maps above on purpose: the
+   * pop-up is never a project window, so nothing that scans those (the
+   * foreground project, the update workspace, a link's window, project
+   * events) ever finds it. Only `getWindowSession` and `getActiveContext`
+   * read it, so its own calls go where its project window's would.
+   */
+  const quickPromptPopupSessions = new Map<number, {
+    root: string | null;
+    remote: RemoteOpenProjectBinding | null;
+    knownLocalRoots: string[];
+  }>();
+  /** Tells the quick prompt its pop-up is on another project now (`registerQuickPrompt`). */
+  let quickPromptPicks: Pick<ReturnType<typeof registerQuickPrompt>, "popupMayPick" | "popupProjectPicked"> | null = null;
+  /**
+   * A project opened from the quick prompt pop-up (its project menu) binds the
+   * pop-up's own session, and no project window's: not the foreground
+   * project, no tab, no "last project". False for any other window.
+   */
+  const bindQuickPromptPopup = (
+    windowId: number | null,
+    next: { root: string } | { remote: RemoteOpenProjectBinding },
+  ): boolean => {
+    const session = windowId != null ? quickPromptPopupSessions.get(windowId) : undefined;
+    if (windowId == null || !session) return false;
+    // Opened too late: the pop-up is on a later press's project.
+    if (!quickPromptPicks?.popupMayPick(windowId)) return true;
+    const root = "root" in next ? next.root : null;
+    const known = session.knownLocalRoots;
+    quickPromptPopupSessions.set(windowId, {
+      root,
+      remote: "remote" in next ? next.remote : null,
+      knownLocalRoots: root && !known.some((entry) => pathsEqual(entry, root)) ? [root, ...known] : known,
+    });
+    quickPromptPicks.popupProjectPicked(windowId);
+    return true;
+  };
   /** Each window's repository tabs, as its renderer last sent them (S5). */
   const windowRepositoryTabs = new Map<number, SavedWindowRepositoryTabs>();
   /**
@@ -3510,6 +3563,7 @@ app.whenReady().then(async () => {
     options: { emit?: boolean; foreground?: boolean } = {},
   ): void => {
     const normalizedRoot = projectRoot ? normalizeProjectRoot(projectRoot) : null;
+    if (normalizedRoot && bindQuickPromptPopup(windowId, { root: normalizedRoot })) return;
     const previousRemoteBinding =
       windowId != null ? (windowProjectBindings.get(windowId) ?? null) : null;
     if (windowId != null) {
@@ -3634,6 +3688,7 @@ app.whenReady().then(async () => {
     windowId: number | null,
     binding: RemoteOpenProjectBinding,
   ): void => {
+    if (bindQuickPromptPopup(windowId, { remote: binding })) return;
     if (windowId != null) {
       windowProjectRoots.set(windowId, null);
       windowProjectBindings.set(windowId, binding);
@@ -3656,6 +3711,12 @@ app.whenReady().then(async () => {
 
   const getActiveContext = (): AppContext => {
     const windowId = currentIpcWindowId();
+    const popupSession = windowId != null ? quickPromptPopupSessions.get(windowId) : undefined;
+    if (popupSession) {
+      // The quick prompt pop-up: its project window's project, never written
+      // back into the project window maps.
+      return (popupSession.root ? projectContexts.get(popupSession.root) : undefined) ?? dormantContext;
+    }
     if (windowId != null) {
       const windowProjectRoot = windowProjectRoots.get(windowId) ?? null;
       if (windowProjectRoot) {
@@ -5682,7 +5743,8 @@ app.whenReady().then(async () => {
       failureEvent: string;
     }): void => {
       if (!Notification.isSupported()) return;
-      if (BrowserWindow.getFocusedWindow()) return;
+      // The quick prompt pop-up having the keyboard is not DAEX in front.
+      if (focusedProjectWindow()) return;
       try {
         const notification = new Notification({ title: args.title, body: args.body });
         // Clicking it opens the chat, through the same protocol dispatcher
@@ -7997,7 +8059,8 @@ app.whenReady().then(async () => {
   };
   const desktopAlertPresenter = createDesktopAlertPresenter({
     isSupported: () => Notification.isSupported(),
-    isAppFocused: () => Boolean(BrowserWindow.getFocusedWindow()),
+    // A project window, never the quick prompt pop-up: it shows no toasts.
+    isAppFocused: () => Boolean(focusedProjectWindow()),
     getDeviceId: () => ipcBridge?.getLocalMachineIdentity().deviceId ?? null,
     getAccountOwnerId: () => readAccountOwnerId(),
     getPreferences: () => {
@@ -8035,8 +8098,8 @@ app.whenReady().then(async () => {
       }
     },
     toastInFocusedWindow: (alert) => {
-      const focused = BrowserWindow.getFocusedWindow();
-      if (!focused || focused.isDestroyed()) return;
+      const focused = focusedProjectWindow();
+      if (!focused) return;
       rememberToastedDesktopAlert(alert);
       focused.webContents.send(IPC.attentionAlert, alert);
     },
@@ -9479,15 +9542,17 @@ app.whenReady().then(async () => {
   };
   let captureHelper: CaptureHelper | null = null;
   /**
-   * The ADE window the user was last in.
+   * The project window the user was last in.
    *
    * Recorded here rather than derived on demand because the capture gesture
    * fires while ADE is in the background — `BrowserWindow.getFocusedWindow()`
    * is null at exactly the moment the answer is needed.
    */
-  let lastFocusedAdeWindowId: number | null = BrowserWindow.getFocusedWindow()?.id ?? null;
+  let lastFocusedAdeWindowId: number | null = focusedProjectWindow()?.id ?? null;
   app.on("browser-window-focus", (_event, window) => {
-    if (!window.isDestroyed()) lastFocusedAdeWindowId = window.id;
+    // Project windows only: every reader wants the app shell the person used
+    // last. Never the quick prompt pop-up, a sign-in window or the recovery screen.
+    if (isProjectWindow(window)) lastFocusedAdeWindowId = window.id;
   });
 
   const shutdownOpenCodeServersBestEffort = (): void => {
@@ -9802,7 +9867,11 @@ app.whenReady().then(async () => {
       });
 
       enterShutdownStep("window_drafts_save");
-      await saveWindowDraftsBeforeQuit(adeWindows(), (event, meta) => logMachineEvent("warn", event, meta));
+      // The quick prompt pop-up holds a Work draft too.
+      await saveWindowDraftsBeforeQuit(
+        [...adeWindows(), ...BrowserWindow.getAllWindows().filter(isQuickPromptWindow)],
+        (event, meta) => logMachineEvent("warn", event, meta),
+      );
 
       // Deliver any staged board move before teardown starts. This is the only
       // awaited drain: `staged.dispatch()` sends a chat message, so it needs a
@@ -10291,7 +10360,7 @@ app.whenReady().then(async () => {
     const parentWindow =
       ownerWindow && !ownerWindow.isDestroyed()
         ? ownerWindow
-        : BrowserWindow.getFocusedWindow() ?? adeWindows()[0];
+        : focusedWindowExceptPopup() ?? liveProjectWindows()[0];
     const choice = parentWindow
       ? dialog.showMessageBoxSync(parentWindow, dialogOptions)
       : dialog.showMessageBoxSync(dialogOptions);
@@ -10660,6 +10729,21 @@ app.whenReady().then(async () => {
         knownLocalProjectRoots: project ? [project.rootPath] : [],
       };
     }
+    const popupSession = quickPromptPopupSessions.get(windowId);
+    if (popupSession) {
+      // The quick prompt pop-up: the project its project window showed at the
+      // press, with that window's local roots, so its pins resolve the same.
+      const project = popupSession.remote ? null : projectForRoot(popupSession.root);
+      return {
+        windowId,
+        project,
+        binding: popupSession.remote ?? bindingForLocalProject(project),
+        openProjectTabs: project ? [project] : [],
+        openProjectTabRoots: project ? [project.rootPath] : [],
+        pendingLocalProjectRoots: [],
+        knownLocalProjectRoots: popupSession.knownLocalRoots,
+      };
+    }
     const knownLocalProjectRoots = Array.from(
       windowKnownLocalProjectRoots.get(windowId) ?? [],
     );
@@ -10990,9 +11074,11 @@ app.whenReady().then(async () => {
       });
       if (handledByOwner) return;
 
-      let targetWindow =
-        BrowserWindow.getFocusedWindow() ??
-        adeWindows().find((win) => !win.isDestroyed()) ??
+      // A project window: its app shell takes the link (never the quick
+      // prompt box, the recovery screen or a sign-in window).
+      let targetWindow: BrowserWindow | null =
+        focusedProjectWindow() ??
+        liveProjectWindows()[0] ??
         null;
       if (!targetWindow) {
         if (!initialWindowNavigationReady) {
@@ -11153,7 +11239,12 @@ app.whenReady().then(async () => {
      * with no ADE renderer, or one whose renderer cannot be shown to be alive,
      * runs `fallback` instead of losing the keystroke.
      */
-    const sendAppCommand = appCommandSender;
+    // The quick prompt pop-up answers no menu command (zoom, find, close
+    // tab): it follows the main window's zoom, and Escape closes it.
+    const sendAppCommand: typeof appCommandSender = (payload, win, fallback) => {
+      if (win && isQuickPromptWindow(win)) return;
+      appCommandSender(payload, win, fallback);
+    };
     const sendZoomCommand = (
       command: AppZoomCommand,
       browserWindow?: Electron.BaseWindow,
@@ -11340,7 +11431,7 @@ app.whenReady().then(async () => {
     nativeUpdateLabel = label;
     if (process.platform === "darwin" && applicationMenuInstalled) installApplicationMenu();
   });
-  requestNativeUpdateInstall = () => runUpdateFromNativeUi(BrowserWindow.getFocusedWindow());
+  requestNativeUpdateInstall = () => runUpdateFromNativeUi(focusedWindowExceptPopup());
   if (nativeUpdateInstallPending) {
     nativeUpdateInstallPending = false;
     requestNativeUpdateInstall();
@@ -11497,7 +11588,7 @@ app.whenReady().then(async () => {
     savedMachineKey: string,
   ): BrowserWindow | null => {
     const localKey = ipcBridge?.getLocalMachineIdentity().machineKey ?? "";
-    const frontId = BrowserWindow.getFocusedWindow()?.id ?? lastFocusedAdeWindowId;
+    const frontId = focusedProjectWindow()?.id ?? lastFocusedAdeWindowId;
     // A window still bound to the saved chat's own computer can't answer for it.
     const savedTargetId = ipcBridge?.resolveTargetIdForMachineKey(savedMachineKey) ?? null;
     const shows = (win: BrowserWindow): boolean => {
@@ -11708,14 +11799,13 @@ app.whenReady().then(async () => {
    * `lastFocusedAdeWindowId` remembers the window the user was last in.
    */
   const captureGestureWindow = (): BrowserWindow | null => {
-    const liveWindows = adeWindows().filter(
-      (win) => !win.isDestroyed() && !win.webContents.isDestroyed(),
-    );
-    const focused = BrowserWindow.getFocusedWindow();
+    const liveWindows = liveProjectWindows().filter((win) => !win.webContents.isDestroyed());
+    // Never the quick prompt pop-up, even while it has the keyboard.
+    const focused = focusedProjectWindow();
     const candidate = pickCaptureGestureWindow({
       liveWindows,
       // A focused window that is mid-teardown is not a target.
-      focused: focused && !focused.isDestroyed() && !focused.webContents.isDestroyed() ? focused : null,
+      focused: focused && !focused.webContents.isDestroyed() ? focused : null,
       lastFocusedId: lastFocusedAdeWindowId,
     });
     if (!candidate || candidate.isDestroyed() || candidate.webContents.isDestroyed()) return null;
@@ -11779,6 +11869,64 @@ app.whenReady().then(async () => {
       target.webContents.send(IPC.captureGestureFailed, failure);
       // The coarse fact only; `failure.reason` and its message stay local.
       reportCapture("failed");
+    },
+  });
+  // The quick prompt: off until the person turns it on in Settings › Keyboard.
+  // Its pop-up is a DAEX page whose window session copies the project window
+  // it opens over. Its setting comes from the state read above, so it adds no
+  // read at launch.
+  /** The project window a press starts its chat in: the one in front, else the one used last. */
+  const quickPromptOwnerWindow = (): BrowserWindow | null => {
+    const focused = focusedProjectWindow();
+    if (focused) return focused;
+    const last = lastFocusedAdeWindowId != null ? BrowserWindow.fromId(lastFocusedAdeWindowId) : null;
+    if (last && isProjectWindow(last)) return last;
+    return liveProjectWindows()[0] ?? null;
+  };
+  /** What a project window shows, keyed as the pop-up keys it: its binding's key, else its folder. */
+  const quickPromptWindowTarget = (win: BrowserWindow | null): QuickPromptProjectTarget => {
+    if (!win || win.isDestroyed()) return { ownerWindowId: null, key: null, project: null, binding: null };
+    const session = getWindowSession(win.id);
+    const key = session.binding?.key ?? (session.project ? `local:${session.project.rootPath}` : null);
+    return { ownerWindowId: win.id, key, project: session.project, binding: session.binding };
+  };
+  quickPromptPicks = registerQuickPrompt({
+    logger: getMachineMainLogger(),
+    globalStatePath,
+    savedSettings: saved.quickPrompt,
+    mayBeOnByDefault: app.isPackaged && deeplinkChannel === null,
+    popupUrl: () => `${getRendererUrl()}${QUICK_PROMPT_ROUTE_HASH}`,
+    popupWebPreferences: adeWindowWebPreferences,
+    decoratePopup: installEditableContextMenu,
+    projectWindows: liveProjectWindows,
+    ownerWindow: quickPromptOwnerWindow,
+    windowTarget: quickPromptWindowTarget,
+    bindPopupSession: (popupWindowId, target) => {
+      const remote = target.binding?.kind === "remote" ? target.binding : null;
+      const root = remote || !target.project ? null : normalizeProjectRoot(target.project.rootPath);
+      // The project window's local roots, so a pin to a lane on this computer
+      // is answered for the pop-up as it is for that window.
+      const ownerRoots = target.ownerWindowId != null
+        ? [...(windowKnownLocalProjectRoots.get(target.ownerWindowId) ?? [])]
+        : [];
+      // Roots of earlier presses stay, as a project window keeps every project
+      // it opened: a launch sent from one may still be on its way.
+      const earlierRoots = quickPromptPopupSessions.get(popupWindowId)?.knownLocalRoots ?? [];
+      for (const known of root ? [root, ...earlierRoots] : earlierRoots) {
+        if (!ownerRoots.some((owner) => pathsEqual(owner, known))) ownerRoots.push(known);
+      }
+      quickPromptPopupSessions.set(popupWindowId, { root, remote, knownLocalRoots: ownerRoots });
+    },
+    releasePopupSession: (popupWindowId) => {
+      quickPromptPopupSessions.delete(popupWindowId);
+    },
+    bringForward: (win) => {
+      activateAdeApp();
+      foregroundAttentionWindow(win);
+    },
+    openProjectWindow: () => {
+      activateAdeApp();
+      void openAdeWindow().catch(() => undefined);
     },
   });
   // The account bridge is available on the welcome screen, before any project

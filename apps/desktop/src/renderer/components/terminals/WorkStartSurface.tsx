@@ -10,7 +10,7 @@ import type { WorkDraftKind } from "../../state/appStore";
 import { selectLanesLoadError, useAppStore, useRootAppStore } from "../../state/appStore";
 import { defaultLaneId } from "../../lib/laneSelection";
 import { useActiveStartOn } from "../../state/repositoryScope";
-import { AgentChatPane, type AgentChatSessionCreatedOptions } from "../chat/AgentChatPane";
+import { AgentChatPane, type AgentChatSessionCreatedOptions, type QuickPromptDraftHost } from "../chat/AgentChatPane";
 import type { WorkPtyLaunchArgs, WorkPtyLaunchResult } from "./cliLaunch";
 import type {
   ExternalSessionImportResult,
@@ -45,6 +45,8 @@ type WorkStartSurfaceProps = {
   initialModelId?: string | null;
   onInitialLinearIssueContextConsumed?: () => void;
   suppressDraftLaunchNavigation?: boolean;
+  /** The quick prompt pop-up hosts this draft: chats only, and a started chat goes to it (`QuickPromptDraftHost`). */
+  popupHost?: QuickPromptDraftHost;
 };
 
 export function WorkStartSurface({
@@ -65,6 +67,7 @@ export function WorkStartSurface({
   initialModelId = null,
   onInitialLinearIssueContextConsumed,
   suppressDraftLaunchNavigation = false,
+  popupHost,
 }: WorkStartSurfaceProps) {
   const globallySelectedLaneId = useAppStore((s) => s.selectedLaneId);
   const projectBinding = useAppStore((s) => s.projectBinding);
@@ -219,7 +222,8 @@ export function WorkStartSurface({
           forceDraftMode
           draftContextTargetId={draftContextTargetId}
           embeddedWorkLayout
-          suppressDraftLaunchNavigation={suppressDraftLaunchNavigation}
+          suppressDraftLaunchNavigation={suppressDraftLaunchNavigation || popupHost != null}
+          popupHost={popupHost}
           workDraftKind={draftKind}
           initialLinearIssueContext={initialLinearIssueContext}
           initialLinearIssueContextSource={initialLinearIssueContextSource}
@@ -230,7 +234,7 @@ export function WorkStartSurface({
           onShowChatDraft={onShowChatDraft}
           onImportedSession={onImportedSession}
           onOpenExistingImportedSession={onOpenExistingImportedSession}
-          onOpenShellSession={launchShell}
+          onOpenShellSession={popupHost ? undefined : launchShell}
           availableLanes={lanes}
           onLaneChange={setLaneAndSync}
           initialDraftMachineId={draftMachineId}

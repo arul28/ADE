@@ -13,7 +13,7 @@ import type {
 } from "../../shared/types";
 import { deriveLaneMachineOptions } from "../components/lanes/laneMachines";
 import { detectPushDivergence } from "../../shared/laneDivergence";
-import { THIS_MACHINE_ID } from "../../shared/machineIdentity";
+import { checkoutSlotId, THIS_MACHINE_ID } from "../../shared/machineIdentity";
 import { AppStoreProvider, createProjectAppStore, useAppStore } from "./appStore";
 import { buildAllMachineLanes, buildForeignSessionLanes, createLaneMachineRouter } from "./laneMachineRouting";
 import { machineCloudComputerAwake, machineIsCloudResting, rowShowsConnected } from "./cloudRestingRows";
@@ -464,6 +464,28 @@ describe("This computer counterpart resolution", () => {
       displayName: "Repo A",
       gitOriginUrl: "git@github.com:Acme/ADE.git",
     });
+  });
+});
+
+describe("This computer's checkouts of a renamed repository", () => {
+  // arul28/ADE became arul28/DAEX: this computer holds a checkout on each
+  // origin, and the account lists both as copies of one account project.
+  const projects = [
+    { rootPath: "/ade", displayName: "ADE", lastOpenedAt: "2026-12-01T10:00:00Z", exists: true, gitOriginUrl: "git@github.com:arul28/ADE.git" },
+    { rootPath: "/sandbox/ADE", displayName: "ADE", lastOpenedAt: "2026-12-01T10:00:00Z", exists: true, gitOriginUrl: "git@github.com:arul28/DAEX.git" },
+    { rootPath: "/worktrees/ADE/t3", displayName: "t3", lastOpenedAt: "2026-12-01T10:00:00Z", exists: true, gitOriginUrl: "git@github.com:arul28/DAEX.git", worktreeOf: { rootPath: "/sandbox/ADE", displayName: "ADE" } },
+    { rootPath: "/gone/ADE", displayName: "ADE", lastOpenedAt: "2026-12-01T10:00:00Z", exists: false, gitOriginUrl: "git@github.com:arul28/DAEX.git" },
+  ];
+
+  it("joins a linked checkout on the other origin when no checkout has the tab's", () => {
+    const daexOnly = projects.filter((project) => project.rootPath !== "/ade");
+    expect(resolveThisMachineBindingForOrigin(daexOnly, "https://github.com/arul28/ade")).toBeNull();
+    expect(resolveThisMachineBindingForOrigin(daexOnly, "https://github.com/arul28/ade", new Set(["/sandbox/ADE"]))?.rootPath).toBe("/sandbox/ADE");
+    // A checkout with the tab's own origin wins over a linked one listed first.
+    const linkedFirst = [projects[1]!, projects[0]!];
+    expect(resolveThisMachineBindingForOrigin(linkedFirst, "https://github.com/arul28/ade", new Set(["/sandbox/ADE"]))?.rootPath).toBe("/ade");
+    // Never a worktree, never a folder that is gone, however the account lists them.
+    expect(resolveThisMachineBindingForOrigin(daexOnly.filter((project) => project.rootPath !== "/sandbox/ADE"), "https://github.com/arul28/ade", new Set(["/worktrees/ADE/t3", "/gone/ADE"]))).toBeNull();
   });
 });
 
@@ -1583,6 +1605,57 @@ describe("cross-machine refresh scheduling", () => {
         lanes: [{ id: "lane-this-mac" }],
         sessions: [{ id: "session-this-mac" }],
       });
+
+    stop();
+  });
+
+  // Main refuses a local folder the window may not reach (its origin changed
+  // since the tab resolved its folders, or main does not count it as the tab's
+  // repository). The answer repeats on every read; it is not a machine failure.
+  it.each([
+    ["is refused: it leaves quietly and is not read again", "Error invoking remote method 'ade.localRuntime.callAction': Error: Local runtime project is not available for this window.", false],
+    ["fails another way: it keeps its slice and counts the failure", "session.list on This computer timed out after 8000ms", true],
+  ])("this computer's other checkout that %s", async (_label, error, keepsSlice) => {
+    vi.useFakeTimers();
+    const otherBinding = { kind: "local" as const, key: "local:/repo-a-sandbox", rootPath: "/repo-a-sandbox", displayName: "Repo A sandbox" };
+    const slotId = checkoutSlotId(THIS_MACHINE_ID, "/repo-a-sandbox");
+    const machineRead = vi.fn(async (request: MachineReadRequest) => {
+      if (request.domain === "session") throw new Error(error);
+      return [];
+    });
+    window.ade = {
+      ...pinnedMachineReads((request) => machineRead(request)),
+      remoteRuntime: {
+        getConnectionSnapshot: vi.fn(async () => ({ connections: [], connectedCount: 0 })),
+        onConnectionSnapshotChanged: vi.fn(() => () => {}),
+      },
+    } as unknown as typeof window.ade;
+
+    const stop = startCrossMachineLaneSync({
+      scopeKey: "local:/repo-a",
+      repoDisplayName: "Repo A",
+      repoOriginUrl: "git@github.com:acme/repo-a.git",
+      boundTargetId: null,
+      boundProjectId: null,
+      thisMachineBinding: null,
+      thisMachineOtherBindings: [otherBinding],
+    });
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(400);
+    const sessionReads = () => machineRead.mock.calls.filter(([request]) => request.domain === "session").length;
+    expect(sessionReads()).toBe(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    const slices = useAppStore.getState().crossMachineLanesByMachineId;
+    const slice = Object.values(slices).find((entry) => entry.binding?.key === otherBinding.key);
+    if (keepsSlice) {
+      expect(slice).toMatchObject({ machineId: slotId, error });
+      expect(slice?.failedReads ?? 0).toBeGreaterThan(1);
+      expect(sessionReads()).toBeGreaterThan(1);
+    } else {
+      expect(slice).toBeUndefined();
+      expect(sessionReads()).toBe(1);
+    }
 
     stop();
   });

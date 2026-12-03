@@ -250,6 +250,7 @@ function extractTrackedCliPermissionMode(command: string, provider: TerminalResu
   if (provider === "codex") {
     if (normalized.includes("--dangerously-bypass-approvals-and-sandbox") || normalized.includes("--yolo")) return "full-auto";
     if (normalized.includes("--full-auto")) return "default";
+    if (normalized.includes("--approve-for-me") || /approvals_reviewer="?auto_review/.test(normalized)) return "auto";
     if (
       (normalized.includes("--ask-for-approval untrusted") || normalized.includes("-a untrusted") || normalized.includes("approval_policy=untrusted"))
       && (normalized.includes("--sandbox workspace-write") || normalized.includes("-s workspace-write") || normalized.includes("sandbox_mode=workspace-write"))
@@ -271,6 +272,7 @@ function extractTrackedCliPermissionMode(command: string, provider: TerminalResu
   if (provider === "cursor") {
     if (normalized.includes("--force") || normalized.includes("--yolo")) return "full-auto";
     if (normalized.includes("--mode plan") || normalized.includes("--plan")) return "plan";
+    if (normalized.includes("--auto-review")) return "auto";
     // Edit launches as `--mode ask` (`permissionModeToCursorFlags`).
     if (normalized.includes("--mode ask")) return "edit";
     return "default";
@@ -463,6 +465,7 @@ export function parseTrackedCliLaunchConfig(
       edit: { codexApprovalPolicy: "untrusted", codexSandbox: "workspace-write" },
       default: { codexApprovalPolicy: "on-request", codexSandbox: "workspace-write" },
       plan: { codexApprovalPolicy: "on-request", codexSandbox: "read-only" },
+      auto: { codexApprovalPolicy: "auto-review", codexSandbox: "workspace-write" },
     };
     const policy = permissionMode ? codexPolicies[permissionMode] : undefined;
     if (policy) {

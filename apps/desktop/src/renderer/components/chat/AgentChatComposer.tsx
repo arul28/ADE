@@ -181,7 +181,6 @@ import {
 } from "./composerEffortFrame";
 import { useModelRecents } from "../shared/ModelPicker/useModelRecents";
 import type { CursorCloudServiceTier } from "../../../shared/types/config";
-import { getPermissionOptions, type PermissionOption } from "../shared/permissionOptions";
 import { ContextUsageDial } from "./usage/ContextUsageDial";
 import { resolveContextCompactControl } from "../../../shared/contextCompaction";
 import type { ContextUsageViewModel } from "./usage/contextUsageModel";
@@ -342,7 +341,7 @@ import {
 } from "./chatAttachmentStaging";
 import {
   CLAUDE_MODE_OPTIONS,
-  codexPermissionPickerOption,
+  CODEX_PERMISSION_OPTIONS,
   COPILOT_PERMISSION_OPTIONS,
   cursorPermissionPickerOption,
   DEVIN_CHAT_PERMISSION_OPTIONS,
@@ -355,7 +354,10 @@ import {
   type MusePermissionPickerValue,
 } from "../shared/permissionModePickerOptions";
 import {
+  codexPolicyForPreset,
+  codexPresetFromControls,
   devinModeFromControls,
+  openCodeModeForProvider,
   openCodePermissionModeForDevin,
   openCodePermissionModeForPi,
   piPermissionModeFromControls,
@@ -1473,7 +1475,7 @@ function ComposerIdleSendButton({
       {menuOpen && caretRef.current
         ? (
           <ViewportOverlayPortal layer="popover">
-            <div
+            <ComposerFixedMenu
               data-idle-send-menu
               role="menu"
               aria-label="Send options"
@@ -1482,7 +1484,7 @@ function ComposerIdleSendButton({
                 requestAnimationFrame(() => caretRef.current?.focus());
               })}
               className={cn("pointer-events-auto absolute overflow-hidden", POPOVER_SURFACE_CLASS)}
-              style={composerSplitMenuPosition(caretRef.current)}
+              anchor={caretRef.current}
             >
               {rows.map((row, index) => (
                 <button
@@ -1514,7 +1516,7 @@ function ComposerIdleSendButton({
                   </span>
                 </button>
               ))}
-            </div>
+            </ComposerFixedMenu>
           </ViewportOverlayPortal>
           )
         : null}
@@ -1670,7 +1672,7 @@ function ComposerOverflowMenu({
       {open && caretRef.current
         ? (
           <ViewportOverlayPortal layer="popover">
-            <div
+            <ComposerFixedMenu
               data-composer-overflow-menu
               role="menu"
               aria-label="More composer controls"
@@ -1679,7 +1681,7 @@ function ComposerOverflowMenu({
                 requestAnimationFrame(() => caretRef.current?.focus());
               })}
               className={cn("pointer-events-auto absolute flex flex-col overflow-hidden", POPOVER_SURFACE_CLASS, "p-1")}
-              style={composerSplitMenuPosition(caretRef.current)}
+              anchor={caretRef.current}
             >
                 {items.map((item) => (
                   <button
@@ -1714,7 +1716,7 @@ function ComposerOverflowMenu({
                     ) : null}
                   </button>
                 ))}
-            </div>
+            </ComposerFixedMenu>
           </ViewportOverlayPortal>
           )
         : null}
@@ -1723,19 +1725,6 @@ function ComposerOverflowMenu({
 }
 
 
-
-function resolveCodexPermissionPreset(args: {
-  codexApprovalPolicy?: AgentChatCodexApprovalPolicy;
-  codexSandbox?: AgentChatCodexSandbox;
-  codexConfigSource?: AgentChatCodexConfigSource;
-}): CodexPermissionPreset {
-  if (args.codexConfigSource === "config-toml") return "config-toml";
-  if (args.codexApprovalPolicy === "untrusted" && args.codexSandbox === "workspace-write") return "edit";
-  if ((args.codexApprovalPolicy === "on-request" || args.codexApprovalPolicy === "on-failure") && args.codexSandbox === "workspace-write") return "default";
-  if ((args.codexApprovalPolicy === "on-request" || args.codexApprovalPolicy === "untrusted") && args.codexSandbox === "read-only") return "plan";
-  if (args.codexApprovalPolicy === "never" && args.codexSandbox === "danger-full-access") return "full-auto";
-  return "custom";
-}
 
 function resolveCursorModeOption(snapshot: AgentChatCursorModeSnapshot | null | undefined): AgentChatCursorConfigOption | null {
   if (!snapshot?.configOptions?.length) return null;
@@ -2052,11 +2041,51 @@ function useComposerSplitMenu(menuSelector: string) {
   return { caretRef, menuOpen, setMenuOpen };
 }
 
-function composerSplitMenuPosition(anchor: HTMLElement): React.CSSProperties {
-  return fixedMenuAboveAnchorStyle(anchor.getBoundingClientRect(), {
-    width: COMPOSER_COMPACT_MENU_WIDTH,
-    align: "end",
-  });
+/** A composer menu whose top edge would land closer than this to the window's top opens below its anchor instead. */
+const COMPOSER_MENU_VIEWPORT_PAD = 8;
+/** `fixedMenuAboveAnchorStyle`'s gap between the anchor and the menu. */
+const COMPOSER_MENU_GAP = 8;
+
+/**
+ * One of the composer's own menus (More controls, Send and Stop options,
+ * scheduling), fixed to its trigger. It opens above, and below instead when
+ * its top would be cut off by the window and there is more room below (the
+ * quick prompt pop-up puts the box at the top of its window). The side is
+ * worked out again from the anchor and the menu's height at every placement
+ * (each render, and a window resize), after layout and before paint, as
+ * `PermissionModePicker` and `AnchoredMenu` do, so a box low in a DAEX window
+ * keeps its menus above and a menu flipped below goes back once there is room.
+ */
+function ComposerFixedMenu({ anchor, style, children, ...rest }: React.HTMLAttributes<HTMLDivElement> & { anchor: HTMLElement }) {
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [below, setBelow] = useState(false);
+  const [placement, setPlacement] = useState(0);
+  useEffect(() => {
+    const onResize = () => setPlacement((count) => count + 1);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  // At each placement (its content drawn again, a resize) the anchor and the
+  // menu's height are read where they are now.
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!menu) return;
+    const rect = anchor.getBoundingClientRect();
+    const topIfAbove = rect.top - COMPOSER_MENU_GAP - menu.getBoundingClientRect().height;
+    setBelow(topIfAbove < COMPOSER_MENU_VIEWPORT_PAD && window.innerHeight - rect.bottom > rect.top);
+  }, [anchor, children, placement]);
+  return (
+    <div
+      ref={menuRef}
+      {...rest}
+      style={{
+        ...fixedMenuAboveAnchorStyle(anchor.getBoundingClientRect(), { width: COMPOSER_COMPACT_MENU_WIDTH, align: "end", gap: COMPOSER_MENU_GAP, below }),
+        ...style,
+      }}
+    >
+      {children}
+    </div>
+  );
 }
 
 
@@ -2153,12 +2182,12 @@ function ActiveTurnSendButton({
       {menuOpen && caretRef.current
         ? (
           <ViewportOverlayPortal layer="popover">
-            <div
+            <ComposerFixedMenu
               data-active-send-menu
               role="menu"
               aria-label="Send options"
               className={cn("pointer-events-auto absolute overflow-hidden", POPOVER_SURFACE_CLASS)}
-              style={composerSplitMenuPosition(caretRef.current)}
+              anchor={caretRef.current}
             >
               {offeredModes.map((option, index) => {
                 const copy = activeTurnSendCopy(option, capability);
@@ -2204,7 +2233,7 @@ function ActiveTurnSendButton({
                   {inlineBlockedReason}
                 </div>
               ) : null}
-            </div>
+            </ComposerFixedMenu>
           </ViewportOverlayPortal>
           )
         : null}
@@ -2284,12 +2313,12 @@ function ActiveTurnStopButton({
       {menuOpen && caretRef.current
         ? (
           <ViewportOverlayPortal layer="popover">
-            <div
+            <ComposerFixedMenu
               data-active-stop-menu
               role="menu"
               aria-label="Stop options"
               className={cn("pointer-events-auto absolute overflow-hidden", POPOVER_SURFACE_CLASS)}
-              style={composerSplitMenuPosition(caretRef.current)}
+              anchor={caretRef.current}
             >
               {visibleModes.map((option, index) => {
                 const copy = chatStopModeCopy(option, backgroundJobCount, childChatCount);
@@ -2330,7 +2359,7 @@ function ActiveTurnStopButton({
                   </button>
                 );
               })}
-            </div>
+            </ComposerFixedMenu>
           </ViewportOverlayPortal>
           )
         : null}
@@ -2551,6 +2580,8 @@ function AgentChatComposerImpl({
   availableModelIds,
   mentionModelIds,
   constrainModelSelection = false,
+  skipRuntimeCatalogFilter = false,
+  cursorAvailabilityMode,
   modelUnavailableMessage,
   providerAuthStatus,
   providerRuntimeMissing,
@@ -2796,6 +2827,10 @@ function AgentChatComposerImpl({
    */
   mentionModelIds?: string[];
   constrainModelSelection?: boolean;
+  /** Passed to ModelPicker when the constrained allow-list belongs to a cloud catalog. */
+  skipRuntimeCatalogFilter?: boolean;
+  /** Overrides ModelPicker's Cursor mode filter (e.g. `"all"` for DAEX Cloud's `cursor/auto`). */
+  cursorAvailabilityMode?: "chat" | "cli" | "all";
   modelUnavailableMessage?: string;
   providerAuthStatus?: Partial<Record<ProviderFamily, AuthStatus>>;
   /** Passed to the model pickers with `providerAuthStatus` (see ModelPicker). */
@@ -6903,59 +6938,16 @@ function AgentChatComposerImpl({
   const claudeSelectionMode = cpmUse === "plan" || im === "plan"
     ? "plan"
     : cpmUse ?? "default";
-  const codexPreset = resolveCodexPermissionPreset({
+  const codexPreset = codexPresetFromControls({
     codexApprovalPolicy: capUse,
     codexSandbox: csUse,
     codexConfigSource: ccsUse,
   });
-  const codexPresetOptions = useMemo(
-    () => getPermissionOptions({ family: "openai", isCliWrapped: true })
-      .filter((option) => option.value === "default" || option.value === "edit" || option.value === "plan" || option.value === "full-auto" || option.value === "config-toml"),
-    [],
-  );
   const applyCodexPreset = useCallback((preset: Exclude<CodexPermissionPreset, "custom">) => {
-    let next: {
-      codexApprovalPolicy: AgentChatCodexApprovalPolicy;
-      codexSandbox: AgentChatCodexSandbox;
-      codexConfigSource: AgentChatCodexConfigSource;
-    };
-    switch (preset) {
-      case "default":
-        next = {
-          codexApprovalPolicy: "on-request",
-          codexSandbox: "workspace-write",
-          codexConfigSource: "flags",
-        };
-        break;
-      case "plan":
-        next = {
-          codexApprovalPolicy: "on-request",
-          codexSandbox: "read-only",
-          codexConfigSource: "flags",
-        };
-        break;
-      case "edit":
-        next = {
-          codexApprovalPolicy: "untrusted",
-          codexSandbox: "workspace-write",
-          codexConfigSource: "flags",
-        };
-        break;
-      case "config-toml":
-        next = {
-          codexApprovalPolicy: codexApprovalPolicy ?? "on-request",
-          codexSandbox: codexSandbox ?? "workspace-write",
-          codexConfigSource: "config-toml",
-        };
-        break;
-      default:
-        next = {
-          codexApprovalPolicy: "never",
-          codexSandbox: "danger-full-access",
-          codexConfigSource: "flags",
-        };
-        break;
-    }
+    const next = codexPolicyForPreset(preset, {
+      codexApprovalPolicy: codexApprovalPolicy ?? "on-request",
+      codexSandbox: codexSandbox ?? "workspace-write",
+    });
 
     if (parallelControlSlot) {
       parallelControlSlot.onCodexPresetChange(next);
@@ -6986,6 +6978,7 @@ function AgentChatComposerImpl({
       "untrusted": "Untrusted",
       "on-request": "On request",
       "on-failure": "On failure (legacy)",
+      "auto-review": "Auto review",
       "never": "Never",
     }[capUse ?? "on-request"];
     const sandboxLabel = {
@@ -7090,7 +7083,7 @@ function AgentChatComposerImpl({
     }
 
     if (sp === "codex") {
-      const codexModeOptions = codexPresetOptions.map(codexPermissionPickerOption);
+      const codexModeOptions = CODEX_PERMISSION_OPTIONS;
       const codexCustomOption: PermissionModePickerOption<CodexPermissionPreset> = {
         value: "custom",
         label: "Custom",
@@ -7204,7 +7197,7 @@ function AgentChatComposerImpl({
     return (
       <PermissionModePicker
         ariaLabel={`${providerDisplayLabel(sp, "OpenCode")} permission mode`}
-        selectedValue={opmUse ?? "edit"}
+        selectedValue={openCodeModeForProvider(sp, opmUse ?? "edit")}
         options={withoutPlanning(openCodePermissionOptionsFor(sp))}
         title={nativeLockTitle} disabled={nativeControlsDisabled || (!onOpenCodePermissionModeChange && !parallelControlSlot)}
         onSelect={permissionAppliers.opencode}
@@ -7214,7 +7207,6 @@ function AgentChatComposerImpl({
     claudeSelectionMode,
     applyCodexPreset,
     codexPreset,
-    codexPresetOptions,
     codexCustomSummary,
     nativeControlsDisabled,
     nativeLockTitle,
@@ -9080,6 +9072,8 @@ function AgentChatComposerImpl({
               onParallelSlotModelChange?.(parallelConfiguringIndex, next, options)}
             {...(availableModelIds ? { availableModelIds } : {})}
             constrainToAvailableModelIds={constrainModelSelection}
+            {...(skipRuntimeCatalogFilter ? { skipRuntimeCatalogFilter: true } : {})}
+            {...(cursorAvailabilityMode ? { cursorAvailabilityMode } : {})}
             {...(providerAuthStatus ? { providerAuthStatus } : {})}
             {...(providerRuntimeMissing ? { providerRuntimeMissing } : {})}
             {...(onOpenAiSettings ? { onOpenSignIn: onOpenAiSettings } : {})}
@@ -9142,6 +9136,8 @@ function AgentChatComposerImpl({
             onOpenRequestHandled={onModelPickerOpenRequestHandled}
             {...(availableModelIds ? { availableModelIds } : {})}
             constrainToAvailableModelIds={constrainModelSelection}
+            {...(skipRuntimeCatalogFilter ? { skipRuntimeCatalogFilter: true } : {})}
+            {...(cursorAvailabilityMode ? { cursorAvailabilityMode } : {})}
             {...(providerAuthStatus ? { providerAuthStatus } : {})}
             {...(providerRuntimeMissing ? { providerRuntimeMissing } : {})}
             {...(onOpenAiSettings ? { onOpenSignIn: onOpenAiSettings } : {})}
@@ -9217,7 +9213,7 @@ function AgentChatComposerImpl({
         />
       ) : null}
     </div>
-  ), [activeHarnessPreset, activeHarnessPresetId, adeCloudLane, allowCliOnlyModels, availableModelIds, composerMachineName, constrainModelSelection, copilotAutoTier, copilotAutoTierPending, copilotContextTier, cursorCloudServiceTier, cursorCloudSessionActive, cursorRuntime, daybreakControl, effectiveFastTier, effortSelectionLocked, fastModeActive, fastModeAllowed, fastModeSupported, fastModeUnavailableReason, fastTier, fixedModelLabel, handleReasoningEffortPickerChange, hideModelControls, laneMove, modelAccessory, listsHarnessPresets, machineChipAction, modelCatalogScopeKey, modelEmptyLabel, modelHint.chip, modelId, modelPickerOpenRequestKey, modelRuntimePin, modelSelectionLocked, nativeControlPanel, offersAdeFreeModels, adeFreeModelsBlockedInChat, openCodeAssumed, onCopilotAutoTierChange, onCopilotContextTierChange, onCursorCloudServiceTierChange, onFastModeChange, onFastModeLocked, onModelChange, onModelPickerOpenRequestHandled, onOpenAiSettings, onOpenHarnessSettings, onParallelSlotExecutionModeChange, onParallelSlotFastModeChange, onParallelSlotModelChange, onParallelSlotReasoningChange, parallelChatMode, parallelConfiguringIndex, parallelLaunchBusy, parallelModelSlots, parallelSlotExecutionMode, parallelSlotExecutionModeOptions, providerAuthStatus, providerRuntimeMissing, reasoningEffort, reasoningModelId, reasoningTiers, runtimeCatalogTick, sessionId, turnActive, ultrathinkControl]);
+  ), [activeHarnessPreset, activeHarnessPresetId, adeCloudLane, allowCliOnlyModels, availableModelIds, composerMachineName, constrainModelSelection, copilotAutoTier, copilotAutoTierPending, copilotContextTier, cursorAvailabilityMode, cursorCloudServiceTier, cursorCloudSessionActive, cursorRuntime, daybreakControl, effectiveFastTier, effortSelectionLocked, fastModeActive, fastModeAllowed, fastModeSupported, fastModeUnavailableReason, fastTier, fixedModelLabel, handleReasoningEffortPickerChange, hideModelControls, laneMove, modelAccessory, listsHarnessPresets, machineChipAction, modelCatalogScopeKey, modelEmptyLabel, modelHint.chip, modelId, modelPickerOpenRequestKey, modelRuntimePin, modelSelectionLocked, nativeControlPanel, offersAdeFreeModels, adeFreeModelsBlockedInChat, openCodeAssumed, onCopilotAutoTierChange, onCopilotContextTierChange, onCursorCloudServiceTierChange, onFastModeChange, onFastModeLocked, onModelChange, onModelPickerOpenRequestHandled, onOpenAiSettings, onOpenHarnessSettings, onParallelSlotExecutionModeChange, onParallelSlotFastModeChange, onParallelSlotModelChange, onParallelSlotReasoningChange, parallelChatMode, parallelConfiguringIndex, parallelLaunchBusy, parallelModelSlots, parallelSlotExecutionMode, parallelSlotExecutionModeOptions, providerAuthStatus, providerRuntimeMissing, reasoningEffort, reasoningModelId, reasoningTiers, runtimeCatalogTick, sessionId, skipRuntimeCatalogFilter, turnActive, ultrathinkControl]);
   const contextUsageDial = useMemo(() => (!parallelChatMode && usageViewModel ? (
 
       <ContextUsageDial
@@ -10255,7 +10251,7 @@ function AgentChatComposerImpl({
             if (!anchor) return null;
             return (
               <ViewportOverlayPortal layer="popover">
-                <div className="pointer-events-auto absolute" style={composerSplitMenuPosition(anchor)}>
+                <ComposerFixedMenu className="pointer-events-auto absolute" anchor={anchor}>
                   <DraftSchedulePopover
                     targets={scheduleTargets}
                     config={scheduleConfig}
@@ -10265,7 +10261,7 @@ function AgentChatComposerImpl({
                     onSubmit={(input) => { void submitSchedule(input); }}
                     onClose={() => setScheduleRequest(null)}
                   />
-                </div>
+                </ComposerFixedMenu>
               </ViewportOverlayPortal>
             );
           })() : null}

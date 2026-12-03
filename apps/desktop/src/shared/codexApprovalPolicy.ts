@@ -15,11 +15,15 @@ import type { AgentChatCodexApprovalPolicy } from "./types/chat";
  * `codex exec` has no `--ask-for-approval` flag at all, so it takes the config
  * key. A refused value becomes `on-request`: the sandbox beside it still
  * bounds what runs without a question, and the model asks to go past it.
+ *
+ * DAEX's `auto-review` is `on-request` on all three, with the reviewer beside
+ * it: `approvalsReviewer` on the app-server, the `approvals_reviewer` config
+ * key on the CLI.
  */
 export function codexAppServerApprovalPolicy(
   approvalPolicy: AgentChatCodexApprovalPolicy,
-): Exclude<AgentChatCodexApprovalPolicy, "on-failure"> {
-  return approvalPolicy === "on-failure" ? "on-request" : approvalPolicy;
+): Exclude<AgentChatCodexApprovalPolicy, "on-failure" | "auto-review"> {
+  return approvalPolicy === "on-failure" || approvalPolicy === "auto-review" ? "on-request" : approvalPolicy;
 }
 
 export function codexCliApprovalFlagValue(approvalPolicy: AgentChatCodexApprovalPolicy): "on-request" | "never" {
@@ -28,6 +32,9 @@ export function codexCliApprovalFlagValue(approvalPolicy: AgentChatCodexApproval
 
 export function codexConfigApprovalPolicy(
   approvalPolicy: AgentChatCodexApprovalPolicy,
-): Exclude<AgentChatCodexApprovalPolicy, "untrusted"> {
-  return approvalPolicy === "untrusted" ? "on-request" : approvalPolicy;
+): Exclude<AgentChatCodexApprovalPolicy, "untrusted" | "auto-review"> {
+  return approvalPolicy === "untrusted" || approvalPolicy === "auto-review" ? "on-request" : approvalPolicy;
 }
+
+/** The `-c` override that hands a Codex CLI's approvals to its reviewer. */
+export const CODEX_CLI_AUTO_REVIEW_ARGS: readonly string[] = ["-c", "approvals_reviewer=auto_review"];

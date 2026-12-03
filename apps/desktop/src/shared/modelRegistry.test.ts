@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyModelManifest, BUNDLED_MODEL_MANIFEST, getAppDefaultModelDescriptor, createDynamicAcpModelDescriptor, clearDynamicAcpModelDescriptors, createDynamicDroidCliModelDescriptor, replaceDynamicAcpModelDescriptors, createDynamicLocalModelDescriptor, createDynamicOpenCodeModelDescriptor, createDynamicPiModelDescriptor, classifyWorkerExecutionPath, decodeOpenCodeRegistryId, decodePiRegistryId, droidCliLineGroupFromModelId, droidCliLineGroupLabel, encodeOpenCodeRegistryId, encodePiRegistryId, formatPiProviderLabel, ensureOpenCodeBaseURL, getAvailableModels, getDefaultModelDescriptor, getModelById, getModelDescriptorForPermissionMode, getRuntimeModelRefForDescriptor, listAcpModelDescriptorsForProvider, listModelDescriptorsForProvider, mergeDynamicAcpModelDescriptors, MODEL_REGISTRY, resolveAcpModelDescriptor, replaceDynamicPiModelDescriptors, resolveModelAlias, resolveCursorCliModelVariant, resolveCliProviderForModel, resolveProviderGroupForModel, resolveModelDescriptor, resolveModelDescriptorForProvider, resolveModelSlug, selectSupportedReasoningEffort, normalizeAnthropicRuntimeAlias, openCodeRegistryIdFor, resolveOpenCodeFastEffortSelection } from "./modelRegistry";
+import { applyModelManifest, BUNDLED_MODEL_MANIFEST, getAppDefaultModelDescriptor, createDynamicAcpModelDescriptor, clearDynamicAcpModelDescriptors, createDynamicDroidCliModelDescriptor, replaceDynamicAcpModelDescriptors, createDynamicLocalModelDescriptor, createDynamicOpenCodeModelDescriptor, createDynamicPiModelDescriptor, classifyWorkerExecutionPath, decodeOpenCodeRegistryId, decodePiRegistryId, droidCliLineGroupFromModelId, droidCliLineGroupLabel, encodeOpenCodeRegistryId, encodePiRegistryId, formatPiProviderLabel, ensureOpenCodeBaseURL, getAvailableModels, getDefaultModelDescriptor, getModelById, getModelDescriptorForPermissionMode, getModelPricing, getRuntimeModelRefForDescriptor, listAcpModelDescriptorsForProvider, listModelDescriptorsForProvider, mergeDynamicAcpModelDescriptors, MODEL_REGISTRY, resolveAcpModelDescriptor, replaceDynamicPiModelDescriptors, resolveModelAlias, resolveCursorCliModelVariant, resolveCliProviderForModel, resolveProviderGroupForModel, resolveModelDescriptor, resolveModelDescriptorForProvider, resolveModelSlug, selectSupportedReasoningEffort, shorthandModelNameRefusal, normalizeAnthropicRuntimeAlias, openCodeRegistryIdFor, resolveOpenCodeFastEffortSelection } from "./modelRegistry";
 import type { ModelDescriptor } from "./modelRegistry";
 import { describeModelSource } from "../renderer/lib/modelOptions";
 
@@ -57,6 +57,7 @@ describe("modelRegistry", () => {
       { provider: "kimi", family: "moonshot" },
       { provider: "grok", family: "xai" },
       { provider: "copilot", family: "github-copilot" },
+      { provider: "antigravity", family: "antigravity" },
     ] as const;
     for (const { provider, family } of expectations) {
       const models = listModelDescriptorsForProvider(provider);
@@ -71,6 +72,16 @@ describe("modelRegistry", () => {
       }
       expect(getDefaultModelDescriptor(provider)).toBe(models[0]);
     }
+    // Antigravity shares wire ids (e.g. `claude-opus-5-5`) with Anthropic;
+    // Anthropic keeps bare short-id resolution, wire-id acceptance, and static pricing.
+    expect(resolveModelDescriptor("claude-opus-5-5")?.id).toBe("anthropic/claude-opus-5-5");
+    expect(shorthandModelNameRefusal("claude-opus-5-5")).toBeNull();
+    expect(shorthandModelNameRefusal("claude-sonnet-5-5")).toBeNull();
+    expect(shorthandModelNameRefusal("auto")).not.toBeNull();
+    expect(getModelPricing("claude-opus-5-5")).toEqual({ input: 4, output: 20 });
+    // Cursor's universal `auto` fallback works in both SDK chats and the CLI.
+    expect(resolveModelDescriptor("cursor/auto")?.cursorAvailability).toEqual({ cli: true, sdk: true });
+    expect(getDefaultModelDescriptor("cursor")?.cursorAvailability).toEqual({ cli: true, sdk: true });
   });
 
   it("shows only the live Qwen list once one exists, in place of the curated Alibaba rows", () => {
@@ -108,6 +119,7 @@ describe("modelRegistry", () => {
         displayName: "Grok 4.5",
         contextWindow: 500_000,
         color: "#B91C1C",
+        capabilities: expect.objectContaining({ reasoning: true }),
         reasoningTiers: liveTiers,
         defaultReasoningEffort: "high",
       });

@@ -188,7 +188,7 @@ renderer or iOS.
 | Auto-edit | Reads and writes inside the lane worktree approved; everything else asks. |
 | Full-auto | Approved once each; `managedApprovalRequired` still asks. |
 
-Shared ladder: Plan → `plan`, Ask → `default`, Assisted and Auto-edit → `edit`,
+Shared ladder: Plan → `plan`, Ask → `default`, Auto-edit → `edit`, Assisted → `auto`,
 Full-auto → `full-auto`.
 
 The level's Copilot permission mode (manual, assisted or allow-all) goes out

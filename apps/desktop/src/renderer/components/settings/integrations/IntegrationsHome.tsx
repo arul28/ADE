@@ -9,9 +9,10 @@
  * jargon-free catalogue — no "MCP" terminology in the main UI.
  */
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
+  CaretDown,
   CaretRight,
   Check,
   DownloadSimple,
@@ -29,7 +30,6 @@ import {
 } from "../../../../shared/mcpCatalogue";
 import {
   COMPOSIO_CURATED_APPS,
-  composioLogoUrl,
   type ComposioCuratedCategory,
 } from "../../../../shared/composioConnections";
 import {
@@ -47,22 +47,23 @@ import type { McpRegistryServer } from "../../../../shared/mcpRegistry";
 import {
   INTEGRATION_IDS,
   integrationBrand,
-  integrationThemeVars,
   type IntegrationId,
 } from "./integrationBrand";
 import type { IntegrationTone } from "./IntegrationChrome";
 import { SolidLogo } from "../providers/ProviderHero";
 import { useMcpRegistry } from "../mcp/useMcpRegistry";
-import { MCP_ACCENT, mcpCatalogueBrand } from "../mcp/mcpCatalogueBrand";
+import { mcpCatalogueBrand } from "../mcp/mcpCatalogueBrand";
 import { McpCatalogueAddDialog } from "../mcp/McpCatalogueAddDialog";
 import { McpServerDialog } from "../mcp/McpServerDialog";
 import { showToast } from "../../app/toast/toastStore";
 import { requirePin } from "../../../state/repositoryScope";
 import { MachineIntegrationWarning } from "./MachineIntegrationWarning";
-import { BRAND } from "../../../../shared/brand";
 import { isWebClientMode } from "../../../lib/webClientMode";
 import { Banner } from "../../ui/notice";
-import { MacAppGlyph } from "./MacAppDetailPage";
+import { AnchoredMenu } from "../../ui/AnchoredMenu";
+import { useAnchoredActionMenu } from "../../remoteTargets/MachineActionsMenu";
+import { Z_LAYERS } from "../../ui/zLayers";
+import { ComposioAppIcon, MacAppIcon } from "./appIcons";
 import type { ComposioConnectionsState } from "./useComposioConnections";
 import type { MacAppsState } from "./useMacApps";
 import "../providers/providerPage.css";
@@ -173,6 +174,31 @@ type CategoryTabId =
   | "crm"
   | "finance";
 
+const CATEGORY_LABELS: Record<CategoryTabId, string> = {
+  popular: "Popular",
+  all: "All",
+  connected: "Connected",
+  mac: "This Mac",
+  communication: "Communication",
+  productivity: "Productivity",
+  dev: "Developer tools",
+  google: "Google",
+  microsoft: "Microsoft",
+  social: "Social",
+  design: "Design & files",
+  data: "Data",
+  crm: "CRM & marketing",
+  finance: "Finance",
+};
+
+/** The pills on the one tab row; the rest are in its More menu. */
+const PRIMARY_TABS: readonly CategoryTabId[] = ["popular", "all", "mac", "communication", "productivity", "dev"];
+const MORE_TABS: readonly CategoryTabId[] = ["google", "microsoft", "social", "design", "data", "crm", "finance"];
+/** The space between two pills, in px (`.ade-ca-tabs`). */
+const TAB_GAP = 6;
+/** The order the All tab groups apps in. */
+const GROUP_ORDER: readonly CategoryTabId[] = ["mac", "communication", "productivity", "dev", ...MORE_TABS];
+
 function mapMcpCategory(category: McpCatalogueEntry["category"]): CategoryTabId {
   switch (category) {
     case "dev":
@@ -211,45 +237,176 @@ function matches(query: string, ...fields: Array<string | undefined>): boolean {
   return fields.some((field) => field?.toLowerCase().includes(query));
 }
 
-function ComposioLogoTile({ slug, name, accent, glyph }: { slug: string; name: string; accent: string; glyph: string }) {
+function IntegrationMark({ server, entry, integration, size }: {
+  server?: McpRegistryServer;
+  entry?: McpCatalogueEntry | null;
+  integration?: IntegrationId;
+  size: number;
+}) {
+  const box = { width: size, height: size };
+  const brand = integration ? integrationBrand(integration) : entry ? mcpCatalogueBrand(entry) : null;
+  if (!brand) {
+    return (
+      <span className="ade-ca-mark" data-plain="true" style={box} title={server?.name} aria-hidden>
+        <Plugs size={size * 0.48} weight="duotone" />
+      </span>
+    );
+  }
   return (
-    <span className="ade-ca-icon" style={{ background: accent }} aria-hidden>
-      <img
-        src={composioLogoUrl(slug)}
-        alt=""
-        loading="lazy"
-        onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
-      />
-      <span className="ade-ca-glyph">{glyph || name.slice(0, 2).toUpperCase()}</span>
+    <span className="ade-ca-mark" style={{ ...brand.banner, ...box }} aria-hidden>
+      <SolidLogo spec={{ ...brand.logo, size: Math.round(size * 0.58) }} straight />
     </span>
   );
 }
 
-function IntegrationMark({ server, entry, integration }: {
-  server?: McpRegistryServer;
-  entry?: McpCatalogueEntry | null;
-  integration?: IntegrationId;
+/**
+ * The categories on one row. The pills that do not fit move into More, so the
+ * row never wraps. They keep their place in the layout, where they are measured.
+ */
+function CategoryTabs({ tab, primary, more, onPick }: {
+  tab: CategoryTabId;
+  primary: readonly CategoryTabId[];
+  more: readonly CategoryTabId[];
+  onPick: (tab: CategoryTabId) => void;
 }) {
-  if (integration) {
-    const brand = integrationBrand(integration);
-    return (
-      <span className="ade-ix-mark" style={brand.banner} data-light={brand.lightBanner ? "true" : undefined}>
-        <SolidLogo spec={{ ...brand.logo, size: 20 }} straight />
-      </span>
-    );
-  }
-  if (entry) {
-    const brand = mcpCatalogueBrand(entry);
-    return (
-      <span className="ade-ix-mark" style={brand.banner}>
-        <SolidLogo spec={{ ...brand.logo, size: 20 }} straight />
-      </span>
-    );
-  }
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const pillsRef = useRef<HTMLDivElement | null>(null);
+  const moreRef = useRef<HTMLButtonElement | null>(null);
+  const [fit, setFit] = useState<{ count: number; width: number } | null>(null);
+  const pills = primary.join(",");
+
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    const list = pillsRef.current;
+    if (!row || !list) return undefined;
+    const measure = () => {
+      const more = moreRef.current;
+      if (!more) return;
+      const room = row.clientWidth - more.offsetWidth - TAB_GAP;
+      // Not laid out (a hidden page): keep every pill.
+      if (room <= 0) return;
+      let next = { count: 0, width: 0 };
+      let right = 0;
+      for (const [index, pill] of Array.from(list.children).entries()) {
+        right += (index > 0 ? TAB_GAP : 0) + (pill as HTMLElement).offsetWidth;
+        if (right > room) break;
+        next = { count: index + 1, width: right };
+      }
+      setFit((prev) => (prev?.count === next.count && prev.width === next.width ? prev : next));
+    };
+    measure();
+    // The row and the More button only. The pill list's own width is what
+    // `measure` sets, so watching it would make a ResizeObserver loop.
+    const observer = new ResizeObserver(measure);
+    observer.observe(row);
+    if (moreRef.current) observer.observe(moreRef.current);
+    // A font that arrives late changes every pill's width.
+    let cancelled = false;
+    void document.fonts?.ready.then(() => {
+      if (!cancelled) measure();
+    });
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [pills, tab]);
+
+  const count = fit?.count ?? primary.length;
   return (
-    <span className="ade-ix-mark ade-ix-mark-plain" title={server?.name}>
-      <Plugs size={17} weight="duotone" />
-    </span>
+    <div ref={rowRef} className="ade-ca-tabs">
+      <div
+        ref={pillsRef}
+        className="ade-ca-tabs-main"
+        role="tablist"
+        aria-label="App categories"
+        style={fit ? { width: fit.width } : undefined}
+      >
+        {primary.map((id, index) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            className="ade-ca-tab"
+            // A pill that moved into More keeps its place but no test id: the
+            // menu item carries it, so the id stays unique.
+            data-testid={index < count ? `integrations-tab-${id}` : undefined}
+            style={index >= count ? { visibility: "hidden" } : undefined}
+            onClick={() => onPick(id)}
+          >
+            {CATEGORY_LABELS[id]}
+          </button>
+        ))}
+      </div>
+      <MoreTabs buttonRef={moreRef} tab={tab} tabs={[...primary.slice(count), ...more]} onPick={onPick} />
+    </div>
+  );
+}
+
+/** The quiet "More" pill: it carries the picked category's name while one of its own is open. */
+function MoreTabs({ tab, tabs, onPick, buttonRef }: {
+  tab: CategoryTabId;
+  tabs: readonly CategoryTabId[];
+  onPick: (tab: CategoryTabId) => void;
+  /** The row measures this button, so its width decides how many pills fit. */
+  buttonRef?: React.MutableRefObject<HTMLButtonElement | null>;
+}) {
+  // The repo's shared keyboard rules: the first item takes focus on open,
+  // Escape closes and hands focus back, and a choice returns focus too.
+  const menu = useAnchoredActionMenu();
+  const picked = tabs.includes(tab);
+  // The picked category takes focus instead of the first item, when it is here.
+  useEffect(() => {
+    if (!menu.open) return;
+    const items = menu.menuRef.current;
+    items?.querySelector<HTMLButtonElement>('button[aria-checked="true"]')?.focus();
+  }, [menu.open, menu.menuRef]);
+  return (
+    <>
+      <button
+        {...menu.triggerProps}
+        ref={(node) => {
+          menu.anchorRef.current = node;
+          if (buttonRef) buttonRef.current = node;
+        }}
+        type="button"
+        className="ade-ca-tab"
+        data-picked={picked ? "true" : undefined}
+        data-testid="integrations-tab-more"
+      >
+        {picked ? CATEGORY_LABELS[tab] : "More"}
+        <CaretDown size={11} weight="bold" aria-hidden />
+      </button>
+      <AnchoredMenu
+        open={menu.open}
+        anchorRef={menu.anchorRef}
+        onClose={menu.close}
+        placement="bottom-end"
+        offset={6}
+        zIndex={Z_LAYERS.popover}
+        role="menu"
+        aria-label="More categories"
+        className="ade-ca-menu"
+        onKeyDown={menu.closeOnEscape}
+      >
+        <div ref={menu.menuRef} style={{ display: "contents" }}>
+          {tabs.map((id) => (
+            <button
+              key={id}
+              type="button"
+              role="menuitemradio"
+              aria-checked={tab === id}
+              className="ade-ca-menu-item"
+              data-testid={`integrations-tab-${id}`}
+              onClick={menu.run(() => onPick(id))}
+            >
+              <span>{CATEGORY_LABELS[id]}</span>
+              {tab === id ? <Check size={12} weight="bold" aria-hidden /> : null}
+            </button>
+          ))}
+        </div>
+      </AnchoredMenu>
+    </>
   );
 }
 
@@ -262,10 +419,9 @@ type UnifiedRow = {
   popular: boolean;
   connected: boolean;
   connectedLabel?: string;
-  accent: string;
   anchor?: string;
   testId?: string;
-  icon: React.ReactNode;
+  icon: (size: number) => React.ReactNode;
   onClick: () => void;
   disabled?: boolean;
 };
@@ -360,21 +516,19 @@ export function IntegrationsHome({
 
     // 1. Built into DAEX (GitHub, Linear, Jira)
     for (const id of integrations) {
-      const brand = integrationBrand(id);
       const summary = summaries[id];
       rows.push({
         key: `builtin:${id}`,
         kind: "builtin",
-        name: brand.label,
+        name: integrationBrand(id).label,
         description: DESCRIPTIONS[id],
         category: id === "github" ? "dev" : "productivity",
         popular: id === "github" || id === "linear",
         connected: summary.tone === "ok",
         connectedLabel: summary.tone === "ok" ? "Connected" : undefined,
-        accent: brand.accent,
         anchor: settingsEntryById(`integrations.${id}`)?.anchor,
         testId: `integration-tile-${id}`,
-        icon: <IntegrationMark integration={id} />,
+        icon: (size) => <IntegrationMark integration={id} size={size} />,
         disabled: !machineOnline,
         onClick: () => onOpen(id),
       });
@@ -394,13 +548,8 @@ export function IntegrationsHome({
           popular: id === "messages" || id === "contacts",
           connected: Boolean(st?.connected),
           connectedLabel: st?.connected ? "Connected" : undefined,
-          accent: meta.accent,
           testId: `integration-mac-${id}`,
-          icon: (
-            <span className="ade-ca-icon" style={{ background: meta.accent }} aria-hidden>
-              <MacAppGlyph id={id} size={18} />
-            </span>
-          ),
+          icon: (size) => <MacAppIcon id={id} size={size} />,
           onClick: () => onOpen(`mac-${id}`),
         });
       }
@@ -420,9 +569,8 @@ export function IntegrationsHome({
         popular: Boolean(app.popular),
         connected: count > 0,
         connectedLabel: count > 1 ? `${count} accounts` : count === 1 ? "Connected" : undefined,
-        accent: app.accent,
         testId: `integrations-app-${app.slug}`,
-        icon: <ComposioLogoTile slug={app.slug} name={app.name} accent={app.accent} glyph={app.glyph} />,
+        icon: (size) => <ComposioAppIcon slug={app.slug} name={app.name} size={size} />,
         onClick: () => onOpen(`app-${app.slug}`),
       });
     }
@@ -441,9 +589,8 @@ export function IntegrationsHome({
         popular: false,
         connected: count > 0,
         connectedLabel: count > 1 ? `${count} accounts` : count === 1 ? "Connected" : undefined,
-        accent: "#6366F1",
         testId: `integrations-app-${item.slug}`,
-        icon: <ComposioLogoTile slug={item.slug} name={item.name} accent="#6366F1" glyph={item.name.slice(0, 2).toUpperCase()} />,
+        icon: (size) => <ComposioAppIcon slug={item.slug} name={item.name} size={size} />,
         onClick: () => onOpen(`app-${item.slug}`),
       });
     }
@@ -454,7 +601,6 @@ export function IntegrationsHome({
       const connectedServer = connectedVendorByEntry.get(entry.id);
       // On web, still show connected vendor servers (read-only), hide desktop-only unconnected ones.
       if (isWeb && !connectedServer) continue;
-      const brand = mcpCatalogueBrand(entry);
       rows.push({
         key: `vendor:${entry.id}`,
         kind: "vendor",
@@ -464,10 +610,9 @@ export function IntegrationsHome({
         popular: POPULAR_VENDOR_IDS.has(entry.id),
         connected: Boolean(connectedServer),
         connectedLabel: connectedServer ? (isWeb ? "On computer" : "Connected") : undefined,
-        accent: brand.accent,
         anchor: mcpCatalogueAnchor(entry.id),
         testId: `integrations-catalogue-${entry.id}`,
-        icon: <IntegrationMark entry={entry} />,
+        icon: (size) => <IntegrationMark entry={entry} size={size} />,
         disabled: !connectedServer && !canAddVendor,
         onClick: () => {
           if (connectedServer) {
@@ -491,9 +636,8 @@ export function IntegrationsHome({
         popular: false,
         connected: true,
         connectedLabel: isWeb ? "On computer" : "Connected",
-        accent: MCP_ACCENT,
         testId: `integrations-connected-mcp-${server.name}`,
-        icon: <IntegrationMark server={server} />,
+        icon: (size) => <IntegrationMark server={server} size={size} />,
         onClick: () => { if (!isWeb) onOpen("mcp", server.name); },
       });
     }
@@ -517,99 +661,86 @@ export function IntegrationsHome({
 
   const connectedRows = useMemo(() => allRows.filter((row) => row.connected), [allRows]);
 
-  const visibleRows = useMemo(() => {
+  const { primaryTabs, moreTabs } = useMemo(() => {
+    const stocked = new Set(allRows.map((row) => row.category));
+    return {
+      primaryTabs: PRIMARY_TABS.filter((id) => id === "popular" || id === "all" || stocked.has(id)),
+      moreTabs: MORE_TABS.filter((id) => stocked.has(id)),
+    };
+  }, [allRows]);
+
+  // A category can stop existing (the local Mac apps go away with the machine).
+  // Then the page falls back to Popular instead of showing nothing.
+  const activeTab: CategoryTabId =
+    tab === "connected" || primaryTabs.includes(tab) || moreTabs.includes(tab) ? tab : "popular";
+
+  const groups = useMemo<Array<{ label: string | null; rows: UnifiedRow[] }>>(() => {
     if (needle) {
-      return allRows.filter((row) => matches(needle, row.name, row.description, row.key));
+      return [{ label: null, rows: allRows.filter((row) => matches(needle, row.name, row.description, row.key)) }];
     }
-    if (tab === "connected") return connectedRows;
-    if (tab === "all") return allRows;
-    if (tab === "popular") return allRows.filter((row) => row.popular);
-    return allRows.filter((row) => row.category === tab);
-  }, [allRows, connectedRows, needle, tab]);
+    if (activeTab === "all") {
+      return GROUP_ORDER.map((id) => ({ label: CATEGORY_LABELS[id], rows: allRows.filter((row) => row.category === id) }));
+    }
+    if (activeTab === "popular") return [{ label: null, rows: allRows.filter((row) => row.popular) }];
+    if (activeTab === "connected") return [{ label: CATEGORY_LABELS.connected, rows: connectedRows }];
+    return [{ label: CATEGORY_LABELS[activeTab], rows: allRows.filter((row) => row.category === activeTab) }];
+  }, [allRows, connectedRows, needle, activeTab]);
+  const shownGroups = groups.filter((group) => group.rows.length > 0);
 
-  const tabs: Array<{ id: CategoryTabId; label: string }> = [
-    { id: "popular", label: "Popular" },
-    { id: "all", label: "All" },
-    ...(showMacTab ? [{ id: "mac" as const, label: "This Mac" }] : []),
-    { id: "google", label: "Google" },
-    { id: "microsoft", label: "Microsoft" },
-    { id: "communication", label: "Communication" },
-    { id: "social", label: "Social" },
-    { id: "productivity", label: "Productivity" },
-    { id: "dev", label: "Developer tools" },
-    { id: "data", label: "Data" },
-    { id: "design", label: "Design & files" },
-    { id: "crm", label: "CRM & marketing" },
-    { id: "finance", label: "Finance" },
-  ];
-
-  // Connected header preview icons (up to 4 stacked mini icons, Grok Bot style).
-  const connectedPreview = connectedRows.slice(0, 4);
+  // The overlapping icons beside "N connected".
+  // At most two of a kind, so they show the spread of what is connected.
+  const connectedPreview = useMemo(() => {
+    const perKind = new Map<UnifiedRow["kind"], number>();
+    const preview: UnifiedRow[] = [];
+    for (const row of connectedRows) {
+      const seen = perKind.get(row.kind) ?? 0;
+      if (seen >= 2) continue;
+      perKind.set(row.kind, seen + 1);
+      preview.push(row);
+      if (preview.length === 5) break;
+    }
+    return preview;
+  }, [connectedRows]);
 
   return (
     <div id="connect-apps" data-settings-anchor="connect-apps" className="ade-ig-home ade-ca-home">
       <MachineIntegrationWarning />
 
-      {/* Top header: title on left, stacked icons + "N connected ›" pill on right */}
       <div className="ade-ca-header">
-        <div className="ade-ca-header-text">
-          <h3 className="ade-ca-title">Connect apps</h3>
-          <p className="ade-ca-subtitle">
-            Sign in once and use your apps across {BRAND.NAME} chats, bots, and devices.
-          </p>
-        </div>
+        <h3 className="ade-ca-title">Connect apps</h3>
         <button
           type="button"
-          className="ade-ca-connected-pill"
-          aria-pressed={tab === "connected"}
+          className="ade-ca-connected"
+          aria-pressed={activeTab === "connected"}
           data-testid="integrations-connected-pill"
-          onClick={() => setTab((prev) => (prev === "connected" ? "popular" : "connected"))}
+          onClick={() => {
+            setQuery("");
+            setTab((prev) => (prev === "connected" ? "popular" : "connected"));
+          }}
         >
           {connectedPreview.length > 0 ? (
-            <span className="ade-ca-mini-stack" aria-hidden>
-              {connectedPreview.map((item) => (
-                <span key={item.key} className="ade-ca-mini-dot" style={{ background: item.accent }}>
-                  {item.name.slice(0, 1).toUpperCase()}
-                </span>
-              ))}
+            <span className="ade-ca-stack" aria-hidden>
+              {connectedPreview.map((item) => <span key={item.key}>{item.icon(24)}</span>)}
             </span>
           ) : null}
           <span>{connectedRows.length} connected</span>
-          <CaretRight size={12} weight="bold" />
+          <CaretRight size={12} weight="bold" aria-hidden />
         </button>
       </div>
 
-      {/* Single full-width search bar */}
       <label className="ade-ca-search">
-        <MagnifyingGlass size={15} />
+        <MagnifyingGlass size={15} aria-hidden />
         <input
           type="search"
           value={query}
-          placeholder="Search across apps and connections…"
-          aria-label="Search integrations"
+          placeholder="Search apps"
+          aria-label="Search apps"
           data-testid="integrations-search"
           onChange={(event) => setQuery(event.target.value)}
         />
       </label>
 
-      {/* Clean horizontal pill category tabs */}
-      {!needle ? (
-        <div className="ade-ca-tabs" role="tablist" aria-label="App categories">
-          {tabs.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role="tab"
-              aria-selected={tab === item.id}
-              className="ade-ca-tab"
-              data-testid={`integrations-tab-${item.id}`}
-              onClick={() => setTab(item.id)}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-      ) : null}
+      {!needle ? <CategoryTabs tab={activeTab} primary={primaryTabs} more={moreTabs} onPick={setTab} /> : null}
 
       {composio.phase === "error" && composio.error ? (
         <Banner
@@ -635,59 +766,50 @@ export function IntegrationsHome({
         />
       ) : null}
 
-      {/* Clean 2-column app grid (Grok Bot style) */}
-      {tab === "mac" && !needle ? (
-        <div className="ade-ca-section-label">This Mac</div>
-      ) : tab === "connected" && !needle ? (
-        <div className="ade-ca-section-label">Connected ({connectedRows.length})</div>
-      ) : null}
-
-      {visibleRows.length === 0 ? (
+      {shownGroups.length === 0 ? (
         <div className="ade-ca-empty">
-          {tab === "connected"
-            ? "No apps connected yet. Pick any app from Popular to connect in one click."
-            : `No apps matching "${query.trim()}".`}
+          {needle
+            ? `No apps match "${query.trim()}".`
+            : activeTab === "connected"
+              ? "No apps connected yet. Pick one from Popular to connect it."
+              : "No apps here yet."}
         </div>
       ) : (
-        <div className="ade-ca-grid">
-          {visibleRows.map((row) => (
-            <div
-              key={row.key}
-              id={row.anchor}
-              data-settings-anchor={row.anchor}
-              className="ade-ca-card"
-              data-connected={row.connected ? "true" : undefined}
-              style={integrationThemeVars(row.accent)}
-            >
-              <button
-                type="button"
-                className="ade-ca-card-hit"
-                data-testid={row.testId}
-                disabled={row.disabled}
-                onClick={row.onClick}
-              >
-                {row.icon}
-                <span className="ade-ca-card-text">
-                  <span className="ade-ca-card-name">{row.name}</span>
-                  <span className="ade-ca-card-desc">{row.description}</span>
-                </span>
-                <span className="ade-ca-card-status" data-connected={row.connected ? "true" : undefined}>
+        shownGroups.map((group) => (
+          <section key={group.label ?? "apps"} className="ade-ca-group">
+            {group.label ? <h4 className="ade-ca-group-label">{group.label}</h4> : null}
+            <div className="ade-ca-grid">
+              {group.rows.map((row) => (
+                <button
+                  key={row.key}
+                  id={row.anchor}
+                  data-settings-anchor={row.anchor}
+                  type="button"
+                  className="ade-ca-row"
+                  data-testid={row.testId}
+                  disabled={row.disabled}
+                  onClick={row.onClick}
+                >
+                  {row.icon(40)}
+                  <span className="ade-ca-row-text">
+                    <span className="ade-ca-row-name">{row.name}</span>
+                    <span className="ade-ca-row-desc">{row.description}</span>
+                  </span>
                   {row.connected ? (
-                    <>
-                      <Check size={12} weight="bold" />
+                    <span className="ade-ca-row-on">
+                      <Check size={13} weight="bold" aria-hidden />
                       <span>{row.connectedLabel ?? "Connected"}</span>
-                    </>
+                    </span>
                   ) : (
-                    <span>Connect</span>
+                    <span className="ade-ca-row-connect">Connect</span>
                   )}
-                </span>
-              </button>
+                </button>
+              ))}
             </div>
-          ))}
-        </div>
+          </section>
+        ))
       )}
 
-      {/* Subtle footer actions (no "MCP" jargon in main copy) */}
       {!isWeb ? (
         <div className="ade-ca-footer">
           {registry.found.length > 0 ? (

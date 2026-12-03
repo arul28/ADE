@@ -1,4 +1,6 @@
 import type {
+  GitHubAccountAppAccountStatus,
+  GitHubAccountAppStatus,
   GitHubAppInstallationStatus,
   GitHubAppUserAuthStatus,
   GitHubSetTokenResult,
@@ -237,6 +239,134 @@ export function deriveGithubAccountAuthState(
     default:
       return legacyAccountAuthState(appAuth);
   }
+}
+
+export type GithubAccountAppRowSummary = Pick<
+  GitHubAccountAppStatus,
+  "connected" | "state" | "githubLogin" | "repoGrant"
+>;
+
+export type GithubAppAccountResolution = {
+  /** `"checking"` while initial auth reads settle; `"unavailable"` when the account server cannot be reached and nothing is known yet. */
+  state: GithubAccountAuthState | "checking" | "unavailable";
+  /** Which sign-in owns the axis: this machine's legacy device-flow credential or the DAEX account's GitHub App sign-in. */
+  source: "machine" | "account";
+  /** Compact display state for the `account_app` sign-in row in Settings. */
+  accountAppSummary: GithubAccountAppRowSummary | null;
+};
+
+export type ResolveGithubAppAccountAxisArgs = {
+  appAuth: GitHubAppUserAuthStatus | null;
+  appAuthLoaded: boolean;
+  accountAppStatus: GitHubAccountAppAccountStatus | null;
+  accountAppLoaded: boolean;
+  machineAccountApp?: GitHubAccountAppStatus | null;
+  /** True when the scoped machine is another computer whose `githubStatus` has already landed without `accountApp` (older runtime). */
+  machineCannotUseAccountApp?: boolean;
+};
+
+function summaryFromMachine(
+  machine: GitHubAccountAppStatus | null | undefined,
+): GithubAccountAppRowSummary | null {
+  if (!machine) return null;
+  return {
+    connected: machine.connected,
+    state: machine.state,
+    githubLogin: machine.githubLogin,
+    repoGrant: machine.repoGrant,
+  };
+}
+
+function summaryFromDirectory(
+  directory: GitHubAccountAppAccountStatus,
+  machine: GitHubAccountAppStatus | null | undefined,
+): GithubAccountAppRowSummary {
+  const connected = directory.connected && directory.state === "active";
+  const needsReauth = directory.connected && directory.state === "needs_reauth";
+  return {
+    connected,
+    state: connected ? "connected" : needsReauth ? "needs_reauth" : "not_connected",
+    githubLogin: connected || needsReauth ? (directory.githubLogin ?? machine?.githubLogin ?? null) : null,
+    repoGrant: connected ? (machine?.repoGrant ?? null) : null,
+  };
+}
+
+/**
+ * Single source of truth for the GitHub App account axis across Settings
+ * (`GitHubAppInstallPanel`, `GitHubSection`) and app banners (`IntegrationBanners`).
+ *
+ * Precedence:
+ * 1. Wait while this machine's own auth read is still in flight.
+ * 2. Keep this machine's legacy device-flow credential while it holds one.
+ * 3. If this machine cannot use the DAEX account's sign-in (signed out,
+ *    unsupported, or older remote runtime), stay on `"machine"`.
+ * 4. Otherwise let the DAEX account's GitHub App sign-in decide, falling back
+ *    to the machine's own `accountApp` snapshot while the account directory is
+ *    loading or temporarily unreachable (never mistaking an unreachable server
+ *    for `"missing"`).
+ */
+export function resolveGithubAppAccountAxis(
+  args: ResolveGithubAppAccountAxisArgs,
+): GithubAppAccountResolution {
+  const {
+    appAuth,
+    appAuthLoaded,
+    accountAppStatus: directory,
+    accountAppLoaded,
+    machineAccountApp: machine,
+    machineCannotUseAccountApp = false,
+  } = args;
+
+  if (!appAuthLoaded) {
+    return { state: "checking", source: "machine", accountAppSummary: summaryFromMachine(machine) };
+  }
+
+  const own = deriveGithubAccountAuthState(appAuth);
+  if (own !== "missing") {
+    return {
+      state: own,
+      source: "machine",
+      accountAppSummary: directory?.available ? summaryFromDirectory(directory, machine) : summaryFromMachine(machine),
+    };
+  }
+
+  const machineRejectsAccountApp =
+    machineCannotUseAccountApp
+    || machine?.state === "signed_out"
+    || machine?.state === "unsupported";
+  if (machineRejectsAccountApp) {
+    return { state: "missing", source: "machine", accountAppSummary: null };
+  }
+
+  if (directory?.available) {
+    const summary = summaryFromDirectory(directory, machine);
+    const state: GithubAccountAuthState = summary.connected
+      ? "valid"
+      : summary.state === "needs_reauth"
+        ? "needs_reauth"
+        : "missing";
+    return { state, source: "account", accountAppSummary: summary };
+  }
+
+  if (!accountAppLoaded) {
+    if (machine?.connected && machine.state === "connected") {
+      return { state: "valid", source: "account", accountAppSummary: summaryFromMachine(machine) };
+    }
+    return { state: "checking", source: "account", accountAppSummary: summaryFromMachine(machine) };
+  }
+
+  if (machine?.connected && machine.state === "connected") {
+    return { state: "valid", source: "account", accountAppSummary: summaryFromMachine(machine) };
+  }
+  if (machine?.state === "needs_reauth") {
+    return { state: "needs_reauth", source: "account", accountAppSummary: summaryFromMachine(machine) };
+  }
+
+  if (directory?.error === "unavailable") {
+    return { state: "unavailable", source: "account", accountAppSummary: summaryFromMachine(machine) };
+  }
+
+  return { state: "missing", source: "machine", accountAppSummary: summaryFromMachine(machine) };
 }
 
 /**

@@ -481,7 +481,7 @@ describe("ProjectRegistry", () => {
     expect(updated.gitOriginUrl).toBe("git@github.com:arul28/ADE.git");
   });
 
-  it("lists the origin of a project that was saved without one, from the config file alone", () => {
+  it("lists the origin from the config file alone, for a project saved without one or with an origin that changed since", () => {
     // Other machines learn which repository a project is from this list, so a
     // record saved before the origin existed must not answer "none" forever.
     const homeDir = makeTempRoot("ade-project-registry-list-origin-");
@@ -515,6 +515,94 @@ describe("ProjectRegistry", () => {
 
     expect(registry.get(registered.projectId)?.gitOriginUrl).toBe("https://github.com/arul28/ADE.git");
     expect(spawnSyncMock).not.toHaveBeenCalled();
+
+    // Saved with that origin, then the repository is renamed on GitHub and the
+    // config gets the new address. This config has per-worktree config, which
+    // can override the origin, so only git can settle it: the list keeps the
+    // saved origin (it never starts git), and the next registration asks git
+    // (at most once per checkout every 10 minutes) and saves its answer.
+    spawnSyncMock.mockReturnValue({ status: 0, stdout: "https://github.com/arul28/ADE.git\n" });
+    registry.add(projectRoot);
+    const configPath = path.join(projectRoot, ".git", "config");
+    fs.writeFileSync(configPath, fs.readFileSync(configPath, "utf8").replace("arul28/ADE.git", "arul28/DAEX.git"));
+    spawnSyncMock.mockReturnValue({ status: 0, stdout: "https://github.com/arul28/DAEX.git\n" });
+    spawnSyncMock.mockClear();
+    const startMs = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(startMs + 60_000);
+    expect(registry.get(registered.projectId)?.gitOriginUrl).toBe("https://github.com/arul28/ADE.git");
+    expect(spawnSyncMock).not.toHaveBeenCalled();
+
+    clock.mockReturnValue(startMs + 11 * 60_000);
+    registry.add(projectRoot);
+    const savedOrigin = () => (JSON.parse(fs.readFileSync(path.join(registryDir, "projects.json"), "utf8")) as {
+      projects: Array<{ projectId: string; gitOriginUrl: string | null }>;
+    }).projects.find((record) => record.projectId === registered.projectId)?.gitOriginUrl;
+    expect(savedOrigin()).toBe("https://github.com/arul28/DAEX.git");
+    expect(registry.get(registered.projectId)?.gitOriginUrl).toBe("https://github.com/arul28/DAEX.git");
+
+    // A config file that settles the origin alone is listed as it is now,
+    // before any registration, with no git.
+    fs.writeFileSync(configPath, "[remote \"origin\"]\n\turl = https://github.com/arul28/Renamed.git\n");
+    spawnSyncMock.mockClear();
+    clock.mockReturnValue(startMs + 12 * 60_000);
+    expect(registry.get(registered.projectId)?.gitOriginUrl).toBe("https://github.com/arul28/Renamed.git");
+    expect(spawnSyncMock).not.toHaveBeenCalled();
+
+    // Account links follow the checkout only while its origin names the same
+    // repository: a case-only change keeps them; another repository (which no
+    // account list joins) drops them, so work meant for the old one can't land here.
+    const registryPath = path.join(registryDir, "projects.json");
+    const link = (origin: string) => {
+      const file = JSON.parse(fs.readFileSync(registryPath, "utf8")) as { projects: Array<Record<string, unknown>> };
+      for (const record of file.projects) {
+        if (record.projectId !== registered.projectId) continue;
+        Object.assign(record, {
+          gitOriginUrl: origin,
+          githubRepoId: 42,
+          accountProjectId: `ap_${"a".repeat(32)}`,
+          accountProjectUserId: "user-1",
+        });
+      }
+      fs.writeFileSync(registryPath, JSON.stringify(file));
+    };
+    link("https://github.com/arul28/renamed.git");
+    clock.mockReturnValue(startMs + 13 * 60_000);
+    expect(registry.get(registered.projectId)).toMatchObject({ accountProjectId: `ap_${"a".repeat(32)}`, githubRepoId: 42 });
+
+    link("https://github.com/someone-else/other.git");
+    clock.mockReturnValue(startMs + 14 * 60_000);
+    const moved = registry.get(registered.projectId);
+    expect(moved?.gitOriginUrl).toBe("https://github.com/arul28/Renamed.git");
+    expect(moved?.accountProjectId).toBeUndefined();
+    expect(moved?.githubRepoId).toBeUndefined();
+
+    // Account sync then links the checkout to its new repository, saving the
+    // origin it worked the links out for: they show from then on.
+    registry.setAccountLinks([{
+      projectId: registered.projectId,
+      githubRepoId: 77,
+      accountProjectId: `ap_${"b".repeat(32)}`,
+      accountProjectUserId: "user-1",
+      gitOriginUrl: moved!.gitOriginUrl,
+    }]);
+    clock.mockReturnValue(startMs + 15 * 60_000);
+    expect(registry.get(registered.projectId)).toMatchObject({ accountProjectId: `ap_${"b".repeat(32)}`, githubRepoId: 77 });
+
+    // A sync that read the list before the origin changed brings links worked
+    // out for the old origin: they are skipped, and the origin is not put back.
+    registry.setAccountLinks([{
+      projectId: registered.projectId,
+      githubRepoId: 9,
+      accountProjectId: `ap_${"d".repeat(32)}`,
+      accountProjectUserId: "user-1",
+      gitOriginUrl: "https://github.com/someone-else/other.git",
+    }]);
+    clock.mockReturnValue(startMs + 16 * 60_000);
+    expect(registry.get(registered.projectId)).toMatchObject({
+      gitOriginUrl: "https://github.com/arul28/Renamed.git",
+      accountProjectId: `ap_${"b".repeat(32)}`,
+      githubRepoId: 77,
+    });
   });
 
   it("sends a repository key to this machine's one checkout of it, and never guesses between two", () => {

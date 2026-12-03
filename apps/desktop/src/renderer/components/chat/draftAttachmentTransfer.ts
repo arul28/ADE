@@ -275,14 +275,15 @@ export function useDraftAttachmentTransfer(args: {
         return;
       }
       previousMachineRef.current = currentMachine;
-      if (hasMachineOwnedDraftContent) {
-        const ownerBinding = attachmentOwnerBindingRef.current;
+      // A saved draft being opened names its files' owner before this run sees the files: it stays.
+      const ownerBinding = attachmentOwnerBindingRef.current;
+      if (hasMachineOwnedDraftContent || ownerBinding) {
         attachmentOwnerMachineIdRef.current = ownerBinding?.kind === "remote"
           ? ownerBinding.targetId
           : ownerBinding?.key === currentMachine.binding?.key
             ? currentMachine.id
             : null;
-        if (ownerBinding?.key === currentMachine.binding?.key) return;
+        if (!hasMachineOwnedDraftContent || ownerBinding?.key === currentMachine.binding?.key) return;
         previousMachine = currentMachine;
       } else {
         attachmentOwnerMachineIdRef.current = currentMachine.id;

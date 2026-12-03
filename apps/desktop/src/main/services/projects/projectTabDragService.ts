@@ -1,4 +1,5 @@
 import { BrowserWindow, screen } from "electron";
+import { isQuickPromptWindow } from "../quickPrompt/quickPromptWindow";
 
 import type { OpenProjectBinding, ProjectTabAdoptRequest } from "../../../shared/types";
 
@@ -152,6 +153,8 @@ export function createProjectTabDragService(deps: {
       (win) =>
         win !== dragged
         && !win.isDestroyed()
+        // The quick prompt pop-up has no tab strip.
+        && !isQuickPromptWindow(win)
         && win.isVisible()
         && !win.isMinimized()
         && win.getParentWindow() == null,

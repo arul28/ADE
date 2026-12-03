@@ -5,8 +5,9 @@ import { BOTS_SUBSCRIBE_CHAT_EVENTS_METHOD, BOTS_UNSUBSCRIBE_CHAT_EVENTS_METHOD,
 import { BOTS_SCOPE_PROJECT_ID, botsScopePersonScreenRefusal, botsScopeProjectCommandRefusal, isBotsScopeRoot } from "./services/bots/botsScopeRouting";
 import { botsCallRefusal } from "../../desktop/src/main/services/adeActions/actionPolicy";
 import { BOT_ASK_MAX_TEXT_CHARS, isBotId, type BotAskArgs } from "../../desktop/src/shared/types/bots";
+import { recordMachinesForgotten } from "../../desktop/src/main/services/remoteRuntime/machinesForgottenMarker";
 import { readGitOriginUrl as readCheckoutOriginUrl } from "../../desktop/src/main/services/projects/recentProjectSummary";
-import { repositoryKeysOnThisComputer } from "./services/projects/accountProjectAliases";
+import { repositoryKeysOnThisComputer, sameRepositoryOnThisComputer } from "./services/projects/accountProjectAliases";
 import type { BrainKeepAwakeService } from "./services/power/brainKeepAwakeService";
 import { brainPingReply } from "./services/runtime/brainLoopWatchdog";
 import { CHAT_LAUNCH_KINDS } from "../../desktop/src/shared/types/chatLaunch";
@@ -1957,6 +1958,16 @@ function publicProjectRecord<T extends { accountProjectId?: string; accountProje
   );
 }
 
+/** A registered checkout whose origin the signed-in account's project list joins to `identity`. */
+function sameRepositoryCheckout(records: readonly ProjectRecord[], identity: string): ProjectRecord | undefined {
+  const accountUserId = getMachineAccountStores(machineProjectLogger).accountUserId();
+  if (!accountUserId) return undefined;
+  return records.find((record) => {
+    const theirs = gitRemoteIdentity(record.gitOriginUrl ?? null);
+    return Boolean(theirs) && sameRepositoryOnThisComputer(theirs, identity, accountUserId);
+  });
+}
+
 async function cloneRepositoryForRemoteAgent(
   projectRegistry: ProjectRegistry,
   originUrl: string | undefined,
@@ -1975,8 +1986,12 @@ async function cloneRepositoryForRemoteAgent(
   // machine's projects (the web and phone catalogs show only those), as a clone
   // from the desktop is. An earlier agent clone was registered hidden.
   const asked: ProjectRegistrationIntent = { catalogVisibility: "recent", registrationSource: "cli-explicit" };
-  const existing = projectRegistry.list()
-    .find((record) => gitRemoteIdentity(record.gitOriginUrl ?? null) === identity);
+  // The same address first; else a checkout under another address the
+  // account's project list joins to it (a rename), so a renamed repository is
+  // never cloned a second time beside the checkout already here.
+  const records = projectRegistry.list();
+  const existing = records.find((record) => gitRemoteIdentity(record.gitOriginUrl ?? null) === identity)
+    ?? sameRepositoryCheckout(records, identity);
   if (existing) {
     return existing.catalogVisibility === "recent"
       ? existing
@@ -2147,6 +2162,8 @@ export function createMultiProjectRpcRequestHandler(
     // CLI's logout, or this computer being removed or wiped). A session that
     // is only unreadable for a moment also reads as signed out; it keeps them.
     if (accountAuthService.getStatus().sessionState !== "signed_out") return;
+    // A desktop that is closed now drops its remote recents on launch.
+    recordMachinesForgotten();
     try {
       reconcileAccountOwnership(null, { signedOut: true });
     } catch (error) {

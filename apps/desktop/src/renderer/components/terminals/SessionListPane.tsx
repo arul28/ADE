@@ -1604,7 +1604,14 @@ export const SessionListPane = React.memo(function SessionListPane({
         && entry.error
         && entry.sessions.length === 0
         && (entry.failedReads ?? 0) >= MACHINE_READ_FAILURE_NOTICE_THRESHOLD
-        ? [{ machineId: entry.machineId, machineName: entry.machineName, targetId: entry.targetId, error: entry.error }]
+        ? [{
+          machineId: entry.machineId,
+          machineName: entry.machineName,
+          targetId: entry.targetId,
+          // This computer's folders are read with no connection; name the folder.
+          folderName: entry.binding?.kind === "local" ? entry.binding.displayName?.trim() || null : null,
+          error: entry.error,
+        }]
         : []),
     [activeMachineId, crossMachineEntries, crossMachineSyncActive],
   );
@@ -4746,10 +4753,16 @@ export const SessionListPane = React.memo(function SessionListPane({
  * link, not the machine, so the detail says that instead.
  */
 function MachineReadFailureNotice({ failure, onDismiss }: {
-  failure: { machineId: string; machineName: string; targetId: string | null; error: string };
+  failure: { machineId: string; machineName: string; targetId: string | null; folderName: string | null; error: string };
   onDismiss: () => void;
 }) {
   const slowLink = useSlowLinkActive(failure.targetId);
+  // This computer's folders have no link to be slow: its own service did not answer.
+  const detail = failure.targetId == null
+    ? `${BRAND.NAME} on this computer didn't send the chats${failure.folderName ? ` in ${failure.folderName}` : ""}. It tries again on its own.`
+    : slowLink
+      ? `The connection to that machine is slow or dropping. ${BRAND.NAME} tries again on its own.`
+      : `That machine is connected but didn't send its chats. ${BRAND.NAME} tries again on its own.`;
   return (
     <div className="mx-2 mt-1.5" data-testid="work-machine-read-failure">
       <Banner
@@ -4759,9 +4772,7 @@ function MachineReadFailureNotice({ failure, onDismiss }: {
           tone: "warning",
           icon: <Desktop size={13} weight="bold" />,
           title: `Couldn't load chats from ${failure.machineName}`,
-          detail: slowLink
-            ? `The connection to that machine is slow or dropping. ${BRAND.NAME} tries again on its own.`
-            : `That machine is connected but didn't send its chats. ${BRAND.NAME} tries again on its own.`,
+          detail,
           // crossMachineLanes already logged this failure to Sentry with its count.
           report: {
             surface: "work_machine_read",

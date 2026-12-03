@@ -1,4 +1,6 @@
-import { canonicalGitOriginUrl } from "../../../../desktop/src/main/services/github/githubSshAlias";
+import { canonicalGitOriginUrl, resolveCanonicalGitOrigin } from "../../../../desktop/src/main/services/github/githubSshAlias";
+import { normalizeGitRemoteIdentity } from "../../../../desktop/src/shared/crossMachineHandoff";
+import { sameRepositoryOnThisComputer } from "./accountProjectAliases";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -6,6 +8,7 @@ import path from "node:path";
 import {
   readGitOriginUrl as readGitConfigOriginForIdentity,
   readGitOriginUrlFromConfigOrGit,
+  readGitOriginUrlWithoutGit,
 } from "../../../../desktop/src/main/services/projects/recentProjectSummary";
 import {
   resolveMachineAdeLayout,
@@ -99,6 +102,13 @@ export type ProjectAccountLink = {
   githubRepoId?: number | null;
   accountProjectId?: string | null;
   accountProjectUserId?: string | null;
+  /**
+   * The origin these links were worked out for (the record's origin as
+   * `list()` gave it). Saved with them, so a checkout that moved to another
+   * repository keeps its new links: `list()` drops links whose saved origin
+   * names another repository.
+   */
+  gitOriginUrl?: string | null;
 };
 
 /** The account fields of a stored record, kept only when they have the right shape. */
@@ -269,19 +279,100 @@ function coerceRecord(
   };
 }
 
+/** How long a checkout's config-file origin stands before the file is read again. */
+const FILE_ORIGIN_RECHECK_MS = 5_000;
+/** How often registration may start git for a checkout whose config file can't settle its origin. */
+const GIT_ORIGIN_RECHECK_MS = 10 * 60_000;
+const ORIGIN_CACHE_LIMIT = 1_000;
+const fileOriginChecks = new Map<string, { at: number; url: string | undefined }>();
+const gitOriginCheckedAt = new Map<string, number>();
+
 /**
- * A record with its origin in identity form. Records written before ADE
- * resolved SSH aliases hold the alias form. This runs on reads that callers
- * see, never inside the registry lock: the ssh lookup can take a moment.
+ * The origin the checkout's own config file settles, in identity form; undefined
+ * when only git can answer (an `[include]`, per-worktree config, a quoted value)
+ * or the file names none. A file read, kept a few seconds; never a process.
  */
-function withCanonicalOrigin(record: ProjectRecord): ProjectRecord {
-  // A project added before it had an origin (or while git could not answer)
-  // was saved with none. Every other machine learns the repository from this
-  // list, so read the config file again: no process, cached by its mtime.
-  const gitOriginUrl = record.gitOriginUrl
-    ? canonicalGitOriginUrl(record.gitOriginUrl)
-    : readGitConfigOriginForIdentity(record.rootPath);
-  return gitOriginUrl === record.gitOriginUrl ? record : { ...record, gitOriginUrl };
+function selfContainedOrigin(rootPath: string): string | undefined {
+  const now = Date.now();
+  const cached = fileOriginChecks.get(rootPath);
+  if (cached && now - cached.at < FILE_ORIGIN_RECHECK_MS) return cached.url;
+  // An SSH alias host ssh has not resolved yet waits for no process here: it
+  // reads as unsettled (the saved origin stands) while a background lookup
+  // answers for the next read.
+  const raw = readGitOriginUrlWithoutGit(rootPath);
+  const canonical = raw ? resolveCanonicalGitOrigin(raw, { lookup: "cached" }) : null;
+  const url = canonical && !canonical.lookupFailed ? canonical.url ?? undefined : undefined;
+  if (fileOriginChecks.size >= ORIGIN_CACHE_LIMIT) fileOriginChecks.clear();
+  fileOriginChecks.set(rootPath, { at: now, url });
+  return url;
+}
+
+/**
+ * The origin to save when a checkout registers: the config file's when it
+ * settles it, else git's (which reads includes and per-worktree config), else
+ * the one already saved. git blocks the brain's loop, so it runs at most once
+ * per checkout every few minutes when an origin is already saved.
+ */
+function currentOriginForSave(rootPath: string, saved: string | null): string | null {
+  const fromFile = selfContainedOrigin(rootPath);
+  if (fromFile) return fromFile;
+  const now = Date.now();
+  const lastGitRead = gitOriginCheckedAt.get(rootPath);
+  // No fresh answer: null, so the write keeps whatever the file holds when it
+  // takes the lock. Returning the origin read before the lock could put back
+  // an older one another registration had just replaced.
+  if (saved && lastGitRead != null && now - lastGitRead < GIT_ORIGIN_RECHECK_MS) return null;
+  if (gitOriginCheckedAt.size >= ORIGIN_CACHE_LIMIT) gitOriginCheckedAt.clear();
+  gitOriginCheckedAt.set(rootPath, now);
+  return readGitOriginUrl(rootPath);
+}
+
+/**
+ * Whether a record's account links (account project, GitHub repository id)
+ * still name the repository at `nextOrigin`. Its origin changed to another
+ * address of the same repository (a rename, which keeps GitHub's id) when
+ * the signed-in account's list joins the two addresses; to another
+ * repository otherwise, and the links go: account sync links the record
+ * again from its new origin.
+ */
+function accountLinksStillApply(record: ProjectRecord, nextOrigin: string | null): boolean {
+  const before = normalizeGitRemoteIdentity(record.gitOriginUrl);
+  const after = normalizeGitRemoteIdentity(nextOrigin);
+  if (!before || !after || before === after) return true;
+  return sameRepositoryOnThisComputer(before, after, record.accountProjectUserId ?? null);
+}
+
+/** The record's account links when they still apply to `nextOrigin`, else none. */
+function accountLinksFor(record: ProjectRecord | null | undefined, nextOrigin: string | null): Pick<ProjectRecord, "githubRepoId" | "accountProjectId" | "accountProjectUserId"> {
+  return record && accountLinksStillApply(record, nextOrigin) ? carriedAccountLinks(record) : {};
+}
+
+/**
+ * A record with its origin in identity form, as current as a read without git
+ * can make it. Every other machine learns the repository from this list, and an
+ * origin changes after it was saved: a repository renamed on GitHub (arul28/ADE
+ * became arul28/DAEX) gets its new address in the config.
+ *
+ * - The config file settles the origin alone: that one, as it is now.
+ * - Only git can settle it (includes, per-worktree config): the saved origin,
+ *   which registration keeps current through git (`currentOriginForSave`). A
+ *   file read that skips what git would read could name another repository.
+ * - Nothing saved: the config file's origin, as before.
+ *
+ * `readFolder: false` (a folder the brain refuses to open) reads no file.
+ */
+function withCanonicalOrigin(record: ProjectRecord, options: { readFolder?: boolean } = {}): ProjectRecord {
+  const readFolder = options.readFolder !== false;
+  const saved = record.gitOriginUrl ? canonicalGitOriginUrl(record.gitOriginUrl) : null;
+  const gitOriginUrl = (readFolder ? selfContainedOrigin(record.rootPath) : undefined)
+    ?? saved
+    ?? (readFolder ? readGitConfigOriginForIdentity(record.rootPath) : null);
+  if (gitOriginUrl === record.gitOriginUrl) return record;
+  // Another repository now (not a rename): its old account links would send
+  // work meant for the old repository here, so they are left out.
+  if (accountLinksStillApply(record, gitOriginUrl)) return { ...record, gitOriginUrl };
+  const { githubRepoId: _repoId, accountProjectId: _projectId, accountProjectUserId: _userId, ...unlinked } = record;
+  return { ...unlinked, gitOriginUrl };
 }
 
 export class ProjectRegistry {
@@ -315,11 +406,10 @@ export class ProjectRegistry {
   }
 
   list(): ProjectRecord[] {
-    // A record saved without an origin reads it from the project's git config
-    // on every call; a refused project's folder is not read for it. A saved
-    // origin is still canonicalized (string work only).
+    // Each record reads its origin from the project's git config (mtime-cached);
+    // a refused project's folder is not read, and keeps its saved origin.
     return this.read().projects.map((record) =>
-      (!record.gitOriginUrl && this.folderReadSkip(record.projectId) ? record : withCanonicalOrigin(record)));
+      withCanonicalOrigin(record, { readFolder: !this.folderReadSkip(record.projectId) }));
   }
 
   /**
@@ -409,8 +499,9 @@ export class ProjectRegistry {
     this.assertProjectDataAvailable(known);
     ensureProjectAdeDir(normalized);
     this.recordDatabaseIfPresent(projectId, normalized);
-    // Outside the lock: it starts git, which can take seconds.
-    const gitOriginUrl = known?.gitOriginUrl ?? readGitOriginUrl(normalized);
+    // Outside the lock: it can start git, which can take seconds. The folder's
+    // origin replaces the saved one, so the file follows a changed origin.
+    const gitOriginUrl = currentOriginForSave(normalized, known?.gitOriginUrl ?? null);
     return withCanonicalOrigin(this.mutate("add", { projectId, rootPath: normalized }, (file) => {
       const now = Date.now();
       const existingIndex = file.projects.findIndex(matches);
@@ -421,14 +512,14 @@ export class ProjectRegistry {
         displayName: existing?.displayName ?? path.basename(normalized),
         addedAt: existing?.addedAt ?? now,
         lastOpenedAt: now,
-        gitOriginUrl: existing?.gitOriginUrl ?? gitOriginUrl,
+        gitOriginUrl: gitOriginUrl ?? existing?.gitOriginUrl ?? null,
         catalogVisibility:
           existing?.catalogVisibility === "recent" ||
           registration.catalogVisibility === "recent"
             ? "recent"
             : "system",
         registrationSource: keptRegistrationSource(existing, registration),
-        ...carriedAccountLinks(existing),
+        ...accountLinksFor(existing, gitOriginUrl ?? existing?.gitOriginUrl ?? null),
       };
       if (existingIndex >= 0) {
         file.projects[existingIndex] = next;
@@ -480,6 +571,7 @@ export class ProjectRegistry {
       (link.githubRepoId !== undefined && (record.githubRepoId ?? null) !== link.githubRepoId)
       || (link.accountProjectId !== undefined && (record.accountProjectId ?? null) !== link.accountProjectId)
       || (link.accountProjectUserId !== undefined && (record.accountProjectUserId ?? null) !== link.accountProjectUserId)
+      || (link.gitOriginUrl != null && record.gitOriginUrl !== link.gitOriginUrl)
     );
     if (!links.some((link) => differs(current.get(link.projectId), link))) return 0;
     return this.mutate("set_account_links", { count: links.length }, (file) => {
@@ -488,6 +580,15 @@ export class ProjectRegistry {
         const index = file.projects.findIndex((record) => record.projectId === link.projectId);
         const record = index >= 0 ? file.projects[index] : undefined;
         if (!record || !differs(record, link)) continue;
+        // Links worked out for an origin this checkout no longer has (a
+        // registration saved a newer one after the sync read the list) are
+        // skipped, not written over it: the next sync links it from the
+        // origin it has now.
+        if (link.gitOriginUrl != null) {
+          // A folder the brain refuses to open (a hung drive) is not read here either.
+          const now = normalizeGitRemoteIdentity(withCanonicalOrigin(record, { readFolder: !this.folderReadSkip(record.projectId) }).gitOriginUrl);
+          if (now && now !== normalizeGitRemoteIdentity(link.gitOriginUrl)) continue;
+        }
         const next: ProjectRecord = { ...record };
         if (link.githubRepoId !== undefined) {
           if (link.githubRepoId === null) delete next.githubRepoId;
@@ -501,6 +602,7 @@ export class ProjectRegistry {
           if (link.accountProjectUserId === null) delete next.accountProjectUserId;
           else next.accountProjectUserId = link.accountProjectUserId;
         }
+        if (link.gitOriginUrl != null) next.gitOriginUrl = link.gitOriginUrl;
         file.projects[index] = { ...next, ...accountLinkFields(next) };
         changed += 1;
       }
@@ -612,8 +714,9 @@ export class ProjectRegistry {
     const oldCandidateIds = oldCandidates.map((root) => deriveProjectId(root));
     const isOld = (record: ProjectRecord) =>
       oldCandidates.includes(record.rootPath) || oldCandidateIds.includes(record.projectId);
-    // Outside the lock: it starts git, which can take seconds.
-    const knownOrigin = this.read().projects.find(isOld)?.gitOriginUrl ?? readGitOriginUrl(newNormalized);
+    // Outside the lock: it can start git, which can take seconds. The new
+    // folder's origin first, as in `add`.
+    const knownOrigin = currentOriginForSave(newNormalized, this.read().projects.find(isOld)?.gitOriginUrl ?? null);
     const { next, oldId } = this.mutate("relocate", { projectId: newId, rootPath: newNormalized }, (file) => {
       const index = file.projects.findIndex(isOld);
       const existing = index >= 0 ? file.projects[index]! : null;
@@ -627,11 +730,11 @@ export class ProjectRegistry {
           : path.basename(newNormalized),
         addedAt: existing?.addedAt ?? Date.now(),
         lastOpenedAt: Date.now(),
-        gitOriginUrl: existing?.gitOriginUrl ?? knownOrigin,
+        gitOriginUrl: knownOrigin ?? existing?.gitOriginUrl ?? null,
         catalogVisibility: existing?.catalogVisibility ?? "recent",
         registrationSource: existing?.registrationSource ?? "desktop",
         // Same repository, same account project: only the copy id changes.
-        ...carriedAccountLinks(existing),
+        ...accountLinksFor(existing, knownOrigin ?? existing?.gitOriginUrl ?? null),
       };
       const projects = file.projects.filter(
         (record, i) => i !== index && record.projectId !== newId,

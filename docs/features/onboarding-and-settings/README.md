@@ -339,7 +339,7 @@ Renderer components are under `renderer/components/`.
 | Scope | Location | Owner | Contents |
 |---|---|---|---|
 | Machine | `~/.ade/` (`ADE_HOME` overrides; Alpha uses `~/.ade-alpha/`) | runtime (`daex serve`) | socket, `projects.json`, `provider-instances.json` and `provider-homes/`, encrypted `secrets/`, `bin/ade`, natives, logs, `keep-awake.json`, account settings and vault caches |
-| Desktop install | `<Electron userData>/ade-state.json` | desktop main | recent projects, update handoff state, automatic-install preferences |
+| Desktop install | `<Electron userData>/ade-state.json` | desktop main | recent projects, update handoff state, automatic-install preferences, the quick prompt's switch and key |
 | Project (local) | `<project>/.ade/local.yaml` | `projectConfigService` | per-user, gitignored config |
 | Project (data) | `<project>/.ade/` | various | lanes, attachments, databases, generated assets |
 | Renderer | localStorage | renderer | per-computer UI state: appearance, keybindings, terminal preferences, capture-gesture switch, suggestions |
@@ -578,7 +578,8 @@ saves. Groups and tabs are `SETTINGS_GROUPS` and `SETTINGS_TABS` in
   lifecycle and lane templates are `hidden` there. `webOnly` entries (the
   **AI accounts** card, the Passwords notice) show only on the web.
 - **Per computer, never synced**: appearance (theme, fonts, background,
-  schedule), keybindings, terminal preferences, the capture-gesture switch.
+  schedule), keybindings, terminal preferences, the capture-gesture switch,
+  the quick prompt's switch and key.
   They are not in `ACCOUNT_SYNCED_SETTINGS` (`renderer/lib/accountSettingsSync.ts`).
 - **Settings holds the project sidebar open**: its toggle is disabled and
   Mod+B does nothing; leaving restores the saved preference. A machine-scoped
@@ -898,8 +899,16 @@ to the next chat or terminal started there.
 - **How GitHub connects** is an account setting: **GitHub CLI only** uses
   `gh auth login`; **App, token or CLI** restores every choice.
 - **The DAEX GitHub App** (`github/GitHubAppInstallPanel.tsx`,
-  `renderer/lib/githubIntegrationStatus.ts`) has two axes: the account token
-  (`valid` / `blocked` / `needs_reauth` / `missing`) and the repo install.
+  `app/IntegrationBanners.tsx`, `renderer/lib/githubIntegrationStatus.ts`) has
+  two axes: the account token (`valid` / `blocked` / `needs_reauth` /
+  `missing`) and the repo install. Both Settings and the app-shell banners
+  derive the account axis through `resolveGithubAppAccountAxis`
+  (this machine's legacy device-flow credential while present, else the DAEX
+  account's GitHub App sign-in from `useGithubAccountApp()` /
+  `githubStatus.accountApp`) and sync fresh installation reads through
+  `githubAppInstallSync.ts` so they cannot disagree. While the machine uses the
+  account-wide App sign-in, **Your sign-in** in Settings hides the obsolete
+  unavailable legacy `app` row and shows `account_app` in its precedence slot.
   **Never judge the account by `expiresAt`**: the token lives 8 hours and renews
   on use. `describeGithubCliBanner` resolves in a fixed order: unreadable store,
   then no token, then an outage. Device flow, token store and refresh lease live

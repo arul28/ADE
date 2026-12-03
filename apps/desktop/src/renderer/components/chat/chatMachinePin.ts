@@ -65,7 +65,21 @@ export function chatApiPin(pin: OpenProjectBinding | null | undefined, bound: bo
  * Neither is a link ADE stopped retrying until the person fixes it (sign in,
  * pair again, trust a key): its error says what to do, so it stays visible.
  */
-export type ChatReadFailure = { unreachable: boolean; detail: string };
+export type ChatReadFailure = {
+  unreachable: boolean;
+  detail: string;
+  /**
+   * Not read at all: the chat's ADE Cloud computer is asleep (or was
+   * deleted), so the read would only wait on it, and a read never wakes it.
+   * It reads again once the computer is awake.
+   */
+  away?: "asleep" | "gone";
+};
+
+/** The read skipped because the chat's computer rests (`away`), or null when it is up. */
+export function chatComputerAwayFailure(away: "asleep" | "gone" | null): ChatReadFailure | null {
+  return away ? { unreachable: true, detail: "", away } : null;
+}
 
 /** `pin` is the machine the read went to (null: not known yet). */
 export function chatReadFailure(error: unknown, pin: OpenProjectBinding | null | undefined): ChatReadFailure {

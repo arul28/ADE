@@ -50,6 +50,7 @@ import { crossMachineMoveLock, MovedAwayChatError } from "../../../shared/crossM
 import { getModelById, resolveModelAlias, resolveProviderGroupForModel } from "../../../shared/modelRegistry";
 import {
   downgradeFamilyForProvider,
+  GENERIC_BY_LEVEL,
   isPermissionLevel,
   permissionFieldsForLevel,
   permissionLevelLabel,
@@ -357,18 +358,10 @@ export function crossMachineAgentTargetPermissions(
   // The generic word for the same level too: a destination that doesn't read
   // the provider's own field (an older ADE, or a provider that maps from the
   // generic one) must not fall back to the source chat's broader setting.
-  return { fields: { ...fields, permissionMode: GENERIC_PERMISSION_MODE_BY_LEVEL[applied] }, label: permissionLevelLabel(applied) };
+  return { fields: { ...fields, permissionMode: GENERIC_BY_LEVEL[applied] }, label: permissionLevelLabel(applied) };
 }
 
 const ACP_PROVIDERS_WITHOUT_AUTO_EDIT: ReadonlySet<string> = new Set(["kimi"]);
-
-/** ADE's generic composer word for each level (mirrors permissionLadder's own table). */
-const GENERIC_PERMISSION_MODE_BY_LEVEL: Record<PermissionLevel, "plan" | "default" | "edit" | "full-auto"> = {
-  plan: "plan",
-  ask: "default",
-  "auto-edit": "edit",
-  "full-auto": "full-auto",
-};
 
 /** A first lane import plus provider start over a slow link. */
 const ACCEPT_TIMEOUT_MS = 180_000;

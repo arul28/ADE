@@ -447,6 +447,31 @@ const LOCAL_PROVIDER_ENDPOINTS: Record<LocalProviderFamily, string> = {
   lmstudio: "http://127.0.0.1:1234",
 };
 
+function antigravityRow(
+  providerModelId: string,
+  shortId: string,
+  displayName: string,
+  reasoningTiers?: readonly string[],
+): ModelDescriptor {
+  return {
+    id: `antigravity/${providerModelId}`,
+    shortId,
+    displayName,
+    family: "antigravity",
+    authTypes: ["cli-subscription"],
+    contextWindow: 200_000,
+    maxOutputTokens: 32_000,
+    capabilities: reasoningTiers?.length ? ALL_CAPS : NO_REASONING,
+    ...(reasoningTiers?.length ? { reasoningTiers: [...reasoningTiers] } : {}),
+    color: ACP_PROVIDER_MODEL_COLORS.antigravity,
+    providerRoute: "antigravity-acp",
+    providerModelId,
+    cliCommand: "antigravity",
+    isCliWrapped: true,
+    previewTier: true,
+  };
+}
+
 export const MODEL_REGISTRY: ModelDescriptor[] = [
   // ---- Anthropic (CLI-wrapped via claude) ----
   // Claude chat surfaces use the native Agent SDK effort ladder. Keep these
@@ -1436,6 +1461,20 @@ export const MODEL_REGISTRY: ModelDescriptor[] = [
     previewTier: true,
   },
 
+  // ---- Antigravity (CLI-wrapped via `agy`, ACP, preview) ----
+  // Offline and DAEX Cloud fallback rows; live ACP discovery replaces them
+  // once `agy acp` has reported the account's catalog. Only models whose
+  // effort ladder is verified carry `reasoningTiers`: `agy` drops a model
+  // given an effort it does not accept.
+  antigravityRow("gemini-4-neon", "antigravity-gemini-4-neon", "Gemini 4 Neon", ["low", "medium", "high", "xhigh"]),
+  antigravityRow("gemini-4-carbon", "antigravity-gemini-4-carbon", "Gemini 4 Carbon"),
+  antigravityRow("gemini-4-hydrogen", "antigravity-gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+  antigravityRow("gemini-pro-orchestrator-neon", "antigravity-orchestrator-neon", "Orchestrator (Neon)"),
+  antigravityRow("gemini-pro-orchestrator", "antigravity-orchestrator-carbon", "Orchestrator (Carbon)"),
+  antigravityRow("gemini-pro-orchestrator-argon", "antigravity-orchestrator-argon", "Orchestrator (Argon)"),
+  antigravityRow("claude-opus-5-5", "antigravity-claude-opus-5-5", "Claude Opus 5.5"),
+  antigravityRow("claude-sonnet-5-5", "antigravity-claude-sonnet-5-5", "Claude Sonnet 5.5"),
+
   // ---- Cursor SDK models: discovered at runtime via @cursor/sdk (see cursorModelsDiscovery + getResolvedAvailableModels) ----
 
   // ---- Local (Ollama) ----
@@ -1472,7 +1511,6 @@ let byAlias = new Map<string, ModelDescriptor>();
 let servedCuratedRows: ModelDescriptor[] = [];
 /** `MODEL_REGISTRY` as curated, with no live overlay. The overlay is built from these. */
 let curatedById = new Map<string, ModelDescriptor>();
-let bySdkModelId = new Map<string, ModelDescriptor>();
 let dynamicOpenCodeById = new Map<string, ModelDescriptor>();
 let dynamicOpenCodeByAlias = new Map<string, ModelDescriptor>();
 let dynamicPiById = new Map<string, ModelDescriptor>();
@@ -1508,7 +1546,11 @@ function rebuildCuratedAcpLiveRows(): void {
       if (!curated || !tiers.length) continue;
       const defaultEffort = [live.defaultReasoningEffort, curated.defaultReasoningEffort]
         .find((effort): effort is string => Boolean(effort) && tiers.includes(effort as string));
-      const merged: ModelDescriptor = { ...curated, reasoningTiers: [...tiers] };
+      const merged: ModelDescriptor = {
+        ...curated,
+        capabilities: { ...curated.capabilities, reasoning: true },
+        reasoningTiers: [...tiers],
+      };
       if (defaultEffort) merged.defaultReasoningEffort = defaultEffort;
       else delete merged.defaultReasoningEffort;
       next.set(curatedId, merged);
@@ -1600,10 +1642,8 @@ function rebuildServedIndexes(): void {
 
 function rebuildIndexes() {
   curatedById = new Map<string, ModelDescriptor>();
-  bySdkModelId = new Map<string, ModelDescriptor>();
   for (const m of MODEL_REGISTRY) {
     curatedById.set(m.id, m);
-    bySdkModelId.set(m.providerModelId, m);
   }
   rebuildCuratedAcpLiveRows();
 }
@@ -2525,9 +2565,10 @@ const ACP_GROUP_METADATA: Record<
     color: "#2563EB",
     previewTier: true,
   },
-  // Antigravity has no curated rows: every model comes from the signed-in
-  // account through ACP. Its own family keeps the ids (`antigravity/<id>`)
-  // apart from the Gemini rows OpenCode and Cursor carry under `google`.
+  // Antigravity's curated rows are the offline and DAEX Cloud fallback until
+  // live ACP discovery reports the account's catalog. Its own family keeps the
+  // ids (`antigravity/<id>`) apart from the Gemini rows OpenCode and Cursor
+  // carry under `google`.
   antigravity: {
     family: "antigravity",
     providerRoute: "antigravity-acp",
@@ -3018,6 +3059,11 @@ export function createDynamicCursorCliModelDescriptor(
     typeof cliDisplayName === "string" && cliDisplayName.trim().length
       ? cliDisplayName.trim()
       : formatCursorSdkFallbackDisplayName(providerModelId);
+  // Cursor's universal `auto` router runs in both SDK chats and the CLI; give
+  // it both flags when no live discovery has tagged it yet so DAEX Cloud and
+  // offline pickers do not filter `cursor/auto` out.
+  const cursorAvailability = options?.cursorAvailability
+    ?? (providerModelId.trim().toLowerCase() === "auto" ? { cli: true, sdk: true } : undefined);
   return {
     id,
     shortId: providerModelId,
@@ -3037,7 +3083,7 @@ export function createDynamicCursorCliModelDescriptor(
     ...(options?.reasoningTiers?.length ? { reasoningTiers: [...options.reasoningTiers] } : {}),
     ...(options?.serviceTiers?.length ? { serviceTiers: [...options.serviceTiers] } : {}),
     ...(options?.aliases?.length ? { aliases: [...options.aliases] } : {}),
-    ...(options?.cursorAvailability ? { cursorAvailability: { ...options.cursorAvailability } } : {}),
+    ...(cursorAvailability ? { cursorAvailability: { ...cursorAvailability } } : {}),
     ...(options?.cursorCliVariants?.length ? { cursorCliVariants: options.cursorCliVariants.map((variant) => ({ ...variant })) } : {}),
     ...(options?.cursorMaxModeOnly ? { cursorMaxModeOnly: true } : {}),
     isCliWrapped: false,
@@ -3557,7 +3603,12 @@ export function shorthandModelNameRefusal(modelRef: unknown): string | null {
     && (row.providerModelId.toLowerCase() === lower
       || row.shortId.toLowerCase() === lower
       || (row.aliases ?? []).some((alias) => alias.trim().toLowerCase() === lower)));
-  if (meant.length === 1 && meant[0]!.providerModelId.toLowerCase() === lower) return null;
+  if (
+    meant.length > 0
+    && meant.every((row) => row.providerModelId.toLowerCase() === lower && row.displayName === meant[0]!.displayName)
+  ) {
+    return null;
+  }
   if (!meant.length) {
     return `"${raw}" is not a full model name. Pick one from \`ade models catalog --text\` and pass its full name.`;
   }
@@ -4093,11 +4144,8 @@ export function enrichModelRegistry(enrichments: Map<string, ModelEnrichment>): 
 export function getModelPricing(providerModelId: string): { input: number; output: number } | undefined {
   const override = _dynamicPricingOverrides[providerModelId];
   if (override) return override;
-  const model = bySdkModelId.get(providerModelId);
-  if (model?.inputPricePer1M != null && model?.outputPricePer1M != null) {
-    return { input: model.inputPricePer1M, output: model.outputPricePer1M };
-  }
-  return undefined;
+  const listPrice = getModelListPrice(providerModelId);
+  return listPrice ? { input: listPrice.input, output: listPrice.output } : undefined;
 }
 
 /**

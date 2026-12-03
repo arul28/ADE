@@ -7,6 +7,7 @@ import { isSupported, none, providerRow, type ProviderId, type Support } from ".
  *
  * Gates, read by a surface through the helper beside the table:
  * `PROVIDER_CONFIG_FILE_PERMISSIONS` (`offersConfigFilePermissionMode`),
+ * `PROVIDER_AUTO_PERMISSION` (`chatRunsAutoPermission`),
  * `PROVIDER_SHELL_PASSWORD_PROMPTS` (`relaysShellPasswordPrompts`) and
  * `PROVIDER_MEDIA[…].generated` (`detectsGeneratedMediaInToolResults`).
  *
@@ -86,6 +87,55 @@ export const PROVIDER_CONFIG_FILE_PERMISSIONS: Readonly<Record<ProviderId, Suppo
 export function offersConfigFilePermissionMode(provider: string | null | undefined): boolean {
   const row = providerRow(PROVIDER_CONFIG_FILE_PERMISSIONS, provider);
   return row !== null && isSupported(row);
+}
+
+// ── "Auto" permission mode ───────────────────────────────────────────
+
+/**
+ * A chat's Auto mode (`--permissions auto`): the provider's own reviewer runs
+ * what it judges safe and asks about the rest. A provider without one refuses
+ * the word at the CLI, and runs its nearest level below where the word only
+ * arrives carried over (a handoff, a synced default): never more access.
+ */
+export const PROVIDER_AUTO_PERMISSION: Readonly<Record<ProviderId, Support>> = {
+  claude: { level: "native", via: "the SDK's `auto` permission mode" },
+  codex: {
+    level: "native",
+    via: "`approvalsReviewer: \"auto_review\"` with `on-request` and the workspace-write sandbox",
+  },
+  cursor: { level: "native", via: "Agent mode, which always runs Cursor's Auto-review (`local.autoReview`)" },
+  droid: none("Droid has no Auto mode of its own; it has the levels Auto low, medium and high."),
+  opencode: none("OpenCode has no reviewer: its `--auto` approves every request its rules do not deny."),
+  pi: none("Pi has no reviewer."),
+  muse: { level: "native", via: "Muse's `onRequest` approval mode" },
+  qwen: { level: "native", via: "the `auto` value of Qwen's `mode` option" },
+  kimi: { level: "native", via: "Kimi's `yolo` mode, which still asks before dangerous commands" },
+  grok: { level: "native", via: "`--permission-mode auto`" },
+  copilot: {
+    level: "partial",
+    via: "Copilot's Assisted level",
+    gap: "Not on every Copilot plan; where it is missing the chat runs as Ask and says so.",
+  },
+  devin: { level: "native", via: "Devin's Smart mode" },
+  antigravity: {
+    level: "partial",
+    via: "the `auto` session mode",
+    gap: "Gemini Enterprise accounts do not offer it; their chat stays in the mode that asks.",
+  },
+};
+
+/** Whether a chat with this provider has an Auto mode (`PROVIDER_AUTO_PERMISSION`). */
+export function chatRunsAutoPermission(provider: string | null | undefined): boolean {
+  const row = providerRow(PROVIDER_AUTO_PERMISSION, provider);
+  return row !== null && isSupported(row);
+}
+
+/**
+ * Whether the provider picks Auto in OpenCode's words: the ACP agents that
+ * share OpenCode's picker. The others have Auto under their own field.
+ */
+export function offersAutoInOpenCodeWords(provider: string | null | undefined): boolean {
+  return provider === "qwen" || provider === "kimi" || provider === "grok" || provider === "antigravity";
 }
 
 // ── Shell password prompts, rate-limit recovery, Auto tiers ──────────
@@ -203,7 +253,7 @@ export const PROVIDER_APPROVAL_REVIEWER: Readonly<Record<ProviderId, Support>> =
   codex: {
     level: "partial",
     via: "Codex's auto-review (`item/autoApprovalReview/*`): the verdict, risk level and reason on the chat's review row, and \"Approve anyway\" on a blocked action through `thread/approveGuardianDeniedAction`",
-    gap: "Off unless the person sets `approvals_reviewer = \"auto_review\"` in their Codex config: DAEX keeps Codex's default (`user`) and never turns it on. \"Approve anyway\" covers commands, file edits and MCP tool calls, not stdin, network or permission reviews. Codex marks these messages unstable. Not yet checked live.",
+    gap: "On in DAEX's Auto mode, or where the person sets `approvals_reviewer = \"auto_review\"` in their Codex config. \"Approve anyway\" covers commands, file edits and MCP tool calls, not stdin, network or permission reviews. Codex marks these messages unstable. Not yet checked live.",
   },
   cursor: NO_APPROVAL_REVIEWER,
   droid: NO_APPROVAL_REVIEWER,

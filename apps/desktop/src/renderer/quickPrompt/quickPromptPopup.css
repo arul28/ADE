@@ -1,0 +1,5 @@
+/* The window is see-through: a dialog's scrim would draw a grey box on the desktop. */
+.ade-dialog-scrim {
+  background: transparent !important;
+  backdrop-filter: none !important;
+}

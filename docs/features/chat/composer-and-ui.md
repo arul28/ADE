@@ -291,6 +291,12 @@ lane. Contract: `shared/types/chatLaunch.ts`; words: `shared/chatLaunch.ts`.
   IndexedDB so a reload keeps them; an account change clears them
   (`registerAccountOwnedCache`). The hosted web client keeps them in memory
   only.
+- **A send stays with its chat.** One pane shows many chats, and a send that
+  wakes a cloud computer can take minutes. `submit` reads the chat's machine,
+  model picks and ad target at Enter and uses them to the end; never read an
+  open-chat ref after an `await` there. Each chat has its own send lock
+  (`setChatSending`). A failure after another chat opened puts the text in its
+  own chat's draft and shows a toast with **Open chat**.
 - **Stable draft IDs.** Each inline attachment chip carries its draft ID
   (`data-composer-attachment-id`; the path when no ID is known), so removing
   or reordering a file never re-points another chip. Draft snapshots save an
@@ -633,7 +639,10 @@ it.
   - **Account level.** Consent, the viewer report and ad requests take no
     pin; only the chat's launch and turns go to its machine.
 - **DAEX Cloud drafts.** A new chat on DAEX Cloud lists
-  `GET /cloud/models?freeModels=1`: the marker says this app knows free
+  `GET /cloud/models?freeModels=1` (desktop and web fall back to the build's
+  curated Antigravity rows if an older account-directory deploy omits them, and
+  keep `cursor/auto` available for both chat and CLI regardless of this
+  computer's local Cursor catalog): the marker says this app knows free
   models, so free rows come (`free: { source, badge }`); an app without it gets
   none, and DAEX Free Models rows come only while their switch reaches the
   account. The picker gets

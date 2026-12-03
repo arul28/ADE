@@ -51,6 +51,14 @@
     transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
   }
 
+  /* The label sets the chip's baseline, so the chip's text sits on the line
+     with the words around it. Without this an inline-flex box takes its
+     baseline from its first item, the icon, whose bottom edge stands in for a
+     baseline and lifts the whole chip a few pixels above the sentence. */
+  .ade-chip > :is(.truncate, .ade-chip-label) {
+    align-self: baseline;
+  }
+
   .ade-chip[role="button"] {
     cursor: pointer;
   }

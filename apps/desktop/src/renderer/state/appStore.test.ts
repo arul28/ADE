@@ -51,7 +51,7 @@ const mockLocalStorage = {
 };
 
 // Import after window is set up
-import { createProjectAppStore, effectiveThemeId, flushWorkViewStatePersistForTests, registerProjectSurfaceStore, releaseProjectAppStore, retainProjectAppStoreState, selectEffectiveThemeId, useAppStore, DEFAULT_TERMINAL_PREFERENCES, DEFAULT_CHAT_FONT_SIZE_PX } from "./appStore";
+import { createProjectAppStore, effectiveThemeId, flushWorkViewStatePersistForTests, registerProjectSurfaceStore, releaseProjectAppStore, reloadSavedUserPreferences, retainProjectAppStoreState, selectEffectiveThemeId, useAppStore, DEFAULT_TERMINAL_PREFERENCES, DEFAULT_CHAT_FONT_SIZE_PX } from "./appStore";
 import { DEFAULT_APPLE_DEVICE_PREFERENCES } from "../../shared/appleDeviceSettings";
 import { rememberProjectOriginSummaries, resetProjectOriginMemory } from "../components/lanes/laneMachines";
 import { publishAccountStatus } from "../lib/account";
@@ -240,6 +240,21 @@ describe("appStore", () => {
   });
 
   describe("setTheme", () => {
+    // A long-lived page (the quick prompt pop-up) re-reads what another window
+    // saved; a later setter there must not put back its stale copy, and the
+    // star pill, saved under its own key, counts on from the saved count.
+    it("re-reads preferences and the star pill another window saved, so later writes keep them", () => {
+      mockStorage.set("ade.userPreferences.v1", JSON.stringify({ theme: "light", voiceInputEnabled: false }));
+      mockStorage.set("ade.starPill.v1", JSON.stringify({ messagesSent: 7 }));
+
+      reloadSavedUserPreferences();
+      useAppStore.getState().setVoiceInputEnabled(true);
+      useAppStore.getState().updateStarPill((prev) => ({ ...prev, messagesSent: prev.messagesSent + 1 }));
+
+      expect(JSON.parse(mockStorage.get("ade.userPreferences.v1")!)).toMatchObject({ theme: "light", voiceInputEnabled: true });
+      expect(JSON.parse(mockStorage.get("ade.starPill.v1")!)).toMatchObject({ messagesSent: 8 });
+    });
+
     it("updates the theme in state and persists to localStorage", () => {
       useAppStore.getState().setTheme("light");
       expect(useAppStore.getState().theme).toBe("light");
