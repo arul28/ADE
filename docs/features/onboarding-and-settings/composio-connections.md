@@ -56,8 +56,16 @@ native apps.
     `renderer/components/settings/integrations/{IntegrationsHome,ComposioAppPage,MacAppDetailPage,WhereScopePicker,useComposioConnections,useMacApps}.tsx`,
     `connectApps.css`, `renderer/components/chat/ConnectionApprovalCard.tsx`,
     `renderer/webclient/adapter/index.ts`.
+  - App icons (desktop & hosted web):
+    `renderer/components/settings/integrations/appIcons.tsx` and `appIcons.css`,
+    with the artwork in `renderer/assets/app-icons/` (72 bundled WebP and SVG
+    icons). `main/rendererCsp.ts` and `renderer/webclient/public/_headers`
+    allow the one remote logo host.
   - iPhone: `apps/ios/ADE/Views/Settings/SettingsIntegrationsPage.swift`,
-    `apps/ios/ADE/Views/Work/WorkSettingsCatalog.swift`.
+    `apps/ios/ADE/Views/Work/WorkSettingsCatalog.swift`,
+    `apps/ios/ADE/Views/Components/ADEKitSettings.swift` (`ADEBrand.connectedApp`),
+    with the artwork in `apps/ios/ADE/Assets.xcassets/ComposioLogo_*.imageset`
+    (65 PNG assets).
 
 ## How connected apps work
 
@@ -67,6 +75,12 @@ native apps.
   **DAEX Cloud** is listed as one machine (`__ade_cloud__`). A computer with
   "Keep this computer separate" enabled (`keptSeparate: true`) receives an
   account only when explicitly named in `Only on…`.
+- **App icons.** Every row draws its app's own artwork from the bundle first, so
+  an icon shows offline and needs no request; only an app from the live
+  catalogue falls back to `https://logos.composio.dev`.
+- **Where on the phone.** The phone sets `Everywhere` or `DAEX Cloud only`. A
+  scope that names single computers stays read-only there, with the hint "Set on
+  your computer", so the phone never overwrites the desktop's machine list.
 - **3-tier permissions (Read / Write & send / Delete).** Enforced on the account
   server at `/composio/mcp` before any call reaches Composio, so all 13 agent
   providers get the same gate. Defaults are **Read: Run automatically**,

@@ -61,6 +61,7 @@ import { MachineIntegrationWarning } from "./MachineIntegrationWarning";
 import { isWebClientMode } from "../../../lib/webClientMode";
 import { Banner } from "../../ui/notice";
 import { AnchoredMenu } from "../../ui/AnchoredMenu";
+import { useAnchoredActionMenu } from "../../remoteTargets/MachineActionsMenu";
 import { Z_LAYERS } from "../../ui/zLayers";
 import { ComposioAppIcon, MacAppIcon } from "./appIcons";
 import type { ComposioConnectionsState } from "./useComposioConnections";
@@ -270,6 +271,7 @@ function CategoryTabs({ tab, primary, more, onPick }: {
 }) {
   const rowRef = useRef<HTMLDivElement | null>(null);
   const pillsRef = useRef<HTMLDivElement | null>(null);
+  const moreRef = useRef<HTMLButtonElement | null>(null);
   const [fit, setFit] = useState<{ count: number; width: number } | null>(null);
   const pills = primary.join(",");
 
@@ -278,8 +280,9 @@ function CategoryTabs({ tab, primary, more, onPick }: {
     const list = pillsRef.current;
     if (!row || !list) return undefined;
     const measure = () => {
-      const moreWidth = (row.lastElementChild as HTMLElement).offsetWidth;
-      const room = row.clientWidth - moreWidth - TAB_GAP;
+      const more = moreRef.current;
+      if (!more) return;
+      const room = row.clientWidth - more.offsetWidth - TAB_GAP;
       // Not laid out (a hidden page): keep every pill.
       if (room <= 0) return;
       let next = { count: 0, width: 0 };
@@ -292,9 +295,20 @@ function CategoryTabs({ tab, primary, more, onPick }: {
       setFit((prev) => (prev?.count === next.count && prev.width === next.width ? prev : next));
     };
     measure();
+    // The row and the More button only. The pill list's own width is what
+    // `measure` sets, so watching it would make a ResizeObserver loop.
     const observer = new ResizeObserver(measure);
     observer.observe(row);
-    return () => observer.disconnect();
+    if (moreRef.current) observer.observe(moreRef.current);
+    // A font that arrives late changes every pill's width.
+    let cancelled = false;
+    void document.fonts?.ready.then(() => {
+      if (!cancelled) measure();
+    });
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
   }, [pills, tab]);
 
   const count = fit?.count ?? primary.length;
@@ -314,7 +328,9 @@ function CategoryTabs({ tab, primary, more, onPick }: {
             role="tab"
             aria-selected={tab === id}
             className="ade-ca-tab"
-            data-testid={`integrations-tab-${id}`}
+            // A pill that moved into More keeps its place but no test id: the
+            // menu item carries it, so the id stays unique.
+            data-testid={index < count ? `integrations-tab-${id}` : undefined}
             style={index >= count ? { visibility: "hidden" } : undefined}
             onClick={() => onPick(id)}
           >
@@ -322,63 +338,73 @@ function CategoryTabs({ tab, primary, more, onPick }: {
           </button>
         ))}
       </div>
-      <MoreTabs tab={tab} tabs={[...primary.slice(count), ...more]} onPick={onPick} />
+      <MoreTabs buttonRef={moreRef} tab={tab} tabs={[...primary.slice(count), ...more]} onPick={onPick} />
     </div>
   );
 }
 
 /** The quiet "More" pill: it carries the picked category's name while one of its own is open. */
-function MoreTabs({ tab, tabs, onPick }: {
+function MoreTabs({ tab, tabs, onPick, buttonRef }: {
   tab: CategoryTabId;
   tabs: readonly CategoryTabId[];
   onPick: (tab: CategoryTabId) => void;
+  /** The row measures this button, so its width decides how many pills fit. */
+  buttonRef?: React.MutableRefObject<HTMLButtonElement | null>;
 }) {
-  const [open, setOpen] = useState(false);
-  const anchorRef = useRef<HTMLButtonElement | null>(null);
+  // The repo's shared keyboard rules: the first item takes focus on open,
+  // Escape closes and hands focus back, and a choice returns focus too.
+  const menu = useAnchoredActionMenu();
   const picked = tabs.includes(tab);
+  // The picked category takes focus instead of the first item, when it is here.
+  useEffect(() => {
+    if (!menu.open) return;
+    const items = menu.menuRef.current;
+    items?.querySelector<HTMLButtonElement>('button[aria-checked="true"]')?.focus();
+  }, [menu.open, menu.menuRef]);
   return (
     <>
       <button
-        ref={anchorRef}
+        {...menu.triggerProps}
+        ref={(node) => {
+          menu.anchorRef.current = node;
+          if (buttonRef) buttonRef.current = node;
+        }}
         type="button"
         className="ade-ca-tab"
         data-picked={picked ? "true" : undefined}
-        aria-haspopup="menu"
-        aria-expanded={open}
         data-testid="integrations-tab-more"
-        onClick={() => setOpen((prev) => !prev)}
       >
         {picked ? CATEGORY_LABELS[tab] : "More"}
         <CaretDown size={11} weight="bold" aria-hidden />
       </button>
       <AnchoredMenu
-        open={open}
-        anchorRef={anchorRef}
-        onClose={() => setOpen(false)}
+        open={menu.open}
+        anchorRef={menu.anchorRef}
+        onClose={menu.close}
         placement="bottom-end"
         offset={6}
         zIndex={Z_LAYERS.popover}
         role="menu"
         aria-label="More categories"
         className="ade-ca-menu"
+        onKeyDown={menu.closeOnEscape}
       >
-        {tabs.map((id) => (
-          <button
-            key={id}
-            type="button"
-            role="menuitemradio"
-            aria-checked={tab === id}
-            className="ade-ca-menu-item"
-            data-testid={`integrations-tab-${id}`}
-            onClick={() => {
-              setOpen(false);
-              onPick(id);
-            }}
-          >
-            <span>{CATEGORY_LABELS[id]}</span>
-            {tab === id ? <Check size={12} weight="bold" aria-hidden /> : null}
-          </button>
-        ))}
+        <div ref={menu.menuRef} style={{ display: "contents" }}>
+          {tabs.map((id) => (
+            <button
+              key={id}
+              type="button"
+              role="menuitemradio"
+              aria-checked={tab === id}
+              className="ade-ca-menu-item"
+              data-testid={`integrations-tab-${id}`}
+              onClick={menu.run(() => onPick(id))}
+            >
+              <span>{CATEGORY_LABELS[id]}</span>
+              {tab === id ? <Check size={12} weight="bold" aria-hidden /> : null}
+            </button>
+          ))}
+        </div>
       </AnchoredMenu>
     </>
   );
@@ -635,28 +661,46 @@ export function IntegrationsHome({
 
   const connectedRows = useMemo(() => allRows.filter((row) => row.connected), [allRows]);
 
+  const { primaryTabs, moreTabs } = useMemo(() => {
+    const stocked = new Set(allRows.map((row) => row.category));
+    return {
+      primaryTabs: PRIMARY_TABS.filter((id) => id === "popular" || id === "all" || stocked.has(id)),
+      moreTabs: MORE_TABS.filter((id) => stocked.has(id)),
+    };
+  }, [allRows]);
+
+  // A category can stop existing (the local Mac apps go away with the machine).
+  // Then the page falls back to Popular instead of showing nothing.
+  const activeTab: CategoryTabId =
+    tab === "connected" || primaryTabs.includes(tab) || moreTabs.includes(tab) ? tab : "popular";
+
   const groups = useMemo<Array<{ label: string | null; rows: UnifiedRow[] }>>(() => {
     if (needle) {
       return [{ label: null, rows: allRows.filter((row) => matches(needle, row.name, row.description, row.key)) }];
     }
-    if (tab === "all") {
+    if (activeTab === "all") {
       return GROUP_ORDER.map((id) => ({ label: CATEGORY_LABELS[id], rows: allRows.filter((row) => row.category === id) }));
     }
-    if (tab === "popular") return [{ label: null, rows: allRows.filter((row) => row.popular) }];
-    if (tab === "connected") return [{ label: CATEGORY_LABELS.connected, rows: connectedRows }];
-    return [{ label: CATEGORY_LABELS[tab], rows: allRows.filter((row) => row.category === tab) }];
-  }, [allRows, connectedRows, needle, tab]);
+    if (activeTab === "popular") return [{ label: null, rows: allRows.filter((row) => row.popular) }];
+    if (activeTab === "connected") return [{ label: CATEGORY_LABELS.connected, rows: connectedRows }];
+    return [{ label: CATEGORY_LABELS[activeTab], rows: allRows.filter((row) => row.category === activeTab) }];
+  }, [allRows, connectedRows, needle, activeTab]);
   const shownGroups = groups.filter((group) => group.rows.length > 0);
-
-  const stocked = new Set(allRows.map((row) => row.category));
-  const primaryTabs = PRIMARY_TABS.filter((id) => id === "popular" || id === "all" || stocked.has(id));
-  const moreTabs = MORE_TABS.filter((id) => stocked.has(id));
 
   // The overlapping icons beside "N connected".
   // At most two of a kind, so they show the spread of what is connected.
-  const connectedPreview = connectedRows
-    .filter((row, index) => connectedRows.slice(0, index).filter((other) => other.kind === row.kind).length < 2)
-    .slice(0, 5);
+  const connectedPreview = useMemo(() => {
+    const perKind = new Map<UnifiedRow["kind"], number>();
+    const preview: UnifiedRow[] = [];
+    for (const row of connectedRows) {
+      const seen = perKind.get(row.kind) ?? 0;
+      if (seen >= 2) continue;
+      perKind.set(row.kind, seen + 1);
+      preview.push(row);
+      if (preview.length === 5) break;
+    }
+    return preview;
+  }, [connectedRows]);
 
   return (
     <div id="connect-apps" data-settings-anchor="connect-apps" className="ade-ig-home ade-ca-home">
@@ -667,7 +711,7 @@ export function IntegrationsHome({
         <button
           type="button"
           className="ade-ca-connected"
-          aria-pressed={tab === "connected"}
+          aria-pressed={activeTab === "connected"}
           data-testid="integrations-connected-pill"
           onClick={() => {
             setQuery("");
@@ -696,7 +740,7 @@ export function IntegrationsHome({
         />
       </label>
 
-      {!needle ? <CategoryTabs tab={tab} primary={primaryTabs} more={moreTabs} onPick={setTab} /> : null}
+      {!needle ? <CategoryTabs tab={activeTab} primary={primaryTabs} more={moreTabs} onPick={setTab} /> : null}
 
       {composio.phase === "error" && composio.error ? (
         <Banner
@@ -726,7 +770,7 @@ export function IntegrationsHome({
         <div className="ade-ca-empty">
           {needle
             ? `No apps match "${query.trim()}".`
-            : tab === "connected"
+            : activeTab === "connected"
               ? "No apps connected yet. Pick one from Popular to connect it."
               : "No apps here yet."}
         </div>

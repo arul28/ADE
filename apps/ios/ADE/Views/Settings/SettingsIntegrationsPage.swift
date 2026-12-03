@@ -62,6 +62,13 @@ struct SettingsIntegrationsPage: View {
     appSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
   }
 
+  /// What an empty list says, for a search, the connected apps or a category.
+  private var emptyAppsMessage: String {
+    if !searchNeedle.isEmpty { return "No apps match." }
+    if appFilter == .connected { return "No apps connected yet." }
+    return "No apps in this category."
+  }
+
   private var shownApps: [ComposioCuratedAppEntry] {
     let needle = searchNeedle
     if !needle.isEmpty {
@@ -99,7 +106,7 @@ struct SettingsIntegrationsPage: View {
         })
       }
       if shownApps.isEmpty {
-        Text(searchNeedle.isEmpty ? "No apps connected yet." : "No apps match.")
+        Text(emptyAppsMessage)
           .font(.system(size: 14))
           .foregroundStyle(ADEColor.textMuted)
           .frame(maxWidth: .infinity, minHeight: 72)
@@ -676,6 +683,8 @@ final class ComposioAppsStore: ObservableObject {
 
   private var webSession: ASWebAuthenticationSession?
   private let anchor = ComposioWebAuthAnchor()
+  /// How many loads run now. The spinner stops when the last one ends.
+  private var loadDepth = 0
 
   var allDisplayApps: [ComposioCuratedAppEntry] {
     var seen = Set<String>()
@@ -746,9 +755,13 @@ final class ComposioAppsStore: ObservableObject {
 
   func load(sync: Bool) async {
     if isFixture { return }
+    loadDepth += 1
     loading = true
     errorMessage = nil
-    defer { loading = false }
+    defer {
+      loadDepth = max(0, loadDepth - 1)
+      loading = loadDepth > 0
+    }
     guard let (data, status) = await send("GET", path: sync ? "composio/connections?sync=1" : "composio/connections") else {
       return
     }
@@ -815,8 +828,10 @@ final class ComposioAppsStore: ObservableObject {
     permissions: ComposioTierPolicyDTO? = nil,
     allowedActions: [String]? = nil
   ) async {
-    // The row shows the new value at once; a save that fails reads the old one back.
+    // The row shows the new value at once; a save that fails puts the old one back.
+    var previous: ComposioConnectionItem?
     if let index = connections.firstIndex(where: { $0.id == connectionId }) {
+      previous = connections[index]
       if let label { connections[index].label = label }
       if let whereScope { connections[index].whereScope = whereScope }
       if let permissions { connections[index].permissions = permissions }
@@ -837,15 +852,34 @@ final class ComposioAppsStore: ObservableObject {
     }
     if let allowedActions { body["allowedActions"] = allowedActions }
     guard let (_, status) = await send("PATCH", path: encodedConnectionPath(connectionId), body: body) else {
+      // The request never reached the server, so put the old values back here.
       let failure = errorMessage
-      await load(sync: false)
-      errorMessage = errorMessage ?? failure
+      restore(previous, label: label, whereScope: whereScope, permissions: permissions, allowedActions: allowedActions)
+      errorMessage = failure ?? "Couldn't save connection settings."
+      return
+    }
+    guard (200..<300).contains(status) else {
+      restore(previous, label: label, whereScope: whereScope, permissions: permissions, allowedActions: allowedActions)
+      errorMessage = "Couldn't save connection settings."
       return
     }
     await load(sync: false)
-    if !(200..<300).contains(status) {
-      errorMessage = "Couldn't save connection settings."
-    }
+  }
+
+  /// Puts back only the fields this save touched (and only if no newer edit
+  /// superseded them), so a parallel save on another field is not lost.
+  private func restore(
+    _ previous: ComposioConnectionItem?,
+    label: String?,
+    whereScope: ComposioWhereScopeDTO?,
+    permissions: ComposioTierPolicyDTO?,
+    allowedActions: [String]?
+  ) {
+    guard let previous, let index = connections.firstIndex(where: { $0.id == previous.id }) else { return }
+    if let label, connections[index].label == label { connections[index].label = previous.label }
+    if let whereScope, connections[index].whereScope == whereScope { connections[index].whereScope = previous.whereScope }
+    if let permissions, connections[index].permissions == permissions { connections[index].permissions = previous.permissions }
+    if let allowedActions, connections[index].allowedActions == allowedActions { connections[index].allowedActions = previous.allowedActions }
   }
 
   func disconnect(connectionId: String) async {
@@ -1025,12 +1059,7 @@ private struct SettingsComposioAccountCard: View {
   var body: some View {
     ADESettingsRows {
       header
-      menuRow("Where", value: whereSummary, options: [("everywhere", "Everywhere"), ("cloud", "\(Brand.cloudName) only")], selected: whereChoice) { choice in
-        save(whereScope: ComposioWhereScopeDTO(
-          mode: choice == "cloud" ? "only" : "everywhere",
-          machines: choice == "cloud" ? ["__ade_cloud__"] : []
-        ))
-      }
+      whereRow
       tierRow("Read", \.read, Self.readOptions)
       tierRow("Write & send", \.write, Self.actionOptions)
       tierRow("Delete", \.delete, Self.actionOptions)
@@ -1059,19 +1088,25 @@ private struct SettingsComposioAccountCard: View {
 
   private var header: some View {
     HStack(spacing: 11) {
-      Circle()
-        .fill(status.tone.color)
-        .frame(width: 9, height: 9)
-        .accessibilityLabel(status.text)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(title)
-          .font(.system(size: 17, weight: .semibold))
-          .foregroundStyle(ADEColor.textPrimary)
-        Text(subtitle)
-          .font(.system(size: 13))
-          .foregroundStyle(ADEColor.textSecondary)
+      // The dot is colour only. The status reads as the name's value instead,
+      // because a Shape drops an accessibility label.
+      HStack(spacing: 11) {
+        Circle()
+          .fill(status.tone.color)
+          .frame(width: 9, height: 9)
+          .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(title)
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(ADEColor.textPrimary)
+          Text(subtitle)
+            .font(.system(size: 13))
+            .foregroundStyle(ADEColor.textSecondary)
+        }
+        .lineLimit(1)
       }
-      .lineLimit(1)
+      .accessibilityElement(children: .combine)
+      .accessibilityValue(status.text)
       Spacer(minLength: 8)
       Button("Rename") {
         draftName = account.label
@@ -1140,6 +1175,22 @@ private struct SettingsComposioAccountCard: View {
   }
 
   // MARK: - Where
+
+  /// The phone sets "Everywhere" or the cloud. A scope that names computers
+  /// belongs to the desktop, so the phone shows it and does not change it.
+  @ViewBuilder
+  private var whereRow: some View {
+    if let choice = whereChoice {
+      menuRow("Where", value: whereSummary, options: [("everywhere", "Everywhere"), ("cloud", "\(Brand.cloudName) only")], selected: choice) { next in
+        save(whereScope: ComposioWhereScopeDTO(
+          mode: next == "cloud" ? "only" : "everywhere",
+          machines: next == "cloud" ? ["__ade_cloud__"] : []
+        ))
+      }
+    } else {
+      ADESettingsValueRow(title: "Where", value: whereSummary, hint: "Set on your computer")
+    }
+  }
 
   private var whereChoice: String? {
     guard let scope = account.whereScope, scope.mode != "everywhere" else { return "everywhere" }

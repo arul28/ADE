@@ -26,8 +26,37 @@ function Tile({ src, size }: { src: string; size: number }) {
   );
 }
 
+/** One letter on a plain tile, for an app whose art is missing or fails. */
+function Monogram({ name, size }: { name: string; size: number }) {
+  return (
+    <span
+      className="ade-app-icon"
+      data-remote="true"
+      style={{ width: size, height: size, fontSize: size * 0.42 }}
+      aria-hidden
+    >
+      {name.trim().charAt(0).toUpperCase()}
+    </span>
+  );
+}
+
 export function MacAppIcon({ id, size = 40 }: { id: MacAppId; size?: number }) {
-  return <Tile src={artUrl(`mac-${id}.svg`) ?? ""} size={size} />;
+  const bundled = artUrl(`mac-${id}.svg`);
+  const [failedId, setFailedId] = useState<MacAppId | null>(null);
+  // An empty src asks the page for itself, so a missing file shows a letter.
+  if (!bundled || failedId === id) return <Monogram name={id} size={size} />;
+  return (
+    <span className="ade-app-icon" style={{ width: size, height: size }} aria-hidden>
+      <img
+        src={bundled}
+        alt=""
+        width={size}
+        height={size}
+        draggable={false}
+        onError={() => setFailedId(id)}
+      />
+    </span>
+  );
 }
 
 export function ComposioAppIcon({ slug, name, size = 40 }: { slug: string; name: string; size?: number }) {

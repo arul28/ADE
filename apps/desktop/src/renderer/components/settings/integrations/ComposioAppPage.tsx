@@ -106,6 +106,9 @@ function Account({
 }) {
   const [label, setLabel] = useState(connection.label || connection.accountHint || "");
   const [busy, setBusy] = useState(false);
+  // A name that saves does not disable Disconnect: a blur that saves the name
+  // must not swallow the click that caused it.
+  const [savingLabel, setSavingLabel] = useState(false);
 
   useEffect(() => {
     setLabel(connection.label || connection.accountHint || "");
@@ -114,13 +117,14 @@ function Account({
   const commitLabel = async () => {
     const trimmed = label.trim();
     if (trimmed === (connection.label || "")) return;
-    setBusy(true);
+    setSavingLabel(true);
     await state.update(connection.id, { label: trimmed });
-    setBusy(false);
+    setSavingLabel(false);
   };
 
   const { tone: statusTone, text: statusText } = CONNECTION_STATUS_VIEW[connection.status];
-  const hint = connection.accountHint && connection.accountHint !== label ? connection.accountHint : null;
+  // The saved name, not the field, so the hint does not flicker while typing.
+  const hint = connection.accountHint && connection.accountHint !== connection.label ? connection.accountHint : null;
 
   const save = (patch: Parameters<ComposioConnectionsState["update"]>[1]) => {
     setBusy(true);
@@ -136,7 +140,7 @@ function Account({
             value={label}
             placeholder={appName}
             aria-label="Account name"
-            disabled={busy}
+            disabled={busy || savingLabel}
             onChange={(e) => setLabel(e.target.value)}
             onBlur={() => void commitLabel()}
             onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
@@ -307,9 +311,9 @@ export function ComposioAppPage({
         accounts.map((conn) => <Account key={conn.id} connection={conn} appName={appName} state={state} />)
       ) : (
         <ModernRows>
-          <ModernRow title="Read" hint="Agents search and read items in your account." control={<span className="ade-app-default">Runs automatically</span>} />
-          <ModernRow title="Write & send" hint="You approve each message, draft, or edit." control={<span className="ade-app-default">Asks first</span>} />
-          <ModernRow title="Delete" hint="You approve each one." control={<span className="ade-app-default">Asks first</span>} />
+          <ModernRow title="Read" hint="Agents search and read items in your account." control={<span className="ade-app-default">Run automatically</span>} />
+          <ModernRow title="Write & send" hint="You approve each message, draft, or edit." control={<span className="ade-app-default">Ask first</span>} />
+          <ModernRow title="Delete" hint="You approve each one." control={<span className="ade-app-default">Ask first</span>} />
         </ModernRows>
       )}
 
