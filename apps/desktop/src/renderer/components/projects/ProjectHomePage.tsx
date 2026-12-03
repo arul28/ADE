@@ -191,7 +191,14 @@ function ProjectIssues({ issues, machine, loading, hasCheckouts, available, retr
 }) {
   const [boardOpen, setBoardOpen] = useState(false);
   const [linkedOnly, setLinkedOnly] = useState(false);
-  const shown = linkedOnly && machine !== ALL_SCOPE ? issues.filter((issue) => issue.lanes.some((lane) => lane.machineId === machine)) : issues;
+  const [status, setStatus] = useState("");
+  const [query, setQuery] = useState("");
+  const scoped = linkedOnly && machine !== ALL_SCOPE ? issues.filter((issue) => issue.lanes.some((lane) => lane.machineId === machine)) : issues;
+  const statuses = [...new Set(scoped.map((issue) => issue.status))].sort();
+  const selectedStatus = statuses.includes(status) ? status : "";
+  const search = query.trim().toLocaleLowerCase();
+  const shown = scoped.filter((issue) => (!selectedStatus || issue.status === selectedStatus)
+    && (!search || [issue.label, issue.title, issue.assignee].some((text) => text?.toLocaleLowerCase().includes(search))));
   const columns = new Map<string, ProjectHomeIssue[]>();
   for (const issue of boardOpen ? shown : []) {
     const group = `${issue.tracker}: ${issue.status}`;
@@ -206,8 +213,14 @@ function ProjectIssues({ issues, machine, loading, hasCheckouts, available, retr
         <Plus size={12} aria-hidden /> New Linear issue
       </button>
     </div>
+    {scoped.length > 0 && <div className="ade-project-issue-filters">
+      <input type="search" aria-label="Search linked issues by title, identifier or assignee" placeholder="Find an issue…" value={query} onChange={(event) => setQuery(event.target.value)} />
+      <select aria-label="Filter linked issues by status" value={selectedStatus} onChange={(event) => setStatus(event.target.value)}>
+        <option value="">All statuses</option>{statuses.map((name) => <option key={name}>{name}</option>)}
+      </select>
+    </div>}
     {machine !== ALL_SCOPE ? <label className="ade-project-home-filter"><input type="checkbox" checked={linkedOnly} onChange={(event) => setLinkedOnly(event.target.checked)} /> Linked to work on this machine</label> : null}
-    {!shown.length ? <Empty>{loading ? "Loading linked issues…" : available ? "No linked issues yet."
+    {!shown.length ? <Empty>{loading ? "Loading linked issues…" : scoped.length ? "No issues match these filters." : available ? "No linked issues yet."
       : hasCheckouts ? "Couldn’t load linked issues for this project." : "Connect a checkout to see its linked issues."}</Empty>
       : <div className="kit-card-body ade-project-home-scroll" data-flush="true">
       <ul className="ade-project-home-list">{shown.slice(0, MAX_ROWS).map((issue) => <IssueRow key={issue.key} issue={issue} checkoutFor={checkoutFor} />)}</ul>
