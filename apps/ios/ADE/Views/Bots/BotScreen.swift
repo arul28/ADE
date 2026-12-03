@@ -334,6 +334,8 @@ struct BotScreen: View {
   @StateObject private var model: BotPageModel
   @State private var phase: BotScreenPhase = .loading
   @State private var attempt = 0
+  /// A wake for a held first message is running (one at a time).
+  @State private var heldWaking = false
   @State private var profileOpen = false
   @State private var settingsOpen = false
   @State private var headerClip: BotAvatarState = .signature
@@ -623,7 +625,13 @@ struct BotScreen: View {
         return
       }
       if store.hasHeldFirstMessage(for: bot.id) {
-        phase = .starting
+        // Its computer exists: wake it (again, after a failed wake or a
+        // reopen). One still being made starts on its own.
+        if view.fleetKey != nil {
+          await wakeForHeldMessage(bot)
+        } else {
+          phase = .starting
+        }
         return
       }
       if let sessionId = nonEmptyTrimmed(bot.status?.sessionId), let chatKey = syncService.botChatFleetKey(view) {
@@ -714,14 +722,29 @@ struct BotScreen: View {
       phase = .starting
       // The brain writes the scout's chat and home rows: read them.
       await store.reload()
-      if wakeHome {
-        // Wakes it and waits (a resting computer never wakes on its own). A
-        // home that stays down keeps the message held; nothing is lost.
-        _ = try? await syncService.botsCall(bot, method: "getState")
-      }
+      if wakeHome { await wakeForHeldMessage(bot) }
     } catch {
       ADEHaptics.error()
       firstError = error.localizedDescription
+    }
+  }
+
+  /// Wakes a cloud scout's computer for its held first message and waits (a
+  /// resting computer never wakes on its own). Once it is up, `load` sees the
+  /// live home and `ensure` delivers the message. A refused wake says so, with
+  /// Try again (which wakes again); the message stays held on the phone.
+  @MainActor
+  private func wakeForHeldMessage(_ bot: BotSummary) async {
+    guard !heldWaking else { return }
+    heldWaking = true
+    defer { heldWaking = false }
+    phase = .starting
+    do {
+      _ = try await syncService.botsCall(bot, method: "getState")
+    } catch {
+      let current = store.bot(bot.id) ?? bot
+      guard store.hasHeldFirstMessage(for: bot.id), !syncService.botHomeView(current).live else { return }
+      phase = .failed("\(bot.name)'s \(Brand.cloudName) computer didn't start: \(error.localizedDescription) Your first message is saved on this phone and goes as soon as it's up.")
     }
   }
 
