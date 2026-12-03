@@ -37,6 +37,12 @@ export type MachineBoundAgentChatApi = AgentChatApi & {
    * stays idle.
    */
   consumeQueuedByAccount?(sessionId: string): boolean;
+  /**
+   * True when a `send` with these files will be held for a computer that
+   * rests (a scout's DAEX Cloud home, made or not yet): no turn starts from
+   * here, so the pane never shows "Thinking" or Stop for it, only "On its way".
+   */
+  holdsSend?(args: { attachments?: readonly unknown[]; contextAttachments?: readonly unknown[] }): boolean;
 };
 
 /**

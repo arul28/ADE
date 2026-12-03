@@ -1,5 +1,6 @@
 // First: folds DAEX_* env vars into the ADE_* names the code reads
 // (shared/envAliases.ts). A no-op when cli.ts already did it.
+import { isPathInside } from "../../desktop/src/main/services/shared/pathCompare";
 import "../../desktop/src/shared/envAliasesInit";
 import { describeDaexEnvAliasConflicts, takeDaexEnvAliasConflicts } from "../../desktop/src/shared/envAliases";
 import "./lib/packagedRuntimeFlag";
@@ -360,6 +361,7 @@ import {
   resolveReachableMachineDesktopBridgeSocketPath,
 } from "./services/projects/machineLayout";
 import { migrateProjectAdeDirAtOpen } from "./services/projects/adeDirMigrationGuards";
+import { repairRenamedProject } from "./services/projects/renamedFolder";
 import { repointMovedDataFolders } from "./services/projects/dataFolderRepoint";
 import { captureProblem } from "../../desktop/src/shared/sentry/capture";
 import { resolveDefaultAdeHome, resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
@@ -1402,6 +1404,14 @@ export async function createAdeRuntime(args: {
       } catch (error) {
         logger.warn("daex_dir.paths_repoint_failed", { projectRoot, error: error instanceof Error ? error.message : String(error) });
       }
+      // The person renamed the project's folder by hand.
+      await repairRenamedProject({
+        db: { all: (sql, params) => openDb.all(sql, params), run: (sql, params) => openDb.runChanged(sql, params) },
+        projectRoot,
+        logger,
+      }).catch((error: unknown) => {
+        logger.warn("project.renamed_folder_repair_failed", { projectRoot, error: error instanceof Error ? error.message : String(error) });
+      });
     }
     enterBootPhase("services");
   } catch (error) {
@@ -4048,6 +4058,13 @@ export async function createAdeRuntime(args: {
       return ctoOriginCache.keys;
     };
     const ctoRepoScope = (): string | null => ctoRepoKeys()?.write ?? null;
+    // This computer can hold two folders of one repository (renamed on GitHub
+    // and cloned again). Its CTO lives in one of them; the other runs none and
+    // saves nothing over it.
+    const ctoInOtherFolder = (): string | null => {
+      const folder = projectScoutId ? readScoutsLink()?.ctoInOtherFolder(projectScoutId, scoutRegistryProjectId) : null;
+      return folder ? `This project's CTO lives in its other folder on this computer, ${folder.rootPath}. Open the project there to talk to it.` : null;
+    };
     const chatServiceForCtoCopy = agentChatService;
     // The bots scope's scouts each have their own copy (`createBotServices`).
     const ctoAccountCopy: CtoAccountCopyService | null = chatServiceForCtoCopy && accountVaultStore && !botsScopeArgs
@@ -4063,7 +4080,7 @@ export async function createAdeRuntime(args: {
                 sync: () => accountSettingsStore.sync(),
               }
             : null,
-          deviceId: readSyncDeviceId,
+          deviceId: () => (ctoInOtherFolder() ? null : readSyncDeviceId()),
           deviceName: () => {
             try {
               return syncService?.getDeviceRegistryService().ensureLocalDevice().name ?? null;
@@ -4096,10 +4113,11 @@ export async function createAdeRuntime(args: {
         : null);
       chatServiceForCtoCopy.setCtoAccountCopyHooks({
         homeGate: async (ctoName) => {
-          const message = ctoDeleted();
+          const message = ctoDeleted() ?? ctoInOtherFolder();
           return message ? { ok: false, message } : await ctoAccountCopy.homeGate(ctoName);
         },
-        routineHoldReason: () => ctoDeleted() ?? ctoAccountCopy.routineHoldReason(),
+        routineHoldReason: () => ctoDeleted() ?? ctoInOtherFolder() ?? ctoAccountCopy.routineHoldReason(),
+        noNewChatReason: ctoInOtherFolder,
         carriedTail: () => ctoAccountCopy.carriedTail(),
         dropCarriedTail: () => ctoAccountCopy.dropCarriedTail(),
         applyCarriedRoutines: () => ctoAccountCopy.applyCarriedRoutines(),
@@ -4116,7 +4134,13 @@ export async function createAdeRuntime(args: {
     if (projectScoutId && agentChatService) {
       const chatForScouts = agentChatService;
       const link = scoutsLinkAtOpen ?? readScoutsLink();
-      if (link) {
+      // A folder that runs no CTO reports no status and no model for it.
+      let ctoAttached = false;
+      let ctoClosed = false;
+      teardown.push(() => { ctoClosed = true; });
+      const attachCto = (): void => {
+        if (!link || ctoAttached || ctoClosed || !projectScoutId || ctoInOtherFolder()) return;
+        ctoAttached = true;
         teardown.push(link.attachChatService(chatForScouts));
         const mirrorLook = () => { if (projectScoutId) link.mirrorLegacyAvatar(projectScoutId, ctoStateService); };
         // Its model: the account's brain row and the CTO's own pick, kept the same here.
@@ -4129,6 +4153,12 @@ export async function createAdeRuntime(args: {
         // The account may learn only now that this repository was renamed, and
         // that another address's CTO is this one: the same chat goes by its id.
         const followScoutId = () => {
+          // It can also learn that the CTO lives in this repository's other folder: this one then saves no model for it.
+          if (ctoInOtherFolder()) {
+            ctoBrainNoteRef.current = null;
+            brain.stop();
+            return;
+          }
           const next = scoutIdNow();
           if (!next || next === projectScoutId || !projectScoutSet || !botServices) return;
           if (projectScoutId) botServices.remove(projectScoutId);
@@ -4143,6 +4173,10 @@ export async function createAdeRuntime(args: {
         const carryOver = async (waitForAddresses: boolean): Promise<void> => {
           // A DAEX Cloud computer's own folder is no project of the person's.
           if (!scoutProjectOrigin && isAdeCloudComputer()) return;
+          // Nor is DAEX's own folder for chats with no project (`personal-chats`,
+          // the "workspaces" system project): it never gets a CTO.
+          const personalChatsDir = resolveMachineAdeLayout().personalChatsDir;
+          if (personalChatsDir && isPathInside(projectRoot, personalChatsDir)) return;
           // Read now, not from the minute's cache: the list may have just arrived.
           const keys = scoutProjectScope?.startsWith("repo:") && accountAuthService.getStatus().userId
             ? repositoryKeysOnThisComputer(scoutProjectScope, accountAuthService.getStatus().userId ?? null)
@@ -4204,7 +4238,12 @@ export async function createAdeRuntime(args: {
         const stopWaiting = setTimeout(() => startCarryOver(false), CTO_ADDRESS_WAIT_MS);
         stopWaiting.unref?.();
         teardown.push(() => clearTimeout(stopWaiting));
-      }
+      };
+      attachCto();
+      // The claim can bring the CTO here (its old folder was deleted): then it starts now.
+      void link?.claimCtoFolder(projectScoutId, scoutRegistryProjectId).then(attachCto).catch((error: unknown) => {
+        logger.warn("bots.cto_folder_claim_failed", { error: error instanceof Error ? error.message : String(error) });
+      });
     }
     // A new CLI session that names no account starts where a new chat would.
     const chatServiceForCliAccounts = agentChatService;

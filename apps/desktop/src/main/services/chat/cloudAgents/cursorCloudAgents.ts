@@ -3,6 +3,7 @@
  * API key) lists and stops agents, the chat service streams them. Archive and
  * launch need their own host capability; without it the verb says so.
  */
+import { sameRepositoryHere } from "../../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import type {
   CloudAgent,
   CloudAgentList,
@@ -110,7 +111,7 @@ export function cursorCloudAgents(ctx: CloudAgentsContext, cursor: CursorCloudAg
         excerpt: entry.agent.summary && entry.agent.summary !== entry.agent.name ? entry.agent.summary : null,
         createdAt: toIso(entry.agent.createdAt),
         updatedAt: toIso(entry.agent.lastModified),
-        inThisProject: entry.matchedBy !== "account" || (Boolean(key) && (entry.agent.repos ?? []).some((repo) => repoMatchKey(repo) === key)),
+        inThisProject: entry.matchedBy !== "account" || (Boolean(key) && (entry.agent.repos ?? []).some((repo) => sameRepositoryHere(repoMatchKey(repo), key))),
         link: chat ? ctx.linkFor(chat, lanes) : entry.ownership.laneId && entry.ownership.sessionId
           ? {
               chatSessionId: entry.ownership.sessionId,

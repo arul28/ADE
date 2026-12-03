@@ -10,10 +10,11 @@ import type {
 } from "../shared/chatFallbackChain";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import type { MessagesIntegrationSettings, MessagesIntegrationStatus } from "../shared/types/messagesIntegration";
-import type { MacAppId, MacAppSettings } from "../shared/types/macAppsIntegration";
+import type { MacAppId, MacAppSettings, MacAppStatus } from "../shared/types/macAppsIntegration";
 import type {
   ComposioApprovalDecision,
   ComposioApprovalStatus,
+  ComposioProjectsScope,
   ComposioTierPolicy,
   ComposioWhereScope,
 } from "../shared/composioConnections";
@@ -191,7 +192,7 @@ import type {
   CtoCloudHomeMethod,
 } from "../shared/ctoCloudHome";
 import type { CloudAccountState, CloudAgentLimits, CloudComputerStatus, CloudCreateProgress, CloudInviteRedeemOutcome, CloudMachineActionArgs, CloudMachineActionResult, CloudMachinesResult, CloudOpenCheckoutResult, CloudPaidPlanId, CloudPlanCleanupPick, CloudPlanId, CloudAdProofAnswer, CloudAdSentRequest, CloudAdStartedRequest, CloudSponsoredAdAnswer, CloudSponsoredAdRequest, CloudSponsoredChoice, CloudSponsoredConsent, CloudSponsoredHideRequest, CloudSponsoredSeenRequest, CloudSponsoredState, CloudSponsoredRefusal, CloudStatus, CloudFreeModelsSeenRequest, CloudFreeModelsState } from "../shared/adeCloud";
-import type { CloudSavedChatDeleteArgs, CloudSavedChatList, CloudSavedChatPage, CloudSavedChatProofArgs, CloudSavedChatProofResult, CloudSavedChatReadArgs, CloudSavedChatsListArgs } from "../shared/cloudSavedChats";
+import type { CloudSavedChatDeleteArgs, CloudSavedChatList, CloudSavedChatPage, CloudSavedChatProofArgs, CloudSavedChatProofResult, CloudSavedChatReadArgs, CloudSavedChatsListArgs, CloudSavedLaneDeleteArgs } from "../shared/cloudSavedChats";
 import type { CloudSignInEnd, CloudSignInClaudeStartArgs, CloudSignInId, CloudSignInStatus } from "../shared/cloudSignIns";
 import type { CloudAccessIpcAnswer, CloudChatSendAnswer, CloudChatSendRequest } from "../shared/adeCloudMachine";
 import type { CloudCarriedSignIns, CloudPhoneState, CloudLaneBackup, CloudLaunchRecord as AccountCloudLaunchRecord, CloudModelCatalog } from "../../../account-directory/src/cloud/contract";
@@ -6667,10 +6668,10 @@ const adeBridge = {
       callPinnedOrBoundRuntimeActionOr(pin, "ade_project", "runIntegrityCheck", {}, () =>
         ipcRenderer.invoke(IPC.projectStateRunIntegrityCheck),
       ),
-    onMissing: (cb: (data: { rootPath: string }) => void) => {
+    onMissing: (cb: (data: { rootPath: string; movedTo?: string }) => void) => {
       const listener = (
         _event: Electron.IpcRendererEvent,
-        payload: { rootPath: string },
+        payload: { rootPath: string; movedTo?: string },
       ) => cb(payload);
       ipcRenderer.on(IPC.projectMissing, listener);
       return () => ipcRenderer.removeListener(IPC.projectMissing, listener);
@@ -15307,6 +15308,7 @@ const adeBridge = {
         machineKey,
         connect: options?.connect !== false,
         background: options?.background === true,
+        ...(options?.forceWakeCheck === true ? { forceWakeCheck: true } : {}),
       }),
     addressFor: (machineKey: string): Promise<MachineAddress | null> =>
       ipcRenderer.invoke(IPC.machinesAddressFor, { machineKey }),
@@ -15544,6 +15546,7 @@ const adeBridge = {
       list: (args: CloudSavedChatsListArgs): Promise<CloudSavedChatList | null> => ipcRenderer.invoke(IPC.cloudSavedChatsList, args),
       read: (args: CloudSavedChatReadArgs): Promise<CloudSavedChatPage | null> => ipcRenderer.invoke(IPC.cloudSavedChatsRead, args),
       delete: (args: CloudSavedChatDeleteArgs): Promise<void> => ipcRenderer.invoke(IPC.cloudSavedChatsDelete, args),
+      deleteLane: (args: CloudSavedLaneDeleteArgs): Promise<void> => ipcRenderer.invoke(IPC.cloudSavedChatsDeleteLane, args),
       /** One proof picture a saved chat cited: account-level, by the chat's own saved copy, so no pin. */
       readProof: (args: CloudSavedChatProofArgs): Promise<CloudSavedChatProofResult | null> => ipcRenderer.invoke(IPC.cloudSavedChatsReadProof, args),
     },
@@ -15647,20 +15650,40 @@ const adeBridge = {
       ),
   },
   macApps: {
-    listStatuses: () => ipcRenderer.invoke(IPC.macAppsListStatuses, {}),
-    getStatus: (id: MacAppId) => ipcRenderer.invoke(IPC.macAppsGetStatus, { id }),
-    setSettings: (id: MacAppId, patch: Partial<MacAppSettings>) =>
-      ipcRenderer.invoke(IPC.macAppsSetSettings, { id, patch }),
+    listStatuses: (pin?: OpenProjectBinding | null): Promise<MacAppStatus[]> =>
+      pin
+        ? callPinnedRuntimeAction<MacAppStatus[]>(pin, "mac_apps", "listStatuses", {})
+        : ipcRenderer.invoke(IPC.macAppsListStatuses, {}),
+    getStatus: (id: MacAppId, pin?: OpenProjectBinding | null): Promise<MacAppStatus> =>
+      pin
+        ? callPinnedRuntimeAction<MacAppStatus>(pin, "mac_apps", "getStatus", { args: { id } })
+        : ipcRenderer.invoke(IPC.macAppsGetStatus, { id }),
+    setSettings: (
+      id: MacAppId,
+      patch: Partial<MacAppSettings>,
+      pin?: OpenProjectBinding | null,
+    ): Promise<MacAppStatus> =>
+      pin
+        ? callPinnedRuntimeAction<MacAppStatus>(pin, "mac_apps", "setSettings", { args: { id, patch } })
+        : ipcRenderer.invoke(IPC.macAppsSetSettings, { id, patch }),
   },
   composioApps: {
     catalog: (query?: string) => ipcRenderer.invoke(IPC.composioAppsCatalog, { query }),
     list: (sync?: boolean) => ipcRenderer.invoke(IPC.composioAppsList, { sync }),
-    connect: (args: { toolkitSlug: string; appName?: string; label?: string; openBrowser?: boolean }) =>
-      ipcRenderer.invoke(IPC.composioAppsConnect, args),
+    connect: (args: {
+      toolkitSlug: string;
+      appName?: string;
+      label?: string;
+      where?: ComposioWhereScope;
+      projects?: ComposioProjectsScope;
+      permissions?: Partial<ComposioTierPolicy>;
+      openBrowser?: boolean;
+    }) => ipcRenderer.invoke(IPC.composioAppsConnect, args),
     update: (args: {
       connectionId: string;
       label?: string;
       where?: ComposioWhereScope;
+      projects?: ComposioProjectsScope;
       permissions?: Partial<ComposioTierPolicy>;
       allowedActions?: string[];
     }) => ipcRenderer.invoke(IPC.composioAppsUpdate, args),

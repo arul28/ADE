@@ -1,3 +1,4 @@
+import { currentRepositoryAddressHere } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { app, ipcMain } from "electron";
@@ -12,6 +13,7 @@ import type {
   ChatLaunchIdArgs,
   ChatLaunchCancelArgs,
   ChatLaunchQueueMessageArgs,
+  ChatLaunchSnapshot,
   OpenProjectBinding,
 } from "../../../shared/types";
 import type { RuntimeBridgeRegistration } from "../ipc/runtimeBridge";
@@ -30,6 +32,17 @@ import type { CtoCloudHomeCallRequest } from "../../../shared/ctoCloudHome";
 import { cloudLaneLaunchOutcomes, type CloudLaneAnalyticsCapture } from "./cloudLaneAnalytics";
 import type { CloudGitPreflight } from "../../../shared/cloudGitCredential";
 import { BRAND } from "../../../shared/brand";
+
+/**
+ * The launch under its repository's current address. A window matches launches
+ * to its project on this text, and a renamed repository's folders can still
+ * name the old address.
+ */
+function atCurrentAddress(launch: ChatLaunchSnapshot): ChatLaunchSnapshot {
+  const origin = launch.cloud?.projectOrigin ?? null;
+  const current = currentRepositoryAddressHere(origin);
+  return launch.cloud && current && current !== origin ? { ...launch, cloud: { ...launch.cloud, projectOrigin: current } } : launch;
+}
 
 /** The launch id of an id-based call, or null when the args carry none. */
 function launchIdOf(args: unknown): string | null {
@@ -68,7 +81,7 @@ export function registerCloudLaneLaunchIpc(args: {
     recordsDir,
     logger,
     emit: (event: ChatLaunchEvent) => {
-      sendToAllWindows(IPC.cloudLaneLaunchEvent, event);
+      sendToAllWindows(IPC.cloudLaneLaunchEvent, event.type === "launch-updated" ? { ...event, launch: atCurrentAddress(event.launch) } : event);
       countOutcome(event);
     },
     creator,
@@ -171,7 +184,7 @@ export function registerCloudLaneLaunchIpc(args: {
       return {
         owned: true,
         result: await service.start({ args: launchArgs, originUrl, localCopies }),
-        projectIdentity: normalizeGitRemoteIdentity(originUrl),
+        projectIdentity: currentRepositoryAddressHere(normalizeGitRemoteIdentity(originUrl)),
       };
     } catch (error) {
       // Refused before a record took the copies: nothing else removes them.
@@ -207,9 +220,9 @@ export function registerCloudLaneLaunchIpc(args: {
         }
       }
       case "list": {
-        const projectIdentity = normalizeGitRemoteIdentity(await readOrigin(request));
+        const projectIdentity = currentRepositoryAddressHere(normalizeGitRemoteIdentity(await readOrigin(request)));
         // No project, or one with no origin: it has no cloud launches.
-        return { owned: true, result: projectIdentity ? service.list({ originUrl: projectIdentity }) : [], projectIdentity };
+        return { owned: true, result: projectIdentity ? service.list({ originUrl: projectIdentity }).map(atCurrentAddress) : [], projectIdentity };
       }
       case "get":
       case "cancel":

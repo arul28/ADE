@@ -9,14 +9,36 @@
 
 import {
   DAEX_CLOUD_WHERE_KEY,
+  DEFAULT_PROJECTS_SCOPE,
+  DEFAULT_WHERE_SCOPE,
+  normalizeProjectsScope,
+  normalizeWhereScope,
+  projectsAllowsProject,
+  projectsScopeAllowsPersonalChats,
   whereAllowsMachine,
+  type ProjectsScope,
+  type ProjectsScopeMode,
   type WhereMode,
   type WhereScope,
 } from "../whereScope";
 
-export { DAEX_CLOUD_WHERE_KEY, whereAllowsMachine, type WhereMode, type WhereScope };
+export {
+  DAEX_CLOUD_WHERE_KEY,
+  DEFAULT_PROJECTS_SCOPE,
+  DEFAULT_WHERE_SCOPE,
+  normalizeProjectsScope,
+  normalizeWhereScope,
+  projectsAllowsProject,
+  projectsScopeAllowsPersonalChats,
+  whereAllowsMachine,
+  type ProjectsScope,
+  type ProjectsScopeMode,
+  type WhereMode,
+  type WhereScope,
+};
 export type ComposioWhereMode = WhereMode;
 export type ComposioWhereScope = WhereScope;
+export type ComposioProjectsScope = ProjectsScope;
 
 export const COMPOSIO_PATHS = {
   root: "/composio",
@@ -67,6 +89,34 @@ export const DEFAULT_COMPOSIO_TIER_POLICY: ComposioTierPolicy = {
   delete: "ask",
 };
 
+/** Parse an untrusted partial tier-policy patch, dropping invalid values. */
+export function parseTierPolicyPatch(raw: unknown): Partial<ComposioTierPolicy> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const p = raw as Record<string, unknown>;
+  const patch: Partial<ComposioTierPolicy> = {};
+  if (p.read === "auto" || p.read === "off") patch.read = p.read;
+  if (p.write === "ask" || p.write === "auto" || p.write === "off") patch.write = p.write;
+  if (p.delete === "ask" || p.delete === "auto" || p.delete === "off") patch.delete = p.delete;
+  return Object.keys(patch).length > 0 ? patch : undefined;
+}
+
+export type ComposioConnectInput = {
+  toolkitSlug: string;
+  appName?: string;
+  label?: string;
+  where?: ComposioWhereScope;
+  projects?: ComposioProjectsScope;
+  permissions?: Partial<ComposioTierPolicy>;
+};
+
+export type ComposioConnectionPatch = {
+  label?: string;
+  where?: ComposioWhereScope;
+  projects?: ComposioProjectsScope;
+  permissions?: Partial<ComposioTierPolicy>;
+  allowedActions?: string[];
+};
+
 export type ComposioToolTier = "read" | "write" | "delete";
 
 export type ComposioConnectionStatus =
@@ -86,6 +136,7 @@ export type ComposioConnectionRecord = {
   accountHint: string | null;
   status: ComposioConnectionStatus;
   where: ComposioWhereScope;
+  projects: ComposioProjectsScope;
   permissions: ComposioTierPolicy;
   /** Exact tool slugs approved via "Always allow this action". */
   allowedActions: string[];

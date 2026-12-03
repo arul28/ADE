@@ -625,6 +625,8 @@ import {
   remapGlobalStateForMove,
   replaceMovedRoots,
 } from "./services/projects/projectMoveController";
+import type { ProjectMoveRecord } from "../shared/types/projectMove";
+import { followRenamedProject } from "../../../ade-cli/src/services/projects/renamedFolder";
 import { createQuitPrompt } from "./services/runtime/quitPrompt";
 import { createUpdateImpactProbe, settledWithin } from "./services/runtime/updateImpactProbe";
 import { registerBackgroundServiceControls } from "./services/runtime/backgroundServiceControls";
@@ -2246,7 +2248,16 @@ app.whenReady().then(async () => {
       : "default",
   });
   const globalStatePath = path.join(app.getPath("userData"), "ade-state.json");
-  const saved = readGlobalState(globalStatePath);
+  let saved = readGlobalState(globalStatePath);
+  // A project whose folder the person renamed while the app was closed: the
+  // clean-up below would drop it from the list, so its new folder goes in first.
+  for (const recent of saved.recentProjects ?? []) {
+    if (recent.remote || !recent.rootPath || fs.existsSync(recent.rootPath)) continue;
+    const renamed = await followRenamedProject(recent.rootPath).catch(() => null);
+    if (!renamed) continue;
+    saved = remapGlobalStateForMove(saved, renamed, normalizeProjectRootPath);
+    writeGlobalState(globalStatePath, saved);
+  }
   const fallbackProjectRoot = path.resolve(
     app.getPath("userData"),
     "ade-project",
@@ -4453,8 +4464,9 @@ app.whenReady().then(async () => {
     openRoots: function* () {
       for (const [root, ctx] of projectContexts) if (ctx.project) yield root;
     },
-    onChange: (projectRoot, status) => {
+    onChange: async (projectRoot, status) => {
       localRuntimeLogger.warn("project.data_moved_while_open", { projectRoot, status });
+      if (status === "missing" && await followRenamedFolder(projectRoot).catch(() => null)) return;
       for (const win of BrowserWindow.getAllWindows()) {
         if (win.isDestroyed()) continue;
         try {
@@ -4501,6 +4513,53 @@ app.whenReady().then(async () => {
     },
   });
 
+  /** Points the project list and every window that knew a moved project at its new folder. */
+  const repointMovedProject = (record: ProjectMoveRecord): void => {
+    writeGlobalState(globalStatePath, remapGlobalStateForMove(readGlobalState(globalStatePath), record, normalizeProjectRoot));
+    // Every window that knew the project keeps it, at its new folder.
+    for (const roots of [...windowKnownLocalProjectRoots.values(), ...windowProjectTabRoots.values()]) {
+      replaceMovedRoots(roots, record, normalizeProjectRoot);
+    }
+    attemptedProjectRoots.record(record.destinationRoot);
+  };
+
+  /**
+   * Where a project is now when the person renamed its folder by hand: every
+   * window and the project list follow it. Null when the folder was not renamed.
+   */
+  const followRenamedFolder = async (selectedPath: string): Promise<string | null> => {
+    const root = normalizeProjectRoot(selectedPath);
+    if (projectContexts.has(root) && fs.existsSync(root)) return null;
+    const registry = new ProjectRegistry();
+    registry.setFolderReadSkip(() => true);
+    if (registry.findByRootPath(root) && fs.existsSync(root)) return null;
+    const renamed = await followRenamedProject(root).catch((error: unknown) => {
+      localRuntimeLogger.warn("project.renamed_folder_follow_failed", { projectRoot: root, error: error instanceof Error ? error.message : String(error) });
+      return null;
+    });
+    if (!renamed) return null;
+    localRuntimeLogger.info("project.renamed_folder_followed", { from: renamed.sourceRoot, to: renamed.destinationRoot });
+    const windowIds = [...windowProjectRoots].flatMap(([windowId, open]) => (open === normalizeProjectRoot(renamed.sourceRoot) ? [windowId] : []));
+    if (projectContexts.has(normalizeProjectRoot(renamed.sourceRoot))) {
+      const oldRoot = normalizeProjectRoot(renamed.sourceRoot);
+      await closeProjectByPath(oldRoot);
+      openProjectDataWatch.forget(oldRoot);
+      // Its registration already moved: this only stops what still runs under the old folder.
+      await localRuntimePool.removeProject(oldRoot, deriveProjectId(oldRoot)).catch((error: unknown) => {
+        localRuntimeLogger.warn("project.renamed_folder_close_failed", { projectRoot: oldRoot, error: error instanceof Error ? error.message : String(error) });
+      });
+    }
+    repointMovedProject(renamed);
+    for (const rootPath of new Set([root, renamed.sourceRoot])) {
+      if (rootPath !== renamed.destinationRoot) broadcast(IPC.projectMissing, { rootPath, movedTo: renamed.destinationRoot });
+    }
+    for (const windowId of windowIds) {
+      await ipcWindowScope.run(windowId, () => switchProjectFromDialog(renamed.destinationRoot));
+      bindWindowToProject(windowId, renamed.destinationRoot, { emit: true });
+    }
+    return renamed.destinationRoot;
+  };
+
   // Moving a project to a new folder (macOS). The move runs here, in the
   // process that owns the windows, because it has to close the project in
   // every window and in the background service, then reopen it at the new
@@ -4527,12 +4586,7 @@ app.whenReady().then(async () => {
           if (record) await localRuntimePool.removeProject(root, record.projectId);
         },
         afterMove: async (record, windowId) => {
-          writeGlobalState(globalStatePath, remapGlobalStateForMove(readGlobalState(globalStatePath), record, normalizeProjectRoot));
-          // Every window that knew the project keeps it, at its new folder.
-          for (const roots of [...windowKnownLocalProjectRoots.values(), ...windowProjectTabRoots.values()]) {
-            replaceMovedRoots(roots, record, normalizeProjectRoot);
-          }
-          attemptedProjectRoots.record(record.destinationRoot);
+          repointMovedProject(record);
           await ipcWindowScope.run(windowId, () => switchProjectFromDialog(record.destinationRoot));
           // A switch the renderer did not start: tell the window, so its
           // cached binding (and every call it routes) uses the new folder.
@@ -9184,6 +9238,8 @@ app.whenReady().then(async () => {
   ): Promise<ProjectInfo> => {
     const startedAt = Date.now();
     const windowId = currentIpcWindowId();
+    const renamedRoot = await followRenamedFolder(selectedPath);
+    if (renamedRoot && !pathsEqual(renamedRoot, normalizeProjectRoot(selectedPath))) return await switchProjectFromDialog(renamedRoot, options);
     let repoRoot: string | null = null;
     const pendingSelectedRootCleanup = authorizePendingWindowProjectRoot(windowId, selectedPath);
     let pendingRepoRootCleanup: (() => void) | null = null;

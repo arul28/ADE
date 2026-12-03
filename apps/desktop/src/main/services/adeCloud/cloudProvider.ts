@@ -106,7 +106,7 @@ export type CloudProvider = {
    * `reason` and `who` go in the server's delete log. `keepLane` keeps the
    * lane the computer was made for as a lane without a computer.
    */
-  deleteInstance(id: string, context?: { who?: string | null; reason?: string; keepLane?: { branchRef: string | null } | null; onlyIfRestedAt?: number }): Promise<void>;
+  deleteInstance(id: string, context?: { who?: string | null; reason?: string; keepLane?: { branchRef: string | null } | null; keepChats?: boolean; onlyIfRestedAt?: number }): Promise<void>;
   /** The account's lanes whose computer is gone while the lane stays. Needs no wake. */
   listLanesWithoutComputer(): Promise<CloudLaneWithoutComputer[]>;
   /** Ends a lane without a computer (the person deleted the lane). True when there was one. */
@@ -251,6 +251,8 @@ export type CloudProvider = {
   /** One page of a saved chat, or null when it can't be read. */
   readSavedChat(args: CloudSavedChatReadArgs): Promise<CloudSavedChatPage | null>;
   deleteSavedChat(args: CloudSavedChatDeleteArgs): Promise<void>;
+  /** Deletes a lane's saved chats, CLI/shell copies, capsules, Git summary and `@` menu under one machine key. */
+  deleteSavedChatsForLane(args: { machineKey: string; laneId: string }): Promise<void>;
   /** The ADE Cloud iPhone (`/cloud/phone`): who may use it, the plan's minutes, the live phone. */
   /** `chat`: also what that chat's phones used this period (`CloudPhoneState.chatUse`, from a server that keeps it). */
   phoneState?(input?: { chat?: string }): Promise<CloudPhoneState>;

@@ -198,9 +198,7 @@ export function FirstRunAgents({
         <button type="button" className="ade-glass-link" onClick={leave}>
           Skip
         </button>
-        <span className="ade-fr-summary" aria-live="polite">
-          {checking ? null : connectedCount ? null : "Connect one to start a chat"}
-        </span>
+        <span className="ade-fr-summary" />
         <button type="button" className="ade-glass-primary ade-fr-cta" onClick={leave} disabled={checking}>
           {checking ? <CircleNotch size={15} weight="bold" className="animate-spin" /> : null}
           Continue

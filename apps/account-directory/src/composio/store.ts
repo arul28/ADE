@@ -25,8 +25,13 @@ import {
   COMPOSIO_MANAGED_CONNECTION_MICROS,
   COMPOSIO_RATE_MICROS,
   DEFAULT_COMPOSIO_TIER_POLICY,
+  DEFAULT_PROJECTS_SCOPE,
+  DEFAULT_WHERE_SCOPE,
   classifyComposioToolTier,
   composioRateTierForSlug,
+  normalizeProjectsScope,
+  normalizeWhereScope,
+  projectsScopeAllowsPersonalChats,
   type ComposioActionPolicy,
   type ComposioApprovalActionItem,
   type ComposioApprovalDecision,
@@ -38,12 +43,14 @@ import {
   type ComposioConnectionRecord,
   type ComposioConnectionStatus,
   type ComposioDailySpendRow,
+  type ComposioProjectsScope,
   type ComposioRateTier,
   type ComposioReadPolicy,
   type ComposioTierPolicy,
   type ComposioToolTier,
   type ComposioWhereMode,
   type ComposioWhereScope,
+  type ProjectsScopeMode,
 } from "./contract";
 
 export type ComposioEnv = ComposioClientEnv & {
@@ -63,6 +70,9 @@ type ConnectionDbRow = {
   status: string;
   where_mode: string;
   where_machines_json: string;
+  projects_mode?: string;
+  projects_json?: string;
+  personal_chats?: number;
   read_policy: string;
   write_policy: string;
   delete_policy: string;
@@ -127,6 +137,10 @@ function asWhereMode(raw: string): ComposioWhereMode {
   return raw === "only" || raw === "except" ? raw : "everywhere";
 }
 
+function asProjectsMode(raw: string | undefined): ProjectsScopeMode {
+  return raw === "only" || raw === "except" ? raw : "all";
+}
+
 function asReadPolicy(raw: string): ComposioReadPolicy {
   return raw === "off" ? "off" : "auto";
 }
@@ -141,6 +155,14 @@ function asStatus(raw: string): ComposioConnectionStatus {
 }
 
 function mapConnectionRow(row: ConnectionDbRow): ComposioConnectionRecord {
+  const projectsMode = asProjectsMode(row.projects_mode);
+  const projects = normalizeProjectsScope({
+    mode: projectsMode,
+    projects: parseJsonArray<string>(row.projects_json),
+    ...(row.personal_chats !== undefined && row.personal_chats !== null
+      ? { personalChats: row.personal_chats !== 0 }
+      : {}),
+  });
   return {
     id: row.connection_id,
     toolkitSlug: row.toolkit_slug,
@@ -151,6 +173,7 @@ function mapConnectionRow(row: ConnectionDbRow): ComposioConnectionRecord {
       mode: asWhereMode(row.where_mode),
       machines: parseJsonArray<string>(row.where_machines_json),
     },
+    projects,
     permissions: {
       read: asReadPolicy(row.read_policy),
       write: asActionPolicy(row.write_policy),
@@ -238,30 +261,62 @@ export async function upsertInitializingConnection(
     connectionId: string;
     toolkitSlug: string;
     label: string;
+    where?: ComposioWhereScope;
+    projects?: ComposioProjectsScope;
+    permissions?: Partial<ComposioTierPolicy>;
     now?: number;
   },
 ): Promise<ComposioConnectionRecord> {
   const now = input.now ?? Date.now();
+  const where = input.where ? normalizeWhereScope(input.where) : DEFAULT_WHERE_SCOPE;
+  const projects = input.projects ? normalizeProjectsScope(input.projects) : DEFAULT_PROJECTS_SCOPE;
+  const permissions: ComposioTierPolicy = {
+    read: input.permissions?.read ? asReadPolicy(input.permissions.read) : DEFAULT_COMPOSIO_TIER_POLICY.read,
+    write: input.permissions?.write ? asActionPolicy(input.permissions.write) : DEFAULT_COMPOSIO_TIER_POLICY.write,
+    delete: input.permissions?.delete ? asActionPolicy(input.permissions.delete) : DEFAULT_COMPOSIO_TIER_POLICY.delete,
+  };
   await db.prepare(`
     INSERT INTO composio_connections (
       user_id, connection_id, toolkit_slug, label, status,
       where_mode, where_machines_json,
+      projects_mode, projects_json, personal_chats,
       read_policy, write_policy, delete_policy, allowed_actions_json,
       created_at, updated_at
-    ) VALUES (?, ?, ?, ?, 'initializing', 'everywhere', '[]', ?, ?, ?, '[]', ?, ?)
+    ) VALUES (?, ?, ?, ?, 'initializing', ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?)
     ON CONFLICT(user_id, connection_id) DO UPDATE SET
       label = CASE WHEN excluded.label != '' THEN excluded.label ELSE composio_connections.label END,
+      where_mode = CASE WHEN ? = 1 THEN excluded.where_mode ELSE composio_connections.where_mode END,
+      where_machines_json = CASE WHEN ? = 1 THEN excluded.where_machines_json ELSE composio_connections.where_machines_json END,
+      projects_mode = CASE WHEN ? = 1 THEN excluded.projects_mode ELSE composio_connections.projects_mode END,
+      projects_json = CASE WHEN ? = 1 THEN excluded.projects_json ELSE composio_connections.projects_json END,
+      personal_chats = CASE WHEN ? = 1 THEN excluded.personal_chats ELSE composio_connections.personal_chats END,
+      read_policy = CASE WHEN ? = 1 THEN excluded.read_policy ELSE composio_connections.read_policy END,
+      write_policy = CASE WHEN ? = 1 THEN excluded.write_policy ELSE composio_connections.write_policy END,
+      delete_policy = CASE WHEN ? = 1 THEN excluded.delete_policy ELSE composio_connections.delete_policy END,
       updated_at = excluded.updated_at
   `).bind(
     input.userId,
     input.connectionId,
     input.toolkitSlug,
     input.label,
-    DEFAULT_COMPOSIO_TIER_POLICY.read,
-    DEFAULT_COMPOSIO_TIER_POLICY.write,
-    DEFAULT_COMPOSIO_TIER_POLICY.delete,
+    where.mode,
+    JSON.stringify(where.machines),
+    projects.mode,
+    JSON.stringify(projects.projects),
+    projectsScopeAllowsPersonalChats(projects) ? 1 : 0,
+    permissions.read,
+    permissions.write,
+    permissions.delete,
     now,
     now,
+    input.where ? 1 : 0,
+    input.where ? 1 : 0,
+    input.projects ? 1 : 0,
+    input.projects ? 1 : 0,
+    input.projects ? 1 : 0,
+    input.permissions?.read ? 1 : 0,
+    input.permissions?.write ? 1 : 0,
+    input.permissions?.delete ? 1 : 0,
   ).run();
   return (await getConnection(db, input.userId, input.connectionId))!;
 }
@@ -355,6 +410,7 @@ export async function updateConnectionSettings(
   patch: {
     label?: string;
     where?: ComposioWhereScope;
+    projects?: ComposioProjectsScope;
     permissions?: Partial<ComposioTierPolicy>;
     allowedActions?: string[];
   },
@@ -365,11 +421,11 @@ export async function updateConnectionSettings(
   const now = Date.now();
   const label = patch.label !== undefined ? patch.label.trim().slice(0, 80) : current.label;
   const where: ComposioWhereScope = patch.where
-    ? {
-        mode: asWhereMode(patch.where.mode),
-        machines: [...new Set((patch.where.machines ?? []).filter((m) => typeof m === "string" && m.trim()).map((m) => m.trim()).slice(0, 64))],
-      }
+    ? normalizeWhereScope(patch.where)
     : current.where;
+  const projects: ComposioProjectsScope = patch.projects
+    ? normalizeProjectsScope(patch.projects)
+    : current.projects;
   const permissions: ComposioTierPolicy = {
     read: patch.permissions?.read ? asReadPolicy(patch.permissions.read) : current.permissions.read,
     write: patch.permissions?.write ? asActionPolicy(patch.permissions.write) : current.permissions.write,
@@ -382,6 +438,7 @@ export async function updateConnectionSettings(
   await db.prepare(`
     UPDATE composio_connections
     SET label = ?, where_mode = ?, where_machines_json = ?,
+        projects_mode = ?, projects_json = ?, personal_chats = ?,
         read_policy = ?, write_policy = ?, delete_policy = ?,
         allowed_actions_json = ?, updated_at = ?
     WHERE user_id = ? AND connection_id = ?
@@ -389,6 +446,9 @@ export async function updateConnectionSettings(
     label,
     where.mode,
     JSON.stringify(where.machines),
+    projects.mode,
+    JSON.stringify(projects.projects),
+    projectsScopeAllowsPersonalChats(projects) ? 1 : 0,
     permissions.read,
     permissions.write,
     permissions.delete,

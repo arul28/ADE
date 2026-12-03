@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { isForgottenAdeCloudComputer } from "../../../state/adeCloudLaneIndex";
 import type { GitHubStatus, LaneSummary, OpenProjectBinding, UsageSnapshot } from "../../../../shared/types";
 import type { AttentionItem } from "../../../../shared/types/attention";
-import { isProviderInstanceProvider } from "../../../../shared/types/providerInstances";
+import { isProviderInstanceProvider, type ProviderInstanceProvider } from "../../../../shared/types/providerInstances";
 import { countActivityBoardColumns } from "../../../../shared/attention/activityBoardColumn";
 import { selectActiveProjectRoot, selectActiveProjectStateKey, useAppStore, workViewStoreForProject } from "../../../state/appStore";
 import { useActivityStore } from "../../../state/activityStore";
@@ -14,6 +14,7 @@ import { humanizeProvider } from "../../usage/usageProviderNames";
 import { formatResetIn, windowLabel } from "../../usage/usageWindowFormat";
 import { settingsRouteFor } from "../../settings/settingsManifest";
 import { openConnectionsPanel } from "../../../lib/connectionsPanel";
+import { isWebClientMode } from "../../../lib/webClientMode";
 import { openStartChatDraft } from "../../../lib/workDraft";
 import { readOnboardingProgress } from "../../../onboarding/onboardingProgress";
 import { forgetPostponedSuggestion, registerSuggestionStarter } from "../../../onboarding/adeTipsSuggestions";
@@ -70,14 +71,15 @@ function projectWorkView(): { key: string; store: ReturnType<typeof workViewStor
 
 export function SituationalSuggestions(props: Props): null {
   const { machines, settled: machinesSettled } = useProjectMachines(props.enabled);
-  const otherMachines = machines.filter((machine) => !machine.isThisMachine);
-  // Work goes by @ to another computer: not the one the tab works on, nor a lane's ADE Cloud computer (it has one lane).
-  // A DAEX Cloud computer is matched by its key too (its hostname may not be read yet), and one this window
-  // deleted stays out while the list still shows it online.
-  const onlineMachineName = otherMachines.find((machine) => (
-    machine.online && !machine.isActiveBinding && !isAdeCloudProjectMachine(machine)
+  // The person's own other computers: not a lane's DAEX Cloud computer (it has one lane, and DAEX Cloud has
+  // its own place). A DAEX Cloud computer is matched by its key too (its hostname may not be read yet), and
+  // one this window deleted stays out while the list still shows it.
+  const ownOtherMachines = machines.filter((machine) => (
+    !machine.isThisMachine && !isAdeCloudProjectMachine(machine)
     && !isForgottenAdeCloudComputer({ hostname: machine.hostname, machineKey: machine.machineId })
-  ))?.machineName ?? null;
+  ));
+  // Work goes by @ to another computer, not the one the tab works on.
+  const onlineMachineName = ownOtherMachines.find((machine) => machine.online && !machine.isActiveBinding)?.machineName ?? null;
 
   useUsageLowSuggestion(props);
   useMachineMentionSuggestion(props, machinesSettled ? onlineMachineName : null);
@@ -87,7 +89,8 @@ export function SituationalSuggestions(props: Props): null {
   const working = useOpenProjectWorkingCount(machines.find((machine) => machine.isActiveBinding)?.deviceId ?? null);
   useParallelChatsSuggestion(props, working);
   useRepeatPromptSuggestion(props);
-  usePairPhoneSuggestion(props, machinesSettled && otherMachines.length === 0);
+  // A DAEX Cloud computer is not "another machine" here: someone who used DAEX Cloud still has only this one.
+  usePairPhoneSuggestion(props, machinesSettled && ownOtherMachines.length === 0);
   // Last: a tip only asks for the slot once these have had their chance, and
   // never while an agent works in the project, so it does not cover the composer then.
   useFeatureTipCard(props.enabled, working > 0);
@@ -95,7 +98,7 @@ export function SituationalSuggestions(props: Props): null {
 }
 
 /** Plan running low: a Claude or Codex limit at 20% left or less, with only one account signed in. */
-function lowQuota(snapshot: UsageSnapshot | null): { key: string; detail: string } | null {
+function lowQuota(snapshot: UsageSnapshot | null): { key: string; detail: string; provider: ProviderInstanceProvider } | null {
   if (!snapshot) return null;
   let lowest: UsageSnapshot["windows"][number] | null = null;
   for (const quota of snapshot.windows) {
@@ -108,7 +111,7 @@ function lowQuota(snapshot: UsageSnapshot | null): { key: string; detail: string
     if (accounts > 1) continue;
     if (!lowest || quota.percentUsed > lowest.percentUsed) lowest = quota;
   }
-  if (!lowest) return null;
+  if (!lowest || !isProviderInstanceProvider(lowest.provider)) return null;
   const left = Math.max(0, Math.round(100 - lowest.percentUsed));
   const resets = formatResetIn(lowest.resetsAt, Date.now());
   const resetHour = Math.round(Date.parse(lowest.resetsAt) / 3_600_000);
@@ -118,14 +121,26 @@ function lowQuota(snapshot: UsageSnapshot | null): { key: string; detail: string
     detail: `${humanizeProvider(lowest.provider)} has ${left}% of its ${windowLabel(lowest).toLowerCase()} limit left`
       + `${resets ? ` (${resets})` : ""}. `
       + "With another account signed in, new chats can start on the one with room left.",
+    provider: lowest.provider,
   };
+}
+
+/**
+ * Where a second account is added: on the desktop, that provider's own page
+ * (its accounts panel); on the web, the one AI accounts card (the only
+ * Providers page the web has).
+ */
+function addAccountRoute(provider: ProviderInstanceProvider | null): string {
+  if (isWebClientMode()) return settingsRouteFor("agents.accounts");
+  return settingsRouteFor(provider ? `agents.provider.${provider}` : "agents.providers");
 }
 
 function useUsageLowSuggestion({ enabled, navigate }: Props): void {
   // The tab's machine, like the top bar's meters; Settings opens on the same one.
   const { snapshot } = useUsageSnapshot({ readSnapshot: enabled });
   const low = enabled ? lowQuota(snapshot) : null;
-  const start = useCallback(() => navigate(settingsRouteFor("agents.accounts")), [navigate]);
+  const provider = low?.provider ?? null;
+  const start = useCallback(() => navigate(addAccountRoute(provider)), [navigate, provider]);
   useSituationalSuggestion({
     id: "usage-low",
     signalKey: low?.key ?? null,
@@ -183,7 +198,7 @@ function useChatSecretSuggestion({ enabled, navigate }: Props): void {
  * their answer; GitHub's status is the shell's).
  */
 function useIssueTrackerSuggestion({ enabled, projectRoot, githubStatus, navigate }: Props): void {
-  const { issueTrackers, issueSeq } = useChatSendSignals();
+  const { issueTrackers, issueSeq, githubLink } = useChatSendSignals();
   const [unconnected, setUnconnected] = useState<IssueTracker | null>(null);
   // Linear is the repository's: ask the reader copy. None online: treat it as connected (no nag).
   const linearReaderPin = useActiveRepositoryReader();
@@ -232,14 +247,20 @@ function useIssueTrackerSuggestion({ enabled, projectRoot, githubStatus, navigat
     unconnected ? () => navigate(settingsRouteFor(TRACKER_SETTINGS[unconnected])) : null
   ), [navigate, unconnected]);
   const label = unconnected ? TRACKER_LABEL[unconnected] : null;
+  // A GitHub pull request link counts too; the card says which it was.
+  const pullRequest = unconnected === "github" && githubLink === "pull request";
   useSituationalSuggestion({
     id: "issue-tracker",
     signalKey: enabled ? unconnected : null,
-    title: label ? `Connect ${label} to turn issue links into issues` : undefined,
-    detail: label
-      ? `You sent a ${label} issue link, and ${BRAND.NAME} is not connected to ${label}. `
-        + "Connected, agents can read the issue and lanes can link to it."
-      : undefined,
+    title: !label ? undefined
+      : pullRequest ? `Connect ${label} so agents can read pull request links`
+      : `Connect ${label} to turn issue links into issues`,
+    detail: !label ? undefined
+      : pullRequest
+        ? `You sent a ${label} pull request link, and ${BRAND.NAME} is not connected to ${label}. `
+          + "Connected, agents can read the pull request."
+        : `You sent a ${label} issue link, and ${BRAND.NAME} is not connected to ${label}. `
+          + "Connected, agents can read the issue and lanes can link to it.",
     actionLabel: label ? `Connect ${label}` : undefined,
     scopeKey: unconnected ?? APP_SCOPE,
     context: label,

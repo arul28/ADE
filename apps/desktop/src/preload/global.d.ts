@@ -26,7 +26,7 @@ import type { CloudAccessIpcAnswer, CloudChatSendAnswer, CloudChatSendRequest } 
 import type { AdeCloudBridge } from "../shared/adeCloud/chatQueue";
 import type { CloudCarriedSignIns, CloudPhoneState, CloudLaunchRecord as AccountCloudLaunchRecord, CloudModelCatalog } from "../../../account-directory/src/cloud/contract";
 import type { CloudGitPreflight } from "../shared/cloudGitCredential";
-import type { CloudSavedChatDeleteArgs, CloudSavedChatList, CloudSavedChatPage, CloudSavedChatProofArgs, CloudSavedChatProofResult, CloudSavedChatReadArgs, CloudSavedChatsListArgs } from "../shared/cloudSavedChats";
+import type { CloudSavedChatDeleteArgs, CloudSavedChatList, CloudSavedChatPage, CloudSavedChatProofArgs, CloudSavedChatProofResult, CloudSavedChatReadArgs, CloudSavedChatsListArgs, CloudSavedLaneDeleteArgs } from "../shared/cloudSavedChats";
 import type { RemoteWorkCopyListing } from "../shared/types/remoteWork";
 import type {
   LaneShareGuestBridge,
@@ -1678,7 +1678,7 @@ declare global {
         getSnapshot: (pin: OpenProjectBinding) => Promise<AdeProjectSnapshot>;
         initializeOrRepair: (pin: OpenProjectBinding) => Promise<AdeCleanupResult>;
         runIntegrityCheck: (pin: OpenProjectBinding) => Promise<AdeCleanupResult>;
-        onMissing: (cb: (data: { rootPath: string }) => void) => () => void;
+        onMissing: (cb: (data: { rootPath: string; movedTo?: string }) => void) => () => void;
         onStateEvent: (cb: (event: AdeProjectEvent) => void, pin: OpenProjectBinding) => () => void;
       };
       /**
@@ -5454,6 +5454,7 @@ declare global {
           list: (args: CloudSavedChatsListArgs) => Promise<CloudSavedChatList | null>;
           read: (args: CloudSavedChatReadArgs) => Promise<CloudSavedChatPage | null>;
           delete: (args: CloudSavedChatDeleteArgs) => Promise<void>;
+          deleteLane: (args: CloudSavedLaneDeleteArgs) => Promise<void>;
           /**
            * One proof picture a saved chat cited (a still for a video), from
            * the account with no wake. By the chat's own saved copy, never the
@@ -5738,29 +5739,31 @@ declare global {
          */
         chatStatus?: (args: { chatSessionId: string }, pin: OpenProjectBinding) => Promise<McpRegistryChatStatus>;
       };
-      /** All 7 "This Mac" native apps (Messages, Contacts, Notes, Reminders, Calendar, Mail, Location). */
+      /** All 7 Mac native apps (Messages, Contacts, Notes, Reminders, Calendar, Mail, Location). Pass `pin` to read or configure a remote Mac. */
       macApps?: {
-        listStatuses: () => Promise<import("../shared/types/macAppsIntegration").MacAppStatus[]>;
-        getStatus: (id: import("../shared/types/macAppsIntegration").MacAppId) => Promise<import("../shared/types/macAppsIntegration").MacAppStatus>;
+        listStatuses: (pin?: OpenProjectBinding | null) => Promise<import("../shared/types/macAppsIntegration").MacAppStatus[]>;
+        getStatus: (
+          id: import("../shared/types/macAppsIntegration").MacAppId,
+          pin?: OpenProjectBinding | null,
+        ) => Promise<import("../shared/types/macAppsIntegration").MacAppStatus>;
         setSettings: (
           id: import("../shared/types/macAppsIntegration").MacAppId,
           patch: Partial<import("../shared/types/macAppsIntegration").MacAppSettings>,
+          pin?: OpenProjectBinding | null,
         ) => Promise<import("../shared/types/macAppsIntegration").MacAppStatus>;
       };
-      /** Account-wide Composio Platform app connections, Where scoping, and 3-tier approvals. */
+      /** Account-wide Composio Platform app connections, Where/Projects scoping, and 3-tier approvals. */
       composioApps?: {
         catalog: (query?: string) => Promise<{ configured: boolean; items: import("../shared/composioConnections").ComposioCatalogEntry[] }>;
         list: (sync?: boolean) => Promise<{ configured: boolean; connections: import("../shared/composioConnections").ComposioConnectionRecord[] }>;
-        connect: (args: { toolkitSlug: string; appName?: string; label?: string; openBrowser?: boolean }) => Promise<{
+        connect: (args: import("../shared/composioConnections").ComposioConnectInput & {
+          openBrowser?: boolean;
+        }) => Promise<{
           connection: import("../shared/composioConnections").ComposioConnectionRecord;
           redirectUrl: string;
         }>;
-        update: (args: {
+        update: (args: import("../shared/composioConnections").ComposioConnectionPatch & {
           connectionId: string;
-          label?: string;
-          where?: import("../shared/composioConnections").ComposioWhereScope;
-          permissions?: Partial<import("../shared/composioConnections").ComposioTierPolicy>;
-          allowedActions?: string[];
         }) => Promise<{ connection: import("../shared/composioConnections").ComposioConnectionRecord }>;
         disconnect: (connectionId: string) => Promise<{ ok: true; connectionId: string }>;
         getChatPolicy: (chatSessionId: string) => Promise<{ policy: import("../shared/composioConnections").ComposioChatPolicyOverride }>;

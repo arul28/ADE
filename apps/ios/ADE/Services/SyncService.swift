@@ -18091,8 +18091,16 @@ final class SyncService: ObservableObject {
     // message, and a held message reaches it without them. The computer
     // wakes and the send goes direct. A deleted computer took its comments
     // with it, so its chat still queues the text for the new one.
-    let threadCommentsNeedComputer = includeThreadComments
-      && chatThreadKey(for: sessionId)?.machineKey.hasPrefix(ADECloudMachine.savedFleetKeyPrefix) == false
+    let threadCommentsNeedComputer: Bool = {
+      guard includeThreadComments, let fleetKey = chatThreadKey(for: sessionId)?.machineKey else { return false }
+      if !fleetKey.hasPrefix(ADECloudMachine.savedFleetKeyPrefix) {
+        return cloudServerInstance(fleetKey: fleetKey)?.isGone != true
+      }
+      // A sleeping cloud computer opened before its machine joined the account
+      // list still uses `savedFleetKeyPrefix`; wake and send directly unless it
+      // is actually deleted.
+      return cloudServerInstance(fleetKey: fleetKey).map { !$0.isGone } ?? false
+    }()
     if (attachments ?? []).isEmpty,
        !threadCommentsNeedComputer,
        let key = chatThreadKey(for: sessionId),

@@ -121,6 +121,7 @@ import {
   formatAttachedImageLegend,
   labelAttachments,
   labelAttachmentsByRef,
+  stripAttachmentTokens,
   type AttachmentLabel,
 } from "../../../shared/attachmentLabels";
 import {
@@ -638,6 +639,7 @@ import {
 import { crossMachineRouteFor, crossMachineRouteNotice, launchRouteTransition, readCrossMachineRoute, readPresetLaunchTarget } from "./chatLaunchRoute";
 import { DAEX_APPS_MCP_SERVER_NAME, daexAppsBridgeServer, mcpRegistryLaunchNotices, resolveMcpRegistryForLaunch } from "./mcpRegistryLaunch";
 import { hasActiveComposioApps } from "../composio/composioAppsCache";
+import { readLocalMachineKey } from "../mcp/mcpRegistryCache";
 import { assembleAdeChatContextParts, type AdeChatContextPart, type AdeChatContextPreview, type AdeChatMainText } from "./adeChatContextPreview";
 import { providerOwnMcpServerNames } from "../mcp/mcpProviderConfigScan";
 import {
@@ -1950,6 +1952,7 @@ import {
   AUTO_LANE_IDENTITY_JSON_SCHEMA,
   AUTO_TITLE_SYSTEM_PROMPT,
   buildSessionIntelligenceModelCandidates,
+  collectNamingImagePaths,
   extractLatestAssistantParagraphs,
   formatConversationTranscript,
   isFreeOpenCodeHelperModel,
@@ -1961,6 +1964,7 @@ import {
   runNamingAcrossProviders,
   type SessionMetadataConversationEntry,
 } from "./sessionNaming";
+import { providerTaskSupportsImages } from "../ai/providerTaskCommon";
 import { branchVarsFallbackModelIds } from "./helperModelSelection";
 import { createSessionMetadataRegenerator, type SessionMetadataRunOptions } from "./sessionMetadataService";
 import {
@@ -6683,6 +6687,14 @@ type ManagedChatSession = {
    * the refine names the chat from what the user actually asked.
    */
   autoTitleShortSeed?: boolean;
+  /**
+   * The opening prompt carried images that this provider's one-shot titler
+   * cannot inspect directly, so the post-turn-1 refine should still run once
+   * the agent's reply describes what the images actually showed.
+   */
+  autoTitleInitialBlindToImages?: boolean;
+  /** True once a turn finished while the initial title had not yet landed. */
+  autoTitleInitialTurnDone?: boolean;
   /** The current run called a tool (reset when a run completes); a text-only run does not refine the title. */
   autoTitleRunUsedTools?: boolean;
   /**
@@ -13346,6 +13358,8 @@ export type CtoAccountCopyHooks = {
   dropCarriedTail: () => void;
   applyCarriedRoutines: () => Promise<void>;
   save: (reason: string) => Promise<void>;
+  /** Why no CTO chat may start here (it lives in another folder of this repository), or null. */
+  noNewChatReason?: () => string | null;
 };
 
 export type ChatHandoffReplayOutcome = "fit" | "truncated" | "refused" | "retried" | "gave_up";
@@ -13598,7 +13612,10 @@ export function createAgentChatService(args: {
    */
   adoptHarnessPreset?: ((preset: HarnessPreset) => string | null | void) | null;
   /** Resolve an ADE registry MCP sign-in from the owning brain's account vault. */
-  resolveMcpAuthToken?: ((serverUrl: string) => Promise<McpRegistryAuthLookup>) | null;
+  resolveMcpAuthToken?: ((
+    serverUrl: string,
+    lookupContext?: { serverName?: string | null; projectRoot?: string | null; isPersonalChat?: boolean },
+  ) => Promise<McpRegistryAuthLookup>) | null;
   /** Optional main-process analytics sink for successful desktop voice starts. */
   analytics?: FeatureAnalytics | null;
   /** Control endpoint this runtime actually bound, used for ownership attribution. */
@@ -14291,11 +14308,13 @@ export function createAgentChatService(args: {
     // A personal chat runs outside any project, on its own MCP rules; still attach
     // the secret-free `daex-apps` bridge when account-wide connected apps are active.
     if (isPersonalSession(managed.session)) {
-      if (!hasActiveComposioApps(adeHome)) return null;
+      const isCloud = isAdeCloudComputer();
+      const machineKey = readLocalMachineKey(adeHome);
+      if (!hasActiveComposioApps(adeHome, { machineKey, isCloud, isPersonalChat: true })) return null;
       const support = registryMcpSupport(managed.session.provider);
       if (!support || support.unsupportedTransports.includes("stdio")) return null;
       return withScoutAppsSubject(managed, chatUserMcp.registryServers(chatMcpTarget(managed), {
-        [DAEX_APPS_MCP_SERVER_NAME]: daexAppsBridgeServer(),
+        [DAEX_APPS_MCP_SERVER_NAME]: daexAppsBridgeServer(undefined, { isPersonalChat: true }),
       }));
     }
     const registry = resolveMcpRegistryForLaunch({
@@ -22142,6 +22161,17 @@ export function createAgentChatService(args: {
   const sessionRunsOnSelfHostedModel = (managed: ManagedChatSession): boolean =>
     runsOnSelfHostedModel(managed.session.modelId ?? managed.session.model);
 
+  const ATTACHED_IMAGE_TITLE_SEED = "(attached image)";
+
+  const resetAutoTitleState = (managed: ManagedChatSession): void => {
+    managed.autoTitleSeed = null;
+    managed.autoTitleStage = "none";
+    managed.autoTitleRefine = undefined;
+    managed.autoTitleShortSeed = false;
+    managed.autoTitleInitialBlindToImages = false;
+    managed.autoTitleInitialTurnDone = false;
+  };
+
   const autoTitleSessionOnce = async (
     managed: ManagedChatSession,
     args: {
@@ -22153,6 +22183,7 @@ export function createAgentChatService(args: {
       mode: AutoTitleMode;
       latestUserText?: string | null;
       summary?: string | null;
+      imagePaths?: string[];
     }
   ): Promise<void> => {
     const stage = args.mode === "initial" ? "initial" : "final";
@@ -22164,33 +22195,80 @@ export function createAgentChatService(args: {
     if (stage === "initial" && managed.autoTitleStage !== "none") return;
     if (stage === "final" && managed.autoTitleStage === "final") return;
 
-    const seed = sanitizeAutoTitle(args.latestUserText ?? managed.autoTitleSeed ?? "", 180);
+    const finishAutoTitleStage = (options: { blindToImages?: boolean; shortSeed?: boolean } = {}): void => {
+      managed.autoTitleStage = stage;
+      if (stage === "initial") {
+        if (options.shortSeed) managed.autoTitleShortSeed = true;
+        if (options.blindToImages) managed.autoTitleInitialBlindToImages = true;
+        armAutoTitleRefine(managed);
+      } else {
+        managed.autoTitleInitialBlindToImages = false;
+        managed.autoTitleInitialTurnDone = false;
+      }
+    };
+
+    const initialImages = stage === "initial"
+      ? (args.imagePaths ?? []).map((entry) => entry.trim()).filter(Boolean)
+      : [];
+    const rawSeedText = args.latestUserText ?? managed.autoTitleSeed ?? "";
+    const strippedSeedText = stripAttachmentTokens(rawSeedText).trim();
+    const sanitizedSeed = sanitizeAutoTitle(strippedSeedText, 180);
+    const seed = sanitizedSeed
+      ?? (initialImages.length || (stage === "final" && managed.autoTitleInitialBlindToImages) ? ATTACHED_IMAGE_TITLE_SEED : null);
     if (!seed) return;
+
+    const providerReadsOneShotImages = providerTaskSupportsImages(managed.session.provider);
+    if (stage === "initial" && initialImages.length && !sanitizedSeed && !providerReadsOneShotImages) {
+      finishAutoTitleStage({ blindToImages: true });
+      return;
+    }
+
+    // Mark image-blindness synchronously BEFORE awaiting `nativeTitleWaitMs`,
+    // so a fast text-only turn that finishes while initial titling is still
+    // waiting records `autoTitleRefine = "due"` instead of dropping refine.
+    const markBlindBeforeWait = stage === "initial" && initialImages.length > 0 && !providerReadsOneShotImages;
+    if (markBlindBeforeWait) managed.autoTitleInitialBlindToImages = true;
+    const clearSpeculativeBlind = () => {
+      if (markBlindBeforeWait && managed.autoTitleStage === "none") {
+        managed.autoTitleInitialBlindToImages = false;
+      }
+    };
 
     if (stage === "initial" && nativeTitleWaitMs > 0) {
       const deadline = Date.now() + nativeTitleWaitMs;
       while (Date.now() < deadline) {
-        if (managed.deleted || sessionIsManuallyNamed(managed) || managed.runtimeTitleAdopted) return;
+        if (managed.deleted || sessionIsManuallyNamed(managed) || managed.runtimeTitleAdopted) {
+          clearSpeculativeBlind();
+          return;
+        }
         const liveTitle = sessionService.get(managed.session.id)?.title ?? null;
-        if (hasCustomChatSessionTitle(liveTitle, managed.session.provider)) return;
+        if (hasCustomChatSessionTitle(liveTitle, managed.session.provider)) {
+          clearSpeculativeBlind();
+          return;
+        }
         await new Promise<void>((resolve) => {
           setTimeout(resolve, Math.min(NATIVE_TITLE_POLL_MS, Math.max(0, deadline - Date.now())));
         });
       }
     }
-    if (managed.deleted || sessionIsManuallyNamed(managed) || managed.runtimeTitleAdopted) return;
+    if (managed.deleted || sessionIsManuallyNamed(managed) || managed.runtimeTitleAdopted) {
+      clearSpeculativeBlind();
+      return;
+    }
     const titleAfterWait = sessionService.get(managed.session.id)?.title ?? null;
     const refiningOwnTitle = args.mode === "refine" && managed.autoTitleStage === "initial";
-    if (!refiningOwnTitle && hasCustomChatSessionTitle(titleAfterWait, managed.session.provider)) return;
+    if (!refiningOwnTitle && hasCustomChatSessionTitle(titleAfterWait, managed.session.provider)) {
+      clearSpeculativeBlind();
+      return;
+    }
 
     // A short first prompt ("hi", "fix the build") is its own title: no model
     // call. The refine after the first run that does work names it properly.
-    if (stage === "initial" && isShortTitlePrompt(args.latestUserText ?? managed.autoTitleSeed ?? "")) {
+    // An image-backed prompt ("fix this" + screenshot) still needs a model.
+    if (stage === "initial" && !initialImages.length && isShortTitlePrompt(strippedSeedText)) {
       const promptTitle = sanitizeAutoTitle(seed);
       const adopted = promptTitle ? setManagedSessionTitle(managed, capitalizeFirst(promptTitle)) : null;
-      managed.autoTitleShortSeed = true;
-      managed.autoTitleStage = "initial";
-      armAutoTitleRefine(managed);
+      finishAutoTitleStage({ shortSeed: true });
       logger.info("agent_chat.auto_title_from_short_prompt", {
         sessionId: managed.session.id,
         adopted: Boolean(adopted),
@@ -22211,12 +22289,14 @@ export function createAgentChatService(args: {
     }).filter((modelId) => !runsOnSelfHostedModel(modelId));
     // A provider with no cheaper model than the chat's own names the chat
     // once: a refine would run the chat's model a second time.
-    // A title written from a short prompt still gets its one refine.
+    // Exceptions: a title written from a short prompt, or one written blind to
+    // the opening turn's screenshots, still gets its one refine.
     if (
       args.mode === "refine"
       && candidateModelIds.length <= 1
       && !adeBackgroundUtilityProvider(managed.session.provider)
       && !managed.autoTitleShortSeed
+      && !managed.autoTitleInitialBlindToImages
     ) return;
 
     const currentTitle = sessionService.get(managed.session.id)?.title ?? null;
@@ -22231,7 +22311,7 @@ export function createAgentChatService(args: {
         ? `Current title: ${String(currentTitle).trim()}`
         : null,
     ].filter((line): line is string => Boolean(line && line.trim().length));
-    const titleContext = [
+    const baseTitleContext = [
       ...sharedTitleContext,
       `Primary request: ${seed}`,
       stage === "initial"
@@ -22248,9 +22328,15 @@ export function createAgentChatService(args: {
       // A model that answers unusably (a rejected or empty title) returns null
       // so the next candidate still gets a turn — a working model beats a slug.
       // An empty candidate list is a no-op walk and falls through to deterministic.
+      let adoptedWithImages = false;
       const { result: adopted, attemptCount, lastFailure } = await runNamingAcrossProviders<string>(candidateModelIds, {
           shouldStop: () => sessionIsManuallyNamed(managed) || managed.runtimeTitleAdopted,
           run: async (descriptor) => {
+            const sendImages = initialImages.length > 0 && providerTaskSupportsImages(descriptor);
+            if (initialImages.length > 0 && !sendImages && !sanitizedSeed) return null;
+            const titleContext = sendImages
+              ? [...baseTitleContext, "Attached images are primary context for visual and UI requests."]
+              : baseTitleContext;
             const result = await runSessionIntelligencePrompt({
               cwd: managed.laneWorktreePath,
               modelId: descriptor.id,
@@ -22259,6 +22345,7 @@ export function createAgentChatService(args: {
                 autoTitleInstruction(args.mode, Boolean(managed.autoTitleInheritedContext?.length)),
                 titleContext.join("\n"),
               ].join("\n\n"),
+              ...(sendImages ? { imagePaths: initialImages } : {}),
               taskType: "session_title",
               providerAccount: sessionProviderAccount(managed),
             });
@@ -22269,7 +22356,9 @@ export function createAgentChatService(args: {
             // An answer about the request ("The user asked for only a title…")
             // is no title: the next model gets its turn.
             if (isNamingMetaReply(result.text, seed)) return null;
-            return setManagedSessionTitle(managed, result.text);
+            const written = setManagedSessionTitle(managed, result.text);
+            if (written) adoptedWithImages = sendImages && result.imagesSent === true;
+            return written;
           },
           onFailure: ({ descriptor, provider, providerLevelFailure, attemptCount: currentAttempt, error }) => {
             logger.warn("agent_chat.auto_title_failed", {
@@ -22290,8 +22379,7 @@ export function createAgentChatService(args: {
           changed: adopted.trim() !== String(titleAfterWait ?? "").trim(),
           attemptCount,
         });
-        managed.autoTitleStage = stage;
-        if (stage === "initial") armAutoTitleRefine(managed);
+        finishAutoTitleStage({ blindToImages: initialImages.length > 0 && !adoptedWithImages });
         return;
       }
 
@@ -22321,7 +22409,7 @@ export function createAgentChatService(args: {
             attemptCount: attemptCount + 1,
             source: "thread_sample",
           });
-          managed.autoTitleStage = stage;
+          finishAutoTitleStage();
           return;
         }
         if (sessionIsManuallyNamed(managed) || managed.runtimeTitleAdopted || managed.deleted) return;
@@ -22335,15 +22423,18 @@ export function createAgentChatService(args: {
       // stage already generated.
       const titleNow = sessionService.get(managed.session.id)?.title ?? null;
       if (hasCustomChatSessionTitle(titleNow, managed.session.provider)) return;
-      const deterministic = deriveDeterministicLaneTitleFromPrompt(seed);
+      const deterministic = strippedSeedText ? deriveDeterministicLaneTitleFromPrompt(strippedSeedText) : null;
       // Hold the deterministic title to the same floor as a model-written one:
       // a lone word is not a better answer than the provider default.
-      if (!deterministic || deterministic === GENERIC_LANE_FALLBACK_TITLE) return;
-      if (deterministic.split(/\s+/u).filter(Boolean).length < 2) return;
+      if (!deterministic || deterministic === GENERIC_LANE_FALLBACK_TITLE || deterministic.split(/\s+/u).filter(Boolean).length < 2) {
+        if (stage === "initial" && initialImages.length) {
+          finishAutoTitleStage({ blindToImages: true });
+        }
+        return;
+      }
       const fallbackTitle = setManagedSessionTitle(managed, deterministic);
       if (!fallbackTitle) return;
-      managed.autoTitleStage = stage;
-      if (stage === "initial") armAutoTitleRefine(managed);
+      finishAutoTitleStage({ blindToImages: initialImages.length > 0 });
       logger.info("agent_chat.auto_title_deterministic_fallback", {
         sessionId: managed.session.id,
         stage,
@@ -22352,6 +22443,9 @@ export function createAgentChatService(args: {
       });
     } finally {
       managed.autoTitleInFlight = false;
+      if (managed.autoTitleStage === "initial" && managed.autoTitleRefine === "due") {
+        startAutoTitleRefine(managed);
+      }
     }
   };
 
@@ -22382,23 +22476,34 @@ export function createAgentChatService(args: {
    */
   const startAutoTitleRefine = (managed: ManagedChatSession): void => {
     managed.autoTitleRefine = undefined;
-    // Deferred a tick: arming happens inside the initial stage, which still
-    // holds `autoTitleInFlight` until its own `finally` has run.
     void Promise.resolve().then(() => maybeAutoTitleSession(managed, { mode: "refine" }));
   };
 
   function armAutoTitleRefine(managed: ManagedChatSession): void {
-    if (managed.autoTitleRefine === "due") startAutoTitleRefine(managed);
-    else managed.autoTitleRefine = "armed";
+    if (managed.autoTitleRefine === "due" || (managed.autoTitleInitialBlindToImages && managed.autoTitleInitialTurnDone)) {
+      if (managed.autoTitleInFlight) {
+        managed.autoTitleRefine = "due";
+      } else {
+        startAutoTitleRefine(managed);
+      }
+    } else {
+      managed.autoTitleRefine = "armed";
+    }
   }
 
   const maybeStartAutoTitleRefine = (managed: ManagedChatSession): void => {
     if (managed.autoTitleStage === "final") return;
+    if (managed.autoTitleStage === "none") managed.autoTitleInitialTurnDone = true;
     // A run that only answered in text ("hi" → "Hi! How can I help?") shows
-    // nothing the first title missed. The refine waits for a run that works.
-    if (!managed.autoTitleRunUsedTools) return;
-    if (managed.autoTitleRefine === "armed") startAutoTitleRefine(managed);
-    else if (managed.autoTitleStage === "none") managed.autoTitleRefine = "due";
+    // nothing the first title missed — unless the opening prompt carried images
+    // the initial title couldn't inspect, where even a text-only reply names them.
+    if (!managed.autoTitleRunUsedTools && !managed.autoTitleInitialBlindToImages) return;
+    if (managed.autoTitleRefine === "armed") {
+      if (managed.autoTitleInFlight) managed.autoTitleRefine = "due";
+      else startAutoTitleRefine(managed);
+    } else if (managed.autoTitleStage === "none") {
+      managed.autoTitleRefine = "due";
+    }
   };
 
   let sessionMetadataRegenerator: ReturnType<typeof createSessionMetadataRegenerator> | null = null;
@@ -23554,24 +23659,14 @@ export function createAgentChatService(args: {
       });
       cwd = projectRoot;
     }
-    const imagePaths: string[] = [];
-    for (const attachment of (args.attachments ?? []).slice(0, 8)) {
-      // A reference-only attachment is a path the agent may open, not content
-      // the caller asked ADE to read — naming must not read it either.
-      if (attachment.type !== "image" || attachmentIsReferenceOnly(attachment)) continue;
-      try {
-        const root = path.isAbsolute(attachment.path) ? projectRoot : cwd;
-        const resolved = resolvePathWithinRoot(root, attachment.path, { allowMissing: false });
-        if (fs.statSync(resolved).size <= 20 * 1024 * 1024) imagePaths.push(resolved);
-      } catch {
-        // Attachment validation is independent: ignore unsafe/missing/oversize
-        // files instead of failing lane creation or naming.
-      }
-      if (imagePaths.length >= 4) break;
-    }
+    const imagePaths = collectNamingImagePaths(args.attachments, (attachment) => {
+      const root = path.isAbsolute(attachment.path) ? projectRoot : cwd;
+      return resolvePathWithinRoot(root, attachment.path, { allowMissing: false });
+    });
+    const strippedPromptText = stripAttachmentTokens(prompt).trim();
 
     try {
-      if (prompt.length) {
+      if (prompt.length || imagePaths.length) {
         const auth = await detectAuth();
         const availableModels = getRegistryModels(auth).filter((descriptor) => !descriptor.deprecated);
         const candidateModelIds = sessionHelperModelIds({
@@ -23591,6 +23686,8 @@ export function createAgentChatService(args: {
             branchVars: Record<string, string>;
           }>(candidateModelIds, {
             run: async (descriptor) => {
+              const sendImages = imagePaths.length > 0 && providerTaskSupportsImages(descriptor);
+              if (!sendImages && !strippedPromptText) return null;
               const result = await runSessionIntelligencePrompt({
                 cwd,
                 modelId: descriptor.id,
@@ -23598,7 +23695,7 @@ export function createAgentChatService(args: {
                   ? `${LANE_NAME_FROM_PROMPT_SYSTEM_PROMPT}\n${naming.addendum}`
                   : LANE_NAME_FROM_PROMPT_SYSTEM_PROMPT,
                 prompt: `Opening request:\n${cutTextAtCodePoint(prompt, 2000)}`,
-                imagePaths,
+                ...(sendImages ? { imagePaths } : {}),
                 jsonSchema: naming
                   ? autoLaneIdentityWithBranchVarsJsonSchema(AUTO_LANE_IDENTITY_JSON_SCHEMA, naming.aiVars, naming.vars)
                   : AUTO_LANE_IDENTITY_JSON_SCHEMA,
@@ -32358,8 +32455,7 @@ export function createAgentChatService(args: {
   ): Promise<void> => {
     await adoptClaudeProviderSessionId(managed, runtime, newConversationId);
     forgetClaudeRetainedMedia(managed);
-    managed.autoTitleSeed = null;
-    managed.autoTitleStage = "none";
+    resetAutoTitleState(managed);
     managed.runtimeTitleAdopted = false;
     managed.recentConversationEntries = [];
     managed.pendingReconstructionContext = null;
@@ -66579,8 +66675,10 @@ export function createAgentChatService(args: {
       : hasPastedPromptAttachment
         ? visibleText || null
         : visibleText || trimmed);
-    if (!managed.autoTitleSeed && autoTitleSeed) {
-      managed.autoTitleSeed = autoTitleSeed;
+    const titleImagePaths = collectNamingImagePaths(resolvedAttachments, (attachment) => attachment._resolvedPath);
+    const cleanAutoTitleSeed = autoTitleSeed ? stripAttachmentTokens(autoTitleSeed).trim() : "";
+    if (!managed.autoTitleSeed && (cleanAutoTitleSeed || titleImagePaths.length > 0)) {
+      managed.autoTitleSeed = cleanAutoTitleSeed || ATTACHED_IMAGE_TITLE_SEED;
       // A chat the person or its runtime already named gets no title call, so
       // its opening turn still writes a status line.
       managed.statusLineCoveredByTitle = !sessionIsManuallyNamed(managed)
@@ -66588,7 +66686,8 @@ export function createAgentChatService(args: {
         && !cursorOwnsSessionName(managed.session.cursorCloudAgentId);
       void maybeAutoTitleSession(managed, {
         mode: "initial",
-        latestUserText: autoTitleSeed,
+        latestUserText: autoTitleSeed ?? "",
+        ...(titleImagePaths.length ? { imagePaths: titleImagePaths } : {}),
       });
     } else if (
       managed.autoTitleShortSeed
@@ -72931,7 +73030,11 @@ export function createAgentChatService(args: {
         );
         if (alreadyAuthorized) return { kind: "cancelled" };
         if (serverUrl && args.resolveMcpAuthToken) {
-          const token: McpRegistryAuthLookup = await args.resolveMcpAuthToken(serverUrl).catch((error: unknown): McpRegistryAuthLookup => {
+          const token: McpRegistryAuthLookup = await args.resolveMcpAuthToken(serverUrl, {
+            serverName,
+            projectRoot: args.projectRoot,
+            isPersonalChat: isPersonalSession(target.session),
+          }).catch((error: unknown): McpRegistryAuthLookup => {
             logger.warn("agent_chat.copilot_mcp_auth_lookup_failed", {
               sessionId: chatId,
               server: serverName,
@@ -85433,6 +85536,9 @@ export function createAgentChatService(args: {
     if (newChatBotId && !scoutState) {
       throw new AdeExpectedError(`No ${BRAND.BOT_NOUN} ${newChatBotId} lives on this machine.`, "user");
     }
+    // A repository has one CTO: its second folder on a computer never starts another.
+    const noNewChat = scout?.accountCopy?.noNewChatReason?.() ?? null;
+    if (noNewChat) throw new AdeExpectedError(noNewChat, "user");
     const ctoIdentity = scoutState?.getIdentity();
     // Where the new chat runs: a scout's chat in the bots scope carries its id.
     const newChatScope = { botId: newChatBotId };
@@ -91323,8 +91429,7 @@ export function createAgentChatService(args: {
         // A cleared title puts the chat back where a new, untitled chat
         // starts: the provider placeholder, not user-named, and eligible for
         // the automatic title again on the next message it sends.
-        managed.autoTitleSeed = null;
-        managed.autoTitleStage = "none";
+        resetAutoTitleState(managed);
       }
       // The placeholder is synced too. Claude keeps the last name it was given
       // as the session's custom title, and ADE adopts that title after a turn
@@ -96676,17 +96781,23 @@ ${schedule.prompt}`
       if (mcpMentionRowsCache && Date.now() - mcpMentionRowsCache.at < 1500) return mcpMentionRowsCache.rows;
       const adeHome = args.machineAdeHome?.trim();
       if (!adeHome) return [];
-      const registry = readCachedMcpRegistry(adeHome, projectRoot).cached;
+      const context = readCachedMcpRegistry(adeHome, projectRoot);
+      const registry = context.cached;
       if (!registry) {
         mcpMentionRowsCache = { at: Date.now(), rows: [] };
         return [];
       }
+      const scope = {
+        machineKey: context.machineKey ?? null,
+        isCloud: context.isCloud === true,
+        projectKeys: context.projectKeys ?? [],
+      };
       const rows = registry.servers.map((server) => {
         const readSecret = args.readAccountSecret;
         const runtimeStatus = mcpMentionStatusByServer.get(server.name);
         return {
           server,
-          state: mcpRegistryState(server, registry.off),
+          state: mcpRegistryState(server, registry.off, scope),
           needsSignIn: readSecret != null && mcpRegistrySignInGap(server, readSecret) != null,
           toolNames: runtimeStatus?.toolNames ?? [],
           toolCount: runtimeStatus?.toolCount ?? null,

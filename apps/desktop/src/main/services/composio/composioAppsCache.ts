@@ -4,18 +4,37 @@
  * `daex-apps` stdio MCP bridge without making a network call on the hot
  * launch path (obeys DAEX's performance budget).
  *
- * Holds no secrets — only active toolkit slugs and the last sync timestamp.
+ * Holds no secrets — only active toolkit slugs, scope rules, and the last sync timestamp.
  */
 
 import fs from "node:fs";
 import path from "node:path";
-import type { ComposioConnectionRecord } from "../../../shared/composioConnections";
+import {
+  DEFAULT_PROJECTS_SCOPE,
+  DEFAULT_WHERE_SCOPE,
+  normalizeProjectsScope,
+  normalizeWhereScope,
+  type ComposioConnectionRecord,
+  type ComposioProjectsScope,
+  type ComposioWhereScope,
+} from "../../../shared/composioConnections";
+import { scopeAllows, type ScopeContext } from "../../../shared/whereScope";
+
+export type ComposioCachedEntry = {
+  id: string;
+  toolkitSlug: string;
+  where: ComposioWhereScope;
+  projects: ComposioProjectsScope;
+};
 
 export type ComposioActiveCache = {
   activeCount: number;
   toolkits: string[];
+  entries?: ComposioCachedEntry[];
   updatedAt: number;
 };
+
+export type ComposioLaunchScope = ScopeContext;
 
 const CACHE_FILE = "composio-active.json";
 
@@ -24,9 +43,20 @@ export function readComposioActiveCache(adeHome: string): ComposioActiveCache {
   try {
     const raw = fs.readFileSync(filePath, "utf8");
     const parsed = JSON.parse(raw) as Partial<ComposioActiveCache>;
+    const entries = Array.isArray(parsed.entries)
+      ? parsed.entries
+          .filter((item): item is ComposioCachedEntry => Boolean(item && typeof item === "object" && typeof item.toolkitSlug === "string"))
+          .map((item) => ({
+            id: typeof item.id === "string" ? item.id : "",
+            toolkitSlug: item.toolkitSlug,
+            where: normalizeWhereScope(item.where),
+            projects: normalizeProjectsScope(item.projects),
+          }))
+      : undefined;
     return {
       activeCount: typeof parsed.activeCount === "number" ? parsed.activeCount : 0,
       toolkits: Array.isArray(parsed.toolkits) ? parsed.toolkits.filter((t): t is string => typeof t === "string") : [],
+      ...(entries ? { entries } : {}),
       updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : 0,
     };
   } catch (error) {
@@ -43,6 +73,12 @@ export function writeComposioActiveCache(adeHome: string, connections: readonly 
   const payload: ComposioActiveCache = {
     activeCount: active.length,
     toolkits: [...new Set(active.map((c) => c.toolkitSlug))].sort(),
+    entries: active.map((c) => ({
+      id: c.id,
+      toolkitSlug: c.toolkitSlug,
+      where: normalizeWhereScope(c.where ?? DEFAULT_WHERE_SCOPE),
+      projects: normalizeProjectsScope(c.projects ?? DEFAULT_PROJECTS_SCOPE),
+    })),
     updatedAt: Date.now(),
   };
   try {
@@ -61,6 +97,9 @@ export function clearComposioActiveCache(adeHome: string): void {
   }
 }
 
-export function hasActiveComposioApps(adeHome: string): boolean {
-  return readComposioActiveCache(adeHome).activeCount > 0;
+export function hasActiveComposioApps(adeHome: string, scope?: ComposioLaunchScope): boolean {
+  const cache = readComposioActiveCache(adeHome);
+  if (cache.activeCount <= 0) return false;
+  if (!scope || !cache.entries) return true;
+  return cache.entries.some((entry) => scopeAllows(entry.where, entry.projects, scope));
 }

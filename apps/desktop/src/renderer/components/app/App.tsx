@@ -1,3 +1,4 @@
+import { sameRepositoryNow } from "../../state/accountProjectListStore";
 import React from "react";
 import { useAccountSettingsSync } from "../../lib/useAccountSettingsSync";
 import {
@@ -1841,7 +1842,7 @@ function AppNavigationBridge() {
         const projectKey = normalizeGitRemoteIdentity(target.projectKey ?? null);
         const showsRepository = previous != null && (
           (isAdeCloudBinding(previous) && previous.projectId === tab.accountProjectId)
-          || (projectKey != null && normalizeGitRemoteIdentity(previous.gitOriginUrl ?? null) === projectKey)
+          || (projectKey != null && sameRepositoryNow(normalizeGitRemoteIdentity(previous.gitOriginUrl ?? null), projectKey))
         );
         if (showsRepository) return await openFromSavedCopy(sessionId, target.laneId);
         const cloudTabKey = adeCloudBinding(tab).key;

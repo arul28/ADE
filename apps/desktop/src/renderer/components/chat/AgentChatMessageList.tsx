@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   AssistantReplyFooter,
@@ -136,6 +136,7 @@ import {
   type FoldedMessageSource,
 } from "./userMessageBody";
 import { ChatFindLayer } from "./ChatFindLayer";
+import { ChipPrOpensInProjectContext } from "./chatPrProjectOpen";
 import type { ChatFindSource, ChatFindSourceSnapshot } from "./useChatFindIndex";
 import type { ChatThreadComment } from "../../../shared/threadComments";
 import {
@@ -7942,6 +7943,8 @@ function AgentChatMessageListMain({
     () => (ctoSurface ? deriveCtoStallNudgeOutcomes(allGroupedRows) : null),
     [allGroupedRows, ctoSurface],
   );
+  // A scout's started chat (`BotChildChatPage`) is a scout transcript too.
+  const scoutTranscriptAround = useContext(ChipPrOpensInProjectContext);
   const scheduledWorkAtTurnEnd = useMemo(
     () => moveScheduledWorkToTurnEnds(foldScheduledWorkRows(allGroupedRows.filter((row) => {
       if (row.event.type === "work_log_group") {
@@ -10678,6 +10681,7 @@ function AgentChatMessageListMain({
   const showJumpToLatest = hasNewerHistory || (!stickToBottom && !sessionEnded);
 
   return (
+    <ChipPrOpensInProjectContext.Provider value={ctoSurface || scoutTranscriptAround}>
     <ChatWorkspacePathProvider value={workspacePaths}>
     <ProofCitationProvider artifacts={proofArtifacts} allowLocalArtifactProtocol={allowLocalProofArtifactProtocol}>
     <SceneAnswerContext.Provider value={sceneAnswers}>
@@ -10827,6 +10831,7 @@ function AgentChatMessageListMain({
     </SceneAnswerContext.Provider>
     </ProofCitationProvider>
     </ChatWorkspacePathProvider>
+    </ChipPrOpensInProjectContext.Provider>
   );
 }
 

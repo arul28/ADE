@@ -194,6 +194,13 @@
   // `github_app_not_configured` and nothing else changes.
   //
   // SECRETS — MACHINE_GRANT_SEAL_KEY, CLERK_OAUTH_APPLICATION_ID (Remove from account)
+  //
+  // SECRET — COMPOSIO_API_KEY (Connected third-party apps, src/composio/)
+  // Composio Platform API key. Held strictly on this Worker — never returned
+  // or shipped to clients. Set out of band (`wrangler secret put COMPOSIO_API_KEY`
+  // and `--env production`). Apply migrations/0094_composio_connections.sql and
+  // 0100_composio_project_scope.sql first. Unset, `/composio/connections`
+  // returns `configured: false` and `/composio/connections/connect` answers 503.
   // "Remove from account" signs the computer out (src/machineGrants.ts): the
   // server keeps the first refresh token of each computer's Clerk OAuth grant,
   // sealed with MACHINE_GRANT_SEAL_KEY (32 random bytes, base64,

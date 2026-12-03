@@ -13,7 +13,7 @@ export default function MediaCommentsAnnouncement({ close }: AnnouncementPagePro
       headline="Comment on screenshots and videos."
       sentence="Hover an image or video in a reply to comment on it, or add it to your next message."
       action={{ tipId: "comments", label: "Try it" }}
-      media={{
+      recording={{
         video,
         still,
         width: 1600,

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { writeFileAtomic } from "../../../../../desktop/src/main/services/state/durableFile";
+import { pathsEqual } from "../../../../../desktop/src/main/services/shared/pathCompare";
 import type { ProjectMoveRecord } from "../../../../../desktop/src/shared/types/projectMove";
 import { resolveMachineAdeDir } from "../machineLayout";
 import { ADE_DIR_NAMES, currentProjectAdeDir } from "../../../../../desktop/src/shared/adeDirNames";
@@ -167,7 +168,7 @@ export function resolveMovedProjectRoot(root: string): string {
   for (let hops = 0; hops < 10; hops += 1) {
     if (fs.existsSync(current)) return current;
     const move = listMoveRecords().find(
-      (record) => record.state === "done" && (record.resume?.sourceSpellings ?? [record.sourceRoot]).includes(current),
+      (record) => record.state === "done" && (record.resume?.sourceSpellings ?? [record.sourceRoot]).some((spelling) => pathsEqual(spelling, current)),
     );
     if (!move) return current;
     current = move.destinationRoot;

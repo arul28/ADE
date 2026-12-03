@@ -1,4 +1,4 @@
-import { normalizeGitRemoteIdentity } from "./crossMachineHandoff";
+import { normalizeGitRemoteIdentity, pickLiveCheckout } from "./crossMachineHandoff";
 import type { OpenProjectBinding, RecentProjectSummary } from "./types/core";
 
 /**
@@ -69,11 +69,11 @@ export function pickMachineProject<T extends {
   const found = findMachineProject(present, ref);
   if (found) return found;
   const accountProjectId = ref.accountProjectId?.trim();
-  const byAccount = accountProjectId ? present.find((project) => project.accountProjectId === accountProjectId) : undefined;
+  const byAccount = accountProjectId ? pickLiveCheckout(present.filter((project) => project.accountProjectId === accountProjectId)) : undefined;
   if (byAccount) return byAccount;
   const origin = normalizeGitRemoteIdentity(ref.originUrl ?? null);
   if (!origin) return null;
-  return present.find((project) => normalizeGitRemoteIdentity(project.gitOriginUrl) === origin) ?? null;
+  return pickLiveCheckout(present.filter((project) => normalizeGitRemoteIdentity(project.gitOriginUrl) === origin));
 }
 
 /** State key for an open project binding. Local projects key by root path. */

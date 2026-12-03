@@ -478,12 +478,21 @@ show a tool result as a small DAEX view; others get the same text and
 - One self-contained HTML app (`ui://ade/app-<hash>.html`, no network); any
   `ui://ade/app*.html` read returns today's HTML.
 - Tools with a view carry `_meta.ui.resourceUri`: `inbox`, `chat_list`,
-  `chat_read`, `chat_respond`, `chat_send`, `chat_start`, `prs_*`, `lanes_list`,
-  `diff_*`, `usage_limits`, `machines_list`. Unknown results render as a
-  key/value card.
+  `chat_read`, `chat_status`, `chat_wait`, `chat_respond`, `chat_send`,
+  `chat_start`, `proof_review`, `prs_*`, `lanes_list`, `git_status`, `diff_*`,
+  `usage_limits`, `machines_list`. Unknown results render as a key/value card.
+- Chat cards (`chat_read`, `chat_status`, `chat_wait`, `chat_start`) show the
+  chat's title, lane, model, thinking level, permissions and live phase;
+  `chat_read` stays compact by default with on-demand paging (`Load earlier`),
+  expand/collapse, refresh and inline reply. `proof_review` renders the
+  captured screenshot or video keyframe sheet inline from the tool's image
+  block with zoom, paging and sign-off feedback. `prs_list` drills into
+  `prs_show` and `prs_checks` in place.
 - The inbox view answers in place through `chat_respond` / `chat_send`; read-only
-  connections see disabled buttons.
+  connections see disabled buttons. Grok Bot renders views natively; `grok.com`
+  stays excluded in `APPS_WITHOUT_VIEWS`.
 - Everything uses `textContent`; links open only `https:`, `http:` and `ade:`;
+  proof images accept only allowlisted image MIME types with base64 payloads;
   messages are accepted only from the host frame.
 
 ## Events (SEP-3415)

@@ -13,7 +13,7 @@ export default function PhoneSimulatorAnnouncement({ close }: AnnouncementPagePr
       headline="The simulator, on your iPhone."
       sentence="Tap and swipe the simulator from your phone, live."
       action={{ tipId: "phone", label: "Pair your iPhone" }}
-      media={{
+      recording={{
         video,
         still,
         width: 1920,

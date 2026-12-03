@@ -4,10 +4,11 @@ import { BRAND } from "../../../../shared/brand";
 /**
  * The guided tour, in order. It runs inside a project, the first time one is
  * open (the screens before that explain themselves), on the desktop and in
- * ADE Web alike, once per account. Six cards at most: what to type, how the
- * agent runs, where it runs, where chats live, the first send (or opening a
- * chat, for someone who has some), and the tools.
- * Everything else is in ADE Tips.
+ * ADE Web alike, once per account. Five cards: where a chat runs (DAEX Cloud
+ * included), the first send (or opening a chat, for someone who has some),
+ * the chats list, the tools, and the closing card (`TourFinishCard`), which
+ * shows what comes free and points at the help button. Everything else is in
+ * ADE Tips.
  *
  * Each step points at a real control, marked with
  * `data-onboarding-anchor="<anchor>"` where it renders; the host finds the
@@ -43,7 +44,7 @@ type TourCopy = { title: string; line: string; ask?: TourAsk };
 
 export type TourStepDef = TourCopy & {
   id: string;
-  /** The number the card shows ("3 of 6"). Two steps that stand in for each other (send a first chat, or open one) share it. */
+  /** The number the card shows ("3 of 5"). Two steps that stand in for each other (send a first chat, or open one) share it. */
   number: number;
   anchors: readonly string[];
   advance: "click" | "action" | "next";
@@ -54,10 +55,12 @@ export type TourStepDef = TourCopy & {
   /** Where the control lives, said on the pill ("on a new chat"). */
   where: string;
   skipIf?: () => boolean;
+  /** Shows DAEX Cloud, with what the account gets there, under the line. */
+  cloudOffer?: boolean;
 };
 
-/** How many cards one person sees: "Send your first chat" and "Open a chat" never both apply. */
-export const TOUR_CARD_COUNT = 6;
+/** How many cards one person sees, the closing one included: "Send your first chat" and "Open a chat" never both apply. */
+export const TOUR_CARD_COUNT = 5;
 
 /** The id the tour's progress holds while the closing "You're all set" card is up. */
 export const TOUR_FINISH_ID = "finish";
@@ -94,58 +97,27 @@ export function stepCopy(step: TourStepDef, anchorId: string | null): TourCopy &
 
 export const TOUR_STEPS: readonly TourStepDef[] = [
   {
-    id: "composer",
-    number: 1,
-    anchors: ["composer"],
-    title: "Tell an agent what to do",
-    line: "Describe the change you want. Type @ to bring in files, other chats, or a subagent on any model, and / for commands.",
-    advance: "next",
-    place: ["above", "below"],
-    goTo: "draft",
-    where: "a new chat",
-  },
-  {
-    id: "composer-controls",
-    number: 2,
-    anchors: ["composer-controls"],
-    title: "Model, permissions and effort",
-    line: "Pick which model runs, how much it may do before it asks you, and how hard it thinks.",
-    advance: "next",
-    place: ["below", "above", "right"],
-    goTo: "draft",
-    where: "a new chat",
-  },
-  {
     id: "where-it-runs",
-    number: 3,
+    number: 1,
     anchors: ["run-on", "lane-picker"],
-    title: "Where it runs",
-    line: `Run here, on another computer of yours, or on ${BRAND.CLOUD_NAME}, which keeps going while your laptop sleeps. Beside it: your main checkout, or a new lane on its own branch.`,
+    title: "Pick where the work runs",
+    line: `On this computer, another one of yours, or ${BRAND.CLOUD_NAME}, which keeps going after you close your laptop.`,
     byAnchor: {
       "lane-picker": {
-        line: "Your main checkout, or a new lane on its own branch, so agents never step on each other.",
+        title: "Give the work its own lane",
+        line: "A lane is a separate copy of your project on its own branch, so agents never get in each other's way.",
       },
     },
     advance: "next",
     place: ["below", "above", "right"],
     goTo: "draft",
     where: "a new chat",
-  },
-  {
-    id: "sidebar",
-    number: 4,
-    anchors: ["session-list"],
-    title: "Every chat, in one list",
-    line: `Chats, CLIs and terminals from every lane and machine, ${BRAND.CLOUD_NAME} included. A dot means one needs you.`,
-    advance: "next",
-    place: ["right", "below"],
-    goTo: "work",
-    where: "Work",
+    cloudOffer: true,
   },
   {
     // Only for someone with no chats yet; the host fills the composer in when it can.
     id: "first-chat",
-    number: 5,
+    number: 2,
     anchors: ["composer"],
     title: "Send your first chat",
     line: "Pick a model and press Send. Nothing runs until you do.",
@@ -160,7 +132,7 @@ export const TOUR_STEPS: readonly TourStepDef[] = [
   {
     // People who had chats before the tour land on a new chat: open one first.
     id: "open-chat",
-    number: 5,
+    number: 2,
     anchors: ["session-row"],
     title: "Open a chat",
     line: "A chat picks up where it left off.",
@@ -172,11 +144,22 @@ export const TOUR_STEPS: readonly TourStepDef[] = [
     skipIf: () => noChatsToOpen() || inOpenChat(),
   },
   {
+    id: "sidebar",
+    number: 3,
+    anchors: ["session-list"],
+    title: "Every chat, in one list",
+    line: "Start as many as you like. They work at the same time, and the list shows which one needs you.",
+    advance: "next",
+    place: ["right", "below"],
+    goTo: "work",
+    where: "Work",
+  },
+  {
     id: "tools",
-    number: 6,
+    number: 4,
     anchors: ["tools-toggle"],
-    title: "Tools beside every chat",
-    line: "Terminal, Git, files, a browser and simulators, for the lane the agent works in. Agents use the same ones, so you can watch them work.",
+    title: "Watch the agent work",
+    line: "A terminal, your files, a browser and phone simulators open beside the chat. The agent uses the same ones.",
     ask: { label: "Click Tools", icon: "click" },
     advance: "click",
     place: ["below", "left"],

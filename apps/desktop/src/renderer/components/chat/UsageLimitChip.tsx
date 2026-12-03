@@ -7,6 +7,7 @@ import { showToast } from "../app/toast/toastStore";
 import { StatusChip, type StatusChipAction } from "../ui/notice/StatusChip";
 import { useAgentChatApi } from "./agentChatApi";
 import { withChatPin } from "./chatMachinePin";
+import { noteTipMoment } from "../../onboarding/tipMoments";
 import { plainErrorText } from "../../lib/plainError";
 import { BRAND } from "../../../shared/brand";
 
@@ -34,6 +35,8 @@ export function UsageLimitChip({
   const [nowMs, setNowMs] = React.useState(() => Date.now());
   const [busy, setBusy] = React.useState(false);
   const model = usageLimitChip(resume, nowMs);
+
+  React.useEffect(() => noteTipMoment("usage-limit"), []);
 
   // One interval, sized by the model: a minute while the reset is far off, a
   // second inside the last five minutes, none for a static state.

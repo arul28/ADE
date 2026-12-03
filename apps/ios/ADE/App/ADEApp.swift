@@ -3,13 +3,11 @@ import SwiftUI
 @main
 struct ADEApp: App {
   /// First of all stored properties: they start in order, and `syncService`
-  /// below writes the device id `InstallHistory` reads as "ran before". The
-  /// rename notice seeds first because it also reads the color scheme the
-  /// second call saves; the color scheme must seed before `SyncService` too,
-  /// or every new install looks like one that ran before and never gets the
-  /// dark default.
+  /// below writes the device id `InstallHistory` reads as "ran before", after
+  /// which every new install looks like an old one: it would get What's new
+  /// and miss the dark default.
   private let firstLaunchDefaultsSeeded: Void = {
-    BrandRenameNotice.seedIfNeeded()
+    WhatsNewSeen.seedIfNeeded()
     ADEColorSchemeChoice.seedDefaultIfNeeded()
   }()
   @UIApplicationDelegateAdaptor(ADEAppDelegate.self) private var appDelegate

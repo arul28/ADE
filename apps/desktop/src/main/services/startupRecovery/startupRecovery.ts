@@ -608,7 +608,7 @@ export function createStartupRecovery(deps: StartupRecoveryDeps) {
         } else {
           failGoBack(
             `${BRAND.NAME} couldn't put your data back, so it stayed on ${runningVersion}. Nothing was changed.`,
-            `Close any other copy of ${BRAND.NAME}, and any terminal running the ade command. ${AGAIN}`,
+            `Close any other copy of ${BRAND.NAME}, and any terminal running the ${BRAND.CLI} command. ${AGAIN}`,
             { reason: "restore", error: errorText(error) },
           );
         }

@@ -1,7 +1,7 @@
 import { UsersThree } from "@phosphor-icons/react";
 import type { AnnouncementPageProps } from "../announcementPages";
 import { WhatsNewFeature } from "./WhatsNewFeature";
-import still from "./assets/subagents-still.webp";
+import picture from "./assets/subagents.webp";
 
 /** `@` a model from any provider, and it runs as a subagent that reports back. */
 export default function SubagentsAnnouncement({ close }: AnnouncementPageProps) {
@@ -9,18 +9,10 @@ export default function SubagentsAnnouncement({ close }: AnnouncementPageProps) 
     <WhatsNewFeature
       close={close}
       place={{ icon: <UsersThree size={17} weight="fill" />, name: "Subagents" }}
-      headline="Any model can be your subagent."
+      headline="Orchestrate across all your providers."
       sentence="Type @ in a chat and pick models from any provider. Each one works in this lane and reports back."
       action={{ tipId: "at-menu", label: "Try @" }}
-      media={{
-        kind: "images",
-        images: [{
-          src: still,
-          alt: "A message that adds DeepSeek V4.1 Flash and GPT-6 Luna with @ starts subagents that show in the chat and its Subagents panel",
-        }],
-        width: 1110,
-        height: 930,
-      }}
+      picture={{ src: picture, alt: "One message that starts three subagents on three models, and their finished work" }}
     />
   );
 }

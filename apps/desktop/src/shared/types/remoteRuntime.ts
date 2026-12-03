@@ -111,6 +111,9 @@ export type RemoteRuntimeProjectRecord = {
    * time; treat absent as present.
    */
   exists?: boolean;
+  /** The repository's main folder on the host, and the folder its CTO lives in (`RegisteredCheckoutRank`). Absent: no. */
+  isMain?: boolean;
+  holdsCto?: boolean;
   /**
    * The account project (`ap_…`) this folder is a copy of, for the account
    * signed in on the host. Absent from older hosts, signed-out hosts, and
@@ -571,6 +574,8 @@ export type RemoteRuntimeCapabilities = {
   machineProjects: Partial<Record<RemoteRuntimeMachineProjectCapability, boolean>>;
   /** `chat.sendMessage` recognizes a repeat of a `clientSendId`. Absent on an older brain. */
   clientSendDedupe?: boolean;
+  /** `chat.createThreadComment` recognizes a repeat of a `clientId`. Absent on an older brain. */
+  threadCommentClientDedupe?: boolean;
   /**
    * `chat.typeIntoCli` takes `when: "now"` (typed at once; older desktops'
    * terminal local line sent it) and recognizes a repeat of a

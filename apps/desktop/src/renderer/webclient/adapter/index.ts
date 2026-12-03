@@ -7,6 +7,7 @@ import { createComposioAccountClient } from "../../../shared/composioAccountClie
 import type {
   ComposioApprovalDecision,
   ComposioApprovalStatus,
+  ComposioProjectsScope,
   ComposioTierPolicy,
   ComposioWhereScope,
 } from "../../../shared/composioConnections";
@@ -265,11 +266,22 @@ export function createAdeWebAdapter(
       return {
         catalog: (query?: string) => composioClient.listCatalog(query),
         list: (sync?: boolean) => composioClient.listConnections(sync === true),
-        connect: async (args: { toolkitSlug: string; appName?: string; label?: string; openBrowser?: boolean }) => {
+        connect: async (args: {
+          toolkitSlug: string;
+          appName?: string;
+          label?: string;
+          where?: ComposioWhereScope;
+          projects?: ComposioProjectsScope;
+          permissions?: Partial<ComposioTierPolicy>;
+          openBrowser?: boolean;
+        }) => {
           const started = await composioClient.startConnect({
             toolkitSlug: args.toolkitSlug,
             appName: args.appName,
             label: args.label,
+            ...(args.where ? { where: args.where } : {}),
+            ...(args.projects ? { projects: args.projects } : {}),
+            ...(args.permissions ? { permissions: args.permissions } : {}),
             returnUrl: typeof window !== "undefined" ? window.location.href : undefined,
           });
           if (args.openBrowser !== false && started.redirectUrl && typeof window !== "undefined") {
@@ -281,6 +293,7 @@ export function createAdeWebAdapter(
           connectionId: string;
           label?: string;
           where?: ComposioWhereScope;
+          projects?: ComposioProjectsScope;
           permissions?: Partial<ComposioTierPolicy>;
           allowedActions?: string[];
         }) => ({

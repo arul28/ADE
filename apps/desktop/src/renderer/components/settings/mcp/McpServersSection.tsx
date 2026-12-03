@@ -430,7 +430,12 @@ function ServerRow({
   onCancelSignIn: () => void;
   onSignOut: () => void;
 }) {
-  const state = mcpRegistryState(server, registry.off);
+  const state = mcpRegistryState(server, registry.off, {
+    ...(registry.context.machineKey || registry.context.isCloud
+      ? { machineKey: registry.context.machineKey ?? null, isCloud: registry.context.isCloud === true }
+      : {}),
+    ...(registry.context.projectKeys?.length ? { projectKeys: registry.context.projectKeys } : {}),
+  });
   const signIn = registry.check?.signIns.get(server.name) ?? null;
   const missingSecrets = registry.check ? missingMcpSecrets(server, registry.check.heldSecretKeys) : [];
   const commandMissing = registry.check?.missingCommands.has(server.name) === true;

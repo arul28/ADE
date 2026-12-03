@@ -94,8 +94,8 @@ export function MachineSettings({
 
   return (
     <div className="ade-mx-groups">
-      {/* What it has: AI sign-ins, logins and passkeys, secrets, MCP servers (read-only). */}
-      <MachineOnThisComputer scope={scope} machine={machine} />
+      {/* What it has: AI sign-ins, logins and passkeys, secrets, connected apps (read-only). */}
+      <MachineOnThisComputer scope={scope} machine={machine} isMac={mac} />
 
       <MachineGroup title="Updates">
         <MachineRow icon={<ArrowsClockwise size={14} />} title="Version"
@@ -500,7 +500,7 @@ function CliRow({ isThis, onOpen }: { isThis: boolean; onOpen: () => void }) {
   return (
     <MachineRow
       icon={<Terminal size={14} />}
-      title="ade command"
+      title={`${BRAND.CLI} command`}
       value={isThis ? (status ? (installed ? "In your Terminal" : "Agents only — not in your Terminal") : statusError ? "Couldn't check" : "…") : null}
       control={isThis ? (
         <span className="inline-flex items-center gap-2">

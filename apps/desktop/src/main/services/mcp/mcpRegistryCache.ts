@@ -13,11 +13,14 @@ import {
   normalizeMcpOffList,
   normalizeMcpRegistry,
 } from "../../../shared/mcpRegistry";
+import { normalizeLocalProjectKey } from "../../../shared/whereScope";
 import type { McpRegistryContext } from "../../../shared/types/mcpRegistry";
+import { isAdeCloudComputer } from "../adeCloud/cloudComputerRules";
 import { accountSettingsCacheValue, readAccountSettingsCache } from "../account/accountSettingsCacheFile";
 import { repositoryKeysOnThisComputer } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import { readGitOriginUrl } from "../projects/recentProjectSummary";
 import { readMachineIdFile } from "../../../../../ade-cli/src/services/sync/machineIdFile";
+import { readRelayMachineKey } from "../../../../../ade-cli/src/services/sync/syncCloudRelayStore";
 
 /**
  * This computer's sync device id, or null when it has none yet.
@@ -30,12 +33,22 @@ export function readLocalDeviceId(adeHome: string): string | null {
 }
 
 /**
+ * This computer's account directory machine key, read-only from its memoized
+ * relay identity file (with `.bak` fallback, never mints a new identity).
+ */
+export function readLocalMachineKey(adeHome: string): string | null {
+  return readRelayMachineKey(path.join(adeHome, "secrets"));
+}
+
+/**
  * Where this computer and this project file their "switched off here" lists,
  * and the servers and both lists as the settings cache holds them. `cached` is
  * null when there is no cache to read.
  */
 export function readCachedMcpRegistry(adeHome: string, projectRoot: string | null): McpRegistryContext {
   const deviceOffKey = accountDeviceSettingKey(readLocalDeviceId(adeHome), MCP_OFF_SETTING_KEY);
+  const machineKey = readLocalMachineKey(adeHome);
+  const isCloud = isAdeCloudComputer();
   const own = projectRoot ? accountRepoScopeKey(readGitOriginUrl(projectRoot)) : null;
   const cache = readAccountSettingsCache(adeHome);
   const rows = cache?.rows ?? null;
@@ -43,6 +56,18 @@ export function readCachedMcpRegistry(adeHome: string, projectRoot: string | nul
   // from every address this computer proved, the first holding one winning,
   // so a rename keeps the servers switched off here.
   const keys = own ? repositoryKeysOnThisComputer(own, cache?.accountUserId ?? null) : null;
+  const localKey = !own && projectRoot ? normalizeLocalProjectKey(projectRoot) : null;
+  // Only proved repository addresses (`keys.read`) may grant access under a
+  // project scope. Unproved aliases (`keys.unproven`) can belong to a former
+  // owner of a renamed URL and are only used below for off-lists (which narrow
+  // access, never grant it).
+  const projectKeys = keys
+    ? [...new Set(keys.read.map((k) => k.trim().toLowerCase()).filter(Boolean))]
+    : own
+      ? [own.trim().toLowerCase()]
+      : localKey
+        ? [localKey]
+        : [];
   const projectOff = (): unknown => {
     // An off-list only switches servers off, so the project's addresses this
     // computer has not proved count too, after the proved ones.
@@ -54,7 +79,10 @@ export function readCachedMcpRegistry(adeHome: string, projectRoot: string | nul
   };
   return {
     deviceOffKey,
-    repoScope: keys?.write ?? null,
+    machineKey,
+    isCloud,
+    repoScope: keys?.write ?? own ?? null,
+    projectKeys,
     cached: rows ? {
       servers: normalizeMcpRegistry(accountSettingsCacheValue(rows, ACCOUNT_SCOPE_ALL, MCP_SERVERS_SETTING_KEY)),
       off: {

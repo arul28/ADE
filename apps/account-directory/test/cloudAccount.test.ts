@@ -13138,12 +13138,31 @@ describe("Pricing v3's ad price", () => {
       // One press: the Mac is gone for the person at once, with no start and no second try; the sweep deletes it once
       // NoMac lets it go, and only then the lane's backups and @ menu, once.
       it("a delete NoMac makes wait is gone for the person at once, and the sweep deletes it and its saved work once", async () => {
+        harness.env.CLOUD_CHAT_MASTER_KEY = Buffer.alloc(32, 9).toString("base64");
+        harness.env.CLOUD_CHATS = memoryBucket();
+        expect((await harness.send(OWNER, "PUT", "/cloud/chats/mk-mac/chat-mac-del/parts/1", {
+          instanceId: MAC,
+          text: "{}\n",
+          row: { lastSeq: 1, title: "Mac chat", laneId: "lane-mac", laneName: "Mac Lane", projectKey: "github.com/acme/web", provider: "claude" },
+        })).status).toBe(200);
+        expect((await harness.send(OWNER, "PUT", "/cloud/sessions/mk-mac/shell-mac-del", {
+          instanceId: MAC, format: "text", text: "$ done\n",
+          row: { kind: "shell", toolType: "shell", laneId: "lane-mac", projectKey: "github.com/acme/web" },
+        })).status).toBe(200);
+        expect((await harness.send(OWNER, "PUT", "/cloud/git/mk-mac/lane-mac", {
+          instanceId: MAC, projectKey: "github.com/acme/web",
+          summary: { branch: "ade/mac", headSha: "abc1234", dirty: false, ahead: 0, behind: 0, changed: [], checkedAt: clock },
+        })).status).toBe(200);
         label = { status: 409, code: "label_in_use" };
         expect((await harness.send(OWNER, "DELETE", `/cloud/instances/${MAC}`, {})).status).toBe(200);
         expect(session.state).toBe("ready");
         expect(bootKeys).toEqual([]);
         expect((await fromHome("GET", `/cloud/instances/${MAC}`)).status).toBe(404);
         expect(((await (await fromHome("GET", "/cloud/account")).json()) as CloudAccountState).deletedInstanceIds).toContain(MAC);
+        // Saved chats, CLI copies and Git summaries leave immediately even while NoMac still saves the drive.
+        expect(harness.rows("select chat_id from cloud_chat_copies where machine_key = 'mk-mac'")).toEqual([]);
+        expect(harness.rows("select session_id from cloud_session_copies where machine_key = 'mk-mac'")).toEqual([]);
+        expect(harness.rows("select lane_id from cloud_git_summaries where machine_key = 'mk-mac'")).toEqual([]);
         // Still refused at the sweep: kept, the saved work with it.
         await tickAt(clock + MINUTE);
         await sweep();
@@ -14551,5 +14570,216 @@ describe("a repository renamed on GitHub", () => {
     harness.exec("delete from cloud_launches");
     freeTheComputers();
     expect(await cloned("cli-1", "m2")).toBe("github.com/acme/cogs");
+  });
+});
+
+describe("deleted DAEX Cloud computer saved data cleanup and overview filtering", () => {
+  const LANE = "9a8b7c6d-5e4f-4321-8765-4321fedcba98";
+  const ORPHAN_LANE = "8a7b6c5d-4e3f-4321-8765-4321fedcba97";
+  const ORIGIN = "https://github.com/acme/widgets";
+
+  beforeEach(() => {
+    harness.env.CLERK_SECRET_KEY = "sk_test";
+    harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
+    harness.env.CLOUD_CHAT_MASTER_KEY = Buffer.alloc(32, 9).toString("base64");
+    harness.env.CLOUD_CHATS = memoryBucket();
+    seedAccount(harness, OWNER);
+  });
+
+  it("deleting a Linux computer removes its saved chats, CLI/shell copies, git summaries, queued messages and menus unless keepChats is set, and overview excludes already-orphaned copies", async () => {
+    seedComputer(harness, { instance_id: INSTANCE, machine_key: "mk-del", lane_id: LANE, lane_name: "Chat Load Error Investigation", lane_project_origin: ORIGIN, lane_branch: "ade/fix" });
+    seedComputer(harness, { instance_id: SECOND, machine_key: "mk-keep", lane_id: ORPHAN_LANE, lane_name: "Keep Chats Lane", lane_project_origin: ORIGIN, lane_branch: "ade/keep" });
+    // Save chat, CLI copy, and git summary on both computers.
+    for (const [mk, inst, laneId] of [["mk-del", INSTANCE, LANE], ["mk-keep", SECOND, ORPHAN_LANE]] as const) {
+      expect((await harness.send(OWNER, "PUT", `/cloud/chats/${mk}/chat-1/parts/1`, {
+        instanceId: inst,
+        text: "{}\n",
+        row: { lastSeq: 1, title: "Claude chat", laneId, laneName: "Lane", projectKey: "github.com/acme/widgets", provider: "claude" },
+      })).status).toBe(200);
+      expect((await harness.send(OWNER, "PUT", `/cloud/sessions/${mk}/cli-1`, {
+        instanceId: inst, format: "text", text: "$ done\n",
+        row: { kind: "shell", toolType: "shell", laneId, projectKey: "github.com/acme/widgets" },
+      })).status).toBe(200);
+      expect((await harness.send(OWNER, "PUT", `/cloud/git/${mk}/${laneId}`, {
+        instanceId: inst, projectKey: "github.com/acme/widgets",
+        summary: { branch: "ade/fix", headSha: "abc1234", dirty: false, ahead: 0, behind: 0, changed: [], checkedAt: NOW },
+      })).status).toBe(200);
+      harness.insert("cloud_mention_snapshots", {
+        user_id: OWNER, machine_key: mk, project_key: "github.com/acme/widgets",
+        instance_id: inst, sealed: "sealed", saved_at: NOW, updated_at: NOW,
+      });
+    }
+
+    // Default user delete removes all saved chats, session copies, git summaries and menus.
+    expect((await harness.send(OWNER, "DELETE", `/cloud/instances/${INSTANCE}`, { reason: "user" })).status).toBe(200);
+    expect(harness.rows("select chat_id from cloud_chat_copies where machine_key = 'mk-del'")).toEqual([]);
+    expect(harness.rows("select session_id from cloud_session_copies where machine_key = 'mk-del'")).toEqual([]);
+    expect(harness.rows("select lane_id from cloud_git_summaries where machine_key = 'mk-del'")).toEqual([]);
+    expect(harness.rows("select machine_key from cloud_mention_snapshots where machine_key = 'mk-del'")).toEqual([]);
+
+    // Deleting with keepChats: true preserves saved chats and sessions while still clearing @ menus.
+    expect((await harness.send(OWNER, "DELETE", `/cloud/instances/${SECOND}`, { reason: "user", keepChats: true })).status).toBe(200);
+    expect(harness.rows("select chat_id from cloud_chat_copies where machine_key = 'mk-keep'")).toHaveLength(1);
+    expect(harness.rows("select machine_key from cloud_mention_snapshots where machine_key = 'mk-keep'")).toEqual([]);
+
+    // Deleting with reason: "moved" preserves saved chats without an explicit keepChats flag, while clearing @ menus.
+    const MOVED_BOX = "movedbox0123456789abcdef0123456789";
+    const MOVED_LANE = "6a5b4c3d-2e1f-4321-8765-4321fedcba95";
+    seedComputer(harness, { instance_id: MOVED_BOX, machine_key: "mk-moved", lane_id: MOVED_LANE, lane_name: "Moved Lane", lane_project_origin: ORIGIN, lane_branch: "ade/moved" });
+    expect((await harness.send(OWNER, "PUT", "/cloud/chats/mk-moved/chat-moved/parts/1", {
+      instanceId: MOVED_BOX, text: "{}\n",
+      row: { lastSeq: 1, title: "Moved chat", laneId: MOVED_LANE, laneName: "Moved Lane", projectKey: "github.com/acme/widgets", provider: "claude" },
+    })).status).toBe(200);
+    harness.insert("cloud_mention_snapshots", {
+      user_id: OWNER, machine_key: "mk-moved", project_key: "github.com/acme/widgets",
+      instance_id: MOVED_BOX, sealed: "sealed", saved_at: NOW, updated_at: NOW,
+    });
+    expect((await harness.send(OWNER, "DELETE", `/cloud/instances/${MOVED_BOX}`, { reason: "moved" })).status).toBe(200);
+    expect(harness.rows("select chat_id from cloud_chat_copies where machine_key = 'mk-moved'")).toHaveLength(1);
+    expect(harness.rows("select machine_key from cloud_mention_snapshots where machine_key = 'mk-moved'")).toEqual([]);
+
+    // Non-Mac delete whose R2 cleanup fails schedules retry via scheduleAfterDeleteRetry and finishes remaining copies on sweep.
+    const RETRY_BOX = "retrybox0123456789abcdef0123456789";
+    const RETRY_LANE = "5a4b3c2d-1e0f-4321-8765-4321fedcba94";
+    seedComputer(harness, { instance_id: RETRY_BOX, machine_key: "mk-retry", lane_id: RETRY_LANE, lane_name: "Retry Lane", lane_project_origin: ORIGIN, lane_branch: "ade/retry", status: "stopped", ade_features: "chat_queue" });
+    expect((await harness.send(OWNER, "PUT", "/cloud/chats/mk-retry/chat-retry/parts/1", {
+      instanceId: RETRY_BOX, text: "{}\n",
+      row: { lastSeq: 1, title: "Retry chat", laneId: RETRY_LANE, laneName: "Retry Lane", projectKey: "github.com/acme/widgets", provider: "claude" },
+    })).status).toBe(200);
+    expect((await harness.send(OWNER, "PUT", "/cloud/sessions/mk-retry/cli-retry", {
+      instanceId: RETRY_BOX, format: "text", text: "$ retry\n",
+      row: { kind: "shell", toolType: "shell", laneId: RETRY_LANE, projectKey: "github.com/acme/widgets" },
+    })).status).toBe(200);
+    expect((await harness.send(OWNER, "PUT", `/cloud/git/mk-retry/${RETRY_LANE}`, {
+      instanceId: RETRY_BOX, projectKey: "github.com/acme/widgets",
+      summary: { branch: "ade/retry", headSha: "1234567", dirty: false, ahead: 0, behind: 0, changed: [], checkedAt: NOW },
+    })).status).toBe(200);
+    const baseBucket = harness.env.CLOUD_CHATS!;
+    let failBucketDelete = true;
+    harness.env.CLOUD_CHATS = new Proxy(baseBucket, {
+      get: (bucket, key) => {
+        if (key === "delete" && failBucketDelete) return async () => { throw new Error("r2 unavailable"); };
+        const value = Reflect.get(bucket, key) as unknown;
+        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(bucket) : value;
+      },
+    });
+    expect((await harness.send(OWNER, "DELETE", `/cloud/instances/${RETRY_BOX}`, { reason: "user" })).status).toBe(200);
+    // R2 delete failed mid-cleanup: session copy & git summary remain and retry was scheduled on the row.
+    expect(harness.rows("select session_id from cloud_session_copies where machine_key = 'mk-retry'")).toHaveLength(1);
+    expect(harness.rows("select lane_id from cloud_git_summaries where machine_key = 'mk-retry'")).toHaveLength(1);
+    expect(computer(harness, RETRY_BOX).mac_delete_after_save_at).toBe(NOW);
+    failBucketDelete = false;
+    harness.env.CLOUD_CHATS = baseBucket;
+    await failUnjoinedLaunches(harness.env, { provider: createComputerProvider(harness.env), now: NOW + MINUTE });
+    expect(JSON.parse(computer(harness, RETRY_BOX).mac_delete_after_save_json as string)).toMatchObject({ afterDone: true });
+    expect(harness.rows("select session_id from cloud_session_copies where machine_key = 'mk-retry'")).toEqual([]);
+    expect(harness.rows("select lane_id from cloud_git_summaries where machine_key = 'mk-retry'")).toEqual([]);
+
+    // Simulate an older deleted computer that left behind orphaned session + git rows with no saved chats and no kept lane.
+    seedComputer(harness, { instance_id: "orphanbox1", machine_key: "mk-orphan", lane_id: "7a6b5c4d-3e2f-4321-8765-4321fedcba96", lane_name: "Orphan", lane_project_origin: ORIGIN });
+    expect((await harness.send(OWNER, "PUT", `/cloud/sessions/mk-orphan/cli-orphan`, {
+      instanceId: "orphanbox1", format: "text", text: "$ orphan\n",
+      row: { kind: "shell", toolType: "shell", laneId: "7a6b5c4d-3e2f-4321-8765-4321fedcba96", projectKey: "github.com/acme/widgets" },
+    })).status).toBe(200);
+    expect((await harness.send(OWNER, "PUT", `/cloud/git/mk-orphan/7a6b5c4d-3e2f-4321-8765-4321fedcba96`, {
+      instanceId: "orphanbox1", projectKey: "github.com/acme/widgets",
+      summary: { branch: "ade/orphan", headSha: "def4567", dirty: false, ahead: 0, behind: 0, changed: [], checkedAt: NOW },
+    })).status).toBe(200);
+    harness.exec("update cloud_computers set deleted_at = ?, status = 'deleted' where instance_id = 'orphanbox1'", NOW - HOUR);
+
+    const overview = (await (await harness.send(OWNER, "GET", `/cloud/projects/overview?origin=${encodeURIComponent(ORIGIN)}`)).json()) as {
+      lanes: Array<{ laneId: string }>;
+      chats: Array<{ machineKey: string }>;
+      sessions: Array<{ machineKey: string }>;
+      git: Array<{ machineKey: string }>;
+    };
+    expect(overview.lanes).toEqual([]);
+    expect(overview.chats.map((row) => row.machineKey).sort()).toEqual(["mk-keep", "mk-moved"]);
+    expect(overview.sessions.map((row) => row.machineKey)).toEqual(["mk-keep"]);
+    expect(overview.git.map((row) => row.machineKey)).toEqual(["mk-keep"]);
+  });
+
+  it("waking a stopped DAEX Cloud Mac for queued messages starts it without running provider.exec, while an already-running idle-claimed Mac drains via exec", async () => {
+    const MAC = "mac0123456789abcdef0123456789abcdef";
+    const LIVE_MAC = "macfedcba9876543210fedcba9876543210";
+    Object.assign(harness.env, { NOMAC_API_KEY: "nomac-key", MAC_COMPUTERS: "all" });
+    harness.insert("cloud_settings", { key: "mac_computers", value: "all", updated_at: NOW });
+    harness.insert("cloud_settings", { key: "mac_template_drive", value: "mac-base-drive", updated_at: NOW });
+    seedComputer(harness, {
+      instance_id: MAC,
+      machine_key: "mk-mac-wake",
+      lane_id: LANE,
+      lane_name: "Mac Lane",
+      lane_project_origin: ORIGIN,
+      type: "mac",
+      os: "mac",
+      provider: "nomac",
+      status: "stopped",
+      mac_state: "stopped",
+      mac_session_id: null,
+      mac_label: `adem:${MAC}`,
+      ade_features: "chat_queue",
+    });
+    seedComputer(harness, {
+      instance_id: LIVE_MAC,
+      machine_key: "mk-mac-live",
+      lane_id: ORPHAN_LANE,
+      lane_name: "Live Mac Lane",
+      lane_project_origin: ORIGIN,
+      type: "mac",
+      os: "mac",
+      provider: "nomac",
+      status: "running",
+      idle_claimed_at: NOW - 1_000,
+      mac_state: "running",
+      mac_session_id: "ses_live_mac",
+      mac_label: `adem:${LIVE_MAC}`,
+      ade_features: "chat_queue",
+    });
+    expect((await harness.send(OWNER, "PUT", `/cloud/chats/mk-mac-wake/chat-mac/parts/1`, {
+      instanceId: MAC,
+      text: "{}\n",
+      row: { lastSeq: 1, title: "Mac chat", laneId: LANE, laneName: "Mac Lane", projectKey: "github.com/acme/widgets", provider: "claude" },
+    })).status).toBe(200);
+    expect((await harness.send(OWNER, "PUT", `/cloud/chats/mk-mac-live/chat-mac-live/parts/1`, {
+      instanceId: LIVE_MAC,
+      text: "{}\n",
+      row: { lastSeq: 1, title: "Live Mac chat", laneId: ORPHAN_LANE, laneName: "Live Mac Lane", projectKey: "github.com/acme/widgets", provider: "claude" },
+    })).status).toBe(200);
+
+    const nomacRequests: Array<{ method: string; url: string }> = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      nomacRequests.push({ method, url });
+      if (method === "POST" && url.includes("/api/v1/mac/sessions/ses_live_mac/jobs")) {
+        return new Response(JSON.stringify({ job: { id: "job-1", state: "completed", exit_code: 0, stdout: "", stderr: "" } }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (method === "POST" && url.includes("/api/v1/mac/sessions")) {
+        return new Response(JSON.stringify({ session: { id: "ses_woke_mac", state: "provisioning" } }), { status: 201, headers: { "content-type": "application/json" } });
+      }
+      if (method === "GET" && url.includes("/api/v1/mac/sessions/ses_live_mac")) {
+        return new Response(JSON.stringify({ session: { id: "ses_live_mac", state: "ready" } }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({}), { status: 200, headers: { "content-type": "application/json" } });
+    });
+
+    const sent = await harness.send(OWNER, "POST", `/cloud/chats/mk-mac-wake/chat-mac/messages`, {
+      messageId: "m-mac-1",
+      text: "Please check this.",
+    });
+    expect(sent.status).toBe(201);
+    // Started a NoMac session without trying to SSH-exec into an unbooted Mac.
+    expect(nomacRequests.some((req) => req.method === "POST" && req.url.endsWith("/api/v1/mac/sessions"))).toBe(true);
+    expect(nomacRequests.some((req) => req.url.includes("/jobs"))).toBe(false);
+
+    // An already-running idle-claimed Mac keeps its running session and DOES run provider.exec to drain messages.
+    nomacRequests.length = 0;
+    const sentLive = await harness.send(OWNER, "POST", `/cloud/chats/mk-mac-live/chat-mac-live/messages`, {
+      messageId: "m-mac-live-1",
+      text: "Drain immediately.",
+    });
+    expect(sentLive.status).toBe(201);
+    expect(nomacRequests.some((req) => req.method === "POST" && req.url.includes("/api/v1/mac/sessions/ses_live_mac/jobs"))).toBe(true);
   });
 });

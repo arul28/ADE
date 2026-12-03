@@ -1,3 +1,5 @@
+import { useAccountProjectList } from "../../state/accountProjectListStore";
+import { sameRepository } from "../../../shared/repositoryAliases";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { OpenProjectBinding } from "../../../shared/types";
 import { cursorCloudErrorMessage, repoMatchKey, type CursorCloudExistingPr } from "../../lib/cursorCloudUtils";
@@ -191,11 +193,14 @@ export function useCursorCloudDraftState({
     };
   }, [cursorCloudAvailable, laneGitBranch, laneId, pinKey]);
 
+  const accountProjects = useAccountProjectList();
   const cursorCloudRepoUrl = useMemo(() => {
     const target = repoMatchKey(laneGitRemote);
     if (!target || repoState.status !== "ready") return null;
-    return repoState.urls.find((url) => repoMatchKey(url) === target) ?? null;
-  }, [laneGitRemote, repoState]);
+    return repoState.urls.find((url) => repoMatchKey(url) === target)
+      ?? repoState.urls.find((url) => sameRepository(repoMatchKey(url), target, accountProjects.state === "ready" ? accountProjects.projects : null))
+      ?? null;
+  }, [laneGitRemote, repoState, accountProjects]);
 
   /**
    * Every reason names the thing that is actually true right now. The lane

@@ -143,10 +143,21 @@ const PASSWORDS_PAGE_ACTIONS = [
 ] as const;
 
 /**
+ * The Mac native app settings actions reachable over a remote Mac's machine
+ * route so Windows, Linux, web, and other Macs can view and manage a paired
+ * Mac's 7 native apps without needing a shared repository copy.
+ */
+export const MAC_APPS_MACHINE_ACTIONS = [
+  "listStatuses",
+  "getStatus",
+  "setSettings",
+] as const;
+
+/**
  * What a machine scope answers: a computer's own settings (Providers, the
  * Machines page's Restarts, Update track, Shell, load and Keep awake,
- * Behaviour's Terminal shell, Android devices, Passwords). The brain lends
- * the machine-owned runtime what these need (`withLentMachineServices`):
+ * Behaviour's Terminal shell, Android devices, Passwords, Mac apps). The brain
+ * lends the machine-owned runtime what these need (`withLentMachineServices`):
  * keep-awake, the Android settings and, with sync on, the account stores.
  */
 const MACHINE_SCOPE_ACTIONS: Readonly<Record<string, MachineScopeRule>> = {
@@ -163,16 +174,17 @@ const MACHINE_SCOPE_ACTIONS: Readonly<Record<string, MachineScopeRule>> = {
   keep_awake: { only: ["getSnapshot", "setLevel", "migrateLegacyPreference", "fixSystemSleep"] },
   android_emulator: { only: ANDROID_MACHINE_ACTIONS },
   passwords: { only: PASSWORDS_PAGE_ACTIONS },
+  mac_apps: { only: MAC_APPS_MACHINE_ACTIONS },
 };
 
 /**
  * The domains of the machine route that came after its first version, by the
  * name a brain lists them under (`machineScopeDomains` in its capabilities).
  * A brain that answers the machine route but lists none of them answers only
- * the first version's: its Keep awake, Android devices and Passwords still
- * say to update ADE there.
+ * the first version's: its Keep awake, Android devices, Passwords and Mac apps
+ * still say to update ADE there.
  */
-export const MACHINE_SCOPE_LATER_DOMAINS = ["keep_awake", "android_emulator", "passwords"] as const;
+export const MACHINE_SCOPE_LATER_DOMAINS = ["keep_awake", "android_emulator", "passwords", "mac_apps"] as const;
 export type MachineScopeLaterDomain = (typeof MACHINE_SCOPE_LATER_DOMAINS)[number];
 
 /**

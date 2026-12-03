@@ -20,6 +20,9 @@ import { userProcessEnv } from "../shared/hostRuntimeEnv";
 import { openProviderTaskMcpOff } from "../mcp/providerTaskMcpOff";
 import {
   DEVIN_IN_PROCESS_ARGS,
+  GROK_CONFIG_OVERLAY_ENV,
+  grokReasoningEffortFlags,
+  grokSessionConfigEnv,
   resolveDevinCliModelForLaunch,
   resolveGrokCliModelForLaunch,
   resolveKimiCliModelForLaunch,
@@ -50,6 +53,7 @@ async function runAcpOneShotTask(
     argv: string[];
     providerLabel: string;
     stdinText?: string;
+    extraEnv?: Record<string, string>;
   },
 ): Promise<ProviderTaskRunnerResult> {
   const env = providerSelfUpdateEnv(config.provider);
@@ -66,7 +70,7 @@ async function runAcpOneShotTask(
     cwd: config.provider === "qwen" ? args.cwd : oneShotScratchCwd(),
     timeoutMs: args.timeoutMs,
     stdinText: config.stdinText,
-    env: { ...env, ...mcpOff?.env },
+    env: { ...env, ...mcpOff?.env, ...config.extraEnv },
   }).finally(() => mcpOff?.close());
   if (result.exitCode !== 0) {
     throw new Error(describeCliFailure(config.providerLabel, result));
@@ -155,6 +159,8 @@ export async function runGrokTask(args: ProviderTaskRunnerArgs): Promise<Provide
   const cliArgs = [GROK_NO_AUTO_UPDATE_ARG, "--permission-mode", "plan", "--no-subagents", "--disable-web-search"];
   const model = resolveGrokCliModelForLaunch(args.descriptor.providerModelId);
   if (model) cliArgs.push("--model", model);
+  const effort = resolveTaskReasoningEffort(args);
+  cliArgs.push(...grokReasoningEffortFlags(effort));
   if (args.jsonSchema) {
     cliArgs.push("--json-schema", JSON.stringify(args.jsonSchema));
   } else {
@@ -162,7 +168,15 @@ export async function runGrokTask(args: ProviderTaskRunnerArgs): Promise<Provide
   }
   cliArgs.push("--single", combinedPrompt);
   const resolved = await requirePinnedProviderExecutable("grok", () => resolveGrokExecutable());
-  return await runAcpOneShotTask(args, { provider: "grok", resolved, argv: cliArgs, providerLabel: "Grok" });
+  // Keep Grok's `--model` and `--reasoning-effort` out of the user's saved
+  // `~/.grok/config.toml` even when `openProviderTaskMcpOff` falls back to the
+  // real config folder.
+  const extraEnv = grokSessionConfigEnv(
+    args.descriptor.providerModelId,
+    effort,
+    userProcessEnv()[GROK_CONFIG_OVERLAY_ENV],
+  );
+  return await runAcpOneShotTask(args, { provider: "grok", resolved, argv: cliArgs, providerLabel: "Grok", extraEnv });
 }
 
 function combinedTaskPrompt(args: ProviderTaskRunnerArgs): string {
@@ -305,7 +319,6 @@ export async function runPiTask(args: ProviderTaskRunnerArgs): Promise<ProviderT
  * With no sign-in on this machine it fails before starting the agent.
  */
 export async function runAntigravityTask(args: ProviderTaskRunnerArgs): Promise<ProviderTaskRunnerResult> {
-  rejectUnsupportedAcpTaskImages(args, "Antigravity");
   const baseEnv = userProcessEnv();
   const credentials = await inspectAntigravityCredentials(baseEnv);
   if (!credentials.authenticated) {
@@ -319,7 +332,15 @@ export async function runAntigravityTask(args: ProviderTaskRunnerArgs): Promise<
     baseEnv,
     modelToken: args.descriptor.providerModelId.trim() || null,
     prompt: combinedTaskPrompt(args),
+    ...(args.imagePaths?.length
+      ? { imagePaths: args.imagePaths, requireImages: args.backgroundUtility !== true }
+      : {}),
+    reasoningEffort: resolveTaskReasoningEffort(args),
+    lowestReasoningEffort: args.backgroundUtility === true,
     timeoutMs: Math.max(1_000, args.timeoutMs ?? 120_000),
   });
-  return textTaskResult(args, result.text, result.sessionId);
+  return {
+    ...textTaskResult(args, result.text, result.sessionId),
+    ...(result.imagesSent ? { imagesSent: true } : {}),
+  };
 }

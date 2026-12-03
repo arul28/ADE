@@ -5,7 +5,35 @@
  */
 import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
-import type { ModelDescriptor } from "../../../shared/modelRegistry";
+import {
+  resolveProviderGroupForModel,
+  type ModelDescriptor,
+  type ModelProviderGroup,
+} from "../../../shared/modelRegistry";
+
+/** Maximum byte size for an image attached to a one-shot naming or ACP helper task. */
+export const ONE_SHOT_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
+
+/**
+ * Providers whose one-shot runner (`runProviderTask`) actually accepts image
+ * input: Codex (`--image`) and Antigravity (inline ACP image blocks). Every
+ * other one-shot runner is text-only, so naming callers gate image forwarding
+ * and blind-to-image title refinement on this single table.
+ */
+export const ONE_SHOT_IMAGE_PROVIDERS: ReadonlySet<ModelProviderGroup> = new Set([
+  "codex",
+  "antigravity",
+]);
+
+export function providerTaskSupportsImages(
+  providerOrDescriptor: string | Pick<ModelDescriptor, "family" | "providerRoute" | "isCliWrapped" | "id"> | null | undefined,
+): boolean {
+  if (!providerOrDescriptor) return false;
+  const group = typeof providerOrDescriptor === "string"
+    ? providerOrDescriptor.trim().toLowerCase()
+    : resolveProviderGroupForModel(providerOrDescriptor as ModelDescriptor);
+  return ONE_SHOT_IMAGE_PROVIDERS.has(group as ModelProviderGroup);
+}
 import type { EffectiveProjectConfig, ProjectConfigFile } from "../../../shared/types";
 import type { DetectedAuth } from "./authDetector";
 import type { AgentPermissionMode } from "./agentExecutor";
@@ -53,6 +81,8 @@ export type ProviderTaskRunnerResult = {
   sessionId: string | null;
   inputTokens?: number | null;
   outputTokens?: number | null;
+  /** True when at least one image attachment actually reached the model. */
+  imagesSent?: boolean;
 };
 
 export type SpawnResult = {

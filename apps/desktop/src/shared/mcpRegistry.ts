@@ -22,6 +22,17 @@
 
 import { normalizeCallerMcpServers, type CallerMcpServers } from "./callerMcpServers";
 import type { AgentChatMcpServerConfig } from "./types/chat";
+import {
+  DEFAULT_PROJECTS_SCOPE,
+  DEFAULT_WHERE_SCOPE,
+  normalizeProjectsScope,
+  normalizeWhereScope,
+  projectsAllowsProject,
+  whereAllowsMachine,
+  type ProjectsScope,
+  type ScopeContext,
+  type WhereScope,
+} from "./whereScope";
 
 /** Account-scoped: the server list. */
 export const MCP_SERVERS_SETTING_KEY = "mcp.servers";
@@ -51,6 +62,10 @@ export const MCP_TRANSPORT_LABEL: Readonly<Record<McpRegistryTransport, string>>
 export type McpRegistryServer = {
   /** The name agents see the server's tools under. Unique in the list. */
   name: string;
+  /** Optional user-facing account label when multiple accounts share one vendor (e.g. "Work", "Personal"). */
+  label?: string;
+  /** Optional catalogue entry id (e.g. "sentry") grouping multiple accounts under one vendor page. */
+  catalogueId?: string;
   transport: McpRegistryTransport;
   /** `stdio`: the program to start, and its arguments. */
   command?: string;
@@ -63,7 +78,14 @@ export type McpRegistryServer = {
   headerNames: string[];
   /** Off for the whole account without deleting the definition. */
   enabled: boolean;
+  /** Optional computer availability scope (`All computers` / `Only` / `All but`). Absent = all computers (plus legacy `device.<id>.mcp.off`). */
+  where?: WhereScope;
+  /** Optional project availability scope (`All projects` / `Only` / `All but` + personal chats). Absent = all projects (plus legacy repo `mcp.off`). */
+  projects?: ProjectsScope;
 };
+
+/** Runtime context used to evaluate a server's `where` and `projects` scopes at launch. */
+export type McpLaunchScope = ScopeContext;
 
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 /** Env variable and header names: what a shell and an HTTP header line accept. */
@@ -108,6 +130,20 @@ export function normalizeMcpRegistryServer(value: unknown): McpRegistryServer | 
   if (!isValidMcpRegistryName(name)) return null;
   const transport = value.transport;
   const enabled = value.enabled !== false;
+  const label = typeof value.label === "string" && value.label.trim()
+    ? value.label.trim().slice(0, 80)
+    : undefined;
+  const catalogueId = typeof value.catalogueId === "string" && isValidMcpRegistryName(value.catalogueId.trim())
+    ? value.catalogueId.trim().toLowerCase()
+    : undefined;
+  const where = isRecord(value.where) ? normalizeWhereScope(value.where) : undefined;
+  const projects = isRecord(value.projects) ? normalizeProjectsScope(value.projects) : undefined;
+  const shared = {
+    ...(label ? { label } : {}),
+    ...(catalogueId ? { catalogueId } : {}),
+    ...(where ? { where } : {}),
+    ...(projects ? { projects } : {}),
+  };
   if (transport === "stdio") {
     const command = boundedString(value.command);
     if (!command) return null;
@@ -115,14 +151,40 @@ export function normalizeMcpRegistryServer(value: unknown): McpRegistryServer | 
       ? value.args.filter((arg): arg is string => typeof arg === "string" && arg.length <= MCP_REGISTRY_LIMITS.maxStringLength)
         .slice(0, MCP_REGISTRY_LIMITS.maxArgs)
       : [];
-    return { name, transport, command, ...(args.length ? { args } : {}), envNames: fieldNames(value.envNames), headerNames: [], enabled };
+    return { name, ...shared, transport, command, ...(args.length ? { args } : {}), envNames: fieldNames(value.envNames), headerNames: [], enabled };
   }
   if (transport === "http" || transport === "sse") {
     const url = boundedString(value.url);
     if (!url || !/^https?:\/\//i.test(url)) return null;
-    return { name, transport, url, envNames: [], headerNames: fieldNames(value.headerNames), enabled };
+    return { name, ...shared, transport, url, envNames: [], headerNames: fieldNames(value.headerNames), enabled };
   }
   return null;
+}
+
+/**
+ * Derive a unique, valid registry server name when adding another account for
+ * the same vendor (e.g. `sentry` + label "Work" -> `sentry-work`, or `sentry-2`).
+ */
+export function nextUniqueMcpServerName(
+  baseName: string,
+  label: string | null | undefined,
+  existingNames: readonly string[],
+): string {
+  const taken = new Set(existingNames.map((n) => n.toLowerCase()));
+  const base = baseName.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "server";
+  const slug = (label ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  const cap = (candidate: string): string => candidate.slice(0, MCP_REGISTRY_LIMITS.maxNameLength).replace(/-+$/, "");
+
+  if (slug) {
+    const withSlug = cap(`${base}-${slug}`);
+    if (isValidMcpRegistryName(withSlug) && !taken.has(withSlug.toLowerCase())) return withSlug;
+  }
+  if (!taken.has(base)) return cap(base);
+  for (let i = 2; i < 100; i += 1) {
+    const candidate = cap(slug ? `${base}-${slug}-${i}` : `${base}-${i}`);
+    if (isValidMcpRegistryName(candidate) && !taken.has(candidate.toLowerCase())) return candidate;
+  }
+  return cap(`${base}-${Date.now().toString(36).slice(-4)}`);
 }
 
 /** The stored list. Unknown shapes and duplicate names are dropped, never thrown on. */
@@ -331,10 +393,38 @@ export type McpRegistryState = "on" | "off-account" | "off-machine" | "off-proje
 export function mcpRegistryState(
   server: McpRegistryServer,
   off: { machine: readonly string[]; project: readonly string[] },
+  scope?: McpLaunchScope,
 ): McpRegistryState {
   if (!server.enabled) return "off-account";
   if (off.machine.includes(server.name)) return "off-machine";
+  const hasMachineContext = scope != null
+    && (scope.machineKey !== undefined || scope.isCloud !== undefined || scope.keptSeparate === true);
+  if (
+    hasMachineContext
+    && (server.where || scope.keptSeparate)
+    && !whereAllowsMachine(
+      server.where ?? DEFAULT_WHERE_SCOPE,
+      scope.machineKey ?? null,
+      Boolean(scope.isCloud),
+      Boolean(scope.keptSeparate),
+    )
+  ) {
+    return "off-machine";
+  }
   if (off.project.includes(server.name)) return "off-project";
+  const hasProjectContext = scope != null
+    && (scope.projectKeys !== undefined || scope.isPersonalChat !== undefined);
+  if (
+    hasProjectContext
+    && server.projects
+    && !projectsAllowsProject(
+      server.projects ?? DEFAULT_PROJECTS_SCOPE,
+      scope.projectKeys,
+      Boolean(scope.isPersonalChat),
+    )
+  ) {
+    return "off-project";
+  }
   return "on";
 }
 
@@ -412,12 +502,13 @@ export function mcpRegistryToCallerServers(
   off: { machine: readonly string[]; project: readonly string[] },
   secret: (vaultKey: string) => string | null,
   now: number = Date.now(),
+  scope?: McpLaunchScope,
 ): { servers: CallerMcpServers | null; missing: string[]; withheld: McpRegistryWithheld[] } {
   const out: Record<string, AgentChatMcpServerConfig> = {};
   const missing: string[] = [];
   const withheld: McpRegistryWithheld[] = [];
   for (const server of servers) {
-    if (mcpRegistryState(server, off) !== "on") continue;
+    if (mcpRegistryState(server, off, scope) !== "on") continue;
     if (server.transport === "stdio") {
       const env: Record<string, string> = {};
       for (const name of server.envNames) {

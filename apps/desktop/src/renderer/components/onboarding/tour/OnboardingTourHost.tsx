@@ -6,6 +6,7 @@ import {
   ONBOARDING_ANCHOR_ATTR,
   completeTour,
   isTourOpen,
+  markFirstChatFilled,
   readOnboardingProgress,
   setTourStep,
   skipOnboarding,
@@ -29,6 +30,7 @@ import {
 import { FLOATS_OVER_BROWSER_PROPS, modalOpen } from "../../ui/overlayState";
 import { useLaneChatHandoff } from "../../../lib/laneChatHandoff";
 import { AdeTourCursorArt } from "./AdeTourCursorArt";
+import { subscribeToolInstalled } from "../../../lib/toolsCacheEvents";
 import { FIRST_CHAT_PROMPT, pickFirstChatModel, type FirstChatModel } from "./firstChat";
 import { setOpenDraftModel } from "../../chat/draftModelSeam";
 import {
@@ -43,11 +45,13 @@ import {
   type TourStepDef,
 } from "./onboardingTourSteps";
 import { TourCursorMotion, type Point } from "./tourCursor";
+import { TourCloudOffer } from "./TourCloudOffer";
 import { TourFinishCard } from "./TourFinishCard";
 import { TOUR_WATCH_IGNORE_STREAMING_CONTENT, watchTourDom, type TourWatch } from "./tourWatch";
 import { useGoTo } from "../spotlight/useGoTo";
 import { captureOnboarding } from "../../../onboarding/onboardingAnalytics";
 import { useOnboardingSync } from "../../../onboarding/onboardingSync";
+import { settingsTabLabel } from "../../settings/settingsManifest";
 import "./onboardingTour.css";
 
 /**
@@ -64,7 +68,8 @@ import "./onboardingTour.css";
  * user went elsewhere, or has not got there yet) the cursor fades where it
  * is and a small pill offers "Show me"; when the control is back the cursor
  * glides on from there, across reloads. The tour never navigates on its own.
- * After the last step a "You're all set" card closes it.
+ * After the last step a closing card shows what comes free and points at the
+ * help button, where ADE Tips is.
  *
  * Cost: off (almost always) it renders nothing and holds one progress
  * subscription. While it runs it does no polling: it wakes on DOM changes,
@@ -128,7 +133,14 @@ function anchorKeyOf(anchor: HTMLElement): number {
   return key;
 }
 
-type FirstChatSetup = { model: FirstChatModel | null; noAgents: boolean } | null;
+type FirstChatSetup = {
+  model: FirstChatModel | null;
+  /** Nothing is signed in on this machine: the draft starts on a free model by itself (`useFreeModelsDraft`). */
+  free: boolean;
+  /** The free model's program is still downloading, so Send is off for now. */
+  downloading: boolean;
+  noAgents: boolean;
+} | null;
 
 /** Filled once per app session: a later visit to the step keeps what the user did to the draft. */
 let firstChatSetup: FirstChatSetup = null;
@@ -156,13 +168,23 @@ function useFirstChatPrefill(active: boolean): FirstChatSetup {
     const check = () => {
       // Wait for Work's chats list to say there is nothing yet.
       if (firstChatSetup || !noChatsToOpen()) return;
-      firstChatSetup = { model: null, noAgents: false };
+      firstChatSetup = { model: null, free: false, downloading: false, noAgents: false };
       watch?.dispose();
-      handOff({ laneId: primaryLaneId, sessionId: null, prompt: FIRST_CHAT_PROMPT });
+      // A reload keeps the draft's text: filling it again would ask twice.
+      if (!readOnboardingProgress().tour.firstChatFilled) {
+        markFirstChatFilled();
+        handOff({ laneId: primaryLaneId, sessionId: null, prompt: FIRST_CHAT_PROMPT });
+      }
       void window.ade.ai.getStatus()
         .then(async (status) => {
-          const model = pickFirstChatModel(status);
-          firstChatSetup = { model, noAgents: !(status.availableModelIds ?? []).length };
+          const free = status.freeModels?.nothingSignedIn === true;
+          const model = free ? null : pickFirstChatModel(status);
+          firstChatSetup = {
+            model,
+            free,
+            downloading: free && status.opencodeBinaryInstalled === false,
+            noAgents: !free && !(status.availableModelIds ?? []).length,
+          };
           if (!cancelled) setSetup(firstChatSetup);
           if (model) await setOpenDraftModel({ modelId: model.id, rememberLaunchDefaults: false });
         })
@@ -175,18 +197,28 @@ function useFirstChatPrefill(active: boolean): FirstChatSetup {
     };
   }, [active, handOff, primaryLaneId]);
 
+  const downloading = setup?.downloading === true;
+  useEffect(() => {
+    if (!active || !downloading) return undefined;
+    return subscribeToolInstalled("opencode", () => {
+      if (firstChatSetup) firstChatSetup = { ...firstChatSetup, downloading: false };
+      setSetup(firstChatSetup);
+    });
+  }, [active, downloading]);
+
   return setup;
 }
 
 function firstChatLine(setup: FirstChatSetup): string | null {
   if (!setup) return null;
+  if (setup.downloading) return "Your first question will run on a free model, so there's nothing to set up. It's downloading now and takes about a minute.";
+  if (setup.free) return "We filled in a first question on a free model, so there's nothing to set up. Press Send to ask it.";
   if (setup.model) {
-    return `We filled in a first question on ${setup.model.label}, a quick, low-cost model. `
-      + "Nothing runs until you send it.";
+    return `We filled in a first question on ${setup.model.label}, which is quick and cheap. Nothing runs until you send it.`;
   }
   if (setup.noAgents) {
     return "Connect an agent first: the model menu here shows what's set up, "
-      + "and Settings › Agents & Models adds more.";
+      + `and Settings › ${settingsTabLabel("agents")} adds more.`;
   }
   return null;
 }
@@ -360,7 +392,8 @@ function TourRunner({ stepId }: { stepId: string | null }) {
 
   useEffect(() => () => cursor.stop(), [cursor]);
 
-  const firstChat = useFirstChatPrefill(!finishing && step.id === "first-chat");
+  // From the first card on, so the question is already there when its step comes.
+  const firstChat = useFirstChatPrefill(!finishing && (step.id === "where-it-runs" || step.id === "first-chat"));
 
   const skip = useCallback(() => {
     skipOnboarding();
@@ -582,6 +615,7 @@ function TourStepOverlay({
           </div>
           <h2 id={titleId} className="ade-tour-title">{title}</h2>
           <p className="ade-tour-line">{line}</p>
+          {step.cloudOffer ? <TourCloudOffer /> : null}
           {doStep && ask ? (
             <p className="ade-tour-ask" role="status">
               <span className="ade-tour-ask-icon">

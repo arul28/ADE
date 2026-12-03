@@ -709,6 +709,10 @@ function mockDeletedComputerChats(now: number) {
     delete: async (args: unknown) => {
       console.info("[browser mock] cloud.savedChats.delete", args);
     },
+    deleteLane: async (args: unknown) => {
+      console.info("[browser mock] cloud.savedChats.deleteLane", args);
+      return { deleted: 0 };
+    },
   };
 }
 

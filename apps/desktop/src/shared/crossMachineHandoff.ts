@@ -323,6 +323,14 @@ export type RegisteredCheckoutRank = {
    * out, which counts as present.
    */
   exists?: boolean;
+  /**
+   * The repository's main folder on its computer (Settings › Location, "Main").
+   * A computer can hold two folders of one repository, often because it was
+   * renamed on GitHub and cloned again under the new name.
+   */
+  isMain?: boolean;
+  /** The project's CTO lives in this folder (`pickCtoCheckout`). */
+  holdsCto?: boolean;
 };
 
 /**
@@ -330,8 +338,9 @@ export type RegisteredCheckoutRank = {
  * machine often registers a repository several times (a moved checkout, release
  * copies in a temp folder, another tool's worktrees), and every caller that
  * routes by repository must land on the same one: a folder that is there beats
- * one that is gone, a project the person opened beats one ADE registered on its
- * own, then the most recently opened wins, then registry order. A folder that is
+ * one that is gone, the repository's main folder beats another copy of it, a
+ * project the person opened beats one ADE registered on its own, then the most
+ * recently opened wins, then registry order. A folder that is
  * gone still wins when nothing else matches, so the caller hears why it can't
  * be opened (an unplugged drive) instead of "not found".
  *
@@ -345,9 +354,19 @@ export function pickLiveCheckout<T extends RegisteredCheckoutRank>(candidates: r
   return best;
 }
 
+/**
+ * The folder of one repository its CTO lives in, on one computer: the one that
+ * holds it (it stays there when the person picks another main folder), else
+ * the one every other call goes to. `candidates` as for `pickLiveCheckout`.
+ */
+export function pickCtoCheckout<T extends RegisteredCheckoutRank>(candidates: readonly T[]): T | null {
+  return pickLiveCheckout(candidates.filter((candidate) => candidate.holdsCto === true)) ?? pickLiveCheckout(candidates);
+}
+
 function checkoutOutranks(candidate: RegisteredCheckoutRank, current: RegisteredCheckoutRank): boolean {
   const candidatePresent = candidate.exists !== false;
   if (candidatePresent !== (current.exists !== false)) return candidatePresent;
+  if ((candidate.isMain === true) !== (current.isMain === true)) return candidate.isMain === true;
   const candidateOpened = candidate.catalogVisibility !== "system";
   if (candidateOpened !== (current.catalogVisibility !== "system")) return candidateOpened;
   return (candidate.lastOpenedAt ?? 0) > (current.lastOpenedAt ?? 0);
