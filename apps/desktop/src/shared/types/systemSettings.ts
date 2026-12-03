@@ -29,6 +29,18 @@ export const SYSTEM_SETTINGS_PANE_URLS = {
   /** macOS Privacy & Security › Automation (sending texts through Messages). */
   "macos-automation":
     "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Automation",
+  /** macOS Privacy & Security › Contacts. */
+  "macos-contacts":
+    "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Contacts",
+  /** macOS Privacy & Security › Calendars. */
+  "macos-calendars":
+    "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Calendars",
+  /** macOS Privacy & Security › Reminders. */
+  "macos-reminders":
+    "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Reminders",
+  /** macOS Privacy & Security › Location Services. */
+  "macos-location":
+    "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_LocationServices",
   /** macOS Privacy & Security › Microphone. */
   "macos-microphone":
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",

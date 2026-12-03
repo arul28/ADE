@@ -92,6 +92,8 @@ import "./accountPage.css";
 import { MachineNeedsUpdate } from "../remoteTargets/MachineNeedsUpdate";
 import { isMachineNeedsUpdateError } from "../../../shared/codedError";
 import { ipcErrorMessage } from "../../lib/format";
+import { machineWipeConfirmBody } from "../../../shared/machineWipe";
+import { MachineWipeRows } from "./MachineWipeRows";
 
 /** The quiet heading over one column of a machine's expanded inventory. */
 function InventoryGroupLabel({ children }: { children: React.ReactNode }) {
@@ -197,6 +199,7 @@ type AccountBridge = {
   listMachines: () => Promise<AdeAccountMachinesResult>;
   getLocalMachineIdentity: () => Promise<AdeAccountLocalMachineIdentity>;
   removeMachine: (machineKey: string) => Promise<AdeAccountMachineRemovalResult>;
+  wipeMachine: (machineKey: string) => Promise<AdeAccountMachineRemovalResult>;
   forgetMachine: (machineKey: string) => Promise<AdeAccountMachineForgetResult>;
   unforgetMachine: (machineKey: string) => Promise<AdeAccountMachineUnforgetResult>;
   removeThisComputer: () => Promise<AdeAccountThisComputerRemovalResult>;
@@ -484,6 +487,7 @@ export function YourMacsCard({
   const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
   const [menuAnchor, setMenuAnchor] = useState<{ x: number; y: number } | null>(null);
   const [pendingRemoval, setPendingRemoval] = useState<AdeAccountMachine | null>(null);
+  const [pendingWipe, setPendingWipe] = useState<AdeAccountMachine | null>(null);
   const [pendingForget, setPendingForget] = useState<ComputerDisplayRow | null>(null);
   // "Forget…" on an account row (hides it on every device; it stays signed in),
   // and "Sign out and remove…" on this computer.
@@ -667,6 +671,9 @@ export function YourMacsCard({
     // Pin this computer first; keep directory order otherwise.
     return list.sort((a, b) => (isThisMac(b) ? 1 : 0) - (isThisMac(a) ? 1 : 0));
   }, [result?.machines, isThisMac, cloudIndex]);
+
+  // Computers this account signed out and wiped (desktop reads; the web roster has none).
+  const wipes = usingWorkspaceRoster ? [] : result?.wipes ?? [];
 
   const ownWebMachines = useMemo(
     () => webMachines.filter((machine) => !isAdeCloudComputer({ machineKey: machine.accountMachine?.machineKey ?? null, hostname: machine.accountMachine?.name ?? null }, cloudIndex)),
@@ -929,6 +936,33 @@ export function YourMacsCard({
     }
   }, [load, pendingRemoval, workspace]);
 
+  // "Sign out and wipe": the server revokes now and the computer wipes itself
+  // when it is next online. Desktop only; the hosted web client has no bridge.
+  const canWipe = !workspace && typeof accountBridge()?.wipeMachine === "function";
+  const confirmWipe = useCallback(async () => {
+    const target = pendingWipe;
+    const api = accountBridge();
+    if (!target || !api?.wipeMachine) {
+      setPendingWipe(null);
+      return;
+    }
+    setRemoving(true);
+    setRemoveError(null);
+    try {
+      await api.wipeMachine(target.machineKey);
+      invalidateAccountMachines();
+      await load();
+      setPendingWipe(null);
+    } catch (err) {
+      // Close the dialog first: its own body has no error line, and the
+      // banner behind it is where the reason (or the Activity retry) shows.
+      setPendingWipe(null);
+      setRemoveError(ipcErrorMessage(err) || "Couldn't sign that computer out.");
+    } finally {
+      setRemoving(false);
+    }
+  }, [load, pendingWipe]);
+
   // "Forget…": one account call (no pin). The hosted shell also drops this
   // browser's environment and catalogs for it.
   const confirmAccountForget = useCallback(async () => {
@@ -1183,7 +1217,7 @@ export function YourMacsCard({
       ) : null}
       </div>
 
-      {rows.length > 0 || directoryOffline || adeCloudShown || forgottenMachines.length > 0 ? (
+      {rows.length > 0 || directoryOffline || adeCloudShown || wipes.length > 0 || forgottenMachines.length > 0 ? (
         <ModernRows>
           {rows.map((row) => {
             const machine = row.accountMachine;
@@ -1347,6 +1381,8 @@ export function YourMacsCard({
               </div>
             );
           })}
+
+          <MachineWipeRows wipes={wipes} />
 
           {adeCloudShown ? (
             // One row for all of ADE Cloud: its computers, plan and hours live in ADE Cloud settings.
@@ -1549,6 +1585,23 @@ export function YourMacsCard({
                     {ACCOUNT_MACHINE_MENU_LABELS.removeThisComputer}
                   </button>
                 ) : null}
+                {/* Same rule as removal: never the local row, which has its own sign-out. */}
+                {openMenuMachine && !isThisMac(openMenuMachine) && canWipe ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="ade-acct-menu-item"
+                    data-tone="danger"
+                    onClick={() => {
+                      const machine = openMenuMachine;
+                      closeMenu();
+                      setRemoveError(null);
+                      setPendingWipe(machine);
+                    }}
+                  >
+                    Sign out and wipe…
+                  </button>
+                ) : null}
                 {/* Only a computer this browser remembers with no account row: an account row has Forget above. */}
                 {openMenuRow.rememberedOnly || (openMenuRow.environmentEnvId && !openMenuMachine) ? (
                   <button
@@ -1590,6 +1643,20 @@ export function YourMacsCard({
           onConfirm={() => void confirmRemoval()}
           onCancel={() => {
             setPendingRemoval(null);
+            setRemoving(false);
+          }}
+        />
+      ) : null}
+      {pendingWipe ? (
+        <ConfirmSheet
+          title={`Sign out and wipe ${accountMachineRowLabel(pendingWipe) ?? "Unnamed computer"}?`}
+          body={machineWipeConfirmBody(accountMachineRowLabel(pendingWipe) ?? "This computer")}
+          confirmLabel="Sign out and wipe"
+          danger
+          busy={removing}
+          onConfirm={() => void confirmWipe()}
+          onCancel={() => {
+            setPendingWipe(null);
             setRemoving(false);
           }}
         />

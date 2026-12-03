@@ -203,8 +203,8 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
       "preflightCrossMachineDestination", "getCrossMachineHandoffOptions",
       "getCrossMachineBatchMove", "crossMachineBatchSourceChanged",
       "previewCrossMachineHandoff", "resolveSmartLinkPreview", "resolveSmartLinkImage", "resolveSourceFavicons",
-      "readTranscript", "readTranscriptPage", "suggestLaneNameFromPrompt",
-      "generateAutoLaneIdentity", "listDeletedChats", "getDeletedChatDetail", "getDeviceSources",
+      "readTranscript", "readTranscriptPage", "readToolOutput", "suggestLaneNameFromPrompt",
+      "generateAutoLaneIdentity", "resolveBranchVars", "listDeletedChats", "getDeletedChatDetail", "getDeviceSources",
       "getRootFullAccess", "getFallbackChain",
     ],
     write: [
@@ -367,6 +367,17 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
     live: "all",
     read: ["status", "recent", "chats", "codeWait"],
     write: ["send"],
+  },
+  // All 7 "This Mac" native integrations: Messages, Contacts, Notes, Reminders, Calendar, Mail, Location.
+  mac_apps: {
+    live: "all",
+    read: ["listStatuses", "getStatus", "contactsSearch", "notesList", "remindersList", "calendarList", "mailList", "locationGet"],
+    write: ["setSettings", "notesCreate", "notesDelete", "remindersCreate", "remindersComplete", "remindersDelete", "calendarCreate", "calendarDelete", "mailCompose"],
+  },
+  // Composio Platform app connections, 3-tier approvals, and MCP bridge (account-wide, Where-scoped).
+  composio_apps: {
+    read: ["catalog", "list", "getChatPolicy", "listApprovals"],
+    write: ["connect", "requestConnect", "update", "disconnect", "setChatPolicy", "resolveApproval", "mcpCall"],
   },
   integration_connect: {
     read: ["status"],
@@ -919,6 +930,8 @@ const UNREPLAYED_READS = new Set<string>([
   "chat.waitFor",
   "chat.suggestLaneNameFromPrompt",
   "chat.generateAutoLaneIdentity",
+  // Calls a model, and with `needsTools` a read-only agent task of minutes.
+  "chat.resolveBranchVars",
   "conflicts.scanRebaseNeeds",
   "file.blame",
   "storage.cleanupPreview",

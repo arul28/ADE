@@ -26,6 +26,12 @@ import type { HtmlTagDescriptor, Plugin } from "vite";
  * modules it shares with lazy code stay in automatic chunks. `generateBundle`
  * checks that neither the entry nor the mock reaches the boot chunk.
  *
+ * `rendererBoot.tsx` itself stays out of the group, in a small chunk of its
+ * own: its body starts the app, and the quick prompt pop-up's page
+ * (`quickPrompt/quickPromptPopupBoot.tsx`) loads `app-boot` for the modules
+ * it shares (the stores, the Work box) without starting a second app in
+ * that window. `generateBundle` checks that the pop-up never reaches it.
+ *
  * The built `index.html` names the boot chunks and their CSS as preloads.
  * Without them the page asks for those files only when `main.tsx` runs
  * `import("./rendererBoot")`, after the entry chunk has loaded and run; with
@@ -41,6 +47,7 @@ import type { HtmlTagDescriptor, Plugin } from "vite";
 
 const BOOT_ROOT = "/src/renderer/rendererBoot.tsx";
 const MOCK_ROOT = "/src/renderer/browserMock.ts";
+const POPUP_ROOT = "/src/renderer/quickPrompt/quickPromptPopupBoot.tsx";
 
 type ModuleGraph = { getModuleInfo(id: string): { importedIds: readonly string[] } | null };
 type GroupName = (id: string) => string | null;
@@ -138,7 +145,7 @@ export function bootChunks(): { groups: Array<{ name: GroupName; priority: numbe
       }
       const mock = staticClosure(this, ids.find((id) => normalize(id).endsWith(MOCK_ROOT)));
       for (const id of staticClosure(this, bootRoot)) {
-        if (!isAppModule(id)) continue;
+        if (!isAppModule(id) || id === bootRoot) continue;
         (mock.has(id) ? shared : boot).add(id);
       }
     },
@@ -165,6 +172,9 @@ export function bootChunks(): { groups: Array<{ name: GroupName; priority: numbe
         // The entry decides whether the mock loads; the boot chunk would run the app first.
         if (chunk.isEntry && reachesBoot(fileName)) {
           this.error(`ade-boot-chunks: the entry ${fileName} statically imports the boot chunk, so the app would start before main.tsx checks for the preload.`);
+        }
+        if (facade.endsWith(POPUP_ROOT) && reachesBoot(fileName)) {
+          this.error(`ade-boot-chunks: the quick prompt pop-up's ${fileName} imports rendererBoot, so the pop-up would start the whole app in its window.`);
         }
         if (facade.endsWith(MOCK_ROOT) && reachesBoot(fileName)) {
           this.warn(`ade-boot-chunks: ${fileName} imports the boot chunk, so the browser preview starts the app before its mock is in place.`);

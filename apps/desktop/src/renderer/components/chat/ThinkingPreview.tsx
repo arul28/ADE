@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef } from "react";
 import { useTicker } from "../../lib/ticker";
 import { cn } from "../ui/cn";
-import { ActivityGlyph } from "../ui/ThinkingIndicator";
 import { usePrefersReducedMotion } from "../../hooks/usePrefersReducedMotion";
 import { MarkdownBlock } from "./chatMarkdownBlock";
 import { useRevealedLength, useSplitRevealed } from "./useRevealedText";
@@ -524,15 +523,9 @@ export function ThinkingPreview({
         onClick={onToggleExpanded}
         className="flex max-w-full items-center gap-1.5 py-0.5 text-left text-[length:calc(var(--chat-font-size)*11/14)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-violet-300/40"
       >
-        <ActivityGlyph
-          activity="thinking"
-          resting={reducedMotion ? true : undefined}
-          data-testid="thinking-spinner"
-          className="text-fg/55"
-        />
         <span
           data-testid="thinking-heading"
-          className={cn("min-w-0 truncate font-medium", reducedMotion ? "text-fg/60" : "ade-thinking-shimmer")}
+          className="min-w-0 truncate font-medium text-fg/60"
         >
           {heading}
         </span>

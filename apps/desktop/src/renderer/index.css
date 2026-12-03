@@ -1280,9 +1280,9 @@ body.ade-project-sidebar-resizing {
     0 6px 16px -6px rgba(0, 0, 0, 0.62);
 }
 
+/* Same 8px gap as every lane row, so its name starts on their line. */
 .ade-lane-popover-item-featured {
-  justify-content: center;
-  gap: 6px;
+  justify-content: flex-start;
   padding-top: 8px;
   padding-bottom: 8px;
 }
@@ -1355,6 +1355,70 @@ body.ade-project-sidebar-resizing {
   line-height: 1.2;
   color: var(--color-muted-fg);
   opacity: 0.92;
+}
+
+/* A popover with row definitions: the highlight follows the pointer and the
+   arrow keys, and the strip under the list says what that row means. */
+.ade-lane-popover[data-describes="true"] .ade-lane-popover-item[data-highlighted="true"]:not([data-selected="true"]) {
+  background: var(--kit-hover);
+}
+
+/* One line, always the same height, so moving through the list never makes
+   the popover jump. */
+.ade-lane-popover-definition {
+  flex-shrink: 0;
+  height: 26px;
+  padding: 0 12px;
+  border-top: 1px solid var(--work-pane-border);
+  font-size: 10px;
+  line-height: 26px;
+  color: var(--kit-text-3, var(--color-muted-fg));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ade-lane-popover-footer {
+  flex-shrink: 0;
+  padding: 0 4px 4px;
+}
+
+/* The control beside a lane trigger (the composer's `New lane ▾  from
+   origin/main ▾`): a ghost like the trigger, no edge and no fill at rest. */
+.ade-lane-ghost-secondary > :is(button, span) {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-size: 11px;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--color-muted-fg) 75%, transparent);
+  white-space: nowrap;
+}
+
+.ade-lane-ghost-secondary > button {
+  cursor: pointer;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.ade-lane-ghost-secondary > button:hover:not(:disabled),
+.ade-lane-ghost-secondary > button[data-state="open"] {
+  background: color-mix(in srgb, var(--color-fg) 6%, transparent);
+}
+
+.ade-lane-ghost-secondary > button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.ade-lane-ghost-secondary > button:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-fg) 30%, transparent);
 }
 
 /* Segmented Control for Work tab */
@@ -4748,6 +4812,18 @@ button, [role="button"] {
   background: rgb(255 255 255 / 5%);
 }
 
+/* The start-from control beside the lane trigger reads at the shelf's size
+   and tints the same way on hover. */
+.ade-chat-launch-shelf .ade-lane-ghost-secondary > :is(button, span) {
+  font-size: 9px;
+  line-height: 1;
+}
+
+.ade-chat-launch-shelf .ade-lane-ghost-secondary > button:hover:not(:disabled),
+.ade-chat-launch-shelf .ade-lane-ghost-secondary > button[data-state="open"] {
+  background: rgb(255 255 255 / 5%);
+}
+
 @container chat-composer (max-width: 560px) {
   .ade-chat-composer-permission-trigger {
     min-width: 1.5rem;
@@ -5406,9 +5482,10 @@ button, [role="button"] {
   from { transform: translateX(150%); }
   to { transform: translateX(0); }
 }
+/* A new label fades in where it stands: no slide, so the line never moves. */
 @keyframes ade-thinking-label-in {
-  from { opacity: 0; transform: translateY(70%); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 .ade-thinking-glyph-strip {
   width: calc(80 * 1.6em);
@@ -5419,8 +5496,19 @@ button, [role="button"] {
 .ade-thinking-label {
   --ade-thinking-spread: 2.5em;
   color: color-mix(in srgb, var(--color-fg) 55%, transparent);
-  --ade-thinking-label-in: ade-thinking-label-in 0.28s cubic-bezier(0.4, 0, 0.2, 1) both;
+  --ade-thinking-label-in: ade-thinking-label-in 0.2s ease-out both;
   animation: var(--ade-thinking-label-in);
+}
+/* Holds the label; its width (set from ThinkingIndicator.tsx) glides between
+   labels so the timer after it slides once instead of jittering. */
+.ade-thinking-label-box {
+  display: inline-block;
+  overflow: hidden;
+  white-space: nowrap;
+  transition: width 0.22s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.ade-thinking-label-box[data-growing] > .ade-thinking-label {
+  text-overflow: clip;
 }
 .ade-thinking-sheen-window {
   position: absolute;
@@ -5455,6 +5543,9 @@ button, [role="button"] {
   animation: none;
 }
 @media (prefers-reduced-motion: reduce) {
+  .ade-thinking-label-box {
+    transition: none;
+  }
   .ade-thinking-glyph-strip,
   .ade-thinking-label,
   .ade-thinking-sheen-window,

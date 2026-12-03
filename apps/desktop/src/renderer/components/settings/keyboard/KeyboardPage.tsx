@@ -11,6 +11,7 @@ import { integrationThemeVars, type IntegrationHeroBrand } from "../integrations
 import { currentKeyboardPlatform, KeyCaps, leaderKeyCaps, useShortcutNotes } from "./keyboardParts";
 import { QuickSlotsCards } from "./QuickSlotsCards";
 import { ShortcutsCard } from "./ShortcutsCard";
+import { QuickPromptSection } from "./QuickPromptSection";
 import "./keyboardPage.css";
 import { BRAND } from "../../../../shared/brand";
 
@@ -105,6 +106,7 @@ export function KeyboardPage() {
           facts={facts}
         />
 
+        <QuickPromptSection snapshot={snapshot} platform={platform} web={web} leader={leader} />
         <ShortcutsCard snapshot={snapshot} notes={notes} platform={platform} web={web} leader={leader} />
         <QuickSlotsCards snapshot={snapshot} platform={platform} />
       </div>

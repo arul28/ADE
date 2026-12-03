@@ -223,6 +223,8 @@ const LONG_RUNNING_COMMAND_TIMEOUT_MS: ReadonlyMap<string, number> = new Map([
   ["chat.cancelLaunch", CHAT_CANCEL_LAUNCH_TIMEOUT_MS],
   ["archive.restore", ARCHIVE_RESTORE_TIMEOUT_MS],
   ["archive.delete", ARCHIVE_DELETE_TIMEOUT_MS],
+  // A `needsTools` branch variable runs a read-only agent task (3 min on the machine).
+  ["chat.resolveBranchVars", 200_000],
   // A model call, a provider fork, or a merge that polls GitHub.
   ...[
     "chat.generateAutoLaneIdentity",

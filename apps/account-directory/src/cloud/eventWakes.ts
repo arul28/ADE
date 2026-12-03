@@ -35,9 +35,13 @@ import { logCloud, ownedComputer, reportCloudFailure, type CloudEnv, type Comput
 
 export type EventWakeEnv = CloudEnv & { CLOUD_EVENT_WAKE_SECRET?: string };
 
-/** What a wake did: `woken`, `awake` (nothing to do), `refused:<code>`, or `failed`. */
-export type EventWakeOutcome = string;
+/** What a wake did: `woken`, `awake` (nothing to do), `refused:<code>` (a check or the provider said no), or `failed`. */
+export type EventWakeOutcome = "woken" | "awake" | "failed" | `refused:${string}`;
 export type EventWakeComputer = (computer: ComputerRow, now: number) => Promise<EventWakeOutcome>;
+/** Wake outcomes that can pass (the provider or the network failed, or the account was at the awake cap): tried again later. */
+/** A server-made wake of one resting computer, read fresh by its ids (`routes.ts` `wakeRestingComputer`): `gone` when it isn't there. */
+export type RestingComputerWake = (row: { user_id: string; instance_id: string }, now: number) => Promise<EventWakeOutcome | "gone">;
+export const RETRIED_WAKE_OUTCOMES: ReadonlySet<string> = new Set(["failed", "refused:too_many_awake"]);
 
 const TOPIC_PATTERN = /^(linear-org|linear-account|hooks-account):[A-Za-z0-9_.:-]{1,200}$/;
 /** Computers one delivery may wake. A topic is one person's or one team's, so this is far above real use. */

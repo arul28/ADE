@@ -3312,6 +3312,7 @@ export type SyncRemoteCommandAction =
   | "chat.completeLaunchClient"
   | "chat.launchCli"
   | "chat.generateAutoLaneIdentity"
+  | "chat.resolveBranchVars"
   | "chat.getImageDataUrl"
   | "chat.listSessions"
   | "chat.getSummary"

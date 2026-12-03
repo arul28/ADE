@@ -172,6 +172,87 @@ describe("draftScheduler", () => {
     scheduler.stop();
   });
 
+  // A frozen VM's timer fires late; on wake a send that came due while it
+  // slept goes out at once, not one retry delay later.
+  it("sends what came due during a freeze as soon as the machine wakes", async () => {
+    const outcomes: string[] = [];
+    const timers = fakeTimers();
+    let nowMs = 1_000_000;
+    let due: DraftEntry[] = [];
+    let hold: Promise<void> | null = null;
+    const scheduler = createDraftScheduler({
+      dueNow: () => due,
+      nextFireAt: () => 1_030_000,
+      deliver: async () => {
+        await hold;
+        return { status: "sent", firedAt: "x" };
+      },
+      onOutcome: (entry) => { outcomes.push(entry.id); due = due.filter((row) => row.id !== entry.id); },
+      timers: timers.api,
+      now: () => nowMs,
+      retryDelayMs: 60_000,
+      logger,
+    });
+
+    scheduler.start();
+    await vi.waitFor(() => expect(timers.delayMs).toBe(30_000));
+    // The machine slept past the fire time; its armed timer has not run.
+    nowMs = 2_000_000;
+    due = [draft("a")];
+    expect(scheduler.nextWakeAt()).toBe(1_030_000);
+    scheduler.rearmAfterFreeze();
+    await vi.waitFor(() => expect(outcomes).toEqual(["a"]));
+
+    // A wake that lands mid-tick: that tick read what was due before it, so
+    // the rows due at the wake go right after it, not a retry delay later.
+    let release!: () => void;
+    hold = new Promise((resolve) => { release = resolve; });
+    due = [draft("b")];
+    void scheduler.runDueNow();
+    due = [draft("b"), draft("c")];
+    scheduler.rearmAfterFreeze();
+    release();
+    await vi.waitFor(() => expect(outcomes).toEqual(["a", "b", "c"]));
+
+    // A restart mid-tick (`stop` lets the delivery in flight finish): the rows
+    // due at the restart go right after it too.
+    hold = new Promise((resolve) => { release = resolve; });
+    due = [draft("d")];
+    void scheduler.runDueNow();
+    due = [draft("d"), draft("e")];
+    scheduler.stop();
+    scheduler.start();
+    release();
+    await vi.waitFor(() => expect(outcomes).toEqual(["a", "b", "c", "d", "e"]));
+
+    // Stopped again before that tick ends: no second read, no timer.
+    hold = new Promise((resolve) => { release = resolve; });
+    due = [draft("f")];
+    void scheduler.runDueNow();
+    due = [draft("f"), draft("g")];
+    scheduler.stop();
+    scheduler.start();
+    scheduler.stop();
+    release();
+    await vi.waitFor(() => expect(outcomes).toEqual(["a", "b", "c", "d", "e", "f"]));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(outcomes).toEqual(["a", "b", "c", "d", "e", "f"]);
+    expect(timers.delayMs).toBeNull();
+    expect(scheduler.nextWakeAt()).toBeNull();
+  });
+
+  it("reports no next fire time when the read fails", () => {
+    const scheduler = createDraftScheduler({
+      dueNow: () => [],
+      nextFireAt: () => { throw new Error("database gone"); },
+      deliver: async () => ({ status: "sent", firedAt: "x" }),
+      onOutcome: () => {},
+      timers: fakeTimers().api,
+      logger,
+    });
+    expect(scheduler.nextWakeAt()).toBeNull();
+  });
+
   it("keeps going when one row blows up", async () => {
     const outcomes: string[] = [];
     const timers = fakeTimers();

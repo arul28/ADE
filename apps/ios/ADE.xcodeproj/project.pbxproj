@@ -86,6 +86,7 @@
 		CA1A00000000000000000013 /* WorkChatLaunchPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA1A00000000000000000003 /* WorkChatLaunchPresentation.swift */; };
 		CA1A00000000000000000012 /* ChatLaunchStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA1A00000000000000000002 /* ChatLaunchStore.swift */; };
 		CA1A00000000000000000011 /* ChatLaunchModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA1A00000000000000000001 /* ChatLaunchModels.swift */; };
+		CA1A0000000000000000B011 /* LaneBranchName.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA1A0000000000000000B001 /* LaneBranchName.swift */; };
 		EB000000000000000000UI01 /* WorkChatScrollBenchUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB000000000000000000UI01 /* WorkChatScrollBenchUITests.swift */; };
 		DCF01D0000000000000004 /* WorkComposerFoldUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCF01D0000000000000003 /* WorkComposerFoldUITests.swift */; };
 		E20000000000000000000091 /* LinearBrand.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000091 /* LinearBrand.swift */; };
@@ -748,6 +749,7 @@
 		CA1A00000000000000000003 /* WorkChatLaunchPresentation.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WorkChatLaunchPresentation.swift; path = ADE/Views/Work/WorkChatLaunchPresentation.swift; sourceTree = "<group>"; };
 		CA1A00000000000000000002 /* ChatLaunchStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ChatLaunchStore.swift; path = ADE/Services/ChatLaunchStore.swift; sourceTree = "<group>"; };
 		CA1A00000000000000000001 /* ChatLaunchModels.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ChatLaunchModels.swift; path = ADE/Models/ChatLaunchModels.swift; sourceTree = "<group>"; };
+		CA1A0000000000000000B001 /* LaneBranchName.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = LaneBranchName.swift; path = ADE/Models/LaneBranchName.swift; sourceTree = "<group>"; };
 		D20000000000000000000091 /* LinearBrand.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = LinearBrand.swift; path = ADE/Views/Linear/LinearBrand.swift; sourceTree = "<group>"; };
 		D20000000000000000000F35 /* SettingsMachinesPreviews.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SettingsMachinesPreviews.swift; path = ADE/Views/Settings/SettingsMachinesPreviews.swift; sourceTree = "<group>"; };
 		D20000000000000000000F34 /* PrLaneSheets.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = PrLaneSheets.swift; path = ADE/Views/PRs/PrLaneSheets.swift; sourceTree = "<group>"; };
@@ -2128,6 +2130,7 @@
 				7C0FFEE00000000000005A01 /* LaneShareModels.swift */,
 				D2000000000000000000004F /* RemoteRosterModels.swift */,
 				CA1A00000000000000000001 /* ChatLaunchModels.swift */,
+				CA1A0000000000000000B001 /* LaneBranchName.swift */,
 			);
 			name = Models;
 			sourceTree = "<group>";
@@ -2695,6 +2698,7 @@
 				E2000000000000000000004E /* FilesSearchScreen.swift in Sources */,
 				E2000000000000000000004F /* RemoteRosterModels.swift in Sources */,
 				CA1A00000000000000000011 /* ChatLaunchModels.swift in Sources */,
+				CA1A0000000000000000B011 /* LaneBranchName.swift in Sources */,
 				E20000000000000000000050 /* HubScreen.swift in Sources */,
 				E20000000000000000000F03 /* HubMachineSections.swift in Sources */,
 				E2000000000000000000DE09 /* HubAccountPreviews.swift in Sources */,

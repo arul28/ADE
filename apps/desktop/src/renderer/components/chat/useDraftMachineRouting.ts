@@ -26,7 +26,7 @@ import {
 
 export const AUTO_CREATE_DRAFT_LANE_OPTION = {
   id: AUTO_CREATE_LANE_OPTION_ID,
-  name: "Auto-create lane",
+  name: "New lane",
   color: null,
   branchRef: null,
 };

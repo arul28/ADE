@@ -118,6 +118,9 @@ export type CopilotSdkQueueResult = { queued: boolean; done: boolean; order: str
 /** What `listTools` answers: each connected server and its tools as the server listed them. */
 export type CopilotSdkMcpAppsTools = Array<{ server: string; tools: Array<Record<string, unknown>> }>;
 
+/** One earlier message for `import_conversation`. */
+export type CopilotSdkImportedMessage = { role: "user" | "assistant"; text: string };
+
 export type CopilotSdkWorkerRequest =
   | { type: "init"; requestId: string; payload: CopilotSdkWorkerInit }
   | { type: "auth" | "models" | "account_quota" | "dispose"; requestId: string; payload?: { gitHubToken?: string } }
@@ -136,6 +139,13 @@ export type CopilotSdkWorkerRequest =
    * history. Answers `{ answer }`.
    */
   | { type: "ephemeral_query"; requestId: string; payload: { chatId: string; question: string } }
+  /**
+   * Appends earlier messages to the session's history without running a
+   * model (`session.rpc.history.importConversation`, SDK 2.0.4, experimental):
+   * the turns a kept session missed while another model had the chat. Copilot
+   * echoes each imported message back as a live event.
+   */
+  | { type: "import_conversation"; requestId: string; payload: { chatId: string; messages: CopilotSdkImportedMessage[] } }
   | { type: "usage_metrics"; requestId: string; payload: { chatId: string } }
   | { type: "task_control"; requestId: string; payload: CopilotSdkTaskControl }
   | { type: "mcp_apps"; requestId: string; payload: CopilotSdkMcpAppsRequest }

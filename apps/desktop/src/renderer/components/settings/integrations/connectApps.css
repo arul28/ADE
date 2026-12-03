@@ -1,0 +1,509 @@
+/*
+ * Settings › Integrations: the "Connect apps" catalogue, the page of each app,
+ * and the Where picker.
+ */
+
+/* ── Catalogue ── */
+.ade-ca-home { gap: 14px; }
+
+.ade-ca-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.ade-ca-title {
+  margin: 0;
+  white-space: nowrap;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--color-fg);
+}
+
+.ade-ca-connected {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  margin-right: -8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--kit-text-2, var(--color-muted-fg));
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ade-ca-connected:hover,
+.ade-ca-connected[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--color-fg) 7%, transparent);
+  color: var(--color-fg);
+}
+
+.ade-ca-stack { display: inline-flex; isolation: isolate; }
+.ade-ca-stack > span { display: inline-flex; }
+/* Each icon is cut to its left neighbour by a ring in the page's color. */
+.ade-ca-stack > span > span { box-shadow: 0 0 0 2px var(--color-bg); }
+.ade-ca-stack > span + span { margin-left: -4px; }
+
+.ade-ca-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 38px;
+  padding: 0 14px;
+  border: 1px solid var(--kit-card-edge, var(--color-border));
+  border-radius: 999px;
+  color: var(--kit-text-3, var(--color-muted-fg));
+}
+.ade-ca-search:focus-within { border-color: color-mix(in srgb, var(--color-fg) 32%, transparent); }
+.ade-ca-search > svg { flex: none; }
+.ade-ca-search > input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0 !important;
+  background: transparent;
+  box-shadow: none !important;
+  outline: none;
+  color: var(--color-fg);
+  font: inherit;
+  font-size: 13.5px;
+}
+
+.ade-ca-tabs { display: flex; gap: 6px; min-width: 0; }
+.ade-ca-tabs-main {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.ade-ca-tab {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-fg) 6%, transparent);
+  color: var(--kit-text-2, var(--color-secondary-fg));
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ade-ca-tab:hover,
+.ade-ca-tab[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--color-fg) 11%, transparent);
+  color: var(--color-fg);
+}
+.ade-ca-tab[aria-selected="true"],
+.ade-ca-tab[data-picked="true"] {
+  background: var(--color-fg);
+  color: var(--color-bg);
+}
+
+.ade-ca-menu {
+  min-width: 190px;
+  padding: 5px;
+  border: 1px solid var(--kit-card-edge, var(--color-border));
+  border-radius: 12px;
+  background: var(--color-card, var(--color-surface));
+  box-shadow: 0 14px 36px -12px rgba(0, 0, 0, 0.45);
+}
+.ade-ca-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-fg);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.ade-ca-menu-item:hover { background: color-mix(in srgb, var(--color-fg) 8%, transparent); }
+
+.ade-ca-group { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.ade-ca-group-label {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--color-fg);
+}
+
+/* The rows have no box of their own. Their padding hangs outside the column,
+   so the icons line up with the title and the hover plane reaches past them. */
+.ade-ca-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 4px;
+  margin: 0 -12px;
+}
+
+.ade-ca-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 11px 12px;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ade-ca-row:hover:not(:disabled) { background: color-mix(in srgb, var(--color-fg) 5%, transparent); }
+.ade-ca-row:disabled { opacity: 0.5; cursor: default; }
+
+.ade-ca-row-text {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ade-ca-row-name,
+.ade-ca-row-desc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ade-ca-row-name { font-size: 13.5px; font-weight: 550; color: var(--color-fg); }
+.ade-ca-row-desc { font-size: 12px; color: var(--kit-text-3, var(--color-muted-fg)); }
+
+.ade-ca-row-connect,
+.ade-ca-row-on {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.ade-ca-row-connect {
+  height: 28px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-fg) 7%, transparent);
+  color: var(--color-fg);
+}
+.ade-ca-row:hover:not(:disabled) .ade-ca-row-connect { background: color-mix(in srgb, var(--color-fg) 13%, transparent); }
+.ade-ca-row-on { color: var(--kit-text-2, var(--color-muted-fg)); }
+.ade-ca-row-on > svg { color: var(--color-success, #22c55e); }
+
+/* Two columns in a small window: the description takes a second line, and the
+   check says "Connected" on its own. */
+@container integrationhome (min-width: 441px) and (max-width: 680px) {
+  .ade-ca-row { gap: 10px; }
+  .ade-ca-row-desc {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    line-height: 1.35;
+  }
+  .ade-ca-row-connect { padding: 0 11px; }
+  .ade-ca-row-on > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@container integrationhome (max-width: 440px) {
+  .ade-ca-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* A built-in's or connector's mark on its maker's colors, the size of an app icon. */
+.ade-ca-mark {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 24%;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+.ade-ca-mark > .ade-pv-mark3d { width: 100%; height: 100%; }
+.ade-ca-mark[data-plain="true"] {
+  background: color-mix(in srgb, var(--color-fg) 9%, transparent);
+  color: var(--kit-text-2, var(--color-muted-fg));
+}
+
+.ade-ca-empty {
+  padding: 36px 18px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--kit-text-3, var(--color-muted-fg));
+}
+
+.ade-ca-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 14px;
+}
+.ade-ca-footer-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-fg) 6%, transparent);
+  color: var(--color-fg);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ade-ca-footer-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--color-fg) 11%, transparent); }
+.ade-ca-footer-btn:disabled { opacity: 0.48; cursor: default; }
+
+.ade-ca-connected:focus-visible,
+.ade-ca-tab:focus-visible,
+.ade-ca-menu-item:focus-visible,
+.ade-ca-row:focus-visible,
+.ade-ca-footer-btn:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+/* ── An app's own page ── */
+.ade-app-page { display: flex; flex-direction: column; gap: 22px; }
+.ade-app-hero {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 6px 0 4px;
+}
+.ade-app-hero-text { flex: 1 1 220px; min-width: 0; }
+.ade-app-hero-text > h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--color-fg);
+}
+.ade-app-hero-text > p {
+  margin: 3px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--kit-text-2, var(--color-muted-fg));
+}
+.ade-app-hero-actions { display: flex; align-items: center; gap: 6px; }
+
+.ade-app-account { display: flex; flex-direction: column; gap: 8px; }
+.ade-app-account-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-width: 0;
+}
+/* The name is its own field: it reads as a heading until it is pointed at. */
+.ade-app-account-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 30px;
+  margin-left: -8px;
+  padding: 0 8px;
+  border-radius: 8px;
+  color: var(--kit-text-3, var(--color-muted-fg));
+  cursor: text;
+}
+.ade-app-account-name:hover,
+.ade-app-account-name:focus-within { background: color-mix(in srgb, var(--color-fg) 7%, transparent); }
+.ade-app-account-name > input {
+  field-sizing: content;
+  min-width: 3ch;
+  max-width: 260px;
+  padding: 0;
+  border: 0 !important;
+  background: transparent;
+  box-shadow: none !important;
+  outline: none;
+  color: var(--color-fg);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+}
+.ade-app-account-status {
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--kit-text-2, var(--color-muted-fg));
+}
+.ade-app-account-hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--kit-text-3, var(--color-muted-fg));
+}
+.ade-app-default { font-size: 12.5px; color: var(--kit-text-2, var(--color-muted-fg)); }
+.ade-app-trust-line {
+  margin: -10px 0 0;
+  font-size: 12px;
+  color: var(--kit-text-3, var(--color-muted-fg));
+}
+
+/* ── Where machine-scoping picker (portaled via AnchoredMenu) ── */
+.ade-where-wrap {
+  position: relative;
+}
+
+.ade-where-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--kit-card-edge, var(--color-border));
+  background: color-mix(in srgb, var(--color-fg) 4%, transparent);
+  color: var(--color-fg);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 520;
+  cursor: pointer;
+}
+
+.ade-where-chip:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-fg) 8%, transparent);
+}
+
+.ade-where-chip:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.ade-where-menu {
+  width: 248px;
+  padding: 8px;
+  border-radius: 12px;
+  border: 1px solid var(--kit-card-edge, var(--color-border));
+  background: var(--kit-card-bg, var(--color-surface));
+  box-shadow: 0 14px 36px -12px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ade-where-modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.ade-where-mode-btn {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--color-fg) 5%, transparent);
+  color: var(--kit-text-2, var(--color-muted-fg));
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.ade-where-mode-btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--color-accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--color-accent) 45%, transparent);
+  color: var(--color-fg);
+}
+
+.ade-where-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.ade-where-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--color-fg);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ade-where-item:hover {
+  background: color-mix(in srgb, var(--color-fg) 6%, transparent);
+}
+
+.ade-where-item-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ade-where-check {
+  width: 14px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--color-accent);
+}
+
+.ade-where-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 4px;
+  border-top: 1px solid var(--kit-rule, color-mix(in srgb, var(--color-fg) 8%, transparent));
+}
+
+.ade-where-done {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--color-fg) 8%, transparent);
+  color: var(--color-fg);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 560;
+  cursor: pointer;
+}
+
+.ade-where-done:hover {
+  background: color-mix(in srgb, var(--color-fg) 14%, transparent);
+}

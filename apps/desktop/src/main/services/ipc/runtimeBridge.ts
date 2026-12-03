@@ -94,6 +94,7 @@ import { RemoteConnectionPool } from "../remoteRuntime/remoteConnectionPool";
 import type { RemoteArtifactRangeReader } from "../computerUse/artifactStreamProtocol";
 import {
   RemoteConnectionService,
+  type AccountMachineReconciliationOptions,
   type AccountMachineReconciliationResult,
 } from "../remoteRuntime/remoteConnectionService";
 import { discoverLanRuntimes } from "../remoteRuntime/runtimeDiscovery";
@@ -582,6 +583,7 @@ export type RuntimeBridgeRegistration = {
   snapshot(): RemoteRuntimeConnectionSnapshot;
   reconcileAccountOwnership(
     currentOwnerUserId: string | null,
+    options?: AccountMachineReconciliationOptions,
   ): AccountMachineReconciliationResult;
   getLocalMachineIdentity(): AdeAccountLocalMachineIdentity;
   resolveTargetIdForMachineKey(machineKey: string): string | null;
@@ -903,8 +905,8 @@ export function registerRuntimeBridge({
 
   const registration: RuntimeBridgeRegistration = {
     snapshot: () => remoteConnectionService.snapshot(),
-    reconcileAccountOwnership: (currentOwnerUserId) =>
-      remoteConnectionService.reconcileAccountOwnership(currentOwnerUserId),
+    reconcileAccountOwnership: (currentOwnerUserId, options) =>
+      remoteConnectionService.reconcileAccountOwnership(currentOwnerUserId, options),
     getLocalMachineIdentity: () =>
       getLocalMachineIdentity?.() ?? getOrCreateLocalAccountMachineIdentity(),
     resolveTargetIdForMachineKey: (machineKey) =>

@@ -65,7 +65,6 @@ import type {
   StopProcessGroupArgs,
   StopProcessGroupResult,
 } from "../shared/types/machineStats";
-import type { NewLaneDefaults } from "../shared/laneStart";
 import type { UpdateTrack } from "../shared/updateTrack";
 import type { SlowLinkPreference } from "../shared/slowLinkMode";
 import type { MuseBinaryStatus } from "../shared/museBinary";
@@ -990,6 +989,9 @@ import type {
   GetLaneTemplateArgs,
   SetDefaultLaneTemplateArgs,
   NewLaneDefaultsSnapshot,
+  NewLaneDefaultsPatch,
+  ResolveLaneBranchVarsArgs,
+  ResolveLaneBranchVarsResult,
   ApplyLaneTemplateArgs,
   SaveLaneTemplateArgs,
   GetLaneDependencyStatusArgs,
@@ -2504,6 +2506,40 @@ declare global {
           ) => void,
         ) => () => void;
       };
+      /**
+       * The quick prompt: this computer's key and the box it opens. Optional,
+       * like `captureGesture`: the hosted web client has no desktop process.
+       */
+      quickPrompt?: {
+        getStatus: () => Promise<import("../shared/quickPrompt").QuickPromptStatus>;
+        setSettings: (patch: import("../shared/quickPrompt").QuickPromptSettingsPatch) => Promise<import("../shared/quickPrompt").QuickPromptStatus>;
+        /**
+         * Main pushes the status only while the quick prompt is on, or when it
+         * changes; a new listener gets the last push at once, if there was one.
+         */
+        onStatus: (cb: (status: import("../shared/quickPrompt").QuickPromptStatus) => void) => () => void;
+        /** While on (`QUICK_PROMPT_CHECK_MS`), a press of the key reaches this window instead of opening the box. */
+        setCheckMode: (on: boolean) => Promise<{ listening: boolean }>;
+        onCheckPressed: (cb: () => void) => () => void;
+        /** A project window: a chat or route the pop-up hands it (a chat carries its own pin). */
+        onOpenInWindow: (cb: (open: import("../shared/quickPrompt").QuickPromptOpenInMain) => void) => () => void;
+        /** The pop-up window's own half; main refuses these from any other window. */
+        popup: {
+          /** Main is about to show the pop-up. Read the window session, then answer `ready` once the box is usable. */
+          onShow: (cb: (show: import("../shared/quickPrompt").QuickPromptShow) => void) => () => void;
+          onHidden: (cb: () => void) => () => void;
+          ready: (ready: import("../shared/quickPrompt").QuickPromptReady) => void;
+          hide: (reason: import("../shared/quickPrompt").QuickPromptPopupHideReason) => void;
+          /** A launch is under way in the pop-up: its window is not destroyed for being idle until it ends. */
+          setBusy: (busy: boolean) => void;
+          /** The pop-up's own native dialog (the file picker) has the keyboard: not a click elsewhere. */
+          hold: (on: boolean) => void;
+          /** Clicks pass through the window (the pointer is over its empty part). */
+          setPointerThrough: (through: boolean) => void;
+          /** Opens a chat or route in a project window, brings it forward and hides the pop-up. */
+          openInMain: (target: import("../shared/quickPrompt").QuickPromptOpenInMain) => Promise<{ ok: boolean }>;
+        };
+      };
       usage: {
         /** `pin` reads that machine's usage; without it the tab's own binding answers. */
         getAdeStats: (args?: GetAdeUsageStatsArgs, pin?: OpenProjectBinding | null) => Promise<AdeUsageStats | null>;
@@ -2725,7 +2761,7 @@ declare global {
         ) => Promise<LaneTemplate | null>;
         getNewLaneDefaults: (pin: OpenProjectBinding) => Promise<NewLaneDefaultsSnapshot>;
         setNewLaneDefaults: (
-          args: { defaults: Partial<NewLaneDefaults> },
+          args: { defaults: NewLaneDefaultsPatch },
           pin: OpenProjectBinding,
         ) => Promise<NewLaneDefaultsSnapshot>;
         getDefaultTemplate: (pin: OpenProjectBinding) => Promise<string | null>;
@@ -2923,6 +2959,11 @@ declare global {
           args: AgentChatSuggestLaneNameArgs,
           pin: OpenProjectBinding,
         ) => Promise<AutoLaneIdentitySuggestion>;
+        /** Fill the branch pattern's custom variables with AI on the machine `pin` names. */
+        resolveBranchVars: (
+          args: ResolveLaneBranchVarsArgs,
+          pin: OpenProjectBinding,
+        ) => Promise<ResolveLaneBranchVarsResult>;
         parallelLaunchState: {
           get: (
             args: AgentChatParallelLaunchStateArgs,
@@ -5290,6 +5331,7 @@ declare global {
         ) => () => void;
         /** "Remove from account": the machine leaves the list and is signed out. */
         removeMachine: (machineKey: string) => Promise<AdeAccountMachineRemovalResult>;
+        wipeMachine: (machineKey: string) => Promise<AdeAccountMachineRemovalResult>;
         /**
          * "Forget": hide a machine from the account's list on every device; it
          * stays signed in. Account-wide, so no pin. Optional: older preloads lack it.
@@ -5616,6 +5658,47 @@ declare global {
          * the chat's machine: `pin`, else the tab's runtime.
          */
         chatStatus?: (args: { chatSessionId: string }, pin: OpenProjectBinding) => Promise<McpRegistryChatStatus>;
+      };
+      /** All 7 "This Mac" native apps (Messages, Contacts, Notes, Reminders, Calendar, Mail, Location). */
+      macApps?: {
+        listStatuses: () => Promise<import("../shared/types/macAppsIntegration").MacAppStatus[]>;
+        getStatus: (id: import("../shared/types/macAppsIntegration").MacAppId) => Promise<import("../shared/types/macAppsIntegration").MacAppStatus>;
+        setSettings: (
+          id: import("../shared/types/macAppsIntegration").MacAppId,
+          patch: Partial<import("../shared/types/macAppsIntegration").MacAppSettings>,
+        ) => Promise<import("../shared/types/macAppsIntegration").MacAppStatus>;
+      };
+      /** Account-wide Composio Platform app connections, Where scoping, and 3-tier approvals. */
+      composioApps?: {
+        catalog: (query?: string) => Promise<{ configured: boolean; items: import("../shared/composioConnections").ComposioCatalogEntry[] }>;
+        list: (sync?: boolean) => Promise<{ configured: boolean; connections: import("../shared/composioConnections").ComposioConnectionRecord[] }>;
+        connect: (args: { toolkitSlug: string; appName?: string; label?: string; openBrowser?: boolean }) => Promise<{
+          connection: import("../shared/composioConnections").ComposioConnectionRecord;
+          redirectUrl: string;
+        }>;
+        update: (args: {
+          connectionId: string;
+          label?: string;
+          where?: import("../shared/composioConnections").ComposioWhereScope;
+          permissions?: Partial<import("../shared/composioConnections").ComposioTierPolicy>;
+          allowedActions?: string[];
+        }) => Promise<{ connection: import("../shared/composioConnections").ComposioConnectionRecord }>;
+        disconnect: (connectionId: string) => Promise<{ ok: true; connectionId: string }>;
+        getChatPolicy: (chatSessionId: string) => Promise<{ policy: import("../shared/composioConnections").ComposioChatPolicyOverride }>;
+        setChatPolicy: (args: {
+          chatSessionId: string;
+          disabledConnections?: string[];
+          disabledToolkits?: string[];
+          tierOverrides?: Record<string, Partial<import("../shared/composioConnections").ComposioTierPolicy>>;
+        }) => Promise<{ policy: import("../shared/composioConnections").ComposioChatPolicyOverride }>;
+        listApprovals: (args?: {
+          chatSessionId?: string;
+          status?: import("../shared/composioConnections").ComposioApprovalStatus;
+        }) => Promise<{ approvals: import("../shared/composioConnections").ComposioApprovalRecord[] }>;
+        resolveApproval: (
+          requestId: string,
+          decision: import("../shared/composioConnections").ComposioApprovalDecision,
+        ) => Promise<{ approval: import("../shared/composioConnections").ComposioApprovalRecord }>;
       };
       prs: {
         createFromLane: (args: CreatePrFromLaneArgs, pin: OpenProjectBinding) => Promise<PrSummary>;

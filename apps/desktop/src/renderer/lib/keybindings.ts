@@ -1,5 +1,7 @@
 import type { KeybindingDefinition, KeybindingsSnapshot } from "../../shared/types";
 import { clientKeybindingDefault, KEYBINDING_UNASSIGNED } from "../../shared/keybindings";
+import type { KeyboardPlatform } from "../../shared/keybindingEditor";
+import { acceleratorChord } from "../../shared/globalAccelerator";
 import { isMacPlatform, modifierKeyLabel } from "./platform";
 import { isWebClientMode } from "./webClientMode";
 
@@ -253,7 +255,11 @@ export function bindingChipLabel(binding: string): string | null {
 export function bindingKeyCaps(binding: string): string[] | null {
   const combo = parsePrimaryCombo(binding);
   if (!combo) return null;
-  const mac = isMacPlatform();
+  return chordKeyCaps(combo, isMacPlatform());
+}
+
+/** A resolved chord's keys, one label per key, in the OS's order: the Shortcuts card's glyphs. */
+function chordKeyCaps(combo: ParsedBindingCombo, mac: boolean): string[] {
   const parts: string[] = [];
   if (combo.ctrl) parts.push(mac ? "⌃" : modifierKeyLabel);
   if (combo.alt) parts.push(mac ? "⌥" : "Alt");
@@ -267,6 +273,26 @@ export function bindingKeyCaps(binding: string): string[] | null {
   }
   parts.push(keyLabel(combo.key, mac));
   return parts;
+}
+
+/**
+ * A key for the whole computer (an Electron accelerator, "Alt+Space") as
+ * keycaps, with the same glyphs as the Shortcuts card. Arrows, Escape and
+ * Enter come back from `acceleratorChord` in the binding's names, so they get
+ * the card's glyphs; any other key keeps the accelerator's own spelling.
+ */
+export function acceleratorKeyCaps(accelerator: string, platform: KeyboardPlatform): string[] {
+  const chord = acceleratorChord(accelerator, platform);
+  if (!chord) return [];
+  const written = accelerator.split("+").map((part) => part.trim()).filter(Boolean).at(-1) ?? chord.key;
+  const key = chord.key === written.toLowerCase() ? written : chord.key;
+  return chordKeyCaps({ ...chord, key }, platform === "mac");
+}
+
+/** One line for an accelerator ("⌥ Space", "Ctrl+Shift+Space"). */
+export function acceleratorLabel(accelerator: string, platform: KeyboardPlatform): string {
+  const caps = acceleratorKeyCaps(accelerator, platform);
+  return platform === "mac" ? caps.join(" ") : caps.join("+");
 }
 
 /**

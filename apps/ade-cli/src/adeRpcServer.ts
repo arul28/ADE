@@ -135,6 +135,7 @@ import {
   type ComputerUseProofProvenanceInput,
 } from "../../desktop/src/shared/types/computerUseArtifacts";
 import { normalizeLaneStart } from "../../desktop/src/shared/laneStart";
+import { normalizeLaneBranchVarValues } from "../../desktop/src/shared/laneBranchName";
 import { rollupPrChecks } from "../../desktop/src/shared/prChecksRollup";
 import {
   ACTION_NOT_CALLABLE_CODE,
@@ -546,6 +547,11 @@ const TOOL_SPECS: ToolSpec[] = [
         description: { type: "string" },
         start: { type: "object", required: ["from", "on"], additionalProperties: false, properties: { from: { type: "string", enum: ["default", "primary", "branch"] }, branch: { type: "string" }, on: { type: "string", enum: ["remote", "local", "uncommitted"] } } },
         branchName: { type: "string" },
+        branchVars: {
+          type: "object",
+          description: "Values for the project's branch pattern variables, e.g. {\"version\":\"v1.6.0\"}. Ignored with branchName.",
+          additionalProperties: { type: "string" },
+        },
         linearIssue: LINEAR_ISSUE_TOOL_SCHEMA,
         ...NEW_LANE_SETUP_TOOL_PROPERTIES
       }
@@ -7420,7 +7426,7 @@ async function runTool(args: {
         : [];
     }
 
-    if (domain === "chat" && (action === "readTranscript" || action === "readTranscriptPage")) {
+    if (domain === "chat" && (action === "readTranscript" || action === "readTranscriptPage" || action === "readToolOutput")) {
       const chatArgs = requireObjectArgsForScopedAdeAction(
         domain,
         action,
@@ -8635,11 +8641,13 @@ async function runTool(args: {
       linearIssue = parseLaneLinearIssue(toolArgs.linearIssue);
     }
 
+    const branchVars = normalizeLaneBranchVarValues(toolArgs.branchVars);
     const lane = await runtime.laneService.create({
       name: nameArg,
       ...(description ? { description } : {}),
       ...(start ? { start } : {}),
       ...(branchName ? { branchName } : {}),
+      ...(branchVars ? { branchVars } : {}),
       ...(linearIssue ? { linearIssue } : {}),
       createdBy: await callerLaneCreator(runtime, session),
     });

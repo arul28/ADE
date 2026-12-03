@@ -45,6 +45,7 @@ import {
   useBrowserAgentAccess,
 } from "./browserAgentAccess";
 import { cn } from "../../ui/cn";
+import { MenuSettingsFooter } from "../../ui/MenuSettingsFooter";
 import {
   CHROME_GHOST,
   CHROME_ICON_SIZE,
@@ -561,6 +562,8 @@ export function BrowserOverflowMenu({
               </DropdownMenu.Item>
             </>
           ) : null}
+          {/* No pin: the browser is always this window's, so are its settings. */}
+          <MenuSettingsFooter variant="dropdown" entryId="general.browser-settings" label="Browser settings…" />
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>

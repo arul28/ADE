@@ -103,10 +103,13 @@ may **Continue to your work** on cached data.
 - **Secret kept after adoption.** `syncResolveAccountHelloPairedSecret` mirrors
   `resolveAccountHelloPairing` (`apps/desktop/src/shared/accountDirectory.ts`):
   no `accountPairing` in `hello_ok` means keep the secret already held.
-- **Sign-out** closes Relay and keeps direct trust for LAN/Tailscale. **Forget
-  machine** is the only trust delete. "Sign out of this iPhone" or a different
-  account also runs `SyncService.resetLocalReplicaAfterAccountLeft` (replica
-  file and site id removed, so no change rows sync back).
+- **Sign-out** ("Sign out of this iPhone", or finishing one a kill cut short)
+  forgets every saved computer, paired by account, code, link or SSH
+  (`SyncService.removeAllPairingsForSignOut`). A session that only expired
+  closes Relay and keeps them. A different account removes only the previous
+  account's computers. Both also run
+  `SyncService.resetLocalReplicaAfterAccountLeft` (replica file and site id
+  removed, so no change rows sync back).
 - **Vault boundary.** The phone never receives vault values; it uses only the
   settings commands the host advertises.
 

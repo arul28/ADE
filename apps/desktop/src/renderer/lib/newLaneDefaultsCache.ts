@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
-import type { NewLaneDefaults } from "../../shared/laneStart";
-import type { NewLaneDefaultsSnapshot, OpenProjectBinding } from "../../shared/types";
+import type { NewLaneDefaultsPatch, NewLaneDefaultsSnapshot, OpenProjectBinding } from "../../shared/types";
 import { cacheScopePin } from "./tabBindingKey";
 import { requirePin } from "./requirePin";
 import { registerAccountOwnedCache } from "../state/accountOwnedCaches";
@@ -132,8 +131,8 @@ export function peekNewLaneDefaultsCached(args: {
 export async function saveNewLaneDefaults(args: {
   projectRoot?: string | null;
   pin: OpenProjectBinding | null;
-  /** Only the fields that change; the brain keeps the rest. */
-  defaults: Partial<NewLaneDefaults>;
+  /** Only the fields that change; the brain keeps the rest (null clears `branchVars` / `branchFallback`). */
+  defaults: NewLaneDefaultsPatch;
 }): Promise<NewLaneDefaultsSnapshot> {
   const value = await window.ade.lanes.setNewLaneDefaults({ defaults: args.defaults }, requirePin(args.pin));
   cache.set(cacheKey(args.projectRoot, args.pin), { value, args: { projectRoot: args.projectRoot, pin: args.pin } });

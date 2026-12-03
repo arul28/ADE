@@ -1,4 +1,5 @@
 import { app, BrowserWindow } from "electron";
+import { liveProjectWindows } from "../../projectWindows";
 
 import {
   ADE_DEEPLINK_HTTPS_PATH,
@@ -174,9 +175,12 @@ export function registerAdeProtocolHandler(options: {
   // Windows / Linux: second invocation passes argv. The OS spawn launches a
   // second process; the lock holder receives `second-instance` with that argv.
   app.on("second-instance", (_event, argv) => {
-    // Focus an existing window first so the user sees the action visually.
-    const wins = BrowserWindow.getAllWindows();
-    const focusable = wins.find((win) => !win.isDestroyed());
+    // Focus an existing window first so the user sees the action visually: a
+    // project window, else one already on screen (the startup recovery
+    // screen). Never a hidden helper window (the quick prompt pop-up, a cloud
+    // phone's offscreen view): showing it here would bypass its owner.
+    const focusable = liveProjectWindows()[0]
+      ?? BrowserWindow.getAllWindows().find((win) => !win.isDestroyed() && win.isVisible());
     if (focusable) {
       if (focusable.isMinimized()) focusable.restore();
       focusable.show();

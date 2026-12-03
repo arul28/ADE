@@ -3488,7 +3488,7 @@ describe("AgentChatPane submit recovery", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Brief$/ }));
 
     fireEvent.click(await screen.findByRole("button", { name: "Destination lane for handoff" }));
-    fireEvent.click(await screen.findByText("Auto-create lane"));
+    fireEvent.click(await screen.findByText("New lane"));
     fireEvent.click(await screen.findByRole("button", { name: "Start from brief" }));
 
     await waitFor(() => {
@@ -3616,7 +3616,7 @@ describe("AgentChatPane submit recovery", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Brief$/ }));
 
     fireEvent.click(await screen.findByRole("button", { name: "Destination lane for handoff" }));
-    fireEvent.click(await screen.findByText("Auto-create lane"));
+    fireEvent.click(await screen.findByText("New lane"));
     fireEvent.click(await screen.findByRole("button", { name: "Start from brief" }));
 
     await waitFor(() => {
@@ -3734,7 +3734,7 @@ describe("AgentChatPane submit recovery", () => {
       await clickEnabledModelOption(new RegExp(escapeRegExp(codexLabel), "i"));
 
       fireEvent.click(await screen.findByRole("button", { name: "Select lane" }));
-      fireEvent.click(await screen.findByRole("option", { name: /Auto-create lane/i }));
+      fireEvent.click(await screen.findByRole("option", { name: /^New lane/i }));
 
       const textbox = await screen.findByRole("textbox");
       fireEvent.change(textbox, { target: { value: "Keep going even if naming fails." } });
@@ -3771,7 +3771,7 @@ describe("AgentChatPane submit recovery", () => {
     await waitFor(() => expect(onDraftMachineChange).toHaveBeenCalledWith(null));
 
     fireEvent.click(await screen.findByRole("button", { name: "Select lane" }));
-    fireEvent.click(await screen.findByRole("option", { name: /Auto-create lane/i }));
+    fireEvent.click(await screen.findByRole("option", { name: /^New lane/i }));
 
     expect(onDraftMachineChange).toHaveBeenCalledWith(null);
     expect(onLaneChange).not.toHaveBeenCalled();
@@ -3960,7 +3960,7 @@ describe("AgentChatPane submit recovery", () => {
     // "Start on" puts this computer's copy first, so the draft starts here.
     expect(await screen.findByRole("button", { name: "Choose machine, currently This computer" })).toBeTruthy();
     fireEvent.click(await screen.findByRole("button", { name: "Select lane" }));
-    fireEvent.click(await screen.findByText("Auto-create lane"));
+    fireEvent.click(await screen.findByText("New lane"));
 
     expect(switchProjectToPath).not.toHaveBeenCalled();
     expect(switchRemoteProject).not.toHaveBeenCalled();
@@ -4017,7 +4017,7 @@ describe("AgentChatPane submit recovery", () => {
     await clickEnabledModelOption(new RegExp(escapeRegExp(codexLabel), "i"));
 
     fireEvent.click(await screen.findByRole("button", { name: "Select lane" }));
-    fireEvent.click(await screen.findByRole("option", { name: /Auto-create lane/i }));
+    fireEvent.click(await screen.findByRole("option", { name: /^New lane/i }));
 
     const textbox = await screen.findByRole("textbox");
     fireEvent.change(textbox, { target: { value: "This first send will fail." } });
@@ -4067,7 +4067,7 @@ describe("AgentChatPane submit recovery", () => {
     await clickEnabledModelOption(new RegExp(escapeRegExp(codexLabel), "i"));
 
     fireEvent.click(await screen.findByRole("button", { name: "Select lane" }));
-    fireEvent.click(await screen.findByRole("option", { name: /Auto-create lane/i }));
+    fireEvent.click(await screen.findByRole("option", { name: /^New lane/i }));
 
     const textbox = await screen.findByRole("textbox");
     fireEvent.change(textbox, { target: { value: "Failed launch draft." } });
@@ -4110,7 +4110,7 @@ describe("AgentChatPane submit recovery", () => {
     await clickEnabledModelOption(new RegExp(escapeRegExp(codexLabel), "i"));
 
     fireEvent.click(await screen.findByRole("button", { name: "Select lane" }));
-    fireEvent.click(await screen.findByRole("option", { name: /Auto-create lane/i }));
+    fireEvent.click(await screen.findByRole("option", { name: /^New lane/i }));
 
     const textbox = await screen.findByRole("textbox");
     fireEvent.change(textbox, { target: { value: "This session create will fail." } });
@@ -4162,7 +4162,7 @@ describe("AgentChatPane submit recovery", () => {
     await clickEnabledModelOption(new RegExp(escapeRegExp(codexLabel), "i"));
 
     fireEvent.click(await screen.findByRole("button", { name: "Select lane" }));
-    fireEvent.click(await screen.findByRole("option", { name: /Auto-create lane/i }));
+    fireEvent.click(await screen.findByRole("option", { name: /^New lane/i }));
 
     const textbox = await screen.findByRole("textbox");
     fireEvent.change(textbox, { target: { value: "Switch projects mid-launch." } });
@@ -4243,7 +4243,7 @@ describe("AgentChatPane submit recovery", () => {
     await clickEnabledModelOption(new RegExp(escapeRegExp(codexLabel), "i"));
 
     fireEvent.click(await screen.findByRole("button", { name: "Select lane" }));
-    fireEvent.click(await screen.findByRole("option", { name: /Auto-create lane/i }));
+    fireEvent.click(await screen.findByRole("option", { name: /^New lane/i }));
 
     const textbox = await screen.findByRole("textbox");
     fireEvent.change(textbox, { target: { value: "Roll back to the right project." } });
@@ -4786,7 +4786,7 @@ describe("AgentChatPane submit recovery", () => {
     await clickEnabledModelOption(new RegExp(escapeRegExp(codexLabel), "i"));
 
     fireEvent.click(await screen.findByRole("button", { name: "Select lane" }));
-    fireEvent.click(await screen.findByRole("option", { name: /Auto-create lane/i }));
+    fireEvent.click(await screen.findByRole("option", { name: /^New lane/i }));
 
     const textbox = await screen.findByRole("textbox");
     fireEvent.change(textbox, { target: { value: "Launch once even if clicked twice." } });
@@ -5605,6 +5605,40 @@ describe("AgentChatPane submit recovery", () => {
     }, LOCAL_PROJECT_BINDING);
   });
 
+  it("keeps the lanes of a parallel launch still running in another window", async () => {
+    const deleteLane = vi.fn().mockResolvedValue(undefined);
+    installAdeMocks({
+      parallelLaunchState: {
+        parentLaneId: "lane-1",
+        createdLaneIds: ["lane-child-1"],
+        sentLaneIds: [],
+        status: "sending",
+        updatedAt: "2026-04-23T00:00:00.000Z",
+        lastError: null,
+      },
+    });
+    window.ade.lanes.delete = deleteLane as any;
+    // The browser's answer while another window holds the lane's launch lock.
+    const cleanUpAnswered = vi.fn();
+    Object.defineProperty(window.navigator, "locks", {
+      configurable: true,
+      value: {
+        request: async (_name: string, options: unknown, callback?: (lock: unknown) => unknown) => {
+          if (!callback) return (options as (lock: unknown) => unknown)({});
+          await callback((options as { ifAvailable?: boolean }).ifAvailable ? null : {});
+          cleanUpAnswered();
+        },
+      },
+    });
+    try {
+      renderParallelDraftPane();
+      await waitFor(() => expect(cleanUpAnswered).toHaveBeenCalled());
+      expect(deleteLane).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window.navigator, "locks");
+    }
+  });
+
 });
 
 // ---------------------------------------------------------------------------
@@ -5653,7 +5687,7 @@ describe("AgentChatPane Work draft launches", () => {
     fireEvent.click(await screen.findByRole("tab", { name: /^OpenAI$/i }));
     await clickEnabledModelOption(new RegExp(escapeRegExp(codexLabel), "i"));
     fireEvent.click(await screen.findByRole("button", { name: "Select lane" }));
-    fireEvent.click(await screen.findByRole("option", { name: /Auto-create lane/i }));
+    fireEvent.click(await screen.findByRole("option", { name: /^New lane/i }));
     const textbox = await screen.findByRole("textbox");
     fireEvent.change(textbox, { target: { value: text } });
     if (options.background) {

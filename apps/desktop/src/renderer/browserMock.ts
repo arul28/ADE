@@ -100,6 +100,7 @@ import { chatLaunchAlreadyStartedMessage, createChatLaunchSnapshot, toQueuedMess
 import { usageProviderAccountUrl } from "../shared/types/usage";
 import { remoteProjectBindingKey } from "../shared/projectIdentity";
 import { mcpSecretVaultKey, mcpSecretVaultKeyPrefix } from "../shared/mcpRegistry";
+import type { ComposioConnectionRecord } from "../shared/composioConnections";
 import {
   CHAT_MENTION_KINDS,
   CHAT_MENTION_MAX_PER_KIND,
@@ -208,6 +209,11 @@ import { applyBrowserMockCloud } from "./browserMockCloud";
 import { applyBrowserMockProjectMove } from "./browserMockProjectMove";
 import { applyBrowserMockProviderLogins } from "./browserMockProviderLogins";
 import { browserMockCtoSpawnEvents } from "./browserMockCtoSpawns";
+
+import type { AdeAccountMachine, AdeAccountMachineWipe } from "../shared/types/account";
+
+/** "Sign out and wipe" asked in this preview session, by machine key. */
+const mockMachineWipes = new Map<string, AdeAccountMachineWipe>();
 
 // The browser preview holds no power locks, so it reports the honest default.
 const MOCK_KEEP_AWAKE_SNAPSHOT = INERT_KEEP_AWAKE_SNAPSHOT;
@@ -7122,7 +7128,10 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           return {
             state: "ok" as const,
             message: null,
-            machines: [
+            // "Sign out and wipe" in the preview: the row leaves the list and
+            // its status shows below it, as the directory answers.
+            ...(mockMachineWipes.size > 0 ? { wipes: [...mockMachineWipes.values()].reverse() } : {}),
+            machines: ([
               {
                 inventory: {
                   providers: [
@@ -7155,8 +7164,24 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
                 online: false,
               },
               ...browserMockOfflineMacAccountMachines(),
-            ],
+            ] as AdeAccountMachine[]).filter((machine) => !mockMachineWipes.has(machine.machineKey)),
           };
+        },
+        removeMachine: async (machineKey: string) => ({ ok: true as const, machineKey }),
+        wipeMachine: async (machineKey: string) => {
+          if (machineKey === "mk_studio") throw new Error("This is the computer you are using. Sign out of DAEX here from the Account page instead.");
+          const wipe = {
+            machineKey,
+            deviceId: `dev_${machineKey}`,
+            name: machineKey === "mk_mini" ? "Mac mini" : machineKey,
+            requestedAt: Date.now(),
+            deliveredAt: null,
+            confirmedAt: null,
+            state: "pending" as const,
+            gaps: [],
+          };
+          mockMachineWipes.set(machineKey, wipe);
+          return { ok: true as const, machineKey, wipe };
         },
         renameMachine: async (machineKey: string, customName: string | null) => ({
           machineKey,
@@ -7317,6 +7342,121 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           if (!server) return { ok: false as const, rejected: true as const, message: "That server is no longer in a provider's settings on this computer." };
           const { providers: _providers, ...definition } = server;
           return { ok: true as const, value: { ...definition, enabled: true } };
+        },
+      };
+    })(),
+    composioApps: (() => {
+      let connections: ComposioConnectionRecord[] = [
+        {
+          id: "ca_demo_gmail_work",
+          toolkitSlug: "gmail",
+          label: "Work",
+          accountHint: "alex@acme.dev",
+          status: "active" as const,
+          where: { mode: "everywhere" as const, machines: [] as string[] },
+          permissions: { read: "auto" as const, write: "ask" as const, delete: "ask" as const },
+          permissionMode: "tiered" as const,
+          allowedActions: ["GMAIL_CREATE_EMAIL_DRAFT"],
+          createdAt: Date.now() - 86_400_000,
+          updatedAt: Date.now() - 3_600_000,
+        },
+        {
+          id: "ca_demo_slack",
+          toolkitSlug: "slack",
+          label: "Acme HQ",
+          accountHint: "acme.slack.com",
+          status: "active" as const,
+          where: { mode: "only" as const, machines: ["__ade_cloud__"] },
+          permissions: { read: "auto" as const, write: "ask" as const, delete: "off" as const },
+          permissionMode: "tiered" as const,
+          allowedActions: [] as string[],
+          createdAt: Date.now() - 172_800_000,
+          updatedAt: Date.now() - 7_200_000,
+        },
+      ];
+      return {
+        catalog: async () => ({ items: [] }),
+        list: async () => ({ configured: true, connections: [...connections] }),
+        connect: async (args: { toolkitSlug: string; label?: string }) => {
+          const created: ComposioConnectionRecord = {
+            id: `ca_demo_${args.toolkitSlug}_${Date.now()}`,
+            toolkitSlug: args.toolkitSlug,
+            label: args.label?.trim() || args.toolkitSlug,
+            accountHint: null,
+            status: "active",
+            where: { mode: "everywhere", machines: [] },
+            permissions: { read: "auto", write: "ask", delete: "ask" },
+            permissionMode: "tiered",
+            allowedActions: [],
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          };
+          connections = [...connections, created];
+          return { connection: created, redirectUrl: "https://connect.composio.dev/demo" };
+        },
+        update: async (args: { connectionId: string; label?: string; where?: { mode: "everywhere" | "only" | "except"; machines: string[] }; permissions?: Partial<{ read: "auto" | "off"; write: "ask" | "auto" | "off"; delete: "ask" | "auto" | "off" }>; allowedActions?: string[] }) => {
+          connections = connections.map((c) => c.id === args.connectionId ? {
+            ...c,
+            ...(args.label !== undefined ? { label: args.label } : {}),
+            ...(args.where ? { where: args.where } : {}),
+            ...(args.permissions ? { permissions: { ...c.permissions, ...args.permissions } } : {}),
+            ...(args.allowedActions ? { allowedActions: args.allowedActions } : {}),
+            updatedAt: Date.now(),
+          } : c);
+          return { connection: connections.find((c) => c.id === args.connectionId) ?? connections[0]! };
+        },
+        disconnect: async (connectionId: string) => {
+          connections = connections.filter((c) => c.id !== connectionId);
+          return { ok: true as const, connectionId };
+        },
+        getChatPolicy: async (chatSessionId: string) => ({
+          policy: { chatSessionId, disabledConnections: [], disabledToolkits: [], tierOverrides: {}, updatedAt: 0 },
+        }),
+        setChatPolicy: async (args: { chatSessionId: string; disabledConnections?: string[]; disabledToolkits?: string[]; tierOverrides?: Record<string, Partial<{ read: "auto" | "off"; write: "ask" | "auto" | "off"; delete: "ask" | "auto" | "off" }>> }) => ({
+          policy: {
+            chatSessionId: args.chatSessionId,
+            disabledConnections: args.disabledConnections ?? [],
+            disabledToolkits: args.disabledToolkits ?? [],
+            tierOverrides: args.tierOverrides ?? {},
+            updatedAt: Date.now(),
+          },
+        }),
+        listApprovals: async () => ({ approvals: [] }),
+        resolveApproval: async (requestId: string, decision: "allow_once" | "always_allow_action" | "deny") => ({
+          approval: {
+            requestId,
+            chatSessionId: "demo",
+            subjectId: null,
+            machineKey: null,
+            status: decision === "deny" ? "denied" as const : "approved" as const,
+            askedBy: null,
+            trigger: "person" as const,
+            actions: [],
+            decisionMode: decision === "always_allow_action" ? "always_action" as const : decision === "allow_once" ? "once" as const : null,
+            createdAt: Date.now(),
+            expiresAt: null,
+            resolvedAt: Date.now(),
+          },
+        }),
+      };
+    })(),
+    macApps: (() => {
+      const macSupported = browserMockPlatform() === "darwin";
+      const state: Record<string, { id: "messages" | "contacts" | "notes" | "reminders" | "calendar" | "mail" | "location"; supported: boolean; connected: boolean; readEnabled: boolean; writeMode: "ask" | "auto" | "off"; deleteMode: "ask" | "auto" | "off"; access: "ok" | "needs_permission" | "unsupported"; detail?: string }> = {
+        messages: { id: "messages", supported: macSupported, connected: true, readEnabled: true, writeMode: "ask", deleteMode: "off", access: macSupported ? "ok" : "unsupported" },
+        contacts: { id: "contacts", supported: macSupported, connected: true, readEnabled: true, writeMode: "off", deleteMode: "off", access: macSupported ? "ok" : "unsupported" },
+        notes: { id: "notes", supported: macSupported, connected: false, readEnabled: true, writeMode: "ask", deleteMode: "ask", access: macSupported ? "ok" : "unsupported" },
+        reminders: { id: "reminders", supported: macSupported, connected: false, readEnabled: true, writeMode: "ask", deleteMode: "ask", access: macSupported ? "ok" : "unsupported" },
+        calendar: { id: "calendar", supported: macSupported, connected: true, readEnabled: true, writeMode: "ask", deleteMode: "ask", access: macSupported ? "ok" : "unsupported" },
+        mail: { id: "mail", supported: macSupported, connected: false, readEnabled: true, writeMode: "ask", deleteMode: "off", access: macSupported ? "ok" : "unsupported" },
+        location: { id: "location", supported: macSupported, connected: false, readEnabled: true, writeMode: "off", deleteMode: "off", access: macSupported ? "ok" : "unsupported" },
+      };
+      return {
+        listStatuses: async () => Object.values(state),
+        getStatus: async (id: keyof typeof state) => state[id] ?? state.messages,
+        setSettings: async (id: keyof typeof state, patch: Partial<typeof state.messages>) => {
+          state[id] = { ...state[id], ...patch };
+          return state[id];
         },
       };
     })(),
@@ -9589,6 +9729,15 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         branchRef: String(args.temporaryBranch ?? ""),
         reason: "browser_mock",
       }),
+      // "Auto-fill" in the New lane dialog: each variable's first allowed value, else a sample.
+      resolveBranchVars: async (args: any = {}) => {
+        await new Promise((resolve) => setTimeout(resolve, 900));
+        const values: Record<string, string> = { ...(args.knownValues ?? {}) };
+        for (const [name, config] of Object.entries((args.vars ?? {}) as Record<string, any>)) {
+          if (!values[name]) values[name] = config?.allowedValues?.[0] ?? (name.includes("version") ? "v1.7.0" : "eng-42");
+        }
+        return { values, missingVars: [], branchPreview: "", notes: null, source: "ai" };
+      },
       parallelLaunchState: {
         get: resolvedArg(null),
         set: resolvedArg(undefined),

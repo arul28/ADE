@@ -54,6 +54,7 @@ import {
 import { composerAtFileRankFields, rankComposerAtMenuItems } from "../../../shared/composerAtMenuRanking";
 import type { ChatMentionKind, ChatMentionSuggestion } from "../../../shared/types/chatMentions";
 import { cn } from "../ui/cn";
+import { MenuSettingsFooter } from "../ui/MenuSettingsFooter";
 import { prStateTone } from "../../../shared/prChatScope";
 import { ModelRowLogo, ProviderLogo } from "../shared/ProviderLogos";
 import type { PrChecksStatus, PrSummary } from "../../../shared/types";
@@ -645,6 +646,7 @@ export const ChatCommandMenu = forwardRef<ChatCommandMenuHandle, ChatCommandMenu
       () => sections.flatMap((section) => section.rows.map((row) => row.item)),
       [sections],
     );
+    const showsMcp = sections.some((section) => section.key === "mcp" || section.key.startsWith("mcp:"));
 
     // ---- Reset selection when items change; collapse sections on a new query ----
     useEffect(() => {
@@ -1090,9 +1092,18 @@ export const ChatCommandMenu = forwardRef<ChatCommandMenuHandle, ChatCommandMenu
               ))}
             </div>
 
-            {/* Key hints */}
-            <div className="border-t border-fg/[0.06] px-3.5 py-1.5 text-[10px] text-fg/32">
-              ↑↓ move · Tab insert · Esc close
+            {/* Key hints, and a way to the servers while their rows are listed */}
+            <div className="flex items-center gap-2 border-t border-fg/[0.06] px-3.5 py-1.5 text-[10px] text-fg/32">
+              <span className="min-w-0 truncate">↑↓ move · Tab insert · Esc close</span>
+              {showsMcp ? (
+                <MenuSettingsFooter
+                  variant="inline"
+                  entryId="mcp.servers"
+                  label="Manage MCP servers…"
+                  onBeforeNavigate={onClose}
+                  className="ml-auto shrink-0 font-normal text-fg/45 no-underline hover:text-fg/85"
+                />
+              ) : null}
             </div>
           </motion.div>
         )}

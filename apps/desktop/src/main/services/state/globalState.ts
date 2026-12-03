@@ -123,6 +123,11 @@ export type AdeCliAutoInstall = {
 
 export type GlobalState = {
   lastProjectRoot?: string;
+  /**
+   * When this app last dropped every remote recent for a real sign-out; a
+   * newer `machines-forgotten-at.json` means one happened while it was closed.
+   */
+  remoteRecentsForgottenAt?: number;
   lastRemoteProjectBinding?: Extract<OpenProjectBinding, { kind: "remote" }> & {
     updatedAt?: string;
   };
@@ -199,6 +204,12 @@ export type GlobalState = {
   builtInBrowserSettings?: BuiltInBrowserSettingsPersisted;
   /** Where the last ADE window sat; read through `parseMainWindowState`. */
   mainWindow?: MainWindowState;
+  /**
+   * The quick prompt's switch and key (`shared/quickPrompt.ts`). Per computer:
+   * it is this machine's keyboard, and main registers the key at launch before
+   * any window could tell it. Read through `sanitizeQuickPromptSettings`.
+   */
+  quickPrompt?: { enabled?: boolean; accelerator?: string | null };
 };
 
 export function readGlobalState(filePath: string): GlobalState {

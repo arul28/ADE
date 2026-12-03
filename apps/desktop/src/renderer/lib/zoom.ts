@@ -7,12 +7,13 @@
  */
 
 import { isMac } from "./platform";
+import { DEFAULT_ZOOM, ZOOM_OFFSET, zoomFactorForDisplay } from "../../shared/displayZoom";
+
+export { DEFAULT_ZOOM, ZOOM_OFFSET, zoomFactorForDisplay };
 
 export const ZOOM_LEVEL_KEY = "ade:zoom-level";
 export const MIN_ZOOM_LEVEL = 70;
 export const MAX_ZOOM_LEVEL = 150;
-export const ZOOM_OFFSET = 10;
-export const DEFAULT_ZOOM = 100;
 /** Display-percentage step for one zoom-in/zoom-out increment. */
 export const ZOOM_STEP = 10;
 const LEGACY_DEFAULT_ZOOM = 110;
@@ -51,14 +52,6 @@ export function getStoredZoomLevel(): number {
  */
 export function zoomFactorForLevel(level: number): number {
   return Math.round(Math.pow(1.2, level) * 1_000) / 1_000;
-}
-
-/**
- * Effective render factor for a display percentage. Because of the +10% offset,
- * a displayed 100% renders at factor 1.1, 70% at 0.8, 150% at 1.6, etc.
- */
-export function zoomFactorForDisplay(displayZoom: number): number {
-  return (Math.trunc(displayZoom) + ZOOM_OFFSET) / 100;
 }
 
 /**

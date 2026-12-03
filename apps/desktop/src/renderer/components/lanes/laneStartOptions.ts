@@ -5,6 +5,7 @@ import {
   type LaneStart,
 } from "../../../shared/laneStart";
 import type { LaneSummary, NewLaneDefaultsSnapshot } from "../../../shared/types";
+import { laneDisplayName } from "../../../shared/laneDisplayName";
 import type { LaneBranchListItem } from "./LaneBranchList";
 import type { LaneBranchOption } from "./laneUtils";
 
@@ -38,6 +39,15 @@ export function startSourceBranch(start: LaneStart, snapshot: NewLaneDefaultsSna
 export function laneHoldingBranch(branch: string, lanes: LaneSummary[]): LaneSummary | null {
   if (!branch) return null;
   return lanes.find((lane) => !lane.archivedAt && plainLaneStartBranch(lane.branchRef) === branch) ?? null;
+}
+
+/**
+ * How a sentence names the lane that holds a branch: "the main checkout", or
+ * the lane's name (`isLaneName`, which the dialogs show in bold).
+ */
+export function laneHolderLabel(holder: Pick<LaneSummary, "name" | "laneType">): { text: string; isLaneName: boolean } {
+  if (holder.laneType === "primary") return { text: "the main checkout", isLaneName: false };
+  return { text: laneDisplayName(holder), isLaneName: true };
 }
 
 /** A pinned row names a choice, not a checkout: it never reads "current". */

@@ -29,6 +29,8 @@ Detail docs:
 - [harness-presets.md](./harness-presets.md): saved harness + model-provider
   pairings.
 - [mcp-servers.md](./mcp-servers.md): account MCP servers.
+- [composio-connections.md](./composio-connections.md): connected third-party
+  apps (Composio) and "This Mac" native apps.
 - [project-health.md](./project-health.md), [project-move.md](./project-move.md):
   project checks and moving a project folder.
 
@@ -211,8 +213,11 @@ Renderer components are under `renderer/components/`.
   `providers/ProviderContextPanel.tsx`, `PiProvidersPanel.tsx`,
   `OAuthConnectModal.tsx`, `providers/cliTools.ts`.
 - Integrations: `integrations/` (`IntegrationsHome.tsx`,
+  `ComposioAppPage.tsx`, `MacAppDetailPage.tsx`, `WhereScopePicker.tsx`,
+  `useComposioConnections.ts`, `useMacApps.ts`,
   `MachineIntegrationWarning.tsx` for a computer stuck on DAEX MCP,
-  `IntegrationChrome.tsx`), `mcp/` (MCP servers and the catalogue dialog;
+  `IntegrationChrome.tsx`; [composio-connections.md](./composio-connections.md)),
+  `mcp/` (MCP servers and the catalogue dialog;
   [mcp-servers.md](./mcp-servers.md)),
   `GitHubIntegrationSection.tsx`, `GitHubSection.tsx`,
   `github/GitHubAppInstallPanel.tsx`, `LinearIntegrationSection.tsx`,
@@ -222,6 +227,8 @@ Renderer components are under `renderer/components/`.
 - Passwords & Secrets: `passwords/PasswordsSection.tsx`, `PasswordDialogs.tsx`
   ([Passwords & Secrets](../passwords/README.md)).
 - Lanes: `lanes/LanesSettingsPage.tsx`, `NewLaneSettingsSection.tsx`,
+  `BranchVarsEditor.tsx` (Branch names → Custom: one row per custom
+  `{variable}` with its source, and "If a variable is missing"),
   `LaneTemplatesSection.tsx`.
 - Deleted & Archived: `RecentlyDeletedSection.tsx`, `ArchiveSection.tsx`,
   `EveryCopyList.tsx`, `state/everyCopyRead.ts`.
@@ -332,7 +339,7 @@ Renderer components are under `renderer/components/`.
 | Scope | Location | Owner | Contents |
 |---|---|---|---|
 | Machine | `~/.ade/` (`ADE_HOME` overrides; Alpha uses `~/.ade-alpha/`) | runtime (`daex serve`) | socket, `projects.json`, `provider-instances.json` and `provider-homes/`, encrypted `secrets/`, `bin/ade`, natives, logs, `keep-awake.json`, account settings and vault caches |
-| Desktop install | `<Electron userData>/ade-state.json` | desktop main | recent projects, update handoff state, automatic-install preferences |
+| Desktop install | `<Electron userData>/ade-state.json` | desktop main | recent projects, update handoff state, automatic-install preferences, the quick prompt's switch and key |
 | Project (local) | `<project>/.ade/local.yaml` | `projectConfigService` | per-user, gitignored config |
 | Project (data) | `<project>/.ade/` | various | lanes, attachments, databases, generated assets |
 | Renderer | localStorage | renderer | per-computer UI state: appearance, keybindings, terminal preferences, capture-gesture switch, suggestions |
@@ -578,7 +585,8 @@ saves. Groups and tabs are `SETTINGS_GROUPS` and `SETTINGS_TABS` in
   lifecycle and lane templates are `hidden` there. `webOnly` entries (the
   **AI accounts** card, the Passwords notice) show only on the web.
 - **Per computer, never synced**: appearance (theme, fonts, background,
-  schedule), keybindings, terminal preferences, the capture-gesture switch.
+  schedule), keybindings, terminal preferences, the capture-gesture switch,
+  the quick prompt's switch and key.
   They are not in `ACCOUNT_SYNCED_SETTINGS` (`renderer/lib/accountSettingsSync.ts`).
 - **Settings holds the project sidebar open**: its toggle is disabled and
   Mod+B does nothing; leaving restores the saved preference. A machine-scoped
@@ -613,7 +621,11 @@ opening a project.
 ### Agent access to settings
 
 `shared/settingsAgentAccess.ts` lists settings an agent may change (lanes, lane
-templates, agent notes, secrets); everything else is the user's. The brain
+templates, agent notes, secrets); everything else is the user's.
+`lanes-git.new-lane-branch-pattern` covers the branch pattern, its custom
+variables and the fallback (`daex lanes defaults set --branch-pattern`,
+`--branch-var`, `--branch-vars-json`, `--branch-fallback`); no variable source
+runs code, so an agent may change all of it. The brain
 enforces it: `ADE_ACTION_CTO_ONLY` on user setting writes (`USER_SETTING_WRITES`
 in `adeActions/actionPolicy.ts`) and `ownerOnlyProjectConfigChange` for an
 agent `project_config.save` touching keys outside

@@ -1,6 +1,7 @@
-import { BrowserWindow, app, dialog, session } from "electron";
+import { app, dialog, session } from "electron";
 import type { SelectWebauthnAccountDetails, Session, WebAuthnAccount } from "electron";
 import type { Logger } from "../logging/logger";
+import { focusedWindowExceptPopup, liveProjectWindows } from "../../projectWindows";
 import {
   BUILT_IN_BROWSER_PARTITION,
   BUILT_IN_BROWSER_WEBAUTHN_KEYCHAIN_ACCESS_GROUP,
@@ -112,7 +113,9 @@ async function selectWebAuthnAccount(
 
   const buttons = details.accounts.map(formatWebAuthnAccountLabel).concat("Cancel");
   const cancelId = buttons.length - 1;
-  const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null;
+  // The window the person is in (a cloud sign-in window opens with this
+  // chooser), unless it is the quick prompt pop-up.
+  const parent = focusedWindowExceptPopup() ?? liveProjectWindows()[0] ?? null;
   const options = {
     type: "question" as const,
     buttons,

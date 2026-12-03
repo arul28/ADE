@@ -27,6 +27,8 @@ const MACHINE_ACCOUNT_METHODS = {
   "accountSettings.call": "account_settings",
   "providerLogins.call": "provider_logins",
   "passwords.call": "passwords",
+  "composioApps.call": "composio_apps",
+  "macApps.call": "mac_apps",
 } as const satisfies Record<string, AdeMachineScopedDomain>;
 
 export type MachineAccountMethod = keyof typeof MACHINE_ACCOUNT_METHODS;

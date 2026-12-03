@@ -29,7 +29,10 @@ export function sqliteD1() {
     run: async () => ({ success: true, meta: { changes: Number(db.prepare(sql).run(...params).changes) } }),
     first: async <T>() => (db.prepare(sql).get(...params) ?? null) as T | null,
     all: async <T>() => ({ success: true, results: db.prepare(sql).all(...params) as T[] }),
-    apply: () => ({ success: true, meta: { changes: Number(db.prepare(sql).run(...params).changes) } }),
+    // As in D1, a read in a batch answers its rows.
+    apply: () => (/^\s*select\b/i.test(sql)
+      ? { success: true, results: db.prepare(sql).all(...params), meta: { changes: 0 } }
+      : { success: true, meta: { changes: Number(db.prepare(sql).run(...params).changes) } }),
   });
   const DB = {
     prepare: (sql: string) => statement(sql),

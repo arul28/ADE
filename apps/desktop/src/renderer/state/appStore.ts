@@ -5225,6 +5225,21 @@ export const useAppStore = Object.assign(
  */
 export const rootAppStoreApi: AppStoreApi = rootAppStore;
 
+/**
+ * Every saved preference, read again into the root store: another DAEX window
+ * may have changed some since this page loaded. Each setter saves the whole
+ * record, so a page that changes one preference from a stale copy would put
+ * back the old value of every other. The quick prompt pop-up, which lives
+ * long and is not the window the person changes settings in, calls this at
+ * each show. The star pill keeps its own storage key, outside the record, and
+ * is account-synced too, so it is read again as well: a send here counts from
+ * the saved count, not from this page's.
+ */
+export function reloadSavedUserPreferences(): void {
+  const saved = readUnifiedUserPreferences();
+  rootAppStore.setState({ ...(saved ?? {}), starPill: readPersistedStarPillPrefs() });
+}
+
 // Renderer caches key a pin that names the tab's own copy as no pin (see
 // `lib/tabBindingKey`). Only the key is compared, so this costs a read per update.
 setTabBindingKey(rootAppStore.getState().projectBinding?.key ?? null);

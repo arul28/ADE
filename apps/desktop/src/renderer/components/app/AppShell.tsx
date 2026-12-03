@@ -94,6 +94,8 @@ import { useAppWideSessionAttention } from "../../hooks/useAppWideSessionAttenti
 import { useCtoAttention } from "../../hooks/useCtoAttention";
 import { ActivityPane } from "../activity/ActivityPane";
 import { GlobalCaptureGestureHost } from "../capture/GlobalCaptureGestureHost";
+import { QuickPromptOpenListener } from "../quickPrompt/QuickPromptOpenListener";
+import { QuickPromptKeyBanner } from "../quickPrompt/QuickPromptKeyBanner";
 import { useActivitySync } from "../activity/useActivitySync";
 import { useAgentMessageToasts } from "../activity/useAgentMessageToasts";
 import { isActivityRoute } from "../../lib/legacyRoutes";
@@ -1452,6 +1454,11 @@ ${githubReaderPin.key}`;
           in the BACKGROUND, so nothing mounted by a tab could be listening
           when it lands. */}
       <GlobalCaptureGestureHost />
+      {/* What the quick prompt pop-up hands this window (the chat it
+          started, a Settings page); it comes from outside DAEX, so this
+          listens at shell level too. */}
+      <QuickPromptOpenListener />
+      <QuickPromptKeyBanner />
       <WorktreeOpenDialogHost />
     </div>
   );

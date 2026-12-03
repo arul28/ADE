@@ -19,7 +19,7 @@ export type DesktopAlert = AttentionDesktopAlert;
 
 export type DesktopAlertPresenterDeps = {
   isSupported: () => boolean;
-  /** True while any ADE window has focus: the user is already looking at ADE. */
+  /** True while a project window has focus (never the quick prompt box): the user is already looking at ADE. */
   isAppFocused: () => boolean;
   show: (alert: DesktopAlert, onClick: () => void) => void;
   /**

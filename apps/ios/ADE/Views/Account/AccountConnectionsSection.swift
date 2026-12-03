@@ -49,7 +49,7 @@ struct AccountConnectionsSection: View {
       }
       Button("Cancel", role: .cancel) {}
     } message: {
-      Text("Signing out removes this iPhone's access to your account and its account-connected machines. Devices paired directly with a code stay connected.")
+      Text("Signing out removes this iPhone's access to your account and forgets every computer it connects to, including ones paired with a code. Sign in again to connect your account's computers.")
     }
   }
 }

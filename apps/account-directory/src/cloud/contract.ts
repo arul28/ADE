@@ -4128,6 +4128,7 @@ export type CloudAutomationSummary = {
  *   POST   /cloud/integrations/jira/search       CloudJiraSearchResult   (CloudJiraSearchRequest)
  *   POST   /cloud/integrations/jira/issue        CloudJiraIssueResult   (CloudJiraIssueRequest)
  *   PUT    /cloud/instances/:id/event-wakes      CloudEventWakesResult   (from the computer: CloudEventWakesRequest)
+ *   PUT    /cloud/instances/:id/pr-wakes         CloudPrWakesResult   (from the computer: CloudPrWakesRequest)
  *   POST   /cloud/internal/event-wake            CloudEventWakeInternalResult   (webhook relay only, `CLOUD_EVENT_WAKE_HEADER`)
  */
 export const CLOUD_EDGE_PATHS = {
@@ -4144,6 +4145,9 @@ export const CLOUD_EDGE_PATHS = {
 /** `/cloud/instances/:id/event-wakes`: the topics that wake this computer at rest. */
 export const cloudInstanceEventWakesPath = (instanceId: string): string =>
   `${CLOUD_PATHS.instances}/${encodeURIComponent(instanceId)}/event-wakes`;
+/** `/cloud/instances/:id/pr-wakes`: the pull requests the server watches for this computer while it rests. */
+export const cloudInstancePrWakesPath = (instanceId: string): string =>
+  `${CLOUD_PATHS.instances}/${encodeURIComponent(instanceId)}/pr-wakes`;
 
 /** What an unattended agent may spend: the account vault's `cloud-budget` item (the desktop's `CloudAgentLimits`). */
 export type CloudAgentLimitsValue = {
@@ -4255,6 +4259,46 @@ export type CloudEventWakesResult = { topics: string[] };
 export type CloudEventWakeInternalRequest = { topic: string };
 /** `subscribed: false`: no computer listens; the relay may skip this topic for a while. */
 export type CloudEventWakeInternalResult = { subscribed: boolean; woken: number };
+
+/** How early the account server wakes a sleeping Linux cloud computer before a timed wake (`cloudWake.ts`). */
+export const CLOUD_WAKE_LEAD_MS = 2 * 60_000;
+/** How early the account server starts a stopped DAEX Cloud Mac before a timed wake (`cloudWake.ts`). */
+export const CLOUD_MAC_WAKE_LEAD_MS = 4 * 60_000;
+
+/** Pull requests one computer may have the server watch while it rests. */
+export const CLOUD_PR_WAKE_MAX_PER_COMPUTER = 20;
+/** One pull request wake per computer in this long, however many of its pull requests change. */
+export const CLOUD_PR_WAKE_COOLDOWN_MS = 90_000;
+/**
+ * A watch the computer has not sent again in this long is dropped. Each rest
+ * sends the list again, so only a computer that has not woken in a month
+ * loses its watches.
+ */
+export const CLOUD_PR_WAKE_MAX_AGE_MS = 30 * 24 * 60 * 60_000;
+/**
+ * One open pull request a resting computer waits on (`daex prs watch`,
+ * `daex prs ship`). `headSha` and `updatedAt` are what the computer saw last:
+ * when GitHub answers with a newer one, the server wakes the computer at
+ * once. `checksPending: true` says the head's checks were still running at
+ * rest, so checks that finished while the computer went to sleep wake it on
+ * the server's first read.
+ */
+export type CloudPrWatchInput = {
+  repoOwner: string;
+  repoName: string;
+  prNumber: number;
+  headSha?: string | null;
+  updatedAt?: string | null;
+  checksPending?: boolean | null;
+};
+/** The whole list replaces the computer's; `[]` removes it. */
+export type CloudPrWakesRequest = { watches: CloudPrWatchInput[] };
+/**
+ * `serverWatched: false`: the account has no usable GitHub App sign-in, so
+ * the server can't read the pull requests. The computer then keeps its own
+ * timed wake for them. The rows are kept, and count once a sign-in works.
+ */
+export type CloudPrWakesResult = { watches: number; serverWatched: boolean };
 
 /* ---- The ADE Cloud iPhone (`phones.ts`) ---- */
 

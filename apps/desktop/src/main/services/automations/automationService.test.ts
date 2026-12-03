@@ -994,7 +994,7 @@ describe("automationService integration", () => {
     }
   });
 
-  it("uses the current rule config when a schedule callback fires after a config reload", async () => {
+  it("uses the current rule config when a schedule callback fires after a config reload or a freeze", async () => {
     const { db } = createInMemoryAdeDb();
     const callbacks: Array<(scheduledAt?: Date | string) => void> = [];
     const stops: Array<ReturnType<typeof vi.fn>> = [];
@@ -1018,12 +1018,16 @@ describe("automationService integration", () => {
       billingCode: "auto:release-ade",
       actions: [],
     });
+    let configReadFails = false;
     const projectConfigService = {
-      get: () => ({
-        trust: { sharedHash: "", localHash: "" },
-        local: { automations: [rule] },
-        effective: { automations: [rule], providerMode: "guest" },
-      }),
+      get: () => {
+        if (configReadFails) throw new Error("config busy");
+        return {
+          trust: { sharedHash: "", localHash: "" },
+          local: { automations: [rule] },
+          effective: { automations: [rule], providerMode: "guest" },
+        };
+      },
     } as any;
     const laneService = {
       list: vi.fn(async () => [{
@@ -1104,6 +1108,23 @@ describe("automationService integration", () => {
       callbacks[1]!(new Date("2026-07-30T13:01:00.000Z"));
       await vi.waitFor(() => {
         expect(agentChatService.createSession).toHaveBeenCalledTimes(2);
+      });
+
+      // A config that can't be read at the wake leaves the armed task running.
+      configReadFails = true;
+      service.rearmSchedulesAfterFreeze();
+      configReadFails = false;
+      expect(stops[1]).not.toHaveBeenCalled();
+      expect(callbacks).toHaveLength(2);
+
+      // After a freeze the cron task is scheduled again from the wall clock,
+      // and the new task still runs the rule.
+      service.rearmSchedulesAfterFreeze();
+      expect(stops[1]).toHaveBeenCalledTimes(1);
+      expect(callbacks).toHaveLength(3);
+      callbacks[2]!(new Date("2026-07-31T14:00:00.000Z"));
+      await vi.waitFor(() => {
+        expect(agentChatService.createSession).toHaveBeenCalledTimes(3);
       });
     } finally {
       service.dispose();
