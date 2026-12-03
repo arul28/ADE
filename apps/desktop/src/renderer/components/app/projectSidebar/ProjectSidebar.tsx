@@ -107,6 +107,7 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
   const ctoName = ctoBot?.name ?? null;
   const keybindings = useAppStore((s) => s.keybindings);
   const pathname = route.split(/[?#]/, 1)[0] || "/work";
+  const homeRail = !drawer && pathname === "/home";
   const activeTab = projectSidebarTabForPath(pathname);
   const heldTab = heldRoute ? projectSidebarTabForPath(heldRoute.split(/[?#]/, 1)[0] || "/work") : null;
   const settingsActive = pathname === "/settings" || pathname.startsWith("/settings/");
@@ -247,8 +248,9 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
     <aside
       className="ade-project-sidebar relative flex h-full min-h-0 shrink-0 flex-col"
       hidden={hidden}
-      style={{ width: drawer ? undefined : width, display: hidden ? "none" : undefined }}
+      style={{ width: drawer ? undefined : homeRail ? 52 : width, display: hidden ? "none" : undefined }}
       data-drawer={drawer ? "true" : undefined}
+      data-home-rail={homeRail ? "true" : undefined}
       data-tour="app.sidebar"
       data-testid="project-sidebar"
     >
@@ -309,7 +311,7 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
           const waiting = item.to === "/cto" && ctoAwaitingInput;
           const label = item.to === "/cto" && ctoName ? ctoName : item.label;
           // CTO and History give up their labels first on a narrow sidebar.
-          const iconOnly = compactFooter && item.to !== "/bots";
+          const iconOnly = homeRail || (compactFooter && item.to !== "/bots");
 
           return (
             <button
@@ -375,7 +377,7 @@ export function ProjectSidebar({ route, heldRoute = null }: { route: string; hel
         ) : null}
       </div>
 
-      {drawer ? null : <ProjectSidebarResizeHandle />}
+      {drawer || homeRail ? null : <ProjectSidebarResizeHandle />}
     </aside>
     </>
   );

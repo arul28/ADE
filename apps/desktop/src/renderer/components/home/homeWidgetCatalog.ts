@@ -1,5 +1,8 @@
 import {
+  Bell,
   ChartBar,
+  ChatCircleDots,
+  CirclesThree,
   ClipboardText,
   ClockCounterClockwise,
   CloudSun,
@@ -7,7 +10,9 @@ import {
   FolderSimple,
   Gauge,
   GitPullRequest,
+  GitBranch,
   Lightbulb,
+  ListChecks,
   MusicNotes,
   Pulse,
   RocketLaunch,
@@ -52,7 +57,27 @@ export type HomeWidgetMeta = {
   desktopOnly?: boolean;
 };
 
+function projectWidget(title: string, icon: Icon, tall = false): HomeWidgetMeta {
+  return {
+    title,
+    icon,
+    category: "work",
+    description: "",
+    classes: { compact: { w: 1, h: 1 }, ...(tall ? { regular: { w: 1, h: 2 } } : {}) },
+    defaultClass: tall ? "regular" : "compact",
+    minHeight: { compact: 168, regular: 280 },
+    idealHeight: { compact: 185, regular: 300 },
+    maxHeight: { compact: 380, regular: 720 },
+    grow: true,
+  };
+}
+
 export const HOME_WIDGET_CATALOG: Record<HomeWidgetType, HomeWidgetMeta> = {
+  projectIssues: projectWidget("Issues", ListChecks, true),
+  projectAttention: projectWidget("Needs you", Bell),
+  projectActive: projectWidget("Active work", GitBranch),
+  projectCopies: projectWidget("Workspaces and copies", CirclesThree),
+  projectCto: projectWidget("CTO", ChatCircleDots),
   projects: {
     category: "work",
     title: "Projects",

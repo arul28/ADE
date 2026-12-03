@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import { Bell, ChatCircleDots, CirclesThree, GitBranch, ListChecks, SlidersHorizontal } from "@phosphor-icons/react";
+import { ArrowClockwise, Bell, ChatCircleDots, CirclesThree, GitBranch, ListChecks, SlidersHorizontal } from "@phosphor-icons/react";
 import { BRAND } from "../../../shared/brand";
+import { newClientSendId } from "../../../shared/adeCloud/chatQueue";
+import { checkoutSlotId, THIS_MACHINE_ID } from "../../../shared/machineIdentity";
 import type { RepositoryCopy, RepositoryTab } from "../../../shared/repositoryTab";
 import type { AgentChatSessionSummary, LaneSummary, OpenProjectBinding, PrSummary } from "../../../shared/types";
 import { isAdeCloudBinding } from "../../../shared/adeCloud/binding";
@@ -13,15 +15,19 @@ import { isReadStillOwned, useAccountOwnedDropEpoch } from "../../state/accountO
 import { isWebClientMode } from "../../lib/webClientMode";
 import { openChatInWork } from "../../lib/workSessionRequests";
 import { openLaneOnMachinePath } from "../../lib/laneNavigation";
+import { originUrlForBinding } from "../lanes/laneMachines";
 import { openExternalUrl } from "../../lib/openExternal";
+import { shouldRefreshSessionListForChatEvent } from "../../lib/chatSessionEvents";
 import { WorkToolPickerBackdrop } from "../terminals/WorkToolPickerBackdrop";
 import { useCtoBot } from "../bots/avatar/botLookRegistry";
 import { useBotHome } from "../bots/botHome";
 import { botPath } from "../bots/BotsPage";
 import { createBotAgentChatApi } from "../bots/botAgentChatApi";
 import { collapseChatTranscriptEvents } from "../chat/chatTranscriptRows";
-import { HomeAction } from "./ProjectWelcomeHome";
 import { WelcomeCardHead } from "./ProjectWelcomeSidePanels";
+import { HomeWidgetGrid, type WidgetRenderContext } from "../home/HomeWidgetGrid";
+import { homeCardAppearanceStyle, useHomeLayoutStore, type HomeLayoutItem } from "../home/homeLayout";
+import { Dialog } from "../ui/dialog";
 import { mergeProjectHomeIssues, type ProjectHomeIssue, type ProjectHomeReport } from "./projectHomeData";
 import "./ProjectWelcomePage.css";
 import "./projectHome.css";
@@ -29,6 +35,14 @@ import "./projectHome.css";
 const CLOUD_SCOPE = "cloud";
 const ALL_SCOPE = "all";
 const MAX_ROWS = 60;
+const PROJECT_WIDGETS: readonly HomeLayoutItem[] = [
+  { id: "issues", type: "projectIssues", size: "m" },
+  { id: "attention", type: "projectAttention", size: "s" },
+  { id: "active", type: "projectActive", size: "s" },
+  { id: "copies", type: "projectCopies", size: "s" },
+  { id: "cto", type: "projectCto", size: "s" },
+];
+const PROJECT_WIDGETS_WITHOUT_CTO = PROJECT_WIDGETS.filter(({ type }) => type !== "projectCto");
 
 function preference(key: string): string | null {
   try { return window.localStorage.getItem(key); } catch { return null; }
@@ -61,11 +75,49 @@ function useProjectReports(pins: OpenProjectBinding[], retry: number) {
   useEffect(() => {
     let cancelled = false;
     const account = accountReadStamp();
-    void callEachMachine(pins, readReport).then((rows) => {
+    const timers = new Map<string, number>();
+    const latest = new Map<string, number>();
+    const byKey = new Map<string, ProjectHomeReport>();
+    let initialComplete = false;
+    function publish() {
+      if (!cancelled && initialComplete) {
+        const reports = pins.flatMap((pin) => {
+          const report = byKey.get(pin.key);
+          return report && isReadStillOwned(pin.key, account) ? [report] : [];
+        });
+        setResult({ pinKey, retry, reports });
+      }
+    }
+    async function load(targets: OpenProjectBinding[], initial = false) {
+      const requests = new Map(targets.map((pin) => [pin.key, (latest.get(pin.key) ?? 0) + 1]));
+      for (const [key, request] of requests) latest.set(key, request);
+      const rows = await callEachMachine(targets, readReport);
       if (cancelled) return;
-      setResult({ pinKey, retry, reports: rows.filter((row) => isReadStillOwned(row.pin.key, account)).map((row) => row.ok ? row.value : { pin: row.pin, lanes: null, chats: null, prs: null, asOf: Date.now() }) });
-    });
-    return () => { cancelled = true; };
+      for (const row of rows) {
+        if (latest.get(row.pin.key) !== requests.get(row.pin.key)) continue;
+        byKey.set(row.pin.key, row.ok ? row.value : { pin: row.pin, lanes: null, chats: null, prs: null, asOf: Date.now() });
+      }
+      if (initial) initialComplete = true;
+      publish();
+    }
+    function queue(pin: OpenProjectBinding) {
+      if (timers.has(pin.key)) return;
+      timers.set(pin.key, window.setTimeout(() => {
+        timers.delete(pin.key);
+        if (document.visibilityState === "visible") void load([pin]);
+      }, 400));
+    }
+    const subscriptions = pins.flatMap((pin) => [
+      window.ade.agentChat.onEvent?.((event) => { if (shouldRefreshSessionListForChatEvent(event)) queue(pin); }, pin),
+      window.ade.prs.onEvent?.(() => queue(pin), pin),
+      window.ade.sessions.onChanged?.(() => queue(pin), pin),
+    ]);
+    void load(pins, true);
+    return () => {
+      cancelled = true;
+      for (const timer of timers.values()) window.clearTimeout(timer);
+      for (const unsubscribe of subscriptions) unsubscribe?.();
+    };
     // A rebuilt pin for the same checkout must not repeat the read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pinKey, retry]);
@@ -90,7 +142,7 @@ function useCloudReport(origin: string | null, retry: number) {
 }
 
 function Empty({ children }: { children: ReactNode }) {
-  return <p className="kit-card-body ade-project-home-empty">{children}</p>;
+  return <p className="ade-home-empty">{children}</p>;
 }
 
 function issueStatusText(issue: ProjectHomeIssue): string {
@@ -101,46 +153,48 @@ function issueStatusText(issue: ProjectHomeIssue): string {
   return issue.due < today && !issue.completed ? "Overdue" : issue.due === today ? "Today" : issue.due > today ? "Upcoming" : "Due";
 }
 
-function IssueRow({ issue }: { issue: ProjectHomeIssue }) {
+function IssueRow({ issue, checkoutFor }: { issue: ProjectHomeIssue; checkoutFor: (pin: OpenProjectBinding) => string }) {
   const navigate = useNavigate();
-  return <li className="ade-project-home-issue">
+  return <li className="kit-row ade-project-home-issue">
     <button type="button" className="ade-project-home-link" disabled={!issue.url} onClick={() => { if (issue.url) void openExternalUrl(issue.url); }}>
       <span className="ade-project-home-subtitle">{issue.label}</span> {issue.title}
     </button>
     <span className="ade-project-home-subtitle">{issue.assignee ?? "Unassigned"} · {issue.status} · {issueStatusText(issue)}{issue.due ? ` · ${issue.due}` : ""}</span>
     <div className="ade-project-home-related">
-      {issue.lanes.map(({ lane, machineId, key }) => <button type="button" className="kit-card-head-action" key={key} onClick={() => navigate(openLaneOnMachinePath(lane.id, machineId))}>{lane.name}</button>)}
+      {issue.lanes.map(({ lane, pin, key }) => <button type="button" className="kit-card-head-action" key={key} onClick={() => navigate(openLaneOnMachinePath(lane.id, checkoutFor(pin)))}>{lane.name}</button>)}
       {issue.prs.map((pr) => <button type="button" className="kit-card-head-action" key={pr.githubUrl} onClick={() => void openExternalUrl(pr.githubUrl)}>PR #{pr.githubPrNumber}</button>)}
     </div>
   </li>;
 }
 
-function ProjectIssues({ issues, machine, loading }: { issues: ProjectHomeIssue[]; machine: string; loading: boolean }) {
-  const [view, setView] = useState<"list" | "board">("list");
+function ProjectIssues({ issues, machine, loading, available, retry, checkoutFor }: {
+  issues: ProjectHomeIssue[]; machine: string; loading: boolean; available: boolean; retry: () => void;
+  checkoutFor: (pin: OpenProjectBinding) => string;
+}) {
+  const [boardOpen, setBoardOpen] = useState(false);
   const [linkedOnly, setLinkedOnly] = useState(false);
   const shown = linkedOnly && machine !== ALL_SCOPE ? issues.filter((issue) => issue.lanes.some((lane) => lane.machineId === machine)) : issues;
   const columns = new Map<string, ProjectHomeIssue[]>();
-  for (const issue of shown.slice(0, MAX_ROWS)) {
+  for (const issue of boardOpen ? shown : []) {
     const group = `${issue.tracker}: ${issue.status}`;
     columns.set(group, [...(columns.get(group) ?? []), issue]);
   }
-  return <section className="kit-card ade-project-home-wide">
-    <WelcomeCardHead icon={ListChecks} title="Issues" count={loading ? null : shown.length} />
-    <div className="kit-card-body ade-project-home-issue-controls">
-      <div aria-label="Issue layout" role="group">
-        <button type="button" className="ade-home-action" aria-pressed={view === "list"} onClick={() => setView("list")}>List</button>
-        <button type="button" className="ade-home-action" aria-pressed={view === "board"} onClick={() => setView("board")}>Board</button>
-      </div>
-      {machine !== ALL_SCOPE ? <label><input type="checkbox" checked={linkedOnly} onChange={(event) => setLinkedOnly(event.target.checked)} /> Linked to work on this machine</label> : null}
-    </div>
-    {loading && !shown.length ? <Empty>Loading linked issues…</Empty> : !shown.length ? <Empty>No linked issues in the reports received.</Empty> : view === "list" ? <ul className="kit-card-body ade-project-home-list">
-      {shown.slice(0, MAX_ROWS).map((issue) => <IssueRow key={issue.key} issue={issue} />)}
-    </ul> : <div className="kit-card-body ade-project-home-board">
+  return <section className="kit-card ade-home-card">
+    <WelcomeCardHead icon={ListChecks} title="Issues" count={available ? shown.length : null}
+      action={shown.length ? { label: "Board", onClick: () => setBoardOpen(true) } : !loading && !available ? { label: "Retry", onClick: retry } : null} />
+    {machine !== ALL_SCOPE ? <label className="ade-project-home-filter"><input type="checkbox" checked={linkedOnly} onChange={(event) => setLinkedOnly(event.target.checked)} /> Linked to work on this machine</label> : null}
+    {!shown.length ? <Empty>{loading ? "Loading linked issues…" : available ? "No linked issues in the reports received." : "Couldn’t load linked issues for this project."}</Empty> : <div className="kit-card-body ade-project-home-scroll" data-flush="true">
+      <ul className="ade-project-home-list">{shown.slice(0, MAX_ROWS).map((issue) => <IssueRow key={issue.key} issue={issue} checkoutFor={checkoutFor} />)}</ul>
+      {shown.length > MAX_ROWS ? <button className="kit-card-head-action" type="button" onClick={() => setBoardOpen(true)}>View all {shown.length} issues</button> : null}
+    </div>}
+    <Dialog open={boardOpen} onOpenChange={setBoardOpen} title="Issue board" size="lg">
+      <div className="ade-project-home-board">
       {[...columns].map(([column, items]) => <section key={column} className="kit-card">
         <h3 className="kit-card-head">{column}</h3>
-        <ul className="kit-card-body ade-project-home-list">{items.slice(0, MAX_ROWS).map((issue) => <IssueRow key={issue.key} issue={issue} />)}</ul>
+        <ul className="kit-card-body ade-project-home-list">{items.map((issue) => <IssueRow key={issue.key} issue={issue} checkoutFor={checkoutFor} />)}</ul>
       </section>)}
-    </div>}
+      </div>
+    </Dialog>
   </section>;
 }
 
@@ -163,6 +217,8 @@ function ProjectCtoCard({ origin }: { origin: string | null }) {
     [botId, home.key, sessionId]);
   useEffect(() => {
     setMessage(null);
+  }, [botId, sessionId]);
+  useEffect(() => {
     setReadError(false);
     if (!api || !sessionId || (!home.live && !home.resting)) return;
     let cancelled = false;
@@ -182,15 +238,19 @@ function ProjectCtoCard({ origin }: { origin: string | null }) {
     event.preventDefault();
     const text = draft.trim();
     if (!text || !bot || !api || busy.current || (!home.resting && !home.target)) return;
-    const receipt = sendId.current?.text === text ? sendId.current : { text, id: crypto.randomUUID() };
+    const receipt = sendId.current?.text === text ? sendId.current : { text, id: newClientSendId() };
     sendId.current = receipt;
     busy.current = true;
     setSending(true);
     setError(false);
     try {
       let thread = sessionId;
-      if (!thread && home.live && home.target) {
-        const created = await window.ade.bots.call<{ sessionId?: string; id?: string }>({ botId: bot.id, method: "ensureSession" }, home.target);
+      if (home.live && home.target) {
+        const created = await window.ade.bots.call<{ sessionId?: string; id?: string }>({
+          botId: bot.id,
+          method: "ensureSession",
+          args: { modelId: bot.brain?.modelId, reasoningEffort: bot.brain?.reasoningEffort },
+        }, home.target);
         thread = created?.sessionId ?? created?.id ?? null;
         if (!thread) throw new Error("The CTO conversation couldn't open.");
       }
@@ -205,7 +265,7 @@ function ProjectCtoCard({ origin }: { origin: string | null }) {
     }
   }
 
-  return <section className="kit-card">
+  return <section className="kit-card ade-home-card">
     <WelcomeCardHead icon={ChatCircleDots} title="CTO" action={bot ? { label: "Open conversation", onClick: () => navigate(botPath(bot.id)) } : null} />
     <div className="kit-card-body ade-project-home-cto">
       {bot ? <>
@@ -217,7 +277,10 @@ function ProjectCtoCard({ origin }: { origin: string | null }) {
           <button className="ade-home-action" type="submit" disabled={sending || !draft.trim() || (!home.target && !home.resting)}>{sending ? "Sending…" : "Send"}</button>
         </form>
         {error ? <p role="alert">Couldn’t send the reply. Your draft is still here.</p> : null}
-      </> : <button type="button" className="kit-card-head-action" onClick={() => navigate("/cto")}>Set up your project CTO</button>}
+      </> : <div className="ade-home-empty">
+        <p>Set up a CTO to ask about this repository.</p>
+        <button type="button" className="ade-home-action" onClick={() => navigate("/cto")}>Set up CTO</button>
+      </div>}
     </div>
   </section>;
 }
@@ -231,15 +294,17 @@ export function ProjectHomePage({ active }: { active: boolean }) {
 
 function ProjectHome({ tab }: { tab: RepositoryTab }) {
   const theme = useAppStore((state) => state.theme);
+  const appearance = useHomeLayoutStore((state) => state.layout.appearance);
   const navigate = useNavigate();
   const copies = useRepositoryCopies(tab);
   const bound = useTabCopyPin();
-  const origin = tab.kind === "account" ? tab.repoKeys[0]?.replace(/^repo:/, "https://") ?? null : null;
+  const origin = tab.kind === "account" ? tab.repoKeys[0]?.replace(/^repo:/, "https://") ?? null : originUrlForBinding(bound);
   const [retry, setRetry] = useState(0);
   const scopeKey = `ade.projectHome.scope.${tab.id}`;
   const ctoKey = `ade.projectHome.ctoHidden.${tab.id}`;
   const [scope, setScope] = useState(() => preference(scopeKey) ?? ALL_SCOPE);
   const [customizing, setCustomizing] = useState(false);
+  const [packedWidth, setPackedWidth] = useState<number | null>(null);
   const [showCto, setShowCto] = useState(() => preference(ctoKey) !== "yes");
   const machines = new Map<string, RepositoryCopy>();
   for (const copy of copies) if (!copy.isAdeCloud && (!machines.has(copy.machineId) || copy.isMain)) machines.set(copy.machineId, copy);
@@ -248,7 +313,12 @@ function ProjectHome({ tab }: { tab: RepositoryTab }) {
   if (bound && !isAdeCloudBinding(bound) && !pins.some((pin) => pin.key === bound.key)) pins.push(bound);
   const reports = useProjectReports(pins, retry);
   const cloudReport = useCloudReport(cloud ? origin : null, retry);
-  const machineFor = (pin: OpenProjectBinding) => copies.find((copy) => copy.address?.key === pin.key)?.machineId ?? (pin.kind === "remote" ? pin.targetId : "local");
+  const machineFor = (pin: OpenProjectBinding) => copies.find((copy) => copy.address?.key === pin.key)?.machineId ?? (pin.kind === "remote" ? pin.targetId : THIS_MACHINE_ID);
+  const checkoutFor = (pin: OpenProjectBinding) => {
+    const copy = copies.find((entry) => entry.address?.key === pin.key);
+    const id = pin.kind === "remote" ? pin.targetId : THIS_MACHINE_ID;
+    return copy && !copy.isMain && bound?.key !== pin.key ? checkoutSlotId(id, pin.kind === "remote" ? pin.projectId : pin.rootPath) : id;
+  };
   const labelFor = (pin: OpenProjectBinding) => copies.find((copy) => copy.address?.key === pin.key)?.machineName ?? pin.displayName;
   const selected = scope === ALL_SCOPE || (scope === CLOUD_SCOPE && cloud) || machines.has(scope) ? scope : ALL_SCOPE;
   const visible = (reports ?? []).filter(({ pin }) => selected === ALL_SCOPE || machineFor(pin) === selected);
@@ -273,17 +343,84 @@ function ProjectHome({ tab }: { tab: RepositoryTab }) {
   const gitHubRepo = tab.kind === "account" && tab.host === "github.com"
     ? `GitHub · ${tab.repoKeys[0]?.replace(/^repo:github\.com\//, "")}` : null;
   const workspaces = [...new Set([...issues.map((issue) => issue.workspace), ...(gitHubRepo ? [gitHubRepo] : [])])];
-  const reporting = new Set(visible.filter(reportComplete).map(({ pin }) => machineFor(pin)));
+  const reporting = new Set(visible.map(({ pin }) => machineFor(pin)));
+  for (const report of visible) if (!reportComplete(report)) reporting.delete(machineFor(report.pin));
   const possible = selected === ALL_SCOPE ? Math.max(machines.size, new Set(pins.map(machineFor)).size) + Number(cloud) : 1;
+  const includesCloud = cloud && (selected === ALL_SCOPE || selected === CLOUD_SCOPE);
   const reported = reporting.size;
+  const localPossible = possible - Number(includesCloud);
+  const coverage = localPossible > 0 ? `Live reports from ${reported} of ${localPossible} machines` : null;
+  const savedCloud = includesCloud && cloudReport?.lanes != null;
+  const needsRetry = reports != null && (reported < localPossible || (includesCloud && cloudReport?.lanes === null));
+  const refresh = () => setRetry((current) => current + 1);
+
+  const renderWidget = ({ item }: WidgetRenderContext): ReactNode => {
+    switch (item.type) {
+      case "projectIssues":
+        return <ProjectIssues issues={issues} machine={selected} loading={!reports} available={Boolean(reports?.some(({ lanes }) => lanes != null))} retry={refresh} checkoutFor={checkoutFor} />;
+      case "projectAttention":
+        return <section className="kit-card ade-home-card">
+          <WelcomeCardHead icon={Bell} title="Needs you" count={reports && reported === localPossible && localPossible > 0 ? awaiting.length + prAttention.length : null} />
+          {awaiting.length || prAttention.length ? <div className="kit-card-body ade-project-home-scroll" data-flush="true">
+            <ul className="ade-project-home-list">
+              {awaiting.slice(0, 24).map(({ chat, pin }) => <li key={`${pin.key}:${chat.sessionId}`}>
+                <ProjectRow label={chat.title ?? "Chat waiting for you"} detail={`${chat.awaitingInput ? "Waiting for input" : "Asked for help"} · ${labelFor(pin)}`}
+                  tone="warn" onClick={() => openChatInWork({ chatSessionId: chat.sessionId, laneId: chat.laneId }, pin)} />
+              </li>)}
+              {prAttention.slice(0, 24).map((pr) => <li key={pr.githubUrl}>
+                <ProjectRow label={`#${pr.githubPrNumber} ${pr.title}`} detail={pr.checksStatus === "failing" ? "Failing checks" : "Review requested"}
+                  tone={pr.checksStatus === "failing" ? "crit" : "warn"} onClick={() => void openExternalUrl(pr.githubUrl)} />
+              </li>)}
+            </ul>
+          </div> : <Empty>{!reports ? "Loading work and checks…" : reported ? "Nothing waiting in the reports received." : "Work and checks are unavailable for this machine scope."}</Empty>}
+        </section>;
+      case "projectActive":
+        return <section className="kit-card ade-home-card">
+          <WelcomeCardHead icon={GitBranch} title="Active work" count={reports && reported === localPossible && localPossible > 0 ? running.length : null} />
+          {reports ? <div className="kit-card-body ade-project-home-scroll" data-flush="true">
+            <ul className="ade-project-home-list">
+              {running.slice(0, 12).map(({ chat, pin }) => <li key={`${pin.key}:${chat.sessionId}`}><ProjectRow label={chat.title ?? "Running chat"} detail={labelFor(pin)} tone="accent" onClick={() => openChatInWork({ chatSessionId: chat.sessionId, laneId: chat.laneId }, pin)} /></li>)}
+              {activeLanes.slice(0, 12).map(({ lane, pin }) => <li key={`${pin.key}:${lane.id}`}><ProjectRow label={lane.name} detail={`Active lane · ${labelFor(pin)}`} onClick={() => navigate(openLaneOnMachinePath(lane.id, checkoutFor(pin)))} /></li>)}
+              {visible.map(({ pin, chats: rows, asOf }) => <li key={pin.key}>
+                <ProjectRow label={labelFor(pin)} detail={rows ? `${rows.filter((chat) => chat.status === "active" && !chat.awaitingInput).length} running · ${new Date(asOf).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "Couldn’t load chats"} tone={rows ? "ok" : undefined} />
+              </li>)}
+              {includesCloud ? <li><ProjectRow label={BRAND.CLOUD_NAME} detail={cloudReport?.lanes == null ? "Live counts unavailable" : `${cloudReport.lanes} saved lanes${cloudReport.checkedAt ? ` · as of ${new Date(cloudReport.checkedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : ""}`} /></li> : null}
+            </ul>
+            {!visible.length && !includesCloud ? <Empty>No machine activity reported.</Empty> : null}
+          </div> : <Empty>Loading project activity…</Empty>}
+        </section>;
+      case "projectCopies":
+        return <section className="kit-card ade-home-card">
+          <WelcomeCardHead icon={CirclesThree} title="Workspaces and copies" action={{ label: "Settings", onClick: () => navigate("/settings?tab=location") }} />
+          <div className="kit-card-body ade-project-home-scroll" data-flush="true">
+            <div className="kit-eyebrow ade-project-home-section-label">Workspaces</div>
+            <ul className="ade-project-home-list">{workspaces.length ? workspaces.map((workspace) => <li key={workspace}><ProjectRow label={workspace} /></li>) : <li><ProjectRow label="No workspace found in linked work" /></li>}</ul>
+            <div className="kit-eyebrow ade-project-home-section-label">Checkout copies</div>
+            <ul className="ade-project-home-list">{copies.filter((copy) => !copy.isAdeCloud).map((copy) => <li key={`${copy.machineId}:${copy.rootPath}`}>
+              <ProjectRow label={copy.machineName} detail={copy.rootPath} tone={copy.online ? "ok" : undefined} />
+            </li>)}
+              {!copies.some((copy) => !copy.isAdeCloud) && bound && !isAdeCloudBinding(bound) ? <li><ProjectRow label={bound.displayName} detail={bound.rootPath} tone="ok" /></li> : null}
+            </ul>
+          </div>
+        </section>;
+      case "projectCto":
+        return <ProjectCtoCard origin={origin} />;
+      default:
+        return null;
+    }
+  };
 
   return <div className="ade-welcome ade-project-home">
     <div className="ade-project-home-backdrop" aria-hidden><WorkToolPickerBackdrop theme={theme} field="window" /></div>
-    <div className="ade-home ade-project-home-content">
-      <header className="ade-home-hero">
+    <div className="ade-home">
+      <header className="ade-home-hero" style={{ maxWidth: packedWidth ?? undefined }}>
         <div className="ade-home-hero-text">
+          <div className="kit-eyebrow ade-home-eyebrow">{workspaces.length ? workspaces.join(" · ") : "Project Home"}</div>
           <h1 className="ade-home-title">{tab.displayName}</h1>
-          <p className="ade-home-line">{workspaces.length ? workspaces.join(" · ") : "Project Home"}</p>
+          <p className="ade-home-line" aria-live="polite">
+            {!reports ? "Loading machine reports…" : [coverage, savedCloud ? `${BRAND.CLOUD_NAME} saved report` : null].filter(Boolean).join(" · ") || "No machine reports available"}
+            {needsRetry ? <button type="button" className="kit-card-head-action" onClick={refresh}>Retry</button> : null}
+          </p>
         </div>
         <div className="ade-home-actions">
           <select aria-label="Project machine scope" className="ade-home-action" value={selected} onChange={(event) => { setScope(event.target.value); savePreference(scopeKey, event.target.value); }}>
@@ -291,45 +428,36 @@ function ProjectHome({ tab }: { tab: RepositoryTab }) {
             {[...machines].map(([id, copy]) => <option value={id} key={id}>{copy.isThisMachine && !isWebClientMode() ? "This machine" : copy.machineName}</option>)}
             {cloud ? <option value={CLOUD_SCOPE}>{BRAND.CLOUD_NAME}</option> : null}
           </select>
-          <HomeAction icon={SlidersHorizontal} label={customizing ? "Done" : "Customize"} onClick={() => setCustomizing(!customizing)} />
+          <button type="button" className="ade-home-action ade-home-customize" aria-label="Refresh Project Home" title="Refresh Project Home" onClick={refresh}>
+            <ArrowClockwise size={15} aria-hidden />
+          </button>
+          <button type="button" className="ade-home-action ade-home-customize" aria-label="Customize Project Home" title="Customize Project Home" onClick={() => setCustomizing(true)}>
+            <SlidersHorizontal size={15} aria-hidden />
+          </button>
         </div>
       </header>
-      {customizing ? <label className="ade-home-line"><input type="checkbox" checked={showCto} onChange={(event) => { setShowCto(event.target.checked); savePreference(ctoKey, event.target.checked ? "no" : "yes"); }} /> Show CTO</label> : null}
-      <p className="ade-home-line" aria-live="polite">{reports ? possible ? `Live reports from ${reported} of ${possible} machines` : "No machine reports available" : "Loading machine reports…"}
-        {reports && reported < possible ? <button type="button" className="kit-card-head-action" onClick={() => setRetry(retry + 1)}>Retry</button> : null}
-      </p>
-      <div className="ade-project-home-grid">
-        <section className="kit-card">
-          <WelcomeCardHead icon={Bell} title="Needs you" count={reports && reported === possible && possible > 0 ? awaiting.length + prAttention.length : null} />
-          {awaiting.length || prAttention.length ? <ul className="kit-card-body ade-project-home-list">
-            {awaiting.slice(0, 12).map(({ chat, pin }) => <li key={`${pin.key}:${chat.sessionId}`}><button type="button" className="ade-project-home-link" onClick={() => openChatInWork({ chatSessionId: chat.sessionId, laneId: chat.laneId }, pin)}>{chat.title ?? "Chat waiting for you"}</button><span className="ade-project-home-subtitle">{chat.awaitingInput ? "Waiting for input" : "Asked for help"} · {labelFor(pin)}</span></li>)}
-            {prAttention.slice(0, 12).map((pr) => <li key={pr.githubUrl}><button type="button" className="ade-project-home-link" onClick={() => void openExternalUrl(pr.githubUrl)}>#{pr.githubPrNumber} {pr.title}</button><span className="ade-project-home-subtitle">{pr.checksStatus === "failing" ? "Failing checks" : "Review requested"}</span></li>)}
-          </ul> : <Empty>{!reports ? "Loading work and checks…" : reported ? "Nothing waiting in the reports received." : "Work and checks are unavailable for this machine scope."}</Empty>}
-        </section>
-        <section className="kit-card">
-          <WelcomeCardHead icon={GitBranch} title="Active work" count={reports && reported === possible && possible > 0 ? running.length : null} />
-          {reports ? <div className="kit-card-body">
-            {visible.some(({ chats: rows }) => rows != null)
-              ? <p className="ade-home-line">{running.length} running chats · {activeLaneKeys.size} lanes with running chats</p>
-              : <p className="ade-home-line">Live chat counts unavailable.</p>}
-            <ul className="ade-project-home-list">
-              {running.slice(0, 12).map(({ chat, pin }) => <li key={`${pin.key}:${chat.sessionId}`}><button type="button" className="ade-project-home-link" onClick={() => openChatInWork({ chatSessionId: chat.sessionId, laneId: chat.laneId }, pin)}>{chat.title ?? "Running chat"}</button><span className="ade-project-home-subtitle">{labelFor(pin)}</span></li>)}
-              {activeLanes.slice(0, 12).map(({ lane, pin }) => <li key={`${pin.key}:${lane.id}`}><button type="button" className="ade-project-home-link" onClick={() => navigate(openLaneOnMachinePath(lane.id, machineFor(pin)))}>{lane.name}</button><span className="ade-project-home-subtitle">Active lane · {labelFor(pin)}</span></li>)}
-              {visible.map(({ pin, chats: rows, asOf }) => <li key={pin.key} className="ade-project-home-subtitle">{labelFor(pin)} · {rows ? `${rows.filter((chat) => chat.status === "active" && !chat.awaitingInput).length} running · ${new Date(asOf).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "Couldn’t load chats"}</li>)}
-              {(selected === ALL_SCOPE || selected === CLOUD_SCOPE) && cloud ? <li className="ade-project-home-subtitle">{BRAND.CLOUD_NAME} · {cloudReport?.lanes == null ? "Live counts unavailable" : `${cloudReport.lanes} saved lanes${cloudReport.checkedAt ? ` · as of ${new Date(cloudReport.checkedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : ""}`}</li> : null}
-            </ul>
-          </div> : <Empty>Loading project activity…</Empty>}
-        </section>
-        {showCto ? <ProjectCtoCard origin={origin} /> : null}
-        <ProjectIssues issues={issues} machine={selected} loading={!reports} />
-        <section className="kit-card ade-project-home-wide">
-          <WelcomeCardHead icon={CirclesThree} title="Connected workspaces and copies" action={{ label: "Project settings", onClick: () => navigate("/settings?tab=location") }} />
-          <div className="kit-card-body ade-project-home-copies">
-            <div><h3>Workspaces</h3><ul className="ade-project-home-list">{workspaces.length ? workspaces.map((workspace) => <li key={workspace}>{workspace}</li>) : <li>No tracker workspace found in linked work.</li>}</ul></div>
-            <div><h3>Checkout copies</h3><ul className="ade-project-home-list">{copies.filter((copy) => !copy.isAdeCloud).map((copy) => <li key={`${copy.machineId}:${copy.rootPath}`}><strong>{copy.machineName}</strong><span className="ade-project-home-subtitle">{copy.rootPath} · {copy.online ? "Connected" : "Offline"}</span></li>)}</ul></div>
-          </div>
-        </section>
-      </div>
+      <HomeWidgetGrid fixedItems={showCto ? PROJECT_WIDGETS : PROJECT_WIDGETS_WITHOUT_CTO} onPackedWidth={setPackedWidth}
+        style={homeCardAppearanceStyle(appearance)} renderWidget={renderWidget} />
     </div>
+    <Dialog open={customizing} onOpenChange={setCustomizing} title="Customize Project Home"
+      actions={[{ label: "Done", onClick: () => setCustomizing(false) }]}>
+      <label className="kit-row">
+        <input type="checkbox" checked={showCto} onChange={(event) => { setShowCto(event.target.checked); savePreference(ctoKey, event.target.checked ? "no" : "yes"); }} />
+        Show the CTO widget
+      </label>
+    </Dialog>
   </div>;
+}
+
+function ProjectRow({ label, detail, tone, onClick }: { label: string; detail?: string; tone?: "ok" | "warn" | "crit" | "accent"; onClick?: () => void }) {
+  const content = <>
+    {tone ? <span className="kit-dot" data-state={tone} aria-hidden /> : null}
+    <span className="ade-project-home-row-text">
+      <span>{label}</span>
+      {detail ? <span className="ade-project-home-subtitle">{detail}</span> : null}
+    </span>
+  </>;
+  return onClick
+    ? <button type="button" className="kit-row" onClick={onClick}>{content}</button>
+    : <span className="kit-row">{content}</span>;
 }
