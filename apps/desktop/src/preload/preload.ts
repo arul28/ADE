@@ -6886,14 +6886,31 @@ const adeBridge = {
     call: async <T = unknown>(request: BotsCallRequest, target: BotMachineTarget): Promise<T> =>
       ipcRenderer.invoke(IPC.botsCall, request, target ?? null) as Promise<T>,
     /**
-     * Registry and status changes. This window's own writes come from main;
-     * another machine's arrive as the account settings change notice of the
-     * runtime this window streams from (one stream, no poll).
+     * Registry and status changes, from main: this computer's brain's scout
+     * stream (any machine's registry change, this brain's scouts' status) and
+     * this window's own writes. While that stream is down, or the brain is too
+     * old for it, a registry change arrives as the account settings change
+     * notice of the runtime this window streams from instead, so each change
+     * comes once (no poll either way).
      */
     onEvent: (cb: (event: BotEvent) => void): (() => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, payload: BotEvent) => cb(payload);
+      let live = false;
+      let stateHeard = false;
+      const listener = (_event: Electron.IpcRendererEvent, payload: BotEvent | null, state?: { live?: unknown }) => {
+        if (state && typeof state.live === "boolean") {
+          live = state.live;
+          stateHeard = true;
+        }
+        if (payload) cb(payload);
+      };
       ipcRenderer.on(IPC.botsEvent, listener);
-      const removeSettings = remoteAccountSettingsChangedFanout.subscribe(() => cb({ kind: "registry" }));
+      void (ipcRenderer.invoke(IPC.botsEventStreamLive) as Promise<unknown>).then((value) => {
+        // A pushed state is newer than this answer.
+        if (!stateHeard) live = value === true;
+      }, () => {});
+      const removeSettings = remoteAccountSettingsChangedFanout.subscribe(() => {
+        if (!live) cb({ kind: "registry" });
+      });
       return () => {
         ipcRenderer.removeListener(IPC.botsEvent, listener);
         removeSettings();

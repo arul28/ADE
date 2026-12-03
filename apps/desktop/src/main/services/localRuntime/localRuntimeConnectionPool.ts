@@ -1429,6 +1429,8 @@ export class LocalRuntimeConnectionPool {
    * the project stops being declared only when the last one ends.
    */
   private readonly frameDemandClients = new Map<string, { client: RuntimeRpcClient; refs: number }>();
+  /** Told of each new brain connection (`onConnected`). */
+  private readonly connectedListeners = new Set<() => void>();
 
   constructor(
     private readonly appVersion: string,
@@ -1619,6 +1621,57 @@ export class LocalRuntimeConnectionPool {
       this.logger.warn("local_runtime.status_listener_failed", {
         error: error instanceof Error ? error.message : String(error),
       });
+    }
+  }
+
+  /**
+   * Hears each new connection to this computer's brain: the first one, and
+   * every reconnect after the brain restarted or the socket dropped. The pool
+   * reconnects on its own schedule (the next call that needs the brain); this
+   * only reports it, so a machine-level stream can subscribe again.
+   */
+  onConnected(listener: () => void): () => void {
+    this.connectedListeners.add(listener);
+    return () => {
+      this.connectedListeners.delete(listener);
+    };
+  }
+
+  /** True while a connection to the brain is open. */
+  hasLiveConnection(): boolean {
+    const client = this.activeClient;
+    return client != null && !client.isClosed();
+  }
+
+  /**
+   * One machine-level event stream on this computer's brain: no project, so
+   * its notifications carry `projectId: null`. `subscribeMethod` answers
+   * `{ subscriptionId }`; the returned `close` stops it with
+   * `unsubscribeMethod`. `onEnded` runs once when the connection under a live
+   * stream drops; a stream whose subscribe failed rejects instead. Connects as
+   * any call does.
+   */
+  async subscribeMachineEvents(
+    request: { subscribeMethod: string; unsubscribeMethod: string; params?: Record<string, unknown> },
+    onEvent: (payload: Record<string, unknown>) => void,
+    onEnded: () => void,
+  ): Promise<() => void> {
+    // The open connection as it is: a listener of `onConnected` runs inside the
+    // connect, before the pool's pending connection settles.
+    const active = this.activeClient;
+    const client = active && !active.isClosed() ? active : (await this.connect()).client;
+    return await subscribeToMachineRuntimeEvents(client, request, onEvent, onEnded);
+  }
+
+  private notifyConnected(): void {
+    for (const listener of [...this.connectedListeners]) {
+      try {
+        listener();
+      } catch (error) {
+        this.logger.warn("local_runtime.connected_listener_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
   }
 
@@ -4408,6 +4461,7 @@ export class LocalRuntimeConnectionPool {
     this.activeRuntimeLastUnplannedRestart = runtimeInfo.lastUnplannedRestart;
     this.emitRuntimeStatusChange();
     this.scheduleRestartFactRefresh(runtimeInfo.lastUnplannedRestart);
+    this.notifyConnected();
     client.onDisconnect((error) => {
       if (this.activeClient !== client && this.activeConnection?.client !== client) return;
       this.logger.warn("local_runtime.disconnected", {
@@ -4723,6 +4777,73 @@ async function subscribeToRuntimeEvents(
     const id = subscriptionId;
     if (id != null) {
       void client.call("runtimeEvents.unsubscribe", { subscriptionId: id }).catch(() => {});
+    }
+  };
+}
+
+/**
+ * `subscribeToRuntimeEvents` for a stream with no project: notifications with
+ * `projectId: null` and this stream's id. A notification that lands before the
+ * subscribe answers is held until the id is known, then delivered.
+ */
+async function subscribeToMachineRuntimeEvents(
+  client: RuntimeRpcClient,
+  request: { subscribeMethod: string; unsubscribeMethod: string; params?: Record<string, unknown> },
+  onEvent: (payload: Record<string, unknown>) => void,
+  onEnded: () => void,
+): Promise<() => void> {
+  const pending: Array<{ subscriptionId: string; payload: Record<string, unknown> }> = [];
+  let subscriptionId: string | null = null;
+  let subscribed = false;
+  let closed = false;
+
+  const removeNotificationListener = client.onNotification("runtime/event", (params) => {
+    if (closed || !params || typeof params !== "object" || Array.isArray(params)) return;
+    const record = params as Record<string, unknown>;
+    if (record.projectId != null) return;
+    const id = typeof record.subscriptionId === "string" ? record.subscriptionId : null;
+    const event = normalizeBufferedEvent(record.event);
+    if (!id || !event) return;
+    if (subscriptionId == null) {
+      pending.push({ subscriptionId: id, payload: event.payload });
+      return;
+    }
+    if (id === subscriptionId) onEvent(event.payload);
+  });
+  const removeDisconnectListener = client.onDisconnect(() => {
+    if (closed) return;
+    closed = true;
+    removeNotificationListener();
+    // Before the subscribe answers, its call fails with the connection and says so.
+    if (subscribed) onEnded();
+  });
+
+  try {
+    const value = await client.call(request.subscribeMethod, request.params ?? {}, {
+      timeoutMs: LOCAL_RUNTIME_EVENT_POLL_TIMEOUT_MS,
+    });
+    subscriptionId = readSubscriptionId(value);
+    if (closed) throw new Error("The brain connection closed before the event stream started.");
+    subscribed = true;
+    for (const held of pending.splice(0)) {
+      if (closed) break;
+      if (held.subscriptionId === subscriptionId) onEvent(held.payload);
+    }
+  } catch (error) {
+    closed = true;
+    removeNotificationListener();
+    removeDisconnectListener();
+    throw error;
+  }
+
+  return () => {
+    if (closed) return;
+    closed = true;
+    removeNotificationListener();
+    removeDisconnectListener();
+    const id = subscriptionId;
+    if (id != null) {
+      void client.call(request.unsubscribeMethod, { subscriptionId: id }).catch(() => {});
     }
   };
 }

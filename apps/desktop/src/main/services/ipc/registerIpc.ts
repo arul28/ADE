@@ -1058,6 +1058,7 @@ import {
   planBotRegistryWrite,
   readBotRegistryWrite,
 } from "../bots/botRegistryWrites";
+import { startBotEventStream, type BotEventStream } from "../bots/botEventStream";
 import { createDesktopProjectRecords } from "../projects/desktopProjectRecords";
 import { createDesktopProjectNames } from "../projects/desktopProjectNames";
 import { repositoryKeysOnThisComputer } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
@@ -13453,15 +13454,33 @@ export function registerIpc({
       return { ok: false, unavailable: true, message: ACCOUNT_SETTINGS_UNAVAILABLE_MESSAGE };
     }
   };
-  const broadcastBotEvent = (event: BotEvent): void => {
+  // This computer's brain's scout events (`botEventStream.ts`): one
+  // machine-level subscription, set up again on each new brain connection.
+  let botEventStream: BotEventStream | null = null;
+  const sendBotEvent = (event: BotEvent | null, live: boolean): void => {
     for (const win of BrowserWindow.getAllWindows()) {
       try {
-        if (!win.isDestroyed()) win.webContents.send(IPC.botsEvent, event);
+        if (!win.isDestroyed()) win.webContents.send(IPC.botsEvent, event, { live });
       } catch {
         // A window closing mid-send: it reads the registry again when it opens.
       }
     }
   };
+  const broadcastBotEvent = (event: BotEvent): void => sendBotEvent(event, botEventStream?.isLive() === true);
+  if (localRuntimeConnectionPool) {
+    try {
+      const stream = startBotEventStream(localRuntimeConnectionPool, {
+        broadcast: sendBotEvent,
+        logger: getMachineMainLogger(),
+      });
+      botEventStream = stream;
+      app.once("will-quit", () => stream.dispose());
+    } catch (error) {
+      // Never let the stream stop the rest of IPC: windows keep the settings notice.
+      getMachineMainLogger().warn("bots.events_stream_start_failed", { error: getErrorMessage(error) });
+    }
+  }
+  handle(IPC.botsEventStreamLive, async (): Promise<boolean> => botEventStream?.isLive() === true);
   handle(IPC.botsList, async (): Promise<AccountSettingsResult<BotRegistryParse>> => await readBotRegistry());
   handle(
     IPC.botsRegistryWrite,

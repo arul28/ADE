@@ -310,12 +310,15 @@ export const IPC = {
    * Bots (`shared/types/bots.ts`). `list` and `registryWrite` are the
    * account's registry (account settings rows, `shared/botRegistry.ts`): no
    * pin. `call` acts on the bot's home and always names it
-   * (`BotMachineTarget`). `event` is main to window: `BotEvent`.
+   * (`BotMachineTarget`). `event` is main to window: `BotEvent` (or null
+   * for a change of state only) and `{ live }`, whether this computer's
+   * brain's scout stream is subscribed; `eventStreamLive` asks for that once.
    */
   botsList: "ade.bots.list",
   botsRegistryWrite: "ade.bots.registryWrite",
   botsCall: "ade.bots.call",
   botsEvent: "ade.bots.event",
+  botsEventStreamLive: "ade.bots.eventStreamLive",
   runtimeEvent: "ade.runtime.event",
   /** Main to window: a runtime event stream ended by itself; `{ bindingKey }`. The pump re-subscribes at once. */
   runtimeEventStreamEnded: "ade.runtime.event.streamEnded",
