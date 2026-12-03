@@ -9814,11 +9814,11 @@ describe("preload built-in browser loopback tunneling", () => {
     await bridge.builtInBrowser.navigate({ url: "http://localhost:3000/app" }, REMOTE_PIN);
 
     // A remounted panel describes the tab again without making a forward.
-    const described = await bridge.builtInBrowser.localizeRemoteUrl(
-      { url: "http://127.0.0.1:52413/settings", knownForwardOnly: true },
+    const described = await bridge.builtInBrowser.describeOwnForward(
+      { url: "http://127.0.0.1:52413/settings" },
       REMOTE_PIN,
     );
-    expect(described.forward).toMatchObject({ remotePort: 3000, remoteOrigin: "http://localhost:3000", localPort: 52413 });
+    expect(described).toMatchObject({ remotePort: 3000, remoteOrigin: "http://localhost:3000", localPort: 52413 });
     expect(forwardCalls()).toBe(1);
 
     // Enter on the raw address goes to the remote port behind it.
@@ -9827,11 +9827,7 @@ describe("preload built-in browser loopback tunneling", () => {
     expect(retyped.url).toBe("http://127.0.0.1:52413/settings");
 
     // An address that is none of ours is never described as one.
-    const unknown = await bridge.builtInBrowser.localizeRemoteUrl(
-      { url: "http://127.0.0.1:54321/", knownForwardOnly: true },
-      REMOTE_PIN,
-    );
-    expect(unknown.forward).toBeNull();
+    expect(await bridge.builtInBrowser.describeOwnForward({ url: "http://127.0.0.1:54321/" }, REMOTE_PIN)).toBeNull();
   });
 });
 

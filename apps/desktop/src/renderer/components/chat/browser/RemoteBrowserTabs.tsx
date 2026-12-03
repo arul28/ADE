@@ -7,8 +7,7 @@
  * chat runs on another machine and its agent used *that* machine's browser —
  * a chat started from the phone, a Mac Studio doing the dev work — its tabs
  * are listed under one button named for that machine, at the end of the tab
- * strip. (A second strip of them read as this computer's tabs, and the machine
- * name at its start looked like a tab that did nothing.) Picking one streams it: a few
+ * strip, so they never read as this computer's tabs. Picking one streams it: a few
  * frames a second, only while you watch (each poll renews a short watch on
  * that machine; stop polling and it stops capturing). Two buttons sit on the
  * picture:
@@ -37,9 +36,11 @@ import type { WorkToolsAgentBrowserPresence, WorkToolsBrowserTab } from "../../.
 import { cn } from "../../ui/cn";
 import { Dialog } from "../../ui/dialog";
 import { Banner } from "../../ui/notice";
-import { TOOLBAR_FOCUS } from "./browserChrome";
+import { CHROME_COUNT_PILL, CHROME_STRIP_CHIP, TOOLBAR_FOCUS } from "./browserChrome";
+import { browserHostLabel } from "../../../lib/browserUrl";
 import { MENU_CONTENT_CLASS, MENU_ITEM_CLASS, MENU_LABEL_CLASS, MENU_SEPARATOR_CLASS } from "../../ui/paneMenuTokens";
 import { captureBrowserFact } from "./browserAnalytics";
+import { logRendererDebugEvent } from "../../../lib/debugLog";
 import { BRAND } from "../../../../shared/brand";
 
 type RemotePin = Extract<OpenProjectBinding, { kind: "remote" }>;
@@ -57,25 +58,47 @@ const STAGE_SIZE_STEP = 16;
 /** A resize settles for this long before the page is laid out at the new size. */
 const STAGE_SIZE_SETTLE_MS = 150;
 
-export type RemoteBrowserTabsState = {
+type RemoteTabsList = {
   tabs: WorkToolsBrowserTab[];
   presence: WorkToolsAgentBrowserPresence[];
   /**
-   * That machine answered for this machine and lane. Before it, an empty list
-   * means "not read yet", not "no tabs", so a watched tab is not dropped.
+   * The list for this machine and lane is final: that machine answered, or
+   * stopped answering for `REMOTE_TABS_MAX_FAILED_READS` reads (an empty list).
+   * Before it, an empty list means "not read yet", so a watched tab is kept.
    */
-  loaded: boolean;
+  settled: boolean;
 };
 
-const EMPTY_REMOTE_TABS: RemoteBrowserTabsState = { tabs: [], presence: [], loaded: false };
+const UNSETTLED_REMOTE_TABS: RemoteTabsList = { tabs: [], presence: [], settled: false };
+
+export type RemoteBrowserTabsState = {
+  tabs: WorkToolsBrowserTab[];
+  presence: WorkToolsAgentBrowserPresence[];
+  /** The tab being watched live, or null. Its viewer covers the local page. */
+  watchedTabId: string | null;
+  /** Watch a tab, or stop watching (null). Stable. */
+  watch: (tabId: string | null) => void;
+};
 
 /**
- * The other machine's tabs for this lane, read from its Work-tools mirror
- * every few seconds while the pane is mounted and the window is visible.
- * Nothing is read for this computer's own lanes.
+ * The other machine's tabs for this lane, and which one is being watched.
+ *
+ * The list is read from that machine's Work-tools mirror every few seconds
+ * while the pane is mounted and the window is visible; nothing is read for
+ * this computer's own lanes. The watched tab is dropped when it closes over
+ * there, when that machine stops answering, or when the pane loses its pin:
+ * the viewer covers the local page, so a watch whose viewer has nothing to
+ * show would leave the pane blank. An agent of `chatSessionId` starting work
+ * in a tab over there is watched once per tab, so you see what it does.
  */
-export function useRemoteBrowserTabs(pin: RemotePin | null, laneId: string | null): RemoteBrowserTabsState {
-  const [state, setState] = useState<RemoteBrowserTabsState>(EMPTY_REMOTE_TABS);
+export function useRemoteBrowserTabs(
+  pin: RemotePin | null,
+  laneId: string | null,
+  chatSessionId: string | null,
+): RemoteBrowserTabsState {
+  const [list, setList] = useState<RemoteTabsList>(UNSETTLED_REMOTE_TABS);
+  const [watchedTabId, setWatchedTabId] = useState<string | null>(null);
+  const watch = useCallback((tabId: string | null) => setWatchedTabId(tabId), []);
   const pinKey = pin?.key ?? null;
   const pinRef = useRef(pin);
   pinRef.current = pin;
@@ -83,7 +106,8 @@ export function useRemoteBrowserTabs(pin: RemotePin | null, laneId: string | nul
     const getLaneState = window.ade?.workTools?.getLaneState;
     // Another machine's (or lane's) list never shows under this one, even
     // for the few seconds before the first read of the new one lands.
-    setState(EMPTY_REMOTE_TABS);
+    setList(UNSETTLED_REMOTE_TABS);
+    setWatchedTabId(null);
     if (!pinKey || !laneId || typeof getLaneState !== "function") return undefined;
     let cancelled = false;
     let timer: number | null = null;
@@ -94,28 +118,36 @@ export function useRemoteBrowserTabs(pin: RemotePin | null, laneId: string | nul
       if (readPin && document.visibilityState === "visible") {
         try {
           const lane = await getLaneState(laneId, readPin);
+          // No lane state, or no browser in it, is that machine not answering
+          // for its browser right now (its desktop is busy or away), not a
+          // browser with no tabs: it counts as a failed read, so a blip does
+          // not end a watch.
+          const browser = lane?.browser;
+          if (!lane || !browser) throw new Error("that machine did not report its browser");
           failedReads = 0;
           if (!cancelled) {
-            setState((current) => {
-              const tabs = lane?.browser?.tabs ?? [];
-              const presence = lane?.agentBrowserPresence ?? [];
-              const same = current.loaded
+            setList((current) => {
+              const tabs = browser.tabs ?? [];
+              const presence = lane.agentBrowserPresence ?? [];
+              const same = current.settled
                 && current.tabs.length === tabs.length
                 && current.tabs.every((tab, index) => tab.id === tabs[index]?.id && tab.title === tabs[index]?.title && tab.url === tabs[index]?.url)
                 && current.presence.length === presence.length
                 && current.presence.every((entry, index) => entry.chatSessionId === presence[index]?.chatSessionId && entry.tabId === presence[index]?.tabId);
-              return same ? current : { tabs, presence, loaded: true };
+              return same ? current : { tabs, presence, settled: true };
             });
           }
-        } catch {
+        } catch (error) {
           // A machine that stops answering stops listing tabs: its last list
-          // is a picture of tabs nobody can reach, and a watched one among
-          // them would hold the pane on a viewer with nothing to show.
+          // is a picture of tabs nobody can reach.
           failedReads += 1;
-          if (!cancelled && failedReads >= REMOTE_TABS_MAX_FAILED_READS) {
-            setState((current) => (current.loaded && current.tabs.length === 0 && current.presence.length === 0
+          if (!cancelled && failedReads === REMOTE_TABS_MAX_FAILED_READS) {
+            logRendererDebugEvent("built_in_browser.remote_tabs_unreachable", {
+              err: error instanceof Error ? error.message : String(error),
+            });
+            setList((current) => (current.settled && current.tabs.length === 0 && current.presence.length === 0
               ? current
-              : { tabs: [], presence: [], loaded: true }));
+              : { tabs: [], presence: [], settled: true }));
           }
         }
       }
@@ -127,7 +159,24 @@ export function useRemoteBrowserTabs(pin: RemotePin | null, laneId: string | nul
       if (timer != null) window.clearTimeout(timer);
     };
   }, [laneId, pinKey]);
-  return state;
+
+  const watchedTabListed = watchedTabId != null && list.tabs.some((tab) => tab.id === watchedTabId);
+  useEffect(() => {
+    if (watchedTabId == null) return;
+    if (!pinKey || (list.settled && !watchedTabListed)) setWatchedTabId(null);
+  }, [list.settled, pinKey, watchedTabId, watchedTabListed]);
+
+  const autoWatchedRef = useRef(new Set<string>());
+  useEffect(() => {
+    if (!chatSessionId) return;
+    const tabId = list.presence.find((item) => item.chatSessionId === chatSessionId && item.tabId)?.tabId ?? null;
+    if (!tabId || autoWatchedRef.current.has(tabId)) return;
+    if (!list.tabs.some((tab) => tab.id === tabId)) return;
+    autoWatchedRef.current.add(tabId);
+    setWatchedTabId(tabId);
+  }, [chatSessionId, list.presence, list.tabs]);
+
+  return { tabs: list.tabs, presence: list.presence, watchedTabId, watch };
 }
 
 function hostLabel(url: string | null): string {
@@ -140,25 +189,13 @@ function hostLabel(url: string | null): string {
   }
 }
 
-/** `localhost:5173/settings` for a menu row: where the tab is, without the scheme. */
-function tabWhereLabel(url: string | null): string | null {
-  if (!url) return null;
-  try {
-    const parsed = new URL(url);
-    const path = parsed.pathname === "/" ? "" : parsed.pathname;
-    return `${parsed.host}${path}` || url;
-  } catch {
-    return url;
-  }
-}
-
 /**
  * The other machine's tabs, behind one button at the end of the tab strip.
  *
  * The button names the machine and counts its tabs, so it reads as "tabs over
  * there" and never as one of this computer's tabs. Picking a tab in the menu
- * watches it live; picking the watched one again stops. A dot on the button
- * says an agent is working in one of them.
+ * watches it live; unchecking the watched one stops. A dot on the button says
+ * an agent is working in one of them.
  */
 export function RemoteMachineTabsButton({
   machineName,
@@ -184,8 +221,8 @@ export function RemoteMachineTabsButton({
           type="button"
           data-testid="browser-remote-tabs"
           className={cn(
-            "relative mr-0.5 inline-flex h-6 max-w-[160px] shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px]",
-            "transition-colors duration-[120ms] ease-out hover:bg-fg/[0.06]",
+            CHROME_STRIP_CHIP,
+            "max-w-[160px] data-[state=open]:bg-fg/[0.06]",
             watching ? "bg-fg/[0.07] text-fg/90" : "text-muted-fg/75 hover:text-fg/85",
             TOOLBAR_FOCUS,
           )}
@@ -194,42 +231,46 @@ export function RemoteMachineTabsButton({
         >
           <Desktop size={11} className="shrink-0" />
           <span className="min-w-0 truncate">{machineName}</span>
-          <span className="shrink-0 rounded-full bg-fg/[0.08] px-1 text-[10px] leading-[14px] text-muted-fg/85">{tabs.length}</span>
+          <span className={CHROME_COUNT_PILL}>{tabs.length}</span>
           {agentWorking ? (
-            <span
-              aria-label="An agent is using a tab there"
-              className="h-[5px] w-[5px] shrink-0 rounded-full bg-[var(--color-accent)] [animation:ade-status-pulse_1.6s_steps(1)_infinite] motion-reduce:animate-none"
-            />
+            <span aria-label="An agent is using a tab there" className="kit-dot" data-state="accent" />
           ) : null}
         </button>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content align="end" sideOffset={6} className={cn(MENU_CONTENT_CLASS, "max-w-[320px]")}>
-          <DropdownMenu.Label className={MENU_LABEL_CLASS}>{`Open on ${machineName} · watch live`}</DropdownMenu.Label>
+        <DropdownMenu.Content
+          align="end"
+          sideOffset={6}
+          className={cn(MENU_CONTENT_CLASS, "max-w-[min(320px,calc(100vw-16px))]")}
+        >
+          <DropdownMenu.Label className={MENU_LABEL_CLASS}>Watch live</DropdownMenu.Label>
           {tabs.map((tab) => {
             const selected = tab.id === selectedTabId;
             const live = busyTabs.has(tab.id);
-            const where = tabWhereLabel(tab.url);
+            const where = browserHostLabel(tab.url, { stripWww: false, includePath: true, fallbackToRaw: true });
             return (
-              <DropdownMenu.Item
+              <DropdownMenu.CheckboxItem
                 key={tab.id}
+                checked={selected}
+                onCheckedChange={(checked) => onSelect(checked ? tab.id : null)}
                 className={MENU_ITEM_CLASS}
-                onSelect={() => onSelect(selected ? null : tab.id)}
                 title={[tab.url, live ? "An agent is using this tab right now" : null].filter(Boolean).join("\n")}
               >
-                <Check
-                  size={11}
-                  weight="bold"
-                  aria-hidden="true"
-                  className={cn("shrink-0 text-[var(--color-accent)]", selected ? "opacity-100" : "opacity-0")}
-                />
+                <DropdownMenu.ItemIndicator forceMount asChild>
+                  <Check
+                    size={11}
+                    weight="bold"
+                    aria-hidden="true"
+                    className="shrink-0 text-[var(--color-accent)] data-[state=unchecked]:opacity-0"
+                  />
+                </DropdownMenu.ItemIndicator>
                 <Globe size={12} aria-hidden="true" className="shrink-0 text-muted-fg/60" />
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate">{tab.title?.trim() || hostLabel(tab.url)}</span>
                   {where ? <span className="truncate font-mono text-[10px] text-muted-fg/60">{where}</span> : null}
                 </span>
-                {live ? <span className="shrink-0 text-[10px] text-[var(--color-accent)]">Agent</span> : null}
-              </DropdownMenu.Item>
+                {live ? <span aria-label="An agent is using this tab" className="kit-dot" data-state="accent" /> : null}
+              </DropdownMenu.CheckboxItem>
             );
           })}
           {watching ? (
@@ -487,7 +528,7 @@ export function RemoteBrowserTabViewer({
           title={controlling ? "Stop controlling (Esc)" : `Click and type in this tab on ${machineName} from here. The tab becomes yours, so agents stop closing it.`}
         >
           {controlling ? <HandPointing size={12} weight="fill" /> : <CursorClick size={12} />}
-          {controlling ? "Controlling" : "Control it"}
+          {controlling ? "In control" : "Take control"}
         </button>
         <button
           type="button"

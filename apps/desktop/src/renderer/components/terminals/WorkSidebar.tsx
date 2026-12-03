@@ -368,9 +368,8 @@ export function WorkSidebar({
   //
   // Only on a real leave. The root is read from a ref, not a dependency: it is
   // rebuilt from the machine binding, which changes on a reconnect while the
-  // browser stays open, and hiding then left the page hidden under a panel
-  // that did not know to send it again (the blank pane after "Studio froze").
-  // A panel whose own collection changes hides the old one itself.
+  // browser stays open, and a hide then is a hide of the page the person is
+  // looking at. A panel whose own collection changes hides the old one itself.
   const previousBrowserToolRef = useRef(effectiveTool === "browser");
   const browserViewRootRef = useRef(browserViewRoot);
   browserViewRootRef.current = browserViewRoot;

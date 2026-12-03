@@ -203,6 +203,7 @@ import {
   parseLoopbackUrl,
   rewriteUrlHostPort,
   type LocalizedRemoteUrl,
+  type RemoteLoopbackTunnel,
 } from "../shared/remoteLoopbackUrl";
 import {
   BUILT_IN_BROWSER_REMOTE_CALL_EVENT,
@@ -2714,6 +2715,42 @@ function ensureRemoteLoopbackForward(
   return pending;
 }
 
+type RemoteBinding = Extract<OpenProjectBinding, { kind: "remote" }>;
+
+/** The tunnel a forward stands for: the remote address asked for, and where it listens here. */
+function remoteLoopbackTunnel(
+  binding: RemoteBinding,
+  remote: { url: URL; port: number },
+  local: { host: string; port: number },
+): RemoteLoopbackTunnel {
+  return {
+    machineKey: binding.targetId,
+    machineLabel: machineNameForBinding(binding),
+    remotePort: remote.port,
+    remoteOrigin: loopbackOriginLabel(remote.url),
+    localPort: local.port,
+    localOrigin: `${remote.url.protocol}//${local.host}:${local.port}`,
+  };
+}
+
+/**
+ * A loopback URL, read as the remote address it names. An address on one of
+ * this window's own forwards names the remote port behind it
+ * (`remotePortForLocalForward`); any other loopback URL names itself.
+ */
+function remoteLoopbackTarget(
+  binding: RemoteBinding,
+  url: string,
+): { text: string; parsed: { url: URL; port: number }; ownForward: { host: string; port: number } | null } | null {
+  const parsed = parseLoopbackUrl(url);
+  if (!parsed) return null;
+  const behind = remotePortForLocalForward(binding.targetId, parsed.port);
+  if (behind == null) return { text: url, parsed, ownForward: null };
+  const text = rewriteUrlHostPort(url, "localhost", behind);
+  const remote = parseLoopbackUrl(text);
+  return remote ? { text, parsed: remote, ownForward: { host: parsed.url.hostname, port: parsed.port } } : null;
+}
+
 /**
  * Rewrite one loopback URL onto a forward to the pinned machine.
  *
@@ -2723,51 +2760,31 @@ function ensureRemoteLoopbackForward(
  * `forward: null`.
  */
 async function localizeRemoteLoopbackUrl(
-  binding: Extract<OpenProjectBinding, { kind: "remote" }>,
+  binding: RemoteBinding,
   url: string | null | undefined,
-  options: { knownForwardOnly?: boolean } = {},
 ): Promise<LocalizedRemoteUrl> {
   const raw = (url ?? "").trim();
-  const rawParsed = parseLoopbackUrl(raw);
-  if (!rawParsed) return { url: raw, forward: null };
-  // An address on one of our own forwards means the remote port behind it.
-  const behind = remotePortForLocalForward(binding.targetId, rawParsed.port);
-  if (options.knownForwardOnly) {
-    if (behind == null) return { url: raw, forward: null };
-    // Describe the forward the tab is on, as it is: no new forward, nothing
-    // loaded. The panel uses this to show the remote address again.
-    const remoteOrigin = `${rawParsed.url.protocol}//localhost:${behind}`;
-    return {
-      url: raw,
-      forward: {
-        machineKey: binding.targetId,
-        machineLabel: machineNameForBinding(binding),
-        remotePort: behind,
-        remoteOrigin,
-        localPort: rawParsed.port,
-        localOrigin: `${rawParsed.url.protocol}//${rawParsed.url.host}`,
-      },
-    };
-  }
-  const text = behind == null ? raw : rewriteUrlHostPort(raw, "localhost", behind);
-  const parsed = behind == null ? rawParsed : parseLoopbackUrl(text);
-  if (!parsed) return { url: raw, forward: null };
+  const target = remoteLoopbackTarget(binding, raw);
+  if (!target) return { url: raw, forward: null };
   const forward = await ensureRemoteLoopbackForward(
     binding,
-    parsed.port,
-    `${binding.displayName}:browser:${parsed.port}`,
+    target.parsed.port,
+    `${binding.displayName}:browser:${target.parsed.port}`,
   );
   return {
-    url: rewriteUrlHostPort(text, forward.localHost, forward.localPort),
-    forward: {
-      machineKey: binding.targetId,
-      machineLabel: machineNameForBinding(binding),
-      remotePort: parsed.port,
-      remoteOrigin: loopbackOriginLabel(parsed.url),
-      localPort: forward.localPort,
-      localOrigin: `${parsed.url.protocol}//${forward.localHost}:${forward.localPort}`,
-    },
+    url: rewriteUrlHostPort(target.text, forward.localHost, forward.localPort),
+    forward: remoteLoopbackTunnel(binding, target.parsed, { host: forward.localHost, port: forward.localPort }),
   };
+}
+
+/**
+ * The tunnel a tab already on one of this window's forwards is showing, or
+ * null when the address is none of ours. Makes no forward and loads nothing.
+ */
+function describeOwnRemoteLoopbackForward(binding: RemoteBinding, url: string | null | undefined): RemoteLoopbackTunnel | null {
+  const target = remoteLoopbackTarget(binding, (url ?? "").trim());
+  if (!target?.ownForward) return null;
+  return remoteLoopbackTunnel(binding, target.parsed, target.ownForward);
 }
 
 async function localizeRemoteLanePreviewInfo(
@@ -12874,12 +12891,22 @@ const adeBridge = {
      * the REMOTE origin the human asked for while the view loads the forward.
      */
     localizeRemoteUrl: async (
-      args: { url: string; knownForwardOnly?: boolean },
+      args: { url: string },
       pin?: OpenProjectBinding | null,
     ): Promise<LocalizedRemoteUrl> =>
       pin?.kind === "remote"
-        ? localizeRemoteLoopbackUrl(pin, args.url, { knownForwardOnly: args.knownForwardOnly === true })
+        ? localizeRemoteLoopbackUrl(pin, args.url)
         : { url: (args.url ?? "").trim(), forward: null },
+    /**
+     * The tunnel a tab already on one of this window's forwards is showing,
+     * so a panel that remounted can show the remote address again. Null for
+     * any other address. Makes no forward and loads nothing.
+     */
+    describeOwnForward: async (
+      args: { url: string },
+      pin?: OpenProjectBinding | null,
+    ): Promise<RemoteLoopbackTunnel | null> =>
+      pin?.kind === "remote" ? describeOwnRemoteLoopbackForward(pin, args.url) : null,
     /**
      * Tell the machine that asked for a browser open that this desktop took it.
      * Deliberately routed to the PINNED runtime — the daemon waiting on the ack

@@ -30,7 +30,7 @@ import { AnimatePresence, motion } from "motion/react";
 import type { BuiltInBrowserRecordingStatus } from "../../../../shared/types/builtInBrowser";
 import { recordingPillLabel } from "./browserToolbarLabels";
 import type { TabTunnelEntry } from "../browserRemoteTunnels";
-import type { BrowserUrlDisplay, BrowserUrlLockKind } from "../../../lib/browserUrl";
+import { browserHostLabel, type BrowserUrlDisplay, type BrowserUrlLockKind } from "../../../lib/browserUrl";
 import { cn } from "../../ui/cn";
 import {
   CHROME_FIELD_NO_HALO,
@@ -235,7 +235,7 @@ export function BrowserToolbarRow({
               "inline-flex h-5 max-w-[140px] shrink-0 items-center gap-1 rounded-full bg-fg/[0.06] px-1.5",
               "text-[10px] font-medium text-fg/70",
             )}
-            title={`This page runs on ${urlField.tunnel.tunnel.machineLabel} at ${urlField.tunnel.tunnel.remoteOrigin.replace(/^https?:\/\//, "")}. ${BRAND.NAME} reaches it through a tunnel, so the address is that machine's.`}
+            title={`This page runs on ${urlField.tunnel.tunnel.machineLabel} at ${browserHostLabel(urlField.tunnel.tunnel.remoteOrigin, { stripWww: false, fallbackToRaw: true })}. ${BRAND.NAME} reaches it through a tunnel, so the address is that machine's.`}
           >
             <Desktop size={10} aria-hidden="true" className="shrink-0" />
             <span className="min-w-0 truncate">{`on ${urlField.tunnel.tunnel.machineLabel}`}</span>

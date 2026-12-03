@@ -301,7 +301,9 @@ tab. Agents drive it with `daex browser …`.
   the group label carries a robot and the chat's name. A tab of yours an
   agent is using right now shows the accent dot. One browser per project
   profile, never per lane; the **This lane only / All lanes** toggle filters,
-  and in All lanes a dot marks another lane's tab (no lane outline).
+  and in All lanes a dot in a lane's colour marks another lane's tab (no lane
+  outline). The other machine's tabs and the watched one live in
+  `useRemoteBrowserTabs`; per-tab tunnels live in `useBrowserTabTunnels`.
 - **Agent tabs clean themselves up**: the brain reports chat lifecycle through
   `chatBrowserLifecycle`; unkept tabs close 15 min after the chat goes idle
   (`CHAT_IDLE_CLOSE_MS`) and at once when the chat ends or its lane is archived;
@@ -318,7 +320,7 @@ lists its lane tabs behind one button at the end of the strip, named for the
 machine with a count (`RemoteMachineTabsButton` in `RemoteBrowserTabs.tsx`),
 never as a second strip. Picking one streams frames
 (`work_tools.readBrowserTabFrame`, ~4 fps, 6 s watch) under "Watching a tab on
-<machine>", and **Control it** sends input as frame fractions
+<machine>", and **Take control** sends input as frame fractions
 (`work_tools.sendBrowserTabInput`). A machine that fails three list reads in a
 row lists nothing, and a watched tab that is gone, or a pane that lost its pin,
 stops being watched, because the viewer hides the local page under it. Both are
@@ -338,7 +340,7 @@ A loopback URL on a remote pin loads through a forward on
 panel keeps which tab is tunneled, and the preload remembers every forward
 this window was handed by its local port (`remotePortForLocalForward`), so:
 a remounted panel describes a tab already on a forward again
-(`localizeRemoteUrl({ knownForwardOnly: true })`, which makes no forward), and
+(`builtInBrowser.describeOwnForward`, which makes no forward), and
 an address on one of our own forwards, typed or pasted, means the remote port
 behind it, not that port on the other machine.
 
@@ -351,7 +353,10 @@ has it hidden is a blank box. Rules that keep it from sticking:
 - `useNativeBrowserViewBounds` skips a placement equal to the last one it sent.
   Main reports `visible` with every status, and `reassertIfHidden` sends the
   placement again (throttled) when main says hidden but the pane asked for
-  shown. Never hide the view from outside a panel without a status following.
+  shown. A hide from outside a panel must emit a status (`setBounds` does) or
+  the panel cannot see it. The one hide that emits none is main detaching a
+  service from an inactive window, on purpose: a status there would have the
+  other window's panel pull the page back. User actions cover it (below).
 - The Work pane hides the view only when the browser really leaves (tool
   switch, close, inactive, unmount), never when `browserViewRoot` changes: it
   is rebuilt from the machine binding on every reconnect.

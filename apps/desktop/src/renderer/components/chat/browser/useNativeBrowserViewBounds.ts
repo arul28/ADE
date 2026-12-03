@@ -291,6 +291,8 @@ export function useNativeBrowserViewBounds({
   const underlayCaptureRef = useRef<Promise<void> | null>(null);
   const underlayFadeTimerRef = useRef<number | null>(null);
   const lastReassertAtRef = useRef(0);
+  const lastReportedVisibleRef = useRef<boolean | null>(null);
+  const reassertTimerRef = useRef<number | null>(null);
 
   const reportBounds = useCallback((visibleOverride?: boolean, options?: { force?: boolean }) => {
     const surface = surfaceRef.current;
@@ -360,22 +362,45 @@ export function useNativeBrowserViewBounds({
    * belief that main still has it. Main does not always: the Work pane hides
    * the view on its own when it leaves the browser, and other panes on the same
    * tab collection send their own placements. When one of those landed while
-   * this pane stayed on screen, the page stayed hidden for good: Reload and a
-   * new tab change nothing this pane measures, so nothing was sent again. That
-   * was the blank dark pane after a reconnect. Main reports `visible` with
+   * this pane stayed on screen, the page would stay hidden for good: Reload
+   * and a new tab change nothing this pane measures. Main reports `visible` with
    * every status, so a mismatch is seen here and the placement is sent again,
    * re-measured, so a pane that really is covered still stays hidden.
    *
-   * Throttled, so two panes that both want the page cannot start a loop.
+   * A pane on its way out is left alone: the Work pane hides the view when
+   * you leave the browser, while the outgoing panel is still mounted for its
+   * exit animation, and putting the page back then would composite it over
+   * the incoming tool. That exit sets `pointer-events: none` on the subtree.
+   *
+   * Throttled, so two panes that both want the page cannot start a loop. A
+   * throttled ask is delayed, not dropped: main sends a status only when it
+   * changes, so a dropped one might never be asked again.
    */
   const reassertIfHidden = useCallback((serviceVisible: boolean) => {
+    lastReportedVisibleRef.current = serviceVisible;
     if (serviceVisible || !enabled) return;
     if (!latestBoundsRef.current?.visible) return;
-    const now = window.performance.now();
-    if (now - lastReassertAtRef.current < REASSERT_MIN_INTERVAL_MS) return;
-    lastReassertAtRef.current = now;
+    const surface = surfaceRef.current;
+    if (!surface?.isConnected || window.getComputedStyle(surface).pointerEvents === "none") return;
+    const wait = REASSERT_MIN_INTERVAL_MS - (window.performance.now() - lastReassertAtRef.current);
+    if (wait > 0) {
+      if (reassertTimerRef.current == null) {
+        reassertTimerRef.current = window.setTimeout(() => {
+          reassertTimerRef.current = null;
+          // Main's latest word, which may have flipped back to visible meanwhile.
+          reassertIfHiddenRef.current(lastReportedVisibleRef.current ?? true);
+        }, wait);
+      }
+      return;
+    }
+    lastReassertAtRef.current = window.performance.now();
     reportBounds(undefined, { force: true });
-  }, [enabled, reportBounds]);
+  }, [enabled, reportBounds, surfaceRef]);
+  const reassertIfHiddenRef = useRef(reassertIfHidden);
+  reassertIfHiddenRef.current = reassertIfHidden;
+  useEffect(() => () => {
+    if (reassertTimerRef.current != null) window.clearTimeout(reassertTimerRef.current);
+  }, []);
 
   const hideNativeBrowserView = useCallback(async () => {
     if (!enabled) return;
