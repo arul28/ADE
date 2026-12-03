@@ -118,6 +118,7 @@ async function knownCopyPlace(target: GithubRepoSlug): Promise<Place | null> {
   for (const slug of repositoryAddresses(target)) {
     const match = await Promise.resolve(find({ repoOwner: slug.owner, repoName: slug.repo })).catch((error: unknown) => {
       console.warn("[chips] project lookup for the PR's repository failed", error);
+      captureError(error, { level: "warning", handled: true, fingerprint: ["scout-pr-open", "find-for-repo"] });
       return null;
     });
     if (!match?.rootPath) continue;

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowLeft, ArrowSquareOut, ChatCircle, SpinnerGap } from "@phosphor-icons/react";
 import { BRAND } from "../../../shared/brand";
+import { captureError } from "../../../shared/sentry/capture";
 import type { AgentChatSessionSummary, OpenProjectBinding } from "../../../shared/types";
 import type { BotId } from "../../../shared/types/bots";
 import { useAppStore } from "../../state/appStore";
@@ -70,6 +71,7 @@ export function BotChildChatPage({ botId, sessionId }: { botId: BotId; sessionId
       })
       .catch((error: unknown) => {
         console.warn("[scouts] reading the scout's chats for the chat bar failed", error);
+        captureError(error, { level: "warning", handled: true, fingerprint: ["scout-child-chat", "list-children"] });
       })
       .finally(() => {
         if (!cancelled) setSummaryRead(true);
