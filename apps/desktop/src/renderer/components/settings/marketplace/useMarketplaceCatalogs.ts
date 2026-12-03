@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { registerAccountOwnedCache } from "../../../state/accountOwnedCaches";
 import type { MarketplaceBridge, MarketplaceBrowse, MarketplaceInputSource } from "../../../../shared/marketplace";
 
 export function sourceKey(source: MarketplaceInputSource) {
@@ -7,9 +8,17 @@ export function sourceKey(source: MarketplaceInputSource) {
 
 type CatalogRead = { catalog: MarketplaceBrowse; error?: never } | { error: string; catalog?: never };
 
-/** Reads on entry to Marketplace. Keep results in this account/project's mounted page only. */
-export function useMarketplaceCatalogs(request: MarketplaceBridge | undefined, sources: MarketplaceInputSource[]) {
-  const cache = useRef(new Map<string, Promise<CatalogRead>>());
+const catalogReads = new Map<string, { expires: number; read: Promise<CatalogRead> }>();
+registerAccountOwnedCache("marketplaceCatalogs", () => catalogReads.clear());
+
+function cacheRead(key: string, read: Promise<CatalogRead>) {
+  catalogReads.delete(key);
+  if (catalogReads.size >= 16) catalogReads.delete(catalogReads.keys().next().value!);
+  catalogReads.set(key, { read, expires: Date.now() + 5 * 60_000 });
+}
+
+/** Catalogs may be shared across project tabs of the same account. Approval always reads fresh content. */
+export function useMarketplaceCatalogs(request: MarketplaceBridge | undefined, sources: MarketplaceInputSource[], owner: string) {
   const [results, setResults] = useState<Record<string, CatalogRead>>({});
   const [revision, setRevision] = useState(0);
   useEffect(() => {
@@ -20,13 +29,15 @@ export function useMarketplaceCatalogs(request: MarketplaceBridge | undefined, s
       while (active && index < sources.length) {
         const source = sources[index++];
         const key = sourceKey(source);
-        let read = cache.current.get(key);
+        const ownedKey = JSON.stringify([owner, key]);
+        const cached = catalogReads.get(ownedKey);
+        let read = cached && cached.expires > Date.now() ? cached.read : undefined;
         if (!read) {
           read = request!({ action: "browse", source }).then((result): CatalogRead => {
             if (result.action !== "browse") throw new Error("Unexpected catalog response.");
             return { catalog: result.catalog };
           }).catch((cause): CatalogRead => ({ error: cause instanceof Error ? cause.message : "Couldn’t load this source." }));
-          cache.current.set(key, read);
+          cacheRead(ownedKey, read);
         }
         const value = await read;
         if (active) setResults((previous) => previous[key] === value ? previous : { ...previous, [key]: value });
@@ -35,10 +46,10 @@ export function useMarketplaceCatalogs(request: MarketplaceBridge | undefined, s
     void worker();
     void worker();
     return () => { active = false; };
-  }, [request, sources, revision]);
+  }, [request, sources, revision, owner]);
   function refresh(source: MarketplaceInputSource) {
     const key = sourceKey(source);
-    cache.current.delete(key);
+    catalogReads.delete(JSON.stringify([owner, key]));
     setResults((previous) => {
       const next = { ...previous };
       delete next[key];
@@ -47,7 +58,7 @@ export function useMarketplaceCatalogs(request: MarketplaceBridge | undefined, s
     setRevision((value) => value + 1);
   }
   function remember(catalog: MarketplaceBrowse) {
-    cache.current.set(sourceKey(catalog.source), Promise.resolve({ catalog }));
+    cacheRead(JSON.stringify([owner, sourceKey(catalog.source)]), Promise.resolve({ catalog }));
   }
   return { results, refresh, remember };
 }

@@ -47,6 +47,7 @@ import {
   harnessChipOptions,
   harnessShortLabel,
   reachableKeyFor,
+  sameSource,
   type ReachableGroup,
   type ReachableModel,
 } from "./harnessReach";
@@ -211,12 +212,13 @@ export function CustomProviderDialog({
     // a new custom provider is usually about mixing the two.
     return browsed
       ?? selected?.group
+      ?? (draft.model ? groups.find((group) => sameSource(group.source, draft.source)) : undefined)
       ?? groups.find((group) => group.kind === "subscription" && group.source.kind === "account" && !group.signedOut && group.models.length > 0)
       ?? groups.find((group) => group.models.length > 0 && group.kind !== "native" && !group.signedOut)
       ?? groups.find((group) => group.models.length > 0)
       ?? groups[0]
       ?? null;
-  }, [browsedSourceKey, groups, selected]);
+  }, [browsedSourceKey, groups, selected, draft.model, draft.source]);
   const availability = harnessAvailability(draft.harness, status);
   const chipOptions = useMemo(() => harnessChipOptions("chat"), []);
 
@@ -637,7 +639,7 @@ export function CustomProviderDialog({
               loading={reach.loading}
               harnessLabel={harnessBodyLabel(draft.harness)}
             />
-            {orphaned ? (
+            {orphaned && !missing.length ? (
               <Banner
                 layout="inline"
                 model={{

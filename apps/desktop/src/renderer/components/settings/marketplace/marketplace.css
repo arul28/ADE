@@ -40,3 +40,92 @@
 .ade-marketplace-mark[data-type="custom-provider"] { --mark-tint: #82bd97; }
 .ade-marketplace-hero-art { width: 100%; height: 100%; object-fit: cover; object-position: center 55%; }
 .ade-marketplace-source-status, .ade-ca-group-label small { font-weight: normal; font-size: 12px; color: var(--kit-text-2); }
+.ade-marketplace-mark { position: relative; }
+.ade-marketplace-model-mark { position: absolute; bottom: -2px; right: -2px; display: grid; place-items: center; padding: 2px; border-radius: 50%; background: var(--color-bg); }
+.ade-marketplace-byline { margin: 0 0 4px; color: var(--kit-text-2); font-size: 12px; }
+.ade-marketplace-preview { display: grid; gap: 10px; min-width: 0; }
+.ade-marketplace-preview-tools { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ade-marketplace-reading, .ade-marketplace-preset {
+  padding: 14px 18px; border: 1px solid var(--kit-rule); border-radius: var(--radius-md);
+  color: var(--color-fg); background: var(--color-bg); overflow-wrap: anywhere;
+}
+.ade-marketplace-reading { max-height: 31vh; overflow: auto; line-height: 1.65; }
+.ade-marketplace-reading :is(h1,h2,h3,h4) { margin: 14px 0 5px; font-weight: 600; line-height: 1.35; }
+.ade-marketplace-reading h1 { font-size: 18px; }
+.ade-marketplace-reading h2 { font-size: 15px; }
+.ade-marketplace-reading p { margin: 6px 0; }
+.ade-marketplace-reading > :first-child { margin-top: 0; }
+.ade-marketplace-reading :is(ul,ol) { padding-inline-start: 20px; list-style: revert; }
+.ade-marketplace-reading pre { white-space: pre-wrap; }
+.ade-marketplace-prompt { white-space: pre-wrap; }
+.ade-marketplace-prompt mark { background: color-mix(in srgb, var(--color-accent) 22%, transparent); color: inherit; border-radius: 3px; }
+.ade-marketplace-theme { display: grid; gap: 7px; margin: 0; }
+.ade-marketplace-theme figcaption { font-size: 12px; color: var(--kit-text-2); }
+.ade-marketplace-swatches { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 0; }
+.ade-marketplace-swatches > div { display: grid; align-items: center; grid-template-columns: 20px auto; column-gap: 6px; }
+.ade-marketplace-swatches i { grid-row: span 2; width: 20px; height: 20px; border: 1px solid var(--kit-rule); border-radius: 50%; }
+.ade-marketplace-swatches dt { font-size: 11px; }
+.ade-marketplace-swatches dd { margin: 0; font-size: 10px; color: var(--kit-text-2); }
+.ade-marketplace-preset-title, .ade-marketplace-source-view label { display: flex; align-items: center; gap: 9px; margin-bottom: 9px; }
+.ade-marketplace-source-view select { max-width: 100%; }
+.ade-marketplace-item { min-width: 0; display: flex; flex-direction: column; gap: 10px; padding: 13px; transition: border-color 140ms ease, background-color 140ms ease; }
+.ade-ca-grid:has(.ade-marketplace-item) { gap: 10px; margin: 4px 0; }
+.ade-marketplace-item:is(:hover, :focus-within) { border-color: color-mix(in srgb, var(--color-accent) 55%, var(--kit-rule)); background-color: color-mix(in srgb, var(--color-accent) 5%, var(--color-bg)); }
+.ade-marketplace-item-open { display: flex; align-items: flex-start; gap: 10px; flex: 1; text-align: left; min-width: 0; }
+.ade-marketplace-item-text { display: grid; gap: 3px; }
+.ade-marketplace-item-text strong { font-size: 14px; font-weight: 600; }
+.ade-marketplace-item-text > span { font-size: 12px; line-height: 1.45; color: var(--kit-text-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ade-marketplace-item-footer { display: flex; align-items: center; gap: 8px; }
+.ade-marketplace-item-footer .kit-card-head-action { margin-left: auto; }
+.ade-marketplace-item-detail { min-width: 0; flex: 1; font-size: 11px; color: var(--kit-text-2); text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.ade-marketplace-item:is(:hover,:focus-within) .ade-marketplace-item-detail { color: var(--color-fg); }
+.ade-marketplace-item-footer button { flex-shrink: 0; }
+@media (prefers-reduced-motion: reduce) { .ade-marketplace-item { transition: none; } }
+.ade-marketplace-hero .ade-ig-hero-panel { justify-self: end; align-self: start; min-width: 0; padding: 0; border: 0; background: none; box-shadow: none; }
+.ade-marketplace-manage { font-size: 12px; padding: 3px 8px; min-height: 25px; }
+.ade-marketplace-item { position: relative; }
+.ade-marketplace-item-open::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.ade-marketplace-item-footer button { position: relative; }
+.ade-marketplace-item:hover .ade-marketplace-item-text > span, .ade-marketplace-item:focus-within .ade-marketplace-item-text > span { -webkit-line-clamp: 4; }
+.ade-marketplace-reading table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.ade-marketplace-reading :is(td, th) { text-align: left; vertical-align: top; border-bottom: 1px solid var(--kit-rule); padding: 5px; }
+.ade-marketplace-source-manager { display: grid; grid-template-columns: minmax(180px, 27%) minmax(0, 1fr); width: 100%; min-height: 0; border-top: 1px solid var(--kit-rule); }
+.ade-source-rail { display: flex; flex-direction: column; min-height: 0; gap: 12px; padding: 16px 12px; border-right: 1px solid var(--kit-rule); background: color-mix(in srgb, var(--color-bg) 64%, transparent); }
+.ade-source-rail .ade-ca-search { flex: none; height: 32px; padding-inline: 9px; }
+.ade-source-rail nav { overflow: auto; }
+.ade-source-rail nav button { display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 11px 9px; text-align: left; border-radius: var(--radius-md); }
+.ade-source-rail nav button[aria-pressed="true"] { background: color-mix(in srgb, var(--color-accent) 13%, transparent); }
+.ade-source-rail nav svg { flex: none; color: var(--color-accent); }
+.ade-source-rail nav span { display: grid; min-width: 0; gap: 3px; }
+.ade-source-rail nav strong { font-size: 13px; }
+.ade-source-rail nav small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--kit-text-2); font-size: 11px; }
+.ade-source-add { margin-top: auto; align-self: flex-start; }
+.ade-source-detail { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.ade-source-header { padding: 20px 22px 12px; background: linear-gradient(120deg,color-mix(in srgb, var(--color-accent) 9%, transparent),transparent 80%); }
+.ade-source-headline { display: flex; align-items: center; gap: 10px; }
+.ade-source-headline h3 { font-size: 21px; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }
+.ade-source-headline small, .ade-source-file, .ade-source-revision summary, .ade-source-header p { color: var(--kit-text-2); }
+.ade-source-symbol { color: var(--color-accent); background: color-mix(in srgb, var(--color-accent) 12%, transparent); border-radius: 10px; padding: 9px; }
+.ade-source-headline button:first-of-type { margin-left: auto; }
+.ade-source-headline button { margin: 0; padding: 4px; }
+.ade-source-header p { margin: 10px 0; font-size: 13px; }
+.ade-source-revision summary, .ade-source-file, .ade-source-code summary, .ade-source-tabs button, .ade-source-manifest header div { display: flex; align-items: center; gap: 6px; }
+.ade-source-revision summary, .ade-source-code summary { cursor: pointer; width: fit-content; font-size: 12px; }
+.ade-source-revision .ade-marketplace-details { margin-top: 8px; font-size: 12px; }
+.ade-source-tabs { display: flex; gap: 20px; padding-inline: 22px; border-bottom: 1px solid var(--kit-rule); }
+.ade-source-tabs button { padding: 9px 1px; color: var(--kit-text-2); border-bottom: 2px solid transparent; }
+.ade-source-tabs button[aria-pressed="true"] { border-color: var(--color-accent); color: var(--color-fg); }
+.ade-source-document { min-height: 0; overflow: auto; padding: 16px 22px; }
+.ade-source-file { font-size: 11px; }
+.ade-source-document .ade-marketplace-reading { max-height: none; overflow: visible; border: none; background: none; padding: 12px 0; }
+.ade-source-manifest header, .ade-source-manifest li { display: flex; align-items: center; gap: 10px; }
+.ade-source-manifest header { justify-content: space-between; margin-bottom: 12px; }
+.ade-source-manifest header > span, .ade-source-manifest li > span:last-child { color: var(--kit-text-2); font-size: 12px; }
+.ade-source-manifest ul { margin: 0; padding: 0; list-style: none; }
+.ade-source-manifest li { padding-block: 10px; border-bottom: 1px solid var(--kit-rule); }
+.ade-source-manifest .ade-marketplace-mark { flex-basis: 32px; height: 32px; }
+.ade-source-manifest-item { display: grid; min-width: 0; flex: 1; }
+.ade-source-manifest-item code { font-size: 11px; color: var(--kit-text-2); overflow-wrap: anywhere; }
+.ade-source-code { margin-top: 14px; }
+.ade-source-code pre { margin: 10px 0; padding: 12px; overflow: auto; background: var(--color-bg); border-radius: var(--radius-sm); font-size: 12px; }
+@media (max-width: 600px) { .ade-marketplace-source-manager { grid-template-columns: 1fr; grid-template-rows: auto minmax(0,1fr); } .ade-source-rail { border-right: 0; padding: 8px 14px; display: grid; grid-template-columns: 1fr auto; gap: 6px; } .ade-source-rail nav { grid-column: 1 / -1; grid-row: 2; max-height: 80px; } .ade-source-add { grid-row: 1; grid-column: 2; } }

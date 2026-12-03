@@ -3497,7 +3497,7 @@ export function registerIpc({
     const binding = getWindowSession?.(windowId)?.binding;
     const projectRoot = binding?.kind === "local" ? binding.rootPath : null;
     const { runMarketplaceSettingsRequest } = await import("../../../../../ade-cli/src/services/marketplace/marketplaceSettingsService");
-    return runMarketplaceSettingsRequest(request, projectRoot);
+    return runMarketplaceSettingsRequest(request, projectRoot, (location) => shell.trashItem(location));
   });
 
   // Dock badge = the LOUD attention tier only (sessions deterministically

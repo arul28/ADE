@@ -229,8 +229,12 @@ The isolated OpenCode server rebuilds its environment and so sets
 ## Marketplace
 
 On desktop, **Settings → Marketplace** opens **Browse** with items from every saved
-Git catalog. Search by name or filter by kind. **Manage marketplaces** adds,
-refreshes, or removes sources. **Library** shows installed items. Review the publisher, commit, license, item files and
+Git catalog. Each card shows a title and description. Focus or hover for details.
+**Review** shows formatted skill instructions, prompt text, a theme window with
+its palette, or a custom provider’s harness and model. **Source** shows the
+original files. **Quick install** opens a compact destination and source approval.
+**Manage marketplaces** searches, adds, refreshes and removes sources and
+shows their README and manifest at the displayed Git revision. **Library** shows installed items. Review the publisher, commit, license, item files and
 destination. Each install or update requires a separate approval. The
 installed library shows its pins and offers enable, disable, rollback and
 uninstall. **Skills in this project** identifies repository skills, personal
@@ -246,6 +250,20 @@ provider editor. Review the model and reasoning options and bind any missing
 sign-in or key. Saving adds the provider to Settings → Providers. It can be
 edited or removed there independently of the downloaded template. Catalog
 authors can use a Providers export as the file for a `custom-provider` item.
+
+### Repository and global skills
+
+In **Settings → Marketplace → Skills**, switch between Repository, Global and
+Marketplace to see skill folders on this computer. **Manage** shows the path
+and offers a copy or move into the repository’s or the user’s DAEX skills
+directory. Existing destination directories are preserved. Review the file
+list before applying. Deleting a folder sends it to the system Trash. Moving
+a Marketplace pin materializes its files before removing that particular pin.
+
+The manager reads portable `SKILL.md` folders, including references, in the
+standard `.agents`, DAEX, Claude, Codex, Cursor, OpenCode, Droid, Copilot and Pi
+locations. Linked folders are read-only. A provider’s own chat and terminal
+still determine which locations it loads.
 
 ## Marketplace CLI
 

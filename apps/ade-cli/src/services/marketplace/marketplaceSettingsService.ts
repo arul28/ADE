@@ -30,8 +30,16 @@ function sourceInput(value: MarketplaceInputSource): MarketplaceInputSource {
   };
 }
 
-export async function runMarketplaceSettingsRequest(request: MarketplaceRequest, projectRoot: string | null): Promise<MarketplaceResult> {
+export async function runMarketplaceSettingsRequest(request: MarketplaceRequest, projectRoot: string | null, trash?: (path: string) => Promise<void>): Promise<MarketplaceResult> {
   if (!request || typeof request !== "object") throw new Error("Choose a marketplace action.");
+  if (request.action === "skillFolders" || request.action === "reviewSkillFolder" || request.action === "changeSkillFolder") {
+    const { listSkillFolders, changeSkillFolder } = await import("../skills/skillFolderLibrary");
+    if (request.action === "skillFolders") return { action: "skillFolders", library: await listSkillFolders(projectRoot) };
+    if (request.action === "reviewSkillFolder") return { action: "reviewSkillFolder", review: await changeSkillFolder(projectRoot, request) };
+    const digest = requiredText(request.digest, 64);
+    await changeSkillFolder(projectRoot, request, digest, trash);
+    return { action: "changedSkillFolder" };
+  }
   const root = marketplaceInstallRoot();
   if (request.action === "list") {
     let hasProject = false;
@@ -47,8 +55,8 @@ export async function runMarketplaceSettingsRequest(request: MarketplaceRequest,
     return { action: "list", pins, hasProject, skills };
   }
   if (request.action === "browse") {
-    const { source, commit, catalog } = await readMarketplaceSnapshot(sourceInput(request.source));
-    return { action: "browse", catalog: { source, commit, catalog: { ...catalog, items: catalog.items.map((entry) => ({ ...entry, supported: marketplaceItemSupported(entry.type) })) } } };
+    const { source, commit, catalog, docs } = await readMarketplaceSnapshot(sourceInput(request.source), undefined, undefined, true);
+    return { action: "browse", catalog: { source, commit, docs, catalog: { ...catalog, items: catalog.items.map((entry) => ({ ...entry, supported: marketplaceItemSupported(entry.type) })) } } };
   }
   if (request.action === "file") {
     const revision = requiredText(request.revision, 64);

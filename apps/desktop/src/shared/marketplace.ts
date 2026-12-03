@@ -8,7 +8,9 @@ export const OFFICIAL_MARKETPLACE = "https://github.com/yoink-labs/daex-marketpl
 export const OFFICIAL_MARKETPLACE_REF = "refs/tags/v0.2.0";
 
 export type MarketplaceInputSource = { url: string; ref?: string; folder?: string; privateGithub?: boolean };
+export type MarketplaceDocument = { path: string; text: string; truncated: boolean };
 export type MarketplaceBrowse = {
+  docs?: { readme: MarketplaceDocument | null; manifest: MarketplaceDocument | null };
   source: MarketplaceSource;
   commit: string;
   catalog: Omit<MarketplaceCatalog, "items"> & { items: Array<MarketplaceCatalog["items"][number] & { supported: boolean }> };
@@ -23,6 +25,9 @@ export type MarketplaceReview = {
 };
 
 export type MarketplaceRequest =
+  | { action: "skillFolders" }
+  | ({ action: "reviewSkillFolder" } & SkillFolderChange)
+  | ({ action: "changeSkillFolder"; digest: string } & SkillFolderChange)
   | { action: "list" }
   | { action: "browse"; source: MarketplaceInputSource }
   | { action: "review"; source: MarketplaceInputSource; itemId: string; scope: MarketplaceDestination }
@@ -32,6 +37,9 @@ export type MarketplaceRequest =
   | { action: "enable" | "disable" | "rollback" | "uninstall"; key: string; scope: MarketplaceDestination; libraryVersion?: string };
 
 export type MarketplaceResult =
+  | { action: "skillFolders"; library: SkillFolderLibrary }
+  | { action: "reviewSkillFolder"; review: SkillFolderReview }
+  | { action: "changedSkillFolder" }
   | { action: "list"; pins: MarketplaceInstallation[]; hasProject: boolean; skills: Array<{ name: string; source: "project" | "user" | "bundled" | "marketplace"; versionDirectory?: string }> }
   | { action: "browse"; catalog: MarketplaceBrowse }
   | { action: "review"; review: MarketplaceReview }
@@ -39,3 +47,10 @@ export type MarketplaceResult =
   | { action: "changed"; pin: MarketplaceInstallation | null };
 
 export type MarketplaceBridge = (request: MarketplaceRequest) => Promise<MarketplaceResult>;
+
+export type SkillFolderScope = "global" | "project";
+export type SkillFolderEntry = { id: string; name: string; scope: SkillFolderScope | "library"; location: string; origin?: string };
+export type SkillFolderLibrary = { context: string; entries: SkillFolderEntry[]; global: string; project: string | null };
+export type SkillFolderOperation = "copy" | "move" | "delete";
+export type SkillFolderChange = { id: string; context: string; operation: SkillFolderOperation; destination?: SkillFolderScope };
+export type SkillFolderReview = { digest: string; files: string[]; bytes: number; from: string; to: string | null };
