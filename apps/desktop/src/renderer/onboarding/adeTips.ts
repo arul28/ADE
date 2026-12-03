@@ -454,7 +454,7 @@ const TIP_LIST = [
     id: "startup-context", group: "agents", icon: Brain, title: "Understand startup context", size: "wide",
     sentence: "See what goes into your agent's context when a new chat starts, and where to change it.",
     card: false,
-    action: setting("agents.providers", "Open a provider to see its initial context and where each item is configured."),
+    action: setting("agents.providers", "Open a provider's settings on this computer to see its initial context and where each item is configured."),
   },
 
   // Project brain
@@ -495,7 +495,7 @@ const TIP_LIST = [
     size: "screen", shot: { src: signInOnceShot, alt: `Providers on ${BRAND.CLOUD_NAME}: Codex, Cursor, Droid, Copilot and Pi, each signed in from MacBook or Mac Studio` },
     // Only what `providerLoginCarry.ts` carries: Claude's own login and Muse's never travel.
     sentence: `Sign in to an agent once, and your other computers and ${BRAND.CLOUD_NAME} have it too. Claude and Muse are the exceptions.`,
-    action: setting("agents.providers", `Sign in to a provider here. Pick ${BRAND.CLOUD_NAME} at the top to see where each sign-in came from.`),
+    action: setting("agents.providers", `Sign in to a provider here. Open ${BRAND.CLOUD_NAME} below the list to see where each sign-in came from.`),
   },
   {
     id: "keep-awake", group: "machines", icon: Moon, title: "Keep awake",

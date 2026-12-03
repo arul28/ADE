@@ -76,7 +76,7 @@ export function registerCloudSavedChatsIpc(args: { logger: Logger }): CloudSaved
     const baseUrl = credentials.signedIn() ? credentials.directoryBaseUrl() : null;
     if (!baseUrl) return null;
     try {
-      const proof = await createCloudApiClient({ baseUrl, accessToken: () => credentials.accessToken() })
+      const proof = await createCloudApiClient({ baseUrl, accessToken: credentials.accessToken })
         .savedChatProof(arg.machineKey, arg.chatId, arg.artifactId);
       return proof ? savedChatProofResultOf(proof) : null;
     } catch (error) {
@@ -102,7 +102,7 @@ export function registerCloudSavedChatsIpc(args: { logger: Logger }): CloudSaved
       const baseUrl = credentials.signedIn() ? credentials.directoryBaseUrl() : null;
       if (!baseUrl) return null;
       try {
-        const list = await createCloudApiClient({ baseUrl, accessToken: () => credentials.accessToken() }).savedSessions({ machineKey });
+        const list = await createCloudApiClient({ baseUrl, accessToken: credentials.accessToken }).savedSessions({ machineKey });
         // The newest copy's computer: a lane that moved keeps its machine key.
         const named = (list?.sessions ?? []).filter((row) => row.instanceId);
         named.sort((a, b) => b.updatedAt - a.updatedAt);

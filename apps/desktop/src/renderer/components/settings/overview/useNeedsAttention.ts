@@ -10,7 +10,7 @@ import { adeCloudEnabled } from "../../../state/cloudAccess";
 import type { AiConfig } from "../../../../shared/types/config";
 import type { ProviderInstance } from "../../../../shared/types/providerInstances";
 import { isProviderDisabled } from "../../../../shared/providerEnablement";
-import { THIS_MACHINE_NAME } from "../../../../shared/machineIdentity";
+import { THIS_MACHINE_ID, THIS_MACHINE_NAME } from "../../../../shared/machineIdentity";
 import { RELAY_HELD_BY_OTHER_ADE_APP } from "../../../../shared/connectionDiagnosis";
 import { ACCOUNT_SCOPE_ALL } from "../../../../shared/accountSettingsScope";
 import { MCP_SERVERS_SETTING_KEY, normalizeMcpRegistry } from "../../../../shared/mcpRegistry";
@@ -332,8 +332,8 @@ function providerItems(
     if (!provider.authAvailable && !lostLogin) return [];
     const name = humanizeProvider(provider.provider);
     // A provider without its own page (Devin, for one) opens the Providers grid.
-    const ownRoute = settingsRouteFor(`agents.provider.${provider.provider}`);
-    const route = ownRoute === "/settings" ? settingsRouteFor("agents.providers") : ownRoute;
+    const ownRoute = settingsRouteFor(`agents.provider.${provider.provider}`, THIS_MACHINE_ID);
+    const route = ownRoute === "/settings" ? settingsRouteFor("agents.providers", THIS_MACHINE_ID) : ownRoute;
     return [{
       id: `provider-${provider.provider}`,
       severity: "warning",

@@ -25,6 +25,7 @@ import { navigateUrlInAdeBrowser, openExternalUrl } from "../../../lib/openExter
 import { Banner } from "../../ui/notice";
 import { revealTerminalSessionInWork } from "../../work/ClaudeLoginPromptButton";
 import { settingsRouteFor } from "../../settings/settingsManifest";
+import { chatSettingsMachineId } from "../../chat/chatDeeplinks";
 import { cn } from "../../ui/cn";
 import { Dialog } from "../../ui/dialog";
 import { showToast } from "../toast/toastStore";
@@ -536,7 +537,9 @@ export function CloudAgentsPanel({
               <button
                 type="button"
                 onClick={() => {
-                  navigate(`${settingsRouteFor("agents.providers").split("#")[0]}&provider=${provider}`);
+                  // The list came from the tab's copy, so its sign-in is that computer's.
+                  const machineId = chatSettingsMachineId({ pin: tabCopyPinRef.current });
+                  navigate(`${settingsRouteFor("agents.providers", machineId).split("#")[0]}&provider=${provider}`);
                   onClose();
                 }}
                 className="inline-flex h-8 items-center rounded-lg px-3 text-[12px] font-medium text-white"

@@ -619,7 +619,7 @@ only when it is used and cannot start chats; a failed read is a "couldn't
 check" row; a project row can be ignored per folder
 ([project-health.md](./project-health.md#ignoring-a-check)).
 
-**Other machines** are reached from Machines or the Providers picker. A
+**Other machines** are reached from Machines or from a provider's accounts. A
 machine's page reads and writes through its pin; a row only that machine can
 change shows its value and "Change on that machine". GitHub and Linear calls
 carry the page's pin; browser steps open on this computer, and Linear browser
@@ -737,8 +737,22 @@ the global chord (both ⌘ on macOS, both Ctrl on Windows); see
 
 ## Providers
 
-`ProvidersSection.tsx` has one page per provider, for the machine picked at the
-top. A forced status read after a setup, key or sign-in re-reads only that
+`ProvidersSection.tsx` has one page per provider. With one computer it is the
+whole page. With several (`ProvidersPlace`, `SettingsMachineScope.tsx`):
+
+| URL | Shows |
+| --- | --- |
+| `?tab=agents` | Each provider once: how many accounts, and the computers it is signed in on |
+| `?tab=agents&provider=X` | Every account of that provider, with its computers and usage. Add, switches, models and API keys are This computer's |
+| `?tab=agents&provider=X&machine=Y` | The full page for one computer, as part of Machines: only that computer's accounts, plus version, troubleshooting, plugins, compaction and context window |
+| `?tab=agents&machine=ade-cloud` | What DAEX Cloud signs in with |
+
+A machine id this window does not know opens the page for every computer. Each
+reachable computer is asked when the list or a provider page opens (never a
+timer, never a cloud computer); the last answers stay in memory and show at once
+the next time (`useComputerSignIns.ts`).
+
+A forced status read after a setup, key or sign-in re-reads only that
 provider's model list on that machine (`refreshRuntimeCatalogsForMachine`).
 For the ACP providers the page-open diagnostics read
 (`ai.acpProviderDiagnostics`) never wakes a sleeping cloud computer; **Run

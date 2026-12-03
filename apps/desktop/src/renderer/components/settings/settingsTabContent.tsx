@@ -77,7 +77,7 @@ import { useComposioConnections } from "./integrations/useComposioConnections";
 import { useMacApps } from "./integrations/useMacApps";
 import { MAC_APP_IDS, type MacAppId } from "../../../shared/types/macAppsIntegration";
 import { isIntegrationId } from "./integrations/integrationBrand";
-import { SettingsMachineScopeProvider, useSettingsMachineScope } from "./SettingsMachineScope";
+import { SettingsMachineScopeProvider, useProvidersPlace, useSettingsMachineScope } from "./SettingsMachineScope";
 import { NoProjectCopyNotice, ProjectCopyBar, ProjectCopyScopeProvider, settingsCopyScope, useProjectCopyPage } from "./ProjectCopyScope";
 import {
   SETTINGS_ENTRIES,
@@ -127,7 +127,7 @@ const PROVIDER_ANCHOR_PREFIX = "ai-provider-";
 /** `#ai-harnesses` — the deeplink form of the harnesses page. */
 const HARNESSES_ANCHOR = "ai-harnesses";
 
-function providerIdFromHash(hash: string): string | null {
+export function providerIdFromHash(hash: string): string | null {
   const raw = decodeSettingsHash(hash);
   if (!raw.startsWith(PROVIDER_ANCHOR_PREFIX)) return null;
   return raw.slice(PROVIDER_ANCHOR_PREFIX.length) || null;
@@ -174,6 +174,7 @@ function AdeCloudSettingsPage() {
  */
 function AgentsTabContent() {
   const accountProviders = useAccountProvidersInSettings();
+  const place = useProvidersPlace();
   const location = useLocation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -187,6 +188,9 @@ function AgentsTabContent() {
     if (next) nextParams.set("provider", next);
     else nextParams.delete("provider");
     nextParams.delete("harnesses");
+    // Back from a tool picked in a computer's own list returns to that list.
+    if (next && place === "computer") nextParams.set("from", "tools");
+    else nextParams.delete("from");
     navigate(
       {
         pathname: location.pathname,
@@ -195,7 +199,7 @@ function AgentsTabContent() {
       },
       { replace: true },
     );
-  }, [location.pathname, navigate, searchParams]);
+  }, [location.pathname, navigate, place, searchParams]);
 
   if (accountProviders) {
     return <AccountCloudProvidersPanel />;
@@ -694,12 +698,8 @@ const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
  */
 const AGENTS_TAB_KIND = "machine" satisfies PickableSectionKind;
 
-/**
- * How a tab whose title names its machine reaches one, for the title's
- * machine picker: Providers by the machine route, else its section's kind.
- */
+/** How a tab whose title picks its machine (Android, Apple devices) reaches one. */
 export function settingsTabPickerKind(tab: SettingsTabId): PickableSectionKind {
-  if (tab === "agents") return AGENTS_TAB_KIND;
   const kind = TAB_SECTIONS[tab]?.[0]?.machine;
   return kind === "machine" ? kind : "routed";
 }
@@ -836,6 +836,8 @@ function MachineTabContent({
   machine: SettingsMachinePage | null;
   standalone: boolean;
 }) {
+  // One computer's providers are its "AI tools" everywhere else.
+  const agentsTitles = [useProvidersPlace() === "computer" ? "AI tools" : "Providers"];
   // A machine's own page lists every machine, offline ones included, and says
   // so itself.
   if (tab === "machines") return <SettingsColumn wide><MachinesPage machine={machine} /></SettingsColumn>;
@@ -857,9 +859,9 @@ function MachineTabContent({
     );
     if (!machine) return content;
     if (!machineSectionAvailable(AGENTS_TAB_KIND, machine)) {
-      return <MachineUnavailableNotice machine={machine} unavailableTitles={["Providers"]} />;
+      return <MachineUnavailableNotice machine={machine} unavailableTitles={agentsTitles} />;
     }
-    return <MachineRouted page={machine} titles={["Providers"]}>{content}</MachineRouted>;
+    return <MachineRouted page={machine} titles={agentsTitles}>{content}</MachineRouted>;
   }
   const sections = TAB_SECTIONS[tab];
   if (!sections) return null;

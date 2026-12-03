@@ -59,7 +59,12 @@ export type ProviderInstance = {
   isDefault: boolean;
   createdAt: string;
   /** Read out of the config home by `refreshAccounts()`; absent until then. */
-  account?: { email?: string; plan?: string };
+  account?: {
+    email?: string;
+    plan?: string;
+    /** Codex only: the ChatGPT workspace (one email can have several). Absent from an older brain. */
+    id?: string;
+  };
   /**
    * Claude only: when this account's stored claude.ai login ends, ISO 8601, as
    * the last chat on this machine reported it. May be an estimate, and the

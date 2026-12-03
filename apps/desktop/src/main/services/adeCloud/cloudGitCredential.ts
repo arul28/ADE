@@ -70,14 +70,14 @@ export type AccountAppConnection = "connected" | "not_connected" | "unknown";
  */
 export async function accountAppConnection(deps: {
   baseUrl: string | null;
-  accessToken: () => Promise<string | null>;
+  accessToken: (options?: { forceRefresh?: boolean }) => Promise<string | null>;
   fetch?: typeof fetch;
   logger?: { warn?: (event: string, data?: Record<string, unknown>) => void } | null;
 }): Promise<AccountAppConnection> {
   if (!deps.baseUrl) return "unknown";
   const client = createAccountAppTokenClient({
     ...(deps.fetch ? { fetchImpl: deps.fetch } : {}),
-    getAccountAccessToken: async () => await deps.accessToken().catch((error: unknown) => {
+    getAccountAccessToken: async (options) => await deps.accessToken(options).catch((error: unknown) => {
       deps.logger?.warn?.("cloud.git_preflight_app_token_failed", { error: error instanceof Error ? error.message : String(error) });
       return null;
     }),

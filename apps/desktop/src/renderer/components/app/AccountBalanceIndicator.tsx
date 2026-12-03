@@ -4,6 +4,7 @@ import type { AccountBalanceIssue } from "../../../shared/types/usage";
 import { SmartTooltip } from "../ui/SmartTooltip";
 import { cn } from "../ui/cn";
 import { settingsRouteFor } from "../settings/settingsManifest";
+import { chatSettingsMachineId } from "../chat/chatDeeplinks";
 import { useUsageSnapshot } from "../usage/useUsageSnapshot";
 
 const WARNING = "#FBBF24";
@@ -60,7 +61,8 @@ export function AccountBalanceIndicator() {
         } as React.CSSProperties}
         aria-label={`${label}. ${description}`}
         onClick={() => {
-          window.location.hash = `#${settingsRouteFor(settingsEntryFor(first))}`;
+          // The snapshot, and so the problem, is the tab's own machine's.
+          window.location.hash = `#${settingsRouteFor(settingsEntryFor(first), chatSettingsMachineId({ pin: null }))}`;
         }}
       >
         <WarningCircle size={12} weight="fill" aria-hidden="true" />

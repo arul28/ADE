@@ -1619,6 +1619,52 @@ describe("Remove signs the computer out, Forget hides it", () => {
     expect(await cloudRefused.json()).toMatchObject({ code: "machine_signed_out" });
   });
 
+  // `removedAfterTokenMs`: how long after the token was issued the account removed a computer. `cloudDeletedMs`: the
+  // removed key is a DAEX Cloud computer's, deleted this long after the removal (0: the delete removed it).
+  it.each([
+    ["a secrets route, a token from before the removal", "/cloud/sign-ins", {}, 60_000, null, null, "stale"],
+    ["a secrets route, another computer's key, a token from before the removal", "/cloud/sign-ins", { "x-ade-machine-key": "machine-b" }, 60_000, null, null, "stale"],
+    ["a secrets route, a token from after the removal", "/cloud/sign-ins", {}, -60_000, null, null, "allowed"],
+    ["a secrets route, a token from before a DAEX Cloud computer was deleted", "/cloud/sign-ins", {}, 60_000, 0, null, "allowed"],
+    ["a secrets route, a removed key that went on a cloud computer later", "/cloud/sign-ins", {}, 60_000, 60_000, null, "stale"],
+    ["another route, a token from before the removal", "/cloud/account", {}, 60_000, null, null, "allowed"],
+    ["a secrets route whose relay asks for a renewed token", "/cloud/sign-ins", { "x-ade-machine-key": "machine-b" }, -60_000, null, "account_token_stale", "stale"],
+  ] as const)("after a computer's removal: %s", async (_label, path, headers, removedAfterTokenMs, cloudDeletedMs, relayCode, expected) => {
+    const h = signOutHarness();
+    const token = await mintToken({ sub: "user_1" });
+    const removedAt = Date.now() + removedAfterTokenMs;
+    h.data.exec(`insert into revoked_machines (user_id, machine_key, revoked_at, sign_out) values ('user_1', 'machine-a', ${removedAt}, 1)`);
+    if (cloudDeletedMs !== null) {
+      h.data.exec(`insert into cloud_computers (instance_id, user_id, type, cpu, memory_gb, disk_gb, multiplier_milli, machine_key, status, status_changed_at, created_at, deleted_at)
+        values ('instance-1', 'user_1', 'default', 2, 4, 20, 1000, 'machine-a', 'deleted', 1, 1, ${removedAt + cloudDeletedMs})`);
+    }
+    const relayKeys: Array<string | null> = [];
+    const env = relayCode
+      ? {
+          ...h.env,
+          PUSH_RELAY_URL: RELAY_URL,
+          ACTIVITY_RELAY: {
+            fetch: async (_input: RequestInfo | URL, init?: RequestInit) => {
+              relayKeys.push(new Headers(init?.headers).get("x-ade-machine-key"));
+              return new Response(JSON.stringify({ ok: false, code: relayCode }), { status: 401 });
+            },
+          },
+        }
+      : h.env;
+    const response = await handleCloudRequest(new Request(`https://directory.test${path}`, {
+      headers: { authorization: `Bearer ${token}`, ...headers },
+    }), env as never);
+    if (expected === "allowed") {
+      expect(response.status).not.toBe(401);
+      expect(await response.text()).not.toContain("account_token_stale");
+      return;
+    }
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ code: "account_token_stale" });
+    // The relay calls made for the request name the caller's computer.
+    if (relayCode) expect(relayKeys.length > 0 && relayKeys.every((key) => key === "machine-b")).toBe(true);
+  });
+
   it("keeps a forgotten machine off the list until a deliberate reconnect or Show again", async () => {
     const h = signOutHarness();
     const token = await mintToken({ sub: "user_1" });

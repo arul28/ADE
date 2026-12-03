@@ -65,7 +65,7 @@ export type CloudApprovalMode = "ticket" | "browser";
 
 export type CloudMachineCreatorDeps = {
   client: () => Promise<CloudProvider>;
-  getAccountToken: () => Promise<string | null>;
+  getAccountToken: (options?: { forceRefresh?: boolean }) => Promise<string | null>;
   directoryBaseUrl: () => string | null;
   listAccountMachines: () => Promise<AdeAccountMachinesResult>;
   renameMachine: (machineKey: string, name: string) => Promise<unknown>;

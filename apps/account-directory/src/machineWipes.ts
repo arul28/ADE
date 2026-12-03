@@ -373,7 +373,7 @@ export async function handleWipeReceipt(
   // Compare and write in one statement: a second receipt changes nothing.
   // The gaps are the computer's word (not covered by the signature, which it
   // made before it knew them); they only ever weaken the "wiped" claim.
-  // The same batch signs the old key out (as Remove does) and queues its kept
+  // The same batch signs the old key out from now (as Remove does) and queues its kept
   // grants for the minute cron, so a confirmed wipe never leaves a sign-in
   // with nothing left to end it. Both run only when this receipt confirmed.
   const confirmedNow = `exists (
@@ -387,7 +387,7 @@ export async function handleWipeReceipt(
        where user_id = ?1 and machine_key = ?2 and nonce = ?3 and confirmed_at is null
     `).bind(row.user_id, machineKey, nonce, nowMs, JSON.stringify(parseGaps(record?.gaps))),
     db.prepare(`
-      update revoked_machines set reason = 'removed', sign_out = 1
+      update revoked_machines set reason = 'removed', sign_out = 1, revoked_at = ?4
        where user_id = ?1 and machine_key = ?2 and ${confirmedNow}
     `).bind(row.user_id, machineKey, nonce, nowMs),
     db.prepare(`

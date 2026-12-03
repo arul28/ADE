@@ -32426,7 +32426,7 @@ async function runServe(
             return null;
           }
         },
-        accountAccessToken: async () => (brainAccountAuthService.getStatus().signedIn ? await brainAccountAuthService.getAccessToken() : null),
+        accountAccessToken: async (options) => (brainAccountAuthService.getStatus().signedIn ? await brainAccountAuthService.getAccessToken(options) : null),
         readGithubToken: async () => {
           const quiet: Logger = { debug() {}, info() {}, warn() {}, error() {} };
           return await createHeadlessGitHubService(process.cwd(), quiet, {
@@ -32631,7 +32631,7 @@ async function runServe(
           const base = getSharedAccountDirectoryBaseUrl();
           if (!base || !brainAccountAuthService.getStatus().signedIn) throw new Error(`not signed in to a ${BRAND.NAME} account`);
           const { createCloudApiClient, CloudApiError } = await import("../../desktop/src/shared/cloudApiClient");
-          const api = createCloudApiClient({ baseUrl: base, accessToken: async () => await brainAccountAuthService.getAccessToken() });
+          const api = createCloudApiClient({ baseUrl: base, accessToken: async (options) => await brainAccountAuthService.getAccessToken(options) });
           try {
             return await api.launchStatus(launchId);
           } catch (error) {
@@ -32769,8 +32769,8 @@ async function runServe(
     const { createCloudApiClient } = await import("../../desktop/src/shared/cloudApiClient");
     return createCloudApiClient({
       baseUrl: base,
-      accessToken: async () => (brainAccountAuthService.getStatus().signedIn
-        ? await brainAccountAuthService.getAccessToken().catch(() => null)
+      accessToken: async (options) => (brainAccountAuthService.getStatus().signedIn
+        ? await brainAccountAuthService.getAccessToken(options).catch(() => null)
         : null),
     });
   };

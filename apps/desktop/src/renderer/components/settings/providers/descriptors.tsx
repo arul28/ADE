@@ -25,6 +25,7 @@ import { MuseAuthActions } from "./bodies/MuseAuthActions";
 import { MuseBody } from "./bodies/MuseBody";
 import { MUSE_DEFAULT_MODEL_ID, listCuratedModelDescriptors } from "../../../../shared/modelRegistry";
 import { PROVIDER_DISPLAY_NAME } from "../../../../shared/providers";
+import { isProviderLoginProvider, type ProviderLoginProvider } from "../../../../shared/types/providerLogins";
 import { OpenCodeBody, OpenCodeSignIn } from "./bodies/OpenCodeBody";
 import { ACP_PROVIDER_DESCRIPTORS } from "./acpProviders";
 import type {
@@ -36,7 +37,7 @@ import type {
   SettingsProviderId,
 } from "./types";
 import { statusProbeFailed } from "./types";
-import { providerStatusConnected } from "./providerConnected";
+import { providerSignedIn, providerStatusConnected } from "./providerConnected";
 import { SIGNED_IN_LABEL, signInStatusView } from "./providerSignInView";
 import { BRAND } from "../../../../shared/brand";
 
@@ -385,8 +386,7 @@ export const PROVIDER_DESCRIPTORS: ProviderDescriptor[] = [
       // providers is. With none, it still runs (free models), so "Ready".
       // The same rule as `daex providers status`: a login, or a key OpenCode
       // reads from its config or the environment.
-      const signedIn = (ctx.status?.opencodeProviders ?? []).some((provider) =>
-        provider.signedIn === true || provider.credentialSource != null);
+      const signedIn = providerSignedIn("opencode", ctx.status)?.signedIn === true;
       return {
         state: "connected",
         label: signedIn ? SIGNED_IN_LABEL : "Ready",
@@ -436,6 +436,10 @@ export function providerStatusFor(
   }
   return descriptor.status(ctx);
 }
+
+/** The providers with sign-ins to show per computer, in the list's order: every one of them. */
+export const SIGN_IN_PROVIDERS: ReadonlyArray<SettingsProviderId & ProviderLoginProvider> = PROVIDER_DESCRIPTORS
+  .flatMap(({ id }) => (isProviderLoginProvider(id) ? [id] : []));
 
 export function providerDescriptor(id: string): ProviderDescriptor | null {
   return BY_ID.get(id as SettingsProviderId) ?? null;

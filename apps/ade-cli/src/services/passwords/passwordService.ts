@@ -24,14 +24,15 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type {
-  PasswordImportResult,
-  PasswordItemSecret,
-  PasswordItemSummary,
-  PasswordLoginSecret,
-  PasswordPasskeySecret,
-  PasswordsStatus,
-  PasswordUseRecord,
+import {
+  PASSWORDS_CLOUD_SETTING_KEY,
+  type PasswordImportResult,
+  type PasswordItemSecret,
+  type PasswordItemSummary,
+  type PasswordLoginSecret,
+  type PasswordPasskeySecret,
+  type PasswordsStatus,
+  type PasswordUseRecord,
 } from "../../../../desktop/src/shared/types/passwords";
 import { createStoreRegistry } from "../account/accountCacheStore";
 import { EncryptedFileCredentialStore, type CredentialStore, type SyncCredentialStore } from "../credentials/credentialStore";
@@ -999,8 +1000,6 @@ export type PasswordService = ReturnType<typeof createPasswordService>;
  * cache opened items and rewrite the same file, losing each other's writes.
  */
 const registry = createStoreRegistry<PasswordService>();
-
-const PASSWORDS_CLOUD_SETTING_KEY = "passwords.cloudEnabled";
 
 /** The ADE Cloud switch, read and written as an ordinary account setting (it holds no secret). */
 export function passwordsCloudSwitch(settings: {

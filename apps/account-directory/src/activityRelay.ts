@@ -47,6 +47,14 @@ function trustedActivityRelayBaseUrl(env: Pick<ActivityRelayEnv, "PUSH_RELAY_URL
   return trustedHttpsOrigin(env.PUSH_RELAY_URL);
 }
 
+const MACHINE_DELETE_QUERIES = {
+  purge: "",
+  remove: "?signOut=1",
+  remove_cloud: "?signOut=1&cloud=1",
+  forget: "?revoke=0",
+  block: "?block=1",
+} as const;
+
 /**
  * Forward a machine membership change to the push relay.
  *
@@ -78,12 +86,15 @@ export async function callActivityRelay(
      * `purge`: Activity out, and the relay blocks the key when this account
      * had it. `remove`: the same, and the key is signed out, so the relay's
      * vault, settings and passwords refuse a request that names it.
+     * Tokens issued before it are asked to renew there too.
+     * `remove_cloud`: a deleted DAEX Cloud computer, signed out the same way;
+     * the account's other tokens stay as they are.
      * `forget`: Activity out, nothing blocked (the machine stays signed in).
      * `restore`: the deliberate re-pair clears the block.
      * `block`: Activity out and blocked, NOT signed out ("Sign out and wipe"
      * before its receipt: the computer still has to collect its wipe).
      */
-    operation: "purge" | "remove" | "forget" | "restore" | "block";
+    operation: "purge" | "remove" | "remove_cloud" | "forget" | "restore" | "block";
     machineKey: string;
     correlationId: string;
     options: ActivityRelayOptions;
@@ -100,13 +111,7 @@ export async function callActivityRelay(
   const path = `/attention/account/machines/${encodeURIComponent(args.machineKey)}`;
   const url = args.operation === "restore"
     ? `${baseUrl}${path}/pairing`
-    : args.operation === "remove"
-      ? `${baseUrl}${path}?signOut=1`
-      : args.operation === "forget"
-        ? `${baseUrl}${path}?revoke=0`
-        : args.operation === "block"
-          ? `${baseUrl}${path}?block=1`
-          : `${baseUrl}${path}`;
+    : `${baseUrl}${path}${MACHINE_DELETE_QUERIES[args.operation]}`;
   // Typed required and checked by the deploy preflight, but a Worker without
   // the binding must fail closed here, not throw.
   const fetchImpl = args.options.fetchImpl
@@ -171,6 +176,20 @@ async function sendToRelay(
   return { ok: false, reason };
 }
 
+/**
+ * Tell the push relay that a wiped computer is signed out now
+ * (`DELETE /directory/accounts/<userId>/machines/<key>` there). Its removal
+ * only blocked the key (`block`), and the receipt that ends it has no account
+ * token, so only the directory's secret travels.
+ */
+export async function signOutRelayMachine(
+  env: RelayAccountPurgeEnv,
+  userId: string,
+  machineKey: string,
+): Promise<ActivityRelayOutcome> {
+  return await sendDirectoryDelete(env, `/directory/accounts/${encodeURIComponent(userId)}/machines/${encodeURIComponent(machineKey)}`);
+}
+
 /** The slice of the env an account purge needs. The binding may be missing; the purge then fails closed. */
 export type RelayAccountPurgeEnv = {
   PUSH_RELAY_URL?: string;
@@ -193,13 +212,17 @@ export async function purgeRelayAccountData(
   env: RelayAccountPurgeEnv,
   userId: string,
 ): Promise<ActivityRelayOutcome> {
+  return await sendDirectoryDelete(env, `/directory/accounts/${encodeURIComponent(userId)}`);
+}
+
+async function sendDirectoryDelete(env: RelayAccountPurgeEnv, path: string): Promise<ActivityRelayOutcome> {
   const baseUrl = trustedActivityRelayBaseUrl(env);
   if (!baseUrl) return { ok: false, reason: "activity relay is not configured" };
   const directoryAuth = env.DIRECTORY_AUTH_SECRET?.trim();
   if (!directoryAuth) return { ok: false, reason: "directory relay authentication is not configured" };
   const relay = env.ACTIVITY_RELAY;
   if (!relay) return { ok: false, reason: "activity relay binding is not configured" };
-  return await sendToRelay(relay.fetch.bind(relay), `${baseUrl}/directory/accounts/${encodeURIComponent(userId)}`, {
+  return await sendToRelay(relay.fetch.bind(relay), `${baseUrl}${path}`, {
     method: "DELETE",
     headers: { accept: "application/json", "x-ade-directory-auth": directoryAuth },
   }, undefined);

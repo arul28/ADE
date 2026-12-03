@@ -181,5 +181,8 @@ export const SIGN_IN_CONFIG_SECRET_NAMES: ReadonlySet<string> = new Set([
   "ADE_ACCOUNT_DIRECTORY_URL",
 ]);
 
+/** The account settings key of the DAEX Cloud switch (Settings › Passwords). */
+export const PASSWORDS_CLOUD_SETTING_KEY = "passwords.cloudEnabled";
+
 /** What a Passwords call that needs Touch ID / Windows Hello fails with when the person says no. */
 export const PASSWORDS_PERSON_CHECK_DECLINED = "Cancelled.";

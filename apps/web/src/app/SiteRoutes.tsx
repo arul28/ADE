@@ -7,6 +7,7 @@ import { PairPage } from "./pages/PairPage";
 import { InvitePage } from "./pages/InvitePage";
 import { PricingPage } from "./pages/PricingPage";
 import { PrivacyPage } from "./pages/PrivacyPage";
+import { SecurityPage } from "./pages/SecurityPage";
 import { TermsPage } from "./pages/TermsPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { OgImage } from "../components/OgImage";
@@ -49,6 +50,7 @@ export function SiteRoutes() {
         {/* ADE Cloud invites, opened from the link an account shares. */}
         <Route path="/invite/:code" element={<InvitePage />} />
         <Route path="/privacy" element={<PrivacyPage />} />
+        <Route path="/security" element={<SecurityPage />} />
         <Route path="/terms" element={<TermsPage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Routes>

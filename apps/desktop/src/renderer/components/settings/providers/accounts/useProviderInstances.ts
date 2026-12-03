@@ -141,13 +141,14 @@ export function useProviderInstances(provider: ProviderInstanceProvider): Provid
  *
  * One read, every provider, because the list page renders all of them at once
  * and a per-row read would be ten round trips for two answers.
+ * `enabled`: false where no row shows it.
  */
-export function useProviderAccountCounts(): Partial<Record<ProviderInstanceProvider, number>> {
+export function useProviderAccountCounts(enabled = true): Partial<Record<ProviderInstanceProvider, number>> {
   const pin = useSettingsReadPin();
   const [counts, setCounts] = useState<Partial<Record<ProviderInstanceProvider, number>>>({});
 
   useEffect(() => {
-    const api = pinnedProviderInstances(pin);
+    const api = enabled ? pinnedProviderInstances(pin) : null;
     if (!api) return;
     let cancelled = false;
     void (async () => {
@@ -169,7 +170,7 @@ export function useProviderAccountCounts(): Partial<Record<ProviderInstanceProvi
     return () => {
       cancelled = true;
     };
-  }, [pin]);
+  }, [enabled, pin]);
 
   return counts;
 }

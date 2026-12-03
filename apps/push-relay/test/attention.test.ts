@@ -126,7 +126,7 @@ describe("account authentication configuration", () => {
         CLERK_SECONDARY_ISSUER: accepted.issuer,
         CLERK_SECONDARY_OAUTH_CLIENT_ID: "client-dev",
       },
-    )).resolves.toBe(accepted.userId);
+    )).resolves.toMatchObject({ userId: accepted.userId, issuedAtMs: expect.any(Number) });
 
     await expect(verifyAttentionBearerToken(
       new Request("https://push.example/attention/account/snapshot", {
@@ -402,6 +402,8 @@ async function accountRoute(
   options: {
     headers?: Record<string, string>;
     env?: Omit<Partial<AttentionRelayEnv>, "DB">;
+    /** The bearer's `iat` in epoch ms; a token issued now unless given. */
+    tokenIssuedAtMs?: number | null;
   } = {},
 ): Promise<Response> {
   const headers: Record<string, string> = { ...options.headers };
@@ -416,6 +418,7 @@ async function accountRoute(
     makeAttentionEnv(database, { DIRECTORY_AUTH_SECRET, ...options.env }),
     new URL(request.url),
     userId,
+    options.tokenIssuedAtMs === undefined ? Date.now() : options.tokenIssuedAtMs,
   );
   if (!response) throw new Error(`Attention route did not handle ${method} ${path}`);
   return response;
@@ -2715,6 +2718,7 @@ describe("account Attention contract", () => {
           env,
           new URL(request.url),
           "account-a",
+          Date.now(),
         );
 
       expect(response?.status).toBe(200);
@@ -2828,6 +2832,7 @@ describe("account Attention contract", () => {
           env,
           new URL(clearRequest.url),
           "account-a",
+          Date.now(),
         );
       expect(clearResponse?.status).toBe(200);
       expect(rows(database, `
@@ -2941,6 +2946,7 @@ describe("account Attention contract", () => {
           env,
           new URL(refreshRequest.url),
           "account-a",
+          Date.now(),
         );
       expect(refreshResponse?.status).toBe(200);
       expect(row<{ generation: string }>(database, `
@@ -3063,6 +3069,7 @@ describe("account Attention contract", () => {
           env,
           new URL(replacementRequest.url),
           "account-a",
+          Date.now(),
         );
       expect(replacementResponse?.status).toBe(200);
       expect(sendPush).toHaveBeenCalledTimes(2);
@@ -4878,6 +4885,7 @@ describe("account Attention contract", () => {
         env,
         new URL(request.url),
         "account-a",
+        Date.now(),
       );
       if (!response) throw new Error("Attention device route was not handled");
       return response;
@@ -7083,26 +7091,43 @@ describe("account machine lifecycle", () => {
     }
   });
 
-  it("refuses a signed-out machine key on the vault, settings and passwords, and never a request without it", async () => {
+  const REMOVED_AT = Date.parse("2026-11-30T10:00:00.000Z");
+  it.each([
+    ["the removed key, with a renewed token", "account-a", { "x-ade-machine-key": "removed-key" }, REMOVED_AT + 60_000, 403, "machine_signed_out"],
+    ["the removed key, with an older token", "account-a", { "x-ade-machine-key": "removed-key" }, REMOVED_AT - 60_000, 403, "machine_signed_out"],
+    ["no key, with an older token", "account-a", {}, REMOVED_AT - 60_000, 401, "account_token_stale"],
+    ["another key, with an older token", "account-a", { "x-ade-machine-key": "live-key" }, REMOVED_AT - 60_000, 401, "account_token_stale"],
+    ["no key, with a token naming no issue time", "account-a", {}, null, 401, "account_token_stale"],
+    ["no key, with a renewed token", "account-a", {}, REMOVED_AT + 60_000, null, null],
+    ["no key, with a token from the removal's own second", "account-a", {}, REMOVED_AT, null, null],
+    ["a key revoked before removals signed out", "account-a", { "x-ade-machine-key": "old-key" }, REMOVED_AT + 60_000, null, null],
+    ["a deleted DAEX Cloud computer's key, with a renewed token", "account-c", { "x-ade-machine-key": "cloud-key" }, REMOVED_AT + 60_000, 403, "machine_signed_out"],
+    ["no key, with a token from before a DAEX Cloud computer was deleted", "account-c", {}, REMOVED_AT - 60_000, null, null],
+    ["another account naming the key, with an older token", "account-b", { "x-ade-machine-key": "removed-key" }, REMOVED_AT - 60_000, null, null],
+  ] as const)("settings, the vault and passwords after a removal: %s", async (_label, userId, headers, tokenIssuedAtMs, status, code) => {
     const database = new SqliteD1Database();
     try {
+      // As the directory asks: a person's removal, and a deleted DAEX Cloud computer.
+      await directoryRoute(database, "account-a", "DELETE", "/attention/account/machines/removed-key?signOut=1");
+      await directoryRoute(database, "account-c", "DELETE", "/attention/account/machines/cloud-key?signOut=1&cloud=1");
+      database.native.prepare("update attention_revoked_machines set revoked_at = '2026-11-30T10:00:00.000Z'").run();
       database.native.prepare(`
         insert into attention_revoked_machines (user_id, machine_key, revoked_at, sign_out)
-        values ('account-a', 'removed-key', '2026-11-30T10:00:00.000Z', 1), ('account-a', 'old-key', '2026-01-01T00:00:00.000Z', 0)
+        values ('account-a', 'old-key', '2026-01-01T00:00:00.000Z', 0)
       `).run();
       for (const path of ["/attention/account/vault", "/attention/account/settings", "/attention/account/passwords/items"]) {
-        const refused = await accountRoute(database, "account-a", "GET", path, undefined, { headers: { "x-ade-machine-key": "removed-key" } });
-        expect(refused.status).toBe(403);
-        expect(await refused.json()).toMatchObject({ code: "machine_signed_out", revokedAt: Date.parse("2026-11-30T10:00:00.000Z") });
-        // No header, a revocation from before removals signed out, or another account's view of the key: never refused.
-        for (const [userId, headers] of [
-          ["account-a", {}],
-          ["account-a", { "x-ade-machine-key": "old-key" }],
-          ["account-b", { "x-ade-machine-key": "removed-key" }],
-        ] as const) {
-          const allowed = await accountRoute(database, userId, "GET", path, undefined, { headers });
-          expect(await allowed.text()).not.toContain("machine_signed_out");
+        const response = await accountRoute(database, userId, "GET", path, undefined, { headers, tokenIssuedAtMs });
+        if (status === null) {
+          const body = await response.text();
+          expect(body).not.toContain("machine_signed_out");
+          expect(body).not.toContain("account_token_stale");
+          continue;
         }
+        expect(response.status).toBe(status);
+        expect(await response.json()).toMatchObject({
+          code,
+          ...(code === "machine_signed_out" ? { revokedAt: REMOVED_AT } : {}),
+        });
       }
     } finally {
       database.close();

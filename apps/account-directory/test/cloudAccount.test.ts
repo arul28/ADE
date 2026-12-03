@@ -3462,6 +3462,16 @@ describe("ADE Cloud server launcher", () => {
   });
 
   it("one launch id makes one computer: a repeat answers the same launch, another account can't use it", async () => {
+    // The vault asks for a renewed token all along: a launch's own refusal is answered as it is, and one with room goes ahead.
+    Object.assign(harness.env, {
+      PUSH_RELAY_URL: "https://relay.test",
+      ACTIVITY_RELAY: { fetch: async () => new Response(JSON.stringify({ code: "account_token_stale" }), { status: 401 }) },
+    });
+    harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+    const refused = await harness.send(OWNER, "POST", "/cloud/launches", { ...launchBody, launchId: "0b7c2f4e-9a51-4d0e-8c1a-3f6b2d9e7a11", sizeId: "medium" });
+    expect([refused.status, ((await refused.json()) as { error?: { code?: string } }).error?.code]).toEqual([402, "out_of_hours"]);
+    harness.exec("update cloud_accounts set used_milli = 0 where user_id = ?", OWNER);
+
     const first = await harness.send(OWNER, "POST", "/cloud/launches", launchBody);
     expect(first.status).toBe(201);
     expect(await first.json()).toEqual(expect.objectContaining({ instanceId: "madenew12345", state: "joining" }));
@@ -4804,6 +4814,14 @@ describe("ADE Cloud automations", () => {
     expect((await harness.send(OWNER, "POST", `/cloud/automations/${underOld}/run`)).status).toBe(202);
     const launched = JSON.parse(String(harness.row("select request_json from cloud_launches").request_json)) as { project: { origin: string } };
     expect(launched.project.origin).toBe("github.com/acme/gadgets");
+
+    // The vault asks for a renewed token: nothing is written, and the old row stays for the retry.
+    const { ACTIVITY_RELAY: vault } = harness.env as unknown as { ACTIVITY_RELAY: unknown };
+    Object.assign(harness.env, { ACTIVITY_RELAY: { fetch: async () => new Response(JSON.stringify({ code: "account_token_stale" }), { status: 401 }) } });
+    const unread = await harness.send(OWNER, "PUT", `/cloud/automations/${underNew}`, { ruleVersion: later, enabled: true, spec: { ...spec([{ kind: "manual" }]), project: { origin: "https://github.com/acme/gadgets" } } });
+    expect([unread.status, ((await unread.json()) as { code?: string }).code]).toEqual([401, "account_token_stale"]);
+    expect(rows()).toEqual([underOld]);
+    Object.assign(harness.env, { ACTIVITY_RELAY: vault });
 
     // The same rule from a machine on the new name, a newer save: it replaces the old row.
     expect((await harness.send(OWNER, "PUT", `/cloud/automations/${underNew}`, { ruleVersion: later, enabled: true, spec: { ...spec([{ kind: "manual" }]), project: { origin: "https://github.com/acme/gadgets" } } })).status).toBe(200);
