@@ -44,7 +44,9 @@ const TAB_ON = "bg-fg/[0.09] text-fg";
  */
 export function ChatPrToolPane({ laneId, branchName, sessionTitle, sessionId, runtimePin }: ChatPrToolPaneProps) {
   const visiting = useVisitingPr(sessionId, runtimePin);
-  const facts = useVisitingFacts(visiting, visiting?.prPin ?? runtimePin);
+  // A GitHub-only PR's lane, if any, is another machine's: never resolve its
+  // id against this chat's lists; the names read at the click stand.
+  const facts = useVisitingFacts(visiting, visiting?.github ? null : visiting?.prPin ?? runtimePin);
   // The own PR's number, for the first tab's label; known once that tab has shown it.
   // A null (the pane still loading) keeps the last number rather than flicker.
   const [ownPr, setOwnPr] = useState<{ sessionId: string | null; number: number } | null>(null);

@@ -157,7 +157,10 @@ async function openPrFromElsewhere(
   scope: ChatRuntimeScope,
 ): Promise<boolean> {
   const lookup = { number: target.number, owner: target.owner, repo: target.repo };
-  const found = await findPrOnOtherMachines(lookup, scope.pin?.key ?? scope.binding?.key ?? null).catch(() => null);
+  const found = await findPrOnOtherMachines(lookup, scope.pin?.key ?? scope.binding?.key ?? null).catch((error: unknown) => {
+    console.warn("[chips] PR lookup on other machines failed", error);
+    return null;
+  });
   const owner = found?.laneChats[0] ?? null;
   const common = {
     prNumber: target.number,
@@ -180,8 +183,11 @@ async function openPrFromElsewhere(
   }
   const facts = await readGitHubPr(
     found ? { number: target.number, owner: found.pr.repoOwner, repo: found.pr.repoName } : lookup,
-    scope.pin,
-  ).catch(() => null);
+    scope.binding,
+  ).catch((error: unknown) => {
+    console.warn("[chips] GitHub read of the PR failed", error);
+    return null;
+  });
   if (!facts) return false;
   openVisitingPr(hostSessionId, {
     ...common,

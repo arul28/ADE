@@ -6,6 +6,7 @@ import { machineEntryForBinding } from "../../state/crossMachineLanes";
 import type { ChatRuntimeScope } from "./ChatRuntimeScope";
 import { openIssueRef } from "../../lib/issueNavigation";
 import { resolveProjectGitHubNumber } from "../issues/githubIssueStore";
+import { activeProjectRoot } from "./chatPrLocator";
 
 /**
  * Opening the `ade://` links that appear inside a chat — a chip in a reply, a
@@ -85,8 +86,8 @@ export function openChatDeeplinkTarget(
   //
   // GitHub numbers issues and pull requests from one sequence, so `#1407` may
   // be an issue: an issue opens in the issue viewer, where you are; anything
-  // else takes the PR route. The question is GitHub's, so any copy of the
-  // project can ask it: the tab's own, else the chat's.
+  // else takes the PR route. The chat's machine asks GitHub; with none known,
+  // the PRs page still reads a number as its own repository's.
   if (target.kind === "pr" && !target.repoOwner) {
     const prNumber = target.prNumber;
     const openPr = (repo?: { owner: string; repo: string } | null) => navigateToAppTarget({
@@ -94,11 +95,8 @@ export function openChatDeeplinkTarget(
       prNumber,
       ...(repo ? { repoOwner: repo.owner, repoName: repo.repo } : {}),
     });
-    const state = rootAppStoreApi.getState();
-    const projectRoot = state.projectBinding?.kind === "remote"
-      ? state.projectBinding.rootPath ?? null
-      : state.project?.rootPath ?? null;
-    const askPin = state.projectBinding ?? scope.pin;
+    const projectRoot = activeProjectRoot();
+    const askPin = scope.pin;
     if (!askPin || !projectRoot) {
       openPr();
       return;

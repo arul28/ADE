@@ -23,6 +23,14 @@ export type PrOnMachine = {
   blockedReason: string | null;
 };
 
+/** The project tab's root on its machine: the key its GitHub caches use. */
+export function activeProjectRoot(): string | null {
+  const state = rootAppStoreApi.getState();
+  return state.projectBinding?.kind === "remote"
+    ? state.projectBinding.rootPath ?? null
+    : state.project?.rootPath ?? null;
+}
+
 function matches(pr: PrSummary, target: PrLookupTarget): boolean {
   if (pr.githubPrNumber !== target.number) return false;
   if (target.owner && pr.repoOwner.toLowerCase() !== target.owner.toLowerCase()) return false;
@@ -55,7 +63,10 @@ export async function findPrOnOtherMachines(
     if (machine.pin && machine.pin.key === skipPinKey) continue;
     // The tab's machine keeps its rows in its own list, not in the union.
     const rows = machine.isActiveBinding
-      ? await listPrsCoalesced({ pin: machine.pin, projectRoot: state.project?.rootPath ?? null }).catch(() => [])
+      ? await listPrsCoalesced({ pin: machine.pin, projectRoot: state.project?.rootPath ?? null }).catch((error: unknown) => {
+        console.warn("[chips] PR lookup on the tab's machine failed", error);
+        return [];
+      })
       : all.prsByMachineId.get(machine.machineId) ?? [];
     for (const pr of rows) {
       if (!pr.laneId || pr.unmapped || !matches(pr, target)) continue;
@@ -88,20 +99,21 @@ export type GitHubPrFacts = { owner: string; repo: string; title: string | null;
  */
 export async function readGitHubPr(
   target: PrLookupTarget,
-  /** The machine that asks GitHub; any of the project's copies gives the same answer. */
+  /** The machine that asks GitHub (the chat's binding); any copy gives the same answer. */
   pin: OpenProjectBinding | null,
 ): Promise<GitHubPrFacts | null> {
-  const state = rootAppStoreApi.getState();
-  const projectRoot = state.projectBinding?.kind === "remote"
-    ? state.projectBinding.rootPath ?? null
-    : state.project?.rootPath ?? null;
-  const askPin = pin ?? state.projectBinding ?? null;
+  const projectRoot = activeProjectRoot();
+  const askPin = pin;
   if (target.owner && target.repo) {
+    // A failed read is in the issue cache's entry; the coordinates still open the PR.
     const issue = await loadGitHubIssue(projectRoot, target.owner, target.repo, target.number, { pin: askPin }).catch(() => null);
     if (issue && !issue.isPullRequest) return null;
     return { owner: target.owner, repo: target.repo, title: issue?.title ?? null, state: githubPrState(issue) };
   }
-  const resolved = await resolveProjectGitHubNumber(projectRoot, target.number, askPin).catch(() => null);
+  const resolved = await resolveProjectGitHubNumber(projectRoot, target.number, askPin).catch((error: unknown) => {
+    console.warn("[chips] GitHub lookup of a PR number failed", error);
+    return null;
+  });
   if (!resolved?.issue?.isPullRequest) return null;
   return { owner: resolved.owner, repo: resolved.repo, title: resolved.issue.title, state: githubPrState(resolved.issue) };
 }
