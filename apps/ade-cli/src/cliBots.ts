@@ -2,8 +2,8 @@
  * `daex scouts` (alias `daex bots`): DAEX Scouts from a terminal.
  *
  * - `list`, `show` and every registry edit (`create`, `rename`, `look`,
- *   `project`, `brain`, `home`, `mute`, `unmute`, `delete`) are account
- *   calls: this computer's brain with no project (`bots.list`,
+ *   `project`, `brain`, `home`, `mute`, `unmute`, `delete`, `pin`, `unpin`)
+ *   are account calls: this computer's brain with no project (`bots.list`,
  *   `botsRegistry.call`), so they work from any folder and wake nothing.
  * - What acts on a scout (`ask`, `send`, `status`, the brain's live switch,
  *   a new scout's first message) goes to that scout's HOME through the
@@ -39,16 +39,18 @@ import {
 import { BRAND } from "../../desktop/src/shared/brand";
 import { accountRepoScopeKey } from "../../desktop/src/shared/accountSettingsScope";
 import { accountProjectOrigins } from "../../desktop/src/shared/accountProject";
-import { defaultBotLookFor, firstFreeBotSkin, newBotId, normalizeBotName } from "../../desktop/src/shared/botRegistry";
+import { botChatPinId, defaultBotLookFor, firstFreeBotSkin, newBotId, normalizeBotName, parseBotPinId } from "../../desktop/src/shared/botRegistry";
 import {
   BOT_ANIMALS,
   BOT_ASK_MAX_TEXT_CHARS,
+  BOT_PINS_MAX,
   isBotAnimal,
   isBotSkinId,
   BOT_SKIN_IDS,
   type BotSkinId,
   isBotId,
   type BotHome,
+  type BotPinsWrite,
   type BotProjectNote,
   type BotRegistryWrite,
   type BotSummary,
@@ -56,7 +58,7 @@ import {
 
 export const SCOUTS_SUBCOMMANDS = [
   "list", "ls", "show", "create", "new", "rename", "look", "project", "brain", "model", "home", "move",
-  "mute", "unmute", "delete", "rm", "ask", "send", "status", "chat", "adopt",
+  "mute", "unmute", "delete", "rm", "ask", "send", "status", "chat", "adopt", "pin", "unpin", "screen",
 ] as const;
 
 export const SCOUTS_HELP_BODY = `  ${BRAND.BOTS_NAME}: the person's permanent helpers, each with a name and a face.
@@ -79,10 +81,14 @@ export const SCOUTS_HELP_BODY = `  ${BRAND.BOTS_NAME}: the person's permanent he
     $ daex scouts home <id|name> this|<machine>|cloud Move it to another computer
     $ daex scouts mute | unmute <id|name>            No sound, push or unread badge ("needs you" stays)
     $ daex scouts adopt <chat-id> --name "…"         Make a chat on this computer a ${BRAND.BOT_NOUN} (the person's terminal)
+    $ daex scouts pin <id|name|chat-id> [--machine <m>]  Pin to the top of the list, on every device (at most ${BOT_PINS_MAX})
+    $ daex scouts unpin <id|name|chat-id>
+    $ daex scouts screen stop <id|name>              Stop its own screen on this computer (the person's terminal)
     $ daex scouts delete <id|name>                   Refused: only the person deletes, in ${BRAND.NAME}
 
   A name that two ${BRAND.BOTS_NOUN} share is refused; use the id.
   \`show\` prints the ${BRAND.BOT_NOUN}'s chat id, so \`daex chat read <chat>\` works on it.
+  \`pin\` takes a ${BRAND.BOT_NOUN} or a chat's id (a chat on this computer, or --machine's); \`list\` shows the pins.
   A first message that reads as the person's own comes only from the person, in ${BRAND.NAME}:
   \`create --job\` sends the job as an ask from this terminal.
   Writes need the person's terminal. Inside a chat, a ${BRAND.BOT_NOUN} uses its own tools
@@ -95,12 +101,14 @@ const ASK_WAIT_DEFAULT_MS = 10 * 60_000;
 
 /* ── Reading the registry and a scout reference ── */
 
-function registryOf(value: unknown): { bots: BotSummary[]; deleted: Array<{ id: string; deletedAt: string }> } {
+function registryOf(value: unknown): { bots: BotSummary[]; deleted: Array<{ id: string; deletedAt: string }>; pins: string[] } {
   const raw = isRecord(value) && isRecord(value.result) && Array.isArray(value.result.bots) ? value.result : value;
-  if (!isRecord(raw) || !Array.isArray(raw.bots)) return { bots: [], deleted: [] };
+  if (!isRecord(raw) || !Array.isArray(raw.bots)) return { bots: [], deleted: [], pins: [] };
   return {
     bots: raw.bots.filter((bot): bot is BotSummary => isRecord(bot) && typeof bot.id === "string" && typeof bot.name === "string"),
     deleted: Array.isArray(raw.deleted) ? raw.deleted.filter((row): row is { id: string; deletedAt: string } => isRecord(row) && typeof row.id === "string") : [],
+    // The account's pins in order, gone scouts already dropped (an older brain sends none).
+    pins: Array.isArray(raw.pins) ? raw.pins.filter((id): id is string => parseBotPinId(id) !== null) : [],
   };
 }
 
@@ -367,12 +375,13 @@ function buildListPlan(): CliPlan {
     ...READ_PLAN,
     steps: [listStep],
     shapeResult: (values) => {
-      const { bots } = registryOf(values.list);
-      return { count: bots.length, scouts: bots.map(scoutRow) };
+      const { bots, pins } = registryOf(values.list);
+      return { count: bots.length, scouts: bots.map((bot) => ({ ...scoutRow(bot), pinned: pins.includes(bot.id) })), pins };
     },
     formatText: (result) => {
       const rows = isRecord(result) && Array.isArray(result.scouts) ? (result.scouts as JsonObject[]) : [];
-      if (!rows.length) return `No ${BRAND.BOTS_NOUN} on this account yet. The person makes one with + on the ${BRAND.BOTS_TAB_LABEL} tab.`;
+      const pins = isRecord(result) && Array.isArray(result.pins) ? (result.pins as string[]) : [];
+      if (!rows.length && !pins.length) return `No ${BRAND.BOTS_NOUN} on this account yet. The person makes one with + on the ${BRAND.BOTS_TAB_LABEL} tab.`;
       return [
         `${rows.length} ${rows.length === 1 ? BRAND.BOT_NOUN : BRAND.BOTS_NOUN}`,
         ...rows.map((row) => [
@@ -381,7 +390,9 @@ function buildListPlan(): CliPlan {
           `${row.homeName}`,
           `${row.status}${row.activity ? `: ${row.activity}` : ""}${row.muted ? ", muted" : ""}`,
           ...(row.project ? [`project ${row.project}`] : []),
+          ...(row.pinned ? ["pinned"] : []),
         ].join("  ·  ")),
+        ...(pins.length ? [`Pinned, in order: ${pins.map((id) => pinText(id, rows)).join(", ")}`] : []),
       ].join("\n");
     },
   };
@@ -999,6 +1010,163 @@ function buildChatPlan(args: string[]): CliPlan {
   };
 }
 
+/* ── Pins (`bots.pins`: account data, the same list the app and the phone show) ── */
+
+function pinText(id: string, rows: readonly JsonObject[]): string {
+  const named = parseBotPinId(id);
+  if (named?.kind === "chat") return `chat ${named.sessionId} (machine ${named.machineKey})`;
+  const row = rows.find((candidate) => candidate.id === id);
+  return row ? String(row.name) : id;
+}
+
+/** The scout `ref` names by id or exact name, or null when it names none (it may be a chat's id). */
+function scoutNamedBy(bots: readonly BotSummary[], ref: string): BotSummary | null {
+  const wanted = ref.trim();
+  if (isBotId(wanted)) return resolveScoutRef(bots, wanted);
+  const named = bots.filter((bot) => bot.name.trim().toLowerCase() === wanted.toLowerCase());
+  return named.length ? resolveScoutRef(bots, wanted) : null;
+}
+
+/** This computer's account key, or the machine `--machine` names (key or name), from `machines.list`. */
+function chatMachineKey(roster: unknown, machine: string | null): string {
+  const machines = isRecord(roster) && roster.state === "ok" && Array.isArray(roster.machines) ? roster.machines.filter(isRecord) : [];
+  if (machine) {
+    const needle = machine.trim().toLowerCase();
+    const hits = machines.filter((row) => asString(row.machineKey)?.toLowerCase() === needle || asString(row.name)?.trim().toLowerCase() === needle);
+    const key = hits.length === 1 ? asString(hits[0]!.machineKey) : null;
+    if (!key) throw new CliUsageError(`No single machine on your ${BRAND.NAME} account is "${machine}". daex machines list --text names them.`);
+    return key;
+  }
+  const key = asString(machines.find((row) => row.isThisMachine === true)?.machineKey);
+  if (!key) {
+    throw new CliToolError(
+      `This computer has no ${BRAND.NAME} account key yet, so a chat on it can't be pinned. Sign in (daex login), or pass --machine for a chat on another computer.`,
+      { code: "no_machine_key" },
+    );
+  }
+  return key;
+}
+
+function pinsWriteStep(next: (values: JsonObject) => string[] | null): InvocationStep {
+  return {
+    key: "result",
+    method: "botsRegistry.call",
+    optional: true,
+    skipWhen: (values) => next(values) === null,
+    params: (values) => ({ action: "registryWrite", args: { write: { part: "pins", value: { v: 1, ids: next(values) ?? [] } } satisfies BotPinsWrite } }),
+  };
+}
+
+function buildPinPlan(args: string[], pinned: boolean): CliPlan {
+  const verb = pinned ? "pin" : "unpin";
+  const machine = readValue(args, ["--machine"]);
+  const ref = firstStandalonePositional(args)?.trim() || null;
+  if (!ref) throw new CliUsageError(`scouts ${verb} needs a ${BRAND.BOT_NOUN} (its id or name) or a chat's id.`);
+  const bareChat = !parseBotPinId(ref);
+  // What the pin names; the same id the app writes (`setBotPinned`).
+  const target = (values: JsonObject): { id: string | null; label: string } => {
+    const { bots, pins } = registryOf(values.list);
+    const named = parseBotPinId(ref);
+    if (named?.kind === "chat") return { id: ref, label: `chat ${named.sessionId}` };
+    const bot = scoutNamedBy(bots, ref);
+    if (bot) return { id: bot.id, label: bot.name };
+    if (!pinned) {
+      // An unpin finds the chat's pin on whichever machine holds it.
+      const held = pins.filter((id) => {
+        const chat = parseBotPinId(id);
+        return chat?.kind === "chat" && chat.sessionId === ref && (!machine || chat.machineKey === machine);
+      });
+      if (held.length > 1) throw new CliUsageError(`Chat ${ref} is pinned on ${held.length} machines; pass --machine <key>.`);
+      return { id: held[0] ?? null, label: `chat ${ref}` };
+    }
+    const id = botChatPinId(chatMachineKey(values.roster, machine), ref);
+    if (!id) throw new CliUsageError(`"${ref}" isn't a ${BRAND.BOT_NOUN} on this account or a chat id that can be pinned.`);
+    return { id, label: `chat ${ref}` };
+  };
+  // The new list, or null when nothing changes. Pins append to the end; gone scouts drop out on the way.
+  const next = (values: JsonObject): string[] | null => {
+    const { bots, pins } = registryOf(values.list);
+    const { id } = target(values);
+    if (!id) return null;
+    if (pinned === pins.includes(id)) return null;
+    const live = new Set(bots.map((bot) => bot.id));
+    const list = (pinned ? [...pins, id] : pins.filter((held) => held !== id)).filter((held) => !isBotId(held) || live.has(held));
+    if (pinned && list.length > BOT_PINS_MAX) {
+      throw new CliToolError(`You can pin up to ${BOT_PINS_MAX}. Unpin one to pin another.`, { code: "pins_full" });
+    }
+    return list;
+  };
+  return {
+    kind: "execute",
+    label: `scouts ${verb}`,
+    ...WRITE_PLAN,
+    steps: [
+      listStep,
+      // A bare chat id is pinned under its machine's account key.
+      ...(pinned && bareChat ? [{ key: "roster", method: "machines.list", params: { includeProjects: false }, optional: true } satisfies InvocationStep] : []),
+      pinsWriteStep(next),
+    ],
+    shapeResult: (values) => {
+      const error = failedStep(values.result);
+      if (error) writeRefusalHint(new Error(error));
+      const { id, label } = target(values);
+      const changed = values.result !== undefined && values.result !== null;
+      const message = !id
+        ? `${label} isn't pinned.`
+        : changed
+          ? (pinned ? `Pinned ${label}. It shows at the top of the list on every device.` : `Unpinned ${label}.`)
+          : (pinned ? `${label} is already pinned.` : `${label} isn't pinned.`);
+      return { id, pinned, changed, message };
+    },
+    formatText: (result) => (isRecord(result) ? String(result.message) : ""),
+  };
+}
+
+/* ── A scout's own screen (`bots.screenStop`, the app's and the phone's stop) ── */
+
+function buildScreenPlan(args: string[]): CliPlan {
+  const verb = args[0] && !args[0].startsWith("-") ? args.shift()!.toLowerCase() : "";
+  if (verb !== "stop") throw new CliUsageError(`scouts screen takes stop: daex scouts screen stop <id|name>.`);
+  const ref = needRef(args, "screen stop");
+  return {
+    kind: "execute",
+    label: "scouts screen stop",
+    ...WRITE_PLAN,
+    // This computer's brain stops a screen it holds; a scout that lives
+    // elsewhere is stopped on its home or from the app.
+    steps: [
+      listStep,
+      {
+        key: "result",
+        method: "bots.screenStop",
+        optional: true,
+        params: (values) => ({ botId: resolveScoutRef(registryOf(values.list).bots, ref).id }),
+      },
+    ],
+    shapeResult: (values) => {
+      const bot = resolveScoutRef(registryOf(values.list).bots, ref);
+      const error = failedStep(values.result);
+      if (error) {
+        if (/^Only the user/i.test(error)) {
+          throw new CliToolError(
+            `Only the person stops a ${BRAND.BOT_NOUN}'s screen from a terminal. Inside its chat, a ${BRAND.BOT_NOUN} stops its own with \`daex screen\`.`,
+            { code: "person_only", cause: error },
+          );
+        }
+        if (/doesn't live on this computer/i.test(error) && bot.home) {
+          throw new CliToolError(
+            `${bot.name} lives on ${homeText(bot.home)}. Stop its screen on that computer (daex scouts screen stop ${bot.id}) or in the ${BRAND.NAME} app.`,
+            { code: "bot_not_hosted_here", botId: bot.id },
+          );
+        }
+        throw new CliToolError(error, { botId: bot.id });
+      }
+      return { id: bot.id, name: bot.name, stopped: true, message: `Stopped ${bot.name}'s screen.` };
+    },
+    formatText: (result) => (isRecord(result) ? String(result.message) : ""),
+  };
+}
+
 /* ── The family ── */
 
 export function buildScoutsPlan(args: string[], helpText: string): CliPlan {
@@ -1041,6 +1209,12 @@ export function buildScoutsPlan(args: string[], helpText: string): CliPlan {
       return buildChatPlan(args);
     case "adopt":
       return buildAdoptPlan(args);
+    case "pin":
+      return buildPinPlan(args, true);
+    case "unpin":
+      return buildPinPlan(args, false);
+    case "screen":
+      return buildScreenPlan(args);
     case "help":
       return { kind: "help", text: helpText };
     default:

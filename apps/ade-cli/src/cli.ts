@@ -35323,6 +35323,7 @@ async function runServe(
       projectRegistry,
       scopeRegistry,
       bots: scouts?.router ?? null,
+      botsSync: scouts?.syncHost ?? null,
       // A scout's own `daex` commands: its folder answers the bots scope's id,
       // and its calls reach that runtime only while it is up.
       botsScopeRuntime: scouts

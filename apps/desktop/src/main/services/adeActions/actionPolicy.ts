@@ -748,6 +748,16 @@ export function botsAdoptChatRefusal(caller: BotsCallCaller): { kind: "policy" |
   return { kind: "policy", message: `Only the user can make a chat a ${BRAND.BOT_NOUN}. Tell the user; do not look for another way.` };
 }
 
+/**
+ * `bots.screenStop` from this computer's brain (`daex scouts screen stop`):
+ * the person's own client only, as for an adopt. A scout stops its own
+ * screen with `daex screen`; the app and the phone stop it over sync.
+ */
+export function botsScreenStopRefusal(caller: BotsCallCaller): { kind: "policy" | "role"; message: string } | null {
+  if (caller.userClient && !caller.remoteBrain && callerHasRoleAtLeast(caller.role, "cto")) return null;
+  return { kind: "policy", message: `Only the user can stop a ${BRAND.BOT_NOUN}'s screen from a terminal. Tell the user; do not look for another way.` };
+}
+
 export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly string[]>> = {
   account: [
     "startLogin",

@@ -110,6 +110,8 @@ describe("checkRemoteAdeCommand", () => {
     ["write", "renaming a scout behind a flag", ["scout", "rename", "Research", "--name", "list"]],
     ["write", "writing in a scout's chat as the person", ["scouts", "send", "Research", "--text=hi"]],
     ["write", "making a chat a scout", ["scouts", "adopt", "chat-1", "--name", "Research"]],
+    ["write", "stopping a scout's screen", ["scouts", "screen", "stop", "Research"]],
+    ["write", "pinning a scout", ["scouts", "pin", "Research"]],
     ["read", "asking a scout", ["scouts", "ask", "Research", "--text=hi"]],
   ] as const)("%s access refuses %s", (scope, _label, args) => {
     const verdict = checkRemoteAdeCommand([...args], scope);

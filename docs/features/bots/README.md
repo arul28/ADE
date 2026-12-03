@@ -115,6 +115,15 @@ the same on every machine, the web client and the iPhone:
   (`unknown_part`) and refuses the write.
 - The list shows "Needs you", then "Pinned" (scouts and chats mixed, in pin
   order), then the rest.
+- From a terminal: `daex scouts pin <scout|chat-id>` and `daex scouts unpin
+  <…>` (the person's terminal; DAEX MCP refuses both). The argument is a
+  scout's id or name, a full `chat:<machineKey>:<sessionId>`, or a bare chat
+  id, pinned under this computer's key (`machines.list`'s `isThisMachine`) or
+  `--machine <key|name>`'s. They write the same `{ part: "pins" }` change
+  through `botsRegistry.call` `registryWrite`, with the app's rules: a new
+  pin goes at the end, gone scouts drop out, more than 20 is refused, a pin
+  already held is a no-op. `daex scouts list` marks pinned scouts and prints
+  the pins in order.
 
 ### Where Scouts is reached, and making one
 
@@ -218,6 +227,15 @@ desktop app attached, a scout browses in DAEX's browser.
 In the Computer tab, a stopped scout screen reads as stopped: a Stop in the
 live pane reads the screen again (the window list goes), and the pane offers
 no Start, since only the scout starts its screen, from its chat.
+
+From the person's terminal on the scout's home, `daex scouts screen stop
+<scout>` stops it: the brain's `bots.screenStop { botId }` runs the same
+`bots.screenStop` sync command the web client and the iPhone send
+(`runBotsRemoteCommand`), so it never boots the bots scope and answers the
+same sentences. It is the person's only (`botsScreenStopRefusal`: no chat,
+agent, run or connected app behind the terminal, the trusted role, this
+computer); DAEX MCP refuses it like `adopt`. A scout that lives on another
+computer is stopped there or in the app.
 
 ## Calling a scout
 

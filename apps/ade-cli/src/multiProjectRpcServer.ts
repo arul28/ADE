@@ -3,7 +3,8 @@ import { BRAND } from "../../desktop/src/shared/brand";
 import { BotCallError, readBotsCallParams, type BotHostRouter } from "./services/bots/botHostRouter";
 import { BOTS_SUBSCRIBE_CHAT_EVENTS_METHOD, BOTS_UNSUBSCRIBE_CHAT_EVENTS_METHOD, subscribeBotChatEvents } from "./services/bots/botChatEventRpc";
 import { BOTS_SCOPE_PROJECT_ID, botsScopePersonScreenRefusal, botsScopeProjectCommandRefusal, isBotsScopeRoot } from "./services/bots/botsScopeRouting";
-import { botsCallRefusal } from "../../desktop/src/main/services/adeActions/actionPolicy";
+import { botsCallRefusal, botsScreenStopRefusal, type BotsCallCaller } from "../../desktop/src/main/services/adeActions/actionPolicy";
+import { runBotsRemoteCommand, type BotsSyncHost } from "./services/sync/botRemoteCommands";
 import { BOT_ASK_MAX_TEXT_CHARS, isBotId, type BotAskArgs } from "../../desktop/src/shared/types/bots";
 import { recordMachinesForgotten } from "../../desktop/src/main/services/remoteRuntime/machinesForgottenMarker";
 import { readGitOriginUrl as readCheckoutOriginUrl } from "../../desktop/src/main/services/projects/recentProjectSummary";
@@ -437,6 +438,12 @@ export type MultiProjectRpcHandlerOptions = {
    * events, for a page watching it). Absent: no scouts on this runtime.
    */
   bots?: Pick<BotHostRouter, "call" | "list" | "subscribe"> & Partial<Pick<BotHostRouter, "resolve" | "port" | "subscribeChat" | "adoptChat" | "notifyFromChat" | "available">> | null;
+  /**
+   * DAEX Scouts: the host the phone's and the web client's `bots.*` sync
+   * commands use. `bots.screenStop` here runs that same command for the
+   * person's terminal (`daex scouts screen stop`). Absent: no scouts here.
+   */
+  botsSync?: BotsSyncHost | null;
   /**
    * DAEX Scouts: the bots scope's folder and its runtime when it is already
    * up. A scout's own `daex` commands carry its folder as their project
@@ -911,6 +918,7 @@ const RUNTIME_METHODS = new Set([
   BOTS_SUBSCRIBE_CHAT_EVENTS_METHOD,
   BOTS_UNSUBSCRIBE_CHAT_EVENTS_METHOD,
   "bots.adoptChat",
+  "bots.screenStop",
   "bots.route",
   "bots.ask",
   "botsRegistry.call",
@@ -3487,6 +3495,21 @@ export function createMultiProjectRpcRequestHandler(
     };
   };
 
+  /**
+   * The person at this computer, for what a terminal may do as the person (an
+   * adopt, a scout's screen stop): the desktop, or a terminal with no chat,
+   * run or connected app behind it, at the trusted role. `botsCallCaller`
+   * keeps `userClient` for the desktop, so a terminal still never deletes.
+   */
+  const botsPersonCaller = (): BotsCallCaller => {
+    const caller = botsCallCaller();
+    if (caller.userClient || caller.remoteBrain) return caller;
+    const identity = callerIdentity();
+    const connectedApp = typeof identity?.remoteMcpConnectionId === "string" && identity.remoteMcpConnectionId.trim().length > 0;
+    const terminal = !options.peerDeviceId && !connectedApp && !callerIdentityIsAgent(identity);
+    return { ...caller, userClient: terminal };
+  };
+
   /** A `BotCallError` as the JSON-RPC error its kind means; anything else as it is. */
   const botCallRpcError = (error: unknown): unknown => {
     if (!(error instanceof BotCallError)) return error;
@@ -4730,9 +4753,25 @@ export function createMultiProjectRpcRequestHandler(
       const bots = options.bots;
       if (!bots?.adoptChat) throw new JsonRpcError(JsonRpcErrorCode.methodNotFound, `${BRAND.BOTS_NAME} aren't available on this runtime.`);
       try {
-        return await bots.adoptChat(params, botsCallCaller());
+        return await bots.adoptChat(params, botsPersonCaller());
       } catch (error) {
         throw botCallRpcError(error);
+      }
+    }
+
+    // A scout's own screen on this computer stopped from the person's
+    // terminal: the same command the app and the phone send over sync. It
+    // never boots the scope; a scout with no screen open or living elsewhere
+    // is refused in plain words.
+    if (method === "bots.screenStop") {
+      const host = options.botsSync;
+      if (!host) throw new JsonRpcError(JsonRpcErrorCode.methodNotFound, `${BRAND.BOTS_NAME} aren't available on this runtime.`);
+      const refusal = botsScreenStopRefusal(botsPersonCaller());
+      if (refusal) throw new JsonRpcError(JsonRpcErrorCode.policyDenied, refusal.message, { code: "policy_refused" });
+      try {
+        return await runBotsRemoteCommand(host, "bots.screenStop", { botId: params.botId }, { controller: true });
+      } catch (error) {
+        throw new JsonRpcError(JsonRpcErrorCode.toolFailed, error instanceof Error ? error.message : String(error));
       }
     }
 
