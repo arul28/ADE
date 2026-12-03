@@ -31,7 +31,6 @@ import {
   parseDeeplink,
   type DeeplinkTarget,
 } from "../../../shared/deeplinks";
-import { targetToWebUrl } from "../shell/webTargetPaths";
 import {
   browserAccountIsSignedIn,
   type BrowserAccountClient,
@@ -80,7 +79,7 @@ type RelayResult = {
  * blocker that did not see this click as user-initiated — so the caller can
  * fall back to navigating in place rather than leaving the click dead.
  */
-function openWebTargetInNewTab(target: DeeplinkTarget): boolean {
+async function openWebTargetInNewTab(target: DeeplinkTarget): Promise<boolean> {
   if (typeof window === "undefined") return false;
   // The new tab must not reach back into this one, but "noopener" in the
   // features string makes `window.open` always return null, so a blocked popup
@@ -91,6 +90,10 @@ function openWebTargetInNewTab(target: DeeplinkTarget): boolean {
     opened = window.open("about:blank", "_blank");
     if (!opened) return false;
     opened.opener = null;
+    // Loaded here, not at the top: it brings the whole settings manifest, which
+    // the first load must not carry. After `window.open`, so the click still
+    // counts as the person's own.
+    const { targetToWebUrl } = await import("../shell/webTargetPaths");
     opened.location.href = targetToWebUrl(target);
     return true;
   } catch {
@@ -694,7 +697,7 @@ export function createAttentionNamespace(
     // Web opens the agent in a NEW TAB: the current tab is a workspace the
     // user is in the middle of, and an Activity click is a side errand.
     // A blocked popup is not a failure — fall back to navigating in place.
-    if (openWebTargetInNewTab(parsed.target)) return;
+    if (await openWebTargetInNewTab(parsed.target)) return;
     infra.events.emit("navigate", { target, source: "attention" });
   };
 
