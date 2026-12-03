@@ -194,6 +194,35 @@ function validApproval(db: DatabaseSync, review: ReviewedInstall, approval: stri
     .get(approval, review.fingerprint, Date.now()));
 }
 
+const VERSION_DIR = /^item-(?:(\d+)-)?[a-zA-Z0-9]{6}$/;
+
+function processIsRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+function reclaimInterruptedInstalls(root: string, versions: string): void {
+  const inactive: string[] = [];
+  for (const entry of fs.readdirSync(versions, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const match = VERSION_DIR.exec(entry.name);
+    if (!match) continue;
+    const pid = match[1] ? Number(match[1]) : null;
+    if (pid === null) {
+      const stat = fs.statSync(path.join(versions, entry.name), { throwIfNoEntry: false });
+      if (!stat || Date.now() - stat.mtimeMs < 15 * 60_000) continue;
+    } else if (processIsRunning(pid)) {
+      continue;
+    }
+    inactive.push(entry.name);
+  }
+  removeUnusedVersions(root, inactive);
+}
+
 function removeUnusedVersions(root: string, directories: (string | undefined)[]): void {
   if (directories.every((directory) => !directory)) return;
   try {
@@ -201,7 +230,7 @@ function removeUnusedVersions(root: string, directories: (string | undefined)[])
       const reference = db.prepare(`SELECT 1 FROM pins
         WHERE json_extract(current, '$.directory') = ? OR json_extract(previous, '$.directory') = ? LIMIT 1`);
       for (const directory of directories) {
-        if (!directory || !/^item-[a-zA-Z0-9]{6}$/.test(directory) || reference.get(directory, directory)) continue;
+        if (!directory || !VERSION_DIR.test(directory) || reference.get(directory, directory)) continue;
         fs.rmSync(path.join(root, "versions", directory), { recursive: true, force: true });
       }
     });
@@ -222,7 +251,8 @@ export async function applyMarketplaceInstall(root: string, review: ReviewedInst
   const { key, source, commit, item, scope } = review;
   const versions = path.join(root, "versions");
   await fs.promises.mkdir(versions, { recursive: true, mode: 0o700 });
-  const staging = await fs.promises.mkdtemp(path.join(versions, "item-"));
+  reclaimInterruptedInstalls(root, versions);
+  const staging = await fs.promises.mkdtemp(path.join(versions, `item-${process.pid}-`));
   const skill = item.item.type === "skill";
   const itemDir = skill ? path.join(staging, item.name) : staging;
   let retained = false;

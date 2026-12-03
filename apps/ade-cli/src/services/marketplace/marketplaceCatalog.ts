@@ -96,6 +96,7 @@ export async function readMarketplaceCatalog(
   const manifest = tree.find((entry) => entry.path === `${prefix}marketplace.json`)
     ?? tree.find((entry) => entry.path === `${prefix}library.json`);
   if (!manifest) {
+    const selectedSkill = tree.find((entry) => entry.path === `${prefix}SKILL.md`);
     const items = tree.flatMap(({ path }) => {
       if (!path.startsWith(prefix) || !path.endsWith("/SKILL.md")) return [];
       const itemPath = path.slice(prefix.length, -"/SKILL.md".length);
@@ -105,6 +106,10 @@ export async function readMarketplaceCatalog(
         parts.some((part) => BLOCKED_DIRS.has(part.toLowerCase()))) return [];
       return [{ id: itemId, type: "skill", path: marketplacePath(`${prefix}${itemPath}`) }];
     });
+    if (selectedSkill) {
+      const metadata = parseSkillMetadata(decode(await readFile(selectedSkill, readBlob)), folder.split("/").at(-1));
+      items.unshift({ id: metadata.name, type: "skill", path: folder });
+    }
     if (!items.length) throw new Error("No marketplace manifest or Agent Skills were found in this folder.");
     if (items.length > MARKETPLACE_MAX_ITEMS) throw new Error("Too many skills. Choose a smaller source folder.");
     const seen = new Set<string>();
@@ -146,13 +151,32 @@ export async function readMarketplaceCatalog(
   return { name, description, format, items };
 }
 
+function parseSkillMetadata(content: string, folderName: string | undefined) {
+  const frontMatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content)?.[1];
+  let meta: Record<string, unknown> | null = null;
+  try {
+    if (frontMatter) meta = record(parseYaml(frontMatter, { maxAliasCount: 0, uniqueKeys: true }));
+  } catch {
+    throw new Error("The skill has invalid YAML front matter.");
+  }
+  const name = id(meta?.name);
+  const description = text(meta?.description, 1024);
+  if ((folderName && name !== folderName) || !description) {
+    throw new Error("The skill needs a name matching its folder and a nonempty description.");
+  }
+  if (meta && Object.hasOwn(meta, "allowed-tools")) {
+    throw new Error("Marketplace skills cannot declare preapproved tools.");
+  }
+  return { name, description, license: text(meta?.license, 256) || null, compatibility: text(meta?.compatibility, 500) || null };
+}
+
 export async function inspectMarketplaceItem(
   item: MarketplaceCatalogItem, tree: MarketplaceTreeEntry[], readBlob: ReadBlob,
 ): Promise<{ preview: MarketplaceItemPreview; contents: Map<string, Buffer> }> {
   if (!marketplaceItemSupported(item.type)) throw new Error(`The ${item.type} item type is not supported yet.`);
-  const path = marketplacePath(item.path);
   const skill = item.type === "skill";
-  const prefix = skill ? `${path}/` : `${path.slice(0, path.lastIndexOf("/") + 1)}`;
+  const path = skill && item.path === "" ? "" : marketplacePath(item.path);
+  const prefix = skill ? (path ? `${path}/` : "") : path.slice(0, path.lastIndexOf("/") + 1);
   const primary = skill ? `${prefix}SKILL.md` : path;
   const entries = tree.filter((entry) => skill ? entry.path.startsWith(prefix) : entry.path === primary);
   if (!entries.some((entry) => entry.path === primary)) throw new Error(`Marketplace item is missing ${primary}.`);
@@ -196,23 +220,7 @@ export async function inspectMarketplaceItem(
   let license: string | null = null;
   let compatibility: string | null = null;
   if (skill) {
-    const frontMatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content)?.[1];
-    let meta: Record<string, unknown> | null = null;
-    try {
-      if (frontMatter) meta = record(parseYaml(frontMatter, { maxAliasCount: 0, uniqueKeys: true }));
-    } catch {
-      throw new Error("The skill has invalid YAML front matter.");
-    }
-    name = id(meta?.name);
-    description = text(meta?.description, 1024);
-    if (name !== path.split("/").at(-1) || !description) {
-      throw new Error("The skill needs a name matching its folder and a nonempty description.");
-    }
-    if (meta && Object.hasOwn(meta, "allowed-tools")) {
-      throw new Error("Marketplace skills cannot declare preapproved tools.");
-    }
-    license = text(meta?.license, 256) || null;
-    compatibility = text(meta?.compatibility, 500) || null;
+    ({ name, description, license, compatibility } = parseSkillMetadata(content, path.split("/").at(-1)));
   } else if (item.type === "theme") {
     const parsed = parseAdeThemeFile(content);
     if (!parsed.ok) throw new Error(parsed.error);

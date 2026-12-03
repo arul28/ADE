@@ -38,6 +38,15 @@ describe("marketplace source and content validation", () => {
     expect(catalog).not.toHaveProperty("trusted");
   });
 
+  it.each(["", "skills/example"])("discovers a skill directly in the selected folder %j", async (folder) => {
+    const prefix = folder ? `${folder}/` : "";
+    const { tree, read } = treeFixture([[`${prefix}SKILL.md`, skill], [`${prefix}references/context.md`, "Context"]]);
+    const catalog = await readMarketplaceCatalog(tree, folder, read);
+    const { preview } = await inspectMarketplaceItem(catalog.items[0], tree, read);
+    expect(preview.name).toBe("example");
+    expect(preview.files.map((file) => file.path)).toContain("references/context.md");
+  });
+
   it.each<[string, [string, string, string?][], RegExp]>([
     ["symlink", [["reference.md", "../../private", "120000"]], /link or submodule/],
     ["Windows device name", [["CON.txt", "data"]], /portable/],

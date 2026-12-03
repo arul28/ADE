@@ -39,7 +39,7 @@ function previewLines(item: MarketplaceItemPreview): string[] {
 export async function runMarketplaceCommand(args: string[], cwd: string): Promise<{ output: string; exitCode: number }> {
   if (isRemoteMcpInvocation()) throw new Error("Marketplace access is available from your own CLI session.");
   const [verb, ...rest] = args;
-  if (!verb || verb === "--help" || verb === "-h") return { output: `${USAGE}\n`, exitCode: 0 };
+  if (!verb || verb === "--help" || verb === "-h" || args.every((arg) => arg === "--text" || arg === "--json")) return { output: `${USAGE}\n`, exitCode: 0 };
   const { values, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,

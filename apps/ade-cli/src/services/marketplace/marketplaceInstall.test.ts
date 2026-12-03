@@ -57,7 +57,15 @@ describe("marketplace install approval and activation", () => {
     await fs.unlink(versionsPath);
     await fs.rename(`${versionsPath}.saved`, versionsPath);
     expect(readInstalledMarketplaceItem(root, root, firstPin.key).content.toString()).toBe("First version");
+    const abandoned = path.join(versionsPath, "item-aaaaaa");
+    const active = path.join(versionsPath, `item-${process.pid}-zzzzzz`);
+    await fs.mkdir(abandoned);
+    await fs.mkdir(active);
+    const older = new Date(Date.now() - 30 * 60_000);
+    await fs.utimes(abandoned, older, older);
     await applyMarketplaceInstall(root, next.review, next.contents, approval);
+    await expect(fs.stat(abandoned)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(active)).resolves.toBeDefined();
     await expect(applyMarketplaceInstall(root, next.review, next.contents, competing)).rejects.toThrow(/revision changed/i);
     changeMarketplaceInstall(root, firstPin.key, "library", "rollback");
     expect(readInstalledMarketplaceItem(root, root, firstPin.key).content.toString()).toBe("First version");
