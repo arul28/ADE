@@ -274,13 +274,16 @@ function coerceRecord(
  * resolved SSH aliases hold the alias form. This runs on reads that callers
  * see, never inside the registry lock: the ssh lookup can take a moment.
  */
-function withCanonicalOrigin(record: ProjectRecord): ProjectRecord {
-  // A project added before it had an origin (or while git could not answer)
-  // was saved with none. Every other machine learns the repository from this
-  // list, so read the config file again: no process, cached by its mtime.
-  const gitOriginUrl = record.gitOriginUrl
-    ? canonicalGitOriginUrl(record.gitOriginUrl)
-    : readGitConfigOriginForIdentity(record.rootPath);
+function withCanonicalOrigin(record: ProjectRecord, options: { readFolder?: boolean } = {}): ProjectRecord {
+  // The folder's git config is the truth, the saved origin only its fallback.
+  // Every other machine learns the repository from this list, and an origin
+  // changes after it was saved: a repository renamed on GitHub (arul28/ADE
+  // became arul28/DAEX) gets its new address in the config, and a saved copy
+  // kept reporting the old one. The saved origin stands when the config names
+  // none (folder gone or not mounted, no origin) or the folder is not read.
+  // A file read, cached by its mtime; no process.
+  const live = options.readFolder === false ? null : readGitConfigOriginForIdentity(record.rootPath);
+  const gitOriginUrl = live ?? (record.gitOriginUrl ? canonicalGitOriginUrl(record.gitOriginUrl) : null);
   return gitOriginUrl === record.gitOriginUrl ? record : { ...record, gitOriginUrl };
 }
 
@@ -315,11 +318,10 @@ export class ProjectRegistry {
   }
 
   list(): ProjectRecord[] {
-    // A record saved without an origin reads it from the project's git config
-    // on every call; a refused project's folder is not read for it. A saved
-    // origin is still canonicalized (string work only).
+    // Each record reads its origin from the project's git config (mtime-cached);
+    // a refused project's folder is not read, and keeps its saved origin.
     return this.read().projects.map((record) =>
-      (!record.gitOriginUrl && this.folderReadSkip(record.projectId) ? record : withCanonicalOrigin(record)));
+      withCanonicalOrigin(record, { readFolder: !this.folderReadSkip(record.projectId) }));
   }
 
   /**
@@ -409,8 +411,9 @@ export class ProjectRegistry {
     this.assertProjectDataAvailable(known);
     ensureProjectAdeDir(normalized);
     this.recordDatabaseIfPresent(projectId, normalized);
-    // Outside the lock: it starts git, which can take seconds.
-    const gitOriginUrl = known?.gitOriginUrl ?? readGitOriginUrl(normalized);
+    // Outside the lock: it can start git, which can take seconds. The folder's
+    // origin replaces the saved one, so the file follows a changed origin.
+    const gitOriginUrl = readGitOriginUrl(normalized) ?? known?.gitOriginUrl ?? null;
     return withCanonicalOrigin(this.mutate("add", { projectId, rootPath: normalized }, (file) => {
       const now = Date.now();
       const existingIndex = file.projects.findIndex(matches);
@@ -421,7 +424,7 @@ export class ProjectRegistry {
         displayName: existing?.displayName ?? path.basename(normalized),
         addedAt: existing?.addedAt ?? now,
         lastOpenedAt: now,
-        gitOriginUrl: existing?.gitOriginUrl ?? gitOriginUrl,
+        gitOriginUrl: gitOriginUrl ?? existing?.gitOriginUrl ?? null,
         catalogVisibility:
           existing?.catalogVisibility === "recent" ||
           registration.catalogVisibility === "recent"
@@ -612,8 +615,9 @@ export class ProjectRegistry {
     const oldCandidateIds = oldCandidates.map((root) => deriveProjectId(root));
     const isOld = (record: ProjectRecord) =>
       oldCandidates.includes(record.rootPath) || oldCandidateIds.includes(record.projectId);
-    // Outside the lock: it starts git, which can take seconds.
-    const knownOrigin = this.read().projects.find(isOld)?.gitOriginUrl ?? readGitOriginUrl(newNormalized);
+    // Outside the lock: it can start git, which can take seconds. The new
+    // folder's origin first, as in `add`.
+    const knownOrigin = readGitOriginUrl(newNormalized) ?? this.read().projects.find(isOld)?.gitOriginUrl ?? null;
     const { next, oldId } = this.mutate("relocate", { projectId: newId, rootPath: newNormalized }, (file) => {
       const index = file.projects.findIndex(isOld);
       const existing = index >= 0 ? file.projects[index]! : null;
@@ -627,7 +631,7 @@ export class ProjectRegistry {
           : path.basename(newNormalized),
         addedAt: existing?.addedAt ?? Date.now(),
         lastOpenedAt: Date.now(),
-        gitOriginUrl: existing?.gitOriginUrl ?? knownOrigin,
+        gitOriginUrl: knownOrigin ?? existing?.gitOriginUrl ?? null,
         catalogVisibility: existing?.catalogVisibility ?? "recent",
         registrationSource: existing?.registrationSource ?? "desktop",
         // Same repository, same account project: only the copy id changes.

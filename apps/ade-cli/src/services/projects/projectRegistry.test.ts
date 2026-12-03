@@ -481,7 +481,7 @@ describe("ProjectRegistry", () => {
     expect(updated.gitOriginUrl).toBe("git@github.com:arul28/ADE.git");
   });
 
-  it("lists the origin of a project that was saved without one, from the config file alone", () => {
+  it("lists the origin from the config file alone, for a project saved without one or with an origin that changed since", () => {
     // Other machines learn which repository a project is from this list, so a
     // record saved before the origin existed must not answer "none" forever.
     const homeDir = makeTempRoot("ade-project-registry-list-origin-");
@@ -515,6 +515,22 @@ describe("ProjectRegistry", () => {
 
     expect(registry.get(registered.projectId)?.gitOriginUrl).toBe("https://github.com/arul28/ADE.git");
     expect(spawnSyncMock).not.toHaveBeenCalled();
+
+    // Saved with that origin, then the repository is renamed on GitHub and the
+    // config gets the new address: the list and the saved record follow the
+    // config, not the origin saved first.
+    spawnSyncMock.mockReturnValue({ status: 0, stdout: "https://github.com/arul28/ADE.git\n" });
+    registry.add(projectRoot);
+    const configPath = path.join(projectRoot, ".git", "config");
+    fs.writeFileSync(configPath, fs.readFileSync(configPath, "utf8").replace("arul28/ADE.git", "arul28/DAEX.git"));
+    spawnSyncMock.mockReturnValue({ status: 0, stdout: "https://github.com/arul28/DAEX.git\n" });
+    // The config read is re-checked after a few seconds.
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+
+    expect(registry.get(registered.projectId)?.gitOriginUrl).toBe("https://github.com/arul28/DAEX.git");
+    registry.add(projectRoot);
+    const saved = JSON.parse(fs.readFileSync(path.join(registryDir, "projects.json"), "utf8")) as { projects: Array<{ projectId: string; gitOriginUrl: string | null }> };
+    expect(saved.projects.find((record) => record.projectId === registered.projectId)?.gitOriginUrl).toBe("https://github.com/arul28/DAEX.git");
   });
 
   it("sends a repository key to this machine's one checkout of it, and never guesses between two", () => {
