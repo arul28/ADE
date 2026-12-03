@@ -164,8 +164,10 @@ export type ProjectMoveRecord = {
   /**
    * A folder renamed by hand whose repair has not finished: the next open of
    * the project does it again, with the old paths its database no longer names.
+   * `databaseFile` is that database's file number: another project that is
+   * later in the same folder is never repaired in its place.
    */
-  repair?: { movedPaths: string[]; lastTry?: boolean };
+  repair?: { databaseFile: string; movedPaths: string[]; lastTry?: boolean };
   /**
    * In `attention` answers only: where the moved project is now, following
    * the moves after this one (A → B → A puts it back at A). Never journaled.

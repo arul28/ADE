@@ -43,13 +43,16 @@ async function isGone(root: string): Promise<boolean> {
   return state === "gone";
 }
 
+/** The file number of `folder`'s database. It stays the same when the folder is renamed. */
+const databaseFileOf = (folder: string): Promise<string | null> =>
+  fs.promises.stat(databaseOf(folder), { bigint: true }).then((stat) => stat.ino.toString(), () => null);
+
 /** Whether `folder`'s database is the very file this machine last opened for the project at `root`. */
 async function holdsDatabaseOf(folder: string, root: string, registry: ProjectRegistry): Promise<boolean> {
   const identity = registry.readDatabaseIdentity(registry.findByRootPath(root)?.projectId ?? deriveProjectId(root));
   if (!identity) return false;
   // The file's number alone: a drive's own number changes when it is mounted again.
-  const stat = await fs.promises.stat(databaseOf(folder), { bigint: true }).catch(() => null);
-  return stat?.ino.toString() === identity.ino;
+  return await databaseFileOf(folder) === identity.ino;
 }
 
 /** The folder beside `root` that now holds the same database file. */
@@ -114,6 +117,8 @@ export async function followRenamedProject(folder: string): Promise<ProjectMoveR
     to = await renamedTo(from, registry);
   }
   if (!from || !to) return null;
+  const databaseFile = await databaseFileOf(to);
+  if (!databaseFile) return null;
   const known = root === to ? [from] : [from, root];
   // The database can spell the old name in other letter case than the folder last had.
   const names = [...known, ...readSavedProjectRoots(databaseOf(to)).filter((saved) => known.some((name) => pathsEqual(name, saved)))];
@@ -135,7 +140,7 @@ export async function followRenamedProject(folder: string): Promise<ProjectMoveR
     followUps: [],
     problems: [],
     resume: { sourceSpellings: [...new Set(names.flatMap(spellingsOf))], knownPaths: [], moveAgentHistory: true, outsideLanes: [] },
-    repair: { movedPaths: [] },
+    repair: { databaseFile, movedPaths: [] },
   };
   // The record first: a crash before the next line is followed again.
   writeMoveRecord(record);
@@ -183,12 +188,20 @@ export async function repairRenamedProject(args: { db: PathRewriteDb; projectRoo
   const rows = db.all("select id, root_path as root from projects order by last_opened_at desc")
     .map((row) => ({ id: String(row.id), root: String(row.root) }));
   const isOwn = (row: { root: string }) => row.root === projectRoot || normalizeProjectRootPath(row.root) === own;
-  const unfinished = () => listMoveRecords().find((move) => move.repair && move.state === "done" && move.destinationRoot === own);
+  const databaseFile = await databaseFileOf(own);
+  const unfinished = () => listMoveRecords().find((move) =>
+    move.repair?.databaseFile === databaseFile && move.state === "done" && move.destinationRoot === own);
   if (rows.every(isOwn) && !unfinished()) return;
   if (!rows.every(isOwn)) await followRenamedProject(projectRoot);
   const record = unfinished();
   if (!record?.repair) return;
-  const oldSpellings = [...new Set([...previousProjectRoots(own).flatMap(spellingsOf), ...(record.resume?.sourceSpellings ?? [])])];
+  // A stop right after the record was saved left the registration at the old folder.
+  const registry = new ProjectRegistry();
+  const sources = record.resume?.sourceSpellings ?? [record.sourceRoot];
+  if (!fs.existsSync(record.sourceRoot) && registry.list().some((entry) => sources.some((source) => pathsEqual(source, entry.rootPath)))) {
+    registry.relocate(sources, own);
+  }
+  const oldSpellings = [...new Set([...previousProjectRoots(own).flatMap(spellingsOf), ...sources])];
   const stale = rows.filter((row) => !isOwn(row) && oldSpellings.includes(row.root));
 
   const links = listWorktreeLinks(projectRoot, oldSpellings);
@@ -232,7 +245,7 @@ export async function repairRenamedProject(args: { db: PathRewriteDb; projectRoo
   const history = carryAgentHistory(pairs, [...new Set([...movedPaths, ...oldSpellings])]);
   problems.push(...history.problems);
   // One more try at the next open. Project health shows what is still wrong after that.
-  writeMoveRecord({ ...record, repair: problems.length && !record.repair.lastTry ? { movedPaths, lastTry: true } : undefined });
+  writeMoveRecord({ ...record, repair: problems.length && !record.repair.lastTry ? { ...record.repair, movedPaths, lastTry: true } : undefined });
   (problems.length ? logger?.warn : logger?.info)?.("project.renamed_folder_repaired", {
     projectRoot: own,
     from: stale.map((row) => row.root),

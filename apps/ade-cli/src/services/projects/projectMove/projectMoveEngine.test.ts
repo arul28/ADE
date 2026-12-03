@@ -188,7 +188,9 @@ describe("a project folder renamed by hand", () => {
       );
     }
 
+    const registered = fs.readFileSync(path.join(tmp, "ade-home", "projects.json"));
     await followRenamedProject(openAs === "old" ? oldRoot : newRoot);
+    if (cutOff) fs.writeFileSync(path.join(tmp, "ade-home", "projects.json"), registered);
     const repair = (afterCommit?: () => void) => repairRenamedProject({
       db: {
         all: (sql, params) => db.all(sql, params),
@@ -216,6 +218,21 @@ describe("a project folder renamed by hand", () => {
     const registry = new ProjectRegistry();
     expect(registry.list().map((record) => record.rootPath)).toEqual([newRoot]);
     expect(registry.getFollowingMoves(oldId)).toMatchObject({ rootPath: newRoot, displayName: "My project" });
+  });
+
+  it("gives no folder trust to another project in the place of one that waits for its repair", async () => {
+    const [first, second] = [path.join(tmp, "Proj"), path.join(tmp, "Renamed")];
+    const codexConfig = writeCodexConfig(`[projects."${first}"]\ntrust_level = "trusted"\n`);
+    await makeProject(first);
+    fs.renameSync(first, second);
+    await followRenamedProject(second);
+    fs.renameSync(second, path.join(tmp, "Again"));
+
+    fs.mkdirSync(path.join(second, ".ade"), { recursive: true });
+    const db = await openKvDb(path.join(second, ".ade", "ade.db"), logger);
+    await repairRenamedProject({ db: { all: (sql, params) => db.all(sql, params), run: (sql, params) => db.runChanged(sql, params) }, projectRoot: second });
+    db.close();
+    expect(fs.readFileSync(codexConfig, "utf8")).not.toContain(second);
   });
 
   it("is not a rename while the old folder is still there", async () => {
