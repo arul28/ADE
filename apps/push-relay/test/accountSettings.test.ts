@@ -276,8 +276,8 @@ describe("account settings store", () => {
     const scoutId = (n: number) => `bot_${String(n).padStart(26, "0")}`;
     const scout = (n: number, extra: Record<string, unknown> = {}) =>
       ({ scope: "all", key: `bots.bot.${scoutId(n)}`, value: { v: 1, id: scoutId(n), name: `Scout ${n}`, ...extra } });
-    // 49 live, plus one deleted by its record and one by its deleted row: neither counts.
-    expect((await put(Array.from({ length: 49 }, (_, n) => scout(n)))).status).toBe(200);
+    // 49 live (two with a `deletedAt` clients read as live), plus one deleted by its record and one by its deleted row: neither counts.
+    expect((await put([...Array.from({ length: 47 }, (_, n) => scout(n)), scout(47, { deletedAt: 1 }), scout(48, { deletedAt: "  " })])).status).toBe(200);
     expect((await put([
       scout(90, { deletedAt: "2026-12-01T00:00:00.000Z" }),
       scout(91),
@@ -303,6 +303,11 @@ describe("account settings store", () => {
     expect((await put([scout(3, { name: "Renamed" }), { scope: "all", key: "appearance.theme", value: "dark" }])).status).toBe(200);
     expect((await put([scout(4, { deletedAt: "2026-12-02T00:00:00.000Z" })])).status).toBe(200);
     expect((await put([scout(62)])).status).toBe(200);
+
+    // Back at the cap, neither brings a deleted scout back as a 51st: its record
+    // (deleted by `deletedAt` alone) written live again, or removing its deleted row.
+    expect((await put([scout(4)])).status).toBe(409);
+    expect((await call("DELETE", `/attention/account/settings/all/bots.deleted.${scoutId(91)}`)).status).toBe(409);
   });
 
   it("rejects a key that carries structure and a value that is too large", async () => {

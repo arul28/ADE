@@ -23,7 +23,7 @@ import {
   type BotRegistryRowInput,
 } from "../../../../desktop/src/shared/botRegistry";
 import { BRAND } from "../../../../desktop/src/shared/brand";
-import { planBotRegistryChange } from "../../../../desktop/src/main/services/bots/botRegistryWrites";
+import { BOTS_LIMIT_SENTENCE, planBotRegistryChange } from "../../../../desktop/src/main/services/bots/botRegistryWrites";
 import {
   isBotId,
   type BotId,
@@ -173,6 +173,12 @@ export function createBotRegistryStore(args: {
     for (const entry of writes) {
       if (entry.part !== "pins" && !isBotId(entry.botId)) throw new Error(`Not a ${BRAND.BOT_NOUN} id: ${String(entry.botId)}.`);
     }
+    // New scouts: the account holds its cap in its own write (`BOTS_LIMIT_SENTENCE`).
+    const before = read();
+    const newScouts = writes.flatMap((entry) => entry.part === "bot" && !entry.value.deletedAt
+      && !before.bots.some((bot) => bot.id === entry.botId) && !before.deleted.some((gone) => gone.id === entry.botId)
+      ? [entry.botId]
+      : []);
     for (const entry of writes) {
       // Planned against the registry as it stands now (an earlier row of this
       // batch may have made the scout): the tombstone, the account cap and the
@@ -188,9 +194,20 @@ export function createBotRegistryStore(args: {
     }
     fireIfChanged();
     // Upload now rather than at the next shared pass; the cache already answers.
-    void settings.sync().catch((error: unknown) => {
+    const upload = settings.sync().catch((error: unknown) => {
       logger?.warn("bots.registry_upload_failed", { error: error instanceof Error ? error.message : String(error) });
+      return null;
     });
+    if (!newScouts.length) return;
+    // A new scout waits for that upload: one the account refused at its cap is
+    // gone from this cache then (the settings store drops it), and the caller
+    // (a phone, a browser, `bots.adoptChat`, an agent) gets the reason, not a
+    // scout that vanishes. Offline, it stays queued as before.
+    if ((await upload) !== "ready") return;
+    const after = read();
+    if (newScouts.some((id) => !after.bots.some((bot) => bot.id === id) && !after.deleted.some((gone) => gone.id === id))) {
+      throw new Error(BOTS_LIMIT_SENTENCE);
+    }
   };
 
   return {

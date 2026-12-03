@@ -151,13 +151,15 @@ export class BotsScope implements BotsScopeHandle {
       // One home at a time: out of the service registry first, so this scope's chat
       // service refuses the scout's sends and holds its routines from now on
       // (its home gate fails closed for a scout it no longer hosts), then
-      // its running turn stops, before its services close.
+      // its running turn stops, before its services close. The bookkeeping goes
+      // with it before the first await, so a host meanwhile starts fresh rather
+      // than getting this released set back from `hosting`.
       this.services.remove(set.botId);
-      await this.stopScoutTurn(set.botId);
       this.hosting.delete(set.botId);
       this.brains.get(set.botId)?.stop();
       this.brains.delete(set.botId);
       for (const [sessionId, botId] of this.sessionBots) if (botId === set.botId) this.sessionBots.delete(sessionId);
+      await this.stopScoutTurn(set.botId);
       // A scout deleted or moved away takes its screen with it.
       await this.bootedRuntimeNow?.macDesktopService?.destroyForLane(set.botId).catch(() => undefined);
       this.options.logger.info("bots.scope_released", { botId: set.botId });

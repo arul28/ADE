@@ -119,6 +119,8 @@ export function botRegistryWriteNeedsRegistry(write: BotRegistryWrite): boolean 
 
 /** The refusal for a new scout past the account's cap, from this check or the account's own. */
 export const BOTS_LIMIT_SENTENCE = `Your account has ${BOTS_MAX_PER_ACCOUNT} ${BRAND.BOTS_NOUN}, the most it can have. Delete one to make another.`;
+/** The account's code for that refusal (push relay `SCOUTS_LIMIT_CODE`; keep the two the same). */
+export const BOTS_LIMIT_CODE = "scouts_limit";
 
 /**
  * The rows one write puts on the account, in the order to write them.

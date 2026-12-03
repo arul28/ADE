@@ -84652,16 +84652,20 @@ export function createAgentChatService(args: {
     const relay = getBotAskRelay();
     // A resend of an ask already taken answers the same, and queues nothing.
     const alreadyTaken = managed.botAskInFlight?.requestId === requestId
-      || Boolean(managed.pendingBotAsks?.some((entry) => entry.requestId === requestId))
-      || Boolean(relay?.pendingFor(sessionId).some((entry) => entry.requestId === requestId));
+      || Boolean(managed.pendingBotAsks?.some((entry) => entry.requestId === requestId));
     if (alreadyTaken) return { accepted: true, requestId, delivery: "live" };
-    const refused = relay?.admit(ask) ?? null;
-    if (refused) return refused;
-    // Its answer's way back is saved before the ask is: one that can't be kept
-    // is refused (the asker sends it again; admit does not count it twice),
-    // never accepted with no route to whoever waits.
+    // A route with no queued ask is one a crash cut off between the two saves
+    // below: the resend queues it again rather than answering for nothing.
+    const routeKept = Boolean(relay?.pendingFor(sessionId).some((entry) => entry.requestId === requestId));
     const unsaved = botAskRefusal("home_offline", `The ${noun} couldn't keep this ask on its computer. Ask again in a moment.`);
-    if (relay && !relay.noteAsk(sessionId, ask)) return unsaved;
+    if (!routeKept) {
+      const refused = relay?.admit(ask) ?? null;
+      if (refused) return refused;
+      // Its answer's way back is saved before the ask is: one that can't be kept
+      // is refused (the asker sends it again; admit does not count it twice),
+      // never accepted with no route to whoever waits.
+      if (relay && !relay.noteAsk(sessionId, ask)) return unsaved;
+    }
     const pending: PendingBotAsk = {
       requestId,
       // Who asked is the note the send puts above it (`messageSourceNote`, from `sentBy`).

@@ -55,7 +55,11 @@ so two devices creating at once can't pass it. A new `bots.bot.<id>` past the
 cap writes nothing: an older client gets `409` with the sentence (the iPhone
 shows it), a brain's upload gets the item reason `scouts_limit`, drops the
 write and this computer's row instead of retrying it, and the desktop's create
-answers the sentence once the upload is back. Deleted scouts don't count.
+answers the sentence once the upload is back. The hosted web client shows the
+same sentence, and so do a brain's own writes of a new scout (`bots.registryWrite`
+and `bots.adoptChat` over sync, an agent's create), which wait for that upload.
+Deleted scouts don't count; a deleted record written live again counts as a
+new scout, and the relay refuses to remove a `bots.deleted.<id>` row.
 
 ### Pins
 

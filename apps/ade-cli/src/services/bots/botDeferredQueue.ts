@@ -65,13 +65,14 @@ export function createBotDeferredQueue(args: {
         && isBotId((entry.ask as BotAskArgs).botId) && now() - entry.at < DEFERRED_MAX_AGE_MS);
     } catch (error) {
       // Kept aside rather than written over with the next keep.
-      const aside = `${file}.corrupt-${now()}`;
+      let movedTo: string | null = `${file}.corrupt-${now()}`;
       try {
-        fs.renameSync(file, aside);
+        fs.renameSync(file, movedTo);
       } catch {
-        // Nothing more to do; the next write replaces it.
+        // Nothing more to do (Windows refuses a rename of a file another process holds); the next write replaces it.
+        movedTo = null;
       }
-      logger.warn("bots.deferred_asks_unreadable", { error: errorText(error), movedTo: aside });
+      logger.warn("bots.deferred_asks_unreadable", { error: errorText(error), movedTo });
       return [];
     }
   };

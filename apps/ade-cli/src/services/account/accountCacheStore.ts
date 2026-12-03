@@ -1103,9 +1103,9 @@ export function createAccountCacheStore<
       const reason = rejected.get(entry.seq);
       return reason === undefined ? [entry] : [{ ...entry, parked: { reason, at: parkedAt } }];
     });
-    // A final refusal comes only for a key the account does not hold (the
-    // scouts cap refuses a new key alone): this machine's row goes, unless a
-    // newer write to it is still owed.
+    // A final refusal comes only for a key the account does not hold live (the
+    // scouts cap refuses a new scout, or a deleted one written live again):
+    // this machine's row goes, unless a newer write to it is still owed.
     let droppedRows = false;
     const stillOwed = new Set(after.pending.map((entry) => config.pendingKey(entry)));
     for (const entry of refusedForGood) {
