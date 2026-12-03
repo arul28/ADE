@@ -4219,8 +4219,9 @@ export async function createAdeRuntime(args: {
       agentChatService?.forceDisposeAll?.();
       // The Pi workers just stopped may still be saving a refreshed sign-in,
       // and on Windows they die with this brain. Bounded (inside the step's
-      // cap), and immediate when none is.
-      return waitForPiSdkCredentialWrites();
+      // cap), and immediate when none is. The same goes for the last lines of
+      // each chat, which the dispose above only started to save.
+      return Promise.all([flushAllQueuedTranscriptWrites(), waitForPiSdkCredentialWrites()]).then(() => undefined);
     });
     // The brain's one sign-in sync (P5) reaches this runtime's chats and its
     // clients through these: idle processes end on a changed sign-in, and
