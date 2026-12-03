@@ -75,7 +75,7 @@ import { stripHostAuthoredMessageProvenance } from "../../../../desktop/src/main
 import { USER_ONLY_CONSENT_CARD_REFUSAL } from "../../../../desktop/src/shared/types/macDesktop";
 import { resolveAdeLayout } from "../../../../desktop/src/shared/adeLayout";
 import { getModelById, resolveChatProviderForDescriptor } from "../../../../desktop/src/shared/modelRegistry";
-import { providerSupportsLiveRedirect } from "../../../../desktop/src/shared/types/chat";
+import { providerRunsBotsScopeScout, providerSupportsLiveRedirect } from "../../../../desktop/src/shared/types/chat";
 import { projectAttachmentsDir } from "../../../../desktop/src/shared/chatAttachmentStagingFs";
 import { readImageFileAsDataUrl, saveImageTempAttachment } from "../imageAttachment";
 import { declaresImage, saveFileTempAttachment } from "../personalChats/personalChatScope";
@@ -1361,10 +1361,19 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
   };
   const brainKey = (brain: { modelId?: string | null; reasoningEffort?: string | null } | null | undefined): string =>
     `${brain?.modelId?.trim() ?? ""}|${brain?.reasoningEffort?.trim() ?? ""}`;
-  /** A model this home can seat a scout on: one the registry knows, on a provider that takes a live redirect. */
-  const runnableHere = (modelId: string): boolean => {
+  /**
+   * A model this home can seat the scout on: one the registry knows, on a
+   * provider that takes a live redirect; in the bots scope, also one a scout
+   * there can run on (no OpenCode). A project's CTO in its project keeps them all.
+   */
+  const runnableHere = (botId: BotId, modelId: string): boolean => {
     const descriptor = getModelById(modelId);
-    return Boolean(descriptor && providerSupportsLiveRedirect(resolveChatProviderForDescriptor(descriptor).provider));
+    if (!descriptor) return false;
+    const provider = resolveChatProviderForDescriptor(descriptor).provider;
+    const resolution = resolve(botId);
+    return resolution.kind === "local" && resolution.host === "bots"
+      ? providerRunsBotsScopeScout(provider)
+      : providerSupportsLiveRedirect(provider);
   };
 
   /** Moves the scout's chat onto its identity's model now when idle, else when its turn ends. Never mid-turn. */
@@ -1435,7 +1444,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       writeRowFromPick();
       return;
     }
-    if (!runnableHere(row.modelId)) {
+    if (!runnableHere(botId, row.modelId)) {
       if (memo?.rowStamp !== rowStamp) logger.warn("bots.brain_row_model_not_runnable", { botId, modelId: row.modelId });
       writeRowFromPick();
       return;
@@ -1563,9 +1572,14 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
    * subscribes on the scout's home). No replay: the client reads history
    * itself. A scout with no chat yet learns its chat id from the first event
    * of a chat it does not know, looked up at most once per
-   * `CHAT_PUSH_LOOKUP_GAP_MS`.
+   * `CHAT_PUSH_LOOKUP_GAP_MS`. `cursor` and `epoch` say where in the scout's
+   * buffer the stream starts, so a client that reconnects reads only the
+   * events it missed (`chat.streamEvents` from its last cursor).
    */
-  const subscribeChat = async (botId: BotId, listener: (event: BufferedEvent) => void): Promise<() => void> => {
+  const subscribeChat = async (
+    botId: BotId,
+    listener: (event: BufferedEvent) => void,
+  ): Promise<{ stop: () => void; cursor: number; epoch: string }> => {
     const resolution = resolve(botId);
     if (resolution.kind === "deleted" || resolution.kind === "unknown") {
       throw new BotCallError(`No live ${BRAND.BOT_NOUN} ${botId} is on this account.`, resolution.kind === "deleted" ? "bot_deleted" : "unknown_bot", "params");
@@ -1576,7 +1590,9 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     let lookedUpAt = 0;
     let looking = false;
     let stopped = false;
-    const unsubscribe = host.runtime.eventBuffer.subscribe((event) => {
+    const buffer = host.runtime.eventBuffer;
+    const cursor = buffer.latestCursor();
+    const unsubscribe = buffer.subscribe((event) => {
       if (stopped || event.category !== "runtime") return;
       const eventSession = typeof event.payload.sessionId === "string" ? event.payload.sessionId : null;
       if (!eventSession) return;
@@ -1596,11 +1612,12 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
         .catch(() => {})
         .finally(() => { looking = false; });
     });
-    return () => {
+    const stop = () => {
       if (stopped) return;
       stopped = true;
       unsubscribe();
     };
+    return { stop, cursor, epoch: buffer.epoch() };
   };
 
   /** Where a scout's chat lives on this machine; null when it is hosted elsewhere (or unknown, or deleted). Never boots. */

@@ -61,7 +61,8 @@ import type {
   UsageSnapshot,
 } from "../../../../shared/types";
 import { CTO_ARCHIVE_KINDS, PROOF_LISTING_ARTIFACT_FILTER } from "../../../../shared/types";
-import { ctoSentByMetadata, providerSupportsLiveRedirect } from "../../../../shared/types/chat";
+import { ctoSentByMetadata } from "../../../../shared/types/chat";
+import { botMayRunOnProvider } from "../../../../shared/botBrain";
 import type {
   TerminalUnwatchArgs,
   TerminalUnwatchResult,
@@ -3337,7 +3338,7 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
     },
   }));
 
-  /** The models a scout's home can run, as registry ids, for the CTO's providers only. */
+  /** The models a scout's home can run, as registry ids, on the providers it can run on where it runs (`botMayRunOnProvider`). */
   const homeModelIds = async (scouts: CtoBotToolDeps, botId: BotId): Promise<{ ids: string[]; efforts: Map<string, string[]> }> => {
     if (!scouts.call) throw new Error("This chat can't read the models a scout's home runs.");
     const raw = await scouts.call({ botId, method: "chat.models", args: {} });
@@ -3348,7 +3349,7 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
       if (!isRecord(entry)) continue;
       const ref = typeof entry.modelId === "string" && entry.modelId.trim() ? entry.modelId.trim() : typeof entry.id === "string" ? entry.id.trim() : "";
       const descriptor = ref ? resolveModelDescriptor(ref) : undefined;
-      if (!descriptor || !providerSupportsLiveRedirect(resolveChatProviderForDescriptor(descriptor).provider)) continue;
+      if (!descriptor || !botMayRunOnProvider({ id: botId }, resolveChatProviderForDescriptor(descriptor).provider)) continue;
       if (ids.includes(descriptor.id)) continue;
       ids.push(descriptor.id);
       const levels = Array.isArray(entry.reasoningEfforts)

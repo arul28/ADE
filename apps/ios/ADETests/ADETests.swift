@@ -15210,14 +15210,14 @@ final class ADETests: XCTestCase {
   /// Guards the hand mirror of the desktop's `CTO_LIVE_REDIRECT_PROVIDERS`. It
   /// is a separate list from the dispatch table above on purpose: no single
   /// dispatch mode keys it. Codex is eligible without an interrupt channel,
-  /// and OpenCode steers live but runs no scout, so a list derived from either
+  /// and OpenCode is eligible through its inbox, so a list derived from either
   /// atomic mode would get a provider wrong.
   func testCtoLiveRedirectProvidersMirrorDesktopContract() {
-    XCTAssertEqual(ctoLiveRedirectProviders, ["claude", "codex", "cursor", "copilot"])
-    for provider in ["claude", "claude-code", "anthropic", "codex", "openai", "cursor", "cursor-agent", "copilot"] {
+    XCTAssertEqual(ctoLiveRedirectProviders, ["claude", "codex", "cursor", "opencode", "copilot"])
+    for provider in ["claude", "claude-code", "anthropic", "codex", "openai", "cursor", "cursor-agent", "opencode", "copilot"] {
       XCTAssertTrue(providerSupportsLiveRedirect(provider), "expected \(provider) to be CTO-eligible")
     }
-    for provider in ["opencode", "droid", "qwen", "kimi", "grok", ""] {
+    for provider in ["droid", "qwen", "kimi", "grok", ""] {
       XCTAssertFalse(providerSupportsLiveRedirect(provider), "expected \(provider) to be rejected")
     }
     XCTAssertFalse(WorkActiveSendCapability.forProvider("codex").modes.contains(.interrupt))

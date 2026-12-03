@@ -581,7 +581,9 @@ function buildBrainPlan(args: string[]): CliPlan {
     if (!found) {
       throw new CliToolError(`Its home can't run ${model}. It can run: ${models.map((entry) => entry.id).join(", ") || "none it reported"}.`, { code: "model_not_on_home" });
     }
-    const refusal = botBrainRefusal(found.id);
+    // By where the scout runs: no OpenCode in the bots scope (every scout but a project's CTO).
+    const bot = resolveScoutRef(registryOf(values.list).bots, ref);
+    const refusal = botBrainRefusal(bot, found.id);
     if (refusal) throw new CliToolError(`${refusal} Nothing changed.`, { code: "model_not_for_scouts" });
     if (effort && found.efforts.length && !found.efforts.includes(effort)) {
       throw new CliToolError(`${found.id} takes effort ${found.efforts.join(", ")}, not ${effort}.`, { code: "bad_effort" });

@@ -6708,17 +6708,6 @@ export function isUnsupportedActiveTurnDispatchModeError(message: string): boole
 }
 
 /**
- * Providers that steer a live turn but cannot run a scout yet, each with the
- * reason a person reads (`botBrainRefusal` in `shared/botBrain.ts` says it).
- * OpenCode: one `opencode serve` serves every chat, so the shells it starts
- * carry no chat identity, and a scout's own `daex` commands (its screen, its
- * browser) are refused in the Scouts scope.
- */
-export const SCOUT_UNSUPPORTED_PROVIDERS: Readonly<Partial<Record<ProviderId, string>>> = {
-  opencode: "its shells don't say which chat they belong to, so its own commands would be refused",
-};
-
-/**
  * Providers a CTO thread may run on: the ones that can redirect a turn that is
  * already running. The CTO is interrupted constantly — by child reports,
  * scheduled wakes and peer notes — and a provider that can only stage the next
@@ -6736,20 +6725,19 @@ export const SCOUT_UNSUPPORTED_PROVIDERS: Readonly<Partial<Record<ProviderId, st
  * the message continues on the same agent thread, which is still a redirect of
  * work in flight rather than a wait for the turn boundary.
  *
- * OpenCode steers live through its own inbox, but it is left out on purpose
- * (`SCOUT_UNSUPPORTED_PROVIDERS`): every CTO is a scout, and a scout's shell
- * on OpenCode carries no chat identity, so its own `daex` commands are
- * refused.
+ * OpenCode qualifies through its own inbox: an inline message is delivered at
+ * the running turn's next step boundary, inside the same execution. It is also
+ * what puts every model OpenCode reaches (Zen, OpenRouter, local models) in
+ * reach of the CTO.
  *
  * Muse joins the live turn with `turn/steer`, Copilot with `session.send`
  * `mode: "immediate"` (it interjects during an in-progress turn), and Pi
  * through its SDK's `steer`.
  *
- * This is the gate every scout model picker reads (desktop, web, the
- * iPhone's mirror, `daex scouts brain`) and every home enforces (a stored
- * pick on another provider falls back to the home's default). In user copy
- * the list reads "Claude, Codex, Cursor or Copilot"
- * (`CTO_ELIGIBLE_PROVIDERS_COPY`).
+ * This is the gate for a project's CTO, which runs in its project runtime. A
+ * scout that runs in its home's bots scope reads the narrower
+ * `BOTS_SCOPE_SCOUT_PROVIDERS`. In user copy the list reads "Claude, Codex,
+ * Cursor, OpenCode or Copilot" (`CTO_ELIGIBLE_PROVIDERS_COPY`).
  */
 // Verified live as the CTO on 2026-11-14: a message sent mid-turn joins the
 // same turn, the CTO's tools load, its notes reach the model, and `replyNow`
@@ -6758,8 +6746,27 @@ export const SCOUT_UNSUPPORTED_PROVIDERS: Readonly<Partial<Record<ProviderId, st
 export const CTO_LIVE_REDIRECT_PROVIDERS: readonly ProviderId[] = PROFILE_PROVIDER_IDS.filter((provider) => (
   isSupported(PROVIDER_PROFILES[provider].chat.steer.liveRedirect)
   && ACTIVE_TURN_DISPATCH_MODES[provider].some((mode) => mode !== "queue")
-  && !(provider in SCOUT_UNSUPPORTED_PROVIDERS)
 ));
+
+/**
+ * CTO providers a scout cannot run on when it runs in its home's bots scope
+ * (every scout but a project's CTO in its project runtime), each with the
+ * reason a person reads (`botBrainRefusal` in `shared/botBrain.ts` says it).
+ * OpenCode: the bots scope lets a scout's own `daex` commands in only by the
+ * chat they name (`ADE_CHAT_SESSION_ID`; its screen, its browser, its asks).
+ * An OpenCode chat sets that through `session.environment` on a server that
+ * serves many chats, and that path, with the task subagents OpenCode runs on
+ * its own, has not been checked live in the bots scope. A project's CTO on
+ * OpenCode is unaffected: its project runtime takes commands by project.
+ */
+export const BOTS_SCOPE_UNSUPPORTED_PROVIDERS: Readonly<Partial<Record<ProviderId, string>>> = {
+  opencode: "its shell commands aren't yet proven to name the chat they come from, which a scout's own commands need",
+};
+
+/** Providers a scout in the bots scope may run on: the CTO's, less `BOTS_SCOPE_UNSUPPORTED_PROVIDERS`. */
+export const BOTS_SCOPE_SCOUT_PROVIDERS: readonly ProviderId[] = CTO_LIVE_REDIRECT_PROVIDERS.filter(
+  (provider) => !(provider in BOTS_SCOPE_UNSUPPORTED_PROVIDERS),
+);
 
 /**
  * `system_notice.status` of the quiet row ADE writes when it gives the CTO a
@@ -6944,6 +6951,29 @@ export function providerSupportsLiveRedirect(provider: string): boolean {
   return (CTO_LIVE_REDIRECT_PROVIDERS as readonly string[]).includes(
     provider.trim().toLowerCase(),
   );
+}
+
+/** True when a scout that runs in its home's bots scope can run on `provider`. */
+export function providerRunsBotsScopeScout(provider: string): boolean {
+  return (BOTS_SCOPE_SCOUT_PROVIDERS as readonly string[]).includes(
+    provider.trim().toLowerCase(),
+  );
+}
+
+/**
+ * The providers an identity chat (`identityKey: "cto"`) may run on, by where
+ * it runs: a scout's chat in its home's bots scope carries its `botId`
+ * (`AgentChatSession.botId`) and gets `BOTS_SCOPE_SCOUT_PROVIDERS`; a
+ * project's CTO in its project runtime carries none and keeps
+ * `CTO_LIVE_REDIRECT_PROVIDERS`.
+ */
+export function ctoProvidersFor(session: { botId?: string | null }): readonly ProviderId[] {
+  return session.botId?.trim() ? BOTS_SCOPE_SCOUT_PROVIDERS : CTO_LIVE_REDIRECT_PROVIDERS;
+}
+
+/** True when this identity chat may run on `provider` (`ctoProvidersFor`). */
+export function ctoMayRunOn(session: { botId?: string | null }, provider: string): boolean {
+  return (ctoProvidersFor(session) as readonly string[]).includes(provider.trim().toLowerCase());
 }
 
 export type AgentChatSteerArgs = {

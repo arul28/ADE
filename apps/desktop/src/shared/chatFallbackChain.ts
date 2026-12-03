@@ -3,7 +3,7 @@ import { AdeExpectedError } from "./expectedError";
 import { unknownModelHint } from "./launchModelRule";
 import { getModelById, resolveModelAlias, resolveProviderGroupForModel, type ModelDescriptor } from "./modelRegistry";
 import {
-  CTO_LIVE_REDIRECT_PROVIDERS,
+  ctoProvidersFor,
   type AgentChatProvider,
   type AgentChatRuntimeActor,
   type AgentChatSpawnKind,
@@ -425,20 +425,23 @@ export function fallbackChainUnsupportedReason(session: {
 /**
  * The only providers this chat's steps may run on, or null for any. The CTO
  * runs only on a provider whose chat takes a message mid-turn
- * (`CTO_LIVE_REDIRECT_PROVIDERS`); the switch itself refuses the others.
+ * (`CTO_LIVE_REDIRECT_PROVIDERS`), and a scout in its home's bots scope (its
+ * chat carries its `botId`) on the narrower `ctoProvidersFor` list; the
+ * switch itself refuses the others.
  */
-export function fallbackAllowedStepProviders(session: { identityKey?: string | null }): AgentChatProvider[] | null {
-  return session.identityKey === "cto" ? [...CTO_LIVE_REDIRECT_PROVIDERS] : null;
+export function fallbackAllowedStepProviders(session: { identityKey?: string | null; botId?: string | null }): AgentChatProvider[] | null {
+  return session.identityKey === "cto" ? [...ctoProvidersFor(session)] : null;
 }
 
 /** Why `provider` cannot be one of this chat's steps (`fallbackAllowedStepProviders`), or null when it can. */
-export function fallbackStepProviderRefusal(session: { identityKey?: string | null }, provider: string): string | null {
+export function fallbackStepProviderRefusal(session: { identityKey?: string | null; botId?: string | null }, provider: string): string | null {
   const allowed: readonly string[] | null = fallbackAllowedStepProviders(session);
   if (!allowed || allowed.includes(provider.trim().toLowerCase())) return null;
-  return `the CTO runs only on ${fallbackProviderListText(allowed)}, so ${usageLimitResumeProviderLabel(provider)} cannot be one of its backups`;
+  const who = session.botId?.trim() ? `this ${BRAND.BOT_NOUN}` : "the CTO";
+  return `${who} runs only on ${fallbackProviderListText(allowed)}, so ${usageLimitResumeProviderLabel(provider)} cannot be one of its backups`;
 }
 
-/** "Claude, Codex, Cursor or Copilot". */
+/** "Claude, Codex, Cursor, OpenCode or Copilot". */
 export function fallbackProviderListText(providers: readonly string[]): string {
   const labels = providers.map((id) => usageLimitResumeProviderLabel(id));
   return labels.length > 1 ? `${labels.slice(0, -1).join(", ")} or ${labels.at(-1)}` : labels[0] ?? "";

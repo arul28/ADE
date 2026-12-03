@@ -79,7 +79,7 @@ struct CtoBrainPage: View {
       } header: {
         Text("Main model")
       } footer: {
-        Text("Claude, Codex, Cursor or Copilot")
+        Text("Claude, Codex, Cursor, OpenCode or Copilot")
           .lineLimit(1)
       }
 
