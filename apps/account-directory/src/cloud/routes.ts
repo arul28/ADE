@@ -3,7 +3,7 @@ import { firstMessageRate, proofIds, proveWakeMessage } from "./adProof";
 import { authenticate } from "../callerToken";
 import { accountTokenStaleResponse, refuseSignedOutMachine } from "../machineGrants";
 import { liveUsedWithPhones } from "./credits";
-import { handleCloudWakeRequest, isCloudWakeRequest } from "../cloudWake";
+import { handleCloudWakeRequest, isCloudWakeRequest, type MacTimedWake } from "../cloudWake";
 import { readBoundedJson } from "../sinkUtils";
 import { captureCloudAction, cloudActionTracker, type CloudActionOrigin, type CloudRefusal, type CloudRefusedAction, type CloudWaitUntil } from "./analytics";
 import { CloudBillingError, accountReturnUrl, createCheckoutUrl, createFreeUnlockUrl, createPortalUrl, pickPlanCleanup, setExtraHours, webReturnUrl, type BillingReturnUrlFor } from "./billing";
@@ -32,7 +32,8 @@ import { routeAccountSignIns } from "./accountSignIns";
 import { routeAccountSecrets } from "./accountSecrets";
 import { routeCtoCopy } from "./ctoCopy";
 import { handleDeletedAccountsList, isDeletedAccountsListRequest } from "../accountErasure";
-import { handleInternalEventWake, isInternalEventWakeRequest, routeEventWakeSubscription, type EventWakeOutcome } from "./eventWakes";
+import { handleInternalEventWake, isInternalEventWakeRequest, routeEventWakeSubscription, type EventWakeOutcome, type RestingComputerWake } from "./eventWakes";
+import { routePrWakeSubscription } from "./prWakes";
 import { routeJiraIssue, routeJiraSearch, routeLinearQuery } from "./integrations";
 import { routeCloudLimits } from "./limits";
 import { carryLaunchMessagesForComputer, routeChatMessages, routeComputerMessages, type ChatWake } from "./chatMessages";
@@ -700,11 +701,14 @@ async function recordStatus(env: CloudEnv, computer: ComputerRow, status: string
 }
 
 /**
- * One event wake (`eventWakes.ts`): the checks a person's wake makes, without
- * waiting at the awake cap. It is use like any other wake: its time bills
- * hours and it restarts the idle cleanup's clock.
+ * One wake of a resting computer the server makes on its own: an event wake
+ * (`eventWakes.ts`), a pull request wake (`prWakes.ts`) or a Mac's timed wake
+ * (`cloudWake.ts`). The checks a person's wake makes, without waiting at the
+ * awake cap. It is use like any other wake: its time bills hours and it
+ * restarts the idle cleanup's clock. Linux and Mac alike: the provider sends
+ * a Mac's start to NoMac, and refuses a Mac the Mac switch hides.
  */
-async function eventWakeComputer(env: CloudEnv, computer: ComputerRow, now: number): Promise<EventWakeOutcome> {
+async function eventWakeComputer(env: CloudEnv, computer: ComputerRow, now: number, reason: "event_wake" | "pr_wake" | "timed_wake" = "event_wake"): Promise<EventWakeOutcome> {
   const provider = providerFor(env);
   if (!provider) return "failed";
   if (await isCloudBlocked(env, computer.user_id)) return "refused:account_blocked";
@@ -713,11 +717,50 @@ async function eventWakeComputer(env: CloudEnv, computer: ComputerRow, now: numb
   if (await awakeRoom(env, computer, now)) return "refused:too_many_awake";
   // A delete holds it (an idle cleanup's, or a move from its saved copy): a wake now would put work after the save.
   if (!await takeFromDeletes(env, computer.instance_id, now)) return "refused:computer_deleting";
-  const status = await provider.startInstance(computer.instance_id, "event_wake");
-  await recordStatus(env, computer, status, now, "event_wake");
+  const status = await provider.startInstance(computer.instance_id, reason);
+  await recordStatus(env, computer, status, now, reason);
   return "woken";
 }
 
+/**
+ * A wake the server makes on its own of one resting computer, read fresh:
+ * `gone` when it isn't there (or isn't a Mac, with `requireMac`), `awake`
+ * when it already runs or starts, `refused:computer_unavailable` when it
+ * failed or is still being made (a later try can't do better), else an event
+ * wake under `reason`. A provider refusal (4xx but 429: the Mac switch off,
+ * no credits at NoMac's start) is `refused:<code>`, so a caller drops it
+ * instead of trying again; any other throw is `failed`, tried again later.
+ */
+async function wakeRestingComputer(
+  env: CloudEnv,
+  userId: string,
+  instanceId: string,
+  now: number,
+  reason: "pr_wake" | "timed_wake",
+  options: { requireMac?: boolean } = {},
+): Promise<EventWakeOutcome | "gone"> {
+  const computer = await ownedComputer(env, userId, instanceId);
+  if (!computer || (options.requireMac && !isMacRow(computer))) return "gone";
+  if (computer.status === "failed" || computer.status === "provisioning") return "refused:computer_unavailable";
+  if (computer.status !== "sleeping" && computer.status !== "stopped") return "awake";
+  try {
+    return await eventWakeComputer(env, computer, now, reason);
+  } catch (error) {
+    if (error instanceof CloudProviderError && error.status >= 400 && error.status < 500 && error.status !== 429) return `refused:${error.code}`;
+    reportCloudFailure("cloud.resting_wake_failed", { instanceId, reason, error: error instanceof Error ? error.name : "unknown" });
+    return "failed";
+  }
+}
+
+/** The pull request wakes' wake (`runCloudPrWakes`): Linux or Mac, under `pr_wake`. */
+export function prWakeComputer(env: CloudEnv): RestingComputerWake {
+  return (row, now) => wakeRestingComputer(env, row.user_id, row.instance_id, now, "pr_wake");
+}
+
+/** A Mac's timed wake (`runCloudWakes`), under `timed_wake`. */
+export function macTimedWake(env: CloudEnv): MacTimedWake {
+  return (row, now) => wakeRestingComputer(env, row.user_id, row.instance_id, now, "timed_wake", { requireMac: true });
+}
 
 async function markGone(env: CloudEnv, computer: ComputerRow, now: number): Promise<void> {
   await env.DB.batch(goneFromProviderStatements(env, computer, now));
@@ -2216,11 +2259,23 @@ async function routeInstance(request: Request, env: CloudEnv, provider: CloudPro
   return handler(request, env, computer, provider, ctx);
 }
 
-/** A timed wake must name the caller's own computer and that computer's own wake address. */
+/**
+ * A timed wake must name the caller's own computer and that computer's own
+ * wake address. A Mac has none: it sends no address (the wake route refuses
+ * one), and only while the Mac switch lets the account reach its Macs.
+ */
 async function refuseForeignWake(body: Record<string, unknown> | null, env: CloudEnv, userId: string): Promise<Response | null> {
   // A malformed body is the wake route's to answer.
-  if (typeof body?.instanceId !== "string" || typeof body.url !== "string") return null;
+  if (typeof body?.instanceId !== "string") return null;
   const instanceId = body.instanceId.trim();
+  if (body.url == null || body.url === "") {
+    const computer = await ownedComputer(env, userId, instanceId);
+    if (!computer) return notFound();
+    if (isMacRow(computer) && !await macReaches(env, userId)) return fail("computer_unavailable", CLOUD_COMPUTER_UNAVAILABLE_SENTENCE, 409);
+    // A Linux computer with no address is the wake route's to refuse.
+    return null;
+  }
+  if (typeof body.url !== "string") return null;
   if (!await ownedComputer(env, userId, instanceId)) return notFound();
   const provider = providerFor(env);
   if (!provider) return noProviderKey();
@@ -2362,6 +2417,7 @@ function blockedMayRead(method: string, path: string): boolean {
 }
 
 const EVENT_WAKES_ROUTE = /^\/cloud\/instances\/([^/]+)\/event-wakes$/;
+const PR_WAKES_ROUTE = /^\/cloud\/instances\/([^/]+)\/pr-wakes$/;
 /** `PUT /cloud/launches/:launch/files/:file`: a file for a launch or a queued message. */
 const LAUNCH_FILE_ROUTE = /^\/cloud\/launches\/[^/]+\/files\/[^/]+$/;
 /** `PUT /cloud/chats/:m/:c/proof/:artifact`: a saved chat's proof picture, from the computer's rest save. */
@@ -2372,7 +2428,7 @@ function writeBucketOf(path: string, method: string): CloudRequestBucket | null 
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") return null;
   if ([CLOUD_PATHS.sessions, CLOUD_PATHS.git, CLOUD_PATHS.mentions, CLOUD_PATHS.capsules, CLOUD_PATHS.backups].some((route) => path.startsWith(`${route}/`))) return "uploads";
   if (LAUNCH_FILE_ROUTE.test(path) || CHAT_PROOF_ROUTE.test(path)) return "uploads";
-  if (path === CLOUD_EDGE_PATHS.limits || EVENT_WAKES_ROUTE.test(path)) return "settings";
+  if (path === CLOUD_EDGE_PATHS.limits || EVENT_WAKES_ROUTE.test(path) || PR_WAKES_ROUTE.test(path)) return "settings";
   return null;
 }
 
@@ -2829,6 +2885,8 @@ async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, pa
   if (path === CLOUD_EDGE_PATHS.jiraIssue) return routeJiraIssue(request, env, caller.userId, now);
   const eventWakes = EVENT_WAKES_ROUTE.exec(path);
   if (eventWakes) return CLOUD_INSTANCE_ID.test(eventWakes[1]!) ? routeEventWakeSubscription(request, env, caller.userId, eventWakes[1]!, now) : notFound();
+  const prWakes = PR_WAKES_ROUTE.exec(path);
+  if (prWakes) return CLOUD_INSTANCE_ID.test(prWakes[1]!) ? routePrWakeSubscription(request, env, caller.userId, prWakes[1]!, now) : notFound();
   if (path === CLOUD_PATHS.models) return handleCloudModels(request, env, caller.userId);
   // The server launcher: a launch's record reads with no provider; only the start and a cancel need it.
   if (path === CLOUD_PATHS.launches || path.startsWith(`${CLOUD_PATHS.launches}/`)) {

@@ -29,6 +29,42 @@ daex lanes create --name <name> --text
 daex lanes archive <lane> --text
 ```
 
+## Branch names
+
+New branches follow the project's pattern (`daex lanes defaults --text` shows
+it): `{slug}` is the lane name (required, once), `{user}` is git `user.name`,
+and any other `{name}` is the project's own variable, such as
+`feature/{version}_{issue}_{slug}`. Each variable gets its value from a source:
+
+```bash
+daex lanes defaults set --branch-pattern "feature/{version}_{issue}_{slug}"
+daex lanes defaults set --branch-var version=agent:"The release in the roadmap"  # an AI fills it
+daex lanes defaults set --branch-var kind=fixed:feat                              # always "feat"
+daex lanes defaults set --branch-var issue=issue:identifier                       # from the lane's issue
+daex lanes defaults set --branch-var note=manual:spike                            # typed per lane; default "spike"
+daex lanes defaults set --branch-var-remove note
+daex lanes defaults set --branch-vars-json '{"version":{"source":"agent","agentInstruction":"Look up the release in Notion","needsTools":true,"allowedValues":["v1.6.0","v1.7.0"]}}'
+daex lanes defaults set --branch-fallback fallback-pattern --branch-fallback-pattern "daex/{slug}"
+daex lanes create --name "Fix login" --branch-var version=v1.6.0                 # a value for this lane
+```
+
+Issue fields: `identifier`, `title-slug`, `assignee`, `team`, `cycle`,
+`milestone`, `label`. `--branch-vars-json` replaces the whole map;
+`--clear-branch-vars` removes every variable. An empty variable is left out
+with one separator next to it (`--branch-fallback omit`, the default), or the
+whole branch uses the fallback pattern. There is no shell-command source.
+
+A variable with `needsTools` is yours to fill when you are the lane's agent:
+look the value up with your MCP servers or integrations as your first step,
+then rename the branch while it is still unpushed:
+
+```bash
+daex lanes rename-branch <lane> feature/v1.6.0_eng-12_fix-login --dry-run   # may it be renamed now?
+daex lanes rename-branch <lane> feature/v1.6.0_eng-12_fix-login
+```
+
+A branch that was pushed, tracks a remote or has a PR cannot be renamed.
+
 `archive` is destructive to a user's workspace: it retires the lane and its
 worktree, taking any uncommitted work in it with them. Archive a lane only when
 the user asked for cleanup, or a workflow that owns lane lifecycle requires it.

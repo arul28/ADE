@@ -10,6 +10,13 @@ import type {
 } from "../shared/chatFallbackChain";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import type { MessagesIntegrationSettings, MessagesIntegrationStatus } from "../shared/types/messagesIntegration";
+import type { MacAppId, MacAppSettings } from "../shared/types/macAppsIntegration";
+import type {
+  ComposioApprovalDecision,
+  ComposioApprovalStatus,
+  ComposioTierPolicy,
+  ComposioWhereScope,
+} from "../shared/composioConnections";
 import type { BuiltInBrowserSaveLoginOffer } from "../shared/types/builtInBrowserLoginCapture";
 import type { AccountProjectChangeResult, AccountProjectListResult } from "../shared/accountProject";
 import type { SavedWindowRepositoryTabs } from "../shared/windowRepositoryTabs";
@@ -61,7 +68,6 @@ import type {
 } from "../shared/types/machineStats";
 import type { RendererMemorySnapshot } from "../shared/types/rendererMemory";
 import type { HostReachabilityReport } from "../shared/connectionDiagnosis";
-import type { NewLaneDefaults } from "../shared/laneStart";
 import { resolveAppVersionFromArgv, resolveUpdateTrackFromArgv, type UpdateTrack } from "../shared/updateTrack";
 import type {
   ProjectMoveAttention,
@@ -1078,7 +1084,10 @@ import type {
   LaneTemplate,
   GetLaneTemplateArgs,
   SetDefaultLaneTemplateArgs,
+  NewLaneDefaultsPatch,
   NewLaneDefaultsSnapshot,
+  ResolveLaneBranchVarsArgs,
+  ResolveLaneBranchVarsResult,
   ApplyLaneTemplateArgs,
   SaveLaneTemplateArgs,
   GetLaneDependencyStatusArgs,
@@ -5920,6 +5929,16 @@ function normalizeProviderInstanceLoginCommandResult(
     : result as ProviderInstanceLoginCommand;
 }
 
+// The quick prompt's key state. Main pushes it only while the quick prompt is
+// on (when a page loads) or when it changes, so a window asks nothing for it
+// at mount. The last push is kept for a listener that mounts after it.
+let lastQuickPromptStatus: import("../shared/quickPrompt").QuickPromptStatus | null = null;
+const quickPromptStatusListeners = new Set<(status: import("../shared/quickPrompt").QuickPromptStatus) => void>();
+ipcRenderer.on(IPC.quickPromptStatusChanged, (_event, status: import("../shared/quickPrompt").QuickPromptStatus) => {
+  lastQuickPromptStatus = status;
+  for (const listener of quickPromptStatusListeners) listener(status);
+});
+
 // The bridge object is checked against the declared `Window["ade"]` contract so
 // a preload signature that drifts from global.d.ts — a missing `pin` parameter,
 // most of all — is a compile error instead of a renderer that silently talks to
@@ -8219,6 +8238,62 @@ const adeBridge = {
       return () => ipcRenderer.removeListener(IPC.captureGestureFailed, listener);
     },
   },
+  // The quick prompt (`shared/quickPrompt.ts`): this computer's key and its
+  // pop-up window, so no pin. The pop-up's own machine calls are the Work
+  // box's, with the pins they always take.
+  quickPrompt: {
+    getStatus: async (): Promise<import("../shared/quickPrompt").QuickPromptStatus> =>
+      ipcRenderer.invoke(IPC.quickPromptGetStatus),
+    setSettings: async (
+      patch: import("../shared/quickPrompt").QuickPromptSettingsPatch,
+    ): Promise<import("../shared/quickPrompt").QuickPromptStatus> =>
+      ipcRenderer.invoke(IPC.quickPromptSetSettings, patch),
+    onStatus: (cb: (status: import("../shared/quickPrompt").QuickPromptStatus) => void) => {
+      quickPromptStatusListeners.add(cb);
+      if (lastQuickPromptStatus) cb(lastQuickPromptStatus);
+      return () => {
+        quickPromptStatusListeners.delete(cb);
+      };
+    },
+    setCheckMode: async (on: boolean): Promise<{ listening: boolean }> =>
+      ipcRenderer.invoke(IPC.quickPromptSetCheckMode, { on }),
+    onCheckPressed: (cb: () => void) => {
+      const listener = () => cb();
+      ipcRenderer.on(IPC.quickPromptCheckPressed, listener);
+      return () => ipcRenderer.removeListener(IPC.quickPromptCheckPressed, listener);
+    },
+    // A project window: a chat or route the pop-up hands it. A chat carries
+    // its own pin (`QuickPromptOpenInMain.pin`), and the open keeps it.
+    onOpenInWindow: (cb: (open: import("../shared/quickPrompt").QuickPromptOpenInMain) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, open: import("../shared/quickPrompt").QuickPromptOpenInMain) => cb(open);
+      ipcRenderer.on(IPC.quickPromptOpenInWindow, listener);
+      return () => ipcRenderer.removeListener(IPC.quickPromptOpenInWindow, listener);
+    },
+    // The pop-up window's own half. Main answers these only from the pop-up.
+    popup: {
+      onShow: (cb: (show: import("../shared/quickPrompt").QuickPromptShow) => void) => {
+        const listener = (_event: Electron.IpcRendererEvent, show: import("../shared/quickPrompt").QuickPromptShow) => cb(show);
+        ipcRenderer.on(IPC.quickPromptPopupShow, listener);
+        // Main sends a show only to a page that listens: a dev page imports
+        // its modules after its load event, so loading is not listening.
+        ipcRenderer.send(IPC.quickPromptPopupListening);
+        return () => ipcRenderer.removeListener(IPC.quickPromptPopupShow, listener);
+      },
+      onHidden: (cb: () => void) => {
+        const listener = () => cb();
+        ipcRenderer.on(IPC.quickPromptPopupHidden, listener);
+        return () => ipcRenderer.removeListener(IPC.quickPromptPopupHidden, listener);
+      },
+      ready: (ready: import("../shared/quickPrompt").QuickPromptReady): void => ipcRenderer.send(IPC.quickPromptPopupReady, ready),
+      hide: (reason: import("../shared/quickPrompt").QuickPromptPopupHideReason): void =>
+        ipcRenderer.send(IPC.quickPromptPopupHide, reason),
+      setBusy: (busy: boolean): void => ipcRenderer.send(IPC.quickPromptPopupBusy, busy),
+      hold: (on: boolean): void => ipcRenderer.send(IPC.quickPromptPopupHold, on),
+      setPointerThrough: (through: boolean): void => ipcRenderer.send(IPC.quickPromptPopupPointer, through),
+      openInMain: async (target: import("../shared/quickPrompt").QuickPromptOpenInMain): Promise<{ ok: boolean }> =>
+        ipcRenderer.invoke(IPC.quickPromptPopupOpenInMain, target),
+    },
+  },
   usage: {
     // `pin` reads that machine's usage (a Settings page for another machine);
     // without it, the tab's own binding answers.
@@ -8869,7 +8944,7 @@ const adeBridge = {
         ipcRenderer.invoke(IPC.lanesGetNewLaneDefaults),
       ),
     setNewLaneDefaults: async (
-      args: { defaults: Partial<NewLaneDefaults> },
+      args: { defaults: NewLaneDefaultsPatch },
       pin?: OpenProjectBinding | null,
     ): Promise<NewLaneDefaultsSnapshot> =>
       callPinnedOrBoundRuntimeActionOr<NewLaneDefaultsSnapshot>(pin, "lane", "setNewLaneDefaults", { args }, () =>
@@ -9769,6 +9844,18 @@ const adeBridge = {
             { args },
             () => ipcRenderer.invoke(IPC.agentChatGenerateAutoLaneIdentity, args),
           ),
+    /**
+     * Fill the branch pattern's custom variables (`{version}`) with AI on the
+     * lane's machine: "Auto-fill" in the New lane dialog. Never throws for
+     * a missing model; the result's `error` says so.
+     */
+    resolveBranchVars: async (
+      args: ResolveLaneBranchVarsArgs,
+      pin?: OpenProjectBinding | null,
+    ): Promise<ResolveLaneBranchVarsResult> =>
+      callPinnedOrBoundRuntimeActionOr<ResolveLaneBranchVarsResult>(pin, "chat", "resolveBranchVars", { args }, () =>
+        ipcRenderer.invoke(IPC.agentChatResolveBranchVars, args),
+      ),
     parallelLaunchState: {
       get: async (
         args: AgentChatParallelLaunchStateArgs,
@@ -15061,6 +15148,8 @@ const adeBridge = {
     },
     removeMachine: (machineKey: string): Promise<AdeAccountMachineRemovalResult> =>
       ipcRenderer.invoke(IPC.accountRemoveMachine, { machineKey }),
+    wipeMachine: (machineKey: string): Promise<AdeAccountMachineRemovalResult> =>
+      ipcRenderer.invoke(IPC.accountWipeMachine, { machineKey }),
     // Account calls: one account-wide answer, so no pin.
     forgetMachine: (machineKey: string): Promise<AdeAccountMachineForgetResult> =>
       ipcRenderer.invoke(IPC.accountForgetMachine, { machineKey }),
@@ -15303,6 +15392,37 @@ const adeBridge = {
         { args },
         async () => ({ missing: [] }),
       ),
+  },
+  macApps: {
+    listStatuses: () => ipcRenderer.invoke(IPC.macAppsListStatuses, {}),
+    getStatus: (id: MacAppId) => ipcRenderer.invoke(IPC.macAppsGetStatus, { id }),
+    setSettings: (id: MacAppId, patch: Partial<MacAppSettings>) =>
+      ipcRenderer.invoke(IPC.macAppsSetSettings, { id, patch }),
+  },
+  composioApps: {
+    catalog: (query?: string) => ipcRenderer.invoke(IPC.composioAppsCatalog, { query }),
+    list: (sync?: boolean) => ipcRenderer.invoke(IPC.composioAppsList, { sync }),
+    connect: (args: { toolkitSlug: string; appName?: string; label?: string; openBrowser?: boolean }) =>
+      ipcRenderer.invoke(IPC.composioAppsConnect, args),
+    update: (args: {
+      connectionId: string;
+      label?: string;
+      where?: ComposioWhereScope;
+      permissions?: Partial<ComposioTierPolicy>;
+      allowedActions?: string[];
+    }) => ipcRenderer.invoke(IPC.composioAppsUpdate, args),
+    disconnect: (connectionId: string) => ipcRenderer.invoke(IPC.composioAppsDisconnect, { connectionId }),
+    getChatPolicy: (chatSessionId: string) => ipcRenderer.invoke(IPC.composioAppsGetChatPolicy, { chatSessionId }),
+    setChatPolicy: (args: {
+      chatSessionId: string;
+      disabledConnections?: string[];
+      disabledToolkits?: string[];
+      tierOverrides?: Record<string, Partial<ComposioTierPolicy>>;
+    }) => ipcRenderer.invoke(IPC.composioAppsSetChatPolicy, args),
+    listApprovals: (args?: { chatSessionId?: string; status?: ComposioApprovalStatus }) =>
+      ipcRenderer.invoke(IPC.composioAppsListApprovals, args ?? {}),
+    resolveApproval: (requestId: string, decision: ComposioApprovalDecision) =>
+      ipcRenderer.invoke(IPC.composioAppsResolveApproval, { requestId, decision }),
   },
   prs: {
     createFromLane: async (args: CreatePrFromLaneArgs, pin?: OpenProjectBinding | null): Promise<PrSummary> =>

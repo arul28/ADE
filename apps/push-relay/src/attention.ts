@@ -4370,26 +4370,32 @@ async function handleAccountMachineRemoval(
   if (!requiredString(machineKey, 128)) {
     return json({ ok: false, error: "invalid machine key" }, { status: 400 });
   }
-  // The directory's two variants: `?revoke=0` ("Forget": Activity out, the
-  // machine stays signed in and unblocked) and `?signOut=1` ("Remove from
-  // account": blocked and signed out). Both change what a machine may do, so
-  // both need directory provenance; the plain purge keeps working for the
-  // clients that call it themselves.
+  // The directory's three variants: `?revoke=0` ("Forget": Activity out, the
+  // machine stays signed in and unblocked), `?signOut=1` ("Remove from
+  // account": blocked and signed out) and `?block=1` ("Sign out and wipe"
+  // before the wipe is done: blocked, not yet signed out, so the computer
+  // still collects its wipe). Each changes what a machine may do, so each
+  // needs directory provenance; the plain purge keeps working for the clients
+  // that call it themselves.
   const keepUnblocked = url.searchParams.get("revoke") === "0";
   const signOut = url.searchParams.get("signOut") === "1";
-  if (keepUnblocked || signOut) {
-    if (keepUnblocked && signOut) return json({ ok: false, error: "invalid removal" }, { status: 400 });
+  const block = url.searchParams.get("block") === "1";
+  if (keepUnblocked || signOut || block) {
+    if (Number(keepUnblocked) + Number(signOut) + Number(block) > 1) {
+      return json({ ok: false, error: "invalid removal" }, { status: 400 });
+    }
     const provenance = assertDirectoryProvenance(request, env);
     if ("response" in provenance) return provenance.response;
     const now = new Date().toISOString();
+    const revoke = signOut || block;
     // The directory checked that this account holds the key before asking.
-    const purge = await purgeAccountMachineActivity(env, { userId, machineKey, now, revoke: signOut, signOut });
+    const purge = await purgeAccountMachineActivity(env, { userId, machineKey, now, revoke, signOut });
     return json({
       ok: true,
       machineKey,
       revision: purge.revision,
       removedItems: purge.removedItems,
-      revokedAt: signOut ? now : null,
+      revokedAt: revoke ? now : null,
     });
   }
   const now = new Date().toISOString();

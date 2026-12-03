@@ -34,6 +34,7 @@ export function LinearPaneModal({
   onNew,
   newTitle,
   onClose,
+  footer,
   children,
 }: {
   open: boolean;
@@ -50,6 +51,8 @@ export function LinearPaneModal({
   onNew?: () => void;
   newTitle?: string;
   onClose: () => void;
+  /** A quiet row under the body, such as the integration's settings link. */
+  footer?: ReactNode;
   children: React.ReactNode;
 }) {
   useEffect(() => {
@@ -114,6 +117,7 @@ export function LinearPaneModal({
       />
 
       <div className="min-h-0 flex-1 overflow-hidden">{children}</div>
+      {footer ? <div className="flex shrink-0 flex-col items-end px-2 pb-1.5">{footer}</div> : null}
     </Dialog>
   );
 }

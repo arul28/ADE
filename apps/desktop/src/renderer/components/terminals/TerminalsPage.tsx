@@ -168,6 +168,7 @@ import { useLifecycleDecoratedSlices } from "../../state/sessionLifecycleOptimis
 import { writeClientLayout } from "../ui/clientLayoutStore";
 import { requireChatPin, withChatPin } from "../chat/chatMachinePin";
 import { plainErrorText } from "../../lib/plainError";
+import { PENDING_SELECTION_TTL_MS, takePendingWorkSessionSelection } from "../../lib/workSessionRequests";
 import { BRAND } from "../../../shared/brand";
 import { markFoundHere } from "../../onboarding/foundFeatures";
 
@@ -350,6 +351,60 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
     rememberSessionPin: machineRouter.rememberSessionPin,
   });
   const { focusSession } = focus;
+  // Opening a chat where the Focus grid shows (called once the board is left,
+  // so it is the grid that will show): its tile is focused, and a chat with no
+  // tile (it is working or finished, so it is not on the user's desk, or the
+  // grid is full) opens in the normal view instead of staying hidden. That
+  // turns the grid off, as a row click always has. `waitForLists`: the chat
+  // may not be loaded yet (a select request, often taken on Work's first
+  // mount), so "no tile" is only believed for a chat Work's lists have and the
+  // sidebar has reported on; until then nothing is written and the answer is
+  // false (not decided). A row click is a listed chat and decides at once.
+  const revealInFocusGrid = useLatestCallback((sessionId: string, waitForLists: boolean): boolean => {
+    if (!work.workFoldBusyLanes || !work.workFocusGrid) return true;
+    if (focusSession(sessionId)) return true;
+    if (waitForLists) {
+      const tile = focus.tileState(sessionId);
+      if (tile === "coming" || tile === "unknown") return false;
+      const listed = work.sessionsById.has(sessionId)
+        || crossMachineSlices.some((machine) => machine.sessions.some((session) => session.id === sessionId));
+      if (!listed) return false;
+    }
+    work.setWorkFocusGrid(false);
+    return true;
+  });
+  // A select request's reveal not decided yet: tried again after each render
+  // (the lists and the grid's report land over the next commits, a chat on
+  // another machine later still). One rule: it acts only while the request
+  // is still the person's latest word. Any press, key or wheel in this window
+  // after it (a tile, the pager or roster, a row, the grid toggle, typing)
+  // drops it, and so does the select request's own 30 s. So it never turns a
+  // page or takes the keyboard from something the person chose since.
+  const pendingGridRevealRef = useRef<{ sessionId: string; until: number; stop: () => void } | null>(null);
+  const dropPendingGridReveal = useCallback(() => {
+    const pending = pendingGridRevealRef.current;
+    pendingGridRevealRef.current = null;
+    pending?.stop();
+  }, []);
+  const queueGridReveal = useCallback((sessionId: string) => {
+    dropPendingGridReveal();
+    const yieldToPerson = () => dropPendingGridReveal();
+    const events = ["pointerdown", "keydown", "wheel"] as const;
+    for (const type of events) window.addEventListener(type, yieldToPerson, { capture: true, passive: true });
+    pendingGridRevealRef.current = {
+      sessionId,
+      until: Date.now() + PENDING_SELECTION_TTL_MS,
+      stop: () => {
+        for (const type of events) window.removeEventListener(type, yieldToPerson, { capture: true });
+      },
+    };
+  }, [dropPendingGridReveal]);
+  useEffect(() => dropPendingGridReveal, [dropPendingGridReveal]);
+  useEffect(() => {
+    const pending = pendingGridRevealRef.current;
+    if (!pending) return;
+    if (Date.now() > pending.until || revealInFocusGrid(pending.sessionId, true)) dropPendingGridReveal();
+  });
   const [boardHost, setBoardHost] = useState<HTMLDivElement | null>(null);
 
   const refreshWorkSessionsAfterLaneDelete = useCallback(
@@ -538,12 +593,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
          early, because multi-select is a thing you do while staying on the
          board. The toggle in the toolbar is the way back. */
       if (work.workViewMode === "board") work.setWorkViewMode("list");
-      // In the Focus grid a row click focuses that chat's tile. A chat with no
-      // tile (it is working or finished, so it is not on the user's desk, or the
-      // grid is full) opens in the normal view.
-      if (focusGridMode) {
-        if (!focusSession(id)) work.setWorkFocusGrid(false);
-      }
+      revealInFocusGrid(id, false);
       // Opening the row IS the acknowledgement — the "woke" marker only exists
       // to explain an unexpected return, so it goes as soon as it is seen.
       // Foreign rows are in the lookup too, so only a row that actually has a
@@ -568,7 +618,7 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
         before.restoreWork();
       };
     },
-    [focusGridMode, focusSession, selectableSessions, selectableSessionsById, selectedSessionIds, selectionAnchorId, work],
+    [revealInFocusGrid, selectableSessions, selectableSessionsById, selectedSessionIds, selectionAnchorId, work],
   );
 
   const handleSelectForeignRuntimeSession = useCallback(
@@ -777,6 +827,8 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
       // not on the machine of the child that asked.
       const sessionId = parentChatRowId(requestedId);
       if (!sessionId) return;
+      // Heard: `focusWorkSession` keeps no copy for a later mount.
+      event.preventDefault();
       const binding = sessionId !== requestedId
         ? resolveSessionRuntimePin({ id: sessionId, sessionId, laneId: null })
         : detail.binding ?? null;
@@ -791,6 +843,11 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
       }
       const laneHint = detail.laneId ?? null;
       const loaded = work.sessionsById.has(sessionId);
+      // Opening a chat dives out of the board and into its grid tile (or out
+      // of the grid), as a row click does: otherwise it is selected and not shown.
+      if (work.workViewMode === "board") work.setWorkViewMode("list");
+      if (revealInFocusGrid(sessionId, true)) dropPendingGridReveal();
+      else queueGridReveal(sessionId);
       applySessionFocus(sessionId, laneHint);
       // A chat created a moment ago (a cloud agent opened from its panel, often
       // in a lane that is also new) is not in the loaded list yet. Load it,
@@ -809,8 +866,12 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
       }
     };
     window.addEventListener("ade:work:select-session", handler as EventListener);
+    // A request sent before this tab first mounted (a window on Settings
+    // opening a chat): taken once, on the first run.
+    const pendingSelection = takePendingWorkSessionSelection();
+    if (pendingSelection) handler(new CustomEvent("ade:work:select-session", { detail: pendingSelection }));
     return () => window.removeEventListener("ade:work:select-session", handler as EventListener);
-  }, [applySessionFocus, machineRouter, refreshLanes, resolveSessionRuntimePin, work]);
+  }, [applySessionFocus, dropPendingGridReveal, machineRouter, queueGridReveal, refreshLanes, resolveSessionRuntimePin, revealInFocusGrid, work]);
 
   // A pane that cannot mount the menu itself (the chat actions pane's shell
   // rows) asks for it here, so there is still exactly one menu host.

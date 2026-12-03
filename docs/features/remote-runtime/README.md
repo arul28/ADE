@@ -227,10 +227,19 @@ both. A **remote project** is a path registered with that machine's runtime
 **Continue on another machine** is the explicit chat handoff
 ([cross-machine session handoff](../sync-and-multi-device/cross-machine-session-handoff.md)).
 
-Direct trust (Nearby + PIN, SSH) lives on this desktop and survives sign-out.
-Account adoption is account-owned: tagged with the Clerk user id and removed on
+Direct trust (Nearby + PIN, SSH) lives on this desktop and survives an account
+switch, but not a sign-out: signing out forgets every saved machine. Account
+adoption is account-owned: tagged with the Clerk user id and removed on
 sign-out or account switch. A changed SSH host key or host pairing identity
 needs explicit trust again.
+
+A pairing still running when a sign-out lands saves nothing: the desktop and
+the phone each count sign-outs, and a pairing that sees a new one takes back
+the credentials it wrote. Remote recents leave with the machines; a sign-out
+the brain handled while the desktop was closed is recorded in
+`secrets/machines-forgotten-at.json`, and the desktop drops its remote recents
+on launch when that is newer than its own `remoteRecentsForgottenAt` and it is
+still signed out.
 
 ## One repository, many machines
 

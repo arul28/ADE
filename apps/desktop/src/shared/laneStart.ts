@@ -1,5 +1,6 @@
 import { branchNameFromLaneRef } from "./laneBaseResolution";
 import { DEFAULT_LANE_BRANCH_PATTERN, normalizeLaneBranchPattern } from "./laneBranchName";
+import type { LaneBranchFallbackConfig, LaneBranchVarConfig } from "./types/lanes";
 
 /**
  * Where a new lane's branch starts: which branch, and on which copy of it.
@@ -41,6 +42,13 @@ export type NewLaneDefaults = {
   templateId: string | null;
   /** New branch names, e.g. `ade/{slug}` (see `laneBranchName.ts`). */
   branchPattern: string;
+  /**
+   * How the pattern's custom variables (`{version}`) get values. Present only
+   * when some are configured; older brains never send it.
+   */
+  branchVars?: Record<string, LaneBranchVarConfig>;
+  /** What a branch becomes when a custom variable is empty; absent = omit it. */
+  branchFallback?: LaneBranchFallbackConfig;
 };
 
 export const LANE_START_FROM_VALUES: readonly LaneStartFrom[] = ["default", "primary", "branch"];

@@ -34,25 +34,41 @@ function directoryFetch(machines: AdeAccountMachine[], status = 200): typeof fet
 }
 
 describe("AccountMachineDirectoryService", () => {
-  it("preserves device-bound trust on sign-out", () => {
+  it("keeps every machine for a session that is only gone for now, and forgets them all on a real sign-out", () => {
     const pairedPrune = vi.fn();
     const targetPrune = vi.fn();
     const remove = vi.fn();
-
-    expect(reconcileAccountOwnedMachineTrust(null, {
-      pairedStore: { pruneAccountOwned: pairedPrune },
+    const manualCredential = {
+      hostIdentity: { deviceId: "pin-host" },
+      machineKey: null,
+      accountOwnerUserId: null,
+    } as unknown as DesktopPairedMachineCredentials;
+    const pairedRemoveAll = vi.fn(() => [manualCredential]);
+    const targetRemoveAll = vi.fn(() => [{ id: "pin-target" } as RemoteRuntimeTarget]);
+    const stores = {
+      pairedStore: { pruneAccountOwned: pairedPrune, removeAll: pairedRemoveAll },
       targetRegistry: {
         pruneAccountOwned: targetPrune,
+        removeAll: targetRemoveAll,
         list: vi.fn(() => []),
         remove,
       },
-    })).toEqual({
+    };
+
+    expect(reconcileAccountOwnedMachineTrust(null, stores)).toEqual({
       removedTargetIds: [],
       removedCredentialHostIds: [],
     });
     expect(pairedPrune).not.toHaveBeenCalled();
     expect(targetPrune).not.toHaveBeenCalled();
+    expect(pairedRemoveAll).not.toHaveBeenCalled();
+    expect(targetRemoveAll).not.toHaveBeenCalled();
     expect(remove).not.toHaveBeenCalled();
+
+    expect(reconcileAccountOwnedMachineTrust(null, { ...stores, signedOut: true })).toEqual({
+      removedTargetIds: ["pin-target"],
+      removedCredentialHostIds: ["pin-host"],
+    });
   });
 
   it("removes a different account's client trust together and preserves direct pairings", () => {
@@ -72,9 +88,11 @@ describe("AccountMachineDirectoryService", () => {
     const result = reconcileAccountOwnedMachineTrust("account-b", {
       pairedStore: {
         pruneAccountOwned: vi.fn(() => [removedCredential]),
+        removeAll: vi.fn(() => []),
       },
       targetRegistry: {
         pruneAccountOwned: vi.fn(() => [{ id: "owned-target" } as RemoteRuntimeTarget]),
+        removeAll: vi.fn(() => []),
         list: vi.fn(() => [directTarget, orphanedHistoricalTarget]),
         remove,
       },

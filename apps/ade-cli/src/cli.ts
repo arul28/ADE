@@ -105,6 +105,7 @@ import { buildJiraPlan } from "./cliJira";
 import { decodeTerminalInputEscapes } from "./terminalInputEscapes";
 import { buildIssuePlan } from "./cliIssue";
 import { buildCodePlan, buildMessagesPlan, buildPasswordsPlan, formatPasswords, formatPasswordsCode, formatSecretsExec } from "./cliPasswords";
+import { buildAppsPlan, buildMacAppPlan, runAppsMcpStdio } from "./cliApps";
 import { flagValueVerbRepair, withFlagValueVerbsMoved } from "./cliFlagValueVerbs";
 import fs from "node:fs";
 import net from "node:net";
@@ -226,6 +227,14 @@ import {
   plainLaneStartBranch,
   type LaneStart,
 } from "../../desktop/src/shared/laneStart";
+import {
+  DEFAULT_LANE_BRANCH_PATTERN,
+  isLaneBranchVarName,
+  LANE_BRANCH_ISSUE_FIELDS,
+  LANE_BRANCH_VAR_SOURCES,
+  normalizeLaneBranchFallback,
+  normalizeLaneBranchVarConfigs,
+} from "../../desktop/src/shared/laneBranchName";
 import { ARCHIVE_ITEM_KINDS, type ArchiveItemKind } from "../../desktop/src/shared/types/archive";
 import { archiveKindCountParts } from "../../desktop/src/shared/archive";
 import {
@@ -771,6 +780,15 @@ import {
   syncAccountAnalyticsIdentity,
 } from "./services/account/accountAuthService";
 import { getSharedAccountAttestationConfig, getSharedAccountAuthService, getSharedAccountDirectoryBaseUrl, setAccountConfigRootSkip } from "./services/account/sharedAccountAuthService";
+import {
+  finishMachineWipe,
+  otherDaexHomesOnThisComputer,
+  postMachineWipeReceipt,
+  runMachineWipe,
+  systemCommandRunner,
+  watchMachineWipeReceipt,
+  wipeUserHome,
+} from "./services/account/machineWipe";
 import { createRemoteProviderSignIn, type ClaudePassRunner } from "./services/account/remoteProviderSignIn";
 import { startCloudBootLaunch, takeCloudLaunch } from "./services/account/cloudBootLaunch";
 import { createProviderReady } from "./services/account/cloudLaunchSignInWait";
@@ -872,7 +890,7 @@ import { createHelpCatalog, filterHelpTextForScope } from "./help/catalog";
 import { remoteCommandAvailability } from "./services/remoteMcp/remoteMcpCommandPolicy";
 import { isSyntheticCallerId, syntheticCallerId } from "../../desktop/src/shared/syntheticCallerId";
 import { formatProofDuration, hasDrawerOwner, proofIdleCutLabel } from "../../desktop/src/shared/proofProvenance";
-import { ADE_DIR_NAMES, hasAdeDirIn, resolveLaneAdeDir, resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
+import { ADE_DIR_NAMES, defaultHomeSpellings, hasAdeDirIn, resolveLaneAdeDir, resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
 
 /** The catalogue's names for the `mcp servers` help, wrapped to fit the terminal's usual width. */
 function catalogueNameLines(): string {
@@ -1081,6 +1099,7 @@ export type FormatterId =
   | "chat-list"
   | "chat-summary"
   | "chat-read"
+  | "chat-tool-output"
   | "chat-status"
   | "chat-models"
   | "chat-resume-now"
@@ -1458,6 +1477,7 @@ export type CliPlan =
   | { kind: "triage"; agent: boolean; provider: TriageProviderName | null }
   | { kind: "serve"; rest: string[] }
   | { kind: "rpc-stdio"; rest: string[] }
+  | { kind: "apps-mcp-stdio"; rest: string[] }
   | { kind: "pty-host-worker" }
   | { kind: "usage-ledger-worker" }
   | { kind: "sdk-worker"; worker: SdkWorkerName }
@@ -2045,7 +2065,6 @@ export const CLI_COMMAND_ALIASES: Record<string, string> = {
   "mac-desk": "mac-desktop",
   desk: "mac-desktop",
   app: "app-control",
-  apps: "app-control",
   electron: "app-control",
   "ade-browser": "browser",
   "built-in-browser": "browser",
@@ -2804,12 +2823,18 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
   daex lanes create [--name <name>] [--description <text>]
                    [--from default|primary|<branch>] [--on remote|local|uncommitted] [--branch-name <branch>]
                    [--existing-branch <branch>]   (no new branch: the lane works directly on <branch>)
+                   [--branch-var <name>=<value>]...   (a value for the branch pattern's {name})
                    [--template <id>|--no-template]
                    [--linear-issue-json '{...}' [--start-chat [--no-report] --provider <p> --model <m>]]
                    [--linear-issues-json '[{...},{...}]'] [--text|--json]
 ${LANES_CLOUD_HELP}  daex lanes defaults [--text|--json]
   daex lanes defaults set [--from default|primary|<branch>] [--on remote|local] [--template <id>|--no-template]
-                         [--branch-pattern <pattern>]   (e.g. "daex/{slug}", "{user}/{slug}", "{slug}")
+                         [--branch-pattern <pattern>]   (e.g. "daex/{slug}", "{user}/{slug}", "feature/{version}_{issue}_{slug}")
+                         [--branch-var <name>=<source>[:<detail>]]...   (add or change one variable; see below)
+                         [--branch-var-remove <name>]... [--branch-vars-json '<{...}>'|--clear-branch-vars]
+                         [--branch-fallback omit|fallback-pattern] [--branch-fallback-pattern <pattern>]
+  daex lanes rename-branch <lane> <branch> [--dry-run] [--text|--json]
+                                                    Rename a lane's branch while it is unpushed, tracks nothing and has no PR
   daex lanes list | show | archive | unarchive | delete | deleted | appearance | templates | actions
 
   The project is the shell's project (ADE_PROJECT_ROOT, else the checkout you
@@ -2820,8 +2845,26 @@ ${LANES_CLOUD_HELP}  daex lanes defaults [--text|--json]
   away (best effort; the lane still works locally if the push fails), so the
   branch is ready for a PR.
 
+  Branch patterns: {slug} (the lane name, required once), {user} (git user.name),
+  and your own {variables} (lower-case letters, digits, - and _). Each variable
+  takes its value from a source:
+    --branch-var version=agent:"The release in the roadmap"   an AI fills it (the text is its instruction)
+    --branch-var kind=fixed:feat                               always "feat"
+    --branch-var issue=issue:identifier                        from the lane's issue: identifier, title-slug,
+                                                               assignee, team, cycle, milestone, label
+    --branch-var note=manual[:default]                         typed per lane (daex lanes create --branch-var note=spike)
+  --branch-vars-json sets the whole map, with every field:
+    '{"version":{"source":"agent","agentInstruction":"Look up the release in Notion","needsTools":true,
+      "allowedValues":["v1.6.0","v1.7.0"],"required":true}}'
+  needsTools: the lane's agent looks the value up with its MCP servers and renames the
+  branch as its first step (daex lanes rename-branch). An empty value is left out with
+  one separator next to it (--branch-fallback omit, the default), or the whole branch
+  uses --branch-fallback-pattern (default "daex/{slug}").
+
     $ daex lanes list --text                       List lanes and their branches (adopts new worktrees)
     $ daex lanes show <lane> --text                 Inspect one lane status
+    $ daex lanes rename-branch <lane> feature/v1.6.0_fix-login
+                                                    Rename an unpushed lane branch (agents: after filling branch variables)
     $ daex lane drift --lane <lane> --text          Check whether the worktree HEAD drifted off the lane's branch
     $ daex lane drift resolve --lane <lane> --switch-back
                                                     Restore the worktree to the lane's recorded branch (refuses if dirty)
@@ -3260,7 +3303,8 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
     $ daex chat note "testing desktop auth fallback" # Update the Work status line (aim for ${STATUS_NOTE_GUIDELINE_WORDS} words or fewer; truncated past ${MAX_STATUS_NOTE_CHARACTERS} characters)
     $ daex chat activity debugging                   Name what this turn is doing when ${BRAND.NAME}'s own detection (from tool calls) cannot tell; use clear to remove it
                                                     Values: ${SESSION_ACTIVITY_VALUES.join(" | ")}. Agent callers need a bound ${BRAND.NAME} Work chat; --session may target that chat or a tracked terminal it owns. CTO callers may target sessions explicitly.
-    $ daex chat ask "Which account should I use?"   Escalate a blocking question to the user
+    $ daex chat ask "Which account should I use?"   Flag this chat Needs you on the Work row. No card in the chat:
+                                                    say what you need in your reply too (or use a question tool)
                                                     'note' and 'ask' default to the caller and accept --session <id>.
                                                     --clear takes that hand back down (alias: 'daex chat unask'):
                                                     only the marker this chat or a subagent it started raised
@@ -3341,6 +3385,7 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
     $ daex chat read <session> --limit 20 --max-chars 8000 --text
                                                     Read a bounded recent window
     $ daex chat read <session> --page --cursor <n>  Page older transcript content
+    $ daex chat read <session> --tool <n>           One tool call's output, by the #n on a replayed tool line
     $ daex chat goal <session> --objective "Ship it" Set a chat's goal (bare: inspect a Codex goal)
     $ daex chat goal <session> --status paused      Pause or resume (active) a goal
     $ daex chat handoff <session> --model openai/gpt-5.6-sol --note "focus on tests"
@@ -5347,6 +5392,53 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
   follows its Read Texts switch. Every text you send is shown to the person
   on a card in your chat first, unless they turned on Send Without Asking.
   From a cloud lane, these reach the Mac the person is using.
+`,
+  apps: `${ADE_BANNER}
+  ${BRAND.NAME} connected apps (Composio one-click OAuth apps)
+
+    $ daex apps list --text                          List connected apps, labels, Where & tiers
+    $ daex apps connect <app> --reason "…"           Ask the person in chat to connect an app
+    $ daex apps approvals --text                     List open approval requests
+    $ daex apps mcp                                  Secret-free stdio MCP bridge for agents
+`,
+  contacts: `${ADE_BANNER}
+  ${BRAND.NAME} Contacts (This Mac)
+
+    $ daex contacts search --query "Kira" --text     Search contacts on this Mac
+`,
+  notes: `${ADE_BANNER}
+  ${BRAND.NAME} Notes (This Mac)
+
+    $ daex notes list --query "roadmap" --text       Search or list Apple Notes
+    $ daex notes create --title "…" --body "…"       Create a note (asks approval by default)
+    $ daex notes delete <id>                         Delete a note (asks approval by default)
+`,
+  reminders: `${ADE_BANNER}
+  ${BRAND.NAME} Reminders (This Mac)
+
+    $ daex reminders list --text                     List open reminders
+    $ daex reminders create --name "…" [--due "…"]   Add a reminder (asks approval by default)
+    $ daex reminders complete <id>                   Mark a reminder done
+    $ daex reminders delete <id>                     Delete a reminder
+`,
+  calendar: `${ADE_BANNER}
+  ${BRAND.NAME} Calendar (This Mac)
+
+    $ daex calendar list --days 7 --text             List upcoming events
+    $ daex calendar create --title "…" --start "…" --end "…"
+    $ daex calendar delete <id>
+`,
+  mail: `${ADE_BANNER}
+  ${BRAND.NAME} Mail (This Mac)
+
+    $ daex mail list --query "invoice" --text        Search recent Apple Mail messages
+    $ daex mail draft --to "…" --subject "…" --body "…"
+    $ daex mail send --to "…" --subject "…" --body "…"
+`,
+  location: `${ADE_BANNER}
+  ${BRAND.NAME} Location (This Mac)
+
+    $ daex location --text                           Read this Mac's current location
 `,
   integrations: `${ADE_BANNER}
   ${BRAND.NAME} integrations
@@ -8049,7 +8141,82 @@ function formatLaneDefaultsText(value: unknown): string {
   });
   const ref = laneStartRefLabel(start, branch);
   const scope = isRecord(snapshot.scope) ? snapshot.scope : {};
-  return `Start from: ${LANE_START_FROM_LABEL[start.from]}${branch ? ` (${branch})` : ""} on ${LANE_START_ON_LABEL[start.on]}${ref ? ` → ${ref}` : ""}\nBranch names: ${asString(defaults.branchPattern) ?? "ade/{slug}"}\nTemplate: ${asString(defaults.templateId) ?? "none"}\nSaved for: ${scope.kind === "this-computer" ? "this computer only" : `your account · ${asString(scope.repo) ?? "project"}`}`;
+  const branchVarLines = Object.entries(normalizeLaneBranchVarConfigs(defaults.branchVars)).map(([name, config]) => {
+    const detail = [
+      config.source === "issue" && config.issueField ? config.issueField : null,
+      config.agentInstruction ? `"${config.agentInstruction}"` : null,
+      config.defaultValue ? `default ${config.defaultValue}` : null,
+      config.allowedValues?.length ? `one of ${config.allowedValues.join(", ")}` : null,
+      config.needsTools ? "agent looks it up with its tools" : null,
+      config.required ? "required" : null,
+    ].filter(Boolean).join(" · ");
+    return `  {${name}}: ${config.source}${detail ? ` · ${detail}` : ""}`;
+  });
+  const fallback = isRecord(defaults.branchFallback) ? normalizeLaneBranchFallback(defaults.branchFallback) : null;
+  const branchVarsText = [
+    ...(branchVarLines.length ? ["Branch variables:", ...branchVarLines] : []),
+    ...(fallback
+      ? [`Empty variable: ${fallback.mode === "fallback-pattern" ? `use ${fallback.fallbackPattern}` : "leave it out"}`]
+      : []),
+  ];
+  return [
+    `Start from: ${LANE_START_FROM_LABEL[start.from]}${branch ? ` (${branch})` : ""} on ${LANE_START_ON_LABEL[start.on]}${ref ? ` → ${ref}` : ""}`,
+    `Branch names: ${asString(defaults.branchPattern) ?? DEFAULT_LANE_BRANCH_PATTERN}`,
+    ...branchVarsText,
+    `Template: ${asString(defaults.templateId) ?? "none"}`,
+    `Saved for: ${scope.kind === "this-computer" ? "this computer only" : `your account · ${asString(scope.repo) ?? "project"}`}`,
+  ].join("\n");
+}
+
+/**
+ * `--branch-var <name>=<source>[:<detail>]` for `lanes defaults set`: the
+ * detail is an agent's instruction, a fixed or manual default, or an issue
+ * field. Full control (needsTools, allowedValues) is `--branch-vars-json`.
+ */
+function parseBranchVarDefinition(raw: string): [string, JsonObject] {
+  const eq = raw.indexOf("=");
+  const name = (eq < 0 ? raw : raw.slice(0, eq)).trim();
+  const spec = eq < 0 ? "" : raw.slice(eq + 1).trim();
+  if (!isLaneBranchVarName(name)) {
+    throw new CliUsageError(`--branch-var needs <name>=<source>[:<detail>] with a lower-case name other than slug or user (got "${raw}").`);
+  }
+  const colon = spec.indexOf(":");
+  const source = (colon < 0 ? spec : spec.slice(0, colon)).trim();
+  const detail = colon < 0 ? "" : spec.slice(colon + 1).trim();
+  if (!(LANE_BRANCH_VAR_SOURCES as readonly string[]).includes(source)) {
+    throw new CliUsageError(`--branch-var ${name}: the source is one of ${LANE_BRANCH_VAR_SOURCES.join(", ")}.`);
+  }
+  if (source === "issue") {
+    if (!(LANE_BRANCH_ISSUE_FIELDS as readonly string[]).includes(detail)) {
+      throw new CliUsageError(`--branch-var ${name}=issue:<field>: the field is one of ${LANE_BRANCH_ISSUE_FIELDS.join(", ")}.`);
+    }
+    return [name, { source, issueField: detail }];
+  }
+  if (source === "agent") return [name, { source, ...(detail ? { agentInstruction: detail } : {}) }];
+  if (source === "fixed" && !detail) throw new CliUsageError(`--branch-var ${name}=fixed:<value> needs the value.`);
+  return [name, { source, ...(detail ? { defaultValue: detail } : {}) }];
+}
+
+/** `--branch-var <name>=<value>` for `lanes create`: the values of the pattern's variables. */
+function parseBranchVarValues(raw: readonly string[]): JsonObject | null {
+  if (!raw.length) return null;
+  const values: JsonObject = {};
+  for (const entry of raw) {
+    const eq = entry.indexOf("=");
+    const name = eq < 0 ? "" : entry.slice(0, eq).trim();
+    if (!isLaneBranchVarName(name)) throw new CliUsageError(`--branch-var needs <name>=<value> with a lower-case variable name other than slug or user (got "${entry}").`);
+    values[name] = entry.slice(eq + 1);
+  }
+  return values;
+}
+
+function formatLaneRenameBranchText(value: unknown, dryRun = false): string {
+  const result = unwrappedRecord(value);
+  const branch = asString(result.branchRef) ?? "the branch";
+  const blocked = asString(result.blocked);
+  if (blocked) return `Can't rename ${branch}: ${blocked}`;
+  if (result.renamed === true) return `Renamed the lane's branch to ${branch}.`;
+  return dryRun ? `${branch} can be renamed.` : `The lane's branch is already ${branch}.`;
 }
 
 function formatLaneCreateResultText(value: unknown): string {
@@ -8541,6 +8708,36 @@ function buildLanePlan(args: string[]): CliPlan {
     const changes = readLaneStartFlags(args);
     if (set && changes.on === "uncommitted") throw new CliUsageError("Copying uncommitted changes is picked per lane. Use --on uncommitted on `daex lanes create`, or save --on local.");
     const branchPattern = readValue(args, ["--branch-pattern"]);
+    const branchVarDefs = readRepeatedValues(args, ["--branch-var"]).map(parseBranchVarDefinition);
+    const branchVarRemovals = readRepeatedValues(args, ["--branch-var-remove"]).map((name) => name.trim());
+    const branchVarsJson = readValue(args, ["--branch-vars-json"]);
+    const clearBranchVars = readFlag(args, ["--clear-branch-vars"]);
+    const branchFallbackMode = readValue(args, ["--branch-fallback"]);
+    const branchFallbackPattern = readValue(args, ["--branch-fallback-pattern"]);
+    if (branchVarsJson != null && clearBranchVars) throw new CliUsageError("Choose --branch-vars-json or --clear-branch-vars.");
+    if ((branchVarsJson != null || clearBranchVars) && (branchVarDefs.length || branchVarRemovals.length)) {
+      throw new CliUsageError("--branch-vars-json and --clear-branch-vars replace every variable; leave out --branch-var and --branch-var-remove.");
+    }
+    if (branchFallbackMode != null && branchFallbackMode !== "omit" && branchFallbackMode !== "fallback-pattern") {
+      throw new CliUsageError("--branch-fallback must be omit or fallback-pattern.");
+    }
+    if (branchFallbackMode === "omit" && branchFallbackPattern != null) throw new CliUsageError("--branch-fallback-pattern needs --branch-fallback fallback-pattern.");
+    let replacedBranchVars: JsonObject | null | undefined;
+    if (clearBranchVars) replacedBranchVars = null;
+    if (branchVarsJson != null) {
+      const parsed = parseJson(branchVarsJson, "--branch-vars-json");
+      if (!isRecord(parsed)) throw new CliUsageError("--branch-vars-json must be an object of {name: config}.");
+      replacedBranchVars = parsed;
+    }
+    const editsBranchVars = branchVarDefs.length > 0 || branchVarRemovals.length > 0;
+    const branchFallback: JsonObject | undefined = branchFallbackMode === "omit"
+      ? { mode: "omit" }
+      : branchFallbackMode === "fallback-pattern" || branchFallbackPattern != null
+        ? { mode: "fallback-pattern", ...(branchFallbackPattern != null ? { fallbackPattern: branchFallbackPattern } : {}) }
+        : undefined;
+    if (!set && (branchVarDefs.length || branchVarRemovals.length || branchVarsJson != null || clearBranchVars || branchFallback)) {
+      throw new CliUsageError("Use `daex lanes defaults set` to change branch variables.");
+    }
     const template = readValue(args, ["--template"]);
     const noTemplate = readFlag(args, ["--no-template"]);
     if (template != null && noTemplate) throw new CliUsageError("Choose --template or --no-template.");
@@ -8553,7 +8750,21 @@ function buildLanePlan(args: string[]): CliPlan {
         ...(changes.from || changes.on ? { start: mergeLaneStart(changes, savedLaneStart(values.defaults)) } : {}),
         ...(template != null ? { templateId: template } : noTemplate ? { templateId: null } : {}),
         ...(branchPattern != null ? { branchPattern } : {}),
+        ...(replacedBranchVars !== undefined ? { branchVars: replacedBranchVars } : {}),
+        ...(branchFallback ? { branchFallback } : {}),
       };
+      if (editsBranchVars) {
+        // Laid over the saved variables, so one flag changes one variable.
+        const saved = unwrappedRecord(values.defaults).defaults;
+        const next: JsonObject = { ...(isRecord(saved) && isRecord(saved.branchVars) ? saved.branchVars : {}) };
+        for (const name of branchVarRemovals) delete next[name];
+        for (const [name, config] of branchVarDefs) {
+          const prior = isRecord(next[name]) ? next[name] as JsonObject : {};
+          // Keep the fields the shorthand can't say (needsTools, allowedValues…) when the source stays.
+          next[name] = prior.source === config.source ? { ...prior, ...config } : config;
+        }
+        patch.branchVars = Object.keys(next).length ? next : null;
+      }
       return { name: "run_ade_action", arguments: { domain: "lane", action: "setNewLaneDefaults", args: { defaults: patch } } };
     }});
     return { kind: "execute", label: "lane defaults", steps, shapeResult: values => unwrapActionEnvelope(set ? values.result : values.defaults), formatText: formatLaneDefaultsText };
@@ -8564,23 +8775,26 @@ function buildLanePlan(args: string[]): CliPlan {
     const existing = readValue(args, ["--existing-branch"]);
     const changes = readLaneStartFlags(args);
     const branchName = readValue(args, ["--branch-name"]);
+    const branchVarValues = parseBranchVarValues(readRepeatedValues(args, ["--branch-var"]));
     if (existing && (changes.from || changes.on || branchName)) throw new CliUsageError("--existing-branch cannot be combined with --from, --on, or --branch-name.");
+    if (branchVarValues && (existing || branchName)) throw new CliUsageError("--branch-var fills the branch pattern; leave out --existing-branch and --branch-name.");
     if (findFlagName(args, ["--parent", "--parent-lane", "--parent-lane-id", "--base", "--base-branch"])) throw new CliUsageError("Unsupported lane creation flag.");
     const requestedTemplateId = readValue(args, ["--template"]);
     const noTemplate = readFlag(args, ["--no-template"]);
     if (requestedTemplateId != null && noTemplate) throw new CliUsageError("Choose --template or --no-template.");
     const issuesJson = readValue(args, ["--linear-issues-json"]);
-    if (issuesJson) { const issues = parseJson(issuesJson, "--linear-issues-json"); if (!Array.isArray(issues)) throw new CliUsageError("--linear-issues-json must be an array."); return buildBatchCreateLanesFromLinearPlan([...args, ...(changes.from ? ["--from", changes.from] : []), ...(changes.on ? ["--on", changes.on] : []), ...(branchName ? ["--branch-name", branchName] : []), ...(requestedTemplateId ? ["--template", requestedTemplateId] : []), ...(noTemplate ? ["--no-template"] : [])], issues as JsonObject[]); }
+    if (issuesJson) { const issues = parseJson(issuesJson, "--linear-issues-json"); if (!Array.isArray(issues)) throw new CliUsageError("--linear-issues-json must be an array."); return buildBatchCreateLanesFromLinearPlan([...args, ...(changes.from ? ["--from", changes.from] : []), ...(changes.on ? ["--on", changes.on] : []), ...(branchName ? ["--branch-name", branchName] : []), ...(requestedTemplateId ? ["--template", requestedTemplateId] : []), ...(noTemplate ? ["--no-template"] : [])], issues as JsonObject[], branchVarValues); }
     const issueJson = readValue(args, ["--linear-issue-json"]);
     // A chat launch (any spelling), or lineage flags that only make sense with
     // one, go through the Linear chat path, which launches or refuses them.
     const wantsLinearChat = readFlag([...args], ["--start-chat", "--launch", "--start-agent"]) || Boolean(findFlagName(args, CHAT_ONLY_LINEAGE_FLAGS));
-    if (issueJson && wantsLinearChat) { const issue = parseJson(issueJson, "--linear-issue-json"); if (!isRecord(issue)) throw new CliUsageError("--linear-issue-json must be an object."); return buildCreateLaneFromLinearPlan([...args, ...(changes.from ? ["--from", changes.from] : []), ...(changes.on ? ["--on", changes.on] : []), ...(branchName ? ["--branch-name", branchName] : []), ...(requestedTemplateId ? ["--template", requestedTemplateId] : []), ...(noTemplate ? ["--no-template"] : [])], issue); }
+    if (issueJson && wantsLinearChat) { const issue = parseJson(issueJson, "--linear-issue-json"); if (!isRecord(issue)) throw new CliUsageError("--linear-issue-json must be an object."); return buildCreateLaneFromLinearPlan([...args, ...(changes.from ? ["--from", changes.from] : []), ...(changes.on ? ["--on", changes.on] : []), ...(branchName ? ["--branch-name", branchName] : []), ...(requestedTemplateId ? ["--template", requestedTemplateId] : []), ...(noTemplate ? ["--no-template"] : [])], issue, branchVarValues); }
     const parsedIssue = issueJson ? parseJson(issueJson, "--linear-issue-json") : null;
     if (issueJson && !isRecord(parsedIssue)) throw new CliUsageError("--linear-issue-json must be an object.");
     const input: JsonObject = { name: requireValue(readValue(args, ["--name"]) ?? firstPositional(args) ?? (isRecord(parsedIssue) ? asString(parsedIssue.title) ?? asString(parsedIssue.identifier) ?? asString(parsedIssue.id) : null), "name") };
     maybePut(input, "description", readValue(args, ["--description", "--desc"]));
     maybePut(input, "branchName", branchName);
+    if (branchVarValues) input.branchVars = branchVarValues;
     if (parsedIssue) input.linearIssue = parsedIssue;
     if (requestedTemplateId != null) input.templateId = requestedTemplateId;
     if (noTemplate) input.skipSetup = true;
@@ -8602,6 +8816,7 @@ function buildLanePlan(args: string[]): CliPlan {
               mode: "new",
               ...(changes.from || changes.on ? { start: mergeLaneStart(changes, null) } : {}),
               ...(branchName ? { branchName } : {}),
+              ...(branchVarValues ? { branchVars: branchVarValues as Record<string, string> } : {}),
               ...(requestedTemplateId != null ? { templateId: requestedTemplateId } : {}),
               ...(cloudLinearIssue ? { linearIssue: cloudLinearIssue } : {}),
             },
@@ -8707,6 +8922,29 @@ function buildLanePlan(args: string[]): CliPlan {
   }
   if (sub === "share" || sub === "shares") {
     return buildLaneSharePlan(args);
+  }
+  if (sub === "rename-branch") {
+    const dryRun = readFlag(args, ["--dry-run"]);
+    const laneFlag = readLaneId(args);
+    const branchFlag = readValue(args, ["--branch", "--branch-name"]);
+    const laneId = requireValue(laneFlag ?? firstPositional(args), "laneId");
+    const branchName = branchFlag ?? firstPositional(args);
+    if (!dryRun && !branchName?.trim()) throw new CliUsageError("Usage: daex lanes rename-branch <lane> <branch> [--dry-run]");
+    return {
+      kind: "execute",
+      label: "lane rename branch",
+      steps: [
+        actionStep("result", "lane", "renameBranch", {
+          laneId,
+          ...(branchName?.trim() ? { branchName: branchName.trim() } : {}),
+          ...(dryRun ? { dryRun: true } : {}),
+        }),
+      ],
+      shapeResult: (values) => unwrapActionEnvelope(values.result),
+      formatText: (value: unknown) => formatLaneRenameBranchText(value, dryRun),
+      // A refusal is an answer, not a crash, but scripts must see it.
+      exitCodeFromResult: (result) => (isRecord(result) && asString(result.blocked) ? 1 : 0),
+    };
   }
   if (sub === "rename") {
     const laneId = requireValue(
@@ -9852,7 +10090,11 @@ function buildChatCreateConfigPreview(
  */
 const CHAT_ONLY_LINEAGE_FLAGS = [...SPAWN_TYPE_FLAGS, ...NO_REPORT_FLAGS, ...CHAT_PARENT_FLAGS];
 
-function buildCreateLaneFromLinearPlan(args: string[], issue: JsonObject): CliPlan {
+function buildCreateLaneFromLinearPlan(
+  args: string[],
+  issue: JsonObject,
+  branchVars?: JsonObject | null,
+): CliPlan {
   const explicitName = readValue(args, ["--name"]);
   const derivedName =
     asString(issue.title) ??
@@ -9866,6 +10108,7 @@ function buildCreateLaneFromLinearPlan(args: string[], issue: JsonObject): CliPl
   maybePut(createInput, "description", readValue(args, ["--description", "--desc"]));
   const startFlags = readLaneStartFlags(args);
   maybePut(createInput, "branchName", readValue(args, ["--branch-name"]));
+  if (branchVars) createInput.branchVars = branchVars;
   maybePut(createInput, "templateId", readValue(args, ["--template"]));
   if (readFlag(args, ["--no-template"])) createInput.skipSetup = true;
 
@@ -9997,7 +10240,11 @@ function buildCreateLaneFromLinearPlan(args: string[], issue: JsonObject): CliPl
  * `--start-chat` is intentionally rejected here: auto-launching N agents belongs
  * to the desktop BatchLaunchModal; the CLI batch path only creates lanes.
  */
-function buildBatchCreateLanesFromLinearPlan(args: string[], issues: JsonObject[]): CliPlan {
+function buildBatchCreateLanesFromLinearPlan(
+  args: string[],
+  issues: JsonObject[],
+  branchVars?: JsonObject | null,
+): CliPlan {
   if (readFlag(args, ["--start-chat", "--launch", "--start-agent"])) {
     throw new CliUsageError(
       "Multiple issues create lanes only. Use `daex lanes create --linear-issue-json ... --start-chat` for one issue.",
@@ -10019,6 +10266,7 @@ function buildBatchCreateLanesFromLinearPlan(args: string[], issues: JsonObject[
         `Linear lane ${index + 1}`,
       linearIssue: issue,
       ...(branchName ? { branchName } : {}),
+      ...(branchVars ? { branchVars } : {}),
       ...(templateId ? { templateId } : {}),
       ...(skipSetup ? { skipSetup: true } : {}),
     };
@@ -13396,6 +13644,31 @@ function buildChatPlan(args: string[]): CliPlan {
   if (fallbackSub) return buildChatFallbackPlan(args, explicitSessionId);
   if (sub === "read" || sub === "messages" || sub === "transcript") {
     const targetSession = requireValue(sessionId, "sessionId");
+    const toolSequence = readValue(args, ["--tool", "--tool-output"]);
+    if (toolSequence != null) {
+      const sequence = Number(toolSequence.trim().replace(/^#/, ""));
+      if (!Number.isInteger(sequence) || sequence < 0) {
+        throw new CliUsageError("--tool takes the number after # on a replayed tool line, e.g. --tool 412.");
+      }
+      const toolMaxChars = readIntOption(args, ["--max-chars"], undefined);
+      return {
+        kind: "execute",
+        label: "chat read tool output",
+        formatter: "chat-tool-output",
+        steps: [
+          actionStep(
+            "result",
+            "chat",
+            "readToolOutput",
+            collectGenericObjectArgs(args, {
+              sessionId: targetSession,
+              sequence,
+              ...(toolMaxChars !== undefined ? { maxChars: toolMaxChars } : {}),
+            }),
+          ),
+        ],
+      };
+    }
     const limit = readIntOption(args, ["--limit"], 50);
     const maxChars = readIntOption(args, ["--max-chars"], 8_000);
     const beforeOffset = readIntOption(args, ["--cursor", "--before-offset"], undefined);
@@ -25350,6 +25623,9 @@ const VALUE_CARRIER_FLAGS: ValueCarrierFlags = new Set([
   // after them must not be read as their value.
   "--item",
   "--item-id",
+  // `chat read --tool <n>`: a session after it is not its value.
+  "--tool",
+  "--tool-output",
   "--option",
   "--choice",
   "--answer",
@@ -26121,7 +26397,6 @@ function buildCliPlanAsTyped(command: string[], options: CliPlanOptions): CliPla
   if (
     primary === "app-control" ||
     primary === "app" ||
-    primary === "apps" ||
     primary === "electron"
   )
     return buildAppControlPlan(args);
@@ -26156,6 +26431,18 @@ function buildCliPlanAsTyped(command: string[], options: CliPlanOptions): CliPla
     return buildCodePlan(args);
   if (primary === "messages" || primary === "texts" || primary === "imessage")
     return buildMessagesPlan(args);
+  if (primary === "apps")
+    return buildAppsPlan(args);
+  if (
+    primary === "contacts"
+    || primary === "notes"
+    || primary === "reminders"
+    || primary === "calendar"
+    || primary === "mail"
+    || primary === "location"
+  ) {
+    return buildMacAppPlan(primary, args);
+  }
   if (primary === "integrations" || primary === "integration")
     return buildIntegrationsPlan(args);
   if (primary === "cloud") {
@@ -31438,6 +31725,7 @@ async function runServe(
       readMachineRuntimeActivitySummary,
       readMachineBusyFacts,
       readMachineNextScheduledWakeAt,
+      readMachineActivePrWatches,
       readMachineUpdateImpact,
       rearmMachineTimersAfterWake,
     },
@@ -31766,6 +32054,51 @@ async function runServe(
     repositoryKeys: (own) => repositoryKeysOnThisComputer(own, machineAccountStoresForRecords().accountUserId()),
   });
   const localDeviceIdPath = path.join(layout.secretsDir, "sync-device-id");
+  // After a "Sign out and wipe" (`machineWipe.ts`): sweep once more before any
+  // project opens, and send a receipt the last brain could not. One failed
+  // read when this computer was never wiped.
+  if (!embedded) {
+    const wipeResumeDeps: Parameters<typeof finishMachineWipe>[0] = {
+      adeHome: layout.adeDir,
+      platform: process.platform,
+      projectRoots: () => new ProjectRegistry(layout).list().map((project) => project.rootPath),
+      prepareCarriedSignInRemoval: async () => {
+        const [{ setOpenCodeCredentialWriter }, { createOpenCodeCarryWriter }] = await Promise.all([
+          import("../../desktop/src/main/services/providerLogins/providerLoginApply"),
+          import("../../desktop/src/main/services/opencode/openCodeCarryWriter"),
+        ]);
+        setOpenCodeCredentialWriter(createOpenCodeCarryWriter(headlessProjectLogger));
+      },
+      sendReceipt: (receipt, gaps) => postMachineWipeReceipt(receipt, gaps),
+      userHome: wipeUserHome(),
+      otherDaexHomes: () => otherDaexHomesOnThisComputer(layout.adeDir, wipeUserHome(), [...defaultHomeSpellings(null), ...defaultHomeSpellings("alpha")]),
+      run: systemCommandRunner,
+      logger: headlessProjectLogger,
+    };
+    const wipeResume = await finishMachineWipe(wipeResumeDeps).catch((error: unknown) => {
+      headlessProjectLogger.warn("account.machine_wipe_resume_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      // Unknown state: never start DAEX over a home the next start may sweep.
+      return "blocked" as const;
+    });
+    // The wipe swept but could not record it: DAEX must not run over a home
+    // the next start would sweep again. A home it cannot write is unusable anyway.
+    if (wipeResume === "unsaved") {
+      headlessProjectLogger.error("account.machine_wipe_resume_unsaved", {});
+      throw new Error(`${BRAND.NAME} could not record that this computer's wipe finished, so it did not start. Check that ${layout.adeDir} can be written, then start ${BRAND.NAME} again.`);
+    }
+    // A full sweep is still owed: anything DAEX wrote now would be removed by it.
+    if (wipeResume === "blocked") {
+      headlessProjectLogger.error("account.machine_wipe_resume_blocked", {});
+      throw new Error(`${BRAND.NAME} is still wiping this computer and could not read part of ${layout.adeDir} (the folder itself, projects.json or provider-logins). Make it readable, or remove the file it cannot read, then start ${BRAND.NAME} again.`);
+    }
+    // The receipt waits for the desktop app's cleanup, which may come long
+    // after this start: send it when the marker changes (no timer).
+    if (wipeResume === "pending") {
+      watchMachineWipeReceipt(layout.adeDir, () => finishMachineWipe(wipeResumeDeps), headlessProjectLogger);
+    }
+  }
   // `--profile` was read at the top of the function, before the identity notes.
   const projectRegistry = new ProjectRegistry(layout);
   projectRegistry.setFolderReadSkip((projectId) => projectOpenStrikes.blocked(projectId) !== null);
@@ -32213,7 +32546,11 @@ async function runServe(
         const sources = { projectRegistry, scopeRegistry: readyScopes };
         const [facts, nextWakeAt, phoneAwake] = await Promise.all([
           readMachineBusyFacts({ ...sources, personalChatScope }),
-          readMachineNextScheduledWakeAt({ ...sources, personalChatScope }),
+          readMachineNextScheduledWakeAt({
+            ...sources,
+            personalChatScope,
+            minAt: Date.now() - cloudKeepAwakeModule.CLOUD_OVERDUE_TIMER_IGNORE_MS,
+          }),
           // A live cloud iPhone this brain drives: a person's taps reach the phone, never this brain.
           import("../../desktop/src/main/services/adeActions/registry")
             .then(({ cloudPhoneKeepsComputerAwake }) => cloudPhoneKeepsComputerAwake())
@@ -32463,6 +32800,15 @@ async function runServe(
     : null;
   // Loaded already once the relay runs; read by the idle sleep's freeze, long after this start.
   const syncTunnelModule = cloudKeepAwakeModule && readCloudBusy ? await import("./services/sync/syncTunnelClientService") : null;
+  // Whether the last rest save's PR wake step left the PRs to the server (`cloudRestSave.ts`); false before it, or while a save runs.
+  let cloudPrWakesServerWatched = false;
+  const cloudRestWakeModule = cloudKeepAwakeModule && readCloudBusy ? await import("./services/power/cloudRestWake") : null;
+  const readyProjectScopes: Pick<InstanceType<typeof ProjectScopeRegistry>, "getIfBooted"> = {
+    getIfBooted: (projectId) => {
+      const scope = scopeRegistry.getIfReady(projectId);
+      return scope ? Promise.resolve(scope) : null;
+    },
+  };
   const cloudKeepAwake = cloudKeepAwakeModule && readCloudBusy
     ? cloudKeepAwakeModule.createCloudKeepAwake({
         adeHome: layout.adeDir,
@@ -32488,7 +32834,21 @@ async function runServe(
         diskGrowDueNow: () => (isAdeCloudMac() ? false : cloudDiskGrower?.growDueNow() ?? false),
         reportUse: async (lastWorkAt, stillIdle) => await cloudDiskUsageReporter?.report(lastWorkAt, stillIdle),
         // Copies and Git summaries before the sleep: the lane reads the same with no computer awake.
-        saveForRest: async (stillIdle: () => boolean): Promise<string | null> => (cloudRest ? await cloudRest.saveAtIdle(stillIdle) : null),
+        saveForRest: async (stillIdle: () => boolean): Promise<string | null> => {
+          cloudPrWakesServerWatched = false;
+          return cloudRest ? await cloudRest.saveAtIdle(stillIdle) : null;
+        },
+        // PR watches the server can't watch (no GitHub App sign-in, an older server, a failed
+        // send): the computer wakes itself to read them, a few minutes after it rests.
+        restWakeAfterMs: async () => {
+          const prWatches = await readMachineActivePrWatches({ projectRegistry, scopeRegistry: readyProjectScopes });
+          return cloudRestWakeModule?.prWatchRestWakeAfterMs({
+            watches: prWatches.watches,
+            readFailed: prWatches.failed,
+            serverWatched: cloudPrWakesServerWatched,
+            onMac: isAdeCloudMac(),
+          }) ?? null;
+        },
         // The relay link closes for the idle sleep's freeze, and opens again when it lifts (`syncTunnelClientService.ts`).
         // The machine-wide link, whichever runtime made it (keyed by its config path, as at shutdown).
         relayLink: {
@@ -32503,12 +32863,7 @@ async function runServe(
           // Ready projects only: one still opening arms its timers from the wall clock when it starts.
           void rearmMachineTimersAfterWake({
             projectRegistry,
-            scopeRegistry: {
-              getIfBooted: (projectId) => {
-                const scope = scopeRegistry.getIfReady(projectId);
-                return scope ? Promise.resolve(scope) : null;
-              },
-            },
+            scopeRegistry: readyProjectScopes,
             personalChatScope,
           });
         },
@@ -32533,6 +32888,7 @@ async function runServe(
           const response = await fetch(`${base.replace(/\/+$/, "")}/cloud/wake`, {
             method: "clear" in wake ? "DELETE" : "PUT",
             headers: { ...cloudClientHeaders(), "content-type": "application/json", authorization: `Bearer ${token}` },
+            // A DAEX Cloud Mac's wake has no `url` (the server refuses one from a Mac).
             body: JSON.stringify("clear" in wake ? { instanceId: wake.instanceId } : wake),
             signal: AbortSignal.timeout(15_000),
           });
@@ -32972,6 +33328,8 @@ async function runServe(
   // handler verifies PINs against these and the RPC surface below mutates the
   // same instances, so both see the same in-memory state.
   const brainMachineSyncStores = resolveBrainMachineSyncStores(layout.secretsDir);
+  /** Told when a pairing is dropped for a wiped computer (`onPublished` below). */
+  const droppedDeviceListeners = new Set<(deviceId: string) => void>();
   // Same file the per-scope sync services read; another store instance is fine
   // because every read reloads the file. The path doubles as the machine-wide
   // key for the shared relay tunnel client, so a projectless brain and a later
@@ -33251,6 +33609,10 @@ async function runServe(
   sharedSyncListener?.setFallbackConnectionHandler(
     createBrainProjectActionsSyncHandler({
       logger: headlessProjectLogger,
+      subscribeDroppedDevices: (listener) => {
+        droppedDeviceListeners.add(listener);
+        return () => droppedDeviceListeners.delete(listener);
+      },
       onRemoteUse: noteSyncRemoteUse,
       // A lane share guest goes to its project's host (the router set below).
       routeLaneShareGuest: async (handoff) => (await sharedSyncListener?.routeLaneShareGuest(handoff)) ?? false,
@@ -34418,6 +34780,9 @@ async function runServe(
       accountUserId: () => brainAccountAuthService.getStatus().userId ?? null,
       uploadSubagentCopy: uploadSubagentCloudCopy,
       savedChats: savedCloudChats,
+      onPrWakesSynced: (serverWatched) => {
+        cloudPrWakesServerWatched = serverWatched;
+      },
       backupLanes: laneBackup.createBackupLaneLister({
         cachePath: path.join(layout.adeDir, "cloud", "backup-lanes.json"),
         projects: () => projectRegistry.list().map((record) => ({
@@ -35647,6 +36012,7 @@ async function runServe(
         return status;
       },
     };
+    let machineWipeStarted = false;
     const startAccountMachinePublisher = (): void => {
       if (accountMachinePublisher) return;
       accountMachinePublisher = createBrainAccountMachinePublisherService({
@@ -35716,6 +36082,54 @@ async function runServe(
         // list out of it, like every other account store.
         onPublished: (event) => {
           if (syncEnabled) getAccountProjectSync().afterHeartbeat(event);
+          // A computer this account signed out and wiped may still hold a
+          // pairing with this one. Drop it, and close it if it is connected.
+          for (const deviceId of event.wipedDeviceIds) {
+            const paired = brainMachineSyncStores.pairingStore.hasPairingRecord(deviceId);
+            if (paired) brainMachineSyncStores.pairingStore.revoke(deviceId);
+            // The projectless ingress: its sockets never reread the store, and
+            // it remembers every id so a hello in flight cannot pair it again.
+            for (const listener of droppedDeviceListeners) listener(deviceId);
+            if (!paired) continue;
+            void activeSyncHostScopeWithoutBooting()
+              .then((scope) => scope?.runtime.syncService?.forgetDevice(deviceId))
+              .catch((error: unknown) => {
+                // The stored pairing is gone already; only the live close failed.
+                headlessProjectLogger.warn("account.wiped_device_close_failed", {
+                  deviceId,
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              });
+            headlessProjectLogger.info("account.wiped_device_pairing_dropped", { deviceId });
+          }
+        },
+        // Another computer of the account asked this one to sign out and wipe
+        // its DAEX data. The server already revoked it; this removes what it
+        // holds, then stops the brain so nothing writes again.
+        onWipeRequested: (wipe) => {
+          // Once per brain: a publisher rebuilt on a sync-host handoff can see
+          // the same refusal again while the first wipe still runs.
+          if (machineWipeStarted) return;
+          machineWipeStarted = true;
+          void runMachineWipe({
+            adeHome: layout.adeDir,
+            platform: process.platform,
+            projectRoots: () => projectRegistry.list().map((project) => project.rootPath),
+            signReceipt: wipe.signReceipt,
+            signOut: () => brainAccountAuthService.signOut(),
+            sendReceipt: (receipt, gaps) => postMachineWipeReceipt(receipt, gaps),
+      userHome: wipeUserHome(),
+      otherDaexHomes: () => otherDaexHomesOnThisComputer(layout.adeDir, wipeUserHome(), [...defaultHomeSpellings(null), ...defaultHomeSpellings("alpha")]),
+            run: systemCommandRunner,
+            logger: headlessProjectLogger,
+          }, wipe).catch((error: unknown) => {
+            headlessProjectLogger.warn("account.machine_wipe_failed", {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }).finally(() => {
+            finish({ requested: true });
+            setTimeout(() => process.exit(0), 10_000).unref();
+          });
         },
         captureAnalytics: (input) => {
           brainProductAnalytics.captureInternal(input);
@@ -39816,6 +40230,39 @@ function formatLaneDrift(value: unknown): string {
   ]);
 }
 
+function formatChatToolOutput(value: unknown): string {
+  const record = isRecord(value) ? value : {};
+  const sequence = typeof record.sequence === "number" ? record.sequence : null;
+  const at = sequence !== null ? ` #${sequence}` : "";
+  if (record.found !== true) {
+    const tool = asString(record.tool);
+    switch (asString(record.reason)) {
+      case "chat_not_found":
+        return "No chat with that id on this machine.";
+      case "no_output":
+        return `Tool call${at}${tool ? ` (${tool})` : ""} has no stored output: it never finished or returned nothing.`;
+      default:
+        return `No tool call or command${at} in this chat's transcript (or it is too far back to look up).`;
+    }
+  }
+  const kind = record.kind === "command" ? "command" : "tool";
+  const status = asString(record.status);
+  const exitCode = typeof record.exitCode === "number" ? ` exit ${record.exitCode}` : "";
+  const output = asString(record.output) ?? "";
+  const notes: string[] = [];
+  if (record.truncated === true && typeof record.outputChars === "number") {
+    notes.push(`[first ${output.length} of ${record.outputChars} characters; pass --max-chars for more]`);
+  }
+  if (typeof record.storedOmittedBytes === "number" && record.storedOmittedBytes > 0) {
+    notes.push(`[${record.storedOmittedBytes} bytes were not stored when this ran]`);
+  }
+  return [
+    `[${kind}${at}: ${asString(record.tool) ?? "unknown"}${status ? ` · ${status}` : ""}${exitCode}]`,
+    output || "(empty output)",
+    ...notes,
+  ].join("\n");
+}
+
 function formatChatRead(value: unknown): string {
   const record = isRecord(value) ? value : {};
   const entries = Array.isArray(value)
@@ -42891,6 +43338,8 @@ function formatTextOutput(
       return formatChatLaunches(value);
     case "chat-read":
       return formatChatRead(value);
+    case "chat-tool-output":
+      return formatChatToolOutput(value);
     case "session-lifecycle":
       return formatSessionLifecycle(value);
     case "lane-drift":
@@ -46203,6 +46652,21 @@ async function runParsedCli(
     }
     if (plan.kind === "rpc-stdio") {
       await runNativeRpcStdio(parsed.options);
+      return { output: "", exitCode: 0 };
+    }
+    if (plan.kind === "apps-mcp-stdio") {
+      await runAppsMcpStdio(async (action, args) => {
+        const res = await executePlan(
+          {
+            kind: "execute",
+            label: `apps ${action}`,
+            steps: [actionStep("result", "composio_apps", action, args)],
+            minTimeoutMs: 55_000,
+          },
+          parsed.options,
+        );
+        return unwrapActionEnvelope(res);
+      });
       return { output: "", exitCode: 0 };
     }
     if (plan.kind === "pty-host-worker") {

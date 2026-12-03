@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CaretUpDown, Desktop, GitBranch, UserCircle } from "@phosphor-icons/react";
+import { CaretUpDown, Desktop, GitBranch, Plus, UserCircle } from "@phosphor-icons/react";
 import { useSettingsMachineScope } from "./SettingsMachineScope";
 import { ModernRow, ModernRows, ModernSection, SavedFlash, SettingsTextField, useSavedFlash } from "./primitives";
 import { selectActiveProjectRoot, useAppStore } from "../../state/appStore";
@@ -9,11 +9,20 @@ import { laneStartSentence, sameLaneStart, type LaneStart } from "../../../share
 import {
   DEFAULT_LANE_BRANCH_PATTERN,
   LEGACY_LANE_BRANCH_PATTERN,
+  extractCustomBranchVars,
   laneBranchPatternProblem,
-  renderLaneBranchName,
+  normalizeLaneBranchFallback,
   renderLaneBranchPrefix,
 } from "../../../shared/laneBranchName";
-import type { NewLaneDefaultsSnapshot, NewLaneSettingsScope } from "../../../shared/types";
+import type {
+  LaneBranchFallbackConfig,
+  LaneBranchVarConfig,
+  NewLaneDefaultsSnapshot,
+  NewLaneSettingsScope,
+} from "../../../shared/types";
+import { SAMPLE_LANE_NAME, sampleBranchForPattern, sampleBranchPieces } from "../lanes/branchVarDisplay";
+import { useBranchVarsAutosave } from "./useBranchVarsAutosave";
+import { BranchPreviewBar, BranchVarsEditor } from "./BranchVarsEditor";
 import { startSourceBranch } from "../lanes/laneStartOptions";
 import { LaneStartBranchField, LaneStartOnSwitch } from "../lanes/LaneStartPicker";
 import { ComposerPopover, PopItem } from "../lanes/createLaneComposerChips";
@@ -43,9 +52,31 @@ function patternPresets(user: string | null): Array<{ value: string; label: stri
   ];
 }
 
-/** The branch a pattern gives "Fix login bug", or null when the pattern can't be used. */
-function examplePatternBranch(pattern: string, user: string | null): string | null {
-  return laneBranchPatternProblem(pattern) ? null : renderLaneBranchName(renderLaneBranchPrefix(pattern, user), "Fix login bug");
+/** The branch a pattern gives `SAMPLE_LANE_NAME`, or null when the pattern can't be used. */
+function examplePatternBranch(
+  pattern: string,
+  user: string | null,
+  vars?: Record<string, LaneBranchVarConfig> | null,
+): string | null {
+  return laneBranchPatternProblem(pattern) ? null : sampleBranchForPattern({ pattern, user, vars });
+}
+
+/**
+ * The quick "+ {name}" chips beside a custom pattern. Each goes in front of
+ * `{slug}` with its separator, and starts with the config most teams want.
+ */
+const INSERTABLE_BRANCH_VARS: ReadonlyArray<{ name: string; separator: string; config?: LaneBranchVarConfig }> = [
+  { name: "type", separator: "/", config: { source: "agent", allowedValues: ["feat", "fix", "chore", "docs", "test"] } },
+  { name: "version", separator: "_" },
+  { name: "issue", separator: "_", config: { source: "issue", issueField: "identifier" } },
+  { name: "user", separator: "/" },
+];
+
+/** The pattern with `{name}` in front of `{slug}` (or at the end when there is none). */
+function insertBranchVar(pattern: string, name: string, separator: string): string {
+  const token = `{${name}}`;
+  const at = pattern.indexOf("{slug}");
+  return at < 0 ? `${pattern}${separator}${token}` : `${pattern.slice(0, at)}${token}${separator}${pattern.slice(at)}`;
 }
 
 /**
@@ -119,7 +150,7 @@ export function NewLaneSettingsSection() {
     <>
       <div className="ade-nl-meta">
         <span>
-          Auto-create lane and <code>ade lanes create</code> use these. You can change both when you make a lane.
+          New lane and <code>daex lanes create</code> use these. You can change both when you make a lane.
         </span>
         <span className="ade-nl-meta-end">
           <SavedFlash state={saveState} />
@@ -199,24 +230,53 @@ function BranchPatternRow({
   const [saving, setSaving] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   // Enter saves, and the blur that follows would save again before `saving`
-  // renders: one save at a time.
+  // renders: one save at a time. A pattern asked for meanwhile (an insert
+  // chip right after a blur) saves when the current one ends.
   const savingRef = useRef(false);
+  const queuedPatternRef = useRef<{ pattern: string; vars?: Record<string, LaneBranchVarConfig> } | null>(null);
+  // The variable whose tab is open; a click on its token in the preview opens it too.
+  const [selectedVar, setSelectedVar] = useState<string | null>(null);
   useEffect(() => {
     setDraft(saved);
     setError(null);
   }, [saved]);
 
+  // The variables' configs as edited here (see `useBranchVarsAutosave`).
+  const savedVars = snapshot.defaults.branchVars;
+  const {
+    varsDraft,
+    varsProblem,
+    changeVar: changeVarFor,
+    preparePatternVarsPatch,
+    markVarsSaved,
+  } = useBranchVarsAutosave({
+    savedVars,
+    projectRoot,
+    pin,
+    flash,
+    fail,
+  });
+  const fallback = normalizeLaneBranchFallback(snapshot.defaults.branchFallback);
+
   const shown = custom ? draft.trim() : saved;
   const problem = laneBranchPatternProblem(shown);
-  const example = problem ? null : examplePatternBranch(shown, user);
+  const customVarNames = problem ? [] : extractCustomBranchVars(shown);
+  const example = problem ? null : examplePatternBranch(shown, user, varsDraft);
+  const previewPieces = custom && !problem ? sampleBranchPieces({ pattern: shown, user, vars: varsDraft }) : null;
   const selectedPreset = custom ? null : presets.find((preset) => preset.value === saved) ?? null;
-  const savedCustomExample = savedIsPreset ? null : examplePatternBranch(saved, user);
+  const savedCustomExample = savedIsPreset ? null : examplePatternBranch(saved, user, savedVars);
 
-  const persist = async (pattern: string) => {
+  const persist = async (pattern: string, vars?: Record<string, LaneBranchVarConfig>) => {
     // The `daex/` preset is already in effect after the move from `ade/`; a
     // pick of it still saves, so it is kept as a choice and the note goes.
-    if (!supported || savingRef.current) return;
-    if (pattern === saved && !snapshot.branchPatternMovedFromOldDefault) return;
+    if (!supported) return;
+    if (savingRef.current) {
+      queuedPatternRef.current = { pattern, vars };
+      return;
+    }
+    const varsPatch = preparePatternVarsPatch(pattern, vars);
+    const patternUnchanged = pattern === saved && !snapshot.branchPatternMovedFromOldDefault;
+    if (patternUnchanged && !varsPatch) return;
     const invalid = laneBranchPatternProblem(pattern);
     if (invalid) {
       setError(invalid);
@@ -225,9 +285,20 @@ function BranchPatternRow({
     savingRef.current = true;
     setSaving(true);
     try {
-      // The lane's machine also refuses a prefix that clashes with a branch it has.
-      await saveNewLaneDefaults({ projectRoot, pin, defaults: { branchPattern: pattern } });
-      captureLaneSetupAnalytics({ action: "branch_pattern_changed", outcome: patternKind(pattern) });
+      // One atomic patch: if the machine refuses the pattern (e.g. prefix clash),
+      // neither `branchPattern` nor `branchVars` changes.
+      await saveNewLaneDefaults({
+        projectRoot,
+        pin,
+        defaults: {
+          branchPattern: pattern,
+          ...(varsPatch ? { branchVars: varsPatch.branchVars } : {}),
+        },
+      });
+      if (varsPatch) markVarsSaved(varsPatch.key);
+      if (!patternUnchanged) {
+        captureLaneSetupAnalytics({ action: "branch_pattern_changed", outcome: patternKind(pattern) });
+      }
       setError(null);
       flash();
     } catch (err) {
@@ -238,8 +309,36 @@ function BranchPatternRow({
     } finally {
       savingRef.current = false;
       setSaving(false);
+      const queued = queuedPatternRef.current;
+      queuedPatternRef.current = null;
+      if (queued !== null && (queued.pattern !== pattern || queued.vars !== undefined)) {
+        void persist(queued.pattern, queued.vars);
+      }
     }
   };
+
+  const changeVar = (name: string, config: LaneBranchVarConfig) => changeVarFor(shown, name, config);
+  const changeFallback = async (next: LaneBranchFallbackConfig) => {
+    try {
+      await saveNewLaneDefaults({ projectRoot, pin, defaults: { branchFallback: next.mode === "omit" ? null : next } });
+      flash();
+    } catch (err) {
+      fail(plainErrorText(err, `${BRAND.NAME} couldn't save the fallback.`));
+    }
+  };
+  const persistPatternAndVars = (pattern: string, vars?: Record<string, LaneBranchVarConfig>) => {
+    void persist(pattern, vars);
+  };
+  const insertVar = (name: string, separator: string, config?: LaneBranchVarConfig) => {
+    const next = insertBranchVar(draft.trim(), name, separator);
+    if (laneBranchPatternProblem(next)) return;
+    const nextVars = config && !varsDraft[name] ? { ...varsDraft, [name]: config } : varsDraft;
+    setDraft(next);
+    setError(null);
+    if (name !== "user") setSelectedVar(name);
+    persistPatternAndVars(next, nextVars !== varsDraft ? nextVars : undefined);
+  };
+  const insertable = INSERTABLE_BRANCH_VARS.filter((entry) => !draft.includes(`{${entry.name}}`));
 
   return (
     <ModernRow
@@ -250,7 +349,13 @@ function BranchPatternRow({
         : error || (custom && problem)
         ? <span className="ade-nl-warn">{error ?? problem}</span>
         : <>
-          “Fix login bug” becomes <code className="ade-nl-code">{example}</code>
+          {custom ? (
+            <>
+              <code className="ade-nl-code">{"{slug}"}</code> is the lane name, <code className="ade-nl-code">{"{user}"}</code> your git name. Any other <code className="ade-nl-code">{"{name}"}</code> is your own variable.
+            </>
+          ) : (
+            <>“{SAMPLE_LANE_NAME}” becomes <code className="ade-nl-code">{example}</code></>
+          )}
           {snapshot.branchPatternMovedFromOldDefault ? (
             <span className="block">
               New lanes start with {renderLaneBranchPrefix(DEFAULT_LANE_BRANCH_PATTERN, null)}. Choose the {renderLaneBranchPrefix(LEGACY_LANE_BRANCH_PATTERN, null)} preset to keep the old names.
@@ -317,7 +422,7 @@ function BranchPatternRow({
                 title="Custom…"
                 sub={savedCustomExample
                   ? <span className="ade-nl-mono">{savedCustomExample}</span>
-                  : "Your own pattern, ending in {slug}"}
+                  : "Your own pattern, with {slug} and any {variable}"}
                 selected={custom}
                 onSelect={() => {
                   setMenuOpen(false);
@@ -332,37 +437,80 @@ function BranchPatternRow({
       )}
     >
       {custom && supported ? (
-        <div className="ade-nl-custom">
-          <SettingsTextField
-            value={draft}
-            onChange={(value) => {
-              setDraft(value);
-              setError(null);
-            }}
-            onBlur={() => void persist(draft.trim())}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                void persist(draft.trim());
-              }
-              if (event.key === "Escape") {
-                setDraft(saved);
+        <div className="ade-nl-custom-stack">
+          <div className="ade-nl-pattern-line">
+            <SettingsTextField
+              value={draft}
+              onChange={(value) => {
+                setDraft(value);
                 setError(null);
-              }
-            }}
-            ariaLabel="Branch name pattern"
-            placeholder={DEFAULT_LANE_BRANCH_PATTERN}
-            mono
-            spellCheck={false}
-            autoCapitalize="off"
-            autoCorrect="off"
-            disabled={saving}
-            style={{ maxWidth: 320 }}
-          />
-          <span>
-            <code className="ade-nl-code">{"{slug}"}</code> is the lane name and goes last.{" "}
-            <code className="ade-nl-code">{"{user}"}</code> is your git name.
-          </span>
+              }}
+              onBlur={() => persistPatternAndVars(draft.trim())}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  persistPatternAndVars(draft.trim());
+                }
+                if (event.key === "Escape") {
+                  setDraft(saved);
+                  setError(null);
+                }
+              }}
+              ariaLabel="Branch name pattern"
+              placeholder="feature/{version}_{slug}"
+              mono
+              spellCheck={false}
+              autoCapitalize="off"
+              autoCorrect="off"
+              disabled={saving}
+            />
+            {insertable.length ? (
+              <div className="ade-nl-insert" role="group" aria-label="Insert a variable">
+                {insertable.map((entry) => (
+                  <button
+                    key={entry.name}
+                    type="button"
+                    className="ade-nl-insert-chip"
+                    title={`Add {${entry.name}} to the pattern`}
+                    // Keep the pattern field's focus: its blur would save the old text first.
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => insertVar(entry.name, entry.separator, entry.config)}
+                  >
+                    <Plus size={9} weight="bold" aria-hidden />
+                    {`{${entry.name}}`}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+          {previewPieces && example ? (
+            <BranchPreviewBar
+              pieces={previewPieces}
+              branch={example}
+              selectedVar={customVarNames.length ? (selectedVar && customVarNames.includes(selectedVar) ? selectedVar : customVarNames[0]) : null}
+              onPickVar={setSelectedVar}
+              missing={customVarNames.length ? {
+                fallback,
+                onChange: (next) => void changeFallback(next),
+                omitExample: sampleBranchForPattern({ pattern: shown, user, fallback: { mode: "omit" }, allMissing: true }),
+                fallbackExample: sampleBranchForPattern({ pattern: shown, user, fallback, allMissing: true }),
+                disabled: saving,
+              } : null}
+            />
+          ) : null}
+          {customVarNames.length ? (
+            <>
+              <BranchVarsEditor
+                names={customVarNames}
+                configs={varsDraft}
+                selected={selectedVar}
+                onSelect={setSelectedVar}
+                onChange={changeVar}
+                disabled={saving}
+              />
+              {varsProblem ? <span className="ade-nl-warn ade-nl-vars-problem">{varsProblem}</span> : null}
+            </>
+          ) : null}
         </div>
       ) : null}
     </ModernRow>

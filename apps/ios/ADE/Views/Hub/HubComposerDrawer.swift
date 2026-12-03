@@ -265,7 +265,7 @@ struct HubInlineComposer: View {
   }
 
   private var selectedLaneName: String {
-    if isAutoCreateLane { return pickedAccountCloud ? "New lane on \(Brand.cloudName)" : "Auto-create lane" }
+    if isAutoCreateLane { return pickedAccountCloud ? "New lane on \(Brand.cloudName)" : "New lane" }
     if let lane = lanesForPickedProject.first(where: { $0.id == selectedLaneId }) {
       return lane.displayName
     }
@@ -327,7 +327,64 @@ struct HubInlineComposer: View {
 
   // MARK: Body
 
+  // The body is split in four parts: one modifier chain this long made the
+  // type checker give up on older Xcode releases.
   var body: some View {
+    destinationObservers(selectionObservers(composerChrome))
+    .cloudComputerMenuSheet(isPresented: $cloudComputerMenuOpen, choice: cloudPick.choice)
+    .workCloudFreeModelsAsk($cloudFreeModelsAsk)
+    .sheet(isPresented: $modelPickerPresented, onDismiss: { composerFocused = true }) {
+      WorkModelPickerSheet(
+        currentModelId: modelId,
+        currentProvider: provider,
+        currentReasoningEffort: reasoningEffort,
+        currentCodexFastMode: codexFastMode,
+        cursorAvailabilityMode: sessionMode == .cli ? .cli : .chat,
+        lanes: lanesForPickedProject.map { $0.asLaneSummary() },
+        isBusy: false,
+        currentCopilotContextTier: copilotContextTier,
+        currentCopilotAutoTier: copilotAutoTier,
+        onSelectCopilotTiers: { context, auto in
+          copilotContextTier = context
+          copilotAutoTier = auto
+        },
+        // ADE Cloud lists its own models, never the connected machine's.
+        cloudCatalog: pickedAccountCloud ? (cloudLaunches.catalog ?? .pending) : nil,
+        onSelect: { option, pickedReasoning, runtimeProvider, pickedFastMode in
+          // The person's pick: saved, and DAEX Cloud's free default leaves it alone.
+          modelPickedByPerson = true
+          cloudFreeDefaultPick = nil
+          selectedModelOption = option
+          modelId = option.id
+          provider = sessionMode == .chat
+            ? hubNormalizedChatProvider(runtimeProvider)
+            : workResolveCliProvider(for: option.id, provider: runtimeProvider) ?? runtimeProvider
+          let nextReasoning = pickedReasoning ?? ""
+          if nextReasoning != reasoningEffort { reasoningEffort = nextReasoning }
+          if pickedFastMode != codexFastMode { codexFastMode = pickedFastMode }
+        }
+      )
+      .environmentObject(syncService)
+    }
+    // The pickers read the focused machine's active project (Linear through
+    // the account when no computer answers); the menu offers them only when
+    // that is the picked project (`hubLinearIssuesAvailable`).
+    .sheet(isPresented: $linearIssuePickerPresented, onDismiss: { composerFocused = true }) {
+      WorkLinearIssuePickerSheet(syncService: syncService) { issue in
+        addLaunchIssue(.linear(issue))
+        linearIssuePickerPresented = false
+      }
+    }
+    .sheet(isPresented: $githubIssuePickerPresented, onDismiss: { composerFocused = true }) {
+      WorkGitHubIssuePickerSheet(syncService: syncService) { issue, repo in
+        addLaunchIssue(.github(issue, owner: repo.owner, repo: repo.name))
+        githubIssuePickerPresented = false
+      }
+    }
+  }
+
+  /// The panel, its gestures, draft persistence and the keyboard rule.
+  private var composerChrome: some View {
     VStack(spacing: 12) {
       if isExpanded {
         // A new lane on DAEX Cloud: the computer joins the destination
@@ -427,6 +484,11 @@ struct HubInlineComposer: View {
         collapse()
       }
     }
+  }
+
+  /// Remembers the model and keeps DAEX Cloud's free default in step.
+  private func selectionObservers<Content: View>(_ content: Content) -> some View {
+    content
     .onChange(of: composerSelection) { _, newValue in
       // DAEX Cloud's free default is DAEX's choice, not the person's.
       guard !isOnCloudFreeDefault else { return }
@@ -447,6 +509,12 @@ struct HubInlineComposer: View {
       guard mode == .cli else { return }
       launchIssues.removeAll { $0.githubRef != nil }
     }
+  }
+
+  /// Keeps the destination (project, lane, machine, DAEX Cloud computer) and
+  /// an open picker honest as the selection or the account changes.
+  private func destinationObservers<Content: View>(_ content: Content) -> some View {
+    content
     // A pose change builds this composer again in another layout; these keep
     // the destination and an open picker across it.
     .onChange(of: pickedProjectId) { _, _ in
@@ -473,56 +541,6 @@ struct HubInlineComposer: View {
     .onChange(of: accountProjects.removedProjects.map(\.id)) { _, _ in reconcileDestination() }
     // A project added to the account (or read late) is the ADE Cloud pick when there is no primary.
     .onChange(of: accountProjects.liveProjects.map(\.id)) { _, _ in reconcileDestination() }
-    .cloudComputerMenuSheet(isPresented: $cloudComputerMenuOpen, choice: cloudPick.choice)
-    .workCloudFreeModelsAsk($cloudFreeModelsAsk)
-    .sheet(isPresented: $modelPickerPresented, onDismiss: { composerFocused = true }) {
-      WorkModelPickerSheet(
-        currentModelId: modelId,
-        currentProvider: provider,
-        currentReasoningEffort: reasoningEffort,
-        currentCodexFastMode: codexFastMode,
-        cursorAvailabilityMode: sessionMode == .cli ? .cli : .chat,
-        lanes: lanesForPickedProject.map { $0.asLaneSummary() },
-        isBusy: false,
-        currentCopilotContextTier: copilotContextTier,
-        currentCopilotAutoTier: copilotAutoTier,
-        onSelectCopilotTiers: { context, auto in
-          copilotContextTier = context
-          copilotAutoTier = auto
-        },
-        // ADE Cloud lists its own models, never the connected machine's.
-        cloudCatalog: pickedAccountCloud ? (cloudLaunches.catalog ?? .pending) : nil,
-        onSelect: { option, pickedReasoning, runtimeProvider, pickedFastMode in
-          // The person's pick: saved, and DAEX Cloud's free default leaves it alone.
-          modelPickedByPerson = true
-          cloudFreeDefaultPick = nil
-          selectedModelOption = option
-          modelId = option.id
-          provider = sessionMode == .chat
-            ? hubNormalizedChatProvider(runtimeProvider)
-            : workResolveCliProvider(for: option.id, provider: runtimeProvider) ?? runtimeProvider
-          let nextReasoning = pickedReasoning ?? ""
-          if nextReasoning != reasoningEffort { reasoningEffort = nextReasoning }
-          if pickedFastMode != codexFastMode { codexFastMode = pickedFastMode }
-        }
-      )
-      .environmentObject(syncService)
-    }
-    // The pickers read the focused machine's active project (Linear through
-    // the account when no computer answers); the menu offers them only when
-    // that is the picked project (`hubLinearIssuesAvailable`).
-    .sheet(isPresented: $linearIssuePickerPresented, onDismiss: { composerFocused = true }) {
-      WorkLinearIssuePickerSheet(syncService: syncService) { issue in
-        addLaunchIssue(.linear(issue))
-        linearIssuePickerPresented = false
-      }
-    }
-    .sheet(isPresented: $githubIssuePickerPresented, onDismiss: { composerFocused = true }) {
-      WorkGitHubIssuePickerSheet(syncService: syncService) { issue, repo in
-        addLaunchIssue(.github(issue, owner: repo.owner, repo: repo.name))
-        githubIssuePickerPresented = false
-      }
-    }
   }
 
   private func addLaunchIssue(_ picked: WorkLaunchIssue) {
@@ -631,7 +649,7 @@ struct HubInlineComposer: View {
       HStack(spacing: 4) {
         Image(systemName: "sparkles")
           .font(.system(size: 10, weight: .semibold))
-        Text(pickedAccountCloud ? "New lane" : "Auto-create lane")
+        Text("New lane")
           .font(.system(size: 12.5, weight: .medium))
           .lineLimit(1)
       }
@@ -953,7 +971,7 @@ struct HubInlineComposer: View {
           .font(.system(size: 12, weight: .regular))
           .foregroundStyle(ADEColor.textSecondary)
           .frame(width: 22)
-        Text("Auto-create lane")
+        Text("New lane")
           .font(.system(size: 14, weight: isAutoCreateLane ? .semibold : .regular))
           .foregroundStyle(ADEColor.textPrimary)
           .frame(maxWidth: .infinity, alignment: .leading)

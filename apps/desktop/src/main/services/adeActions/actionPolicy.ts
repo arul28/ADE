@@ -174,6 +174,11 @@ export const ADE_ACTION_CTO_ONLY: Partial<Record<AdeActionDomain, CtoOnlyRule>> 
   github: { only: ["setToken", "clearToken", "setGhAccountSharing", "startAppUserDeviceAuth", "pollAppUserDeviceAuth", "clearAppUserAuth"] },
   // Jira credentials are machine-wide and never belong in an agent's hands.
   jira: { only: ["connect", "disconnect"] },
+  // Connected app permissions, disconnects, and approval resolutions are strictly
+  // user-only; agents may list/catalog/requestConnect (raising a user-only card)
+  // and call tools via mcpCall.
+  composio_apps: { only: ["connect", "update", "disconnect", "setChatPolicy", "resolveApproval"] },
+  mac_apps: { only: ["setSettings"] },
   update: { only: ["quitAndInstall"] },
   // Linear webhook lifecycle mutates account-level state (registers/deletes a
   // webhook against the user's Linear organization), so it stays CTO-only;
@@ -433,6 +438,10 @@ export const ADE_ACTION_USER_ONLY: Partial<Record<AdeActionDomain, readonly stri
   // Sharing a gh sign-in with the account hands it to every computer the
   // person signs in to; only the person decides, from Settings › GitHub.
   github: ["setGhAccountSharing"],
+  // App connections, permissions, per-bot overrides, and approval answers are
+  // strictly the person's call: no agent can approve its own card or widen rules.
+  composio_apps: ["connect", "update", "disconnect", "setChatPolicy", "resolveApproval"],
+  mac_apps: ["setSettings"],
   // Only the person's desktop saves a key or runs Claude's sign-in for new machines.
   // Entering an invite code sets the account's referrer once, forever: the
   // person enters it in Settings › Account (desktop, or the phone's own
@@ -520,6 +529,15 @@ export const ADE_ACTION_MACHINE_SCOPED = {
   provider_logins: PROVIDER_LOGIN_ACTIONS,
   // Passwords is the account's, not a project's (`passwords.call`).
   passwords: ["status", "activity", "code", "revealValue", "passkeysForRp", "savePasskey", "list", "loginsForPage", "saveLogin", "saveSecret", "remove", "importCsv", "importSecrets", "exportSecrets", "sync", "resolveForFill", "setEnabled", "setCloudEnabled", "reset", "recordUse"],
+  // Connected apps (Composio) and This Mac native apps work with no project open.
+  composio_apps: ["catalog", "list", "connect", "requestConnect", "update", "disconnect", "getChatPolicy", "setChatPolicy", "listApprovals", "resolveApproval", "mcpCall"],
+  mac_apps: [
+    "listStatuses", "getStatus", "setSettings",
+    "contactsSearch", "notesList", "notesCreate", "notesDelete",
+    "remindersList", "remindersCreate", "remindersComplete", "remindersDelete",
+    "calendarList", "calendarCreate", "calendarDelete",
+    "mailList", "mailCompose", "locationGet",
+  ],
 } as const satisfies Partial<Record<AdeActionDomain, readonly string[]>>;
 
 export type AdeMachineScopedDomain = keyof typeof ADE_ACTION_MACHINE_SCOPED;
@@ -1118,6 +1136,7 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
     "createSessionAndSend",
     "readTranscript",
     "readTranscriptPage",
+    "readToolOutput",
     "setClaudeOutputStyle",
     "setParallelLaunchState",
     "cancelScheduledWork",
@@ -1134,6 +1153,7 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
     "steer",
     "suggestLaneNameFromPrompt",
     "generateAutoLaneIdentity",
+    "resolveBranchVars",
     "unarchiveSession",
     "updateSession",
     "regenerateSessionMetadata",
@@ -1300,6 +1320,17 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
   // to pick a login); every write and `resolveForFill` are user-only below.
   passwords: ["status", "activity", "code", "revealValue", "passkeysForRp", "savePasskey", "list", "loginsForPage", "saveLogin", "saveSecret", "remove", "importCsv", "importSecrets", "previewLaneEnv", "importLaneEnv", "exportSecrets", "sync", "resolveForFill", "setEnabled", "setCloudEnabled", "reset", "requestLogin", "signin", "signup", "recordUse"],
   messages: ["status", "recent", "chats", "send", "codeWait"],
+  mac_apps: [
+    "listStatuses", "getStatus", "setSettings",
+    "contactsSearch", "notesList", "notesCreate", "notesDelete",
+    "remindersList", "remindersCreate", "remindersComplete", "remindersDelete",
+    "calendarList", "calendarCreate", "calendarDelete",
+    "mailList", "mailCompose", "locationGet",
+  ],
+  composio_apps: [
+    "catalog", "list", "connect", "requestConnect", "update", "disconnect",
+    "getChatPolicy", "setChatPolicy", "listApprovals", "resolveApproval", "mcpCall",
+  ],
   // `request` raises the connect card in the caller's own chat; the person
   // types the key, and the host saves it. `status` reports connected or not,
   // never a credential. Neither is secret-bearing.

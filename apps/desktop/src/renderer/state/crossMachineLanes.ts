@@ -100,6 +100,7 @@ import { subscribeAdeCloudAccess } from "./cloudAccess";
 import { claimSessionsLiveFirst, machineIsCloudResting, rowShowsConnected } from "./cloudRestingRows";
 import { sessionTurnLive } from "../../shared/sessionStatusPresentation";
 import { useStableBinding } from "./laneMachineRouting";
+import { subscribeAccountProjectList, useAccountProjectList, useThisMachineKey } from "./accountProjectListStore";
 import { cloudConnectionMachineKey, isCloudConnectionTarget, isSavedChatsMachineId } from "./cloudSavedChats";
 import { isAdeCloudBinding } from "../../shared/adeCloud/binding";
 import { cloudMachineResting } from "../../shared/adeCloud";
@@ -3274,6 +3275,13 @@ function attach(): void {
   runtime.disposers.push(subscribeAdeCloudLaneComputers(() => {
     if (connectionSnapshotSeen) scheduleCloudSavedChatsRefresh(savedChatsContext, { force: true });
   }));
+  // The saved-chat filter joins a renamed repository's addresses through the
+  // account's project list (`sameRepositoryNow`). A list that lands, or gains
+  // an address, after a read reads again, or chats under the other address
+  // stay hidden until the next cadence.
+  runtime.disposers.push(subscribeAccountProjectList(() => {
+    if (connectionSnapshotSeen) scheduleCloudSavedChatsRefresh(savedChatsContext, { force: true });
+  }));
   retargetTabFeed();
   // The refresh loop stops itself while the window is hidden, so coming back is
   // the only thing that can restart it. Returning to the surface is also when a
@@ -3597,8 +3605,23 @@ export function useCrossMachineLaneSync(active = true): void {
   const thisMachineBinding = localRepoIdentity?.scopeKey === scopeKey
     ? localRepoIdentity.thisMachineBinding
     : null;
+  // A renamed repository (arul28/ADE became arul28/DAEX) has two origins: this
+  // checkout reads the new one, another machine's brain still reports the one
+  // it registered. Both brains stamp the same account project id on their
+  // copy, so the id joins them (`resolveProjectMatch`). A remote tab gets the
+  // id from its bound copy. A local tab takes it from this computer's own copy
+  // in the account list (this machine key, this folder): the id this brain
+  // registered, never an address joined on the list alone.
+  const isLocalTab = projectBinding?.kind !== "remote";
+  const thisMachineKey = useThisMachineKey(isLocalTab && Boolean(projectRoot));
+  const accountProjectList = useAccountProjectList();
+  const listedAccountProjectId = useMemo(() => {
+    if (!isLocalTab || !thisMachineKey || !projectRoot || accountProjectList.state !== "ready") return null;
+    return accountProjectList.projects.find((project) =>
+      project.copies.some((copy) => copy.machineKey === thisMachineKey && copy.rootPath === projectRoot))?.id ?? null;
+  }, [accountProjectList, isLocalTab, projectRoot, thisMachineKey]);
   const repoAccountProjectId = localRepoIdentity?.scopeKey === scopeKey
-    ? localRepoIdentity.accountProjectId ?? null
+    ? localRepoIdentity.accountProjectId ?? listedAccountProjectId
     : null;
   const thisMachineOtherBindings = localRepoIdentity?.scopeKey === scopeKey
     ? localRepoIdentity.thisMachineOtherBindings

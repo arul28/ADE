@@ -36,7 +36,7 @@ import {
   type RenderCache,
 } from "../../lib/stableIdentity";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowBendUpRight, ArrowLeft, CaretDown, CircleNotch, ClockCountdown, CloudArrowUp, Desktop, DeviceMobile, DownloadSimple, GitDiff, GitFork, Hourglass, Lightning, Plus, Terminal, Trash, TreeStructure, Warning, X } from "@phosphor-icons/react";
+import { ArrowBendUpRight, ArrowLeft, CircleNotch, ClockCountdown, CloudArrowUp, Desktop, DeviceMobile, DownloadSimple, GitDiff, GitFork, Hourglass, Lightning, Plus, Terminal, Trash, TreeStructure, Warning, X } from "@phosphor-icons/react";
 import { proofDrawerFocus, type ProofDrawerFocus } from "../../../shared/proofDrawerModel";
 import { providerSupportsPerTaskStop } from "../../../shared/chatStopModes";
 import {
@@ -239,6 +239,7 @@ import {
   type PermissionLadderFamily,
 } from "../../../shared/permissionLadder";
 import { ChatAttachmentDropOverlay } from "./ChatAttachmentDropOverlay";
+import { beginParallelLaunch, whileNoParallelLaunch } from "./launch/parallelLaunchLock";
 import type { AgentChatAttachmentDropTarget } from "./chatAttachmentDropTarget";
 import {
   collectAgentChatPromptHistory,
@@ -501,8 +502,10 @@ import { LaneAccentDot } from "../lanes/LaneAccentDot";
 import { armLaneBranchDriftWarning, LaneBranchComposerChip } from "../lanes/LaneBranchDrift";
 import {
   CreateLaneDialogHost,
+  laneRecipeName,
   type NewLaneDraftConfig,
 } from "../lanes/CreateLaneDialogHost";
+import { useDraftLaneStart } from "./useDraftLaneStart";
 import { peekNewLaneDefaultsCached, useNewLaneDefaults } from "../../lib/newLaneDefaultsCache";
 import { describeAutoCreateStart } from "../lanes/laneStartOptions";
 import { autoLaneMachine, originUrlForBinding } from "../lanes/laneMachines";
@@ -538,6 +541,7 @@ import { autoPickSummary } from "../lanes/machineLoadText";
 import { useMachinePlacement } from "../lanes/useMachinePlacement";
 import { chatLaunchLaneStart } from "../../../shared/chatLaunch";
 import { DEFAULT_LANE_START } from "../../../shared/laneStart";
+import { DevinCloudMenu } from "./DevinCloudMenu";
 import {
   LaneCombobox,
   isAutoCreateLaneOptionId,
@@ -606,8 +610,6 @@ import { isAddressedToThisDesktop } from "../../lib/desktopClient";
 import { openCloudAgentsPanel } from "../../lib/cloudAgentsEvents";
 import {
   DEVIN_CLOUD_DEFAULT_VERSION,
-  DEVIN_CLOUD_PLATFORMS,
-  DEVIN_CLOUD_VERSIONS,
   devinCloudVersionLabel,
 } from "../../../shared/devinCloud";
 import {
@@ -1693,6 +1695,13 @@ function chatLaunchLaneConfigFromDraft(config: NewLaneDraftConfig): ChatLaunchLa
 }
 
 
+/** The lane menu's one-line definition of the row under the pointer or the arrow keys. */
+function describeDraftLaneRow(row: { isAutoCreate: boolean; isPrimary: boolean }): string {
+  if (row.isAutoCreate) return "A new branch and folder, so agents never collide.";
+  if (row.isPrimary) return "Your project folder, on the branch checked out now.";
+  return "Keep working in this lane's folder and branch.";
+}
+
 /**
  * What a host may put into the pane's composer (`composerHandleRef`).
  *
@@ -1712,6 +1721,56 @@ export type AgentChatPaneComposerHandle = {
   /** Add an element picked in the ADE Browser as context on the next message. */
   addBuiltInBrowserContext: (item: unknown) => void;
 };
+
+/**
+ * A chat the quick prompt pop-up's draft started. `pin` is the machine it was
+ * sent to; null when the launch never recorded one. `launchId`: the chat is
+ * a new lane's launch (`chatLaunchStore`) handed over before its result is
+ * known, so the host follows that launch to its start or its failure.
+ */
+export type QuickPromptDraftLaunch = {
+  laneId: string;
+  laneName: string;
+  sessionId: string;
+  pin: OpenProjectBinding | null;
+  launchId: string | null;
+  /**
+   * A new DAEX Cloud lane: the chat runs on the computer its launch makes, so
+   * `pin` is null and the machine is the launch's `cloud.binding`, read from
+   * `chatLaunchStore` once the computer has the project. Never the tab's
+   * project, which only names the repository to clone.
+   */
+  pinFromCloudLaunch: boolean;
+};
+
+/**
+ * A parallel launch the pop-up's draft started: one chat per model, each in
+ * its own new lane, handed over once every chat took its prompt (never
+ * before). `route`: the Lanes view the Work tab goes to after a parallel
+ * launch; null when those lanes are on another machine than the tab's, where
+ * the Work tab goes nowhere either.
+ */
+export type QuickPromptParallelLaunch = {
+  chats: Array<{ laneId: string; laneName: string; sessionId: string }>;
+  route: string | null;
+};
+
+/**
+ * The quick prompt pop-up as the host of a Work draft: the box and its launch
+ * shelf only, at the top (no wordmark, no activity panel, no Shell). What a
+ * send starts is handed to the host instead of opening: a chat to
+ * `onDraftLaunched`, a parallel launch to `onParallelLaunched`. A send in the
+ * pop-up never changes the route.
+ */
+export type QuickPromptDraftHost = {
+  onDraftLaunched: (launch: QuickPromptDraftLaunch) => void;
+  onParallelLaunched: (launch: QuickPromptParallelLaunch) => void;
+};
+
+/** A launched chat's lane as every screen names it (the primary lane is "Main checkout"); its id when the lane isn't listed. */
+function launchLaneDisplayName(lane: { name: string; laneType?: string | null } | null | undefined, laneId: string): string {
+  return lane ? laneDisplayName(lane) : laneId;
+}
 
 export type AgentChatSessionCreatedOptions = {
   activate?: boolean;
@@ -4290,6 +4349,28 @@ function writeComposerDraftSnapshot(storageKey: string, snapshot: ComposerDraftS
   }
 }
 
+/**
+ * A draft as what it holds: every field it is saved with but the time of the
+ * save, read back the way a load reads it (`normalizeStoredComposerDraft`) and
+ * written with sorted keys. Two windows' drafts with the same content compare
+ * equal; a field added to the saved draft is compared without listing it here.
+ */
+function composerDraftContent(snapshot: ComposerDraftStorageSnapshot, defaults: NativeControlState): string | null {
+  let normalized: ComposerDraftStorageSnapshot | null = null;
+  try {
+    normalized = normalizeStoredComposerDraft(JSON.parse(JSON.stringify(stripComposerDraftScreenshots(snapshot))), defaults);
+  } catch {
+    return null;
+  }
+  if (!normalized) return null;
+  const { updatedAt: _updatedAt, ...content } = normalized;
+  return JSON.stringify(content, (_key, value: unknown) => (
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : value
+  ));
+}
+
 /** Whether the saved draft at `storageKey` was edited after `snapshot`. */
 function storedComposerDraftIsNewer(storageKey: string, snapshot: ComposerDraftStorageSnapshot): boolean {
   const pendingAt = Date.parse(snapshot.updatedAt);
@@ -4779,6 +4860,7 @@ export function AgentChatPane({
   presentation,
   embeddedWorkLayout = false,
   suppressDraftLaunchNavigation = false,
+  popupHost,
   layoutVariant = "standard",
   isTileActive = true,
   isTileVisible = isTileActive,
@@ -4868,6 +4950,8 @@ export function AgentChatPane({
   embeddedWorkLayout?: boolean;
   /** Embedded Lanes work pane owns selection in place; don't route after draft launch. */
   suppressDraftLaunchNavigation?: boolean;
+  /** The quick prompt pop-up hosts this draft (`QuickPromptDraftHost`). */
+  popupHost?: QuickPromptDraftHost;
   layoutVariant?: "standard" | "grid-tile";
   isTileActive?: boolean;
   /** Visible grid tiles hydrate transcripts even when they are not the focused tile. */
@@ -4954,6 +5038,9 @@ export function AgentChatPane({
   aboveComposer?: React.ReactNode;
   ambientTurnContext?: () => string | null;
 }) {
+  const onDraftLaunched = popupHost?.onDraftLaunched;
+  const onParallelLaunched = popupHost?.onParallelLaunched;
+  const popupDraftLayout = popupHost != null;
   // The chat API this pane talks to. A ref so every callback below reads the
   // current one without joining its dependency list; the scope a pane is given
   // does not change over its life.
@@ -6467,7 +6554,8 @@ export function AgentChatPane({
       icon: <Lightning size={18} weight="duotone" />,
     });
     if (!confirmed) return;
-    goTo("/settings?tab=chat#fast-mode");
+    // The manifest route, so the card can move without stranding this link.
+    goTo(settingsRouteFor("chat.fast-mode"));
     showSpotlight({
       spots: [{ selector: settingsCardSelector("fast-mode"), label: "Turn on Fast mode here" }],
       waitMs: 5_000,
@@ -14138,22 +14226,76 @@ export function AgentChatPane({
     sendsInDoubt.clear();
   }, [flushPendingComposerDraftWrite, putUnsentSendInSavedDraft]);
 
+  // Another window on this project (a second project window, or the quick
+  // prompt pop-up, which shows this same box) saved this draft: a send there
+  // cleared it, or an edit there changed it. Read it again, so this box never
+  // shows, and sends a second time, what that window already sent, and its
+  // next save never puts older words back over newer ones. A window's own
+  // saves fire no `storage` event in it, and an equal draft is skipped, so
+  // the read-back's own save settles at once.
+  const [composerDraftReloadNonce, setComposerDraftReloadNonce] = useState(0);
+  // The read-back is of the same draft, not a move to another one: what only
+  // this window holds (a new lane's recipe) stays. `dropsText`: the other
+  // window removed the draft (its send took the words), so it reads back as
+  // empty, not as the words this box kept in memory.
+  const composerDraftExternalReloadRef = useRef<{ dropsText: boolean } | null>(null);
+  useEffect(() => {
+    if (!isWorkDraftComposer) return undefined;
+    const keys = new Set(composerDraftStorageKeyValues);
+    const onStorage = (event: StorageEvent) => {
+      if (!event.key || !keys.has(event.key)) return;
+      if (event.newValue == null) {
+        if (!draftStore.get().length && !attachmentsRef.current.length) return;
+        composerDraftExternalReloadRef.current = { dropsText: true };
+        setComposerDraftReloadNonce((nonce) => nonce + 1);
+        return;
+      }
+      let incoming: ComposerDraftStorageSnapshot | null = null;
+      try {
+        incoming = normalizeStoredComposerDraft(JSON.parse(event.newValue), initialNativeControls);
+      } catch {
+        return;
+      }
+      if (!incoming) return;
+      // Every saved field counts (context, target, model, controls), so a
+      // change there is read too and never written back over by this box.
+      const current = latestComposerDraftSnapshotRef.current?.snapshot ?? null;
+      const incomingContent = composerDraftContent(incoming, initialNativeControls);
+      if (current && incomingContent != null && incomingContent === composerDraftContent(current, initialNativeControls)) return;
+      composerDraftExternalReloadRef.current = { dropsText: false };
+      setComposerDraftReloadNonce((nonce) => nonce + 1);
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [composerDraftStorageKeyValues, draftStore, initialNativeControls, isWorkDraftComposer]);
+
   // Save/restore per-session (or per-lane draft) composer state when scope changes.
   const composerDraftTextRef = liveDraftRef;
   const prevDraftKeyRef = useRef<string | undefined>(undefined);
+  const hydratedDraftScopeRef = useRef<string | null>(null);
   useEffect(() => {
+    const draftScope = `${companionStateKey}\u0000${composerDraftStorageKeyValue}`;
+    const externalReload = composerDraftExternalReloadRef.current;
+    composerDraftExternalReloadRef.current = null;
+    // Another window saved this same draft: not a change of scope.
+    const sameDraftReload = externalReload != null && hydratedDraftScopeRef.current === draftScope;
+    hydratedDraftScopeRef.current = draftScope;
     if (prevDraftKeyRef.current !== undefined) {
       // All of the draft being left, not only its words: the composer still
       // holds it (the render that changed the key changed nothing else yet).
       // Stamped when it last changed, not now: a newer saved copy (another
-      // pane's edit) still wins when the draft is opened again.
+      // pane's edit) still wins when the draft is opened again. When another
+      // window removed this same draft (its send took it), none of it is kept.
       const leaving = latestComposerDraftSnapshotRef.current?.snapshot;
       const previous = draftsPerSessionRef.current.get(prevDraftKeyRef.current);
+      const dropsDraft = sameDraftReload && externalReload.dropsText;
       draftsPerSessionRef.current.set(
         prevDraftKeyRef.current,
-        leaving
-          ? { ...composerDraftMemoryFromSnapshot(leaving), text: composerDraftTextRef.current, updatedAt: previous?.updatedAt }
-          : { text: composerDraftTextRef.current, updatedAt: previous?.updatedAt },
+        dropsDraft
+          ? { text: "", updatedAt: previous?.updatedAt }
+          : leaving
+            ? { ...composerDraftMemoryFromSnapshot(leaving), text: composerDraftTextRef.current, updatedAt: previous?.updatedAt }
+            : { text: composerDraftTextRef.current, updatedAt: previous?.updatedAt },
       );
     }
     prevDraftKeyRef.current = companionStateKey;
@@ -14193,8 +14335,9 @@ export function AgentChatPane({
       setAppControlContextItems(orKeepEmptyArray(saved.appControlContextItems));
       setBuiltInBrowserContextItems(orKeepEmptyArray(saved.builtInBrowserContextItems));
       setDraftLaunchTargetId(saved.draftLaunchTargetId);
-      // The recipe is not persisted; a restored draft starts as plain auto-create.
-      clearNewLaneConfig();
+      // The recipe is not persisted; a restored draft starts as plain
+      // auto-create. Another window's save of this same draft keeps it.
+      if (!sameDraftReload) clearNewLaneConfig();
       if (!selectedSessionId && saved.modelId) {
         // A saved draft's model was chosen before (by a person, or by ADE):
         // ADE's free default leaves it.
@@ -14240,12 +14383,13 @@ export function AgentChatPane({
     setAppControlContextItems(remembered?.appControlContextItems?.length ? remembered.appControlContextItems : keepEmptyArray);
     setBuiltInBrowserContextItems(remembered?.builtInBrowserContextItems?.length ? remembered.builtInBrowserContextItems : keepEmptyArray);
     setDraftLaunchTargetId(null);
-    clearNewLaneConfig();
+    if (!sameDraftReload) clearNewLaneConfig();
     setHydratedComposerDraftStorageKey(composerDraftStorageKeyValue);
   }, [
     applyLaunchConfigToComposer,
     clearNewLaneConfig,
     companionStateKey,
+    composerDraftReloadNonce,
     composerDraftStorageKeyValue,
     composerDraftStorageKeyValues,
     draftLaunchConfigScopeKey,
@@ -14968,6 +15112,18 @@ export function AgentChatPane({
     if (launch.jobId) {
       dismissDraftLaunchJob(launch.jobId);
     }
+    if (onDraftLaunched && launch.draftKind === "chat") {
+      // The host shows the chat started and opens it elsewhere on request.
+      onDraftLaunched({
+        laneId: launch.laneId,
+        laneName: launch.laneName,
+        sessionId: launch.sessionId,
+        pin: launch.pinFromCloudLaunch ? null : launch.pin ?? null,
+        launchId: launch.launchPending ? launch.sessionId : null,
+        pinFromCloudLaunch: launch.pinFromCloudLaunch === true,
+      });
+      return;
+    }
     if (launch.draftKind === "chat" && launch.firstMessage) {
       // The chat exists and its prompt is sent, but the new pane has nothing
       // to show until history loads: hand it the prompt as its first bubble,
@@ -15036,6 +15192,7 @@ export function AgentChatPane({
     dismissDraftLaunchJob,
     embeddedWorkLayout,
     navigate,
+    onDraftLaunched,
     projectRoot,
     setLaneWorkViewState,
     setWorkViewState,
@@ -15226,6 +15383,7 @@ export function AgentChatPane({
       sessionId: job.sessionId!,
       draftKind: job.draftKind,
       jobId: job.id,
+      pin: job.pin,
       ...(job.draftKind === "chat" ? { firstMessage: prepareDraftLaunch(job.snapshot) } : {}),
       composerHandoff,
     });
@@ -16164,7 +16322,17 @@ export function AgentChatPane({
     // The pictures keep their originals until the launch is confirmed below.
     if (kind !== "cli") clearDraftLaunchComposer(snapshot, { preserveOriginals: true });
     if (opensNow) {
-      openLaunchedDraftSession({ laneId: newLaneId, laneName, sessionId: launchId, draftKind: "chat" });
+      // A new DAEX Cloud lane's chat runs on its new computer, not on
+      // `launchBinding` (the repository to clone): its pin is the launch's
+      // `cloud.binding`, known once the computer has the project.
+      openLaunchedDraftSession({
+        laneId: newLaneId,
+        laneName,
+        sessionId: launchId,
+        draftKind: "chat",
+        launchPending: true,
+        ...(cloud ? { pinFromCloudLaunch: true } : { pin: launchBinding }),
+      });
     }
     if (cloud) return true;
     // A runtime that predates brain-owned launches rejects the action; that one
@@ -16818,6 +16986,7 @@ export function AgentChatPane({
         autoOpen: false,
         createdAtMs: Date.now(),
         snapshot,
+        pin: cloudPin,
       },
       ...current.map((entry) => (entry.mode === "foreground" ? { ...entry, autoOpen: false } : entry)),
     ]));
@@ -16971,6 +17140,17 @@ export function AgentChatPane({
         sessionId: openedSession.id,
         session: openedSession,
       }, cloudPin, opensChat);
+      if (onDraftLaunched && opensChat) {
+        // The quick prompt pop-up shows the chat started and opens it on request.
+        openLaunchedDraftSession({
+          laneId: openedSession.laneId,
+          laneName: launchLaneDisplayName(laneOnLaunchMachine(openedSession.laneId, cloudOnTab, chatMachineLanes, lanes), openedSession.laneId),
+          sessionId: openedSession.id,
+          draftKind: "chat",
+          jobId,
+          pin: cloudPin,
+        });
+      }
       return true;
     } catch (cloudError) {
       let message = cursorCloudErrorMessage(cloudError);
@@ -16999,7 +17179,9 @@ export function AgentChatPane({
     draftLaunchTargetIsAutoCreate,
     laneId,
     modelId,
+    onDraftLaunched,
     onLaneChange,
+    openLaunchedDraftSession,
     patchDraftLaunchJob,
     pinnedLinearIssue?.identifier,
     projectBinding?.key,
@@ -17099,6 +17281,7 @@ export function AgentChatPane({
         autoOpen: false,
         createdAtMs: Date.now(),
         snapshot,
+        pin: cloudPin,
       },
       ...current.map((entry) => (entry.mode === "foreground" ? { ...entry, autoOpen: false } : entry)),
     ]));
@@ -17206,6 +17389,17 @@ export function AgentChatPane({
         sessionId: openedSession.id,
         session: openedSession,
       }, cloudPin, opensChat);
+      if (onDraftLaunched && opensChat) {
+        // The quick prompt pop-up shows the chat started and opens it on request.
+        openLaunchedDraftSession({
+          laneId: openedSession.laneId,
+          laneName: launchLaneDisplayName(laneOnLaunchMachine(openedSession.laneId, cloudOnTab, chatMachineLanes, lanes), openedSession.laneId),
+          sessionId: openedSession.id,
+          draftKind: "chat",
+          jobId,
+          pin: cloudPin,
+        });
+      }
       return true;
     } catch (cloudError) {
       let message = devinCloudErrorMessage(cloudError);
@@ -17233,7 +17427,9 @@ export function AgentChatPane({
     interactionMode,
     laneId,
     modelId,
+    onDraftLaunched,
     onLaneChange,
+    openLaunchedDraftSession,
     patchDraftLaunchJob,
     projectBinding,
     reasoningEffort,
@@ -18442,7 +18638,9 @@ export function AgentChatPane({
       setParallelLaunchBusy(true);
       setParallelLaunchStatus("Naming lanes…");
       setError(null);
+      const endParallelLaunch = await beginParallelLaunch(laneId);
       const createdLaneIds: string[] = [];
+      const createdLaneNames: string[] = [];
       const sentLaneIds: string[] = [];
       const sessionByLane = new Map<string, string>();
       try {
@@ -18481,6 +18679,7 @@ export function AgentChatPane({
             launchBinding,
           );
           createdLaneIds.push(childLane.id);
+          createdLaneNames.push(childLane.name || laneName);
           childLaneNamings.push({ laneId: childLane.id, suffix });
           await persistParallelLaunchState(buildParallelLaunchState({
             parentLaneId: laneId,
@@ -18615,8 +18814,19 @@ export function AgentChatPane({
         const q = new URLSearchParams();
         q.set("laneIds", createdLaneIds.join(","));
         q.set("workFocus", "1");
-        if (canRefreshPinnedProject(launchBinding)) {
-          navigate(`/lanes?${q.toString()}`);
+        const lanesRoute = canRefreshPinnedProject(launchBinding) ? `/lanes?${q.toString()}` : null;
+        if (onParallelLaunched) {
+          // The pop-up shows what started and opens the Lanes view in a
+          // project window on request; it never leaves for it on its own.
+          onParallelLaunched({
+            chats: createdLaneIds.flatMap((childLaneId, index) => {
+              const sessionId = sessionByLane.get(childLaneId);
+              return sessionId ? [{ laneId: childLaneId, laneName: createdLaneNames[index] ?? childLaneId, sessionId }] : [];
+            }),
+            route: lanesRoute,
+          });
+        } else if (lanesRoute) {
+          navigate(lanesRoute);
         }
       } catch (submitError) {
         setParallelLaunchStatus(createdLaneIds.length > 0 ? "Cleaning up new lanes…" : null);
@@ -18648,6 +18858,7 @@ export function AgentChatPane({
           cleanupIssues,
         }));
       } finally {
+        endParallelLaunch();
         submitInFlightRef.current = false;
         setParallelLaunchBusy(false);
         setParallelLaunchStatus(null);
@@ -19563,6 +19774,7 @@ export function AgentChatPane({
   }, [
     buildDeferredSessionUpdate,
     countSentMessages,
+    onParallelLaunched,
     initialNativeControls,
     noteCloudQueuedSendBubble,
     putUnsentSendInSavedDraft,
@@ -20662,6 +20874,29 @@ export function AgentChatPane({
   // A cloud lane lives on its cloud: Devin Cloud lists only Devin Cloud lanes,
   // Cursor Cloud only Cursor Cloud lanes, and a real machine only its own.
   const draftShelfCloudFilter: CloudLaneProvider | null = cursorCloudMode ? "cursor" : devinCloudMode ? "devin" : null;
+  // "New lane"'s start and the New lane dialog's links, on the draft's machine.
+  const {
+    overrideDetail: draftLaneStartOverrideDetail,
+    dialogPrefill: newLaneDialogPrefill,
+    openDialog: openNewLaneDialog,
+    renderStartZone: renderDraftLaneStartZone,
+    renderMenuFooter: renderDraftLaneMenuFooter,
+    onNavigateToTemplates: openNewLaneTemplatesSettings,
+    openDialogLinearSettings: openNewLaneLinearSettings,
+  } = useDraftLaneStart({
+    executionBinding: draftExecutionBinding,
+    projectBinding,
+    projectRoot,
+    snapshot: newLaneDefaultsSnapshot,
+    config: draftNewLaneConfig,
+    configRef: draftNewLaneConfigRef,
+    applyConfigured: handleNewLaneConfigured,
+    clearConfig: clearNewLaneConfig,
+    remoteOnly: adeCloudMode || cursorCloudMode || devinCloudMode,
+    setNotice: setError,
+    setDialogOpen: setNewLaneDialogOpen,
+    openLinearSettings,
+  });
   const laneCloudById = useMemo(() => {
     const map = new Map<string, CloudLaneProvider | null>();
     for (const lane of lanes) map.set(lane.id, laneCloudProvider(lane));
@@ -20670,18 +20905,16 @@ export function AgentChatPane({
   const draftShelfLanes = useMemo(() => {
     const scoped = draftLaneSelectorLanes.filter((lane) =>
       isAutoCreateLaneOptionId(lane.id) || (laneCloudById.get(lane.id) ?? null) === draftShelfCloudFilter);
-    return draftNewLaneConfig
-      ? scoped.map((lane) => (
-        isAutoCreateLaneOptionId(lane.id)
-          ? { ...lane, name: draftNewLaneConfig.name, detail: "New" }
-          : lane
-      ))
-      : scoped.map((lane) => (
-        isAutoCreateLaneOptionId(lane.id) && draftShelfCloudFilter
-          ? { ...lane, name: "New cloud lane" }
-          : lane
-      ));
-  }, [draftLaneSelectorLanes, draftNewLaneConfig, draftShelfCloudFilter, laneCloudById]);
+    // A recipe with only a start picked (the capsule's start menu) keeps the
+    // row's name; its note says where this draft's lane starts instead.
+    const configuredName = laneRecipeName(draftNewLaneConfig);
+    return scoped.map((lane) => {
+      if (!isAutoCreateLaneOptionId(lane.id)) return lane;
+      if (configuredName) return { ...lane, name: configuredName, detail: "New" };
+      const named = draftShelfCloudFilter ? { ...lane, name: "New cloud lane" } : lane;
+      return draftLaneStartOverrideDetail ? { ...named, detail: draftLaneStartOverrideDetail } : named;
+    });
+  }, [draftLaneSelectorLanes, draftLaneStartOverrideDetail, draftNewLaneConfig, draftShelfCloudFilter, laneCloudById]);
   const draftShelfLaneValue = draftLaunchTargetIsAutoCreate
     ? AUTO_CREATE_LANE_OPTION.id
     : (laneId ?? "");
@@ -20746,6 +20979,7 @@ export function AgentChatPane({
     if (!isAutoCreateLaneOptionId(nextLaneId)) clearNewLaneConfig();
     handleDraftLaneSelectionChange(nextLaneId);
   }, [clearNewLaneConfig, handleDraftLaneSelectionChange, workDraftProjectStateKey]);
+  const draftLaneTargetIsNew = adeCloudMode ? !adeCloudSelectedLane : draftLaunchTargetIsAutoCreate;
   // Switching machines keeps the lane only when it lives there; otherwise the
   // draft falls back to a new lane on the chosen machine.
   const keepLaneOnMachine = useCallback((cloud: CloudLaneProvider | null) => {
@@ -21127,7 +21361,7 @@ export function AgentChatPane({
     let recoveryTimer: number | null = null;
 
     const recoverParallelLaunchState = () => {
-      void (async () => {
+      void whileNoParallelLaunch(laneId, async () => {
         let pendingState: AgentChatParallelLaunchState | null = null;
         try {
           pendingState = await agentChatApiRef.current.parallelLaunchState.get({
@@ -21182,7 +21416,7 @@ export function AgentChatPane({
           setParallelLaunchBusy(false);
           setParallelLaunchStatus(null);
         }
-      })();
+      });
     };
 
     if (recoveryBinding.kind === "remote") {
@@ -24591,6 +24825,7 @@ export function AgentChatPane({
                     sessionId: job.sessionId!,
                     draftKind: job.draftKind,
                     jobId: job.id,
+                    pin: job.pin,
                   })}
                 >
                   View
@@ -24766,12 +25001,15 @@ export function AgentChatPane({
         footer={isEmptyState || appPanelOpen
           ? undefined
           : composerWithTypographyRoot}
-        onDragOver={handleChatPaneDragOver}
-        onDragOverCapture={clearChatPaneDropActive}
-        onDragLeave={handleChatPaneDragLeave}
-        onDrop={handleChatPaneDrop}
-        onDropCapture={clearChatPaneDropActive}
-        dropOverlay={chatPaneDropActive ? <ChatAttachmentDropOverlay variant="pane" /> : undefined}
+        // The pop-up's pane is its whole transparent window, so a pane-wide
+        // drop target would tint the empty screen around the box. There only
+        // the composer takes a drop.
+        onDragOver={popupDraftLayout ? undefined : handleChatPaneDragOver}
+        onDragOverCapture={popupDraftLayout ? undefined : clearChatPaneDropActive}
+        onDragLeave={popupDraftLayout ? undefined : handleChatPaneDragLeave}
+        onDrop={popupDraftLayout ? undefined : handleChatPaneDrop}
+        onDropCapture={popupDraftLayout ? undefined : clearChatPaneDropActive}
+        dropOverlay={chatPaneDropActive && !popupDraftLayout ? <ChatAttachmentDropOverlay variant="pane" /> : undefined}
         footerClassName={compactShell ? "px-0 pb-0 pt-0" : undefined}
         overlayFooter
         bodyClassName="flex min-h-0 flex-col overflow-hidden"
@@ -25199,16 +25437,16 @@ export function AgentChatPane({
                     className="flex min-w-0 min-h-0 flex-1 basis-0 flex-col overflow-hidden"
                   >
                     <div className={cn(
-                      "flex min-h-0 flex-1 items-center justify-center overflow-hidden",
+                      "flex min-h-0 flex-1 justify-center overflow-hidden",
                       // Optical lift: 100px keeps the stack slightly below the
                       // old 136px rest, so the prompt and usage sit a little lower.
-                      appPanelOpen ? "px-3" : "px-6 pb-[100px]",
+                      popupDraftLayout ? "items-start px-6 pt-4" : appPanelOpen ? "items-center px-3" : "items-center px-6 pb-[100px]",
                     )}>
                       <div className={cn(
                         "flex max-h-full w-full flex-col items-center gap-3 text-center",
                         appPanelOpen ? null : "max-w-[680px]",
                       )}>
-                        <motion.div
+                        {popupDraftLayout ? null : <motion.div
                           data-draft-depart="fade"
                           className={cn(
                             // The logo is the only flexible row: in a short window it absorbs the
@@ -25224,7 +25462,7 @@ export function AgentChatPane({
                             alt={BRAND.NAME}
                             className="relative z-10 h-full w-full object-contain"
                           />}
-                        </motion.div>
+                        </motion.div>}
 
                         {/* Inline composer for empty state (only when sim drawer closed) */}
                         {!appPanelOpen ? (
@@ -25293,12 +25531,13 @@ export function AgentChatPane({
                                 lanes={adeCloudMode ? adeCloudShelfLanes : draftShelfLanes}
                                 value={adeCloudMode ? (adeCloudSelectedLane?.laneId ?? AUTO_CREATE_LANE_OPTION.id) : draftShelfLaneValue}
                                 onChange={handleShelfLaneChange}
-                                onCreateLane={() => setNewLaneDialogOpen(true)}
+                                onCreateLane={openNewLaneDialog}
+                                secondaryZone={renderDraftLaneStartZone(draftLaneTargetIsNew)}
+                                describeRow={describeDraftLaneRow}
+                                footer={renderDraftLaneMenuFooter}
                                 onboardingAnchor="lane-picker"
-                                variant="pill"
-                                // Matches the 28px control height the composer
-                                // pills directly above the shelf already use.
-                                size="compact"
+                                // Borderless, like `This computer ▾` beside it.
+                                variant="ghost"
                                 // A machine whose lanes have not been read yet
                                 // has no lane to show — say so rather than
                                 // leaving the previous machine's lane on screen.
@@ -25334,53 +25573,17 @@ export function AgentChatPane({
                                 />
                               ) : null}
                               {devinCloudMode && !parallelChatMode ? (
-                                <div className="flex shrink-0 items-center gap-1.5">
-                                  <label
-                                    className="relative flex h-7 items-center gap-1 rounded-full border border-sky-400/20 bg-sky-400/[0.06] pl-2.5 pr-6 font-sans text-[11px] text-sky-100/90 transition-colors hover:border-sky-300/35"
-                                    title="The model Devin Cloud runs this session on"
-                                  >
-                                    <span className="text-sky-200/55">Model</span>
-                                    <span className="font-medium">
-                                      {DEVIN_CLOUD_VERSIONS.find((option) => option.value === devinCloudVersionSel)?.label ?? devinCloudVersionSel}
-                                    </span>
-                                    <CaretDown size={9} weight="bold" className="pointer-events-none absolute right-2 text-sky-200/55" />
-                                    <select
-                                      aria-label="Devin Cloud model"
-                                      value={devinCloudVersionSel}
-                                      onChange={(event) => setDevinCloudVersionSel(event.target.value)}
-                                      className="absolute inset-0 cursor-pointer opacity-0"
-                                    >
-                                      {DEVIN_CLOUD_VERSIONS.map((option) => (
-                                        <option key={option.value} value={option.value}>
-                                          {option.badge ? `${option.label} · ${option.badge}` : option.label} — {option.description}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </label>
-                                  <label
-                                    className="relative flex h-7 items-center gap-1 rounded-full border border-fg/[0.08] bg-fg/[0.03] pl-2.5 pr-6 font-sans text-[11px] text-fg/75 transition-colors hover:border-fg/20"
-                                    title="The operating system of Devin's VM"
-                                  >
-                                    <span className="text-fg/45">VM</span>
-                                    <span className="font-medium">
-                                      {DEVIN_CLOUD_PLATFORMS.find((option) => option.value === devinCloudPlatformSel)?.label ?? "Ubuntu"}
-                                    </span>
-                                    <CaretDown size={9} weight="bold" className="pointer-events-none absolute right-2 text-fg/45" />
-                                    <select
-                                      aria-label="Devin Cloud VM"
-                                      value={devinCloudPlatformSel}
-                                      onChange={(event) => setDevinCloudPlatformSel(event.target.value)}
-                                      className="absolute inset-0 cursor-pointer opacity-0"
-                                    >
-                                      {DEVIN_CLOUD_PLATFORMS.map((option) => (
-                                        <option key={option.value} value={option.value}>{option.label}</option>
-                                      ))}
-                                    </select>
-                                  </label>
-                                </div>
+                                <DevinCloudMenu
+                                  version={devinCloudVersionSel}
+                                  onVersionChange={setDevinCloudVersionSel}
+                                  platform={devinCloudPlatformSel}
+                                  onPlatformChange={setDevinCloudPlatformSel}
+                                />
                               ) : null}
-                              {/* Shell and Import act on a lane on this machine: not on ADE Cloud. */}
-                              {!adeCloudMode && (onOpenShellSession || onImportedSession) ? (
+                              {/* Shell and Import act on a lane folder on a computer: not on
+                                  DAEX Cloud, Cursor Cloud or Devin Cloud, whose lanes run on a
+                                  cloud VM. */}
+                              {!adeCloudMode && !cursorCloudMode && !devinCloudMode && (onOpenShellSession || onImportedSession) ? (
                                 <div className="ml-auto flex shrink-0 items-center gap-1">
                                   {onOpenShellSession ? (
                                     <SmartTooltip
@@ -25456,7 +25659,7 @@ export function AgentChatPane({
                           </motion.div>
                         ) : null}
 
-                        {isWorkDraftComposer && !appPanelOpen ? (
+                        {isWorkDraftComposer && !appPanelOpen && !popupDraftLayout ? (
                           <motion.div
                             className="flex w-full shrink-0 justify-center"
                             initial={{ opacity: 0, y: 8 }}
@@ -25526,15 +25729,22 @@ export function AgentChatPane({
         />
       ) : null}
       {/* The lane picker's "+": configure a new lane now; it is created when
-          the chat is sent, exactly like "Auto-create lane". */}
+          the chat is sent, exactly like "New lane". */}
       <CreateLaneDialogHost
         open={newLaneDialogOpen}
         onOpenChange={setNewLaneDialogOpen}
         behavior="configure-for-chat"
+        configurePin={draftExecutionBinding}
+        prefill={newLaneDialogPrefill}
         onConfigured={handleNewLaneConfigured}
+        onNavigateToTemplates={openNewLaneTemplatesSettings}
+        onOpenLinearSettings={openNewLaneLinearSettings}
         // A draft bound for ADE Cloud: no machine row, the size takes its place.
         adeCloudTierId={adeCloudMode ? adeCloud.tierId : null}
         onChooseAdeCloudTier={adeCloud.chooseTier}
+        // "Auto-fill" for branch variables tries the composer's model family first.
+        defaultModelId={modelId || null}
+        defaultProvider={sessionProvider ?? null}
       />
       <ChatHandoffDialogs
         localOpen={localHandoffOpen}

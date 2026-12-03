@@ -227,6 +227,37 @@ describe("cross-scope chat wakes", () => {
     }));
   });
 
+  // Reaching a sleeping DAEX Cloud Mac can take minutes while it starts: the
+  // reports for every other machine go meanwhile, those for that Mac in order.
+  it("never holds one machine's reports behind another machine's slow delivery", async () => {
+    let finishSlow: (() => void) | null = null;
+    const delivered: string[] = [];
+    const deliverRemote = vi.fn(async (machineKey: string, args: { wakeToken: string }) => {
+      if (machineKey === "machine-slow" && !finishSlow) {
+        await new Promise<void>((resolve) => { finishSlow = resolve; });
+      }
+      delivered.push(`${machineKey}:${args.wakeToken}`);
+      return "delivered" as const;
+    });
+    const { service } = setup({ deliverRemote });
+    rememberExternalChat("remote:device-s:parent-s", { scope: null, machineKey: "machine-slow", machineName: "Cloud Mac", permissionLevel: null });
+    rememberExternalChat("remote:device-f:parent-f", { scope: null, machineKey: "machine-fast", machineName: "Laptop", permissionLevel: null });
+    for (const child of ["child-s1", "child-s2", "child-f"]) rememberChildWakeToken(child, `token-${child}`);
+
+    service.router.route(wake("remote:device-s:parent-s", "turn-1", "child-s1"));
+    service.router.route(wake("remote:device-s:parent-s", "turn-1", "child-s2"));
+    service.router.route(wake("remote:device-f:parent-f", "turn-1", "child-f"));
+    await vi.waitFor(() => expect(delivered).toEqual(["machine-fast:token-child-f"]));
+
+    finishSlow!();
+    await service.pump();
+    expect(delivered).toEqual([
+      "machine-fast:token-child-f",
+      "machine-slow:token-child-s1",
+      "machine-slow:token-child-s2",
+    ]);
+  });
+
   it("accepts a wake from another machine only for its own child with that child's token", async () => {
     const personal = fakeRuntime(["parent-a"]);
     const { service } = setup({ personal });

@@ -57,7 +57,7 @@ import {
 import { sendOwnerAlert } from "./blocks";
 import { macMode, macReaches } from "./macSwitch";
 import { readCloudSettings } from "./settings";
-import { MAC_MILLI_PER_MINUTE, cloudSizeFor, isMeteredStatus } from "./plans";
+import { MAC_MILLI_PER_MINUTE, cloudSizeFor, isMacRow, isMeteredStatus } from "./plans";
 import { accountWithUnsettledPhones } from "./credits";
 import { failMacLaunchAtBootCap, macBootJoinCode } from "./launches";
 import type { CloudWaitUntil } from "./analytics";
@@ -126,7 +126,7 @@ export async function macInstanceIdFor(pendingId: string): Promise<string> {
   return `mac${(await sha256Hex(`ade-cloud-mac:v2:${pendingId}`)).slice(0, 32)}`;
 }
 
-export const isMacRow = (row: Pick<ComputerRow, "provider"> | null | undefined): boolean => row?.provider === "nomac";
+export { isMacRow };
 
 /** Every action the server refuses on this computer (`CloudInstance.unsupported`). */
 export function unsupportedActionsOf(row: Pick<ComputerRow, "provider">): CloudComputerAction[] {

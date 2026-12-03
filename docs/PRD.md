@@ -109,6 +109,7 @@ Personal (no-project) chats stay on their machine. Proof (screenshots, recording
 - [**Automations**](./features/automations/README.md) — Rule triggers (time, action, webhook) that start agent sessions or built-in actions, with verification and human review.
 - [**CTO**](./features/cto/README.md) — The persistent project-level operator: one session that never rotates, a disposable provider thread, notes, open work, a fallback chain like any chat, a shapeable character, and a light Linear surface.
 - [**Capture gesture**](./features/capture-gesture/README.md) — Both ⌘ keys (macOS) or both Ctrl keys (Windows) capture the window in front and stage it on the CTO composer. Desktop only.
+- [**Quick prompt**](./features/quick-prompt/README.md) — A key for the whole computer, off by default, opens the Work new-chat box over any app, with every option it has there; the chat starts and opens in DAEX on request. macOS and Windows.
 
 ### Workspace surfaces
 

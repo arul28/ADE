@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 // The settings pieces of ADEKit: the page, sections, rows and links every
@@ -270,13 +271,14 @@ extension ADESettingsRow where Control == EmptyView {
 struct ADESettingsValueRow: View {
   let title: String
   let value: String
+  var hint: String?
   var symbol: String?
   var mono = false
   var tone: ADEKitTone?
   var tint: ADESettingsTint = .slate
 
   var body: some View {
-    ADESettingsRow(title: title, symbol: symbol, tint: tint, sizesControlFirst: false) {
+    ADESettingsRow(title: title, hint: hint, symbol: symbol, tint: tint, sizesControlFirst: false) {
       Text(value)
         .font(mono ? .adeMono(12) : .system(size: 14))
         .foregroundStyle(tone?.color ?? ADEColor.textSecondary)
@@ -664,13 +666,22 @@ struct ADEBrand: Equatable {
   var monogram: String? = nil
   /// The logo's share of the tile.
   var scale: CGFloat = 0.54
+  /// The hairline at the tile's edge. A light tile needs a dark one.
+  var edge: Color = Color.white.opacity(0.12)
 
   private static func rgb(_ hex: UInt32) -> Color {
     Color(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
   }
 
-  private static func make(_ colors: [UInt32], _ asset: String?, ink: UInt32?, monogram: String? = nil, scale: CGFloat = 0.54) -> ADEBrand {
-    ADEBrand(colors: colors.map(rgb), asset: asset, ink: ink.map(rgb), monogram: monogram, scale: scale)
+  private static func make(
+    _ colors: [UInt32],
+    _ asset: String?,
+    ink: UInt32?,
+    monogram: String? = nil,
+    scale: CGFloat = 0.54,
+    edge: Color = Color.white.opacity(0.12)
+  ) -> ADEBrand {
+    ADEBrand(colors: colors.map(rgb), asset: asset, ink: ink.map(rgb), monogram: monogram, scale: scale, edge: edge)
   }
 
   /// A coding agent, by any of its provider slugs ("claude", "claude-chat",
@@ -699,6 +710,37 @@ struct ADEBrand: Equatable {
     }
   }
 
+  /// An app the account connects. Its icon fills the tile; one without art in
+  /// the bundle shows its first letter.
+  static func connectedApp(slug: String, name: String) -> ADEBrand {
+    let asset = "ComposioLogo_\(slug)"
+    guard bundledIconExists(asset) else {
+      let letter = name.trimmingCharacters(in: .whitespacesAndNewlines).first
+      return make([0xFFFFFF, 0xEDEDF0], nil, ink: 0x3F3F46, monogram: letter.map { String($0).uppercased() } ?? "?")
+    }
+    // The art already covers the tile, so the edge needs a dark hairline.
+    return make([0xFFFFFF, 0xFFFFFF], asset, ink: nil, scale: 1, edge: Color.black.opacity(0.08))
+  }
+
+  /// Whether the bundle holds one app's artwork. A SwiftUI body runs many
+  /// times for every row, so each name is looked up once and kept.
+  private static let bundledIconCacheLock = NSLock()
+  private nonisolated(unsafe) static var bundledIconCache: [String: Bool] = [:]
+
+  private static func bundledIconExists(_ asset: String) -> Bool {
+    bundledIconCacheLock.lock()
+    if let known = bundledIconCache[asset] {
+      bundledIconCacheLock.unlock()
+      return known
+    }
+    bundledIconCacheLock.unlock()
+    let found = UIImage(named: asset) != nil
+    bundledIconCacheLock.lock()
+    bundledIconCache[asset] = found
+    bundledIconCacheLock.unlock()
+    return found
+  }
+
   static let github = make([0xEFFCFF, 0xD8F8FF], "ProviderGitHub", ink: 0x24292F)
   static let linear = make([0x303C9A, 0x252D7C], "LinearLogo", ink: 0xFFFFFF, scale: 0.5)
   static let jira = make([0xEAFBFF, 0xDFF9FF], "BrandJira", ink: 0x2684FF, scale: 0.5)
@@ -706,7 +748,7 @@ struct ADEBrand: Equatable {
 }
 
 /// A maker's tile: its banner gradient with its logo on it (desktop
-/// `.ade-ix-mark`). `dimmed` greys it for a provider that is not set up.
+/// `.ade-ca-mark`). `dimmed` greys it for a provider that is not set up.
 struct ADEBrandTile: View {
   let brand: ADEBrand
   var size: CGFloat = 32
@@ -722,7 +764,7 @@ struct ADEBrandTile: View {
     }
     .frame(width: size, height: size)
     .clipShape(shape)
-    .overlay(shape.strokeBorder(Color.white.opacity(0.12), lineWidth: 0.75))
+    .overlay(shape.strokeBorder(brand.edge, lineWidth: 0.75))
     .saturation(dimmed ? 0 : 1)
     .opacity(dimmed ? 0.55 : 1)
     .accessibilityHidden(true)
@@ -753,6 +795,8 @@ struct ADEBrandTileStack: View {
   let brands: [ADEBrand]
   var size: CGFloat = 26
   var limit = 5
+  /// The color behind the stack, drawn around each tile.
+  var ring: Color = ADEKit.surface
 
   var body: some View {
     HStack(spacing: -size * 0.3) {
@@ -760,7 +804,7 @@ struct ADEBrandTileStack: View {
         ADEBrandTile(brand: brand, size: size)
           .overlay(
             RoundedRectangle(cornerRadius: size * 0.27 + 1.5, style: .continuous)
-              .strokeBorder(ADEKit.surface, lineWidth: 1.5)
+              .strokeBorder(ring, lineWidth: 1.5)
               .padding(-1.5)
           )
       }

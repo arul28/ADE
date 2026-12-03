@@ -271,6 +271,49 @@ Var adePowerShell
   DetailPrint "Step 2 of 2 done."
 !macroend
 
+; The uninstall's own page, after Welcome: whether DAEX's data goes too.
+; Unticked by default, and a silent uninstall (an update runs the old
+; uninstaller with /S --updated) never shows it, so nothing is deleted unless
+; the person ticks it. Inserted by electron-builder only in the uninstaller
+; build, after MUI2, so the variable and functions exist only there (-WX
+; would fail the installer build on an unreferenced one).
+!macro customUnWelcomePage
+  !insertmacro MUI_UNPAGE_WELCOME
+  Var AdeDeleteDataCheckbox
+  Var AdeDeleteData
+  UninstPage custom un.adeDeleteDataPage un.adeDeleteDataPageLeave
+
+  Function un.adeDeleteDataPage
+    !insertmacro MUI_HEADER_TEXT "Your DAEX data" "Keep it, or delete it with the app."
+    nsDialogs::Create 1018
+    Pop $0
+    ${If} $0 == error
+      Abort
+    ${EndIf}
+    ${NSD_CreateLabel} 0 0 100% 30u "DAEX keeps your chats, settings and saved secrets on this computer. Uninstalling leaves them, so reinstalling picks up where you left off."
+    Pop $0
+    ${NSD_CreateCheckbox} 0 38u 100% 12u "Also delete my DAEX data (chats, secrets, settings)"
+    Pop $AdeDeleteDataCheckbox
+    ${NSD_SetState} $AdeDeleteDataCheckbox $AdeDeleteData
+    ${NSD_CreateLabel} 0 58u 100% 40u "This deletes the data of every DAEX version on this computer (Stable and Alpha too). Your code and repositories stay. Unsaved work in a lane is committed to that lane's own branch first."
+    Pop $0
+    nsDialogs::Show
+  FunctionEnd
+
+  ; Ticked: ask once more, since the reset covers every DAEX version here,
+  ; not only the one being uninstalled. No keeps the data and stays on the page.
+  Function un.adeDeleteDataPageLeave
+    ${NSD_GetState} $AdeDeleteDataCheckbox $AdeDeleteData
+    ${If} $AdeDeleteData == ${BST_CHECKED}
+      MessageBox MB_ICONEXCLAMATION|MB_YESNO|MB_DEFBUTTON2 "Delete DAEX's chats, settings and saved secrets for every DAEX version on this computer?$\r$\n$\r$\nAny other DAEX version still installed starts over as new." /SD IDNO IDYES adeDeleteDataConfirmed
+      StrCpy $AdeDeleteData ${BST_UNCHECKED}
+      ${NSD_SetState} $AdeDeleteDataCheckbox ${BST_UNCHECKED}
+      Abort
+      adeDeleteDataConfirmed:
+    ${EndIf}
+  FunctionEnd
+!macroend
+
 !macro customUnInstall
   !insertmacro adeResolvePowerShell
   StrCpy $2 "stable"
@@ -318,5 +361,24 @@ Var adePowerShell
     Abort
   ${EndIf}
   DetailPrint "Step 2 of 2 done."
+
+  ; Only when the person ticked "Also delete my DAEX data". The same hard
+  ; reset as Settings > System > Advanced > Reset DAEX (`daex reset --all`),
+  ; which covers every DAEX version here (the page says so and asks): it commits
+  ; unsaved lane work to each lane's branch first and never touches code or
+  ; repositories. It runs from this install's own CLI, before the files go,
+  ; and the reset never stops its own parents, so this uninstaller survives it.
+  ; A failure is reported and the uninstall goes on: the app is already gone.
+  ${If} $AdeDeleteData == ${BST_CHECKED}
+    DetailPrint "Deleting your DAEX data..."
+    nsExec::ExecToLog '"$SYSDIR\cmd.exe" /d /s /c ""$INSTDIR\resources\ade-cli\bin\ade.cmd" reset --all --yes"'
+    Pop $0
+    ${If} $0 != 0
+      DetailPrint "Deleting your DAEX data exited with code $0."
+      MessageBox MB_ICONEXCLAMATION|MB_OK "DAEX was uninstalled, but some of its data could not be deleted.$\r$\n$\r$\nReinstall DAEX and use Settings > System > Advanced > Reset DAEX to finish." /SD IDOK
+    ${Else}
+      DetailPrint "Your DAEX data was deleted."
+    ${EndIf}
+  ${EndIf}
   adeUninstallCleanupDone:
 !macroend

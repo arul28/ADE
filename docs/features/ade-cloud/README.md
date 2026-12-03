@@ -1984,10 +1984,17 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
 
 - **Busy**: a running turn or command, a working agent CLI, setup, a launch, a
   clone, a move or copy, holds in `$ADE_HOME/cloud/holds/*.json`, someone
-  watching a tool (`work_tools.noteWatching`), and remote work still running
-  after 10 s (`cloudRemoteWorkHold.ts`).
+  watching a tool (`work_tools.noteWatching`), remote work still running
+  after 10 s (`cloudRemoteWorkHold.ts`), and a live terminal a chat watches
+  (`daex terminal watch`, reason `terminal_watch`), at its prompt or silent,
+  for the watch's own lifetime (2 hours by default, 24 at most). A disk grow
+  or update waits for a watched terminal as for a running command.
 - **Idle**: a shell or agent CLI at its prompt, a chat waiting on approval, and
-  anything silent for 60 minutes.
+  anything silent for 60 minutes. On a Mac, whose stop ends the session and a
+  live approval card with it, a chat waiting on the person holds the Mac up
+  for 15 minutes from the start of the wait (`waiting_on_person`,
+  `CLOUD_MAC_WAITING_ON_PERSON_GRACE_MS`), then it stops as usual. A Linux
+  sleep keeps the card in memory.
 - **Typing** in a cloud chat sends `chat.warmupModel` (`sdkOnly`) at most every
   30 s (`CLOUD_TYPING_PING_MS`); it keeps an awake computer awake (within 20
   minutes of real work, `CLOUD_TYPING_KEEPS_AWAKE_MS`) but never wakes one.
@@ -2184,19 +2191,53 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
 
 ## Timed wakes and event wakes
 
-- **Timed wakes**: before sleeping, the computer sends its next timer
-  (`PUT /cloud/wake`); the cron wakes it 2 minutes early and logs each one as a
-  `timed_wake` power row (`woke`, `awake`, `gave_up_capped`,
-  `gave_up_unreachable`). Woken, the computer re-arms scheduled work and
-  scheduled sends from the wall clock (`rearmMachineTimersAfterWake`, within a
-  minute), because timers count a monotonic clock that stops while it is
-  frozen. The brain opens every
-  project at start (`cloud.project_open_at_start`) so timers survive restarts; a
-  timer due in under 5 minutes keeps it awake.
+- **Timed wakes**: the computer sends its next timer (`PUT /cloud/wake`, a row
+  in `cloud_wakes`; `DELETE` when none is left). A Linux computer sends its
+  wake URL and the cron wakes it 2 minutes early; a Mac sends no `url` and the
+  cron starts a new Mac session 4 minutes early (`CLOUD_MAC_WAKE_LEAD_MS`).
+  Each is a `timed_wake` power row (`woke`, `awake`, `gave_up_capped`,
+  `gave_up_unreachable`). The next timer is the soonest of every project's and
+  the personal chats' scheduled work, scheduled sends (drafts), automation
+  crons, chat waits' deadlines, chat notify webhooks' retries and PR watches'
+  deadlines (Ship's review-bot grace, the no-CI warning, a merge notice to
+  retry) (`readMachineNextScheduledWakeAt`). A timer due within 5 minutes (6 on a
+  Mac, so it never stops just to start again) keeps it awake. A timer more
+  than 10 minutes past due is stuck, and it does not keep the computer awake
+  (`CLOUD_OVERDUE_TIMER_IGNORE_MS`). A scheduled send held because its chat
+  moved to another machine, or one more than 10 minutes past due, is not part
+  of the next timer (`nextWakeableDraftFireAt`). Both still go when the
+  computer is awake. Woken
+  (`onWoke`), the computer re-arms all of them from the wall clock
+  (`rearmMachineTimersAfterWake`: overdue sends go at once) and reads every
+  watched PR (`prWatchService.evaluate({ force: true })`), because timers
+  count a monotonic clock that stops while it is frozen. The brain opens every
+  project at start (`cloud.project_open_at_start`) so timers survive restarts.
+- **PR wakes**: at each rest the computer hands the server every live PR
+  watch (`daex prs watch`, `daex prs ship`; `PUT /cloud/instances/:id/pr-wakes`,
+  one row per PR, at most 20, with the head, last change and whether CI still
+  runs). The server polls them with ETags (`prWakes.ts`) and wakes the
+  computer on news. The whole list goes at every rest, and `[]` once when
+  none are left. If the computer cannot read a project's watches, it sends
+  nothing, and the server keeps its last list. `serverWatched: false` (no
+  GitHub App sign-in), an older server, a failed send or a failed read leaves
+  the computer to wake itself (`cloudRestWake.ts`). On Linux, the sleep goes
+  with a timed wake 3 minutes after the rest while CI runs, and 10 minutes
+  after it otherwise. On a Mac, the wake is always 30 minutes after the rest,
+  because each wake starts a new Mac session. A watch with a repository the
+  server would refuse is left out of the list; a head that is no commit id
+  goes as none.
 - **Event wakes**: the computer lists topics (`PUT
   /cloud/instances/:id/event-wakes`: a Linear organization it is connected to, a
   Linear agent account, the account's webhooks); the relay reports events
   (`POST /cloud/internal/event-wake`) and the server wakes listeners at most once
   in 5 minutes.
+- **A subagent's report**: a child whose parent chat is on a sleeping cloud
+  computer (Linux or Mac) starts that computer and delivers the report once it
+  is up (`deliverWake`, `agentMachineBridge.ts`). An offline machine that is
+  no cloud computer, or a start the account refuses, leaves the report in the
+  outbox to try again. The outbox delivers to each machine in order, and to
+  different machines at the same time: a Mac that takes minutes to start
+  delays only the reports for that Mac (`crossScopeChats.ts`). `daex chat send` and `daex chat message` to a chat on a
+  sleeping cloud computer wake it the same way; a read does not.
 
 Both are use: they bill credits and restart the idle-cleanup clock.

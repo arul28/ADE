@@ -76,6 +76,7 @@ import { CLAUDE_SYNTHETIC_MODEL, WORK_BOARD_COLUMN_LABEL, readVoiceSessionNotice
 import { getModelById, resolveModelDescriptor, type ModelDescriptor } from "../../../shared/modelRegistry";
 import { oneLineRedacted, redactCommandLine } from "../../../shared/secretRedaction";
 import { cn } from "../ui/cn";
+import { settingsRouteFor } from "../settings/settingsManifest";
 import { ChatSubagentGlyph, chatSubagentColor } from "./chatSubagentIdentity";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { formatTime, sentenceCase } from "../../lib/format";
@@ -266,6 +267,7 @@ import { readPendingInputRequest } from "../../../shared/pendingInputRequest";
 import { AnsweredQuestionReceipt, OpenQuestionReceipt } from "./QuestionReceipts";
 import { ProjectSecretRequestReceipt } from "./ProjectSecretCard";
 import { IntegrationConnectReceipt } from "./IntegrationConnectCard";
+import { ComposioConnectReceipt, ConnectionApprovalReceipt } from "./ConnectionApprovalCard";
 import { McpServerRequestReceipt } from "./McpServerCard";
 import { MachineRemovalReceipt } from "./MachineRemovalCard";
 import { readNativeInputCard } from "../../../shared/nativeInputCards";
@@ -4896,6 +4898,25 @@ function renderEvent(
       );
     }
 
+    if (nativeCard?.kind === "connection-approval") {
+      return (
+        <ConnectionApprovalReceipt
+          card={nativeCard.card}
+          resolution={isResolved ? (resolvedState ?? "cancelled") : null}
+          answers={options?.resolvedInputAnswers?.get(event.itemId)}
+        />
+      );
+    }
+
+    if (nativeCard?.kind === "composio-connect") {
+      return (
+        <ComposioConnectReceipt
+          card={nativeCard.card}
+          resolution={isResolved ? (resolvedState ?? "cancelled") : null}
+        />
+      );
+    }
+
     if (isAskUser && pendingRequest && pendingRequest.questions.length > 0) {
       if (!isResolved) {
         return (
@@ -5035,7 +5056,7 @@ function renderEvent(
             ? { action: { label: "Add a card", onClick: () => void askAdeFreeModelsUnlock() } }
             : errorCategory === "budget"
               // A send the spend cap refused (`agentChatService` refusedBySpendCap).
-              ? { action: { label: "Change spend cap", to: "/settings?tab=project-agents#budget-cap" } }
+              ? { action: { label: "Change spend cap", to: settingsRouteFor("agents.budget") } }
               : {})}
           onRetry={options?.onRetryProviderFailure
             ? () => options.onRetryProviderFailure!(event.turnId ?? null)

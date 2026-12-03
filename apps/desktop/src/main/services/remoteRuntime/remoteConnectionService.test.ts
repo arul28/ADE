@@ -285,8 +285,10 @@ describe("RemoteConnectionService", () => {
         runtimeBinaryVersion: null,
         lastConnectedAt: null,
       })),
+      removeAll: vi.fn(() => []),
     } as unknown as RemoteTargetRegistry;
     const pool = {
+      disconnect: vi.fn(),
       onHostStorageWait: vi.fn(() => () => {}),
       onHostUpdatingChange: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
@@ -297,6 +299,8 @@ describe("RemoteConnectionService", () => {
     const pairedStore = {
       pairWithMachine: vi.fn(async () => savedCredentials),
       save: vi.fn((value) => value),
+      remove: vi.fn(),
+      removeAll: vi.fn(() => []),
     };
     const service = new RemoteConnectionService(
       registry,
@@ -327,6 +331,18 @@ describe("RemoteConnectionService", () => {
     expect(registry.save).toHaveBeenCalledWith(expect.objectContaining({
       accountOwnerUserId: null,
     }));
+
+    // A sign-out that lands while a pairing waits on the machine: the pairing
+    // saves no machine and takes back the credentials the store just wrote.
+    let finishPairing!: (value: typeof savedCredentials) => void;
+    pairedStore.pairWithMachine.mockImplementationOnce(() => new Promise<typeof savedCredentials>((resolve) => { finishPairing = resolve; }));
+    const pairing = service.pairWithMachine({ input, pin: "123456", deviceName: "Laptop" });
+    await vi.waitFor(() => expect(pairedStore.pairWithMachine).toHaveBeenCalledTimes(2));
+    service.reconcileAccountOwnership(null, { signedOut: true });
+    finishPairing(savedCredentials);
+    await expect(pairing).rejects.toThrow("signed out while pairing");
+    expect(pairedStore.remove).toHaveBeenCalledWith("relay-host");
+    expect(registry.save).toHaveBeenCalledTimes(1);
   });
 
   it("upgrades a discovered ADE sync machine to a paired-first target", () => {
@@ -1328,7 +1344,7 @@ describe("RemoteConnectionService", () => {
     expect(snapshots).toHaveLength(1);
   });
 
-  it("preserves account-created paired trust on sign-out while revoking live Relay", () => {
+  it("keeps account paired trust for a session that is only gone for now, and forgets it on a real sign-out", () => {
     const accountOwned = {
       ...target("account-owned", null),
       transport: "paired" as const,
@@ -1338,7 +1354,8 @@ describe("RemoteConnectionService", () => {
     const registry = {
       list: vi.fn(() => [accountOwned]),
       get: vi.fn(() => accountOwned),
-      pruneAccountOwned: vi.fn(),
+      pruneAccountOwned: vi.fn(() => [accountOwned]),
+      removeAll: vi.fn(() => [accountOwned]),
       remove: vi.fn(),
     } as unknown as RemoteTargetRegistry;
     const pool = {
@@ -1351,7 +1368,7 @@ describe("RemoteConnectionService", () => {
       onEntryEvicted: vi.fn(() => () => {}),
       ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
-    const pairedStore = { pruneAccountOwned: vi.fn() };
+    const pairedStore = { pruneAccountOwned: vi.fn(() => []), removeAll: vi.fn(() => []) };
     const service = new RemoteConnectionService(registry, pool, {}, pairedStore as any);
 
     expect(service.reconcileAccountOwnership(null)).toEqual({
@@ -1362,8 +1379,57 @@ describe("RemoteConnectionService", () => {
     });
     expect(pool.reconcileAccountRelayOwner).toHaveBeenCalledWith(null);
     expect(registry.pruneAccountOwned).not.toHaveBeenCalled();
+    expect(registry.removeAll).not.toHaveBeenCalled();
     expect(pairedStore.pruneAccountOwned).not.toHaveBeenCalled();
+    expect(pairedStore.removeAll).not.toHaveBeenCalled();
     expect(registry.remove).not.toHaveBeenCalled();
+
+    // A real sign-out leaves this computer no way into any saved machine,
+    // however it was added.
+    expect(service.reconcileAccountOwnership(null, { signedOut: true }).removedTargetIds)
+      .toEqual([accountOwned.id]);
+    expect(registry.removeAll).toHaveBeenCalledOnce();
+    expect(pairedStore.removeAll).toHaveBeenCalledOnce();
+    expect(pool.disconnect).toHaveBeenCalledWith(accountOwned.id);
+  });
+
+  it("closes every machine on a real sign-out even when the brain emptied the files first and a write fails", async () => {
+    const live = { ...target("pin-paired", 1_700_000_000), transport: "paired" as const };
+    let targets = [live];
+    const registry = {
+      list: vi.fn(() => targets),
+      get: vi.fn((id: string) => targets.find((entry) => entry.id === id) ?? null),
+      update: vi.fn((_id: string, patch: Partial<RemoteRuntimeTarget>) => ({ ...live, ...patch })),
+      removeAll: vi.fn((): RemoteRuntimeTarget[] => { throw new Error("disk full"); }),
+      remove: vi.fn(),
+    } as unknown as RemoteTargetRegistry;
+    const pool = {
+      connect: vi.fn(async (entry: RemoteRuntimeTarget) => connectResult(entry)),
+      reconcileAccountRelayOwner: vi.fn(() => []),
+      disconnect: vi.fn(),
+      onHostStorageWait: vi.fn(() => () => {}),
+      onHostUpdatingChange: vi.fn(() => () => {}),
+      onEntryConnected: vi.fn(() => () => {}),
+      onDialFailed: vi.fn(() => () => {}),
+      onEntryEvicted: vi.fn(() => () => {}),
+      ...poolConnectStateStubs(),
+    } as unknown as RemoteConnectionPool;
+    const pairedStore = {
+      pruneAccountOwned: vi.fn(() => []),
+      removeAll: vi.fn(() => []),
+    };
+    const service = new RemoteConnectionService(registry, pool, {}, pairedStore as any);
+    await service.connect(live.id, { explicit: true });
+    expect(service.snapshot().connections.map((entry) => entry.target.id)).toEqual([live.id]);
+
+    // The brain signed out first: the shared target file is already empty.
+    targets = [];
+    vi.mocked(pool.disconnect).mockClear();
+    expect(() => service.reconcileAccountOwnership(null, { signedOut: true })).toThrow("disk full");
+
+    expect(pool.disconnect).toHaveBeenCalledWith(live.id);
+    // The target file's failed write never keeps the pairing secrets.
+    expect(pairedStore.removeAll).toHaveBeenCalledOnce();
   });
 
   it("keeps snapshot pure when a target disappears outside a service command", async () => {

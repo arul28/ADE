@@ -298,6 +298,14 @@ export class RemoteTargetRegistry {
     return removed;
   }
 
+  /** Forgets every saved machine (a sign-out). Returns what was removed. */
+  removeAll(): RemoteRuntimeTarget[] {
+    const file = this.read();
+    if (file.targets.length === 0) return [];
+    this.write({ version: 1, targets: [] });
+    return file.targets;
+  }
+
   pruneAccountOwned(currentOwnerUserIdValue: string | null): RemoteRuntimeTarget[] {
     const currentOwnerUserId = currentOwnerUserIdValue?.trim() || null;
     const file = this.read();

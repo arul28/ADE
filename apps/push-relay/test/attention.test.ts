@@ -7060,7 +7060,7 @@ describe("account machine lifecycle", () => {
     const database = new SqliteD1Database();
     try {
       const revoked = () => rows(database, "select machine_key, sign_out from attention_revoked_machines where user_id = 'account-a'");
-      for (const query of ["?revoke=0", "?signOut=1"]) {
+      for (const query of ["?revoke=0", "?signOut=1", "?block=1"]) {
         await seedMachineActivity(database, { userId: "account-a", sessionId: `session${query.length}` });
         const bare = await accountRoute(database, "account-a", "DELETE", `/attention/account/machines/${MACHINE_KEY}${query}`);
         expect(bare.status).toBe(403);
@@ -7074,6 +7074,11 @@ describe("account machine lifecycle", () => {
       expect(await forgot.json()).toMatchObject({ ok: true, revokedAt: null });
       expect(rows(database, "select item_id from attention_items where user_id = 'account-a'")).toEqual([]);
       expect(revoked()).toEqual([]);
+
+      // Sign out and wipe, before the wipe: blocked, not signed out (it still
+      // collects its wipe), even for a key that never published.
+      expect((await directoryRoute(database, "account-a", "DELETE", `/attention/account/machines/${MACHINE_KEY}?block=1`)).status).toBe(200);
+      expect(revoked()).toEqual([{ machine_key: MACHINE_KEY, sign_out: 0 }]);
 
       // Remove: blocked and signed out; a plain purge after it never clears the mark.
       expect((await directoryRoute(database, "account-a", "DELETE", `/attention/account/machines/${MACHINE_KEY}?signOut=1`)).status).toBe(200);

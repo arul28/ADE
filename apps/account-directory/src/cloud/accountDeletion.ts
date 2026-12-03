@@ -63,6 +63,10 @@ export async function deleteCloudAccount(
     env.DB.prepare("delete from cloud_event_wakes where user_id = ?").bind(userId),
     env.DB.prepare("delete from cloud_linear_orgs where user_id = ?").bind(userId),
     env.DB.prepare("delete from cloud_event_wake_state where user_id = ?").bind(userId),
+    // The pull requests the server watched for its computers at rest (repository names and numbers).
+    env.DB.prepare("delete from cloud_pr_wakes where user_id = ?").bind(userId),
+    env.DB.prepare("delete from cloud_pr_wake_state where user_id = ?").bind(userId),
+    env.DB.prepare("delete from cloud_pr_wake_limits where user_id = ?").bind(userId),
     // Status-menu facts of any computer whose close above left them (they carry no user id).
     env.DB.prepare("delete from cloud_instance_events where instance_id in (select instance_id from cloud_computers where user_id = ?)").bind(userId),
     env.DB.prepare("delete from cloud_computer_activity where instance_id in (select instance_id from cloud_computers where user_id = ?)").bind(userId),
@@ -196,6 +200,7 @@ export async function forgetDeletedAccountComputers(env: Pick<CloudEnv, "DB">, u
   await env.DB.batch([
     env.DB.prepare("delete from machines where user_id = ?").bind(userId),
     env.DB.prepare("delete from revoked_machines where user_id = ?").bind(userId),
+    env.DB.prepare("delete from machine_wipes where user_id = ?").bind(userId),
     env.DB.prepare("delete from machine_pairing_grants where user_id = ?").bind(userId),
     // Hidden machines, and the sign-in grants kept for Remove: Clerk ends every
     // grant of a user it deletes, so they go without a revoke call.
