@@ -335,7 +335,7 @@ describe("RemoteConnectionService", () => {
     // A sign-out that lands while a pairing waits on the machine: the pairing
     // saves no machine and takes back the credentials the store just wrote.
     let finishPairing!: (value: typeof savedCredentials) => void;
-    pairedStore.pairWithMachine.mockImplementationOnce(() => new Promise((resolve) => { finishPairing = resolve; }));
+    pairedStore.pairWithMachine.mockImplementationOnce(() => new Promise<typeof savedCredentials>((resolve) => { finishPairing = resolve; }));
     const pairing = service.pairWithMachine({ input, pin: "123456", deviceName: "Laptop" });
     await vi.waitFor(() => expect(pairedStore.pairWithMachine).toHaveBeenCalledTimes(2));
     service.reconcileAccountOwnership(null, { signedOut: true });
