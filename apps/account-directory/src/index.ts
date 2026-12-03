@@ -52,6 +52,8 @@ import { handleAccountLanesRequest, isAccountLanesRequest } from "./accountLanes
 import { handleAccountModelFavoritesRequest, isAccountModelFavoritesRequest } from "./accountModelFavorites/routes";
 import { cleanupAccountSpend, handleAccountSpendRequest, isAccountSpendRequest } from "./spendCap/routes";
 import { handleGithubAppRequest, isGithubAppRequest, type GithubAppEnv } from "./githubApp/routes";
+import { handleComposioRequest, isComposioRequest, type ComposioEnv } from "./composio/routes";
+import { runComposioCronCleanup } from "./composio/store";
 import { handleLatestReleasesRequest, isLatestReleasesRequest, type LatestReleasesEnv } from "./latestReleases";
 import { handleClientMinimumRequest, isClientMinimumRequest } from "./clientMinimum";
 import { handleAccountSelfDeleteRequest, isAccountSelfDeleteRequest } from "./accountSelfDelete";
@@ -68,7 +70,7 @@ import {
 
 type WorkerEnv = DiagnosticsEnv & UsageResearchEnv & ModelRegistryEnv & MusicDeveloperTokenEnv & JevBonusEnv
   & SignupAnalyticsEnv & SentryEnv & PostHogLogsEnv & CloudEnv & LaneShareEnv & AccountProjectEnv & GithubAppEnv
-  & LatestReleasesEnv & WelcomeEmailEnv & MachineGrantEnv & LifecycleEmailEnv;
+  & ComposioEnv & LatestReleasesEnv & WelcomeEmailEnv & MachineGrantEnv & LifecycleEmailEnv;
 
 const WORKER_NAME = "ade-account-directory";
 
@@ -159,6 +161,8 @@ function route(request: Request, env: WorkerEnv, ctx?: ExecutionContext): Promis
   // same exact-origin CORS, except the callback and Setup URL pages that a
   // browser opens. 503 for every bearer route until its two secrets are set.
   if (isGithubAppRequest(url)) return handleGithubAppRequest(request, env, held.waitUntil);
+  // Composio Platform app connections, 3-tier approvals, and MCP gateway (src/composio).
+  if (isComposioRequest(url)) return handleComposioRequest(request, env);
   return handleRequest(request, env);
 }
 
@@ -272,6 +276,9 @@ export default Sentry.withSentry(sentryOptions, {
         // limit windows; 03:17 UTC also renews up to 50 grants whose refresh
         // token ends within 30 days. Every other tick makes no query.
         settle("github_app", () => runGithubAppCron(env, event.scheduledTime)),
+        // Composio connections: expire 30-minute background approval cards and
+        // prune old burst windows and resolved approvals.
+        settle("composio_cleanup", () => runComposioCronCleanup(env.DB, Date.now())),
         // The day-2 getting-started email: minute 4 of every ten, up to 20
         // due rows. One indexed read when none is due; nothing on other ticks.
         settle("welcome_emails", () => runWelcomeEmails(env, event.scheduledTime)),

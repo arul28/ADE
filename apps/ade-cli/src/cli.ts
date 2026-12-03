@@ -105,6 +105,7 @@ import { buildJiraPlan } from "./cliJira";
 import { decodeTerminalInputEscapes } from "./terminalInputEscapes";
 import { buildIssuePlan } from "./cliIssue";
 import { buildCodePlan, buildMessagesPlan, buildPasswordsPlan, formatPasswords, formatPasswordsCode, formatSecretsExec } from "./cliPasswords";
+import { buildAppsPlan, buildMacAppPlan, runAppsMcpStdio } from "./cliApps";
 import { flagValueVerbRepair, withFlagValueVerbsMoved } from "./cliFlagValueVerbs";
 import fs from "node:fs";
 import net from "node:net";
@@ -1456,6 +1457,7 @@ export type CliPlan =
   | { kind: "triage"; agent: boolean; provider: TriageProviderName | null }
   | { kind: "serve"; rest: string[] }
   | { kind: "rpc-stdio"; rest: string[] }
+  | { kind: "apps-mcp-stdio"; rest: string[] }
   | { kind: "pty-host-worker" }
   | { kind: "usage-ledger-worker" }
   | { kind: "sdk-worker"; worker: SdkWorkerName }
@@ -26180,6 +26182,18 @@ function buildCliPlanAsTyped(command: string[], options: CliPlanOptions): CliPla
     return buildCodePlan(args);
   if (primary === "messages" || primary === "texts" || primary === "imessage")
     return buildMessagesPlan(args);
+  if (primary === "apps" || primary === "app")
+    return buildAppsPlan(args);
+  if (
+    primary === "contacts"
+    || primary === "notes"
+    || primary === "reminders"
+    || primary === "calendar"
+    || primary === "mail"
+    || primary === "location"
+  ) {
+    return buildMacAppPlan(primary, args);
+  }
   if (primary === "integrations" || primary === "integration")
     return buildIntegrationsPlan(args);
   if (primary === "cloud") {
@@ -46200,6 +46214,21 @@ async function runParsedCli(
     }
     if (plan.kind === "rpc-stdio") {
       await runNativeRpcStdio(parsed.options);
+      return { output: "", exitCode: 0 };
+    }
+    if (plan.kind === "apps-mcp-stdio") {
+      await runAppsMcpStdio(async (action, args) => {
+        const res = await executePlan(
+          {
+            kind: "execute",
+            label: `apps ${action}`,
+            steps: [actionStep("result", "composio_apps", action, args)],
+            minTimeoutMs: 55_000,
+          },
+          parsed.options,
+        );
+        return unwrapActionEnvelope(res);
+      });
       return { output: "", exitCode: 0 };
     }
     if (plan.kind === "pty-host-worker") {

@@ -15298,6 +15298,37 @@ const adeBridge = {
         async () => ({ missing: [] }),
       ),
   },
+  macApps: {
+    listStatuses: () => ipcRenderer.invoke(IPC.macAppsListStatuses, {}),
+    getStatus: (id: string) => ipcRenderer.invoke(IPC.macAppsGetStatus, { id }),
+    setSettings: (id: string, patch: Record<string, unknown>) =>
+      ipcRenderer.invoke(IPC.macAppsSetSettings, { id, patch }),
+  },
+  composioApps: {
+    catalog: (query?: string) => ipcRenderer.invoke(IPC.composioAppsCatalog, { query }),
+    list: (sync?: boolean) => ipcRenderer.invoke(IPC.composioAppsList, { sync }),
+    connect: (args: { toolkitSlug: string; appName?: string; label?: string; openBrowser?: boolean }) =>
+      ipcRenderer.invoke(IPC.composioAppsConnect, args),
+    update: (args: {
+      connectionId: string;
+      label?: string;
+      where?: { mode: "everywhere" | "only" | "except"; machines: string[] };
+      permissions?: { read?: "auto" | "off"; write?: "ask" | "auto" | "off"; delete?: "ask" | "auto" | "off" };
+      allowedActions?: string[];
+    }) => ipcRenderer.invoke(IPC.composioAppsUpdate, args),
+    disconnect: (connectionId: string) => ipcRenderer.invoke(IPC.composioAppsDisconnect, { connectionId }),
+    getChatPolicy: (chatSessionId: string) => ipcRenderer.invoke(IPC.composioAppsGetChatPolicy, { chatSessionId }),
+    setChatPolicy: (args: {
+      chatSessionId: string;
+      disabledConnections?: string[];
+      disabledToolkits?: string[];
+      tierOverrides?: Record<string, Record<string, unknown>>;
+    }) => ipcRenderer.invoke(IPC.composioAppsSetChatPolicy, args),
+    listApprovals: (args?: { chatSessionId?: string; status?: string }) =>
+      ipcRenderer.invoke(IPC.composioAppsListApprovals, args ?? {}),
+    resolveApproval: (requestId: string, decision: "allow_once" | "always_allow_action" | "deny") =>
+      ipcRenderer.invoke(IPC.composioAppsResolveApproval, { requestId, decision }),
+  },
   prs: {
     createFromLane: async (args: CreatePrFromLaneArgs, pin?: OpenProjectBinding | null): Promise<PrSummary> =>
       callPinnedOrBoundRuntimeActionOr(pin, "pr", "createFromLane", { args }, () =>

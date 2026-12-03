@@ -11,6 +11,19 @@ import { BRAND } from "../../../shared/brand";
 import { mcpRegistryToCallerServers, type McpRegistryWithheld } from "../../../shared/mcpRegistry";
 import type { AgentChatProvider } from "../../../shared/types/chat";
 import { readCachedMcpRegistry } from "../mcp/mcpRegistryCache";
+import { hasActiveComposioApps } from "../composio/composioAppsCache";
+
+/** Secret-free stdio MCP bridge for Composio-connected apps (works on all 13 providers). */
+export const DAEX_APPS_MCP_SERVER_NAME = "daex-apps" as const;
+
+function daexAppsBridgeServer(): CallerMcpServers[string] {
+  const cli = process.env.DAEX_CLI_PATH?.trim() || "daex";
+  return {
+    type: "stdio",
+    command: cli,
+    args: ["apps", "mcp"],
+  };
+}
 
 export type McpRegistryLaunch = {
   /** The registry servers this provider can be handed here, or null when there are none. */
@@ -40,14 +53,26 @@ export function resolveMcpRegistryForLaunch(args: {
   // A provider with no MCP surface gets nothing, silently: the registry is
   // "every agent that can", not a reason to refuse a chat.
   if (!support) return NONE;
+  const includeDaexApps = hasActiveComposioApps(args.adeHome) && !support.unsupportedTransports.includes("stdio");
   const { cached } = readCachedMcpRegistry(args.adeHome, args.projectRoot);
-  if (!cached?.servers.length) return NONE;
+  if (!cached?.servers.length) {
+    if (!includeDaexApps) return NONE;
+    return {
+      servers: { [DAEX_APPS_MCP_SERVER_NAME]: daexAppsBridgeServer() },
+      missing: [],
+      unsupported: [],
+      withheld: [],
+    };
+  }
   const { servers: all, off } = cached;
   const blockedTransports: readonly string[] = support.unsupportedTransports;
   const unsupported = all.filter((server) => blockedTransports.includes(server.transport)).map((server) => server.name);
   const deliverable = all.filter((server) => !blockedTransports.includes(server.transport));
   const resolved = mcpRegistryToCallerServers(deliverable, off, args.readSecret);
-  return { servers: resolved.servers, missing: resolved.missing, unsupported, withheld: resolved.withheld };
+  const servers: CallerMcpServers | null = includeDaexApps
+    ? { ...(resolved.servers ?? {}), [DAEX_APPS_MCP_SERVER_NAME]: daexAppsBridgeServer() }
+    : resolved.servers;
+  return { servers, missing: resolved.missing, unsupported, withheld: resolved.withheld };
 }
 
 /**

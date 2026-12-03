@@ -5,6 +5,12 @@
  * transcript and the chat pane each ask which one a request is; this is the
  * one place that answers, so a new card is added here once.
  */
+import {
+  readComposioConnectCard,
+  readConnectionApprovalCard,
+  type ComposioConnectCardMetadata,
+  type ConnectionApprovalCardMetadata,
+} from "./composioConnections";
 import { readIntegrationConnectRequestCard, type IntegrationConnectRequestCard } from "./integrationConnect";
 import { readMachineRemovalRequestCard, type MachineRemovalRequestCard } from "./machineRemovalRequest";
 import { readMcpServerRequestCard, type McpServerRequestCard } from "./mcpServerRequest";
@@ -17,7 +23,9 @@ export type NativeInputCard =
   | { kind: "connect"; card: IntegrationConnectRequestCard }
   | { kind: "mcp-server"; card: McpServerRequestCard }
   | { kind: "machine-removal"; card: MachineRemovalRequestCard }
-  | { kind: "login"; card: PasswordLoginRequestCard };
+  | { kind: "login"; card: PasswordLoginRequestCard }
+  | { kind: "connection-approval"; card: ConnectionApprovalCardMetadata }
+  | { kind: "composio-connect"; card: ComposioConnectCardMetadata };
 
 export function readNativeInputCard(
   request: Pick<PendingInputRequest, "providerMetadata"> | null | undefined,
@@ -33,6 +41,10 @@ export function readNativeInputCard(
   if (machineRemoval) return { kind: "machine-removal", card: machineRemoval };
   const login = readPasswordLoginRequestCard(request);
   if (login) return { kind: "login", card: login };
+  const connectionApproval = readConnectionApprovalCard(request);
+  if (connectionApproval) return { kind: "connection-approval", card: connectionApproval };
+  const composioConnect = readComposioConnectCard(request);
+  if (composioConnect) return { kind: "composio-connect", card: composioConnect };
   return null;
 }
 
@@ -41,5 +53,10 @@ export function readNativeInputCard(
  * failed save) itself, so the chat does not show that error a second time.
  */
 export function cardShowsOwnError(card: NativeInputCard | null): boolean {
-  return card?.kind === "connect" || card?.kind === "mcp-server" || card?.kind === "machine-removal" || card?.kind === "login";
+  return card?.kind === "connect"
+    || card?.kind === "mcp-server"
+    || card?.kind === "machine-removal"
+    || card?.kind === "login"
+    || card?.kind === "connection-approval"
+    || card?.kind === "composio-connect";
 }

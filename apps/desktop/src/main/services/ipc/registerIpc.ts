@@ -1018,6 +1018,17 @@ import { getMachineMainLogger } from "../logging/machineLogger";
 import { startStartupLoopStallWatch, takeStartupLoopStalls } from "../logging/startupLoopStalls";
 import { registerCloudSavedChatsIpc } from "../cloudChats/registerCloudSavedChatsIpc";
 import { createMcpRegistryService } from "../mcp/mcpRegistryService";
+import { createComposioAccountClient } from "../../../shared/composioAccountClient";
+import { writeComposioActiveCache } from "../composio/composioAppsCache";
+import { createMacAppsService } from "../macApps/macAppsService";
+import { getOrCreateLocalAccountMachineIdentity } from "../account/localMachineIdentity";
+import type {
+  ComposioApprovalDecision,
+  ComposioApprovalStatus,
+  ComposioTierPolicy,
+  ComposioWhereScope,
+} from "../../../shared/composioConnections";
+import type { MacAppId, MacAppSettings } from "../../../shared/types/macAppsIntegration";
 import type { McpRegistryServer } from "../../../shared/mcpRegistry";
 import type {
   McpRegistryCheck,
@@ -13714,6 +13725,148 @@ export function registerIpc({
     async (_event, args: { server?: string }): Promise<McpRegistryResult<null>> =>
       await mcpRegistryService.signOut(String(args?.server ?? "")),
   );
+
+  // All 7 "This Mac" native apps (Messages + Contacts, Notes, Reminders, Calendar, Mail, Location).
+  const macAppsService = createMacAppsService({
+    userDataDir: harnessPresetsAdeDir,
+  });
+  handle(IPC.macAppsListStatuses, async () => {
+    const statuses = await macAppsService.listStatuses();
+    try {
+      const msgStatus = await ensureBuiltInBrowser().messagesStatus();
+      return statuses.map((s) =>
+        s.id === "messages"
+          ? {
+              ...s,
+              supported: msgStatus.supported,
+              connected: msgStatus.connected,
+              readEnabled: msgStatus.readTexts,
+              writeMode: !msgStatus.sendTexts ? "off" as const : msgStatus.sendWithoutAsking ? "auto" as const : "ask" as const,
+              deleteMode: "off" as const,
+              access: msgStatus.access,
+            }
+          : s,
+      );
+    } catch {
+      return statuses;
+    }
+  });
+  handle(IPC.macAppsGetStatus, async (_event, args: { id?: MacAppId }) => {
+    const id = args?.id ?? "messages";
+    if (id === "messages") {
+      const msgStatus = await ensureBuiltInBrowser().messagesStatus();
+      return {
+        id: "messages" as const,
+        supported: msgStatus.supported,
+        connected: msgStatus.connected,
+        readEnabled: msgStatus.readTexts,
+        writeMode: !msgStatus.sendTexts ? "off" as const : msgStatus.sendWithoutAsking ? "auto" as const : "ask" as const,
+        deleteMode: "off" as const,
+        access: msgStatus.access,
+      };
+    }
+    return macAppsService.getStatus(id);
+  });
+  handle(IPC.macAppsSetSettings, async (_event, args: { id?: MacAppId; patch?: Partial<MacAppSettings> }) => {
+    const id = args?.id ?? "messages";
+    const patch = args?.patch ?? {};
+    if (id === "messages") {
+      const mapped: Record<string, boolean> = {};
+      if (typeof patch.connected === "boolean") mapped.connected = patch.connected;
+      if (typeof patch.readEnabled === "boolean") mapped.readTexts = patch.readEnabled;
+      if (patch.writeMode === "off") {
+        mapped.sendTexts = false;
+        mapped.sendWithoutAsking = false;
+      } else if (patch.writeMode === "ask") {
+        mapped.sendTexts = true;
+        mapped.sendWithoutAsking = false;
+      } else if (patch.writeMode === "auto") {
+        mapped.sendTexts = true;
+        mapped.sendWithoutAsking = true;
+      }
+      const msgStatus = await ensureBuiltInBrowser().messagesSetSettings(mapped);
+      return {
+        id: "messages" as const,
+        supported: msgStatus.supported,
+        connected: msgStatus.connected,
+        readEnabled: msgStatus.readTexts,
+        writeMode: !msgStatus.sendTexts ? "off" as const : msgStatus.sendWithoutAsking ? "auto" as const : "ask" as const,
+        deleteMode: "off" as const,
+        access: msgStatus.access,
+      };
+    }
+    return macAppsService.setSettings(id, patch);
+  });
+
+  // Account-wide Composio Platform app connections (never holds COMPOSIO_API_KEY).
+  const composioClient = createComposioAccountClient({
+    getBaseUrl: () => accountBridge.directoryBaseUrl(),
+    getAccessToken: async () => (accountBridge.status().signedIn ? await accountBridge.getAccessToken().catch(() => null) : null),
+    getMachineKey: () => {
+      try {
+        return getOrCreateLocalAccountMachineIdentity().machineKey;
+      } catch {
+        return null;
+      }
+    },
+  });
+  handle(IPC.composioAppsCatalog, async (_event, args?: { query?: string }) =>
+    await composioClient.listCatalog(args?.query),
+  );
+  handle(IPC.composioAppsList, async (_event, args?: { sync?: boolean }) => {
+    const result = await composioClient.listConnections(args?.sync === true);
+    writeComposioActiveCache(harnessPresetsAdeDir, result.connections);
+    return result;
+  });
+  handle(IPC.composioAppsConnect, async (_event, args: { toolkitSlug: string; appName?: string; label?: string; openBrowser?: boolean }) => {
+    const started = await composioClient.startConnect({
+      toolkitSlug: args.toolkitSlug,
+      appName: args.appName,
+      label: args.label,
+    });
+    if (args.openBrowser !== false && started.redirectUrl) {
+      await openExternalUrl(started.redirectUrl);
+    }
+    return started;
+  });
+  handle(IPC.composioAppsUpdate, async (_event, args: {
+    connectionId: string;
+    label?: string;
+    where?: ComposioWhereScope;
+    permissions?: Partial<ComposioTierPolicy>;
+    allowedActions?: string[];
+  }) => {
+    const connection = await composioClient.updateConnection(args.connectionId, {
+      ...(args.label !== undefined ? { label: args.label } : {}),
+      ...(args.where !== undefined ? { where: args.where } : {}),
+      ...(args.permissions !== undefined ? { permissions: args.permissions } : {}),
+      ...(args.allowedActions !== undefined ? { allowedActions: args.allowedActions } : {}),
+    });
+    return { connection };
+  });
+  handle(IPC.composioAppsDisconnect, async (_event, args: { connectionId: string }) => {
+    await composioClient.disconnect(args.connectionId);
+    const refreshed = await composioClient.listConnections(false).catch(() => null);
+    if (refreshed) writeComposioActiveCache(harnessPresetsAdeDir, refreshed.connections);
+    return { ok: true, connectionId: args.connectionId };
+  });
+  handle(IPC.composioAppsGetChatPolicy, async (_event, args: { chatSessionId: string }) => ({
+    policy: await composioClient.getChatPolicy(args.chatSessionId),
+  }));
+  handle(IPC.composioAppsSetChatPolicy, async (_event, args: {
+    chatSessionId: string;
+    disabledConnections?: string[];
+    disabledToolkits?: string[];
+    tierOverrides?: Record<string, Partial<ComposioTierPolicy>>;
+  }) => ({
+    policy: await composioClient.setChatPolicy(args.chatSessionId, args),
+  }));
+  handle(IPC.composioAppsListApprovals, async (_event, args?: { chatSessionId?: string; status?: ComposioApprovalStatus }) => ({
+    approvals: await composioClient.listApprovals(args),
+  }));
+  handle(IPC.composioAppsResolveApproval, async (_event, args: { requestId: string; decision: ComposioApprovalDecision }) => ({
+    approval: await composioClient.resolveApproval(args.requestId, args.decision),
+  }));
 
   const accountMigrationRunner = createAccountMigrationRunner({
     accountBridge,
