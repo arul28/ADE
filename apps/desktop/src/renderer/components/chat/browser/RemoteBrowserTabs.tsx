@@ -247,7 +247,10 @@ export function RemoteMachineTabsButton({
           {tabs.map((tab) => {
             const selected = tab.id === selectedTabId;
             const live = busyTabs.has(tab.id);
-            const where = browserHostLabel(tab.url, { stripWww: false, includePath: true, fallbackToRaw: true });
+            const name = tab.title?.trim() || hostLabel(tab.url);
+            const address = browserHostLabel(tab.url, { stripWww: false, includePath: true, fallbackToRaw: true });
+            // A tab whose title is its address says it once.
+            const where = address && address !== name ? address : null;
             return (
               <DropdownMenu.CheckboxItem
                 key={tab.id}
@@ -266,7 +269,7 @@ export function RemoteMachineTabsButton({
                 </DropdownMenu.ItemIndicator>
                 <Globe size={12} aria-hidden="true" className="shrink-0 text-muted-fg/60" />
                 <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate">{tab.title?.trim() || hostLabel(tab.url)}</span>
+                  <span className="truncate">{name}</span>
                   {where ? <span className="truncate font-mono text-[10px] text-muted-fg/60">{where}</span> : null}
                 </span>
                 {live ? <span aria-label="An agent is using this tab" className="kit-dot" data-state="accent" /> : null}
@@ -422,7 +425,8 @@ export function RemoteBrowserTabViewer({
   }, [controlling]);
 
   // A closed tab or a lost link ends control; it comes back only by choice.
-  const canControl = Boolean(snapshot?.frame) && !gone && !lost;
+  // A failed load shows a message, not the page, so there is nothing to click.
+  const canControl = Boolean(snapshot?.frame) && !gone && !lost && !snapshot?.loadError;
   useEffect(() => {
     if (!canControl) setControlling(false);
   }, [canControl]);
@@ -500,17 +504,21 @@ export function RemoteBrowserTabViewer({
   };
 
   // A closed tab's last picture is not shown; the message says what happened.
-  const frame = gone ? null : snapshot?.frame ?? null;
+  // Nor is a failed load's: Chromium paints it plain white.
+  const loadError = gone ? null : snapshot?.loadError ?? null;
+  const frame = gone || loadError ? null : snapshot?.frame ?? null;
   const url = snapshot?.url ?? null;
   return (
     <div className="absolute inset-0 z-[1] flex flex-col bg-[var(--color-bg)]" data-testid="browser-remote-viewer">
       <div className="flex h-8 shrink-0 items-center gap-2 px-3 text-[11.5px]">
-        <span className="inline-flex min-w-0 items-center gap-1.5 text-muted-fg/75">
+        <span
+          className="inline-flex min-w-0 flex-1 items-center gap-1.5 text-muted-fg/75"
+          title={[lost ? `Lost the link to ${machineName}` : `Watching a tab on ${machineName}`, snapshot?.title].filter(Boolean).join(" · ")}
+        >
           <span aria-hidden="true" className={cn("h-[6px] w-[6px] shrink-0 rounded-full", lost ? "bg-amber-400/90" : "bg-emerald-400/90")} />
-          <span className="shrink-0">{lost ? `Lost the link to ${machineName} · reconnecting…` : `Watching a tab on ${machineName}`}</span>
+          <span className="min-w-0 truncate">{lost ? `Lost the link to ${machineName} · reconnecting…` : `Watching a tab on ${machineName}`}</span>
           {snapshot?.title ? <span className="min-w-0 truncate text-fg/80">· {snapshot.title}</span> : null}
         </span>
-        <span className="flex-1" />
         <button
           type="button"
           onClick={() => {
@@ -572,8 +580,12 @@ export function RemoteBrowserTabViewer({
             className="max-h-full max-w-full select-none object-contain"
           />
         ) : (
-          <span className="text-[12px] text-muted-fg/60">
-            {gone ? `This tab is no longer open on ${machineName}.` : `Connecting to ${machineName}…`}
+          <span className="max-w-[360px] px-4 text-center text-[12px] text-muted-fg/60">
+            {gone
+              ? `This tab is no longer open on ${machineName}.`
+              : loadError
+                ? `This page did not load on ${machineName}: ${loadError.description}. If it is a dev server, it may have stopped there.`
+                : `Connecting to ${machineName}…`}
           </span>
         )}
         {controlling ? (

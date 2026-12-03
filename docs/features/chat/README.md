@@ -323,8 +323,11 @@ never as a second strip. Picking one streams frames
 <machine>", and **Take control** sends input as frame fractions
 (`work_tools.sendBrowserTabInput`). A machine that fails three list reads in a
 row lists nothing, and a watched tab that is gone, or a pane that lost its pin,
-stops being watched, because the viewer hides the local page under it. Both are
-person-only (`ADE_ACTION_USER_ONLY`). Remote controller peers can request a
+stops being watched, because the viewer hides the local page under it. A
+frame carries `loadError` when the tab's page failed to load (Chromium paints
+that plain white), and the desktop viewer and the iPhone card say why instead
+of showing a white picture; an older host omits it. Reading frames and
+sending input are both person-only (`ADE_ACTION_USER_ONLY`). Remote controller peers can request a
 matching viewport (`builtInBrowserRemoteViewport.ts`): phones request a
 phone-size mobile viewport, while desktop/web viewers request a non-mobile
 viewport (`mobile: false`, gated on `supportsDesktopViewport` for older hosts).

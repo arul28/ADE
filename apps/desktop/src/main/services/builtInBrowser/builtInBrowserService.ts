@@ -87,7 +87,6 @@ import type {
   BuiltInBrowserTypeTextArgs,
   BuiltInBrowserDevToolsMode,
   BuiltInBrowserDevToolsResult,
-  BuiltInBrowserClipboardImage,
   BuiltInBrowserClipboardReadArgs,
   BuiltInBrowserClipboardReadResult,
   BuiltInBrowserClipboardWriteArgs,
@@ -5972,6 +5971,8 @@ function createBuiltInBrowserWindowService(args: {
       frame,
       ...viewport,
       pendingHttpAuth: status.pendingHttpAuth ?? null,
+      // The reason only; the URL is already in the frame.
+      loadError: status.loadError ? { code: status.loadError.code, description: status.loadError.description } : null,
       // Tells a desktop or web viewer it may send `viewport.mobile: false`.
       supportsDesktopViewport: true,
     };
