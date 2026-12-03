@@ -119,6 +119,7 @@ function isInside(root: string, target: string): boolean {
 function buildCatalog(
   cwd: string,
   includeUser: boolean,
+  installedRoots: readonly string[],
   env?: NodeJS.ProcessEnv,
   onError?: SkillCatalogErrorHandler,
 ): CatalogSkill[] {
@@ -128,14 +129,7 @@ function buildCatalog(
     includeDeepSourceFallbacks: true,
   });
   const marketplaceRoot = marketplaceInstallRoot(env);
-  if (includeUser) {
-    try {
-      const installed = installedMarketplaceSkillRoots(marketplaceRoot, cwd);
-      allRoots.push(...installed.map((root) => ({ root, source: "user" as const })));
-    } catch (error) {
-      onError?.(marketplaceRoot, error);
-    }
-  }
+  allRoots.push(...installedRoots.map((root) => ({ root, source: "user" as const })));
   // Personal skills stay hidden even when a project folder links to them
   // (`.agents/skills -> ~/.agents/skills`): compare real paths, not names.
   const personalRoots = includeUser
@@ -211,7 +205,16 @@ type CatalogOptions = {
 
 function catalogFor({ cwd, includeUser, env, onError }: CatalogOptions): CatalogSkill[] {
   const resolvedCwd = path.resolve(cwd);
-  const cacheKey = `${resolvedCwd}\0${includeUser ? "user" : "no-user"}\0${marketplaceInstallRoot(env)}`;
+  const marketplaceRoot = marketplaceInstallRoot(env);
+  let installedRoots: string[] = [];
+  if (includeUser) {
+    try {
+      installedRoots = installedMarketplaceSkillRoots(marketplaceRoot, resolvedCwd);
+    } catch (error) {
+      onError?.(marketplaceRoot, error);
+    }
+  }
+  const cacheKey = JSON.stringify([resolvedCwd, includeUser, marketplaceRoot, installedRoots]);
   const now = Date.now();
   const cached = catalogMemo.get(cacheKey);
   if (cached && cached.expiresAt > now) return cached.skills;
@@ -226,7 +229,7 @@ function catalogFor({ cwd, includeUser, env, onError }: CatalogOptions): Catalog
     catalogMemo.delete(oldestKey);
   }
 
-  const skills = buildCatalog(resolvedCwd, includeUser, env, onError);
+  const skills = buildCatalog(resolvedCwd, includeUser, installedRoots, env, onError);
   catalogMemo.set(cacheKey, { expiresAt: Date.now() + CATALOG_MEMO_TTL_MS, skills });
   return skills;
 }
