@@ -530,10 +530,11 @@ describe("desktop account machine lifecycle", () => {
       },
     });
     await bridge.pollLogin("login-1");
-    expect(reconcileAccountOwnership).toHaveBeenLastCalledWith("account-a");
+    expect(reconcileAccountOwnership).toHaveBeenLastCalledWith("account-a", undefined);
 
+    // A real sign-out forgets the account's machines, not only its Relay leases.
     bridge.signOut();
-    expect(reconcileAccountOwnership).toHaveBeenLastCalledWith(null);
+    expect(reconcileAccountOwnership).toHaveBeenLastCalledWith(null, { signedOut: true });
   });
 
   // `signedIn: false` is three different facts, and the renderer decides
@@ -761,7 +762,8 @@ describe("desktop account machine lifecycle", () => {
       state: "auth_expired",
       message: expect.stringContaining("Reason: invalid issuer"),
     });
-    expect(reconcileAccountOwnership).toHaveBeenCalledWith(null);
+    // An expired session is not a sign-out: the machines stay.
+    expect(reconcileAccountOwnership).toHaveBeenCalledWith(null, undefined);
     expect(listMachines).toHaveBeenCalledOnce();
   });
 });

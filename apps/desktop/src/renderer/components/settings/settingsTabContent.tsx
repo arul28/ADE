@@ -521,7 +521,7 @@ const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
       entryIds: ["general.reset"],
       render: () => <ResetAdeSection />,
       machine: "local",
-      title: `Reset ${BRAND.NAME}`,
+      title: `Reset or uninstall ${BRAND.NAME}`,
       group: "danger",
     },
   ],

@@ -131,7 +131,7 @@ enum WorkSettingsCatalog {
     "general.ade-cli": Setting(path: "System › Advanced › DAEX command line", locked: true),
     "general.diagnostics-sharing": Setting(path: "System › Advanced › Send a report to DAEX", locked: true),
     "advanced.database-copies": Setting(path: "System › Advanced › Database copies", locked: false),
-    "general.reset": Setting(path: "System › Advanced › Reset DAEX", locked: true),
+    "general.reset": Setting(path: "System › Advanced › Reset or uninstall DAEX", locked: true),
     "machines.list": Setting(path: "System › Machines", locked: false),
     "general.keep-awake": Setting(path: "App › Behaviour › Keep this computer awake", locked: true),
     "behaviour.terminal-shell": Setting(path: "App › Behaviour › Default terminal shell", locked: false),

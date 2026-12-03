@@ -139,7 +139,7 @@ describe("accountBridge device sign-in", () => {
 
     await bridge.pollDeviceLogin("sess_1");
 
-    expect(reconcileAccountOwnership).toHaveBeenCalledWith("user_1");
+    expect(reconcileAccountOwnership).toHaveBeenCalledWith("user_1", undefined);
   });
 
   it("does not reconcile while the sign-in is still pending", async () => {

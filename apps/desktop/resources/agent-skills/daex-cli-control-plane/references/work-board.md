@@ -35,8 +35,10 @@ them. The host derives the column; you never write it directly.
 Two rules follow from that:
 
 - **The column is derived, so keep the inputs true.** Call `daex chat note` when
-  the state changes, and call `daex chat ask` whenever you need an answer or a
-  decision from the user, even while background work keeps running. A stale note makes a correct column read as the wrong work.
+  the state changes, and whenever you need the person (an answer, a choice, a
+  sign-in, their hands) ask with your question tool or `daex chat ask`, even
+  while background work keeps running. `daex chat ask` shows no card in the
+  chat, so say what you need in your reply too. A stale note makes a correct column read as the wrong work.
 - **Never claim a column.** There is no command that moves your own row. Do not
   say a row is Done; end the turn and leave a note.
 
