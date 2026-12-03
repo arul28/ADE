@@ -962,6 +962,42 @@ describe("explicit provider-thread continuity recovery", () => {
     expect(events.some((entry) => entry.event.type === "system_notice" && entry.event.message.includes("original AI thread"))).toBe(true);
   });
 
+  it("reconnects by itself when Codex never wrote the thread's rollout", async () => {
+    const session = await createPersistedCodexThread();
+    mockState.codexResponseOverrides.set("thread/resume", { error: { code: -32600, message: "no rollout found for thread id thread-1" } });
+    const { service } = createService();
+
+    await expect(service.sendMessage({ sessionId: session.id, text: "Continue." }, { awaitDispatch: true })).rejects.toThrow("no rollout found");
+    await vi.waitFor(() => expect(readPersistedChatState(session.id).continuityRecovery).toMatchObject({ state: "reconstructed", originalThreadId: "thread-1" }));
+    expect(mockState.codexRequestPayloads.some((payload) => payload.method === "turn/start")).toBe(true);
+    service.forceDisposeAll();
+  });
+
+  it.each([
+    { left: "by the switch", olderBuild: false },
+    { left: "by an older build's switch", olderBuild: true },
+  ])("a lost Codex thread $left to Claude no longer blocks the chat", async ({ olderBuild }) => {
+    const session = await createPersistedCodexThread();
+    writePersistedChatState(session.id, {
+      ...readPersistedChatState(session.id),
+      ...(olderBuild ? { provider: "claude", model: "claude-sonnet-5", modelId: "anthropic/claude-sonnet-5", threadId: undefined } : {}),
+      continuityRecovery: {
+        state: "required",
+        reason: "unknown",
+        provider: "codex",
+        originalThreadId: "thread-1",
+        at: new Date().toISOString(),
+      },
+    });
+    const { service } = createService();
+    if (!olderBuild) await service.updateSession({ sessionId: session.id, modelId: "anthropic/claude-sonnet-5" });
+
+    const sent = await service.sendMessage({ sessionId: session.id, text: "Go on." }).then(() => null, (error: unknown) => error);
+    expect(sent).toBeNull();
+    expect((await service.getSessionSummary(session.id))?.continuityRecovery).toBeUndefined();
+    service.forceDisposeAll();
+  });
+
   it("retries the original pointer explicitly and clears recovery on success", async () => {
     const session = await createPersistedCodexThread();
     writePersistedChatState(session.id, {

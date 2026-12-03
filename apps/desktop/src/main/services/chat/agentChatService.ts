@@ -25111,7 +25111,9 @@ export function createAgentChatService(args: {
       const codexTokenUsageRecord = asRecord(record.codexTokenUsage);
       const codexTokenUsage = codexTokenUsageRecord ? normalizeCodexThreadTokenUsage(codexTokenUsageRecord) : null;
       const importedFrom = normalizeImportedFrom(record.importedFrom);
-      const continuityRecovery = normalizeContinuityRecovery(record.continuityRecovery);
+      const savedRecovery = normalizeContinuityRecovery(record.continuityRecovery);
+      // An older build kept it over a move to another provider, which left the chat blocked.
+      const continuityRecovery = savedRecovery?.state === "required" && savedRecovery.provider !== provider ? undefined : savedRecovery;
       // ACP: one pointer field, one abstract posture, one discovered-config
       // snapshot, shared by all four providers.
       const acpSessionId = typeof record.acpSessionId === "string" && record.acpSessionId.trim().length
@@ -66937,16 +66939,27 @@ export function createAgentChatService(args: {
     assertChatRuntimeOwnedHere(managed.session.id, "refresh the thread of");
     const recovery = managed.session.continuityRecovery;
     const refresh = refreshCtoProviderThread(managed, "manual");
-    if (refresh.refreshed && recovery) {
-      emitContinuityRecoveryNotice(managed, {
-        state: "reconstructed",
-        reason: recovery.reason,
-        provider: recovery.provider,
-        originalThreadId: recovery.originalThreadId,
-        at: nowIso(),
-      });
-    }
+    if (refresh.refreshed && recovery) emitContinuityRebuilt(managed, recovery);
     return refresh;
+  };
+
+  /** The lost thread's card is answered: the chat goes on in a new thread. */
+  const emitContinuityRebuilt = (managed: ManagedChatSession, recovery: AgentChatContinuityRecovery): void => {
+    emitContinuityRecoveryNotice(managed, {
+      state: "reconstructed",
+      reason: recovery.reason,
+      provider: recovery.provider,
+      originalThreadId: recovery.originalThreadId,
+      at: nowIso(),
+    });
+  };
+
+  /** A chat that left its lost thread for a new one has nothing to recover, and must not stay blocked. */
+  const settleContinuityRecovery = (managed: ManagedChatSession): void => {
+    const recovery = managed.session.continuityRecovery;
+    if (recovery?.state !== "required") return;
+    delete managed.session.continuityRecovery;
+    emitContinuityRebuilt(managed, recovery);
   };
 
   const assertContinuityDispatchAllowed = (managed: ManagedChatSession): void => {
@@ -80504,6 +80517,12 @@ export function createAgentChatService(args: {
     return { ok: false, mode: args.mode, reason: "unsupported_provider" };
     } finally {
       continuityRecoveryInFlight.delete(sessionId);
+      // The person moved the chat to another provider meanwhile.
+      const moved = managedSessions.get(sessionId);
+      if (moved?.session.continuityRecovery && moved.session.continuityRecovery.provider !== moved.session.provider) {
+        settleContinuityRecovery(moved);
+        persistChatState(moved);
+      }
     }
   };
 
@@ -90291,6 +90310,7 @@ export function createAgentChatService(args: {
         // go too: they describe a session that is gone, and the new one
         // reports its own when it opens.
         forgetProviderThreadPointer(managed, { dropAcpConfigSnapshot: providerChanged, keepParkedThreads: true });
+        settleContinuityRecovery(managed);
         if (nextProvider === "claude") managed.claudeFreshThreadPending = true;
         managed.runtimeInvalidated = true;
         managed.acpReasoningEffortInvalidated = false;
