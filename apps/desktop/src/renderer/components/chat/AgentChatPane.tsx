@@ -22343,7 +22343,8 @@ export function AgentChatPane({
     enabled: showDraftLaunchControls,
     machine: draftAttachmentMachine,
     scopeKey: composerDraftStorageKeyValue,
-    scopeReady: draftMachineSelectionReconciled,
+    // Not before the saved draft is in: its files name the machine that holds them.
+    scopeReady: draftMachineSelectionReconciled && hydratedComposerDraftStorageKey === composerDraftStorageKeyValue,
     attachments,
     setAttachments: setAttachmentsRenumbered,
     replaceAttachmentPaths,
