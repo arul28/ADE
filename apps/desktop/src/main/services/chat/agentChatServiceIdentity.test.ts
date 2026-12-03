@@ -1001,6 +1001,49 @@ describe("createAgentChatService", () => {
       db.close();
     });
 
+    // Race: several scouts live in one runtime. Ensures that land at once must
+    // give each scout exactly one chat of its own, and leave the project's CTO
+    // on its own botless chat.
+    it("gives each scout one chat when ensures race, and one chat per scout", async () => {
+      const { db, ctoStateService, ctoMemoryService } = await createCtoServices();
+      const scoutA = "bot_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+      const scoutB = "bot_bbbbbbbbbbbbbbbbbbbbbbbbbb";
+      const scoutSet = (botId: string) => {
+        const adeDir = path.join(tmpRoot, "bots-state", "memory", botId);
+        fs.mkdirSync(adeDir, { recursive: true });
+        const memory = createCtoMemoryService({ adeDir });
+        const state = createCtoStateService({ db, projectId: botId, adeDir, ctoMemoryService: memory });
+        return { botId, host: { kind: "machine" as const }, state, memory, learning: memory, accountCopy: null, kvSuffix: `:${botId}` };
+      };
+      const sets = [scoutSet(scoutA), scoutSet(scoutB)];
+      const botServices = {
+        get: (botId: string) => sets.find((set) => set.botId === botId) ?? null,
+        forSession: () => null,
+        list: () => sets,
+      };
+      const { service } = createService({ ctoStateService, ctoMemoryService, botServices });
+
+      const [a1, b1, a2, b2, cto] = await Promise.all([
+        service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1", botId: scoutA }),
+        service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1", botId: scoutB }),
+        service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1", botId: scoutA }),
+        service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1", botId: scoutB }),
+        service.ensureIdentitySession({ identityKey: "cto", laneId: "lane-1" }),
+      ]);
+
+      expect(a2.id).toBe(a1.id);
+      expect(b2.id).toBe(b1.id);
+      expect(new Set([a1.id, b1.id, cto.id]).size).toBe(3);
+      expect(a1.botId).toBe(scoutA);
+      expect(b1.botId).toBe(scoutB);
+      expect(cto.botId).toBeUndefined();
+      expect((await service.listBotSessions(scoutA)).map((entry) => entry.sessionId)).toEqual([a1.id]);
+      expect((await service.listBotSessions(scoutB)).map((entry) => entry.sessionId)).toEqual([b1.id]);
+      expect((await service.listBotSessions()).map((entry) => entry.sessionId)).toEqual([cto.id]);
+
+      db.close();
+    });
+
     // Data-loss path: an older build's backup list becomes the CTO chat's
     // fallback chain once, and is never applied again.
     it("turns the CTO's stored backup list into its fallback chain once", async () => {

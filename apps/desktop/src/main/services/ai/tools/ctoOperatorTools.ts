@@ -83,6 +83,23 @@ import { findUsageAccount } from "../../usage/usageAccountId";
 import { getErrorMessage, isRecord, nowIso, parseIsoToEpoch } from "../../shared/utils";
 import { buildAdePrUrl } from "../../../../shared/deeplinks";
 import { normalizeLaneStart } from "../../../../shared/laneStart";
+import {
+  BOT_ANIMALS,
+  BOT_ASK_MAX_TEXT_CHARS,
+  BOT_COLOR_IDS,
+  BOTS_MADE_BY_BOTS_PER_DAY,
+  BOTS_MAX_PER_ACCOUNT,
+  isBotId,
+  type BotAskResult,
+  type BotId,
+  type BotLook,
+  type BotProjectNote,
+  type BotRegistryWrite,
+  type BotSummary,
+} from "../../../../shared/types/bots";
+import { defaultBotLookFor, newBotId, normalizeBotName } from "../../../../shared/botRegistry";
+import { BRAND } from "../../../../shared/brand";
+import { accountRepoScopeKey } from "../../../../shared/accountSettingsScope";
 import { settleAbortMessage } from "../../sessions/settleTerminalSession";
 import {
   AGENT_CHAT_DROID_PERMISSION_MODE_VALUES,
@@ -369,7 +386,56 @@ export interface CtoOperatorToolDeps {
    * and a tool that names none runs on this machine's services.
    */
   crossMachine?: CtoCrossMachineDeps | null;
+
+  /**
+   * DAEX Scouts: false when this runtime serves no project (the bots scope).
+   * Lane and chat tools then work in the project their `project` argument or
+   * the scout's project note names, and refuse with a sentence saying what
+   * to pass when there is neither. Absent: a project runtime, as before.
+   */
+  hasRuntimeProject?: boolean;
+  /** The runtime's own project origin, so a `project` naming it runs here directly. */
+  runtimeProjectOrigin?: (() => string | null) | null;
+  /** The scout's project note (`bots.project.<id>`). */
+  scoutProject?: (() => BotProjectNote) | null;
+  /** DAEX Scouts: `listBots`, `askBot`, `createBot`. Absent: those tools answer that scouts are not available here. */
+  bots?: CtoBotToolDeps | null;
 }
+
+/**
+ * The scout part of the deps, as one piece the chat service builds once per
+ * scout chat and every transport passes in (the in-process tools, the HTTP
+ * lease and the CLI bridge in `adeRpcServer.ts`, which reads it from the chat
+ * service's `ctoScoutToolDeps(sessionId)`).
+ */
+export type CtoScoutToolDeps = Pick<CtoOperatorToolDeps, "hasRuntimeProject" | "runtimeProjectOrigin" | "scoutProject" | "bots">;
+
+/** What the scout tools need from the host (the chat service and the scouts registry). */
+export type CtoBotToolDeps = {
+  /** The scout this chat is; null when the host can't tell (a project CTO before its registry rows exist). */
+  selfBotId: () => BotId | null;
+  /** Every live scout on the account, as the registry has it now. */
+  list: () => Promise<BotSummary[]>;
+  /** Scouts deleted, with when: their ids stay taken, and today's count against the make-a-scout cap. */
+  listDeleted?: () => Promise<Array<{ id: BotId; deletedAt: string }>>;
+  /** Writes registry rows (one per part), in order. */
+  write: (writes: BotRegistryWrite[]) => Promise<void>;
+  /**
+   * Sends the ask to that scout's home (`bots.call({ method: "ask" })`): the
+   * host fills in the request id, hops, `from` and `replyTo`, so the answer
+   * comes back into this chat (`chat/botAskRelay.ts`).
+   */
+  ask: (input: { botId: BotId; text: string }) => Promise<BotAskResult>;
+  /**
+   * True only while this turn answers a message the person typed in this
+   * chat. A routine, a webhook, a wake, a child's report or another scout's
+   * ask is a run nobody is watching: no scout is made from it.
+   */
+  personAskedThisTurn: () => boolean;
+  /** Gives the new scout its first message (the job), when the person said one. */
+  startScout?: (botId: BotId, firstMessage: string) => Promise<void>;
+  now?: () => number;
+};
 
 /** The optional `machine` argument shared by every tool that can reach another machine. */
 const machineArgSchema = z
@@ -380,6 +446,22 @@ const machineArgSchema = z
   .describe(
     "Machine id or name from listMachines (case-insensitive). Omit for this CTO's home machine. "
     + "Lane and chat ids belong to one machine: pass the same machine you created or listed them on.",
+  );
+
+/**
+ * DAEX Scouts: the optional `project` of every lane and chat tool. A scout
+ * whose project note names no project (or another one) still works in any
+ * project the machine has open.
+ */
+const projectArgSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(300)
+  .optional()
+  .describe(
+    "The project to work in: its repository (e.g. github.com/owner/repo) or its name on that machine. "
+    + "Omit for your own project. Lane and chat ids belong to one project on one machine: pass the same project and machine you created or listed them in.",
   );
 
 /** `createLane` and `spawnChat` also take "cloud": a new lane on its own new ADE Cloud computer. */
@@ -786,6 +868,9 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
 
   const crossMachine = createCtoCrossMachineToolKit({
     crossMachine: deps.crossMachine,
+    ...(deps.hasRuntimeProject !== undefined ? { hasRuntimeProject: deps.hasRuntimeProject } : {}),
+    runtimeProjectOrigin: deps.runtimeProjectOrigin ?? null,
+    scoutProject: deps.scoutProject ?? null,
     currentSessionId: deps.currentSessionId,
     laneService: deps.laneService,
     listChats: deps.listChats,
@@ -819,15 +904,17 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
    * the approval card (or the agent limits, unattended) decides. Returns as
    * soon as the launch starts; the computer, the clone and the chat follow.
    */
-  const startCloudLane = async (launch: Record<string, unknown>, size: CloudTierId | undefined) => {
+  const startCloudLane = async (launch: Record<string, unknown>, size: CloudTierId | undefined, project?: string | null) => {
     const cross = deps.crossMachine;
     if (!cross) {
       throw new Error("A lane on DAEX Cloud starts where DAEX runs in the background. Ask the person to start it in the DAEX app (Run on: DAEX Cloud).");
     }
+    // DAEX Scouts: the launch is for the named project (or the scout's note).
+    const target = (await remoteMachine(undefined, project)) ?? cross.homeMachine();
     const launchId = randomUUID();
     let status: unknown;
     try {
-      status = await cross.runAction(cross.homeMachine(), {
+      status = await cross.runAction(target, {
         domain: "cloud",
         action: "lane_launch",
         args: { launch: { ...launch, mode: "background", launchId, ...(size ? { cloud: { sizeId: size } } : {}) } },
@@ -872,10 +959,11 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
     inputSchema: z.object({
       includeArchived: z.boolean().optional().default(false),
       machine: machineArgSchema,
+      project: projectArgSchema,
     }),
-    execute: async ({ includeArchived, machine }) => {
+    execute: async ({ includeArchived, machine, project }) => {
       try {
-        const target = await remoteMachine(machine);
+        const target = await remoteMachine(machine, project);
         if (target) {
           const lanes = asRemoteLanes(await runRemote(target, { domain: "lane", action: "list", args: { includeArchived } }));
           return { success: true, ...onMachine(target), count: lanes.length, lanes: lanes.map(summarizeLane) };
@@ -897,10 +985,11 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
     inputSchema: z.object({
       laneId: z.string(),
       machine: machineArgSchema,
+      project: projectArgSchema,
     }),
-    execute: async ({ laneId, machine }) => {
+    execute: async ({ laneId, machine, project }) => {
       try {
-        const target = await remoteMachine(machine);
+        const target = await remoteMachine(machine, project);
         if (target) {
           const raw = await runRemote(target, { domain: "lane", action: "list", args: { includeArchived: true } });
           const lane = asRemoteLanes(raw).find((entry) => entry.id === laneId.trim()) ?? null;
@@ -941,10 +1030,11 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
         + "Omit to use the project's new-lane defaults.",
       ),
       machine: laneMachineArgSchema,
+      project: projectArgSchema,
       size: cloudSizeArgSchema,
     }),
     budgetMs: ({ machine }) => (isCloudLaneMachine(machine) ? CLOUD_LANE_START_BUDGET_MS : machine ? CREATE_REMOTE_LANE_BUDGET_MS : DEFAULT_ADE_TOOL_BUDGET_MS),
-    execute: async ({ name, description, start: rawStart, machine, size }) => {
+    execute: async ({ name, description, start: rawStart, machine, project, size }) => {
       try {
         const start = rawStart ? normalizeLaneStart(rawStart) : null;
         if (rawStart && !start) throw new Error("start.from \"branch\" needs start.branch.");
@@ -957,10 +1047,10 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
             laneName: name,
             title: name,
             laneConfig: { mode: "new", ...(start ? { start } : {}) },
-          }, size);
+          }, size, project);
         }
         if (size) throw new Error("size is for machine \"cloud\" only.");
-        const target = await remoteMachine(machine);
+        const target = await remoteMachine(machine, project);
         if (target) {
           const lane = await runRemote(target, {
             domain: "lane",
@@ -1000,10 +1090,11 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
       includeIdentity: z.boolean().optional().default(true),
       includeArchived: z.boolean().optional().default(false),
       machine: machineArgSchema,
+      project: projectArgSchema,
     }),
-    execute: async ({ laneId, includeIdentity, includeArchived, machine }) => {
+    execute: async ({ laneId, includeIdentity, includeArchived, machine, project }) => {
       try {
-        const target = await remoteMachine(machine);
+        const target = await remoteMachine(machine, project);
         if (target) {
           // Settle/snooze lifecycle is read from the home machine's session
           // store, so rows from another machine carry the summary alone.
@@ -1101,6 +1192,7 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
         .optional()
         .describe("A stored API credential to run the chat on instead of a signed-in account. Rarely needed."),
       machine: laneMachineArgSchema,
+      project: projectArgSchema,
       size: cloudSizeArgSchema,
       checkBackMinutes: z
         .number()
@@ -1111,7 +1203,7 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
         .describe("Another machine only: minutes until your scheduled check-in on this chat. Default 15; 0 schedules none."),
     }),
     budgetMs: ({ machine }) => (isCloudLaneMachine(machine) ? CLOUD_LANE_START_BUDGET_MS : machine ? SPAWN_REMOTE_CHAT_BUDGET_MS : DEFAULT_ADE_TOOL_BUDGET_MS),
-    execute: async ({ laneId, modelId, reasoningEffort, title, initialPrompt, permissionMode, droidPermissionMode, spawnKind, openInUi, instanceId, credentialId, machine, size, checkBackMinutes }) => {
+    execute: async ({ laneId, modelId, reasoningEffort, title, initialPrompt, permissionMode, droidPermissionMode, spawnKind, openInUi, instanceId, credentialId, machine, project, size, checkBackMinutes }) => {
       try {
         // Resolve model: supports full IDs (anthropic/claude-sonnet-5), short IDs (sonnet), and aliases (opus)
         const rawModelId = modelId?.trim() || null;
@@ -1145,10 +1237,10 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
               },
               message: { text: prompt },
             },
-          }, size);
+          }, size, project);
         }
         if (size) throw new Error("size is for machine \"cloud\" only.");
-        const target = await remoteMachine(machine);
+        const target = await remoteMachine(machine, project);
         if (target) {
           return await crossMachine.spawnRemoteChat(target, {
             laneId,
@@ -1263,10 +1355,11 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
       sessionId: z.string().trim().min(1),
       text: z.string().trim().min(1),
       machine: machineArgSchema,
+      project: projectArgSchema,
     }),
-    execute: async ({ sessionId, text, machine }) => {
+    execute: async ({ sessionId, text, machine, project }) => {
       try {
-        const target = await remoteMachine(machine);
+        const target = await remoteMachine(machine, project);
         if (target) {
           await runRemote(target, { domain: "chat", action: "sendMessage", args: { sessionId, text, metadata: sentByCto } });
           return { success: true, ...onMachine(target), sessionId };
@@ -1284,10 +1377,11 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
     inputSchema: z.object({
       sessionId: z.string().trim().min(1),
       machine: machineArgSchema,
+      project: projectArgSchema,
     }),
-    execute: async ({ sessionId, machine }) => {
+    execute: async ({ sessionId, machine, project }) => {
       try {
-        const target = await remoteMachine(machine);
+        const target = await remoteMachine(machine, project);
         if (target) {
           await runRemote(target, { domain: "chat", action: "interrupt", args: { sessionId } });
           return { success: true, ...onMachine(target), sessionId };
@@ -1307,10 +1401,11 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
     inputSchema: z.object({
       sessionId: z.string().trim().min(1),
       machine: machineArgSchema,
+      project: projectArgSchema,
     }),
-    execute: async ({ sessionId, machine }) => {
+    execute: async ({ sessionId, machine, project }) => {
       try {
-        const target = await remoteMachine(machine);
+        const target = await remoteMachine(machine, project);
         if (target) {
           const session = asRemoteChat(await runRemote(target, {
             domain: "chat",
@@ -1379,17 +1474,18 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
     inputSchema: z.object({
       sessionId: z.string().trim().min(1),
       machine: machineArgSchema,
+      project: projectArgSchema,
       turnId: z.string().trim().min(1).optional(),
       all: z.boolean().optional(),
       skip: z.number().int().min(0).optional().describe("How many of the newest to pass over, to reach proof past the first page."),
     }),
     budgetMs: ({ machine }) => (machine ? 15 * 60_000 : 6 * 60_000),
-    execute: async ({ sessionId, machine, turnId, all, skip }) => {
+    execute: async ({ sessionId, machine, project, turnId, all, skip }) => {
       const broker = proofBroker();
       if (!broker) return unavailable("Showing proof");
       const selection = turnId ? { turnId } : all ? "all" as const : "latest" as const;
       try {
-        const target = await remoteMachine(machine);
+        const target = await remoteMachine(machine, project);
         const result = target
           ? await importRemoteChatProof({
               broker,
@@ -1558,10 +1654,11 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
       limit: z.number().int().positive().max(100).optional().default(20),
       maxChars: z.number().int().positive().max(40000).optional().default(8000),
       machine: machineArgSchema,
+      project: projectArgSchema,
     }),
-    execute: async ({ sessionId, limit, maxChars, machine }) => {
+    execute: async ({ sessionId, limit, maxChars, machine, project }) => {
       try {
-        const target = await remoteMachine(machine);
+        const target = await remoteMachine(machine, project);
         if (target) {
           const raw = await runRemote(target, {
             domain: "chat",
@@ -2775,10 +2872,11 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
       sessionId: z.string().min(1),
       instruction: z.string().min(1),
       machine: machineArgSchema,
+      project: projectArgSchema,
     }),
-    execute: async ({ sessionId, instruction, machine }) => {
+    execute: async ({ sessionId, instruction, machine, project }) => {
       try {
-        const target = await remoteMachine(machine);
+        const target = await remoteMachine(machine, project);
         // A steer without a dispatch mode is staged until the running turn
         // ends, which can be minutes. Ask for the live mode first, and stage
         // only when the chat's provider refuses it; the provider check runs
@@ -2823,10 +2921,11 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
       sessionId: z.string().min(1),
       steerId: z.string().min(1).describe("The steerId returned by steerChat."),
       machine: machineArgSchema,
+      project: projectArgSchema,
     }),
-    execute: async ({ sessionId, steerId, machine }) => {
+    execute: async ({ sessionId, steerId, machine, project }) => {
       try {
-        const target = await remoteMachine(machine);
+        const target = await remoteMachine(machine, project);
         if (target) {
           await runRemote(target, { domain: "chat", action: "cancelSteer", args: { sessionId, steerId } });
           return { success: true, ...onMachine(target), sessionId };
@@ -3016,9 +3115,51 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
       "Read the project's status now, fresh: who waits on the person, the account's machines, lanes (dirty, ahead, behind), "
       + "active chats, working chats on other machines, every open PR with checks and review, scheduled work, recent automation runs, "
       + "and any source that could not be read. Call it before you state the status of a lane, chat, PR, machine or routine; "
-      + "never answer status from memory or from an earlier message. For one item in depth use its own tool (getChatStatus, getPullRequestStatus, inspectLane).",
-    inputSchema: z.object({}),
-    execute: async () => {
+      + "never answer status from memory or from an earlier message. For one item in depth use its own tool (getChatStatus, getPullRequestStatus, inspectLane). "
+      + "It answers for your project; pass project to read another one (or when you have no project).",
+    inputSchema: z.object({ project: projectArgSchema }),
+    execute: async ({ project }) => {
+      const named = project?.trim() || null;
+      if (!named && deps.hasRuntimeProject === false) {
+        const note = deps.scoutProject?.() ?? null;
+        if (!note?.origin?.trim() && !note?.name?.trim()) {
+          return {
+            success: false,
+            error: "You have no project, so there is no project status. Pass project (the repository, e.g. github.com/owner/repo, or the project's name) to read one, or listMachines to see where things run.",
+          };
+        }
+      }
+      if (named || deps.hasRuntimeProject === false) {
+        // DAEX Scouts: another project's status, from its machine (the
+        // scout's home unless a project names elsewhere): its lanes and chats.
+        try {
+          const target = await remoteMachine(undefined, named);
+          if (target) {
+            const [lanes, chats] = await Promise.all([
+              runRemote(target, { domain: "lane", action: "list", args: { includeArchived: false } }).then(asRemoteLanes),
+              runRemote(target, { domain: "chat", action: "listSessions", args: { includeIdentity: false, includeAutomation: false, includeArchived: false } }).then(asRemoteChats),
+            ]);
+            return {
+              success: true,
+              ...onMachine(target),
+              status: {
+                lanes: lanes.map(summarizeLane),
+                chats: chats.map((chat) => ({
+                  sessionId: chat.sessionId,
+                  title: chat.title ?? null,
+                  laneId: chat.laneId ?? null,
+                  provider: chat.provider ?? null,
+                  status: chat.status ?? null,
+                  needsYou: chat.attentionRequestedAt ? (chat.attentionMessage ?? true) : null,
+                })),
+              },
+              note: "Lanes and chats of that project only. For its pull requests use listPullRequests; for one item use its own tool with the same project.",
+            };
+          }
+        } catch (error) {
+          return { success: false, error: getErrorMessage(error) };
+        }
+      }
       if (!deps.readProjectStatus) {
         return { success: false, error: "Project status is not available on this runtime. Use listLanes, listChats and listPullRequests." };
       }
@@ -3028,6 +3169,159 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
           return { success: false, error: "Project status could not be read here. Use listLanes, listChats and listPullRequests." };
         }
         return { success: true, status };
+      } catch (error) {
+        return { success: false, error: getErrorMessage(error) };
+      }
+    },
+  }));
+
+  // ---------------------------------------------------------------------------
+  // DAEX Scouts: the other scouts on the account
+  // ---------------------------------------------------------------------------
+
+  const noScouts = { success: false, error: `Scouts are not available on this runtime. Ask the person to open the scout in the ${BRAND.NAME} app.` } as const;
+  const utcDay = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+  const projectText = (note: BotProjectNote): string | null => note ? (note.origin?.trim() || note.name?.trim() || null) : null;
+
+  defineLazyTool(tools, "listBots", () => core({
+    description:
+      "List the scouts on the person's account: id, name, project, where each lives, whether it is working or waits on the person, and which one is you. "
+      + "Use it before askBot or createBot.",
+    inputSchema: z.object({}),
+    execute: async () => {
+      const scouts = deps.bots;
+      if (!scouts) return noScouts;
+      try {
+        const self = scouts.selfBotId();
+        const list = await scouts.list();
+        return {
+          success: true,
+          count: list.length,
+          bots: list.map((bot) => ({
+            id: bot.id,
+            name: bot.name,
+            kind: bot.kind,
+            project: projectText(bot.project),
+            home: bot.home ? (bot.home.kind === "cloud" ? `${BRAND.NAME} Cloud` : bot.home.name) : null,
+            muted: bot.muted,
+            working: bot.status?.working ?? false,
+            needsYou: bot.status?.needsYou ?? false,
+            ...(self && bot.id === self ? { isYou: true } : {}),
+          })),
+        };
+      } catch (error) {
+        return { success: false, error: getErrorMessage(error) };
+      }
+    },
+  }));
+
+  defineLazyTool(tools, "askBot", () => core({
+    description:
+      "Ask another scout something. It gets your message as a turn from you (never from the person) and its answer comes back into this chat as a message when it finishes; "
+      + "do not wait or poll for it. Name the scout by its id from listBots. You cannot ask yourself.",
+    inputSchema: z.object({
+      botId: z.string().trim().min(1).describe("The scout's id, from listBots."),
+      text: z.string().trim().min(1).max(BOT_ASK_MAX_TEXT_CHARS).describe("What to ask, complete on its own: the scout does not see this chat."),
+    }),
+    execute: async ({ botId, text }) => {
+      const scouts = deps.bots;
+      if (!scouts) return noScouts;
+      if (!isBotId(botId)) return { success: false, error: "That is not a scout id. Use the id listBots shows." };
+      if (scouts.selfBotId() === botId) return { success: false, error: "That is you. Ask another scout, or answer it yourself." };
+      try {
+        const result = await scouts.ask({ botId, text });
+        if (!result.accepted) return { success: false, code: result.code, error: result.message };
+        return {
+          success: true,
+          requestId: result.requestId,
+          delivery: result.delivery,
+          next: result.delivery === "queued_cloud"
+            ? "Its computer is waking; the answer comes back into this chat when it has replied. Carry on meanwhile."
+            : "The answer comes back into this chat when it has replied. Carry on meanwhile.",
+        };
+      } catch (error) {
+        return { success: false, error: getErrorMessage(error) };
+      }
+    },
+  }));
+
+  defineLazyTool(tools, "createBot", () => core({
+    description:
+      "Make a new scout on the person's account. Only when the person asked for one in this chat, in their own words; never from a routine, a wake, a webhook or another scout's message. "
+      + `At most ${BOTS_MAX_PER_ACCOUNT} scouts per account and ${BOTS_MADE_BY_BOTS_PER_DAY} made by scouts per day. `
+      + "Its look comes from its name unless you pick one. It lives where you live. Pass job to give it its first message.",
+    inputSchema: z.object({
+      name: z.string().trim().min(1).describe("The scout's name."),
+      job: z.string().trim().max(BOT_ASK_MAX_TEXT_CHARS).optional().describe("Its first message: what the person wants it to do."),
+      project: z.string().trim().optional().describe("Its project (a repository such as github.com/owner/repo, or a project's name); omit for none."),
+      animal: z.enum(BOT_ANIMALS).optional(),
+      color: z.enum(BOT_COLOR_IDS as [string, ...string[]]).optional(),
+    }),
+    execute: async ({ name, job, project, animal, color }) => {
+      const scouts = deps.bots;
+      if (!scouts) return noScouts;
+      if (!scouts.personAskedThisTurn()) {
+        return { success: false, error: "A scout is made only when the person asks for one in this chat. Ask them, then make it on their reply." };
+      }
+      const cleanName = normalizeBotName(name);
+      if (!cleanName) return { success: false, error: "That name can't be used. Pick a short name (letters, numbers, spaces)." };
+      try {
+        const nowMs = (scouts.now ?? Date.now)();
+        const today = utcDay(nowMs);
+        const [live, deleted] = await Promise.all([scouts.list(), scouts.listDeleted?.() ?? Promise.resolve([])]);
+        if (live.length >= BOTS_MAX_PER_ACCOUNT) {
+          return { success: false, error: `The account already has ${BOTS_MAX_PER_ACCOUNT} scouts, the most it can have. The person can delete one first.` };
+        }
+        // Made by scouts today, counting ones made and deleted since (a
+        // project's CTO is never made by a scout, so it never counts).
+        const madeToday = live.filter((bot) => bot.createdBy.kind === "bot" && utcDay(parseIsoToEpoch(bot.createdAt)) === today).length
+          + deleted.filter((row) => !row.id.startsWith("cto_") && utcDay(parseIsoToEpoch(row.deletedAt)) === today).length;
+        if (madeToday >= BOTS_MADE_BY_BOTS_PER_DAY) {
+          return { success: false, error: `Scouts made ${BOTS_MADE_BY_BOTS_PER_DAY} scouts today, the most a day. The person can make one with the + button.` };
+        }
+        const selfId = scouts.selfBotId();
+        if (!selfId) return { success: false, error: "This chat is not a scout yet, so it can't make one. The person can make one with the + button." };
+        const self = live.find((bot) => bot.id === selfId) ?? null;
+        const taken = live.map((bot) => bot.look);
+        const fallback = defaultBotLookFor(cleanName, taken);
+        const look: BotLook = { animal: animal ?? fallback.animal, color: (color as BotLook["color"] | undefined) ?? fallback.color };
+        const id = newBotId();
+        const at = new Date(nowMs).toISOString();
+        const note: BotProjectNote = project?.trim()
+          ? (accountRepoScopeKey(project.trim())
+            ? { origin: project.trim(), name: project.trim().replace(/\.git$/i, "").split(/[/:]/).filter(Boolean).pop() ?? project.trim() }
+            : { origin: null, name: project.trim() })
+          : null;
+        const writes: BotRegistryWrite[] = [
+          {
+            part: "bot",
+            botId: id,
+            value: { v: 1, id, kind: "bot", name: cleanName, look, createdAt: at, createdBy: { kind: "bot", botId: selfId } },
+          },
+          { part: "project", botId: id, value: note },
+        ];
+        if (self?.home) writes.push({ part: "home", botId: id, value: { ...self.home, chosenAt: at } });
+        await scouts.write(writes);
+        let started = false;
+        let startError: string | null = null;
+        if (job?.trim() && scouts.startScout) {
+          try {
+            await scouts.startScout(id, job.trim());
+            started = true;
+          } catch (error) {
+            startError = getErrorMessage(error);
+          }
+        }
+        const warnings = [
+          ...(startError ? [`It was made, but its first message did not go: ${startError}. Use askBot to give it the job.`] : []),
+          ...(!self?.home ? ["It has no home yet; the person picks where it lives when they open it."] : []),
+        ];
+        return {
+          success: true,
+          bot: { id, name: cleanName, look, project: projectText(note), home: self?.home ? (self.home.kind === "cloud" ? `${BRAND.NAME} Cloud` : self.home.name) : null },
+          ...(job?.trim() ? { jobSent: started } : {}),
+          ...(warnings.length ? { warnings } : {}),
+        };
       } catch (error) {
         return { success: false, error: getErrorMessage(error) };
       }
@@ -3520,12 +3814,19 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
       description: z.string().trim().min(1).max(240).describe("One line: which tasks this skill is for. It stays in your skills index."),
       body: z.string().trim().min(1).max(7600).describe("The how-to in markdown: steps, checks, traps."),
       personAskedAgain: personAskedAgainSchema,
+      allProjects: z.boolean().optional().describe("Share it with every scout on every project. Omitted: only scouts on this project see it."),
     }),
-    execute: async ({ name, description, body, personAskedAgain }) => {
+    execute: async ({ name, description, body, personAskedAgain, allProjects }) => {
       const memory = deps.ctoMemoryService;
       if (!memory) return { success: false, error: "Skills are not available on this runtime." };
       try {
-        const result = memory.saveSkill({ name, description, body, ...(personAskedAgain ? { personAskedAgain } : {}) });
+        const result = memory.saveSkill({
+          name,
+          description,
+          body,
+          ...(personAskedAgain ? { personAskedAgain } : {}),
+          ...(allProjects ? { allProjects } : {}),
+        });
         if (!result.ok) return { success: false, error: result.error };
         return { success: true, name: result.name, created: result.created, bytes: result.bytes };
       } catch (error) {
@@ -3737,11 +4038,12 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
       line: z.string().trim().min(1).max(400).nullable()
         .describe("What the person must do, in one short line (\"Approve the merge of PR #12\"). Null clears it."),
       machine: machineArgSchema,
+      project: projectArgSchema,
     }),
-    execute: async ({ sessionId, line, machine }) => {
+    execute: async ({ sessionId, line, machine, project }) => {
       if (!deps.setNeed) return { success: false, error: "\"Waiting on you\" lines are not available on this runtime." };
       try {
-        const target = await remoteMachine(machine);
+        const target = await remoteMachine(machine, project);
         const result = await deps.setNeed({
           childSessionId: sessionId,
           line,

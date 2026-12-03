@@ -2,6 +2,8 @@ import type { AgentChatEventEnvelope } from "../../../shared/types/chat";
 import type { PrSummary } from "../../../shared/types/prs";
 import type { Logger } from "../logging/logger";
 import type { ExternalParentWake } from "../chat/externalChats";
+import type { BotId } from "../../../shared/types/bots";
+import { ctoBotIdFor } from "../../../shared/botRegistry";
 
 /**
  * Reports from a chat the CTO did not start.
@@ -15,6 +17,37 @@ import type { ExternalParentWake } from "../chat/externalChats";
  * counts as told (`ctoChildReports.ts`). Chats the CTO started itself keep
  * their wake for each turn.
  */
+
+/**
+ * DAEX Scouts: which scout an orphan relinks to when no live chat above it is
+ * left, among the scouts this chat service hosts (a project runtime hosts
+ * one, its CTO; the bots scope hosts several):
+ *
+ * 1. the nearest scout on the orphan's ancestry (the scout whose work it was);
+ * 2. else the project's CTO (`ctoBotIdFor` of the chat's project scope), so a
+ *    project chat goes where it always went;
+ * 3. else the first scout whose project note names the chat's project;
+ * 4. else none: the report stays a notice on the chat, as with no CTO.
+ *
+ * Returns the scout's session id.
+ */
+export function relinkScoutSession(args: {
+  scouts: ReadonlyArray<{ botId: BotId; sessionId: string; projectScope: string | null }>;
+  /** The orphan's project scope (`ctoBotScopeFor`); null for a chat with no project. */
+  chatProjectScope: string | null;
+  /** Scouts named on the orphan's ancestry, nearest first. */
+  ancestorBotIds?: readonly BotId[] | null;
+}): string | null {
+  const byBot = new Map(args.scouts.map((scout) => [scout.botId, scout]));
+  for (const botId of args.ancestorBotIds ?? []) {
+    const scout = byBot.get(botId);
+    if (scout) return scout.sessionId;
+  }
+  if (!args.chatProjectScope) return null;
+  const cto = byBot.get(ctoBotIdFor(args.chatProjectScope));
+  if (cto) return cto.sessionId;
+  return args.scouts.find((scout) => scout.projectScope === args.chatProjectScope)?.sessionId ?? null;
+}
 
 /**
  * The parent the chat's newest relink line names (the chat that started it is

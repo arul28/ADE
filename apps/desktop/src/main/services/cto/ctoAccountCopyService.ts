@@ -48,6 +48,7 @@ import type { CtoMemoryService } from "./ctoMemoryService";
 import type { CtoStoryRecord } from "./ctoStory";
 import { createCtoArchiveCopySync } from "./ctoArchiveCopySync";
 import { BRAND } from "../../../shared/brand";
+import type { BotCopyRef } from "../../../shared/botRegistry";
 
 const ENCODED_PREFIX = "gz1:";
 const SAVE_DEBOUNCE_MS = 3_000;
@@ -115,6 +116,21 @@ export type CtoAccountCopyServiceArgs = {
   readScopes?: () => readonly string[];
   vault: CtoAccountCopyVault | null;
   settings: CtoAccountCopySettings | null;
+  /**
+   * DAEX Scouts: where this scout's copy lives (`botCopyRef`). Absent: the
+   * CTO's legacy item (`cto` and `archive` at `repoScope`), as before. A
+   * migrated CTO's ref names that same item, so it keeps writing where older
+   * readers look; any other scout has its own key in scope `all`, and
+   * `repoScope` should then answer the ref's scope.
+   */
+  copyRef?: (() => BotCopyRef | null) | null;
+  /**
+   * DAEX Scouts: the scout's home as a home record (`bots.home.<id>` through
+   * `botHomeToCtoHomeRecord`), for a scout that is not a project's CTO.
+   * Absent: `cto.homeMachine` at `repoScope`, as before. With it, `adopt`
+   * writes no home: the scouts registry did.
+   */
+  readBotHome?: (() => CtoHomeMachineRecord | null) | null;
   /** This machine's sync device id; null before it signed in. */
   deviceId: () => string | null;
   deviceName: () => string | null;
@@ -132,6 +148,8 @@ export type CtoAccountCopyServiceArgs = {
   >
     & Partial<Pick<
       CtoMemoryService,
+      | "skillsShared"
+      | "aboutYouShared"
       | "readStory"
       | "writeStory"
       | "archiveStamp"
@@ -322,6 +340,10 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
   let disposed = false;
 
   const me = (): string | null => args.deviceId()?.trim() || null;
+  /** The copy's vault key: the scout's own, or the CTO's legacy `cto`. */
+  const copyKey = (): string => args.copyRef?.()?.key ?? CTO_ACCOUNT_COPY_VAULT_KEY;
+  /** Skills on the scouts' shared shelf belong to the account, not to this copy. */
+  const skillsTravel = (): boolean => args.ctoMemory.skillsShared !== true;
   const myName = (): string => args.deviceName()?.trim() || os.hostname();
 
   const scopesToRead = (scope: string): readonly string[] => {
@@ -331,6 +353,13 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
 
   /** The home record: the first proved address holding one, the current address first. */
   const readHome = (): CtoHomeMachineRecord | null => {
+    if (args.readBotHome) {
+      try {
+        return args.readBotHome();
+      } catch {
+        return null;
+      }
+    }
     const scope = args.repoScope();
     if (!scope || !args.settings) return null;
     try {
@@ -370,10 +399,11 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
       let revision: string | null = null;
       for (const candidate of scopesToRead(scope)) {
         // A removed copy still has a revision, and a write must name it.
+        const key = copyKey();
         const row = vault.list(candidate).find((item) =>
-          item.kind === CTO_ACCOUNT_COPY_VAULT_KIND && item.key === CTO_ACCOUNT_COPY_VAULT_KEY);
+          item.kind === CTO_ACCOUNT_COPY_VAULT_KIND && item.key === key);
         if (candidate === scope) revision = row?.revision ?? null;
-        const value = row && !row.deleted ? vault.get(candidate, CTO_ACCOUNT_COPY_VAULT_KIND, CTO_ACCOUNT_COPY_VAULT_KEY) : null;
+        const value = row && !row.deleted ? vault.get(candidate, CTO_ACCOUNT_COPY_VAULT_KIND, key) : null;
         const found = decodeCtoAccountCopy(value);
         if (found && (!copy || found.savedAt > copy.savedAt)) copy = found;
       }
@@ -415,7 +445,9 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
       userNotes: args.ctoMemory.readNotes("user"),
       openWork: args.ctoMemory.readOpenWorkText(),
       rules: readRulesForCopy(),
-      skills: readAllSkills(),
+      // On the shared shelf, skills are the account's: the copy leaves them
+      // out, so a restore keeps the shelf as it is.
+      skills: skillsTravel() ? readAllSkills() : undefined,
       undone: args.ctoMemory.readUndone(),
       // Routines a move brought that have no CTO thread to land on yet.
       routines: readJson<{ routines?: CtoAccountCopyRoutine[] }>(carriedRoutinesPath)?.routines ?? sources.routines,
@@ -520,7 +552,7 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
     const answer = args.vault.trySet(
       scope,
       CTO_ACCOUNT_COPY_VAULT_KIND,
-      CTO_ACCOUNT_COPY_VAULT_KEY,
+      copyKey(),
       encoded,
       // No row here is a claim too: the account may have one this machine has
       // not pulled yet, and a blind write would replace it.
@@ -537,9 +569,11 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
 
   /* ── The archive beside the copy (`ctoArchiveCopySync.ts`) ── */
 
+  const archiveRef = args.copyRef?.() ?? null;
   const archiveSync = createCtoArchiveCopySync({
     vault: args.vault,
     repoScope: args.repoScope,
+    keys: archiveRef ? { indexKey: archiveRef.archiveIndexKey, chunkPrefix: archiveRef.archiveChunkPrefix } : null,
     memory: args.ctoMemory,
     sameDevice,
     logger,
@@ -688,14 +722,18 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
     const steps: Array<[string, () => void]> = [
       ["project_notes", () => args.ctoMemory.writeNotes("project", copy.projectNotes)],
       // About the person, for every project on this machine: kept, and joined.
-      ["user_notes", () => args.ctoMemory.writeNotes("user", mergeUserNotes(args.ctoMemory.readNotes("user"), copy.userNotes))],
+      // Shared by every scout on the account (DAEX Scouts), they need nothing from a copy.
+      ["user_notes", () => {
+        if (args.ctoMemory.aboutYouShared === true) return;
+        args.ctoMemory.writeNotes("user", mergeUserNotes(args.ctoMemory.readNotes("user"), copy.userNotes));
+      }],
       // No open work in the copy: this machine's list is from an earlier stay, and goes.
       ["open_work", () => args.ctoMemory.replaceOpenWorkText(copy.openWork)],
       // Rules and skills travel with the CTO; a copy from an older build has
       // neither, and this machine's stay as they are.
       ["rules", () => { if (copy.rules !== undefined) args.ctoMemory.writeNotes("rules", copy.rules); }],
       ["skills", () => {
-        if (!copy.skills) return;
+        if (!copy.skills || !skillsTravel()) return;
         const keep = new Set(copy.skills.map((skill) => skill.name));
         for (const local of args.ctoMemory.listSkills()) {
           if (!keep.has(local.name)) args.ctoMemory.deleteSkillAsPerson(local.name);
@@ -776,7 +814,7 @@ export function createCtoAccountCopyService(args: CtoAccountCopyServiceArgs) {
    */
   const adopt = async (input: { home?: unknown }): Promise<CtoAdoptAccountCopyResult> => {
     const scope = args.repoScope();
-    if (scope && args.settings && isCtoHomeMachineRecord(input.home)) {
+    if (scope && args.settings && !args.readBotHome && isCtoHomeMachineRecord(input.home)) {
       try {
         args.settings.set(scope, CTO_HOME_SETTING_KEY, withOwnCloudId(input.home));
       } catch (error) {

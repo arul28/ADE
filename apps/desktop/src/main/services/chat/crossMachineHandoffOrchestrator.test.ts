@@ -603,6 +603,18 @@ describe("cross-machine move orchestrator", () => {
     { label: "a delivery update of a known steer", ids: { steerId: "steer-old", messageId: "m-fresh" }, metadata: null, cancels: false },
     { label: "a scheduled wake", ids: { messageId: "m-wake" }, metadata: { scheduledWake: { id: "wake-1" } }, cancels: false },
     { label: "another agent's relay", ids: { messageId: "m-relay" }, metadata: { agentRelay: { fromSessionId: "chat-2" } }, cancels: false },
+    { label: "a message the CTO sent", ids: { messageId: "m-cto" }, metadata: { sentBy: { kind: "cto", sessionId: "cto-1" } }, cancels: false },
+    { label: "a scout's ask", ids: { messageId: "m-scout-ask" }, metadata: { sentBy: { kind: "bot", botId: "bot_aaaaaaaaaaaaaaaaaaaaaaaaaa", name: "Scout", requestId: "req-1" } }, cancels: false },
+    { label: "a chat's ask to a scout", ids: { messageId: "m-chat-ask" }, metadata: { sentBy: { kind: "chat", sessionId: "chat-2", machineKey: "machine-2", requestId: "req-2", hops: 1 } }, cancels: false },
+    {
+      label: "a scout's reply",
+      ids: { messageId: "m-scout-reply" },
+      metadata: {
+        sentBy: { kind: "bot", botId: "bot_aaaaaaaaaaaaaaaaaaaaaaaaaa", name: "Scout", requestId: "req-3" },
+        botReply: { botId: "bot_aaaaaaaaaaaaaaaaaaaaaaaaaa", name: "Scout", requestId: "req-3", outcome: "answered", sessionId: null, look: null },
+      },
+      cancels: false,
+    },
   ].flatMap((row) => (["after it is queued", "while its checks run"] as const).map((phase) => ({ ...row, phase }))))(
     "a queued move, $phase: $label (cancels: $cancels)", async ({ ids, metadata, cancels, phase }) => {
     const h = createHarness({ turnActive: true, userMessageIds: ["m-old", "steer-old"] });

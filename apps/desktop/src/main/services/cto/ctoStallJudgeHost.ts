@@ -27,12 +27,35 @@ import { createCtoRemoteChildren, type CtoRemoteChild, type CtoRemoteChildNote }
  * (`ctoRemoteChildren.ts`) shows the CTO started it.
  */
 
+/** The kv store the CTO's kv-backed parts use (`KvDb`). */
+export type BotKvDb = { getJson: (key: string) => unknown; setJson: (key: string, value: unknown) => void };
+
+/**
+ * The kv store with every key suffixed (`kvSuffix`): one scout's
+ * `cto:follows:v1:<botId>` beside another's. An empty suffix is the store as is.
+ */
+export function suffixedKv<T extends BotKvDb | null>(db: T, suffix: string | null | undefined): T {
+  if (!db || !suffix) return db;
+  const inner: BotKvDb = db;
+  return {
+    getJson: (key: string) => inner.getJson(`${key}${suffix}`),
+    setJson: (key: string, value: unknown) => inner.setJson(`${key}${suffix}`, value),
+  } as T;
+}
+
 /** What the host reads about a chat loaded in this brain. Memory only, so it is cheap on every chat event. */
 export type CtoHostLoadedChat = { parentId: string | null; identityKey: string | null; deleted: boolean };
 
 export type CtoStallJudgeHostDeps = {
   logger: Pick<Logger, "info" | "warn">;
   db: KvDb | null;
+  /**
+   * DAEX Scouts: appended to every kv key this host and its judge write
+   * (`BotServiceSet.kvSuffix`). Empty in a project runtime, so a project's
+   * CTO keeps `cto:stall-nudges:v1`, `cto:needs:v1`, `cto:stall-last-nudge:v1`
+   * and `cto:remote-children:v1`.
+   */
+  kvSuffix?: string | null;
   /** Coarse product analytics: a nudge sent or refused, a line set. */
   analytics?: FeatureAnalytics | null;
   /** A chat loaded in this brain, or null. */
@@ -98,6 +121,7 @@ export type CtoStallJudgeHost = {
 const HISTORY_MS = 25 * 60 * 60_000;
 
 export function createCtoStallJudgeHost(deps: CtoStallJudgeHostDeps): CtoStallJudgeHost {
+  const db = suffixedKv(deps.db, deps.kvSuffix);
   /** The CTO thread a loaded chat reports to, when both are loaded here. */
   const ctoParentOf = (sessionId: string): string | null => {
     const parentId = deps.loadedChat(sessionId)?.parentId?.trim();
@@ -302,11 +326,11 @@ export function createCtoStallJudgeHost(deps: CtoStallJudgeHostDeps): CtoStallJu
     };
   };
 
-  const remoteChildren = createCtoRemoteChildren({ db: deps.db, logger: deps.logger });
+  const remoteChildren = createCtoRemoteChildren({ db, logger: deps.logger });
 
   const judge = createCtoStallJudge({
     logger: deps.logger,
-    db: deps.db,
+    db,
     // A CTO another live brain runs is that brain's to nudge, or both would.
     listCtoSessionIds: async () => (await ctoIds()).filter((sessionId) => !deps.ownedByAnotherBrain(sessionId)),
     readChildren: async (ctoSessionId) => {

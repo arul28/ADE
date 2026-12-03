@@ -16,6 +16,10 @@ import {
 } from "./ctoAccountCopyService";
 import { decodeCtoArchiveCopyIndex } from "./ctoArchiveCopy";
 import { createCtoMemoryService } from "./ctoMemoryService";
+import { createAboutYouStore } from "./aboutYouStore";
+import { createSkillShelf, skillShelfView } from "./skillShelf";
+import { migrateProjectToScouts } from "./botServices";
+import { CTO_SKILLS_MAX, CTO_SKILL_MAX_BYTES, CTO_USER_NOTES_MAX_BYTES } from "../../../shared/types/cto";
 
 const SCOPE = "repo:github.com/acme/app";
 const silent = { info: () => {}, warn: () => {} };
@@ -403,5 +407,103 @@ describe("ctoAccountCopyService across a repository rename", () => {
     expect((await b.service.adopt({ home })).restored).toBe(true);
     expect(b.memory.readNotes("project")).toContain("Deploys go out on Thursdays");
     expect(account.copyAt(NEW)?.ownerDeviceId).toBe("device-b");
+  });
+});
+
+describe("DAEX Scouts: about-you and the skill shelf on the account", () => {
+  const tempDir = (label: string) => fs.mkdtempSync(path.join(os.tmpdir(), `ade-scouts-${label}-`));
+  // Each read looks at the account again (the shelf's 250 ms memo never holds).
+  let shelfClock = Date.parse("2026-12-01T09:00:00.000Z");
+  const shelfNow = () => (shelfClock += 1_000);
+
+  it("two machines writing about-you from one revision: the later is told it changed, and an older build's edit is merged, not lost", () => {
+    const account = createAccount();
+    const vault = account.vaultFor({ synced: "ready" });
+    const a = createAboutYouStore({ dir: tempDir("a"), vault: () => vault, logger: silent });
+    const b = createAboutYouStore({ dir: tempDir("b"), vault: () => vault, logger: silent });
+    const readA = a.read();
+    const readB = b.read();
+    expect(readB.revision).toBe(readA.revision);
+
+    expect(a.write("- Prefers short replies\n", readA.revision)).toBe("saved");
+    // B read the same revision: its write must not land over A's.
+    expect(b.write("- Works late\n", readB.revision)).toBe("changed");
+    expect(b.read().text).toBe("- Prefers short replies\n");
+
+    // An older build on B writes USER.md directly while A saves again.
+    fs.writeFileSync(b.filePath(), "- Prefers short replies\n- Works late\n");
+    const again = a.read();
+    expect(a.write("- Prefers short replies\n- Uses vim\n", again.revision)).toBe("saved");
+    const merged = b.read().text;
+    for (const line of ["- Prefers short replies", "- Works late", "- Uses vim"]) expect(merged).toContain(line);
+    expect(a.read().text).toBe(merged);
+  });
+
+  it("moving a project's skills and USER.md onto the account loses nothing, keeps the folder, and a second run changes nothing", () => {
+    const account = createAccount();
+    const vault = account.vaultFor({ synced: "ready" });
+    const shelf = createSkillShelf({ dir: tempDir("shelf"), vault: () => vault, logger: silent, now: shelfNow });
+    const origin = "https://github.com/acme/app.git";
+    // The shelf has room for one more skill, and another project owns "deploy".
+    for (let i = 0; i < CTO_SKILLS_MAX - 2; i += 1) {
+      expect(shelf.write({ name: `shared-${i}`, text: "steps", projectOrigin: null })).toBe("saved");
+    }
+    expect(shelf.write({ name: "deploy", text: "their deploy", projectOrigin: "github.com/acme/other" })).toBe("saved");
+
+    const projectCtoDir = path.join(tempDir("project"), ".ade", "cto");
+    const folder: Record<string, string> = {
+      release: "release steps",
+      triage: "triage steps",
+      deploy: "our deploy",
+      huge: "x".repeat(CTO_SKILL_MAX_BYTES + 1),
+    };
+    for (const [name, text] of Object.entries(folder)) {
+      fs.mkdirSync(path.join(projectCtoDir, "skills", name), { recursive: true });
+      fs.writeFileSync(path.join(projectCtoDir, "skills", name, "SKILL.md"), text);
+    }
+
+    // About-you: the account's notes almost fill the cap; this machine's USER.md has two more lines.
+    const accountLines = Array.from({ length: 40 }, (_, i) => `- Account note ${i} ${"y".repeat(30)}`).join("\n");
+    expect(Buffer.byteLength(accountLines, "utf8")).toBeLessThan(CTO_USER_NOTES_MAX_BYTES);
+    const elsewhere = createAboutYouStore({ dir: tempDir("elsewhere"), vault: () => vault, logger: silent });
+    expect(elsewhere.write(`${accountLines}\n`, elsewhere.read().revision)).toBe("saved");
+    const homeDir = tempDir("home");
+    const localLines = ["- Short local note", `- Long local note ${"z".repeat(400)}`];
+    fs.writeFileSync(path.join(homeDir, "USER.md"), `${localLines.join("\n")}\n`);
+    const aboutYou = createAboutYouStore({ dir: homeDir, vault: () => vault, logger: silent });
+
+    const args = { projectCtoDir, projectOrigin: origin, projectScope: null, shelf, aboutYou, logger: silent };
+    const first = migrateProjectToScouts(args);
+
+    // Every folder skill is on the shelf or kept local with a reason, and the folder is untouched.
+    const kept = new Map(first.skills.keptLocal.map((entry) => [entry.name, entry.reason]));
+    expect(first.skills.moved).toHaveLength(1);
+    expect(kept.get("huge")).toBe("too_large");
+    expect(kept.get("deploy")).toBe("name_taken");
+    expect([...first.skills.moved, ...kept.keys()].sort()).toEqual(Object.keys(folder).sort());
+    expect(["release", "triage"].filter((name) => kept.get(name) === "full")).toHaveLength(1);
+    for (const [name, text] of Object.entries(folder)) {
+      expect(fs.readFileSync(path.join(projectCtoDir, "skills", name, "SKILL.md"), "utf8")).toBe(text);
+    }
+    // This project's CTO still reads every one of them.
+    const view = skillShelfView({ shelf, filter: { projectOrigin: origin }, projectCtoDir });
+    for (const [name, text] of Object.entries(folder)) expect(view.read(name)).toBe(text);
+
+    // Every USER.md line is in the account's notes or kept aside and reported.
+    const notes = aboutYou.read().text;
+    expect(notes).toContain("- Account note 39");
+    for (const line of localLines) {
+      expect(notes.includes(line) || first.aboutYou.keptLocal.includes(line)).toBe(true);
+    }
+    expect(first.aboutYou.keptLocal.length).toBeGreaterThan(0);
+    expect(fs.readFileSync(path.join(homeDir, "USER.overflow.md"), "utf8")).toContain(first.aboutYou.keptLocal[0]);
+
+    // Again: nothing new on the account, the same report.
+    const before = account.liveKeys().map((key) => [key, account.value(key)]);
+    const second = migrateProjectToScouts(args);
+    expect(second.skills.moved).toEqual([]);
+    expect(second.skills.keptLocal).toEqual(first.skills.keptLocal);
+    expect(second.aboutYou.keptLocal).toEqual(first.aboutYou.keptLocal);
+    expect(account.liveKeys().map((key) => [key, account.value(key)])).toEqual(before);
   });
 });

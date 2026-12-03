@@ -13,6 +13,7 @@ import type { CtoFollowChatsDeps } from "../ai/tools/ctoFollowTools";
 import type { Logger } from "../logging/logger";
 import { getErrorMessage } from "../shared/utils";
 import type { KvDb } from "./ctoStallJudge";
+import { suffixedKv } from "./ctoStallJudgeHost";
 
 /**
  * The CTO's follows: "tell me what happens in chat X, in lane Y, or in this
@@ -100,6 +101,11 @@ export type CtoChatFollows = {
 
 export type CtoChatFollowsDeps = {
   db: KvDb | null;
+  /**
+   * DAEX Scouts: appended to the kv key (`BotServiceSet.kvSuffix`). Empty in
+   * a project runtime, so a project's CTO keeps `cto:follows:v1`.
+   */
+  kvSuffix?: string | null;
   logger: Pick<Logger, "info" | "warn">;
   /**
    * The id this project's events carry in the event hub (a brain hub serves
@@ -161,6 +167,7 @@ const namesOf = (follow: StoredFollow): Set<McpEventName> => {
 };
 
 export function createCtoChatFollows(deps: CtoChatFollowsDeps): CtoChatFollows {
+  const db = suffixedKv(deps.db, deps.kvSuffix);
   const now = deps.now ?? (() => Date.now());
   const setTimer = deps.setTimer ?? ((fn: () => void, ms: number) => {
     const handle = setTimeout(fn, ms);
@@ -171,7 +178,7 @@ export function createCtoChatFollows(deps: CtoChatFollowsDeps): CtoChatFollows {
 
   const read = (): StoredFollow[] => {
     try {
-      const raw = deps.db?.getJson(FOLLOWS_STATE_KEY);
+      const raw = db?.getJson(FOLLOWS_STATE_KEY);
       return Array.isArray(raw) ? raw.filter(isStoredFollow) : [];
     } catch (error) {
       deps.logger.warn("cto.follows.read_failed", { error: getErrorMessage(error) });
@@ -182,7 +189,7 @@ export function createCtoChatFollows(deps: CtoChatFollowsDeps): CtoChatFollows {
   const save = (): void => {
     follows = follows.slice(-CTO_FOLLOWS_CAP);
     try {
-      deps.db?.setJson(FOLLOWS_STATE_KEY, follows);
+      db?.setJson(FOLLOWS_STATE_KEY, follows);
     } catch (error) {
       deps.logger.warn("cto.follows.save_failed", { error: getErrorMessage(error) });
     }

@@ -47,12 +47,26 @@ export type CtoMachineListResult =
   | { state: "ok"; projectOrigin: string | null; machines: CtoMachineSummary[] }
   | { state: "signed_out" | "unavailable" | "disabled"; message: string; machines: CtoMachineSummary[] };
 
+/**
+ * DAEX Scouts: a project other than the one this runtime serves (or any
+ * project, for a scout whose runtime has none): its git origin as the
+ * person's checkout has it (any spelling; compared through
+ * `accountRepoScopeKey`), or, for a project with no origin, its name as
+ * this machine registered it.
+ */
+export type CtoProjectTarget = { origin: string | null; name?: string | null };
+
 /** A resolved `machine` argument. */
 export type CtoMachineTarget = {
   machineId: string;
   name: string;
   /** True when the query names the home machine: the call runs in this brain. */
   isThisMachine: boolean;
+  /**
+   * DAEX Scouts: run in this project's checkout on that machine instead of
+   * the runtime's own project. Absent: the runtime's project, as before.
+   */
+  project?: CtoProjectTarget | null;
 };
 
 export type CtoRemoteActionCall = {
