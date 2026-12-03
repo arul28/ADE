@@ -23,6 +23,7 @@ import {
   writeTestTranscriptEnvelopes,
 } from "./agentChatService.testHarness";
 import { COMPACT_REPLAY_HEADER, MISSED_TURNS_REPLAY_HEADER } from "./crossProviderReplayFork";
+import { acquireCopilotSdkConnection } from "./copilotSdkPool";
 import { describe, expect, it, test, vi } from "vitest";
 
 function installAutoTitleAuth(): void {
@@ -1905,6 +1906,112 @@ describe("createAgentChatService", () => {
       expect(prompt).not.toContain("Recent Conversation Tail");
       expect(claudeSdkResumeSessionCompat).toHaveBeenCalled();
       expect(claudeSdkCreateSessionCompat).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["accepts the insert", false],
+      ["refuses the insert", true],
+    ])("puts a resumed Codex thread's missed turns in its history natively, or as text when Codex %s", async (_label, refused) => {
+      installRealTranscriptParser();
+      const events: AgentChatEventEnvelope[] = [];
+      installClaudeResponseFixture({ sdkSessionId: "sdk-codex-trip", responseText: "Noted." });
+      const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+      const session = await service.createSession({ laneId: "lane-1", provider: "codex", model: "gpt-5.5" });
+      await service.sendMessage({ sessionId: session.id, text: "Remember the Codex thread." }, { awaitDispatch: true });
+      mockState.emitCodexPayload({
+        jsonrpc: "2.0",
+        method: "turn/completed",
+        params: { threadId: readPersistedChatState(session.id).threadId, turn: { id: `turn-${mockState.codexTurnCounter}`, status: "completed" } },
+      });
+      await vi.waitFor(() => expect(events.some((entry) => entry.event.type === "done")).toBe(true));
+
+      await service.updateSession({ sessionId: session.id, modelId: "anthropic/claude-sonnet-5" });
+      const doneBefore = events.filter((entry) => entry.event.type === "done").length;
+      await service.sendMessage({ sessionId: session.id, text: "Said while Codex was away." }, { awaitDispatch: true });
+      await vi.waitFor(() => expect(events.filter((entry) => entry.event.type === "done").length).toBeGreaterThan(doneBefore));
+
+      if (refused) mockState.codexResponseOverrides.set("thread/inject_items", { error: { code: -32601, message: "Method not found" } });
+      mockState.codexRequestPayloads = [];
+      await service.updateSession({ sessionId: session.id, modelId: "openai/gpt-5.5" });
+      await service.sendMessage({ sessionId: session.id, text: "Back on Codex?" }, { awaitDispatch: true });
+      await vi.waitFor(() => expect(mockState.codexRequestPayloads.some((payload) => payload.method === "turn/start")).toBe(true));
+
+      const inject = mockState.codexRequestPayloads.find((payload) => payload.method === "thread/inject_items");
+      const injected = JSON.stringify(inject?.params ?? null);
+      expect(injected).toContain("Said while Codex was away.");
+      expect(injected).not.toContain("Remember the Codex thread.");
+      const turnInput = JSON.stringify(mockState.codexRequestPayloads.find((payload) => payload.method === "turn/start")?.params);
+      expect(turnInput).toContain("Back on Codex?");
+      if (refused) {
+        // Nothing went in: the missed turns ride the message as text.
+        expect(turnInput).toContain(MISSED_TURNS_REPLAY_HEADER);
+        expect(turnInput).toContain("Said while Codex was away.");
+      } else {
+        // In the thread already: never sent twice, a restart included.
+        expect(turnInput).not.toContain(MISSED_TURNS_REPLAY_HEADER);
+        expect(turnInput).not.toContain("Said while Codex was away.");
+        expect(readPersistedChatState(session.id).pendingTranscriptReplay ?? null).toBeNull();
+      }
+    });
+
+    it("imports a resumed Copilot session's missed turns, dropping only the import's own echoes", async () => {
+      installRealTranscriptParser();
+      const events: AgentChatEventEnvelope[] = [];
+      installClaudeResponseFixture({ sdkSessionId: "sdk-copilot-trip", responseText: "Noted." });
+      const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+      const session = await service.createSession({
+        laneId: "lane-1", provider: "copilot", model: "auto", modelId: "github-copilot/auto",
+      } as never);
+      const doneCount = () => events.filter((entry) => entry.event.type === "done").length;
+      await service.sendMessage({ sessionId: session.id, text: "Remember the Copilot session." }, { awaitDispatch: true });
+      await vi.waitFor(() => expect(doneCount()).toBe(1));
+
+      await service.updateSession({ sessionId: session.id, modelId: "anthropic/claude-sonnet-5" });
+      await service.sendMessage({ sessionId: session.id, text: "Said while Copilot was away." }, { awaitDispatch: true });
+      await vi.waitFor(() => expect(doneCount()).toBe(2));
+
+      expect(readPersistedChatState(session.id).parkedProviderThreads?.copilot).toBeTruthy();
+      const imported: Array<{ role: string; text: string }> = [];
+      // The move back opens a new connection: give it Copilot's import, which
+      // echoes each imported message as a live event before the call answers,
+      // and a turn whose real answer has the same text as an imported one.
+      const acquire = vi.mocked(acquireCopilotSdkConnection);
+      const opener = acquire.getMockImplementation()!;
+      acquire.mockImplementationOnce(async (...args: Parameters<typeof acquireCopilotSdkConnection>) => {
+        const acquired = await opener(...args);
+        const pooled = acquired.pooled as any;
+        pooled.importConversation = vi.fn(async (chatId: string, messages: Array<{ role: string; text: string }>) => {
+          imported.push(...messages);
+          for (const message of messages) {
+            pooled.bridge.onEvent?.(chatId, {
+              type: message.role === "user" ? "user.message" : "assistant.message",
+              data: { content: message.text, messageId: `imported-${imported.length}` },
+            });
+          }
+        });
+        pooled.send.mockImplementation(async (chatId: string) => {
+          queueMicrotask(() => {
+            pooled.bridge.onEvent?.(chatId, { type: "assistant.message", data: { content: "Noted.", messageId: "real-answer" } });
+            pooled.bridge.onEvent?.(chatId, { type: "session.idle", data: {} });
+          });
+          return "copilot-message-2";
+        });
+        return acquired;
+      });
+      await service.updateSession({ sessionId: session.id, modelId: "github-copilot/auto" });
+      const shownBefore = events.length;
+      await service.sendMessage({ sessionId: session.id, text: "Back on Copilot?" }, { awaitDispatch: true });
+      await vi.waitFor(() => expect(doneCount()).toBe(3));
+
+      expect(imported.map((message) => message.text).join("\n")).toContain("Said while Copilot was away.");
+      expect(imported.some((message) => message.role === "assistant" && message.text.includes("Noted."))).toBe(true);
+      const prompt = String((mockState.copilotPooled as any).send.mock.calls.at(-1)?.[1] ?? "");
+      expect(prompt).toContain("Back on Copilot?");
+      expect(prompt).not.toContain(MISSED_TURNS_REPLAY_HEADER);
+      const shown = events.slice(shownBefore).map((entry) => entry.event);
+      // The echoes are not this turn's prompt or answer; the real answer is.
+      expect(shown.filter((event) => event.type === "user_message" && String((event as { text?: string }).text).includes("Said while Copilot was away."))).toHaveLength(0);
+      expect(shown.filter((event) => event.type === "text" && (event as { text?: string }).text === "Noted.")).toHaveLength(1);
     });
 
     it.each([

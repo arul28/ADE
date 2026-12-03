@@ -770,6 +770,7 @@ Work chats
     $ daex chat read <session> --limit 20 --max-chars 8000 --text
                                                     Read a bounded recent window
     $ daex chat read <session> --page --cursor <n>  Page older transcript content
+    $ daex chat read <session> --tool <n>           One tool call's output, by the #n on a replayed tool line
     $ daex chat goal <session> --objective "Ship it" Set a chat's goal (bare: inspect a Codex goal)
     $ daex chat goal <session> --status paused      Pause or resume (active) a goal
     $ daex chat handoff <session> --model openai/gpt-5.6-sol --note "focus on tests"
