@@ -585,7 +585,8 @@ export class ProjectRegistry {
         // skipped, not written over it: the next sync links it from the
         // origin it has now.
         if (link.gitOriginUrl != null) {
-          const now = normalizeGitRemoteIdentity(withCanonicalOrigin(record).gitOriginUrl);
+          // A folder the brain refuses to open (a hung drive) is not read here either.
+          const now = normalizeGitRemoteIdentity(withCanonicalOrigin(record, { readFolder: !this.folderReadSkip(record.projectId) }).gitOriginUrl);
           if (now && now !== normalizeGitRemoteIdentity(link.gitOriginUrl)) continue;
         }
         const next: ProjectRecord = { ...record };
