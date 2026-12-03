@@ -391,13 +391,31 @@ import {
   buildTranscriptReplayDocument,
   CODEX_APP_SERVER_INPUT_MAX_CHARS,
   CROSS_PROVIDER_REPLAY_USER_DIVIDER,
+  envelopesAfterSequence,
   fitTranscriptReplayTextToBudget,
+  MISSED_TURNS_REPLAY_HEADER,
+  type TranscriptReplayOptions,
   replayContextSharePercent,
   replayMaxCharsForProvider,
   sliceTranscriptThroughTurn,
   toReplayForkDisclosure,
   type TranscriptReplayFit,
 } from "./crossProviderReplayFork";
+import {
+  decideParkedThreadReuse,
+  lastHeardTurn,
+  normalizeParkedProviderThreads,
+  normalizeParkedThreadResume,
+  parkedResumeFailsLoudly,
+  parkedThreadCacheTtlMs,
+  parkedThreadPointerFor,
+  parkedThreadRoomLeft,
+  parkedThreadRouteKey,
+  type ParkedProviderThread,
+  type ParkedProviderThreads,
+  type ParkedThreadPointer,
+  type ParkedThreadResume,
+} from "./parkedProviderThreads";
 import {
   createClaudeReplayOverflowRecovery,
   normalizeTranscriptReplayOrigin,
@@ -417,6 +435,7 @@ import {
   persistedPointerState,
   pointerFingerprint,
   providerThreadRef,
+  UNOPENED_PROVIDER_THREAD_REF,
   type ProviderThreadRef,
   type StagedSection,
 } from "./providerThreadContinuity";
@@ -3049,6 +3068,10 @@ type PersistedChatState = {
   /** See SpawnLineageSessionFields.sideChatSessionId. */
   sideChatSessionId?: string;
   pendingTranscriptReplay?: string | null;
+  /** Provider threads this chat left behind when it moved provider, by provider (`parkedProviderThreads.ts`). */
+  parkedProviderThreads?: ParkedProviderThreads;
+  /** A move back onto a kept thread that the next send must confirm before it sends only the missed turns. */
+  parkedThreadResume?: ParkedThreadResume;
   /** See ManagedChatSession.claudeFreshThreadPending. */
   claudeFreshThreadPending?: true;
   /** CTO only: see ManagedChatSession.ctoRefreshPending. */
@@ -6294,6 +6317,10 @@ type ManagedChatSession = {
    */
   ctoStaticContext: StagedSection;
   pendingTranscriptReplay: string | null;
+  /** See PersistedChatState.parkedProviderThreads. */
+  parkedProviderThreads?: ParkedProviderThreads;
+  /** See PersistedChatState.parkedThreadResume. */
+  parkedThreadResume?: ParkedThreadResume | null;
   /**
    * What a restart did to this chat — its turn ended early, its background
    * work was cancelled — told to the model once, ahead of the next turn's
@@ -14879,9 +14906,18 @@ export function createAgentChatService(args: {
    */
   const forgetProviderThreadPointer = (
     managed: ManagedChatSession,
-    /** A move to another provider: the old provider's ACP config options go with its session. */
-    options?: { dropAcpConfigSnapshot?: boolean },
+    options?: {
+      /** A move to another provider: the old provider's ACP config options go with its session. */
+      dropAcpConfigSnapshot?: boolean;
+      /**
+       * A provider switch keeps the threads the chat left behind (it parks the
+       * outgoing one itself). Every other caller starts the conversation over,
+       * and a kept thread would bring the old one back.
+       */
+      keepParkedThreads?: boolean;
+    },
   ): void => {
+    if (!options?.keepParkedThreads) dropParkedProviderThreads(managed, "thread_reset");
     if (options?.dropAcpConfigSnapshot) delete managed.session.acpConfigSnapshot;
     delete managed.session.threadId;
     delete managed.session.piSessionId;
@@ -14919,6 +14955,10 @@ export function createAgentChatService(args: {
       // Every field `persistedPointerState` reads, plus the copies that
       // re-seed one of them (the background resume id, the fork origin).
       const next: PersistedChatState = { ...persisted };
+      if (!options?.keepParkedThreads) {
+        delete next.parkedProviderThreads;
+        delete next.parkedThreadResume;
+      }
       delete next.threadId;
       delete next.sdkSessionId;
       delete next.forkFromSdkSessionId;
@@ -20177,6 +20217,17 @@ export function createAgentChatService(args: {
     clearDeliveredDirectiveEpoch(target);
   };
 
+  /**
+   * Every replay a switch, fork, import or restore stages is compact (every
+   * message, one line per tool call, no tool output) and names the chat a model
+   * can page for turns a trim left out. See `crossProviderReplayFork.ts`.
+   */
+  const compactReplayOptions = (sourceSessionId: string, missedTurns = false): TranscriptReplayOptions => ({
+    detail: "compact",
+    sourceSessionId,
+    ...(missedTurns ? { missedTurns: true } : {}),
+  });
+
   const stageTranscriptReplayOnSession = (
     managed: ManagedChatSession,
     sourceEnvelopes: readonly AgentChatEventEnvelope[],
@@ -20187,8 +20238,12 @@ export function createAgentChatService(args: {
       sourceEnvelopes,
       contextWindow,
       replayMaxCharsForProvider(targetProvider),
+      compactReplayOptions(managed.session.id),
     );
     managed.pendingTranscriptReplay = fit.text;
+    // A whole-conversation replay supersedes any missed-turns check: the thread
+    // it lands on gets everything either way.
+    managed.parkedThreadResume = null;
     persistChatState(managed);
     if (fit.truncated) {
       emitChatEvent(managed, {
@@ -20198,6 +20253,385 @@ export function createAgentChatService(args: {
       });
     }
     return toReplayForkDisclosure(fit);
+  };
+
+  // ---------------------------------------------------------------------------
+  // Kept provider threads (`parkedProviderThreads.ts`).
+  //
+  // A move to another provider keeps the thread the chat leaves; a move back
+  // resumes it and stages only the turns it missed. Every resume is confirmed
+  // by the next send before it relies on the thread holding the conversation.
+  // ---------------------------------------------------------------------------
+
+  /** The events since the chat last moved provider: the current provider's own stint. */
+  const envelopesSinceLastProviderMove = (
+    envelopes: readonly AgentChatEventEnvelope[],
+  ): readonly AgentChatEventEnvelope[] => {
+    for (let index = envelopes.length - 1; index >= 0; index -= 1) {
+      if (envelopes[index]!.event?.type === "model_handoff") return envelopes.slice(index + 1);
+    }
+    return envelopes;
+  };
+
+  /**
+   * The folder a kept thread is filed under, as a comparison key: one folder
+   * reached two ways (macOS `/var` and `/private/var`, a drive letter's case)
+   * is one folder.
+   */
+  const parkedThreadWorktreeKey = (managed: ManagedChatSession): string | null => {
+    const folder = managed.laneWorktreePath?.trim();
+    if (!folder) return null;
+    let real = path.resolve(folder);
+    try {
+      real = fs.realpathSync.native(real);
+    } catch {
+      // A folder that is gone keys by its spelling; no thread in it resumes anyway.
+    }
+    return pathKey(real);
+  };
+
+  /**
+   * The account a thread runs on. A chat that never named one runs on the
+   * provider's default without recording it, so the default is read here:
+   * the same account must compare equal whether or not the chat named it.
+   */
+  const parkedThreadAccountId = (managed: ManagedChatSession): string | null => {
+    const named = managed.session.instanceId?.trim();
+    if (named) return named;
+    const provider = managed.session.provider;
+    if (!isProviderInstanceProvider(provider)) return null;
+    // An older chat may hold its thread in another account's home than
+    // today's default; the lookup `resolveSessionInstance` pins it with.
+    const holder = accountHoldingThread(managed, provider);
+    return holder?.id ?? currentDefaultInstanceId(provider) ?? null;
+  };
+
+  /**
+   * The account a move back to `provider` should run on when the switch names
+   * none: the account its kept thread lives in, while that account is still
+   * signed in on this computer. Null leaves the provider's default.
+   */
+  const parkedThreadAccountFor = (managed: ManagedChatSession, provider: AgentChatProvider): string | null => {
+    const kept = managed.parkedProviderThreads?.[provider]?.instanceId?.trim();
+    if (!kept || !isProviderInstanceProvider(provider)) return null;
+    try {
+      const found = getMachineProviderInstanceStore().resolve(provider, kept);
+      return !found.fellBack && found.instance.id === kept && found.instance.signedIn !== false ? kept : null;
+    } catch (error) {
+      logger.warn("agent_chat.parked_thread_account_lookup_failed", {
+        sessionId: managed.session.id,
+        provider,
+        error: getErrorMessage(error),
+      });
+      return null;
+    }
+  };
+
+  /** Forget every kept thread: the conversation they hold is no longer this chat's. */
+  const dropParkedProviderThreads = (managed: ManagedChatSession, reason: string): void => {
+    const kept = Object.keys(managed.parkedProviderThreads ?? {});
+    if (!kept.length && !managed.parkedThreadResume) return;
+    managed.parkedProviderThreads = undefined;
+    managed.parkedThreadResume = null;
+    logger.info("agent_chat.parked_threads_dropped", { sessionId: managed.session.id, reason, providers: kept });
+  };
+
+  /**
+   * The thread the chat's current provider holds, read from every place its
+   * pointer lives: the live runtime, the in-memory seeds, the session and the
+   * saved state. Null when there is none, or when it names no conversation
+   * yet (a Claude id minted for a warm-up that never wrote a message).
+   */
+  const savedProviderThread = (managed: ManagedChatSession): { pointer: ParkedThreadPointer; ref: string } | null => {
+    const provider = managed.session.provider;
+    const runtime = managed.runtime;
+    const persisted = readPersistedState(managed.session.id);
+    const named = parkedThreadPointerFor(provider, {
+      threadId: managed.session.threadId ?? persisted?.threadId,
+      sdkSessionId: (runtime?.kind === "claude" ? runtime.sdkSessionId : null) ?? persisted?.sdkSessionId,
+      providerSessionId: (runtime?.kind === "opencode" ? runtime.handle.sessionId : null)
+        ?? managed.seededProviderSessionId
+        ?? persisted?.providerSessionId,
+      droidSdkSessionId: (runtime?.kind === "droid" ? runtime.sdkSessionId : null)
+        ?? managed.seededDroidSdkSessionId
+        ?? persisted?.droidSdkSessionId,
+      copilotSdkSessionId: (runtime?.kind === "copilot" ? runtime.sdkSessionId : null)
+        ?? persistedCopilotSessionId(provider, persisted),
+      piSessionId: (runtime?.kind === "pi" ? runtime.sdk.sessionId : null)
+        ?? managed.seededPiSessionId
+        ?? managed.session.piSessionId
+        ?? persisted?.piSessionId,
+      piSessionFile: (runtime?.kind === "pi" ? runtime.sdk.sessionFile : null)
+        ?? managed.seededPiSessionFile
+        ?? managed.session.piSessionFile
+        ?? persisted?.piSessionFile,
+      museSessionId: (runtime?.kind === "muse" ? runtime.museSessionId : null)
+        ?? managed.session.museSessionId
+        ?? persisted?.museSessionId,
+      cursorSdkAgentId: (runtime?.kind === "cursor" ? runtime.sdkAgentId : null) ?? persisted?.cursorSdkAgentId,
+      cursorSdkAgentProtocolVersion: persisted?.cursorSdkAgentProtocolVersion,
+      acpSessionId: (runtime?.kind === "acp" ? runtime.session.sessionId : null)
+        ?? managed.seededAcpSessionId
+        ?? persisted?.acpSessionId,
+    });
+    if (!named) return null;
+    // A Claude id minted for a warm-up that never wrote a message names no conversation.
+    if (runtime?.kind === "claude" && runtime.unwrittenWarmSessionId === named.ref) return null;
+    return named;
+  };
+
+  /**
+   * Keep the thread the chat is leaving, so a move back can resume it. Runs
+   * before the switch tears the runtime down or changes the account, while
+   * every place the pointer lives still names it.
+   */
+  const parkOutgoingProviderThread = (managed: ManagedChatSession): void => {
+    const sessionId = managed.session.id;
+    const provider = managed.session.provider;
+    const existing = managed.parkedProviderThreads?.[provider];
+    const skip = (reason: string): void => {
+      // A record for this provider describes an older thread than the one
+      // leaving now; resuming it would undo whatever replaced it.
+      if (existing && managed.parkedProviderThreads) delete managed.parkedProviderThreads[provider];
+      logger.info("agent_chat.parked_thread_skipped", { sessionId, provider, reason });
+    };
+    // A cloud agent runs on the vendor's machines under its own lifecycle.
+    if (cursorSessionRunsInCloud(managed.session) || managed.session.devinCloud) return skip("cloud");
+    // A thread under recovery, or one about to be replaced, is not one to go back to.
+    if (managed.session.continuityRecovery) return skip("continuity_recovery");
+    if (provider === "claude" && managed.claudeFreshThreadPending) return skip("fresh_thread_pending");
+    if (provider === "cursor" && managed.cursorSdkPendingRotationPreviousAgentId) return skip("rotation_pending");
+    // A deliberate teardown already dropped these providers' pointers. Claude,
+    // Codex and Cursor resume their saved pointer regardless.
+    if (
+      managed.runtimeInvalidated
+      && !managed.runtime
+      && provider !== "claude"
+      && provider !== "codex"
+      && provider !== "cursor"
+    ) {
+      return skip("runtime_invalidated");
+    }
+    const runtime = managed.runtime;
+    const named = savedProviderThread(managed);
+    if (!named) return skip("no_thread");
+    const heard = lastHeardTurn(envelopesSinceLastProviderMove(readTranscriptEnvelopes(managed, { includeBuffered: true })));
+    if (!heard) {
+      // Resumed from a kept thread and left again before it finished a turn:
+      // what it heard is still what the kept record says.
+      if (existing && existing.ref === named.ref) return;
+      return skip("no_completed_turn");
+    }
+    const codexAuthMode = runtime?.kind === "codex"
+      ? runtime.authMode ?? null
+      : heard.lastDone.account?.kind === "subscription" && heard.lastDone.account.provider === "codex"
+        ? "chatgpt"
+        : null;
+    const parked: ParkedProviderThread = {
+      provider,
+      pointer: named.pointer,
+      ref: named.ref,
+      instanceId: parkedThreadAccountId(managed),
+      presetId: managed.session.presetId?.trim() || null,
+      credentialId: managed.session.credentialId?.trim() || null,
+      routeKey: parkedThreadRouteKey(provider, managed.session),
+      laneWorktreePath: parkedThreadWorktreeKey(managed),
+      heardThroughSequence: heard.heardThroughSequence,
+      historyGeneration: normalizeHistoryGeneration(managed.historyGeneration),
+      contextTokens: heard.contextTokens,
+      lastActiveAt: heard.lastActiveAt,
+      cacheTtlMs: parkedThreadCacheTtlMs({
+        provider,
+        model: managed.session.model,
+        codexAuthMode,
+        lastDone: heard.lastDone,
+        knownClaudeTtl: provider === "claude" ? managed.session.promptCache?.ttl ?? null : null,
+      }),
+      parkedAt: nowIso(),
+    };
+    managed.parkedProviderThreads = { ...(managed.parkedProviderThreads ?? {}), [provider]: parked };
+    logger.info("agent_chat.parked_thread_kept", {
+      sessionId,
+      provider,
+      heardThroughSequence: parked.heardThroughSequence,
+      contextTokens: parked.contextTokens,
+      cacheTtlMs: parked.cacheTtlMs,
+    });
+  };
+
+  /**
+   * Point the chat back at a kept thread's pointer, everywhere a runtime start
+   * reads it: the in-memory seeds (a persist while the runtime starts cannot
+   * read the file) and the saved state.
+   */
+  const restoreParkedThreadPointer = (managed: ManagedChatSession, parked: ParkedProviderThread): void => {
+    const pointer = parked.pointer;
+    if (pointer.threadId) managed.session.threadId = pointer.threadId;
+    if (pointer.providerSessionId) managed.seededProviderSessionId = pointer.providerSessionId;
+    if (pointer.droidSdkSessionId) managed.seededDroidSdkSessionId = pointer.droidSdkSessionId;
+    if (pointer.piSessionId) {
+      managed.seededPiSessionId = pointer.piSessionId;
+      managed.session.piSessionId = pointer.piSessionId;
+    }
+    if (pointer.piSessionFile) {
+      managed.seededPiSessionFile = pointer.piSessionFile;
+      managed.session.piSessionFile = pointer.piSessionFile;
+    }
+    if (pointer.acpSessionId) managed.seededAcpSessionId = pointer.acpSessionId;
+    if (pointer.museSessionId) managed.session.museSessionId = pointer.museSessionId;
+    if (parked.provider === "claude") {
+      managed.claudeFreshThreadPending = false;
+      mirrorClaudeSessionPointer(managed, pointer.sdkSessionId);
+    }
+    // The pointer is live again: a persist must keep it, not drop it as an
+    // invalidated runtime's.
+    managed.runtimeInvalidated = false;
+    const sessionId = managed.session.id;
+    const current = readPersistedState(sessionId);
+    if (!current) return;
+    try {
+      fs.mkdirSync(path.dirname(metadataPathFor(sessionId)), { recursive: true });
+      writeJsonWithPrevious(metadataPathFor(sessionId), { ...current, ...pointer, updatedAt: nowIso() }, {
+        validate: isPersistedChatStateShape,
+        fsync: true,
+      });
+    } catch (error) {
+      logger.warn("agent_chat.parked_thread_pointer_write_failed", {
+        sessionId,
+        provider: parked.provider,
+        error: getErrorMessage(error),
+      });
+    }
+  };
+
+  /**
+   * Ask the next send to confirm that `provider` reopened the thread `ref`
+   * (`confirmParkedThreadResume`). Everything the chat holds now is what that
+   * thread is expected to know once its staged turns are in.
+   */
+  const armKeptThreadCheck = (
+    managed: ManagedChatSession,
+    provider: AgentChatProvider,
+    ref: string,
+    envelopes: readonly AgentChatEventEnvelope[] = readTranscriptEnvelopes(managed, { includeBuffered: true }),
+  ): void => {
+    let throughSequence = 0;
+    for (const envelope of envelopes) {
+      if (typeof envelope.sequence === "number" && envelope.sequence > throughSequence) throughSequence = envelope.sequence;
+    }
+    managed.parkedThreadResume = { provider, ref, throughSequence };
+  };
+
+  /**
+   * On a move to `provider`: resume the thread the chat left there, when it
+   * may be resumed, and stage only the turns it missed. False when there is
+   * none or it may not be resumed; the caller starts a new thread instead.
+   */
+  const resumeParkedProviderThread = (
+    managed: ManagedChatSession,
+    provider: AgentChatProvider,
+    contextWindow: number | null | undefined,
+  ): boolean => {
+    const parked = managed.parkedProviderThreads?.[provider];
+    if (!parked) return false;
+    const sessionId = managed.session.id;
+    const refuse = (reason: string): false => {
+      if (managed.parkedProviderThreads) delete managed.parkedProviderThreads[provider];
+      logger.info("agent_chat.parked_thread_not_resumed", { sessionId, provider, reason });
+      return false;
+    };
+    const decision = decideParkedThreadReuse(parked, {
+      provider,
+      instanceId: parkedThreadAccountId(managed),
+      presetId: managed.session.presetId?.trim() || null,
+      credentialId: managed.session.credentialId?.trim() || null,
+      routeKey: parkedThreadRouteKey(provider, managed.session),
+      laneWorktreePath: parkedThreadWorktreeKey(managed),
+      historyGeneration: normalizeHistoryGeneration(managed.historyGeneration),
+      contextWindowTokens: contextWindow ?? null,
+    }, Date.now());
+    if (!decision.reuse) return refuse(decision.reason);
+    const envelopes = readTranscriptEnvelopes(managed, { includeBuffered: true });
+    const missed = envelopesAfterSequence(envelopes, parked.heardThroughSequence);
+    if (missed === null) return refuse("heard_point_missing");
+    // The missed turns land in a thread that already holds `contextTokens`;
+    // they get only the room that leaves. Turns that do not all fit would be
+    // cut, so the chat starts a new thread with the whole chat instead.
+    const fit = buildFittedTranscriptReplay(
+      missed,
+      parkedThreadRoomLeft(parked.contextTokens, contextWindow),
+      replayMaxCharsForProvider(provider),
+      compactReplayOptions(sessionId, true),
+    );
+    if (fit.keptTurnCount < fit.turnCount) return refuse("missed_turns_do_not_fit");
+    restoreParkedThreadPointer(managed, parked);
+    managed.pendingTranscriptReplay = fit.turnCount > 0 ? fit.text : null;
+    armKeptThreadCheck(managed, provider, parked.ref, envelopes);
+    // The thread already holds the conversation up to its own last turn, and
+    // the missed turns carry the rest: the tail on top would repeat them.
+    managed.conversationTail = {
+      threadKey: providerThreadContinuityKey(managed),
+      contentKey: null,
+      pending: false,
+    };
+    persistChatState(managed);
+    logger.info("agent_chat.parked_thread_resumed", {
+      sessionId,
+      provider,
+      missedTurns: fit.turnCount,
+      keptMissedTurns: fit.keptTurnCount,
+      missedChars: managed.pendingTranscriptReplay?.length ?? 0,
+    });
+    return true;
+  };
+
+  /**
+   * Before a send relies on a resumed thread holding the conversation, check
+   * that the provider really reopened it. Several open an empty session when a
+   * resume fails (OpenCode, Droid, the ACP agents), and the missed turns alone
+   * would leave the model without the chat; such a thread gets the whole
+   * conversation instead. Runs with the runtime up, which every provider's
+   * send has by the time it builds the turn prefix.
+   */
+  const confirmParkedThreadResume = (managed: ManagedChatSession): void => {
+    const expected = managed.parkedThreadResume;
+    if (!expected) return;
+    const sessionId = managed.session.id;
+    const provider = managed.session.provider;
+    if (expected.provider !== provider) {
+      managed.parkedThreadResume = null;
+      persistChatState(managed);
+      return;
+    }
+    if (!managed.runtime) return;
+    const live = providerThreadContinuityKey(managed).ref;
+    if (
+      live === expected.ref
+      || (live === UNOPENED_PROVIDER_THREAD_REF && parkedResumeFailsLoudly(provider))
+    ) {
+      managed.parkedThreadResume = null;
+      persistChatState(managed);
+      logger.info("agent_chat.parked_thread_resume_confirmed", { sessionId, provider });
+      return;
+    }
+    const envelopes = readTranscriptEnvelopes(managed, { includeBuffered: true })
+      .filter((envelope) => typeof envelope.sequence === "number" && envelope.sequence <= expected.throughSequence);
+    const fit = buildFittedTranscriptReplay(
+      envelopes,
+      resolveSessionModelDescriptor(managed.session)?.contextWindow ?? null,
+      replayMaxCharsForProvider(provider),
+      compactReplayOptions(sessionId),
+    );
+    managed.pendingTranscriptReplay = fit.turnCount > 0 ? fit.text : null;
+    managed.parkedThreadResume = null;
+    if (managed.parkedProviderThreads) delete managed.parkedProviderThreads[provider];
+    persistChatState(managed);
+    logger.warn("agent_chat.parked_thread_resume_missed", {
+      sessionId,
+      provider,
+      liveThreadKnown: live !== UNOPENED_PROVIDER_THREAD_REF,
+      replayTurns: fit.keptTurnCount,
+    });
   };
 
   /**
@@ -20276,6 +20710,9 @@ export function createAgentChatService(args: {
     maxComposedChars?: number,
   ): ConsumedTurnContextPrefix | null => {
     if (skip) return null;
+    // A resumed kept thread is confirmed before its missed turns are relied on;
+    // a thread the provider did not really reopen gets the whole chat here.
+    confirmParkedThreadResume(managed);
     let replay = managed.pendingTranscriptReplay?.trim() ?? "";
     let reconstruction = managed.pendingReconstructionContext?.trim() ?? "";
     const restartNote = managed.pendingRestartNote?.trim() ?? "";
@@ -20292,7 +20729,19 @@ export function createAgentChatService(args: {
       budget = Number.isFinite(maxComposedChars)
         ? Math.max(0, Math.floor(maxComposedChars) - restartNoteChars - dividerChars)
         : 0;
+      const staged = replay.length;
       replay = fitTranscriptReplayTextToBudget(replay, budget);
+      // The oldest turns gave way to a long message. The header keeps its
+      // `daex chat read` hint, so the model can still read what was cut.
+      if (replay.length < staged) {
+        logger.warn("agent_chat.turn_replay_trimmed", {
+          sessionId: managed.session.id,
+          provider: managed.session.provider,
+          stagedChars: staged,
+          keptChars: replay.length,
+          missedTurnsOnly: replay.startsWith(MISSED_TURNS_REPLAY_HEADER),
+        });
+      }
     }
 
     // A replay carries the whole conversation, so the tail (always the last
@@ -20384,6 +20833,8 @@ export function createAgentChatService(args: {
     const fit = buildFittedTranscriptReplay(
       readTranscriptEnvelopes(managed, { includeBuffered: true }),
       resolveSessionModelDescriptor(managed.session)?.contextWindow ?? null,
+      undefined,
+      compactReplayOptions(managed.session.id),
     );
     if (!fit.turnCount || !fit.text.trim().length) {
       // Nothing to carry: a header that announces restored context with no
@@ -20401,8 +20852,17 @@ export function createAgentChatService(args: {
     // or a previous rotation the turn has not consumed yet) is not overwritten.
     // Both fits derive from the same transcript, so the incumbent is never
     // thinner — and clobbering it would drop a fork's disclosure staging.
-    if (!managed.pendingTranscriptReplay) {
+    // A kept thread's missed turns are the exception: the agent they were
+    // staged for is the one that is gone, so the new one needs everything.
+    // A missed-turns replay a failed send restaged (its check already passed)
+    // is caught by its header.
+    if (
+      !managed.pendingTranscriptReplay
+      || managed.parkedThreadResume
+      || managed.pendingTranscriptReplay.startsWith(MISSED_TURNS_REPLAY_HEADER)
+    ) {
       managed.pendingTranscriptReplay = fit.text;
+      managed.parkedThreadResume = null;
     }
     persistChatState(managed);
     if (fit.truncated) {
@@ -23501,6 +23961,10 @@ export function createAgentChatService(args: {
         ? managed.pendingTranscriptReplay
         : null,
       pendingRestartNote: managed.pendingRestartNote?.trim() ? managed.pendingRestartNote : null,
+      ...(managed.parkedProviderThreads && Object.keys(managed.parkedProviderThreads).length
+        ? { parkedProviderThreads: managed.parkedProviderThreads }
+        : {}),
+      ...(managed.parkedThreadResume ? { parkedThreadResume: managed.parkedThreadResume } : {}),
       ...(managed.backgroundLossWakePending ? { backgroundLossWakePending: true as const } : {}),
       ...(managed.reportedRestartLossIds?.length ? { reportedRestartLossIds: managed.reportedRestartLossIds } : {}),
       ...(managed.claudeFreshThreadPending ? { claudeFreshThreadPending: true as const } : {}),
@@ -24065,6 +24529,16 @@ export function createAgentChatService(args: {
         ...(typeof record.pendingRestartNote === "string" && record.pendingRestartNote.trim()
           ? { pendingRestartNote: record.pendingRestartNote }
           : {}),
+        // Kept provider threads and an unconfirmed resume of one; each entry is
+        // checked again before use (`parkedProviderThreads.ts`).
+        ...(() => {
+          const parkedProviderThreads = normalizeParkedProviderThreads(record.parkedProviderThreads);
+          return parkedProviderThreads ? { parkedProviderThreads } : {};
+        })(),
+        ...(() => {
+          const parkedThreadResume = normalizeParkedThreadResume(record.parkedThreadResume);
+          return parkedThreadResume ? { parkedThreadResume } : {};
+        })(),
         ...(record.backgroundLossWakePending === true ? { backgroundLossWakePending: true as const } : {}),
         ...(Array.isArray(record.reportedRestartLossIds)
           ? {
@@ -29873,7 +30347,10 @@ export function createAgentChatService(args: {
     readOrigin: (managed) => managed.transcriptReplayOrigin,
     writeOrigin: (managed, origin) => { managed.transcriptReplayOrigin = origin; },
     readForkProvenance: (managed) => readReplayForkProvenance(managed),
-    stageReplay: (managed, replay) => { managed.pendingTranscriptReplay = replay; },
+    stageReplay: (managed, replay) => {
+      managed.pendingTranscriptReplay = replay;
+      managed.parkedThreadResume = null;
+    },
     buildSourceReplay: (sourceSessionId, contextWindowTokens, budgetChars) => {
       let envelopes: AgentChatEventEnvelope[];
       try {
@@ -29888,7 +30365,7 @@ export function createAgentChatService(args: {
         });
         return null;
       }
-      return buildFittedTranscriptReplay(envelopes, contextWindowTokens, budgetChars);
+      return buildFittedTranscriptReplay(envelopes, contextWindowTokens, budgetChars, compactReplayOptions(sourceSessionId));
     },
     resetProviderSession: async (managed, runtime) => {
       await resetClaudeQuerySession(managed, runtime, "session_reset", { clearSdkSessionId: true });
@@ -32994,6 +33471,13 @@ export function createAgentChatService(args: {
        * epoch directives are kept too: the resumed thread still holds them.
        */
       codexAppServerUnresponsive?: boolean;
+      /**
+       * `model_switch` only: the switch stays on the same provider, account and
+       * route, so the thread goes on under the new model. The provider pointer
+       * and its delivered directives are kept, as an idle teardown keeps them;
+       * everything else `model_switch` does to a live turn still happens.
+       */
+      keepProviderThread?: boolean;
     },
   ): void => {
     runtimeTeardownEpochs.set(managed, runtimeTeardownEpoch(managed) + 1);
@@ -33014,6 +33498,11 @@ export function createAgentChatService(args: {
       // "Restart agent session" keeps the conversation: the next message
       // resumes the same provider thread in a fresh process.
       || openCodeReason === "restart";
+    // Whether the provider thread outlives this teardown. Separate from the
+    // reason: a same-provider model switch keeps the thread but still settles
+    // a live turn the way a switch does, not the way a closing app does.
+    const keepsProviderThread = reasonAllowsPreservation
+      || (openCodeReason === "model_switch" && options?.keepProviderThread === true);
 
     // If a prior teardown (e.g., idle_ttl) already released the runtime:
     //  - Non-terminal reasons keep the prior teardown's preserved resume
@@ -33034,7 +33523,7 @@ export function createAgentChatService(args: {
       restageSectionsForNewProviderThread(managed);
     };
     if (!managed.runtime) {
-      if (!reasonAllowsPreservation) {
+      if (!keepsProviderThread) {
         managed.runtimeInvalidated = true;
         clearDeliveredDirectiveEpoch(managed);
         restageIfThreadDropped();
@@ -33059,7 +33548,7 @@ export function createAgentChatService(args: {
         // Droid resumes a session by id on a new worker (`resumeSessionId`);
         // the same loss as OpenCode's applied here until it was listed.
         || managed.runtime.kind === "droid")
-      && reasonAllowsPreservation;
+      && keepsProviderThread;
     // Codex keeps its thread id on the session, not in runtime state, and the
     // next send resumes that thread (a failed resume throws rather than opening
     // a new one). The resumed thread already holds the lane and computer-use
@@ -33069,7 +33558,7 @@ export function createAgentChatService(args: {
     // capability that disappeared is never revoked (`revokedEpochDirectives`).
     const preserveDeliveredDirectives = preserveProviderResumeState
       || (managed.runtime.kind === "codex"
-        && (reasonAllowsPreservation || options?.codexAppServerUnresponsive === true)
+        && (keepsProviderThread || options?.codexAppServerUnresponsive === true)
         && Boolean(managed.session.threadId));
     if (managed.runtime.kind === "codex") {
       const runtime = managed.runtime;
@@ -33846,6 +34335,10 @@ export function createAgentChatService(args: {
     if (typeof persisted?.pendingRestartNote === "string" && persisted.pendingRestartNote.trim()) {
       managed.pendingRestartNote = persisted.pendingRestartNote;
     }
+    managed.parkedProviderThreads = normalizeParkedProviderThreads(persisted?.parkedProviderThreads);
+    // Kept even with nothing staged: a resumed thread that missed no turns
+    // still has to be confirmed before the chat relies on it.
+    managed.parkedThreadResume = normalizeParkedThreadResume(persisted?.parkedThreadResume);
     if (persisted?.backgroundLossWakePending === true) managed.backgroundLossWakePending = true;
     if (persisted?.reportedRestartLossIds?.length) managed.reportedRestartLossIds = [...persisted.reportedRestartLossIds];
     if (persisted?.claudeFreshThreadPending === true) managed.claudeFreshThreadPending = true;
@@ -54279,6 +54772,8 @@ export function createAgentChatService(args: {
    */
   const invalidateSessionHistory = (managed: ManagedChatSession): number => {
     const sessionId = managed.session.id;
+    // A kept thread heard turns this rewrite took out of the chat.
+    dropParkedProviderThreads(managed, "history_rewritten");
     eventHistoryBySession.delete(sessionId);
     transcriptHistoryCacheBySession.delete(sessionId);
     resolvedTranscriptPathBySession.delete(sessionId);
@@ -59173,6 +59668,7 @@ export function createAgentChatService(args: {
           : readTranscriptEnvelopes(managed, { includeBuffered: true }),
         targetDescriptor.contextWindow,
         replayMaxCharsForProvider(targetProvider),
+        compactReplayOptions(sourceId),
       )
       : null;
     // The header alone always fits, so an empty string is not the signal: a
@@ -87606,6 +88102,9 @@ export function createAgentChatService(args: {
       // purpose — it still drives the runtime teardown and title re-adoption
       // below, which any model switch needs.
       const providerChanged = previousProvider !== nextProvider;
+      // Keep the thread being left before anything below tears its runtime
+      // down or moves the chat to another account, so a move back resumes it.
+      if (providerChanged) parkOutgoingProviderThread(managed);
       // By id when the model has one: a non-Claude preset's row holds the
       // launch's own spelling (`custom:…`), which a re-sent model never matches.
       const sameModel = descriptor ? managed.session.modelId === descriptor.id : managed.session.model === nextModel;
@@ -87668,8 +88167,10 @@ export function createAgentChatService(args: {
         // An account belongs to one provider. The new provider starts on its
         // own default rather than resolving the old provider's account id
         // (a fallback step may name the account it runs on).
+        // Back on a provider whose thread the chat kept: the account that
+        // thread lives in, so the move back can resume it.
         const nextInstanceId = (isProviderInstanceProvider(nextProvider)
-          ? policy.instanceId?.trim() || undefined
+          ? policy.instanceId?.trim() || parkedThreadAccountFor(managed, nextProvider) || undefined
           : undefined) ?? currentDefaultInstanceId(nextProvider);
         if (nextInstanceId) managed.session.instanceId = nextInstanceId;
         else delete managed.session.instanceId;
@@ -87712,6 +88213,16 @@ export function createAgentChatService(args: {
       // the next rebuild re-armed the conversation tail on a thread that
       // already had it.
       let rebuildTurnContext = false;
+      // Another model on the same provider, account and route continues the
+      // same thread. Named before any teardown, while the runtime still holds
+      // it: the next send checks the provider really reopened it (OpenCode,
+      // Droid and the ACP agents open an empty session when they cannot), as
+      // after a move back.
+      const keepsThreadAcrossSwitch = modelChanged && !providerChanged && !launchRouteChanged && !route.leavesCredential;
+      const keptThread = keepsThreadAcrossSwitch && !(managed.runtime?.kind === "cursor" && managed.runtime.busy)
+        ? savedProviderThread(managed)
+        : null;
+      if (keptThread) armKeptThreadCheck(managed, managed.session.provider, keptThread.ref);
       if (managed.runtime && modelChanged && !liveCodexSettings && !liveMuseSettings) {
         // A busy Cursor run on the same provider finishes its turn and resets
         // after. A move to another provider stops it now, as every other
@@ -87720,7 +88231,11 @@ export function createAgentChatService(args: {
         if (managed.runtime.kind === "cursor" && managed.runtime.busy && !providerChanged) {
           managed.runtime.pendingModelSwitchReset = true;
         } else {
-          teardownRuntime(managed, "model_switch");
+          // A kept thread is resumed by the next runtime on the new model, as
+          // it already is when no runtime was live at the switch. Dropping it
+          // left OpenCode, Droid, Copilot, Pi and the ACP agents with a new,
+          // empty thread and only the short conversation tail.
+          teardownRuntime(managed, "model_switch", keepsThreadAcrossSwitch ? { keepProviderThread: true } : undefined);
           rebuildTurnContext = true;
         }
       }
@@ -87776,14 +88291,19 @@ export function createAgentChatService(args: {
         // On a move to another provider the old provider's ACP config options
         // go too: they describe a session that is gone, and the new one
         // reports its own when it opens.
-        forgetProviderThreadPointer(managed, { dropAcpConfigSnapshot: providerChanged });
+        forgetProviderThreadPointer(managed, { dropAcpConfigSnapshot: providerChanged, keepParkedThreads: true });
         if (nextProvider === "claude") managed.claudeFreshThreadPending = true;
         managed.runtimeInvalidated = true;
         managed.acpReasoningEffortInvalidated = false;
         clearDeliveredDirectiveEpoch(managed);
-        // The CTO carries its notes, open work and the conversation tail onto
-        // any new thread; a full replay would fill the new model's window.
-        if (managed.session.identityKey !== "cto") {
+        managed.parkedThreadResume = null;
+        // Back on a provider the chat ran before: resume the thread it left
+        // there and stage only the turns it missed (the CTO too).
+        const resumedParkedThread = providerChanged
+          && resumeParkedProviderThread(managed, nextProvider, descriptor?.contextWindow);
+        // Otherwise a new thread. The CTO carries its notes, open work and the
+        // conversation tail onto it; a replay would fill the new model's window.
+        if (!resumedParkedThread && managed.session.identityKey !== "cto") {
           stageTranscriptReplayOnSession(
             managed,
             readTranscriptEnvelopes(managed, { includeBuffered: true }),
@@ -91903,6 +92423,12 @@ export function createAgentChatService(args: {
       throw new Error("A user message id is required to rewind files.");
     }
     const provider = managed.session.provider;
+    // A rewind takes the chat back to before a message; a thread kept from
+    // another provider may have heard what comes after it.
+    if (!dryRun) {
+      dropParkedProviderThreads(managed, "rewind");
+      persistChatState(managed);
+    }
     // A provider id this build does not know takes Claude's path, as it always has.
     const strategy: RewindStrategy = Object.hasOwn(REWIND_STRATEGIES, provider)
       ? REWIND_STRATEGIES[provider as keyof typeof REWIND_STRATEGIES]

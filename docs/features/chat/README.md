@@ -1727,6 +1727,9 @@ Unfinished state is recovered and cleaned on reload.
   `model_switch`) invalidate provider pointers; non-terminal (`idle_ttl`,
   `budget_eviction`, `pool_compaction`, `paused_run`, `project_close`,
   `shutdown`) persist state so the next turn resumes the same provider session.
+  A `model_switch` that stays on the same provider, account and route passes
+  `keepProviderThread` and keeps the pointer like a non-terminal reason (see
+  [Switching models and providers](#switching-models-and-providers)).
 - **Unattended release:** with no client connected, the brain releases quiet
   chats after 30 s (`releaseUnattendedRuntimes`, `brainIdleMemory.ts`), keeping
   live turns, pending sends, pending input and claimed background work.
@@ -2031,6 +2034,65 @@ knowing:
 - `ade.agentChat.event` (push) is the envelope stream.
 - Provider connections live on `ade.ai.*` (OpenCode OAuth and keys, Pi login,
   Cursor Cloud fleet); cloud agents on `ade.cloudAgents.*`.
+
+### Switching models and providers
+
+A chat can change model or provider mid-conversation (`updateSession`). What
+the next model gets depends on where it lands:
+
+| Switch | Provider thread | What the next send carries |
+|---|---|---|
+| Same provider, same account and route | Kept (`teardownRuntime(…, { keepProviderThread: true })`); each provider applies the new model when it reopens the session | Nothing extra: the thread already holds the conversation |
+| To a provider the chat never ran on | New thread | A compact replay of the whole chat |
+| Back to a provider the chat ran on before | The thread it left there, resumed (`parkedProviderThreads.ts`) | Only the turns it missed, compact |
+| Back, but the kept thread may not be resumed | New thread | A compact replay of the whole chat |
+
+**Compact replay** (`crossProviderReplayFork.ts`, `detail: "compact"`): every
+message word for word, one line per tool call (`[tool call: Read]
+file_path=…`, `[command failed (exit 1): npm test]`), no tool output, and a
+note that turns a trim left out can be read with `daex chat read <id> --page`.
+On 448 real chats it was about 83% smaller than the old full replay, and a
+trim to fit dropped far fewer of the person's own messages. Tool output is
+stale by the time another model reads it; the model re-reads files instead.
+The full renderer is kept for counting import turns and for fitting replays
+saved before this change.
+
+**Kept threads.** A move to another provider keeps the thread the chat leaves
+(`parkOutgoingProviderThread`): its pointer, the account, preset, key and
+worktree it ran under, the last turn it finished (`heardThroughSequence`), its
+context size and its prompt-cache lifetime. They are saved with the chat and
+survive a restart. A move back resumes it unless:
+
+- the account, preset, key, Pi profile or worktree changed;
+- the history was rewritten since (an edit or rerun of a turn, a rewind);
+- it already fills more than 80% of the new model's window, or the turns it
+  missed would not all fit in the room it leaves (a thread of unknown size
+  counts as 80% full);
+- it is both cold (past its cache lifetime) and over 100k tokens, where
+  re-reading it at full price costs more than a compact replay. A signed-in
+  Codex thread never goes cold.
+
+A move back that names no account returns to the account the kept thread
+lives in, while that account is still signed in. Cloud agents (Cursor Cloud,
+Devin Cloud), a thread under continuity recovery and a Claude thread never
+written to are not kept.
+
+**Every resume is confirmed.** OpenCode, Droid and the ACP agents open an
+empty session when they cannot reopen a saved one, without an error. Before
+the first send after a move back, or after another model on the same
+provider, uses the thread, `confirmParkedThreadResume`
+compares the session the provider really opened with the kept one; on a
+mismatch it replaces the missed turns with a compact replay of the whole chat.
+Codex, Claude and Pi fail loudly on a failed resume and take their own
+recovery path.
+
+**Providers.** All 13 chat providers go through the same switch path. Claude,
+Codex and Cursor already kept their thread on a same-provider switch;
+OpenCode, Droid, Copilot, Pi, Muse and the ACP agents (Kimi, Qwen, Grok,
+Devin, Antigravity) now do too. A CLI session cannot switch provider
+(`agentCliSessionActions.ts`), so nothing here applies to the CLI surface.
+The CTO gets the same behaviour; a CTO on a new thread still gets its static
+block and the conversation tail instead of a replay.
 
 ### Handoff and fork
 
