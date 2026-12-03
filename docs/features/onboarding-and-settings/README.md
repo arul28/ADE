@@ -17,7 +17,9 @@ work from its checkout copies. The sidebar keeps the list you were browsing.
 starts with **All machines** and marks which machines reported so an offline
 checkout does not look idle. The machine menu scopes chat and lane activity.
 Issues linked to lanes and pull requests appear once across copies. The issue
-list and read-only board show the latest status reported by the tracker.
+list and read-only board show the latest status reported by the tracker. **Browse
+Linear issues** opens the workspace browser with its status and assignee filters.
+**New Linear issue** opens the issue form for review and submission.
 
 **Connected workspaces and copies** shows trackers found in linked work and
 lists physical checkout paths separately. The CTO card reads the project's

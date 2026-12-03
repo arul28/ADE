@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowClockwise, Bell, ChatCircleDots, CirclesThree, GitBranch, ListChecks, NotePencil, SlidersHorizontal } from "@phosphor-icons/react";
+import { ArrowClockwise, Bell, ChatCircleDots, CirclesThree, GitBranch, ListChecks, NotePencil, Plus, SlidersHorizontal } from "@phosphor-icons/react";
 import { BRAND } from "../../../shared/brand";
 import { newClientSendId } from "../../../shared/adeCloud/chatQueue";
 import { checkoutSlotId, THIS_MACHINE_ID } from "../../../shared/machineIdentity";
@@ -13,6 +13,8 @@ import { selectActiveProjectStateKey, useAppStore } from "../../state/appStore";
 import { accountReadStamp } from "../../state/accountScopedStorage";
 import { isReadStillOwned, useAccountOwnedDropEpoch } from "../../state/accountOwnedCaches";
 import { isWebClientMode } from "../../lib/webClientMode";
+import { requestIssueCreate } from "../../lib/issueCreateRequests";
+import { requestLinearPaneOpen } from "../../lib/linearIssueQuickViewNavigation";
 import { openStartChatDraft } from "../../lib/workDraft";
 import { HomeAction } from "./ProjectWelcomeHome";
 import { openChatInWork } from "../../lib/workSessionRequests";
@@ -198,6 +200,12 @@ function ProjectIssues({ issues, machine, loading, hasCheckouts, available, retr
   return <section className="kit-card ade-home-card">
     <WelcomeCardHead icon={ListChecks} title="Issues" count={available ? shown.length : null}
       action={shown.length ? { label: "Board", onClick: () => setBoardOpen(true) } : !loading && hasCheckouts && !available ? { label: "Retry", onClick: retry } : null} />
+    <div className="ade-project-issue-actions">
+      <button className="kit-card-head-action" type="button" onClick={requestLinearPaneOpen}>Browse Linear issues</button>
+      <button className="kit-card-head-action" type="button" onClick={() => requestIssueCreate({ provider: "linear" })}>
+        <Plus size={12} aria-hidden /> New Linear issue
+      </button>
+    </div>
     {machine !== ALL_SCOPE ? <label className="ade-project-home-filter"><input type="checkbox" checked={linkedOnly} onChange={(event) => setLinkedOnly(event.target.checked)} /> Linked to work on this machine</label> : null}
     {!shown.length ? <Empty>{loading ? "Loading linked issues…" : available ? "No linked issues yet."
       : hasCheckouts ? "Couldn’t load linked issues for this project." : "Connect a checkout to see its linked issues."}</Empty>
