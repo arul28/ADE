@@ -683,7 +683,8 @@ final class AccountCloudStore: ObservableObject {
       return kept.proof
     }
     let generation = accountGeneration
-    if let running = savedProofReads[id] {
+    // A fresh ask never takes the answer of a read that began before it.
+    if !fresh, let running = savedProofReads[id] {
       let proof = await running.value.proof
       // The account changed while it was out: none of it is this account's.
       return generation == accountGeneration ? proof : nil
@@ -700,7 +701,7 @@ final class AccountCloudStore: ObservableObject {
     savedProofReads[id] = read
     let result = await read.value
     // After a reset another account's read may hold this key: clear only our own.
-    if generation == accountGeneration { savedProofReads[id] = nil }
+    if generation == accountGeneration, savedProofReads[id] == read { savedProofReads[id] = nil }
     // The account changed while it was out: none of it is this account's.
     guard generation == accountGeneration else { return nil }
     // Only an answer is kept ("none saved" included); a failed read is asked again next time.

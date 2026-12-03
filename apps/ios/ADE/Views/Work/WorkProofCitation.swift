@@ -47,6 +47,8 @@ struct WorkProofCitationView: View {
 
   @Environment(\.workProofCitations) private var citations
   @State private var viewerOpen = false
+  /// A saved picture with no proof record here, open full screen from its own bytes.
+  @State private var savedViewerOpen = false
   @State private var seekRequest: Double?
   /// The chapters stay behind their toggle until the person opens them.
   @State private var chaptersOpen = false
@@ -108,7 +110,7 @@ struct WorkProofCitationView: View {
         if let saved {
           VStack(alignment: .leading, spacing: 6) {
             // Once awake, the chat's host is asked for the proof again; found, the live view loads it.
-            savedMedia(saved, label: caption.isEmpty ? (saved.source == .video ? "Video proof" : "Proof") : caption) {
+            savedMedia(saved, label: caption.isEmpty ? (saved.source == .video ? "Video proof" : "Proof") : caption, onOpen: { savedViewerOpen = true }) {
               await citations?.resolveMissing?(artifactId)
             }
             if !caption.isEmpty {
@@ -129,6 +131,21 @@ struct WorkProofCitationView: View {
           .padding(10)
           .frame(maxWidth: .infinity, alignment: .leading)
           .background(ADEColor.recessedBackground.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+      }
+      .fullScreenCover(isPresented: $savedViewerOpen) {
+        if let saved, let image = UIImage(data: saved.data) {
+          ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+            WorkProofZoomableImage(image: image).ignoresSafeArea()
+            Button { savedViewerOpen = false } label: {
+              Image(systemName: "xmark.circle.fill")
+                .font(.title2)
+                .foregroundStyle(.white.opacity(0.85))
+                .padding()
+            }
+            .accessibilityLabel("Close")
+          }
         }
       }
       .task(id: "\(artifactId)|\(citations?.linkLive ?? false)") {
