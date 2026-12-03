@@ -16,6 +16,7 @@ import { createReportOnce, PROJECT_REGISTRY_ATTACH, wasRemovedFromRegistry } fro
 import { createPhaseClock, type PhaseClock } from "../../../../desktop/src/shared/phaseClock";
 import { unansweringRootOf } from "../../../../desktop/src/main/services/state/unansweringRoots";
 import { resolveBrainLoopWatchdogThresholdMs, trackBrainLoopWatchdogProjectOpen } from "../runtime/brainLoopWatchdog";
+import { followRenamedProject } from "./renamedFolder";
 import { logSlowProjectOpen } from "./projectFilesystemKind";
 import { QUEUED_OPEN_PHASE, type ProjectOpenStrikes } from "./projectOpenStrikes";
 import { BRAND } from "../../../../desktop/src/shared/brand";
@@ -617,6 +618,9 @@ export class ProjectScopeRegistry {
       this.projectRegistry.assertProjectDataAvailable(record);
     } catch (error) {
       openTracker.done();
+      // The person may have renamed its folder: the project is then under its new one.
+      await followRenamedProject(record.rootPath).catch(() => null);
+      if (!this.projectRegistry.get(projectId)) return await this.get(projectId, options);
       // A check that was itself slow (a drive that barely answers) is a slow open too.
       logSlowProjectOpen({
         logger: this.options.logger,

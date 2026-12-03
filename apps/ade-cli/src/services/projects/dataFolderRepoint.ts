@@ -45,8 +45,10 @@ import {
  * crash between them reruns the history pass at the next open;
  * `daex-repointed.json` beside it records the moves already done.
  *
- * DAEX-WINDOW: delete this module and its call in `bootstrap.ts` when the
- * window ends (after a last open of every project has run it).
+ * DAEX-WINDOW: delete `repointMovedDataFolders`, `repointMovedHome` and their
+ * calls when the window ends (after a last open of every project has run
+ * them). `spellingsOf`, `repointDatabasePaths` and `carryAgentHistory` stay:
+ * a renamed project folder uses them (`renamedFolder.ts`).
  */
 
 export type RepointPair = { from: string[]; to: string };
@@ -83,7 +85,7 @@ function realpathOrNull(value: string): string | null {
 }
 
 /** Every spelling of `base` a stored path may start with: as given, its real path, and on Windows both separators. */
-function spellingsOf(base: string): string[] {
+export function spellingsOf(base: string): string[] {
   const out = new Set<string>([path.resolve(base)]);
   const real = realpathOrNull(path.dirname(base));
   if (real) out.add(path.join(real, path.basename(base)));
@@ -207,7 +209,7 @@ function remapAny(value: string, pairs: RepointPair[]): string | null {
  * owns the transaction. Returns the old lane paths that moved (for the
  * history pass) and how many values changed.
  */
-function repointDatabasePaths(db: PathRewriteDb, pairs: RepointPair[], projectRoot: string): { rowsChanged: number; movedPaths: string[] } {
+export function repointDatabasePaths(db: PathRewriteDb, pairs: RepointPair[], projectRoot: string): { rowsChanged: number; movedPaths: string[] } {
   let rowsChanged = 0;
   const movedPaths = new Set<string>();
   for (const [table, column] of [...PATH_COLUMNS, ...EXTRA_PATH_COLUMNS]) {
@@ -251,7 +253,7 @@ function repointDatabasePaths(db: PathRewriteDb, pairs: RepointPair[], projectRo
 }
 
 /** Renames each agent's history for the moved paths and carries folder trust. */
-function carryAgentHistory(pairs: RepointPair[], movedPaths: string[]): { moved: number; trust: number; problems: string[] } {
+export function carryAgentHistory(pairs: RepointPair[], movedPaths: string[]): { moved: number; trust: number; problems: string[] } {
   let moved = 0;
   let trust = 0;
   const problems: string[] = [];

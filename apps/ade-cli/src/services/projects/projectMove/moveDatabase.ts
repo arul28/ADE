@@ -287,15 +287,33 @@ export type DatabaseSummary = {
   lanes: Array<{ id: string; name: string; worktreePath: string; status: string; laneType: string }>;
 };
 
-/** Read-only look at a project's database, for the checks and the verification. */
-export function readProjectDatabaseSummary(dbPath: string): DatabaseSummary {
+function openForRead(dbPath: string): DatabaseSyncType {
   const { DatabaseSync } = loadNodeSqlite();
   // A project ADE has open keeps rows in its write-ahead log, which only a
   // normal (read-only) open sees. A closed one has no log, and `immutable=1`
   // reads it without leaving `-wal`/`-shm` files behind or taking locks.
-  const db = fs.existsSync(`${dbPath}-wal`)
+  return fs.existsSync(`${dbPath}-wal`)
     ? new DatabaseSync(dbPath, { readOnly: true })
     : new DatabaseSync(`file:${encodeURI(dbPath)}?immutable=1`, { readOnly: true });
+}
+
+/** The folders a project's database says it was opened in, the latest first. Empty when it can't be read. */
+export function readSavedProjectRoots(dbPath: string): string[] {
+  try {
+    const db = openForRead(dbPath);
+    try {
+      return db.prepare("select root_path as root from projects order by last_opened_at desc").all().map((row) => String(row.root));
+    } finally {
+      db.close();
+    }
+  } catch {
+    return [];
+  }
+}
+
+/** Read-only look at a project's database, for the checks and the verification. */
+export function readProjectDatabaseSummary(dbPath: string): DatabaseSummary {
+  const db = openForRead(dbPath);
   try {
     const projects = db.prepare("select id from projects").all() as Array<{ id: string }>;
     const lanes = hasTable(db, "lanes")

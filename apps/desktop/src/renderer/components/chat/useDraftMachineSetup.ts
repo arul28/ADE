@@ -74,7 +74,7 @@ export function useDraftMachineSetup({
   /** The folders of the projects already on the clone dialog's machine (it suggests one beside them). */
   const cloneOtherPaths = useMemo(
     () => (cloneDialog
-      ? connections.find((connection) => connection.target.id === cloneDialog.targetId)?.projects.map((project) => project.rootPath) ?? []
+      ? connections.find((connection) => connection.target.id === cloneDialog.targetId)?.projects.flatMap((project) => (project.exists === false ? [] : [project.rootPath])) ?? []
       : []),
     [cloneDialog, connections],
   );
