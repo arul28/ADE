@@ -9,7 +9,7 @@ import { isCloudMacInstanceId } from "./cloudMac";
  * A DAEX Cloud Linux computer's DAEX can take minutes to answer after the
  * provider says it runs: 45 s and 190 s measured (2026-12-01/02). After hours
  * asleep the provider can rebuild the computer and boot it fresh, which took
- * 14 minutes once (2026-12-03): a surface then waits again
+ * 17 minutes once (2026-12-03): a surface then waits again
  * (`connectMachine`), it doesn't say the computer is out of reach.
  */
 export const WOKEN_MACHINE_CONNECT_WAIT_MS = 6 * 60_000;

@@ -32424,9 +32424,9 @@ extension SyncService {
 
   /// How long an open waits for an ADE Cloud computer it woke: the wake
   /// starts the computer, and its ADE answers once the computer is up. After
-  /// a long sleep that took 14 minutes once (the desktop waits about as long,
+  /// a long sleep that took 17 minutes once (the desktop waits about as long,
   /// `connectMachine`). Leaving the screen or a Disconnect ends the wait.
-  static let cloudWakeConnectTimeout: Duration = .seconds(18 * 60)
+  static let cloudWakeConnectTimeout: Duration = .seconds(24 * 60)
   /// The same wait for a DAEX Cloud Mac: its session, boot and the brain's
   /// start take minutes (the desktop's `WOKEN_MAC_CONNECT_WAIT_MS`).
   static let cloudMacWakeConnectTimeout: Duration = .seconds(6 * 60)

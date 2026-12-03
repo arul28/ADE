@@ -16,8 +16,8 @@ import {
 import type { OpenProjectBinding } from "../../shared/types/core";
 import { WOKEN_MACHINE_STILL_STARTING } from "../../shared/wokenMachine";
 
-/** A cloud computer can take 14 minutes to start after hours asleep; one connect waits `WOKEN_MACHINE_CONNECT_WAIT_MS`. */
-const SLOW_START_ROUNDS = 3;
+/** A cloud computer can take 17 minutes to start after hours asleep; one connect waits `WOKEN_MACHINE_CONNECT_WAIT_MS`. */
+const SLOW_START_ROUNDS = 4;
 
 /** The address of the machine; throws a `MachineConnectError` with the plain sentence when it can't. */
 export async function connectMachine(machineKey: string, options?: MachineConnectOptions): Promise<MachineAddress> {
