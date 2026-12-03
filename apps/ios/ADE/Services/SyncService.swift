@@ -15642,8 +15642,8 @@ final class SyncService: ObservableObject {
   }
 
   /// Marks a scout's chat. Its reads and sends become `bots.call` to the
-  /// scout's home (`homeFleetKey`), never the tab's machine; the stream is the
-  /// scout chat reader (`BotChatStreams`) until the brain streams it.
+  /// scout's home (`homeFleetKey`), never the tab's machine; its stream is
+  /// `BotChatStreams` (the home's live scouts scope, else `bots.call`).
   func setBotChatScope(sessionId: String, botId: String, homeFleetKey: String) {
     let trimmedSessionId = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmedSessionId.isEmpty else { return }
@@ -15654,6 +15654,22 @@ final class SyncService: ObservableObject {
       projectId: "",
       rootPath: ""
     )
+  }
+
+  /// The focused machine's link as a scout chat stream needs it; nil while
+  /// it can't take a request.
+  var focusedBotChatLink: BotChatLink? {
+    guard let machineKey = focusedMachineKey, canSendLiveRequests() else { return nil }
+    return BotChatLink(
+      machineKey: machineKey,
+      generation: connectionGeneration,
+      chatStreaming: supportsChatStreaming,
+      chatLogV2: supportsChatLogV2
+    )
+  }
+
+  func sendFocusedBotChatEnvelope(type: String, payload: [String: Any]) -> Bool {
+    sendEnvelope(type: type, requestId: nil, payload: payload)
   }
 
   /// The scout whose chat this is, or nil.
@@ -25613,6 +25629,14 @@ final class SyncService: ObservableObject {
     case "command_result", "file_response", "terminal_snapshot", "terminal_history", "chat_history",
          "chat_tool_result":
       resolve(requestId: requestId, result: .success(payload))
+    case "chat_subscribe" where BotChatStreams.shared.claims(payload, machineKey: focusedMachineKey),
+         "chat_event" where BotChatStreams.shared.claims(payload, machineKey: focusedMachineKey):
+      // A scout's chat: its stream owns the answer and the rows.
+      if let machineKey = focusedMachineKey {
+        await BotChatStreams.shared.receive(type: type, payload: payload, machineKey: machineKey, generation: generation)
+      }
+    case "bots_event":
+      BotsStore.shared.handleEvent(payload)
     case "chat_subscribe":
       if supportsChatStreaming,
          let dict = payload as? [String: Any] {
@@ -27596,6 +27620,8 @@ final class SyncService: ObservableObject {
   }
 
   private func restoreChatEventSubscriptions() {
+    // Open scout chats subscribe on the new socket themselves (`chatScope: "bot"`).
+    BotChatStreams.shared.linksChanged()
     guard canSendLiveRequests(), supportsChatStreaming else { return }
     for sessionId in subscribedChatSessionIds.sorted() {
       // The hello carried this resume and the host ran it.

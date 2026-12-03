@@ -182,10 +182,12 @@ enum BotsPreviewData {
 struct BotsListPreviewScreen: View {
   @EnvironmentObject private var machineFleet: MachineFleet
   var empty = false
+  /// One computer of the person's own, focused, that is off.
+  var ownComputerOff = false
 
   var body: some View {
     NavigationStack {
-      PersonalChatsScreen(scouts: true, fixtureChats: BotsPreviewData.chats)
+      PersonalChatsScreen(scouts: true, fixtureChats: BotsPreviewData.chats, fixtureOwnComputerOff: ownComputerOff)
     }
     .onAppear {
       if empty { BotsStore.shared.loadFixtureRows([]) } else { BotsPreviewData.loadStore() }

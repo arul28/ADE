@@ -117,7 +117,9 @@ struct BotsListSection: View {
         .buttonStyle(.plain)
         .accessibilityLabel("New \(Brand.botNoun)")
       }
-      .padding(.top, waiting.isEmpty ? 0 : 14)
+      // Under "Needs you" the gap matches the one above "Chats" (14): the +
+      // button's 36 pt target already puts 10 above the title.
+      .padding(.top, waiting.isEmpty ? 0 : 4)
       if let projectName = legacyCtoProjectName {
         // The open project's CTO before it has a scout record (an older
         // brain): its own CTO screen, on its project's home machine.

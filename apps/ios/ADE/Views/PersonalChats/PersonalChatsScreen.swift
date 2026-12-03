@@ -13,8 +13,9 @@ struct PersonalChatsScreen: View {
   /// pushed (the ‹ then pops it).
   var onClose: (() -> Void)? = nil
   /// The Scouts tab: every scout above the chats (`BotsListSection`). The
-  /// scouts are read from the account on appear, after this phone's writes
-  /// and when the app comes to the front; never on a timer.
+  /// scouts are read from the account on appear, after this phone's writes,
+  /// when the app comes to the front and when a connected machine says they
+  /// changed (`bots_event`); never on a timer.
   var scouts = false
   @ObservedObject private var bots = BotsStore.shared
   @Environment(\.scenePhase) private var scenePhase
@@ -27,6 +28,9 @@ struct PersonalChatsScreen: View {
   #if DEBUG
   /// The preview screens' plain chats; nil reads the machines.
   var fixtureChats: [AgentChatSessionSummary]? = nil
+  /// The preview screens' machines: one computer of the person's own,
+  /// focused, that can't be reached; false reads the real machines.
+  var fixtureOwnComputerOff = false
   #endif
   @Environment(\.dismiss) private var dismiss
   @State private var searchText = ""
@@ -239,7 +243,7 @@ struct PersonalChatsScreen: View {
   /// person's own computers can't be reached (never for DAEX Cloud alone).
   private var scoutsChatsNotice: Label<Text, Image>? {
     guard hasOwnComputer else { return nil }
-    if syncService.connectionState.isHostUnreachable, ownComputerFocused {
+    if focusedHostUnreachable, ownComputerFocused {
       return Label("Offline · showing saved chats", systemImage: "wifi.slash")
     }
     if !failedMachineNames.isEmpty && !visibleSessions.isEmpty {
@@ -248,13 +252,26 @@ struct PersonalChatsScreen: View {
     return nil
   }
 
+  private var focusedHostUnreachable: Bool {
+    #if DEBUG
+    if fixtureOwnComputerOff { return true }
+    #endif
+    return syncService.connectionState.isHostUnreachable
+  }
+
   private var ownComputerFocused: Bool {
+    #if DEBUG
+    if fixtureOwnComputerOff { return true }
+    #endif
     guard let key = syncService.focusedMachineKey else { return false }
     return !syncService.cloudMachineFleetKeys.contains(key)
   }
 
   private var hasOwnComputer: Bool {
-    ownComputerFocused || machineFleet.machines.contains { !$0.isCloud }
+    #if DEBUG
+    if fixtureOwnComputerOff { return true }
+    #endif
+    return ownComputerFocused || machineFleet.machines.contains { !$0.isCloud }
   }
 
   // MARK: Scouts header

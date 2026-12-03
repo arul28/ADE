@@ -1195,7 +1195,12 @@ final class BotsStore: ObservableObject {
     let started = generation
     let task = Task { @MainActor in
       loading = true
-      defer { loading = false }
+      defer {
+        loading = false
+        // Cleared before anyone awaiting it resumes, so a read asked for
+        // after this one ends always starts a new one.
+        if started == generation { readTask = nil }
+      }
       do {
         let fresh = try await client.readAll()
         guard started == generation else { return }
@@ -1209,7 +1214,70 @@ final class BotsStore: ObservableObject {
     }
     readTask = task
     await task.value
-    readTask = nil
+  }
+
+  // MARK: Live changes (`bots_event`)
+
+  private var eventReadTask: Task<Void, Never>?
+
+  /// A `bots_event` from any machine the phone is connected to. `status`
+  /// (from a scout that machine hosts) updates that one row in place;
+  /// `registry` (or a status for a scout this phone does not know yet) reads
+  /// the list again, debounced. The reads on appear and foreground stay.
+  func handleEvent(_ payload: Any) {
+    guard let event = payload as? [String: Any], let kind = event["kind"] as? String else { return }
+    #if DEBUG
+    if fixtureMode { return }
+    #endif
+    // Never read yet (the Scouts tab was not opened): its first read covers it.
+    guard loaded || readTask != nil else { return }
+    if kind == "status",
+       let botId = event["botId"] as? String,
+       let status = event["status"] as? [String: Any],
+       applyStatus(botId: botId, status: status) {
+      return
+    }
+    guard kind == "registry" || kind == "status" else { return }
+    scheduleEventRead()
+  }
+
+  /// Puts one scout's new status row in place. False when the row can't be
+  /// placed (an unknown scout, an unreadable status): the caller reads again.
+  private func applyStatus(botId: String, status: [String: Any]) -> Bool {
+    guard loaded, BotRegistry.isBotId(botId), let held = bot(botId) else { return false }
+    let incomingAt = (status["updatedAt"] as? String).flatMap(BotRegistry.parseISODate)
+    // A status older than the one shown (events from two sockets can cross) changes nothing.
+    if let heldStatus = held.status, let heldAt = BotRegistry.parseISODate(heldStatus.updatedAt),
+       let incomingAt, incomingAt < heldAt {
+      return true
+    }
+    let key = BotRegistry.settingKey(.status, botId)
+    let next = rows.filter { $0.key != key } + [BotRegistryRowInput(
+      scope: BotRegistry.scope,
+      key: key,
+      value: status,
+      updatedAt: (status["updatedAt"] as? String) ?? BotRegistry.nowISO()
+    )]
+    let parsed = BotRegistry.parse(next)
+    guard parsed.bots.first(where: { $0.id == botId })?.status != nil else { return false }
+    rows = next
+    registry = parsed
+    return true
+  }
+
+  /// Several changes in a row become one read.
+  private func scheduleEventRead() {
+    eventReadTask?.cancel()
+    let started = generation
+    eventReadTask = Task { @MainActor [weak self] in
+      try? await Task.sleep(nanoseconds: 750_000_000)
+      guard let self, !Task.isCancelled, started == self.generation else { return }
+      self.eventReadTask = nil
+      // A read that started before the change may not hold it: wait for it, then read.
+      if let running = self.readTask { await running.value }
+      guard started == self.generation else { return }
+      await self.reload()
+    }
   }
 
   /// A sign-out or another account: the last account's scouts go, on screen too.
@@ -1217,6 +1285,8 @@ final class BotsStore: ObservableObject {
     generation &+= 1
     readTask?.cancel()
     readTask = nil
+    eventReadTask?.cancel()
+    eventReadTask = nil
     rows = []
     registry = BotRegistryParse()
     loaded = false
@@ -1324,31 +1394,83 @@ final class BotsStore: ObservableObject {
   #endif
 }
 
-// MARK: - A scout's chat when the host has no live stream for it
+// MARK: - A scout's chat stream
 
-/// The scout's chat lives in its home's scouts scope, not in a project, so
-/// the chat views reach it through `bots.call` (`chat.*` methods). Until the
-/// brain streams it (`chat_subscribe` with `chatScope: "bot"`), an open chat
-/// reads its history once and then drains `chat.streamEvents` while it is on
-/// screen and the app is in front: nothing runs for a closed chat.
+/// One live link to a machine, as a scout's chat stream needs it. A new
+/// socket is a new `generation`: what was subscribed on the old one is gone.
+struct BotChatLink: Equatable {
+  let machineKey: String
+  let generation: UInt64
+  let chatStreaming: Bool
+  let chatLogV2: Bool
+}
+
+extension SyncService {
+  /// The live link to `machineKey` (the focused machine's, or another
+  /// machine's roster link); nil while it is not live.
+  func botChatLink(machineKey: String) -> BotChatLink? {
+    if machineKey == focusedMachineKey { return focusedBotChatLink }
+    return machineFleet?.connection(for: machineKey)?.botChatLink
+  }
+
+  /// Sends one chat envelope on `link`, only while that same socket is up.
+  func sendBotChatEnvelope(_ type: String, payload: [String: Any], link: BotChatLink) -> Bool {
+    guard botChatLink(machineKey: link.machineKey) == link else { return false }
+    if link.machineKey == focusedMachineKey {
+      return sendFocusedBotChatEnvelope(type: type, payload: payload)
+    }
+    return machineFleet?.connection(for: link.machineKey)?.send(type: type, requestId: nil, payload: payload) ?? false
+  }
+}
+
+/// A scout's chat lives in its home's scouts scope, not in a project. While it
+/// is on screen it follows the home's live stream: `chat_subscribe` with
+/// `chatScope: "bot"` on the scout's home, resumed from the thread's last
+/// sequence after a reconnect. A home whose DAEX does not serve that scope
+/// (it answers `unavailable`, never answers, or answers an empty snapshot for
+/// a chat that has rows) is read the old way instead: the history once, then
+/// `chat.streamEvents` through `bots.call` while the app is in front. One way
+/// at a time per chat, so no row arrives twice. Nothing runs for a closed chat.
 @MainActor
 final class BotChatStreams {
   static let shared = BotChatStreams()
 
+  enum Mode: Equatable {
+    /// The home is not live (a resting cloud scout shows its saved copy).
+    case waiting
+    /// `chat_subscribe` went out on this link; its answer decides.
+    case subscribing(BotChatLink)
+    /// The home streams the chat on this link.
+    case live(BotChatLink)
+    /// Read through `bots.call` on this link.
+    case polling(BotChatLink)
+  }
+
   private struct Stream {
     let botId: String
+    var mode: Mode = .waiting
+    /// The wait for the home, the polling loop or the subscribe watchdog.
     var task: Task<Void, Never>?
-    var cursor: Int = 0
+    var cursor = 0
     var stalled = false
-    /// The history snapshot is in; a resumed stream only drains what is new.
-    var snapshotDone = false
+    /// Polling's history read is in; a resumed poll only drains what is new.
+    var historyDone = false
     /// Stopped because the app left the front; it starts again when it is back.
     var paused = false
+    /// The transport `seq` of the last live row (older hosts' resume point).
+    var legacySeq: Int?
+    /// The link whose answer showed it does not serve the scouts scope.
+    var scopeUnsupportedOn: BotChatLink?
+    /// The last subscribe answered an empty snapshot: the home had nothing
+    /// to follow yet. Polling subscribes again once it sees a row; an empty
+    /// answer then means the home does not serve the scope.
+    var resubscribeOnActivity = false
   }
 
   private var streams: [String: Stream] = [:]
   private weak var sync: SyncService?
   private var activeObserver: NSObjectProtocol?
+  private static let subscribeAnswerWaitNanoseconds: UInt64 = 10_000_000_000
 
   init() {
     // A chat still on screen when the app comes back picks up where it stopped.
@@ -1359,14 +1481,114 @@ final class BotChatStreams {
     }
   }
 
+  func isOpen(_ sessionId: String) -> Bool { streams[sessionId] != nil }
+  func isStalled(_ sessionId: String) -> Bool { streams[sessionId]?.stalled == true }
+  func mode(_ sessionId: String) -> Mode? { streams[sessionId]?.mode }
+
+  func open(sessionId: String, botId: String, sync: SyncService, requestSnapshot: Bool) {
+    self.sync = sync
+    guard var stream = streams[sessionId] else {
+      streams[sessionId] = Stream(botId: botId)
+      advance(sessionId)
+      return
+    }
+    guard requestSnapshot else {
+      advance(sessionId)
+      return
+    }
+    // A fresh snapshot (Retry, or the screen asked for one).
+    stream.stalled = false
+    stream.paused = false
+    switch stream.mode {
+    case .live(let link), .subscribing(let link):
+      streams[sessionId] = stream
+      subscribe(sessionId, link: link, requestSnapshot: true)
+    case .polling(let link):
+      stream.historyDone = false
+      streams[sessionId] = stream
+      startPolling(sessionId, link: link)
+    case .waiting:
+      streams[sessionId] = stream
+      advance(sessionId)
+    }
+  }
+
+  func close(sessionId: String) {
+    guard let stream = streams.removeValue(forKey: sessionId) else { return }
+    stream.task?.cancel()
+    switch stream.mode {
+    case .live(let link), .subscribing(let link):
+      sendUnsubscribe(sessionId, botId: stream.botId, link: link)
+    case .polling, .waiting:
+      break
+    }
+  }
+
+  /// A link went live or came back (`restoreChatSubscriptions`): every open
+  /// scout chat checks its home again and subscribes on the new socket.
+  func linksChanged() {
+    for sessionId in streams.keys.sorted() { advance(sessionId) }
+  }
+
+  private func bot(_ botId: String) -> BotSummary? { BotsStore.shared.bot(botId) }
+
+  /// The live link to the scout's home, or nil. Reads only this phone's
+  /// connection state: reading never wakes a computer.
+  private func homeLink(_ botId: String) -> BotChatLink? {
+    guard let sync, let bot = bot(botId) else { return nil }
+    let view = sync.botHomeView(bot)
+    guard view.live, let fleetKey = view.fleetKey else { return nil }
+    return sync.botChatLink(machineKey: fleetKey)
+  }
+
+  /// Puts the chat in the right mode for its home's current link.
+  private func advance(_ sessionId: String) {
+    guard var stream = streams[sessionId] else { return }
+    guard let link = homeLink(stream.botId) else {
+      if case .waiting = stream.mode, stream.task != nil || stream.paused { return }
+      stream.task?.cancel()
+      stream.mode = .waiting
+      stream.task = Task { @MainActor [weak self] in await self?.waitForHome(sessionId) }
+      streams[sessionId] = stream
+      return
+    }
+    switch stream.mode {
+    case .live(let current) where current == link:
+      return
+    case .subscribing(let current) where current == link:
+      return
+    case .polling(let current) where current == link:
+      if stream.task != nil || stream.paused { return }
+      startPolling(sessionId, link: link)
+      return
+    default:
+      break
+    }
+    if link.chatStreaming, stream.scopeUnsupportedOn != link {
+      subscribe(sessionId, link: link, requestSnapshot: false)
+    } else {
+      startPolling(sessionId, link: link)
+    }
+  }
+
+  /// Until the home is live, only this phone's own state is checked (a
+  /// resting cloud scout shows its saved copy from the account meanwhile).
+  private func waitForHome(_ sessionId: String) async {
+    while !Task.isCancelled, streams[sessionId] != nil {
+      if pauseIfInBackground(sessionId) { return }
+      if let botId = streams[sessionId]?.botId, homeLink(botId) != nil {
+        streams[sessionId]?.task = nil
+        advance(sessionId)
+        return
+      }
+      try? await Task.sleep(nanoseconds: 3_000_000_000)
+    }
+  }
+
   private func resumePaused() {
     for (sessionId, stream) in streams where stream.paused && stream.task == nil {
-      var next = stream
-      next.paused = false
-      next.task = Task { @MainActor [weak self] in
-        await self?.run(sessionId: sessionId, botId: stream.botId)
-      }
-      streams[sessionId] = next
+      streams[sessionId]?.paused = false
+      advance(sessionId)
     }
   }
 
@@ -1378,47 +1600,172 @@ final class BotChatStreams {
     return true
   }
 
-  func isOpen(_ sessionId: String) -> Bool { streams[sessionId] != nil }
-  func isStalled(_ sessionId: String) -> Bool { streams[sessionId]?.stalled == true }
+  // MARK: The live stream
 
-  func open(sessionId: String, botId: String, sync: SyncService, requestSnapshot: Bool) {
-    self.sync = sync
-    if var stream = streams[sessionId], stream.task != nil {
-      guard requestSnapshot else { return }
-      stream.task?.cancel()
-      stream.task = nil
-      streams[sessionId] = stream
+  private func subscribe(_ sessionId: String, link: BotChatLink, requestSnapshot: Bool) {
+    guard var stream = streams[sessionId], let sync else { return }
+    stream.task?.cancel()
+    stream.task = nil
+    var payload: [String: Any] = [
+      "chatScope": "bot",
+      "botId": stream.botId,
+      "sessionId": sessionId,
+      "maxBytes": syncChatSubscriptionMaxBytes,
+    ]
+    let resumePoint = sync.chatThreadKey(for: sessionId).flatMap { sync.chatThreadRegistry.resumePoint(for: $0) }
+    for (field, value) in chatThreadSubscribeResumeFields(
+      hostSupportsChatLogV2: link.chatLogV2,
+      includeResume: !requestSnapshot,
+      resumePoint: resumePoint,
+      legacySinceSeq: stream.legacySeq
+    ) {
+      payload[field] = value
     }
-    var stream = streams[sessionId] ?? Stream(botId: botId)
-    stream.stalled = false
-    stream.paused = false
-    if requestSnapshot { stream.snapshotDone = false }
+    guard sync.sendBotChatEnvelope("chat_subscribe", payload: payload, link: link) else {
+      // The socket just went: the next link (or the wait) takes it from here.
+      stream.mode = .waiting
+      stream.task = Task { @MainActor [weak self] in
+        try? await Task.sleep(nanoseconds: 3_000_000_000)
+        await self?.waitForHome(sessionId)
+      }
+      streams[sessionId] = stream
+      return
+    }
+    stream.mode = .subscribing(link)
+    // No answer at all: the home does not serve the scope.
     stream.task = Task { @MainActor [weak self] in
-      await self?.run(sessionId: sessionId, botId: botId)
+      try? await Task.sleep(nanoseconds: Self.subscribeAnswerWaitNanoseconds)
+      guard let self, !Task.isCancelled, self.streams[sessionId]?.mode == .subscribing(link) else { return }
+      self.streams[sessionId]?.task = nil
+      self.markScopeUnsupported(sessionId, link: link)
     }
     streams[sessionId] = stream
   }
 
-  func close(sessionId: String) {
-    streams.removeValue(forKey: sessionId)?.task?.cancel()
+  private func sendUnsubscribe(_ sessionId: String, botId: String, link: BotChatLink) {
+    _ = sync?.sendBotChatEnvelope("chat_unsubscribe", payload: [
+      "chatScope": "bot",
+      "botId": botId,
+      "sessionId": sessionId,
+    ], link: link)
   }
 
-  private func bot(_ botId: String) -> BotSummary? { BotsStore.shared.bot(botId) }
+  private func markScopeUnsupported(_ sessionId: String, link: BotChatLink) {
+    guard var stream = streams[sessionId] else { return }
+    stream.scopeUnsupportedOn = link
+    stream.resubscribeOnActivity = false
+    streams[sessionId] = stream
+    startPolling(sessionId, link: link)
+  }
 
-  private func run(sessionId: String, botId: String) async {
-    guard let sync else { return }
-    // Reading never wakes a computer: until the home is live (a resting cloud
-    // scout shows its saved copy from the account meanwhile), only this
-    // phone's own connection state is checked.
-    var bot: BotSummary?
-    while !Task.isCancelled, streams[sessionId] != nil {
-      if pauseIfInBackground(sessionId) { return }
-      if let current = self.bot(botId), sync.botHomeView(current).live { bot = current; break }
-      try? await Task.sleep(nanoseconds: 3_000_000_000)
+  /// True when this frame is for an open scout chat on `machineKey`; the
+  /// connection then hands it to `receive` and nothing else applies it.
+  func claims(_ payload: Any, machineKey: String?) -> Bool {
+    guard let machineKey,
+          let sessionId = (payload as? [String: Any])?["sessionId"] as? String,
+          let stream = streams[sessionId] else { return false }
+    switch stream.mode {
+    case .live(let link), .subscribing(let link), .polling(let link):
+      return link.machineKey == machineKey
+    case .waiting:
+      return sync?.botChatId(for: sessionId) != nil
     }
-    guard let bot, !Task.isCancelled else { return }
+  }
+
+  /// A `chat_subscribe` answer or a `chat_event` for a claimed scout chat,
+  /// from the socket of `generation` on `machineKey`.
+  func receive(type: String, payload: Any, machineKey: String, generation: UInt64) async {
+    guard let dict = payload as? [String: Any], let sessionId = dict["sessionId"] as? String,
+          let stream = streams[sessionId] else { return }
+    switch (type, stream.mode) {
+    case ("chat_subscribe", .subscribing(let link)) where link.machineKey == machineKey && link.generation == generation:
+      await receiveSnapshot(dict, sessionId: sessionId, link: link)
+    case ("chat_event", .live(let link)) where link.machineKey == machineKey && link.generation == generation:
+      await receiveEvent(dict, sessionId: sessionId, link: link)
+    default:
+      // An answer to a subscribe this chat no longer waits on, a row while it
+      // polls, or a row from an old socket: never applied twice.
+      break
+    }
+  }
+
+  private func receiveSnapshot(_ dict: [String: Any], sessionId: String, link: BotChatLink) async {
+    guard let sync else { return }
+    if dict["unavailable"] is [String: Any] {
+      markScopeUnsupported(sessionId, link: link)
+      return
+    }
+    let decoded = await Task.detached(priority: .userInitiated) {
+      chatThreadDecodeSnapshot(dict, hostSupportsChatLogV2: link.chatLogV2)
+    }.value
+    guard var stream = streams[sessionId], stream.mode == .subscribing(link) else { return }
+    stream.task?.cancel()
+    stream.task = nil
+    guard let decoded else {
+      streams[sessionId] = stream
+      markScopeUnsupported(sessionId, link: link)
+      return
+    }
+    if decoded.events.isEmpty && decoded.pinnedEvents.isEmpty {
+      // The home keeps no live subscription for an empty answer: there was
+      // nothing to follow there (yet), or it did not serve the scope. Never
+      // applied: an empty snapshot would blank a chat that has rows.
+      if stream.resubscribeOnActivity {
+        streams[sessionId] = stream
+        markScopeUnsupported(sessionId, link: link)
+        return
+      }
+      stream.resubscribeOnActivity = true
+      streams[sessionId] = stream
+      startPolling(sessionId, link: link)
+      return
+    }
+    stream.mode = .live(link)
+    stream.stalled = false
+    stream.resubscribeOnActivity = false
+    if !decoded.resumed || decoded.resumeKind == "sequence" { stream.legacySeq = nil }
+    streams[sessionId] = stream
+    if let key = sync.chatThreadKey(for: sessionId) {
+      sync.chatThreadRegistry.routeSnapshot(decoded, key: key)
+    }
+  }
+
+  private func receiveEvent(_ dict: [String: Any], sessionId: String, link: BotChatLink) async {
+    guard let sync else { return }
+    let seq = (dict["seq"] as? NSNumber)?.intValue
+    if let seq, let last = streams[sessionId]?.legacySeq, seq <= last { return }
+    let decoded = await Task.detached(priority: .userInitiated) {
+      chatThreadDecodeLiveEvent(dict)
+    }.value
+    guard let decoded, streams[sessionId]?.mode == .live(link),
+          let key = sync.chatThreadKey(for: sessionId) else { return }
+    if let seq { streams[sessionId]?.legacySeq = seq }
+    sync.chatThreadRegistry.routeLive(decoded, key: key)
+    sync.applyChatSessionMetaModeUpdateIfNeeded(envelope: decoded.envelope, rawPayload: dict)
+  }
+
+  // MARK: The fallback: `bots.call`
+
+  private func startPolling(_ sessionId: String, link: BotChatLink) {
+    guard var stream = streams[sessionId] else { return }
+    stream.task?.cancel()
+    stream.mode = .polling(link)
+    stream.paused = false
+    stream.task = Task { @MainActor [weak self] in await self?.poll(sessionId, link: link) }
+    streams[sessionId] = stream
+  }
+
+  private func poll(_ sessionId: String, link: BotChatLink) async {
+    guard let sync, let botId = streams[sessionId]?.botId else { return }
+    // Still the chat's way on this link: a newer socket or mode takes over.
+    func current() -> BotSummary? {
+      guard !Task.isCancelled, streams[sessionId]?.mode == .polling(link) else { return nil }
+      return bot(botId)
+    }
+    if pauseIfInBackground(sessionId) { return }
     // The history first, as a snapshot of the thread.
-    if streams[sessionId]?.snapshotDone != true {
+    if streams[sessionId]?.historyDone != true {
+      guard let bot = current() else { return }
       do {
         let raw = try await sync.botsCall(bot, method: "chat.getEventHistory", args: ["maxBytes": syncChatSubscriptionMaxBytes])
         var dict = (raw as? [String: Any]) ?? [:]
@@ -1427,37 +1774,55 @@ final class BotChatStreams {
         let decoded = await Task.detached(priority: .userInitiated) {
           chatThreadDecodeSnapshot(dict, hostSupportsChatLogV2: false)
         }.value
+        guard current() != nil else { return }
         if let decoded, let key = sync.chatThreadKey(for: sessionId) {
           sync.chatThreadRegistry.routeSnapshot(decoded, key: key)
         }
       } catch {
-        guard !Task.isCancelled else { return }
+        guard current() != nil else { return }
         streams[sessionId]?.stalled = true
+        streams[sessionId]?.task = nil
         if let key = sync.chatThreadKey(for: sessionId) {
           sync.chatThreadRegistry.markSnapshotStalled(key, message: error.localizedDescription)
         }
         return
       }
-      streams[sessionId]?.snapshotDone = true
+      streams[sessionId]?.historyDone = true
+      streams[sessionId]?.stalled = false
     }
     // Then what happens next, while the chat is open and the app is in front.
     var idleRounds = 0
-    while !Task.isCancelled, streams[sessionId] != nil {
+    while current() != nil {
       if pauseIfInBackground(sessionId) { return }
-      if let current = self.bot(botId), sync.botHomeView(current).live {
-        let cursor = streams[sessionId]?.cursor ?? 0
-        if let raw = try? await sync.botsCall(current, method: "chat.streamEvents", args: ["cursor": cursor, "limit": 200]) as? [String: Any] {
-          let events = (raw["events"] as? [[String: Any]]) ?? []
-          if let next = (raw["nextCursor"] as? NSNumber)?.intValue { streams[sessionId]?.cursor = next }
-          for event in events {
-            guard let payload = event["payload"] as? [String: Any],
-                  let live = await Task.detached(priority: .userInitiated, operation: { chatThreadDecodeLiveEvent(payload) }).value,
-                  let key = sync.chatThreadKey(for: sessionId) else { continue }
-            sync.chatThreadRegistry.routeLive(live, key: key)
-          }
-          idleRounds = events.isEmpty ? idleRounds + 1 : 0
-          if (raw["hasMore"] as? Bool) == true { continue }
+      if homeLink(botId) != link {
+        // The home's socket changed or went: subscribe again there, or wait.
+        streams[sessionId]?.task = nil
+        advance(sessionId)
+        return
+      }
+      guard let bot = current() else { return }
+      let cursor = streams[sessionId]?.cursor ?? 0
+      if let raw = try? await sync.botsCall(bot, method: "chat.streamEvents", args: ["cursor": cursor, "limit": 200]) as? [String: Any] {
+        guard current() != nil else { return }
+        let events = (raw["events"] as? [[String: Any]]) ?? []
+        if let next = (raw["nextCursor"] as? NSNumber)?.intValue { streams[sessionId]?.cursor = next }
+        for event in events {
+          guard let payload = event["payload"] as? [String: Any],
+                let live = await Task.detached(priority: .userInitiated, operation: { chatThreadDecodeLiveEvent(payload) }).value,
+                current() != nil,
+                let key = sync.chatThreadKey(for: sessionId) else { continue }
+          sync.chatThreadRegistry.routeLive(live, key: key)
         }
+        // The home had nothing to follow when it was asked; it has now. The
+        // snapshot it answers replaces what polling showed, so no row doubles.
+        if !events.isEmpty, streams[sessionId]?.resubscribeOnActivity == true,
+           link.chatStreaming, streams[sessionId]?.scopeUnsupportedOn != link {
+          streams[sessionId]?.task = nil
+          subscribe(sessionId, link: link, requestSnapshot: false)
+          return
+        }
+        idleRounds = events.isEmpty ? idleRounds + 1 : 0
+        if (raw["hasMore"] as? Bool) == true { continue }
       }
       // Quick while things happen, slower once the chat is quiet.
       let wait: UInt64 = idleRounds < 5 ? 1_500_000_000 : 4_000_000_000

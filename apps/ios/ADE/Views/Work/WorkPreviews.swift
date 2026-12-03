@@ -1872,6 +1872,8 @@ enum ADEPreviewScreen: String, CaseIterable {
   /// The Scouts tab and a scout's screens over fixture rows. See `BotsPreviews.swift`.
   case botsList = "bots-list"
   case botsListEmpty = "bots-list-empty"
+  /// The Scouts tab while the person's own computer (the focused one) is off.
+  case botsListOwnOff = "bots-list-own-off"
   case botsNew = "bots-new"
   case botScreen = "bot-screen"
   case botScreenOffline = "bot-screen-offline"
@@ -2276,6 +2278,8 @@ struct ADEPreviewScreenHost: View {
       BotsListPreviewScreen()
     case .botsListEmpty:
       BotsListPreviewScreen(empty: true)
+    case .botsListOwnOff:
+      BotsListPreviewScreen(ownComputerOff: true)
     case .botsNew:
       NewBotPreviewScreen()
     case .botScreen:
