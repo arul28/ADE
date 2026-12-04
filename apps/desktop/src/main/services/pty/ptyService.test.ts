@@ -7563,9 +7563,9 @@ describe("ptyService", () => {
         mockPty._emitter.emit("data", "parsed before dispose\r\n");
         // Let the headless mirror parse the output; the debounce is still pending.
         await vi.advanceTimersByTimeAsync(100);
-        const snapshotWrites = () => mocks.writeFileSync.mock.calls
-          .filter(([filePath]) => String(filePath).includes(`terminal-snapshots${path.sep}${sessionId}.json`))
-          .map(([, data]) => String(data));
+        const snapshotCalls = () => mocks.writeFileSync.mock.calls
+          .filter(([filePath]) => String(filePath).includes(`terminal-snapshots${path.sep}${sessionId}.json`));
+        const snapshotWrites = () => snapshotCalls().map(([, data]) => String(data));
         const writesBefore = snapshotWrites().length;
         mockPty._emitter.emit("data", "queued at dispose\r\n");
 
@@ -7581,7 +7581,7 @@ describe("ptyService", () => {
         expect(settled[1]).toContain("parsed before dispose");
         expect(settled[1]).toContain("queued at dispose");
         expect(mocks.renameSync).toHaveBeenCalledWith(
-          expect.stringContaining(`${sessionId}.json.`),
+          snapshotCalls().at(-1)![0],
           expect.stringMatching(new RegExp(`terminal-snapshots[\\\\/]${sessionId}\\.json$`)),
         );
       } finally {

@@ -95,7 +95,9 @@ export function registerNotch(args: {
   const logosPath = app.isPackaged
     ? path.join(process.resourcesPath, "native", "notch-logos")
     : path.join(app.getAppPath(), "native", "ADENotchHelper", "Logos");
-  const available = mac && process.env.ADE_NOTCH !== "0" && fs.existsSync(helperPath);
+  /** The helper is built for macOS 14. */
+  const newEnough = mac && Number.parseInt(process.getSystemVersion(), 10) >= 14;
+  const available = newEnough && process.env.ADE_NOTCH !== "0" && fs.existsSync(helperPath);
 
   let settings: NotchSettings = mergeNotchSettings(defaultNotchSettings(args.mayBeOnByDefault || simulate), args.savedSettings);
   let helper: NotchHelper | null = null;
@@ -160,6 +162,8 @@ export function registerNotch(args: {
     // The chat may be muted; its banner waits for the answer too.
     if (preferences === "loading") return "quiet";
     if (event.sessionId && (preferences.mutedSessionIds ?? []).includes(event.sessionId)) return "quiet";
+    // Settings exist for some computers, and which one this is stays unknown: its banner follows them.
+    if (event.machine && !event.machineKey && Object.keys(preferences.machines ?? {}).length > 0) return "quiet";
     const { scope, scopedOff, quietHours } = resolveAttentionScope(preferences, {
       projectIds: event.projectIds,
       machineKey: event.machine ? event.machineKey : args.notificationMachineKey(),
@@ -191,6 +195,7 @@ export function registerNotch(args: {
   // ── Project windows watch Focus only while the notch could show something.
   const support = (): NotchSupport => {
     if (!mac) return { supported: false, reason: NOTCH_COPY.notMac };
+    if (!newEnough) return { supported: false, reason: NOTCH_COPY.oldMac };
     return available && hasNotch && hasBuiltInScreen() ? { supported: true } : { supported: false, reason: NOTCH_COPY.noNotch };
   };
   const status = (): NotchStatus => ({ support: support(), settings, watching });
@@ -299,8 +304,8 @@ export function registerNotch(args: {
     setSettings,
     /** A macOS banner about to show: not for an event the notch shows. */
     banner(alert: AttentionDesktopAlert, post: () => void): void {
-      const subject = watching ? alertSubject(alert) : null;
-      if (subject) peeks.holdBanner(subject, post);
+      const subject = alertSubject(alert);
+      if (subject && (watching || peeks.tookJustNow(subject))) peeks.holdBanner(subject, post);
       else post();
     },
     quickPrompt: {

@@ -39,7 +39,7 @@ export type NotchCommand =
 /** What the person, or the Mac, did with a peek. */
 export type NotchPeekEvent =
   | { type: "open"; id: string }
-  /** Its text is on screen. */
+  /** Their text is on screen, or the person (or the clock) put them away. */
   | { type: "shown"; ids: string[] }
   /** It could not show: no notched screen now, or a Focus or screen sharing is on. */
   | { type: "dropped"; id: string; reason: string };
@@ -133,7 +133,7 @@ export function createNotchHelper(args: {
       args.onScreen?.(notch);
     } else if (event.type === "open" && typeof event.id === "string") {
       args.onPeek?.({ type: "open", id: event.id });
-    } else if (event.type === "shown" && Array.isArray(event.ids)) {
+    } else if ((event.type === "shown" || event.type === "dismissed") && Array.isArray(event.ids)) {
       args.onPeek?.({ type: "shown", ids: event.ids.map(String) });
     } else if (event.type === "dropped" && typeof event.id === "string") {
       args.onPeek?.({ type: "dropped", id: event.id, reason: String(event.reason) });

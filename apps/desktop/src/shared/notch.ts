@@ -202,6 +202,7 @@ export function notchSummaryDetail(kinds: readonly NotchEventKind[]): string {
 
 export const NOTCH_COPY = {
   notMac: "Only a Mac with a notch has this.",
+  oldMac: "The notch needs macOS 14 or later.",
   web: `Open ${BRAND.NAME} on a Mac with a notch to use this.`,
   noNotch: "This Mac's screen has no notch, or its lid is closed. Notifications work as usual.",
   summaryTitle: "While you were away",

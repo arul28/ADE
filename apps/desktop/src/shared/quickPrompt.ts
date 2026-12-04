@@ -186,7 +186,6 @@ export type QuickPromptShow = {
   notch?: { width: number; height: number } | null;
 };
 
-/** The page's answer to a show: its box is on screen at this zoom (main sizes the window by it). */
 /**
  * Where the box (the bar, the composer or a card) sits in the pop-up window, in
  * CSS pixels; main multiplies by the page's zoom. On a Mac with a notch the
@@ -195,6 +194,7 @@ export type QuickPromptShow = {
  */
 export type QuickPromptBox = { x: number; y: number; width: number; height: number };
 
+/** The page's answer to a show: its box is on screen at this zoom (main sizes the window by it). */
 export type QuickPromptReady = { seq: number; zoomFactor: number; box?: QuickPromptBox | null };
 
 /** A box from the page, or null when it is not one (main trusts no shape from a renderer). */

@@ -7,7 +7,7 @@ import PackageDescription
 let package = Package(
     name: "ADENotchHelper",
     platforms: [
-        // Observation and `.spring(duration:bounce:)`. Every Mac with a notch runs it.
+        // Observation and `.spring(duration:bounce:)`. DAEX starts the helper only on macOS 14 and later.
         .macOS(.v14),
     ],
     products: [

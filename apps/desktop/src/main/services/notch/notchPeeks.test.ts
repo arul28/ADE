@@ -20,13 +20,13 @@ const done: NotchDeskEvent = {
 };
 
 function start() {
-  const state = { away: false, notch: true, muted: false, peeks: [] as string[], banners: 0, summaryBanners: 0 };
+  const state = { away: false, notch: true, muted: false, account: "user-1", peeks: [] as string[], banners: 0, summaryBanners: 0 };
   const peeks = createNotchPeeks({
     now: () => Date.now(),
     settings: () => defaultNotchSettings(true),
     daexInFront: () => false,
     away: () => state.away,
-    account: () => "user-1",
+    account: () => state.account,
     allow: () => (state.muted ? "quiet" : "show"),
     draw: (peek) => {
       if (state.notch) state.peeks.push(peek.id);
@@ -75,6 +75,13 @@ describe("createNotchPeeks", () => {
       r.report();
       r.wait(NOTCH_BANNER_HOLD_MS);
       r.state.muted = true;
+      r.drop();
+    }, { peeks: 1, banners: 0, summaryBanners: 0 }],
+    ["none when another account signed in before the Mac dropped its peek", (r) => {
+      r.banner();
+      r.report();
+      r.wait(NOTCH_BANNER_HOLD_MS);
+      r.state.account = "user-2";
       r.drop();
     }, { peeks: 1, banners: 0, summaryBanners: 0 }],
     ["one for each turn of a chat that finishes twice", (r) => { r.banner(); r.report(); r.report(2); r.wait(5_000); r.banner(); r.report(); r.report(2); }, { peeks: 2, banners: 0, summaryBanners: 0 }],

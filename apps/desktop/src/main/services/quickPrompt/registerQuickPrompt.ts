@@ -147,7 +147,7 @@ export function registerQuickPrompt(args: {
   // the notch grows down at once and the box shows inside it once painted
   // (docs/plans/daex-notch.md). The helper only draws the black shape; the box
   // is this same pop-up window, placed under the notch and raised over it.
-  /** The box's place in the window as the page last measured it, in CSS pixels, and that page's zoom. */
+  /** The box's place in the window as the page last measured it in a notch show, in CSS pixels, and that page's zoom. */
   let lastBox: QuickPromptBox | null = null;
   let lastZoom = 1;
   /** This show hangs from that notch: set at the press, kept until the hide. */
@@ -499,7 +499,7 @@ export function registerQuickPrompt(args: {
     const zoomFactor = typeof record.zoomFactor === "number" ? record.zoomFactor : Number.NaN;
     // The box first: the notch grows to it and the window is placed by it.
     const box = readQuickPromptBox(record.box);
-    if (box && controller.ownsWebContents(event.sender.id)) {
+    if (box && notchShow && controller.ownsWebContents(event.sender.id)) {
       lastBox = box;
       if (Number.isFinite(zoomFactor) && zoomFactor > 0) lastZoom = zoomFactor;
       resizeNotch();
@@ -517,7 +517,7 @@ export function registerQuickPrompt(args: {
   });
   popupOn(IPC.quickPromptPopupBox, (_event, input) => {
     const box = readQuickPromptBox(input);
-    if (!box) return;
+    if (!box || !notchShow) return;
     lastBox = box;
     resizeNotch();
   });

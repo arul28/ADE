@@ -46,6 +46,8 @@ final class NotchModel {
     @ObservationIgnored private var canvas: CGSize = .zero
     @ObservationIgnored private var clock: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
+    /// The state the last move goes to; `phase` follows once the old content has faded.
+    @ObservationIgnored private var target: NotchPhase = .hidden
     /// A collapse is under way; its rows are already reported gone.
     @ObservationIgnored private var closing = false
     /// Peeks that landed while the quick prompt was open; they show once it closes.
@@ -82,7 +84,7 @@ final class NotchModel {
         switch command {
         case .peek(let item): peek(item)
         case .dismiss:
-            guard phase == .peek else { return }
+            guard target == .peek else { return }
             let ids = items.map(\.id)
             collapse()
             emit(.dismissed(ids: ids, reason: "dismiss"))
@@ -105,7 +107,7 @@ final class NotchModel {
             emit(.dropped(id: item.id, reason: "quiet"))
             return
         }
-        switch phase {
+        switch target {
         case .compose:
             pending.removeAll { $0.id == item.id }
             pending.append(item)
@@ -115,9 +117,9 @@ final class NotchModel {
             withAnimation(Self.morph) {
                 items.removeAll { $0.id == item.id }
                 items.insert(item, at: 0)
+                if hovering { listOpen = items.count > 1 }
             }
-            // Still growing: `reveal` reports it with the rest.
-            if contentVisible { emit(.shown(ids: [item.id])) }
+            reportShown()
             restartClock()
         default:
             // From nothing, or over a peek on its way out (whose rows were
@@ -130,6 +132,7 @@ final class NotchModel {
     }
 
     func open(_ item: PeekItem) {
+        guard target == .peek else { return }
         let others = items.map(\.id).filter { $0 != item.id }
         emit(.open(id: item.id))
         if !others.isEmpty { emit(.dismissed(ids: others, reason: "open")) }
@@ -138,14 +141,14 @@ final class NotchModel {
 
     /// A two-finger swipe up over the peek puts it away.
     func swipeAway() {
-        guard phase == .peek, open else { return }
+        guard target == .peek, open else { return }
         let ids = items.map(\.id)
         collapse()
         emit(.dismissed(ids: ids, reason: "swipe"))
     }
 
     func setHovering(_ value: Bool) {
-        guard phase == .peek, open else {
+        guard target == .peek, open else {
             hovering = false
             return
         }
@@ -156,6 +159,7 @@ final class NotchModel {
             guard items.count > 1 else { return }
             fitCanvas(NotchLayout.peek(notch, rows: items.count))
             withAnimation(Self.morph) { listOpen = true }
+            reportShown()
         } else {
             if listOpen {
                 withAnimation(Self.morph) { listOpen = false }
@@ -196,7 +200,7 @@ final class NotchModel {
     }
 
     private func composeClose() {
-        guard phase == .compose, !closing else { return }
+        guard target == .compose, !closing else { return }
         collapse()
     }
 
@@ -204,6 +208,7 @@ final class NotchModel {
 
     private func expand(to next: NotchPhase) {
         generation += 1
+        target = next
         closing = false
         let g = generation
         if phase == .hidden || !open {
@@ -233,7 +238,13 @@ final class NotchModel {
 
     private func reveal() {
         withAnimation(Self.fadeIn) { contentVisible = true }
-        if phase == .peek { emit(.shown(ids: items.map(\.id))) }
+        reportShown()
+    }
+
+    /// Tells DAEX which rows have their text on screen: not the ones behind "+N".
+    private func reportShown() {
+        guard contentVisible, target == .peek else { return }
+        emit(.shown(ids: items.prefix(listOpen ? NotchLayout.maxRows : 1).map(\.id)))
     }
 
     private func collapse() {
@@ -250,6 +261,7 @@ final class NotchModel {
             }
             self.after(0.36, g) {
                 self.phase = .hidden
+                self.target = .hidden
                 self.closing = false
                 self.items = []
                 self.canvas = .zero
@@ -274,6 +286,7 @@ final class NotchModel {
         pending = []
         items = []
         phase = .hidden
+        target = .hidden
         closing = false
         open = false
         contentVisible = false
@@ -289,7 +302,7 @@ final class NotchModel {
         let wait = seconds ?? peekSeconds
         clock = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(wait))
-            guard !Task.isCancelled, let self, self.phase == .peek, !self.hovering else { return }
+            guard !Task.isCancelled, let self, self.target == .peek, !self.hovering else { return }
             let ids = self.items.map(\.id)
             self.collapse()
             self.emit(.dismissed(ids: ids, reason: "timeout"))

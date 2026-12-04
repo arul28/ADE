@@ -28,7 +28,8 @@ type Queued = { event: NotchDeskEvent; subject: NotchSubject; account: string | 
 type Drawn = {
   open: QuickPromptOpenInMain;
   subjects: NotchSubject[];
-  summary: string | null;
+  /** The summary's line for the chats it may still name; null when none is left. */
+  summary: (() => string | null) | null;
   mayFallBack: () => boolean;
   account: string | null;
   /** Its text was on screen. */
@@ -96,18 +97,19 @@ export function createNotchPeeks(deps: {
     // The lid closed, or the helper stopped, after the person had it on screen.
     if (peek.seen) return;
     if (peek.summary) {
-      if (!deps.daexInFront()) deps.summaryBanner(peek.summary, () => openPeek(peek));
+      const detail = peek.summary();
+      if (detail && !deps.daexInFront()) deps.summaryBanner(detail, () => openPeek(peek));
       return;
     }
     for (const subject of peek.subjects) {
       claimedAt.delete(subject);
       const post = replaced.get(subject);
       replaced.delete(subject);
-      if (post && peek.mayFallBack()) showBanner(subject, post);
+      if (post && peek.mayFallBack()) post();
     }
   };
 
-  const draw = (peek: NotchPeek, open: QuickPromptOpenInMain, subjects: NotchSubject[], summary: string | null, mayFallBack: () => boolean = () => true): void => {
+  const draw = (peek: NotchPeek, open: QuickPromptOpenInMain, subjects: NotchSubject[], summary: Drawn["summary"], mayFallBack: () => boolean = () => true): void => {
     remember(drawn, peek.id, { open, subjects, summary, mayFallBack, account: deps.account(), seen: false });
     if (!deps.draw(peek)) dropped(peek.id);
   };
@@ -139,20 +141,24 @@ export function createNotchPeeks(deps: {
   /** Back at the Mac: everything that came meanwhile is one line. */
   const showSummary = (): void => {
     // The person's choices may have changed meanwhile: a chat muted on the phone, quiet hours.
-    const waiting = queue.filter(({ event, account }) =>
+    const allowed = (items: Queued[]): Queued[] => items.filter(({ event, account }) =>
       account === deps.account() && deps.settings().events[event.kind] && deps.allow(event) !== "quiet");
+    const line = (items: Queued[]): string => notchSummaryDetail(items.map(({ event }) => event.kind));
+    const waiting = allowed(queue);
     queue = [];
     stopWaiting();
     // DAEX in front already shows it all.
     if (waiting.length === 0 || deps.daexInFront()) return;
-    const detail = notchSummaryDetail(waiting.map(({ event }) => event.kind));
     const only = waiting.length === 1 ? waiting[0]!.event.open : null;
     summaries += 1;
     draw(
-      { id: `summary:${summaries}`, kind: "summary", title: NOTCH_COPY.summaryTitle, detail },
+      { id: `summary:${summaries}`, kind: "summary", title: NOTCH_COPY.summaryTitle, detail: line(waiting) },
       only ?? { kind: "route", route: "/work", projectKey: null },
       waiting.map(({ subject }) => subject),
-      detail,
+      () => {
+        const left = allowed(waiting);
+        return left.length > 0 ? line(left) : null;
+      },
     );
   };
   const checkBack = (): void => {
@@ -178,7 +184,8 @@ export function createNotchPeeks(deps: {
         // Its banner is already on screen.
         if (recent(banneredAt, subject, SAME_EVENT_MS)) continue;
         remember(claimedAt, subject, deps.now());
-        replaced.delete(subject);
+        // A peek nobody has seen yet still needs the banner kept for it.
+        if (drawn.get(event.entry)?.seen !== false) replaced.delete(subject);
         if (!deps.away()) {
           drawEvent({ event, subject }, allowed);
           continue;
@@ -209,14 +216,21 @@ export function createNotchPeeks(deps: {
     lost(): void {
       for (const id of [...drawn.keys()]) dropped(id);
     },
+    /** The notch took this event moments ago, though it may be gone since. */
+    tookJustNow: (subject: NotchSubject): boolean => recent(claimedAt, subject, NOTCH_BANNER_HOLD_MS),
     /**
      * A macOS banner about to show. It waits for the windows' own report of the
      * same event, and shows only when the notch did not take it.
      */
     holdBanner(subject: NotchSubject, post: () => void): void {
+      const account = deps.account();
+      // Another account's chat never shows in this one.
+      const show = (): void => {
+        if (account === deps.account()) showBanner(subject, post);
+      };
       const timer = setTimeout(() => {
-        if (recent(claimedAt, subject, SAME_EVENT_MS)) remember(replaced, subject, post);
-        else showBanner(subject, post);
+        if (recent(claimedAt, subject, SAME_EVENT_MS)) remember(replaced, subject, show);
+        else show();
       }, NOTCH_BANNER_HOLD_MS);
       timer.unref?.();
     },
