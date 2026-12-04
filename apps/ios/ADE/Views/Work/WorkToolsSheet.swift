@@ -574,7 +574,9 @@ struct WorkToolsSheet: View {
       Image(systemName: "desktopcomputer")
         .font(.title3.weight(.semibold))
         .foregroundStyle(ADEColor.textMuted)
-      Text("Tools run on the desktop. Open \(Brand.name) on your computer to see them here.")
+      Text(syncService.isCloudLane(laneId) && !syncService.isLaneMachineConnected(laneId: laneId)
+        ? "Not connected to \(ADECloudMachine.name). If it's off, send a message to start it."
+        : "Tools run on the desktop. Open \(Brand.name) on your computer to see them here.")
         .font(.footnote)
         .foregroundStyle(ADEColor.textSecondary)
         .multilineTextAlignment(.center)

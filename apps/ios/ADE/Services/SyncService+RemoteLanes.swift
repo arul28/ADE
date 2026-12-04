@@ -198,11 +198,16 @@ extension SyncService {
     return isCloudFleetKey(focusedMachineKey) ? ADECloudMachine.name : focusedMachineAccountName ?? "your computer"
   }
 
+  /// Whether the lane lives on a DAEX Cloud computer.
+  func isCloudLane(_ laneId: String) -> Bool {
+    isCloudFleetKey(workParseRemoteLaneId(laneId)?.machineKey ?? focusedMachineKey)
+  }
+
   /// A person watches one of the lane's screens on this phone. Only a DAEX
   /// Cloud computer counts it, to stay awake; it never wakes one. A lost one is
   /// followed by the next, a minute later.
   func noteLaneWatching(laneId: String) async {
-    guard isCloudFleetKey(workParseRemoteLaneId(laneId)?.machineKey ?? focusedMachineKey),
+    guard isCloudLane(laneId),
       laneCommandDescriptor("workTools.noteWatching", laneId: laneId)?.policy.allowsPhone == true
     else { return }
     _ = try? await sendCommand(
