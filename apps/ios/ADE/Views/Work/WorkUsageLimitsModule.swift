@@ -409,7 +409,7 @@ private struct ADEUsageAccountLimitRowView: View {
         }
       }
       if let account = row.account {
-        ADEUsageAccountCues(account: account)
+        ADEUsageAccountCues(account: account, hasReadings: !row.segments.isEmpty)
       }
       ForEach(row.segments) { segment in
         ADEUsageWindowMeter(
@@ -424,15 +424,20 @@ private struct ADEUsageAccountLimitRowView: View {
   }
 }
 
-/// The "Not signed in here" tag, desktop `UsageAccountRow`'s: a login only
-/// another machine holds is display only, since it cannot take a chat here and
-/// nothing on the phone offers it. Renders nothing for the host's own logins.
+/// The remote/sign-in tag, mirroring desktop `UsageAccountRow`: when a remote
+/// login has live bars (`hasReadings`), name the machine neutrally instead of
+/// showing a warning "Not signed in here" tag above live headroom bars.
 struct ADEUsageAccountCues: View {
   let account: ADEUsageAccountView
+  var hasReadings: Bool = false
 
   var body: some View {
     if account.notSignedInHere {
-      ADEKitTag(text: "Not signed in here", tone: .warn)
+      let readingLabel = account.readingFrom?.label.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let tagText = hasReadings
+        ? (readingLabel.isEmpty ? "Other machine" : "On \(readingLabel)")
+        : "Not signed in here"
+      ADEKitTag(text: tagText, tone: hasReadings ? .neutral : .warn)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(adeUsageAccountCuesSpoken(account) ?? "")
     }

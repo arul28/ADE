@@ -1,5 +1,6 @@
 import { ArrowClockwise, ArrowSquareOut, X } from "@phosphor-icons/react";
 import type { CloudAccountState } from "../../../shared/adeCloud";
+import type { AiProviderConnections } from "../../../shared/types";
 import { navigateToAppTarget } from "../../lib/openExternal";
 import { useRecentStats } from "../projects/ProjectWelcomeHome";
 import { cn } from "../ui/cn";
@@ -8,9 +9,11 @@ import { USAGE_NUMERIC_CLASS, USAGE_TEXT } from "./usageDesign";
 import { UsageLimitsBand } from "./UsageLimitsBand";
 import { UsageMonthCard } from "./UsageMonthCard";
 import type { UsageSnapshotSource } from "./useUsageSnapshot";
+import "./usagePopover.css";
 
 export function HeaderUsagePopoverContent({
   cloudAccount,
+  providerConnections,
   nowMs,
   usage,
   updatedAgo,
@@ -20,6 +23,7 @@ export function HeaderUsagePopoverContent({
   onClose,
 }: {
   cloudAccount: CloudAccountState | null;
+  providerConnections: AiProviderConnections | null | undefined;
   nowMs: number;
   usage: UsageSnapshotSource;
   updatedAgo: string;
@@ -34,9 +38,7 @@ export function HeaderUsagePopoverContent({
   return (
     <div className="usage-cockpit">
       <div className="usage-cockpit-rail">
-        <span id="header-usage-title" className="usage-cockpit-title">
-          Usage
-        </span>
+        <span className="usage-cockpit-title">Usage</span>
 
         <div className="usage-cockpit-tools">
           {updatedAgo ? (
@@ -45,8 +47,8 @@ export function HeaderUsagePopoverContent({
               title={warning.warn ? warning.detail ?? "Some usage couldn't be refreshed" : "Usage is up to date"}
             >
               <span
-                className="usage-cockpit-dot"
-                style={{ background: warning.warn ? "var(--color-warning)" : "var(--color-success)" }}
+                className="kit-dot"
+                data-state={warning.warn ? "warn" : "ok"}
                 aria-label={warning.warn ? warning.detail ?? "Some usage couldn't be refreshed" : undefined}
                 aria-hidden={warning.warn ? undefined : true}
               />
@@ -77,7 +79,12 @@ export function HeaderUsagePopoverContent({
 
       <div className="usage-cockpit-body">
         {cloudAccount ? <HeaderCloudPanel state={cloudAccount} onNavigate={onClose} /> : null}
-        <UsageLimitsBand nowMs={nowMs} usage={usage} onNavigate={onClose} />
+        <UsageLimitsBand
+          nowMs={nowMs}
+          usage={usage}
+          providerConnections={providerConnections}
+          onNavigate={onClose}
+        />
         {monthStats ? <UsageMonthCard stats={monthStats} compact /> : null}
       </div>
 

@@ -9,10 +9,11 @@
  * rather than label, bar and number across one line, which squeezed the bar
  * and forced `5h`/`wk` shorthand.
  *
- * Colour: the meter stays neutral and turns amber at 20% left and red at 5%
- * (`usageLeftLevel`), the same rule as every kit meter, for every provider.
- * Accounts get no colour of their own — hashing an account id into a palette
- * is what drew a Claude window in Gemini's blue.
+ * Colour: the meter wears the provider's brand colour while there is room and
+ * turns amber at 20% left and red at 5% (`usageLeftLevel`), the same rule as
+ * the top-bar rings and bento deck gauges. Accounts get no colour of their own
+ * — hashing an account id into a palette is what drew a Claude window in
+ * Gemini's blue.
  *
  * The tinted fill is the HEADROOM and the number says the same thing in words.
  * What has been spent is left plain: it was drawn as a diagonal hatch, which at
@@ -33,7 +34,7 @@ import { providerColor } from "./providerColors";
 import { PacePill } from "./UsagePaceBar";
 import { ResetCreditsPanel, ResetCreditsRow, ResetOutcomeLine, resetGroupsOf, useResetSpend } from "./UsageResetCredits";
 import type { AccountLimitRow, AccountWindowCell } from "./usageLimitModel";
-import { accountNoticeLine } from "./usageLimitModel";
+import { accountNoticeLine, accountTightestCell } from "./usageLimitModel";
 import { useUsageMachineName } from "./usageMachineNames";
 import {
   USAGE_OVERLAY_CLASS,
@@ -193,10 +194,7 @@ export function UsageAccountRow({
    * `cells[0]` put the 5-hour window's pacing next to a weekly bar that was
    * nowhere near it.
    */
-  const tightest = row.cells.reduce<AccountWindowCell | null>(
-    (worst, cell) => (!worst || cell.segment.percentLeft < worst.segment.percentLeft ? cell : worst),
-    null,
-  );
+  const tightest = accountTightestCell(row.cells);
   // At 0% left the account is already out; "Runs out early" would be a
   // forecast of something that has happened.
   const atLimit = tightest != null && tightest.segment.percentLeft <= 0;
@@ -236,7 +234,7 @@ export function UsageAccountRow({
             live cells), say which machine rather than a warning "Not signed in"
             tag that contradicts the live bars right underneath it. */}
         {signIn === "not-signed-in" ? (
-          account?.notSignedInHere && row.cells.length > 0 ? (
+          (account?.notSignedInHere || account?.readingFrom) && row.cells.length > 0 ? (
             <span className="kit-tag" title={notSignedInTitle}>
               {readingFromName ? `On ${readingFromName}` : "Other machine"}
             </span>
@@ -607,7 +605,12 @@ function WindowPopover({
           </div>
         </div>
         <span className="kit-meter" data-level={usageLeftLevel(segment.percentLeft) ?? undefined} aria-hidden>
-          <span style={{ width: `${segment.percentLeft}%` }} />
+          <span
+            style={{
+              width: `${segment.percentLeft}%`,
+              background: usageLeftLevel(segment.percentLeft) == null ? tone : undefined,
+            }}
+          />
         </span>
         {pace ? (
           <div className="flex min-w-0 items-center justify-between gap-3">

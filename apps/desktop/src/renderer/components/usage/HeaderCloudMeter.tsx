@@ -15,7 +15,7 @@ import { navigateToAppTarget } from "../../lib/openExternal";
 import { CloudMark } from "../remoteTargets/cloudBrand";
 import { cn } from "../ui/cn";
 import { USAGE_NUMERIC_CLASS, USAGE_TEXT, usageLeftLevel, usageLeftLevelColor } from "./usageDesign";
-import { BRAND as PRODUCT } from "../../../shared/brand";
+import { BRAND } from "../../../shared/brand";
 
 /**
  * ADE Cloud's meter, the first one in the header's usage control: the credits
@@ -27,7 +27,7 @@ import { BRAND as PRODUCT } from "../../../shared/brand";
 
 const RING_SIZE = 22;
 const RING_STROKE = 1.5;
-const BRAND = "var(--adec-400)";
+const CLOUD_RING_COLOR = "var(--adec-400)";
 /** The meter's fill while there's plenty left: the dashboard's dusk gradient. */
 const BRAND_FILL = "linear-gradient(90deg, var(--adec-500), var(--adec-rose))";
 
@@ -55,13 +55,13 @@ function hoursLeftPct(state: CloudAccountState): number {
 export function headerCloudTitle(state: CloudAccountState): string {
   const { leftMilli, totalMilli } = hoursOf(state);
   const words = cloudUnitWords(state);
-  return `${PRODUCT.CLOUD_NAME} ${words.num(leftMilli)} of ${words.num(totalMilli)} credits left`;
+  return `${BRAND.CLOUD_NAME} ${words.num(leftMilli)} of ${words.num(totalMilli)} credits left`;
 }
 
 /** The ring: credits left in ADE Cloud's violet, amber at 20% left, red at 5%; the pale arc is what's used. */
 export function HeaderCloudRing({ state }: { state: CloudAccountState }) {
   const left = Math.max(0, Math.min(100, Math.round(hoursLeftPct(state))));
-  const color = usageLeftLevelColor(usageLeftLevel(left), BRAND);
+  const color = usageLeftLevelColor(usageLeftLevel(left), CLOUD_RING_COLOR);
   const used = 100 - left;
   const center = RING_SIZE / 2;
   const radius = (RING_SIZE - RING_STROKE) / 2;
@@ -122,10 +122,10 @@ export function HeaderCloudPanel({ state, onNavigate }: { state: CloudAccountSta
   ];
   const level = usageLeftLevel(pct);
   return (
-    <section className="usage-cloud-deck" aria-label={PRODUCT.CLOUD_NAME}>
+    <section className="usage-cloud-deck" aria-label={BRAND.CLOUD_NAME}>
       <div className="usage-cloud-head">
         <CloudMark size={15} brand bold />
-        <span className={cn("font-semibold text-fg", USAGE_TEXT.body)}>{PRODUCT.CLOUD_NAME}</span>
+        <span className={cn("font-semibold text-fg", USAGE_TEXT.body)}>{BRAND.CLOUD_NAME}</span>
         <span className="adec-plan-word">{cloudPlanLabelOf(state, cloudCatalogOf(state))}</span>
         <span className="usage-cloud-actions">
           {canInvite ? (
@@ -141,8 +141,8 @@ export function HeaderCloudPanel({ state, onNavigate }: { state: CloudAccountSta
           <button
             type="button"
             onClick={() => open()}
-            aria-label={`Open ${PRODUCT.CLOUD_NAME} settings`}
-            title={`Open ${PRODUCT.CLOUD_NAME}`}
+            aria-label={`Open ${BRAND.CLOUD_NAME} settings`}
+            title={`Open ${BRAND.CLOUD_NAME}`}
           >
             <GearSix size={13} weight="regular" />
           </button>

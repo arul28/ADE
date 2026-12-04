@@ -8,7 +8,7 @@ import type {
 import { subscribeUsagePopoverRequests } from "../../lib/usagePopover";
 import { cn } from "../ui/cn";
 import { HeaderSheet } from "../app/HeaderSheet";
-import { headerUsageProviders } from "./usageLimitModel";
+import { headerUsageProviders, quotaPopoverProviders } from "./usageLimitModel";
 import {
   USAGE_HAIRLINE_CLASS,
   USAGE_NUMERIC_CLASS,
@@ -112,16 +112,22 @@ function formatUpdatedAgo(snapshot: UsageSnapshot | null, nowMs: number): string
 }
 
 // A quiet, non-destructive warning: data is being shown, but the last refresh
-// failed, needs re-authentication, or has nothing yet.
-function usageWarning(snapshot: UsageSnapshot | null): { warn: boolean; detail: string | null } {
+// failed, needs re-authentication, or has nothing yet — scoped to providers
+// actually visible in the popover so hidden stale unauthed extras never raise a
+// phantom warning dot.
+function usageWarning(
+  snapshot: UsageSnapshot | null,
+  visibleProviders: readonly UsageProvider[],
+): { warn: boolean; detail: string | null } {
   const issues: string[] = [];
   if (snapshot?.spendControlReached === true) {
     issues.push("Codex spending cap reached");
   }
   const statuses = snapshot?.providerStatus;
   if (statuses) {
+    const visible = new Set<string>(visibleProviders);
     for (const [provider, status] of Object.entries(statuses)) {
-      if (status && status.state !== "ok") {
+      if (status && status.state !== "ok" && visible.has(provider)) {
         issues.push(status.message ?? `${humanizeProvider(provider)} unavailable`);
       }
     }
@@ -329,7 +335,12 @@ export function HeaderUsageControl({
     })),
     [detectedProviders, headerPreferences.providers, snapshot],
   );
-  const warning = useMemo(() => usageWarning(snapshot), [snapshot]);
+  const popoverProviders = useMemo<UsageProvider[]>(() => quotaPopoverProviders({
+    connections: providerConnections,
+    windows: snapshot?.windows,
+    statuses: snapshot?.providerStatus,
+  }), [providerConnections, snapshot?.windows, snapshot?.providerStatus]);
+  const warning = useMemo(() => usageWarning(snapshot, popoverProviders), [snapshot, popoverProviders]);
   const hasErrors = warning.warn;
   const updatedAgo = formatUpdatedAgo(snapshot, nowMs);
 
@@ -431,7 +442,7 @@ export function HeaderUsageControl({
         // instead of a heavy modal title bar. Still reads the shell surface
         // token with theme-safe raised fallback for dark and light themes.
         surfaceClassName={cn(
-          "overflow-y-auto rounded-2xl border shadow-2xl shadow-black/50",
+          "overflow-y-auto rounded-2xl border shadow-float",
           USAGE_HAIRLINE_CLASS,
           USAGE_OVERLAY_BG_CLASS,
         )}
@@ -441,6 +452,7 @@ export function HeaderUsageControl({
           <Suspense fallback={null}>
             <HeaderUsagePopoverContent
               cloudAccount={cloudAccount}
+              providerConnections={providerConnections}
               nowMs={nowMs}
               usage={usage}
               updatedAgo={updatedAgo}

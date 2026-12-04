@@ -594,10 +594,17 @@ describe("usage components", () => {
         name: /Weekly · this machine: 80% left/,
       });
       expect(claude.style.getPropertyValue("--usage-fill")).toBe(providerColor("claude", "dark"));
+      expect(claude.querySelector<HTMLElement>(".kit-meter > span")?.style.background).toBeTruthy();
 
       fireEvent.click(screen.getByRole("button", { name: /Expand Codex details/ }));
       const codex = await screen.findByRole("button", { name: new RegExp(`Weekly · this machine: ${left}% left`) });
       expect(codex.style.getPropertyValue("--usage-fill")).toBe(fill);
+      const codexMeter = codex.querySelector<HTMLElement>(".kit-meter");
+      if (left > 20) {
+        expect(codexMeter?.querySelector<HTMLElement>("span")?.style.background).toBeTruthy();
+      } else {
+        expect(codexMeter?.dataset.level).toBe(left <= 5 ? "crit" : "warn");
+      }
     });
 
     /**
@@ -980,10 +987,13 @@ describe("usage components", () => {
       expect(await screen.findByText(/Claude sign-in required/)).toBeTruthy();
       expect(screen.getByRole("button", { name: "Reconnect" })).toBeTruthy();
       expect(screen.queryByText("80%")).toBeNull();
-      // Does not print a redundant empty "This machine" fallback row beneath Claude's notice.
+      // Does not print a redundant empty "This machine" fallback row in either the tile or its tray.
       const claudeSection = document.querySelector<HTMLElement>('[data-provider-limits="claude"]');
+      const claudeTray = document.querySelector<HTMLElement>('[data-provider-tray="claude"]');
       expect(claudeSection).toBeTruthy();
+      expect(claudeTray).toBeTruthy();
       expect(within(claudeSection!).queryByText("This machine")).toBeNull();
+      expect(within(claudeTray!).queryByText("This machine")).toBeNull();
     });
 
     it("opens provider settings from the card settings cog and from unauthed Reconnect", async () => {

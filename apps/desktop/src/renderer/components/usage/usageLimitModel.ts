@@ -269,6 +269,27 @@ export function orderLimitCards<T extends { label: string }>(cards: T[]): T[] {
 /** One window of one account: the card it belongs to, and this account's slice. */
 export type AccountWindowCell = { card: LimitCard; segment: LimitSegment };
 
+/** The window with the least headroom for an account row, or null when empty. */
+export function accountTightestCell(cells: readonly AccountWindowCell[]): AccountWindowCell | null {
+  return cells.reduce<AccountWindowCell | null>(
+    (worst, cell) => (!worst || cell.segment.percentLeft < worst.segment.percentLeft ? cell : worst),
+    null,
+  );
+}
+
+/** Pick the primary plan card (Weekly → Monthly → first) and one secondary card. */
+export function selectPrimaryAndSecondaryCards(cards: readonly LimitCard[]): {
+  primary: LimitCard | null;
+  secondary: LimitCard | null;
+} {
+  if (cards.length === 0) return { primary: null, secondary: null };
+  const primary = cards.find((card) => card.label === "Weekly")
+    ?? cards.find((card) => card.label === "Monthly")
+    ?? cards[0]!;
+  const secondary = cards.find((card) => card !== primary) ?? null;
+  return { primary, secondary };
+}
+
 /**
  * The line an account row shows when the host knows why it has no numbers.
  *
