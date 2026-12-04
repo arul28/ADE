@@ -525,7 +525,8 @@ func workPreviewChatSessionView(
   modelUpgradeCandidates: [String]? = nil,
   chatGoal: ChatGoal? = nil,
   codexGoal: AgentChatCodexGoal? = nil,
-  hasOlderHistory: Bool = false
+  hasOlderHistory: Bool = false,
+  isLive: Bool = true
 ) -> WorkChatSessionView {
   var summary = WorkPreviewData.chatSummary
   if let provider {
@@ -579,7 +580,7 @@ func workPreviewChatSessionView(
     artifactRefreshError: nil,
     sending: .constant(false),
     errorMessage: .constant(nil),
-    isLive: true,
+    isLive: isLive,
     hostUnreachable: false,
     canComposeMessages: true,
     canSendMessages: true,

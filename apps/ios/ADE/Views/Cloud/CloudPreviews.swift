@@ -27,6 +27,7 @@ enum CloudPreviews {
     "duo-cloud-sponsored-consent", "duo-cloud-sponsored-small", "duo-cloud-sponsored-notice", "duo-cloud-sponsored-again", "duo-cloud-sponsored-ad", "duo-cloud-sponsored-pick", "duo-cloud-sponsored-settings", "duo-cloud-sponsored-settings-gpc", "duo-cloud-sponsored-settings-lapsed", "duo-cloud-sponsored-settings-abroad",
     "duo-cloud-sponsored-ad-below", "duo-cloud-sponsored-ad-above-prompt", "duo-cloud-sponsored-ad-inline",
     "duo-cloud-sponsored-ad-question", "duo-cloud-sponsored-ad-midturn",
+    "duo-cloud-sponsored-asleep-question", "duo-cloud-sponsored-asleep-approval",
     "duo-cloud-mac", "duo-cloud-mac-machine", "duo-cloud-mac-plans",
   ]
 
@@ -40,6 +41,9 @@ enum CloudPreviews {
     "duo-cloud-sponsored-ad-question": .belowReply,
     // The phone holds only the newest window (a sleeping computer's newest saved part): the request is older.
     "duo-cloud-sponsored-ad-midturn": .belowReply,
+    // A card open in a chat whose computer sleeps: it takes the answer, which wakes the computer.
+    "duo-cloud-sponsored-asleep-question": .belowReply,
+    "duo-cloud-sponsored-asleep-approval": .belowReply,
   ]
 
   @MainActor static func view(_ name: String) -> AnyView? {
@@ -109,7 +113,12 @@ enum CloudPreviews {
       AccountCloudStore.shared.seedPreview(access: nil, account: account)
       if format != nil {
         return AnyView(CloudSponsoredFormatChatFixture(
-          variant: name == "duo-cloud-sponsored-ad-question" ? .openQuestion : name == "duo-cloud-sponsored-ad-midturn" ? .requestBeforeWindow : .plain
+          variant: [
+            "duo-cloud-sponsored-ad-question": .openQuestion,
+            "duo-cloud-sponsored-ad-midturn": .requestBeforeWindow,
+            "duo-cloud-sponsored-asleep-question": .asleepQuestion,
+            "duo-cloud-sponsored-asleep-approval": .asleepApproval,
+          ][name] ?? .plain
         ))
       }
       if name == "duo-cloud-sponsored-settings" || gpc || lapsed || abroad {
@@ -636,13 +645,19 @@ private struct CloudSponsoredFormatChatFixture: View {
   /// ended (a background turn a sleep ended), so the prompt is still open: no
   /// card. `requestBeforeWindow`: the person's message is older than the
   /// window the phone holds: the card still shows, under the reply alone.
-  enum Variant { case plain, openQuestion, requestBeforeWindow }
+  /// `asleepQuestion` / `asleepApproval`: the same open card (a question, a
+  /// Bash approval) in a chat whose computer sleeps: no live link, and the
+  /// card still takes an answer, which wakes the computer.
+  enum Variant { case plain, openQuestion, requestBeforeWindow, asleepQuestion, asleepApproval }
 
   init(variant: Variant = .plain) {
+    let asleep = variant == .asleepQuestion || variant == .asleepApproval
     var view = workPreviewChatSessionView(
       transcript: Self.transcript(variant),
-      hasOlderHistory: variant == .requestBeforeWindow
+      hasOlderHistory: variant == .requestBeforeWindow,
+      isLive: !asleep
     )
+    view.answersWakeCloudComputer = asleep
     view.sponsoredInstanceId = "zodqsue74s"
     _chat = State(initialValue: view)
   }
@@ -651,7 +666,7 @@ private struct CloudSponsoredFormatChatFixture: View {
     switch variant {
     case .plain: return transcript
     case .requestBeforeWindow: return transcript.filter { if case .userMessage = $0.event { return false } else { return true } }
-    case .openQuestion:
+    case .openQuestion, .asleepQuestion, .asleepApproval:
       let formatter = ISO8601DateFormatter()
       formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
       var events = transcript
@@ -660,14 +675,24 @@ private struct CloudSponsoredFormatChatFixture: View {
         sessionId: workPreviewChatSessionId,
         timestamp: formatter.string(from: Date().addingTimeInterval(-59)),
         sequence: 5,
-        event: .approvalRequest(
-          description: "Claude needs your permission to use AskUserQuestion",
-          detail: #"{"request":{"kind":"question","questions":[{"question":"Drop the preview databases nightly too?","header":"Cleanup","options":[{"label":"Yes, nightly"},{"label":"Only on PR close"}]}]}}"#,
-          itemId: "ask-db",
-          turnId: turnId
-        )
+        event: variant == .asleepApproval
+          ? .approvalRequest(
+            description: "Bash",
+            detail: #"{"tool":"Bash","input":{"command":"psql \"$DATABASE_URL\" -c 'drop database preview_old'"}}"#,
+            itemId: "bash-db",
+            turnId: turnId
+          )
+          : .approvalRequest(
+            description: "Claude needs your permission to use AskUserQuestion",
+            detail: #"{"request":{"kind":"question","questions":[{"question":"Drop the preview databases nightly too?","header":"Cleanup","options":[{"label":"Yes, nightly"},{"label":"Only on PR close"}]}]}}"#,
+            itemId: "ask-db",
+            turnId: turnId
+          )
       ))
-      events.append(WorkChatEnvelope(sessionId: done.sessionId, timestamp: done.timestamp, sequence: 6, event: done.event))
+      // A permission stops its turn mid-run; a question outlives the turn's end.
+      if variant != .asleepApproval {
+        events.append(WorkChatEnvelope(sessionId: done.sessionId, timestamp: done.timestamp, sequence: 6, event: done.event))
+      }
       return events
     }
   }
