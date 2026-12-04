@@ -461,10 +461,13 @@ export const ModelPicker = memo(function ModelPicker({
     setRefreshingProvider(null);
   }, [catalogScopeKey]);
 
+  // Copilot's Auto row gets its name ("Copilot Fusion") and its profiles only
+  // from the account's catalog, so a chat on it reads the list while closed.
+  const needsCatalogClosed = value === "github-copilot/auto" && !runtimeCatalog;
   useEffect(() => {
-    if (!open) return;
+    if (!open && !needsCatalogClosed) return;
     void loadRuntimeCatalog({ mode: "cached" });
-  }, [loadRuntimeCatalog, open]);
+  }, [loadRuntimeCatalog, needsCatalogClosed, open]);
 
   const handleProviderRailSelect = useCallback((family: ProviderFamily, options?: { force?: boolean }) => {
     const refreshProvider = refreshProviderForFamily(family);
