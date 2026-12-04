@@ -13000,7 +13000,7 @@ export function registerIpc({
     if (!kind) throw new Error("Expected 'kind' to be 'gh' or 'pat'.");
     const enabled = arg?.enabled === true;
     await ctx.githubService.setAccountCredentialOnComputer({ kind, enabled });
-    const status = await ctx.githubService.getStatus({ forceRefresh: true });
+    const status = await ctx.githubService.getStatus();
     broadcastGithubStatus(status);
     return status;
   });

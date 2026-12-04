@@ -8117,7 +8117,7 @@ function registerMiscRemoteCommands({ args, register }: RemoteCommandRegistratio
     const enabled = payload.enabled === true;
     const github = requireService(args.githubService, "GitHub service not available.");
     await github.setAccountCredentialOnComputer({ kind, enabled });
-    return await github.getStatus({ forceRefresh: true });
+    return await github.getStatus();
   });
   register("github.getRemoteStatus", { viewerAllowed: true, observesAbort: true }, async (): Promise<GitHubRemoteStatus> =>
     requireService(args.githubService, "GitHub service not available.").getRemoteStatus());

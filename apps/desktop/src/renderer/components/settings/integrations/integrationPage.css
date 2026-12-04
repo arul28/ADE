@@ -351,9 +351,9 @@
 .ade-ig-method-side { display: flex; align-items: center; gap: 6px; }
 .ade-ig-method-extra { grid-column: 2 / -1; display: flex; flex-direction: column; gap: 10px; }
 /* How a sign-in relates to the ADE account: the note wraps, its one action stays at the right edge. */
-.ade-ig-note.ade-ig-account-line { flex-wrap: nowrap; justify-content: space-between; gap: 12px; }
-.ade-ig-note.ade-ig-account-line > span { flex: 1 1 auto; min-width: 0; }
-.ade-ig-note.ade-ig-account-line > button { flex: none; }
+.ade-ig-note.ade-ig-account-line { flex-wrap: wrap; justify-content: space-between; align-items: center; row-gap: 8px; column-gap: 12px; }
+.ade-ig-note.ade-ig-account-line > .ade-ig-account-copy { flex: 1 1 220px; min-width: 0; }
+.ade-ig-note.ade-ig-account-line > .ade-ig-account-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; flex: 0 0 auto; }
 
 /* Sign-in choices: a recommended path and the alternative. */
 .ade-ig-choice {

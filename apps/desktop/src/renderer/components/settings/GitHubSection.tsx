@@ -844,33 +844,37 @@ export function GitHubSection() {
                   {account ? (
                     <div className="ade-ig-method-extra">
                       <p className="ade-ig-note ade-ig-account-line">
-                        <span>{account.note}{account.updateNotice ? ` ${account.updateNotice}` : ""}</span>
-                        {computerAction ? (
-                          <button
-                            type="button"
-                            className="ade-modern-btn"
-                            data-variant={computerAction.enabled ? undefined : "ghost"}
-                            data-size="sm"
-                            disabled={githubBusy}
-                            onClick={() => void handleAccountCredentialOnComputer(computerAction.kind, computerAction.enabled)}
-                          >
-                            {computerAction.label}
-                          </button>
-                        ) : null}
-                        {accountAction ? (
-                          <button
-                            type="button"
-                            className="ade-modern-btn"
-                            data-variant={accountAction === "share-gh" ? undefined : "ghost"}
-                            data-size="sm"
-                            disabled={githubBusy}
-                            onClick={() => {
-                              if (accountAction === "remove-pat") void handleRemovePatFromAccount();
-                              else void handleGhAccountSharing(accountAction === "share-gh");
-                            }}
-                          >
-                            {accountAction === "share-gh" ? "Share with my account" : "Remove from my account"}
-                          </button>
+                        <span className="ade-ig-account-copy">{account.note}{account.updateNotice ? ` ${account.updateNotice}` : ""}</span>
+                        {(computerAction || accountAction) ? (
+                          <span className="ade-ig-account-actions">
+                            {computerAction ? (
+                              <button
+                                type="button"
+                                className="ade-modern-btn"
+                                data-variant={computerAction.enabled ? undefined : "ghost"}
+                                data-size="sm"
+                                disabled={githubBusy}
+                                onClick={() => void handleAccountCredentialOnComputer(computerAction.kind, computerAction.enabled)}
+                              >
+                                {computerAction.label}
+                              </button>
+                            ) : null}
+                            {accountAction ? (
+                              <button
+                                type="button"
+                                className="ade-modern-btn"
+                                data-variant={accountAction === "share-gh" ? undefined : "ghost"}
+                                data-size="sm"
+                                disabled={githubBusy}
+                                onClick={() => {
+                                  if (accountAction === "remove-pat") void handleRemovePatFromAccount();
+                                  else void handleGhAccountSharing(accountAction === "share-gh");
+                                }}
+                              >
+                                {accountAction === "share-gh" ? "Share with my account" : "Remove from my account"}
+                              </button>
+                            ) : null}
+                          </span>
                         ) : null}
                       </p>
                       {account.command ? <code className="ade-int-command" style={{ marginTop: 0 }}>{account.command}</code> : null}

@@ -4212,7 +4212,7 @@ function buildGithubDomainService(runtime: AdeRuntime): OpaqueService | null {
       if (!kind) throw new Error("Expected 'kind' to be 'gh' or 'pat'.");
       const enabled = record.enabled === true;
       await githubService.setAccountCredentialOnComputer({ kind, enabled });
-      return githubService.getStatus({ forceRefresh: true });
+      return githubService.getStatus();
     },
   };
 }
