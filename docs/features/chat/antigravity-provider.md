@@ -135,11 +135,11 @@ checked on 2026-11-29 without a sign-in. Re-verify when the pin moves.
     the account server.
   - **Fallback.** With no reading (agy not downloaded, a key sign-in with no
     account quota, or a failed read), a signed-in Antigravity shows a line
-    and links to Google's own places instead of an error: Settings › Models
-    in Antigravity (antigravity.google/docs/plans) and agy's `/usage`
-    (antigravity.google/docs/cli/commands/usage) (`USAGE_READ_ELSEWHERE` in
-    `shared/types/usage.ts`). With a reading, the row ends with "More on
-    Google's page". The top-bar chip shows the last reading.
+    and links to Google's own places instead of an error: Google's AI credits
+    page (`one.google.com/ai/credits`) and agy's `/usage`
+    (`antigravity.google/docs/cli/commands/usage`) (`USAGE_READ_ELSEWHERE` in
+    `shared/types/usage.ts`). The header link opens `one.google.com/ai/credits`,
+    and the top-bar chip shows the last reading.
 - `session/new` returns `_meta.antigravity.tier` (`{ name, id, upgradeUri }`);
   its name is the turn account's plan.
 - Usage arrives on the prompt result. agy's `inputTokens` excludes cached

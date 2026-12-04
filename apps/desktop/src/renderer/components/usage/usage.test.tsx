@@ -1048,6 +1048,23 @@ describe("usage components", () => {
       }
     });
 
+    it("auto-expands Codex on spendControlReached and collapses cleanly on tile click", async () => {
+      const snapshot = makeQuotaPanelSnapshot();
+      snapshot.spendControlReached = true;
+      vi.mocked(window.ade.usage.getSnapshot).mockResolvedValue(snapshot);
+      vi.mocked(window.ade.usage.noteDemand).mockResolvedValue(snapshot);
+
+      render(<MountedBand />);
+
+      expect(await screen.findByText("Spending cap reached")).toBeTruthy();
+      const codexToggle = screen.getByRole("button", { name: /Collapse Codex details/ });
+      expect(codexToggle.getAttribute("aria-expanded")).toBe("true");
+
+      fireEvent.click(codexToggle);
+      expect(screen.queryByText("Spending cap reached")).toBeNull();
+      expect(screen.getByRole("button", { name: /Expand Codex details/ }).getAttribute("aria-expanded")).toBe("false");
+    });
+
     // `Intl` throws a RangeError on a currency that is not a well-formed ISO
     // 4217 code, and that throw happens during render — it took the whole band
     // down, not just the one card, for a value that arrives from a provider.

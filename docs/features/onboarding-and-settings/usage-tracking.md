@@ -486,12 +486,19 @@ directory (`POST /usage-research/daily`; contract
 
 ## Surfaces
 
-- **Header popover** (`HeaderUsageControl.tsx` → `UsageLimitsBand` →
-  `UsageAccountRow`): one row per login named by email, windows as headroom
-  meters (`usageHeadroomColor`). Accounts get no colour of their own. Mount
-  reads the cached snapshot and records demand, never forcing a provider
-  request. Each provider can be hidden from the compact header (eye control;
-  **Show usage in header** on the providers page).
+- **Header popover** (`HeaderUsageControl.tsx` → `HeaderUsagePopoverContent.tsx`
+  → `HeaderCloudPanel` + `UsageLimitsBand` (`UsageProviderTile`,
+  `UsageProviderTray`, `UsageAccountRow`) + `UsageMonthCard`, styled in
+  `usagePopover.css`): bare floating cockpit with a sticky `Usage` top rail,
+  dusk-tinted DAEX Cloud strip, 2-column color-coded provider bento deck with
+  radial headroom rings, and inline full-width per-provider trays (showing
+  every account named by email, provider-colored headroom meters that shift to
+  amber at 20% left and red at 5%, and banked resets). Mount reads the cached
+  snapshot and records demand, never forcing a provider request. Each provider
+  tile offers header visibility (eye), provider settings (cog), and the
+  provider's limits page. Remote readings show `On <machine>` rather than a
+  warning "Not signed in" tag, and stale unauthed extra providers with no
+  readings are hidden.
 - **One login is one row**: two config homes on one email collapse to the owner
   (`sameLoginOwner`); copies add no quota (`countProviderLogins`). Accounts are
   named by `providerAccountName` and selected by email (`--instance <email>`).
