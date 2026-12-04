@@ -406,6 +406,11 @@ export function installMarketingAnalyticsPreferenceApi(): void {
   });
   if (preferenceApiInstalled) return;
   preferenceApiInstalled = true;
+  // An opt-out handed over from ade-app.dev (`index.html`) also drops the id this domain already had.
+  if (!safePreferenceRead()) {
+    analytics?.reset();
+    arrivalUsed = true;
+  }
   window.addEventListener("storage", (event) => {
     if (event.key !== PREFERENCE_STORAGE_KEY) return;
     preferenceOverride = undefined;
