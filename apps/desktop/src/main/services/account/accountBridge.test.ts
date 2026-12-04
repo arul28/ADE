@@ -50,13 +50,19 @@ vi.mock(
 const deleteMachine = vi.fn();
 vi.mock(
   "../../../../../ade-cli/src/services/account/accountMachineDirectoryService",
-  () => ({
-    AccountMachineDirectoryService: class {
-      deleteMachine(machineKey: string) {
-        return deleteMachine(machineKey);
-      }
-    },
-  }),
+  async (importActual) => {
+    const actual = await importActual<
+      typeof import("../../../../../ade-cli/src/services/account/accountMachineDirectoryService")
+    >();
+    return {
+      ...actual,
+      AccountMachineDirectoryService: class {
+        deleteMachine(machineKey: string) {
+          return deleteMachine(machineKey);
+        }
+      },
+    };
+  },
 );
 
 vi.mock(
