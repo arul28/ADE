@@ -101,7 +101,7 @@ import {
 } from "./contract";
 import { commandWith, overPlanInForce, readPlanCleanupChoiceIds, readPlanCleanupPick, readResult, restingBackupState, unfreezeComputer } from "./planCleanup";
 import { deleteBackupsForLane, markRestedWithBackups, routeLaneBackups } from "./laneBackups";
-import { afterComputerDeleted, deleteSavedDataWithComputer } from "./computerDeleteAfter";
+import { afterComputerDeleted, afterDeleteOptionsFor, deleteSavedDataWithComputer } from "./computerDeleteAfter";
 import { prepareStopBackupReportId } from "./cron";
 import { freeCapRefuses } from "./costReport";
 import { ACCOUNT_BLOCKED_MESSAGE, accountBlocked, isCloudBlocked, isCloudBlockedForRequest, newWorkRefusal } from "./blocks";
@@ -1933,8 +1933,9 @@ export async function deleteComputerAsAsked(
   }
   const reason = shortText(body.reason, 200) ?? (keepLane ? "freed" : "user");
   // Deleting a computer deletes its saved chats, CLI/shell copies and Git summaries
-  // too, unless the caller explicitly asked to keep chats or is finishing a move.
-  const keepChats = body.keepChats === true || reason === "moved";
+  // too, unless the caller explicitly asked to keep chats or is finishing a move
+  // (including a scout moved off DAEX Cloud, which also keeps its lane backups).
+  const afterOptions = afterDeleteOptionsFor(reason, { keepChats: body.keepChats === true });
   // Whether the provider's delete ran: until it did, every way out gives the mark and the claim back.
   let providerDeleted = false;
   /** A Mac marked for the sweep's delete: what runs after the delete runs there. */
@@ -1970,7 +1971,7 @@ export async function deleteComputerAsAsked(
             personDeletedLane: reason === "user",
             laneId: computer.lane_id ?? null,
             machineKey: computer.machine_key ?? null,
-            ...(keepChats ? { keepChats: true } : {}),
+            ...afterOptions,
           },
         }),
       }, now);
@@ -1978,7 +1979,7 @@ export async function deleteComputerAsAsked(
       // CLI/shell copies, capsules and Git summaries now so no ghost "Computer deleted" lane lingers
       // while NoMac finishes saving its drive. Backups and @ menus wait for the sweep's
       // `afterComputerDeleted` once NoMac lets go.
-      if (!keepLane && !keepChats) {
+      if (!keepLane && !afterOptions.keepChats) {
         await deleteSavedDataWithComputer(env, computer, reason === "user");
       }
       providerDeleted = true;
@@ -1999,14 +2000,14 @@ export async function deleteComputerAsAsked(
     }
   }
   if (!keepLane && !waitsForMac) {
-    const afterOk = await afterComputerDeleted(env, computer, reason === "user", { keepChats });
+    const afterOk = await afterComputerDeleted(env, computer, reason === "user", afterOptions);
     if (!afterOk) {
       await scheduleAfterDeleteRetry(env, computer, {
         personDeletedLane: reason === "user",
         laneId: computer.lane_id ?? null,
         machineKey: computer.machine_key ?? null,
-        ...(keepChats ? { keepChats: true } : {}),
-      }, now).catch((error: unknown) =>
+        ...afterOptions,
+      }, now, reason).catch((error: unknown) =>
         reportCloudFailure("cloud.after_delete_retry_schedule_failed", { instanceId: computer.instance_id, message: error instanceof Error ? error.message : "unknown" }));
     }
   }

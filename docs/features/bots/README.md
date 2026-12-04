@@ -110,7 +110,11 @@ the lists close as for a person's delete, and a wake since refuses it with
 nothing deleted. An awake computer is checked again once it rests; each
 resting scout computer is asked about at most every 5 minutes. A scout that
 moved off DAEX Cloud frees its old computer through its new home instead
-(`botComputerRelease.ts` in `apps/ade-cli`, reason `bot_moved`).
+(`botComputerRelease.ts` in `apps/ade-cli`, reason `bot_moved`); the account
+server keeps that computer's saved chats and lane backups readable by the owner
+while clearing its `@` menus, and purges kept data from earlier deleted launched
+computers of the scout once the scout is deleted (either via `bot_deleted` or on
+the minute cron).
 
 Moving a scout (Move in the Computer tab on the desktop and the web client;
 settings, then Computer, on the iPhone) writes its `home` row, then asks the
