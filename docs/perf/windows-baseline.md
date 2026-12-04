@@ -1240,3 +1240,29 @@ Windows-specific wins included in this branch:
 - Overlapped startup PowerShell DPAPI decrypt (`readExistingOsBoundKeyMaterialAsync`) with `app.whenReady()` setup in `apps/desktop/src/main/main.ts` and deferred `configureGithubShellShim` past first window creation.
 - Moved `rg` in `ctoOperatorTools.ts`, `ssh -G` in `githubSshAlias.ts`, power probes in `machinePowerReader.ts`, and `gh` in `prService.ts` onto `offThreadSpawn` on Windows (`windowsHide: true`), and eliminated remaining `localeCompare(..., opts)` ICU re-instantiations across main and renderer via `compareTextInsensitive`/`compareTextNumeric`.
 - Added Windows process-tree cleanup and guardrails to `scripts/perf/desktop-main-start.mjs` so Electron main-process start can now be benchmarked directly on Windows.
+
+## Multi-machine sync, DAEX Cloud, Cloudflare Workers, and NTFS pass (2026-12-04)
+
+Measured on the Windows 11 Pro PC (`windows`, Ryzen 9 7950X3D, 63 GB RAM, Node v24.13.1), comparing the PR #2988 baseline (`main` `8a4cd18f99`) against `perf/perf-sync-cloud` with `no-github.cjs` and `no-agents.cjs` loaded. Ceilings are unchanged.
+
+### `sync: on` multi-RTT paired runtime (`sync-remote-rtt.bench.mts`, 1,000-chat / 20-lane synthetic project)
+
+| Metric | Profile / How | Measured (`perf/perf-sync-cloud`) |
+| --- | --- | ---: |
+| Remote chat open — RPCs / wire bytes down | `sync-remote-rtt.bench.mts` (all profiles) | **1 RPC (`chat.openBundle`) / 8.1–8.3 KB** (down from 5 RPCs) |
+| Remote chat open — `local0` (warm) / `lan40` / `relay120` / `cloud220` | `sync-remote-rtt.bench.mts --runs 2` | **10 ms (warm) / 54.0 / 179.5 / 238.5 ms** |
+| Paired connect (`local0` / `lan40` / `relay120` / `cloud220`) | same | **35.5 / 210.0 / 542.5 / 925.5 ms** (2 RPCs, 17.5 KB) |
+| Warm reconnect conditional 304s | same (4 hot reads) | **3/4 notModified** (18.0 KB down) |
+| Idle sync chatter (`relay120`, 15 s) | same (`--idle-sec 15`) | **1 `brain_status` frame (2.35 KB/min, 0 frames out)** |
+
+### Services, Git, and NTFS
+
+| Metric | How | Before (`8a4cd18f99`) | After (`perf/perf-sync-cloud`) |
+| --- | --- | ---: | ---: |
+| Conflict sweep, cold first pass (8 lanes) | `conflict-sweep.bench.mts 8` | 153 git procs, 3,590 ms | **81 git procs, 863 ms (4.16× faster, -2,727 ms, -72 git spawns)** |
+| Conflict sweep, after one lane commits (8 lanes) | same | 33 git procs, 838 ms | **24 git procs, 339 ms (2.47× faster)** |
+| Conflict sweep, unchanged (8 lanes) | same | 0 git procs, 9–14 ms | 0 git procs, 48–56 ms (cold disk) |
+| `sessions.list` (`unscoped` / `lane` / `chat` / `allRows`) | `session-list.bench.mts` | 169.54 / 21.76 / 0.07 ms (`unscoped` 352, `lane` 138 reads) | **164.43 / 20.29 / 0.06 / 50.46 ms** (`lane` **1 read**, `allRows` **0 reads** once settled via `persistedReadOnlyStateFacts`) |
+| Files quick-open index build (11,431 files) | `file-index.bench.mts` | 452 ms | **438 ms** (lookup 1.2–7.6 ms) |
+| Brain start, no-cache / compile-cache (median of 5) | `brain-start.bench.mts 5` | 634.4 / 438.0 ms | 645.3 / 446.8 ms |
+| Roster rebuild (16 projects, cold / warm) | `roster.bench.mts` | — | **22.4 ms cold / 1.7–2.0 ms warm** |
