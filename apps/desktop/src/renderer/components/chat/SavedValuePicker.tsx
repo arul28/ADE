@@ -4,6 +4,8 @@ import type { OpenProjectBinding } from "../../../shared/types";
 import type { PasswordItemSummary } from "../../../shared/types/passwords";
 import { PASSWORDS_PERSON_CHECK_DECLINED } from "../../../shared/types/passwords";
 import { captureError } from "../../../shared/sentry/capture";
+import { BRAND } from "../../../shared/brand";
+import { isUnknownAdeActionMessage, isUnsupportedAdeActionError } from "../../../shared/codedError";
 import { ipcErrorMessage } from "../../lib/format";
 import { isWebClientMode } from "../../lib/webClientMode";
 import { AnchoredMenu } from "../ui/AnchoredMenu";
@@ -18,6 +20,23 @@ import { withChatPin } from "./chatMachinePin";
 const ROW_CLASS = "flex w-full min-w-0 items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-left hover:bg-fg/[0.07] disabled:opacity-60";
 /** From this many items on, the menu gets a search box. */
 const SEARCH_MIN_ITEMS = 7;
+
+/** A brain with no Passwords (sync off, or none there): its domain or action is not callable. */
+const PASSWORDS_DOMAIN_UNAVAILABLE = /Domain '[^']+' is unavailable in this runtime/i;
+
+/**
+ * The sentence the menu shows for a failed list or pick. Two answers are not
+ * errors to read out: the chat's computer has no Passwords, or it runs an
+ * older version without the saved-pick actions.
+ */
+function savedPickErrorText(cause: unknown): string {
+  const message = ipcErrorMessage(cause);
+  if (isUnknownAdeActionMessage(message)) return `The computer running this chat needs a ${BRAND.NAME} update to use saved items.`;
+  if (isUnsupportedAdeActionError(cause) || PASSWORDS_DOMAIN_UNAVAILABLE.test(message)) {
+    return "Passwords & Secrets isn't available on the computer running this chat.";
+  }
+  return message;
+}
 
 /** A pick, and whether the person chose a login saved for another site than the card's. */
 export type SavedValuePick = { item: PasswordItemSummary; otherSite: boolean };
@@ -90,7 +109,7 @@ export function SavedValueKeyButton({
     setError(null);
     void withChatPin(pin, (chatPin) => window.ade.passwords.list({}, chatPin))
       .then((list) => { if (!cancelled) setItems(list); })
-      .catch((cause: unknown) => { if (!cancelled) setError(ipcErrorMessage(cause)); });
+      .catch((cause: unknown) => { if (!cancelled) setError(savedPickErrorText(cause)); });
     return () => { cancelled = true; };
   }, [open, hidden, pin?.key]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -134,9 +153,8 @@ export function SavedValueKeyButton({
       await onPick({ item, otherSite });
       close();
     } catch (cause) {
-      const message = ipcErrorMessage(cause);
       // The person's own "no" at Touch ID is not an error to show.
-      if (message !== PASSWORDS_PERSON_CHECK_DECLINED) setError(message);
+      if (ipcErrorMessage(cause) !== PASSWORDS_PERSON_CHECK_DECLINED) setError(savedPickErrorText(cause));
     } finally {
       setBusyId(null);
     }
