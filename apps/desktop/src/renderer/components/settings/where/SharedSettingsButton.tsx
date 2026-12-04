@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { ACCOUNT_SCOPE_ALL, accountDeviceSettingKey } from "../../../../shared/accountSettingsScope";
 import { BRAND } from "../../../../shared/brand";
-import { readSharingComputers, sharedSettingGroup, sharedSettingRowKey, type SharedSettingGroup } from "../../../../shared/settingSharing";
+import { changeSharing, computersSharingWith, sharedSettingGroup, sharedSettingRowKey, type SharedSettingGroup } from "../../../../shared/settingSharing";
 import { fetchAccountStatus, subscribeAccountStatus } from "../../../lib/account";
 import { ACCOUNT_SYNCED_SETTINGS, SCREEN_SETTINGS } from "../../../lib/accountSettingsSync";
 import { plainErrorText } from "../../../lib/plainError";
@@ -15,7 +15,7 @@ import { rootAppStoreApi } from "../../../state/appStore";
 import { showToast } from "../../app/toast/toastStore";
 import { useWhereComputers, WhereButton, type WhereComputer } from "./WhereButton";
 
-type Sharing = { userId: string; computers: string[] };
+type Sharing = { userId: string; row: unknown };
 
 /** Who shares the group, for the account signed in now. Null until known. */
 function useSharing(group: SharedSettingGroup): [Sharing | null, (next: Sharing) => void] {
@@ -29,7 +29,7 @@ function useSharing(group: SharedSettingGroup): [Sharing | null, (next: Sharing)
       const userId = status.signedIn ? status.userId?.trim() || null : null;
       const row = userId ? await window.ade.accountSettings?.get({ scope: ACCOUNT_SCOPE_ALL, key: sharedSettingRowKey(group) }) : null;
       if (disposed || pass !== latest) return;
-      setSharing(userId && row?.ok ? { userId, computers: readSharingComputers(row.value) } : null);
+      setSharing(userId && row?.ok ? { userId, row: row.value } : null);
     };
     const refresh = () => void read().catch(() => { if (!disposed) setSharing(null); });
     refresh();
@@ -68,8 +68,13 @@ function SharedSettingsMenu({ group, setting, only, children }: SharedSettingsBu
     if (!here || (only === "mac" && here.platform !== "mac")) return [];
     return all.filter((computer) => !computer.cloud && (computer.id === here.id || !only || sameKind(computer, here)));
   }, [all, here, only]);
-  const shared = sharing?.computers ?? [];
-  const on = here && shared.includes(here.id) ? shared : here ? [here.id] : [];
+  const shared = computersSharingWith(sharing?.row, here?.id ?? null);
+  const on = computers.filter(({ id }) => id === here?.id || shared.includes(id)).map(({ id }) => id);
+  // Ticking one of these moves it here; the ones it leaves keep their own.
+  const notes = Object.fromEntries(computers.flatMap(({ id }) => {
+    const names = computersSharingWith(sharing?.row, id).flatMap((other) => all.find((computer) => computer.id === other)?.name ?? []);
+    return names.length && !on.includes(id) ? [[id, `Shares with ${names.join(", ")}`]] : [];
+  }));
 
   const toggle = useCallback(async (id: string, ticked: boolean) => {
     if (!here || !sharing) return;
@@ -77,9 +82,6 @@ function SharedSettingsMenu({ group, setting, only, children }: SharedSettingsBu
       const result = await window.ade.accountSettings?.set({ scope: ACCOUNT_SCOPE_ALL, key, value, expectedAccountUserId: sharing.userId });
       if (!result?.ok) throw new Error(result?.message);
     };
-    // A computer that left the account leaves the list too.
-    const known = on.filter((entry) => computers.some((computer) => computer.id === entry));
-    const next = readSharingComputers(ticked ? [...known, id] : known.filter((entry) => entry !== id));
     setBusy(true);
     try {
       if (ticked) {
@@ -91,8 +93,13 @@ function SharedSettingsMenu({ group, setting, only, children }: SharedSettingsBu
           if (key && entry.canShare?.(value) !== false) await save(key, value);
         }
       }
-      await save(sharedSettingRowKey(group), next.length > 1 ? next : []);
-      setSharing({ userId: sharing.userId, computers: next });
+      // Read again: another computer may have changed its own set meanwhile.
+      const key = sharedSettingRowKey(group);
+      const latest = await window.ade.accountSettings?.get({ scope: ACCOUNT_SCOPE_ALL, key });
+      if (!latest?.ok) throw new Error(latest?.message);
+      const row = changeSharing(latest.value, here.id, id, ticked);
+      await save(key, row);
+      setSharing({ userId: sharing.userId, row });
     } catch (error) {
       showToast({
         tone: "error",
@@ -102,7 +109,7 @@ function SharedSettingsMenu({ group, setting, only, children }: SharedSettingsBu
     } finally {
       setBusy(false);
     }
-  }, [computers, group, here, on, setSharing, setting, sharing]);
+  }, [group, here, setSharing, setting, sharing]);
 
   if (!here || !sharing || computers.length < 2) return null;
   const button = (
@@ -111,6 +118,7 @@ function SharedSettingsMenu({ group, setting, only, children }: SharedSettingsBu
       computers={computers}
       on={on}
       locked={[here.id]}
+      notes={notes}
       disabled={busy}
       onToggle={(id, ticked) => void toggle(id, ticked)}
     />

@@ -56,7 +56,7 @@ export function HealthService({ data }: { data: HealthData }) {
       group="Background service"
       anchor="memory"
       title="Memory"
-      hint={`What uses memory on ${machineName}. ${BRAND.NAME} never closes an app on its own.`}
+      hint={`What uses memory on ${machineName.replace(/^This /, "this ")}. ${BRAND.NAME} never closes an app on its own.`}
     >
       <MachineMemoryPanel pin={pin} machineName={machineName} />
     </ModernSection>

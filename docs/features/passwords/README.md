@@ -120,7 +120,7 @@ A secret for **several projects** is one copy per project, written in one step
 (`saveSecret` with `copies`, `saveSecretCopies`), so every reader finds it as
 before. The copies share a random `copyGroup`, new at each such save; any other
 save of one copy drops it, and that copy is its own row again. Adding a project
-that has its own secret of that name is refused.
+that has its own secret of that name is refused, for a new secret too.
 
 `daex secrets` (`project_secret`, `projectSecretService`): `list`, `set`
 (`--storage device`), `delete`, `request` (the private secret card), `exec`.

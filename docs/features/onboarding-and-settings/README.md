@@ -606,7 +606,7 @@ between them.
 otherwise (`settings/where/WhereButton.tsx`). The button picks computers and,
 where it makes sense, all projects or only this one. Computers left out keep
 their own value on their own line. A project's value beats a computer's, and
-"this project on that computer" beats both (`shared/settingPlaces.ts`).
+"this project on that computer" beats both.
 
 - **The look and shortcuts** start on one computer. Ticking another copies them
   there, and later changes reach both (`shared/settingSharing.ts`).

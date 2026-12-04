@@ -144,6 +144,10 @@ function asBranchNaming(value: unknown): LaneBranchNaming | null {
   };
 }
 
+function sameNaming(a: LaneBranchNaming | undefined, b: LaneBranchNaming | undefined): boolean {
+  return JSON.stringify(asBranchNaming(a)) === JSON.stringify(asBranchNaming(b));
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
@@ -256,7 +260,10 @@ export function createNewLaneSettingsStore(args: {
   };
 
   const writeTemplates = (templates: LaneTemplate[]): void => {
-    write(TEMPLATES_KEY, args.templateSecrets?.split(templates) ?? templates);
+    const split = args.templateSecrets?.split(templates);
+    write(TEMPLATES_KEY, split?.clean ?? templates);
+    // After the account took them: a refused save must not lose the secrets here.
+    split?.keepSecrets();
   };
 
   const legacyDefaults = (): NewLaneDefaults => {
@@ -441,6 +448,23 @@ export function createNewLaneSettingsStore(args: {
       }
       const where = location();
       if (projects === "this") {
+        const before = branchNames();
+        const sameNames = sameNaming(before.everywhere, everywhere);
+        const sameComputers = before.computers.length === computers.length
+          && before.computers.every((entry) => sameNaming(entry.naming, computers.find(({ computer }) => computer === entry.computer)?.naming));
+        // "Only this project" with nothing else changed takes every line as it is.
+        const switching = before.projects === "all" && sameNames && sameComputers;
+        if (!projectBranchNaming() && !switching && sameNames) {
+          // Only what changed is this project's: the other computers keep
+          // following what they use in every project.
+          const here = computerRows(where.readScopes);
+          const followed = computerRows([ACCOUNT_SCOPE_ALL]);
+          const changed = computers.filter(({ computer, naming }) => here.has(computer) || !sameNaming(followed.get(computer), naming));
+          // One taken off the list shares these names here, whatever it uses elsewhere.
+          const left = [...followed.keys()].filter((id) => !computers.some((entry) => entry.computer === id));
+          writeComputerRows(where.scope, where.readScopes, [...changed, ...left.map((computer) => ({ computer, naming: everywhere }))]);
+          return;
+        }
         this.setDefaults(
           { ...this.getDefaults(), branchPattern: everywhere.branchPattern },
           { patternPicked: true, branchVars: everywhere.branchVars ?? null, branchFallback: everywhere.branchFallback ?? null },
@@ -492,12 +516,10 @@ export function createNewLaneSettingsStore(args: {
       const all = allBranchNaming();
       if (all && !projectBranchNaming() && (picked || branchVars !== undefined || branchFallback !== undefined)) {
         // The project followed every project's names and now gets its own:
-        // the parts this save leaves out, and each computer's, stay as they were.
+        // the parts this save leaves out stay as they were.
         picked = true;
         branchVars = branchVars === undefined ? all.branchVars ?? null : branchVars;
         branchFallback = branchFallback === undefined ? all.branchFallback ?? null : branchFallback;
-        const where = location();
-        writeComputerRows(where.scope, where.readScopes, branchNames().computers);
       }
       const pattern = picked ? normalized.branchPattern : saved;
       const startFollowsAll = options.startProjects

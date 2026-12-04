@@ -1,6 +1,5 @@
 import path from "node:path";
 import { credentialKeyNames } from "../../../shared/credentialKeys";
-import { resolveLaneCleanupPolicy } from "../../../shared/laneCleanup";
 import type { ProjectConfigFile } from "../../../shared/types";
 import { BRAND } from "../../../shared/brand";
 
@@ -35,15 +34,10 @@ export type MovedKeySpec = {
    * Where a person's change is saved. Absent: one row for the repository.
    * - `account`: one value for every project on every computer.
    * - `computer`: this computer's own value, for every project on it.
-   * - `placed`: wherever the person put it (`settingPlaces`); with no row in
-   *   effect here, as before: this computer's file, or the repository's row
-   *   (`repoRow`).
-   * None of them is ever copied up from a file or a repository's row: only a
+   * Neither is ever copied up from a file or a repository's row: only a
    * change a person makes writes a row.
    */
-  home?: "account" | "computer" | "placed";
-  /** A `placed` setting whose value for one project is the repository's row, as for a setting with no home. */
-  repoRow?: true;
+  home?: "account" | "computer";
   /** The row's value when it can be used, else undefined (the row is ignored). Default: `coerce`. */
   parseRow?: (value: unknown, coerce: (value: unknown) => unknown) => unknown;
   /** The value a row gets for what the file would hold; undefined clears it. Default: `coerce`. */
@@ -114,42 +108,10 @@ function setIn<T>(value: T, path: readonly string[], next: unknown): T {
 
 const PR_AND_TRACKER_KEYS: readonly MovedKeySpec[] = [
   { row: "prs.pollIntervalSeconds", label: `How often ${BRAND.NAME} checks pull requests`, path: ["github", "prPollingIntervalSeconds"], validate: true },
-  {
-    row: "prs.transcriptGists",
-    label: "PR chat transcripts",
-    path: ["github", "prTranscriptGists", "enabled"],
-    home: "placed",
-    repoRow: true,
-    toRow: (value) => value === true,
-  },
+  { row: "prs.transcriptGists", label: "PR chat transcripts", path: ["github", "prTranscriptGists", "enabled"] },
   { row: "prs.autoMapByBranch", label: "Link pull requests to lanes by branch", path: ["github", "autoMapByBranch"] },
   { row: "jira.projectKeys", label: "Jira projects", path: ["issueTrackers", "jira", "projectKeys"], union: true },
   { row: "linear.batchLaunchPrompt", label: "Default prompt for Linear batch launches", path: ["ui", "linearBatchLaunchDefaultPrompt"] },
-];
-
-/** Settings of this computer's file that a person can also place (`home: "placed"`). */
-const PLACED_KEYS: readonly MovedKeySpec[] = [
-  {
-    row: "browser.linkOpenMode",
-    label: "Open links",
-    path: ["browser", "linkOpenMode"],
-    home: "placed",
-    toRow: (value) => value === "external" ? "external" : "in-app",
-  },
-  {
-    // It archives and deletes lanes. A row counts only when it is a whole,
-    // well-typed policy: resolving it must change nothing.
-    row: "laneCleanup",
-    label: "Lane cleanup",
-    path: ["laneCleanup"],
-    home: "placed",
-    parseRow: (value) => {
-      if (!isRecord(value)) return undefined;
-      const policy = resolveLaneCleanupPolicy(value);
-      return Object.entries(policy).every(([field, part]) => value[field] === part) ? policy : undefined;
-    },
-    toRow: (value) => resolveLaneCleanupPolicy(isRecord(value) ? value : null),
-  },
 ];
 
 /** Chat settings with one value for every project on every computer. */
@@ -256,7 +218,7 @@ const COLLECTIONS: readonly CollectionSpec[] = [
   },
 ];
 
-const MOVED_KEY_SPECS: readonly MovedKeySpec[] = [...PR_AND_TRACKER_KEYS, ...PLACED_KEYS, ...AI_KEYS, ...RECIPE_KEYS];
+const MOVED_KEY_SPECS: readonly MovedKeySpec[] = [...PR_AND_TRACKER_KEYS, ...AI_KEYS, ...RECIPE_KEYS];
 
 /** Keys whose value is a path; an absolute one names a folder on this computer. */
 const PATH_KEYS = new Set(["cwd", "source", "dest", "composePath", "scriptPath", "unixScriptPath", "macosScriptPath", "linuxScriptPath", "windowsScriptPath"]);

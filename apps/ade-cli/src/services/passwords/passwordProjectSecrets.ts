@@ -256,19 +256,16 @@ export function createProjectSecrets(ctx: ProjectSecretsContext) {
     }
     for (const scope of scopes) {
       if (ids.has(scope)) continue;
-      const taken = [...held].find(([, secret]) => secret.name === input.name && secret.projectScope === scope);
-      if (changing.size > 0) {
-        // A change never writes over a value another save made for that project.
-        if (taken || elsewhere.some((entry) => entry.name === input.name && entry.projectScope === scope)) {
-          throw new Error(`A project you picked already has its own ${input.name}. Delete that one first.`);
-        }
-        // Move a copy that is going away rather than delete one and make another.
-        const moved = spare.values().next().value;
-        if (moved !== undefined) spare.delete(moved);
-        ids.set(scope, moved ?? input.newId());
-      } else {
-        ids.set(scope, taken?.[0] ?? input.newId());
+      // Never write over, or hide, a value another save made for that project.
+      const isTaken = (secret: { name: string; projectScope: string | null }) => secret.name === input.name && secret.projectScope === scope;
+      if ([...held.values()].some(isTaken) || elsewhere.some(isTaken)) {
+        const project = scope === null ? "every project" : scope.replace(/^repo:[^/]+\//, "").replace(/^path:(?:.*[\\/])?/, "");
+        throw new Error(`${input.name} is already saved for ${project}. Delete that one first, or leave it out.`);
       }
+      // Move a copy that is going away rather than delete one and make another.
+      const moved = spare.values().next().value;
+      if (moved !== undefined) spare.delete(moved);
+      ids.set(scope, moved ?? input.newId());
     }
     return [
       ...[...ids].map(([projectScope, id]): [string, PasswordSecretSecret] => {
@@ -304,8 +301,8 @@ export function createProjectSecrets(ctx: ProjectSecretsContext) {
       const plan = { name, value: input.value, copies: input.copies, notes: input.notes, updatedAt: ctx.now().toISOString() };
       const firstSaved = (writes: Array<[string, PasswordSecretSecret | null]>) => writes[0] as [string, PasswordSecretSecret];
       if (deviceOnly) {
-        // For a change only: whether a project has its own in the account (untouched either way).
-        const account = ids.length > 0 ? accountEntries(await openAccount().catch(() => null)) : [];
+        // Whether a project has its own in the account (untouched either way).
+        const account = accountEntries(await openAccount().catch(() => null));
         let writes: Array<[string, PasswordSecretSecret | null]> = [];
         await device.update((items) => {
           writes = planCopies({ ...plan, newId: newDeviceSecretId }, new Map(items.map(({ id, ...secret }) => [id, secret])), account);
@@ -322,15 +319,6 @@ export function createProjectSecrets(ctx: ProjectSecretsContext) {
       const held = new Map([...opened].filter((entry): entry is [string, PasswordSecretSecret] => entry[1].kind === "secret"));
       const writes = planCopies({ ...plan, newId: newPasswordItemId }, held, deviceEntries(await device.read()));
       await ctx.writeItems(writes);
-      // As in `saveSecret`: saved to the account on purpose, so this
-      // computer's own copies, which would keep winning over it here, go.
-      if (ids.length === 0 && input.deviceOnly === false) {
-        const scopes = new Set(input.copies.projectScopes);
-        await device.update((items) => {
-          const kept = items.filter((item) => !(item.name === name && scopes.has(item.projectScope)));
-          return kept.length === items.length ? undefined : kept;
-        });
-      }
       logger.info("passwords.secret_copies_saved", { count: writes.length });
       return summarizePasswordItem(...firstSaved(writes));
     }),

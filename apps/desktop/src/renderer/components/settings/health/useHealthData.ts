@@ -236,10 +236,8 @@ export function useHealthData(
     setReportState({ report: next, loading: false, checking: false, error: null, available: true });
   }, []);
 
-  /** Saves the rules and gives the ones now in force. */
-  const savePolicy = React.useCallback(async (next: LaneCleanupConfig): Promise<LaneCleanupConfig> => {
-    const saved = await saveProjectLocalConfig((current) => ({ ...current.local, laneCleanup: next }), pin);
-    return saved.effective.laneCleanup ?? EMPTY_POLICY;
+  const savePolicy = React.useCallback(async (next: LaneCleanupConfig) => {
+    await saveProjectLocalConfig((current) => ({ ...current.local, laneCleanup: next }), pin);
   }, [pin]);
 
   const setPolicy = React.useCallback((next: LaneCleanupConfig) => {

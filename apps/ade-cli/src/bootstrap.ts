@@ -5284,13 +5284,15 @@ export async function createAdeRuntime(args: {
     // Model prices a person typed follow the account.
     if (accountSettingsStore) {
       const store = accountSettingsStore;
-      linkAccountPriceOverrides({
+      teardown.push(linkAccountPriceOverrides({
         userId: accountRuntimeLifecycle.getAccountUserId,
         ready: () => !store.hasRelay() || store.health().lastSyncedAt !== null,
         read: store.get,
         write: store.set,
-      });
+        sync: store.sync,
+      }));
       teardown.push(store.startPeriodicSync(undefined, () => syncAccountPriceOverrides()));
+      teardown.push(accountAuthService.onSignedIn(() => syncAccountPriceOverrides()));
     }
     // Detaches this project. The shared poller keeps running for the scopes
     // that are still open and shuts down only with the last one.

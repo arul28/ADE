@@ -12,7 +12,7 @@ import { CaretRight, Eye, EyeSlash, FileText, Key, Password, ShieldWarning } fro
 import { SECRET_NAME_PATTERN, SECRET_NAME_RULE, type PasswordItemSummary, type PasswordsProject, type PasswordsStatus } from "../../../../shared/types/passwords";
 import { Dialog } from "../../ui/dialog";
 import { Banner } from "../../ui/notice";
-import { errorText, groupScope, personCheckDeclined, rowScopes, scopeLabel, secretCopiesFor } from "./passwordsFormat";
+import { errorText, groupScope, personCheckDeclined, rowScopes, scopeLabel, scopeNames, secretCopiesFor } from "./passwordsFormat";
 import { SecretProjectsList } from "./SecretProjectsList";
 import { BRAND } from "../../../../shared/brand";
 
@@ -291,11 +291,16 @@ export function NewSecretDialog({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const nameRef = useRef<HTMLInputElement | null>(null);
-  const replaceNotes = useMemo(() => {
-    const wanted = name.trim();
-    const note = deviceOnly ? `Has its own ${wanted}. Saving here uses this one instead on this computer.` : `Has its own ${wanted}. Saving here replaces it.`;
-    return new Map([...existing].flatMap(([scope, names]) => (names.has(wanted) ? [[scope, note] as const] : [])));
-  }, [name, existing, deviceOnly]);
+  // Saving for one project changes its own secret of that name, as it always
+  // did. Saving for several never does: those projects are named instead.
+  const wanted = name.trim();
+  const taken = [...existing].flatMap(([scope, names]) => (names.has(wanted) ? [scope] : []));
+  const takenNotes = new Map(taken.map((scope) => [
+    scope,
+    picked.length !== 1 || picked[0] !== scope
+      ? `Has its own ${wanted}`
+      : deviceOnly ? `Has its own ${wanted}. This computer will use the new one.` : `Has its own ${wanted}. Saving replaces it.`,
+  ] as const));
 
   const submit = async () => {
     if (saving) return;
@@ -311,6 +316,11 @@ export function NewSecretDialog({
     }
     if (picked.length === 0) {
       setError("Pick at least one project.");
+      return;
+    }
+    const own = picked.length > 1 ? taken.filter((scope) => picked.includes(scope)) : [];
+    if (own.length > 0) {
+      setError(`${scopeNames(own, projects)} already ${own.length === 1 ? "has its" : "have their"} own ${trimmed}. Untick ${own.length === 1 ? "it" : "them"}, or delete the old one first.`);
       return;
     }
     setSaving(true);
@@ -377,7 +387,7 @@ export function NewSecretDialog({
             onChange={setChosen}
             projects={projects}
             first={[defaultScope]}
-            notes={replaceNotes}
+            notes={takenNotes}
           />
         ) : (
           <ProjectSelect value={picked[0] ?? null} onChange={(scope) => setChosen([scope])} projects={projects} />

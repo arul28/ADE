@@ -1866,6 +1866,15 @@ describe("projectConfigService - settings that follow the account", () => {
       expect(all.map(paused)).toEqual([on, on, on]);
     }
 
+    // Reset elsewhere: a project with no remote doesn't bring back the copy in its file.
+    noRemote.edit((local) => { delete local.ai.chat.scheduledWorkPaused; });
+    b.service.updateAiConfig({ chat: { scheduledWorkPaused: true } });
+    noRemote.service.updateAiConfig({ chat: { promptSuggestionsEnabled: false } });
+    expect(noRemote.file().ai.chat.scheduledWorkPaused).toBe(true);
+    b.edit((local) => { delete local.ai.chat.scheduledWorkPaused; });
+    expect(paused(noRemote)).toBe(false);
+    b.service.updateAiConfig({ chat: { scheduledWorkPaused: true } });
+
     // Signed out, the file is the setting again, for that computer only.
     b.account.id = null;
     b.edit((local) => { local.ai = { chat: { scheduledWorkPaused: false } }; });
@@ -1894,89 +1903,5 @@ describe("projectConfigService - settings that follow the account", () => {
     laptop.service.updateAiConfig({ disabledProviders: [] });
     laptop.service.moveSettingsToAccount();
     expect([off(laptop), off(laptopOther), off(desktop)]).toEqual([[], [], ["droid"]]);
-  });
-
-  describe("lane cleanup rows", () => {
-    const FILE = { archiveIdleAfterDays: 0, deleteArchivedAfterDays: 0 };
-    const row = (deleteArchivedAfterDays: unknown) => ({
-      archiveIdleAfterDays: 0, freeUpSpaceAfterDays: 14, freeUpSpaceMode: "ask",
-      deleteArchivedAfterDays, deleteLocalBranchOnAutoDelete: false, cleanBuildOutputAfterDays: 7,
-    });
-
-    it.each<[string, Record<string, unknown>, number]>([
-      ["everywhere", { "all|laneCleanup": row(5) }, 5],
-      ["this computer over everywhere", { "all|laneCleanup": row(5), "all|device.mine.laneCleanup": row(0) }, 0],
-      ["this project over this computer", { "all|device.mine.laneCleanup": row(5), [`${SCOPE}|laneCleanup`]: row(9) }, 9],
-      ["this project on this computer first", { [`${SCOPE}|laneCleanup`]: row(9), [`${SCOPE}|device.mine.laneCleanup`]: row(3) }, 3],
-      ["another computer's", { "all|device.other.laneCleanup": row(5), [`${SCOPE}|device.other.laneCleanup`]: row(5) }, 0],
-      ["another project's", { "repo:github.com/acme/other|laneCleanup": row(5) }, 0],
-      ["a partial one", { "all|laneCleanup": { deleteArchivedAfterDays: 5 } }, 0],
-      ["a wrongly typed field", { "all|laneCleanup": row("5") }, 0],
-      ["not a policy", { "all|laneCleanup": [5] }, 0],
-    ])("%s", (_name, rows, days) => {
-      const store = makeAccountStore();
-      for (const [key, value] of Object.entries(rows)) store.rows.set(key, value);
-      const mine = makeComputer("mine", store, { laneCleanup: FILE });
-      const deleteAfter = () => mine.service.get().effective.laneCleanup?.deleteArchivedAfterDays;
-      mine.service.moveSettingsToAccount();
-      expect(deleteAfter()).toBe(days);
-      // The rows never reach the file, so each of these is the file's value again.
-      mine.device.id = null;
-      expect(deleteAfter()).toBe(0);
-      mine.device.id = "mine";
-      mine.account.id = null;
-      expect(deleteAfter()).toBe(0);
-      mine.account.id = "user_1";
-      mine.origin.url = null;
-      expect(deleteAfter()).toBe(0);
-      expect(mine.file().laneCleanup).toEqual(FILE);
-    });
-
-    it("a save updates the row in effect, or this computer's file when there is none", () => {
-      const store = makeAccountStore();
-      const mine = makeComputer("mine", store, { laneCleanup: FILE });
-      const other = makeComputer("other", store, { laneCleanup: FILE });
-      const set = (days: number) => mine.edit((local) => { local.laneCleanup = { ...local.laneCleanup, deleteArchivedAfterDays: days }; });
-      const deleteAfter = () => [mine, other].map((computer) => computer.service.get().effective.laneCleanup?.deleteArchivedAfterDays);
-      mine.service.moveSettingsToAccount();
-
-      set(30);
-      expect(store.rows.size).toBe(0);
-      expect(deleteAfter()).toEqual([30, 0]);
-      // What an approval card says a save changes.
-      const reach = () => mine.service.settingReach(["laneCleanup", "deleteArchivedAfterDays"]);
-      expect(reach()).toBe("project-here");
-      store.rows.set("all|laneCleanup", row(5));
-      expect(reach()).toBe("everywhere");
-      store.rows.clear();
-
-      store.rows.set("all|device.mine.laneCleanup", row(5));
-      expect(reach()).toBe("computer");
-      // 30 is what the file says: still a change of the row in effect.
-      set(30);
-      expect([...store.rows]).toEqual([["all|device.mine.laneCleanup", row(30)]]);
-      expect(deleteAfter()).toEqual([30, 0]);
-      set(60);
-      expect(mine.file().laneCleanup.deleteArchivedAfterDays).toBe(30);
-      expect(deleteAfter()).toEqual([60, 0]);
-    });
-  });
-
-  it("PR transcripts: the everywhere row answers once the project's own row is removed, and the file never brings that row back", () => {
-    const store = makeAccountStore();
-    const a = makeComputer("gists-a", store, { github: { prTranscriptGists: { enabled: true } } });
-    const on = () => a.service.get().effective.github?.prTranscriptGists?.enabled;
-    a.service.moveSettingsToAccount();
-    expect(store.rows.get(`${SCOPE}|prs.transcriptGists`)).toBe(true);
-    store.backend.set("all", "prs.transcriptGists", false);
-    expect(on()).toBe(true);
-    store.backend.remove(SCOPE, "prs.transcriptGists");
-    a.service.moveSettingsToAccount();
-    expect(on()).toBe(false);
-    // A computer that never shared its own value doesn't bring it back either.
-    const b = makeComputer("gists-b", store, { github: { prTranscriptGists: { enabled: true } } });
-    b.service.moveSettingsToAccount();
-    expect(store.rows.has(`${SCOPE}|prs.transcriptGists`)).toBe(false);
-    expect(b.service.get().effective.github?.prTranscriptGists?.enabled).toBe(false);
   });
 });

@@ -14,8 +14,8 @@ import type { LaneTemplate } from "../../../shared/types";
 type SecretsByTemplate = Record<string, Record<string, string>>;
 
 export type LaneTemplateSecrets = {
-  /** The templates as the account may hold them; their secrets are saved here. */
-  split(templates: LaneTemplate[]): LaneTemplate[];
+  /** The templates as the account may hold them. Call `keepSecrets` once the account took them. */
+  split(templates: LaneTemplate[]): { clean: LaneTemplate[]; keepSecrets: () => void };
   /** The account's templates with this computer's secrets put back. */
   join(templates: LaneTemplate[]): LaneTemplate[];
 };
@@ -86,9 +86,14 @@ export function createLaneTemplateSecrets(filePath: string): LaneTemplateSecrets
         if (value.trim()) (found[template.id] ??= {})[place] = value;
         return "";
       }));
+      // Read first: a damaged file stops the save before the account changes.
       const before = readAll();
-      if (JSON.stringify(before) !== JSON.stringify(found)) writeAll(found);
-      return clean;
+      return {
+        clean,
+        keepSecrets: () => {
+          if (JSON.stringify(before) !== JSON.stringify(found)) writeAll(found);
+        },
+      };
     },
     join(templates) {
       let here: SecretsByTemplate | null = null;

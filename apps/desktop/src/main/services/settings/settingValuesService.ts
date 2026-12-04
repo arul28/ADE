@@ -4,7 +4,8 @@ import { accountMachineDisplayName, selectAccountMachine } from "../../../shared
 import { BRAND } from "../../../shared/brand";
 import { ACCOUNT_SETTING_DEFAULTS, COMPUTER_SETTING_DEFAULTS } from "../../../shared/computerSettingDefaults";
 import { AdeExpectedError } from "../../../shared/expectedError";
-import { KEYBINDING_DEFINITIONS, KEYBINDING_UNASSIGNED } from "../../../shared/keybindings";
+import { readTypedBinding, withOverride, type KeyboardPlatform } from "../../../shared/keybindingEditor";
+import { KEYBINDING_UNASSIGNED, keybindingDefinitionsFor } from "../../../shared/keybindings";
 import { DEFAULT_LANE_BRANCH_PATTERN } from "../../../shared/laneBranchName";
 import { DEFAULT_LANE_START, type LaneStart } from "../../../shared/laneStart";
 import {
@@ -294,6 +295,22 @@ export function createSettingValuesService(deps: SettingValuesDeps) {
     return [...new Set(ids.flatMap((id) => [id, ...computersSharingWith(row, id)]))];
   };
 
+  /** These places by name, then every other computer the change reached. Undefined when there is none. */
+  const reachedBySharing = async (places: readonly Place[], reached: readonly string[]): Promise<string | undefined> => {
+    const others = reached.filter((id) => !places.some((place) => place.id === id));
+    if (!others.length) return undefined;
+    const machines = await deps.listComputers().catch(() => []);
+    const names = others.map((id) => {
+      const machine = machines.find((entry) => entry.deviceId === id);
+      return (machine && accountMachineDisplayName(machine)) ?? id;
+    });
+    return [...places.map((place) => place.name), ...names].join(", ");
+  };
+
+  /** This computer's keyboard, as the shortcut rules name it. */
+  const keyboard: KeyboardPlatform = process.platform === "darwin" ? "mac" : process.platform === "win32" ? "windows" : "linux";
+  const shortcutDefinitions = keybindingDefinitionsFor({ web: false, mac: keyboard === "mac" });
+
   /** This computer's own shortcuts, as its app saved them; null before it has. */
   const ownShortcuts = (): KeybindingOverride[] | null => {
     const key = accountDeviceSettingKey(deps.thisComputer(), SHORTCUTS_SETTING_KEY);
@@ -361,7 +378,7 @@ export function createSettingValuesService(deps: SettingValuesDeps) {
         return readNotifications(await need(deps.notifications, "Notifications").getPreferences({ accountOwnerId: owner() }), home.part);
       case "shortcuts": {
         const binding = ownShortcuts()?.find((entry) => entry.id === home.part)?.binding
-          ?? KEYBINDING_DEFINITIONS.find((entry) => entry.id === home.part)?.defaultBinding;
+          ?? shortcutDefinitions.find((entry) => entry.id === home.part)?.defaultBinding;
         return binding === KEYBINDING_UNASSIGNED ? null : binding;
       }
       case "keep-awake":
@@ -448,12 +465,26 @@ export function createSettingValuesService(deps: SettingValuesDeps) {
         // Without the app's own list, a save here would drop the person's other shortcuts.
         const current = ownShortcuts()
           ?? refuse(`${BRAND.NAME} hasn't read this computer's shortcuts yet. Open the ${BRAND.NAME} app here once, then try again.`);
-        const others = current.filter((entry) => entry.id !== home.part);
-        const next = value === undefined ? others : [...others, { id: home.part, binding: value === null ? KEYBINDING_UNASSIGNED : String(value) }];
-        for (const id of withSharing([deps.thisComputer() ?? ""], SHORTCUTS_SETTING_KEY)) {
+        let binding = value === undefined ? null : KEYBINDING_UNASSIGNED;
+        if (value != null) {
+          const typed = readTypedBinding(String(value), {
+            id: home.part,
+            definitions: shortcutDefinitions,
+            overrides: current,
+            leader: quickSlots().leader,
+            platform: keyboard,
+          });
+          binding = "binding" in typed ? typed.binding : refuse(typed.reason);
+        }
+        const usual = shortcutDefinitions.find((entry) => entry.id === home.part)?.defaultBinding ?? "";
+        const next = withOverride({ overrides: current }, home.part, binding, usual, keyboard);
+        const here: Place = { id: deps.thisComputer() ?? "", name: "this computer" };
+        const reached = withSharing([here.id], SHORTCUTS_SETTING_KEY);
+        for (const id of reached) {
           if (!store.set(ACCOUNT_SCOPE_ALL, computerKey(id, SHORTCUTS_SETTING_KEY), next)) refuse(NOT_SAVED);
         }
-        return deps.accountChanged();
+        deps.accountChanged();
+        return await reachedBySharing([here], reached);
       }
       case "keep-awake":
         return void await need(deps.keepAwake, "Keep awake").setLevel({ level: String(value ?? "never") });
@@ -520,6 +551,12 @@ export function createSettingValuesService(deps: SettingValuesDeps) {
     return `${projects === "all" ? "every project" : "this project"}, on every ${names?.computers.length ? "other computer" : "computer"}`;
   };
 
+  /** "Mac Studio, in every project": one computer's branch names reach as far as the shared ones. */
+  const computerLanesWhere = async (name: string): Promise<string> => {
+    const { branchNames } = await need(deps.lanes, "Lane settings").getNewLaneDefaults();
+    return `${name}, in ${branchNames?.projects === "all" ? "every project" : "this project"}`;
+  };
+
   const computersWithBranchNames = async (): Promise<Array<{ computer: string; pattern: string }>> => {
     const snapshot = await need(deps.lanes, "Lane settings").getNewLaneDefaults();
     const own = snapshot.branchNames?.computers ?? [];
@@ -568,7 +605,7 @@ export function createSettingValuesService(deps: SettingValuesDeps) {
         if (place) {
           const names = (await need(deps.lanes, "Lane settings").getNewLaneDefaults()).branchNames;
           value = names?.computers.find((entry) => entry.computer === place.id)?.naming.branchPattern ?? value;
-          where = place.name;
+          where = await computerLanesWhere(place.name);
         } else {
           exceptions = (await computersWithBranchNames()).map(({ computer, pattern }) => ({ computer, value: pattern, text: pattern }));
         }
@@ -607,9 +644,8 @@ export function createSettingValuesService(deps: SettingValuesDeps) {
     // The app follows rows, not missing ones: a reset writes the default.
     const usual = home.in === "computer" ? COMPUTER_SETTING_DEFAULTS[home.key] : ACCOUNT_SETTING_DEFAULTS[home.key];
     const wanted = value === undefined ? home.in === "account" && home.field ? readPath(usual, [home.field]) : usual : value;
-    const keys = home.in === "account"
-      ? [home.key]
-      : withSharing(places.map((place) => place.id), home.key).map((id) => computerKey(id, home.key));
+    const reached = home.in === "computer" ? withSharing(places.map((place) => place.id), home.key) : [];
+    const keys = home.in === "account" ? [home.key] : reached.map((id) => computerKey(id, home.key));
     for (const key of keys) {
       const field = home.in === "account" ? home.field : undefined;
       const next = field ? withPath(store.get(ACCOUNT_SCOPE_ALL, key), [field], wanted) : wanted;
@@ -617,6 +653,7 @@ export function createSettingValuesService(deps: SettingValuesDeps) {
       if (!saved) refuse(NOT_SAVED);
     }
     deps.accountChanged();
+    return everyComputer ? undefined : await reachedBySharing(places, reached);
   };
 
   const change = async (
@@ -636,8 +673,9 @@ export function createSettingValuesService(deps: SettingValuesDeps) {
     }
     let places = await Promise.all(named.map((on) => resolveComputer(on, branchNames)));
     if (perComputer && args.everywhere === true) {
+      const cloud = await deps.cloudMachineKeys();
       places = (await deps.listComputers()).flatMap((machine) =>
-        machine.deviceId ? [{ id: machine.deviceId, name: accountMachineDisplayName(machine) ?? machine.deviceId }] : []);
+        machine.deviceId && !cloud.includes(machine.machineKey) ? [{ id: machine.deviceId, name: accountMachineDisplayName(machine) ?? machine.deviceId }] : []);
       if (!places.length) refuse("None of your computers has checked in with its details yet. Try again soon.");
     } else if (perComputer && !places.length) {
       places = [await resolveComputer("this computer", false)];
@@ -645,13 +683,13 @@ export function createSettingValuesService(deps: SettingValuesDeps) {
     const where = args.everywhere === true && perComputer
       ? "every computer you have now"
       : places.length ? places.map((place) => place.name).join(", ") : whereOf(entry);
-    const sharedTo = home.in === "computer" && args.everywhere !== true
-      && withSharing(places.map((place) => place.id), home.key).length > places.length;
     const text = formatSettingValue(entry, value);
-    const result = { id: entry.id, label: entry.label, text, where: sharedTo ? `${where}, and the computers that share it` : where };
+    const result = { id: entry.id, label: entry.label, text, where };
     // Anything not stamped by the RPC server counts as an agent with no chat.
     const approval: SettingChangeApproval = entry.ask ? args.approval ?? { by: "agent", chatSessionId: null } : { by: "person" };
     const saved: { in?: string | void } = {};
+    // Read before the change: a reset can end this project's own names.
+    const computerReach = branchNames && places.length ? await computerLanesWhere(where) : null;
     const answer = await askBeforeSettingChange(deps.requestChatInput, approval, {
       key: `${entry.id}\n${text}\n${where}`,
       title: `Change "${entry.label}" to ${text}?`,
@@ -660,7 +698,9 @@ export function createSettingValuesService(deps: SettingValuesDeps) {
       yes: "Change it",
     }, async () => { saved.in = await write(entry, value, places, args.everywhere === true); });
     if (answer === true) {
-      const actual = home.in === "service" && home.service === "lanes" && !places.length ? await lanesWhere(home.part) : saved.in;
+      const actual = home.in === "service" && home.service === "lanes"
+        ? computerReach ?? await lanesWhere(home.part)
+        : saved.in;
       return { status: "saved", ...result, ...(actual ? { where: actual } : {}) };
     }
     return answer === "timed_out"

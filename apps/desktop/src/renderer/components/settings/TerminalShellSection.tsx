@@ -116,7 +116,7 @@ export function TerminalShellSection() {
       group="Terminal"
       anchor="terminal-shell"
       title="Terminal shell"
-      hint={`The shell a new terminal opens on ${machineName}.`}
+      hint={`The shell a new terminal opens on ${machineName.replace(/^This /, "this ")}.`}
     >
       <ModernRows>
         <ModernRow

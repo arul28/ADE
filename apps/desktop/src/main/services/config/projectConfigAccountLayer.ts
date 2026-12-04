@@ -3,7 +3,6 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { ACCOUNT_SCOPE_ALL, accountDeviceSettingKey, accountRepoScopeKey } from "../../../shared/accountSettingsScope";
 import type { RepositoryKeys } from "../../../shared/repositoryAliases";
-import { settingPlaces } from "../../../shared/settingPlaces";
 import { repositoryKeysOnThisComputer } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import type { ProjectConfigAccountNotice, ProjectConfigFile } from "../../../shared/types";
 import {
@@ -38,8 +37,7 @@ import {
  * - Signed out, no account store, or a project with no remote: none of
  *   this; the file is the setting, as before.
  * - A setting with a `home` (`projectConfigAccountKeys.ts`) is saved for the
- *   whole account, for one computer, or where the person put it. It is never
- *   moved up from a file: only a person's change writes its row. A value for
+ *   whole account or for one computer. It is never moved up from a file: only a person's change writes its row. A value for
  *   the whole account or one computer needs no remote.
  *
  * Logs carry key names only, never values.
@@ -153,7 +151,7 @@ export function createProjectConfigAccountLayer(args: {
   const rules = memoizedRules(args.rules);
   const allKeys = buildStaticKeys(rules).filter((key) => !args.computerOnly || key.home === "computer");
   /** Settings with one row per repository. */
-  const staticKeys = allKeys.filter((key) => !key.home || key.repoRow);
+  const staticKeys = allKeys.filter((key) => !key.home);
   const homedKeys = allKeys.filter((key) => key.home);
 
   // A store read that throws falls back to the file. It runs on every
@@ -243,16 +241,13 @@ export function createProjectConfigAccountLayer(args: {
     }
     rows = [...new Set(rows)];
     rows = rows.filter((row) => PROJECT_CONFIG_ACCOUNT_COLLECTION_PREFIXES.some((prefix) => row.startsWith(prefix)));
-    // A placed row in effect here hides the repository's value, so that value neither moves nor lands in the file.
-    const own = staticKeys.filter((key) => !key.home || rowInEffect(target, key) === null);
-    return [...own, ...buildCollectionKeys(rules, files, rows)];
+    return [...staticKeys, ...buildCollectionKeys(rules, files, rows)];
   };
 
   /**
    * The row that decides a homed setting for this project on this computer,
-   * or null when the file does (for `repoRow`: the repository's own row, then
-   * the file). A row that can't be used is as good as none, and a store read
-   * that fails leaves the file's value: lane cleanup must never start on a guess.
+   * or null when the file does. A row that can't be used is as good as none, and a store read
+   * that fails leaves the file's value.
    */
   const rowInEffect = (target: Target, key: MovedKey): HomedRow | null => {
     try {
@@ -260,24 +255,6 @@ export function createProjectConfigAccountLayer(args: {
         const value = row === null ? undefined : key.parseRow(target.backend.get(scope, row));
         return row === null || value === undefined ? null : { scope, key: row, value };
       };
-      if (key.home === "placed") {
-        const deviceId = target.hasRepo ? args.computer?.() ?? null : null;
-        // Without its id this computer can't see its own exception.
-        if (accountDeviceSettingKey(deviceId, key.row) === null) return null;
-        // A delete at the repository's current address also hides an older address's copy.
-        const gone = new Set<string>();
-        for (const place of settingPlaces(key.row, { repoScopes: target.keys.read, deviceId })) {
-          const inRepo = place.scope !== ACCOUNT_SCOPE_ALL;
-          if (inRepo && gone.has(place.key)) continue;
-          if (inRepo && target.deletedAt.get(place.scope)?.has(place.key)) {
-            gone.add(place.key);
-            continue;
-          }
-          const found = at(place.scope, place.key);
-          if (found) return key.repoRow && inRepo && place.key === key.row ? null : found;
-        }
-        return null;
-      }
       const home = homeRow(key);
       const own = home ? at(ACCOUNT_SCOPE_ALL, home) : null;
       if (own) return own;
@@ -296,7 +273,7 @@ export function createProjectConfigAccountLayer(args: {
 
   /** No row is left, and the file's copy came from one that was deleted: gone here too. */
   const homedGone = (target: Target, saved: LayerState, key: MovedKey, here: unknown): boolean => {
-    if (key.home === "placed" || here === undefined || !stillMirrored(saved, key, key.coerce(here))) return false;
+    if (here === undefined || !stillMirrored(saved, key, key.coerce(here))) return false;
     if (target.deleted.has(key.row)) return true;
     try {
       const row = homeRow(key);
@@ -501,7 +478,6 @@ export function createProjectConfigAccountLayer(args: {
       const previous: Array<{ row: string; value: unknown }> = [];
       // The same for the homed settings' rows, which may sit in any scope.
       const previousPlaces: Array<{ scope: string; key: string; value: unknown }> = [];
-      // Read before the loop below writes a row, which may change what they answer.
       const repoKeys = target.hasRepo && saved.moved ? keysFor(target, [candidate, file]) : [];
       const put = (scope: string, row: string, value: unknown): boolean => {
         const before = target.backend.get(scope, row);
@@ -514,38 +490,30 @@ export function createProjectConfigAccountLayer(args: {
         const raw = key.read(candidate);
         if (raw !== undefined && key.hold(raw)) continue;
         const row = rowInEffect(target, key);
-        // No row: this computer's file, or the repository's row below.
-        if (key.home === "placed" && !row) continue;
         const shown = row ? row.value : key.toRow(homedGone(target, saved, key, here) ? undefined : here);
         const wanted = key.toRow(raw);
-        // A placed row's value stays out of the file: the file answers again once the row goes.
-        if (key.home === "placed") toFile = key.write(toFile, here);
         const spread = key.home === "account" && wanted !== undefined && row?.scope !== ACCOUNT_SCOPE_ALL
           && isDeepStrictEqual(options.chosen, key.path);
         if (isDeepStrictEqual(wanted, shown) && !spread) {
-          if (row && key.home !== "placed") markMirrored(saved, key, row.value);
+          if (row) markMirrored(saved, key, row.value);
           continue;
         }
-        let ok: boolean;
-        if (key.home === "placed") {
-          ok = put(row!.scope, row!.key, wanted);
-        } else {
-          const home = homeRow(key);
-          // No place of its own here: the file is the setting, unless an older row would hide it.
-          if (home === null && !row) continue;
-          if (home === null) ok = false;
-          else if (wanted !== undefined) ok = put(ACCOUNT_SCOPE_ALL, home, wanted);
-          else {
-            // Cleared: no row may answer for it any more.
-            ok = [{ scope: ACCOUNT_SCOPE_ALL, key: home }, ...target.keys.read.map((scope) => ({ scope, key: key.row }))]
-              .filter((place) => target.backend.get(place.scope, place.key) !== undefined)
-              .every((place) => put(place.scope, place.key, undefined));
-          }
-          if (ok && wanted !== undefined) markMirrored(saved, key, wanted);
-          else if (ok) unmarkMirrored(saved, key);
+        const home = homeRow(key);
+        // No place of its own here: the file is the setting, unless an older row would hide it.
+        if (home === null && !row) continue;
+        let ok = false;
+        if (home !== null && wanted !== undefined) ok = put(ACCOUNT_SCOPE_ALL, home, wanted);
+        else if (home !== null) {
+          // Cleared: no row may answer for it any more.
+          ok = [{ scope: ACCOUNT_SCOPE_ALL, key: home }, ...target.keys.read.map((scope) => ({ scope, key: key.row }))]
+            .filter((place) => target.backend.get(place.scope, place.key) !== undefined)
+            .every((place) => put(place.scope, place.key, undefined));
         }
-        if (ok) written.push(key.row);
-        else {
+        if (ok) {
+          written.push(key.row);
+          if (wanted !== undefined) markMirrored(saved, key, wanted);
+          else unmarkMirrored(saved, key);
+        } else {
           args.logger.warn("projectConfig.account_setting_write_refused", { key: key.row });
           refused.push(key.label);
         }
@@ -610,8 +578,9 @@ export function createProjectConfigAccountLayer(args: {
         // A save of the key settles its notice.
         saved.conflicts = saved.conflicts.filter((entry) => !written.includes(entry.row));
       }
-      // Without a repository there is no state to keep (its notices and first move are the repository's).
-      return { local: toFile, refused, commit: target.hasRepo ? () => writeState(saved) : nothing };
+      // Without a repository only the mirror marks are kept: the notices and the first move are the repository's.
+      const kept = target.hasRepo || !state ? saved : { ...state, mirrored: saved.mirrored, mirroredValues: saved.mirroredValues };
+      return { local: toFile, refused, commit: () => writeState(kept) };
     },
 
     /**
@@ -679,11 +648,7 @@ export function createProjectConfigAccountLayer(args: {
       if (!key || !target) return "project-here";
       if (key.home === "account") return "everywhere";
       if (key.home === "computer" && homeRow(key) !== null) return "computer";
-      if (!target.hasRepo) return "project-here";
-      const row = key.home === "placed" ? rowInEffect(target, key) : null;
-      if (row?.scope === ACCOUNT_SCOPE_ALL) return row.key === key.row ? "everywhere" : "computer";
-      if (row) return row.key === key.row ? "project" : "project-here";
-      return (!key.home || key.repoRow) && readState(target).moved ? "project" : "project-here";
+      return !key.home && target.hasRepo && readState(target).moved ? "project" : "project-here";
     },
 
     /** The account's values of the moved keys, as text; null when there is no account layer in use. */
@@ -712,7 +677,6 @@ export function createProjectConfigAccountLayer(args: {
       let next = file;
       let changed = false;
       for (const key of homedKeys) {
-        if (key.home === "placed") continue;
         const here = key.read(file);
         if (here !== undefined && key.hold(here)) continue;
         const row = rowInEffect(target, key);

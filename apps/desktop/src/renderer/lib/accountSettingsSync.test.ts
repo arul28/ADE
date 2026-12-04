@@ -6,6 +6,7 @@ import {
   type AccountSyncedSetting,
   type AccountSyncedStore,
 } from "./accountSettingsSync";
+import { changeSharing } from "../../shared/settingSharing";
 import type { AccountSettingRow } from "../../shared/types/accountSettings";
 
 // ---------------------------------------------------------------------------
@@ -847,11 +848,11 @@ describe("accountSettingsSync (renderer)", () => {
 
     it.each([
       { name: "nobody shares", group: undefined, theme: "light", writes: [`${own}=light`] },
-      { name: "both share", group: ["other-mac", "this-mac"], theme: "light", writes: [`${own}=light`, `${other}=light`] },
-      { name: "this computer is not in the group", group: ["other-mac", "third"], theme: "light", writes: [`${own}=light`] },
+      { name: "both share", group: [["fourth", "third"], ["other-mac", "this-mac"]], theme: "light", writes: [`${own}=light`, `${other}=light`] },
+      { name: "this computer is not in the group", group: [["other-mac", "third"]], theme: "light", writes: [`${own}=light`] },
       { name: "the row is not a list", group: { "other-mac": true, "this-mac": true }, theme: "light", writes: [`${own}=light`] },
-      { name: "the row has bad ids", group: [7, "", "a b", "other-mac", "this-mac"], theme: "light", writes: [`${own}=light`, `${other}=light`] },
-      { name: "the other computer can't use the value", group: ["other-mac", "this-mac"], theme: "custom", writes: [`${own}=custom`] },
+      { name: "the row has bad ids", group: ["this-mac", 7, [7, "", "a b", "other-mac", "this-mac"]], theme: "light", writes: [`${own}=light`, `${other}=light`] },
+      { name: "the other computer can't use the value", group: [["other-mac", "this-mac"]], theme: "custom", writes: [`${own}=custom`] },
     ])("a person's change goes to the right computers: $name", async ({ group, theme, writes }) => {
       const { state, stop, idle, written } = await start(group);
       state.setTheme(theme);
@@ -860,8 +861,17 @@ describe("accountSettingsSync (renderer)", () => {
       stop();
     });
 
+    it.each([
+      { name: "a new pair leaves other sets alone", row: [["a", "b"]], here: "c", id: "d", share: true, next: [["c", "d"], ["a", "b"]] },
+      { name: "a computer moves and the ones it leaves keep sharing", row: [["a", "b", "x"]], here: "c", id: "a", share: true, next: [["a", "c"], ["b", "x"]] },
+      { name: "a computer leaves this set only", row: [["a", "b", "c"], ["x", "y"]], here: "a", id: "b", share: false, next: [["a", "c"], ["x", "y"]] },
+      { name: "the last one leaves", row: [["a", "b"], ["x", "y"]], here: "a", id: "b", share: false, next: [["x", "y"]] },
+    ])("changes only the sets a tick is about: $name", ({ row: value, here, id, share, next }) => {
+      expect(changeSharing(value, here, id, share)).toEqual(next);
+    });
+
     it("never sends on a value that came from the account", async () => {
-      const { api, state, stop, idle, write, written } = await start(["other-mac", "this-mac"]);
+      const { api, state, stop, idle, write, written } = await start([["other-mac", "this-mac"]]);
       write(own, "light");
       (api as unknown as { emitChanged: () => void }).emitChanged();
       await idle();
@@ -875,7 +885,7 @@ describe("accountSettingsSync (renderer)", () => {
     });
 
     it("sends a change later when it could not be sent, as the account it was made on", async () => {
-      const { api, state, stop, idle, written } = await start(["other-mac", "this-mac"]);
+      const { api, state, stop, idle, written } = await start([["other-mac", "this-mac"]]);
       api.list.mockImplementationOnce(async () => ({ ok: false as const, unavailable: true, message: "offline" }));
       state.setTheme("light");
       await idle();
