@@ -266,7 +266,7 @@ anywhere. Person-visible parts, by priority:
 | O16 | Spotify | Each person makes their own Spotify app; DAEX shows "App name: DAEX" (`MusicProviderControls.tsx:115`). | Nothing on our side; existing personal apps keep "ADE". | - |
 | O17 | Apple Developer certificates (Developer ID, Apple Distribution), provisioning profile names, Windows code-signing certificate publisher | Certificate common names; Windows SmartScreen and UAC show the publisher. | **Do not change signing identities** (`channelSignIdentity.mjs`; a new identity breaks Squirrel.Mac updates and resets SmartScreen reputation). Profile *names* are cosmetic; leave them. | High if touched. |
 | O18 | Sentry org `ade-app`, PostHog project, Cloudflare Worker names | Internal only. | Keep (low priority; dashboards and event names are frozen). | - |
-| O19 | Domain `daex.dev` | - | Site, docs and `/open` links first (planned); HSTS/redirects from ade-app.dev pages to daex.dev; keep API, sign-in and relay hosts on ade-app.dev. | - |
+| O19 | Domain `daex.dev` | - | Site, docs, download and install links use daex.dev; `/open` links stay (see `README.md`, Sunset identifiers); HSTS/redirects from ade-app.dev pages to daex.dev; keep API, sign-in and relay hosts on ade-app.dev. | - |
 
 ---
 

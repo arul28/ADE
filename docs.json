@@ -14,10 +14,13 @@
   "logo": {
     "light": "/logo/daex-light.png",
     "dark": "/logo/daex-dark.png",
-    "href": "https://ade-app.dev"
+    "href": "https://daex.dev"
   },
   "seo": {
-    "indexing": "all"
+    "indexing": "all",
+    "metatags": {
+      "canonical": "https://daex.dev/docs"
+    }
   },
   "search": {
     "prompt": "Search DAEX docs..."
@@ -257,7 +260,7 @@
       "anchors": [
         {
           "anchor": "Download",
-          "href": "https://ade-app.dev",
+          "href": "https://daex.dev",
           "icon": "download"
         },
         {
@@ -283,7 +286,7 @@
     "primary": {
       "type": "button",
       "label": "Download",
-      "href": "https://ade-app.dev"
+      "href": "https://daex.dev"
     }
   },
   "contextual": {
@@ -308,7 +311,7 @@
         "items": [
           {
             "label": "Download",
-            "href": "https://ade-app.dev"
+            "href": "https://daex.dev"
           },
           {
             "label": "Download for iOS",

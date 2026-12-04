@@ -137,6 +137,8 @@ public enum ADESharedTheme {
         case "grok", "xai":         return "ProviderXAI"
         // GitHub's own mark, already bundled for the GitHub surfaces.
         case "copilot":             return "ProviderGitHub"
+        case "devin":               return "ProviderDevin"
+        case "antigravity":         return "ProviderAntigravity"
         default:                    return nil
         }
     }

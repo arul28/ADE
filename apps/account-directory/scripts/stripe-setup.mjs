@@ -252,8 +252,8 @@ const ensureExtraPrice = (product, meter, plan) => {
 async function ensurePortalConfiguration() {
   const params = {
     "business_profile[headline]": "Manage your DAEX Cloud plan",
-    "business_profile[privacy_policy_url]": "https://ade-app.dev/privacy",
-    "business_profile[terms_of_service_url]": "https://ade-app.dev/terms",
+    "business_profile[privacy_policy_url]": "https://daex.dev/privacy",
+    "business_profile[terms_of_service_url]": "https://daex.dev/terms",
     "features[invoice_history][enabled]": "true",
     "features[payment_method_update][enabled]": "true",
     "features[subscription_cancel][enabled]": "true",

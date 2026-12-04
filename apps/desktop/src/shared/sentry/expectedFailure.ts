@@ -17,7 +17,7 @@ import {
   parseCodedErrorMessage,
   PROJECT_FOLDER_TOO_SLOW_CODE,
 } from "../codedError";
-import { CLOUD_COMPUTER_MOVING_CODE, CLOUD_COMPUTER_SLEEPING_CODE } from "../../../../account-directory/src/cloud/contract";
+import { CLOUD_COMPUTER_MOVING_CODE, CLOUD_COMPUTER_SLEEPING_CODE } from "../../../../account-directory/src/cloud/errorCodes";
 import { PRODUCT_NAME_PATTERN } from "../brandNames";
 import { expectedErrorKind } from "../expectedError";
 import { REMOTE_SERVICE_PATTERN } from "../runtimeErrors";

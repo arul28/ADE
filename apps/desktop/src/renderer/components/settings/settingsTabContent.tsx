@@ -3,6 +3,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   CaretLeft,
   Database,
+  Desktop,
   Gauge,
   GithubLogo,
   Plugs,
@@ -11,53 +12,18 @@ import {
   UsersThree,
   Warning,
 } from "@phosphor-icons/react";
-import { AccountPage } from "../account/AccountPage";
-import { AppearanceSection } from "./AppearanceSection";
-import { AppleDevicesSection } from "./AppleDevicesSection";
-import { AndroidDevicesSection } from "./AndroidDevicesSection";
 import { ModernPage, SettingsColumn, SettingsSectionRail, type SettingsTone } from "./primitives";
-import { ChatSection } from "./ChatSection";
-import { KeyboardPage } from "./keyboard/KeyboardPage";
-import { BudgetCapSettings } from "./BudgetCapEditor";
-import { AdeCliSection } from "./AdeCliSection";
-import { AdeUsageSection } from "./AdeUsageSection";
 import { GITHUB_BRAND } from "../lanes/githubBrand";
 import { LinearMark, LINEAR_BRAND } from "../lanes/linearBrand";
 import { JiraMark } from "../lanes/jiraBrand";
-import { KeepAwakeSection } from "./KeepAwakeSection";
-import { TerminalShellSection } from "./TerminalShellSection";
-import { AdeMcpPage } from "./AdeMcpPage";
-import { SharingSettingsPage } from "../laneShare/SharingSettingsPage";
-import { ProjectsSettingsPage } from "./projects/ProjectsSettingsPage";
-import { BackgroundServiceSection } from "./BackgroundServiceSection";
-import { CaptureGestureSection } from "./CaptureGestureSection";
-import { CloudSection } from "./CloudSection";
-import { NotificationsSection } from "./NotificationsSection";
-import { McpServersSection } from "./mcp/McpServersSection";
 import { useMcpRegistry } from "./mcp/useMcpRegistry";
-import { mcpCatalogueEntry } from "../../../shared/mcpCatalogue";
-import { BrowserLinksSection } from "./BrowserLinksSection";
-import { BrowserAgentAccessSection } from "./BrowserAgentAccessSection";
-import { BrowserAutoGrantSection, BrowserSettingsSection } from "./BrowserSettingsSection";
-import { DiagnosticsSharingSection } from "./DiagnosticsSharingSection";
-import { ResetAdeSection } from "./ResetAdeSection";
-import { DatabaseCopiesSection } from "./DatabaseCopiesSection";
-import { ProvidersSection } from "./ProvidersSection";
-import { AccountCloudProvidersPanel } from "./providers/cloud/AccountCloudProvidersPanel";
-import { WebMcpServersCard, WebSignInSharingCard } from "./WebAccountCloudCards";
+import { MCP_CATALOGUE_SETTINGS_INDEX } from "../../../shared/mcpCatalogueIndex";
 import { accountCloudLaunchesAvailable } from "../../state/accountCloudLaunches";
 import { useOwnWebComputers } from "../../state/ownComputers";
-import { ProviderAccountsPanel } from "./providers/accounts/ProviderAccountsPanel";
 import { SettingsManagerPage } from "./primitives/SettingsManagerPage";
 import { SettingsSection } from "./primitives/SettingsRows";
-import { providerDescriptor } from "./providers/descriptors";
-import { PasswordsSection } from "./passwords/PasswordsSection";
-import { ServiceStatusSection } from "./health/HealthService";
+import { isSettingsProviderId } from "./providers/providerLabels";
 import { GeneralPage } from "./general/GeneralPage";
-import { MachinesPage } from "./machines/MachinesPage";
-import { DeletedArchivedPage, LanesSettingsPage, StorageSettingsPage } from "./lanes/LanesSettingsPage";
-import { PrChatTranscriptsSection } from "./PrChatTranscriptsSection";
-import { LocationPage } from "./location/LocationPage";
 import {
   MachineUnavailableNotice,
   routedPageFor,
@@ -69,16 +35,63 @@ import {
 } from "./SettingsMachinesNav";
 import type { MachineScopeLaterDomain } from "../../../shared/machineScope";
 import { WebSettingsSection } from "./WebScopePill";
-import { IntegrationsHome, type IntegrationsPageId } from "./integrations/IntegrationsHome";
-import { ComposioAppPage } from "./integrations/ComposioAppPage";
-import { VendorMcpAppPage } from "./integrations/VendorMcpAppPage";
-import { MacAppDetailPage } from "./integrations/MacAppDetailPage";
-import { UnifiedGitHubPage, UnifiedProjectTrackerPage } from "./integrations/UnifiedBuiltInPages";
+import type { IntegrationsPageId } from "./integrations/IntegrationsHome";
 import { useComposioConnections } from "./integrations/useComposioConnections";
 import { useAllMacApps } from "./integrations/useAllMacApps";
 import { useIntegrationScopes } from "./integrations/useIntegrationScopes";
 import { MAC_APP_IDS, type MacAppId } from "../../../shared/types/macAppsIntegration";
 import { isIntegrationId } from "./integrations/integrationBrand";
+
+// Each non-default Settings tab loads on demand (wrapped in `startTransition`
+// on tab switches so the previous tab stays painted with no blank flash).
+// Keeping `ChatSection` (ChatAppearancePreview -> ChatMarkdown), `ProvidersSection`,
+// `IntegrationsHome` (132 KB MCP catalogue), `LanesSettingsPage`, etc. lazy
+// drops Settings -> General from ~2.5 MB+ of JS down to a fraction of that.
+const AccountPage = React.lazy(() => import("../account/AccountPage").then((m) => ({ default: m.AccountPage })));
+const AppearanceSection = React.lazy(() => import("./AppearanceSection").then((m) => ({ default: m.AppearanceSection })));
+const AppleDevicesSection = React.lazy(() => import("./AppleDevicesSection").then((m) => ({ default: m.AppleDevicesSection })));
+const AndroidDevicesSection = React.lazy(() => import("./AndroidDevicesSection").then((m) => ({ default: m.AndroidDevicesSection })));
+const ChatSection = React.lazy(() => import("./ChatSection").then((m) => ({ default: m.ChatSection })));
+const KeyboardPage = React.lazy(() => import("./keyboard/KeyboardPage").then((m) => ({ default: m.KeyboardPage })));
+const BudgetCapSettings = React.lazy(() => import("./BudgetCapEditor").then((m) => ({ default: m.BudgetCapSettings })));
+const AdeCliSection = React.lazy(() => import("./AdeCliSection").then((m) => ({ default: m.AdeCliSection })));
+const AdeUsageSection = React.lazy(() => import("./AdeUsageSection").then((m) => ({ default: m.AdeUsageSection })));
+const KeepAwakeSection = React.lazy(() => import("./KeepAwakeSection").then((m) => ({ default: m.KeepAwakeSection })));
+const TerminalShellSection = React.lazy(() => import("./TerminalShellSection").then((m) => ({ default: m.TerminalShellSection })));
+const AdeMcpPage = React.lazy(() => import("./AdeMcpPage").then((m) => ({ default: m.AdeMcpPage })));
+const SharingSettingsPage = React.lazy(() => import("../laneShare/SharingSettingsPage").then((m) => ({ default: m.SharingSettingsPage })));
+const ProjectsSettingsPage = React.lazy(() => import("./projects/ProjectsSettingsPage").then((m) => ({ default: m.ProjectsSettingsPage })));
+const BackgroundServiceSection = React.lazy(() => import("./BackgroundServiceSection").then((m) => ({ default: m.BackgroundServiceSection })));
+const CaptureGestureSection = React.lazy(() => import("./CaptureGestureSection").then((m) => ({ default: m.CaptureGestureSection })));
+const CloudSection = React.lazy(() => import("./CloudSection").then((m) => ({ default: m.CloudSection })));
+const NotificationsSection = React.lazy(() => import("./NotificationsSection").then((m) => ({ default: m.NotificationsSection })));
+const McpServersSection = React.lazy(() => import("./mcp/McpServersSection").then((m) => ({ default: m.McpServersSection })));
+const BrowserLinksSection = React.lazy(() => import("./BrowserLinksSection").then((m) => ({ default: m.BrowserLinksSection })));
+const BrowserAgentAccessSection = React.lazy(() => import("./BrowserAgentAccessSection").then((m) => ({ default: m.BrowserAgentAccessSection })));
+const BrowserAutoGrantSection = React.lazy(() => import("./BrowserSettingsSection").then((m) => ({ default: m.BrowserAutoGrantSection })));
+const BrowserSettingsSection = React.lazy(() => import("./BrowserSettingsSection").then((m) => ({ default: m.BrowserSettingsSection })));
+const DiagnosticsSharingSection = React.lazy(() => import("./DiagnosticsSharingSection").then((m) => ({ default: m.DiagnosticsSharingSection })));
+const ResetAdeSection = React.lazy(() => import("./ResetAdeSection").then((m) => ({ default: m.ResetAdeSection })));
+const DatabaseCopiesSection = React.lazy(() => import("./DatabaseCopiesSection").then((m) => ({ default: m.DatabaseCopiesSection })));
+const ProvidersSection = React.lazy(() => import("./ProvidersSection").then((m) => ({ default: m.ProvidersSection })));
+const AccountCloudProvidersPanel = React.lazy(() => import("./providers/cloud/AccountCloudProvidersPanel").then((m) => ({ default: m.AccountCloudProvidersPanel })));
+const WebMcpServersCard = React.lazy(() => import("./WebAccountCloudCards").then((m) => ({ default: m.WebMcpServersCard })));
+const WebSignInSharingCard = React.lazy(() => import("./WebAccountCloudCards").then((m) => ({ default: m.WebSignInSharingCard })));
+const ProviderAccountsPanel = React.lazy(() => import("./providers/accounts/ProviderAccountsPanel").then((m) => ({ default: m.ProviderAccountsPanel })));
+const PasswordsSection = React.lazy(() => import("./passwords/PasswordsSection").then((m) => ({ default: m.PasswordsSection })));
+const ServiceStatusSection = React.lazy(() => import("./health/HealthService").then((m) => ({ default: m.ServiceStatusSection })));
+const MachinesPage = React.lazy(() => import("./machines/MachinesPage").then((m) => ({ default: m.MachinesPage })));
+const DeletedArchivedPage = React.lazy(() => import("./lanes/LanesSettingsPage").then((m) => ({ default: m.DeletedArchivedPage })));
+const LanesSettingsPage = React.lazy(() => import("./lanes/LanesSettingsPage").then((m) => ({ default: m.LanesSettingsPage })));
+const StorageSettingsPage = React.lazy(() => import("./lanes/LanesSettingsPage").then((m) => ({ default: m.StorageSettingsPage })));
+const PrChatTranscriptsSection = React.lazy(() => import("./PrChatTranscriptsSection").then((m) => ({ default: m.PrChatTranscriptsSection })));
+const LocationPage = React.lazy(() => import("./location/LocationPage").then((m) => ({ default: m.LocationPage })));
+const IntegrationsHome = React.lazy(() => import("./integrations/IntegrationsHome").then((m) => ({ default: m.IntegrationsHome })));
+const ComposioAppPage = React.lazy(() => import("./integrations/ComposioAppPage").then((m) => ({ default: m.ComposioAppPage })));
+const VendorMcpAppPageById = React.lazy(() => import("./integrations/VendorMcpAppPage").then((m) => ({ default: m.VendorMcpAppPageById })));
+const MacAppDetailPage = React.lazy(() => import("./integrations/MacAppDetailPage").then((m) => ({ default: m.MacAppDetailPage })));
+const UnifiedGitHubPage = React.lazy(() => import("./integrations/UnifiedBuiltInPages").then((m) => ({ default: m.UnifiedGitHubPage })));
+const UnifiedProjectTrackerPage = React.lazy(() => import("./integrations/UnifiedBuiltInPages").then((m) => ({ default: m.UnifiedProjectTrackerPage })));
 import { SettingsMachineScopeProvider, useProvidersPlace } from "./SettingsMachineScope";
 import { NoProjectCopyNotice, ProjectCopyBar, ProjectCopyScopeProvider, settingsCopyScope, useProjectCopyPage } from "./ProjectCopyScope";
 import {
@@ -108,7 +121,7 @@ import { BRAND } from "../../../shared/brand";
  */
 const SECTION_LIST_TABS: ReadonlySet<SettingsTabId> = new Set<SettingsTabId>([
   "advanced",
-  "behaviour",
+  "browser",
 ]);
 
 /**
@@ -181,7 +194,7 @@ function AgentsTabContent() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const requested = searchParams.get("provider")?.trim() || providerIdFromHash(location.hash);
-  const providerId = requested && providerDescriptor(requested) ? requested : null;
+  const providerId = requested && isSettingsProviderId(requested) ? requested : null;
   const harnessesOpen =
     searchParams.get("harnesses") === "1" || decodeSettingsHash(location.hash) === HARNESSES_ANCHOR;
 
@@ -250,10 +263,11 @@ function isComposioAppPageId(value: string | null | undefined): value is `app-${
   return Boolean(value && value.startsWith(COMPOSIO_PAGE_PREFIX) && value.length > COMPOSIO_PAGE_PREFIX.length);
 }
 
+const VENDOR_MCP_IDS: ReadonlySet<string> = new Set(MCP_CATALOGUE_SETTINGS_INDEX.map(([id]) => id));
+
 function isVendorMcpPageId(value: string | null | undefined): value is `vendor-${string}` {
   if (!value || !value.startsWith(VENDOR_PAGE_PREFIX) || value.length <= VENDOR_PAGE_PREFIX.length) return false;
-  const entry = mcpCatalogueEntry(value.slice(VENDOR_PAGE_PREFIX.length));
-  return Boolean(entry && !entry.native);
+  return VENDOR_MCP_IDS.has(value.slice(VENDOR_PAGE_PREFIX.length));
 }
 
 function IntegrationRoute({ onBack, children }: { onBack: () => void; children: React.ReactNode }) {
@@ -300,8 +314,8 @@ export function openIntegrationFromUrl(searchParams: URLSearchParams, hash: stri
   const decoded = decodeSettingsHash(hash);
   const catalogueId = mcpCatalogueIdFromAnchor(decoded);
   if (catalogueId) {
-    const entry = mcpCatalogueEntry(catalogueId);
-    if (entry && !entry.native) return `vendor-${entry.id}`;
+    const entry = MCP_CATALOGUE_SETTINGS_INDEX.find(([id]) => id === catalogueId);
+    if (entry) return `vendor-${entry[0]}`;
     return null;
   }
   const param = searchParams.get("integration")?.trim().toLowerCase();
@@ -348,12 +362,12 @@ function IntegrationsTabContent({
   }
 
   if (requested && isVendorMcpPageId(requested)) {
-    const entry = mcpCatalogueEntry(requested.slice(VENDOR_PAGE_PREFIX.length));
-    if (entry) {
+    const entryId = requested.slice(VENDOR_PAGE_PREFIX.length);
+    if (MCP_CATALOGUE_SETTINGS_INDEX.some(([id]) => id === entryId)) {
       return (
         <IntegrationRoute onBack={onBack}>
-          <VendorMcpAppPage
-            entry={entry}
+          <VendorMcpAppPageById
+            entryId={entryId}
             registry={registry}
             scopes={scopes}
             onOpenAdvanced={() => open("mcp")}
@@ -469,6 +483,12 @@ type TabGroup = {
 };
 
 const TAB_GROUPS = {
+  computer: {
+    title: "This computer",
+    description: "Sleep, and the shell new terminals open with.",
+    icon: <Desktop size={15} />,
+    tone: "slate",
+  },
   service: {
     title: "Background service",
     description: "The service that runs your lanes, chats and terminals.",
@@ -572,6 +592,13 @@ const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
   // reset. Everything here is plain IPC to the main process ADE runs in, so it
   // is only ever about This computer.
   advanced: [
+    // Always this computer. `local`, not `routed`: This computer can have no
+    // pin (a tab bound to another machine, no checkout here). Another
+    // machine's keep awake is a row on its own page.
+    { entryIds: ["general.keep-awake"], render: () => <KeepAwakeSection />, machine: "local", title: "Keep awake", group: "computer" },
+    // Detected and stored on the machine the terminals run on; every call
+    // carries that machine's pin.
+    { entryIds: ["behaviour.terminal-shell"], render: () => <TerminalShellSection />, machine: "machine", title: "Terminal shell", group: "computer" },
     {
       entryIds: ["storage.diagnostics"],
       render: () => <ServiceStatusSection />,
@@ -612,19 +639,7 @@ const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
       group: "danger",
     },
   ],
-  // App → Behaviour: what this computer does on its own. A machine's own page
-  // (Machines) shows the sections that reach that machine.
-  behaviour: [
-    // Behaviour is always This computer. `local`, not `routed`: This computer
-    // can have no pin (a tab bound to another machine, no checkout here), and
-    // with none the section's unpinned calls are plain IPC to this computer.
-    // Another machine's keep awake is a row on its Machines page.
-    { entryIds: ["general.keep-awake"], render: () => <KeepAwakeSection />, machine: "local", title: "Keep awake" },
-    { entryIds: ["general.capture-gesture"], render: () => <CaptureGestureSection />, machine: "local", title: "Capture gesture" },
-    // Detected and stored on the machine the terminals run on; every call
-    // carries that machine's pin, the machine route when this window's
-    // project has no copy there.
-    { entryIds: ["behaviour.terminal-shell"], render: () => <TerminalShellSection />, machine: "machine", title: "Terminal shell" },
+  browser: [
     // `.ade/local.yaml`, read by the link router of the window bound to that
     // checkout, so it has an effect only on the tab's own machine.
     { entryIds: ["general.link-open-mode"], render: () => <BrowserLinksSection />, machine: "bound", title: "Open links" },
@@ -679,13 +694,6 @@ const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
   storage: [
     { entryIds: "tab", render: () => <SettingsColumn wide><StorageSettingsPage /></SettingsColumn>, machine: "routed", title: "Disk space" },
   ],
-  "project-agents": [
-    { entryIds: ["lanes-git.pr-chat-transcripts"], render: () => <PrChatTranscriptsSection />, machine: "routed", title: "PR chat transcripts" },
-    // The spend cap follows the account per repository (every computer, the
-    // web and the phone); a folder with no GitHub repository keeps this
-    // computer's cap through the picked copy.
-    { entryIds: ["agents.budget"], render: () => <BudgetCapSettings />, title: "Spend cap" },
-  ],
   // Project → Location: where the picked copy lives (the move runs in this
   // computer's main process, and says so for a copy on another one) and
   // the project's checks, read through the copy's pin.
@@ -719,7 +727,13 @@ const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
   // answers through `passwords.call`, with or without a project open, and
   // whichever machine the project tab is bound to.
   passwords: [{ entryIds: "tab", render: () => <SettingsColumn wide><PasswordsSection /></SettingsColumn>, machine: "local", title: "Passwords & Secrets" }],
-  stats: [{ entryIds: ["stats.usage"], render: () => <AdeUsageSection /> }],
+  stats: [
+    { entryIds: ["stats.usage"], render: () => <AdeUsageSection />, title: "Usage" },
+    // The spend cap follows the account per repository (every computer, the
+    // web and the phone); a folder with no GitHub repository keeps its
+    // computer's cap.
+    { entryIds: ["agents.budget"], render: () => <BudgetCapSettings />, title: "Spend cap" },
+  ],
 };
 
 /**
@@ -890,7 +904,8 @@ function MachineTabContent({
     : sections
   // Standalone Settings has no project, so a section whose settings are all
   // project-scoped would render an empty card that never loads. Drop it.
-  ).filter((section) => !standalone || sectionHasAvailableEntries(
+  // The web client hides sections the same way: a heading with no card is noise.
+  ).filter((section) => !(standalone || isWebClientMode()) || sectionHasAvailableEntries(
     section.entryIds === "tab" ? settingsEntryIdsForTab(tab) : section.entryIds,
   ));
   // Sections that cannot reach this machine are simply not there: another

@@ -51,7 +51,7 @@ export type ClientMinimumResponse = {
 };
 
 export const CLIENT_MINIMUM_LINKS: ClientMinimumResponse["links"] = {
-  download: "https://ade-app.dev/download",
+  download: "https://daex.dev/download",
   appStore: "https://apps.apple.com/app/id6762759870",
   testFlight: "https://testflight.apple.com/join/ZSdJGKPy",
   betaAppTestFlight: "https://testflight.apple.com/join/SsxDjqbF",

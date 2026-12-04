@@ -8,6 +8,8 @@ import {
   acquireMacDesktopLiveViewLease,
   startMacDesktopLiveStream,
 } from "./macDesktopLiveViewLease";
+import { withMacDesktopTimeout } from "./macDesktopStatusStore";
+import { subscribeMachineConnected } from "../../lib/runtimeIdentity";
 import { isAdeAvailable } from "../../lib/adeAvailability";
 import { macDesktopErrorText } from "./macDesktopErrorText";
 import { BRAND } from "../../../shared/brand";
@@ -47,6 +49,12 @@ export const RETRY_MS = 4_000;
 export const RETRY_MAX_ATTEMPTS = 5;
 /** How long a reader with an address may wait for its first drawn frame. */
 export const FIRST_FRAME_TIMEOUT_MS = 5_000;
+/**
+ * A playing stream with no record for this long has ended. Every host sends
+ * about one a second to an attached reader, a still screen included; the rest
+ * is room for a slow link and for a Windows host that pauses to act.
+ */
+const STREAM_QUIET_MS = 8_000;
 /**
  * How long after its capture ends a viewer that still wants frames asks
  * again, times the try number. The same numbers as the Apple tool's viewer.
@@ -124,9 +132,9 @@ export type MacDesktopLiveView = {
   onDimensions: (size: { width: number; height: number }) => void;
   onCanvas: (canvas: HTMLCanvasElement | null) => void;
   /**
-   * The automatic re-dials are spent and there is still no picture. Nothing
-   * asks again by itself until `restart()`, so a surface says so instead of
-   * showing "Connecting" forever.
+   * The quick re-dials are spent and there is still no picture. Only the slow
+   * one asks by itself now, so a surface says so instead of showing
+   * "Connecting" forever.
    */
   gaveUp: boolean;
   /** Tear the stream down and build it again, budget included. */
@@ -147,7 +155,8 @@ export function useMacDesktopLiveView(args: {
   priority?: number;
   /**
    * Let go of the stream once the automatic re-dials are spent, so no encoder
-   * runs for a surface that says "no picture". `restart()` takes it back. The
+   * runs for a surface that says "no picture". `restart()` and the slow
+   * re-dial take it back. The
    * floating player opts in; the pane does not, because letting go there
    * would hand the decoder to a hidden player that starts it all again.
    */
@@ -324,9 +333,11 @@ export function useMacDesktopLiveView(args: {
       // error with "starting", which no retry watches.
       if (!urlRef.current) return;
       // The body ended under a viewer that still wants it: the capture went
-      // away. Ask for it again rather than keep a dead address.
-      if (wantedRef.current) scheduleRecover();
+      // away. Ask for it again rather than keep a dead address. A run that
+      // went quiet is restarted; a healthy one is handed back.
+      if (wantedRef.current) scheduleRecover({ fresh: true });
     }
+    if (next === "error" && wantedRef.current) scheduleRecover();
     if (next === "playing") {
       recoverTriesRef.current = 0;
       eventRestartsRef.current = 0;
@@ -343,6 +354,8 @@ export function useMacDesktopLiveView(args: {
     // that runs then sees only one intent. Ours is the person's, so it wins:
     // the start it causes resets the budgets like any other.
     slowRestartRef.current = false;
+    if (recoverTimerRef.current != null) clearTimeout(recoverTimerRef.current);
+    recoverTimerRef.current = null;
     setResolveFailures(0);
     recoverTriesRef.current = 0;
     // `gaveUp` clears when the new start begins, so the surface does not
@@ -372,20 +385,35 @@ export function useMacDesktopLiveView(args: {
    * Each tick is one fresh run — a plain re-dial would be handed the same run
    * that sent nothing — and every budget stays spent, so this never re-enters
    * the dense retry loops. A surface that let go of the stream (the floating
-   * player does) wants nothing and is left alone.
+   * player does) takes it back for the try, and lets go again when it fails.
    */
   const outOfRetries = gaveUp || (status === "error" && resolveFailures >= RETRY_MAX_ATTEMPTS);
   useEffect(() => {
     if (!outOfRetries) return undefined;
     const timer = setInterval(() => {
-      if (!wantedRef.current) return;
+      if (document.hidden || (!wantedRef.current && !letGo)) return;
       slowRestartRef.current = true;
       freshNextRef.current = true;
       recoverTriesRef.current = RECOVER_MAX_TRIES;
-      setRestartNonce((nonce) => nonce + 1);
+      // Winning the decoder back starts the stream.
+      if (letGo) setLetGo(false);
+      else setRestartNonce((nonce) => nonce + 1);
     }, RECOVER_SLOW_MS);
     return () => clearInterval(timer);
-  }, [outOfRetries]);
+  }, [letGo, outOfRetries]);
+
+  // The lane's machine is connected again: a viewer that lost its picture asks
+  // at once instead of sitting out its pause.
+  const statusRef = useRef(status);
+  statusRef.current = status;
+  const gaveUpRef = useRef(gaveUp);
+  gaveUpRef.current = gaveUp;
+  useEffect(() => {
+    if (!enabled || !laneId) return undefined;
+    return subscribeMachineConnected(pinRef.current, () => {
+      if (recoverTriesRef.current > 0 || gaveUpRef.current || statusRef.current === "error") restartStream();
+    });
+  }, [enabled, laneId, pinKey, restartStream]);
 
   /*
    * A viewer that gave up takes the picture back once the host has one again.
@@ -446,7 +474,9 @@ export function useMacDesktopLiveView(args: {
       setStreamStatus(started);
       const hostUrl = started.transport?.url ?? null;
       if (!hostUrl) throw new Error(started.lastError ?? "The lane's display returned no stream address.");
-      const resolved = await window.ade.macDesktop.resolveStreamUrl(hostUrl, pinRef.current);
+      const resolved = await withMacDesktopTimeout(
+        window.ade.macDesktop.resolveStreamUrl(hostUrl, pinRef.current),
+      );
       if (cancelled) return;
       if (!resolved.url) throw new Error(resolved.error ?? "The live view returned no address.");
       setUrl(resolved.url);
@@ -490,7 +520,9 @@ export function useMacDesktopLiveView(args: {
         setStreamStatus(started);
         const hostUrl = started.transport?.url ?? null;
         if (!hostUrl) throw new Error(started.lastError ?? "The lane's display returned no stream address.");
-        const resolved = await window.ade.macDesktop.resolveStreamUrl(hostUrl, pinRef.current);
+        const resolved = await withMacDesktopTimeout(
+          window.ade.macDesktop.resolveStreamUrl(hostUrl, pinRef.current),
+        );
         if (cancelled) return;
         if (!resolved.url) throw new Error(resolved.error ?? "The live view returned no address.");
         // The budget is not renewed here: an address that resolves but never
@@ -514,7 +546,9 @@ export function useMacDesktopLiveView(args: {
 
   useMacDesktopFrameSnapshots({ laneId, status, dimensions, canvasRef });
 
-  const source = useMemo<H264StreamSource | null>(() => (url ? { kind: "http", url } : null), [url]);
+  const source = useMemo<H264StreamSource | null>(() => (
+    url ? { kind: "http", url, quietMs: STREAM_QUIET_MS } : null
+  ), [url]);
 
   return {
     url,

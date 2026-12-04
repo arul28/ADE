@@ -45,7 +45,7 @@ import { isBotId } from "./types/bots";
 
 import { isUuid } from "./uuid";
 import type { AppNavigationTarget } from "./types/core";
-import { cloudInviteLink, parseCloudInviteCode } from "../../../account-directory/src/cloud/contract";
+import { cloudInviteLink, parseCloudInviteCode } from "../../../account-directory/src/cloud/inviteCode";
 import { BRAND } from "./brand";
 import {
   ADE_DEEPLINK_SCHEME,

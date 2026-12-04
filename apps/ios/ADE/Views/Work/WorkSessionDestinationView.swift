@@ -3064,6 +3064,9 @@ struct WorkSessionDestinationView: View {
     chatView.modelPickerCloudCatalog = restingCloudModelCatalog
     chatView.loadModelUpgradeCandidates = modelUpgradeCandidatesLoader
     chatView.sendBlockedReason = cloudNewComputerBlockedReason
+    // A sleeping ADE Cloud computer kept the card: an answer wakes it first
+    // (`SyncService.respondToChatInput`), so the card stays answerable.
+    chatView.answersWakeCloudComputer = !personalChat && savedCloudCopyAccountKey != nil
     return chatView
   }
 

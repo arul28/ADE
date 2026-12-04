@@ -23,6 +23,7 @@ import { forwardSignalToSentry } from "../../../shared/sentry/logBridge";
 import { UnsupportedRemoteCommandError } from "./infra/commandCaller";
 import { launchFreeModelVia, type AccountCloudLaunchesBridge } from "../../../shared/accountCloudLaunches";
 import type { BrowserAccountClient } from "../account/client";
+import { webAccountCloudApi, type WebCloudApiHost } from "../account/cloudApi";
 import type { CloudAccessIpcAnswer } from "../../../shared/adeCloudMachine";
 import type { CloudKeptLaneRestorePreview, CloudKeptLaneRestoreRecord } from "../../../shared/cloudKeptLaneRestore";
 import { isAccountAnsweredPin } from "../../../shared/adeCloud/binding";
@@ -190,11 +191,11 @@ const keptLaneUnsupported = (): Error =>
 
 export function createWebCloudNamespace(
   infra: Pick<AdapterInfra, "client" | "commands">,
-  accountClient: CloudBillingAccountClient & Pick<BrowserAccountClient, "cloudApi">,
+  accountClient: CloudBillingAccountClient & WebCloudApiHost,
 ): NonNullable<Window["ade"]["cloud"]> {
   const { client, commands } = infra;
   const billing = createWebCloudBilling(accountClient);
-  const cloudApi = () => accountClient.cloudApi();
+  const cloudApi = () => webAccountCloudApi(accountClient);
   // One change at a time per computer: a size change in place (this tab's) or a move (ADE's server's).
   // A delete or free waits for it; the resizes and the moves each refuse a
   // second change or a Retry, by their own state and the other's.
@@ -267,7 +268,7 @@ export function createWebCloudNamespace(
    */
   const accountOnly = async (): Promise<CloudMachinesResult> => {
     const account = await billing.readAccount();
-    const api = accountClient.cloudApi();
+    const api = webAccountCloudApi(accountClient);
     const instances = api
       ? await api.listComputers().then((listed) => withUnconfirmed(api, listed)).catch((error: unknown) => {
         // The page still shows the plan and hours; the computers come on the next read.
@@ -354,7 +355,7 @@ export function createWebCloudNamespace(
    * desktop's too: no work check here (a lane's delete checks first, `laneLife`).
    */
   const machineAction = async (args: CloudMachineActionArgs): Promise<CloudMachineActionResult | null> => {
-    const api = accountClient.cloudApi();
+    const api = webAccountCloudApi(accountClient);
     if (args.action === "delete") {
       const instanceId = typeof args?.instanceId === "string" ? args.instanceId.trim() : "";
       if (!api) return { ok: false, blocker: null, message: `Sign in to your ${BRAND.NAME} account here to change this computer.` };
@@ -400,7 +401,7 @@ export function createWebCloudNamespace(
     machineAction,
     // A lane computer's status menu: the account server reads it (never a wake), no computer of the person's needed.
     computerStatus: async (instanceId: string) => {
-      const api = accountClient.cloudApi();
+      const api = webAccountCloudApi(accountClient);
       if (!api || !isCloudInstanceId(instanceId)) return null;
       try {
         return await api.computerStatus(instanceId);
@@ -411,19 +412,19 @@ export function createWebCloudNamespace(
     },
     // The account server runs the code on that computer; no machine connection needed.
     sendLaunchSignInCode: async ({ instanceId, jobId, code }) => {
-      const api = accountClient.cloudApi();
+      const api = webAccountCloudApi(accountClient);
       if (!api) throw new Error("Account sign-in isn't configured for this web client.");
       return await api.sendSignInCode(instanceId, jobId, code);
     },
     // "Start with a free model instead" on a waiting launch: an account call by the launch id.
     launchFreeModel: async ({ launchId }) => {
-      const api = accountClient.cloudApi();
+      const api = webAccountCloudApi(accountClient);
       if (!api) throw new Error("Account sign-in isn't configured for this web client.");
       return await launchFreeModelVia(api, launchId);
     },
     // A lane's computer, all through the account server (no computer of the person's needed).
     laneLife: (async ({ method, args }: { method: string; args?: unknown }) => {
-      const api = accountClient.cloudApi();
+      const api = webAccountCloudApi(accountClient);
       if (!api) throw new Error(`Sign in to ${BRAND.NAME} to see your ${BRAND.CLOUD_NAME} lanes.`);
       const record = args && typeof args === "object" ? args as Record<string, unknown> : {};
       const instanceId = typeof record.instanceId === "string" ? record.instanceId.trim() : "";
@@ -481,13 +482,13 @@ export function createWebCloudNamespace(
     pushAllWork: async (instanceId: string) => {
       const id = typeof instanceId === "string" ? instanceId.trim() : "";
       if (!isCloudInstanceId(id)) return { ok: false, blocker: null, message: `${BRAND.NAME} doesn't know that computer.` };
-      if (!accountClient.cloudApi()) return { ok: false, blocker: null, message: `Sign in to your ${BRAND.NAME} account here to change this computer.` };
+      if (!webAccountCloudApi(accountClient)) return { ok: false, blocker: null, message: `Sign in to your ${BRAND.NAME} account here to change this computer.` };
       return await life.pushAllWork(id);
     },
     // A lane's saved work at rest (`laneBackups.ts`): the list and its patch only; the bundle stays native.
-    laneBackups: async (laneId?: string | null) => (await accountClient.cloudApi()?.laneBackups(laneId ?? null)) ?? [],
+    laneBackups: async (laneId?: string | null) => (await webAccountCloudApi(accountClient)?.laneBackups(laneId ?? null)) ?? [],
     saveLaneBackupPatch: async (machineKey: string, laneId: string) => {
-      const api = accountClient.cloudApi();
+      const api = webAccountCloudApi(accountClient);
       if (!api) throw new Error(`Sign in to ${BRAND.NAME} to download your lane's work.`);
       const backup = await api.laneBackup(machineKey, laneId);
       if (!backup || !backup.patchParts) throw new Error(`${BRAND.CLOUD_NAME} has no saved work for that lane to download.`);
@@ -505,7 +506,7 @@ export function createWebCloudNamespace(
       return { savedTo: name };
     },
     forgetLaneBackup: async (machineKey: string, laneId: string) => {
-      const api = accountClient.cloudApi();
+      const api = webAccountCloudApi(accountClient);
       if (!api) throw new Error(`Sign in to ${BRAND.NAME} to delete your lane's work.`);
       return await api.forgetLaneBackup(machineKey, laneId);
     },
@@ -544,32 +545,32 @@ export function createWebCloudNamespace(
       });
     },
     carriedSignIns: async () => {
-      const answer = await accountClient.cloudApi()?.accountSignIns().catch(() => null);
+      const answer = await webAccountCloudApi(accountClient)?.accountSignIns().catch(() => null);
       return answer?.carried ?? null;
     },
     savedChats: {
       // No computer to ask (ADE Web with none connected): the account server
       // answers the list itself.
       list: async (args) => await savedChatRead<CloudSavedChatList>("saved_chats_list", { ...args })
-        ?? await accountClient.cloudApi()?.savedChats(args).catch(() => null)
+        ?? await webAccountCloudApi(accountClient)?.savedChats(args).catch(() => null)
         ?? null,
       read: async (args) => await savedChatRead<CloudSavedChatPage>("saved_chats_read", { ...args })
-        ?? await accountClient.cloudApi()?.savedChat(args).catch(() => null)
+        ?? await webAccountCloudApi(accountClient)?.savedChat(args).catch(() => null)
         ?? null,
       delete: async ({ machineKey, chatId }) => {
-        const api = accountClient.cloudApi();
+        const api = webAccountCloudApi(accountClient);
         if (!api) throw new Error(`Sign in to ${BRAND.NAME} to delete a saved chat.`);
         await api.deleteSavedChat(machineKey, chatId);
       },
       deleteLane: async ({ machineKey, laneId }) => {
-        const api = accountClient.cloudApi();
+        const api = webAccountCloudApi(accountClient);
         if (!api) throw new Error(`Sign in to ${BRAND.NAME} to delete this lane's saved data.`);
         await api.deleteSavedChatsForLane(machineKey, laneId);
       },
       // Straight from the account with the person's token: a picture is no read for a connected machine to relay.
       readProof: async ({ machineKey, chatId, artifactId }) => {
         // A failed read throws (the caller remembers only "none saved"); a 404 is null.
-        const proof = await accountClient.cloudApi()?.savedChatProof(machineKey, chatId, artifactId);
+        const proof = await webAccountCloudApi(accountClient)?.savedChatProof(machineKey, chatId, artifactId);
         return proof ? savedChatProofResultOf(proof) : null;
       },
     },
@@ -589,7 +590,7 @@ export function createWebCloudNamespace(
       if (commands.hasAction("cloud.read")) {
         return await commands.call<CloudAgentLimits | null>("cloud.read", { action: "limits" }, { fallback: null, retainLastRead: false });
       }
-      const answer = await runAdeCloudAccountCall(accountClient.cloudApi(), { call: "limits" });
+      const answer = await runAdeCloudAccountCall(webAccountCloudApi(accountClient), { call: "limits" });
       if (!answer.ok) throw new Error(answer.message);
       return (answer.result as CloudAgentLimitsState | null)?.limits ?? null;
     },
@@ -598,7 +599,7 @@ export function createWebCloudNamespace(
         return await commands.call<CloudAgentLimits | null>("cloud.write", { action: "set_limits", args: limits }, { idempotent: false });
       }
       const { fallback: _fallback, ...value } = limits;
-      const answer = await runAdeCloudAccountCall(accountClient.cloudApi(), { call: "saveLimits", update: { limits: value } });
+      const answer = await runAdeCloudAccountCall(webAccountCloudApi(accountClient), { call: "saveLimits", update: { limits: value } });
       if (!answer.ok) throw new Error(answer.message);
       return (answer.result as CloudAgentLimitsState | null)?.limits ?? null;
     },
@@ -627,7 +628,7 @@ export function createWebCloudNamespace(
     // reads the browser's own address and user agent. Account level, no pin.
     setSponsoredConsent: async (consent, confirmed, noticeSeen) => {
       try {
-        return (await accountClient.cloudApi()?.setSponsoredConsent(consent, confirmed === true, noticeSeen === true)) ?? null;
+        return (await webAccountCloudApi(accountClient)?.setSponsoredConsent(consent, confirmed === true, noticeSeen === true)) ?? null;
       } catch (error) {
         // The desktop's IPC answers a refusal the person reads as a value; the same here.
         const refusal = cloudSponsoredRefusalOf(error);
@@ -636,7 +637,7 @@ export function createWebCloudNamespace(
       }
     },
     sponsoredSent: async (input) => {
-      const api = accountClient.cloudApi();
+      const api = webAccountCloudApi(accountClient);
       if (!api) return { counted: false };
       return api.sponsoredSent(input).catch((error: unknown) => {
         // A lost proof prices the computer without ads: Sentry sees it, rate-limited per event.
@@ -645,7 +646,7 @@ export function createWebCloudNamespace(
       });
     },
     sponsoredStarted: async (input) => {
-      const api = accountClient.cloudApi();
+      const api = webAccountCloudApi(accountClient);
       if (!api) return { counted: false };
       return api.sponsoredStarted(input).catch((error: unknown) => {
         forwardSignalToSentry("web.cloud_sponsored_started_failed", { message: error instanceof Error ? error.message : String(error) });
@@ -653,16 +654,16 @@ export function createWebCloudNamespace(
       });
     },
     sponsoredSeen: async (input) => {
-      await accountClient.cloudApi()?.sponsoredSeen(input).catch(() => undefined);
+      await webAccountCloudApi(accountClient)?.sponsoredSeen(input).catch(() => undefined);
     },
     // Straight from this browser to the account server: the phone is the account's, so no pin.
-    phoneAccountState: async () => (await accountClient.cloudApi()?.phoneState()) ?? null,
-    phoneAccountStop: async (phoneId) => (await accountClient.cloudApi()?.phoneStop(phoneId)) ?? { stopped: false },
+    phoneAccountState: async () => (await webAccountCloudApi(accountClient)?.phoneState()) ?? null,
+    phoneAccountStop: async (phoneId) => (await webAccountCloudApi(accountClient)?.phoneStop(phoneId)) ?? { stopped: false },
     sponsoredHide: async (input) => {
-      await accountClient.cloudApi()?.sponsoredHide(input).catch(() => undefined);
+      await webAccountCloudApi(accountClient)?.sponsoredHide(input).catch(() => undefined);
     },
     sponsoredAd: async (input) => {
-      const api = accountClient.cloudApi();
+      const api = webAccountCloudApi(accountClient);
       if (!api) return { ad: null, reason: "unavailable" };
       // This browser is the web surface: its own Gravity placements.
       return api.sponsoredAd({ ...input, surface: "web" }).catch(() => ({ ad: null, reason: "unavailable" as const }));
@@ -674,9 +675,9 @@ export function createWebCloudNamespace(
       return fetch(impUrl, { mode: "no-cors", credentials: "omit", keepalive: true }).then(() => true, () => false);
     },
     // ADE Free Models: account level, no pin, straight to the account server like the cards.
-    setFreeModelsConsent: async (consent, termsVersion) => (await accountClient.cloudApi()?.freeModelsConsent(consent, termsVersion)) ?? null,
+    setFreeModelsConsent: async (consent, termsVersion) => (await webAccountCloudApi(accountClient)?.freeModelsConsent(consent, termsVersion)) ?? null,
     freeModelsSeen: async (input) => {
-      const api = accountClient.cloudApi();
+      const api = webAccountCloudApi(accountClient);
       if (!api) return false;
       return api.freeModelsSeen(input).then(() => true, () => false);
     },
@@ -698,10 +699,10 @@ export function createWebCloudNamespace(
  * so the tab may close. Account-level: no pin, and never the tab's machine.
  */
 export function createWebCloudLaunchesNamespace(
-  accountClient: Pick<BrowserAccountClient, "cloudApi"> & Partial<Pick<BrowserAccountClient, "getSnapshot">>,
+  accountClient: WebCloudApiHost & Partial<Pick<BrowserAccountClient, "getSnapshot">>,
 ): AccountCloudLaunchesBridge {
   const api = () => {
-    const client = accountClient.cloudApi();
+    const client = webAccountCloudApi(accountClient);
     if (!client) throw new Error("Account sign-in isn't configured for this web client.");
     return client;
   };

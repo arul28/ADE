@@ -637,6 +637,10 @@ func providerAssetName(_ provider: String?) -> String? {
   case "copilot":
     // GitHub's Copilot mark is the one already bundled for the GitHub surfaces.
     return "ProviderGitHub"
+  case "devin":
+    return "ProviderDevin"
+  case "antigravity":
+    return "ProviderAntigravity"
   default:
     return nil
   }

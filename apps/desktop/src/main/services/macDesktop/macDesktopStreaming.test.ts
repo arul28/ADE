@@ -142,6 +142,22 @@ describe("macDesktopStreaming release during a start", () => {
     expect(joined.transport?.token).toBe(streaming.streamServer.getTransport("lane-1")?.token);
     expect(streaming.buildStreamStatus("lane-1").viewerChatSessionIds).toEqual(["chat-2"]);
   });
+  it("a capture that ended takes its run down, so the next ask starts a new one; one that goes on keeps its run", async () => {
+    const { streaming, provider } = makeStreaming();
+    disposers.push(() => streaming.dispose());
+    await streaming.startStream({ laneId: "lane-1", chatSessionId: "chat-1" });
+
+    streaming.recordError("lane-1", "This PC is locked.", false);
+    await streaming.startStream({ laneId: "lane-1", chatSessionId: "chat-1" });
+    expect(provider.startStream).toHaveBeenCalledTimes(1);
+
+    streaming.recordError("lane-1", "The display went away.", true);
+    const next = await streaming.startStream({ laneId: "lane-1", chatSessionId: "chat-1" });
+    expect(provider.startStream).toHaveBeenCalledTimes(2);
+    expect(next.running).toBe(true);
+    expect(streaming.streamServer.isStreaming("lane-1")).toBe(true);
+  });
+
   it("an explicit stop during a start leaves the lane stopped", async () => {
     const driver = deferredDriverStart();
     const { streaming, events } = makeStreaming(driver.start);

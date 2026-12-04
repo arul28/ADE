@@ -4,7 +4,11 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { EmptyState } from "../ui/EmptyState";
 import { Button } from "../ui/Button";
 import { PrsProvider, usePrs } from "./state/PrsContext";
-import { CreatePrModal, type CreatePrModalInitialValues } from "./CreatePrModal";
+import type { CreatePrModalInitialValues } from "./CreatePrModal";
+
+const CreatePrModal = React.lazy(() =>
+  import("./CreatePrModal").then((m) => ({ default: m.CreatePrModal })),
+);
 import { selectActiveProjectRoot, useAppStore } from "../../state/appStore";
 import { useDialogBus } from "../../lib/useDialogBus";
 import { GitHubTab } from "./tabs/GitHubTab";
@@ -534,12 +538,16 @@ function PRsPageInner({ active }: { active: boolean }) {
         </PrsListHostProvider>
       </div>
 
-      <CreatePrModal
-        open={createPrOpen && !noMachine}
-        onOpenChange={setCreatePrOpen}
-        onCreated={handlePrCreated}
-        initialValues={createPrInitialValues}
-      />
+      {createPrOpen && !noMachine ? (
+        <React.Suspense fallback={null}>
+          <CreatePrModal
+            open
+            onOpenChange={setCreatePrOpen}
+            onCreated={handlePrCreated}
+            initialValues={createPrInitialValues}
+          />
+        </React.Suspense>
+      ) : null}
     </div>
   );
 }

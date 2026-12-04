@@ -33,7 +33,7 @@ fi
 if ! unshare -Ur true 2>/dev/null; then
   # No AppArmor profile is offered for the AppImage: it can only match a path
   # under /tmp, which any local user could create to get the same exception.
-  help_url='https://ade-app.dev/docs/getting-started/linux#if-the-appimage-will-not-start'
+  help_url='https://daex.dev/docs/getting-started/linux#if-the-appimage-will-not-start'
   message="DAEX can't start from this AppImage.
 
 Your system blocks the security sandbox an AppImage needs, which is normal on Ubuntu 24.04 and newer. Install the DAEX .deb instead. It has the permission it needs.

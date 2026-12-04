@@ -1843,6 +1843,97 @@ describe("cross-machine refresh scheduling", () => {
     stop();
   });
 
+  it("keeps a chat the machine's list hides out of its Work rows when a single read returns it", async () => {
+    // The machine's list hides a scout's chat (and side chats); its
+    // `session.get` returns it like any chat, with nothing to tell it apart.
+    vi.useFakeTimers();
+    const emit: { session: ((event: { sessionId: string; reason: string }) => void) | null } = { session: null };
+    const visible = makeSession({ id: "chat-visible", title: "Work chat" });
+    const scout = makeSession({ id: "chat-hidden", title: "Coding Session Kickoff" });
+    let sessionPages = 0;
+    const machineRead = vi.fn(async (request: MachineReadRequest): Promise<unknown> => {
+      if (request.domain === "lane") return [makeLane()];
+      if (request.domain === "session") {
+        sessionPages += 1;
+        return [visible];
+      }
+      return [];
+    });
+    const reads = pinnedMachineReads(machineRead);
+    const getSession = vi.fn(async (sessionId: string) => (sessionId === scout.id ? scout : visible));
+    window.ade = {
+      prs: reads.prs,
+      sessions: {
+        ...reads.sessions,
+        get: getSession,
+        onChanged: vi.fn((listener: (event: { sessionId: string; reason: string }) => void) => {
+          emit.session = listener;
+          return () => { emit.session = null; };
+        }),
+      },
+      lanes: { ...reads.lanes, onLifecycleEvent: vi.fn(() => () => {}) },
+      remoteRuntime: {
+        getConnectionSnapshot: vi.fn(async () => ({
+          connections: [{
+            state: "connected",
+            target: { id: "target-studio", name: "Mac Studio (12)", hostname: "studio" },
+            projects: [{
+              projectId: "project-a",
+              rootPath: "/repo-a",
+              displayName: "Repo A",
+              gitOriginUrl: "git@github.com:acme/repo-a.git",
+            }],
+          }],
+          connectedCount: 1,
+        })),
+        onConnectionSnapshotChanged: vi.fn(() => () => {}),
+      },
+    } as unknown as typeof window.ade;
+    const unionSessionIds = () => Object.values(useAppStore.getState().crossMachineLanesByMachineId)
+      .flatMap((slice) => slice?.sessions ?? [])
+      .map((session) => session.id);
+
+    const stop = startCrossMachineLaneSync({
+      scopeKey: "local:/repo-a",
+      repoDisplayName: "Repo A",
+      repoOriginUrl: "git@github.com:acme/repo-a.git",
+      boundTargetId: null,
+      boundProjectId: null,
+    });
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(unionSessionIds()).toEqual(["chat-visible"]);
+    const pagesBefore = sessionPages;
+
+    emit.session?.({ sessionId: scout.id, reason: "meta-updated" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(unionSessionIds()).toEqual(["chat-visible"]);
+    // The machine's own list decides an unknown chat.
+    expect(sessionPages).toBeGreaterThan(pagesBefore);
+
+    // Once that list has left it out, its next changes read only the chat.
+    const pagesAfterList = sessionPages;
+    emit.session?.({ sessionId: scout.id, reason: "meta-updated" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(sessionPages).toBe(pagesAfterList);
+    // A change of its settled state (a chat unsettled back into the page) asks the list again.
+    getSession.mockImplementation(async (sessionId: string) => (
+      sessionId === scout.id ? { ...scout, settledAt: "2026-07-20T11:00:00.000Z" } : visible
+    ));
+    emit.session?.({ sessionId: scout.id, reason: "meta-updated" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(sessionPages).toBeGreaterThan(pagesAfterList);
+    expect(unionSessionIds()).toEqual(["chat-visible"]);
+
+    // A known row still updates from its single read.
+    emit.session?.({ sessionId: visible.id, reason: "meta-updated" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(getSession).toHaveBeenCalledWith(visible.id, expect.anything());
+    expect(unionSessionIds()).toEqual(["chat-visible"]);
+
+    stop();
+  });
+
   it("drops a read still on its way when the last account's slices are forgotten", async () => {
     vi.useFakeTimers();
     const firstRead: { answer: (() => void) | null } = { answer: null };

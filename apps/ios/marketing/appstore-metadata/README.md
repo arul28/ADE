@@ -6,7 +6,7 @@ Ready to push with the first rebranded build. Canonical `asc metadata` layout.
 - `version/NEXT/en-US.json`: description, keywords (keeps "ade" so old searches still find the app), promotional text, URLs.
 - `review-notes.txt`: App Review notes with the product renamed (the sign-in steps are unchanged).
 
-URLs still point at ade-app.dev; switch them to daex.dev when the site moves.
+URLs point at daex.dev. The review sign-in email in `review-notes.txt` stays on ade-app.dev.
 
 Push (on the Mac with `~/.asc/config.json`), after the app's version is editable:
 

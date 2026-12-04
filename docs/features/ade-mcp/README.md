@@ -12,7 +12,7 @@ Every CLI command is available with no per-command MCP work. Beside it,
 [typed tools](#typed-tools) take named inputs, and tools with a view return an
 [MCP App](#mcp-apps).
 
-Settings › You › DAEX MCP shows the account's state; its **Computers** card shows
+Settings › DAEX MCP shows the account's state; its **Computers** card shows
 which computers answer (with **Check again**).
 
 ## Source file map

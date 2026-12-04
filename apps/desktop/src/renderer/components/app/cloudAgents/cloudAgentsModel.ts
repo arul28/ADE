@@ -7,7 +7,7 @@ import type {
   CloudAgentStatus,
   CursorCloudFleetEvent,
 } from "../../../../shared/types";
-import { DevinMark } from "../../shared/ProviderLogos";
+import { DevinMark } from "../../shared/DevinMark";
 import { BRAND } from "../../../../shared/brand";
 
 /**

@@ -4,9 +4,8 @@
  * Copilot uses the GitHub CLI's login, which git uses too, so turning Copilot
  * off here stops DAEX from using it and never touches that login.
  *
- * One small file in the machine's DAEX home, never the project config:
- * `ai.disabledProviders` follows the account, so it turns a provider off on
- * every computer.
+ * One small file in the machine's DAEX home. Settings' own switch is
+ * `ai.disabledProviders`, which the account keeps for each computer.
  */
 
 import fs from "node:fs";

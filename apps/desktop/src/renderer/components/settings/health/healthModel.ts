@@ -77,7 +77,7 @@ export function healthAgentPrompt(report: ProjectHealthReport, only?: readonly P
     ...issues,
     "",
     "Rules:",
-    `- Where ${BRAND.NAME} has its own fix, say so: I can press it in Settings → Project. Offer to do the same by hand only if I ask.`,
+    `- Where ${BRAND.NAME} has its own fix, say so: I can press it in Settings → Location. Offer to do the same by hand only if I ask.`,
     "- Don't delete files, branches or lanes, and don't run installs, without my OK.",
     "- Keep the report short: what you checked, what you fixed (only with my OK), what I need to do.",
   ].join("\n");

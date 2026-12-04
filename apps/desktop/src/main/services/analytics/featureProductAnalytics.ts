@@ -82,7 +82,8 @@ export type FeatureAnalyticsAction =
   | "logins_imported"
   | "agent_signed_in"
   | "agent_signed_up"
-  | "secrets_exec";
+  | "secrets_exec"
+  | "card_filled_from_saved";
 
 export type FeatureAnalyticsOutcome =
   | "completed"
@@ -345,7 +346,7 @@ export function captureGithubAppConnectionAnalytics(args: {
 export function capturePasswordsAnalytics(args: {
   analytics: FeatureAnalytics | null | undefined;
   surface: ProductAnalyticsSurface;
-  action: "passwords_switched" | "logins_imported" | "agent_signed_in" | "agent_signed_up" | "secrets_exec";
+  action: "passwords_switched" | "logins_imported" | "agent_signed_in" | "agent_signed_up" | "secrets_exec" | "card_filled_from_saved";
   outcome: "enabled" | "disabled" | "completed" | "cancelled" | "failed";
 }): void {
   captureFeatureUsedAnalytics({ ...args, feature: "passwords" });

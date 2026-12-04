@@ -9,8 +9,8 @@
  * every desktop and web install. The iPhone app keeps its own copy
  * (`PrivacyPolicyNotice.version`, `apps/ios/ADE/App/ContentView.swift`).
  */
-export const TERMS_URL = "https://ade-app.dev/terms";
-export const PRIVACY_URL = "https://ade-app.dev/privacy";
+export const TERMS_URL = "https://daex.dev/terms";
+export const PRIVACY_URL = "https://daex.dev/privacy";
 /** The policy's dated list of changes. */
 export const PRIVACY_CHANGES_URL = `${PRIVACY_URL}#changes`;
-export const PRIVACY_POLICY_VERSION = "2026-12-01.2";
+export const PRIVACY_POLICY_VERSION = "2026-12-04";

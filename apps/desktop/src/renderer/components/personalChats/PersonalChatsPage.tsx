@@ -25,11 +25,19 @@ import { Banner } from "../ui/notice";
 import { ContextMenu, type ContextMenuEntry } from "../ui/ContextMenu";
 import { confirmDialog } from "../ui/dialog/confirm";
 import { showToast } from "../app/toast/toastStore";
-import { AgentChatPane, type AgentChatPaneComposerHandle } from "../chat/AgentChatPane";
+import type { AgentChatPaneComposerHandle } from "../chat/AgentChatPane";
+const AgentChatPane = React.lazy(() =>
+  import("../chat/AgentChatPane").then((m) => ({ default: m.AgentChatPane })),
+);
 import { AgentChatApiProvider } from "../chat/agentChatApi";
-import { ChatBuiltInBrowserPanel } from "../chat/ChatBuiltInBrowserPanel";
 import { DraftMachinePicker } from "../chat/DraftMachinePicker";
-import { PersonalTerminalPanel } from "./PersonalTerminalPanel";
+
+const ChatBuiltInBrowserPanel = React.lazy(() =>
+  import("../chat/ChatBuiltInBrowserPanel").then((m) => ({ default: m.ChatBuiltInBrowserPanel })),
+);
+const PersonalTerminalPanel = React.lazy(() =>
+  import("./PersonalTerminalPanel").then((m) => ({ default: m.PersonalTerminalPanel })),
+);
 import { ProjectlessSidebar, type RailTop } from "./ProjectlessSidebar";
 import { CHAT_HEADER_BUTTON, sessionPreview, sessionTitle } from "./sessionHelpers";
 import { SuggestionChips } from "./SuggestionChips";
@@ -983,6 +991,7 @@ export function PersonalChatsPage({
             {loading && selectedId == null && catalog == null ? (
               <div className="flex h-full items-center justify-center"><SpinnerGap size={22} className="animate-spin text-muted-fg/35" /></div>
             ) : (
+              <React.Suspense fallback={<div className="flex h-full items-center justify-center"><SpinnerGap size={22} className="animate-spin text-muted-fg/35" /></div>}>
               <AgentChatPane
                 key={`${paneTargetKey}:${paneGeneration}`}
                 laneId={null}
@@ -1027,6 +1036,7 @@ export function PersonalChatsPage({
                   messagePlaceholder: "Ask anything, or have the agent do it…",
                 }}
               />
+              </React.Suspense>
             )}
           </div>
           {/* The panels sit outside the pane, so they get the same API scope:
@@ -1035,19 +1045,23 @@ export function PersonalChatsPage({
           <AgentChatApiProvider scope={chatScope}>
             {toolPanel === "browser" ? (
               <div className="w-[min(44%,560px)] min-w-[340px] border-l border-fg/[0.07] bg-bg max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-30 max-lg:w-[min(92%,560px)] max-lg:shadow-2xl">
-                <ChatBuiltInBrowserPanel
-                  sessionId={selectedSessionId}
-                  projectRootOverride={null}
-                  onInsertDraft={insertIntoComposer}
-                  onAddContext={addBrowserContextToComposer}
-                  onAddAttachment={attachToComposer}
-                  onAttachTab={(tab) => insertIntoComposer(formatBrowserTabMentionToken(tab))}
-                />
+                <React.Suspense fallback={null}>
+                  <ChatBuiltInBrowserPanel
+                    sessionId={selectedSessionId}
+                    projectRootOverride={null}
+                    onInsertDraft={insertIntoComposer}
+                    onAddContext={addBrowserContextToComposer}
+                    onAddAttachment={attachToComposer}
+                    onAttachTab={(tab) => insertIntoComposer(formatBrowserTabMentionToken(tab))}
+                  />
+                </React.Suspense>
               </div>
             ) : null}
             {toolPanel === "terminal" ? (
               <div className="w-[min(44%,560px)] min-w-[340px] border-l border-fg/[0.07] bg-bg max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-30 max-lg:w-[min(92%,560px)] max-lg:shadow-2xl">
-                <PersonalTerminalPanel chatSessionId={selectedSessionId} bridge={terminalBridge} onClose={() => setToolPanel(null)} />
+                <React.Suspense fallback={null}>
+                  <PersonalTerminalPanel chatSessionId={selectedSessionId} bridge={terminalBridge} onClose={() => setToolPanel(null)} />
+                </React.Suspense>
               </div>
             ) : null}
           </AgentChatApiProvider>

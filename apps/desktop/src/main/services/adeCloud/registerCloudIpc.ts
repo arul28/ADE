@@ -35,6 +35,7 @@ import { isCloudPhoneProviderChoice, type CloudPhoneProviderChoiceAnswer } from 
 import { CLOUD_CHAT_MESSAGE_MAX_CHARS, cloudChatMessageSettingsOf, isCloudRefusalCode, type CloudCarriedSignIns, type CloudLaneBackup, type CloudLaunchRecord, type CloudModelCatalog } from "../../../../../account-directory/src/cloud/contract";
 import { launchFreeModelVia, type CloudLaunchFreeModelResult, type CloudRemoteSignInStatus } from "../../../shared/accountCloudLaunches";
 import { readCloudSignInEnd, type CloudSignInEndList, type CloudSignInSettingRead } from "./cloudSignInEndWarning";
+import { setCloudMacViewPictureInPicture } from "./cloudMacViewPage";
 import type { CloudSignInEnd } from "../../../shared/cloudSignIns";
 import type { CloudAccessIpcAnswer } from "../../../shared/adeCloudMachine";
 import type { AdeAccountMachinesResult } from "../../../shared/types/account";
@@ -867,6 +868,10 @@ export function registerCloudIpc(args: {
     const instanceId = typeof arg?.instanceId === "string" ? arg.instanceId.trim() : "";
     if (!isCloudInstanceId(instanceId)) throw new Error(`${BRAND.NAME} doesn't know that computer.`);
     return await machines.macView(instanceId, { control: arg?.control === true });
+  });
+  ipcMain.handle(IPC.cloudMacViewPictureInPicture, async (event, arg: { url?: unknown; on?: unknown }): Promise<boolean> => {
+    if (!isTrustedAdeRendererSenderOrWarn(event, logger, IPC.cloudMacViewPictureInPicture)) return false;
+    return await setCloudMacViewPictureInPicture(event.sender, arg?.url, arg?.on === true);
   });
 
   /**

@@ -31,8 +31,8 @@ import {
 import { cn } from "../ui/cn";
 import { HeaderSheet } from "../app/HeaderSheet";
 import { Banner } from "../ui/notice/Banner";
-import { ActivityPanel } from "./ActivityPanel";
-import { ActivitySettingsPopover } from "./ActivitySettingsPopover";
+const ActivityPanel = React.lazy(() => import("./ActivityPanel").then((m) => ({ default: m.ActivityPanel })));
+const ActivitySettingsPopover = React.lazy(() => import("./ActivitySettingsPopover").then((m) => ({ default: m.ActivitySettingsPopover })));
 import {
   activityFooterLine,
   activityTriggerLabel,
@@ -431,7 +431,11 @@ export function HeaderActivityControl({
               </span>
             )
           ) : null}
-          <ActivitySettingsPopover />
+          {open ? (
+            <React.Suspense fallback={null}>
+              <ActivitySettingsPopover />
+            </React.Suspense>
+          ) : null}
           <button
             type="button"
             className="activity-hdr-icon-button"
@@ -488,19 +492,21 @@ export function HeaderActivityControl({
               machine on your account.
             </p>
           </div>
-        ) : (
-          <ActivityPanel
-            size="compact"
-            items={items}
-            now={now}
-            hideDetails={hideDetails}
-            loading={items.length === 0 && !generatedAt && syncStatus !== "error"}
-            onOpenItem={(item) => void openItem(item)}
-            onDismissItem={dismissItem}
-            onClearInbox={clearInbox}
-            onOpenPane={openPane}
-          />
-        )}
+        ) : open ? (
+          <React.Suspense fallback={null}>
+            <ActivityPanel
+              size="compact"
+              items={items}
+              now={now}
+              hideDetails={hideDetails}
+              loading={items.length === 0 && !generatedAt && syncStatus !== "error"}
+              onOpenItem={(item) => void openItem(item)}
+              onDismissItem={dismissItem}
+              onClearInbox={clearInbox}
+              onOpenPane={openPane}
+            />
+          </React.Suspense>
+        ) : null}
 
         <footer className="activity-hdr-panel-foot">
           <span>{footerLine}</span>

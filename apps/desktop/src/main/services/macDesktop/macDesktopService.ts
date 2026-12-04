@@ -905,7 +905,9 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
       }
       case "stream-error": {
         if (!laneId) return;
-        streaming.recordError(laneId, asNullableString(event.message) ?? "The desktop encoder failed.");
+        // The Windows helper keeps capturing after an error (a locked PC
+        // resumes on unlock); on macOS and Linux the capture has ended.
+        streaming.recordError(laneId, asNullableString(event.message) ?? "The desktop encoder failed.", !isWindowsSeat);
         return;
       }
       case "recording-interrupted": {

@@ -5,6 +5,8 @@ import {
   describeCredentialSource,
   describeProviderCredentialLine,
 } from "./cliTools";
+import { PROVIDER_DESCRIPTORS } from "./descriptors";
+import { SETTINGS_PROVIDER_LABELS } from "./providerLabels";
 import type { AiProviderConnectionStatus } from "../../../../shared/types";
 
 describe("normalizeProviderVersion", () => {
@@ -85,5 +87,13 @@ describe("describeAuthenticatedAccount", () => {
   it("keeps describeCredentialSource about the file even when an account is known", () => {
     expect(describeCredentialSource(connection({ accountEmail: "dev@example.com", accountPlan: "ChatGPT Pro" })))
       .toBe("Local credentials found in ~/.codex/auth.json.");
+  });
+});
+
+describe("SETTINGS_PROVIDER_LABELS", () => {
+  it("stays in sync with PROVIDER_DESCRIPTORS ids and labels", () => {
+    expect(SETTINGS_PROVIDER_LABELS).toEqual(
+      Object.fromEntries(PROVIDER_DESCRIPTORS.map(({ id, label }) => [id, label])),
+    );
   });
 });

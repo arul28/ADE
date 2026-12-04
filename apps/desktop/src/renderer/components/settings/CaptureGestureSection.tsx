@@ -15,6 +15,7 @@ import {
   writeCaptureGestureEnabled,
 } from "../capture/captureGestureLocalSettings";
 import { ModernRow, ModernRows, ModernSection, SettingsToggle } from "./primitives";
+import { SharedSettingsButton } from "./where/SharedSettingsButton";
 import "./machineSettings.css";
 import { BRAND } from "../../../shared/brand";
 
@@ -138,6 +139,7 @@ export function CaptureGestureSection() {
       group="Screen capture"
       anchor="capture-gesture"
       title="Screen capture"
+      actions={available ? <SharedSettingsButton group="capture" setting="Screen capture" /> : null}
       hint={
         supported
           ? "Grab the window in front and hand it to the CTO, from anywhere on this computer."

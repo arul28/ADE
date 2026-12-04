@@ -9,11 +9,11 @@ import { AnchoredMenu } from "../ui/AnchoredMenu";
 import { MENU_SURFACE_CLASS } from "../ui/paneMenuTokens";
 import { Z_LAYERS } from "../ui/zLayers";
 import { showMeAroundAgain } from "../../onboarding/onboardingProgress";
-import { openAdeTips } from "./tips/AdeTipsDialog";
+import { openAdeTips } from "./tips/adeTipsEvents";
 import { openWhatsNew } from "../announcements/whatsNewEvents";
 import { BRAND } from "../../../shared/brand";
+import { totalFoundProgress } from "../../../shared/foundFeatures";
 import { useFoundFeatures } from "../../onboarding/foundFeatures";
-import { foundProgress } from "../../onboarding/adeTips";
 
 /**
  * The question-mark menu: docs, ADE Tips, the welcome tour again, and help
@@ -63,7 +63,7 @@ export function HelpMenu({
   }, [close]);
 
   const found = useFoundFeatures();
-  const tipsProgress = useMemo(() => foundProgress(found), [found]);
+  const tipsProgress = useMemo(() => totalFoundProgress(found), [found]);
 
   return (
     <>

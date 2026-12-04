@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Kept in step with https://ade-app.dev/privacy (apps/web/src/app/pages/PrivacyPage.tsx) and the App Store Connect
+	<!-- Kept in step with https://daex.dev/privacy (apps/web/src/app/pages/PrivacyPage.tsx) and the App Store Connect
 	     privacy label. Default-on product analytics, masked session replay (PostHog), Sentry error reports with a masked
 	     screen recording, and a device ID hashed from identifierForVendor, all linked to the account hash once signed in.
 	     Account sign-in (Clerk: email, name), the push token, and chats, prompts and images sent to ADE Cloud computers,

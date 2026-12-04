@@ -60,8 +60,8 @@ export type InstallTarget = {
   openAnalyticsFeature: MarketingFeature;
 };
 
-export const MAC_INSTALL_COMMAND = "curl -fsSL https://ade-app.dev/install.sh | sh";
-export const WINDOWS_INSTALL_COMMAND = "irm https://ade-app.dev/install.ps1 | iex";
+export const MAC_INSTALL_COMMAND = "curl -fsSL https://daex.dev/install.sh | sh";
+export const WINDOWS_INSTALL_COMMAND = "irm https://daex.dev/install.ps1 | iex";
 export const LINUX_INSTALL_COMMAND = MAC_INSTALL_COMMAND;
 export const BREW_INSTALL_COMMAND = "brew install --cask arul28/daex/daex";
 

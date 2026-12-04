@@ -76,5 +76,5 @@ else's product. The permission travels with the binary.
 - `packages/sdk/LICENSE` and `packages/chat-ui/LICENSE` — the MIT license that
   covers `@daex-dev/sdk` and `@daex-dev/chat-ui`.
 - `NOTICE` — the third-party components the runtime redistributes.
-- [https://ade-app.dev/docs/sdk/license](https://ade-app.dev/docs/sdk/license) — the
+- [https://daex.dev/docs/sdk/license](https://daex.dev/docs/sdk/license) — the
   per-artifact table in plain language.

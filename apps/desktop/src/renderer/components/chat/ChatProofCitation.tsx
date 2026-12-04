@@ -7,8 +7,14 @@ import { proofRecordedBeforeRequestLine, readProofProvenance } from "../../../sh
 import { projectArtifactAbsolutePath } from "../../../shared/artifactStreamUrl";
 import { Button } from "../ui/Button";
 import { cn } from "../ui/cn";
-import { ArtifactLightbox, ProofPreviewFailureNotice } from "./ChatComputerUsePanel";
 import { DemoChapters } from "./DemoChapters";
+
+const ArtifactLightbox = React.lazy(() =>
+  import("./ChatComputerUsePanel").then((m) => ({ default: m.ArtifactLightbox })),
+);
+const ProofPreviewFailureNotice = React.lazy(() =>
+  import("./ChatComputerUsePanel").then((m) => ({ default: m.ProofPreviewFailureNotice })),
+);
 import { useChatRuntimeScope } from "./ChatRuntimeScope";
 import { threadMediaAttributes } from "./threadCommentAnchors";
 import { chatMachineMediaSentence, chatMachineReach, useChatMachineWake } from "./useChatMachineWake";
@@ -236,7 +242,11 @@ function CitedProofMedia({
       ) : failed && saved.status === "ready" ? (
         <SavedProofPicture proof={saved.proof} label={text} compact={compact} onWake={retryLabel === "Wake" ? retry : null} />
       ) : failed ? (
-        <span className="block"><ProofPreviewFailureNotice failureText={failureText} onRetry={retry} retryLabel={retryLabel} /></span>
+        <span className="block">
+          <React.Suspense fallback={null}>
+            <ProofPreviewFailureNotice failureText={failureText} onRetry={retry} retryLabel={retryLabel} />
+          </React.Suspense>
+        </span>
       ) : preview && image ? (
         <button
           type="button"
@@ -283,15 +293,17 @@ function CitedProofMedia({
         </span>
       ) : null}
       {lightboxOpen && preview ? (
-        <ArtifactLightbox
-          artifact={artifact}
-          preview={fullPreview ?? preview}
-          placeholder={preview}
-          failed={failed}
-          failureText={failureText}
-          onMediaError={onMediaError}
-          onClose={() => setLightboxOpen(false)}
-        />
+        <React.Suspense fallback={null}>
+          <ArtifactLightbox
+            artifact={artifact}
+            preview={fullPreview ?? preview}
+            placeholder={preview}
+            failed={failed}
+            failureText={failureText}
+            onMediaError={onMediaError}
+            onClose={() => setLightboxOpen(false)}
+          />
+        </React.Suspense>
       ) : null}
     </span>
   );
@@ -475,15 +487,17 @@ function ProofActionThumbnailMedia({ artifact, height }: { artifact: ComputerUse
         </button>
       ) : null}
       {lightboxOpen && preview ? (
-        <ArtifactLightbox
-          artifact={artifact}
-          preview={fullPreview ?? preview}
-          placeholder={preview}
-          failed={failed}
-          failureText={externalArtifactUrl(artifact.uri) ? "This proof lives at its source." : explanation}
-          onMediaError={onMediaError}
-          onClose={() => setLightboxOpen(false)}
-        />
+        <React.Suspense fallback={null}>
+          <ArtifactLightbox
+            artifact={artifact}
+            preview={fullPreview ?? preview}
+            placeholder={preview}
+            failed={failed}
+            failureText={externalArtifactUrl(artifact.uri) ? "This proof lives at its source." : explanation}
+            onMediaError={onMediaError}
+            onClose={() => setLightboxOpen(false)}
+          />
+        </React.Suspense>
       ) : null}
     </span>
   );

@@ -3,7 +3,7 @@ import {
   isCloudBillingReturnOutcome,
   type CloudBillingReturnOutcome,
   type CloudPlanId,
-} from "../../../../../account-directory/src/cloud/contract";
+} from "../../../../../account-directory/src/cloud/billingPaths";
 import { createLinkStash } from "./linkStash";
 
 // What the web app was asked to do with ADE Cloud when it opened:

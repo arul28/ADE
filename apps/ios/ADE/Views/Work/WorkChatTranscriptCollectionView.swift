@@ -30,9 +30,16 @@ struct WorkChatTranscriptRow: Identifiable, Hashable {
   /// change must reconfigure the row, never delete and re-insert it, or the
   /// measured height and the reader's anchor go with it.
   let revision: Int
+  /// Measured on every ask, never from the height cache nor off screen. For a
+  /// row whose drawn content follows shared state its revision only catches
+  /// up with one hop later (a sponsored card takes and gives up the app's one
+  /// card place through `CloudSponsoredStore`): a height measured in that gap
+  /// was stored under the wrong key and answered from the cache afterwards,
+  /// so the card drew over the row above and under the prompt box.
+  var measuresLive = false
 
   static func == (lhs: Self, rhs: Self) -> Bool {
-    lhs.id == rhs.id && lhs.kind == rhs.kind && lhs.revision == rhs.revision
+    lhs.id == rhs.id && lhs.kind == rhs.kind && lhs.revision == rhs.revision && lhs.measuresLive == rhs.measuresLive
   }
 
   func hash(into hasher: inout Hasher) {
@@ -578,8 +585,9 @@ final class WorkChatTranscriptController: UIViewController {
     let resolved = rowContent?(row)
     cell.heightCache = heightCache
     // A cell drawn without its row's content must not teach the cache a
-    // height for that row: the key would outlive the placeholder.
-    cell.cacheKey = resolved == nil ? nil : WorkChatTranscriptHeightKey(
+    // height for that row: the key would outlive the placeholder. Nor may a
+    // row measured live (`measuresLive`).
+    cell.cacheKey = resolved == nil || row.measuresLive ? nil : WorkChatTranscriptHeightKey(
       rowId: rowId,
       width: width,
       rowRevision: row.revision,
@@ -695,7 +703,9 @@ final class WorkChatTranscriptController: UIViewController {
     func needsMeasure(_ index: Int, below: Bool) -> String? {
       guard index >= 0, index < orderedRowIds.count else { return nil }
       let rowId = orderedRowIds[index]
-      guard let row = rowsById[rowId], !premeasureSkipped.contains(rowId) else { return nil }
+      // A live-measured row is never hosted in the sizing cell: a second
+      // sponsored slot there would take and give up the card's place.
+      guard let row = rowsById[rowId], !row.measuresLive, !premeasureSkipped.contains(rowId) else { return nil }
       if below, lastChangedRowIds.contains(rowId) { return nil }
       let key = WorkChatTranscriptHeightKey(
         rowId: rowId,

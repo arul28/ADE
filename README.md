@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://ade-app.dev">
+  <a href="https://daex.dev">
     <img src="assets/logo.png" alt="DAEX" width="480" />
   </a>
 </p>
@@ -9,14 +9,14 @@
 </p>
 
 <p align="center">
-  <a href="https://ade-app.dev/download/mac-arm64">macOS</a> ·
-  <a href="https://ade-app.dev/download/windows">Windows</a> ·
-  <a href="https://ade-app.dev/docs/getting-started/linux">Linux</a> ·
+  <a href="https://daex.dev/download/mac-arm64">macOS</a> ·
+  <a href="https://daex.dev/download/windows">Windows</a> ·
+  <a href="https://daex.dev/docs/getting-started/linux">Linux</a> ·
   <a href="https://testflight.apple.com/join/ZSdJGKPy">iOS</a> ·
   <a href="#daex-beta">Beta</a> ·
   <a href="https://app.ade-app.dev">Web</a> ·
-  <a href="https://ade-app.dev/docs">Docs</a> ·
-  <a href="https://ade-app.dev/docs/changelog">Changelog</a>
+  <a href="https://daex.dev/docs">Docs</a> ·
+  <a href="https://daex.dev/docs/changelog">Changelog</a>
 </p>
 
 <p align="center">
@@ -69,15 +69,15 @@ It's also a full dev environment: git worktrees, a code editor, pull requests, a
 
 ```bash
 # macOS and Linux
-curl -fsSL https://ade-app.dev/install.sh | sh
+curl -fsSL https://daex.dev/install.sh | sh
 ```
 
 ```powershell
 # Windows
-irm https://ade-app.dev/install.ps1 | iex
+irm https://daex.dev/install.ps1 | iex
 ```
 
-Or download the desktop app for [Apple Silicon](https://ade-app.dev/download/mac-arm64), [Intel](https://ade-app.dev/download/mac-x64), [Windows](https://ade-app.dev/download/windows), or [Linux](https://ade-app.dev/docs/getting-started/linux). It includes the Brain. On Homebrew: `brew install --cask arul28/daex/daex`.
+Or download the desktop app for [Apple Silicon](https://daex.dev/download/mac-arm64), [Intel](https://daex.dev/download/mac-x64), [Windows](https://daex.dev/download/windows), or [Linux](https://daex.dev/docs/getting-started/linux). It includes the Brain. On Homebrew: `brew install --cask arul28/daex/daex`.
 
 **2. Sign in.** The installer asks you to. If you skipped it, run:
 
@@ -91,7 +91,7 @@ You can skip the account. DAEX still works on that one machine, but you can't re
 
 **3. Open a client.** Open the desktop app, go to [app.ade-app.dev](https://app.ade-app.dev), or get the [iOS app](https://testflight.apple.com/join/ZSdJGKPy). Your machines and DAEX Cloud are already there.
 
-**4. Open a repo and go.** Open a git repository, make a lane (a git worktree for one task), and ask for a small change. The [quickstart](https://ade-app.dev/docs/quickstart) walks through it.
+**4. Open a repo and go.** Open a git repository, make a lane (a git worktree for one task), and ask for a small change. The [quickstart](https://daex.dev/docs/quickstart) walks through it.
 
 ## Set up your models
 
@@ -104,7 +104,7 @@ Go to **Settings → AI Providers**.
 
 You don't need to install the agents. DAEX downloads them the first time a machine needs one. Model calls go straight from the machine that runs the agent to the provider, not through DAEX. Your keys, sign-ins and Passwords follow your account to every machine, DAEX Cloud too.
 
-More: [AI providers](https://ade-app.dev/docs/configuration/ai-providers).
+More: [AI providers](https://daex.dev/docs/configuration/ai-providers).
 
 ## Where it runs
 
@@ -117,7 +117,7 @@ More: [AI providers](https://ade-app.dev/docs/configuration/ai-providers).
 | Brain only | Linux (x64, arm64), plus everything above |
 | DAEX Cloud | Every account. One Linux computer per cloud lane, run by DAEX |
 
-A Linux server can run just the Brain, and you can use it from any client. A few Mac features aren't on [Windows](https://ade-app.dev/docs/getting-started/windows) or [Linux](https://ade-app.dev/docs/getting-started/linux) yet.
+A Linux server can run just the Brain, and you can use it from any client. A few Mac features aren't on [Windows](https://daex.dev/docs/getting-started/windows) or [Linux](https://daex.dev/docs/getting-started/linux) yet.
 
 ## DAEX Beta
 
@@ -129,7 +129,7 @@ Want the newest work first? DAEX Beta is built automatically from `main`, so fix
 | iPhone | Join [DAEX Beta on TestFlight](https://testflight.apple.com/join/SsxDjqbF). A separate app with an orange icon, installed beside the normal one. |
 | Web | No separate beta: [app.ade-app.dev](https://app.ade-app.dev) updates minutes after a change merges. |
 
-More: [DAEX Beta docs](https://ade-app.dev/docs/getting-started/daex-beta).
+More: [DAEX Beta docs](https://daex.dev/docs/getting-started/daex-beta).
 
 ## Handy commands
 
@@ -140,7 +140,7 @@ daex doctor                    # find a problem
 daex help <command>            # help for any command
 ```
 
-Everything else: [CLI reference](apps/ade-cli/README.md) · [install options](https://ade-app.dev/docs/getting-started/install) · [connecting machines](https://ade-app.dev/docs/getting-started/connect-machine).
+Everything else: [CLI reference](apps/ade-cli/README.md) · [install options](https://daex.dev/docs/getting-started/install) · [connecting machines](https://daex.dev/docs/getting-started/connect-machine).
 
 ## Work on DAEX
 
@@ -155,7 +155,7 @@ The dev copy uses its own profile and its own Brain, so it won't touch the DAEX 
 apps/ade-cli   the Brain and the daex command
 apps/desktop   the desktop app (Electron)
 apps/ios       the iPhone app (SwiftUI)
-apps/web       ade-app.dev
+apps/web       daex.dev
 docs/          product and engineering docs
 ```
 

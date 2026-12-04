@@ -2,7 +2,7 @@ import type { AdeRuntime } from "../../../../../ade-cli/src/bootstrap";
 import { AdeExpectedError } from "../../../shared/expectedError";
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { PasswordLaneEnvPreview, PasswordSecretsImportResult } from "../../../shared/types/passwords";
+import type { PasswordLaneEnvPreview, PasswordSecretCopies, PasswordSecretsImportResult } from "../../../shared/types/passwords";
 import { listIgnoredDotenvFiles } from "../projects/projectRemovalState";
 import { projectSecretScopes } from "../secrets/projectSecretService";
 import { capturePasswordsAnalytics } from "../analytics/featureProductAnalytics";
@@ -14,7 +14,7 @@ import {
   parseProjectSecretEnv,
   writeSecretsEnvFile,
 } from "../secrets/projectSecretEnv";
-import { requestPasswordLoginFromUser } from "./passwordLoginRequest";
+import { answerPasswordLoginRequestWithSaved, requestPasswordLoginFromUser } from "./passwordLoginRequest";
 import { signInWithPasswords, signUpWithPasswords, type PasswordAgentUse } from "./passwordSignin";
 
 type OpaqueService = Record<string, unknown>;
@@ -37,6 +37,17 @@ async function readMainCheckoutEnv(projectRoot: string | null | undefined, rawPa
   return { path: wanted, entries: parseProjectSecretEnv(await fs.readFile(absolute, "utf8")) };
 }
 
+/** `saveSecret`'s `copies`, or null when it has none. A list it can't read is refused, never read as "every project". */
+function secretCopiesArg(value: unknown): PasswordSecretCopies | null {
+  if (value === undefined || value === null) return null;
+  const { projectScopes, ids } = value as { projectScopes?: unknown; ids?: unknown };
+  if (!Array.isArray(projectScopes) || !projectScopes.every((scope) => scope === null || (typeof scope === "string" && scope.length > 0))
+    || !Array.isArray(ids) || !ids.every((id) => typeof id === "string" && id.length > 0)) {
+    throw new AdeExpectedError("Pick the projects this secret is for.", "user");
+  }
+  return { projectScopes: projectScopes as Array<string | null>, ids: ids as string[] };
+}
+
 /**
  * The `passwords` action domain over the brain's Passwords service. Each
  * method takes one plain object. `resolveForFill`, `revealValue` and
@@ -44,7 +55,7 @@ async function readMainCheckoutEnv(projectRoot: string | null | undefined, rawPa
  * tables keep them for this computer's own desktop app (user-only,
  * this-desktop-only, secret-bearing).
  */
-export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "passwordService" | "agentChatService" | "builtInBrowserService" | "productAnalyticsService">> & { projectRoot?: string | null }): OpaqueService | null {
+export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "passwordService" | "agentChatService" | "builtInBrowserService" | "productAnalyticsService" | "logger">> & { projectRoot?: string | null }): OpaqueService | null {
   const passwords = runtime.passwordService;
   if (!passwords) return null;
   const objectArg = createDomainArgReaders("passwords").objectArgs;
@@ -59,7 +70,7 @@ export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "p
   // One coarse product fact per decision or agent use (never the site,
   // account, item or error), after the call settles.
   const counted = async <T>(
-    action: "passwords_switched" | "logins_imported" | "agent_signed_in" | "agent_signed_up",
+    action: "passwords_switched" | "logins_imported" | "agent_signed_in" | "agent_signed_up" | "card_filled_from_saved",
     run: () => Promise<T>,
     outcomeOf: (result: T) => "enabled" | "disabled" | "completed" | null = () => "completed",
   ): Promise<T> => {
@@ -145,6 +156,18 @@ export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "p
     },
     saveSecret: async (args?: unknown) => {
       const input = objectArg(args);
+      const copies = secretCopiesArg(input.copies);
+      if (copies) {
+        const saved = await passwords.saveSecretCopies({
+          name: text(input.name),
+          value: text(input.value),
+          copies,
+          ...(typeof input.notes === "string" ? { notes: input.notes } : {}),
+          ...(typeof input.deviceOnly === "boolean" ? { deviceOnly: input.deviceOnly } : {}),
+        });
+        markFeatureFound("secrets");
+        return saved;
+      }
       const saved = await passwords.saveSecret({
         ...(typeof input.id === "string" ? { id: input.id } : {}),
         name: text(input.name),
@@ -228,6 +251,18 @@ export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "p
       return passwords.resolveForFill({ itemId: text(input.itemId), pageUrl: text(input.pageUrl), exactOrigin: input.exactOrigin === true });
     },
     ...(askForLogin ? { requestLogin: (args?: unknown) => askForLogin(args) } : {}),
+    // The person picked a saved login on the sign-in card (person-only).
+    ...(chats
+      ? {
+          answerLoginWithSaved: (args?: unknown) => counted("card_filled_from_saved", () => answerPasswordLoginRequestWithSaved({
+            listPendingInputs: (input) => chats.listPendingInputs(input),
+            respondToDaexCard: (input) => chats.respondToDaexCard(input),
+            passwords,
+            // Every brain has a logger; only a partial runtime built for a test lacks one.
+            logger: runtime.logger ?? { warn: () => {} },
+          }, args)),
+        }
+      : {}),
     // `ade browser signin`: fill a saved login; with none, ask the person in
     // the agent's own chat (the RPC server stamps it), save, and fill.
     // `ade browser signup`: a new password, saved, then typed into the form.

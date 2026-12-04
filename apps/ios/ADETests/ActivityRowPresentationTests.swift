@@ -832,7 +832,7 @@ final class ActivityDrawerRowSurfaceTests: XCTestCase {
     /// and deliberate — Gemini has a name and no bundled mark, and the row
     /// renders no glyph at all rather than one that belongs to something else.
     func testEveryProviderWithAMarkAlsoHasASpokenName() {
-        for slug in ["claude", "anthropic", "codex", "openai", "cursor", "opencode", "droid", "factory", "github"] {
+        for slug in ["claude", "anthropic", "codex", "openai", "cursor", "opencode", "droid", "factory", "github", "devin", "antigravity"] {
             XCTAssertNotNil(ADESharedTheme.providerAssetName(for: slug), "mark for \(slug)")
             XCTAssertNotNil(ADESharedTheme.providerDisplayName(for: slug), "name for \(slug)")
         }

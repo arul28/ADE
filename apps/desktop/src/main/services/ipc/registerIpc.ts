@@ -1,4 +1,5 @@
 import { checkPerson } from "../passwords/personCheck";
+import { showMacPasswordAutofillMenu } from "../passwords/macPasswordAutofill";
 import { readSavedUpdateTrack } from "../../../../../ade-cli/src/services/runtime/updateTrackStore";
 import {
   resolveContinueAfterRestart,
@@ -1063,7 +1064,7 @@ import {
 } from "../bots/botRegistryWrites";
 import { startBotEventStream, type BotEventStream } from "../bots/botEventStream";
 import { createDesktopProjectRecords } from "../projects/desktopProjectRecords";
-import { createDesktopProjectNames } from "../projects/desktopProjectNames";
+import { createDesktopProjectNames, projectNamesOnThisComputer } from "../projects/desktopProjectNames";
 import { repositoryKeysOnThisComputer, withMainFolders } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import type { ProjectDisplayNames, ProjectDisplayNameSetArgs, ProjectDisplayNameSetResult } from "../../../shared/types/projectDisplayName";
 import { pruneOrphanedPresetConfigHomesFromMachine } from "../chat/harnessPresetConfigHomes";
@@ -4775,19 +4776,7 @@ export function registerIpc({
     readOriginUrl: readGitOriginUrl,
     accountUserId: resolveCurrentAttentionAccountOwnerId,
     repositoryKeys: repositoryKeysOnThisComputer,
-    localNames: {
-      // One read of the project list for every folder a window asks about.
-      getMany: (rootPaths) => new Map(
-        [...new ProjectRegistry().findAtRootPaths(rootPaths)].map(([root, record]) => [root, record?.displayName ?? null]),
-      ),
-      set: (rootPath, name) => {
-        const registry = new ProjectRegistry();
-        const record = registry.findAtRootPath(rootPath);
-        if (!record) return false;
-        registry.setDisplayName(record.projectId, name ?? path.basename(record.rootPath));
-        return true;
-      },
-    },
+    localNames: projectNamesOnThisComputer(),
     logger: { warn: (event, data) => getCtx().logger.warn(event, data) },
   });
   /** The icon from this machine's files, as the project tab shows it. */
@@ -6906,6 +6895,9 @@ export function registerIpc({
     }
     return [...out.values()];
   });
+
+  // A card's key button on a Mac: the native menu where macOS offers AutoFill → Passwords.
+  handle(IPC.passwordsAppleAutofillMenu, async (event, arg: unknown): Promise<void> => showMacPasswordAutofillMenu(event, arg));
 
   // Passwords & Secrets › Import .env: the person picks a file on this
   // computer; its entries come back to pick from, and are saved through
@@ -14093,7 +14085,7 @@ export function registerIpc({
   }) => ({
     policy: await composioClient.setChatPolicy(args.chatSessionId, args),
   }));
-  handle(IPC.composioAppsListApprovals, async (_event, args?: { chatSessionId?: string; status?: ComposioApprovalStatus }) => ({
+  handle(IPC.composioAppsListApprovals, async (_event, args?: { chatSessionId?: string; subjectId?: string; status?: ComposioApprovalStatus }) => ({
     approvals: await composioClient.listApprovals(args),
   }));
   handle(IPC.composioAppsResolveApproval, async (_event, args: { requestId: string; decision: ComposioApprovalDecision }) => ({

@@ -79,7 +79,7 @@ function UpdateRequiredScreen({
     if (!started) {
       installStarted.current = false;
       setRestarting(false);
-      setProblem(`${BRAND.NAME} could not restart to install the update. Try again, or download it from ade-app.dev.`);
+      setProblem(`${BRAND.NAME} could not restart to install the update. Try again, or download it from daex.dev.`);
     }
   }, []);
 
@@ -99,9 +99,9 @@ function UpdateRequiredScreen({
     const after = snapshotRef.current;
     if (after.status === "error") return;
     if (after.status === "ready" && !versionMeets(after.version, requirement.minimumVersion)) {
-      setProblem(`${BRAND.NAME} found ${after.version ?? "an older version"}, but needs ${requirement.minimumVersion} or newer. Try again in a few minutes, or download it from ade-app.dev.`);
+      setProblem(`${BRAND.NAME} found ${after.version ?? "an older version"}, but needs ${requirement.minimumVersion} or newer. Try again in a few minutes, or download it from daex.dev.`);
     } else if (after.status === "idle") {
-      setProblem(`${BRAND.NAME} did not find the update yet. Try again in a few minutes, or download it from ade-app.dev.`);
+      setProblem(`${BRAND.NAME} did not find the update yet. Try again in a few minutes, or download it from daex.dev.`);
     }
   }, [install, requirement.minimumVersion]);
 
@@ -173,7 +173,7 @@ function UpdateRequiredScreen({
                 className={canSelfUpdate ? "ade-glass-secondary" : "ade-glass-primary"}
                 onClick={() => openExternalUrl(gate.downloadUrl)}
               >
-                Download from ade-app.dev
+                Download from daex.dev
                 <ArrowSquareOut size={14} weight="bold" />
               </button>
               {gate.packageManagerCommand ? (

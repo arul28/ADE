@@ -1,0 +1,170 @@
+/* The settings sidebar: plain rows, one selected, each page with its own tone. */
+.ade-settings-nav {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  font-family: var(--font-sans);
+  color: var(--shell-sidebar-item-fg);
+}
+
+.ade-settings-nav button {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+}
+
+.ade-settings-nav button:focus-visible {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shell-sidebar-item-active-rail) 55%, transparent);
+}
+
+.ade-settings-nav-top {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 8px 0;
+}
+
+.ade-settings-nav-back,
+.ade-settings-nav-help {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12.5px;
+}
+
+.ade-settings-nav-back:hover,
+.ade-settings-nav-help:hover {
+  color: var(--shell-sidebar-item-hover-fg);
+}
+
+.ade-settings-nav-search {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  margin: 8px 8px 10px;
+  padding: 0 4px 0 8px;
+  border: 1px solid var(--shell-sidebar-separator);
+  border-radius: 7px;
+  transition: border-color 120ms ease;
+}
+
+.ade-settings-nav-search:focus-within {
+  border-color: color-mix(in srgb, var(--color-fg) 32%, transparent);
+}
+
+.ade-settings-nav-search > input,
+.ade-settings-nav-search > input:focus,
+.ade-settings-nav-search > input:focus-visible {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--color-fg);
+}
+
+.ade-settings-nav-search > button {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+}
+
+.ade-settings-nav-list {
+  flex: 1;
+  min-height: 0;
+  padding: 0 8px 16px;
+  overflow-y: auto;
+}
+
+.ade-settings-nav-group + .ade-settings-nav-group {
+  margin-top: 16px;
+}
+
+.ade-settings-nav-group > h2 {
+  margin: 0 0 4px;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--shell-sidebar-item-fg);
+  opacity: 0.7;
+}
+
+.ade-settings-nav-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 32px;
+  padding: 0 6px;
+  border-radius: 7px;
+  font-size: 13px;
+  transition: background 100ms ease, color 100ms ease;
+}
+
+.ade-settings-nav-row > .ade-settings-row-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+}
+
+.ade-settings-nav-row > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ade-settings-nav-row:hover,
+.ade-settings-nav-result:hover {
+  background: var(--shell-sidebar-item-hover-bg);
+  color: var(--shell-sidebar-item-hover-fg);
+}
+
+.ade-settings-nav-row[aria-current="page"] {
+  background: color-mix(in srgb, var(--color-fg) 9%, transparent);
+  color: var(--color-fg);
+}
+
+.ade-settings-nav-result {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.ade-settings-nav-result > span {
+  color: var(--color-fg);
+}
+
+.ade-settings-nav-result > small {
+  font-size: 11px;
+  line-height: 15px;
+}
+
+.ade-settings-nav-empty {
+  margin: 8px;
+  font-size: 12.5px;
+}
+
+@media (pointer: coarse) {
+  .ade-settings-nav-row { height: 40px; }
+}

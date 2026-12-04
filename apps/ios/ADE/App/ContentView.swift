@@ -533,8 +533,8 @@ struct AccountConnectStatusToast: View {
 /// `PRIVACY_POLICY_VERSION` (`apps/desktop/src/shared/legalLinks.ts`) so the
 /// notice shows once again. Per device: a notice, not a consent.
 enum PrivacyPolicyNotice {
-  static let version = "2026-12-01.2"
-  static let changesURL = URL(string: "https://ade-app.dev/privacy#changes")!
+  static let version = "2026-12-04"
+  static let changesURL = URL(string: "https://daex.dev/privacy#changes")!
   static let seenVersionKey = "ade.privacyPolicyNotice.seenVersion"
 
   static func markSeen() {

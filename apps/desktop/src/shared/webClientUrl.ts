@@ -28,9 +28,8 @@ export function buildWebClientPairUrl(payload: SyncPairingQrPayload): string {
  * app or `ade login`). It runs the Clerk sign-in in ADE's card, then goes on to
  * the authorize URL in `?continue=`, which comes back to that computer.
  */
-export const WEB_CLIENT_SIGN_IN_PATH = "/sign-in";
-/** Where Google, GitHub and Apple send the browser back to after ADE's sign-in card. */
-export const WEB_CLIENT_SIGN_IN_RETURN_PATH = "/sign-in/return";
+import { WEB_CLIENT_SIGN_IN_PATH, WEB_CLIENT_SIGN_IN_RETURN_PATH } from "./webClientPaths";
+export { WEB_CLIENT_SIGN_IN_PATH, WEB_CLIENT_SIGN_IN_RETURN_PATH } from "./webClientPaths";
 
 export function buildWebClientSignInUrl(authorizeUrl: string): string {
   const url = new URL(WEB_CLIENT_SIGN_IN_PATH, WEB_CLIENT_BASE_URL);

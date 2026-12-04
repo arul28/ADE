@@ -340,7 +340,7 @@ struct CloudSponsoredCard: View {
             .foregroundStyle(small.free ? ADEColor.accent : ADEColor.textSecondary)
           }
           if sponsored.ads || !(sponsored.granted || sponsored.toldOn) {
-            Text(LocalizedStringKey("\(CloudSponsoredState.sends) [How it works](https://ade-app.dev/privacy#sponsored)"))
+            Text(LocalizedStringKey("\(CloudSponsoredState.sends) [How it works](https://daex.dev/privacy#sponsored)"))
               .font(.system(size: 11.5))
               .foregroundStyle(ADEColor.textMuted)
               .tint(ADEColor.accent)
@@ -595,7 +595,7 @@ struct CloudAdsCard: View {
           .font(.system(size: 12.5))
           .foregroundStyle(ADEColor.textSecondary)
           .fixedSize(horizontal: false, vertical: true)
-        Text(LocalizedStringKey("\(CloudAdPriceWords.dataLine) [How it works](https://ade-app.dev/privacy#sponsored)"))
+        Text(LocalizedStringKey("\(CloudAdPriceWords.dataLine) [How it works](https://daex.dev/privacy#sponsored)"))
           .font(.system(size: 11.5))
           .foregroundStyle(ADEColor.textMuted)
           .tint(ADEColor.accent)
@@ -659,7 +659,7 @@ struct CloudAdsCard: View {
             .font(.system(size: 12.5))
             .foregroundStyle(ADEColor.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
-          Text(LocalizedStringKey("\(CloudAdPriceWords.dataLine) [How it works](https://ade-app.dev/privacy#sponsored)"))
+          Text(LocalizedStringKey("\(CloudAdPriceWords.dataLine) [How it works](https://daex.dev/privacy#sponsored)"))
             .font(.system(size: 11.5))
             .foregroundStyle(ADEColor.textMuted)
             .tint(ADEColor.accent)

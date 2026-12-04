@@ -63,7 +63,6 @@ const SETTINGS_PALETTE_CAPTIONS: Record<string, string> = {
   chat: "Transcript and composer",
   agents: "Models and provider setup",
   "lanes-git": "Your lanes and how they start",
-  "project-agents": "PR chat transcripts",
   storage: "Space, archive, and cleanup",
   notifications: `What ${BRAND.NAME} interrupts you for`,
   activity: "What's running everywhere",
@@ -71,7 +70,7 @@ const SETTINGS_PALETTE_CAPTIONS: Record<string, string> = {
   overview: "What needs attention",
   location: "Where this project lives",
   service: "Service, updates, and the CLI",
-  behaviour: "Sleep, capture, and links",
+  browser: "Links and the built-in browser",
 };
 
 export function settingsPaletteCaption(tabId: string): string | null {

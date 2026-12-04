@@ -6,7 +6,7 @@ durable named threads. The runtime is a guest: sync is off, it has no machine
 brain authority, and it dies with the host. This is how a *different* app embeds
 DAEX chat; DAEX's own surfaces stay first-party.
 
-Packages are `@daex-dev/sdk` and `@daex-dev/chat-ui` (0.8.1). The old
+Packages are `@daex-dev/sdk` and `@daex-dev/chat-ui` (0.8.2). The old
 `@ade-dev/*` names and every `Ade*` export (`createAdeChat`, `AdeError`, …) are
 deprecated aliases of the `Daex*` names. The runtime platform packages are
 `@daex-dev/runtime*`; the SDK still finds an installed `@ade-dev/runtime*`

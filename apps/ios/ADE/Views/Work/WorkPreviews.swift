@@ -526,7 +526,9 @@ func workPreviewChatSessionView(
   chatGoal: ChatGoal? = nil,
   codexGoal: AgentChatCodexGoal? = nil,
   artifacts: [ComputerUseArtifactSummary] = [WorkPreviewData.artifact],
-  artifactContent: [String: WorkLoadedArtifactContent] = [:]
+  artifactContent: [String: WorkLoadedArtifactContent] = [:],
+  hasOlderHistory: Bool = false,
+  isLive: Bool = true
 ) -> WorkChatSessionView {
   var summary = WorkPreviewData.chatSummary
   if let provider {
@@ -560,7 +562,8 @@ func workPreviewChatSessionView(
       artifacts: artifacts,
       provider: WorkPreviewData.chatSummary.provider,
       isStreaming: isStreaming,
-      chatGoal: chatGoal
+      chatGoal: chatGoal,
+      hasOlderHistory: hasOlderHistory
     ),
     artifacts: artifacts,
     cardExpansionSnapshot: WorkCardExpansionState(expandedIds: ["cmd-1"]),
@@ -579,7 +582,7 @@ func workPreviewChatSessionView(
     artifactRefreshError: nil,
     sending: .constant(false),
     errorMessage: .constant(nil),
-    isLive: true,
+    isLive: isLive,
     hostUnreachable: false,
     canComposeMessages: true,
     canSendMessages: true,
@@ -751,7 +754,8 @@ func workPreviewThreadModel(
   artifacts: [ComputerUseArtifactSummary],
   provider: String,
   isStreaming: Bool = false,
-  chatGoal: ChatGoal? = nil
+  chatGoal: ChatGoal? = nil,
+  hasOlderHistory: Bool = false
 ) -> ChatThreadModel {
   let key = ChatThreadKey(machineKey: "preview", sessionId: sessionId, scope: .project("preview"))
   let model = ChatThreadModel(key: key, engine: ChatThreadEngine(key: key, store: nil), registry: nil)
@@ -793,8 +797,8 @@ func workPreviewThreadModel(
     isReasoningLive: false,
     transcriptIndicatesActiveTurn: snapshot.transcriptIndicatesActiveTurn,
     hostTurnActiveHint: nil,
-    hasOlderHistory: false,
-    olderHistoryState: .exhausted,
+    hasOlderHistory: hasOlderHistory,
+    olderHistoryState: hasOlderHistory ? .idle : .exhausted,
     loadState: .idle,
     cacheOrigin: .host,
     sessionDeleted: false,
@@ -1637,6 +1641,8 @@ enum ADEPreviewScreen: String, CaseIterable {
   /// The same, opened with one tab's close waiting on Undo.
   case toolsClosePending = "tools-close-pending"
   case toolsLive = "tools-live"
+  /// The live card when the tab's page did not load (a stopped dev server).
+  case toolsLiveLoadError = "tools-live-load-error"
   /// The real chat with the lane tool chips (simulator, browser, App Control)
   /// in its floating badge row.
   case toolChips = "tool-chips"
@@ -2099,6 +2105,15 @@ struct ADEPreviewScreenHost: View {
         previewState: WorkProofPreviewData.toolsState,
         previewFrame: WorkProofPreviewData.toolsFrame,
         previewLiveBrowser: true
+      )
+    case .toolsLiveLoadError:
+      WorkToolsSheet(
+        laneId: WorkProofPreviewData.laneId,
+        tool: .browser,
+        previewState: WorkProofPreviewData.toolsState,
+        previewFrame: WorkProofPreviewData.toolsFrame,
+        previewLiveBrowser: true,
+        previewLiveLoadError: "ERR_CONNECTION_REFUSED"
       )
     case .chatLinks:
       NavigationStack {

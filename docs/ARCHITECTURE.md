@@ -330,8 +330,8 @@ release tag, checks it against `SHA256SUMS`, and caches it under
 Linux and Windows x64 machines over SSH. Windows bootstrap needs OpenSSH
 Server, PowerShell 5.1+ and `tar.exe`.
 
-**Headless install and update.** `curl -fsSL https://ade-app.dev/install.sh | sh`
-(Windows: `irm https://ade-app.dev/install.ps1 | iex`) installs a standalone
+**Headless install and update.** `curl -fsSL https://daex.dev/install.sh | sh`
+(Windows: `irm https://daex.dev/install.ps1 | iex`) installs a standalone
 runtime; `daex brain update` updates it. Staging and backups sit next to what
 they replace under the home (never in `$TMPDIR`), the new binary is
 preflighted against the staged runtime, and a failure rolls back. Remotely,

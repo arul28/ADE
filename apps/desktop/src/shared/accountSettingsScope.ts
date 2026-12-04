@@ -41,6 +41,15 @@ export function accountDeviceSettingKey(deviceId: string | null | undefined, key
   return `${DEVICE_KEY_PREFIX}${id}.${key}`;
 }
 
+/** The computer and the plain key inside a per-computer key; null for a key that names no computer. */
+export function splitAccountDeviceSettingKey(key: string): { deviceId: string; key: string } | null {
+  if (!key.startsWith(DEVICE_KEY_PREFIX)) return null;
+  const rest = key.slice(DEVICE_KEY_PREFIX.length);
+  const dot = rest.indexOf(".");
+  if (dot <= 0 || dot === rest.length - 1) return null;
+  return { deviceId: rest.slice(0, dot), key: rest.slice(dot + 1) };
+}
+
 /**
  * Strips anything credential-shaped before a host.
  *

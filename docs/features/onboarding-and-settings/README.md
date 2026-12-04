@@ -193,14 +193,14 @@ Renderer components are under `renderer/components/`.
 - General: `general/GeneralPage.tsx`, `NeedsAttentionStrip.tsx`,
   `MachineUpdateRows.tsx`, `overview/useNeedsAttention.ts`,
   `AutoUpdatesSection.tsx`, `UpdateTrackControls.tsx`.
-- Machines: `machines/MachinesPage.tsx`, `MachineSettings.tsx`,
+- Your computers: `machines/MachinesPage.tsx`, `MachineSettings.tsx`,
   `MachineWorkCopies.tsx` ("Work from other machines").
 - Advanced: `BackgroundServiceSection.tsx` (with
   `services/runtime/backgroundServiceControls.ts`), `AdeCliSection.tsx`,
   `DiagnosticsSharingSection.tsx`, `DatabaseCopiesSection.tsx`,
   `ResetAdeSection.tsx`.
-- Behaviour: `KeepAwakeSection.tsx`, `CaptureGestureSection.tsx`,
-  `BrowserLinksSection.tsx`.
+- Browser: `BrowserLinksSection.tsx`. Keyboard also has
+  `CaptureGestureSection.tsx`, and Advanced has `KeepAwakeSection.tsx`.
 - Appearance: `AppearanceSection.tsx`, `ThemeGallery.tsx`,
   `ThemeCustomizer.tsx`, `ThemeImportExport.tsx`,
   `AppearanceScheduleSettings.tsx`; themes in `shared/theme/` and
@@ -390,8 +390,8 @@ provider modes and full lane status warm later.
 For machines without the desktop app:
 
 ```bash
-curl -fsSL https://ade-app.dev/install.sh | sh     # macOS, Linux
-irm https://ade-app.dev/install.ps1 | iex          # Windows PowerShell
+curl -fsSL https://daex.dev/install.sh | sh     # macOS, Linux
+irm https://daex.dev/install.ps1 | iex          # Windows PowerShell
 ```
 
 - Downloads the static CLI binary (a Node SEA) and its natives into
@@ -587,17 +587,31 @@ suggest again**).
 
 ## Settings
 
-Settings is organised by **scope**: the sidebar group says where a setting
-saves. Groups and tabs are `SETTINGS_GROUPS` and `SETTINGS_TABS` in
-`shared/settingsManifest.ts`.
+Pages are grouped by what they are about, not by where a value is stored.
+Groups and tabs are `SETTINGS_GROUPS` and `SETTINGS_TABS` in
+`shared/settingsManifest.ts`; the sidebar is `SettingsSidebar.tsx`.
 
-| Group | Saves to | Tabs |
-|---|---|---|
-| **General** | — | General (where Settings opens) |
-| **You** | your account | Account, Usage, Sharing (desktop only), Projects |
-| **App** | your account, or this computer where noted | Chat, Providers, Integrations, DAEX Cloud, DAEX MCP, Notifications, Appearance, Behaviour, Apple devices, Android devices, Keyboard, Passwords & Secrets |
-| **Project** | the open project, on its machine | Lanes, Agents, Deleted & Archived, Disk space, Location |
-| **System** | this computer or the picked machine | Machines, Advanced |
+| Group | Pages |
+|---|---|
+| (no heading) | General (where Settings opens), DAEX Cloud, DAEX MCP |
+| **You** | Account, Usage, Notifications, Appearance, Keyboard |
+| **Agents** | Chat, Providers, Integrations, Passwords & Secrets, Browser |
+| **Projects** | Your projects (Projects and Location), Lanes, Sharing, Deleted & Archived |
+| **Computers** | Your computers, Disk space, Simulators (Apple and Android), Advanced |
+
+Two tabs with the same `family` share one row; the page's title line switches
+between them.
+
+**Where a setting applies.** Everywhere, unless the button beside it says
+otherwise (`settings/where/WhereButton.tsx`). The button picks computers and,
+where it makes sense, all projects or only this one. Computers left out keep
+their own value on their own line. A project's value beats a computer's, and
+"this project on that computer" beats both.
+
+- **The look and shortcuts** start on one computer. Ticking another copies them
+  there, and later changes reach both (`shared/settingSharing.ts`).
+- **Chat settings and model prices** are the same everywhere.
+- **Turning a provider off** changes only the computer whose page is open.
 
 - **No Save button.** Controls persist on change and flash "Saved".
 - **Search** filters cards by `data-settings-anchor`; Cmd-K has one entry per
@@ -606,10 +620,14 @@ saves. Groups and tabs are `SETTINGS_GROUPS` and `SETTINGS_TABS` in
   credentials, dictation, the CLI installer, auto-updates, storage, session
   lifecycle and lane templates are `hidden` there. `webOnly` entries (the
   **AI accounts** card, the Passwords notice) show only on the web.
-- **Per computer, never synced**: appearance (theme, fonts, background,
-  schedule), keybindings, terminal preferences, the capture-gesture switch,
-  the quick prompt's switch and key.
-  They are not in `ACCOUNT_SYNCED_SETTINGS` (`renderer/lib/accountSettingsSync.ts`).
+- **One value per computer**: theme and its schedule, background, fonts, zoom,
+  terminal text, reduce motion, Focus grid size, top-bar buttons and the
+  capture-gesture switch. Each is kept on the
+  account under its computer (`SCREEN_SETTINGS`,
+  `renderer/lib/accountSettingsSync.ts`), so it can be set from anywhere.
+- **Held by the desktop app**: the quick prompt, automatic updates, Ask before
+  quitting, and the browser's tab limit, downloads and search engine. The brain
+  reaches them over the desktop bridge (`shared/desktopAppSettings.ts`).
 - **Settings holds the project sidebar open**: its toggle is disabled and
   Mod+B does nothing; leaving restores the saved preference. A machine-scoped
   page is never kept as a project's start page (`isMachineScopedSettingsRoute`).
@@ -621,7 +639,7 @@ only when it is used and cannot start chats; a failed read is a "couldn't
 check" row; a project row can be ignored per folder
 ([project-health.md](./project-health.md#ignoring-a-check)).
 
-**Other machines** are reached from Machines or from a provider's accounts. A
+**Other machines** are reached from Your computers or from a provider's accounts. A
 machine's page reads and writes through its pin; a row only that machine can
 change shows its value and "Change on that machine". GitHub and Linear calls
 carry the page's pin; browser steps open on this computer, and Linear browser
@@ -642,17 +660,27 @@ opening a project.
 
 ### Agent access to settings
 
-`shared/settingsAgentAccess.ts` lists settings an agent may change (lanes, lane
-templates, agent notes, secrets); everything else is the user's.
-`lanes-git.new-lane-branch-pattern` covers the branch pattern, its custom
-variables and the fallback (`daex lanes defaults set --branch-pattern`,
-`--branch-var`, `--branch-vars-json`, `--branch-fallback`); no variable source
-runs code, so an agent may change all of it. The brain
-enforces it: `ADE_ACTION_CTO_ONLY` on user setting writes (`USER_SETTING_WRITES`
-in `adeActions/actionPolicy.ts`) and `ownerOnlyProjectConfigChange` for an
-agent `project_config.save` touching keys outside
-`AGENT_EDITABLE_PROJECT_CONFIG_KEYS`. An agent can still hand-edit
-`.ade/local.yaml` (a known gap).
+An agent changes a setting by name, from a DAEX chat, a terminal or DAEX MCP:
+`daex settings list|get|set|reset`, with `--on "<computer>"` for one computer
+(repeatable) and `--everywhere`. The same four are the `settings` action domain.
+
+- **The table** is `shared/settingValues.ts`: one row per value, with what it
+  accepts, where it is kept and its `ask` reason. A setting with no row is
+  changed only in Settings. `settingValuesService.ts` reads and writes them all.
+- **A row with `ask`** (who can see chats, money, what agents may do, the
+  computer itself, deleting work) raises a card in the chat, and the change runs
+  on the person's yes. A shell with no chat is refused and gets the Settings
+  link. Removing a lane template asks the same way.
+- **The caller is stamped** by the RPC server (`adeRpcServer.ts`), never read
+  from the arguments.
+- **The raw writes stay the person's**: `ADE_ACTION_CTO_ONLY` on
+  `USER_SETTING_WRITES` (`adeActions/actionPolicy.ts`), and
+  `ownerOnlyProjectConfigChange` for an agent `project_config.save` outside
+  `AGENT_EDITABLE_PROJECT_CONFIG_KEYS`. An agent can still hand-edit
+  `.ade/local.yaml` (a known gap).
+- **Not here on purpose:** sign-ins, keys, plans and billing, DAEX MCP access,
+  the DAEX Cloud agent limits, and what agents may do in the DAEX browser.
+- `shared/settingsAgentAccess.ts` says what each setting's chip shows.
 
 ### Account settings sync
 
@@ -683,7 +711,7 @@ agent `project_config.save` touching keys outside
 
 ### Keeping the machine awake
 
-**Keep this Mac awake while agents work** (Behaviour, `keep-awake`) is one
+**Keep this Mac awake while agents work** (Advanced, `keep-awake`) is one
 radiogroup. The selected machine's brain stores it in
 `<ADE_HOME>/keep-awake.json`, so it holds after the desktop quits.
 
@@ -709,7 +737,7 @@ radiogroup. The selected machine's brain stores it in
 
 ### Capturing a window with a key gesture
 
-**Behaviour → Capture with a key gesture** (`CaptureGestureSection.tsx`) arms
+**Keyboard → Capture with a key gesture** (`CaptureGestureSection.tsx`) arms
 the global chord (both ⌘ on macOS, both Ctrl on Windows); see
 [Capture gesture](../capture-gesture/README.md).
 

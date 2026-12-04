@@ -27,11 +27,19 @@ Under `apps/desktop/src/renderer/webclient/` unless noted.
 **Boot and shell**
 
 - `main.tsx`: installs a pending `window.ade` before shared modules import,
-  then mounts `shell/WebClientRoot.tsx`.
-- `shell/WebClientRoot.tsx`: boot (retired `/pair`, `/hub` routes go to
-  `/work`), account bootstrap and privacy pruning before any saved environment
-  shows, the lease monitor, the federated adapter, `/open` targets, owned links.
-  Signed out it loads no workspace code (see Gotchas).
+  then mounts `shell/WebClientBoot.tsx`.
+- `shell/WebClientBoot.tsx`: signed-out boot shell. Runs account bootstrap and
+  IndexedDB privacy pruning directly against `WebClientEnvStore` without
+  importing the sync client, `WebMachineSessionManager`, or workspace shell.
+  Returning signed-in sessions preload `WebClientRoot`, the federated adapter,
+  and `App` in parallel with `accountClient.bootstrap()`.
+- `shell/WebClientRoot.tsx`: signed-in workspace host (retired `/pair`, `/hub`
+  routes go to `/work`), the lease monitor, the federated adapter, `/open`
+  targets, owned links.
+- `account/cloudApi.ts`: lazy-loaded DAEX Cloud server API client factory
+  (`webAccountCloudApi`) backed by `accountClient.cloudApiTransport()`, kept
+  out of `account/client.ts` so signed-out startup never pulls `cloudApiClient`
+  or the full cloud contract.
 - `shell/webRoutes.ts`, `pendingTarget.ts`, `linkStash.ts`,
   `ownedLinkResolution.ts`, `WebOwnedLinkBanner.tsx`, `cloudPlanLink.ts`,
   `WebCloudPlanLink.tsx`: deeplinks.
@@ -85,7 +93,9 @@ Under `apps/desktop/src/renderer/webclient/` unless noted.
   `infra/proxy.ts` (stand-ins for missing members).
 - Namespaces: `agentChat.ts`, `personalChats.ts`, `lanes.ts`, `git.ts`,
   `prs.ts`, `files.ts`, `sessionsPty.ts`, `project.ts`, `app.ts`, `misc.ts`,
-  `account.ts`, `attention.ts`, `analytics.ts`, `providerAccounts.ts`,
+  `account.ts`, `accountSettings.ts` (session-fenced 15 s read cache, in-flight
+  `GET` deduplication, and microtask-batched `PUT` writes via `itemResults`),
+  `attention.ts`, `analytics.ts`, `providerAccounts.ts`,
   `macDesktop.ts`, `appControl.ts` (watch only), `githubStub.ts`, `search.ts`,
   `remoteRuntime.ts`, `reconnectHold.ts`, `sessionLifecycleSupport.ts`
   (the lifecycle overlay is `renderer/lib/sessionLifecycleOverlay.ts`, shared
@@ -131,7 +141,12 @@ Under `apps/desktop/src/renderer/webclient/` unless noted.
 **Build and host**
 
 - `apps/desktop/vite.webclient.config.ts`: the build (writes
-  `apps/desktop/dist/web-client`) and dev-server proxies.
+  `apps/desktop/dist/web-client`) and dev-server proxies. Uses
+  `vite.webclientBootChunks.ts` (static-closure signed-in `webclient-app-boot`
+  chunk with a `generateBundle` check that signed-out chunks never reach it),
+  `vite.phosphorPrune.ts` (shared with the desktop Vite build to strip unused
+  `light`/`thin` Phosphor SVG variants), and explicit `webclient-boot` /
+  `webclient-gate` / `webclient-sync` chunk groups.
 - `apps/desktop/scripts/check-webclient-entry.mjs`: the first-load guard (no
   eager Monaco/graph/terminal/Markdown chunks; entry ≤ 1000 KB, and ≤ 900 KB in
   CI's `build` job, so pull requests that each pass are unlikely to block a
@@ -237,7 +252,7 @@ Under `apps/desktop/src/renderer/webclient/` unless noted.
   Deploy DAEX Web before a desktop build that opens it.
 - **`ade_signed_in` cookie** on `.ade-app.dev` (no token, 30 days) tells
   `apps/web` to send a signed-in visitor to DAEX Web; a contract with
-  `apps/web/index.html`.
+  `apps/web/index.html`. Only for `ade-app.dev/`: daex.dev can't read it.
 - Self-hosted builds set `VITE_ADE_CLERK_ISSUER`,
   `VITE_ADE_CLERK_OAUTH_CLIENT_ID`, `VITE_ADE_ACCOUNT_DIRECTORY_URL` and
   optionally `VITE_ADE_ACCOUNT_RELAY_URLS`; the Worker's `WEB_CLIENT_ORIGIN`

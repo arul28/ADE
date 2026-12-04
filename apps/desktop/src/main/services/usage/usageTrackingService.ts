@@ -139,7 +139,7 @@ import {
   tokenPriceSource,
   WEB_SEARCH_COST_USD,
 } from "./usagePricing";
-import { applyUsageModelAlias, readUsagePriceOverrides, updateUsagePriceOverrides } from "./usagePriceOverrides";
+import { applyUsageModelAlias, onAccountPriceOverridesChanged, readUsagePriceOverrides, updateUsagePriceOverrides } from "./usagePriceOverrides";
 import { buildModelDetail, type ModelDetailDayRow } from "./usageModelDetail";
 import {
   type TokenEntry,
@@ -6601,13 +6601,19 @@ export function createUsageTrackingService({
         logger.debug("usage.price_override_analytics_failed", { error: getErrorMessage(error) });
       }
     }
+    repriceHistory();
+    return getModelPriceOverrides();
+  }
+
+  function repriceHistory(): void {
     const reprice = () => refreshHistory({ reason: "user" });
     const running = inFlightHistoryRefresh;
     void (running ? running.then(reprice, reprice) : reprice()).catch((error) => {
       logger.warn("usage.price_override.reprice_failed", { error: getErrorMessage(error) });
     });
-    return getModelPriceOverrides();
   }
+  // A price changed on another computer of the account.
+  const stopAccountPrices = onAccountPriceOverridesChanged(repriceHistory);
 
   async function getAdeUsageStats(
     args: GetAdeUsageStatsArgs = {},
@@ -6986,6 +6992,7 @@ export function createUsageTrackingService({
     producerId,
     dispose: () => {
       disposed = true;
+      stopAccountPrices();
       ledgerAbortController.abort();
       autoStartScheduler.dispose();
       stop();

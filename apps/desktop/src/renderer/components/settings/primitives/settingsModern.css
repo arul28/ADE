@@ -140,7 +140,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 28px;
+  height: 30px;
   padding: 0 11px;
   border-radius: var(--radius-md);
   border: 1px solid color-mix(in srgb, var(--color-fg) 12%, transparent);
@@ -281,9 +281,4 @@
 
 /* Smart decisions groups: an icon chip before the title, options indented under it. */
 .ade-smart-group-block { margin-top: 10px; }
-.ade-smart-group-title { display: inline-flex; align-items: center; gap: 8px; }
-.ade-smart-group-icon {
-  display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 7px; flex: none;
-  color: var(--color-accent); background: color-mix(in srgb, var(--color-accent) 14%, transparent);
-}
-.ade-smart-group-options { display: flex; align-items: center; gap: 10px; padding-left: 32px; }
+.ade-smart-group-options { display: flex; align-items: center; gap: 10px; }
