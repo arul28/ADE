@@ -809,7 +809,9 @@ export type AgentChatHostContinuationMetadata = {
     /** News from chats the CTO follows (`followChat`, `cto/ctoChatFollows.ts`). */
     | "cto_follow"
     /** Autonomous scout turn triggered by the person's 👍 approval or 👎 stop reaction. */
-    | "cto_reaction_action";
+    | "cto_reaction_action"
+    /** Silent background wake triggered after the person reacts to a scout message. */
+    | "cto_reaction_wake";
   /**
    * The ADE row's one line for `reason` (`HOST_CONTINUATION_REASON_LABEL`),
    * stamped by the host so clients need no table of their own. Older hosts
@@ -834,6 +836,7 @@ export const HOST_CONTINUATION_REASON_LABEL: Readonly<Record<AgentChatHostContin
   cto_stall_nudge: "A chat it started looks stuck",
   cto_follow: "News from chats it follows",
   cto_reaction_action: "Acted on your reaction",
+  cto_reaction_wake: "Noted your reaction",
   continuity_recovery: `Rebuilt this chat's thread from ${BRAND.NAME} history`,
   plan_followup: "Sent your plan decision",
   background_work_ended: "A background job it was waiting on finished",
@@ -2169,6 +2172,8 @@ export type AgentChatEvent =
       turnStatus: "started" | "completed" | "interrupted" | "failed";
       turnId?: string;
       message?: string;
+      /** True while a silent background wake (e.g. reaction) has not yet produced visible output or work. */
+      silentTurn?: boolean;
     }
   | {
       type: "delegation_state";
@@ -3971,6 +3976,8 @@ export type AgentChatRemoteWorkUse = {
 };
 
 export type AgentChatSessionSummary = PersonalAttachmentRootsField & {
+  /** True while a silent background wake (e.g. reaction) is running with no visible output or work yet. */
+  silentTurn?: boolean;
   /** The chat's Compact first mode. Sent for Claude, Codex, Pi and OpenCode. */
   compactionIdleMode?: "ask" | "always" | "never";
   /** The Compact first floor for this chat; lowered by a brain started with `ADE_COMPACT_FIRST_MIN_TOKENS`. */

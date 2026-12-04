@@ -9482,7 +9482,9 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
             signal,
             "Sync operation aborted.",
           );
-          return liveSummary ? { turnActive: liveSummary.status === "active" } : {};
+          return liveSummary
+            ? { turnActive: liveSummary.status === "active" && liveSummary.silentTurn !== true }
+            : {};
         };
         // Replay buffers hold the ACTIVE project's live events — a foreign
         // quick-look whose session id collides with a local session must never

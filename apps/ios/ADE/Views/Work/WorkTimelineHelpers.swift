@@ -677,6 +677,9 @@ func workTranscriptIndicatesActiveTurn(_ transcript: [WorkChatEnvelope]) -> Bool
     case .status(let turnStatus, _, let turnId):
       switch turnStatus.lowercased() {
       case "started", "active", "running", "inprogress", "in_progress", "in-progress":
+        if envelope.statusSilentTurn == true {
+          break
+        }
         if let turnId, !turnId.isEmpty {
           activeTurnIds.insert(turnId)
           bootstrapStartOpen = false
@@ -708,12 +711,18 @@ func workTranscriptLatestTurnEnded(_ transcript: [WorkChatEnvelope]) -> Bool {
     case .done:
       return true
     case .userMessage:
+      if envelope.userMessageAdeReason == "cto_reaction_wake" {
+        continue
+      }
       return false
     case .status(let turnStatus, _, _):
       switch turnStatus.lowercased() {
       case "completed", "failed", "interrupted", "cancelled", "canceled", "ended":
         return true
       case "started", "active", "running", "inprogress", "in_progress", "in-progress":
+        if envelope.statusSilentTurn == true {
+          continue
+        }
         return false
       default:
         continue

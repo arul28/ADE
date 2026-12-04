@@ -4693,6 +4693,8 @@ struct AgentChatEventEnvelope: Decodable, Identifiable, Equatable {
   /// The host's one line for that reason (`metadata.hostContinuation.label`);
   /// nil from an older host, which falls back to `workAdeMessageReasonLabel`.
   var userMessageAdeReasonLabel: String?
+  /// True on a `status` event for a silent background wake (e.g. reaction) before visible work starts.
+  var statusSilentTurn: Bool?
   /// The name of the other person who wrote a `user_message` on a shared lane
   /// (`metadata.author.kind == "guest"`): the bubble says "From <name>", so a
   /// guest's message never reads as the owner's own. Empty when the guest has
@@ -4813,6 +4815,7 @@ struct AgentChatEventEnvelope: Decodable, Identifiable, Equatable {
     var messageId: String?
     var steerId: String?
     var turnId: String?
+    var silentTurn: Bool?
 
     private struct MessageAuthor: Decodable {
       var kind: String?
@@ -4867,6 +4870,7 @@ struct AgentChatEventEnvelope: Decodable, Identifiable, Equatable {
       case messageId
       case steerId
       case turnId
+      case silentTurn
     }
 
     /// Each field is decoded on its own tolerant path, never a shared throwing
@@ -4893,6 +4897,7 @@ struct AgentChatEventEnvelope: Decodable, Identifiable, Equatable {
       clientSendId = (try? container.decodeIfPresent(String.self, forKey: .clientSendId)).flatMap { $0 }
       messageId = (try? container.decodeIfPresent(String.self, forKey: .messageId)).flatMap { $0 }
       steerId = (try? container.decodeIfPresent(String.self, forKey: .steerId)).flatMap { $0 }
+      silentTurn = try? container.decodeIfPresent(Bool.self, forKey: .silentTurn)
       turnId = (try? container.decodeIfPresent(String.self, forKey: .turnId)).flatMap { $0 }
       if let metadata = try? container.nestedContainer(keyedBy: MetadataKey.self, forKey: .metadata) {
         metadataMarksAdeAuthor = agentChatAdeAuthoredMetadataKeys.contains { name in
@@ -4992,6 +4997,7 @@ struct AgentChatEventEnvelope: Decodable, Identifiable, Equatable {
     userMessageFromSideChat = rawEvent?.type == "user_message" && rawEvent?.metadataMarksSideChat == true
     userMessageAdeReason = rawEvent?.type == "user_message" ? rawEvent?.metadataHostContinuationReason : nil
     userMessageAdeReasonLabel = rawEvent?.type == "user_message" ? rawEvent?.metadataHostContinuationLabel : nil
+    statusSilentTurn = rawEvent?.type == "status" ? rawEvent?.silentTurn : nil
     userMessageGuestAuthorName = rawEvent?.type == "user_message" ? rawEvent?.metadataGuestAuthorName : nil
     userMessageBotAuthor = rawEvent?.type == "user_message" ? rawEvent?.metadataBotAuthor : nil
     userMessageIsRecoveryHandOff = rawEvent?.type == "user_message" && rawEvent?.metadataMarksRecoveryHandOff == true

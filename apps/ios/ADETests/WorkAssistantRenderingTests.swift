@@ -571,6 +571,36 @@ final class WorkChatActiveSendCapabilityTests: XCTestCase {
     XCTAssertEqual(workChatActiveSendCapability(provider: "cursor", liveRedirectOnly: true, hostSupportsOpenCodeSteer: true).modes.count, 2)
   }
 
+  // MARK: - Silent reaction wake
+
+  /// A settled reaction wakes the scout in a turn whose `status` the host marks
+  /// `silentTurn`. The phone must not read that as the scout working — the wake
+  /// row and the working indicator stay hidden — until the host promotes the
+  /// same turn with a plain `started` once the scout replies or runs real work.
+  func testSilentReactionWakeTurnDoesNotReadAsWorking() {
+    let silent = """
+    {"sessionId":"chat-1","timestamp":"2026-09-12T00:00:01.000Z","sequence":1,"event":{"type":"status","turnStatus":"started","silentTurn":true,"turnId":"turn-1"}}
+    {"sessionId":"chat-1","timestamp":"2026-09-12T00:00:02.000Z","sequence":2,"event":{"type":"user_message","text":"Silent reaction wake: 👍 on: \\"Deployed\\"","turnId":"turn-1","metadata":{"hostContinuation":{"reason":"cto_reaction_wake","label":"Noted your reaction"}}}}
+    """
+    let silentTranscript = parseWorkChatTranscript(silent)
+    XCTAssertEqual(silentTranscript.first?.statusSilentTurn, true)
+    XCTAssertFalse(workTranscriptIndicatesActiveTurn(silentTranscript), "a silent wake must not animate the working indicator")
+    XCTAssertEqual(silentTranscript.last?.userMessageAdeReason, "cto_reaction_wake")
+
+    // The same turn promoted: the host sends a plain `started` after the reply.
+    let promoted = silent + "\n" + """
+    {"sessionId":"chat-1","timestamp":"2026-09-12T00:00:03.000Z","sequence":3,"event":{"type":"status","turnStatus":"started","turnId":"turn-1"}}
+    """
+    XCTAssertTrue(workTranscriptIndicatesActiveTurn(parseWorkChatTranscript(promoted)))
+
+    // A plain start with no silent marker is unaffected.
+    let plain = """
+    {"sessionId":"chat-1","timestamp":"2026-09-12T00:00:01.000Z","sequence":1,"event":{"type":"status","turnStatus":"started","turnId":"turn-1"}}
+    """
+    XCTAssertNil(parseWorkChatTranscript(plain).first?.statusSilentTurn)
+    XCTAssertTrue(workTranscriptIndicatesActiveTurn(parseWorkChatTranscript(plain)))
+  }
+
   // MARK: - Work-board move (chat side)
 
   /// The host writes the board-drag nudge as a `user_message`. Rendering it as

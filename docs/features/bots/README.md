@@ -365,10 +365,14 @@ copy and the saved chat. Only doing (a send, an ask, a run) wakes it.
 
 ### When a scout asks before it changes something
 
-`runMachineAction` runs reads at once (`isReadOnlyAdeAction`; a read whose name
-has no read verb goes in `OTHER_READ_ADE_ACTIONS`). Anything else needs a
-`purpose` in plain words. The card shows the scout's face and "<name> wants to
-<purpose>", and a quiet line from the app says which computer and which action.
+`runMachineAction` classifies every action from `ADE_ACTION_ACCESS`
+(`classifyAdeActionForScout`, failing closed on unknown actions): declared reads
+run at once, except sensitive personal-data reads (`SENSITIVE_READ_ADE_ACTIONS`:
+`messages.*`, `mac_apps.*` data reads, `passwords.*`, `built_in_browser.messages*`),
+which ask with `"Access on <machine>"`. Declared writes and unknown actions ask
+with `"A change on <machine>"`. Both require a `purpose` in plain words; the
+card shows the scout's face, "<name> wants to <purpose>.", and a quiet line from
+the app naming the computer and action.
 
 ### Asking a scout
 

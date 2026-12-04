@@ -5,13 +5,15 @@ import {
   ctoReactionFeedbackSection,
   ctoReactionFeedbackSinceLastTurn,
   parseCtoReactionFeedback,
+  recordCtoReactionChange,
   removeCtoReactionFeedback,
   restoreCtoReactionFeedback,
   settleCtoReactionFeedback,
   stageCtoReactionFeedback,
+  type CtoReactionFeedback,
   type CtoReactionFeedbackQueue,
 } from "./ctoReactionFeedback";
-import { assistantTextInvitesApproval, decideCtoReactionAction } from "./ctoReactionActions";
+import { buildCtoReactionWakePrompt } from "./ctoReactionActions";
 import { assistantReactionPartId, type AgentChatEvent } from "../../../shared/types/chat";
 
 describe("the CTO's untold reactions", () => {
@@ -92,76 +94,27 @@ describe("the CTO's untold reactions", () => {
   });
 });
 
-describe("actionable scout reactions", () => {
-  it("distinguishes real questions from statements, code, and URLs", () => {
-    expect(assistantTextInvitesApproval("I'd build all of these together. Should I start now?")).toBe(true);
-    expect(assistantTextInvitesApproval("Done. I opened PR #42.")).toBe(false);
-    expect(assistantTextInvitesApproval("See https://example.com/builds?id=123 for logs.")).toBe(false);
-    expect(assistantTextInvitesApproval("Updated `foo?: string` in types.")).toBe(false);
-  });
+describe("silent reaction wakes", () => {
+  it("coalesces reaction adds, changes, removals, and net no-ops for silent wakes", () => {
+    const pending: CtoReactionFeedback[] = [];
+    // Add then remove before the scout hears -> net no-op.
+    recordCtoReactionChange(pending, { targetKey: "message:m-1", emoji: "👍", previousEmoji: null, quote: "Deployed" });
+    expect(pending).toHaveLength(1);
+    recordCtoReactionChange(pending, { targetKey: "message:m-1", emoji: null, previousEmoji: "👍", quote: "Deployed" });
+    expect(pending).toEqual([]);
 
-  it("decides approve / stop_and_ask / cancel strictly on message freshness and emoji", () => {
-    // 👍 on newest question -> approve
-    expect(decideCtoReactionAction({
-      emoji: "👍",
-      isNewestAssistantMessage: true,
-      hasNewerPersonMessage: false,
-      turnActive: false,
-      messageText: "Should I start now?",
-    })).toBe("approve");
-    // 👍 must NEVER approve while a tool-permission request or structured input card is pending
-    expect(decideCtoReactionAction({
-      emoji: "👍",
-      isNewestAssistantMessage: true,
-      hasNewerPersonMessage: false,
-      turnActive: false,
-      hasPendingInput: true,
-      messageText: "Should I start now?",
-    })).toBe("cancel");
-    // 👍 on old message or non-question -> cancel (quiet feedback only)
-    expect(decideCtoReactionAction({
-      emoji: "👍",
-      isNewestAssistantMessage: false,
-      hasNewerPersonMessage: false,
-      turnActive: false,
-      messageText: "Should I start now?",
-    })).toBe("cancel");
-    expect(decideCtoReactionAction({
-      emoji: "👍",
-      isNewestAssistantMessage: true,
-      hasNewerPersonMessage: false,
-      turnActive: false,
-      messageText: "Fixed the spacing issue.",
-    })).toBe("cancel");
-    // 👎 on active turn or newest reply -> stop_and_ask; on old idle message -> cancel
-    expect(decideCtoReactionAction({
-      emoji: "👎",
-      isNewestAssistantMessage: false,
-      hasNewerPersonMessage: false,
-      turnActive: true,
-      messageText: "Working on it",
-    })).toBe("stop_and_ask");
-    expect(decideCtoReactionAction({
-      emoji: "👎",
-      isNewestAssistantMessage: false,
-      hasNewerPersonMessage: true,
-      turnActive: false,
-      messageText: "Old reply",
-    })).toBe("cancel");
-    // Undo or other emoji -> cancel
-    expect(decideCtoReactionAction({
-      emoji: null,
-      isNewestAssistantMessage: true,
-      hasNewerPersonMessage: false,
-      turnActive: false,
-      messageText: "Should I start now?",
-    })).toBe("cancel");
-    expect(decideCtoReactionAction({
-      emoji: "🔥",
-      isNewestAssistantMessage: true,
-      hasNewerPersonMessage: false,
-      turnActive: false,
-      messageText: "Should I start now?",
-    })).toBe("cancel");
+    // Add then swap before the scout hears -> single entry with final emoji.
+    recordCtoReactionChange(pending, { targetKey: "message:m-1", emoji: "👍", previousEmoji: null, quote: "Deployed" });
+    recordCtoReactionChange(pending, { targetKey: "message:m-1", emoji: "🔥", previousEmoji: "👍", quote: "Deployed" });
+    expect(pending).toEqual([{ targetKey: "message:m-1", emoji: "🔥", quote: "Deployed" }]);
+
+    // Removing or changing a reaction the scout ALREADY saw stays in pending.
+    const afterSeen: CtoReactionFeedback[] = [];
+    recordCtoReactionChange(afterSeen, { targetKey: "message:m-2", emoji: null, previousEmoji: "👍", quote: "Ready?" });
+    recordCtoReactionChange(afterSeen, { targetKey: "message:m-3", emoji: "👎", previousEmoji: "👍", quote: "Plan" });
+    const prompt = buildCtoReactionWakePrompt(afterSeen);
+    expect(prompt).toContain('Removed 👍 reaction on: "Ready?"');
+    expect(prompt).toContain('Changed reaction 👍 → 👎');
+    expect(prompt).toContain("call noReply immediately");
   });
 });
