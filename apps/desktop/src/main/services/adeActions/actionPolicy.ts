@@ -89,6 +89,8 @@ const USER_SETTING_WRITES = {
   // A provider sign-in kept for new cloud machines is the person's; no agent
   // saves a key or signs a provider in for them.
   cloud: { actions: CLOUD_SIGN_IN_WRITES, entryId: "integrations.ade-cloud-sign-ins" },
+  // Sharing a gh login with the account is changed in Settings › Integrations › GitHub.
+  github: { actions: ["setGhAccountSharing"], entryId: "integrations.github" },
   remote_mcp: {
     actions: ["setEnabled", "setMachineIncluded", "createToken", "updateConnection", "removeConnection"],
     entryId: "ade-mcp.server",

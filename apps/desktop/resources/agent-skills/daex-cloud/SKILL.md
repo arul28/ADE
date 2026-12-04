@@ -209,7 +209,7 @@ cards, they are watching).
 - Delete a computer you didn't make without the person's yes on its card, or any computer over DAEX MCP.
 - Change a size (`daex cloud resize --shape`) yourself (growing the disk with `--free` is yours to do). Ask instead: `daex cloud resize --request --size large --reason "<why>"` puts a card in your chat, and the person confirms it. Don't wait in a loop: DAEX tells you in the chat when they keep the size, and when the change is done or stopped.
 - Wake computers to look at them: the status already knows.
-- Sign a provider in for the person, or save a sign-in. The person does it once in DAEX (ade://settings/integrations.ade-cloud-sign-ins).
+- Sign a provider in for the person, or save a sign-in. For AI providers the person does it once in DAEX (`ade://settings/integrations.ade-cloud-sign-ins`); for GitHub (DAEX for GitHub App, `gh` CLI, or a personal access token), point them to Settings › Integrations › GitHub (`ade://settings/integrations.github`).
 - Print, ask for or pass on a key or token.
 
 ## What you manage

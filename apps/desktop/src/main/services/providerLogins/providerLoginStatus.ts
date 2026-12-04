@@ -16,7 +16,7 @@ import {
 import { PROVIDER_LOGIN_CARRY } from "./providerLoginCarry";
 import { readProviderLoginStatusParts } from "./providerLoginHooks";
 import { originId } from "./providerLoginPayload";
-import { APPLY_MESSAGES, accountGithubLogin, LOCAL_MESSAGES, LOCAL_STATE_RANK, OFF_MESSAGES, type SyncShared } from "./providerLoginSyncShared";
+import { APPLY_MESSAGES, accountGithubLogin, accountGithubVaultSummary, LOCAL_MESSAGES, LOCAL_STATE_RANK, OFF_MESSAGES, type SyncShared } from "./providerLoginSyncShared";
 import { BRAND } from "../../../shared/brand";
 
 export function createStatus(s: SyncShared) {
@@ -87,6 +87,7 @@ export function createStatus(s: SyncShared) {
       providers,
       offHere: jobs.offHereStatus(accountUserId, vault).filter((entry) => !provider || entry.provider === provider),
       ...(!provider || provider === "codex" ? { codexAccounts: jobs.codexAccounts?.status(accountUserId, vault) ?? [] } : {}),
+      ...(!provider ? { gitHub: vault && accountUserId ? accountGithubVaultSummary(vault) : { ghCli: false, pat: false } } : {}),
       applied: deps.cloudComputer && !deps.staticOff ? appliedStatus(provider ?? null) : null,
       // Fields other packages add (P6: `claudePasses`), never the sync's own.
       ...(deps.staticOff ? {} : await readProviderLoginStatusParts(provider ?? null)),

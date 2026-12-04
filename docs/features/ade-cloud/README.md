@@ -1690,13 +1690,33 @@ A blocked account (`POST /cloud/owner/block`) is read-only: GET routes in
 ### Git on a cloud computer
 
 - `cloudGitPreflight` (`cloudGitCredential.ts`) requires a usable GitHub sign-in
-  (`integration/github`, `integration/github-cli`) for a private repository
-  before the computer is made; the composer reads the same check.
+  (`integration/github`, `integration/github-cli`, or the account GitHub App)
+  for a private repository before the computer is made; the composer reads the
+  same check.
 - Clones pass auth through Git's config environment (no token in `.git/config`).
-  On a cloud computer only, a credential helper points at the DAEX launcher, so
-  a plain `git push` there signs in.
+  On a cloud computer only, `daex git credential` (`gitCredentialHelper.ts`) is
+  recorded in each clone's local config and in the computer's global Git config
+  (never over a person's own helper, and stale local helper paths from a moved
+  computer are repaired at boot), so plain `git push` / `git fetch` work in
+  cloned lanes, scout workspaces, manual clones, and provider environments that
+  strip session env vars. `daex git credential` resolves the account's GitHub
+  App token (gated on `contents: write` for the repo owner), `gh` login copy,
+  and saved PAT, and explains the exact missing setup on stderr when none can
+  push. Cloud computers also hydrate account GitHub credentials from the vault
+  at boot and sign-in even with no project open (such as a scout's computer).
 - Commits use the account's GitHub noreply identity, else `NEUTRAL_GIT_IDENTITY`
   (`cloudGitIdentity.ts`), never over a person's value.
+- **Sign-ins on DAEX Cloud** (`CloudSignIns.tsx`, `WebAccountCloudCards.tsx`,
+  `CloudSignInsCard.swift`) includes a **GitHub** row showing the account's real
+  GitHub sign-in state (DAEX for GitHub App, shared `gh` CLI login, or saved PAT)
+  and links to **Settings › Integrations › GitHub**
+  (`ade://settings/integrations.github`), which opens directly on desktop, web,
+  and iPhone. The AI-provider sharing switch does not turn off GitHub.
+- Hosted PR proof fallback (`POST /cloud/pr-proof`) covers both CLI proof
+  commands (`daex prs create`, `daex prs body`, `daex proof publish`, including
+  ownerless shells, stripped shells like Pi, and `gh < 2.99.0`) and brain-side
+  PR body repair (`prShellBodyRepair.ts`) when only the DAEX GitHub App is
+  connected.
 
 ### Metadata, request ids and launch records
 

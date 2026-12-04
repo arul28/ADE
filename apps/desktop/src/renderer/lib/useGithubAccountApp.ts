@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type { GitHubAccountAppAccountStatus } from "../../shared/types";
 import { registerAccountOwnedCache } from "../state/accountOwnedCaches";
 import { BRAND } from "../../shared/brand";
@@ -47,6 +47,12 @@ export type GithubAccountAppSignInPhase =
     message: string | null;
   };
 
+type StoreSnapshot = {
+  status: GitHubAccountAppAccountStatus | null;
+  loaded: boolean;
+  phase: GithubAccountAppSignInPhase;
+};
+
 type Store = {
   status: GitHubAccountAppAccountStatus | null;
   loaded: boolean;
@@ -58,6 +64,7 @@ type Store = {
   phase: GithubAccountAppSignInPhase;
   pollTimer: number | null;
   listeners: Set<() => void>;
+  snapshot: StoreSnapshot;
 };
 
 const store: Store = {
@@ -69,10 +76,31 @@ const store: Store = {
   phase: { kind: "idle" },
   pollTimer: null,
   listeners: new Set(),
+  snapshot: { status: null, loaded: false, phase: { kind: "idle" } },
 };
 
+function syncSnapshot(): void {
+  store.snapshot = {
+    status: store.status,
+    loaded: store.loaded,
+    phase: store.phase,
+  };
+}
+
 function emit(): void {
+  syncSnapshot();
   for (const listener of store.listeners) listener();
+}
+
+function subscribe(listener: () => void): () => void {
+  store.listeners.add(listener);
+  return () => {
+    store.listeners.delete(listener);
+  };
+}
+
+function getSnapshot(): StoreSnapshot {
+  return store.snapshot;
 }
 
 /** The account App calls this window has; null on an older ADE. */
@@ -233,30 +261,25 @@ export async function signOutGithubAccountApp(): Promise<{
 }
 
 export function useGithubAccountApp() {
-  const [, setVersion] = useState(0);
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   useEffect(() => {
-    const listener = () => setVersion((value) => value + 1);
-    store.listeners.add(listener);
     // Read again on each open while the last answer said "not available"
     // (signed out, the server not answering): a later sign-in must show the
     // Connect flow without a window reload. A usable answer is kept for a short
     // time only: a disconnect or a new connect on another computer must show
     // here too. The old answer stays on screen until the new one arrives.
     void refreshGithubAccountAppIfStale();
-    return () => {
-      store.listeners.delete(listener);
-    };
   }, []);
   const refresh = useCallback(() => refreshGithubAccountApp(), []);
-  const status = store.status;
+  const status = snapshot.status;
   return {
     /** The account directory answered and has the GitHub App sign-in. */
     supported: Boolean(status?.available),
-    loaded: store.loaded || accountAppApi() === null,
+    loaded: snapshot.loaded || accountAppApi() === null,
     status,
     connected: Boolean(status?.available && status.connected && status.state === "active"),
     needsReauth: Boolean(status?.available && status.connected && status.state === "needs_reauth"),
-    phase: store.phase,
+    phase: snapshot.phase,
     refresh,
   };
 }
@@ -269,6 +292,7 @@ function resetStore(clearListeners: boolean): void {
   store.loadedAt = 0;
   store.inFlight = null;
   store.phase = { kind: "idle" };
+  syncSnapshot();
   if (clearListeners) {
     store.listeners.clear();
   } else {

@@ -495,6 +495,7 @@ function accountStatus(state: MockState): ProviderLoginStatus {
     signIns: state.signIns.map((entry) => ({ ...entry })),
     providers: providerRows(state),
     applied: null,
+    gitHub: { ghCli: param("mockGitHub") !== "none", pat: false },
     claudePasses: claudePasses(state, false),
   };
 }

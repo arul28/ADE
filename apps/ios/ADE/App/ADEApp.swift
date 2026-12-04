@@ -74,6 +74,7 @@ struct ADEApp: App {
           .environmentObject(machineFleet)
           .environmentObject(dictationController)
           .environmentObject(accountService)
+          .onOpenURL { DeepLinkRouter.shared.handle($0) }
       } else if let previewScreen = ADEPreviewScreen.requested {
         ADEPreviewScreenHost(screen: previewScreen)
           .liveStageHost()

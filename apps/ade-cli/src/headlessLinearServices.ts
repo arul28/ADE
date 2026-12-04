@@ -6,7 +6,7 @@ import { resolveGithubRepoRef } from "../../desktop/src/main/services/github/git
 import { gitPushError } from "../../desktop/src/main/services/git/gitPushFailure";
 import { githubRepoRefFromRemoteUrl } from "../../desktop/src/shared/githubRemote";
 import { STEER_NO_LONGER_QUEUED_MESSAGE } from "../../desktop/src/shared/steerOrder";
-import { appGrantAllowsCapability, gateAppCandidates } from "../../desktop/src/shared/github/githubAppGrant";
+import { appGrantAllowsCapability, diagnoseGitTransportMissingReason, gateAppCandidates } from "../../desktop/src/shared/github/githubAppGrant";
 import { createGithubAccountAppCredential } from "../../desktop/src/main/services/github/githubAccountAppCredential";
 import { ACCOUNT_SCOPE_ALL } from "../../desktop/src/shared/accountSettingsScope";
 import { GITHUB_CONNECT_MODE_SETTING_KEY } from "../../desktop/src/shared/githubConnectMode";
@@ -112,6 +112,7 @@ import { createLinearClient as createLinearClientImpl } from "../../desktop/src/
 import { createLinearIssueTracker as createLinearIssueTrackerImpl } from "../../desktop/src/main/services/cto/linearIssueTracker";
 import { createFileService as createFileServiceImpl } from "../../desktop/src/main/services/files/fileService";
 import { createPrService as createPrServiceImpl } from "../../desktop/src/main/services/prs/prService";
+import { uploadHostedPrProofFile } from "../../desktop/src/main/services/prs/prBodyProofStaging";
 import { createAutomationSecretService as createAutomationSecretServiceImpl } from "../../desktop/src/main/services/automations/automationSecretService";
 import { EncryptedFileCredentialStore } from "./services/credentials/credentialStore";
 import { ghConfigDir } from "./services/credentials/ghConfigDir";
@@ -2030,7 +2031,7 @@ export function createHeadlessGitHubService(
     // The account's copy of a `gh` login, for an owner without the App.
     peekAccountGhToken: () => ghAccountSync.readAccountToken(),
     // Saved PAT fallback for PR proof uploads (`use=upload`).
-    peekAccountPatToken: () => readCredentialWithState(credentialStore, tokenKey).value,
+    peekAccountPatToken: () => (cliOnly() ? null : readCredentialWithState(credentialStore, tokenKey).value),
     readGrant: readAppIssueGrant,
     readRepoOwner: async () => (await detectGitHubRepoAsync(projectRoot).catch(() => null))?.owner ?? null,
     // A chat's environment is built synchronously. Without this, the first
@@ -2665,11 +2666,27 @@ export function createHeadlessGitHubService(
     sessionGithubEnv: (env: NodeJS.ProcessEnv) => sessionGithubEnv.forSession(env),
     /** The same from cached values only (a synchronous environment build). */
     peekSessionGithubEnv: (env: NodeJS.ProcessEnv) => sessionGithubEnv.peekForSession(env),
-    /** Non-App token suitable for `gh --attach` (account `gh` login copy or stored PAT), or null. */
+    /** Non-App token suitable for `gh --attach` (account `gh` login copy or stored PAT, respecting CLI-only mode), or null. */
     readUploadToken: (): string | null => {
       const ghCopy = ghAccountSync.readAccountToken()?.trim() || null;
       if (ghCopy && !/^gh[us]_/.test(ghCopy)) return ghCopy;
+      if (cliOnly()) return null;
       const pat = readCredentialWithState(credentialStore, tokenKey).value?.trim() || null;
+      return pat && !/^gh[us]_/.test(pat) ? pat : null;
+    },
+    /** Non-App token suitable for `gh --attach` (respecting CLI-only mode), or null. */
+    readUploadTokenAsync: async (): Promise<string | null> => {
+      const onlyCli = cliOnly();
+      if (!onlyCli) {
+        const envToken = readOwnEnvironmentGithubToken()?.trim() || null;
+        if (envToken && !/^gh[us]_/.test(envToken)) return envToken;
+      }
+      const localGh = (await (options.ghAuthTokenProvider?.() ?? ghAuthTokenAsync())).token?.trim() || null;
+      if (localGh && !/^gh[us]_/.test(localGh)) return localGh;
+      const ghCopy = ghAccountSync.readAccountToken()?.trim() || null;
+      if (ghCopy && !/^gh[us]_/.test(ghCopy)) return ghCopy;
+      if (onlyCli) return null;
+      const pat = (await readStoredPatTokenAsync())?.trim() || null;
       return pat && !/^gh[us]_/.test(pat) ? pat : null;
     },
     async getAppInstallationStatus(args = {}) {
@@ -2754,11 +2771,23 @@ export function createHeadlessGitHubService(
     async getGitTransportTokenOrThrowAsync(opts: { owner?: string | null } = {}) {
       const token = (await readGitTransportTokenAsync(opts.owner ?? null)).token ?? "";
       if (!token) {
-        throw new Error(
+        const error = new Error(
           cliOnly() ? GITHUB_CLI_SIGN_IN_REQUIRED : "GitHub auth missing. Set ADE_GITHUB_TOKEN/GITHUB_TOKEN, run `gh auth login -h github.com -s repo -s workflow`, or add a PAT in Settings.",
-        );
+        ) as Error & { code?: string };
+        error.code = "GITHUB_AUTH_MISSING";
+        throw error;
       }
       return token;
+    },
+    diagnoseGitTransportFailure(owner: string | null = null) {
+      const view = accountApp.client?.peek() ?? null;
+      return diagnoseGitTransportMissingReason({
+        cliOnly: cliOnly(),
+        owner,
+        accountAppState: view?.state ?? null,
+        accountAppToken: view?.usableToken ?? null,
+        readGrant: readAppIssueGrant,
+      });
     },
     isGithubCliOnly: cliOnly,
 
@@ -3638,6 +3667,16 @@ export function createHeadlessLinearServices(
     getLinearIssueTracker: () => issueTracker,
     refreshDefaultBranchAfterMerge: args.refreshDefaultBranchAfterMerge,
     onHotRefreshChanged: () => args.onPrHotRefreshChanged?.(),
+    uploadHostedProofFile: args.getAccountAccessToken && args.getAccountDirectoryBaseUrl
+      ? async (filePath, contentType) => {
+          const baseUrl = args.getAccountDirectoryBaseUrl?.()?.trim() || "";
+          if (!baseUrl) throw new Error("DAEX Cloud proof upload requires an account directory URL.");
+          return await uploadHostedPrProofFile(filePath, contentType, {
+            baseUrl,
+            getAccessToken: () => args.getAccountAccessToken!(),
+          });
+        }
+      : null,
   });
   const agentChatService = createHeadlessAgentChatService(
     args.projectRoot,

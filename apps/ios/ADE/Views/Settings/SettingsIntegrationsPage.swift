@@ -12,10 +12,12 @@ struct SettingsIntegrationsPage: View {
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   @ObservedObject private var accountGitHub = GitHubAccountConnection.shared
   @StateObject private var composioStore: ComposioAppsStore
+  @State private var localRequestedAnchor: String?
 
-  init(syncService: SyncService, composioStore: ComposioAppsStore? = nil) {
+  init(syncService: SyncService, composioStore: ComposioAppsStore? = nil, initialAnchor: String? = nil) {
     self.syncService = syncService
     _composioStore = StateObject(wrappedValue: composioStore ?? ComposioAppsStore())
+    _localRequestedAnchor = State(initialValue: initialAnchor)
   }
 
   @State private var github: IntegrationSummary = .checking
@@ -31,20 +33,45 @@ struct SettingsIntegrationsPage: View {
   private var machine: String { syncService.machineDisplayName }
   private var hasProject: Bool { syncService.activeProjectId != nil }
 
+  private var availableAnchors: Set<String> {
+    connected ? ["github", "linear", "jira"] : ["github"]
+  }
+
+  private var activeScrollAnchor: String? {
+    if let requested = syncService.settingsRequestedAnchor, availableAnchors.contains(requested) {
+      return requested
+    }
+    if let local = localRequestedAnchor, availableAnchors.contains(local) {
+      return local
+    }
+    return nil
+  }
+
   var body: some View {
-    ADESettingsPage(route: .integrations) {
+    ADESettingsPage(
+      route: .integrations,
+      scrollToId: activeScrollAnchor,
+      onScrolled: {
+        if let requested = syncService.settingsRequestedAnchor, availableAnchors.contains(requested) {
+          syncService.settingsRequestedAnchor = nil
+        }
+        if let local = localRequestedAnchor, availableAnchors.contains(local) {
+          localRequestedAnchor = nil
+        }
+      }
+    ) {
       composioAppsSection
+      githubSection.id("github")
       if !connected {
         ADESettingsNotice(message: SettingsPageCopy.connectMachine)
       } else {
         if !hasProject {
-          // Said once here; the three project cards below then show only a
+          // Said once here; the project cards below then show only a
           // quiet status row, not the same warning three times.
-          ADESettingsNotice(message: "GitHub, Linear and Jira follow the open project. Open a project to see them.", tone: .neutral)
+          ADESettingsNotice(message: "Linear and Jira follow the open project. Open a project to see them.", tone: .neutral)
         }
-        githubSection
-        linearSection
-        jiraSection
+        linearSection.id("linear")
+        jiraSection.id("jira")
         webhooksSection
       }
     }
@@ -178,30 +205,65 @@ struct SettingsIntegrationsPage: View {
 
   // MARK: - GitHub
 
+  private var githubCardStatus: IntegrationSummary? {
+    if connected && hasProject, let summary = projectStatus(github, readBy: "github.getStatus") {
+      return summary
+    }
+    switch accountGitHub.state {
+    case .connected(let login):
+      return IntegrationSummary(label: "Connected as @\(login)", tone: .ok)
+    case .needsReauth:
+      return IntegrationSummary(label: "Reconnect needed", tone: .warn)
+    case .notConnected:
+      return IntegrationSummary(label: "GitHub App not connected", tone: .neutral)
+    case .unavailable:
+      return IntegrationSummary(label: "Couldn't check GitHub", tone: .neutral)
+    case .unknown:
+      return .checking
+    default:
+      return connected ? projectStatus(github, readBy: "github.getStatus") : nil
+    }
+  }
+
   private var githubSection: some View {
     SettingsIntegrationCard(
       name: "GitHub",
       tagline: "Open, review and merge pull requests, follow checks, and work on issues.",
-      status: projectStatus(github, readBy: "github.getStatus")
+      status: githubCardStatus
     ) {
       ADEBrandTile(brand: .github, size: 42)
     } rows: {
-      updateNotice(readBy: "github.getStatus")
-      if hasProject, let githubRepo {
+      if connected { updateNotice(readBy: "github.getStatus") }
+      if connected, hasProject, let githubRepo {
         ADESettingsValueRow(title: "Repository", value: githubRepo, mono: true)
       }
-      if hasProject, github == .notConnected {
-        switch accountGitHub.state {
-        case .notConnected, .needsReauth:
-          // The account's GitHub sign-in serves every computer that has none.
-          ADESettingsRow(title: "Connect GitHub", hint: "Connect it to your \(Brand.name) account. Every device and computer can use it.", symbol: "link", tint: .slate) {
-            Button(accountGitHub.connecting ? "Connecting…" : "Connect") {
-              Task { await accountGitHub.connect() }
+      switch accountGitHub.state {
+      case .connected(let login):
+        ADESettingsRow(
+          "\(Brand.name) for GitHub",
+          hint: "Connected as @\(login) on your \(Brand.name) account. \(Brand.cloudName) computers use it automatically.",
+          symbol: "checkmark.circle",
+          tint: .green
+        )
+      case .notConnected, .needsReauth:
+        // The account's GitHub sign-in serves every cloud computer and phone directly.
+        ADESettingsRow(
+          title: accountGitHub.state == .notConnected ? "Connect GitHub" : "Reconnect GitHub",
+          hint: "Connect it to your \(Brand.name) account. \(Brand.cloudName) computers and this phone use it automatically.",
+          symbol: "link",
+          tint: .slate
+        ) {
+          Button(accountGitHub.connecting ? "Connecting…" : (accountGitHub.state == .notConnected ? "Connect" : "Reconnect")) {
+            Task {
+              await accountGitHub.connect()
+              if connected { await loadGitHub() }
             }
-            .buttonStyle(ADEKitButtonStyle(prominent: true))
-            .disabled(accountGitHub.connecting)
           }
-        default:
+          .buttonStyle(ADEKitButtonStyle(prominent: true))
+          .disabled(accountGitHub.connecting)
+        }
+      default:
+        if connected, hasProject, github == .notConnected {
           ADESettingsRow("Connect on your computer", hint: "Settings › Integrations › GitHub")
         }
       }

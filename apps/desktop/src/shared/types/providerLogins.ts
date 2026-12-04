@@ -416,6 +416,12 @@ export type ProviderLoginStatus = {
   offHere?: ProviderLoginOffHere[];
   /** The Codex accounts besides the base logins. */
   codexAccounts?: ProviderLoginCodexAccount[];
+  /**
+   * Account-level GitHub credentials in the vault (`integration/github-cli`
+   * and `integration/github`) that DAEX Cloud uses alongside the DAEX GitHub
+   * App. Booleans only, never a token. Absent from an older DAEX.
+   */
+  gitHub?: { ghCli: boolean; pat: boolean };
   /** The answer of `setOnComputer` and `signOutEverywhere`. */
   change?: ProviderLoginChange;
 } & ProviderLoginStatusParts;

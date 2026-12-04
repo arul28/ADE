@@ -1193,6 +1193,8 @@ describe("headlessLinearServices", () => {
     );
     try {
       expect(githubService.getTokenOrThrow()).toBe(token);
+      expect(await githubService.readUploadTokenAsync()).toBe(token);
+      expect(githubService.readUploadToken()).toBe(mode === "cli_only" ? null : "ghp_stale_stored_token");
       await expect(githubService.getStatus({ forceRefresh: true })).resolves.toMatchObject({
         authSource: source,
         connected: true,

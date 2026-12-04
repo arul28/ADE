@@ -292,6 +292,7 @@ import { createProjectScaffoldService } from "./services/projects/projectScaffol
 import { createProjectTabDragService } from "./services/projects/projectTabDragService";
 import { consumeFirstOpenStabilityMarker } from "./services/projects/projectLocalDatabase";
 import { createPrService } from "./services/prs/prService";
+import { uploadHostedPrProofFile } from "./services/prs/prBodyProofStaging";
 import { createPrPollingService } from "./services/prs/prPollingService";
 import { createPrWatchService } from "./services/prs/prWatchService";
 import { createTerminalWatchService } from "./services/pty/terminalWatchService";
@@ -5451,6 +5452,14 @@ app.whenReady().then(async () => {
         prPollingServiceRef?.poke();
       },
       openExternal: openExternalUrl,
+      uploadHostedProofFile: async (filePath, contentType) => {
+        const baseUrl = getSharedAccountDirectoryBaseUrl({ secretsDir: machineAdeLayout.secretsDir })?.trim() || "";
+        if (!baseUrl) throw new Error("DAEX Cloud proof upload requires an account directory URL.");
+        return await uploadHostedPrProofFile(filePath, contentType, {
+          baseUrl,
+          getAccessToken: () => getAccountAccessToken(),
+        });
+      },
     });
     prServiceRef = prService;
     let agentChatServiceRef: ReturnType<typeof createAgentChatService> | null =

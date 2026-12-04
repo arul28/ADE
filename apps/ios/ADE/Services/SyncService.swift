@@ -4846,19 +4846,28 @@ final class SyncService: ObservableObject {
   /// Debounces persistence of the roster snapshot to the App Group cache.
   var rosterPersistTask: Task<Void, Never>?
   @Published var settingsPresented = false {
-    // A Deleted & Archived link that Settings closed before showing is spent.
-    didSet { if !settingsPresented { deletedArchivedRequest = nil } }
+    // A Deleted & Archived or section-scroll link that Settings closed before showing is spent.
+    didSet {
+      if !settingsPresented {
+        deletedArchivedRequest = nil
+        settingsRequestedAnchor = nil
+      }
+    }
   }
   /// The Settings page to open with the sheet (a row title), taken by the
   /// Settings host when it presents.
   @Published var settingsRequestedPage: String?
+  /// Optional card id to scroll to once the target Settings page opens (for `ade://settings/<id>`).
+  @Published var settingsRequestedAnchor: String?
 
   /// The tab and filter Settings › Deleted & Archived opens on. The page
   /// takes it when it shows, or at once when it already shows.
   @Published var deletedArchivedRequest: DeletedArchivedRequest?
 
-  /// Opens Settings on one page, such as Machines from "Connect a computer".
-  func presentSettings(_ route: SettingsRoute) {
+  /// Opens Settings on one page, such as Machines from "Connect a computer"
+  /// or Integrations scrolled to GitHub from `ade://settings/integrations.github`.
+  func presentSettings(_ route: SettingsRoute, anchor: String? = nil) {
+    settingsRequestedAnchor = anchor
     settingsRequestedPage = route.title
     settingsPresented = true
   }

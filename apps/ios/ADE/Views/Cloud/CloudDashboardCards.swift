@@ -24,6 +24,7 @@ struct CloudDashboardScreen: View {
   /// Two columns once the page is this wide (points); one below it.
   private static let twoColumnWidth: CGFloat = 720
   @State private var wide = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   /// The credits, with what happens at zero, and the ads switch that changes every price.
   @ViewBuilder private var creditsRegion: some View {
@@ -71,7 +72,11 @@ struct CloudDashboardScreen: View {
   /// The rest that is about the computers: sign-ins, what agents may do, the testers' iPhone pick.
   @ViewBuilder private var machinesRest: some View {
     if store.isDirect {
-      // No computer answers for the account: its ADE Cloud sign-ins, read directly.
+      // No computer answers for the account: show GitHub and the account's ADE Cloud provider sign-ins directly.
+      ADEKitCard(title: "Sign-ins on \(Brand.cloudName)", symbol: "key", flush: true) {
+        CloudGitHubSignInRow(syncService: store.syncService, status: nil)
+      }
+      .id("cloud-sign-ins")
       SettingsCloudAccountProviders(syncService: store.syncService)
     } else {
       CloudSignInsCard(store: store)
@@ -85,44 +90,49 @@ struct CloudDashboardScreen: View {
   }
 
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 16) {
-        switch store.phase {
-        case .loading where store.machines.isEmpty && store.account == nil:
-          // Nothing known yet: the page's own shape, so nothing jumps when it fills.
-          CloudPageSkeleton()
-        case .failed(let message):
-          ADESettingsNotice(message: "Couldn't read \(Brand.cloudName). \(message)", actionTitle: "Try again") {
-            Task { await store.reload() }
-          }
-        default:
-          if wide {
-            // A wide page (the open inner display): money on the left, the
-            // computers on the right, in one scroll, so no line runs the
-            // display's width and nothing important sits under the fold.
-            HStack(alignment: .top, spacing: 16) {
-              VStack(alignment: .leading, spacing: 16) {
-                creditsRegion
-                plansRegion
-                moneyRest
-              }
-              VStack(alignment: .leading, spacing: 16) {
-                computersRegion
-                machinesRest
-              }
+    ScrollViewReader { proxy in
+      ScrollView {
+        VStack(alignment: .leading, spacing: 16) {
+          switch store.phase {
+          case .loading where store.machines.isEmpty && store.account == nil:
+            // Nothing known yet: the page's own shape, so nothing jumps when it fills.
+            CloudPageSkeleton()
+          case .failed(let message):
+            ADESettingsNotice(message: "Couldn't read \(Brand.cloudName). \(message)", actionTitle: "Try again") {
+              Task { await store.reload() }
             }
-          } else {
-            creditsRegion
-            computersRegion
-            plansRegion
-            moneyRest
-            machinesRest
+          default:
+            if wide {
+              // A wide page (the open inner display): money on the left, the
+              // computers on the right, in one scroll, so no line runs the
+              // display's width and nothing important sits under the fold.
+              HStack(alignment: .top, spacing: 16) {
+                VStack(alignment: .leading, spacing: 16) {
+                  creditsRegion
+                  plansRegion
+                  moneyRest
+                }
+                VStack(alignment: .leading, spacing: 16) {
+                  computersRegion
+                  machinesRest
+                }
+              }
+            } else {
+              creditsRegion
+              computersRegion
+              plansRegion
+              moneyRest
+              machinesRest
+            }
           }
         }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 36)
       }
-      .padding(.horizontal, 16)
-      .padding(.top, 8)
-      .padding(.bottom, 36)
+      .onAppear { scrollIfRequested(proxy) }
+      .onChange(of: store.syncService.settingsRequestedAnchor) { _, _ in scrollIfRequested(proxy) }
+      .onChange(of: store.phase) { _, _ in scrollIfRequested(proxy) }
     }
     .onGeometryChange(for: Bool.self) { $0.size.width >= Self.twoColumnWidth } action: { wide = $0 }
     .background(ADEColor.pageBackground.ignoresSafeArea())
@@ -138,6 +148,26 @@ struct CloudDashboardScreen: View {
           Button(role: .close) { onClose() }
             .accessibilityLabel("Close \(Brand.cloudName)")
         }
+      }
+    }
+  }
+
+  private func scrollIfRequested(_ proxy: ScrollViewProxy) {
+    guard let target = store.syncService.settingsRequestedAnchor, target == "cloud-sign-ins" else { return }
+    // Keep the scroll request until the sign-ins card actually renders (not while
+    // loading empty or showing an error banner before a retry succeeds).
+    if case .loading = store.phase, store.machines.isEmpty, store.account == nil { return }
+    if case .failed = store.phase { return }
+    DispatchQueue.main.async {
+      if reduceMotion {
+        proxy.scrollTo(target, anchor: .top)
+      } else {
+        withAnimation(.easeInOut(duration: 0.25)) {
+          proxy.scrollTo(target, anchor: .top)
+        }
+      }
+      if store.syncService.settingsRequestedAnchor == target {
+        store.syncService.settingsRequestedAnchor = nil
       }
     }
   }

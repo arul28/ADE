@@ -91,7 +91,7 @@ struct DuoWindowPresentations: ViewModifier {
     .onChange(of: syncService.settingsPresented) { _, presented in
       if !presented { settingsOpenPage = nil }
     }
-    .onChange(of: syncService.settingsRequestedPage) { _, page in
+    .onChange(of: syncService.settingsRequestedPage, initial: true) { _, page in
       guard let page else { return }
       settingsOpenPage = page
       syncService.settingsRequestedPage = nil

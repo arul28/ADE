@@ -256,6 +256,19 @@ final class DeepLinkRouter {
       let botId = pathComponents.first
       let target: BotsStore.OpenTarget = SyncService.shared?.activeProjectId != nil ? .projectTab : .hub
       BotsStore.shared.requestOpen(botId: botId, target: target)
+    case "settings":
+      // `ade://settings/<entryId>`: opens the matching Settings page in this
+      // app and scrolls directly to the named card when one exists (e.g.
+      // `integrations.github` → Integrations › GitHub, `integrations.ade-cloud-sign-ins`
+      // → DAEX Cloud › Sign-ins on DAEX Cloud).
+      routedCount += 1
+      let entryId = pathComponents.first?.lowercased() ?? ""
+      let target = Self.settingsTarget(for: entryId)
+      if let route = target.route {
+        SyncService.shared?.presentSettings(route, anchor: target.anchor)
+      } else {
+        SyncService.shared?.settingsPresented = true
+      }
     case "workspace", "linear-oauth":
       // `ade://workspace` is the widgets' "just open ADE" link, and the Linear
       // OAuth callback is captured by its own web session. Opening the app is
@@ -299,6 +312,55 @@ final class DeepLinkRouter {
       )
     default:
       return
+    }
+  }
+
+  /// Maps a desktop settings manifest entry id (`ade://settings/<id>`) to its
+  /// iOS Settings route and optional scroll target card id.
+  static func settingsTarget(for entryId: String) -> (route: SettingsRoute?, anchor: String?) {
+    switch entryId {
+    case "integrations.github", "integrations.github-reminders", "integrations.github-issues-top-bar":
+      return (.integrations, "github")
+    case "integrations.linear", "integrations.linear-top-bar":
+      return (.integrations, "linear")
+    case "integrations.jira", "integrations.jira-projects", "integrations.jira-top-bar":
+      return (.integrations, "jira")
+    case "integrations.ade-cloud-sign-ins":
+      return (.adeCloud, "cloud-sign-ins")
+    case "integrations.ade-cloud", "integrations.ade-cloud-spending", "integrations.ade-cloud-agent-limits":
+      return (.adeCloud, nil)
+    case _ where entryId.hasPrefix("ade-cloud."):
+      return (.adeCloud, nil)
+    case _ where entryId.hasPrefix("integrations.") || entryId.hasPrefix("mcp."):
+      return (.integrations, nil)
+    case "agents.budget":
+      return (.agents, nil)
+    case _ where entryId.hasPrefix("agents.provider") || entryId == "agents.providers":
+      return (.providers, nil)
+    case _ where entryId.hasPrefix("account."):
+      return (.account, nil)
+    case _ where entryId.hasPrefix("machines."):
+      return (.machines, nil)
+    case _ where entryId.hasPrefix("sharing."):
+      return (.sharing, nil)
+    case _ where entryId.hasPrefix("archive.") || entryId == "storage.recentlydeleted":
+      return (.deletedArchived, nil)
+    case _ where entryId.hasPrefix("stats."):
+      return (.usage, nil)
+    case _ where entryId.hasPrefix("notifications.") || entryId.hasPrefix("activity."):
+      return (.notifications, nil)
+    case _ where entryId.hasPrefix("lanes-git."):
+      return (.lanes, nil)
+    case _ where entryId.hasPrefix("chat."):
+      return (.chat, nil)
+    case _ where entryId.hasPrefix("appearance."):
+      return (.appearance, nil)
+    case _ where entryId.hasPrefix("advanced."):
+      return (.advanced, nil)
+    case _ where entryId.hasPrefix("general.") || entryId.hasPrefix("overview."):
+      return (.general, nil)
+    default:
+      return (nil, nil)
     }
   }
 
