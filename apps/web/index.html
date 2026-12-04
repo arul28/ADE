@@ -19,29 +19,38 @@
           var bare = location.pathname === "/" && !location.hash && !query.has("home");
 
           if (host === "ade-app.dev" || host === "www.ade-app.dev") {
-            if (bare && /(?:^|;\s*)ade_signed_in=1(?:;|$)/.test(document.cookie)) {
-              location.replace("https://app.ade-app.dev/");
-              return;
-            }
-            if (bare && query.get("from") === "daex.dev") {
-              // Without a referrer, so the visit doesn't count as one that ade-app.dev sent.
-              var meta = document.createElement("meta");
-              meta.name = "referrer";
-              meta.content = "no-referrer";
-              document.head.appendChild(meta);
-              location.replace("https://daex.dev/?home=signed-out");
-              return;
-            }
-            // An analytics opt-out saved here is handed to daex.dev once (`setMarketingAnalyticsEnabled` re-arms it).
-            // Links that only work on this domain stay here.
-            if (
+            var signedIn = bare && /(?:^|;\s*)ade_signed_in=1(?:;|$)/.test(document.cookie);
+            var asked = bare && query.get("from") === "daex.dev";
+            var optedOut = false;
+            var carried = false;
+            try {
+              optedOut = localStorage.getItem("ade.analytics.enabled.v1") === "false";
+              carried = !!localStorage.getItem("ade.analytics.opt-out-carried.v1");
+            } catch (e) {}
+            // An analytics opt-out saved here is handed to daex.dev once (`setMarketingAnalyticsEnabled` re-arms it),
+            // and with every visitor sent back there. Links that only work on this domain stay here.
+            var handOver =
+              optedOut &&
+              (!carried || (asked && !signedIn)) &&
               window.top === window &&
-              !/^\/(open|invite|pair|device)(\/|$)/.test(location.pathname) &&
-              localStorage.getItem("ade.analytics.enabled.v1") === "false" &&
-              !localStorage.getItem("ade.analytics.opt-out-carried.v1")
-            ) {
-              localStorage.setItem("ade.analytics.opt-out-carried.v1", "true");
-              query.set("analytics", "off");
+              !/^\/(open|invite|pair|device)(\/|$)/.test(location.pathname);
+            if (signedIn && !handOver) {
+              location.replace("https://app.ade-app.dev/");
+            } else if (asked || handOver) {
+              query.delete("from");
+              if (signedIn) query.set("to", "app");
+              else if (asked) query.set("home", "signed-out");
+              if (handOver) {
+                localStorage.setItem("ade.analytics.opt-out-carried.v1", "true");
+                query.set("analytics", "off");
+              }
+              if (asked) {
+                // Without a referrer, so the visit doesn't count as one that ade-app.dev sent.
+                var meta = document.createElement("meta");
+                meta.name = "referrer";
+                meta.content = "no-referrer";
+                document.head.appendChild(meta);
+              }
               location.replace("https://daex.dev" + location.pathname + "?" + query + location.hash);
             }
             return;
@@ -55,6 +64,11 @@
             var rest = query.toString();
             history.replaceState(null, "", location.pathname + (rest ? "?" + rest : "") + location.hash);
           }
+          if (query.get("to") === "app") {
+            localStorage.setItem(OPENED_APP, "true");
+            location.replace("https://app.ade-app.dev/");
+            return;
+          }
           if (query.get("home") === "signed-out") {
             localStorage.removeItem(OPENED_APP);
             history.replaceState(null, "", "/");
@@ -64,13 +78,15 @@
             location.replace("https://ade-app.dev/?from=daex.dev");
             return;
           }
-          document.addEventListener("click", function (event) {
+          var remember = function (event) {
             var link = event.target instanceof Element && event.target.closest('a[href^="https://app.ade-app.dev"]');
-            if (!link) return;
+            if (!link || event.button > 1) return;
             try {
               localStorage.setItem(OPENED_APP, "true");
             } catch (e) {}
-          }, true);
+          };
+          document.addEventListener("click", remember, true);
+          document.addEventListener("auxclick", remember, true);
         } catch (e) {}
       })();
     </script>
