@@ -399,17 +399,11 @@ fn ade_home_from_args() -> PathBuf {
     let user_home = PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/tmp".into()));
     let daex = user_home.join(".daex");
     let legacy = user_home.join(".ade");
-    if is_real_dir(&daex) || !is_real_dir(&legacy) {
+    if daex.is_dir() || !legacy.is_dir() {
         daex
     } else {
         legacy
     }
-}
-
-fn is_real_dir(path: &std::path::Path) -> bool {
-    std::fs::symlink_metadata(path)
-        .map(|meta| meta.file_type().is_dir())
-        .unwrap_or(false)
 }
 
 fn main() {

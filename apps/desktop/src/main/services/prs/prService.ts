@@ -4163,6 +4163,8 @@ export function createPrService({
     supersededRepo?: GitHubRepoRef | null,
   ): void => {
     const rowRepo: GitHubRepoRef = { owner: row.repo_owner, name: row.repo_name };
+    const canonical = canonicalRepoFor(rowRepo);
+    const canonicalKey = repoRefKey(canonical);
     const rowKey = repoRefKey(rowRepo);
     const candidates = repoVariantsFor(rowRepo);
     if (supersededRepo && repoRefKey(supersededRepo) !== rowKey) {
@@ -4172,6 +4174,8 @@ export function createPrService({
     for (const candidate of candidates) {
       const candidateKey = repoRefKey(candidate);
       if (!candidateKey || candidateKey === rowKey || seen.has(candidateKey)) continue;
+      // Never let a non-canonical write erase a canonical projection row.
+      if (candidateKey === canonicalKey && rowKey !== canonicalKey) continue;
       seen.add(candidateKey);
       db.run(
         `
@@ -4333,19 +4337,42 @@ export function createPrService({
   };
 
   const seedGithubPrProjectionsFromLinkedRows = (repo: GitHubRepoRef, rows: PullRequestRow[]): void => {
+    const canonical = canonicalRepoFor(repo);
+    const variants = repoVariantsFor(canonical);
     const allowedKeys = new Set(
-      repoVariantsFor(repo)
+      variants
         .map((variant) => repoRefKey(variant))
         .filter((key): key is string => Boolean(key)),
     );
+    // Never seed over an existing projection saved under any proved alias
+    // (including merged/closed ones): a stale open linked row must not revive a
+    // merged PR back to open.
+    const filter = repoSqlFilterFor(variants);
+    const existingNumbers = new Set(
+      db.all<{ github_pr_number: number }>(
+        `
+          select github_pr_number
+            from github_pr_projections
+           where project_id = ?${filter.clause}
+        `,
+        [projectId, ...filter.params],
+      ).map((entry) => Number(entry.github_pr_number)),
+    );
     for (const row of rows) {
       const rowKey = repoRefKey({ owner: row.repo_owner, name: row.repo_name });
-      if (row.project_id !== projectId || !rowKey || !allowedKeys.has(rowKey)) {
+      const prNumber = Number(row.github_pr_number);
+      if (row.project_id !== projectId || !rowKey || !allowedKeys.has(rowKey) || existingNumbers.has(prNumber)) {
         continue;
       }
-      upsertGithubPrProjection(projectionFromPullRequestRow(row));
+      existingNumbers.add(prNumber);
+      const seeded = projectionFromPullRequestRow(row);
+      upsertGithubPrProjection({
+        ...seeded,
+        repo_owner: canonical.owner,
+        repo_name: canonical.name,
+      });
     }
-    pruneGithubPrProjectionsForRepo(repo);
+    pruneGithubPrProjectionsForRepo(canonical);
   };
 
   const upsertGithubPrProjectionsFromRawPulls = (

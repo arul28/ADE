@@ -10,14 +10,14 @@ if [[ "${ADE_APPIMAGE_CLI:-}" == 1 ]]; then
       export ADE_PACKAGE_CHANNEL="${ADE_PACKAGE_CHANNEL:-$channel}"
       if [[ -z "${DAEX_HOME:-}" && -z "${ADE_HOME:-}" ]]; then
         if [[ "$channel" == alpha ]]; then
-          if [[ -d "$HOME/.daex-alpha" && ! -L "$HOME/.daex-alpha" ]]; then
+          if [[ -d "$HOME/.daex-alpha" ]]; then
             export ADE_HOME="$HOME/.daex-alpha"
-          elif [[ -d "$HOME/.ade-alpha" && ! -L "$HOME/.ade-alpha" ]]; then
+          elif [[ -d "$HOME/.ade-alpha" ]]; then
             export ADE_HOME="$HOME/.ade-alpha"
           else
             export ADE_HOME="$HOME/.daex-alpha"
           fi
-        elif [[ -d "$HOME/.daex-beta" && ! -L "$HOME/.daex-beta" ]]; then
+        elif [[ -d "$HOME/.daex-beta" ]]; then
           export ADE_HOME="$HOME/.daex-beta"
         else
           export ADE_HOME="$HOME/.ade-beta"

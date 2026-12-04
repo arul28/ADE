@@ -29,11 +29,12 @@ case "$(uname -s 2>/dev/null || echo unknown)" in
 esac
 
 # Same rule as resolveDefaultAdeHome (`adeDirNames.ts`): prefer `.daex*` unless
-# `.ade*` is a real (non-symlink) directory and `.daex*` does not exist yet.
+# `.ade*` exists (real folder or working symlink to another disk) and `.daex*`
+# does not exist yet. `-d` follows working links and skips dangling links.
 default_daex_home() {
-  if [ -d "$USER_HOME/$1" ] && [ ! -L "$USER_HOME/$1" ]; then
+  if [ -d "$USER_HOME/$1" ]; then
     printf '%s' "$USER_HOME/$1"
-  elif [ -d "$USER_HOME/$2" ] && [ ! -L "$USER_HOME/$2" ]; then
+  elif [ -d "$USER_HOME/$2" ]; then
     printf '%s' "$USER_HOME/$2"
   else
     printf '%s' "$USER_HOME/$1"
@@ -51,7 +52,7 @@ case "$CLI_NAME:$CHANNEL" in
   ade-beta:*|ade:beta|daex-beta:*|daex:beta)
     export ADE_PACKAGE_CHANNEL=${ADE_PACKAGE_CHANNEL:-beta}
     if [ -z "${DAEX_HOME:-}" ] && [ -z "${ADE_HOME:-}" ]; then
-      if [ -d "$USER_HOME/.daex-beta" ] && [ ! -L "$USER_HOME/.daex-beta" ]; then
+      if [ -d "$USER_HOME/.daex-beta" ]; then
         export ADE_HOME="$USER_HOME/.daex-beta"
       else
         export ADE_HOME="$USER_HOME/.ade-beta"

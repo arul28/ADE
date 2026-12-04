@@ -15761,8 +15761,6 @@ const adeBridge = {
   accountSettings: {
     list: (args?: { scope?: string | null }): Promise<AccountSettingsResult<AccountSettingRow[]>> =>
       ipcRenderer.invoke(IPC.accountSettingsList, args ?? {}),
-    deletedKeys: (args: { scope: string }): Promise<AccountSettingsResult<Array<{ key: string; updatedAt: string }>>> =>
-      ipcRenderer.invoke(IPC.accountSettingsDeletedKeys, args),
     get: (args: { scope: string; key: string }): Promise<AccountSettingsResult<unknown>> =>
       ipcRenderer.invoke(IPC.accountSettingsGet, args),
     set: (
