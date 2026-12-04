@@ -223,9 +223,23 @@ export function CloudAgentsQuickViewButton({
   // credential removed in this same window hides the button within a minute
   // instead of surviving until the next focus event or remount.
   const documentVisible = useDocumentVisible();
+  const pollSurfacePausedRef = useRef(false);
   useEffect(() => {
-    if (!shouldAutoCheckVisibility || !activeProjectRoot || !visible || !documentVisible) return undefined;
+    if (!shouldAutoCheckVisibility || !activeProjectRoot || !visible) {
+      pollSurfacePausedRef.current = false;
+      return undefined;
+    }
+    if (!documentVisible || !showTrigger) {
+      pollSurfacePausedRef.current = true;
+      return undefined;
+    }
     let cancelled = false;
+    if (pollSurfacePausedRef.current) {
+      pollSurfacePausedRef.current = false;
+      void loadVisibility().then((next) => {
+        if (!cancelled) setVisible(next);
+      });
+    }
     const interval = window.setInterval(() => {
       void loadVisibility().then((next) => {
         if (!cancelled) setVisible(next);
@@ -235,7 +249,7 @@ export function CloudAgentsQuickViewButton({
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [activeProjectVisibilityKey, activeProjectRoot, documentVisible, loadVisibility, shouldAutoCheckVisibility, visible]);
+  }, [activeProjectVisibilityKey, activeProjectRoot, documentVisible, loadVisibility, shouldAutoCheckVisibility, showTrigger, visible]);
 
   // Disconnected retry: backs off while the provider stays unconnected, pauses
   // while the page is hidden, and reads at once when it becomes visible.

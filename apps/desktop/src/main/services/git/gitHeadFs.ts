@@ -256,37 +256,38 @@ export async function resolveGitDirViaFs(worktreePath: string): Promise<string |
  * fallback to `git rev-parse` is needed (reftable, unusual rev syntax, missing
  * ref, or ambiguous/unrecognized target).
  */
-export async function readRefShaViaFs(
+async function readRefShaViaFsResult(
   worktreePath: string,
   refName: string,
-): Promise<string | null> {
+): Promise<SingleRefFsResult> {
   const trimmed = refName.trim();
-  if (!trimmed || trimmed.startsWith("-")) return null;
+  if (!trimmed || trimmed.startsWith("-")) return { status: "fallback", reason: "invalid-ref" };
   if (trimmed === "HEAD") {
     const head = await readHeadShaViaFs(worktreePath);
-    return head.status === "ok" ? head.sha : null;
+    if (head.status === "ok") return { status: "ok", sha: head.sha };
+    if (head.status === "unborn" || head.status === "missing") return { status: "missing" };
+    return { status: "fallback", reason: head.reason };
   }
-  if (OID_RE.test(trimmed)) return trimmed;
-  if (/[~^:@{}\s\\]/.test(trimmed) || trimmed.includes("..")) return null;
-  if (process.env.GIT_DIR || process.env.GIT_COMMON_DIR) return null;
+  if (OID_RE.test(trimmed)) return { status: "ok", sha: trimmed };
+  if (/[~^:@{}\s\\]/.test(trimmed) || trimmed.includes("..")) return { status: "fallback", reason: "rev-syntax" };
+  if (process.env.GIT_DIR || process.env.GIT_COMMON_DIR) return { status: "fallback", reason: "git-env" };
   try {
     const dirs = await resolveGitDirs(worktreePath);
-    if ("status" in dirs) return null;
+    if ("status" in dirs) return { status: "fallback", reason: dirs.status };
     try {
       await fs.promises.access(path.join(dirs.commonDir, "reftable"));
-      return null;
+      return { status: "fallback", reason: "reftable" };
     } catch {
       // Files backend.
     }
     if (trimmed.startsWith("refs/")) {
-      const resolved = await resolveSingleRefInGitDirs(dirs, trimmed);
-      return resolved.status === "ok" ? resolved.sha : null;
+      return await resolveSingleRefInGitDirs(dirs, trimmed);
     }
     // Check git's higher-precedence locations first so a tag or top-level
     // pseudoref of the same name falls back to git instead of shadowing.
     if (!trimmed.includes("/")) {
       const direct = await readLooseRef(path.join(dirs.gitDir, trimmed));
-      if (direct !== null) return null;
+      if (direct !== null) return { status: "fallback", reason: "pseudoref" };
     }
     const candidates = [
       `refs/${trimmed}`,
@@ -296,18 +297,26 @@ export async function readRefShaViaFs(
     ];
     for (const candidate of candidates) {
       const resolved = await resolveSingleRefInGitDirs(dirs, candidate);
-      if (resolved.status === "fallback") return null;
+      if (resolved.status === "fallback") return resolved;
       if (resolved.status === "ok") {
         // An annotated tag file stores the tag object SHA rather than a commit
         // SHA; keep rev-parse exact by deferring tags to git.
-        if (candidate.startsWith("refs/tags/")) return null;
-        return resolved.sha;
+        if (candidate.startsWith("refs/tags/")) return { status: "fallback", reason: "tag-ref" };
+        return resolved;
       }
     }
-    return null;
+    return { status: "missing" };
   } catch {
-    return null;
+    return { status: "fallback", reason: "fs-error" };
   }
+}
+
+export async function readRefShaViaFs(
+  worktreePath: string,
+  refName: string,
+): Promise<string | null> {
+  const result = await readRefShaViaFsResult(worktreePath, refName);
+  return result.status === "ok" ? result.sha : null;
 }
 
 /**
@@ -315,7 +324,7 @@ export async function readRefShaViaFs(
  * literal 40-hex OID, or `HEAD~N`/`HEAD^` relative to `headSha`) to a stable
  * cache identity purely from `.git` files — zero git spawns. Returns `null`
  * whenever the ref cannot be safely resolved via fs (reftable, unusual rev
- * syntax, missing ref) so callers fall back to git.
+ * syntax, tag ref, missing ref) so callers fall back to git.
  */
 export async function readRefIdentityViaFs(
   worktreePath: string,
@@ -329,10 +338,12 @@ export async function readRefIdentityViaFs(
     const head = await readHeadShaViaFs(worktreePath);
     return head.status === "ok" ? `${head.sha}:${trimmed}` : null;
   }
-  const direct = await readRefShaViaFs(worktreePath, trimmed);
-  if (direct) return direct;
+  const direct = await readRefShaViaFsResult(worktreePath, trimmed);
+  if (direct.status === "ok") return direct.sha;
+  if (direct.status === "fallback") return null;
   // Remote-only base branch (e.g. a clone that never checked out `main`)
-  // resolves via `origin/<base>` in `resolveBranchCompareBase`.
+  // resolves via `origin/<base>` in `resolveBranchCompareBase`, but only when
+  // the direct name was absent (never when a tag/pseudoref shadowed it).
   if (!trimmed.startsWith("refs/") && !trimmed.includes("/")) {
     return await readRefShaViaFs(worktreePath, `origin/${trimmed}`);
   }

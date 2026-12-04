@@ -1589,26 +1589,33 @@ export function extractLocalhostUrlsFromText(text: string): ChatLocalhostUrl[] {
 }
 
 const EMPTY_LOCALHOST_URLS: ChatLocalhostUrl[] = [];
+const MAX_URL_SCAN_VALUES = 2_000;
 
-function collectUrlCandidateTextValues(value: unknown, depth: number, out: string[]): void {
-  if (depth > 5 || out.length >= 80 || value == null) return;
+function collectUrlCandidateTextValues(
+  value: unknown,
+  depth: number,
+  out: string[],
+  budget: { remaining: number },
+): void {
+  if (depth > 5 || out.length >= 80 || budget.remaining <= 0 || value == null) return;
+  budget.remaining -= 1;
   if (typeof value === "string") {
     if (value.includes("://")) out.push(value);
     return;
   }
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i += 1) {
-      if (out.length >= 80) return;
-      collectUrlCandidateTextValues(value[i], depth + 1, out);
+      if (out.length >= 80 || budget.remaining <= 0) return;
+      collectUrlCandidateTextValues(value[i], depth + 1, out, budget);
     }
     return;
   }
   if (typeof value === "object") {
     const record = value as Record<string, unknown>;
     for (const key in record) {
-      if (out.length >= 80) return;
+      if (out.length >= 80 || budget.remaining <= 0) return;
       if (Object.prototype.hasOwnProperty.call(record, key)) {
-        collectUrlCandidateTextValues(record[key], depth + 1, out);
+        collectUrlCandidateTextValues(record[key], depth + 1, out, budget);
       }
     }
   }
@@ -1679,7 +1686,7 @@ function payloadLocalhostUrls(payload: unknown): readonly ChatLocalhostUrl[] {
   const cached = localhostUrlsByPayload.get(payload);
   if (cached) return cached;
   const candidates: string[] = [];
-  collectUrlCandidateTextValues(payload, 0, candidates);
+  collectUrlCandidateTextValues(payload, 0, candidates, { remaining: MAX_URL_SCAN_VALUES });
   if (candidates.length === 0) {
     localhostUrlsByPayload.set(payload, EMPTY_LOCALHOST_URLS);
     return EMPTY_LOCALHOST_URLS;

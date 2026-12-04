@@ -272,7 +272,7 @@ async function main() {
     ? launches.reduce((sum, l) => sum + l.otherNewBrainProcesses, 0)
     : null;
   const cacheFiles = countFiles(cacheDir);
-  fs.rmSync(tmpRoot, { recursive: true, force: true });
+  await removeDirBestEffort(tmpRoot);
 
   const summary = {
     bundle: summarize(runs.map((r) => r.bundleMs)),

@@ -496,17 +496,23 @@ export function createConflictService({
   // Rebase concurrency guard: one rebase per lane at a time.
   const activeRebaseLanes = new Set<string>();
 
-  const runSerializedPairTask = async (pairId: string, task: () => Promise<void>): Promise<void> => {
+  const runSerializedPairTask = async (
+    pairId: string,
+    task: (isRerun: boolean) => Promise<void>,
+    isRerun = false,
+  ): Promise<void> => {
+    let waited = false;
     const active = pairLocks.get(pairId);
     if (active) {
       pairQueued.add(pairId);
       await active;
       if (!pairQueued.has(pairId)) return;
       pairQueued.delete(pairId);
+      waited = true;
     }
 
     const running = (async () => {
-      await task();
+      await task(isRerun || waited);
     })().finally(() => {
       const current = pairLocks.get(pairId);
       if (current === running) {
@@ -519,7 +525,7 @@ export function createConflictService({
 
     if (pairQueued.has(pairId)) {
       pairQueued.delete(pairId);
-      await runSerializedPairTask(pairId, task);
+      await runSerializedPairTask(pairId, task, true);
     }
   };
 
@@ -1559,8 +1565,8 @@ export function createConflictService({
 
       for (const lane of basePredictionLanes) {
         try {
-          await runSerializedPairTask(`base:${lane.id}`, async () => {
-            await predictLaneVsBase(lane, shaMemo);
+          await runSerializedPairTask(`base:${lane.id}`, async (isRerun) => {
+            await predictLaneVsBase(lane, isRerun ? undefined : shaMemo);
           });
         } catch (error) {
           logger.warn("conflicts.predict_lane_base_failed", {
@@ -1573,8 +1579,8 @@ export function createConflictService({
       for (const pair of pairwiseComparisons) {
         try {
           const pairId = `pair:${pairKey(pair.laneA.id, pair.laneB.id)}`;
-          await runSerializedPairTask(pairId, async () => {
-            await predictPairwise(pair.laneA, pair.laneB, shaMemo);
+          await runSerializedPairTask(pairId, async (isRerun) => {
+            await predictPairwise(pair.laneA, pair.laneB, isRerun ? undefined : shaMemo);
           });
         } catch (error) {
           logger.warn("conflicts.predict_pair_failed", {
@@ -1589,7 +1595,6 @@ export function createConflictService({
 
       const after = await buildBatchAssessment({
         lanes,
-        shaMemo,
         progress: { completedPairs, totalPairs },
         truncated,
         comparedLaneIds: comparisonLanes.map((lane) => lane.id),

@@ -360,17 +360,10 @@ function nameStatusFileChanges(stdout: string): FileChange[] {
 }
 
 export function createDiffService({ laneService }: { laneService: ReturnType<typeof createLaneService> }) {
-  /** Bounded cache of `fs.realpathSync(worktreePath)` so file clicks skip sync realpath walks. */
-  const worktreeRealpathCache = new Map<string, string>();
   const resolveGitFilePathCached = (worktreePath: string, filePath: string): { absPath: string; gitPath: string } => {
     if (!filePath.trim()) throw new Error("File path is required");
     if (filePath.includes("\0")) throw new Error("File path contains an invalid null byte");
-    let root = worktreeRealpathCache.get(worktreePath);
-    if (!root) {
-      root = fs.realpathSync(worktreePath);
-      if (worktreeRealpathCache.size >= 64) worktreeRealpathCache.clear();
-      worktreeRealpathCache.set(worktreePath, root);
-    }
+    const root = fs.realpathSync(worktreePath);
     const absPath = resolvePathWithinRoot(root, filePath, { allowMissing: true });
     const gitPath = path.relative(root, absPath).replace(/\\/g, "/");
     if (!gitPath || gitPath.startsWith("../") || gitPath === "..") {
@@ -443,16 +436,27 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
       }
     }
     const resolved = await resolveBranchCompareBase(worktreePath, baseRef, branchRef);
+    let stableRefPair: { headSha: string; baseIdentity: string } | null = null;
     if (refPair) {
-      putBranchCompareCache(cacheKey, {
-        headSha: refPair.headSha,
-        baseIdentity: refPair.baseIdentity,
-        label: resolved.label,
-        mergeBase: resolved.mergeBase,
-        renameByPath: null,
-      });
+      // Re-sample HEAD and base after git finishes so a concurrent commit or
+      // ref update cannot bind a new merge-base to the pre-call ref identities.
+      const afterPair = await readBranchRefPair(worktreePath, trimmedBase);
+      if (
+        afterPair
+        && afterPair.headSha === refPair.headSha
+        && afterPair.baseIdentity === refPair.baseIdentity
+      ) {
+        stableRefPair = refPair;
+        putBranchCompareCache(cacheKey, {
+          headSha: refPair.headSha,
+          baseIdentity: refPair.baseIdentity,
+          label: resolved.label,
+          mergeBase: resolved.mergeBase,
+          renameByPath: null,
+        });
+      }
     }
-    return { ...resolved, renameByPath: null, cacheKey, refPair };
+    return { ...resolved, renameByPath: null, cacheKey, refPair: stableRefPair };
   };
   const storeBranchRenames = (
     cacheKey: string,

@@ -1,6 +1,7 @@
 import React from "react";
 import { useClientUpdateGate } from "../../state/clientUpdateGateStore";
 import { isWebClientMode } from "../../lib/webClientMode";
+import { ViewportOverlayHost } from "../ui/ViewportOverlayHost";
 
 const UpdateRequiredScreen = React.lazy(() =>
   import("./UpdateRequiredScreen").then((module) => ({ default: module.UpdateRequiredScreen })),
@@ -18,7 +19,24 @@ export function UpdateRequiredGate() {
   const gate = useClientUpdateGate();
   if (isWebClientMode() || !gate.self.required) return null;
   return (
-    <React.Suspense fallback={null}>
+    <React.Suspense
+      fallback={(
+        <ViewportOverlayHost layer="updateRequired" testId="update-required-gate">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-busy="true"
+            aria-label="Update required"
+            style={{
+              position: "absolute",
+              inset: 0,
+              pointerEvents: "auto",
+              backgroundColor: "var(--bg-canvas, #0d0e11)",
+            }}
+          />
+        </ViewportOverlayHost>
+      )}
+    >
       <UpdateRequiredScreen gate={gate} requirement={gate.self} />
     </React.Suspense>
   );
