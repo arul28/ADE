@@ -134,9 +134,15 @@ function Test-IsInstalledAppProcess($Process, [string]$NormalizedAppExe) {
 
 # Same question for the channel's brain supervisor, which is identified by the
 # launcher it was started with rather than by its image path.
-function Test-IsChannelSupervisorProcess($Process, [string]$LauncherPrefix) {
+function Test-IsChannelSupervisorProcess($Process, [string[]]$LauncherPrefixes) {
   if (([string]$Process.Name) -notmatch '^powershell(?:\.exe)?$') { return $false }
-  return ([string]$Process.CommandLine).IndexOf($LauncherPrefix, [StringComparison]::OrdinalIgnoreCase) -ge 0
+  $commandLine = [string]$Process.CommandLine
+  foreach ($prefix in $LauncherPrefixes) {
+    if ($commandLine.IndexOf($prefix, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+      return $true
+    }
+  }
+  return $false
 }
 
 # Re-reads one PID after a `taskkill` that reported failure.
@@ -216,18 +222,11 @@ function Get-ChannelHomeSpellings([string]$Channel) {
   return @($homes)
 }
 
-function Test-IsAnyChannelSupervisorProcess($Process, [string[]]$LauncherPrefixes) {
-  foreach ($prefix in $LauncherPrefixes) {
-    if (Test-IsChannelSupervisorProcess $Process $prefix) { return $true }
-  }
-  return $false
-}
-
 function Stop-InstalledProductProcesses {
   $normalizedAppExe = [IO.Path]::GetFullPath($appExe)
   $launcherPrefixes = @(Get-ChannelHomeSpellings $PackageChannel | ForEach-Object { Join-Path $_ "runtime\brain-service-" })
   $allProcesses = @(Get-CimInstance Win32_Process -ErrorAction Stop)
-  $supervisors = @($allProcesses | Where-Object { Test-IsAnyChannelSupervisorProcess $_ $launcherPrefixes })
+  $supervisors = @($allProcesses | Where-Object { Test-IsChannelSupervisorProcess $_ $launcherPrefixes })
   foreach ($supervisor in $supervisors) {
     if ((Invoke-TaskKill ([string]$supervisor.ProcessId)) -ne 0) {
       # The process list is a snapshot, so a supervisor can exit on its own
@@ -238,7 +237,7 @@ function Stop-InstalledProductProcesses {
       if (-not $after.Readable) {
         throw "Could not verify that ADE supervisor $($supervisor.ProcessId) stopped before repair."
       }
-      if ($after.Process -and (Test-IsAnyChannelSupervisorProcess $after.Process $launcherPrefixes)) {
+      if ($after.Process -and (Test-IsChannelSupervisorProcess $after.Process $launcherPrefixes)) {
         throw "Could not stop channel-owned ADE supervisor $($supervisor.ProcessId) before repair."
       }
     }

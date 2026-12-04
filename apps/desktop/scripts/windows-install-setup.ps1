@@ -94,6 +94,16 @@ function Get-ShortSha256([string]$Value) {
   }
 }
 
+function Test-CommandMentionsLauncher([string]$Command, [string[]]$LauncherPaths) {
+  if ([string]::IsNullOrWhiteSpace($Command)) { return $false }
+  foreach ($candidate in $LauncherPaths) {
+    if ($Command.IndexOf($candidate, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+      return $true
+    }
+  }
+  return $false
+}
+
 function Stop-BrainProcessPreservingStartup([string]$HomePath, [string]$Channel) {
   $serviceName = if ($Channel -eq "stable") { "com.ade.runtime" } else { "com.ade.runtime.$Channel" }
   $launcherName = "runtime\brain-service-$(Get-ShortSha256 $serviceName).ps1"
@@ -110,13 +120,10 @@ function Stop-BrainProcessPreservingStartup([string]$HomePath, [string]$Channel)
       $launcherPaths.Add((Join-Path $currentHome $launcherName))
     }
   }
+  $launcherPathArray = @($launcherPaths)
   foreach ($process in @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
-    if ($_.Name -notmatch '^powershell(?:\.exe)?$') { return $false }
-    $cmd = [string]$_.CommandLine
-    foreach ($candidate in $launcherPaths) {
-      if ($cmd.IndexOf($candidate, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
-    }
-    return $false
+    $_.Name -match '^powershell(?:\.exe)?$' -and
+      (Test-CommandMentionsLauncher ([string]$_.CommandLine) $launcherPathArray)
   })) {
     & taskkill.exe /PID ([string]$process.ProcessId) /T /F | Out-Null
     if ($LASTEXITCODE -ne 0) {

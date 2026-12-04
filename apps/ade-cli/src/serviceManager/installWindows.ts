@@ -503,16 +503,17 @@ function windowsRunCommandLauncherPath(command: string): string | null {
   return fileArg ? fileArg[1] ?? fileArg[2] ?? null : null;
 }
 
-/** True when a Run value's command launches this exact launcher script (or its pre-rename `.ade`/`.daex` twin). */
+/** True when a Run value's command launches this exact launcher script (or its pre-rename `.ade`/`.daex` twin under the user profile). */
 export function windowsRunCommandNamesLauncher(
   command: string,
   launcherPath: string,
+  env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   const fileArg = windowsRunCommandLauncherPath(command);
   if (fileArg == null) return false;
   const normalizedFile = normalizeWindowsPathText(fileArg);
   if (!normalizedFile) return false;
-  return windowsLauncherPathSpellings(launcherPath).some((candidate) => {
+  return windowsLauncherPathSpellings(launcherPath, env).some((candidate) => {
     const normalizedCandidate = normalizeWindowsPathText(candidate);
     return normalizedCandidate !== "" && normalizedFile === normalizedCandidate;
   });
@@ -908,11 +909,15 @@ function windowsPowerShellRunner(run: ServiceManagerSpawnSync): WindowsPowerShel
  * Whether `facts` is this launcher's supervisor: a powershell running the
  * launcher script, the same identity `queryWindowsSupervisor` checks.
  */
-function isLauncherSupervisor(facts: WindowsProcessFacts, launcherPath: string): boolean {
+function isLauncherSupervisor(
+  facts: WindowsProcessFacts,
+  launcherPath: string,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
   const executable = facts.executablePath ? path.win32.basename(facts.executablePath).toLowerCase() : "";
   if (!/^powershell(\.exe)?$/.test(executable)) return false;
   const lowerCommand = facts.commandLine.toLowerCase();
-  return windowsLauncherPathSpellings(launcherPath).some((candidate) => lowerCommand.includes(candidate.toLowerCase()));
+  return windowsLauncherPathSpellings(launcherPath, env).some((candidate) => lowerCommand.includes(candidate.toLowerCase()));
 }
 
 const LAUNCHER_START_INFO_LINE = /^\$startInfo\.(FileName|Arguments) = '((?:[^']|'')*)'\s*$/gm;
@@ -1051,6 +1056,7 @@ async function planWindowsStartupRemoval(
     valueName: string;
     launcherPath: string;
     pidPath: string;
+    env?: NodeJS.ProcessEnv;
     /**
      * Present whenever the caller can name the brain's endpoint and the command it
      * runs. Without it there is no cooperative channel, and the brain is not
@@ -1075,6 +1081,7 @@ async function planWindowsStartupRemoval(
     spawnSync: run,
     launcherPath: args.launcherPath,
     pidPath: args.pidPath,
+    env: args.env,
   });
   if (supervisor.error) return { ok: false, message: supervisor.error };
   let supervisorFacts: WindowsProcessFacts | null = null;
@@ -1107,7 +1114,7 @@ async function planWindowsStartupRemoval(
     const read = await readWindowsProcessFacts(supervisorPid, windowsPowerShellRunner(run));
     if (
       read.state === "unreadable"
-      || (read.state === "found" && !isLauncherSupervisor(read.facts, args.launcherPath))
+      || (read.state === "found" && !isLauncherSupervisor(read.facts, args.launcherPath, args.env))
     ) {
       return {
         ok: false,
@@ -1117,7 +1124,7 @@ async function planWindowsStartupRemoval(
     if (read.state === "found") supervisorFacts = read.facts;
   }
 
-  const listing = readWindowsPredecessorListing(run, args.launcherPath);
+  const listing = readWindowsPredecessorListing(run, args.launcherPath, args.env);
   if (!listing.ok) return { ok: false, message: listing.message };
   const predecessors = await confirmWindowsPredecessors(run, listing.groups);
   if (!predecessors.ok) return { ok: false, message: predecessors.message };
@@ -1203,7 +1210,7 @@ type WindowsRunPruneResult =
  */
 function pruneWindowsRunValues(
   run: ServiceManagerSpawnSync,
-  args: { serviceName: string; launcherPath: string; keepValueName?: string | null },
+  args: { serviceName: string; launcherPath: string; keepValueName?: string | null; env?: NodeJS.ProcessEnv },
 ): WindowsRunPruneResult {
   const query = run(windowsRegCommand(), buildWindowsRunKeyListArgs(), {
     encoding: "utf8",
@@ -1221,7 +1228,7 @@ function pruneWindowsRunValues(
     if (args.keepValueName && value.name === args.keepValueName) continue;
     // Channel labels are not ownership: distinct custom services share one.
     // Domain/SSH duplicate hashes still name the same canonical launcher.
-    if (!windowsRunCommandNamesLauncher(value.command, args.launcherPath)) continue;
+    if (!windowsRunCommandNamesLauncher(value.command, args.launcherPath, args.env)) continue;
     const remove = run(windowsRegCommand(), buildWindowsRunKeyDeleteArgs(value.name), {
       encoding: "utf8",
       windowsHide: true,
@@ -1260,8 +1267,11 @@ type WindowsPredecessorGroup = { supervisor: WindowsProcessFacts; children: Wind
  * so install and uninstall use this to find every predecessor, including one started
  * by another logon session, before either removes or starts anything.
  */
-function buildWindowsPredecessorQueryArgs(launcherPath: string): string[] {
-  const launcherLiterals = windowsLauncherPathSpellings(launcherPath)
+function buildWindowsPredecessorQueryArgs(
+  launcherPath: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const launcherLiterals = windowsLauncherPathSpellings(launcherPath, env)
     .map(powerShellSingleQuotedLiteral)
     .join(", ");
   const script = [
@@ -1346,8 +1356,9 @@ function parseWindowsPredecessorListing(output: string): WindowsPredecessorGroup
 function readWindowsPredecessorListing(
   run: ServiceManagerSpawnSync,
   launcherPath: string,
+  env?: NodeJS.ProcessEnv,
 ): { ok: true; groups: WindowsPredecessorGroup[] } | { ok: false; message: string } {
-  const result = run(windowsPowerShellCommand(), buildWindowsPredecessorQueryArgs(launcherPath), {
+  const result = run(windowsPowerShellCommand(), buildWindowsPredecessorQueryArgs(launcherPath, env), {
     encoding: "utf8",
     timeout: 30_000,
     windowsHide: true,
@@ -1704,7 +1715,7 @@ async function installWindowsServiceImpl(
         { encoding: "utf8", windowsHide: true },
       );
       const prune = registration.status === 0
-        ? pruneWindowsRunValues(run, { serviceName, launcherPath, keepValueName: taskName })
+        ? pruneWindowsRunValues(run, { serviceName, launcherPath, keepValueName: taskName, env: runtimeEnv })
         : null;
       if (prune?.ok) {
         return keepingCurrentBrain({
@@ -1784,6 +1795,7 @@ async function installWindowsServiceImpl(
     valueName: taskName,
     launcherPath,
     pidPath,
+    env: runtimeEnv,
     brain: { socketPath: runningSocketPath, command: serviceCommand },
   });
   if (!startupPlan.ok) {
@@ -1867,7 +1879,7 @@ async function installWindowsServiceImpl(
   // of the values that may point at this launcher. Delete every other one (a
   // different user identity hashed it, or it predates stable naming) before the
   // current value is registered below, so a later sign-in cannot find two.
-  const runPrune = pruneWindowsRunValues(run, { serviceName, launcherPath });
+  const runPrune = pruneWindowsRunValues(run, { serviceName, launcherPath, env: runtimeEnv });
   if (!runPrune.ok) {
     return {
       ok: false,
@@ -2094,6 +2106,7 @@ async function decideWindowsUninstall(
     valueName: taskName,
     launcherPath,
     pidPath,
+    env,
     brain: { socketPath, command: serviceCommand },
   });
   if (!plan.ok) {
@@ -2140,7 +2153,7 @@ async function uninstallWindowsServiceImpl(
       message: targets.message,
     };
   }
-  const { run, serviceName, taskName, launcherPath, pidPath } = targets;
+  const { run, env, serviceName, taskName, launcherPath, pidPath } = targets;
   // The scheduled tasks are read now and removed only after everything below has been
   // identified, so a refusal leaves them in place.
   const currentTask = inspectWindowsTask(run, taskName, `${BRAND.NAME} service scheduled task`);
@@ -2169,7 +2182,7 @@ async function uninstallWindowsServiceImpl(
   // ADE-160: uninstall removes EVERY Run value that belongs to this channel or
   // names this launcher, not just the one the current identity hashes to — an
   // SSH-run install may have left a second one under a different hash.
-  const runPrune = pruneWindowsRunValues(run, { serviceName, launcherPath });
+  const runPrune = pruneWindowsRunValues(run, { serviceName, launcherPath, env });
   // A supervisor whose command line names this launcher can outlive the value
   // that started it (last-writer-wins PID record, another logon session). Stop
   // every one so the removed startup entry cannot come straight back.
@@ -2338,6 +2351,7 @@ function getWindowsServiceStatusImpl(
       spawnSync: run,
       launcherPath,
       pidPath,
+      env: runtimeEnv,
       readPidRecord,
     });
     if (supervisor.error) {
