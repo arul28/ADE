@@ -348,7 +348,8 @@ privacy surface.
 
 `apps/web/src/lib/marketingAnalytics.ts` and `marketingAnalyticsBrowser.ts`,
 mounted by `MarketingAnalyticsBridge.tsx`. Default-on with a browser-local
-opt-out on `/privacy`, separate `ade_marketing_*` namespace, 40 events per
+opt-out on `/privacy` (one saved on ade-app.dev moves to daex.dev at the next
+visit there), separate `ade_marketing_*` namespace, 40 events per
 browser per UTC day. It sends straight from the browser to PostHog (no Vercel
 function, no Vercel analytics, no log drain). Production gets the public
 `VITE_POSTHOG_*` values; Preview and Development stay inert.
