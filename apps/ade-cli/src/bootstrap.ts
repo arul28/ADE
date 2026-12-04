@@ -1215,7 +1215,7 @@ export async function createAdeRuntime(args: {
   /** Disable project-oriented push/deep-link events for machine-scoped runtimes. */
   publishPushEvents?: boolean;
   syncRuntime?: AdeRuntimeSyncOptions;
-  /** The account settings of a runtime that does not sync (personal chats, scouts): a provider turned off on this computer is off there too. */
+  /** The account settings of a runtime that does not sync (personal chats, scouts): it follows this computer's turned-off providers and the account-wide switches. */
   computerSettings?: () => AccountSettingsStore | null;
   /** The brain's way to another machine, for moving a chat there. */
   crossMachineHandoffTransport?: () => CrossMachineHandoffTransport | null;
@@ -1943,7 +1943,7 @@ export async function createAdeRuntime(args: {
         accountUserId: () => accountAuthService.getStatus().userId ?? null,
         readOriginUrl: () => null,
         computer: () => isAdeCloudComputer() ? DAEX_CLOUD_WHERE_KEY : readSyncDeviceId(),
-        computerOnly: true,
+        noProject: true,
         statePath: path.join(paths.adeDir, "account-settings-move.state.json"),
       });
     }
@@ -4281,7 +4281,8 @@ export async function createAdeRuntime(args: {
     applyFastModePolicyRef = () => agentChatService?.applyFastModePolicy();
     // "Pause all scheduled work" is one switch for the account: another
     // computer, or another project here, can turn it on or off.
-    if (accountSettingsStore) {
+    const pauseSettings = accountSettingsStore ?? computerSettings;
+    if (pauseSettings) {
       let pausedSeen: boolean | null = null;
       const followScheduledWorkPause = (): void => {
         try {
@@ -4293,8 +4294,8 @@ export async function createAdeRuntime(args: {
           logger.warn("agent_chat.scheduled_work_pause_read_failed", { error: error instanceof Error ? error.name : "unknown" });
         }
       };
-      teardown.push(accountSettingsStore.startPeriodicSync(undefined, followScheduledWorkPause));
-      teardown.push(accountSettingsStore.onLocalChange((_scope, key) => {
+      teardown.push(pauseSettings.startPeriodicSync(undefined, followScheduledWorkPause));
+      teardown.push(pauseSettings.onLocalChange((_scope, key) => {
         // After the save that wrote it has finished.
         if (key === "ai.chat.scheduledWorkPaused") setImmediate(followScheduledWorkPause);
       }));

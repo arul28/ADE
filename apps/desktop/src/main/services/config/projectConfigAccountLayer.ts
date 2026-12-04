@@ -138,8 +138,8 @@ export function createProjectConfigAccountLayer(args: {
   readOriginUrl: () => string | null;
   /** This computer in a per-computer key (its sync device id, or DAEX Cloud's); null until known. */
   computer?: () => string | null;
-  /** Follow only this computer's own settings (personal chats and scouts, which are no project). */
-  computerOnly?: boolean;
+  /** Follow only what no project owns: this computer's own settings and the account's (personal chats and scouts). */
+  noProject?: boolean;
   /** Per-project, per-computer state: the notices waiting for the person. */
   statePath: string;
   /** The service's own coercion and validation; values from the account pass through them. */
@@ -149,7 +149,7 @@ export function createProjectConfigAccountLayer(args: {
   // Every snapshot read coerces and checks each value; the answers repeat,
   // so they are kept briefly (a folder that appears is seen within seconds).
   const rules = memoizedRules(args.rules);
-  const allKeys = buildStaticKeys(rules).filter((key) => !args.computerOnly || key.home === "computer");
+  const allKeys = buildStaticKeys(rules).filter((key) => !args.noProject || key.home);
   /** Settings with one row per repository. */
   const staticKeys = allKeys.filter((key) => !key.home);
   const homedKeys = allKeys.filter((key) => key.home);

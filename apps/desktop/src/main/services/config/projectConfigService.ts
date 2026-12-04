@@ -3743,7 +3743,7 @@ export function createProjectConfigService({
       accountUserId: () => string | null;
       readOriginUrl: () => string | null;
       computer?: () => string | null;
-      computerOnly?: boolean;
+      noProject?: boolean;
       statePath: string;
     } | null): void {
       accountLayer = args
