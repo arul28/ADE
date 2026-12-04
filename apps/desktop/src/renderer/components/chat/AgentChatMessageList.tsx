@@ -2278,8 +2278,13 @@ export function resolveWorkingIndicatorLabel(
   activity: string | null,
   activeEntries: readonly ChatWorkLogEntry[],
   activeToolEntries: readonly ChatWorkLogEntry[] = [],
+  detail?: string | null,
 ): string | null {
   if (!activity) return null;
+  // A generic "working" activity whose detail the provider wrote for people
+  // (a Copilot Fusion pass, a Pi or Muse progress line) says more than the bare verb.
+  const said = activity === "working" ? detail?.trim() : "";
+  if (said) return said.length > 90 ? `${said.slice(0, 89)}…` : said;
   const label = activityLabel(activity) ?? activity;
   if (activity === "tool_calling" || activity === "running_command") {
     return runningToolLabel(activeToolEntries) ?? label;
@@ -10619,6 +10624,7 @@ function AgentChatMessageListMain({
       latestActivity?.activity ?? null,
       transcriptToolActivity.activeFileEntries,
       transcriptToolActivity.activeEntries,
+      latestActivity?.detail ?? null,
     );
   const workingActivityKind = resolveWorkingIndicatorKind(
     latestActivity?.activity ?? null,

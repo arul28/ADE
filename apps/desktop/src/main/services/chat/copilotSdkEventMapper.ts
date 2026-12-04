@@ -223,25 +223,31 @@ function autoSwitchNotice(state: CopilotSdkEventMapperState, served: string | nu
 }
 
 /**
- * The passes a Copilot Fusion turn ran, kept when it completes and said once
- * after the turn (`takeCopilotFusionTurnNotice`), with the premium requests
- * the turn used: High and Max run a first answer, then review and repair, and
- * every pass is billed. A one-pass turn (Standard's usual) says nothing.
+ * What a Copilot Fusion turn ran, kept when it completes and said once after
+ * the turn (`takeCopilotFusionTurnNotice`) with its cost in AI credits (1
+ * credit = US$0.01; `totalNanoAiu` is exact): its passes (a first answer,
+ * then review and repair, each billed), or the one model a single pass used.
+ * Standard sends no Fusion events, so it says nothing.
  */
 function fusionCompleted(state: CopilotSdkEventMapperState, data: Record<string, unknown>): void {
   const usage = state.fusionUsage;
   state.fusionUsage = null;
   const phaseCount = number(data.phaseCount) ?? usage?.phases.length ?? 0;
   const requestCount = number(data.requestCount);
-  if (phaseCount <= 1) return;
+  const nano = number(data.totalNanoAiu);
+  state.fusionTurnCredits = nano != null && nano > 0 ? nano / 1e9 : null;
+  if (phaseCount <= 1) {
+    // One solver (High's "Single"): still say which model and what it cost,
+    // since High picks strong models (Opus 5.5 cost 27 credits live).
+    const model = text(data.finalSourceModel);
+    state.fusionTurnSummary = model ? `Copilot Fusion answered with ${model} in one pass` : null;
+    return;
+  }
   const models = usage?.models.size ? [...usage.models] : [text(data.finalSourceModel)].filter((model): model is string => Boolean(model));
   const phases = usage?.phases.length ? ` (${[...new Set(usage.phases)].join(", ")})` : "";
   const requests = requestCount != null && requestCount > phaseCount ? `, ${requestCount} model requests` : "";
   const on = models.length ? ` on ${models.join(", ")}` : "";
   state.fusionTurnSummary = `Copilot Fusion ran ${phaseCount} passes${phases}${requests}${on}`;
-  // Copilot bills in AI credits (1 credit = US$0.01); the turn's own total is exact.
-  const nano = number(data.totalNanoAiu);
-  state.fusionTurnCredits = nano != null && nano > 0 ? nano / 1e9 : null;
 }
 
 /**
