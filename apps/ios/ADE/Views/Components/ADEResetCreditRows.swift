@@ -35,10 +35,10 @@ enum ResetCreditKindText {
 
   static func effect(_ kind: MobileUsageResetCreditGroup.Kind?) -> String {
     switch kind {
-    case .fable: return "Gives back what Fable used this week. It does not reset the whole week."
+    case .fable: return "Gives back what Fable used this week."
     case .session: return "Clears your 5-hour limit."
     case .weekly: return "Clears your weekly limit."
-    case .full: return "Clears your 5-hour and weekly limits."
+    case .full: return "Clears 5-hour and weekly limits."
     case nil: return legacyEffect
     }
   }
@@ -305,38 +305,88 @@ struct ADEResetCreditRows: View {
     let groups = resetCreditGroups(account.resetCredits)
     let outcome = workUsageResetOutcome(accountId: account.id, outcomes: resetOutcomes)
     let expanded = !collapsible || expandedIds.contains(account.id)
-    VStack(alignment: .leading, spacing: 8) {
-      if collapsible {
-        summaryRow(account: account, groups: groups, expanded: expanded)
-      }
-      if expanded {
-        ForEach(groups) { group in
-          groupRow(account: account, group: group, showsAction: outcome == nil)
+    let ready = isReadyToRescue(account: account, groups: groups)
+    let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+    VStack(alignment: .leading, spacing: 6) {
+      VStack(alignment: .leading, spacing: 0) {
+        if collapsible {
+          summaryRow(account: account, groups: groups, expanded: expanded, ready: ready)
+        } else {
+          windowlessHeader(account: account, groups: groups, ready: ready)
+        }
+        if expanded {
+          Rectangle()
+            .fill(ADEKit.rule)
+            .frame(height: 0.75)
+          ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
+            if index > 0 {
+              Rectangle()
+                .fill(ADEKit.rule)
+                .frame(height: 0.75)
+                .padding(.horizontal, 11)
+            }
+            groupRow(account: account, group: group, showsAction: outcome == nil, ready: ready)
+          }
         }
       }
+      .background(ADEColor.textPrimary.opacity(0.035), in: shape)
+      .overlay(shape.strokeBorder(ADEKit.rule, lineWidth: 0.75))
+      .clipShape(shape)
+      .padding(.top, 4)
+
       if let outcome {
         outcomeText(outcome)
       }
     }
   }
 
-  private func outcomeText(_ text: String) -> some View {
-    Text(text)
-      .font(ADEUsageType.microFont())
-      .foregroundStyle(ADEColor.textSecondary)
-      .fixedSize(horizontal: false, vertical: true)
-      .padding(.leading, 21)
-  }
-
-  /// "Resets · 3 available · 1 waiting", shaped like the limit meters above
-  /// it. Tapping it opens what each kind does.
-  private func summaryRow(account: MobileUsageAccount, groups: [ADEResetCreditGroupView], expanded: Bool) -> some View {
-    let (available, waiting) = resetCreditCounts(groups)
-    // Green only when a reset can be spent now and the account is at a limit:
-    // any of its limits, a model limit included (desktop `UsageAccountRow`).
+  /// Green only when a reset can be spent now and the account is at a limit:
+  /// any of its limits, a model limit included (desktop `UsageAccountRow`).
+  private func isReadyToRescue(account: MobileUsageAccount, groups: [ADEResetCreditGroupView]) -> Bool {
     let now = Date()
     let atLimit = windows.contains { $0.accountId == account.id && adeUsageDisplayPercentUsed($0, now: now) >= 100 }
-    let ready = atLimit && groups.contains { $0.blocked == nil }
+    return atLimit && groups.contains { $0.blocked == nil }
+  }
+
+  private func outcomeText(_ text: String) -> some View {
+    Text(text)
+      .font(ADEUsageType.detailFont(scale: usageScale))
+      .foregroundStyle(ADEColor.textSecondary)
+      .fixedSize(horizontal: false, vertical: true)
+      .padding(.horizontal, 2)
+  }
+
+  private func windowlessHeader(
+    account: MobileUsageAccount,
+    groups: [ADEResetCreditGroupView],
+    ready: Bool
+  ) -> some View {
+    let (available, waiting) = resetCreditCounts(groups)
+    return HStack(spacing: 6) {
+      Image(systemName: "arrow.counterclockwise")
+        .font(.system(size: 11, weight: .semibold))
+        .foregroundStyle(ready ? ADEColor.success : ADEColor.textSecondary)
+      Text(resetCreditAccountName(account))
+        .font(ADEUsageType.detailFont(.semibold, scale: usageScale))
+        .foregroundStyle(ADEColor.textPrimary)
+        .lineLimit(1)
+        .truncationMode(.middle)
+      Spacer(minLength: 6)
+      countSummary(available: available, waiting: waiting, ready: ready)
+    }
+    .padding(.horizontal, 11)
+    .frame(minHeight: 36)
+  }
+
+  /// "Resets · 5 available · 1 waiting", housed at the top of the account's
+  /// reset inset. Tapping opens each kind inside the same rounded box.
+  private func summaryRow(
+    account: MobileUsageAccount,
+    groups: [ADEResetCreditGroupView],
+    expanded: Bool,
+    ready: Bool
+  ) -> some View {
+    let (available, waiting) = resetCreditCounts(groups)
     return Button {
       if reduceMotion {
         toggle(account.id)
@@ -344,45 +394,54 @@ struct ADEResetCreditRows: View {
         withAnimation(.easeOut(duration: 0.18)) { toggle(account.id) }
       }
     } label: {
-      HStack(spacing: 5) {
+      HStack(spacing: 6) {
         Image(systemName: "arrow.counterclockwise")
-          .font(.system(size: 10, weight: .semibold))
-          .foregroundStyle(ADEColor.textSecondary)
+          .font(.system(size: 11, weight: .semibold))
+          .foregroundStyle(ready ? ADEColor.success : ADEColor.textSecondary)
         Text("Resets")
-          .font(ADEUsageType.microFont(.medium, scale: usageScale))
-          .foregroundStyle(ADEColor.textPrimary.opacity(0.78))
-        Spacer(minLength: 4)
-        if available > 0 {
-          Text("\(available)")
-            .font(ADEUsageType.microFont(.semibold, scale: usageScale).monospacedDigit())
-            .foregroundStyle(ready ? ADEColor.success : ADEColor.textPrimary)
-          Text("available")
-            .font(ADEUsageType.microFont(scale: usageScale))
-            .foregroundStyle(ADEColor.textMuted)
-        }
-        if available > 0 && waiting > 0 {
-          Text("·")
-            .font(ADEUsageType.microFont(scale: usageScale))
-            .foregroundStyle(ADEColor.textMuted)
-        }
-        if waiting > 0 {
-          Text("\(waiting) waiting")
-            .font(ADEUsageType.microFont(scale: usageScale).monospacedDigit())
-            .foregroundStyle(ADEColor.textMuted)
-        }
+          .font(ADEUsageType.detailFont(.semibold, scale: usageScale))
+          .foregroundStyle(ADEColor.textPrimary)
+        Spacer(minLength: 6)
+        countSummary(available: available, waiting: waiting, ready: ready)
         Image(systemName: "chevron.down")
-          .font(.system(size: 9, weight: .semibold))
+          .font(.system(size: 10, weight: .semibold))
           .foregroundStyle(ADEColor.textMuted)
           .rotationEffect(.degrees(expanded ? 180 : 0))
           .padding(.leading, 2)
       }
-      .frame(minHeight: 32)
+      .padding(.horizontal, 11)
+      .frame(minHeight: 38)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
     .accessibilityLabel("Resets, \(available) available\(waiting > 0 ? ", \(waiting) waiting" : "")")
     .accessibilityHint(expanded ? "Hides the resets." : "Shows each reset and what it does.")
     .accessibilityAddTraits(.isButton)
+  }
+
+  @ViewBuilder
+  private func countSummary(available: Int, waiting: Int, ready: Bool) -> some View {
+    HStack(spacing: 4) {
+      if available > 0 {
+        Text("\(available)")
+          .font(ADEUsageType.detailFont(.semibold, scale: usageScale).monospacedDigit())
+          .foregroundStyle(ready ? ADEColor.success : ADEColor.textPrimary)
+        Text("available")
+          .font(ADEUsageType.microFont(scale: usageScale))
+          .foregroundStyle(ADEColor.textMuted)
+      }
+      if available > 0 && waiting > 0 {
+        Text("·")
+          .font(ADEUsageType.microFont(scale: usageScale))
+          .foregroundStyle(ADEColor.textMuted)
+      }
+      if waiting > 0 {
+        Text("\(waiting) waiting")
+          .font(ADEUsageType.microFont(scale: usageScale).monospacedDigit())
+          .foregroundStyle(ADEColor.textMuted)
+      }
+    }
+    .lineLimit(1)
   }
 
   private func toggle(_ accountId: String) {
@@ -404,71 +463,93 @@ struct ADEResetCreditRows: View {
   private func groupRow(
     account: MobileUsageAccount,
     group: ADEResetCreditGroupView,
-    showsAction: Bool
+    showsAction: Bool,
+    ready: Bool
   ) -> some View {
     let reason = blockReason(for: group)
     let name = ResetCreditKindText.name(group.kind)
-    return HStack(alignment: .top, spacing: 8) {
-      Image(systemName: "arrow.counterclockwise.circle")
-        .font(.system(size: 13))
-        .foregroundStyle(ADEColor.textSecondary)
-        .padding(.top, 1)
-      VStack(alignment: .leading, spacing: 2) {
-        HStack(spacing: 5) {
+    let expiry = ResetCreditKindText.expiry(group.expiresAt)
+    let usable = reason == nil
+    let waitingNote = usable && group.waiting > 0 ? "\(group.waiting) waiting" : nil
+    let usableMeta = [waitingNote, expiry].compactMap { $0 }.joined(separator: " · ")
+
+    return VStack(alignment: .leading, spacing: 5) {
+      HStack(alignment: .center, spacing: 8) {
+        HStack(spacing: 6) {
           Text(name)
-            .font(ADEUsageType.detailFont(.medium))
+            .font(ADEUsageType.bodyFont(.semibold, scale: usageScale))
             .foregroundStyle(ADEColor.textPrimary)
-          Text("× \(group.count)")
-            .font(ADEUsageType.microFont(.medium).monospacedDigit())
-            .foregroundStyle(ADEColor.textMuted)
-            .accessibilityLabel("\(group.count) left")
-        }
-        if !collapsible {
-          Text(resetCreditAccountName(account))
-            .font(ADEUsageType.microFont())
-            .foregroundStyle(ADEColor.textMuted)
             .lineLimit(1)
-            .truncationMode(.middle)
+            .minimumScaleFactor(0.85)
+          ADEKitTag(
+            text: "×\(group.count)",
+            tone: usable && ready ? .ok : .neutral,
+            keepsCase: true
+          )
+          .accessibilityLabel("\(group.count) left")
         }
-        Text(ResetCreditKindText.effect(group.kind)
-          + (group.blocked == nil && group.waiting > 0 ? " \(group.waiting) of these can't be used yet." : ""))
-          .font(ADEUsageType.microFont())
+        .opacity(!usable && showsAction ? 0.72 : 1)
+
+        Spacer(minLength: 6)
+
+        if showsAction {
+          if usable {
+            Button {
+              pending = PendingSpend(
+                accountId: account.id,
+                kind: group.kind,
+                title: ResetCreditKindText.confirmTitle(group.kind),
+                message: ResetCreditKindText.confirmBody(
+                  group,
+                  used: resetCreditUsedNow(accountId: account.id, windows: windows)
+                )
+              )
+            } label: {
+              Text(spendingAccountIds.contains(account.id) ? "Using…" : "Use one")
+                .font(.system(size: 12.5 * usageScale, weight: .semibold))
+                .foregroundStyle(ADEColor.textPrimary)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 30)
+                .adeKitPill()
+            }
+            .buttonStyle(.plain)
+            .disabled(spendingAccountIds.contains(account.id))
+            .opacity(spendingAccountIds.contains(account.id) ? 0.45 : 1)
+            .accessibilityLabel("Use one \(name)")
+            .accessibilityHint(ResetCreditKindText.effect(group.kind))
+          } else {
+            ADEKitTag(text: canSpend ? "Waiting" : "On computer", tone: .neutral)
+              .accessibilityLabel(reason ?? "Unavailable")
+          }
+        }
+      }
+
+      Text(ResetCreditKindText.effect(group.kind))
+        .font(ADEUsageType.detailFont(scale: usageScale))
+        .foregroundStyle(ADEColor.textSecondary)
+        .fixedSize(horizontal: false, vertical: true)
+        .opacity(!usable && showsAction ? 0.72 : 1)
+
+      if let reason, showsAction {
+        Text(reason)
+          .font(ADEUsageType.microFont(.medium, scale: usageScale))
           .foregroundStyle(ADEColor.textSecondary)
           .fixedSize(horizontal: false, vertical: true)
-        if let expiry = ResetCreditKindText.expiry(group.expiresAt) {
+          .opacity(0.82)
+        if let expiry {
           Text(expiry)
-            .font(ADEUsageType.microFont())
+            .font(ADEUsageType.microFont(scale: usageScale).monospacedDigit())
             .foregroundStyle(ADEColor.textMuted)
         }
-        if let reason, showsAction {
-          Text(reason)
-            .font(ADEUsageType.microFont(.medium))
-            .foregroundStyle(ADEColor.textMuted)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-      }
-      .opacity(reason != nil && showsAction ? 0.6 : 1)
-      Spacer(minLength: 4)
-      if showsAction {
-        Button("Use one") {
-          pending = PendingSpend(
-            accountId: account.id,
-            kind: group.kind,
-            title: ResetCreditKindText.confirmTitle(group.kind),
-            message: ResetCreditKindText.confirmBody(
-              group,
-              used: resetCreditUsedNow(accountId: account.id, windows: windows)
-            )
-          )
-        }
-        .buttonStyle(ADEKitButtonStyle())
-        .disabled(reason != nil || spendingAccountIds.contains(account.id))
-        .opacity(reason != nil ? 0.45 : 1)
-        .accessibilityLabel("Use one \(name)")
-        .accessibilityHint(reason ?? ResetCreditKindText.effect(group.kind))
+      } else if !usableMeta.isEmpty {
+        Text(usableMeta)
+          .font(ADEUsageType.microFont(scale: usageScale).monospacedDigit())
+          .foregroundStyle(ADEColor.textMuted)
       }
     }
-    .frame(minHeight: 44, alignment: .top)
+    .padding(.horizontal, 11)
+    .padding(.vertical, 10)
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   /// The host names the outcome; the phone only phrases it — the same helper
@@ -511,12 +592,13 @@ extension EnvironmentValues {
   }
 }
 
-private enum ADEResetCreditRowsPreviewData {
+enum ADEResetCreditRowsPreviewData {
   static let accounts: [MobileUsageAccount] = [
     MobileUsageAccount(
       id: "claude:a",
       provider: "claude",
       email: "maya@studio.dev",
+      plan: "Claude Max",
       machines: [],
       resetCredits: MobileUsageResetCredits(
         availableCount: 5,
@@ -540,6 +622,7 @@ private enum ADEResetCreditRowsPreviewData {
       id: "claude:b",
       provider: "claude",
       email: "maya@work.dev",
+      plan: "Claude Pro",
       machines: [],
       resetCredits: MobileUsageResetCredits(
         availableCount: 0,
@@ -551,7 +634,32 @@ private enum ADEResetCreditRowsPreviewData {
         )]
       )
     ),
+    MobileUsageAccount(
+      id: "claude:c",
+      provider: "claude",
+      email: "maya@team.dev",
+      plan: "Claude Team",
+      machines: []
+    ),
+    MobileUsageAccount(
+      id: "codex:a",
+      provider: "codex",
+      email: "maya@studio.dev",
+      plan: "ChatGPT Pro",
+      machines: [],
+      resetCredits: MobileUsageResetCredits(
+        availableCount: 1,
+        groups: [MobileUsageResetCreditGroup(
+          kind: .full,
+          count: 1,
+          expiresAt: "2027-01-20T00:00:00.000Z",
+          next: true
+        )]
+      )
+    ),
   ]
+
+  static let claudeAccounts: [MobileUsageAccount] = accounts.filter { $0.provider == "claude" }
 
   static let windows: [MobileUsageQuotaWindow] = [
     MobileUsageQuotaWindow(
@@ -569,43 +677,93 @@ private enum ADEResetCreditRowsPreviewData {
       resetsAt: "2026-12-05T00:00:00.000Z", resetsInMs: 3 * 86_400_000,
       windowDurationMs: 7 * 86_400_000, accountId: "claude:b"
     ),
+    MobileUsageQuotaWindow(
+      provider: "claude", windowType: "weekly", percentUsed: 25,
+      resetsAt: "2026-12-05T00:00:00.000Z", resetsInMs: 4 * 86_400_000,
+      windowDurationMs: 7 * 86_400_000, accountId: "claude:c"
+    ),
+    MobileUsageQuotaWindow(
+      provider: "codex", windowType: "five_hour", percentUsed: 30,
+      resetsAt: "2026-12-05T00:00:00.000Z", resetsInMs: 3 * 3_600_000,
+      windowDurationMs: 5 * 3_600_000, accountId: "codex:a"
+    ),
+    MobileUsageQuotaWindow(
+      provider: "codex", windowType: "weekly", percentUsed: 64,
+      resetsAt: "2026-12-05T00:00:00.000Z", resetsInMs: 2 * 86_400_000,
+      windowDurationMs: 7 * 86_400_000, accountId: "codex:a"
+    ),
   ]
+
+  static var settingsSnapshot: MobileUsageQuotaSnapshot {
+    let iso = ISO8601DateFormatter()
+    let now = iso.string(from: Date())
+    return MobileUsageQuotaSnapshot(
+      windows: windows,
+      accounts: accounts,
+      providerStatus: [
+        "claude": MobileUsageProviderStatus(state: "ok", lastSuccessAt: now, source: "oauth", updatedAt: now, accountUrl: "https://claude.ai/settings/usage"),
+        "codex": MobileUsageProviderStatus(state: "ok", lastSuccessAt: now, source: "oauth", updatedAt: now, accountUrl: "https://chatgpt.com/codex/settings/usage"),
+      ],
+      lastPolledAt: now,
+      errors: [],
+      spendControlReached: false
+    )
+  }
 }
 
 /// The rows over fixture accounts, for `#Preview` and `-adePreviewScreen
-/// limit-resets`: one account out for the week holding Fable resets, one
-/// holding a weekly reset it cannot use yet.
+/// limit-resets`: framed inside the same `NavigationStack` and `ADEKitCard`
+/// chrome the Settings Usage page uses, covering two usable resets, one
+/// blocked reset, one account with no resets, and Codex's single reset.
 struct ADEResetCreditRowsPreviewHost: View {
   var body: some View {
-    ScrollView {
-      // The real provider section: each account's bars, then its "Resets" row.
-      ADEUsageLimitsProviderSection(
-        provider: "claude",
-        windows: ADEResetCreditRowsPreviewData.windows,
-        accounts: adeUsagePoolAccounts(ADEResetCreditRowsPreviewData.accounts),
-        status: nil,
-        spendControlReached: false,
-        resetCredits: ADEResetCreditRowsPreviewData.accounts,
-        density: .regular
-      )
-      .environment(\.adeResetCreditPreviewCanSpend, true)
-      .padding(16)
-      // The chat's Codex notice, which asks before it spends too.
-      WorkResetCreditNoticeView(card: WorkEventCardModel(
-        id: "preview-reset-notice",
-        kind: "resetCredit",
-        title: "Codex hit its limit. A reset credit is banked.",
-        icon: "arrow.clockwise",
-        tint: .warning,
-        timestamp: "2026-12-01T00:00:00.000Z",
-        body: nil,
-        bullets: [],
-        metadata: ["codex:default"]
-      ))
-      .environment(\.adeResetCreditPreviewCanSpend, true)
-      .padding(.horizontal, 16)
+    NavigationStack {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 14) {
+          ADEKitCard(title: "Limits", symbol: "gauge.with.dots.needle.33percent", count: "checked now") {
+            VStack(alignment: .leading, spacing: 22) {
+              ADEUsageLimitsProviderSection(
+                provider: "claude",
+                windows: ADEResetCreditRowsPreviewData.windows.filter { $0.provider == "claude" },
+                accounts: adeUsagePoolAccounts(ADEResetCreditRowsPreviewData.claudeAccounts),
+                status: ADEResetCreditRowsPreviewData.settingsSnapshot.providerStatus?["claude"],
+                spendControlReached: false,
+                resetCredits: resetCreditAccounts(in: ADEResetCreditRowsPreviewData.settingsSnapshot, provider: "claude"),
+                density: .regular
+              )
+              ADEUsageLimitsProviderSection(
+                provider: "codex",
+                windows: ADEResetCreditRowsPreviewData.windows.filter { $0.provider == "codex" },
+                accounts: adeUsagePoolAccounts(ADEResetCreditRowsPreviewData.accounts.filter { $0.provider == "codex" }),
+                status: ADEResetCreditRowsPreviewData.settingsSnapshot.providerStatus?["codex"],
+                spendControlReached: false,
+                resetCredits: resetCreditAccounts(in: ADEResetCreditRowsPreviewData.settingsSnapshot, provider: "codex"),
+                density: .regular
+              )
+            }
+          }
+          // The chat's Codex notice, which asks before it spends too.
+          WorkResetCreditNoticeView(card: WorkEventCardModel(
+            id: "preview-reset-notice",
+            kind: "resetCredit",
+            title: "Codex hit its limit. A reset credit is banked.",
+            icon: "arrow.clockwise",
+            tint: .warning,
+            timestamp: "2026-12-01T00:00:00.000Z",
+            body: nil,
+            bullets: [],
+            metadata: ["codex:default"]
+          ))
+        }
+        .environment(\.adeResetCreditPreviewCanSpend, true)
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 36)
+      }
+      .background(ADEColor.pageBackground.ignoresSafeArea())
+      .adeSettingsPageTitle("Usage")
     }
-    .background(ADEColor.pageBackground.ignoresSafeArea())
+    .hubHeaderStaysOnTop()
   }
 }
 

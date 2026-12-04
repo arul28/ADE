@@ -145,7 +145,7 @@ describe("boundResetCreditGroups", () => {
 
 describe("Fable reset wording and preview", () => {
   it("never claims a weekly percentage or fabricates a weekly preview bar for Fable", () => {
-    expect(resetKindEffect("fable")).toBe("Gives back what Fable used this week. It does not reset the whole week.");
+    expect(resetKindEffect("fable")).toBe("Gives back what Fable used this week.");
     expect(resetCreditPreview({ kind: "fable" }, { fiveHour: 40, weekly: 80 })).toBeNull();
     expect(resetCreditPreview({ kind: "session" }, { fiveHour: 100, weekly: 80 })).toEqual({
       limit: "5-hour",

@@ -95,12 +95,12 @@ export const RESET_KIND_NAME: Record<UsageResetCreditKind, string> = {
   full: "Full reset",
 };
 
-/** What one reset of this kind does, in one or two short sentences. */
+/** What one reset of this kind does, in one short sentence. */
 export const RESET_KIND_EFFECT: Record<UsageResetCreditKind, string> = {
-  fable: "Gives back what Fable used this week. It does not reset the whole week.",
+  fable: "Gives back what Fable used this week.",
   session: "Clears your 5-hour limit.",
   weekly: "Clears your weekly limit.",
-  full: "Clears your 5-hour and weekly limits.",
+  full: "Clears 5-hour and weekly limits.",
 };
 
 /** "a Fable reset", "a 5-hour reset": the kind inside a sentence. */

@@ -298,27 +298,31 @@ export function UsageAccountRow({
       ) : null}
 
       {/* The account's last row: how many resets it holds, and the way into
-          what each one does. */}
+          what each one does. Wrapped in one group so the open panel attaches
+          to its header instead of drawing a second box below it. */}
       {resetGroups.length > 0 ? (
-        <ResetCreditsRow
-          groups={resetGroups}
-          open={resetsOpen}
-          onToggle={() => setResetsOpen((open) => !open)}
-          controls={resetsPanelId}
-          ready={resetReady}
-        />
-      ) : null}
-      {resetsOpen && account && resetGroups.length > 0 ? (
-        <ResetCreditsPanel
-          id={resetsPanelId}
-          groups={resetGroups}
-          cells={row.cells}
-          resetSpend={resetSpend}
-          nowMs={nowMs}
-          creditsOnName={account.resetCreditsOn
-            ? machineName(account.resetCreditsOn.machineKey, account.resetCreditsOn.label)
-            : null}
-        />
+        <div className="usage-resets-group" data-open={resetsOpen ? "true" : undefined}>
+          <ResetCreditsRow
+            groups={resetGroups}
+            open={resetsOpen}
+            onToggle={() => setResetsOpen((open) => !open)}
+            controls={resetsPanelId}
+            ready={resetReady}
+          />
+          {resetsOpen && account ? (
+            <ResetCreditsPanel
+              id={resetsPanelId}
+              groups={resetGroups}
+              cells={row.cells}
+              resetSpend={resetSpend}
+              nowMs={nowMs}
+              ready={resetReady}
+              creditsOnName={account.resetCreditsOn
+                ? machineName(account.resetCreditsOn.machineKey, account.resetCreditsOn.label)
+                : null}
+            />
+          ) : null}
+        </div>
       ) : null}
       {/* Outside the panel: using the last reset closes the panel before the
           host answers, and the answer still shows. */}

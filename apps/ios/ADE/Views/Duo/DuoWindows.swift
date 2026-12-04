@@ -622,6 +622,7 @@ enum DuoWindowsPreviews {
     case "duo-cto": return AnyView(BotsListPreviewScreen())
     case "duo-activity": return AnyView(DuoPresentationFixture(surface: .activity))
     case "duo-settings": return AnyView(DuoPresentationFixture(surface: .settings))
+    case "duo-settings-usage": return AnyView(DuoPresentationFixture(surface: .settingsUsage))
     case "duo-linear": return AnyView(DuoLinearFixture())
     // The phone's one-column Linear list: groups, nested sub-issues, rings,
     // PR chips and a delegated agent (`-linearDisplay <grouping>` regroups).
@@ -686,7 +687,7 @@ private struct DuoFilesSplitFixture: View {
 /// The app root's real presentation modifier over the Home fixture, with
 /// Activity (fixture account snapshot) or Settings already open.
 private struct DuoPresentationFixture: View {
-  enum Surface { case activity, settings }
+  enum Surface { case activity, settings, settingsUsage }
   let surface: Surface
 
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
@@ -697,6 +698,7 @@ private struct DuoPresentationFixture: View {
     DuoPreviewRouter.view(named: "duo-home")
       .modifier(DuoWindowPresentations(syncService: syncService, appUpdateAdvisor: advisor))
       .environmentObject(syncService.attentionDrawer)
+      .environment(\.adeResetCreditPreviewCanSpend, surface == .settingsUsage ? true : nil)
       .task {
         syncService.attentionDrawer.rebuild(from: ActivityPreviewData.snapshot)
         // After the first layout, so the root knows its posture, as it does
@@ -712,6 +714,10 @@ private struct DuoPresentationFixture: View {
         case .settings:
           // Settle the account row the way launch does (no session on a bare
           // simulator, so the real "Sign in to ADE" row), not a spinner.
+          await AccountService.shared.bootstrap()
+          syncService.settingsPresented = true
+        case .settingsUsage:
+          MobileUsageQuotaStore.shared.pinPreviewSnapshot(ADEResetCreditRowsPreviewData.settingsSnapshot)
           await AccountService.shared.bootstrap()
           syncService.settingsPresented = true
         }
