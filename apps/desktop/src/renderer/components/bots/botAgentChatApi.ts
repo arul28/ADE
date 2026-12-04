@@ -553,7 +553,7 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
         { botId, method: "chat.heldStart" },
         { machineId: THIS_MACHINE_ID },
       );
-      const shown = (shownHeldStarts.get(botId) ?? []).filter((each) => each.envelope.sessionId === sessionId);
+      const shown = [...(shownHeldStarts.get(botId) ?? [])];
       held = (Array.isArray(answer?.held) ? answer.held : [])
         .filter((entry): entry is { text: string; at: string } => typeof entry?.text === "string" && typeof entry.at === "string")
         .map((entry) => {
@@ -563,7 +563,7 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
           // are the kept copy's, so the saved line that later carries it replaces it.
           if (index >= 0) {
             const { envelope } = shown.splice(index, 1)[0]!;
-            return { ...envelope, timestamp: entry.at, event: { ...envelope.event, text: entry.text } } as AgentChatEventEnvelope;
+            return { ...envelope, sessionId, timestamp: entry.at, event: { ...envelope.event, text: entry.text } } as AgentChatEventEnvelope;
           }
           // Otherwise display only, so no send id: an id here would read as delivered
           // to the pane and hide the queue row the same message gets once it is handed on.

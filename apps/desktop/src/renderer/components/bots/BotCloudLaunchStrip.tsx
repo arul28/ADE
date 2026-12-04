@@ -104,19 +104,22 @@ export function BotCloudLaunchStrip({
     return () => { cancelled = true; };
   }, [botId, home.kind, home.live, home.machineKey, home.sessionId, launchId]);
 
-  // Clear tracked launch once the scout is live and no longer queued.
+  // Clear tracked launch once the scout is live OR its cloud computer finished
+  // booting and wrote its home+session with no queued send left.
+  const readyAndSettled = (home.live && !queued)
+    || (Boolean(home.machineKey && home.sessionId) && !queued);
   useEffect(() => {
-    if (home.live && !queued) {
+    if (readyAndSettled) {
       if (launchId) noteBotActiveLaunchId(botId, null);
       setRecord(null);
       startedAtRef.current = null;
       setElapsedSec(0);
     }
-  }, [botId, home.live, launchId, queued]);
+  }, [botId, launchId, readyAndSettled]);
 
   // Poll `botLaunchStatus` ONLY while an active launch is non-terminal.
   useEffect(() => {
-    if (!launchId || home.kind !== "cloud" || home.live) return undefined;
+    if (!launchId || home.kind !== "cloud" || readyAndSettled) return undefined;
     const accountCall = window.ade?.adeCloud?.accountCall;
     if (!accountCall) return undefined;
     let cancelled = false;
@@ -143,11 +146,11 @@ export function BotCloudLaunchStrip({
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [botId, home.kind, home.live, launchId]);
+  }, [botId, home.kind, launchId, readyAndSettled]);
 
   const failed = record?.state === "failed" && !dismissedError;
   const cancelledLaunch = record?.state === "cancelled";
-  const active = home.kind === "cloud" && !home.live && !cancelledLaunch && (Boolean(launchId) || (home.resting && queued));
+  const active = home.kind === "cloud" && !readyAndSettled && !cancelledLaunch && (Boolean(launchId) || (home.resting && queued));
 
   // One lightweight 1s elapsed ticker ONLY while actively starting/waking.
   useEffect(() => {
