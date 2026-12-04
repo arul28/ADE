@@ -261,6 +261,8 @@ export function createProjectConfigAccountLayer(args: {
       if (row && key.staysHere?.(here) && !isDeepStrictEqual(row.value, key.coerce(here)) && !stillMirrored(saved, key, key.coerce(here))) return null;
       if (!own || !key.takenOffRow) return row;
       const takenOff = takenOffHere(target, key);
+      // Saved by beta.45, whose row was the whole list.
+      if (!takenOff) return own;
       const projects = asList(older ? oldValue : key.coerce(here)).filter((item) => !takenOff.includes(item));
       return { ...own, value: [...new Set([...projects, ...asList(ownValue)])] };
     } catch (error) {
@@ -275,9 +277,11 @@ export function createProjectConfigAccountLayer(args: {
 
   const takenOffRow = (key: MovedKey): string | null =>
     key.takenOffRow ? accountDeviceSettingKey(args.computer?.() ?? null, key.takenOffRow) : null;
-  const takenOffHere = (target: Target, key: MovedKey): unknown[] => {
+  /** Null when nothing was saved there yet. */
+  const takenOffHere = (target: Target, key: MovedKey): unknown[] | null => {
     const row = takenOffRow(key);
-    return row === null ? [] : asList(key.parseRow(target.backend.get(ACCOUNT_SCOPE_ALL, row)));
+    const value = row === null ? undefined : key.parseRow(target.backend.get(ACCOUNT_SCOPE_ALL, row));
+    return Array.isArray(value) ? value : null;
   };
 
   /** Saves what a person set (undefined: cleared) in place of `shown`. False when a write was refused. */
@@ -293,8 +297,12 @@ export function createProjectConfigAccountLayer(args: {
     const added = asList(wanted).filter((item) => !asList(shown).includes(item));
     const takenOff = asList(shown).filter((item) => !asList(wanted).includes(item));
     const join = (list: unknown[], more: unknown[], without: unknown[]) => [...new Set([...list, ...more])].filter((item) => !without.includes(item));
-    return put(ACCOUNT_SCOPE_ALL, offRow, join(takenOffHere(target, key), takenOff, added))
-      && put(ACCOUNT_SCOPE_ALL, home, join(asList(key.parseRow(target.backend.get(ACCOUNT_SCOPE_ALL, home))), added, takenOff));
+    const now = key.parseRow(target.backend.get(ACCOUNT_SCOPE_ALL, home));
+    // A whole list (beta.45) also says what this project's older row no longer lists.
+    const takenOffBefore = takenOffHere(target, key)
+      ?? (now === undefined ? [] : asList(key.parseRow(rowAnswer(target, key.row).value)).filter((item) => !asList(now).includes(item)));
+    return put(ACCOUNT_SCOPE_ALL, offRow, join(takenOffBefore, takenOff, added))
+      && put(ACCOUNT_SCOPE_ALL, home, join(asList(now), added, takenOff));
   };
 
   /** The account's value is about to replace one only this computer's file has: the person can take it back. */
@@ -705,7 +713,7 @@ export function createProjectConfigAccountLayer(args: {
       const rows: unknown[] = moved ? keysFor(target, []).map((key) => [key.row, accountValue(target, key) ?? null]) : [];
       const homed = homedKeys
         .map((key) => ({ row: rowInEffect(target, saved, key, undefined), takenOff: takenOffHere(target, key) }))
-        .filter(({ row, takenOff }) => row !== null || takenOff.length > 0);
+        .filter(({ row, takenOff }) => row !== null || takenOff !== null);
       return moved || homed.length > 0 ? JSON.stringify([...rows, ...homed]) : null;
     },
 
