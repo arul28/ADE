@@ -696,10 +696,19 @@ private extension CtoLearnedChange {
 /// The note a schedule's own row stands for, when no `scheduleWork` call says it.
 private func ctoScheduleChip(_ snapshot: WorkScheduledWorkSnapshot) -> CtoToolChip {
   let status = snapshot.status.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-  let failed = ["failed", "missed", "error"].contains(status)
-  let kind: CtoChipKind = status == "cancelled" ? .cancelled : status == "paused" ? .paused : .scheduled
+  var kind = CtoChipKind.scheduled
+  var verb: String?
+  var failed = false
+  switch status {
+  case "failed", "missed", "error": (verb, failed) = ("Couldn't run", true)
+  case "cancelled", "stopped": kind = .cancelled
+  case "paused": kind = .paused
+  case "running": verb = "Running"
+  case "fired", "completed": verb = "Ran"
+  default: break
+  }
   return CtoToolChip(
-    id: "schedule:\(snapshot.id)", kind: kind, verb: failed ? "Couldn't run" : kind.verb,
+    id: "schedule:\(snapshot.id)", kind: kind, verb: verb ?? kind.verb,
     text: ctoClipWords(snapshot.title), full: snapshot.title, failed: failed
   )
 }
@@ -724,7 +733,8 @@ func ctoThreadEntries(
   }
 
   var drawn: [(entry: WorkTimelineRenderEntry, source: WorkTimelineEntry?, chips: [CtoToolChip]?)] = []
-  var scheduledTitles: Set<String> = []
+  // What the scout's own calls already say ("Scheduled · Recheck PR #482").
+  var said: Set<String> = []
   for entry in entries {
     guard case .entry(let source) = entry.payload else {
       drawn.append((entry, nil, nil))
@@ -733,7 +743,7 @@ func ctoThreadEntries(
     let chips = chips(source)
     if let chips {
       if chips.isEmpty { continue }
-      for chip in chips where chip.kind == .scheduled { if let text = chip.text { scheduledTitles.insert(text) } }
+      for chip in chips where !chip.failed { if let text = chip.text { said.insert("\(chip.verb) \(text)") } }
     } else if ctoThreadHidesEntry(source) {
       continue
     }
@@ -754,8 +764,8 @@ func ctoThreadEntries(
     switch source?.payload {
     case .scheduledWork(let snapshot):
       let chip = ctoScheduleChip(snapshot)
-      // The call that made it already says so.
-      if !chip.failed, let text = chip.text, scheduledTitles.contains(text) { continue }
+      // Only the same news twice is dropped: a later pause, cancel or run stays.
+      if let text = chip.text, said.contains("\(chip.verb) \(text)") { continue }
       notes.chips = [chip]
     case .eventCard(let card) where card.ctoLearned != nil:
       notes.learned = card.ctoLearned.map { [$0] } ?? []
