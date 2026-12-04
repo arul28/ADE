@@ -310,21 +310,22 @@ export function createFileLogger(
     return stream;
   };
 
-  const writePayload = (payload: string): Promise<void> => new Promise((resolve) => {
+  const writePayload = (payload: string): Promise<boolean> => new Promise((resolve) => {
     const stream = getLogStream();
     if (!stream) {
-      resolve();
+      resolve(false);
       return;
     }
     let settled = false;
-    const finish = () => {
+    const finish = (ok: boolean) => {
       if (settled) return;
       settled = true;
-      stream.off("error", finish);
-      resolve();
+      stream.off("error", onError);
+      resolve(ok);
     };
-    stream.once("error", finish);
-    stream.write(payload, "utf8", finish);
+    const onError = () => finish(false);
+    stream.once("error", onError);
+    stream.write(payload, "utf8", (error) => finish(!error));
   });
 
   const flush = (): Promise<void> => {
@@ -346,14 +347,20 @@ export function createFileLogger(
     inFlightPayload = payload;
 
     const run = (async () => {
+      let written = false;
       try {
         if (!ensureLogDir()) return;
         await rotateIfNeeded(bytes);
-        await writePayload(payload);
-        if (estimatedFileSize !== null) estimatedFileSize += bytes;
+        written = await writePayload(payload);
+        if (written && estimatedFileSize !== null) estimatedFileSize += bytes;
       } catch {
         // Last ditch: avoid crashing the app on log write failures.
       } finally {
+        if (!written && closed) {
+          // Hand failed in-flight lines back to close() so a reopened logger can
+          // write them instead of losing the batch.
+          queuedLines.unshift(...lines);
+        }
         inFlightPayload = null;
         flushInProgress = false;
         activeFlushPromise = null;
