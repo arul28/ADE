@@ -20,7 +20,8 @@ import { BRAND } from "../../../shared/brand";
 const NO_DRAG = { WebkitAppRegion: "no-drag" } as CSSProperties;
 
 function versionMeets(version: string | null | undefined, minimum: string): boolean {
-  return Boolean(version) && compareUpdateVersions(version!, minimum) >= 0;
+  if (!version) return false;
+  return compareUpdateVersions(version, minimum) >= 0;
 }
 
 export function UpdateRequiredScreen({
@@ -158,17 +159,20 @@ export function UpdateRequiredScreen({
                 Download from daex.dev
                 <ArrowSquareOut size={14} weight="bold" />
               </button>
-              {gate.packageManagerCommand ? (
-                <button
-                  type="button"
-                  className="ade-glass-link"
-                  title="Copy the command"
-                  onClick={() => void copyCommand(gate.packageManagerCommand!)}
-                >
-                  Installed with Homebrew? Run <code style={{ whiteSpace: "nowrap" }}>{gate.packageManagerCommand}</code>
-                  <Copy size={12} weight="bold" />
-                </button>
-              ) : null}
+              {gate.packageManagerCommand ? (() => {
+                const command = gate.packageManagerCommand;
+                return (
+                  <button
+                    type="button"
+                    className="ade-glass-link"
+                    title="Copy the command"
+                    onClick={() => void copyCommand(command)}
+                  >
+                    Installed with Homebrew? Run <code style={{ whiteSpace: "nowrap" }}>{command}</code>
+                    <Copy size={12} weight="bold" />
+                  </button>
+                );
+              })() : null}
             </div>
 
             {shownProblem ? (

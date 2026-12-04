@@ -521,7 +521,6 @@ function ChatLaunchStatusText({ launchId }: { launchId: string }) {
   return <span className="min-w-0 truncate">{text ?? ""}</span>;
 }
 
-// The list rebuilds each card's handlers on every render (session updates,
 const EMPTY_LANE_PRS: PrSummary[] = [];
 
 export const SessionListProjectContext = React.createContext<{
@@ -529,6 +528,7 @@ export const SessionListProjectContext = React.createContext<{
   projectBinding: OpenProjectBinding | null;
 } | null>(null);
 
+// The list rebuilds each card's handlers on every render (session updates,
 // timers); with them proxied a card re-renders only when what it shows changes.
 type SessionCardProps = {
   session: TerminalSessionSummary;

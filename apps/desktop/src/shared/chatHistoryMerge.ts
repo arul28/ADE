@@ -176,18 +176,6 @@ export function captureAgentChatHistoryArrivalWatermark(
   return new Set(events.map(identityKey));
 }
 
-function isAtOrAfter(
-  candidate: AgentChatEventEnvelope,
-  anchor: AgentChatEventEnvelope,
-): boolean {
-  const candidateTime = Date.parse(candidate.timestamp);
-  const anchorTime = Date.parse(anchor.timestamp);
-  if (Number.isFinite(candidateTime) && Number.isFinite(anchorTime)) {
-    return candidateTime >= anchorTime;
-  }
-  return candidate.timestamp >= anchor.timestamp;
-}
-
 const parsedEventTimeCache = new WeakMap<AgentChatEventEnvelope, number>();
 
 function cachedEventTimeMs(entry: AgentChatEventEnvelope): number {
@@ -196,6 +184,19 @@ function cachedEventTimeMs(entry: AgentChatEventEnvelope): number {
   const parsed = Date.parse(entry.timestamp);
   parsedEventTimeCache.set(entry, parsed);
   return parsed;
+}
+
+function isAtOrAfter(
+  candidate: AgentChatEventEnvelope,
+  anchor: AgentChatEventEnvelope,
+): boolean {
+  if (candidate.timestamp === anchor.timestamp) return true;
+  const candidateTime = cachedEventTimeMs(candidate);
+  const anchorTime = cachedEventTimeMs(anchor);
+  if (Number.isFinite(candidateTime) && Number.isFinite(anchorTime)) {
+    return candidateTime >= anchorTime;
+  }
+  return candidate.timestamp >= anchor.timestamp;
 }
 
 function isAfter(

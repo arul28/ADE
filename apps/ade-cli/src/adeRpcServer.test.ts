@@ -8389,7 +8389,7 @@ describe("adeRpcServer", () => {
     expect(response.structuredContent.lane.id).toBe("lane-1");
     expect(response.structuredContent.diff).toBeDefined();
     expect(response.structuredContent.rebaseStatus).toBe("idle");
-    expect(fixture.runtime.diffService.getChanges).toHaveBeenCalledWith("lane-1");
+    expect(fixture.runtime.diffService.getChanges).toHaveBeenCalledWith("lane-1", { includeNumstat: false });
     expect(fixture.runtime.conflictService.getLaneStatus).toHaveBeenCalledWith({ laneId: "lane-1" });
   });
 

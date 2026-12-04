@@ -8,6 +8,7 @@ import { noteFreeModelChatSend, useFreeModelViewer } from "./sponsored/useSponso
 import { ADE_FREE_MODELS_REPORTING_CHAT_MESSAGE, chatReportsToParent, isAdeFreeModelId } from "../../../shared/adeFreeModels";
 import { cloudChatFreeDefaultModelId, isFreeModelId } from "../../../shared/freeModels";
 import { msToNextBeat } from "../../lib/workBeat";
+import { useDocumentVisible } from "../../lib/useDocumentVisible";
 import { sentenceCase } from "../../lib/format";
 import { useServeRemoteBrowserCalls } from "../../lib/remoteBrowserCallHost";
 import { MUSE_LOGIN_COMMAND, PROVIDER_DISPLAY_NAME } from "../../../shared/providers";
@@ -5371,15 +5372,14 @@ export function AgentChatPane({
     () => draftLaunchJobs.some((job) => !isDraftLaunchJobTerminal(job.status)),
     [draftLaunchJobs],
   );
+  const documentVisible = useDocumentVisible();
   const [draftLaunchJobNowMs, setDraftLaunchJobNowMs] = useState(() => Date.now());
   useEffect(() => {
-    if (!hasActiveDraftLaunchJobs || !isTileVisible) return;
+    if (!hasActiveDraftLaunchJobs || !isTileVisible || !documentVisible) return;
     setDraftLaunchJobNowMs(Date.now());
-    const intervalId = window.setInterval(() => {
-      if (document.visibilityState === "visible") setDraftLaunchJobNowMs(Date.now());
-    }, 15 * 1000);
+    const intervalId = window.setInterval(() => setDraftLaunchJobNowMs(Date.now()), 15 * 1000);
     return () => window.clearInterval(intervalId);
-  }, [hasActiveDraftLaunchJobs, isTileVisible]);
+  }, [documentVisible, hasActiveDraftLaunchJobs, isTileVisible]);
   const initialCompanionStateKey = lockSessionId
     ?? initialSessionId
     ?? (isWorkDraftComposer
@@ -8252,13 +8252,11 @@ export function AgentChatPane({
   // another provider event to re-render on.
   const [stallNowMs, setStallNowMs] = useState(() => Date.now());
   useEffect(() => {
-    if (!turnActive || !isTileVisible) return;
+    if (!turnActive || !isTileVisible || !documentVisible) return;
     setStallNowMs(Date.now());
-    const intervalId = window.setInterval(() => {
-      if (document.visibilityState === "visible") setStallNowMs(Date.now());
-    }, 15_000);
+    const intervalId = window.setInterval(() => setStallNowMs(Date.now()), 15_000);
     return () => window.clearInterval(intervalId);
-  }, [turnActive, isTileVisible]);
+  }, [documentVisible, isTileVisible, turnActive]);
   // A quiet turn is only a STALL when it owns no work. A command, tool or
   // subagent still running is the agent deliberately waiting, and saying "stuck"
   // there would be a false alarm on every long build — the exact failure the

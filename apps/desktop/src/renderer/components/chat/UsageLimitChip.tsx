@@ -8,6 +8,7 @@ import { StatusChip, type StatusChipAction } from "../ui/notice/StatusChip";
 import { useAgentChatApi } from "./agentChatApi";
 import { withChatPin } from "./chatMachinePin";
 import { noteTipMoment } from "../../onboarding/tipMoments";
+import { useDocumentVisible } from "../../lib/useDocumentVisible";
 import { plainErrorText } from "../../lib/plainError";
 import { BRAND } from "../../../shared/brand";
 
@@ -40,19 +41,14 @@ export function UsageLimitChip({
 
   // One interval, sized by the model: a minute while the reset is far off, a
   // second inside the last five minutes, none for a static state.
+  const documentVisible = useDocumentVisible();
   const refreshMs = model.refreshMs;
   React.useEffect(() => {
-    if (refreshMs == null) return undefined;
-    const tick = () => {
-      if (document.visibilityState === "visible") setNowMs(Date.now());
-    };
-    const intervalId = window.setInterval(tick, refreshMs);
-    document.addEventListener("visibilitychange", tick);
-    return () => {
-      window.clearInterval(intervalId);
-      document.removeEventListener("visibilitychange", tick);
-    };
-  }, [refreshMs]);
+    if (refreshMs == null || !documentVisible) return undefined;
+    setNowMs(Date.now());
+    const intervalId = window.setInterval(() => setNowMs(Date.now()), refreshMs);
+    return () => window.clearInterval(intervalId);
+  }, [documentVisible, refreshMs]);
 
   // An action belongs to the state and chat it was pressed for. Bumping the run
   // token orphans one still in flight, so its late result neither speaks about

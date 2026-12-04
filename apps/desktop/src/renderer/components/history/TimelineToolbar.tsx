@@ -17,8 +17,6 @@ import {
   Export,
 } from "@phosphor-icons/react";
 import type { ExportHistoryResult, GitConflictState, LaneSummary, OpenProjectBinding } from "../../../shared/types";
-
-const EMPTY_TIMELINE_TOOLBAR_LANES: LaneSummary[] = [];
 import { useTabCopyPin } from "../../state/repositoryScope";
 import { useAppStore } from "../../state/appStore";
 import {
@@ -66,6 +64,8 @@ import { BRAND } from "../../../shared/brand";
 import { laneDisplayName } from "../../../shared/laneDisplayName";
 
 /* ── Constants ──────────────────────────────────────────────── */
+
+const EMPTY_TIMELINE_TOOLBAR_LANES: LaneSummary[] = [];
 
 const VIEW_MODES: { mode: ViewMode; Icon: React.ElementType; tip: string }[] = [
   { mode: "graph", Icon: Graph, tip: "Graph" },

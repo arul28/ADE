@@ -1222,7 +1222,7 @@ Measured on the Windows 11 Pro PC (`windows`, Ryzen 9 7950X3D, 63 GB RAM, Node v
 
 | Metric | How | Before (`a65fc5d6f7`) | After |
 | --- | --- | ---: | ---: |
-| Desktop main start, warm (`bundle` / `ready` / `window` median of 5) | `desktop-main-start.mjs --mode warm --runs 5` (now Windows-compatible) | not runnable on Windows (`pgrep`/`ps`) | **129 / 151 / 295 ms** (min 126 / 149 / 284 ms, `ownBrainsStarted: 0`) |
+| Desktop main start, warm (`bundle` / `ready` / `window` median of 5) | `desktop-main-start.mjs --mode warm --runs 5` (now Windows-compatible) | not runnable on Windows (`pgrep`/`ps`) | **129 / 151 / 295 ms** (min 126 / 149 / 284 ms) |
 | Brain start, no-cache / compile-cache (median of 5) | `brain-start.bench.mts 5` | — | **634.4 / 438.0 ms** (`cli.cjs` 18,773,780 B, -31% with compile cache) |
 | Branch diff file click (1,951 files, 15 clicks) | `branch-file-diff.bench.mts . HEAD~50 15 patch` | 3 git/click, median 258 ms (total 3,876 ms) | **1 git/click, median 35 ms (total 530 ms, 7.4× faster)** |
 | Conflict sweep, unchanged (8 lanes) | `conflict-sweep.bench.mts 8` | 9 git procs, 101–118 ms | **0 git procs, 9–14 ms (~10× faster)** |
@@ -1238,6 +1238,5 @@ Measured on the Windows 11 Pro PC (`windows`, Ryzen 9 7950X3D, 63 GB RAM, Node v
 
 Windows-specific wins included in this branch:
 - Overlapped startup PowerShell DPAPI decrypt (`readExistingOsBoundKeyMaterialAsync`) with `app.whenReady()` setup in `apps/desktop/src/main/main.ts` and deferred `configureGithubShellShim` past first window creation.
-- Deferred synchronous Claude query prewarm in `createSessionInternal` (`agentChatService.ts`) via `setImmediate` (targeting the local new-chat Send → first row open item).
 - Moved `rg` in `ctoOperatorTools.ts`, `ssh -G` in `githubSshAlias.ts`, power probes in `machinePowerReader.ts`, and `gh` in `prService.ts` onto `offThreadSpawn` on Windows (`windowsHide: true`), and eliminated remaining `localeCompare(..., opts)` ICU re-instantiations across main and renderer via `compareTextInsensitive`/`compareTextNumeric`.
 - Added Windows process-tree cleanup and guardrails to `scripts/perf/desktop-main-start.mjs` so Electron main-process start can now be benchmarked directly on Windows.

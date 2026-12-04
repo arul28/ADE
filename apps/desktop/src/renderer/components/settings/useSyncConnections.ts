@@ -7,6 +7,7 @@ import {
 import { showToast } from "../app/toast/toastStore";
 import { plainErrorText } from "../../lib/plainError";
 import { isDegradedSyncSnapshot, readLocalSyncStatus } from "../../lib/localSyncStatusReader";
+import { useDocumentVisible } from "../../lib/useDocumentVisible";
 import { BRAND } from "../../../shared/brand";
 
 export type SyncConnections = ReturnType<typeof useSyncConnections>;
@@ -107,20 +108,34 @@ export function useSyncConnections() {
       if (event.type !== "sync-status" || cancelled) return;
       void refresh().catch(() => {});
     });
-    const refreshWhenVisible = () => {
-      if (cancelled || document.visibilityState !== "visible") return;
-      void refresh().catch(() => {});
+    const refreshOnFocus = () => {
+      if (!cancelled) void refresh().catch(() => {});
     };
-    const interval = window.setInterval(refreshWhenVisible, 5_000);
-    window.addEventListener("focus", refreshWhenVisible);
+    window.addEventListener("focus", refreshOnFocus);
     return () => {
       cancelled = true;
       refreshGeneration.current += 1;
-      window.clearInterval(interval);
-      window.removeEventListener("focus", refreshWhenVisible);
+      window.removeEventListener("focus", refreshOnFocus);
       dispose();
     };
   }, [refresh]);
+
+  const documentVisible = useDocumentVisible();
+  const hasVisibleHydratedRef = useRef(false);
+  useEffect(() => {
+    if (!documentVisible) {
+      hasVisibleHydratedRef.current = true;
+      return;
+    }
+    if (hasVisibleHydratedRef.current) {
+      void refresh().catch(() => {});
+    }
+    hasVisibleHydratedRef.current = true;
+    const interval = window.setInterval(() => {
+      void refresh().catch(() => {});
+    }, 5_000);
+    return () => window.clearInterval(interval);
+  }, [documentVisible, refresh]);
 
   // When remote-bound, routed listDevices() describes that remote machine.
   // Derive this computer's connected devices from the local snapshot's live peers;

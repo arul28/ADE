@@ -24,8 +24,6 @@ import { useCommitViewPrefs } from "./commitViewPrefs";
 import { useHistoryLaneSync } from "./useHistoryLaneSync";
 import type { TimelineEvent } from "./timelineTypes";
 import type { GitCommitSummary, LaneSummary, OpenProjectBinding, OperationRecord } from "../../../shared/types";
-
-const EMPTY_HISTORY_LANES: LaneSummary[] = [];
 import {
   createLaneMachineRouter,
   foreignLaneKey,
@@ -37,6 +35,8 @@ import { pinKey } from "../../state/pinKey";
 import { machineScopedId, type MachineReadLoad } from "../../state/foreignMachineReads";
 import type { HistoryMachineSource } from "./useTimelineStore";
 import { laneDisplayName } from "../../../shared/laneDisplayName";
+
+const EMPTY_HISTORY_LANES: LaneSummary[] = [];
 
 const TimelineGraph = React.lazy(async () => {
   const mod = await import("./TimelineGraph");

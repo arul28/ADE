@@ -732,7 +732,7 @@ function readBundledPackageJson(): Record<string, unknown> | null {
 
 function readBundledAdeReleaseRepository(): string {
   const packageJson = readBundledPackageJson();
-  const bundledRepository = normalizeAdeReleaseRepository(packageJson?.adeReleaseRepository);
+  const bundledRepository = normalizeAdeReleaseRepository(packageJson ? packageJson.adeReleaseRepository : undefined);
   if (bundledRepository) return bundledRepository;
   if (!app.isPackaged) {
     return normalizeAdeReleaseRepository(process.env.ADE_RELEASE_REPOSITORY)

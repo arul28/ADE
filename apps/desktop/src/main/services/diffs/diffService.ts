@@ -283,22 +283,6 @@ function readCommitCompareRef(compareRef: string | undefined): string {
   return ref;
 }
 
-function resolveGitFilePath(worktreePath: string, filePath: string): { absPath: string; gitPath: string } {
-  if (!filePath.trim()) {
-    throw new Error("File path is required");
-  }
-  if (filePath.includes("\0")) {
-    throw new Error("File path contains an invalid null byte");
-  }
-  const root = fs.realpathSync(worktreePath);
-  const absPath = resolvePathWithinRoot(root, filePath, { allowMissing: true });
-  const gitPath = path.relative(root, absPath).replace(/\\/g, "/");
-  if (!gitPath || gitPath.startsWith("../") || gitPath === "..") {
-    throw new Error(PATH_ESCAPES_ROOT_MESSAGE);
-  }
-  return { absPath, gitPath };
-}
-
 /**
  * A lane-sharing guest's read (`refuseIgnored`): refuses a file under `.ade/`
  * (ADE's own state), a file git ignores (`.env`, keys), and a link that
@@ -409,6 +393,13 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
     renameByPath: Map<string, string> | null;
   };
   const branchCompareCache = new Map<string, BranchCompareCacheEntry>();
+  const putBranchCompareCache = (cacheKey: string, entry: BranchCompareCacheEntry): void => {
+    if (branchCompareCache.size >= 32 && !branchCompareCache.has(cacheKey)) {
+      const oldest = branchCompareCache.keys().next().value;
+      if (oldest !== undefined) branchCompareCache.delete(oldest);
+    }
+    branchCompareCache.set(cacheKey, entry);
+  };
   const readBranchRefPair = async (
     worktreePath: string,
     baseRef: string,
@@ -430,8 +421,15 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
     cacheKey: string;
     refPair: { headSha: string; baseIdentity: string } | null;
   }> => {
-    const cacheKey = `${worktreePath}\0${baseRef.trim()}\0${branchRef.trim()}`;
-    const refPair = await readBranchRefPair(worktreePath, baseRef);
+    const trimmedBase = baseRef.trim();
+    const trimmedBranch = branchRef.trim();
+    const cacheKey = `${worktreePath}\0${trimmedBase}\0${trimmedBranch}`;
+    // Primary lanes (branch === base) compare against dynamic `@{upstream}`
+    // (e.g. `origin/main`), whose ref can advance on push/fetch or upstream
+    // rebinding while local `HEAD` and `refs/heads/<base>` stay unchanged.
+    const refPair = trimmedBranch === trimmedBase
+      ? null
+      : await readBranchRefPair(worktreePath, trimmedBase);
     if (refPair) {
       const cached = branchCompareCache.get(cacheKey);
       if (cached && cached.headSha === refPair.headSha && cached.baseIdentity === refPair.baseIdentity) {
@@ -446,11 +444,7 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
     }
     const resolved = await resolveBranchCompareBase(worktreePath, baseRef, branchRef);
     if (refPair) {
-      if (branchCompareCache.size >= 32) {
-        const oldest = branchCompareCache.keys().next().value;
-        if (oldest !== undefined) branchCompareCache.delete(oldest);
-      }
-      branchCompareCache.set(cacheKey, {
+      putBranchCompareCache(cacheKey, {
         headSha: refPair.headSha,
         baseIdentity: refPair.baseIdentity,
         label: resolved.label,
@@ -468,11 +462,7 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
     renameByPath: Map<string, string>,
   ): void => {
     if (!refPair) return;
-    if (branchCompareCache.size >= 32 && !branchCompareCache.has(cacheKey)) {
-      const oldest = branchCompareCache.keys().next().value;
-      if (oldest !== undefined) branchCompareCache.delete(oldest);
-    }
-    branchCompareCache.set(cacheKey, {
+    putBranchCompareCache(cacheKey, {
       headSha: refPair.headSha,
       baseIdentity: refPair.baseIdentity,
       label,

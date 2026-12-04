@@ -1,4 +1,7 @@
-import { parseAgentChatTranscriptBufferWithOffsets } from "../../../shared/chatTranscript";
+import {
+  parseAgentChatTranscript,
+  parseTranscriptLineEnvelope,
+} from "../../../shared/chatTranscript";
 import type { AgentChatEventEnvelope } from "../../../shared/types/chat";
 import {
   readHistoryFileRange,
@@ -149,15 +152,62 @@ async function readHistoryPage(
 }
 
 /**
- * The envelopes of `sessionId` in `slice` (whole JSONL rows that start at
- * byte `sliceStart`), with each row's byte offset.
+ * Fallback byte-offset scanner used only when a custom/mocked
+ * `parseAgentChatTranscript` implementation ignores `options.outStartOffsets`.
+ * Production calls populate `outStartOffsets` in the single parse pass and
+ * never invoke this path.
+ */
+export function computeTranscriptLineStartOffsets(
+  raw: string,
+  startOffset: number,
+  sessionId: string,
+): number[] {
+  const offsets: number[] = [];
+  let lineStart = 0;
+  let byteOffset = 0;
+  const len = raw.length;
+  while (lineStart < len) {
+    const nl = raw.indexOf("\n", lineStart);
+    const lineEnd = nl >= 0 ? nl + 1 : len;
+    const rawLine = raw.slice(lineStart, lineEnd);
+    const trimmed = rawLine.trim();
+    if (trimmed.length > 0 && parseTranscriptLineEnvelope(trimmed, sessionId) !== null) {
+      offsets.push(startOffset + byteOffset);
+    }
+    byteOffset += Buffer.byteLength(rawLine, "utf8");
+    lineStart = lineEnd;
+  }
+  return offsets;
+}
+
+/**
+ * Single-pass JSONL parser over a UTF-8 `Buffer` slice: decodes once and runs
+ * `JSON.parse` once via `parseAgentChatTranscript` while recording exact byte
+ * start offsets.
  */
 function parsePageSlice(
   slice: Buffer,
   sliceStart: number,
   sessionId: string,
 ): Pick<TranscriptHistoryPageRead, "envelopes" | "envelopeStartOffsets"> {
-  return parseAgentChatTranscriptBufferWithOffsets(slice, sliceStart, sessionId);
+  const raw = slice.toString("utf8");
+  const envelopeStartOffsets: number[] = [];
+  const envelopes = parseAgentChatTranscript(raw, {
+    sessionIdFilter: sessionId,
+    startOffset: sliceStart,
+    outStartOffsets: envelopeStartOffsets,
+    byteLength: (line) => Buffer.byteLength(line, "utf8"),
+  }).filter((entry) => entry.sessionId === sessionId);
+  if (envelopeStartOffsets.length === envelopes.length) {
+    return { envelopes, envelopeStartOffsets };
+  }
+  const fallbackOffsets = computeTranscriptLineStartOffsets(raw, sliceStart, sessionId);
+  return {
+    envelopes,
+    envelopeStartOffsets: fallbackOffsets.length === envelopes.length
+      ? fallbackOffsets
+      : envelopes.map(() => sliceStart),
+  };
 }
 
 /**

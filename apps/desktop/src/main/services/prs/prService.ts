@@ -148,7 +148,8 @@ import { resolvePrNextStepFromStatus } from "../../../shared/prNextStep";
 import type { ChecksRollup, ChecksRollupCheckRun, ChecksRollupCommitStatus } from "../../../shared/prChecksRollup";
 import { createRequiredChecksResolver } from "./requiredChecks";
 import { spawn } from "node:child_process";
-import { offThreadSpawnEnabled, spawnOffThread, terminateOffThreadChildTree } from "../shared/offThreadSpawn";
+import { execFileOffThread, offThreadSpawnEnabled } from "../shared/offThreadSpawn";
+import { terminateProcessTree } from "../shared/processExecution";
 import { branchNameFromHeadRef, formatGitExecutionError, GIT_REMOTE_FETCH_TIMEOUT_MS, runGit } from "../git/git";
 import { isGitWorktreeRoot } from "../git/gitWorktreeRoot";
 import { classifyGitPushFailure } from "../git/gitPushFailure";
@@ -8642,36 +8643,39 @@ export function createPrService({
     } catch {
       ghToken = null;
     }
+    if (offThreadSpawnEnabled()) {
+      const res = await execFileOffThread("gh", ghArgs, {
+        cwd: opts.cwd,
+        envPatch: ghToken ? { GH_TOKEN: ghToken, GITHUB_TOKEN: ghToken } : undefined,
+        timeoutMs,
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      return {
+        exitCode: res.timedOut ? 124 : (res.exitCode ?? 1),
+        stdout: res.stdout,
+        stderr: res.stderr,
+      };
+    }
     return await new Promise<GhRunResult>((resolve) => {
       let stdout = "";
       let stderr = "";
       let settled = false;
       let timer: NodeJS.Timeout | null = null;
 
-      const useOffThread = offThreadSpawnEnabled();
-      const child = useOffThread
-        ? spawnOffThread("gh", ghArgs, {
-            cwd: opts.cwd,
-            envPatch: ghToken ? { GH_TOKEN: ghToken, GITHUB_TOKEN: ghToken } : undefined,
-          })
-        : spawn("gh", ghArgs, {
-            cwd: opts.cwd,
-            env: ghToken ? { ...process.env, GH_TOKEN: ghToken, GITHUB_TOKEN: ghToken } : process.env,
-            stdio: ["ignore", "pipe", "pipe"],
-            windowsHide: true,
-          });
+      const child = spawn("gh", ghArgs, {
+        cwd: opts.cwd,
+        env: ghToken ? { ...process.env, GH_TOKEN: ghToken, GITHUB_TOKEN: ghToken } : process.env,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
 
       const finish = (code: number) => {
         if (settled) return;
         settled = true;
         if (timer) clearTimeout(timer);
-        try {
-          if (useOffThread && "killTree" in child) {
-            terminateOffThreadChildTree(child, "SIGKILL");
-          } else {
-            child.kill("SIGKILL");
-          }
-        } catch { /* noop */ }
+        if (child.exitCode === null && child.signalCode === null) {
+          try { terminateProcessTree(child, "SIGKILL"); } catch { /* noop */ }
+        }
         resolve({ exitCode: code, stdout, stderr });
       };
 

@@ -24,19 +24,23 @@ function prBadgePrefix(state: PrState): string {
   }
 }
 
-const SHORT_DATE_FMT = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+import { wallClockAsUtc } from "../../../../shared/formatting";
+
+const SHORT_DATE_FMT = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
 const FULL_TIMESTAMP_FMT = new Intl.DateTimeFormat(undefined, {
   month: "short",
   day: "numeric",
   year: "numeric",
   hour: "2-digit",
   minute: "2-digit",
+  timeZone: "UTC",
 });
 const SHORT_TIMESTAMP_FMT = new Intl.DateTimeFormat(undefined, {
   month: "short",
   day: "numeric",
   hour: "2-digit",
   minute: "2-digit",
+  timeZone: "UTC",
 });
 
 /** Relative "time ago" label: "just now", "3m ago", "2h ago", "5d ago", or a short date. */
@@ -49,7 +53,7 @@ export function formatTimeAgo(iso: string | null): string {
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`;
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`;
   if (diff < 604_800_000) return `${Math.floor(diff / 86_400_000)}d ago`;
-  return SHORT_DATE_FMT.format(d);
+  return SHORT_DATE_FMT.format(wallClockAsUtc(d));
 }
 
 /** Compact relative label without "ago" suffix: "now", "3m", "2h", "5d", "2mo". */
@@ -73,7 +77,7 @@ export function formatTimestampFull(iso: string | null): string {
   if (!iso) return "---";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return FULL_TIMESTAMP_FMT.format(d);
+  return FULL_TIMESTAMP_FMT.format(wallClockAsUtc(d));
 }
 
 /** Short date/time label: "Jan 15, 02:30 PM" */
@@ -81,5 +85,5 @@ export function formatTimestampShort(iso: string | null): string {
   if (!iso) return "---";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return SHORT_TIMESTAMP_FMT.format(d);
+  return SHORT_TIMESTAMP_FMT.format(wallClockAsUtc(d));
 }

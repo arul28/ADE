@@ -28,8 +28,10 @@ export function relativeTime(iso: string): string {
   return `${days}d`;
 }
 
-const CLOCK_TIME_FORMATTER = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-const SHORT_DATE_FORMATTER = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+import { wallClockAsUtc } from "../../../shared/formatting";
+
+const CLOCK_TIME_FORMATTER = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", timeZone: "UTC" });
+const SHORT_DATE_FORMATTER = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
 
 /** "9:00 AM", "9:00 AM tomorrow", or a date once it is further out. */
 export function fireTimeLabel(iso: string | null | undefined): string {
@@ -37,13 +39,14 @@ export function fireTimeLabel(iso: string | null | undefined): string {
   const fireAt = Date.parse(iso);
   if (!Number.isFinite(fireAt)) return "";
   const when = new Date(fireAt);
-  const clock = CLOCK_TIME_FORMATTER.format(when);
+  const utcWhen = wallClockAsUtc(when);
+  const clock = CLOCK_TIME_FORMATTER.format(utcWhen);
   const dayKey = (date: Date) => `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
   const today = new Date();
   const tomorrow = new Date(today.getTime() + 24 * 60 * 60 * 1000);
   if (dayKey(when) === dayKey(today)) return clock;
   if (dayKey(when) === dayKey(tomorrow)) return `${clock} tomorrow`;
-  const date = SHORT_DATE_FORMATTER.format(when);
+  const date = SHORT_DATE_FORMATTER.format(utcWhen);
   return `${date}, ${clock}`;
 }
 

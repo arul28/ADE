@@ -276,11 +276,17 @@ function CtoThreadPage({ active }: { active: boolean }) {
 
   /* ── Data loading ── */
 
+  const ctoPinRef = useRef(ctoPin);
+  ctoPinRef.current = ctoPin;
+  const ctoPinKey = ctoPin?.key ?? null;
+
   const loadSummary = useCallback(async () => {
-    if (!window.ade?.cto || !ctoPin) return;
+    const pin = ctoPinRef.current;
+    const ctoApi = window.ade?.cto;
+    if (!ctoApi || !pin) return;
     const key = sessionCacheKey;
     try {
-      const snapshot = await window.ade.cto.getState({}, ctoPin);
+      const snapshot = await ctoApi.getState({}, pin);
       if (isCurrentCto(key)) {
         setCtoIdentity(snapshot.identity);
         setHomeCrossMachine(readCrossMachineCapability(snapshot));
@@ -288,8 +294,8 @@ function CtoThreadPage({ active }: { active: boolean }) {
     } catch {
       // Non-fatal: keep the waking state and let the session/lane effects retry.
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- isCurrentCto reads a ref
-  }, [ctoPin, sessionCacheKey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- isCurrentCto and ctoPinRef read refs; keyed on ctoPinKey
+  }, [ctoPinKey, sessionCacheKey]);
 
   // A different home (or tab) is a different CTO. Drop everything read from
   // the previous one before anything reads from the new one.
@@ -349,12 +355,10 @@ function CtoThreadPage({ active }: { active: boolean }) {
 
   // Ensure the persistent session. Re-runs when the primary lane hydrates (D6
   // race) so a slow lanes store shows the waking state, never an error card.
-  const ctoPinRef = useRef(ctoPin);
-  ctoPinRef.current = ctoPin;
-  const ctoPinKey = ctoPin?.key ?? null;
   useEffect(() => {
     const pin = ctoPinRef.current;
-    if (!active || !window.ade?.cto || !pin) return;
+    const ctoApi = window.ade?.cto;
+    if (!active || !ctoApi || !pin) return;
     if (!identityLoaded || needsModelPick || !primaryLaneId) return;
 
     let cancelled = false;
@@ -367,24 +371,12 @@ function CtoThreadPage({ active }: { active: boolean }) {
     setError(null);
 
     const attempt = () => {
-      void window.ade.cto!.ensureSession({}, pin)
+      void ctoApi.ensureSession({}, pin)
         .then((next) => {
           if (cancelled) return;
           ctoPrimarySessions.set(sessionCacheKey, next);
           wakingRetriesRef.current = 0;
-          setSession((prev) =>
-            prev
-            && prev.id === next.id
-            && prev.laneId === next.laneId
-            && prev.status === next.status
-            && prev.model === next.model
-            && prev.modelId === next.modelId
-            && prev.provider === next.provider
-            && prev.lastActivityAt === next.lastActivityAt
-            && JSON.stringify(prev.fallbackChain ?? null) === JSON.stringify(next.fallbackChain ?? null)
-              ? prev
-              : next,
-          );
+          setSession((prev) => (prev && JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
         })
         .catch((err) => {
           if (cancelled) return;

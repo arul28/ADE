@@ -5,15 +5,15 @@ import { AGENT_CHAT_PERMISSION_MODE_VALUES } from "../../../../shared/types/chat
 // Mock async execFile on node:child_process (and keep off-thread spawn disabled
 // in this unit suite so Windows and POSIX exercise the same deterministic path).
 const execFileSyncMock = vi.fn();
-vi.mock("../../shared/offThreadSpawn", async () => {
-  const actual = await vi.importActual<typeof import("../../shared/offThreadSpawn")>("../../shared/offThreadSpawn");
+vi.mock("../../shared/offThreadSpawn", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
     offThreadSpawnEnabled: () => false,
   };
 });
-vi.mock("node:child_process", async () => {
-  const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
     execFile: (cmd: unknown, argv: unknown, opts: unknown, cb: (err: unknown, stdout?: string) => void) => {

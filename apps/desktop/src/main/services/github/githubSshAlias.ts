@@ -1,4 +1,4 @@
-import { execFile, spawnSync, type ExecFileException } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { captureError } from "../../../shared/sentry/capture";
 import { forwardLogToSentry } from "../../../shared/sentry/logBridge";
 import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
@@ -206,9 +206,9 @@ function runSshConfigLookup(remote: SshRemote): Promise<SshConfigLookup> {
     })
       .then((res) => {
         if (res.error || res.exitCode !== 0) {
-          const err = (res.error ?? Object.assign(new Error(`ssh exited with code ${res.exitCode}`), {
-            code: res.timedOut ? "ETIMEDOUT" : res.exitCode,
-          })) as { code?: unknown };
+          const err: { code?: unknown } = res.error
+            ? (res.error as NodeJS.ErrnoException)
+            : { code: res.timedOut ? "ETIMEDOUT" : res.exitCode };
           reportLookupFailure(remote, err, Boolean(res.timedOut));
           return { hostname: null, failed: !isMissingSsh(err), missing: isMissingSsh(err) };
         }

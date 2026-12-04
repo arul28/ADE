@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import type { AiSettingsStatus, CloudAgentProvider } from "../../../../shared/types";
 import { useAppStore } from "../../../state/appStore";
 import { useTabCopyPin } from "../../../state/repositoryScope";
+import { useDocumentVisible } from "../../../lib/useDocumentVisible";
 import {
   ADE_BROWSER_VIEW_OCCLUSION_END_EVENT,
   ADE_BROWSER_VIEW_OCCLUSION_START_EVENT,
@@ -221,11 +222,11 @@ export function CloudAgentsQuickViewButton({
   // Keep polling while connected too — at the cache's connected TTL, so a
   // credential removed in this same window hides the button within a minute
   // instead of surviving until the next focus event or remount.
+  const documentVisible = useDocumentVisible();
   useEffect(() => {
-    if (!shouldAutoCheckVisibility || !activeProjectRoot || !visible) return undefined;
+    if (!shouldAutoCheckVisibility || !activeProjectRoot || !visible || !documentVisible) return undefined;
     let cancelled = false;
     const interval = window.setInterval(() => {
-      if (document.visibilityState !== "visible") return;
       void loadVisibility().then((next) => {
         if (!cancelled) setVisible(next);
       });
@@ -234,7 +235,7 @@ export function CloudAgentsQuickViewButton({
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [activeProjectVisibilityKey, activeProjectRoot, loadVisibility, shouldAutoCheckVisibility, visible]);
+  }, [activeProjectVisibilityKey, activeProjectRoot, documentVisible, loadVisibility, shouldAutoCheckVisibility, visible]);
 
   // Disconnected retry: backs off while the provider stays unconnected, pauses
   // while the page is hidden, and reads at once when it becomes visible.

@@ -1600,7 +1600,6 @@ import {
   isDroppedSteerDeliveryState,
   isSettledSteerDeliveryState,
   parseAgentChatTranscript,
-  parseAgentChatTranscriptWithOffsets,
   steerReachedModel,
   type UserMessageChatEvent,
 } from "../../../shared/chatTranscript";
@@ -1665,6 +1664,7 @@ import { chatProfileFor, offersAutoInOpenCodeWords } from "../../../shared/provi
 import {
   CHAT_EVENT_HISTORY_PAGE_DEFAULT_BYTES,
   CHAT_EVENT_HISTORY_PAGE_MAX_BYTES,
+  computeTranscriptLineStartOffsets,
   omittedHistoryRowMayHoldMessage,
   readTranscriptHistoryPage,
   readEnvelopesBackToSequence,
@@ -18910,13 +18910,25 @@ export function createAgentChatService(args: {
       tail: { raw, truncated, startOffset, endOffset },
     } = args;
     const hasCapNotice = raw.includes(CHAT_TRANSCRIPT_LIMIT_NOTICE.trim());
-    const { envelopes, envelopeStartOffsets } = parseAgentChatTranscriptWithOffsets(raw, startOffset, sessionId);
+    const envelopeStartOffsets: number[] = [];
+    const envelopes = parseAgentChatTranscript(raw, {
+      sessionIdFilter: sessionId,
+      startOffset,
+      outStartOffsets: envelopeStartOffsets,
+      byteLength: (line) => Buffer.byteLength(line, "utf8"),
+    }).filter((entry) =>
+      entry.sessionId === sessionId
+      && entry.event
+      && typeof entry.event === "object");
+    const resolvedStartOffsets = envelopeStartOffsets.length === envelopes.length
+      ? envelopeStartOffsets
+      : computeTranscriptLineStartOffsets(raw, startOffset, sessionId);
     const envelopeStartOffsetByIdentity = new WeakMap<AgentChatEventEnvelope, number | null>();
-    const offsetsAlignWithParsedEnvelopes = envelopeStartOffsets.length === envelopes.length;
+    const offsetsAlignWithParsedEnvelopes = resolvedStartOffsets.length === envelopes.length;
     for (let index = 0; index < envelopes.length; index += 1) {
       envelopeStartOffsetByIdentity.set(
         envelopes[index]!,
-        offsetsAlignWithParsedEnvelopes ? envelopeStartOffsets[index]! : null,
+        offsetsAlignWithParsedEnvelopes ? resolvedStartOffsets[index]! : null,
       );
     }
     const entry: TranscriptHistoryCacheEntry = {
@@ -60382,14 +60394,7 @@ export function createAgentChatService(args: {
 
     if (effectiveProvider === "claude") {
       ensureClaudeSessionRuntime(managed);
-      // Defer prewarm past the createSession reply so the RPC response and an
-      // immediate first sendMessage are not delayed behind SDK/MCP/plugin setup.
-      setImmediate(() => {
-        if (managedSessions.get(sessionId) !== managed) return;
-        if (managed.session.archivedAt || managed.runtime?.kind !== "claude") return;
-        if (managed.runtime.query || managed.runtime.queryStartPromise || managed.runtime.activeTurnId) return;
-        prewarmClaudeQuery(managed);
-      });
+      prewarmClaudeQuery(managed);
     }
 
     if (parentPermissionCeiling) {

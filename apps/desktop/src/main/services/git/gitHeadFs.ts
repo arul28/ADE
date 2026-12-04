@@ -167,6 +167,31 @@ async function readPackedRef(commonDir: string, ref: string): Promise<string | n
  * ref chains. Anything else answers `fallback` so the caller runs
  * `git rev-parse HEAD`.
  */
+type SingleRefFsResult =
+  | { status: "ok"; sha: string }
+  | { status: "missing" }
+  | { status: "fallback"; reason: string };
+
+async function resolveSingleRefInGitDirs(dirs: GitDirs, candidate: string): Promise<SingleRefFsResult> {
+  let ref = candidate;
+  for (let hop = 0; hop < MAX_SYMREF_HOPS; hop += 1) {
+    if (!isSafeRefName(ref)) return { status: "fallback", reason: "ref_name_unsafe" };
+    let value = await readLooseRef(path.join(dirs.gitDir, ref));
+    if (value === null && dirs.commonDir !== dirs.gitDir) {
+      value = await readLooseRef(path.join(dirs.commonDir, ref));
+    }
+    if (value === null) {
+      const packed = await readPackedRef(dirs.commonDir, ref);
+      if (packed === "too_big") return { status: "fallback", reason: "packed_refs_too_big" };
+      return packed ? { status: "ok", sha: packed } : { status: "missing" };
+    }
+    if (OID_RE.test(value)) return { status: "ok", sha: value };
+    if (!value.startsWith("ref:")) return { status: "fallback", reason: "loose_ref_odd" };
+    ref = value.slice(4).trim();
+  }
+  return { status: "fallback", reason: "symref_too_deep" };
+}
+
 export async function readHeadShaViaFs(worktreePath: string): Promise<HeadShaFsResult> {
   if (process.env.GIT_DIR || process.env.GIT_COMMON_DIR) {
     return { status: "fallback", reason: "git_env_redirect" };
@@ -185,7 +210,7 @@ export async function readHeadShaViaFs(worktreePath: string): Promise<HeadShaFsR
     if (OID_RE.test(head)) return { status: "ok", sha: head };
     if (!head.startsWith("ref:")) return { status: "fallback", reason: "head_odd" };
 
-    let ref = head.slice(4).trim();
+    const ref = head.slice(4).trim();
     if (ref === "refs/heads/.invalid") return { status: "fallback", reason: "reftable" };
     try {
       await fs.promises.access(path.join(commonDir, "reftable"));
@@ -194,20 +219,9 @@ export async function readHeadShaViaFs(worktreePath: string): Promise<HeadShaFsR
       // Files backend.
     }
 
-    for (let hop = 0; hop < MAX_SYMREF_HOPS; hop += 1) {
-      if (!isSafeRefName(ref)) return { status: "fallback", reason: "ref_name_unsafe" };
-      let value = await readLooseRef(path.join(gitDir, ref));
-      if (value === null && commonDir !== gitDir) value = await readLooseRef(path.join(commonDir, ref));
-      if (value === null) {
-        const packed = await readPackedRef(commonDir, ref);
-        if (packed === "too_big") return { status: "fallback", reason: "packed_refs_too_big" };
-        return packed ? { status: "ok", sha: packed } : { status: "unborn" };
-      }
-      if (OID_RE.test(value)) return { status: "ok", sha: value };
-      if (!value.startsWith("ref:")) return { status: "fallback", reason: "loose_ref_odd" };
-      ref = value.slice(4).trim();
-    }
-    return { status: "fallback", reason: "symref_too_deep" };
+    const resolved = await resolveSingleRefInGitDirs(dirs, ref);
+    if (resolved.status === "missing") return { status: "unborn" };
+    return resolved;
   } catch (error) {
     return { status: "fallback", reason: error instanceof FsHeadFallback ? error.reason : "io_error" };
   }
@@ -231,27 +245,6 @@ export async function resolveGitDirViaFs(worktreePath: string): Promise<string |
   } catch {
     return null;
   }
-}
-
-async function resolveSingleRefInGitDirs(dirs: GitDirs, candidate: string): Promise<string | "fallback" | null> {
-  if (!isSafeRefName(candidate)) return null;
-  let ref = candidate;
-  for (let hop = 0; hop < MAX_SYMREF_HOPS; hop += 1) {
-    let value = await readLooseRef(path.join(dirs.gitDir, ref));
-    if (value === null && dirs.commonDir !== dirs.gitDir) {
-      value = await readLooseRef(path.join(dirs.commonDir, ref));
-    }
-    if (value === null) {
-      const packed = await readPackedRef(dirs.commonDir, ref);
-      if (packed === "too_big") return "fallback";
-      return packed;
-    }
-    if (OID_RE.test(value)) return value;
-    if (!value.startsWith("ref:")) return "fallback";
-    ref = value.slice(4).trim();
-    if (!isSafeRefName(ref)) return "fallback";
-  }
-  return "fallback";
 }
 
 /**
@@ -287,7 +280,7 @@ export async function readRefShaViaFs(
     }
     if (trimmed.startsWith("refs/")) {
       const resolved = await resolveSingleRefInGitDirs(dirs, trimmed);
-      return resolved && resolved !== "fallback" ? resolved : null;
+      return resolved.status === "ok" ? resolved.sha : null;
     }
     // Check git's higher-precedence locations first so a tag or top-level
     // pseudoref of the same name falls back to git instead of shadowing.
@@ -303,12 +296,12 @@ export async function readRefShaViaFs(
     ];
     for (const candidate of candidates) {
       const resolved = await resolveSingleRefInGitDirs(dirs, candidate);
-      if (resolved === "fallback") return null;
-      if (resolved) {
+      if (resolved.status === "fallback") return null;
+      if (resolved.status === "ok") {
         // An annotated tag file stores the tag object SHA rather than a commit
         // SHA; keep rev-parse exact by deferring tags to git.
         if (candidate.startsWith("refs/tags/")) return null;
-        return resolved;
+        return resolved.sha;
       }
     }
     return null;
@@ -331,33 +324,17 @@ export async function readRefIdentityViaFs(
 ): Promise<string | null> {
   const trimmed = refName.trim();
   if (!trimmed || trimmed.startsWith("-")) return null;
-  if (OID_RE.test(trimmed)) return trimmed;
   if (HEAD_RELATIVE_RE.test(trimmed)) {
-    const headSha = knownHeadSha ?? (() => null)();
-    if (headSha) return `${headSha}:${trimmed}`;
+    if (knownHeadSha) return `${knownHeadSha}:${trimmed}`;
     const head = await readHeadShaViaFs(worktreePath);
     return head.status === "ok" ? `${head.sha}:${trimmed}` : null;
   }
-  if (process.env.GIT_DIR || process.env.GIT_COMMON_DIR) return null;
-  try {
-    const dirs = await resolveGitDirs(worktreePath);
-    if ("status" in dirs) return null;
-    try {
-      await fs.promises.access(path.join(dirs.commonDir, "reftable"));
-      return null;
-    } catch {
-      // Files backend.
-    }
-    const candidates = trimmed.startsWith("refs/")
-      ? [trimmed]
-      : [`refs/heads/${trimmed}`, `refs/remotes/${trimmed}`, `refs/remotes/origin/${trimmed}`, `refs/tags/${trimmed}`];
-    for (const candidate of candidates) {
-      const resolved = await resolveSingleRefInGitDirs(dirs, candidate);
-      if (resolved === "fallback") return null;
-      if (resolved) return resolved;
-    }
-    return null;
-  } catch {
-    return null;
+  const direct = await readRefShaViaFs(worktreePath, trimmed);
+  if (direct) return direct;
+  // Remote-only base branch (e.g. a clone that never checked out `main`)
+  // resolves via `origin/<base>` in `resolveBranchCompareBase`.
+  if (!trimmed.startsWith("refs/") && !trimmed.includes("/")) {
+    return await readRefShaViaFs(worktreePath, `origin/${trimmed}`);
   }
+  return null;
 }
