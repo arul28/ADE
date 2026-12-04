@@ -7445,11 +7445,13 @@ async function runTool(args: {
       // is asked in its own chat. Never taken from the arguments. A chatless
       // `ade --role cto` is not a person: an agent's shell can claim that role
       // (the same rule as answering a card, above).
-      // A computer that is not a new lane's (make, copy, move) is never the
-      // CTO's call: it is an agent there, and the person answers its card.
+      // A computer that is not a new lane's (make, copy, move) or changing
+      // agent limits (`set_limits`) is never the CTO's call: it is an agent
+      // there, so only a person's own click can grant or widen always-allow.
       const makesComputer = domain === "cloud" && CLOUD_COMPUTER_MAKE_ACTIONS.has(action);
+      const personOnlyDesktop = domain === "cloud" && (makesComputer || action === "set_limits");
       const callerIsPerson = mayUseUserOnlyActions(session)
-        || (!makesComputer && callerIsCto && !isTrustedChatlessAdeCliCaller(session) && await callerIsTrustedCto(runtime, session));
+        || (!personOnlyDesktop && callerIsCto && !isTrustedChatlessAdeCliCaller(session) && await callerIsTrustedCto(runtime, session));
       // An outside app on an ADE MCP connection with write access (the runner
       // gives it the operator role) has no chat: it is an unattended agent,
       // held to the agent limits. Read only runs as `agent` and stays a

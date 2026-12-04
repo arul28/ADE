@@ -1780,16 +1780,32 @@ brain can read it.
   limits.
 - **Asking first**: `lane_launch` asks with the same `approve()` as
   `cloud.create`: a card in an attended chat, the agent limits (daily count,
-  largest size, credits) in a full-auto chat or automation.
+  largest size, credits) in a full-auto chat or automation. On a cloud lane
+  start card (Linux or Mac), the one-time start stays the default action, and
+  secondary always-allow options let the person stop being asked for this agent
+  (a scout on every machine, or this chat), any agent in this project (by git
+  repository, on all machines), or all agents in DAEX. Only a person's own click
+  on the card can save an always-allow (agents, automations, DAEX MCP apps and
+  CLI callers can never grant or widen one). Saved rules live on the account in
+  `CloudAgentLimits.alwaysAllow` (`GET/PUT /cloud/limits`), cover starting lane
+  computers only (Linux and Mac rules are separate, and Mac cards state their
+  higher credit rate), never apply to outside DAEX MCP apps, and still enforce
+  credits, the daily count, largest size and plan limits (when a limit blocks an
+  always-allowed start in a chat, DAEX asks on a card instead of silently
+  failing). Every saved rule can be viewed and removed in Settings › DAEX Cloud
+  › What agents may do (`CloudAgentLimitsCard` on desktop/web, `CloudLimitsScreen`
+  on iPhone). Older apps that don't know `adeCloudLaneApproval` still render
+  the one-time start and Decline via standard question options.
 - **"May they start a Mac?"** (`CloudAgentLimits.allowMacStart`, default
   false in every preset): with "make or change computers" also on, a
   full-auto chat or an automation may start a DAEX Cloud Mac with no card,
-  within the daily count; otherwise a Mac start always shows the card. Turning
-  it on is loosening the limits, so it needs the person. Desktop and web
-  Settings show it under Largest size (`CloudAgentLimitsCard`), the phone in
-  `CloudLimitsScreen`, the CLI as `daex cloud limits --allow-mac-start on|off`.
-  `PUT /cloud/limits` keeps it through a save of any other field, and the
-  `saveLimits` account call passes it on.
+  within the daily count; otherwise a Mac start shows the card unless a saved
+  Mac always-allow rule covers the caller. Turning `allowMacStart` on is
+  loosening the limits, so it needs the person. Desktop and web Settings show it
+  under Largest size (`CloudAgentLimitsCard`), the phone in `CloudLimitsScreen`,
+  the CLI as `daex cloud limits --allow-mac-start on|off`. `PUT /cloud/limits`
+  keeps both `allowMacStart` and `alwaysAllow` through a save of any other
+  field, and the `saveLimits` account call passes them on.
 - **A computer with no lane** (`create`, `copy`, `move`) carries `makesComputer`:
   always a card in the agent's chat, refused when nobody can answer
   (`CLOUD_AGENT_NO_COMPUTER_MESSAGE`).

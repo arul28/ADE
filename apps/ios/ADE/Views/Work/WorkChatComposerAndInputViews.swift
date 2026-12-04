@@ -1397,6 +1397,28 @@ struct WorkStructuredQuestionCard: View {
   }
 
   var body: some View {
+    if let cloudCard = question.cloudLaneApproval {
+      WorkCloudLaneApprovalCard(
+        card: cloudCard,
+        askerLine: askerLine,
+        resolvedProvider: resolvedProvider,
+        providerAccent: providerAccent,
+        busy: busy,
+        onPick: { value in
+          let option = activeQuestion.options.first { $0.value == value }
+            ?? WorkPendingQuestionOption(label: value, value: value, description: nil)
+          _ = await onSelectOption(option, nil)
+        },
+        onDecline: {
+          _ = await onDecline()
+        }
+      )
+    } else {
+      standardQuestionBody
+    }
+  }
+
+  private var standardQuestionBody: some View {
     VStack(alignment: .leading, spacing: Self.cardStackSpacing) {
       topChrome
         .background(chromeHeightReader(WorkQuestionTopChromeHeightKey.self))
@@ -2422,5 +2444,212 @@ struct WorkPermissionCard: View {
       }
     }
     .adeGlassCard(cornerRadius: 18, padding: 14)
+  }
+}
+
+/// Calm two-tier approval card for starting a DAEX Cloud lane computer (Linux or Mac).
+/// One-time start is primary; always-allow options sit quietly beneath a divider,
+/// with a plain note explaining what is covered and pointing to Settings › DAEX Cloud.
+struct WorkCloudLaneApprovalCard: View {
+  let card: WorkCloudLaneApprovalCardModel
+  let askerLine: String
+  let resolvedProvider: String?
+  let providerAccent: Color
+  let busy: Bool
+  let onPick: @MainActor (String) async -> Void
+  let onDecline: @MainActor () async -> Void
+
+  @Environment(\.ctoBotAvatar) private var scoutAvatar
+
+  private var cardTint: Color {
+    card.isMac ? ADEColor.warning : ADEColor.accent
+  }
+
+  private var alwaysHeading: String {
+    card.isMac
+      ? "Or always allow starting \(Brand.cloudName) Macs"
+      : "Or always allow starting Linux lanes"
+  }
+
+  private func optionSymbol(for value: String) -> String {
+    switch value {
+    case "always_agent": return scoutAvatar != nil ? "cpu" : "bubble.left"
+    case "always_project": return "point.3.connected.trianglepath.dotted"
+    default: return "globe"
+    }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack(spacing: 8) {
+        if let scoutAvatar {
+          BotAvatarView(look: scoutAvatar.look, size: 22, state: .still)
+        } else {
+          WorkProviderBareLogo(
+            provider: resolvedProvider,
+            fallbackSymbol: providerIcon(resolvedProvider ?? ""),
+            tint: providerAccent,
+            size: 16
+          )
+        }
+        Text(askerLine)
+          .font(.caption.weight(.medium))
+          .foregroundStyle(ADEColor.textSecondary)
+        Spacer(minLength: 0)
+      }
+
+      HStack(alignment: .top, spacing: 10) {
+        Image(systemName: card.isMac ? "desktopcomputer" : "cloud.fill")
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(cardTint)
+          .frame(width: 28, height: 28)
+          .background(cardTint.opacity(0.15), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+        VStack(alignment: .leading, spacing: 4) {
+          Text(card.question)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(ADEColor.textPrimary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+
+          if !card.specsLine.isEmpty {
+            Text(card.specsLine)
+              .font(.caption)
+              .foregroundStyle(ADEColor.textSecondary)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+
+          if card.isMac {
+            Text("Uses more credits")
+              .font(.caption2.weight(.semibold))
+              .padding(.horizontal, 7)
+              .padding(.vertical, 2)
+              .background(Capsule().fill(ADEColor.warning.opacity(0.16)))
+              .foregroundStyle(ADEColor.warning)
+          }
+
+          if let detail = card.detailLine, !detail.isEmpty {
+            Text(detail)
+              .font(.caption2)
+              .foregroundStyle(ADEColor.textMuted)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
+      }
+
+      if let notice = card.limitNotice, !notice.isEmpty {
+        HStack(alignment: .top, spacing: 8) {
+          Image(systemName: "exclamationmark.circle.fill")
+            .font(.caption)
+            .foregroundStyle(ADEColor.warning)
+            .padding(.top, 1)
+          Text(notice)
+            .font(.caption)
+            .foregroundStyle(ADEColor.textPrimary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(9)
+        .background(ADEColor.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+      }
+
+      HStack(spacing: 10) {
+        Button {
+          ADEHaptics.light()
+          Task { await onPick("yes") }
+        } label: {
+          Text(card.confirmLabel)
+            .font(.subheadline.weight(.semibold))
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.glassProminent)
+        .tint(cardTint)
+        .disabled(busy)
+
+        Button("Not now") {
+          ADEHaptics.light()
+          Task { await onDecline() }
+        }
+        .buttonStyle(.glass)
+        .tint(ADEColor.textSecondary)
+        .disabled(busy)
+      }
+
+      if !card.alwaysAllowOptions.isEmpty {
+        Divider().opacity(0.35)
+
+        VStack(alignment: .leading, spacing: 7) {
+          Text(alwaysHeading)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(ADEColor.textSecondary)
+
+          VStack(spacing: 0) {
+            ForEach(Array(card.alwaysAllowOptions.enumerated()), id: \.element.id) { index, option in
+              if index > 0 {
+                Divider().opacity(0.25)
+              }
+              Button {
+                ADEHaptics.light()
+                Task { await onPick(option.value) }
+              } label: {
+                HStack(spacing: 9) {
+                  Image(systemName: optionSymbol(for: option.value))
+                    .font(.caption)
+                    .foregroundStyle(ADEColor.textSecondary)
+                    .frame(width: 18)
+                  VStack(alignment: .leading, spacing: 1) {
+                    Text(option.label)
+                      .font(.subheadline)
+                      .foregroundStyle(ADEColor.textPrimary)
+                      .multilineTextAlignment(.leading)
+                      .fixedSize(horizontal: false, vertical: true)
+                    if let hint = option.hint, !hint.isEmpty {
+                      Text(hint)
+                        .font(.caption2)
+                        .foregroundStyle(ADEColor.textMuted)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                  }
+                  Spacer(minLength: 4)
+                  Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(ADEColor.textMuted)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 9)
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(.plain)
+              .disabled(busy)
+            }
+          }
+          .background(ADEColor.surfaceBackground.opacity(0.55), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+          .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+              .stroke(ADEColor.border.opacity(0.25), lineWidth: 0.8)
+          )
+
+          Text("\(card.alwaysAllowNote) Change anytime in Settings › \(Brand.cloudName).")
+            .font(.caption2)
+            .foregroundStyle(ADEColor.textMuted)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      } else {
+        Text("Manage limits in Settings › \(Brand.cloudName).")
+          .font(.caption2)
+          .foregroundStyle(ADEColor.textMuted)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .adeGlassCard(cornerRadius: 18, padding: 14)
+    .overlay(
+      RoundedRectangle(cornerRadius: 18, style: .continuous)
+        .stroke(cardTint.opacity(0.32), lineWidth: 1)
+    )
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel("\(askerLine). \(card.question)")
   }
 }

@@ -1,4 +1,7 @@
 import type {
+  CloudAgentAlwaysAllowOs,
+  CloudAgentAlwaysAllowRule,
+  CloudAgentAlwaysAllowScope,
   CloudComputerAction,
   CloudComputerOs,
   CloudMacState,
@@ -29,7 +32,8 @@ import type {
   CloudSustainedCpuReport,
   CloudTimedWakesCancelled,
 } from "../../../account-directory/src/cloud/contract";
-import { CLOUD_INVITE_REFUSAL_REASONS, CLOUD_PLAN_SENTENCE_NAMES, CLOUD_SMALL_UNLIMITED_SENTENCE, formatCloudCents } from "../../../account-directory/src/cloud/contract";
+import { CLOUD_ALWAYS_ALLOW_MAX_RULES, CLOUD_INVITE_REFUSAL_REASONS, CLOUD_PLAN_SENTENCE_NAMES, CLOUD_SMALL_UNLIMITED_SENTENCE, formatCloudCents } from "../../../account-directory/src/cloud/contract";
+import { normalizeGitRemoteIdentity } from "./crossMachineHandoff";
 import { cloudCatalog } from "../../../account-directory/src/cloud/plans";
 import { CLOUD_CREDIT_WORDS, cloudUnitWords, formatCloudHours, type CloudUnitWords } from "./cloudUnitWords";
 import type {
@@ -46,6 +50,7 @@ import type {
 import { BRAND } from "./brand";
 import { displayLegacyDefaultName } from "./legacyDefaultNames";
 export {
+  CLOUD_ALWAYS_ALLOW_MAX_RULES,
   CLOUD_INVITE_REFUSAL_REASONS,
   CLOUD_REFERRAL_ENTER_DAYS,
   CLOUD_REFERRAL_REWARD_LIMIT,
@@ -812,11 +817,205 @@ export type CloudAgentLimits = {
    */
   allowMacStart?: boolean;
   /**
+   * Saved always-allow rules for starting DAEX Cloud lane computers without
+   * asking on a card. Daily count, largest size, credits and plan limits still
+   * apply. Granted only by a person's own click on the approval card.
+   */
+  alwaysAllow?: CloudAgentAlwaysAllowRule[];
+  /**
    * Set when ADE couldn't read the account's copy: these are this computer's
    * copy or the default, and may be out of date.
    */
   fallback?: true;
 };
+
+export type { CloudAgentAlwaysAllowOs, CloudAgentAlwaysAllowRule, CloudAgentAlwaysAllowScope };
+
+const CLOUD_ALWAYS_ALLOW_SCOPES: ReadonlySet<string> = new Set<CloudAgentAlwaysAllowScope>(["chat", "scout", "project", "all"]);
+const CLOUD_ALWAYS_ALLOW_OSES: ReadonlySet<string> = new Set<CloudAgentAlwaysAllowOs>(["linux", "mac"]);
+const CLOUD_ALWAYS_ALLOW_TARGET_MAX = 200;
+const CLOUD_ALWAYS_ALLOW_LABEL_MAX = 120;
+
+/** Canonical id for one always-allow rule. */
+export function cloudAlwaysAllowRuleId(rule: Pick<CloudAgentAlwaysAllowRule, "scope" | "os" | "target">): string {
+  return rule.target ? `${rule.scope}:${rule.os}:${rule.target}` : `${rule.scope}:${rule.os}`;
+}
+
+/** Short display label for a normalized repository origin (`github.com/acme/widgets` → `acme/widgets`). */
+export function shortCloudProjectLabel(origin: string | null | undefined): string | null {
+  const normalized = normalizeGitRemoteIdentity(origin);
+  if (!normalized) return null;
+  const parts = normalized.split("/");
+  if (parts.length >= 3) return parts.slice(1).join("/");
+  return normalized;
+}
+
+/** Validates and normalizes one always-allow rule; returns null if malformed. */
+export function normalizeCloudAlwaysAllowRule(raw: unknown): CloudAgentAlwaysAllowRule | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const entry = raw as Record<string, unknown>;
+  const scope = typeof entry.scope === "string" && CLOUD_ALWAYS_ALLOW_SCOPES.has(entry.scope)
+    ? entry.scope as CloudAgentAlwaysAllowScope
+    : null;
+  const os = typeof entry.os === "string" && CLOUD_ALWAYS_ALLOW_OSES.has(entry.os)
+    ? entry.os as CloudAgentAlwaysAllowOs
+    : null;
+  if (!scope || !os) return null;
+  let target: string | null = null;
+  if (scope === "all") {
+    if (entry.target != null && entry.target !== "") return null;
+  } else {
+    if (typeof entry.target !== "string") return null;
+    const trimmed = entry.target.trim();
+    if (!trimmed || trimmed.length > CLOUD_ALWAYS_ALLOW_TARGET_MAX) return null;
+    target = scope === "project" ? (normalizeGitRemoteIdentity(trimmed) ?? trimmed.toLowerCase()) : trimmed;
+  }
+  let label: string | null = null;
+  if (entry.label != null) {
+    if (typeof entry.label !== "string") return null;
+    const trimmed = entry.label.trim().slice(0, CLOUD_ALWAYS_ALLOW_LABEL_MAX);
+    label = trimmed || null;
+  }
+  if (entry.createdAt !== undefined && (typeof entry.createdAt !== "number" || !Number.isFinite(entry.createdAt) || entry.createdAt < 0)) {
+    return null;
+  }
+  const createdAt = typeof entry.createdAt === "number" ? Math.floor(entry.createdAt) : 0;
+  return {
+    id: cloudAlwaysAllowRuleId({ scope, os, target }),
+    scope,
+    os,
+    target,
+    label: scope === "all" ? null : label,
+    createdAt,
+  };
+}
+
+/** Normalizes and deduplicates an always-allow rule list (bounded at `CLOUD_ALWAYS_ALLOW_MAX_RULES`). */
+export function normalizeCloudAlwaysAllowRules(raw: unknown): CloudAgentAlwaysAllowRule[] {
+  if (!Array.isArray(raw)) return [];
+  const byId = new Map<string, CloudAgentAlwaysAllowRule>();
+  for (const item of raw) {
+    const rule = normalizeCloudAlwaysAllowRule(item);
+    if (!rule) continue;
+    byId.set(rule.id, rule);
+    if (byId.size >= CLOUD_ALWAYS_ALLOW_MAX_RULES) break;
+  }
+  return Array.from(byId.values());
+}
+
+/** Strict parser for writes: returns null when any item is invalid or the list exceeds the cap. */
+export function parseCloudAlwaysAllowRulesStrict(raw: unknown): CloudAgentAlwaysAllowRule[] | null {
+  if (!Array.isArray(raw) || raw.length > CLOUD_ALWAYS_ALLOW_MAX_RULES) return null;
+  const byId = new Map<string, CloudAgentAlwaysAllowRule>();
+  for (const item of raw) {
+    const rule = normalizeCloudAlwaysAllowRule(item);
+    if (!rule) return null;
+    byId.set(rule.id, rule);
+  }
+  return Array.from(byId.values());
+}
+
+/** Whether two always-allow lists hold the exact same rules. */
+export function cloudAlwaysAllowRulesEqual(
+  a: readonly CloudAgentAlwaysAllowRule[] | null | undefined,
+  b: readonly CloudAgentAlwaysAllowRule[] | null | undefined,
+): boolean {
+  const left = normalizeCloudAlwaysAllowRules(a);
+  const right = normalizeCloudAlwaysAllowRules(b);
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    const l = left[i]!;
+    const r = right[i]!;
+    if (l.id !== r.id || l.label !== r.label || l.createdAt !== r.createdAt) return false;
+  }
+  return true;
+}
+
+/**
+ * True if `next` grants or widens any always-allow rule compared to `previous`
+ * (adds any rule id not already present in `previous`). Removing rules is
+ * tightening and returns false.
+ */
+export function cloudAlwaysAllowIsWidened(
+  previous: readonly CloudAgentAlwaysAllowRule[] | null | undefined,
+  next: readonly CloudAgentAlwaysAllowRule[] | null | undefined,
+): boolean {
+  const prevIds = new Set(normalizeCloudAlwaysAllowRules(previous).map((rule) => rule.id));
+  for (const rule of normalizeCloudAlwaysAllowRules(next)) {
+    if (!prevIds.has(rule.id)) return true;
+  }
+  return false;
+}
+
+/**
+ * Finds the most specific saved always-allow rule matching a lane start
+ * (`chat`/`scout` -> `project` -> `all`). Only matches rules for the exact
+ * requested OS (`linux` or `mac`).
+ */
+export function findMatchingCloudAlwaysAllow(
+  rules: readonly CloudAgentAlwaysAllowRule[] | null | undefined,
+  context: {
+    os: CloudAgentAlwaysAllowOs;
+    callerKind: "chat" | "scout";
+    callerId: string | null;
+    projectOrigin: string | null;
+  },
+): CloudAgentAlwaysAllowRule | null {
+  const list = normalizeCloudAlwaysAllowRules(rules);
+  if (!list.length) return null;
+  const normalizedProject = normalizeGitRemoteIdentity(context.projectOrigin);
+  let projectMatch: CloudAgentAlwaysAllowRule | null = null;
+  let allMatch: CloudAgentAlwaysAllowRule | null = null;
+  for (const rule of list) {
+    if (rule.os !== context.os) continue;
+    if (rule.scope === context.callerKind && context.callerId && rule.target === context.callerId) {
+      return rule;
+    }
+    if (rule.scope === "project" && normalizedProject && rule.target) {
+      const ruleRepo = normalizeGitRemoteIdentity(rule.target) ?? rule.target.toLowerCase();
+      if (ruleRepo === normalizedProject) projectMatch = rule;
+    }
+    if (rule.scope === "all") allMatch = rule;
+  }
+  return projectMatch ?? allMatch;
+}
+
+/** Short human-readable title and subtitle for one saved always-allow rule. */
+export function describeCloudAlwaysAllowRule(rule: CloudAgentAlwaysAllowRule): {
+  title: string;
+  subtitle: string;
+  osLabel: string;
+} {
+  const osLabel = rule.os === "mac" ? "Mac lanes" : "Linux lanes";
+  switch (rule.scope) {
+    case "all":
+      return {
+        title: `All agents in ${BRAND.NAME}`,
+        subtitle: "Any chat or scout on any machine",
+        osLabel,
+      };
+    case "project": {
+      const repo = rule.label || shortCloudProjectLabel(rule.target) || rule.target || "This project";
+      return {
+        title: `Any agent in ${repo}`,
+        subtitle: "On all machines",
+        osLabel,
+      };
+    }
+    case "scout":
+      return {
+        title: rule.label ? rule.label : "Saved scout",
+        subtitle: "Scout on all machines",
+        osLabel,
+      };
+    case "chat":
+      return {
+        title: rule.label ? rule.label : "Saved chat",
+        subtitle: "This chat only",
+        osLabel,
+      };
+  }
+}
 
 export type CloudLimitsPreset = "ask" | "balanced" | "hands_off";
 export const CLOUD_LIMITS_PRESETS: Readonly<Record<CloudLimitsPreset, CloudAgentLimits>> = {

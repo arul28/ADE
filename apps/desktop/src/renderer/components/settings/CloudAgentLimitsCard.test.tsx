@@ -33,4 +33,28 @@ describe("CloudAgentLimitsCard", () => {
     await waitFor(() => expect(setAgentLimits).toHaveBeenCalledWith({ ...BALANCED, allowMacStart: true }));
     await waitFor(() => expect(within(choice).getByRole("radio", { name: "Yes" }).getAttribute("aria-checked")).toBe("true"));
   });
+
+  it("shows saved always-allow rules and removes one or all of them", async () => {
+    const rules = [
+      { id: "project:linux:github.com/acme/widgets", scope: "project" as const, os: "linux" as const, target: "github.com/acme/widgets", label: "acme/widgets", createdAt: 10 },
+      { id: "all:mac", scope: "all" as const, os: "mac" as const, target: null, label: null, createdAt: 20 },
+    ];
+    getAgentLimits.mockResolvedValue({ ...BALANCED, unattendedSpend: false, alwaysAllow: rules });
+    setAgentLimits.mockImplementation(async (limits) => ({ ...BALANCED, unattendedSpend: false, alwaysAllow: rules, ...limits }));
+
+    render(<CloudAgentLimitsCard />);
+    expect(await screen.findByText("Any agent in acme/widgets")).toBeTruthy();
+    expect(screen.getByText("All agents in DAEX")).toBeTruthy();
+    // Daily limit and largest size remain visible when always-allow rules exist even with unattendedSpend off.
+    expect(screen.getByText("New computers a day")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("cloud-always-allow-remove-project:linux:github.com/acme/widgets"));
+    await waitFor(() => expect(setAgentLimits).toHaveBeenCalledWith(expect.objectContaining({ alwaysAllow: [rules[1]] })));
+    await waitFor(() => expect(screen.queryByText("Any agent in acme/widgets")).toBeNull());
+    expect(screen.getByText("All agents in DAEX")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("cloud-always-allow-remove-all:mac"));
+    await waitFor(() => expect(setAgentLimits).toHaveBeenCalledWith(expect.objectContaining({ alwaysAllow: [] })));
+    await waitFor(() => expect(screen.getByTestId("cloud-always-allow-empty")).toBeTruthy());
+  });
 });

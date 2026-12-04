@@ -41,6 +41,7 @@ import {
   type CloudMacViewLink,
   type CloudSessionCopy,
 } from "../../../../account-directory/src/cloud/contract";
+import { parseCloudAlwaysAllowRulesStrict } from "../adeCloud";
 import { BRAND } from "../brand";
 import { isBotId } from "../types/bots";
 
@@ -167,6 +168,10 @@ function limitsUpdate(value: unknown): CloudAgentLimitsUpdate {
   const extraDiskMonthCents = cloudAgentExtraDiskCentsOf(limits.extraDiskMonthCents);
   if (limits.extraDiskMonthCents === null || extraDiskMonthCents != null) out.extraDiskMonthCents = extraDiskMonthCents;
   if (typeof limits.allowMacStart === "boolean") out.allowMacStart = limits.allowMacStart;
+  if ("alwaysAllow" in limits) {
+    const parsed = parseCloudAlwaysAllowRulesStrict(limits.alwaysAllow);
+    if (parsed != null) out.alwaysAllow = parsed;
+  }
   if (Object.keys(out).length === 0) throw new InvalidCall(`${BRAND.NAME} couldn't read the limits to save.`);
   const ifRevision = given.ifRevision === null ? null : text(given.ifRevision, 200);
   return { limits: out, ...(given.ifRevision !== undefined ? { ifRevision } : {}) };

@@ -9486,4 +9486,42 @@ describe("ADE Cloud actions over the brain", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("the CTO thread cannot grant or widen alwaysAllow via set_limits", async () => {
+    const { runtime } = createRuntime();
+    (runtime as any).accountAuthService = { getStatus: () => ({ signedIn: true, userId: "user-cto-limits" }), getAccessToken: vi.fn(async () => "account-token") };
+    const putSeen = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+      if (path === "/cloud/access") return reply({ enabled: true });
+      if (path === "/cloud/limits" && (init?.method ?? "GET") === "GET") {
+        return reply({
+          limits: { unattendedSpend: false, machinesPerDay: 2, maxShape: "4x8", allowMacStart: false, alwaysAllow: [] },
+          today: { day: "2026-12-04", started: 0 },
+        });
+      }
+      if (path === "/cloud/limits" && init?.method === "PUT") {
+        putSeen();
+        return reply({ ok: true });
+      }
+      return new Response("{}", { status: 404 });
+    }));
+    try {
+      await withEnv({ ADE_ACCOUNT_DIRECTORY_URL: "https://directory.test", ADE_DEFAULT_ROLE: "cto" }, async () => {
+        const callAsCto = await createCtoActionCaller({ runtime, serverVersion: "test" });
+
+        const response = await callAsCto("run_ade_action", {
+          domain: "cloud",
+          action: "set_limits",
+          args: { approval: { by: "person" }, alwaysAllow: [{ scope: "all", os: "linux" }] },
+        });
+
+        expect(JSON.stringify(response)).toMatch(/Only your own click in DAEX can save an always-allow rule/);
+        expect(putSeen).not.toHaveBeenCalled();
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

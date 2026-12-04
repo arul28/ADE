@@ -738,6 +738,8 @@ struct CloudPhoneLimits: Decodable, Equatable {
   let extraDiskMonthCents: Int?
   /// "May they start a Mac?" (`CloudAgentLimits.allowMacStart`); nil from an older computer or server, read as no.
   var allowMacStart: Bool? = nil
+  /// Saved always-allow rules (`CloudAgentLimits.alwaysAllow`); nil from an older computer or server, read as empty.
+  var alwaysAllow: [CloudAgentAlwaysAllowRule]? = nil
 }
 
 /// A make, copy or move the phone started in the background (`make_status`).

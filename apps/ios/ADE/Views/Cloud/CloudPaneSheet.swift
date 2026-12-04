@@ -876,6 +876,17 @@ final class CloudPaneStore: ObservableObject {
     await readLimitsThroughComputer()
   }
 
+  /// Removes one saved always-allow rule from the account's limits.
+  func removeAlwaysAllow(id: String) async {
+    let remaining = (limits?.alwaysAllow ?? []).filter { $0.id != id }
+    await setLimits(["alwaysAllow": remaining.map(\.jsonDictionary)])
+  }
+
+  /// Removes all saved always-allow rules from the account's limits.
+  func clearAlwaysAllow() async {
+    await setLimits(["alwaysAllow": []])
+  }
+
   /// One limits write on the account. A preset sends its whole set of
   /// limits. Another device's newer write wins: the page reads it again and
   /// says so.

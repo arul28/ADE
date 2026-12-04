@@ -98183,7 +98183,7 @@ ${schedule.prompt}`
     sessionScoutOwnerNow,
     approveToolUse: async (approveArgs: Parameters<typeof approveToolUse>[0]) => {
       const cli = agentCliActions.target(approveArgs?.sessionId, "answer");
-      if (cli && await cliCardInputs.respond(approveArgs)) return;
+      if (cli && await cliCardInputs.respond(approveArgs, { unattributed: true })) return;
       return cli ? await agentCliActions.respondToInput(cli, approveArgs) : await approveToolUse(approveArgs);
     },
     approveToolUseAsAgent,

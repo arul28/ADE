@@ -4318,6 +4318,37 @@ export const cloudInstanceEventWakesPath = (instanceId: string): string =>
 export const cloudInstancePrWakesPath = (instanceId: string): string =>
   `${CLOUD_PATHS.instances}/${encodeURIComponent(instanceId)}/pr-wakes`;
 
+/** Who an always-allow rule covers for starting DAEX Cloud lane computers. */
+export type CloudAgentAlwaysAllowScope = "chat" | "scout" | "project" | "all";
+/** Which cloud computer OS an always-allow rule covers: Linux lanes or Mac lanes. */
+export type CloudAgentAlwaysAllowOs = "linux" | "mac";
+/** Maximum saved always-allow rules per account. */
+export const CLOUD_ALWAYS_ALLOW_MAX_RULES = 100;
+
+/**
+ * One saved always-allow rule for starting DAEX Cloud lane computers without
+ * asking on a card. Stored on the account inside `cloud-budget`, granted only
+ * by a person's own click on the approval card, and removable from Settings.
+ */
+export type CloudAgentAlwaysAllowRule = {
+  /** Stable deduplication and removal id (`${scope}:${os}` or `${scope}:${os}:${target}`). */
+  id: string;
+  scope: CloudAgentAlwaysAllowScope;
+  os: CloudAgentAlwaysAllowOs;
+  /**
+   * Scope target:
+   * - `chat`: chatSessionId
+   * - `scout`: canonical botId (holds on every machine)
+   * - `project`: normalized git remote identity (`github.com/owner/repo`, holds on every machine)
+   * - `all`: null
+   */
+  target: string | null;
+  /** Human-readable name saved when granted (chat title, scout name, or `owner/repo`). */
+  label: string | null;
+  /** Epoch ms when the person granted this rule. */
+  createdAt: number;
+};
+
 /** What an unattended agent may spend: the account vault's `cloud-budget` item (the desktop's `CloudAgentLimits`). */
 export type CloudAgentLimitsValue = {
   unattendedSpend: boolean;
@@ -4332,6 +4363,12 @@ export type CloudAgentLimitsValue = {
    * the person its card. Absent from an older server: false.
    */
   allowMacStart?: boolean;
+  /**
+   * Saved always-allow rules for starting DAEX Cloud lane computers without
+   * asking on a card. Daily count, largest size, credits and plan limits still
+   * apply. Absent from an older server: empty.
+   */
+  alwaysAllow?: CloudAgentAlwaysAllowRule[];
 };
 /** `revision`: what a write names in `ifRevision` (null: none stored yet). `stored: false`: these are the defaults. */
 export type CloudAgentLimitsState = { limits: CloudAgentLimitsValue; revision: string | null; stored: boolean };

@@ -5068,6 +5068,60 @@ describe("ADE Cloud account data and event wakes", () => {
     expect(await limits()).toMatchObject({ allowMacStart: false, machinesPerDay: 5 });
   });
 
+  it("PUT /cloud/limits stores, normalizes, preserves and removes alwaysAllow rules, and rejects malformed ones", async () => {
+    seedAccount(harness, OWNER);
+    let stored: Row | null = null;
+    let revision = 0;
+    Object.assign(harness.env, {
+      PUSH_RELAY_URL: RELAY,
+      ACTIVITY_RELAY: {
+        fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(String(input));
+          const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+          if (url.pathname === "/attention/account/vault/item") return reply({ item: stored });
+          if (url.pathname === "/attention/account/vault" && init?.method === "PUT") {
+            const item = (JSON.parse(String(init.body)) as { items: Row[] }).items[0]!;
+            revision += 1;
+            stored = { scope: item.scope, kind: item.kind, key: item.key, value: item.value, updatedAt: `2026-12-1${revision}T00:00:00.000Z` };
+            return reply({ ok: true, results: [{ status: "written" }] });
+          }
+          return reply({ ok: false }, 404);
+        },
+      },
+    });
+    const limits = async () => (await (await harness.send(OWNER, "GET", "/cloud/limits")).json() as { limits: Row }).limits;
+    const save = (changes: Row) => harness.send(OWNER, "PUT", "/cloud/limits", { limits: changes });
+    expect(await limits()).toMatchObject({ alwaysAllow: [] });
+
+    const rules = [
+      { id: "ignored", scope: "project", os: "linux", target: "GitHub.com/Acme/Widgets", label: "Acme/Widgets", createdAt: 1000 },
+      { id: "ignored-2", scope: "all", os: "mac", target: null, label: null, createdAt: 2000 },
+    ];
+    expect((await save({ alwaysAllow: rules })).status).toBe(200);
+    expect(await limits()).toMatchObject({
+      alwaysAllow: [
+        { id: "project:linux:github.com/acme/widgets", scope: "project", os: "linux", target: "github.com/acme/widgets", label: "Acme/Widgets", createdAt: 1000 },
+        { id: "all:mac", scope: "all", os: "mac", target: null, label: null, createdAt: 2000 },
+      ],
+    });
+    // Saving another field preserves alwaysAllow untouched.
+    expect((await save({ machinesPerDay: 5 })).status).toBe(200);
+    expect(await limits()).toMatchObject({
+      machinesPerDay: 5,
+      alwaysAllow: [
+        { id: "project:linux:github.com/acme/widgets", scope: "project", os: "linux" },
+        { id: "all:mac", scope: "all", os: "mac" },
+      ],
+    });
+    // Malformed rules are refused with 400.
+    expect((await save({ alwaysAllow: "yes" })).status).toBe(400);
+    expect((await save({ alwaysAllow: [{ scope: "project", os: "linux", target: "" }] })).status).toBe(400);
+    expect((await save({ alwaysAllow: [{ scope: "all", os: "windows", target: null }] })).status).toBe(400);
+    // Removing rules saves cleanly.
+    expect((await save({ alwaysAllow: [] })).status).toBe(200);
+    expect(await limits()).toMatchObject({ alwaysAllow: [], machinesPerDay: 5 });
+  });
+
   // A repository renamed on GitHub: its current name also finds what the old name saved (names only, never a value),
   // and an old name, which a new repository may have taken, reads only its own.
   it("a renamed repository's current name lists and reads what its old name saved; the old name reads only its own", async () => {

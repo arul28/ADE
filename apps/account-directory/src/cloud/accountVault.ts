@@ -1,6 +1,12 @@
 import { trustedHttpsOrigin } from "../trustedOrigin";
 import { GITHUB_APP_INSTALL_URL } from "../../../desktop/src/shared/github/githubAppIdentity";
 import { githubAppRuntime, serveToken, type GithubAppEnv } from "../githubApp/grants";
+import {
+  CLOUD_ALWAYS_ALLOW_MAX_RULES,
+  type CloudAgentAlwaysAllowOs,
+  type CloudAgentAlwaysAllowRule,
+  type CloudAgentAlwaysAllowScope,
+} from "./contract";
 import { sendCloudEmail } from "./email";
 import { logCloud, reportCloudFailure, type CloudEnv } from "./store";
 import { ACCOUNT_TOKEN_STALE_CODE, MACHINE_KEY_HEADER, requestMachineKey } from "../machineGrants";
@@ -49,9 +55,11 @@ export type CloudAgentLimits = {
   extraDiskMonthCents?: number | null;
   /** "May they start a Mac?": with `unattendedSpend`, an unattended agent may start a DAEX Cloud Mac with no card. Unset: false. */
   allowMacStart?: boolean;
+  /** Saved always-allow rules for starting DAEX Cloud lane computers without asking. Unset: empty. */
+  alwaysAllow?: CloudAgentAlwaysAllowRule[];
 };
 /** The desktop's default (`CLOUD_DEFAULT_AGENT_LIMITS`, "balanced"). */
-export const DEFAULT_AGENT_LIMITS: CloudAgentLimits = { unattendedSpend: true, machinesPerDay: 3, maxShape: "4x16", extraDiskMonthCents: null, allowMacStart: false };
+export const DEFAULT_AGENT_LIMITS: CloudAgentLimits = { unattendedSpend: true, machinesPerDay: 3, maxShape: "4x16", extraDiskMonthCents: null, allowMacStart: false, alwaysAllow: [] };
 
 export type VaultFacts = {
   /** `ok`: a git-capable credential follows the account; `none`: none does; `unknown`: the vault didn't answer. */
@@ -123,6 +131,71 @@ export function extraDiskCentsOf(raw: unknown): number | null {
   return typeof raw === "number" && Number.isInteger(raw) && raw >= 0 && raw <= AGENT_EXTRA_DISK_MAX_CENTS ? raw : null;
 }
 
+const ALWAYS_ALLOW_SCOPES: ReadonlySet<string> = new Set<CloudAgentAlwaysAllowScope>(["chat", "scout", "project", "all"]);
+const ALWAYS_ALLOW_OSES: ReadonlySet<string> = new Set<CloudAgentAlwaysAllowOs>(["linux", "mac"]);
+const ALWAYS_ALLOW_TARGET_MAX = 200;
+const ALWAYS_ALLOW_LABEL_MAX = 120;
+
+/** Canonical id for one always-allow rule (`${scope}:${os}` or `${scope}:${os}:${target}`). */
+export function alwaysAllowRuleId(rule: Pick<CloudAgentAlwaysAllowRule, "scope" | "os" | "target">): string {
+  return rule.target ? `${rule.scope}:${rule.os}:${rule.target}` : `${rule.scope}:${rule.os}`;
+}
+
+/** Validates and normalizes one always-allow rule, or returns null when malformed. */
+export function alwaysAllowRuleOf(raw: unknown): CloudAgentAlwaysAllowRule | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const entry = raw as Record<string, unknown>;
+  const scope = typeof entry.scope === "string" && ALWAYS_ALLOW_SCOPES.has(entry.scope)
+    ? entry.scope as CloudAgentAlwaysAllowScope
+    : null;
+  const os = typeof entry.os === "string" && ALWAYS_ALLOW_OSES.has(entry.os)
+    ? entry.os as CloudAgentAlwaysAllowOs
+    : null;
+  if (!scope || !os) return null;
+  let target: string | null = null;
+  if (scope === "all") {
+    if (entry.target != null && entry.target !== "") return null;
+  } else {
+    if (typeof entry.target !== "string") return null;
+    const trimmed = entry.target.trim();
+    if (!trimmed || trimmed.length > ALWAYS_ALLOW_TARGET_MAX) return null;
+    target = scope === "project" ? trimmed.toLowerCase() : trimmed;
+  }
+  const rawLabel = entry.label;
+  let label: string | null = null;
+  if (rawLabel != null) {
+    if (typeof rawLabel !== "string") return null;
+    const trimmed = rawLabel.trim().slice(0, ALWAYS_ALLOW_LABEL_MAX);
+    label = trimmed || null;
+  }
+  const rawCreatedAt = entry.createdAt;
+  if (rawCreatedAt !== undefined && (typeof rawCreatedAt !== "number" || !Number.isFinite(rawCreatedAt) || rawCreatedAt < 0)) {
+    return null;
+  }
+  const createdAt = typeof rawCreatedAt === "number" ? Math.floor(rawCreatedAt) : 0;
+  return {
+    id: alwaysAllowRuleId({ scope, os, target }),
+    scope,
+    os,
+    target,
+    label: scope === "all" ? null : label,
+    createdAt,
+  };
+}
+
+/** Lenient reader for stored vault values: keeps valid rules, deduplicated by canonical id. */
+export function alwaysAllowRulesOf(raw: unknown): CloudAgentAlwaysAllowRule[] {
+  if (!Array.isArray(raw)) return [];
+  const byId = new Map<string, CloudAgentAlwaysAllowRule>();
+  for (const item of raw) {
+    const rule = alwaysAllowRuleOf(item);
+    if (!rule) continue;
+    byId.set(rule.id, rule);
+    if (byId.size >= CLOUD_ALWAYS_ALLOW_MAX_RULES) break;
+  }
+  return Array.from(byId.values());
+}
+
 export function limitsOf(raw: unknown): CloudAgentLimits | null {
   if (typeof raw !== "string" || !raw) return null;
   try {
@@ -136,6 +209,7 @@ export function limitsOf(raw: unknown): CloudAgentLimits | null {
       maxShape: typeof agents.maxShape === "string" && /^\d+x\d+$/.test(agents.maxShape) ? agents.maxShape : DEFAULT_AGENT_LIMITS.maxShape,
       extraDiskMonthCents: extraDiskCentsOf(agents.extraDiskMonthCents),
       allowMacStart: agents.allowMacStart === true,
+      alwaysAllow: alwaysAllowRulesOf(agents.alwaysAllow),
     };
   } catch {
     return null;

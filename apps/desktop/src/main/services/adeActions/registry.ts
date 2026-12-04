@@ -326,7 +326,7 @@ import { repositoryKeysOnThisComputer } from "../../../../../ade-cli/src/service
 import { createDesktopProjectNames, projectNamesOnThisComputer } from "../projects/desktopProjectNames";
 import { readGitOriginUrl } from "../projects/recentProjectSummary";
 import { BOT_SETTING_SCOPE, parseBotRows } from "../../../shared/botRegistry";
-import type { BotRegistryChange, BotRegistryParse } from "../../../shared/types/bots";
+import { isBotId, type BotRegistryChange, type BotRegistryParse } from "../../../shared/types/bots";
 import {
   assertProjectCtoScout,
   botRegistryChangeNeedsRegistry,
@@ -5399,6 +5399,19 @@ function buildCloudDomainService(runtime: AccountDomainRuntime): OpaqueService {
           // `--project-root` call) is not in this project's chat service.
           requestChatInput: async (input) => (await chatHolding(input.chatSessionId, agentChatService)).requestChatInput(input),
           permissionLevel: async (chatSessionId) => (await chatHolding(chatSessionId, agentChatService)).getPermissionCeiling?.({ actor: { kind: "agent", chatSessionId } }) ?? null,
+          callerIdentity: async (chatSessionId) => {
+            const holder = await chatHolding(chatSessionId, agentChatService);
+            const summary = await holder.getSessionSummary(chatSessionId).catch(() => null);
+            const rawBotId = summary?.identityKey === "cto" && typeof summary.botId === "string" ? summary.botId.trim() : "";
+            if (rawBotId && isBotId(rawBotId)) {
+              const store = runtime.accountSettingsStore;
+              const parsed = store ? parseBotRows(botRegistryRowsOf(store.list(BOT_SETTING_SCOPE))) : null;
+              const canonicalId = parsed?.merged?.[rawBotId] ?? rawBotId;
+              const bot = parsed?.bots.find((entry) => entry.id === canonicalId) ?? null;
+              return { kind: "scout", id: canonicalId, label: bot?.name?.trim() || summary?.title?.trim() || null };
+            }
+            return { kind: "chat", id: chatSessionId, label: summary?.title?.trim() || null };
+          },
           isAutomationRun: async (chatSessionId) => Boolean((await (await chatHolding(chatSessionId, agentChatService)).getSessionSummary(chatSessionId).catch(() => null))?.automationRunId),
           isSubagentChat: async (chatSessionId) => Boolean((await (await chatHolding(chatSessionId, agentChatService)).getSessionSummary(chatSessionId))?.orchestrationParentSessionId),
           ...(typeof agentChatService.emitAdeCard === "function"

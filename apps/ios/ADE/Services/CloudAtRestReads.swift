@@ -429,6 +429,100 @@ struct CloudCtoCopySummary: Decodable, Equatable {
   }
 }
 
+/// One saved always-allow rule for starting DAEX Cloud lane computers without asking.
+struct CloudAgentAlwaysAllowRule: Codable, Equatable, Identifiable {
+  let id: String
+  let scope: String
+  let os: String
+  let target: String?
+  let label: String?
+  let createdAt: Double
+
+  private enum CodingKeys: String, CodingKey { case id, scope, os, target, label, createdAt }
+
+  init(id: String, scope: String, os: String, target: String?, label: String?, createdAt: Double = 0) {
+    self.id = id
+    self.scope = scope
+    self.os = os
+    self.target = target
+    self.label = label
+    self.createdAt = createdAt
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    scope = c.lenient(String.self, forKey: .scope) ?? "all"
+    os = c.lenient(String.self, forKey: .os) ?? "linux"
+    target = c.lenient(String.self, forKey: .target)
+    label = c.lenient(String.self, forKey: .label)
+    createdAt = c.lenient(Double.self, forKey: .createdAt) ?? 0
+    if let rawId = c.lenient(String.self, forKey: .id), !rawId.isEmpty {
+      id = rawId
+    } else if let target, !target.isEmpty {
+      id = "\(scope):\(os):\(target)"
+    } else {
+      id = "\(scope):\(os)"
+    }
+  }
+
+  var isMac: Bool { os == "mac" }
+  var osLabel: String { isMac ? "Mac lanes" : "Linux lanes" }
+
+  var displayTitle: String {
+    switch scope {
+    case "all":
+      return "All agents in \(Brand.name)"
+    case "project":
+      let shortRepo: String = {
+        if let label, !label.isEmpty { return label }
+        if let target {
+          let parts = target.split(separator: "/")
+          if parts.count >= 3 { return parts.dropFirst().joined(separator: "/") }
+          return target
+        }
+        return "This project"
+      }()
+      return "Any agent in \(shortRepo)"
+    case "scout":
+      if let label, !label.isEmpty { return label }
+      return "Saved scout"
+    default:
+      if let label, !label.isEmpty { return label }
+      return "Saved chat"
+    }
+  }
+
+  var displaySubtitle: String {
+    switch scope {
+    case "all": return "Any chat or scout on any machine"
+    case "project": return "On all machines"
+    case "scout": return "Scout on all machines"
+    default: return "This chat only"
+    }
+  }
+
+  var symbolName: String {
+    switch scope {
+    case "all": return "globe"
+    case "project": return "point.3.connected.trianglepath.dotted"
+    case "scout": return "cpu"
+    default: return "bubble.left"
+    }
+  }
+
+  var jsonDictionary: [String: Any] {
+    var dict: [String: Any] = [
+      "id": id,
+      "scope": scope,
+      "os": os,
+      "createdAt": Int(createdAt),
+    ]
+    dict["target"] = target ?? NSNull()
+    dict["label"] = label ?? NSNull()
+    return dict
+  }
+}
+
 /// What an unattended agent may spend (`GET /cloud/limits`), with the
 /// revision a write names in `ifRevision`.
 struct CloudAgentLimitsState: Decodable, Equatable {
@@ -440,15 +534,25 @@ struct CloudAgentLimitsState: Decodable, Equatable {
     /// "May they start a Mac?": with `unattendedSpend` on, an unattended agent may start a
     /// DAEX Cloud Mac with no card. False when unset (every preset) and from an older server.
     let allowMacStart: Bool
+    /// Saved always-allow rules for starting DAEX Cloud lane computers. Empty from an older server.
+    let alwaysAllow: [CloudAgentAlwaysAllowRule]
 
-    private enum CodingKeys: String, CodingKey { case unattendedSpend, machinesPerDay, maxShape, extraDiskMonthCents, allowMacStart }
+    private enum CodingKeys: String, CodingKey { case unattendedSpend, machinesPerDay, maxShape, extraDiskMonthCents, allowMacStart, alwaysAllow }
 
-    init(unattendedSpend: Bool, machinesPerDay: Int, maxShape: String, extraDiskMonthCents: Int?, allowMacStart: Bool = false) {
+    init(
+      unattendedSpend: Bool,
+      machinesPerDay: Int,
+      maxShape: String,
+      extraDiskMonthCents: Int?,
+      allowMacStart: Bool = false,
+      alwaysAllow: [CloudAgentAlwaysAllowRule] = []
+    ) {
       self.unattendedSpend = unattendedSpend
       self.machinesPerDay = machinesPerDay
       self.maxShape = maxShape
       self.extraDiskMonthCents = extraDiskMonthCents
       self.allowMacStart = allowMacStart
+      self.alwaysAllow = alwaysAllow
     }
 
     init(from decoder: Decoder) throws {
@@ -458,6 +562,7 @@ struct CloudAgentLimitsState: Decodable, Equatable {
       maxShape = c.lenient(String.self, forKey: .maxShape) ?? "4x16"
       extraDiskMonthCents = c.lenient(Int.self, forKey: .extraDiskMonthCents)
       allowMacStart = c.lenient(Bool.self, forKey: .allowMacStart) ?? false
+      alwaysAllow = (try? c.decodeIfPresent([CloudAgentAlwaysAllowRule].self, forKey: .alwaysAllow)) ?? []
     }
   }
 
@@ -486,7 +591,12 @@ struct CloudAgentLimitsState: Decodable, Equatable {
 
   /// The level these limits match, or `custom` (`cloudLimitsPresetOf`).
   var preset: String {
-    Self.presets.first { $0.value == limits }?.key ?? "custom"
+    Self.presets.first { _, candidate in
+      candidate.unattendedSpend == limits.unattendedSpend
+        && candidate.machinesPerDay == limits.machinesPerDay
+        && candidate.maxShape == limits.maxShape
+        && candidate.allowMacStart == limits.allowMacStart
+    }?.key ?? "custom"
   }
 
   /// The limits as the Settings screen shows them.
@@ -497,7 +607,8 @@ struct CloudAgentLimitsState: Decodable, Equatable {
       maxShape: limits.maxShape,
       preset: preset,
       extraDiskMonthCents: limits.extraDiskMonthCents,
-      allowMacStart: limits.allowMacStart
+      allowMacStart: limits.allowMacStart,
+      alwaysAllow: limits.alwaysAllow
     )
   }
 }

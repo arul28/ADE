@@ -1,0 +1,407 @@
+/**
+ * DAEX Cloud lane-start approval card (`CloudLaneApprovalCard.tsx`).
+ *
+ * Calm, native DAEX surface: restrained semantic tokens, one clear primary
+ * action, and a quiet secondary list for always-allow choices. No loud fills,
+ * no all-caps eyebrows, and full light + dark theme parity.
+ */
+
+.ade-cla {
+  border-top: 1.5px solid color-mix(in srgb, #5b9cf6 34%, transparent);
+  background: color-mix(in srgb, var(--color-fg) 2%, transparent);
+  color: var(--color-fg);
+  outline: none;
+}
+
+.ade-cla[data-os="mac"] {
+  border-top-color: color-mix(in srgb, #d97706 42%, transparent);
+}
+
+.ade-cla-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px 0;
+}
+
+.ade-cla-asker {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ade-cla-asker-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-fg) 7%, transparent);
+  flex: none;
+}
+
+.ade-cla-asker-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--color-fg) 62%, transparent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ade-cla-head-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.ade-cla-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: color-mix(in srgb, var(--color-fg) 42%, transparent);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.ade-cla-icon-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-fg) 7%, transparent);
+  color: color-mix(in srgb, var(--color-fg) 82%, transparent);
+}
+
+.ade-cla-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.ade-cla-main {
+  padding: 10px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.ade-cla-title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.ade-cla-badge-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-top: 1px;
+  border-radius: 8px;
+  flex: none;
+  background: color-mix(in srgb, #5b9cf6 14%, transparent);
+  color: #5b9cf6;
+}
+
+.ade-cla-badge-icon[data-os="mac"] {
+  background: color-mix(in srgb, #d97706 15%, transparent);
+  color: #f59e0b;
+}
+
+:root[data-theme="light"] .ade-cla-badge-icon[data-os="linux"],
+.light .ade-cla-badge-icon[data-os="linux"] {
+  color: #2563eb;
+}
+
+:root[data-theme="light"] .ade-cla-badge-icon[data-os="mac"],
+.light .ade-cla-badge-icon[data-os="mac"] {
+  color: #b45309;
+}
+
+.ade-cla-title-text {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ade-cla-question {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  color: color-mix(in srgb, var(--color-fg) 94%, transparent);
+}
+
+.ade-cla-specs {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: color-mix(in srgb, var(--color-fg) 64%, transparent);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ade-cla-mac-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: color-mix(in srgb, #d97706 16%, transparent);
+  color: #fbbf24;
+  white-space: nowrap;
+}
+
+:root[data-theme="light"] .ade-cla-mac-pill,
+.light .ade-cla-mac-pill {
+  background: color-mix(in srgb, #d97706 14%, transparent);
+  color: #92400e;
+}
+
+.ade-cla-detail {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: color-mix(in srgb, var(--color-fg) 48%, transparent);
+}
+
+.ade-cla-limit-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, #d97706 12%, transparent);
+  border: 1px solid color-mix(in srgb, #d97706 24%, transparent);
+  font-size: 12px;
+  line-height: 1.4;
+  color: color-mix(in srgb, var(--color-fg) 84%, transparent);
+}
+
+.ade-cla-limit-notice > svg {
+  flex: none;
+  margin-top: 2px;
+  color: #f59e0b;
+}
+
+.ade-cla-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 38px;
+}
+
+.ade-cla-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: none;
+  font-size: 12.5px;
+  font-weight: 550;
+  line-height: 1.2;
+  cursor: pointer;
+  background: #3b82f6;
+  color: #ffffff;
+  transition: filter 120ms ease, transform 80ms ease;
+}
+
+.ade-cla-primary[data-os="mac"] {
+  background: #d97706;
+  color: #ffffff;
+}
+
+.ade-cla-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.ade-cla-primary:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.ade-cla-primary:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-fg) 55%, transparent);
+  outline-offset: 2px;
+}
+
+.ade-cla-primary:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ade-cla-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--color-fg) 12%, transparent);
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: color-mix(in srgb, var(--color-fg) 68%, transparent);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.ade-cla-ghost:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-fg) 5%, transparent);
+  color: color-mix(in srgb, var(--color-fg) 92%, transparent);
+  border-color: color-mix(in srgb, var(--color-fg) 20%, transparent);
+}
+
+.ade-cla-ghost:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.ade-cla-always {
+  border-top: 1px solid color-mix(in srgb, var(--color-fg) 8%, transparent);
+  padding: 10px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ade-cla-always-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--color-fg) 50%, transparent);
+}
+
+.ade-cla-always-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid color-mix(in srgb, var(--color-fg) 9%, transparent);
+  border-radius: 9px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--color-fg) 1.5%, transparent);
+}
+
+.ade-cla-always-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  background: transparent;
+  color: color-mix(in srgb, var(--color-fg) 84%, transparent);
+  font-size: 12.5px;
+  font-weight: 450;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.ade-cla-always-row + .ade-cla-always-row {
+  border-top: 1px solid color-mix(in srgb, var(--color-fg) 7%, transparent);
+}
+
+.ade-cla-always-row:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-fg) 5.5%, transparent);
+  color: color-mix(in srgb, var(--color-fg) 96%, transparent);
+}
+
+.ade-cla-always-row:focus-visible {
+  outline: 2px solid color-mix(in srgb, #5b9cf6 65%, transparent);
+  outline-offset: -2px;
+}
+
+.ade-cla-always-row:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ade-cla-always-row-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: color-mix(in srgb, var(--color-fg) 46%, transparent);
+  flex: none;
+}
+
+.ade-cla-always-row:hover:not(:disabled) .ade-cla-always-row-icon {
+  color: color-mix(in srgb, var(--color-fg) 78%, transparent);
+}
+
+.ade-cla-always-row-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ade-cla-always-row-hint {
+  flex: none;
+  font-size: 11px;
+  color: color-mix(in srgb, var(--color-fg) 44%, transparent);
+  white-space: nowrap;
+}
+
+.ade-cla-foot {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: color-mix(in srgb, var(--color-fg) 46%, transparent);
+}
+
+.ade-cla-foot-only {
+  border-top: 1px solid color-mix(in srgb, var(--color-fg) 8%, transparent);
+  padding: 8px 14px 10px;
+}
+
+.ade-cla-settings-link {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-size: 11.5px;
+  color: color-mix(in srgb, var(--color-fg) 68%, transparent);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--color-fg) 26%, transparent);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.ade-cla-settings-link:hover {
+  color: color-mix(in srgb, var(--color-fg) 92%, transparent);
+  text-decoration-color: currentColor;
+}
+
+.ade-cla-error {
+  padding: 0 14px 12px;
+}
+
+.ade-cla-receipt-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #5b9cf6;
+}
+
+.ade-cla-receipt-icon[data-os="mac"] {
+  color: #f59e0b;
+}
+
+@media (max-width: 440px) {
+  .ade-cla-actions {
+    padding-left: 0;
+  }
+}

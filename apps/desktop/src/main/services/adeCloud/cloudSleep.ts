@@ -24,7 +24,9 @@ import {
   CLOUD_DEFAULT_AGENT_LIMITS,
   CLOUD_WAKE_PORT,
   CLOUD_WAKE_PORT_LABEL,
+  cloudAlwaysAllowRulesEqual,
   cloudShape,
+  normalizeCloudAlwaysAllowRules,
   type CloudAgentLimits,
   type CloudWakeForUseResult,
 } from "../../../shared/adeCloud";
@@ -236,6 +238,7 @@ function parseAgentLimits(raw: unknown): CloudAgentLimits {
     maxShape: cloudShape(typeof value.maxShape === "string" ? value.maxShape : null)?.id ?? fallback.maxShape,
     extraDiskMonthCents: cloudAgentExtraDiskCentsOf(value.extraDiskMonthCents),
     allowMacStart: value.allowMacStart === true,
+    alwaysAllow: normalizeCloudAlwaysAllowRules(value.alwaysAllow),
   };
 }
 
@@ -367,5 +370,8 @@ export function cloudAgentLimitsChanges(current: CloudAgentLimits, next: CloudAg
   if (next.maxShape !== current.maxShape) changes.maxShape = next.maxShape;
   if ((next.extraDiskMonthCents ?? null) !== (current.extraDiskMonthCents ?? null)) changes.extraDiskMonthCents = next.extraDiskMonthCents ?? null;
   if ((next.allowMacStart === true) !== (current.allowMacStart === true)) changes.allowMacStart = next.allowMacStart === true;
+  if (!cloudAlwaysAllowRulesEqual(current.alwaysAllow, next.alwaysAllow)) {
+    changes.alwaysAllow = normalizeCloudAlwaysAllowRules(next.alwaysAllow);
+  }
   return changes;
 }

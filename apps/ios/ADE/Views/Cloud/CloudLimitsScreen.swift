@@ -14,7 +14,7 @@ struct CloudLimitsScreen: View {
   var body: some View {
     List {
       Section {
-        Text("When you're watching, agents ask first. These choose what an agent may do when nobody is: a full-auto chat or an automation.")
+        Text("When you're watching, agents ask first unless you always allow them below. These choose what an agent may do when nobody is: a full-auto chat or an automation.")
           .font(.subheadline).foregroundStyle(ADEColor.textSecondary)
       }
       .listRowBackground(Color.clear)
@@ -49,6 +49,8 @@ struct CloudLimitsScreen: View {
         if store.limits?.preset == "custom" { Text("Custom: your own limits below.") }
       }
       if let limits = store.limits {
+        let alwaysAllow = limits.alwaysAllow ?? []
+        let capsEnabled = limits.unattendedSpend || !alwaysAllow.isEmpty
         Section {
           Toggle("Unattended agents may spend", isOn: Binding(
             get: { limits.unattendedSpend },
@@ -61,14 +63,14 @@ struct CloudLimitsScreen: View {
           )) {
             ForEach([1, 3, 5, 10], id: \.self) { Text("\($0)").tag($0) }
           }
-          .disabled(!limits.unattendedSpend || !store.canWriteLimits)
+          .disabled(!capsEnabled || !store.canWriteLimits)
           Picker("Largest size", selection: Binding(
             get: { limits.maxShape },
             set: { value in Task { await store.setLimits(["maxShape": value]) } }
           )) {
             ForEach(cloudShapes, id: \.id) { Text($0.label).tag($0.id) }
           }
-          .disabled(!limits.unattendedSpend || !store.canWriteLimits)
+          .disabled(!capsEnabled || !store.canWriteLimits)
           // Off by default (every preset): a Mac start shows you its card. Within the day's count above.
           if limits.unattendedSpend {
             Toggle(isOn: Binding(
@@ -76,13 +78,80 @@ struct CloudLimitsScreen: View {
               set: { value in Task { await setAllowMacStart(value) } }
             )) {
               VStack(alignment: .leading, spacing: 2) {
-                Text("May they start a Mac?")
+                Text("May unattended agents start a Mac?")
                 Text("Cloud Macs use more credits than other computers").font(.caption).foregroundStyle(ADEColor.textSecondary)
               }
             }
             .disabled(!store.canWriteLimits)
           }
         } header: { CloudSectionLabel("Limits") }
+
+        Section {
+          if alwaysAllow.isEmpty {
+            Text("None saved yet. Choose an always-allow option on a cloud lane approval card to stop being asked for that agent, project, or all of \(Brand.name).")
+              .font(.caption)
+              .foregroundStyle(ADEColor.textSecondary)
+          } else {
+            ForEach(alwaysAllow) { rule in
+              HStack(spacing: 10) {
+                Image(systemName: rule.symbolName)
+                  .font(.subheadline)
+                  .foregroundStyle(ADEColor.textSecondary)
+                  .frame(width: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                  Text(rule.displayTitle)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(ADEColor.textPrimary)
+                    .lineLimit(1)
+                  HStack(spacing: 6) {
+                    Text(rule.displaySubtitle)
+                      .font(.caption)
+                      .foregroundStyle(ADEColor.textSecondary)
+                    Text(rule.osLabel)
+                      .font(.caption2.weight(.semibold))
+                      .padding(.horizontal, 6)
+                      .padding(.vertical, 2)
+                      .background(
+                        Capsule().fill((rule.isMac ? ADEColor.warning : ADEColor.accent).opacity(0.16))
+                      )
+                      .foregroundStyle(rule.isMac ? ADEColor.warning : ADEColor.accent)
+                  }
+                }
+                Spacer(minLength: 4)
+                Button(role: .destructive) {
+                  ADEHaptics.light()
+                  Task { await store.removeAlwaysAllow(id: rule.id) }
+                } label: {
+                  Text("Remove")
+                    .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.borderless)
+                .disabled(!store.canWriteLimits)
+              }
+              .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button("Remove", role: .destructive) {
+                  Task { await store.removeAlwaysAllow(id: rule.id) }
+                }
+                .disabled(!store.canWriteLimits)
+              }
+            }
+            if alwaysAllow.count > 1 {
+              Button(role: .destructive) {
+                ADEHaptics.light()
+                Task { await store.clearAlwaysAllow() }
+              } label: {
+                Text("Remove all")
+                  .font(.subheadline)
+                  .frame(maxWidth: .infinity, alignment: .center)
+              }
+              .disabled(!store.canWriteLimits)
+            }
+          }
+        } header: {
+          CloudSectionLabel("Always allowed to start lanes")
+        } footer: {
+          Text("Saved from approval cards across your account. Daily limit, largest size and credits still apply.")
+        }
       } else {
         Section { ProgressView().frame(maxWidth: .infinity) }
       }

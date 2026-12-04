@@ -312,13 +312,13 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       example: "daex cloud create --kind vm --shape 4x8 --name \"android vm\"",
     },
     limits: {
-      description: "What unattended agents (full-auto chats, automation runs) may do on DAEX Cloud alone: {unattendedSpend, machinesPerDay, maxShape, preset: ask | balanced | hands_off | custom}. Attended agents always ask in their chat.",
+      description: "What agents may do on DAEX Cloud: {unattendedSpend, machinesPerDay, maxShape, allowMacStart, alwaysAllow, preset: ask | balanced | hands_off | custom}. Attended agents ask in their chat unless covered by a saved alwaysAllow rule.",
       input: "none",
       example: "daex cloud limits --text",
     },
     set_limits: {
-      description: "Change what unattended agents may do: a level in `preset` (ask, balanced, hands_off), or single limits. Loosening any limit asks the person; an unattended agent is refused.",
-      input: "object { preset?: \"ask\" | \"balanced\" | \"hands_off\", unattendedSpend?: boolean, machinesPerDay?: number (0-100), maxShape?: \"2x4\" | \"4x8\" | \"4x16\" | \"4x32\" }",
+      description: "Change what agents may do: a level in `preset` (ask, balanced, hands_off), or single limits. Loosening any limit asks the person; an unattended agent is refused. Only a person's own click in DAEX can grant or widen alwaysAllow rules.",
+      input: "object { preset?: \"ask\" | \"balanced\" | \"hands_off\", unattendedSpend?: boolean, machinesPerDay?: number (0-100), maxShape?: \"2x4\" | \"4x8\" | \"4x16\" | \"4x32\", allowMacStart?: boolean, alwaysAllow?: array }",
       example: "daex cloud limits balanced",
     },
     make_status: {
