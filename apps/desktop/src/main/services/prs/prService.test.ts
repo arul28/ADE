@@ -3102,7 +3102,7 @@ describe("prService.ingestGithubWebhook", () => {
     ]);
     const { service } = buildService({ db });
 
-    const result = await service.ingestGithubWebhook({
+    const delivery = {
       eventName: "pull_request",
       deliveryId: "delivery-replayed",
       payload: {
@@ -3110,10 +3110,19 @@ describe("prService.ingestGithubWebhook", () => {
         repository: { full_name: `${REPO.owner}/${REPO.name}`, owner: { login: REPO.owner }, name: REPO.name },
         pull_request: makeGitHubPull({ number: 90, updated_at: eventAt, state: eventState }),
       },
-    });
+    };
+    const result = await service.ingestGithubWebhook(delivery);
 
     expect(rows[0].state).toBe(expected);
     expect(result.contradicted).toBe(contradicted);
+
+    // A brain that restarts half-way gets its saved deliveries again: still not news.
+    const readRows = db.get.getMockImplementation()!;
+    db.get.mockImplementation((sql: string, params?: unknown[]) =>
+      String(sql).includes("from github_webhook_deliveries") ? { id: "saved", status: "processed" } : readRows(sql, params));
+    const sentAgain = await service.ingestGithubWebhook(delivery);
+    expect(sentAgain.duplicate).toBe(true);
+    expect(sentAgain.contradicted).toBe(contradicted);
   });
 
   /**

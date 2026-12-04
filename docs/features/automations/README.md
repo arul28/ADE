@@ -56,7 +56,7 @@ Shared: `apps/desktop/src/shared/automationLimits.ts`, `automationAvailability.t
 - **The polling cursor parser handles three shapes** (`<iso>`, `<slug>=<iso>`, `<slug>=<iso>|…`); don't simplify without a migration.
 - **Validate cron before installing** (`cron.validate` plus the 5-field split).
 - **Signature checks are timing-safe** (`safeCompareSignature`).
-- **Relay wake-ups are not deliveries.** Drain ascending pages in order, persist each `nextCursor` after its events, let a per-event failure advance the cursor (a poison event must not freeze ingest); only a page or transport failure leaves the cursor for replay.
+- **Relay wake-ups are not deliveries.** Drain ascending pages in order, persist each `nextCursor` after its events, let a per-event failure advance the cursor (a poison event must not freeze ingest); only a page or transport failure leaves the cursor for replay. An old event whose open, closed or merged is no longer true (`contradicted`) starts no rule, also when a restart delivers it again.
 - **Agent turns have no default clock.** `agentTurnLimits` passes `null` unless the step sets a limit.
 - **Active hours read the zone's clock** (`trigger.activeHours.timezone`). A computer fires cron on its own clock; `trigger.timezone` is read only by DAEX Cloud.
 - **Ingress runs are claimed when they start** (`run_claim`). Pass `claimStart` through `runRule` for a new ingress path.

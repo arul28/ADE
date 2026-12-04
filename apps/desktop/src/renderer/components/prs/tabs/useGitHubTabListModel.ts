@@ -184,17 +184,19 @@ export function useGitHubTabListModel({
     const listedCounts = countGitHubItemsByState(displayedItems);
     const snapshotCounts = snapshot?.history?.repoPullRequestCounts;
     const rawCounts = countGitHubItemsByState(allItems);
+    // Without the overlay rows: they are not in the snapshot's open list, so its totals already count them as merged or closed.
+    const reconciledCounts = countGitHubItemsByState(reconciledItems);
     const withReconcileDelta = (
       base: number | null | undefined,
       key: keyof GitHubFilterCounts,
       fallback: number,
-    ): number => base == null ? fallback : Math.max(0, base + listedCounts[key] - rawCounts[key]);
+    ): number => base == null ? fallback : Math.max(0, base + reconciledCounts[key] - rawCounts[key]);
     return {
       open: withReconcileDelta(snapshotCounts?.open, "open", listedCounts.open),
       closed: withReconcileDelta(snapshotCounts?.closed, "closed", listedCounts.closed),
       merged: withReconcileDelta(snapshotCounts?.merged, "merged", listedCounts.merged),
     };
-  }, [allItems, displayedItems, filter, reconciledSearchItems, searchTotalCount, snapshot?.history?.repoPullRequestCounts]);
+  }, [allItems, displayedItems, filter, reconciledItems, reconciledSearchItems, searchTotalCount, snapshot?.history?.repoPullRequestCounts]);
   const canLoadOlderHistory = !reconciledSearchItems
     && filter !== "open"
     && Boolean(snapshot?.history?.repoPullRequestsMayHaveMore)

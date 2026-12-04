@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { PrSummary } from "../../../shared/types";
+import type { PrEventPayload, PrSummary } from "../../../shared/types";
 import type { AdeDb } from "../state/kvDb";
 import { openFreshKvDb } from "../../../test/freshKvDb";
 import {
@@ -1004,6 +1004,52 @@ describe("prPollingService", () => {
       expect(announcedChanges, entry.name).toHaveLength(entry.announcements);
       vi.useRealTimers();
     }
+  });
+
+  it("after a sleep, announces what a new event names and not what changed meanwhile", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-24T12:00:00.000Z"));
+    let after: Partial<PrSummary> = {};
+    let prs: PrSummary[] = [];
+    const read = () => {
+      const now = new Date().toISOString();
+      prs = ["slept", "replayed", "new-event"].map((id, index) =>
+        createSummary({ id, githubPrNumber: index + 1, checksStatus: "passing", lastSyncedAt: now, updatedAt: now, ...after }));
+      return prs;
+    };
+    read();
+    const events: PrEventPayload[] = [];
+    const service = createPrPollingService({
+      logger: createLogger() as any,
+      prService: {
+        listAll: () => prs,
+        refresh: async () => read(),
+        getHotRefreshDelayMs: () => null,
+        getHotRefreshPrIds: () => [],
+      } as any,
+      projectConfigService: { get: () => ({ effective: {} }) } as any,
+      onEvent: (event) => events.push(event),
+    });
+    const announced = () => events.splice(0).flatMap((event) =>
+      event.type === "pr-notification" ? [`${event.prId} ${event.kind}`] : []);
+    service.start();
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(announced()).toEqual([]);
+
+    vi.setSystemTime(new Date("2026-03-24T20:00:00.000Z"));
+    after = { checksStatus: "failing" };
+    service.reconcilePrs(["replayed"], { late: true });
+    service.reconcilePrs(["new-event"]);
+    service.poke();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(announced()).toEqual(["new-event checks_failing"]);
+
+    // Watching again: the next change is news for every PR.
+    after = { checksStatus: "failing", state: "closed" };
+    service.poke();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(announced()).toEqual(["slept closed", "replayed closed", "new-event closed"]);
+    service.dispose();
   });
 });
 
