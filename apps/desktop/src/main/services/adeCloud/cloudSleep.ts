@@ -24,7 +24,9 @@ import {
   CLOUD_DEFAULT_AGENT_LIMITS,
   CLOUD_WAKE_PORT,
   CLOUD_WAKE_PORT_LABEL,
+  cloudAlwaysAllowRulesEqual,
   cloudShape,
+  normalizeCloudAlwaysAllowRules,
   type CloudAgentLimits,
   type CloudWakeForUseResult,
 } from "../../../shared/adeCloud";
@@ -236,6 +238,7 @@ function parseAgentLimits(raw: unknown): CloudAgentLimits {
     maxShape: cloudShape(typeof value.maxShape === "string" ? value.maxShape : null)?.id ?? fallback.maxShape,
     extraDiskMonthCents: cloudAgentExtraDiskCentsOf(value.extraDiskMonthCents),
     allowMacStart: value.allowMacStart === true,
+    alwaysAllow: normalizeCloudAlwaysAllowRules(value.alwaysAllow),
   };
 }
 
@@ -264,6 +267,14 @@ export type CloudAgentLimitsStore = {
    * failure throws the sentence (an expected error), and nothing is saved.
    */
   save?(changes: Partial<CloudAgentLimits>): Promise<CloudAgentLimits | null>;
+  /**
+   * Atomic read-modify-write against `GET /cloud/limits` + `PUT /cloud/limits`:
+   * computes `changes` from the exact snapshot whose `revision` is sent in
+   * `ifRevision`, so a concurrent removal on another device triggers `409 limits_changed`
+   * instead of being silently overwritten. Returns `null` when signed out or on an
+   * older server without `/cloud/limits`.
+   */
+  saveWith?(buildChanges: (current: CloudAgentLimits) => Partial<CloudAgentLimits> | null): Promise<CloudAgentLimits | null>;
 };
 
 /** The account server's limits routes; null when signed out or with no account service here. */
@@ -298,6 +309,19 @@ export function createCloudAgentLimitsStore(deps: {
   };
   return {
     async read() {
+      // Authoritative account server first (`GET /cloud/limits`) so changes
+      // made from Settings, another computer, web, or iPhone take effect at
+      // once without waiting for vault sync. Signed out, offline, or an older
+      // 404 server falls back to the synced vault item, then this computer's copy.
+      const api = deps.accountApi?.() ?? null;
+      if (api) {
+        try {
+          const fromServer = await api.agentLimits();
+          if (fromServer) return keepHere({ ...fromServer.limits } as CloudAgentLimits);
+        } catch (error) {
+          deps.logger?.warn?.("cloud.agent_limits_server_read_failed", { error: getErrorMessage(error) });
+        }
+      }
       const vault = deps.vault();
       const got = vault
         ? await vault.get().catch((error: unknown) => {
@@ -335,13 +359,18 @@ export function createCloudAgentLimitsStore(deps: {
       return next;
     },
     async save(changes) {
+      return await this.saveWith(() => changes);
+    },
+    async saveWith(buildChanges) {
       const api = deps.accountApi?.() ?? null;
       if (!api) return null;
       try {
         const current = await api.agentLimits();
         if (!current) return null;
+        const currentLimits = parseAgentLimits(current.limits);
+        const changes = buildChanges(currentLimits);
         // Nothing changed: the stored value is the answer (the server refuses an empty change).
-        if (Object.keys(changes).length === 0) return keepHere({ ...current.limits } as CloudAgentLimits);
+        if (!changes || Object.keys(changes).length === 0) return keepHere(currentLimits);
         const saved = await api.saveAgentLimits({
           limits: changes as CloudAgentLimitsUpdate["limits"],
           ifRevision: current.revision,
@@ -367,5 +396,8 @@ export function cloudAgentLimitsChanges(current: CloudAgentLimits, next: CloudAg
   if (next.maxShape !== current.maxShape) changes.maxShape = next.maxShape;
   if ((next.extraDiskMonthCents ?? null) !== (current.extraDiskMonthCents ?? null)) changes.extraDiskMonthCents = next.extraDiskMonthCents ?? null;
   if ((next.allowMacStart === true) !== (current.allowMacStart === true)) changes.allowMacStart = next.allowMacStart === true;
+  if (!cloudAlwaysAllowRulesEqual(current.alwaysAllow, next.alwaysAllow)) {
+    changes.alwaysAllow = normalizeCloudAlwaysAllowRules(next.alwaysAllow);
+  }
   return changes;
 }

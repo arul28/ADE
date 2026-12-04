@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import type { CloudAccountState, CloudAgentLimits } from "../../../shared/adeCloud";
+import type { CloudAccountState, CloudAgentAlwaysAllowRule, CloudAgentLimits } from "../../../shared/adeCloud";
+import { CLOUD_LANE_APPROVAL_METADATA_KEY, type CloudLaneApprovalCardMetadata } from "../../../shared/cloudLaneApprovalCard";
 import { cloudCatalog } from "../../../../../account-directory/src/cloud/plans";
 import type { PermissionLevel } from "../../../shared/permissionLadder";
 import { CLOUD_MAC_NAME } from "../../../shared/cloudMac";
-import { buildCloudAgentActions, type CloudAgentActionDeps, type CloudApproval } from "./cloudAgentActions";
+import { buildCloudAgentActionsBundle, type CloudAgentActionDeps, type CloudApproval, type CloudCallerIdentity } from "./cloudAgentActions";
 
 /**
  * Who may let an agent spend the account's hours or delete a machine. The person
@@ -24,7 +25,13 @@ describe("ADE Cloud agent actions: approvals", () => {
     level?: PermissionLevel | null;
     automation?: boolean;
     madeBy?: string;
-    answer?: "yes" | "no" | "alternative";
+    answer?: "yes" | "no" | "alternative" | "always_agent" | "always_project" | "always_all";
+    /** Whether the person clicked the card (`byPerson: true` by default in tests when answering always-allow). */
+    byPerson?: boolean;
+    /** Saved always-allow rules in the account's limits. */
+    alwaysAllow?: CloudAgentAlwaysAllowRule[];
+    /** Caller identity resolver (e.g. a scout with a canonical botId). */
+    callerIdentity?: (chatSessionId: string) => CloudCallerIdentity | null;
     unattendedSpend?: boolean;
     madeToday?: number;
     spendUnreadable?: boolean;
@@ -46,10 +53,16 @@ describe("ADE Cloud agent actions: approvals", () => {
     machinesPerDay?: number;
     /** Only the first read of the limits answers. */
     limitsReadOnce?: boolean;
+    /** Override the test box's state, OS or shape (for wake tests). */
+    boxState?: "asleep" | "running" | "starting" | "stopped";
+    boxOs?: "linux" | "mac";
+    boxShape?: string;
   } = {}) {
     const ran: string[] = [];
     const cards: string[] = [];
     const cardBodies: string[] = [];
+    const cardRequests: Array<{ title: string; body: string; providerMetadata?: Record<string, unknown>; questions?: Array<{ options?: Array<{ label: string; value?: string; recommended?: boolean }> }> }> = [];
+    const notices: string[] = [];
     let limitsReads = 0;
     /** Lane work checks: each may wake an asleep computer, which uses hours. */
     const checks: string[] = [];
@@ -59,16 +72,28 @@ describe("ADE Cloud agent actions: approvals", () => {
       machinesPerDay: options.machinesPerDay ?? 3,
       maxShape: (options.maxShape ?? "4x16") as CloudAgentLimits["maxShape"],
       ...(options.allowMacStart !== undefined ? { allowMacStart: options.allowMacStart } : {}),
+      ...(options.alwaysAllow !== undefined ? { alwaysAllow: options.alwaysAllow } : {}),
     };
-    const box = { instanceId: "inst_1", name: "lane box", machineKey: "mk_1", type: "box", hoursRate: 1, state: "asleep", lane: { laneId: "lane_1", laneName: "Fix login", projectOrigin: "github.com/acme/widgets" } };
+    const box = {
+      instanceId: "inst_1",
+      name: "lane box",
+      machineKey: "mk_1",
+      type: "box",
+      shapeId: options.boxShape ?? "4x8",
+      hoursRate: 1,
+      state: options.boxState ?? "asleep",
+      ...(options.boxOs ? { os: options.boxOs } : {}),
+      lane: { laneId: "lane_1", laneName: "Fix login", projectOrigin: "github.com/acme/widgets" },
+    };
+    const accountState = options.macOffered
+      ? { hours: { state: "none" }, catalog: { ...cloudCatalog({ pro: false, max: false }), mac: MAC_OFFER } }
+      : { hours: { state: "none" } };
     const deps = {
       machines: {
-        list: async () => ({ state: "ok", machines: [box], account: null }),
+        list: async () => ({ state: "ok", machines: [box], account: options.spendUnreadable ? null : accountState }),
         account: async () => {
           if (options.spendUnreadable) throw new Error("ADE Cloud account read timed out");
-          return (options.macOffered
-            ? { hours: { state: "none" }, catalog: { ...cloudCatalog({ pro: false, max: false }), mac: MAC_OFFER } }
-            : { hours: { state: "none" } }) as unknown as CloudAccountState;
+          return accountState as unknown as CloudAccountState;
         },
         run: async (action: { action: string }) => {
           ran.push(action.action);
@@ -140,17 +165,26 @@ describe("ADE Cloud agent actions: approvals", () => {
         api: () => null,
       },
       approvals: {
-        requestChatInput: async (card: { title: string; body: string }) => {
+        requestChatInput: async (card: { title: string; body: string; providerMetadata?: Record<string, unknown>; questions?: Array<{ options?: Array<{ label: string; value?: string; recommended?: boolean }> }> }) => {
           cards.push(card.title);
           cardBodies.push(card.body);
-          return { decision: "accept", answers: { decision: [options.answer ?? "no"] } };
+          cardRequests.push(card);
+          return {
+            decision: "accept",
+            answers: { decision: [options.answer ?? "no"] },
+            ...(options.byPerson === false ? {} : { byPerson: true }),
+          };
         },
         permissionLevel: () => options.level ?? null,
+        callerIdentity: async (chatSessionId: string) => options.callerIdentity?.(chatSessionId) ?? { kind: "chat", id: chatSessionId, label: "Fix login chat" },
         isAutomationRun: async () => options.automation ?? false,
-        notice: () => undefined,
+        notice: (_chatSessionId: string, message: string) => {
+          notices.push(message);
+        },
       },
     } as unknown as CloudAgentActionDeps;
-    return { actions: buildCloudAgentActions(deps), ran, cards, cardBodies, starts, checks };
+    const bundle = buildCloudAgentActionsBundle(deps);
+    return { actions: bundle.actions, approvePhoneStart: bundle.approvePhoneStart, deps, ran, cards, cardBodies, cardRequests, notices, starts, checks, getLimits: () => limits };
   }
 
   const person: CloudApproval = { by: "person" };
@@ -200,10 +234,14 @@ describe("ADE Cloud agent actions: approvals", () => {
     ["with an unreadable month, an attended agent asks, and yes runs it", agent, { level: "ask", answer: "yes", spendUnreadable: true }, "create", { kind: "box", shape: "2x4" }, "create", 1],
     ["with an unreadable month, the person makes a machine", person, { spendUnreadable: true }, "create", { kind: "box", shape: "2x4" }, "create", 0],
     // The same launch id again on a failed launch makes it a new computer: the gates of a first start, now.
-    ["with unattended spending off, a full-auto agent's retry of a failed launch replaces nothing", agent, { level: "full-auto", unattendedSpend: false, launchPhase: "failed" }, "lane_launch", laneLaunchArgs, null, 0],
-    ["at the day's limit, a full-auto agent's retry of a failed launch replaces nothing", agent, { level: "full-auto", madeToday: 3, launchPhase: "failed" }, "lane_launch", laneLaunchArgs, null, 0],
+    // A full-auto chat with a person there falls back to the approval card when a limit blocks it; automations decline with no card.
+    ["with unattended spending off, a full-auto chat's retry asks on a card", agent, { level: "full-auto", unattendedSpend: false, launchPhase: "failed" }, "lane_launch", laneLaunchArgs, null, 1],
+    ["with unattended spending off, an automation's retry declines with no card", { by: "agent", chatSessionId: null, automation: true }, { unattendedSpend: false, launchPhase: "failed" }, "lane_launch", laneLaunchArgs, null, 0],
+    ["at the day's limit, a full-auto chat's retry asks on a card", agent, { level: "full-auto", madeToday: 3, launchPhase: "failed" }, "lane_launch", laneLaunchArgs, null, 1],
+    ["at the day's limit, an automation's retry declines with no card", { by: "agent", chatSessionId: null, automation: true }, { madeToday: 3, launchPhase: "failed" }, "lane_launch", laneLaunchArgs, null, 0],
     ["within the limits, a full-auto agent's retry of a failed launch goes on", agent, { level: "full-auto", launchPhase: "failed" }, "lane_launch", laneLaunchArgs, "lane_launch", 0],
-    ["a full-auto agent's retry is checked at the size the launch starts again, not the one it names", agent, { level: "full-auto", launchPhase: "failed", savedSize: "xlarge", maxShape: "2x4" }, "lane_launch", laneLaunchArgs, null, 0],
+    ["a full-auto chat's retry past maxShape asks on a card at the saved size", agent, { level: "full-auto", launchPhase: "failed", savedSize: "xlarge", maxShape: "2x4" }, "lane_launch", laneLaunchArgs, null, 1],
+    ["an automation's retry past maxShape declines with no card", { by: "agent", chatSessionId: null, automation: true }, { launchPhase: "failed", savedSize: "xlarge", maxShape: "2x4" }, "lane_launch", laneLaunchArgs, null, 0],
     ["a retry needs no first message: the launch has its own", person, { launchPhase: "failed" }, "lane_launch", { ...laneLaunchArgs, launch: { launchId: laneLaunchArgs.launch.launchId, kind: "chat" } }, "lane_launch", 0],
     ["a launch still running is only read again, asking nothing", agent, { level: "full-auto", unattendedSpend: false, launchPhase: "running" }, "lane_launch", laneLaunchArgs, "lane_launch", 0],
     ["a full-auto chat asks the person on a card to loosen the limits", agent, { level: "full-auto" }, "set_limits", { preset: "hands_off" }, null, 1],
@@ -343,5 +381,419 @@ describe("ADE Cloud agent actions: approvals", () => {
       if (result.status === "rejected") expect(result.reason).toMatchObject({ code: "cloud_declined" });
     }
     expect(ran).toEqual(["lane_launch"]);
+  });
+
+  describe("always-allow options on cloud lane approval cards", () => {
+    it("offers one-time start plus 3 always-allow choices, saves chat rule on person click, and skips the card on the next start", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2031-04-01T12:00:00Z"));
+      try {
+        const { actions, cards, cardRequests, getLimits } = setup({ level: "ask", answer: "always_agent", macOffered: true });
+
+        await actions.lane_launch!({ ...laneLaunchArgs, approval: agent } as never);
+        expect(cards).toHaveLength(1);
+        const meta = cardRequests[0]!.providerMetadata?.[CLOUD_LANE_APPROVAL_METADATA_KEY] as CloudLaneApprovalCardMetadata;
+        expect(meta.os).toBe("linux");
+        expect(meta.confirmLabel).toBe("Start it");
+        expect(meta.alwaysAllowOptions.map((o) => o.value)).toEqual(["always_agent", "always_project", "always_all"]);
+        expect(meta.alwaysAllowNote).toContain("Linux lanes only");
+        // Backwards-compatible options stay on questions[0] with one-time yes recommended.
+        expect(cardRequests[0]!.questions?.[0]?.options?.[0]).toMatchObject({ value: "yes", recommended: true });
+        expect(getLimits().alwaysAllow).toEqual([
+          expect.objectContaining({ id: "chat:linux:chat_1", scope: "chat", os: "linux", target: "chat_1" }),
+        ]);
+
+        // Next start in the same chat goes through with NO card.
+        await actions.lane_launch!({
+          ...laneLaunchArgs,
+          launch: { ...laneLaunchArgs.launch, launchId: "2b7c2f4e-9a51-4d0e-8c1a-3f6b2d9e7a10" },
+          approval: agent,
+        } as never);
+        expect(cards).toHaveLength(1);
+
+        // A child or other chat does NOT inherit chat_1's "this chat" grant.
+        await expect(actions.lane_launch!({
+          ...laneLaunchArgs,
+          launch: { ...laneLaunchArgs.launch, launchId: "3b7c2f4e-9a51-4d0e-8c1a-3f6b2d9e7a10" },
+          approval: { by: "agent", chatSessionId: "child_chat_2" },
+        } as never)).resolves.toBeTruthy();
+        expect(cards).toHaveLength(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("for a scout, always_agent saves canonical botId so the scout skips the card on another chat/machine", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2031-04-02T12:00:00Z"));
+      try {
+        const { actions, cards, getLimits } = setup({
+          level: "ask",
+          answer: "always_agent",
+          callerIdentity: () => ({ kind: "scout", id: "bot_aaaaaaaaaaaaaaaaaaaaaaaaaa", label: "Ops Scout" }),
+        });
+
+        await actions.lane_launch!({ ...laneLaunchArgs, approval: { by: "agent", chatSessionId: "scout_chat_mac1" } } as never);
+        expect(cards).toHaveLength(1);
+        expect(getLimits().alwaysAllow).toEqual([
+          expect.objectContaining({ id: "scout:linux:bot_aaaaaaaaaaaaaaaaaaaaaaaaaa", scope: "scout", os: "linux", label: "Ops Scout" }),
+        ]);
+
+        // Same scout on another machine (different chatSessionId, same canonical botId) skips the card.
+        await actions.lane_launch!({
+          ...laneLaunchArgs,
+          launch: { ...laneLaunchArgs.launch, launchId: "4b7c2f4e-9a51-4d0e-8c1a-3f6b2d9e7a10" },
+          approval: { by: "agent", chatSessionId: "scout_chat_mac2" },
+        } as never);
+        expect(cards).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("always_project matches by normalized repository across different remote URL spellings and excludes other repos", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2031-04-03T12:00:00Z"));
+      try {
+        const { actions, cards } = setup({
+          level: "ask",
+          answer: "no",
+          alwaysAllow: [{ id: "project:linux:github.com/acme/widgets", scope: "project", os: "linux", target: "github.com/acme/widgets", label: "acme/widgets", createdAt: 1 }],
+        });
+
+        // Different chat, SSH remote spelling of the same repo -> goes through with no card.
+        await actions.lane_launch!({
+          ...laneLaunchArgs,
+          originUrl: "git@github.com:Acme/Widgets.git",
+          approval: { by: "agent", chatSessionId: "chat_other" },
+        } as never);
+        expect(cards).toHaveLength(0);
+
+        // Different repo -> asks on a card (and declines because answer is "no").
+        await expect(actions.lane_launch!({
+          ...laneLaunchArgs,
+          originUrl: "https://github.com/acme/other-repo.git",
+          launch: { ...laneLaunchArgs.launch, launchId: "5b7c2f4e-9a51-4d0e-8c1a-3f6b2d9e7a10" },
+          approval: { by: "agent", chatSessionId: "chat_other" },
+        } as never)).rejects.toMatchObject({ code: "cloud_declined" });
+        expect(cards).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("Linux always_all never silently allows Mac starts, outside DAEX MCP apps, or deletes/resizes/bare computers", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2031-04-04T12:00:00Z"));
+      try {
+        const { actions, cards } = setup({
+          level: "ask",
+          answer: "no",
+          macOffered: true,
+          unattendedSpend: false,
+          alwaysAllow: [{ id: "all:linux", scope: "all", os: "linux", target: null, label: null, createdAt: 1 }],
+        });
+
+        // Linux lane in normal chat -> goes through even with unattendedSpend off.
+        await actions.lane_launch!({ ...laneLaunchArgs, approval: agent } as never);
+        expect(cards).toHaveLength(0);
+
+        // Mac lane -> STILL asks on a card!
+        await expect(actions.lane_launch!({ ...macLaunchArgs, approval: agent } as never)).rejects.toMatchObject({ code: "cloud_declined" });
+        expect(cards).toHaveLength(1);
+
+        // Outside DAEX MCP app -> NOT covered by "all agents in DAEX" (unattendedSpend is off -> declined with no card).
+        await expect(actions.lane_launch!({
+          ...laneLaunchArgs,
+          launch: { ...laneLaunchArgs.launch, launchId: "6b7c2f4e-9a51-4d0e-8c1a-3f6b2d9e7a10" },
+          approval: { by: "agent", chatSessionId: null, viaAdeMcp: true },
+        } as never)).rejects.toMatchObject({ code: "cloud_declined" });
+        expect(cards).toHaveLength(1);
+
+        // Bare computer create and resize -> STILL ask on a card.
+        await expect(actions.create!({ kind: "box", shape: "2x4", approval: agent } as never)).rejects.toMatchObject({ code: "cloud_declined" });
+        await expect(actions.resize!({ machine: "lane box", shape: "4x8", approval: agent } as never)).rejects.toMatchObject({ code: "cloud_declined" });
+        expect(cards).toHaveLength(3);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("Mac always-allow lets Mac lane starts go through with no card, and asks on a card when a limit blocks", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2031-04-05T12:00:00Z"));
+      try {
+        // Daily limit not hit -> Mac goes through with 0 cards.
+        const ok = setup({
+          level: "ask",
+          macOffered: true,
+          unattendedSpend: false,
+          machinesPerDay: 3,
+          madeToday: 0,
+          alwaysAllow: [{ id: "all:mac", scope: "all", os: "mac", target: null, label: null, createdAt: 1 }],
+        });
+        await ok.actions.lane_launch!({ ...macLaunchArgs, approval: agent } as never);
+        expect(ok.cards).toHaveLength(0);
+
+        // Daily limit hit -> falls back to showing a card with limitNotice and no always-allow options!
+        const blocked = setup({
+          level: "ask",
+          answer: "yes",
+          macOffered: true,
+          machinesPerDay: 2,
+          madeToday: 2,
+          alwaysAllow: [{ id: "all:mac", scope: "all", os: "mac", target: null, label: null, createdAt: 1 }],
+        });
+        await blocked.actions.lane_launch!({ ...macLaunchArgs, approval: agent } as never);
+        expect(blocked.cards).toHaveLength(1);
+        const meta = blocked.cardRequests[0]!.providerMetadata?.[CLOUD_LANE_APPROVAL_METADATA_KEY] as CloudLaneApprovalCardMetadata;
+        expect(meta.limitNotice).toContain("today's limit of 2");
+        expect(meta.alwaysAllowOptions).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("when an always-allowed Linux start asks for a size larger than maxShape, it asks on a card instead of silently starting or failing", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2031-04-06T12:00:00Z"));
+      try {
+        const { actions, cards, cardRequests } = setup({
+          level: "ask",
+          answer: "yes",
+          maxShape: "2x4",
+          alwaysAllow: [{ id: "all:linux", scope: "all", os: "linux", target: null, label: null, createdAt: 1 }],
+        });
+        await actions.lane_launch!({
+          ...laneLaunchArgs,
+          launch: { ...laneLaunchArgs.launch, cloud: { sizeId: "xlarge" } },
+          approval: agent,
+        } as never);
+        expect(cards).toHaveLength(1);
+        const meta = cardRequests[0]!.providerMetadata?.[CLOUD_LANE_APPROVAL_METADATA_KEY] as CloudLaneApprovalCardMetadata;
+        expect(meta.limitNotice).toContain("auto-allow size limit");
+        expect(meta.alwaysAllowOptions).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("refuses saving an always-allow rule without byPerson: true, and refuses non-person callers widening alwaysAllow via set_limits", async () => {
+      const spoofed = setup({ level: "ask", answer: "always_all", byPerson: false });
+      await expect(spoofed.actions.lane_launch!({ ...laneLaunchArgs, approval: agent } as never)).rejects.toMatchObject({ code: "cloud_declined" });
+      expect(spoofed.getLimits().alwaysAllow ?? []).toEqual([]);
+
+      const rule: CloudAgentAlwaysAllowRule = { id: "all:linux", scope: "all", os: "linux", target: null, label: null, createdAt: 1 };
+      for (const caller of [
+        agent,
+        { by: "agent", chatSessionId: null, automation: true } as CloudApproval,
+        { by: "agent", chatSessionId: null, viaAdeMcp: true } as CloudApproval,
+        shell,
+      ]) {
+        const env = setup({ level: "full-auto" });
+        await expect(env.actions.set_limits!({ alwaysAllow: [rule], approval: caller } as never)).rejects.toMatchObject({ code: "cloud_declined" });
+        expect(env.getLimits().alwaysAllow ?? []).toEqual([]);
+      }
+
+      // Tightening (removing an existing rule) is allowed, and person callers can save.
+      const tighten = setup({ level: "full-auto", alwaysAllow: [rule] });
+      await expect(tighten.actions.set_limits!({ alwaysAllow: [], approval: agent } as never)).resolves.toMatchObject({ alwaysAllow: [] });
+    });
+
+    it("DAEX Cloud iPhone asks in a normal chat with its own iphone kind (separate from Linux and Mac), and respects daily limits", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2031-04-02T12:00:00Z"));
+      try {
+        // Having both Linux and Mac always-allow rules does NOT bypass the Cloud iPhone card.
+        const { approvePhoneStart, cards, cardRequests, getLimits } = setup({
+          level: "ask",
+          answer: "always_project",
+          alwaysAllow: [
+            { id: "all:linux", scope: "all", os: "linux", target: null, label: null, createdAt: 1 },
+            { id: "all:mac", scope: "all", os: "mac", target: null, label: null, createdAt: 2 },
+          ],
+        });
+
+        const first = await approvePhoneStart({
+          approval: agent,
+          device: "iphone",
+          projectOrigin: "https://github.com/acme/widgets.git",
+        });
+        first.counted();
+        first.release();
+
+        expect(cards).toEqual(["Start the DAEX Cloud iPhone"]);
+        const meta = cardRequests[0]!.providerMetadata?.[CLOUD_LANE_APPROVAL_METADATA_KEY] as CloudLaneApprovalCardMetadata;
+        expect(meta.os).toBe("iphone");
+        expect(meta.confirmLabel).toBe("Start the iPhone");
+        expect(meta.specsLine).toContain("5 credits a minute");
+        expect(meta.alwaysAllowNote).toContain("5 credits/min");
+        expect(getLimits().alwaysAllow).toContainEqual(
+          expect.objectContaining({ id: "project:iphone:github.com/acme/widgets", scope: "project", os: "iphone" }),
+        );
+
+        // Second start in the same repo goes through with NO card.
+        const second = await approvePhoneStart({
+          approval: { by: "agent", chatSessionId: "chat_2" },
+          device: "iphone",
+          projectOrigin: "git@github.com:acme/widgets.git",
+        });
+        second.counted();
+        second.release();
+        expect(cards).toHaveLength(1);
+
+        // Daily limit blocks the next auto-allowed iPhone start and falls back to a card with limitNotice.
+        const limited = setup({
+          level: "ask",
+          answer: "yes",
+          machinesPerDay: 1,
+          madeToday: 1,
+          alwaysAllow: [{ id: "all:iphone", scope: "all", os: "iphone", target: null, label: null, createdAt: 1 }],
+        });
+        await limited.approvePhoneStart({ approval: agent, device: "iphone" });
+        expect(limited.cards).toHaveLength(1);
+        const limitedMeta = limited.cardRequests[0]!.providerMetadata?.[CLOUD_LANE_APPROVAL_METADATA_KEY] as CloudLaneApprovalCardMetadata;
+        expect(limitedMeta.limitNotice).toContain("today's limit of 1");
+        expect(limitedMeta.alwaysAllowOptions).toEqual([]);
+
+        // Full-auto chat / scout still asks for Cloud iPhone unless an iphone rule matches; automation declines with no card.
+        const fullAutoPhone = setup({ level: "full-auto", unattendedSpend: true, answer: "yes" });
+        await fullAutoPhone.approvePhoneStart({ approval: agent, device: "iphone" });
+        expect(fullAutoPhone.cards).toEqual(["Start the DAEX Cloud iPhone"]);
+
+        const autoPhone = setup({ automation: true, unattendedSpend: true });
+        await expect(autoPhone.approvePhoneStart({ approval: { by: "agent", chatSessionId: null, automation: true }, device: "iphone" }))
+          .rejects.toMatchObject({ code: "cloud_declined" });
+        expect(autoPhone.cards).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("cloud.wake checks approval, always-allow rules, limits, Mac rules, and skips cards when already running", async () => {
+      // Normal chat waking a sleeping Linux box asks on a card, saves always-allow, and skips the next wake.
+      const normal = setup({ level: "ask", answer: "always_all", boxState: "asleep" });
+      await normal.actions.wake!({ machine: "lane box", approval: agent } as never);
+      expect(normal.cards).toEqual(['Wake "lane box" on DAEX Cloud']);
+      expect(normal.ran).toEqual(["limits", "wake"]);
+      await normal.actions.wake!({ machine: "lane box", approval: { by: "agent", chatSessionId: "chat_2" } } as never);
+      expect(normal.cards).toHaveLength(1);
+      expect(normal.ran).toEqual(["limits", "wake", "wake"]);
+
+      // Sleeping Mac box asks with Mac confirm label & Pricing v3 rate even in a full-auto chat when allowMacStart is off.
+      const macWake = setup({ level: "full-auto", macOffered: true, boxState: "asleep", boxOs: "mac", answer: "yes" });
+      await macWake.actions.wake!({ machine: "lane box", approval: agent } as never);
+      expect(macWake.cards).toEqual(['Wake "lane box" (DAEX Cloud Mac)']);
+      const macMeta = macWake.cardRequests[0]!.providerMetadata?.[CLOUD_LANE_APPROVAL_METADATA_KEY] as CloudLaneApprovalCardMetadata;
+      expect(macMeta.os).toBe("mac");
+      expect(macMeta.confirmLabel).toBe("Wake the Mac");
+      expect(macMeta.specsLine).toContain("5 credits a minute");
+
+      // Already running box skips the approval card, but plan mode still declines.
+      const running = setup({ level: "ask", boxState: "running" });
+      await running.actions.wake!({ machine: "lane box", approval: agent } as never);
+      expect(running.cards).toEqual([]);
+      expect(running.ran).toEqual(["wake"]);
+
+      const runningPlan = setup({ level: "plan", boxState: "running" });
+      await expect(runningPlan.actions.wake!({ machine: "lane box", approval: agent } as never))
+        .rejects.toMatchObject({ code: "cloud_declined" });
+      expect(runningPlan.ran).toEqual([]);
+
+      // Full-auto chat hitting maxShape on wake falls back to a card with limitNotice; automation declines with no card.
+      const overShape = setup({ level: "full-auto", maxShape: "2x4", boxShape: "4x8", boxState: "asleep", answer: "yes" });
+      await overShape.actions.wake!({ machine: "lane box", approval: agent } as never);
+      expect(overShape.cards).toHaveLength(1);
+      const overMeta = overShape.cardRequests[0]!.providerMetadata?.[CLOUD_LANE_APPROVAL_METADATA_KEY] as CloudLaneApprovalCardMetadata;
+      expect(overMeta.limitNotice).toContain("auto-allow size limit");
+      expect(overMeta.alwaysAllowOptions).toEqual([]);
+
+      const autoOverShape = setup({ automation: true, maxShape: "2x4", boxShape: "4x8", boxState: "asleep" });
+      await expect(autoOverShape.actions.wake!({ machine: "lane box", approval: { by: "agent", chatSessionId: null, automation: true } } as never))
+        .rejects.toMatchObject({ code: "cloud_declined" });
+      expect(autoOverShape.cards).toEqual([]);
+
+      // Person wakes with no card.
+      const personWake = setup({ boxState: "asleep", boxOs: "mac" });
+      await personWake.actions.wake!({ machine: "lane box", approval: person } as never);
+      expect(personWake.cards).toEqual([]);
+      expect(personWake.ran).toEqual(["wake"]);
+    });
+
+    it("full-auto chat hitting unattendedSpend=false offers always-allow options on the card and proceeds on yes", async () => {
+      const env = setup({ level: "full-auto", unattendedSpend: false, answer: "yes" });
+      await env.actions.lane_launch!({ ...laneLaunchArgs, approval: agent } as never);
+      expect(env.cards).toEqual(["Start a lane on DAEX Cloud"]);
+      expect(env.ran).toEqual(["lane_launch"]);
+      const meta = env.cardRequests[0]!.providerMetadata?.[CLOUD_LANE_APPROVAL_METADATA_KEY] as CloudLaneApprovalCardMetadata;
+      expect(meta.limitNotice).toBeUndefined();
+      expect(meta.alwaysAllowOptions.map((o) => o.value)).toEqual(["always_agent", "always_project", "always_all"]);
+    });
+
+    it("saveAlwaysAllowRule refuses fallback overwrites, retries saveWith atomically on limits_changed, and warns at the 100-rule cap", async () => {
+      // 1) Refuses saving over a fallback read so existing server rules are never wiped.
+      const fallbackEnv = setup({ level: "ask", answer: "always_all" });
+      const origRead = fallbackEnv.deps.limits.read;
+      let reads = 0;
+      fallbackEnv.deps.limits.read = async () => {
+        reads += 1;
+        const cur = await origRead();
+        return reads === 1 ? cur : { ...cur, fallback: true };
+      };
+      const writeSpy = vi.fn(fallbackEnv.deps.limits.write);
+      fallbackEnv.deps.limits.write = writeSpy;
+      await fallbackEnv.actions.lane_launch!({ ...laneLaunchArgs, approval: agent } as never);
+      expect(writeSpy).not.toHaveBeenCalled();
+      expect(fallbackEnv.notices.some((n) => n.includes("couldn't save"))).toBe(true);
+
+      // 2) saveWith retries on limits_changed against the newer snapshot without resurrecting removed rules.
+      let serverRules: CloudAgentAlwaysAllowRule[] = [
+        { id: "chat:linux:old-chat", scope: "chat", os: "linux", target: "old-chat", label: "Old", createdAt: 1 },
+      ];
+      let attempts = 0;
+      const atomicEnv = setup({ level: "ask", answer: "always_all", alwaysAllow: serverRules });
+      atomicEnv.deps.limits.saveWith = async (buildChanges) => {
+        attempts += 1;
+        const changes = buildChanges({ unattendedSpend: true, machinesPerDay: 3, maxShape: "4x16", alwaysAllow: serverRules });
+        if (attempts === 1) {
+          // Concurrent removal on another device before retry.
+          serverRules = [];
+          throw Object.assign(new Error("changed"), { code: "limits_changed" });
+        }
+        serverRules = changes?.alwaysAllow ?? serverRules;
+        return { unattendedSpend: true, machinesPerDay: 3, maxShape: "4x16", alwaysAllow: serverRules };
+      };
+      await atomicEnv.actions.lane_launch!({ ...laneLaunchArgs, approval: agent } as never);
+      expect(attempts).toBe(2);
+      expect(serverRules.map((r) => r.id)).toEqual(["all:linux"]);
+
+      // 3) At the 100-rule cap, warns clearly instead of silently dropping the new rule.
+      const fullRules: CloudAgentAlwaysAllowRule[] = Array.from({ length: 100 }, (_, i) => ({
+        id: `chat:linux:chat-${i}`, scope: "chat", os: "linux", target: `chat-${i}`, label: `Chat ${i}`, createdAt: i + 1,
+      }));
+      const fullEnv = setup({ level: "ask", answer: "always_all", alwaysAllow: fullRules });
+      await fullEnv.actions.lane_launch!({ ...laneLaunchArgs, approval: agent } as never);
+      expect(fullEnv.ran).toEqual(["lane_launch"]);
+      expect(fullEnv.notices.some((n) => n.includes("already has 100 rules"))).toBe(true);
+    });
+
+    it("cloud.wake matches project always-allow against the lane's own repo, never the calling brain's repo", async () => {
+      // Calling brain is in github.com/acme/other-repo, while the lane box belongs to github.com/acme/widgets.
+      const otherRepoRule: CloudAgentAlwaysAllowRule = {
+        id: "project:linux:github.com/acme/other-repo",
+        scope: "project",
+        os: "linux",
+        target: "github.com/acme/other-repo",
+        label: "acme/other-repo",
+        createdAt: 1,
+      };
+      const env = setup({ level: "ask", answer: "yes", boxState: "asleep", alwaysAllow: [otherRepoRule] });
+      env.deps.projectOriginUrl = () => "https://github.com/acme/other-repo.git";
+      await env.actions.wake!({ machine: "lane box", approval: agent } as never);
+      // Must NOT match the calling brain's repo rule — must ask with the box's own repo.
+      expect(env.cards).toEqual(['Wake "lane box" on DAEX Cloud']);
+      const meta = env.cardRequests[0]!.providerMetadata?.[CLOUD_LANE_APPROVAL_METADATA_KEY] as CloudLaneApprovalCardMetadata;
+      expect(meta.alwaysAllowOptions.find((o) => o.value === "always_project")?.label).toContain("acme/widgets");
+    });
   });
 });

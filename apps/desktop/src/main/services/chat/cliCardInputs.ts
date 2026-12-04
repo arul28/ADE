@@ -23,12 +23,14 @@ export type CliCardAnswer = {
   answers: Record<string, string[]>;
   responseText: string | null;
   timedOut?: boolean;
+  byPerson?: boolean;
 };
 
 type CliCardResponse = {
   decision?: AgentChatApprovalDecision | "cancel" | "none";
   answers?: Record<string, string | string[]>;
   responseText?: string | null;
+  byPerson?: boolean;
 };
 
 type CliCardEntry = {
@@ -122,6 +124,7 @@ export function createCliCardInputs(deps: CliCardInputsDeps) {
         answers: options.normalizeAnswers(response.answers, response.responseText),
         responseText: typeof response.responseText === "string" ? response.responseText : null,
         ...(timedOut ? { timedOut: true } : {}),
+        ...(response.byPerson === true && !timedOut ? { byPerson: true } : {}),
       };
     });
   };
@@ -135,13 +138,17 @@ export function createCliCardInputs(deps: CliCardInputsDeps) {
    * own prompt, say), so the caller can try its other answer path.
    * A `beforeAccept` that throws keeps the card open and rethrows.
    */
-  const respond = async (args: AgentChatRespondToInputArgs): Promise<boolean> => {
+  const respond = async (
+    args: AgentChatRespondToInputArgs,
+    delivery?: { unattributed?: boolean },
+  ): Promise<boolean> => {
     const sessionId = typeof args?.sessionId === "string" ? args.sessionId.trim() : "";
     const itemId = typeof args?.itemId === "string" ? args.itemId.trim() : "";
     const entry = bySession.get(sessionId)?.get(itemId);
     if (!entry) return false;
     if (entry.accepting) throw new Error("An answer is already being saved.");
     const decision = args.decision ?? "accept";
+    const byPerson = !args.runtimeActor && args.unattributed !== true && delivery?.unattributed !== true;
     if (ACCEPTING_DECISIONS.has(decision) && entry.beforeAccept) {
       entry.accepting = true;
       try {
@@ -155,6 +162,7 @@ export function createCliCardInputs(deps: CliCardInputsDeps) {
       decision,
       ...(args.answers ? { answers: args.answers } : {}),
       responseText: args.responseText ?? null,
+      ...(byPerson ? { byPerson: true } : {}),
     });
     return true;
   };

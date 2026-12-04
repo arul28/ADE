@@ -266,6 +266,7 @@ import {
   projectSecretComposerNote,
 } from "../../../shared/projectSecretRequest";
 import { IntegrationConnectComposer } from "./IntegrationConnectCard";
+import { CloudLaneApprovalComposer } from "./CloudLaneApprovalCard";
 import { ComposioConnectComposer, ConnectionApprovalComposer } from "./ConnectionApprovalCard";
 import { McpServerRequestComposer } from "./LazyMcpServerCard";
 import { MachineRemovalComposer } from "./MachineRemovalCard";
@@ -10907,6 +10908,21 @@ function AgentChatComposerImpl({
               error={pendingInputError ?? null}
               chatProvider={sessionProvider}
               onConnect={(answers) => { void onApproval("accept", null, answers); }}
+              onDecline={() => { void onApproval("decline"); }}
+            />
+          );
+        }
+
+        if (askQuestionRequest && nativeCard?.kind === "cloud-lane-approval") {
+          return (
+            <CloudLaneApprovalComposer
+              key={askQuestionRequest.itemId ?? askQuestionRequest.requestId}
+              request={askQuestionRequest}
+              card={nativeCard.card}
+              responding={approvalResponding ?? false}
+              error={pendingInputError ?? null}
+              chatProvider={sessionProvider}
+              onAnswer={(answers) => { void onApproval("accept", null, answers); }}
               onDecline={() => { void onApproval("decline"); }}
             />
           );

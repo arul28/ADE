@@ -402,13 +402,16 @@ export function SettingsPage({
       stopWaiting();
       if (flashTimer) clearTimeout(flashTimer);
     };
-  }, [active, section, location.hash, openProvider]);
+  }, [active, section, location.hash, location.key, openProvider]);
 
   // A new tab, or a provider's page (on any machine or on ADE Cloud), opens at
-  // the top, not wherever the last view was scrolled.
+  // the top, not wherever the last view was scrolled — unless the URL hash
+  // targets a specific section on this tab (which scrolls directly there).
   useEffect(() => {
+    const hashEntry = location.hash ? resolveSettingsHash(decodeSettingsHash(location.hash)) : null;
+    if (hashEntry && hashEntry.tab === section) return;
     contentRef.current?.scrollTo({ top: 0 });
-  }, [section, openProvider]);
+  }, [section, openProvider, location.hash]);
 
   // Providers with no machine is about every computer; `?machine=` is one
   // computer's own tools, and `?machine=ade-cloud` is ADE Cloud's. A machine

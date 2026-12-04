@@ -1589,7 +1589,11 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
 
   /* ── A call into another project on this machine (`callInProject`) ── */
 
-  type ActionCaller = (name: "run_ade_action" | "list_ade_actions", args: Record<string, unknown>) => Promise<unknown>;
+  type ActionCaller = (
+    name: "run_ade_action" | "list_ade_actions",
+    args: Record<string, unknown>,
+    options?: { chatSessionId?: string | null },
+  ) => Promise<unknown>;
   const actionCallers = new WeakMap<AdeRuntime, Promise<ActionCaller>>();
   const actionCallerFor = (runtime: AdeRuntime): Promise<ActionCaller> => {
     let pending = actionCallers.get(runtime);
@@ -1621,7 +1625,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
       action: actionCall.action,
       ...(actionCall.args ? { args: actionCall.args } : {}),
       ...(actionCall.arg !== undefined ? { arg: actionCall.arg } : {}),
-    });
+    }, { chatSessionId: actionCall.callerChatSessionId ?? null });
     if (isRecord(value) && value.ok === false) {
       const error = isRecord(value.error) ? value.error : {};
       throw new Error(`${label} refused ${actionCall.domain}.${actionCall.action}: ${typeof error.message === "string" ? error.message : "the action failed."}`);

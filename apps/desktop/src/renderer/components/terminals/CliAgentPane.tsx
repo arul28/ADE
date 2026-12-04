@@ -22,6 +22,7 @@ import {
   projectSecretSaveAnswers,
 } from "../chat/ProjectSecretCard";
 import { IntegrationConnectComposer } from "../chat/IntegrationConnectCard";
+import { CloudLaneApprovalComposer } from "../chat/CloudLaneApprovalCard";
 import { ComposioConnectComposer, ConnectionApprovalComposer } from "../chat/ConnectionApprovalCard";
 import { McpServerRequestComposer } from "../chat/LazyMcpServerCard";
 import { MachineRemovalComposer } from "../chat/MachineRemovalCard";
@@ -610,6 +611,19 @@ function CliCard({
         error={null}
         chatProvider={provider}
         onConnect={(answers) => { void onAnswer(request, "accept", answers); }}
+        onDecline={decline}
+      />
+    );
+  }
+  if (nativeCard?.kind === "cloud-lane-approval") {
+    return (
+      <CloudLaneApprovalComposer
+        request={request}
+        card={nativeCard.card}
+        responding={responding}
+        error={null}
+        chatProvider={provider}
+        onAnswer={(answers) => { void onAnswer(request, "accept", answers); }}
         onDecline={decline}
       />
     );

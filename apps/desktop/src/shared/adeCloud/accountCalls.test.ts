@@ -32,6 +32,18 @@ describe("account calls", () => {
     expect(api.saveAgentLimits).toHaveBeenCalledWith({ limits: { machinesPerDay: 3 } });
   });
 
+  it("a limits save forwards normalized alwaysAllow rules and drops malformed alwaysAllow", async () => {
+    const api = client();
+    const valid = [{ id: "all:linux", scope: "all", os: "linux", target: null, label: null, createdAt: 42 }];
+    const ok = await runAdeCloudAccountCall(api, { call: "saveLimits", update: { limits: { alwaysAllow: valid }, ifRevision: "r1" } });
+    expect(ok.ok).toBe(true);
+    expect(api.saveAgentLimits).toHaveBeenCalledWith({ limits: { alwaysAllow: valid }, ifRevision: "r1" });
+
+    const bad = await runAdeCloudAccountCall(api, { call: "saveLimits", update: { limits: { machinesPerDay: 3, alwaysAllow: [{ scope: "project", os: "linux", target: "" }] } } });
+    expect(bad.ok).toBe(true);
+    expect(api.saveAgentLimits).toHaveBeenLastCalledWith({ limits: { machinesPerDay: 3 } });
+  });
+
   it("a Mac's screen link asks the account server for that computer, watch only unless control is true", async () => {
     const api = client();
     const watch = await runAdeCloudAccountCall(api, { call: "macView", instanceId: "mac-1" });
