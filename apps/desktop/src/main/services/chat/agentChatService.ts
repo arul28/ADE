@@ -82825,13 +82825,15 @@ export function createAgentChatService(args: {
     let currentEnvelopes = readFullTranscriptEnvelopesForSessionId(managed.session.id);
 
     // If a move previously seeded only a temporary `cto_copy_tail` fallback
-    // (zero live turns have run here yet) and the full verbatim transcript has
-    // now arrived, replace the placeholder cleanly instead of duplicating it.
+    // (ignoring non-content `session_meta_updated` rows; zero live turns have
+    // run here yet) and the full verbatim transcript has now arrived, replace
+    // the placeholder cleanly instead of duplicating it.
+    const contentEnvelopes = currentEnvelopes.filter((entry) => entry.event.type !== "session_meta_updated");
     if (
       importArgs.full
       && importArgs.envelopes.length > 0
-      && currentEnvelopes.length > 0
-      && currentEnvelopes.every((entry) => entry.provenance?.providerOrigin === "cto_copy_tail")
+      && contentEnvelopes.length > 0
+      && contentEnvelopes.every((entry) => entry.provenance?.providerOrigin === "cto_copy_tail")
     ) {
       const chatTranscriptFile = path.join(chatTranscriptsDir, `${managed.session.id}.jsonl`);
       await flushQueuedTranscriptWrite(chatTranscriptFile);

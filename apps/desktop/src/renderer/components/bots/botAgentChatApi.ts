@@ -414,6 +414,8 @@ function makeLaunchId(): string {
 
 /** Active cloud launch id per scout (both desktop & web) so the UI shows live stage progress. */
 const activeBotLaunches = new Map<BotId, string>();
+/** Incremented on explicit cancel/reset so overlapping web sends whose server launchId differs are never dropped as cancelled. */
+const botLaunchCancelGeneration = new Map<BotId, number>();
 const launchListeners = new Set<(botId: BotId) => void>();
 
 export function getBotActiveLaunchId(botId: BotId): string | null {
@@ -444,6 +446,7 @@ function ensureWebPendingHydrated(): void {
 
 /** Drops in-memory and sessionStorage pending start bubbles and active launch tracking for one scout (e.g. after Cancel). */
 export function clearBotPendingStarts(botId: BotId): void {
+  botLaunchCancelGeneration.set(botId, (botLaunchCancelGeneration.get(botId) ?? 0) + 1);
   shownHeldStarts.delete(botId);
   webPendingStarts.delete(botId);
   persistWebPendingStarts();
@@ -519,6 +522,9 @@ function ensureWebPendingFlushListener(): void {
 
 // The person's words: a sign-out or another account drops them.
 registerAccountOwnedCache("botShownHeldStarts", () => {
+  for (const botId of [...activeBotLaunches.keys(), ...webPendingStarts.keys(), ...shownHeldStarts.keys()]) {
+    botLaunchCancelGeneration.set(botId, (botLaunchCancelGeneration.get(botId) ?? 0) + 1);
+  }
   shownHeldStarts.clear();
   webPendingStarts.clear();
   persistWebPendingStarts();
@@ -752,6 +758,7 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
         });
         const cachedLaunchId = getBotActiveLaunchId(botId);
         let launchId = cachedLaunchId ?? makeLaunchId();
+        const cancelGen = botLaunchCancelGeneration.get(botId) ?? 0;
         // Publish launchId BEFORE awaiting `botLaunchStart` (which blocks during
         // VM provisioning) so BotCloudLaunchStrip immediately shows Cancel & polls stages.
         noteBotActiveLaunchId(botId, launchId);
@@ -759,7 +766,7 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
         try {
           answer = await startOneLaunch(launchId);
           // If cancelled while `botLaunchStart` was in flight, drop silently.
-          if (getBotActiveLaunchId(botId) !== launchId) return;
+          if ((botLaunchCancelGeneration.get(botId) ?? 0) !== cancelGen) return;
           // If a cached launch ID already failed or was cancelled, clear it and
           // start a fresh launch instead of treating the terminal record as active.
           if (answer.ok && (answer.result.state === "failed" || answer.result.state === "cancelled")) {
@@ -768,7 +775,7 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
               launchId = makeLaunchId();
               noteBotActiveLaunchId(botId, launchId);
               answer = await startOneLaunch(launchId);
-              if (getBotActiveLaunchId(botId) !== launchId) return;
+              if ((botLaunchCancelGeneration.get(botId) ?? 0) !== cancelGen) return;
             }
           }
         } catch (error) {
