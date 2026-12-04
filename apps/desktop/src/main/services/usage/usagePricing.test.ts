@@ -328,12 +328,13 @@ describe("user prices and Map to", () => {
   it("joins the prices only this computer had to the account's list, once", async () => {
     const { overrides, file } = await freshModules();
     const price = (input: number) => ({ input, output: 1 });
-    fs.writeFileSync(file, JSON.stringify({ version: 1, prices: { "only-here": price(1), both: price(1) }, aliases: {} }));
+    fs.writeFileSync(file, JSON.stringify({ version: 1, prices: { "only-here": price(1), "here-too": price(1), both: price(1) }, aliases: {} }));
+    let ready = true;
     let row: unknown = { version: 1, prices: { both: price(2), "only-there": price(2) }, aliases: {} };
     const inputs = () => Object.fromEntries(Object.entries(overrides.readUsagePriceOverrides().prices).map(([model, { input }]) => [model, input]));
     const unlink = overrides.linkAccountPriceOverrides({
       userId: () => "user_1",
-      ready: () => true,
+      ready: () => ready,
       read: () => structuredClone(row),
       write: (_scope, _key, value) => {
         row = structuredClone(value);
@@ -341,14 +342,20 @@ describe("user prices and Map to", () => {
       },
       sync: async () => {},
     });
-    expect(inputs()).toEqual({ "only-here": 1, both: 2, "only-there": 2 });
+    expect(inputs()).toEqual({ "only-here": 1, "here-too": 1, both: 2, "only-there": 2 });
     expect(row).toMatchObject({ prices: { "only-here": price(1) } });
 
     // Another computer joined at the same moment and its save replaced this one's.
     row = { version: 1, prices: { both: price(2), "other-computer": price(3) }, aliases: {} };
     overrides.syncAccountPriceOverrides();
-    expect(inputs()).toEqual({ "only-here": 1, both: 2, "other-computer": 3 });
+    expect(inputs()).toEqual({ "only-here": 1, "here-too": 1, both: 2, "other-computer": 3 });
     overrides.updateUsagePriceOverrides({ models: ["other-computer"], price: null });
+    // Removed here while the account can't be asked: it stays removed once it can.
+    ready = false;
+    overrides.updateUsagePriceOverrides({ models: ["here-too"], price: null });
+    ready = true;
+    overrides.syncAccountPriceOverrides();
+    overrides.syncAccountPriceOverrides();
     expect(inputs()).toEqual({ "only-here": 1, both: 2 });
 
     // Removed later on another computer: this one's old list must not bring it back.

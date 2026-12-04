@@ -2,6 +2,7 @@ import path from "node:path";
 import { credentialKeyNames } from "../../../shared/credentialKeys";
 import type { ProjectConfigFile } from "../../../shared/types";
 import { BRAND } from "../../../shared/brand";
+import { TOGGLEABLE_PROVIDERS } from "../../../shared/providerEnablement";
 
 /**
  * Which settings of `.ade/local.yaml` follow the ADE account, and how each
@@ -44,6 +45,8 @@ export type MovedKeySpec = {
    * own file or older row lists, until someone takes it off on this computer.
    */
   takenOffRow?: string;
+  /** Everything such a list can hold. */
+  items?: readonly string[];
   /** A value only this computer's file has, which the account's never replaces: a person changes it here. */
   staysHere?: (value: unknown) => boolean;
   /** The row's value when it can be used, else undefined (the row is ignored). Default: `coerce`. */
@@ -166,6 +169,7 @@ const AI_KEYS: readonly MovedKeySpec[] = [
     path: ["ai", "disabledProviders"],
     home: "computer",
     takenOffRow: "ai.enabledProviders",
+    items: TOGGLEABLE_PROVIDERS,
     // An empty list is a value: nothing is off here, whatever an older row says.
     parseRow: (value, coerce) => Array.isArray(value) && value.length === 0 ? [] : coerce(value),
     toRow: (value, coerce) => coerce(value) ?? [],

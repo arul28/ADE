@@ -4,6 +4,7 @@ import path from "node:path";
 import YAML from "yaml";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openFreshKvDb } from "../../../test/freshKvDb";
+import { accountDeviceSettingKey } from "../../../shared/accountSettingsScope";
 import { PROJECT_CONFIG_CHANGED_ON_DISK } from "../../../shared/types/config";
 import { createProjectConfigService, mergeAiConfig } from "./projectConfigService";
 
@@ -1858,6 +1859,15 @@ describe("projectConfigService - settings that follow the account", () => {
     late.service.updateAiConfig({ chat: { scheduledWorkPaused: false } });
     expect(paused(late)).toBe(false);
 
+    // Paused in this repository before the update; another project resumes after it.
+    const older = makeAccountStore();
+    older.rows.set(`${SCOPE}|ai.chat.scheduledWorkPaused`, true);
+    const onlyThis = makeComputer("pause-older", older, { ai: { chat: { scheduledWorkPaused: true } } });
+    onlyThis.service.moveSettingsToAccount();
+    older.rows.set("all|ai.chat.scheduledWorkPaused", false);
+    onlyThis.service.moveSettingsToAccount();
+    expect(paused(onlyThis)).toBe(true);
+
     all.forEach((computer) => computer.service.moveSettingsToAccount());
     a.edit((local) => { local.github = { autoMapByBranch: true }; });
     expect(all.map(paused)).toEqual([true, false, false]);
@@ -1923,6 +1933,17 @@ describe("projectConfigService - settings that follow the account", () => {
     late.service.updateAiConfig({ disabledProviders: ["kimi", "grok"] });
     late.service.moveSettingsToAccount();
     expect([off(late), off(desktop)]).toEqual([["kimi", "grok"], ["droid"]]);
+    late.service.updateAiConfig({ disabledProviders: [] });
+    late.service.moveSettingsToAccount();
+    expect(off(late)).toEqual([]);
+
+    // Saved by beta.45, as one whole list for the computer: the next change keeps it whole.
+    store.rows.set(`all|${accountDeviceSettingKey("beta", "ai.disabledProviders")}`, ["qwen"]);
+    const beta = makeComputer("beta", store, {});
+    const betaOther = makeComputer("beta", store, { ai: { disabledProviders: ["cursor"] } });
+    betaOther.origin.url = "https://github.com/acme/other.git";
+    beta.service.updateAiConfig({ disabledProviders: ["qwen", "kimi"] });
+    expect([off(beta), off(betaOther)]).toEqual([["qwen", "kimi"], ["qwen", "kimi"]]);
 
     laptop.service.updateAiConfig({ disabledProviders: [...off(laptop), "qwen"] });
     expect([off(laptop), off(laptopOther), off(desktop)]).toEqual([["droid", "qwen"], ["cursor", "qwen"], ["droid"]]);

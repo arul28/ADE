@@ -305,7 +305,8 @@ export function updateUsagePriceOverrides(change: {
   const account = links.at(-1);
   const userId = account?.userId() ?? null;
   const before = loadPriceOverrides().file;
-  const file = loadPriceOverrides().file;
+  // The same `own`, so a price removed here leaves it however the change is saved.
+  const file = { ...loadPriceOverrides().file, ...(before.own ? { own: before.own } : {}) };
   for (const key of keys) {
     if (change.price !== undefined) {
       if (normalized) file.prices[key] = normalized;

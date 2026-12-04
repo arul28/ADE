@@ -258,7 +258,7 @@ export function createProjectConfigAccountLayer(args: {
       const oldValue = key.parseRow(old.value);
       const older = old.scope === null || oldValue === undefined ? null : { scope: old.scope, key: key.row, value: oldValue };
       const row = own ?? older;
-      if (row && key.staysHere?.(here) && !isDeepStrictEqual(row.value, key.coerce(here)) && !stillMirrored(saved, key, key.coerce(here))) return null;
+      if (row && key.staysHere?.(here) && !isDeepStrictEqual(row.value, key.coerce(here)) && !followsAccount(saved, key, here)) return null;
       if (!key.takenOffRow) return row;
       const listedHere = ownList(saved, key, here);
       if (!own) return listedHere ? null : row;
@@ -279,9 +279,26 @@ export function createProjectConfigAccountLayer(args: {
 
   const takenOffRow = (key: MovedKey): string | null =>
     key.takenOffRow ? accountDeviceSettingKey(args.computer?.() ?? null, key.takenOffRow) : null;
-  /** A list this computer's file had before any account's: it stays this project's older list. */
+  /** A list this computer's file had before any account's: it stays this project's older list, also once it is empty (a null mark). */
   const ownList = (saved: LayerState, key: MovedKey, here: unknown): boolean =>
-    Boolean(key.takenOffRow) && here !== undefined && !stillMirrored(saved, key, key.coerce(here));
+    Boolean(key.takenOffRow) && (here === undefined ? saved.mirroredValues[key.row] === null : !stillMirrored(saved, key, key.coerce(here)));
+
+  /** The file's value came from the row for the whole account, not from the repository's older one. */
+  const followsAccount = (saved: LayerState, key: MovedKey, here: unknown): boolean =>
+    here !== undefined && isDeepStrictEqual(saved.mirroredValues[accountMark(key)], key.coerce(here));
+  const accountMark = (key: MovedKey): string => `${ACCOUNT_SCOPE_ALL}|${key.row}`;
+
+  /** Notes where the file's value now comes from; `here` is what the file held. */
+  const markHomed = (saved: LayerState, key: MovedKey, here: unknown, value: unknown, scope: string): void => {
+    if (ownList(saved, key, here)) {
+      if (asFileValue(value) === undefined) saved.mirroredValues[key.row] = null;
+      return;
+    }
+    markMirrored(saved, key, value);
+    if (!key.staysHere) return;
+    if (scope === ACCOUNT_SCOPE_ALL) saved.mirroredValues[accountMark(key)] = value;
+    else delete saved.mirroredValues[accountMark(key)];
+  };
 
   /** Null when nothing was saved there yet. */
   const takenOffHere = (target: Target, key: MovedKey): unknown[] | null => {
@@ -304,9 +321,9 @@ export function createProjectConfigAccountLayer(args: {
     const takenOff = asList(shown).filter((item) => !asList(wanted).includes(item));
     const join = (list: unknown[], more: unknown[], without: unknown[]) => [...new Set([...list, ...more])].filter((item) => !without.includes(item));
     const now = key.parseRow(target.backend.get(ACCOUNT_SCOPE_ALL, home));
-    // A whole list (beta.45) also says what this project's older row no longer lists.
+    // A whole list (beta.45) took everything else off, whatever a project's older list says.
     const takenOffBefore = takenOffHere(target, key)
-      ?? (now === undefined ? [] : asList(key.parseRow(rowAnswer(target, key.row).value)).filter((item) => !asList(now).includes(item)));
+      ?? (now === undefined ? [] : (key.items ?? []).filter((item) => !asList(now).includes(item)));
     return put(ACCOUNT_SCOPE_ALL, offRow, join(takenOffBefore, takenOff, added))
       && put(ACCOUNT_SCOPE_ALL, home, join(asList(now), added, takenOff));
   };
@@ -458,6 +475,7 @@ export function createProjectConfigAccountLayer(args: {
   const unmarkMirrored = (saved: LayerState, key: MovedKey): void => {
     saved.mirrored = saved.mirrored.filter((row) => row !== key.row);
     delete saved.mirroredValues[key.row];
+    delete saved.mirroredValues[accountMark(key)];
   };
 
   return {
@@ -497,9 +515,9 @@ export function createProjectConfigAccountLayer(args: {
         const row = rowInEffect(target, saved, key, here);
         if (row) next = key.write(next, asFileValue(row.value));
         else if (homedGone(target, saved, key, here)) next = key.write(next, undefined);
-        if (row && key.staysHere?.(here) && !stillMirrored(saved, key, key.coerce(here))) {
+        if (row?.scope === ACCOUNT_SCOPE_ALL && key.staysHere?.(here) && !followsAccount(saved, key, here)) {
           // The account says the same now, so this copy follows it from here on.
-          markMirrored(saved, key, row.value);
+          markHomed(saved, key, here, row.value, row.scope);
           shared = true;
         }
       }
@@ -563,7 +581,7 @@ export function createProjectConfigAccountLayer(args: {
           && isDeepStrictEqual(options.chosen, key.path);
         if (isDeepStrictEqual(wanted, shown) && !spread) {
           keepInNotice(saved, key, here, row);
-          if (row && !ownList(saved, key, here)) markMirrored(saved, key, row.value);
+          if (row) markHomed(saved, key, here, row.value, row.scope);
           continue;
         }
         const home = homeRow(key);
@@ -572,7 +590,7 @@ export function createProjectConfigAccountLayer(args: {
         if (home !== null && writeHomed(target, key, home, wanted, shown, put)) {
           written.push(key.row);
           if (wanted === undefined) unmarkMirrored(saved, key);
-          else if (!ownList(saved, key, here)) markMirrored(saved, key, wanted);
+          else markHomed(saved, key, here, wanted, ACCOUNT_SCOPE_ALL);
         } else {
           args.logger.warn("projectConfig.account_setting_write_refused", { key: key.row });
           refused.push(key.label);
@@ -746,7 +764,7 @@ export function createProjectConfigAccountLayer(args: {
         const value = row ? asFileValue(row.value) : undefined;
         keepInNotice(saved, key, here, row);
         if (!row) unmarkMirrored(saved, key);
-        else if (!ownList(saved, key, here)) markMirrored(saved, key, row.value);
+        else markHomed(saved, key, here, row.value, row.scope);
         if (isDeepStrictEqual(value, here)) continue;
         next = key.write(next, value);
         changed = true;
