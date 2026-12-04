@@ -18,8 +18,8 @@ ADE is now DAEX. Existing projects, chats and the `ade` command keep working.
 - DAEX Cloud: Macs, the ad price and new credits, DAEX Free Models, an iPhone Duo on the cloud iPhone (#2702, #2926, #2804, #2910).
 - Connected apps with read, write and delete approvals, for all projects and computers (#2879, #2940).
 - Chat: backup models, model switches that keep the conversation, image annotator, newer-model suggestion, another lane's PR beside the chat (#2803, #2872, #2864, #2689, #2896).
-- Providers: all 13 at their newest versions, with accounts and the computers they are on (#2713, #2830, #2897, #2949).
-- Quick prompt, one page per setting, account-wide spend cap, sign out and wipe another computer (#2883, #2886, #2957, #2808, #2788).
+- Providers: all 13 at their newest versions, with accounts and the computers they are on, and Copilot's Auto and model groups (#2713, #2830, #2968, #2897, #2949).
+- Quick prompt, chats and alerts in the MacBook notch, one page per setting, account-wide spend cap, sign out and wipe another computer (#2883, #2886, #2975, #2957, #2808, #2788).
 - Faster project switches, renamed repositories and folders keep their lanes and chats, browser and cloud wake fixes (#2715, #2939, #2947, #2863, #2944, #2859).
 - Saved items and Apple Passwords in secret and sign-in cards; agents know DAEX Cloud runs Windows; screens reconnect by themselves and share one set of controls; faster settings sync; a faster web client; scout fixes (#2953, #2961, #2955, #2967, #2973, #2974, #2964, #2958, #2969, #2965).
 - SDK: bring your own ChatGPT or Cursor plan (#2773).
