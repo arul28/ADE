@@ -1219,6 +1219,9 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
       try {
         result = await directoryService().deleteMachine(machineKey);
       } catch (error) {
+        if (error instanceof AccountMachineActivityPurgeError) {
+          notifyMachinesDropped([{ machineKey }]);
+        }
         try {
           options.recordMachineRemoved?.("failed");
         } catch {
@@ -1267,7 +1270,15 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
       if (localKey === machineKey.trim()) {
         throw new Error(`This is the computer you are using. Sign out of ${BRAND.NAME} here from the Account page instead.`);
       }
-      const result = await directoryService().deleteMachine(machineKey, { wipe: true, fromMachineKey: localKey });
+      let result: AdeAccountMachineRemovalResult;
+      try {
+        result = await directoryService().deleteMachine(machineKey, { wipe: true, fromMachineKey: localKey });
+      } catch (error) {
+        if (error instanceof AccountMachineActivityPurgeError) {
+          notifyMachinesDropped([{ machineKey }]);
+        }
+        throw error;
+      }
       notifyMachinesDropped([{ machineKey }]);
       try {
         options.recordMachineRemoved?.("completed");

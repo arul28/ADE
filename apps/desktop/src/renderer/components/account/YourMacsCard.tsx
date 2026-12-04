@@ -39,7 +39,7 @@ import {
   SHOW_IN_MY_MACHINES_LABEL,
 } from "../../../shared/accountDirectory";
 import { showToast } from "../app/toast/toastStore";
-import { scoutsLivingOnDeviceWarning } from "../../state/botsStore";
+import { useScoutsLivingOnDeviceWarning } from "../../state/botsStore";
 import type { ThisMachineRefusal } from "../../../shared/accountMachineRefusal";
 import {
   NO_CONNECTED_MACHINE_IDS,
@@ -488,6 +488,7 @@ export function YourMacsCard({
   const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
   const [menuAnchor, setMenuAnchor] = useState<{ x: number; y: number } | null>(null);
   const [pendingRemoval, setPendingRemoval] = useState<AdeAccountMachine | null>(null);
+  const pendingRemovalScoutWarning = useScoutsLivingOnDeviceWarning(pendingRemoval?.deviceId);
   const [pendingWipe, setPendingWipe] = useState<AdeAccountMachine | null>(null);
   const [pendingForget, setPendingForget] = useState<ComputerDisplayRow | null>(null);
   // "Forget…" on an account row (hides it on every device; it stays signed in),
@@ -1639,7 +1640,7 @@ export function YourMacsCard({
           title={accountMachineRemoveConfirmTitle(accountMachineRowLabel(pendingRemoval))}
           body={[
             accountMachineRemovalConfirmBody(pendingRemoval),
-            scoutsLivingOnDeviceWarning(pendingRemoval.deviceId),
+            pendingRemovalScoutWarning,
           ].filter(Boolean).join("\n\n")}
           confirmLabel={ACCOUNT_MACHINE_REMOVE_CONFIRM_LABEL}
           danger

@@ -54,7 +54,7 @@ import { Banner } from "../../ui/notice";
 import { cachedAccountMachinesNow, invalidateAccountMachines, onAccountMachinesRead } from "../../../lib/account";
 import type { AdeAccountMachine } from "../../../../shared/types/account";
 import { useAdeCloudLaneComputers } from "../../../state/adeCloudLaneIndex";
-import { scoutsLivingOnDeviceWarning } from "../../../state/botsStore";
+import { useScoutsLivingOnDeviceWarning } from "../../../state/botsStore";
 import { useOptionalWebWorkspace } from "../../../webclient/workspace/WebWorkspaceContext";
 import { isWebClientMode } from "../../../lib/webClientMode";
 
@@ -245,6 +245,9 @@ function MachineRemoveSection({
   const workspace = useOptionalWebWorkspace();
   const cloudIndex = useAdeCloudLaneComputers();
   const [busy, setBusy] = useState(false);
+  const target = connection?.target ?? null;
+  const deviceId = target?.pairedMachine?.hostIdentity?.trim() ?? machine?.deviceId ?? null;
+  const scoutWarning = useScoutsLivingOnDeviceWarning(deviceId);
   const [signedInHere, setSignedInHere] = useState<boolean | null>(null);
   const [desktopAccountMachines, setDesktopAccountMachines] = useState<readonly AdeAccountMachine[]>(
     () => (workspace ? [] : (cachedAccountMachinesNow() ?? [])),
@@ -276,9 +279,7 @@ function MachineRemoveSection({
     return () => { cancelled = true; };
   }, [isThis]);
 
-  const target = connection?.target ?? null;
   const knownAccountMachines = workspace ? workspace.account.machines : desktopAccountMachines;
-  const deviceId = target?.pairedMachine?.hostIdentity?.trim() ?? machine?.deviceId ?? null;
   const accountMachineKey = target?.pairedMachine?.machineKey?.trim()
     || (knownAccountMachines.find((entry) =>
       (deviceId && entry.deviceId === deviceId)
@@ -299,7 +300,6 @@ function MachineRemoveSection({
     }
     const handleRemoveThis = async () => {
       if (busy) return;
-      const scoutWarning = scoutsLivingOnDeviceWarning(deviceId);
       const confirmed = await confirmDialog({
         title: THIS_COMPUTER_REMOVE_CONFIRM.title,
         message: THIS_COMPUTER_REMOVE_CONFIRM.body,
@@ -358,7 +358,6 @@ function MachineRemoveSection({
 
   const handleRemoveOther = async () => {
     if (busy) return;
-    const scoutWarning = scoutsLivingOnDeviceWarning(deviceId);
     if (canRemoveAccount && accountMachineKey) {
       const confirmed = await confirmDialog({
         title: accountMachineRemoveConfirmTitle(name),
@@ -403,9 +402,6 @@ function MachineRemoveSection({
       const confirmed = await confirmDialog({
         title: localMachineRemoveConfirmTitle(name),
         message: localMachineRemoveConfirmBody(name),
-        children: scoutWarning
-          ? <Banner layout="inline" model={{ id: "machine-remove-local-scouts", tone: "warning", title: scoutWarning }} />
-          : undefined,
         confirmLabel: "Remove",
         destructive: true,
         size: "md",

@@ -3484,9 +3484,13 @@ export function createAccountAuthService(args: {
         const notice = status.signedOutNotice;
         notifySignedOut(notice ? { reason: notice.reason, removedAt: notice.removedAt } : undefined);
       }
-      lastObservedSignedIn = signedIn;
-      lastObservedUserId = userId;
-      lastObservedSessionState = sessionState;
+      // Keep the last authoritative state across transient unreadable reads so
+      // an `expired -> unreadable -> signed_out` transition still runs cleanup.
+      if (sessionState !== "unreadable") {
+        lastObservedSignedIn = signedIn;
+        lastObservedUserId = userId;
+        lastObservedSessionState = sessionState;
+      }
     }, 25);
     credentialChangeTimer.unref?.();
   }) ?? (() => {});

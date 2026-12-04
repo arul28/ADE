@@ -772,6 +772,8 @@ export class BrowserAccountClient {
   async loadMachines(): Promise<BrowserAccountSnapshot> {
     const config = this.config;
     if (!config) return this.getSnapshot();
+    const sessionAtStart = this.session;
+    const userIdAtStart = sessionAtStart?.userId ?? null;
     let accessToken: string;
     try {
       accessToken = await this.getAccessToken();
@@ -779,6 +781,9 @@ export class BrowserAccountClient {
       return this.getSnapshot();
     }
     const result = await this.readMachinesWith(config, accessToken);
+    if (!this.session || (userIdAtStart !== null && this.session.userId !== userIdAtStart)) {
+      return this.getSnapshot();
+    }
     await this.applyDirectoryResult(result);
     return this.getSnapshot();
   }

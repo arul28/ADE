@@ -768,7 +768,7 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
     if (needsPublish && !publishBlocked) {
       const body: AccountProjectCopiesRequest = { machineKey: event.machineKey, copies };
       const result = await request<AccountProjectCopiesResponse>(event, "PUT", ACCOUNT_PROJECT_PATHS.copies, body);
-      if (stopped || options.getAccountUserId() !== userId) return;
+      if (stopped || gen !== purgeGeneration || options.getAccountUserId() !== userId) return;
       if (result.ok && Array.isArray(result.value?.copies)) {
         const linked = new Map<string, string>();
         const statuses: Record<string, number> = {};
@@ -787,7 +787,7 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
         // have freed room, and nothing else here would resend it.
         const limited = statuses.limit ?? 0;
         if (typeof result.value.cursor === "number" && result.value.cursor !== state.cursor) await pull(event, state);
-        if (stopped || options.getAccountUserId() !== userId) return;
+        if (stopped || gen !== purgeGeneration || options.getAccountUserId() !== userId) return;
         // Stored from the list as it is after this publish, so the next
         // heartbeat finds nothing to send.
         state.published = {
@@ -804,6 +804,7 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
       }
       dirty = true;
     } else if (!needsPublish && dirty) {
+      if (stopped || gen !== purgeGeneration) return;
       // A list change that does not touch this machine's copies can still
       // change a link (a project merged elsewhere): keep the registry right.
       const linked = new Map<string, string>();

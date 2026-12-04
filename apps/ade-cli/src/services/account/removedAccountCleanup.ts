@@ -201,10 +201,7 @@ export async function clearRemovedAccountData(deps: RemovedAccountCleanupDeps): 
       const storePath = path.join(secretsDir, storeFile);
       if (!fs.existsSync(storePath)) continue;
       const bridgePairedStore = new DesktopPairedMachineStore({ filePath: storePath });
-      reconcileAccountOwnedMachineTrust(null, {
-        signedOut: true,
-        pairedStore: bridgePairedStore,
-      });
+      bridgePairedStore.removeAll();
     }
     fs.mkdirSync(secretsDir, { recursive: true, mode: 0o700 });
     writeFileAtomic(

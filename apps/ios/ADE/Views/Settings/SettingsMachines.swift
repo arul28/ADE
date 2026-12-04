@@ -702,6 +702,7 @@ struct SettingsMachineSections: View {
   @Binding var presentedSheet: SettingsPairSheetRoute?
   @ObservedObject private var account = AccountService.shared
   @ObservedObject private var hidden = HiddenMachineStore.shared
+  @ObservedObject private var bots = BotsStore.shared
   @EnvironmentObject private var fleet: MachineFleet
 
   var body: some View {
@@ -754,7 +755,12 @@ struct SettingsMachineSections: View {
       SettingsCloudMachineRow()
     }
     .task { await account.loadMachines() }
-    .task { await MachineUpdateStore.shared.refreshLatestBuilds() }
+    .task {
+      await MachineUpdateStore.shared.refreshLatestBuilds()
+      if bots.bots.isEmpty {
+        await bots.reload()
+      }
+    }
     .machineUpdateConfirmation(origin: Self.updateOrigin)
     .onChange(of: machines.filter(\.isLive).map(\.id)) { _, liveIds in
       controller.retireErrors(liveMachineIds: liveIds)
@@ -989,6 +995,7 @@ struct SettingsMachinePage: View {
   let machineId: String
   @ObservedObject private var account = AccountService.shared
   @ObservedObject private var hidden = HiddenMachineStore.shared
+  @ObservedObject private var bots = BotsStore.shared
   @EnvironmentObject private var fleet: MachineFleet
   @Environment(\.dismiss) private var dismiss
   @State private var confirmForget = false
@@ -1053,7 +1060,7 @@ struct SettingsMachinePage: View {
           Button("Cancel", role: .cancel) {}
         } message: {
           let base = AccountMachineActionCopy.removeConfirmBody(machine.name, online: machine.online)
-          if let scoutWarning = BotsStore.shared.scoutsLivingOnDeviceWarning(machine.account?.deviceId) {
+          if let scoutWarning = bots.scoutsLivingOnDeviceWarning(machine.account?.deviceId) {
             Text("\(base) \(scoutWarning)")
           } else {
             Text(base)
@@ -1086,7 +1093,12 @@ struct SettingsMachinePage: View {
     .navigationBarTitleDisplayMode(.inline)
     .settingsPageClose()
     .adeToast($controller.toast)
-    .task { await MachineUpdateStore.shared.refreshLatestBuilds() }
+    .task {
+      await MachineUpdateStore.shared.refreshLatestBuilds()
+      if bots.bots.isEmpty {
+        await bots.reload()
+      }
+    }
     .machineUpdateConfirmation(origin: updateOrigin)
     .sheet(item: $controller.renaming) { machine in
       SettingsMachineRenameSheet(machine: machine)

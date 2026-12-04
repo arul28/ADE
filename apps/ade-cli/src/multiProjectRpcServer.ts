@@ -4009,26 +4009,31 @@ export function createMultiProjectRpcRequestHandler(
             );
           }
           const selector = typeof actionArgs.machine === "string" ? actionArgs.machine : "";
+          const trimmedSelector = selector.trim();
           const localCandidates = findHandAddedLocalTargets(selector);
           if (localCandidates.length > 0) {
+            const exactLocalIdMatch = localCandidates.length === 1 && localCandidates[0]!.id === trimmedSelector;
             let matchedAccountMachines: Array<{ machineKey: string; name: string }> = [];
-            if (accountAuthService.getStatus().signedIn) {
+            if (!exactLocalIdMatch && accountAuthService.getStatus().signedIn) {
               const listed = await machineDirectory.listMachines().catch(() => null);
-              if (listed?.state === "ok") {
-                const trimmed = selector.trim();
-                const lower = trimmed.toLowerCase();
-                matchedAccountMachines = listed.machines
-                  .filter((entry) =>
-                    entry.machineKey.trim().toLowerCase() === lower
-                    || entry.deviceId?.trim() === trimmed
-                    || entry.name?.trim().toLowerCase() === lower
-                    || entry.customName?.trim().toLowerCase() === lower,
-                  )
-                  .map((entry) => ({
-                    machineKey: entry.machineKey,
-                    name: entry.customName?.trim() || entry.name?.trim() || entry.machineKey,
-                  }));
+              if (!listed || listed.state !== "ok") {
+                throw new JsonRpcError(
+                  JsonRpcErrorCode.internalError,
+                  `Couldn't check your DAEX account computers before removing "${trimmedSelector}". Try again when online, or pass the saved server id (${localCandidates.map((entry) => entry.id).join(", ")}).`,
+                );
               }
+              const lower = trimmedSelector.toLowerCase();
+              matchedAccountMachines = listed.machines
+                .filter((entry) =>
+                  entry.machineKey.trim().toLowerCase() === lower
+                  || entry.deviceId?.trim() === trimmedSelector
+                  || entry.name?.trim().toLowerCase() === lower
+                  || entry.customName?.trim().toLowerCase() === lower,
+                )
+                .map((entry) => ({
+                  machineKey: entry.machineKey,
+                  name: entry.customName?.trim() || entry.name?.trim() || entry.machineKey,
+                }));
             }
             if (matchedAccountMachines.length > 0) {
               const accountChoices = matchedAccountMachines.map((entry) => `${entry.name} (${entry.machineKey})`);

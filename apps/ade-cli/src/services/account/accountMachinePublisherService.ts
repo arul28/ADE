@@ -1297,6 +1297,13 @@ export function createAccountMachinePublisherService(options: {
       }
       const parsed = await readRegisterAnswerBounded(response);
       if (parsed?.removed === true && parsed?.signOut === true) {
+        // Re-verify the expired session still belongs to the same account we checked,
+        // so a slower answer can never sign out a newer sign-in.
+        const currentStatus = options.getAccountStatus?.();
+        const currentExpiredUserId = options.getExpiredSessionUserId?.()?.trim() || "";
+        if (currentStatus?.sessionState !== "expired" || currentExpiredUserId !== userId) {
+          return false;
+        }
         lastExpiredRemovalCheck = null;
         const rawRevokedAt = parsed.revokedAt;
         const revokedAt = typeof rawRevokedAt === "number" && Number.isFinite(rawRevokedAt)

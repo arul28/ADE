@@ -151,7 +151,7 @@ export function signOutRemovedComputer(
     signedInAt = null;
   }
   const revokedAtMs = input.revokedAt ? Date.parse(input.revokedAt) : Number.NaN;
-  if (signedInAt != null && Number.isFinite(revokedAtMs) && signedInAt > revokedAtMs) {
+  if (status.signedIn && signedInAt != null && Number.isFinite(revokedAtMs) && signedInAt > revokedAtMs) {
     deps.logger?.warn("account.removed_answered_by_sign_in", { source: input.source, revokedAt: input.revokedAt });
     try {
       deps.onSignedInSinceRemoval?.({ revokedAt: input.revokedAt });

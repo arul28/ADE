@@ -427,22 +427,31 @@ export class AccountMachineDirectoryService {
         const deviceId = entry.deviceId?.trim() || null;
         return !activeKeys.has(key) && !(deviceId && activeDeviceIds.has(deviceId));
       });
-      if (!this.options.skipLocalTargetPrune && dropped.length > 0 && this.options.pairedStore?.remove) {
+      if (!this.options.skipLocalTargetPrune && dropped.length > 0) {
         try {
+          const pairedRemove = this.options.pairedStore?.remove
+            ? { remove: this.options.pairedStore.remove.bind(this.options.pairedStore) }
+            : undefined;
           const registry = this.options.targetRegistry as Partial<Pick<RemoteTargetRegistry, "list" | "remove">> | undefined;
-          if (registry && typeof registry.list === "function" && typeof registry.remove === "function") {
+          const hasFullRegistry = Boolean(
+            registry && typeof registry.list === "function" && typeof registry.remove === "function",
+          );
+          if (!this.options.pairedStore && !this.options.targetRegistry) {
+            // Default stores (e.g. CLI RPC directory): prune both default target registry and desktop paired store.
+            pruneLocalTargetsForDroppedMachines(dropped);
+          } else if (hasFullRegistry && registry) {
             pruneLocalTargetsForDroppedMachines(dropped, {
-              pairedStore: { remove: this.options.pairedStore.remove.bind(this.options.pairedStore) },
-              targetRegistry: { list: registry.list.bind(registry), remove: registry.remove.bind(registry) },
+              ...(pairedRemove ? { pairedStore: pairedRemove } : {}),
+              targetRegistry: { list: registry.list!.bind(registry), remove: registry.remove!.bind(registry) },
             });
-          } else {
+          } else if (pairedRemove) {
             // Bridge directory instances (agent / CTO pools) supply a pairing
             // store without a saved-target registry; prune their pairings directly.
             for (const entry of dropped) {
               const key = entry.machineKey.trim();
-              if (key) this.options.pairedStore.remove(key);
+              if (key) pairedRemove.remove(key);
               const deviceId = entry.deviceId?.trim();
-              if (deviceId) this.options.pairedStore.remove(deviceId);
+              if (deviceId) pairedRemove.remove(deviceId);
             }
           }
         } catch {

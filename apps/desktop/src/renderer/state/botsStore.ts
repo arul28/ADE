@@ -248,21 +248,30 @@ export function botsSnapshot(): Snapshot {
   return snapshot;
 }
 
-/**
- * Scouts whose home is the computer identified by `deviceId`, plus a short
- * warning line for removal dialogs when at least one scout lives there.
- */
-export function scoutsLivingOnDeviceWarning(deviceId: string | null | undefined): string | null {
+function formatScoutsLivingOnDeviceWarning(state: Snapshot, deviceId: string | null | undefined): string | null {
   const id = deviceId?.trim();
   if (!id) return null;
   let count = 0;
-  for (const bot of snapshot.byId.values()) {
+  for (const bot of state.byId.values()) {
     if (bot.home?.kind === "machine" && bot.home.deviceId?.trim() === id) count += 1;
   }
   if (count === 0) return null;
   return count === 1
     ? "1 scout lives on this computer and will pause until you move it."
     : `${count} scouts live on this computer and will pause until you move them.`;
+}
+
+/**
+ * Scouts whose home is the computer identified by `deviceId`, plus a short
+ * warning line for removal dialogs when at least one scout lives there.
+ */
+export function scoutsLivingOnDeviceWarning(deviceId: string | null | undefined): string | null {
+  return formatScoutsLivingOnDeviceWarning(snapshot, deviceId);
+}
+
+/** Reactive variant that triggers registry loading on mount and updates when scouts load. */
+export function useScoutsLivingOnDeviceWarning(deviceId: string | null | undefined): string | null {
+  return useBotsSelector((state) => formatScoutsLivingOnDeviceWarning(state, deviceId));
 }
 
 export function subscribeBots(listener: () => void): () => void {

@@ -215,11 +215,13 @@ export function createAccountLaneIndexPublisher(deps: AccountLaneIndexPublisherD
       schedule();
     },
     async flush() {
+      const flushGen = purgeGeneration;
       if (timer) {
         clearTimeout(timer);
         timer = null;
       }
       await (running ?? Promise.resolve());
+      if (purgeGeneration !== flushGen) return;
       await run();
     },
     purge() {

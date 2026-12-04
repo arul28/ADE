@@ -8630,17 +8630,21 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         return () => { mockConnectionSnapshotListeners.delete(listener); };
       },
       listDiscoveredMachines: resolved({ machines: [], diagnostics: [] }),
-      saveTarget: resolvedArg({
-        id: "mock-remote",
-        name: "Mock remote",
-        hostname: "mock.local",
-        sshUser: "ade",
-        port: 22,
-        sshKeyPath: null,
-        lastSeenArch: null,
-        runtimeBinaryVersion: null,
-        lastConnectedAt: null,
-      }),
+      saveTarget: async () => {
+        mockRemovedTargets.delete("mock-remote");
+        emitMockConnectionSnapshot();
+        return {
+          id: "mock-remote",
+          name: "Mock remote",
+          hostname: "mock.local",
+          sshUser: "ade",
+          port: 22,
+          sshKeyPath: null,
+          lastSeenArch: null,
+          runtimeBinaryVersion: null,
+          lastConnectedAt: null,
+        };
+      },
       setAutoConnect: resolvedArg({
         id: "mock-remote",
         name: "Mock remote",
