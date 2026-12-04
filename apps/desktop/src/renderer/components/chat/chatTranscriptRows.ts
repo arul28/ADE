@@ -1315,6 +1315,7 @@ function findTaskListRowIndex(
 ): number | null {
   const stored = context?.taskListRowIndex;
   if (stored != null && rows[stored]?.event.type === "task_list") return stored;
+  if (context?.rowIndexesComplete && stored == null) return null;
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     if (rows[index]!.event.type === "task_list") return index;
   }
@@ -1587,22 +1588,30 @@ export function extractLocalhostUrlsFromText(text: string): ChatLocalhostUrl[] {
   return urls;
 }
 
-function collectTextValues(value: unknown, depth = 0, out: string[] = []): string[] {
-  if (depth > 5 || out.length >= 80 || value == null) return out;
+const EMPTY_LOCALHOST_URLS: ChatLocalhostUrl[] = [];
+
+function collectUrlCandidateTextValues(value: unknown, depth: number, out: string[]): void {
+  if (depth > 5 || out.length >= 80 || value == null) return;
   if (typeof value === "string") {
-    if (value.trim().length) out.push(value);
-    return out;
+    if (value.includes("://")) out.push(value);
+    return;
   }
   if (Array.isArray(value)) {
-    for (const entry of value) collectTextValues(entry, depth + 1, out);
-    return out;
+    for (let i = 0; i < value.length; i += 1) {
+      if (out.length >= 80) return;
+      collectUrlCandidateTextValues(value[i], depth + 1, out);
+    }
+    return;
   }
   if (typeof value === "object") {
-    for (const entry of Object.values(value as Record<string, unknown>)) {
-      collectTextValues(entry, depth + 1, out);
+    const record = value as Record<string, unknown>;
+    for (const key in record) {
+      if (out.length >= 80) return;
+      if (Object.prototype.hasOwnProperty.call(record, key)) {
+        collectUrlCandidateTextValues(record[key], depth + 1, out);
+      }
     }
   }
-  return out;
 }
 
 function appendLocalhostUrls(
@@ -1610,7 +1619,7 @@ function appendLocalhostUrls(
   seen: Set<string>,
   text: string | undefined,
 ): void {
-  if (!text) return;
+  if (!text || !text.includes("://")) return;
   for (const url of extractLocalhostUrlsFromText(text)) {
     if (seen.has(url.href)) continue;
     seen.add(url.href);
@@ -1623,19 +1632,34 @@ export function deriveLocalhostUrlsForWorkLogEntry(entry: ChatWorkLogEntry): Cha
 }
 
 function deriveLocalhostUrls(entry: ChatWorkLogEntry, outputUrls: ReadonlyArray<ChatLocalhostUrl>): ChatLocalhostUrl[] {
+  const hasCommandUrl = Boolean(entry.command && entry.command.includes("://"));
+  const hasDetailUrl = Boolean(entry.detail && entry.detail.includes("://"));
+  const hasLabelUrl = Boolean(entry.label && entry.label.includes("://"));
+  const argsUrls = payloadLocalhostUrls(entry.args);
+  const resultUrls = payloadLocalhostUrls(entry.result);
+  if (
+    outputUrls.length === 0
+    && !hasCommandUrl
+    && !hasDetailUrl
+    && !hasLabelUrl
+    && argsUrls.length === 0
+    && resultUrls.length === 0
+  ) {
+    return EMPTY_LOCALHOST_URLS;
+  }
   const urls: ChatLocalhostUrl[] = [];
   const seen = new Set<string>();
-  appendLocalhostUrls(urls, seen, entry.command);
+  if (hasCommandUrl) appendLocalhostUrls(urls, seen, entry.command);
   for (const url of outputUrls) {
     if (seen.has(url.href)) continue;
     seen.add(url.href);
     urls.push(url);
   }
-  appendLocalhostUrls(urls, seen, entry.detail);
-  appendLocalhostUrls(urls, seen, entry.label);
-  for (const url of payloadLocalhostUrls(entry.args)) appendLocalhostUrl(urls, seen, url);
-  for (const url of payloadLocalhostUrls(entry.result)) appendLocalhostUrl(urls, seen, url);
-  return urls;
+  if (hasDetailUrl) appendLocalhostUrls(urls, seen, entry.detail);
+  if (hasLabelUrl) appendLocalhostUrls(urls, seen, entry.label);
+  for (const url of argsUrls) appendLocalhostUrl(urls, seen, url);
+  for (const url of resultUrls) appendLocalhostUrl(urls, seen, url);
+  return urls.length > 0 ? urls : EMPTY_LOCALHOST_URLS;
 }
 
 /**
@@ -1646,17 +1670,28 @@ function deriveLocalhostUrls(entry: ChatWorkLogEntry, outputUrls: ReadonlyArray<
 const localhostUrlsByPayload = new WeakMap<object, readonly ChatLocalhostUrl[]>();
 
 function payloadLocalhostUrls(payload: unknown): readonly ChatLocalhostUrl[] {
-  if (payload == null) return [];
+  if (payload == null) return EMPTY_LOCALHOST_URLS;
   if (typeof payload !== "object") {
-    return typeof payload === "string" ? extractLocalhostUrlsFromText(payload) : [];
+    return typeof payload === "string" && payload.includes("://")
+      ? extractLocalhostUrlsFromText(payload)
+      : EMPTY_LOCALHOST_URLS;
   }
   const cached = localhostUrlsByPayload.get(payload);
   if (cached) return cached;
+  const candidates: string[] = [];
+  collectUrlCandidateTextValues(payload, 0, candidates);
+  if (candidates.length === 0) {
+    localhostUrlsByPayload.set(payload, EMPTY_LOCALHOST_URLS);
+    return EMPTY_LOCALHOST_URLS;
+  }
   const urls: ChatLocalhostUrl[] = [];
   const seen = new Set<string>();
-  for (const value of collectTextValues(payload)) appendLocalhostUrls(urls, seen, value);
-  localhostUrlsByPayload.set(payload, urls);
-  return urls;
+  for (let i = 0; i < candidates.length; i += 1) {
+    appendLocalhostUrls(urls, seen, candidates[i]);
+  }
+  const result = urls.length > 0 ? urls : EMPTY_LOCALHOST_URLS;
+  localhostUrlsByPayload.set(payload, result);
+  return result;
 }
 
 function appendLocalhostUrl(target: ChatLocalhostUrl[], seen: Set<string>, url: ChatLocalhostUrl): void {
@@ -3925,14 +3960,15 @@ export function appendCollapsedChatTranscriptEvent(
   if (event.type === "plan") {
     const nextTurn = event.turnId ?? null;
     if (nextTurn !== null) {
-      const matchIndex = [...rows]
-        .reverse()
-        .findIndex((candidate) =>
-          candidate.event.type === "plan"
-          && (candidate.event.turnId ?? null) === nextTurn,
-        );
-      if (matchIndex >= 0) {
-        const actualIndex = rows.length - 1 - matchIndex;
+      let actualIndex = -1;
+      for (let i = rows.length - 1; i >= 0; i -= 1) {
+        const candidate = rows[i]!;
+        if (candidate.event.type === "plan" && (candidate.event.turnId ?? null) === nextTurn) {
+          actualIndex = i;
+          break;
+        }
+      }
+      if (actualIndex >= 0) {
         const merged = mergePlanTranscriptEvent(rows[actualIndex]!.event as PlanTranscriptEvent, event);
         rows[actualIndex] = {
           ...rows[actualIndex]!,
@@ -4050,15 +4086,19 @@ export function appendCollapsedChatTranscriptEvent(
     }
   }
   if (event.type === "codex_image_generation" || event.type === "codex_image_view") {
-    const matchIndex = [...rows]
-      .reverse()
-      .findIndex((candidate) =>
+    let actualIndex = -1;
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      const candidate = rows[i]!;
+      if (
         candidate.event.type === event.type
         && candidate.event.itemId === event.itemId
-        && (candidate.event.turnId ?? null) === (event.turnId ?? null),
-      );
-    if (matchIndex >= 0) {
-      const actualIndex = rows.length - 1 - matchIndex;
+        && (candidate.event.turnId ?? null) === (event.turnId ?? null)
+      ) {
+        actualIndex = i;
+        break;
+      }
+    }
+    if (actualIndex >= 0) {
       const previous = rows[actualIndex]!;
       if (event.type === "codex_image_generation" && previous.event.type === "codex_image_generation") {
         rows[actualIndex] = {
@@ -4215,18 +4255,19 @@ export function appendCollapsedChatTranscriptEvent(
     const incoming = normalizeContextCompactEvent(event);
     if (!incoming) return;
     const mergeKey = contextCompactMergeKey(incoming);
-    const matchIndex = [...rows]
-      .reverse()
-      .findIndex((candidate) => {
-        const candidateEvent = candidate.event;
-        if (!isContextCompactionChatEvent(candidateEvent as AgentChatEvent)) return false;
-        const existing = normalizeContextCompactEvent(candidateEvent as AgentChatEvent);
-        if (!existing) return false;
-        if (contextCompactMergeKey(existing) !== mergeKey) return false;
-        return existing.state === "started" || incoming.state === "completed" || incoming.state === "failed";
-      });
-    if (matchIndex >= 0) {
-      const actualIndex = rows.length - 1 - matchIndex;
+    let actualIndex = -1;
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      const candidateEvent = rows[i]!.event;
+      if (!isContextCompactionChatEvent(candidateEvent as AgentChatEvent)) continue;
+      const existing = normalizeContextCompactEvent(candidateEvent as AgentChatEvent);
+      if (!existing) continue;
+      if (contextCompactMergeKey(existing) !== mergeKey) continue;
+      if (existing.state === "started" || incoming.state === "completed" || incoming.state === "failed") {
+        actualIndex = i;
+        break;
+      }
+    }
+    if (actualIndex >= 0) {
       const previous = normalizeContextCompactEvent(rows[actualIndex]!.event as AgentChatEvent);
       if (previous) {
         rows[actualIndex] = {
@@ -4403,8 +4444,9 @@ function appendCollapsedEventWithStamp(
   appendCollapsedChatTranscriptEvent(rows, envelope, rowKey, context);
   for (let index = before; index < rows.length; index += 1) {
     const row = rows[index]!;
-    const stamped = timestampSynthetic ? { ...row, timestampSynthetic: true } : row;
-    rows[index] = stampSceneScopeKey(stamped);
+    if (timestampSynthetic) row.timestampSynthetic = true;
+    const event = row.event as { messageId?: string | null; turnId?: string | null; itemId?: string | null };
+    row.sceneScopeKey = sceneRowIdentity(event, row.key);
   }
 }
 

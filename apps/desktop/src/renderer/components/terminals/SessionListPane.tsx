@@ -21,7 +21,7 @@ import {
   type SessionFilingBucket,
 } from "../../lib/terminalAttention";
 import { nextSnoozeDeadlineMs } from "../../lib/sessionSnooze";
-import { useAppStore, useRootAppStore } from "../../state/appStore";
+import { selectActiveProjectRoot, useAppStore, useRootAppStore } from "../../state/appStore";
 import { isSavedTerminalSession } from "../../state/cloudSavedTerminals";
 import { foreignLaneKey, machineBlockedReason } from "../../state/laneMachineRouting";
 import { firstRowPerMachine, reconnectingRowNote, sliceUpdatedAtMs, useCrossMachineFreshness } from "../../state/crossMachineLaneMemory";
@@ -48,7 +48,7 @@ import { resolveOpenInTarget } from "../../../shared/editorTargets";
 import { LaneCloudMarker } from "./LaneMachineMarker";
 import { isCloudConnectionTarget, isSavedChatsMachineId } from "../../state/cloudSavedChats";
 import { laneCloudProvider } from "../../../shared/cloudLanes";
-import { SessionCard } from "./SessionCard";
+import { SessionCard, SessionListProjectContext } from "./SessionCard";
 import type { PressUndo } from "../../lib/pressActivation";
 import { ToolLogo } from "./ToolLogos";
 import { LaneNamingLabel } from "./LaneNamingLabel";
@@ -1294,7 +1294,12 @@ export const SessionListPane = React.memo(function SessionListPane({
       : lanesProp),
     [lanesProp],
   );
+  const activeProjectRoot = useAppStore(selectActiveProjectRoot);
   const projectBinding = useAppStore((state) => state.projectBinding);
+  const sessionListProjectContext = useMemo(
+    () => ({ activeProjectRoot, projectBinding }),
+    [activeProjectRoot, projectBinding],
+  );
   const prsByLaneId = useLanePrsByLaneId();
   const deleteProgressByLaneId = useAppStore((state) => state.laneDeleteProgressByLaneId);
   const keybindings = useAppStore((state) => state.keybindings);
@@ -3052,25 +3057,25 @@ export const SessionListPane = React.memo(function SessionListPane({
   };
 
   // The card is memoized on its props; a mark rebuilt every render with the
-  // same counts must keep its identity or every parent row re-renders. Each
-  // render keeps only the parents it drew, so the cache cannot grow without
-  // bound; it is handed over after commit.
+  // same counts must keep its identity or every parent row re-renders. Keep
+  // one bounded Map across renders instead of allocating a new Map and running
+  // a dep-less useEffect on every render.
   const subagentMarkCacheRef = useRef(new Map<string, NestedSubagentMark>());
-  const renderedSubagentMarks = new Map<string, NestedSubagentMark>();
-  useEffect(() => {
-    subagentMarkCacheRef.current = renderedSubagentMarks;
-  });
   const stableSubagentMark = (parentId: string, mark: NestedSubagentMark | null): NestedSubagentMark | null => {
     if (!mark) return null;
-    const previous = renderedSubagentMarks.get(parentId) ?? subagentMarkCacheRef.current.get(parentId);
-    const stable = previous
+    const cache = subagentMarkCacheRef.current;
+    const previous = cache.get(parentId);
+    if (
+      previous
       && previous.count === mark.count
       && previous.status === mark.status
       && previous.statusCount === mark.statusCount
-      ? previous
-      : mark;
-    renderedSubagentMarks.set(parentId, stable);
-    return stable;
+    ) {
+      return previous;
+    }
+    if (cache.size > 512) cache.clear();
+    cache.set(parentId, mark);
+    return mark;
   };
 
   const renderCards = (list: TerminalSessionSummary[], options?: RenderCardOptions) => {
@@ -4353,6 +4358,7 @@ export const SessionListPane = React.memo(function SessionListPane({
   ) : null;
 
   return (
+    <SessionListProjectContext.Provider value={sessionListProjectContext}>
     <div
       className="relative flex h-full flex-col overflow-hidden"
       style={{ background: "var(--work-session-sidebar-bg, var(--work-sidebar-bg))" }}
@@ -4758,6 +4764,7 @@ export const SessionListPane = React.memo(function SessionListPane({
       {laneContextMenuPortal}
       {!boardReplacesList && boardElement && boardHost ? createPortal(boardElement, boardHost) : null}
     </div>
+    </SessionListProjectContext.Provider>
   );
 });
 

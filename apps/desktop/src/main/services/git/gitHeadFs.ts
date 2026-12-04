@@ -212,3 +212,152 @@ export async function readHeadShaViaFs(worktreePath: string): Promise<HeadShaFsR
     return { status: "fallback", reason: error instanceof FsHeadFallback ? error.reason : "io_error" };
   }
 }
+
+const HEAD_RELATIVE_RE = /^HEAD(?:[~^]\d*)*$/;
+
+/**
+ * Resolve a worktree's absolute `.git` admin directory purely from the
+ * filesystem (zero git spawns), matching `git rev-parse --absolute-git-dir`
+ * for standard repositories and linked worktrees. Returns `null` when
+ * `GIT_DIR`/`GIT_COMMON_DIR` overrides are set or `.git` is not directly
+ * present in `worktreePath`, so callers fall back to git.
+ */
+export async function resolveGitDirViaFs(worktreePath: string): Promise<string | null> {
+  if (process.env.GIT_DIR || process.env.GIT_COMMON_DIR) return null;
+  try {
+    const dirs = await resolveGitDirs(worktreePath);
+    if ("status" in dirs) return null;
+    return dirs.gitDir;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveSingleRefInGitDirs(dirs: GitDirs, candidate: string): Promise<string | "fallback" | null> {
+  if (!isSafeRefName(candidate)) return null;
+  let ref = candidate;
+  for (let hop = 0; hop < MAX_SYMREF_HOPS; hop += 1) {
+    let value = await readLooseRef(path.join(dirs.gitDir, ref));
+    if (value === null && dirs.commonDir !== dirs.gitDir) {
+      value = await readLooseRef(path.join(dirs.commonDir, ref));
+    }
+    if (value === null) {
+      const packed = await readPackedRef(dirs.commonDir, ref);
+      if (packed === "too_big") return "fallback";
+      return packed;
+    }
+    if (OID_RE.test(value)) return value;
+    if (!value.startsWith("ref:")) return "fallback";
+    ref = value.slice(4).trim();
+    if (!isSafeRefName(ref)) return "fallback";
+  }
+  return "fallback";
+}
+
+/**
+ * Resolve a commit ref (`HEAD`, literal 40/64-hex OID, `refs/heads/...`,
+ * `refs/remotes/...`, or a plain branch/remote name) to its exact commit SHA
+ * purely from `.git` files — zero git spawns. Follows git's rev-parse
+ * precedence (`<gitdir>/<ref>`, `refs/<ref>`, `refs/tags/<ref>`,
+ * `refs/heads/<ref>`, `refs/remotes/<ref>`) and returns `null` whenever a
+ * fallback to `git rev-parse` is needed (reftable, unusual rev syntax, missing
+ * ref, or ambiguous/unrecognized target).
+ */
+export async function readRefShaViaFs(
+  worktreePath: string,
+  refName: string,
+): Promise<string | null> {
+  const trimmed = refName.trim();
+  if (!trimmed || trimmed.startsWith("-")) return null;
+  if (trimmed === "HEAD") {
+    const head = await readHeadShaViaFs(worktreePath);
+    return head.status === "ok" ? head.sha : null;
+  }
+  if (OID_RE.test(trimmed)) return trimmed;
+  if (/[~^:@{}\s\\]/.test(trimmed) || trimmed.includes("..")) return null;
+  if (process.env.GIT_DIR || process.env.GIT_COMMON_DIR) return null;
+  try {
+    const dirs = await resolveGitDirs(worktreePath);
+    if ("status" in dirs) return null;
+    try {
+      await fs.promises.access(path.join(dirs.commonDir, "reftable"));
+      return null;
+    } catch {
+      // Files backend.
+    }
+    if (trimmed.startsWith("refs/")) {
+      const resolved = await resolveSingleRefInGitDirs(dirs, trimmed);
+      return resolved && resolved !== "fallback" ? resolved : null;
+    }
+    // Check git's higher-precedence locations first so a tag or top-level
+    // pseudoref of the same name falls back to git instead of shadowing.
+    if (!trimmed.includes("/")) {
+      const direct = await readLooseRef(path.join(dirs.gitDir, trimmed));
+      if (direct !== null) return null;
+    }
+    const candidates = [
+      `refs/${trimmed}`,
+      `refs/tags/${trimmed}`,
+      `refs/heads/${trimmed}`,
+      `refs/remotes/${trimmed}`,
+    ];
+    for (const candidate of candidates) {
+      const resolved = await resolveSingleRefInGitDirs(dirs, candidate);
+      if (resolved === "fallback") return null;
+      if (resolved) {
+        // An annotated tag file stores the tag object SHA rather than a commit
+        // SHA; keep rev-parse exact by deferring tags to git.
+        if (candidate.startsWith("refs/tags/")) return null;
+        return resolved;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolve a commit ref (`HEAD`, branch name, `origin/<branch>`, `refs/...`,
+ * literal 40-hex OID, or `HEAD~N`/`HEAD^` relative to `headSha`) to a stable
+ * cache identity purely from `.git` files — zero git spawns. Returns `null`
+ * whenever the ref cannot be safely resolved via fs (reftable, unusual rev
+ * syntax, missing ref) so callers fall back to git.
+ */
+export async function readRefIdentityViaFs(
+  worktreePath: string,
+  refName: string,
+  knownHeadSha?: string | null,
+): Promise<string | null> {
+  const trimmed = refName.trim();
+  if (!trimmed || trimmed.startsWith("-")) return null;
+  if (OID_RE.test(trimmed)) return trimmed;
+  if (HEAD_RELATIVE_RE.test(trimmed)) {
+    const headSha = knownHeadSha ?? (() => null)();
+    if (headSha) return `${headSha}:${trimmed}`;
+    const head = await readHeadShaViaFs(worktreePath);
+    return head.status === "ok" ? `${head.sha}:${trimmed}` : null;
+  }
+  if (process.env.GIT_DIR || process.env.GIT_COMMON_DIR) return null;
+  try {
+    const dirs = await resolveGitDirs(worktreePath);
+    if ("status" in dirs) return null;
+    try {
+      await fs.promises.access(path.join(dirs.commonDir, "reftable"));
+      return null;
+    } catch {
+      // Files backend.
+    }
+    const candidates = trimmed.startsWith("refs/")
+      ? [trimmed]
+      : [`refs/heads/${trimmed}`, `refs/remotes/${trimmed}`, `refs/remotes/origin/${trimmed}`, `refs/tags/${trimmed}`];
+    for (const candidate of candidates) {
+      const resolved = await resolveSingleRefInGitDirs(dirs, candidate);
+      if (resolved === "fallback") return null;
+      if (resolved) return resolved;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}

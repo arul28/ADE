@@ -3,6 +3,7 @@ import { lookupOpenPrForBranch } from "./ghOpenPrLookup";
 import { resolveGithubSshAliasUrl } from "../github/githubSshAlias";
 import { runGitPushOrThrow } from "./gitPushFailure";
 import { branchNameFromHeadRef, getHeadSha, gitBranchRefsIdentity, gitStdoutOrThrow, resolveGitCommit, runGit, runGitOrThrow, runGitRepoCached } from "./git";
+import { resolveGitDirViaFs } from "./gitHeadFs";
 import { isGitWorktreeRoot } from "./gitWorktreeRoot";
 import { detectConflictKind } from "./gitConflictState";
 import { runGitWithGithubAuthFallbackOrThrow } from "./gitTransportAuth";
@@ -200,6 +201,8 @@ async function isUntrackedFile(worktreePath: string, relPath: string): Promise<b
 }
 
 async function getAbsoluteGitDir(worktreePath: string): Promise<string | null> {
+  const viaFs = await resolveGitDirViaFs(worktreePath);
+  if (viaFs) return viaFs;
   const res = await runGit(["rev-parse", "--absolute-git-dir"], { cwd: worktreePath, timeoutMs: 8_000 });
   if (res.exitCode !== 0) return null;
   const dir = res.stdout.trim();

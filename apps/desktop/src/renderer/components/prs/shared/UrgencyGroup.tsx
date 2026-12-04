@@ -20,7 +20,7 @@ export function UrgencyGroup({
   children,
 }: UrgencyGroupProps) {
   return (
-    <div className="rounded-xl border border-border/20 bg-card/45 backdrop-blur-sm shadow-card overflow-hidden">
+    <div className="rounded-xl border border-border/20 bg-card/85 shadow-card overflow-hidden">
       {/* Header */}
       <button
         type="button"

@@ -81,7 +81,13 @@ export default defineConfig(({ mode }) => ({
   root: "src/renderer",
   base: "./",
   plugins: [
-    react(),
+    react({
+      babel: {
+        plugins: [
+          ["babel-plugin-react-compiler", { target: "18" }],
+        ],
+      },
+    }),
     skipBrowserMockSnapshotForAppWindow(),
     sceneThreePlugin(),
     phosphorPrunePlugin([
@@ -147,6 +153,26 @@ export default defineConfig(({ mode }) => ({
         : {
             codeSplitting: {
               groups: [
+                {
+                  // Keep Rolldown's CJS/ESM runtime helpers out of lazy vendor groups.
+                  name: "runtime-helpers",
+                  priority: 70,
+                  test: /^\0/,
+                },
+                {
+                  // Pin React core out of lazy vendor groups so Rolldown never places
+                  // React inside vendor-markdown (which forced 157 KB of markdown
+                  // parsers onto every desktop startup).
+                  name: "vendor-react",
+                  priority: 60,
+                  test: (id: string) => {
+                    const norm = id.replace(/\\/g, "/");
+                    return (
+                      /\/node_modules\/(react|react-dom|scheduler)\//.test(norm)
+                      && !/react-dom[-/]server|react-dom[-/]static|server\.browser/.test(norm)
+                    );
+                  },
+                },
                 { name: (id: string) => vendorChunk(id) ?? null, priority: 3 },
                 ...startupChunks.groups,
               ],

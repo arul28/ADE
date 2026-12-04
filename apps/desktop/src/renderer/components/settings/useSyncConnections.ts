@@ -108,7 +108,8 @@ export function useSyncConnections() {
       void refresh().catch(() => {});
     });
     const refreshWhenVisible = () => {
-      if (!cancelled) void refresh().catch(() => {});
+      if (cancelled || document.visibilityState !== "visible") return;
+      void refresh().catch(() => {});
     };
     const interval = window.setInterval(refreshWhenVisible, 5_000);
     window.addEventListener("focus", refreshWhenVisible);

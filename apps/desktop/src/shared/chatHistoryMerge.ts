@@ -188,12 +188,23 @@ function isAtOrAfter(
   return candidate.timestamp >= anchor.timestamp;
 }
 
+const parsedEventTimeCache = new WeakMap<AgentChatEventEnvelope, number>();
+
+function cachedEventTimeMs(entry: AgentChatEventEnvelope): number {
+  const cached = parsedEventTimeCache.get(entry);
+  if (cached !== undefined) return cached;
+  const parsed = Date.parse(entry.timestamp);
+  parsedEventTimeCache.set(entry, parsed);
+  return parsed;
+}
+
 function isAfter(
   candidate: AgentChatEventEnvelope,
   anchor: AgentChatEventEnvelope,
 ): boolean {
-  const candidateTime = Date.parse(candidate.timestamp);
-  const anchorTime = Date.parse(anchor.timestamp);
+  if (candidate.timestamp === anchor.timestamp) return false;
+  const candidateTime = cachedEventTimeMs(candidate);
+  const anchorTime = cachedEventTimeMs(anchor);
   if (Number.isFinite(candidateTime) && Number.isFinite(anchorTime)) {
     return candidateTime > anchorTime;
   }
@@ -204,8 +215,9 @@ function compareAgentChatEventTime(
   left: AgentChatEventEnvelope,
   right: AgentChatEventEnvelope,
 ): number {
-  const leftTime = Date.parse(left.timestamp);
-  const rightTime = Date.parse(right.timestamp);
+  if (left.timestamp === right.timestamp) return 0;
+  const leftTime = cachedEventTimeMs(left);
+  const rightTime = cachedEventTimeMs(right);
   if (Number.isFinite(leftTime) && Number.isFinite(rightTime)) {
     return leftTime - rightTime;
   }

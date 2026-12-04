@@ -34,6 +34,7 @@ import { demoTrackRegistry } from "../demoVideo/demoTrackRegistry";
 import { withImportedTurnBoundaries } from "../../../shared/importedTurnBoundaries";
 import { parseForeignCallerSessionId } from "../../../shared/runtimeClientNames";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { compareTextInsensitive } from "../../../shared/formatting";
 import {
   createCodexAppServerPool,
   isCodexAppServerProcessAlive,
@@ -1599,6 +1600,7 @@ import {
   isDroppedSteerDeliveryState,
   isSettledSteerDeliveryState,
   parseAgentChatTranscript,
+  parseAgentChatTranscriptWithOffsets,
   steerReachedModel,
   type UserMessageChatEvent,
 } from "../../../shared/chatTranscript";
@@ -18908,40 +18910,13 @@ export function createAgentChatService(args: {
       tail: { raw, truncated, startOffset, endOffset },
     } = args;
     const hasCapNotice = raw.includes(CHAT_TRANSCRIPT_LIMIT_NOTICE.trim());
-    const envelopes = parseAgentChatTranscript(raw)
-      .filter((entry) =>
-        entry.sessionId === sessionId
-        && entry.event
-        && typeof entry.event === "object");
-    const physicalEnvelopeStartOffsets: number[] = [];
-    let rawByteOffset = 0;
-    for (const line of raw.split(/(?<=\n)/)) {
-      const lineBytes = Buffer.byteLength(line, "utf8");
-      const trimmedLine = line.trim();
-      if (trimmedLine) {
-        try {
-          const parsed = JSON.parse(trimmedLine) as AgentChatEventEnvelope;
-          if (
-            typeof parsed?.sessionId === "string"
-            && parsed.sessionId.trim() === sessionId
-            && parsed.event
-            && typeof parsed.event === "object"
-          ) {
-            physicalEnvelopeStartOffsets.push(startOffset + rawByteOffset);
-          }
-        } catch {
-          // Legacy/splice-repaired lines remain readable through the canonical
-          // parser. Their cursor safely falls back to the tail window start.
-        }
-      }
-      rawByteOffset += lineBytes;
-    }
+    const { envelopes, envelopeStartOffsets } = parseAgentChatTranscriptWithOffsets(raw, startOffset, sessionId);
     const envelopeStartOffsetByIdentity = new WeakMap<AgentChatEventEnvelope, number | null>();
-    const offsetsAlignWithParsedEnvelopes = physicalEnvelopeStartOffsets.length === envelopes.length;
+    const offsetsAlignWithParsedEnvelopes = envelopeStartOffsets.length === envelopes.length;
     for (let index = 0; index < envelopes.length; index += 1) {
       envelopeStartOffsetByIdentity.set(
         envelopes[index]!,
-        offsetsAlignWithParsedEnvelopes ? physicalEnvelopeStartOffsets[index]! : null,
+        offsetsAlignWithParsedEnvelopes ? envelopeStartOffsets[index]! : null,
       );
     }
     const entry: TranscriptHistoryCacheEntry = {
@@ -56322,7 +56297,7 @@ export function createAgentChatService(args: {
     runtime.slashCommands = internSlashCommandList(filterClaudeGuiSlashCommands(
       [...existing.values()],
       runtime.terminalSlashCommandNames,
-    ).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })));
+    ).sort((a, b) => compareTextInsensitive(a.name, b.name)));
   };
 
   /**
@@ -60407,7 +60382,14 @@ export function createAgentChatService(args: {
 
     if (effectiveProvider === "claude") {
       ensureClaudeSessionRuntime(managed);
-      prewarmClaudeQuery(managed);
+      // Defer prewarm past the createSession reply so the RPC response and an
+      // immediate first sendMessage are not delayed behind SDK/MCP/plugin setup.
+      setImmediate(() => {
+        if (managedSessions.get(sessionId) !== managed) return;
+        if (managed.session.archivedAt || managed.runtime?.kind !== "claude") return;
+        if (managed.runtime.query || managed.runtime.queryStartPromise || managed.runtime.activeTurnId) return;
+        prewarmClaudeQuery(managed);
+      });
     }
 
     if (parentPermissionCeiling) {

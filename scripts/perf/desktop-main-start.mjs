@@ -118,12 +118,25 @@ function eventNames(adeHome) {
 
 // The installed app's brain and other agents' dev brains are always running; only a brain
 // started by this launch (its environment carries this launch's ADE_HOME) counts as a violation.
-const brainPids = () => spawnSync("pgrep", ["-f", "cli.cjs serve|/bin/ade serve"], { encoding: "utf8" }).stdout
-  .split("\n").filter(Boolean);
+const brainPids = () => {
+  if (process.platform === "win32") return [];
+  const out = spawnSync("pgrep", ["-f", "cli.cjs serve|/bin/ade serve"], { encoding: "utf8" }).stdout ?? "";
+  return out.split("\n").filter(Boolean);
+};
 
 function brainsOwnedBy(pids, adeHome) {
-  return pids.filter((pid) => spawnSync("ps", ["eww", "-o", "command=", "-p", pid], { encoding: "utf8" }).stdout
+  if (process.platform === "win32" || pids.length === 0) return [];
+  return pids.filter((pid) => (spawnSync("ps", ["eww", "-o", "command=", "-p", pid], { encoding: "utf8" }).stdout ?? "")
     .includes(`ADE_HOME=${adeHome}`));
+}
+
+function killLaunchTree(pid) {
+  if (!pid) return;
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    return;
+  }
+  try { process.kill(-pid, "SIGKILL"); } catch { /* group already empty */ }
 }
 
 async function launchOnce({ electronBin, tmpRoot, cacheDir, mode, index, userDataDir, project }) {
@@ -139,7 +152,8 @@ async function launchOnce({ electronBin, tmpRoot, cacheDir, mode, index, userDat
   const child = spawn(electronBin, ["--use-mock-keychain", "."], {
     cwd: desktopDir,
     env,
-    detached: true,
+    detached: process.platform !== "win32",
+    windowsHide: true,
     stdio: ["ignore", stdoutFd, stderrFd],
   });
   const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
@@ -151,11 +165,11 @@ async function launchOnce({ electronBin, tmpRoot, cacheDir, mode, index, userDat
   clearTimeout(timer);
   const wallMs = Date.now() - started;
   if (outcome === "timeout") {
-    try { process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ }
+    killLaunchTree(child.pid);
     await exited;
   }
   // Electron helpers share the launch's process group; take any left behind.
-  try { process.kill(-child.pid, "SIGKILL"); } catch { /* group already empty */ }
+  killLaunchTree(child.pid);
   fs.closeSync(stdoutFd);
   fs.closeSync(stderrFd);
 

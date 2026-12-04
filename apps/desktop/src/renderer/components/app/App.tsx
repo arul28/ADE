@@ -34,8 +34,9 @@ import type {
 } from "./InboundDeeplinkModal";
 import { DialogHost } from "../ui/dialog/confirm";
 import { CrossRepoPrBanner } from "./CrossRepoPrBanner";
-import { ProjectRecoveryScreen } from "./ProjectRecoveryScreen";
-import { ProjectHostRecoveryScreen, ProjectHostStartingBanner } from "./ProjectHostRecoveryScreen";
+const ProjectRecoveryScreen = React.lazy(() => import("./ProjectRecoveryScreen").then((module) => ({ default: module.ProjectRecoveryScreen })));
+const ProjectHostRecoveryScreen = React.lazy(() => import("./ProjectHostRecoveryScreen").then((module) => ({ default: module.ProjectHostRecoveryScreen })));
+const ProjectHostStartingBanner = React.lazy(() => import("./ProjectHostRecoveryScreen").then((module) => ({ default: module.ProjectHostStartingBanner })));
 import { PageErrorBoundary } from "./PageErrorBoundary";
 import { ProjectSidebar } from "./projectSidebar/ProjectSidebar";
 import { ProjectSidebarHold, ProjectSidebarSlotProvider } from "./projectSidebar/ProjectSidebarSlot";
@@ -1375,7 +1376,9 @@ function ProjectTabHost() {
   if (!projectTransition && projectTransitionError?.code && projectTransitionError.rootPath) {
     return (
       <div className="relative h-full min-h-0 w-full">
-        <ProjectRecoveryScreen />
+        <React.Suspense fallback={GuardLoadingFallback}>
+          <ProjectRecoveryScreen />
+        </React.Suspense>
       </div>
     );
   }
@@ -1403,13 +1406,13 @@ function ProjectTabHost() {
     // routes are already excluded above: they need no project host.
     return (
       <div className="relative h-full min-h-0 w-full">
-        {webMode ? <ProjectHostStartingBanner /> : null}
+        {webMode ? <React.Suspense fallback={null}><ProjectHostStartingBanner /></React.Suspense> : null}
         <PageErrorBoundary>
           <React.Suspense fallback={GuardLoadingFallback}>
             <ProjectWelcomePage />
           </React.Suspense>
         </PageErrorBoundary>
-        {webMode ? <ProjectHostRecoveryScreen /> : null}
+        {webMode ? <React.Suspense fallback={null}><ProjectHostRecoveryScreen /></React.Suspense> : null}
       </div>
     );
   }
@@ -1434,7 +1437,7 @@ function ProjectTabHost() {
 
   return (
     <div className="relative h-full min-h-0 w-full">
-      {webMode ? <ProjectHostStartingBanner /> : null}
+      {webMode ? <React.Suspense fallback={null}><ProjectHostStartingBanner /></React.Suspense> : null}
       {mountedProjects.map((entry) => {
         const { binding: projectBinding, project, surfaceKey } = entry;
         if (webMode && surfaceKey !== activeSurfaceKey) {
@@ -1517,7 +1520,7 @@ function ProjectTabHost() {
       {transitionLabel ? (
         <ProjectTransitionVeil label={transitionLabel} onCancel={remoteOpenStillConnecting ? cancelRemoteOpen : undefined} />
       ) : null}
-      {webMode && !isAccountRoute && !isMachineRoute ? <ProjectHostRecoveryScreen /> : null}
+      {webMode && !isAccountRoute && !isMachineRoute ? <React.Suspense fallback={null}><ProjectHostRecoveryScreen /></React.Suspense> : null}
     </div>
   );
 }

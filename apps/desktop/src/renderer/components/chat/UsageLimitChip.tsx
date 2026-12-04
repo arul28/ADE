@@ -43,8 +43,15 @@ export function UsageLimitChip({
   const refreshMs = model.refreshMs;
   React.useEffect(() => {
     if (refreshMs == null) return undefined;
-    const intervalId = window.setInterval(() => setNowMs(Date.now()), refreshMs);
-    return () => window.clearInterval(intervalId);
+    const tick = () => {
+      if (document.visibilityState === "visible") setNowMs(Date.now());
+    };
+    const intervalId = window.setInterval(tick, refreshMs);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", tick);
+    };
   }, [refreshMs]);
 
   // An action belongs to the state and chat it was pressed for. Bumping the run

@@ -349,8 +349,15 @@ export function ChatWorkflowActiveCard({
   ));
   useEffect(() => {
     if (!hasTimedRunningActivity) return;
-    const interval = window.setInterval(() => refreshRelativeTimes(), 5_000);
-    return () => window.clearInterval(interval);
+    const tick = () => {
+      if (document.visibilityState === "visible") refreshRelativeTimes();
+    };
+    const interval = window.setInterval(tick, 5_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", tick);
+    };
   }, [hasTimedRunningActivity, refreshRelativeTimes]);
   if (runs.length === 0) return null;
   const nowMs = Date.now();

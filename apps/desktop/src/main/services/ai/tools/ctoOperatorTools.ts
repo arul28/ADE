@@ -3711,7 +3711,6 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
     }),
     execute: async ({ pattern, fileGlob, maxResults, contextLines }) => {
       try {
-        const { execFileSync } = await import("node:child_process");
         const adeRoot = typeof __dirname === "string"
           ? path.resolve(__dirname, "../../../../..")
           : path.resolve(process.cwd());
@@ -3728,13 +3727,44 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
           searchPattern,
           ".",
         ];
-        const result = execFileSync("rg", args, {
-          cwd: adeRoot,
-          encoding: "utf8",
-          maxBuffer: 512 * 1024,
-          timeout: 10_000,
-          windowsHide: true,
-        }).trim();
+        const { execFileOffThread, offThreadSpawnEnabled } = await import("../../shared/offThreadSpawn");
+        let result: string;
+        if (offThreadSpawnEnabled()) {
+          const ran = await execFileOffThread("rg", args, {
+            cwd: adeRoot,
+            maxBuffer: 512 * 1024,
+            timeoutMs: 10_000,
+          });
+          if (ran.exitCode === 1 && !ran.error) {
+            return { success: true, matchCount: 0, truncated: false, output: "No matches found." };
+          }
+          if (ran.error || ran.exitCode !== 0) {
+            throw ran.error ?? new Error(ran.stderr.trim() || `rg exited with code ${ran.exitCode}`);
+          }
+          result = ran.stdout.trim();
+        } else {
+          const { execFile } = await import("node:child_process");
+          result = await new Promise<string>((resolve, reject) => {
+            execFile(
+              "rg",
+              args,
+              {
+                cwd: adeRoot,
+                encoding: "utf8",
+                maxBuffer: 512 * 1024,
+                timeout: 10_000,
+                windowsHide: true,
+              },
+              (error, stdout) => {
+                if (error) {
+                  reject(error);
+                  return;
+                }
+                resolve(String(stdout ?? "").trim());
+              },
+            );
+          });
+        }
         const lines = result ? result.split("\n") : [];
         const outputLines: string[] = [];
         const seenFiles = new Set<string>();
@@ -3755,7 +3785,7 @@ export function createCtoOperatorTools(deps: CtoOperatorToolDeps): CtoOperatorTo
           output: outputLines.join("\n"),
         };
       } catch (error: any) {
-        if (error?.status === 1) {
+        if (error?.status === 1 || error?.code === 1) {
           return { success: true, matchCount: 0, truncated: false, output: "No matches found." };
         }
         return { success: false, error: getErrorMessage(error) };

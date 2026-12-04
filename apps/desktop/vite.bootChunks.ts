@@ -167,11 +167,31 @@ export function bootChunks(): { groups: Array<{ name: GroupName; priority: numbe
         }
         return false;
       };
+      const reachesHeavyLazyVendor = (start: string): string | null => {
+        const seen = new Set<string>();
+        const stack = [start];
+        while (stack.length > 0) {
+          const fileName = stack.pop()!;
+          if (seen.has(fileName)) continue;
+          seen.add(fileName);
+          if (/(?:^|\/)vendor-(?:markdown|monaco|terminal)-/.test(fileName)) return fileName;
+          const chunk = chunks.get(fileName);
+          if (!chunk) continue;
+          stack.push(...chunk.imports);
+        }
+        return null;
+      };
       for (const [fileName, chunk] of chunks) {
         const facade = chunk.facadeModuleId ? normalize(chunk.facadeModuleId) : "";
         // The entry decides whether the mock loads; the boot chunk would run the app first.
         if (chunk.isEntry && reachesBoot(fileName)) {
           this.error(`ade-boot-chunks: the entry ${fileName} statically imports the boot chunk, so the app would start before main.tsx checks for the preload.`);
+        }
+        if (facade.endsWith(BOOT_ROOT)) {
+          const leaked = reachesHeavyLazyVendor(fileName);
+          if (leaked) {
+            this.error(`ade-boot-chunks: startup ${fileName} statically imports heavy lazy vendor chunk ${leaked}. Keep markdown, monaco, and terminal out of desktop boot.`);
+          }
         }
         if (facade.endsWith(POPUP_ROOT) && reachesBoot(fileName)) {
           this.error(`ade-boot-chunks: the quick prompt pop-up's ${fileName} imports rendererBoot, so the pop-up would start the whole app in its window.`);

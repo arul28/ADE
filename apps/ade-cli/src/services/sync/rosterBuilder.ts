@@ -364,6 +364,7 @@ const emptyDiskProject = (): DiskProjectData => ({ lanes: [], chats: [], prWaiti
  * connection and a full schema parse (~450 tables) each time, blocking the
  * brain's event loop, even when nothing in it had moved.
  */
+const DISK_PROJECT_CACHE_MAX = 256;
 const diskProjectCache = new Map<string, { signature: string; at: number; data: DiskProjectData }>();
 /**
  * Bounds how long a signature alone is trusted. A WAL rewritten from offset 0
@@ -389,7 +390,13 @@ function readProjectFromDisk(projectRoot: string, logger?: Pick<Logger, "warn"> 
   if (cached && cached.signature === signature && now - cached.at < DISK_PROJECT_CACHE_MAX_AGE_MS) return cached.data;
   diskProjectCache.delete(dbPath);
   const data = readProjectFromDiskUncached(dbPath, projectRoot, logger);
-  if (data) diskProjectCache.set(dbPath, { signature, at: now, data });
+  if (data) {
+    diskProjectCache.set(dbPath, { signature, at: now, data });
+    if (diskProjectCache.size > DISK_PROJECT_CACHE_MAX) {
+      const oldest = diskProjectCache.keys().next().value;
+      if (oldest !== undefined) diskProjectCache.delete(oldest);
+    }
+  }
   return data ?? emptyDiskProject();
 }
 

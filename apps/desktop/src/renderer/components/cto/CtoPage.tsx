@@ -349,24 +349,42 @@ function CtoThreadPage({ active }: { active: boolean }) {
 
   // Ensure the persistent session. Re-runs when the primary lane hydrates (D6
   // race) so a slow lanes store shows the waking state, never an error card.
+  const ctoPinRef = useRef(ctoPin);
+  ctoPinRef.current = ctoPin;
+  const ctoPinKey = ctoPin?.key ?? null;
   useEffect(() => {
-    if (!active || !window.ade?.cto || !ctoPin) return;
+    const pin = ctoPinRef.current;
+    if (!active || !window.ade?.cto || !pin) return;
     if (!identityLoaded || needsModelPick || !primaryLaneId) return;
 
     let cancelled = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
     const cached = ctoPrimarySessions.get(sessionCacheKey);
-    if (cached) setSession(cached);
+    if (cached) {
+      setSession((prev) => (prev === cached ? prev : cached));
+    }
     setError(null);
 
     const attempt = () => {
-      void window.ade.cto!.ensureSession({}, ctoPin)
+      void window.ade.cto!.ensureSession({}, pin)
         .then((next) => {
           if (cancelled) return;
           ctoPrimarySessions.set(sessionCacheKey, next);
           wakingRetriesRef.current = 0;
-          setSession(next);
+          setSession((prev) =>
+            prev
+            && prev.id === next.id
+            && prev.laneId === next.laneId
+            && prev.status === next.status
+            && prev.model === next.model
+            && prev.modelId === next.modelId
+            && prev.provider === next.provider
+            && prev.lastActivityAt === next.lastActivityAt
+            && JSON.stringify(prev.fallbackChain ?? null) === JSON.stringify(next.fallbackChain ?? null)
+              ? prev
+              : next,
+          );
         })
         .catch((err) => {
           if (cancelled) return;
@@ -384,7 +402,7 @@ function CtoThreadPage({ active }: { active: boolean }) {
       cancelled = true;
       if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [active, ctoPin, identityLoaded, needsModelPick, primaryLaneId, sessionCacheKey, wakeAttempt]);
+  }, [active, ctoPinKey, identityLoaded, needsModelPick, primaryLaneId, sessionCacheKey, wakeAttempt]);
 
   // The welcome's wake-up plays once, then the thread takes the page.
   useEffect(() => {

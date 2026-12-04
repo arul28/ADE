@@ -235,7 +235,13 @@ export default defineConfig({
   root: "src/renderer",
   base: "/",
   plugins: [
-    react(),
+    react({
+      babel: {
+        plugins: [
+          ["babel-plugin-react-compiler", { target: "18" }],
+        ],
+      },
+    }),
     webClientDevEntry(),
     devTestSession(),
     cloudflarePagesOutput(),

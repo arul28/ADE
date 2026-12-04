@@ -718,17 +718,22 @@ function normalizeAdeReleaseRepository(value: unknown): string | null {
   return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(normalized) ? normalized : null;
 }
 
-function readBundledAdeReleaseRepository(): string {
+let cachedBundledPackageJson: Record<string, unknown> | null | undefined;
+function readBundledPackageJson(): Record<string, unknown> | null {
+  if (cachedBundledPackageJson !== undefined) return cachedBundledPackageJson;
   try {
     const packageJsonPath = path.join(app.getAppPath(), "package.json");
-    const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as {
-      adeReleaseRepository?: unknown;
-    };
-    const bundledRepository = normalizeAdeReleaseRepository(packageJson.adeReleaseRepository);
-    if (bundledRepository) return bundledRepository;
+    cachedBundledPackageJson = JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as Record<string, unknown>;
   } catch {
-    // Older packages use the upstream repository default.
+    cachedBundledPackageJson = null;
   }
+  return cachedBundledPackageJson;
+}
+
+function readBundledAdeReleaseRepository(): string {
+  const packageJson = readBundledPackageJson();
+  const bundledRepository = normalizeAdeReleaseRepository(packageJson?.adeReleaseRepository);
+  if (bundledRepository) return bundledRepository;
   if (!app.isPackaged) {
     return normalizeAdeReleaseRepository(process.env.ADE_RELEASE_REPOSITORY)
       ?? DEFAULT_RELEASE_REPOSITORY;
@@ -745,18 +750,12 @@ function readBundledAdePackageChannel(): AdePackageChannel | null {
   const envChannel = normalizeAdePackageChannel(process.env.ADE_PACKAGE_CHANNEL);
   if (envChannel) return envChannel;
 
-  try {
-    const packageJsonPath = path.join(app.getAppPath(), "package.json");
-    const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as {
-      adePackageChannel?: unknown;
-      productName?: unknown;
-    };
+  const packageJson = readBundledPackageJson();
+  if (packageJson) {
     const packageChannel = normalizeAdePackageChannel(packageJson.adePackageChannel);
     if (packageChannel) return packageChannel;
     const productName = typeof packageJson.productName === "string" ? packageJson.productName : "";
     if (/\balpha\b/i.test(productName)) return "alpha";
-  } catch {
-    // Dev builds and older packaged apps do not need channel metadata.
   }
 
   const appName = app.getName();
@@ -2330,6 +2329,12 @@ app.whenReady().then(async () => {
       .filter((entry) => !entry.remote);
 
   const machineAdeLayout = resolveMachineAdeLayout();
+  // Windows: start the read-only PowerShell DPAPI decrypt (230-350 ms) now so
+  // it overlaps with the rest of `whenReady()` setup instead of stalling
+  // serially right before `registerIpc()` and `createWindow()`.
+  const accountKeyPrewarm = process.platform === "win32"
+    ? readExistingOsBoundKeyMaterialAsync(machineAdeLayout.secretsDir).catch(() => null)
+    : null;
   // First launch after a hard reset: say what it saved and what it could not
   // remove. A clean reset with nothing rescued needs no dialog; the fresh
   // first-run screens say enough.
@@ -11262,17 +11267,11 @@ app.whenReady().then(async () => {
     });
   };
 
-  // Windows: the account read below decrypts the machine credential key in a
-  // blocking PowerShell child (230-350 ms on this thread). Decrypt it here, off
-  // the thread, and wait for it so that read finds the key cached. Started after
-  // the dormant context above, so a key that context already read is not read
-  // again. The read is read-only: a missing key is still created by the
-  // synchronous path, as before. Open-file requests that arrive while this waits
-  // queue in `pendingProjectOpenFiles`, because `handleProjectOpenFile` is set
-  // after it.
-  const accountKeyPrewarm = process.platform === "win32"
-    ? readExistingOsBoundKeyMaterialAsync(machineAdeLayout.secretsDir).catch(() => null)
-    : null;
+  // Windows: wait for the DPAPI decrypt started at the top of `whenReady()`
+  // (already overlapped with service setup) so the account read below finds the
+  // key cached instead of falling back to a blocking synchronous PowerShell
+  // child. Open-file requests that arrive while this waits queue in
+  // `pendingProjectOpenFiles`, because `handleProjectOpenFile` is set after it.
   if (accountKeyPrewarm) await accountKeyPrewarm;
   handleProjectOpenFile = (filePath) => {
     void openProjectFileRequest(filePath).catch((error) => {
@@ -12119,11 +12118,18 @@ app.whenReady().then(async () => {
   // `gh` and `git` in this window's agent shells and chats ask for the current
   // account token on every run (githubShellShim.ts); off, they get a frozen one.
   // A dev app's `process.resourcesPath` is Electron's own; the launcher it
-  // copies as `gh.exe` is in the app's `resources/native`.
-  configureGithubShellShim({
-    env: process.env,
-    logger: getMachineMainLogger(),
-    resourcesPath: app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), "resources"),
+  // copies as `gh.exe` is in the app's `resources/native`. Deferred via
+  // setImmediate so shim disk writes / launcher copies and socket binding do
+  // not block first window creation.
+  const githubShellShimResourcesPath = app.isPackaged
+    ? process.resourcesPath
+    : path.join(app.getAppPath(), "resources");
+  setImmediate(() => {
+    configureGithubShellShim({
+      env: process.env,
+      logger: getMachineMainLogger(),
+      resourcesPath: githubShellShimResourcesPath,
+    });
   });
   // Direct GitHub reads with that sign-in (no machine). Account-scoped: no pin.
   registerGithubDirectIpc({
@@ -12491,7 +12497,7 @@ app.whenReady().then(async () => {
   markMainBoot("firstWindowCreateMs");
   const initialWindowLoad = createWindow({
     logger: getActiveContext().logger,
-    restoreState: readSavedMainWindowState(),
+    restoreState: parseMainWindowState(saved.mainWindow),
     onWindowStateChange: saveMainWindowState,
     onRendererRecovery: reportRendererRecovery,
     onRendererGaveUp: (kind, detail) => startupRecovery?.noteWindowFailed(kind, detail),

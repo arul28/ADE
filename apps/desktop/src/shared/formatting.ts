@@ -50,6 +50,7 @@ export function formatStorageBytes(bytes: number, platform: string | null | unde
 // boot path of main and the renderer, which often compare nothing yet.
 let insensitiveCollator: Intl.Collator | null = null;
 let naturalCollator: Intl.Collator | null = null;
+let numericCollator: Intl.Collator | null = null;
 
 /** Same order as `localeCompare(b, undefined, { sensitivity: "base" })`. */
 export function compareTextInsensitive(left: string, right: string): number {
@@ -61,6 +62,12 @@ export function compareTextInsensitive(left: string, right: string): number {
 export function compareTextNatural(left: string, right: string): number {
   naturalCollator ??= new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
   return naturalCollator.compare(left, right);
+}
+
+/** Same order as `localeCompare(b, undefined, { numeric: true })`. */
+export function compareTextNumeric(left: string, right: string): number {
+  numericCollator ??= new Intl.Collator(undefined, { numeric: true });
+  return numericCollator.compare(left, right);
 }
 
 /** Megabytes as gigabytes for a sentence: "20", "1.5". Whole numbers from 10 GB up. */

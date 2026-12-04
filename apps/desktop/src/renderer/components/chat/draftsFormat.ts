@@ -28,19 +28,22 @@ export function relativeTime(iso: string): string {
   return `${days}d`;
 }
 
+const CLOCK_TIME_FORMATTER = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const SHORT_DATE_FORMATTER = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+
 /** "9:00 AM", "9:00 AM tomorrow", or a date once it is further out. */
 export function fireTimeLabel(iso: string | null | undefined): string {
   if (!iso) return "";
   const fireAt = Date.parse(iso);
   if (!Number.isFinite(fireAt)) return "";
   const when = new Date(fireAt);
-  const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(when);
+  const clock = CLOCK_TIME_FORMATTER.format(when);
   const dayKey = (date: Date) => `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
   const today = new Date();
   const tomorrow = new Date(today.getTime() + 24 * 60 * 60 * 1000);
   if (dayKey(when) === dayKey(today)) return clock;
   if (dayKey(when) === dayKey(tomorrow)) return `${clock} tomorrow`;
-  const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(when);
+  const date = SHORT_DATE_FORMATTER.format(when);
   return `${date}, ${clock}`;
 }
 

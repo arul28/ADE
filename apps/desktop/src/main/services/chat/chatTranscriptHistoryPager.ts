@@ -1,4 +1,4 @@
-import { parseAgentChatTranscript } from "../../../shared/chatTranscript";
+import { parseAgentChatTranscriptBufferWithOffsets } from "../../../shared/chatTranscript";
 import type { AgentChatEventEnvelope } from "../../../shared/types/chat";
 import {
   readHistoryFileRange,
@@ -157,40 +157,7 @@ function parsePageSlice(
   sliceStart: number,
   sessionId: string,
 ): Pick<TranscriptHistoryPageRead, "envelopes" | "envelopeStartOffsets"> {
-  const raw = slice.toString("utf8");
-  const envelopes = parseAgentChatTranscript(raw)
-    .filter((entry) => entry.sessionId === sessionId);
-  const parsedLineOffsets: number[] = [];
-  let lineStart = 0;
-  while (lineStart < slice.length) {
-    const newline = slice.indexOf(0x0a, lineStart);
-    const lineEnd = newline >= 0 ? newline : slice.length;
-    const rawLine = slice.subarray(lineStart, lineEnd).toString("utf8").trim();
-    if (rawLine.length > 0) {
-      try {
-        const parsed = JSON.parse(rawLine) as Partial<AgentChatEventEnvelope>;
-        if (
-          typeof parsed.sessionId === "string"
-          && parsed.sessionId.trim() === sessionId
-          && parsed.event
-          && typeof parsed.event === "object"
-        ) {
-          parsedLineOffsets.push(sliceStart + lineStart);
-        }
-      } catch {
-        // Keep offset discovery aligned with the transcript parser: malformed
-        // JSONL rows are ignored.
-      }
-    }
-    if (newline < 0) break;
-    lineStart = newline + 1;
-  }
-  // Production parsing yields one envelope per valid JSONL row. Keep a safe
-  // fallback for tests/custom parser shims whose output is not line-derived.
-  const envelopeStartOffsets = parsedLineOffsets.length === envelopes.length
-    ? parsedLineOffsets
-    : envelopes.map(() => sliceStart);
-  return { envelopes, envelopeStartOffsets };
+  return parseAgentChatTranscriptBufferWithOffsets(slice, sliceStart, sessionId);
 }
 
 /**

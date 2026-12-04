@@ -522,40 +522,15 @@ function ChatLaunchStatusText({ launchId }: { launchId: string }) {
 }
 
 // The list rebuilds each card's handlers on every render (session updates,
+const EMPTY_LANE_PRS: PrSummary[] = [];
+
+export const SessionListProjectContext = React.createContext<{
+  activeProjectRoot: string | null;
+  projectBinding: OpenProjectBinding | null;
+} | null>(null);
+
 // timers); with them proxied a card re-renders only when what it shows changes.
-export const SessionCard = memoWithLatestHandlers(function SessionCard({
-  session: sessionProp,
-  lane,
-  isSelected,
-  isMultiSelected,
-  onSelect,
-  selectOnPress = false,
-  onContextMenu,
-  compact = false,
-  gridBadge = null,
-  focusMark = null,
-  liveChildrenCount = 0,
-  parentSessionTitle = null,
-  disabledReason = null,
-  readOnly = false,
-  disabledBusy = true,
-  runtimePin = null,
-  deltaEnabled = true,
-  githubStack = null,
-  showLaneIdentity = false,
-  lanePr = null,
-  lanePrs = [],
-  onOpenLanePrs,
-  onOpenLanePrInChat,
-  lanePrForeign = false,
-  machineMarker = null,
-  laneCloud = null,
-  suppressStatusLabel = false,
-  subagentMark = null,
-  subagentBusy = false,
-  laneNote = null,
-  laneNoteTitle = null,
-}: {
+type SessionCardProps = {
   session: TerminalSessionSummary;
   lane: LaneSummary | null;
   isSelected: boolean;
@@ -664,7 +639,74 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
    */
   laneNote?: string | null;
   laneNoteTitle?: string | null;
-}) {
+};
+
+type SessionCardInnerProps = SessionCardProps & {
+  activeProjectRoot: string | null;
+  projectBinding: OpenProjectBinding | null;
+};
+
+function SessionCardWithStore(props: SessionCardProps) {
+  const activeProjectRoot = useAppStore(selectActiveProjectRoot);
+  const projectBinding = useAppStore((s) => s.projectBinding);
+  return (
+    <SessionCardInner
+      {...props}
+      activeProjectRoot={activeProjectRoot}
+      projectBinding={projectBinding}
+    />
+  );
+}
+
+export const SessionCard = memoWithLatestHandlers(function SessionCard(props: SessionCardProps) {
+  const listProjectCtx = React.useContext(SessionListProjectContext);
+  if (listProjectCtx) {
+    return (
+      <SessionCardInner
+        {...props}
+        activeProjectRoot={listProjectCtx.activeProjectRoot}
+        projectBinding={listProjectCtx.projectBinding}
+      />
+    );
+  }
+  return <SessionCardWithStore {...props} />;
+});
+
+function SessionCardInner({
+  session: sessionProp,
+  lane,
+  isSelected,
+  isMultiSelected,
+  onSelect,
+  selectOnPress = false,
+  onContextMenu,
+  compact = false,
+  gridBadge = null,
+  focusMark = null,
+  liveChildrenCount = 0,
+  parentSessionTitle = null,
+  disabledReason = null,
+  readOnly = false,
+  disabledBusy = true,
+  runtimePin = null,
+  deltaEnabled = true,
+  githubStack = null,
+  showLaneIdentity = false,
+  lanePr = null,
+  lanePrs = EMPTY_LANE_PRS,
+  onOpenLanePrs,
+  onOpenLanePrInChat,
+  lanePrForeign = false,
+  machineMarker = null,
+  laneCloud = null,
+  suppressStatusLabel = false,
+  subagentMark = null,
+  subagentBusy = false,
+  laneNote = null,
+  laneNoteTitle = null,
+  activeProjectRoot,
+  projectBinding,
+}: SessionCardInnerProps) {
   // Set while a send wakes this chat's sleeping cloud computer: when the wake
   // started (ISO). A string per card, so a mark on another row re-renders nothing here.
   const markedWakingSince = useRootAppStore((state) => state.cloudWakingSinceBySessionId[sessionProp.id] ?? null);
@@ -689,9 +731,7 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
   const sessionAttentionInput = canonicalInputFromSummary(session);
   const canonicalUiState = sessionCanonicalUiState(sessionAttentionInput);
   const canonicalPhase = canonicalUiState.phase;
-  const isRemoteProject = useAppStore((s) => s.projectBinding?.kind === "remote");
-  const activeProjectRoot = useAppStore(selectActiveProjectRoot);
-  const projectBinding = useAppStore((s) => s.projectBinding);
+  const isRemoteProject = projectBinding?.kind === "remote";
   // The Cursor sign-in of the machine the session runs on: the row's machine,
   // else the tab's machine.
   const statusPin = runtimePin ?? projectBinding;
@@ -1876,4 +1916,4 @@ export const SessionCard = memoWithLatestHandlers(function SessionCard({
       ) : null}
     </div>
   );
-});
+}

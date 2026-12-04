@@ -225,6 +225,7 @@ export function CloudAgentsQuickViewButton({
     if (!shouldAutoCheckVisibility || !activeProjectRoot || !visible) return undefined;
     let cancelled = false;
     const interval = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
       void loadVisibility().then((next) => {
         if (!cancelled) setVisible(next);
       });

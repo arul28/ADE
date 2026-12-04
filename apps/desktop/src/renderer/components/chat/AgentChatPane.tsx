@@ -5373,13 +5373,13 @@ export function AgentChatPane({
   );
   const [draftLaunchJobNowMs, setDraftLaunchJobNowMs] = useState(() => Date.now());
   useEffect(() => {
-    if (!hasActiveDraftLaunchJobs) return;
+    if (!hasActiveDraftLaunchJobs || !isTileVisible) return;
     setDraftLaunchJobNowMs(Date.now());
     const intervalId = window.setInterval(() => {
-      setDraftLaunchJobNowMs(Date.now());
+      if (document.visibilityState === "visible") setDraftLaunchJobNowMs(Date.now());
     }, 15 * 1000);
     return () => window.clearInterval(intervalId);
-  }, [hasActiveDraftLaunchJobs]);
+  }, [hasActiveDraftLaunchJobs, isTileVisible]);
   const initialCompanionStateKey = lockSessionId
     ?? initialSessionId
     ?? (isWorkDraftComposer
@@ -8252,11 +8252,13 @@ export function AgentChatPane({
   // another provider event to re-render on.
   const [stallNowMs, setStallNowMs] = useState(() => Date.now());
   useEffect(() => {
-    if (!turnActive) return;
+    if (!turnActive || !isTileVisible) return;
     setStallNowMs(Date.now());
-    const intervalId = window.setInterval(() => setStallNowMs(Date.now()), 15_000);
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "visible") setStallNowMs(Date.now());
+    }, 15_000);
     return () => window.clearInterval(intervalId);
-  }, [turnActive]);
+  }, [turnActive, isTileVisible]);
   // A quiet turn is only a STALL when it owns no work. A command, tool or
   // subagent still running is the agent deliberately waiting, and saying "stuck"
   // there would be a false alarm on every long build — the exact failure the

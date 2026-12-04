@@ -34,7 +34,7 @@
   mask-image: linear-gradient(to bottom, black 45%, transparent);
 }
 .adecd-sky-stars i { position: absolute; border-radius: 50%; background: var(--adecd-star, #fff); opacity: 0.45; }
-.adecd-sky-stars i[data-twinkle] { animation: adecd-twinkle 4.5s ease-in-out infinite; }
+.adecd-sky-stars i[data-twinkle] { animation: adecd-twinkle 4.5s steps(18) infinite; }
 @keyframes adecd-twinkle { 0%, 100% { opacity: 0.25; } 50% { opacity: 0.95; } }
 .adecd-sky-moon {
   position: absolute;

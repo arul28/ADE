@@ -6462,7 +6462,11 @@ const MeasuredEventRow = React.memo(function MeasuredEventRow({
     const el = rowRef.current;
     if (!el) return;
     let raf: number | null = null;
+    const isParked = () => Boolean(el.closest("[data-ade-surface-hidden]"));
     const measureNow = (fallbackHeight = 0) => {
+      // Never force synchronous layout reads (`offsetHeight`/`getBoundingClientRect`)
+      // when this chat sits inside a parked (`content-visibility: hidden`) surface.
+      if (isParked()) return;
       // The rect is screen pixels under hosted-web body zoom; the heights the
       // scroll math stores are layout pixels.
       const height = Math.max(el.offsetHeight, toLayoutPx(el.getBoundingClientRect().height), fallbackHeight);
@@ -6482,6 +6486,7 @@ const MeasuredEventRow = React.memo(function MeasuredEventRow({
     }
 
     const observer = new ResizeObserver((entries) => {
+      if (isParked()) return;
       const entry = entries[0];
       if (!entry) return;
       const measuredHeight = entry.target instanceof HTMLElement

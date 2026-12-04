@@ -293,6 +293,7 @@ export function HeaderUsageControl({
     const aiBridge = window.ade.ai;
     let cancelled = false;
     const loadProviderStatus = () => {
+      if (document.visibilityState !== "visible") return;
       aiBridge.getStatus()
         .then((status) => {
           if (!cancelled) setProviderConnections(status.providerConnections ?? null);

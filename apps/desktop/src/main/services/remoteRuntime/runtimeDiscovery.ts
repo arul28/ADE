@@ -2,13 +2,10 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-// Named import: bonjour-service exports the constructor as a named `Bonjour`.
-// A default import (`import Bonjour from …`) survives typecheck (the package
-// also declares a default) but breaks under CJS bundling — the interop helper
-// reads `.default`, which resolves to the module namespace, not the
-// constructor ("import_bonjour_service.default is not a constructor"). The
-// daemon's syncHostService.ts uses this same named form.
-import { Bonjour } from "bonjour-service";
+// Lazy-loaded inside `discoverLanRuntimes()` so `main.cjs` does not require
+// bonjour-service + multicast-dns (82 files) synchronously before `whenReady()`.
+// Named `Bonjour` property is used (default breaks under CJS interop).
+import type { Bonjour as BonjourClass } from "bonjour-service";
 import { resolveTailscaleCliPath } from "../../../../../ade-cli/src/services/sync/resolveTailscaleCliPath";
 import { resolveMachineAdeLayout } from "../../../../../ade-cli/src/services/projects/machineLayout";
 import { isTailnetHostname } from "../../../shared/tailnet";
@@ -23,7 +20,7 @@ export const ADE_SYNC_MDNS_SERVICE_TYPE = "ade-sync";
 const TAILSCALE_SSH_PORT = 22;
 const execFileAsync = promisify(execFile);
 
-type BonjourClient = InstanceType<typeof Bonjour>;
+type BonjourClient = InstanceType<typeof BonjourClass>;
 type Browser = ReturnType<BonjourClient["find"]>;
 type BonjourService = Parameters<
   NonNullable<Parameters<BonjourClient["find"]>[1]>
@@ -407,6 +404,7 @@ async function discoverTailscalePeers(timeoutMs = 1_200): Promise<RemoteRuntimeD
 export async function discoverLanRuntimes(
   timeoutMs = 1_200,
 ): Promise<RemoteRuntimeDiscoveryResult> {
+  const { Bonjour } = await import("bonjour-service");
   const bonjour = new Bonjour();
   const discovered = new Map<string, RemoteRuntimeDiscoveredMachine>();
   const diagnostics: RemoteRuntimeDiscoveryDiagnostic[] = [];

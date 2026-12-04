@@ -21,12 +21,14 @@ export type PrManageLaneDialogHostProps = {
   lane: LaneSummary | null;
 };
 
+const EMPTY_PR_MANAGE_LANES: LaneSummary[] = [];
+
 export const PrManageLaneDialogHost = memo(function PrManageLaneDialogHost({
   open,
   onOpenChange,
   lane,
 }: PrManageLaneDialogHostProps) {
-  const lanes = useAppStore((state) => state.lanes ?? []);
+  const lanes = useAppStore((state) => state.lanes ?? EMPTY_PR_MANAGE_LANES);
   const refreshLanes = useAppStore((state) => state.refreshLanes);
   // The lane lives where the PR's runtime pin says; archive/delete run there.
   const runtimePin = usePrRuntimePin();
