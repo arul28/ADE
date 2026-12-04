@@ -49,6 +49,7 @@ import type { ProviderLoginProvider, ProviderLoginStatus as ProviderLoginSyncSta
 import type {
   PasswordImportResult,
   PasswordItemSummary,
+  PasswordLoginAnswerWithSavedArgs,
   PasswordLoginSaveInput,
   PasswordSecretSaveInput,
   PasswordEnvFile,
@@ -339,6 +340,7 @@ import type {
   ProjectIcon,
   ProjectSecretsListResult,
   ProjectSecretSetArgs,
+  ProjectSecretAnswerWithSavedArgs,
   ProjectSecretSummary,
   ProviderInstance,
   ProviderInstanceCreateArgs,
@@ -3012,6 +3014,9 @@ function boundCopyCacheLoad<T>(
 // project. Callers only pass a pin for explicitly-targeted, intentional work,
 // so the transition guard (which protects the ambiguous *active* binding) does
 // not apply.
+/** macOS Sonoma (14) and later add AutoFill → Passwords to a native menu over a password field. */
+const supportsAppleAutofillMenu = process.platform === "darwin" && Number.parseInt(process.getSystemVersion(), 10) >= 14;
+
 async function callPinnedRuntimeAction<T>(
   pin: OpenProjectBinding,
   domain: string,
@@ -7136,6 +7141,13 @@ const adeBridge = {
       callPinnedRuntimeAction<ProjectSecretsListResult>(pin, "project_secret", "list", {}),
     set: (args: ProjectSecretSetArgs, pin: OpenProjectBinding): Promise<ProjectSecretSummary> =>
       callPinnedRuntimeAction<ProjectSecretSummary>(pin, "project_secret", "set", { args }),
+    /**
+     * Answer the chat's secret card with an item already in Passwords &
+     * Secrets, on the chat's machine. No value crosses; a file delivery asks
+     * for Touch ID / Windows Hello on this computer first.
+     */
+    answerWithSaved: (args: ProjectSecretAnswerWithSavedArgs, pin: OpenProjectBinding): Promise<{ name: string }> =>
+      callPinnedRuntimeAction<{ name: string }>(pin, "project_secret", "answerWithSaved", { args }),
   },
   ai: {
     // The shared Jev helper on the machine `pin` names. `null` is the normal
@@ -13569,6 +13581,16 @@ const adeBridge = {
       callPasswords<PasswordsStatus>("reset", args),
     list: (args: Record<string, never> = {}, pin?: OpenProjectBinding | null): Promise<PasswordItemSummary[]> =>
       pin ? callPinnedRuntimeAction<PasswordItemSummary[]>(pin, "passwords", "list", { args: { ...args } }) : callPasswords<PasswordItemSummary[]>("list", args),
+    /** Answer the chat's sign-in card with a saved login, on the chat's machine: it gains the card's site. */
+    answerLoginWithSaved: (args: PasswordLoginAnswerWithSavedArgs, pin: OpenProjectBinding): Promise<{ site: string; itemId: string }> =>
+      callPinnedRuntimeAction<{ site: string; itemId: string }>(pin, "passwords", "answerLoginWithSaved", { args: { ...args } }),
+    /**
+     * Mac (Sonoma or later) only, else absent: open the native menu under a
+     * focused password field, where macOS offers AutoFill → Passwords.
+     */
+    ...(supportsAppleAutofillMenu
+      ? { appleAutofillMenu: (position: { x: number; y: number }): Promise<void> => ipcRenderer.invoke(IPC.passwordsAppleAutofillMenu, position) }
+      : {}),
     /** The machine's recorded uses (site, who, chat, when), newest first. Never a value. */
     activity: (args: Record<string, never> = {}): Promise<PasswordUseRecord[]> =>
       callPasswords<PasswordUseRecord[]>("activity", args),

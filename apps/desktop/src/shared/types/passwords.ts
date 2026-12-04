@@ -81,6 +81,13 @@ export type PasswordItemSummary = {
 };
 
 /** One use of a saved item, for Settings › Passwords & Secrets › Activity. */
+/** `passwords.answerLoginWithSaved`: answer the open sign-in card with a saved login. */
+export type PasswordLoginAnswerWithSavedArgs = {
+  sessionId: string;
+  itemId: string;
+  savedItemId: string;
+};
+
 export type PasswordUseRecord = {
   itemId: string;
   kind: PasswordItemKind;

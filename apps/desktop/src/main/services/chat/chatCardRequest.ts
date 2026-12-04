@@ -5,6 +5,8 @@
  * `requestChatInput`, waits as long as the person needs to go make a key, and
  * joins a second ask for the same card instead of raising another.
  */
+import { AdeExpectedError } from "../../../shared/expectedError";
+import type { PendingInputRequest } from "../../../shared/types/chat";
 
 /** The `requestChatInput` call a card makes. `agentChatService` provides it. */
 export type CardRequestChatInput = (args: {
@@ -30,6 +32,25 @@ export type CardRequestChatInput = (args: {
 export const CARD_REQUEST_DEFAULT_TIMEOUT_MS = 30 * 60_000;
 const CARD_REQUEST_MAX_TIMEOUT_MS = 2 * 60 * 60_000;
 const CARD_REQUEST_MIN_TIMEOUT_MS = 10_000;
+
+/**
+ * What a card's "answer from a saved item" call needs from the chat service:
+ * the open cards of one chat, and the person's answer. The answer runs the
+ * card's own `beforeAccept`, so a pick is checked and saved where a typed
+ * value is.
+ */
+export type CardSavedAnswerChats = {
+  listPendingInputs(args: { sessionId: string }): { requests: PendingInputRequest[] };
+  respondToInput(args: { sessionId: string; itemId: string; answers: Record<string, string[]> }): Promise<unknown>;
+};
+
+/** The open card under `itemId` in this chat, or a clear refusal. */
+export function findOpenCard(chats: Pick<CardSavedAnswerChats, "listPendingInputs">, sessionId: string, itemId: string): PendingInputRequest {
+  const request = chats.listPendingInputs({ sessionId }).requests
+    .find((candidate) => (candidate.itemId ?? candidate.requestId) === itemId);
+  if (!request) throw new AdeExpectedError("This card was already answered or closed.", "user");
+  return request;
+}
 
 export function readCardArgs(raw: unknown): Record<string, unknown> {
   return raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};

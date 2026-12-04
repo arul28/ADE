@@ -932,6 +932,24 @@ export function createPasswordService(args: {
 
     saveLogin,
 
+    /**
+     * Add one exact address to a saved login, keeping everything else: the
+     * person picked this login on a sign-in card for a page it was not saved
+     * for. Idempotent. Never returns a value.
+     */
+    async addLoginOrigin(input: { itemId: string; origin: string }): Promise<PasswordItemSummary> {
+      await ensureOpened();
+      const secret = opened.get(input.itemId);
+      if (secret?.kind !== "login") throw new Error("That saved login no longer exists.");
+      const origin = normalizeLoginOrigin(input.origin)?.origin;
+      if (!origin) throw new Error("A saved login needs an https site.");
+      if (secret.origins.includes(origin)) return summarize(input.itemId, secret);
+      const next: PasswordLoginSecret = { ...secret, origins: [...secret.origins, origin], updatedAt: now().toISOString() };
+      await writeItem(input.itemId, next);
+      logger.info("passwords.item_saved", { itemId: input.itemId, kind: "login" });
+      return summarize(input.itemId, next);
+    },
+
     async remove(id: string): Promise<boolean> {
       if (isDeviceId(id)) {
         let removed = false;

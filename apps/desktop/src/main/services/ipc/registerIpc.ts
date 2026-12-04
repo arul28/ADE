@@ -1,4 +1,5 @@
 import { checkPerson } from "../passwords/personCheck";
+import { showMacPasswordAutofillMenu } from "../passwords/macPasswordAutofill";
 import { readSavedUpdateTrack } from "../../../../../ade-cli/src/services/runtime/updateTrackStore";
 import {
   resolveContinueAfterRestart,
@@ -6909,6 +6910,10 @@ export function registerIpc({
   // Passwords & Secrets › Import .env: the person picks a file on this
   // computer; its entries come back to pick from, and are saved through
   // `passwords.importSecrets`.
+  handle(IPC.passwordsAppleAutofillMenu, async (event, arg: unknown): Promise<void> => {
+    showMacPasswordAutofillMenu(event, arg);
+  });
+
   handle(IPC.passwordsChooseEnvFile, async (event): Promise<PasswordEnvFile | null> => {
     const win = BrowserWindow.fromWebContents(event.sender) ?? undefined;
     const options: Electron.OpenDialogOptions = {

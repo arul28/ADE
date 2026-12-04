@@ -47,6 +47,7 @@ import type { ProviderLoginProvider, ProviderLoginStatus as ProviderLoginSyncSta
 import type {
   PasswordImportResult,
   PasswordItemSummary,
+  PasswordLoginAnswerWithSavedArgs,
   PasswordLoginSaveInput,
   PasswordSecretSaveInput,
   PasswordEnvFile,
@@ -252,6 +253,7 @@ import type {
   ProjectIcon,
   ProjectSecretsListResult,
   ProjectSecretSetArgs,
+  ProjectSecretAnswerWithSavedArgs,
   ProjectSecretSummary,
   ProviderInstance,
   ProviderInstanceCreateArgs,
@@ -1994,6 +1996,8 @@ declare global {
       projectSecrets: {
         list: (pin: OpenProjectBinding) => Promise<ProjectSecretsListResult>;
         set: (args: ProjectSecretSetArgs, pin: OpenProjectBinding) => Promise<ProjectSecretSummary>;
+        /** Answer the chat's secret card with a saved item, on the chat's machine. No value crosses. */
+        answerWithSaved: (args: ProjectSecretAnswerWithSavedArgs, pin: OpenProjectBinding) => Promise<{ name: string }>;
       };
       ai: {
         /**
@@ -4783,6 +4787,10 @@ declare global {
         /** Wipes every saved item on every computer. The person types `reset` first. */
         reset: (args: { confirm: "reset" }) => Promise<PasswordsStatus>;
         list: (args?: Record<string, never>, pin?: OpenProjectBinding | null) => Promise<PasswordItemSummary[]>;
+        /** Answer the chat's sign-in card with a saved login, on the chat's machine; the login gains the card's site. */
+        answerLoginWithSaved: (args: PasswordLoginAnswerWithSavedArgs, pin: OpenProjectBinding) => Promise<{ site: string; itemId: string }>;
+        /** Mac (Sonoma or later) only: the native menu under a focused password field, with AutoFill → Passwords. */
+        appleAutofillMenu?: (position: { x: number; y: number }) => Promise<void>;
         activity: (args?: Record<string, never>) => Promise<import("../shared/types/passwords").PasswordUseRecord[]>;
         code: (args: { itemId: string }) => Promise<{ code: string; secondsLeft: number } | null>;
         reveal: (args: { itemId: string; field: "password" | "username" | "value" | "notes"; copy?: boolean; label?: string }) => Promise<{ value?: string; copied?: true }>;

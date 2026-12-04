@@ -441,10 +441,12 @@ export const ADE_ACTION_USER_ONLY: Partial<Record<AdeActionDomain, readonly stri
   // them in a command's environment and returns its output masked. `copy`
   // reads any repository's secrets on the account into this project, where
   // `exec` hands them to any command: the person's call too.
-  project_secret: ["get", "copy"],
+  // `answerWithSaved` answers the secret card from a saved item: the card is the person's.
+  project_secret: ["get", "copy", "answerWithSaved"],
   // Passwords: only the person adds, changes, imports or removes saved items;
   // agents use logins through `ade browser signin` and never read a value.
-  passwords: ["saveLogin", "saveSecret", "remove", "importCsv", "importSecrets", "importLaneEnv", "previewLaneEnv", "exportSecrets", "resolveForFill", "setEnabled", "setCloudEnabled", "reset", "recordUse", "revealValue", "passkeysForRp", "savePasskey"],
+  // `answerLoginWithSaved` answers the sign-in card with a saved login.
+  passwords: ["answerLoginWithSaved", "saveLogin", "saveSecret", "remove", "importCsv", "importSecrets", "importLaneEnv", "previewLaneEnv", "exportSecrets", "resolveForFill", "setEnabled", "setCloudEnabled", "reset", "recordUse", "revealValue", "passkeysForRp", "savePasskey"],
   // Sharing a gh sign-in with the account hands it to every computer the
   // person signs in to; only the person decides, from Settings › GitHub.
   github: ["setGhAccountSharing"],
@@ -1442,10 +1444,10 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
   project_config: ["diffAgainstDisk", "get", "resolveAccountSettingNotice", "save", "setPrTranscriptGists", "validate"],
   // `request` asks the person through the private secret card; it returns the
   // outcome only, never the value, so it is not secret-bearing.
-  project_secret: ["list", "get", "set", "copy", "delete", "request", "exec"],
+  project_secret: ["list", "get", "set", "copy", "delete", "request", "exec", "answerWithSaved"],
   // Passwords: `list`/`loginsForPage` return summaries only (agents use them
   // to pick a login); every write and `resolveForFill` are user-only below.
-  passwords: ["status", "activity", "code", "revealValue", "passkeysForRp", "savePasskey", "list", "loginsForPage", "saveLogin", "saveSecret", "remove", "importCsv", "importSecrets", "previewLaneEnv", "importLaneEnv", "exportSecrets", "sync", "resolveForFill", "setEnabled", "setCloudEnabled", "reset", "requestLogin", "signin", "signup", "recordUse"],
+  passwords: ["status", "activity", "code", "revealValue", "passkeysForRp", "savePasskey", "list", "loginsForPage", "saveLogin", "saveSecret", "remove", "importCsv", "importSecrets", "previewLaneEnv", "importLaneEnv", "exportSecrets", "sync", "resolveForFill", "setEnabled", "setCloudEnabled", "reset", "requestLogin", "answerLoginWithSaved", "signin", "signup", "recordUse"],
   messages: ["status", "recent", "chats", "send", "codeWait"],
   mac_apps: [
     "listStatuses", "getStatus", "setSettings",

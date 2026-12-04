@@ -348,11 +348,13 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
     ],
   },
   project_secret: {
+    // The open card lives in the running brain's chat.
+    live: ["answerWithSaved"],
     read: [
       "list", "get",
     ],
     write: [
-      "set", "copy", "delete", "request", "exec",
+      "set", "copy", "delete", "request", "exec", "answerWithSaved",
     ],
   },
   // Passwords: agents read summaries (sites, usernames, never a value). The
@@ -360,9 +362,9 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
   // `resolveForFill` only for this computer's own desktop app.
   passwords: {
     // Sign-in needs the running brain's browser bridge and chats.
-    live: ["signin", "signup", "requestLogin"],
+    live: ["signin", "signup", "requestLogin", "answerLoginWithSaved"],
     read: ["status", "activity", "code", "list", "loginsForPage", "previewLaneEnv"],
-    write: ["saveLogin", "saveSecret", "remove", "importCsv", "importSecrets", "importLaneEnv", "exportSecrets", "sync", "resolveForFill", "setEnabled", "setCloudEnabled", "reset", "requestLogin", "signin", "signup", "recordUse", "revealValue", "passkeysForRp", "savePasskey"],
+    write: ["saveLogin", "saveSecret", "remove", "importCsv", "importSecrets", "importLaneEnv", "exportSecrets", "sync", "resolveForFill", "setEnabled", "setCloudEnabled", "reset", "requestLogin", "answerLoginWithSaved", "signin", "signup", "recordUse", "revealValue", "passkeysForRp", "savePasskey"],
   },
   // Messages on the Mac the person sits at: reading follows its Read Texts
   // switch; each text an agent sends is approved on a card first.

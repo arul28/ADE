@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Browser, Key, LockKey, SpinnerGap } from "@phosphor-icons/react";
 import type { PendingInputRequest } from "../../../shared/types";
 import {
@@ -13,6 +13,8 @@ import { cardAskerFamily, providerDisplayName } from "../../../shared/pendingInp
 import { navigateToAppTarget } from "../../lib/openExternal";
 import { integrationThemeVars } from "../settings/integrations/integrationBrand";
 import { useChatRuntimeScope } from "./ChatRuntimeScope";
+import { requireChatPin } from "./chatMachinePin";
+import { SavedValueKeyButton } from "./SavedValuePicker";
 import { chatSettingsMachineId } from "./chatDeeplinks";
 import { CardBannerButtons, CardError, CardFieldInput, CardHeading, CardReceipt, cardEscapeHandler } from "./composerCardParts";
 
@@ -78,6 +80,19 @@ export function PasswordLoginRequestComposer({
     setPassword("");
   }, [onSave, password, responding, username]);
 
+  const passwordRef = useRef<HTMLInputElement | null>(null);
+  // A saved login answers the card on the chat's computer, by id: it gains
+  // this exact site there and the agent's sign-in fills it. No value here.
+  const answerWithSaved = useCallback(async (item: { id: string }) => {
+    const sessionId = scope.sessionId;
+    if (!sessionId) throw new Error("This card's chat is not known here.");
+    await window.ade.passwords.answerLoginWithSaved({
+      sessionId,
+      itemId: request.itemId ?? request.requestId,
+      savedItemId: item.id,
+    }, requireChatPin(scope.pin));
+  }, [request.itemId, request.requestId, scope.pin, scope.sessionId]);
+
   const openSettings = useCallback(() => {
     navigateToAppTarget({ kind: "settings", entryId: "passwords.logins", machineId: chatSettingsMachineId(scope) });
   }, [scope]);
@@ -123,6 +138,7 @@ export function PasswordLoginRequestComposer({
               disabled={responding}
               autoFocus
               testId="password-login-username"
+              autoComplete="username"
             />
             <CardFieldInput
               kind="secret"
@@ -137,6 +153,21 @@ export function PasswordLoginRequestComposer({
               disabled={responding}
               autoFocus={false}
               testId="password-login-password"
+              inputRef={passwordRef}
+              autoComplete="current-password"
+              tools={(mask) => (
+                <SavedValueKeyButton
+                  pin={scope.pin}
+                  mode="login"
+                  site={card.site}
+                  disabled={responding}
+                  fieldRef={passwordRef}
+                  ensureMasked={mask}
+                  onPick={answerWithSaved}
+                  className="ade-icc-icon-button"
+                  testIdPrefix="password-login"
+                />
+              )}
             />
           </span>
           <button

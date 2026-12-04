@@ -14,7 +14,7 @@ import {
   parseProjectSecretEnv,
   writeSecretsEnvFile,
 } from "../secrets/projectSecretEnv";
-import { requestPasswordLoginFromUser } from "./passwordLoginRequest";
+import { answerPasswordLoginRequestWithSaved, requestPasswordLoginFromUser } from "./passwordLoginRequest";
 import { signInWithPasswords, signUpWithPasswords, type PasswordAgentUse } from "./passwordSignin";
 
 type OpaqueService = Record<string, unknown>;
@@ -228,6 +228,16 @@ export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "p
       return passwords.resolveForFill({ itemId: text(input.itemId), pageUrl: text(input.pageUrl), exactOrigin: input.exactOrigin === true });
     },
     ...(askForLogin ? { requestLogin: (args?: unknown) => askForLogin(args) } : {}),
+    // The person picked a saved login on the sign-in card (person-only).
+    ...(chats
+      ? {
+          answerLoginWithSaved: (args?: unknown) => answerPasswordLoginRequestWithSaved({
+            listPendingInputs: (input) => chats.listPendingInputs(input),
+            respondToInput: (input) => chats.respondToInput(input),
+            passwords,
+          }, args),
+        }
+      : {}),
     // `ade browser signin`: fill a saved login; with none, ask the person in
     // the agent's own chat (the RPC server stamps it), save, and fill.
     // `ade browser signup`: a new password, saved, then typed into the form.

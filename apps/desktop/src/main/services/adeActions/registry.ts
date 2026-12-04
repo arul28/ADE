@@ -348,7 +348,7 @@ import {
 } from "./actionArgs";
 import { createSessionBoardMoveActions } from "./sessionBoardMove";
 import { noteSessionInputOrigin } from "../chat/sessionInputOrigins";
-import { requestProjectSecretFromUser } from "../secrets/projectSecretRequest";
+import { answerProjectSecretRequestWithSaved, requestProjectSecretFromUser } from "../secrets/projectSecretRequest";
 import { runWithSecrets } from "../secrets/secretExec";
 import { buildPasswordsDomainService } from "../passwords/passwordsDomain";
 import { buildMessagesDomain, type MessagesBridge } from "../messagesIntegration/messagesDomain";
@@ -4721,6 +4721,17 @@ function buildProjectSecretDomainService(runtime: AdeRuntime): OpaqueService | n
               throw error;
             }
           },
+        }
+      : {}),
+    // The person picked something already in Passwords & Secrets on the
+    // secret card: read and saved here, on the chat's machine. Person-only.
+    ...(agentChatService && runtime.passwordService
+      ? {
+          answerWithSaved: (args?: unknown) => answerProjectSecretRequestWithSaved({
+            listPendingInputs: (input) => agentChatService.listPendingInputs(input),
+            respondToInput: (input) => agentChatService.respondToInput(input),
+            passwords: runtime.passwordService!,
+          }, args),
         }
       : {}),
   };

@@ -1,7 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { Check, Copy, Eye, EyeSlash, FileLock, LockKey, Prohibit, Sparkle, X } from "@phosphor-icons/react";
 import type { OpenProjectBinding, PendingInputRequest } from "../../../shared/types";
 import { requireChatPin } from "./chatMachinePin";
+import { useChatRuntimeScope } from "./ChatRuntimeScope";
+import { SavedValueKeyButton } from "./SavedValuePicker";
 import {
   PROJECT_SECRET_ACTION_QUESTION_ID,
   PROJECT_SECRET_DELIVERY_OPTIONS,
@@ -66,6 +69,7 @@ function SecretValueField({
   suggestGenerate,
   inputRef,
   inputId,
+  tools,
 }: {
   value: string;
   onChange: (next: string) => void;
@@ -74,8 +78,11 @@ function SecretValueField({
   suggestGenerate: boolean;
   inputRef?: React.Ref<HTMLInputElement>;
   inputId?: string;
+  /** More buttons in the row (the card's key button); `mask` hides the value now. */
+  tools?: (mask: () => void) => ReactNode;
 }) {
   const [revealed, setRevealed] = useState(false);
+  const mask = useCallback(() => flushSync(() => setRevealed(false)), []);
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     if (!copied) return;
@@ -112,6 +119,7 @@ function SecretValueField({
         }}
         className="min-w-0 flex-1 bg-transparent font-mono text-[length:calc(var(--chat-font-size)*12.5/14)] text-fg/88 outline-none placeholder:font-sans placeholder:text-fg/26"
       />
+      {tools?.(mask)}
       <button
         type="button"
         disabled={disabled}
@@ -265,6 +273,19 @@ export function ProjectSecretRequestComposer({
     onSave(value, delivery);
   }, [canSave, delivery, onSave, value]);
 
+  const { pin, sessionId } = useChatRuntimeScope();
+  // A saved item answers the card on the chat's computer, by id: the value
+  // is read and saved there, never here. A file asks for Touch ID first.
+  const answerWithSaved = useCallback(async (item: { id: string }) => {
+    if (!sessionId) throw new Error("This card's chat is not known here.");
+    await window.ade.projectSecrets.answerWithSaved({
+      sessionId,
+      itemId: request.itemId ?? request.requestId,
+      savedItemId: item.id,
+      ...(fileDeliveryAvailable ? { delivery } : {}),
+    }, requireChatPin(pin));
+  }, [delivery, fileDeliveryAvailable, pin, request.itemId, request.requestId, sessionId]);
+
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (isImeComposing(event)) return;
     if (event.key === "Escape") {
@@ -343,6 +364,19 @@ export function ProjectSecretRequestComposer({
               disabled={responding}
               suggestGenerate={card.generate}
               inputRef={inputRef}
+              tools={(mask) => (
+                <SavedValueKeyButton
+                  pin={pin}
+                  mode="secret"
+                  allowLogins={delivery !== "file"}
+                  disabled={responding}
+                  fieldRef={inputRef}
+                  ensureMasked={mask}
+                  onPick={answerWithSaved}
+                  className={ICON_BUTTON}
+                  testIdPrefix="project-secret"
+                />
+              )}
             />
           </div>
         ) : (
