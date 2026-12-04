@@ -406,8 +406,6 @@ export function createPrPollingService({
       if (Date.now() - lastReadAtMs > PR_NEWS_MAX_AGE_MS) readingSinceMs = Date.now();
       const targetedPrIds = Array.from(pendingTargetedPrIds);
       pendingTargetedPrIds.clear();
-      const newsPrIds = new Set(pendingNewsPrIds);
-      pendingNewsPrIds.clear();
       const relayHealthy = isGithubRelayHealthy?.() === true;
       let existing = prService.listAll();
       // Discovery force-refreshes the whole repo snapshot, which is far
@@ -470,6 +468,9 @@ export function createPrPollingService({
       }
       lastReadAtMs = Date.now();
       const prs = prService.listAll();
+      // Taken with the list, so an event that arrived during the read counts.
+      const newsPrIds = new Set(pendingNewsPrIds);
+      pendingNewsPrIds.clear();
       try {
         await onPullRequestsSnapshot?.({ prs, polledAt });
       } catch (error) {

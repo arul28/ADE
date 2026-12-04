@@ -1013,17 +1013,21 @@ describe("prPollingService", () => {
     let prs: PrSummary[] = [];
     const read = () => {
       const now = new Date().toISOString();
-      prs = ["slept", "replayed", "new-event"].map((id, index) =>
+      prs = ["slept", "replayed", "new-event", "event-during-read"].map((id, index) =>
         createSummary({ id, githubPrNumber: index + 1, checksStatus: "passing", lastSyncedAt: now, updatedAt: now, ...after }));
       return prs;
     };
     read();
+    let duringRead = () => {};
     const events: PrEventPayload[] = [];
     const service = createPrPollingService({
       logger: createLogger() as any,
       prService: {
         listAll: () => prs,
-        refresh: async () => read(),
+        refresh: async () => {
+          duringRead();
+          return read();
+        },
         getHotRefreshDelayMs: () => null,
         getHotRefreshPrIds: () => [],
       } as any,
@@ -1040,15 +1044,19 @@ describe("prPollingService", () => {
     after = { checksStatus: "failing" };
     service.reconcilePrs(["replayed"], { late: true });
     service.reconcilePrs(["new-event"]);
+    duringRead = () => {
+      duringRead = () => {};
+      service.reconcilePrs(["event-during-read"]);
+    };
     service.poke();
     await vi.advanceTimersByTimeAsync(0);
-    expect(announced()).toEqual(["new-event checks_failing"]);
+    expect(announced()).toEqual(["new-event checks_failing", "event-during-read checks_failing"]);
 
     // Watching again: the next change is news for every PR.
     after = { checksStatus: "failing", state: "closed" };
     service.poke();
     await vi.advanceTimersByTimeAsync(0);
-    expect(announced()).toEqual(["slept closed", "replayed closed", "new-event closed"]);
+    expect(announced()).toEqual(["slept closed", "replayed closed", "new-event closed", "event-during-read closed"]);
     service.dispose();
   });
 });
