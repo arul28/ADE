@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { PrSummary } from "../../../shared/types";
+import type { PrEventPayload, PrSummary } from "../../../shared/types";
 import type { AdeDb } from "../state/kvDb";
 import { openFreshKvDb } from "../../../test/freshKvDb";
 import {
@@ -55,9 +55,9 @@ function createSummary(overrides: Partial<PrSummary> = {}): PrSummary {
     reviewStatus: "approved",
     additions: 3,
     deletions: 1,
-    lastSyncedAt: "2026-03-24T00:00:00.000Z",
-    createdAt: "2026-03-24T00:00:00.000Z",
-    updatedAt: "2026-03-24T00:00:00.000Z",
+    lastSyncedAt: "2026-03-24T11:59:00.000Z",
+    createdAt: "2026-03-24T11:59:00.000Z",
+    updatedAt: "2026-03-24T11:59:00.000Z",
     ...overrides,
   };
 }
@@ -1004,6 +1004,63 @@ describe("prPollingService", () => {
       expect(announcedChanges, entry.name).toHaveLength(entry.announcements);
       vi.useRealTimers();
     }
+  });
+
+  it("after a sleep, announces what a new event names and not what changed meanwhile", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-24T12:00:00.000Z"));
+    let after: Partial<PrSummary> = {};
+    let prs = ["slept", "replayed", "new-event", "event-during-read"].map((id, index) =>
+      createSummary({ id, githubPrNumber: index + 1, checksStatus: "passing" }));
+    const read = (prIds?: string[]) => {
+      const now = new Date().toISOString();
+      prs = prs.map((pr) => !prIds || prIds.includes(pr.id) ? { ...pr, lastSyncedAt: now, updatedAt: now, ...after } : pr);
+      return prs;
+    };
+    let duringRead = () => {};
+    const events: PrEventPayload[] = [];
+    const service = createPrPollingService({
+      logger: createLogger() as any,
+      prService: {
+        listAll: () => prs,
+        refresh: async (args?: { prIds?: string[] }) => {
+          duringRead();
+          return read(args?.prIds);
+        },
+        getHotRefreshDelayMs: () => null,
+        getHotRefreshPrIds: () => [],
+      } as any,
+      projectConfigService: { get: () => ({ effective: {} }) } as any,
+      onEvent: (event) => events.push(event),
+    });
+    const announced = () => events.splice(0).flatMap((event) =>
+      event.type === "pr-notification" ? [`${event.prId} ${event.kind}`] : []);
+    service.start();
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(announced()).toEqual([]);
+
+    vi.setSystemTime(new Date("2026-03-24T20:00:00.000Z"));
+    after = { checksStatus: "failing" };
+    service.reconcilePrs(["replayed"], { late: true });
+    service.reconcilePrs(["new-event"]);
+    duringRead = () => {
+      duringRead = () => {};
+      service.reconcilePrs(["event-during-read"]);
+    };
+    service.poke();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(announced()).toEqual(["new-event checks_failing", "event-during-read checks_failing"]);
+
+    service.poke();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(announced()).toEqual([]);
+
+    // Every PR is read again: the next change is news for each.
+    after = { checksStatus: "failing", state: "closed" };
+    service.poke();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(announced()).toEqual(["slept closed", "replayed closed", "new-event closed", "event-during-read closed"]);
+    service.dispose();
   });
 });
 

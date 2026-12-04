@@ -468,6 +468,7 @@ unbounded hour would spend the 5,000/hour quota.
 - With a healthy relay, webhooks drive targeted refreshes and the poller runs a 15-minute safety sweep. Without one, the configured 60 s interval (clamped 5 s–5 min, jittered).
 - Each sweep fingerprints PRs and emits only changes: opened, reopened, closed, merged, checks failing, review requested, changes requested, merge ready.
 - `checks_failing` fires once per red stretch; a new head toasts only on a later poll that still fails; a PR already failing at startup is not announced. Review events fire once per round; `none` does not end a round.
+- **Only news is announced** (`prNews.ts`): a change older than 40 minutes was found after a gap (sleep, relay outage), so it is saved without a toast. After a gap, the first read of a PR is a baseline; a PR that a new event names still notifies. `reconcilePrs(ids, { late: true })` marks PRs that only old events named.
 - **Webhook bursts fold**: a 500 ms quiet window, at most one `prs-updated` per 2 s.
 - **Hot refresh** (relay down only): 15 s for the first minute, 30 s until three minutes, after service-owned activity.
 - **Rate limits**: the poller waits for the reset plus a buffer, and pauses at 500 remaining core or GraphQL. Search does not pause it.
@@ -477,7 +478,7 @@ unbounded hour would spend the 5,000/hour quota.
 
 ## Keeping PR status fresh
 
-1. **Webhooks** via the relay feed `prService.ingestGithubWebhook`; linked ids coalesce into one targeted refresh after each cursor-committed page. Webhook results never start a hot window.
+1. **Webhooks** via the relay feed `prService.ingestGithubWebhook`; linked ids coalesce into one targeted refresh after each cursor-committed page. Webhook results never start a hot window. Before a backlog is replayed, one read of the repo's changed PRs (`readPullsChangedSince`) says what is true now; an event older than the saved state never overwrites it, and nothing undoes a merge.
 2. **Background polling** (above).
 3. **Reconcile-on-focus** (`prService.reconcileOnFocus`) on project open and focus, for projects open on this computer. A chat on another machine asks that machine (`prs.reconcileOnFocus(pin)`, 60 s client cooldown in `requestMachinePrReconcile`). Phases: open sweep + auto-map, merged-heal of up to 25 stale rows, a 30-minute `state:"all"` closed sweep. Throttle (90 s) and single-flight live in memory on the service; `main.ts` limits to one at a time. `ADE_DISABLE_PR_RECONCILE=1` turns it off.
 4. **Manual sync** (`syncLanePr`, the ↻ in `ChatPrPane`): a mapped PR refreshes by id; an unmapped lane looks for an open PR on its branch, then sweeps.

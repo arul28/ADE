@@ -391,7 +391,7 @@ describe("automationIngressService", () => {
       eventId: "delivery-2",
       githubEvent: "pull_request",
       summary: "GitHub pull_request · opened · arul28/ADE · #686",
-      createdAt: receivedAt,
+      createdAt: new Date().toISOString(),
       payload: { action: "opened", repository: { full_name: "arul28/ADE" }, pull_request: { number: 686 } },
     };
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => new Response(JSON.stringify(
@@ -404,7 +404,7 @@ describe("automationIngressService", () => {
           eventId: "delivery-3",
           githubEvent: "pull_request",
           summary: "GitHub pull_request · closed · arul28/ADE · #687",
-          createdAt: receivedAt,
+          createdAt: new Date().toISOString(),
           payload: {
             action: "closed",
             repository: { full_name: "arul28/ADE" },
@@ -416,7 +416,7 @@ describe("automationIngressService", () => {
           eventId: "delivery-4",
           githubEvent: "check_run",
           summary: "GitHub check_run · completed · arul28/ADE · #687",
-          createdAt: receivedAt,
+          createdAt: new Date().toISOString(),
           payload: {
             action: "completed",
             repository: { full_name: "arul28/ADE" },

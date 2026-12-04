@@ -1,9 +1,14 @@
-import { useEffect } from "react";
+import { useEffect, type CSSProperties } from "react";
 import { useNoticeCornerHeld } from "./cornerNoticeDock";
 import { AnimatePresence, motion, type HTMLMotionProps } from "motion/react";
 
+import { NoticeButton } from "../../ui/notice/NoticeParts";
 import { ToastCard } from "../../ui/notice/ToastCard";
+import { NOTICE_FLOAT_SURFACE } from "../../ui/notice/noticeTones";
+import { FLOATS_OVER_BROWSER_PROPS } from "../../ui/overlayState";
 import {
+  clearableToasts,
+  clearAllToasts,
   dismissToast,
   pauseToast,
   resumeToast,
@@ -24,21 +29,61 @@ export const TOAST_MOTION_PROPS = {
 } as const satisfies HTMLMotionProps<"div">;
 
 /**
+ * Starts at the newest card (`column-reverse`). The padding leaves room for the
+ * cards' shadows and exit slide; a host at the window's right edge limits it
+ * (`--toast-room-right`), so nothing can scroll sideways. Cards fade out below
+ * "Clear all".
+ */
+const CARD_SCROLLER_STYLE = {
+  display: "flex",
+  flexDirection: "column-reverse",
+  minHeight: 0,
+  overflowY: "auto",
+  overflowX: "hidden",
+  overscrollBehavior: "contain",
+  scrollbarWidth: "none",
+  padding: "16px var(--toast-room-right, 40px) 12px 40px",
+  margin: "-16px calc(-1 * var(--toast-room-right, 40px)) -12px -40px",
+  maskImage: "linear-gradient(to bottom, transparent, #000 16px)",
+} as const satisfies CSSProperties;
+
+/**
  * Renders the shared toast store through the one `ToastCard`. Mounted inside
  * AppShell's bottom-right viewport; the viewport is `pointer-events-none`, so
  * each card re-enables pointer events itself. Oldest first, so the newest toast
- * sits closest to the corner.
+ * sits closest to the corner. "Clear all" sits above the oldest card while
+ * there is more than one to clear. When the cards are taller than the host,
+ * they scroll under it, so it never leaves the window.
  */
 export function ToastStack() {
   const toasts = useToasts();
   return (
-    <AnimatePresence initial={false}>
-      {toasts.map((toast) => (
-        <motion.div key={toast.id} {...TOAST_MOTION_PROPS}>
-          <ToastStackCard toast={toast} />
-        </motion.div>
-      ))}
-    </AnimatePresence>
+    <>
+      <AnimatePresence initial={false}>
+        {clearableToasts(toasts).length > 1 ? (
+          <motion.div
+            key="clear-all"
+            {...TOAST_MOTION_PROPS}
+            style={{ display: "flex", justifyContent: "flex-end", flexShrink: 0, zIndex: 1 }}
+          >
+            <div {...FLOATS_OVER_BROWSER_PROPS} style={{ ...NOTICE_FLOAT_SURFACE, display: "flex", borderRadius: 999, pointerEvents: "auto" }}>
+              <NoticeButton action={{ label: "Clear all", onClick: clearAllToasts }} tone="neutral" size="md" />
+            </div>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
+      <motion.div layoutScroll style={CARD_SCROLLER_STYLE}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 8, flexShrink: 0 }}>
+          <AnimatePresence initial={false}>
+            {toasts.map((toast) => (
+              <motion.div key={toast.id} {...TOAST_MOTION_PROPS}>
+                <ToastStackCard toast={toast} />
+              </motion.div>
+            ))}
+          </AnimatePresence>
+        </div>
+      </motion.div>
+    </>
   );
 }
 

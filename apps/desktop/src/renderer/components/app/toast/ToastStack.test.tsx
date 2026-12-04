@@ -14,7 +14,6 @@ afterEach(() => {
 });
 
 describe("ToastStack", () => {
-
   it("dismisses after an action unless the action keeps it open", () => {
     const run = vi.fn();
     const keep = vi.fn();
@@ -71,13 +70,6 @@ describe("ToastStack", () => {
     });
     expect(getToasts()).toHaveLength(1);
     expect(screen.queryByRole("button", { name: /^Dismiss/ })).toBeNull();
-  });
-
-  it("caps the stack at five, dropping the oldest", () => {
-    for (let index = 0; index < 7; index += 1) {
-      showToast({ id: `t${index}`, title: `Toast ${index}`, durationMs: 0 });
-    }
-    expect(getToasts().map((toast) => toast.id)).toEqual(["t2", "t3", "t4", "t5", "t6"]);
   });
 
   it("updates a toast in place without moving it", () => {

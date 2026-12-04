@@ -14,6 +14,7 @@ import { isChatToolType } from "../sessions/chatSessionProjection";
 import { sessionHasOpenLinkedPrs } from "../../../shared/prChatScope";
 import type { AgentChatSessionSummary } from "../../../shared/types";
 import { getErrorMessage } from "../shared/utils";
+import { isPrNews } from "./prNews";
 
 function isMergeAtOrAfter(mergedAt: string | null | undefined, enabledSince: string): boolean {
   const mergedMs = Date.parse(mergedAt ?? "");
@@ -147,6 +148,8 @@ export function createPrMergeAutoSettlementService(args: {
   // merge transition, so retain that bounded watch set instead of every state
   // we have ever observed.
   const previouslyWatchablePrIds = new Set<string>();
+  /** Merges a past pass watched but could not finish filing: still to announce, however late. */
+  const unannouncedMergePrIds = new Set<string>();
   let pendingOriginFollowupCursor: { createdAt: string; laneId: string } | null = null;
 
   /**
@@ -483,6 +486,7 @@ export function createPrMergeAutoSettlementService(args: {
     // successful pass, so a snapshot that returns early does not silently
     // consume its own evidence.
     const previouslyWatchedPrIds = new Set(previouslyWatchablePrIds);
+    const previouslyUnannouncedPrIds = new Set(unannouncedMergePrIds);
     // Ids whose merge this pass watched but could not finish filing, because a
     // session became active mid-settle. Kept watchable so the retry can still
     // announce: `watchedItMerge` is what gates the toast, and a merged PR is
@@ -495,7 +499,8 @@ export function createPrMergeAutoSettlementService(args: {
       for (const pr of prs) {
         if (pr.state === "draft" || pr.state === "open") previouslyWatchablePrIds.add(pr.id);
       }
-      for (const id of unfinishedMergePrIds) previouslyWatchablePrIds.add(id);
+      unannouncedMergePrIds.clear();
+      for (const id of unfinishedMergePrIds) unannouncedMergePrIds.add(id);
     };
     const settings = getSessionLifecycleSettings(args.db);
     const state = getPrMergeAutoSettlementState(args.db);
@@ -537,6 +542,9 @@ export function createPrMergeAutoSettlementService(args: {
 
       const settledSessionIds: string[] = [];
       let abandonedThisPr = false;
+      // Watched it merge, and not hours ago while this computer slept.
+      const watchedItMerge = previouslyUnannouncedPrIds.has(pr.id)
+        || (previouslyWatchedPrIds.has(pr.id) && isPrNews(pr.mergedAt, Date.parse(polledAt)));
       for (const session of rows) {
         const currentSettings = getSessionLifecycleSettings(args.db);
         const currentState = getPrMergeAutoSettlementState(args.db);
@@ -623,7 +631,7 @@ export function createPrMergeAutoSettlementService(args: {
       // An abandoned settle must not consume the merge. `handledPrIds` is the
       // only thing that would stop a later pass from retrying, and the whole
       // reason the outcome is typed is so this branch can exist.
-      if (abandonedThisPr) unfinishedMergePrIds.add(pr.id);
+      if (abandonedThisPr && watchedItMerge) unfinishedMergePrIds.add(pr.id);
       const finalState = getPrMergeAutoSettlementState(args.db);
       // Mark this PR handled even when its session had background work, and
       // even when the scope came back `ambiguous` and nothing was filed at all:
@@ -651,7 +659,6 @@ export function createPrMergeAutoSettlementService(args: {
       //
       // Gated here rather than in the toast so every consumer inherits it —
       // desktop toasts, mobile push, and anything added later.
-      const watchedItMerge = previouslyWatchedPrIds.has(pr.id);
       if (settledSessionIds.length > 0 && watchedItMerge) {
         args.emitEvent({
           type: "pr-sessions-auto-settled",

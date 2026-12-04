@@ -7,6 +7,7 @@ import type { PrEventPayload, PrNotificationKind, PrSummary } from "../../../sha
 import { nowIso } from "../shared/utils";
 import { githubBackgroundRequestPauseUntilMs } from "../github/githubCredentialHealth";
 import { BRAND } from "../../../shared/brand";
+import { isPrNews, PR_NEWS_MAX_AGE_MS } from "./prNews";
 
 function clampMs(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
@@ -202,6 +203,16 @@ function lifecycleNotificationKind(
 }
 
 /**
+ * A close or reopen has no time of its own here, and any later comment moves
+ * `updatedAt`, so a baseline read does not announce one.
+ */
+function isLifecycleNews(kind: PrNotificationKind, pr: PrSummary, isBaseline: boolean): boolean {
+  if (kind === "opened") return isPrNews(pr.createdAt);
+  if (kind === "merged") return isPrNews(pr.mergedAt ?? pr.updatedAt);
+  return !isBaseline && isPrNews(pr.updatedAt);
+}
+
+/**
  * Build a fingerprint string from a PR, excluding volatile timing fields
  * (lastSyncedAt, createdAt, updatedAt, projectId) so that the polling
  * loop only fires events when meaningful PR data actually changes.
@@ -305,6 +316,8 @@ export function createPrPollingService({
   let lastPrFingerprint = "";
   const lastFingerprintByPrId = new Map<string, string>();
   const pendingTargetedPrIds = new Set<string>();
+  /** When a new event last named each PR. */
+  const newsAtMsByPrId = new Map<string, number>();
 
   const lastByPrId = new Map<
     string,
@@ -318,8 +331,21 @@ export function createPrPollingService({
       headSha: string | null;
       checksFailureAnnounced: boolean;
       reviewAnnouncedStatus: ReviewAnnouncement["announcedStatus"];
+      syncedAtMs: number;
     }
   >();
+
+  /** The last pass that read PRs, and when reading began or began again after a gap. */
+  let lastReadAtMs = 0;
+  let readingSinceMs = 0;
+  /**
+   * The first look at a PR after a gap. Like the first poll after a start, it
+   * is a baseline: checks and reviews that changed while nobody watched are
+   * remembered, not announced. A PR GitHub just sent an event about is news.
+   */
+  const isFirstReadAfterGap = (prId: string, previousSyncedAtMs: number): boolean =>
+    Date.now() - readingSinceMs <= PR_NEWS_MAX_AGE_MS
+    && Math.max(previousSyncedAtMs, newsAtMsByPrId.get(prId) ?? 0) < readingSinceMs - PR_NEWS_MAX_AGE_MS;
 
   const schedule = (delayMs: number) => {
     if (timer) clearTimeout(timer);
@@ -346,10 +372,13 @@ export function createPrPollingService({
     scheduleImmediatePoll();
   };
 
-  const reconcilePrs = (prIds: string[]) => {
+  /** Read these PRs now. `late`: only old events named them, so what changed may be old too. */
+  const reconcilePrs = (prIds: string[], options: { late?: boolean } = {}) => {
     for (const prId of prIds) {
       const normalized = String(prId ?? "").trim();
-      if (normalized) pendingTargetedPrIds.add(normalized);
+      if (!normalized) continue;
+      pendingTargetedPrIds.add(normalized);
+      if (!options.late) newsAtMsByPrId.set(normalized, Date.now());
     }
     scheduleImmediatePoll();
   };
@@ -375,6 +404,7 @@ export function createPrPollingService({
         rateLimitResumeAtMs = Date.now() + untilReset;
         return;
       }
+      if (Date.now() - lastReadAtMs > PR_NEWS_MAX_AGE_MS) readingSinceMs = Date.now();
       const targetedPrIds = Array.from(pendingTargetedPrIds);
       pendingTargetedPrIds.clear();
       const relayHealthy = isGithubRelayHealthy?.() === true;
@@ -404,6 +434,7 @@ export function createPrPollingService({
       }
       if (existing.length === 0) {
         consecutiveFailures = 0;
+        lastReadAtMs = Date.now();
         if (!initialized) {
           initialized = true;
           lastByPrId.clear();
@@ -436,6 +467,7 @@ export function createPrPollingService({
       } else {
         await prService.refresh({ background: true });
       }
+      lastReadAtMs = Date.now();
       const prs = prService.listAll();
       try {
         await onPullRequestsSnapshot?.({ prs, polledAt });
@@ -470,6 +502,7 @@ export function createPrPollingService({
             headSha: failure.memory.headSha,
             checksFailureAnnounced: failure.memory.announced,
             reviewAnnouncedStatus: review.memory.announcedStatus,
+            syncedAtMs: Date.parse(pr.lastSyncedAt ?? "") || 0,
           });
           lastFingerprintByPrId.set(pr.id, getPrFingerprint(pr));
         }
@@ -525,9 +558,10 @@ export function createPrPollingService({
             prChanged,
           });
         }
+        const isBaseline = prev != null && isFirstReadAfterGap(pr.id, prev.syncedAtMs);
         const shouldNotifyStatusKind = (kind: PrNotificationKind): boolean => {
           if (pr.state !== "open" && pr.state !== "draft") return false;
-          if (!prev) return false;
+          if (!prev || isBaseline) return false;
           if (kind === "checks_failing") return failure.announce;
           if (kind === "review_requested") return review.announceRequested;
           if (kind === "changes_requested") return review.announceChangesRequested;
@@ -535,7 +569,8 @@ export function createPrPollingService({
           return false;
         };
 
-        const lifecycleKind = lifecycleNotificationKind(prev?.state ?? null, pr.state);
+        const changedTo = lifecycleNotificationKind(prev?.state ?? null, pr.state);
+        const lifecycleKind = changedTo && isLifecycleNews(changedTo, pr, isBaseline) ? changedTo : null;
         const kinds: PrNotificationKind[] = [
           ...(lifecycleKind ? [lifecycleKind] : []),
           "checks_failing",
@@ -577,6 +612,7 @@ export function createPrPollingService({
           headSha: failure.memory.headSha,
           checksFailureAnnounced: failure.memory.announced,
           reviewAnnouncedStatus: review.memory.announcedStatus,
+          syncedAtMs: Date.parse(pr.lastSyncedAt ?? "") || 0,
         });
         lastFingerprintByPrId.set(pr.id, nextFingerprint);
       }
@@ -604,6 +640,7 @@ export function createPrPollingService({
           lastByPrId.delete(prId);
           lastFingerprintByPrId.delete(prId);
           lastPolledAtByPrId.delete(prId);
+          newsAtMsByPrId.delete(prId);
         }
       }
 

@@ -489,6 +489,11 @@ export type GitHubWebhookIngestResult = {
   githubPrNumber: number | null;
   linkedPrIds: string[];
   reason: string | null;
+  /**
+   * A late event that GitHub's own newer answer contradicts: whether the PR is
+   * open, closed or merged has changed since. Nothing may act on it.
+   */
+  contradicted?: boolean;
 };
 
 export type PrSnapshotHydration = {
