@@ -547,7 +547,7 @@ extension DuoAppNavigation {
       DuoAppTabItem(id: "lanes", title: "Lanes", systemImage: "square.stack.3d.up"),
       DuoAppTabItem(id: "prs", title: "PRs", systemImage: "arrow.triangle.pull"),
       DuoAppTabItem(id: "files", title: "Files", systemImage: "doc.text"),
-      DuoAppTabItem(id: "cto", title: "CTO", assetImage: "CtoMark", badge: 1, badgeNoun: "waiting"),
+      DuoAppTabItem(id: "cto", title: Brand.botsTabLabel, systemImage: BotsIconArt.symbolToken, badge: 1, badgeNoun: "need attention"),
       DuoAppTabItem(id: "activity", title: "Activity", systemImage: "bell", badge: 4, role: .utility, badgeNoun: "new"),
       DuoAppTabItem(id: "settings", title: "Settings", systemImage: "gearshape", role: .utility),
     ]
@@ -596,7 +596,7 @@ private struct DuoShellFixtureScreen: View {
       Tab(value: "cto") {
         DuoPreviewRouter.view(named: "duo-cto").duoHidesTabBar(duo.isWide)
       } label: {
-        Label("CTO", image: "CtoMark")
+        Label { Text(Brand.botsTabLabel) } icon: { Image(uiImage: BotsIconArt.cluster(size: 16)) }
       }
     }
     .tint(ADEColor.accent)

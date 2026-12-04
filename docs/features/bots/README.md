@@ -210,6 +210,24 @@ the computer). A bare `#123` in the transcript is asked of GitHub first, so an
 issue opens as an issue. The iPhone lists
 these chats in Now without opening them.
 
+The rail has two sections, Scouts and Chats (`RailSections`, laid out by
+`layoutRailSections`). Open sections share the height and scroll on their own,
+so the top of each list always shows; a collapsed one drops to the bottom as its
+header. The choice is kept per computer, and a search opens both. Scouts are in
+one order (`botRailOrder`): waiting on the person, pinned, then the latest. The
+rail names a computer only when its chats can't be read.
+
+A scout's page draws the chat its registry status names at once
+(`registrySummary`) and asks its home behind it (`ensureSession`); a send waits
+for that answer. Only a scout with no chat yet shows "Opening…".
+
+On the iPhone, a scout's bookkeeping between two messages (notes, to-dos,
+schedules) is one grey line; a tap lists each item (`CtoNotesModel` in
+`CtoChatChrome.swift`). A failure keeps its own line. On the iPhone Duo's open
+screen the list and the scout sit side by side, and the app's tabs, Scout info
+and settings share the side rail (`ScoutsRoot` in `DuoHome.swift`); a fold keeps
+the open scout.
+
 In a narrow window (under 768 px) the rail overlays the pane. Opening a scout
 or one of its chats puts the rail away, and a button in the page's top-left
 corner brings it back (`PersonalChatsPage`, `.ade-bots-content-list-btn`).
@@ -334,6 +352,23 @@ other paired peer only reads and asks, on both sync ingresses.
 
 Reading a resting DAEX Cloud scout never wakes it: screens read the account
 copy and the saved chat. Only doing (a send, an ask, a run) wakes it.
+
+### Messages, pictures and proof
+
+- A message to a busy scout joins its running turn. `botHostRouter` and
+  `PersonalChatScope` send with `routeActiveToSteer`, for every chat provider.
+- A scout's chat is not in a project. Its uploads and picture reads go to the
+  scout's home through `bots.call`, never to a project's `chat.*` action.
+- Proof that a reply cites (also proof a child chat filed) is read with
+  `chat.listProof` and `chat.readProof` on the home. Desktop and web use
+  `botProofReader.ts`; the iPhone uses `fetchBotChatProof`.
+
+### When a scout asks before it changes something
+
+`runMachineAction` runs reads at once (`isReadOnlyAdeAction`; a read whose name
+has no read verb goes in `OTHER_READ_ADE_ACTIONS`). Anything else needs a
+`purpose` in plain words. The card shows the scout's face and "<name> wants to
+<purpose>", and a quiet line from the app says which computer and which action.
 
 ### Asking a scout
 

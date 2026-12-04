@@ -619,7 +619,7 @@ enum DuoWindowsPreviews {
     switch name {
     case "duo-files": return AnyView(DuoFilesFixture())
     case "duo-files-split": return AnyView(DuoFilesSplitFixture())
-    case "duo-cto": return AnyView(DuoCtoFixture())
+    case "duo-cto": return AnyView(BotsListPreviewScreen())
     case "duo-activity": return AnyView(DuoPresentationFixture(surface: .activity))
     case "duo-settings": return AnyView(DuoPresentationFixture(surface: .settings))
     case "duo-linear": return AnyView(DuoLinearFixture())
@@ -678,26 +678,6 @@ private struct DuoFilesSplitFixture: View {
       side: DuoFilesEditorRef(workspaceId: workspace.id, path: "apps/ios/ADE/Views/Duo/DuoShell.swift")
     )
     .environmentObject(DuoWindowsFixtureData.filesService)
-  }
-}
-
-// MARK: CTO fixture
-
-/// The CTO tab's wide column around the real chat view (Work's fixture
-/// transcript; the CTO thread itself needs a machine).
-private struct DuoCtoFixture: View {
-  var body: some View {
-    NavigationStack {
-      workPreviewChatSessionView()
-        .tint(ADEColor.ctoAccent)
-        .adeScreenBackground()
-        .navigationTitle("CTO")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-          DuoHubBackToolbarItem()
-          DuoAppTabsToolbar()
-        }
-    }
   }
 }
 

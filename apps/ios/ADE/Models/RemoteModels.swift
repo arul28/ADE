@@ -7972,6 +7972,9 @@ struct TerminalSessionSummary: Codable, Identifiable, Equatable {
   /// `TerminalSessionSummary.parentIdentityKey` in
   /// `apps/desktop/src/shared/types/sessions.ts`.
   var parentIdentityKey: String? = nil
+  /// The scout that started this chat, when one did. Host-stamped, like
+  /// `parentIdentityKey`; a project CTO from before scouts has none.
+  var parentBotId: String? = nil
   /// Spawn lineage projected from the chat record or CLI resume metadata.
   /// Same-lane `spawnKind == .subagent` chats nest under this parent in the
   /// by-lane Work list. Older hosts omit both keys.
@@ -8071,6 +8074,7 @@ struct TerminalSessionSummary: Codable, Identifiable, Equatable {
       lhs.cursorCloudAgentId == rhs.cursorCloudAgentId,
       lhs.cursorRuntime == rhs.cursorRuntime,
       lhs.parentIdentityKey == rhs.parentIdentityKey,
+      lhs.parentBotId == rhs.parentBotId,
       lhs.orchestrationParentSessionId == rhs.orchestrationParentSessionId,
       lhs.launchedBySessionId == rhs.launchedBySessionId,
       lhs.spawnKind == rhs.spawnKind,
@@ -8138,6 +8142,7 @@ extension TerminalSessionSummary {
     case cursorCloudAgentId
     case cursorRuntime
     case parentIdentityKey
+    case parentBotId
     case orchestrationParentSessionId
     case launchedBySessionId
     case spawnKind
@@ -8202,6 +8207,7 @@ extension TerminalSessionSummary {
     cursorCloudAgentId = try container.decodeIfPresent(String.self, forKey: .cursorCloudAgentId)
     cursorRuntime = try container.decodeIfPresent(String.self, forKey: .cursorRuntime)
     parentIdentityKey = try container.decodeIfPresent(String.self, forKey: .parentIdentityKey)
+    parentBotId = try container.decodeIfPresent(String.self, forKey: .parentBotId)
     orchestrationParentSessionId = try container.decodeIfPresent(String.self, forKey: .orchestrationParentSessionId)
     launchedBySessionId = try container.decodeIfPresent(String.self, forKey: .launchedBySessionId)
     spawnKind = try container.decodeIfPresent(AgentChatSpawnKind.self, forKey: .spawnKind)

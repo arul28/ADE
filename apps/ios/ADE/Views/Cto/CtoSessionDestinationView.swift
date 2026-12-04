@@ -15,15 +15,10 @@ struct CtoSessionDestinationView: View {
   private var syncService: SyncService { syncPublishes.service }
 
   var navigationChrome: WorkSessionNavigationChrome = .pushedDetail
-  /// A wide display: the thread with Work's chat chrome (title pill, rail,
-  /// pane at the hinge), its settings in that pane.
-  var duoPane: DuoWorkPaneModel? = nil
-  var duoPaneOpen = false
   var title = "CTO"
   /// The CTO's live state: the header pill reads it, the thread writes it.
   var live: CtoLiveModel? = nil
   var store: CtoStore? = nil
-  var duoSettings: (() -> AnyView)? = nil
 
   @State private var state: LoadState = .loading
   /// The CTO's account copy, read once while its home can't answer.
@@ -32,26 +27,7 @@ struct CtoSessionDestinationView: View {
   @State private var ensured = false
 
   var body: some View {
-    Group {
-      if duoPane != nil, case .ready = state {
-        // The thread builds its own stack (its toolbar is the rail).
-        content
-      } else if duoPane != nil {
-        // Loading or failed on a wide display: still a stack, so the rail
-        // keeps the way back to the Hub and the app tabs.
-        NavigationStack {
-          content
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-              DuoHubBackToolbarItem()
-              DuoAppTabsToolbar()
-            }
-        }
-      } else {
-        content
-      }
-    }
+    content
       .adeScreenBackground()
       .adeNavigationGlass()
       .tint(live?.look.ctoAccent ?? ADEColor.ctoAccent)
@@ -88,10 +64,7 @@ struct CtoSessionDestinationView: View {
         // The CTO never queues: new input redirects the running turn. The host
         // enforces this (steer queue cap of zero on the identity session); this
         // keeps the composer menu from offering a wait it would not honor.
-        liveRedirectOnlySends: true,
-        duoPane: duoPane,
-        duoPaneOpen: duoPaneOpen,
-        duoCtoSettings: duoSettings
+        liveRedirectOnlySends: true
       )
       .environmentObject(syncService)
     }

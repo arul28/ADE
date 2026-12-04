@@ -317,6 +317,7 @@ export function createAdeWebAdapter(
         }),
         listApprovals: async (args?: {
           chatSessionId?: string;
+          subjectId?: string;
           status?: ComposioApprovalStatus;
         }) => ({
           approvals: await composioClient.listApprovals(args),

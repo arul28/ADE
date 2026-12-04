@@ -408,6 +408,13 @@ const ALLOWED_META_TOOLS = new Set([
   "COMPOSIO_GET_TOOL_SCHEMAS",
 ]);
 
+/** "1028 (sam@example.com)": the person's own name for an account never hides which one it is. */
+function accountName(conn: ComposioConnectionRecord): string {
+  return conn.label && conn.accountHint && conn.label !== conn.accountHint
+    ? `${conn.label} (${conn.accountHint})`
+    : conn.label || conn.accountHint || "";
+}
+
 type MatchConnectionResult =
   | { kind: "ok"; connection: ComposioConnectionRecord }
   | { kind: "none" }
@@ -424,6 +431,9 @@ type MatchConnectionResult =
  *   account's id).
  * - When multiple accounts are active for the same toolkit, refuses omitted
  *   hints instead of guessing `candidates[0]`.
+ *
+ * A hint may be the connection id, the id `COMPOSIO_SEARCH_TOOLS` gives agents
+ * (`wordId`), the label, or the account's email or username.
  */
 function matchConnectionForTool(
   connections: ComposioConnectionRecord[],
@@ -441,19 +451,57 @@ function matchConnectionForTool(
             : ""
   ).trim();
   if (hint) {
-    const exact = candidates.find((c) =>
-      c.id === hint
-      || (c.label && c.label.toLowerCase() === hint.toLowerCase())
-      || (c.accountHint && c.accountHint.toLowerCase() === hint.toLowerCase()),
-    );
+    const wanted = hint.toLowerCase();
+    // Ids first: a label can repeat another account's id.
+    const exact = candidates.find((c) => c.id === hint || c.wordId === hint)
+      ?? candidates.find((c) => c.label.toLowerCase() === wanted || c.accountHint?.toLowerCase() === wanted
+        || accountName(c).toLowerCase() === wanted);
     if (!exact) return { kind: "disallowed_hint", hint };
     return { kind: "ok", connection: exact };
   }
   if (candidates.length === 1) return { kind: "ok", connection: candidates[0]! };
   return {
     kind: "ambiguous",
-    labels: candidates.map((c) => c.label || c.accountHint || c.id),
+    labels: candidates.map((c) => accountName(c) || c.id),
   };
+}
+
+/**
+ * A tool search names every account of the person's, so drop the ones this
+ * chat may not use: the agent would only be refused (and they are not this
+ * chat's to see).
+ */
+function scopeSearchedAccounts(
+  payload: unknown,
+  all: readonly ComposioConnectionRecord[],
+  allowed: readonly ComposioConnectionRecord[],
+): unknown {
+  const result = (payload as { result?: { content?: unknown } } | null)?.result;
+  if (!Array.isArray(result?.content)) return payload;
+  const allowedIds = new Set(allowed.map((c) => c.id));
+  const hidden = (id: unknown) => all.some((c) => (c.id === id || (c.wordId && c.wordId === id)) && !allowedIds.has(c.id));
+  const content = result.content.map((part: unknown) => {
+    const text = (part as { text?: unknown } | null)?.text;
+    if (typeof text !== "string") return part;
+    let answer: { data?: { toolkit_connection_statuses?: unknown } };
+    try {
+      answer = JSON.parse(text);
+    } catch {
+      return part;
+    }
+    const statuses = answer?.data?.toolkit_connection_statuses;
+    if (!Array.isArray(statuses)) return part;
+    const scoped = statuses.map((status: Record<string, unknown> | null) => {
+      if (!Array.isArray(status?.accounts)) return status;
+      const kept = status.accounts.filter((account: { id?: unknown } | null) => !hidden(account?.id));
+      if (kept.length === status.accounts.length) return status;
+      // These describe the default account, which may be the one left out.
+      const { current_user_info: _user, connection_details: _details, account_selection: selection, ...rest } = status;
+      return { ...rest, accounts: kept, ...(kept.length > 1 && selection ? { account_selection: selection } : {}) };
+    });
+    return { ...(part as object), text: JSON.stringify({ ...answer, data: { ...answer.data, toolkit_connection_statuses: scoped } }) };
+  });
+  return { ...(payload as object), result: { ...result, content } };
 }
 
 function mcpToolError(id: unknown, text: string): Response {
@@ -542,7 +590,17 @@ async function handleMcpGateway(
     rawTrigger === "routine" || rawTrigger === "webhook" || rawTrigger === "bot" ? rawTrigger : "person";
 
   const isCloud = await isCloudMachineKey(env.DB, userId, machineKey);
-  const allConnections = await listConnections(env.DB, userId);
+  let allConnections = await listConnections(env.DB, userId);
+  // A connection made before the account's search ids were kept: read them once.
+  if (method === "tools/call" && allConnections.some((conn) => conn.status === "active" && conn.wordId == null)) {
+    allConnections = await syncConnectionsFromComposio(env, userId).catch((error: unknown) => {
+      reportCloudFailure("composio.word_id_sync_failed", {
+        userId,
+        message: error instanceof Error ? error.message : "unknown",
+      }, "composio");
+      return allConnections;
+    });
+  }
   const chatOverride = policyKey
     ? await getChatPolicyOverride(env.DB, userId, policyKey)
     : null;
@@ -604,7 +662,7 @@ async function handleMcpGateway(
         return mcpToolError(body.id, `Tool '${toolName || "unknown"}' is not allowed through DAEX connected apps.`);
       }
       const upstream = await callComposioMcp(env, session.mcpUrl, body);
-      return json(upstream.payload, upstream.status);
+      return json(scopeSearchedAccounts(upstream.payload, allConnections, activeConnections), upstream.status);
     }
 
     const toolArgs = params.arguments && typeof params.arguments === "object"
@@ -670,7 +728,7 @@ async function handleMcpGateway(
         gatedActions.push({
           connectionId: conn.id,
           toolkitSlug: conn.toolkitSlug,
-          accountLabel: conn.label || conn.accountHint || conn.toolkitSlug,
+          accountLabel: accountName(conn) || conn.toolkitSlug,
           toolSlug: item.toolSlug,
           actionTitle: humanizeComposioToolSlug(item.toolSlug, conn.toolkitSlug),
           tier,
@@ -686,8 +744,10 @@ async function handleMcpGateway(
       });
 
       // Pin the authorized connection id onto the forwarded payload so Composio cannot execute on another account.
+      // `account` is the field the tool reads; left out, or naming another account, it would pick that one.
       pinnedTools.push({
         ...item.rawItem,
+        account: conn.id,
         connected_account_id: conn.id,
         arguments: {
           ...item.arguments,

@@ -18,6 +18,7 @@ import { CTO_PANEL_DOCK_MIN_WIDTH } from "../cto/ctoSessionViewState";
 import { DEFAULT_CTO_AVATAR_LOOK } from "../../../shared/types/cto";
 import { BotAvatar } from "./avatar/BotAvatar";
 import { createBotAgentChatApi, createBotCtoBridge } from "./botAgentChatApi";
+import { createBotProofReader } from "./botProofReader";
 import { useBotHomeProjectPin } from "./useBotHomeProjectPin";
 import { useBotHome, type BotHomeView } from "./botHome";
 import { BotSidePanel, type BotPanelTab } from "./BotSidePanel";
@@ -102,11 +103,12 @@ function summaryOf(value: unknown, bot: BotSummary): AgentChatSessionSummary | n
 }
 
 /**
- * A resting home's chat, as the account's saved copy names it (or not made
- * yet). Its model is the scout's brain, else the app's default: the composer
- * needs one to send, and the home applies its own brain when the send lands.
+ * The scout's chat as the account's registry names it (or not made yet): what a
+ * resting home shows, and a live one until it answers. Its model is the
+ * scout's brain, else the app's default: the composer needs one to send, and
+ * the home applies its own brain when the send lands.
  */
-function restingSummary(bot: BotSummary): AgentChatSessionSummary {
+function registrySummary(bot: BotSummary): AgentChatSessionSummary {
   const modelId = bot.brain?.modelId || getAppDefaultModelDescriptor()?.id || "";
   // The model's own agent (Codex, Grok, ...); Claude only for an id this build does not know.
   const descriptor = modelId ? getModelById(modelId) : null;
@@ -212,14 +214,17 @@ function BotPageBody({
   // A project's CTO scout: its project runtime on the home pushes its chat's events.
   const projectPin = useBotHomeProjectPin(bot, home);
   const projectPinKey = projectPin?.key ?? null;
+  // The home's answer that opens the chat. It runs behind the chat on screen; a send waits for it.
+  const openingRef = useRef<Promise<void> | null>(null);
   const agentChat = useMemo(
     () => createBotAgentChatApi(botId, {
       target: home.target,
       resting: home.resting,
       machineKey: home.machineKey,
       sessionId: statusSessionId,
-      restingSummary: home.resting ? restingSummary(bot) : null,
+      restingSummary: home.resting ? registrySummary(bot) : null,
       projectPin,
+      opening: () => openingRef.current,
     }),
     // Keyed on the home's key (its target and liveness) and the pin's key, not the objects.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -236,7 +241,12 @@ function BotPageBody({
     modelCatalogScopeKey: `bot:${botId}`,
     machineName: home.label,
     resting: home.resting,
-  }), [agentChat, botId, home.label, home.resting]);
+    scoutName: bot.name,
+    // A resting cloud home is not asked: that would wake it, and its saved pictures show.
+    proof: home.live && home.target ? createBotProofReader(botId, home.target) : null,
+  // Keyed on the home's key (its target and liveness), not the object.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [agentChat, bot.name, botId, home.key, home.label, home.resting]);
   // A resting cloud home's chat: its pane shows what the account's queue holds for it.
   useEffect(() => {
     if (home.resting && home.machineKey && statusSessionId) rememberAdeCloudChatAddress(statusSessionId, home.machineKey);
@@ -264,6 +274,9 @@ function BotPageBody({
     let cancelled = false;
     let retries = 0;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let settle = () => {};
+    const opening = new Promise<void>((resolve) => { settle = resolve; });
+    openingRef.current = opening;
     const run = () => {
       void window.ade.bots.call({
         botId,
@@ -275,6 +288,7 @@ function BotPageBody({
           const summary = summaryOf(result, bot);
           if (!summary) throw new Error(`The ${BRAND.BOT_NOUN}'s chat didn't open.`);
           setLiveSummary(summary);
+          settle();
         })
         .catch((err) => {
           if (cancelled) return;
@@ -284,18 +298,25 @@ function BotPageBody({
             return;
           }
           setError(err instanceof Error ? err.message : String(err));
+          settle();
         });
     };
     run();
     return () => {
       cancelled = true;
+      settle();
+      if (openingRef.current === opening) openingRef.current = null;
       if (timer) clearTimeout(timer);
     };
     // Keyed on the home's key: a rebuilt view for the same home restarts nothing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [botId, home.key, attempt, chatWanted]);
 
-  const lockedSummary = home.resting ? restingSummary(bot) : liveSummary;
+  // Until the home answers, the chat its status names: the conversation and
+  // the composer never wait for it.
+  const lockedSummary = home.resting
+    ? registrySummary(bot)
+    : liveSummary ?? (home.live && chatWanted && statusSessionId ? registrySummary(bot) : null);
   // Settings opened straight away makes no chat, but an existing one is still
   // the scout's: its routines and context read it by the id its status names.
   const sessionId = lockedSummary?.sessionId ?? (chatWanted ? null : statusSessionId);
@@ -400,7 +421,7 @@ function BotPageBody({
         />
       );
     }
-    if (error) {
+    if (error && !lockedSummary) {
       return (
         <CtoStateCard
           look={bot.look}

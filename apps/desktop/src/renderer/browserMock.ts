@@ -1649,7 +1649,7 @@ function browserMockBotRows(): BotRegistryRowInput[] {
     add("bot", id, { v: 1, id, kind, name, look, createdAt: at(createdMinutesAgo), createdBy: { kind: "person" } });
   const status = (id: string, homeDeviceId: string, patch: Partial<BotStatus>) =>
     add("status", id, {
-      v: 1, homeDeviceId, sessionId: `${id}-chat`, lastReplySeq: 4, lastReplyAt: at(12), needsYou: false,
+      v: 1, homeDeviceId, sessionId: browserMockScoutSessionId(id), lastReplySeq: 4, lastReplyAt: at(12), needsYou: false,
       needsYouSince: null, working: false, activity: null, updatedAt: at(1), ...patch,
     });
   const { cto, release, inbox, research } = BROWSER_MOCK_BOT_IDS;
@@ -1678,6 +1678,17 @@ function browserMockBotRows(): BotRegistryRowInput[] {
   add("brain", research, { modelId: "anthropic/claude-sonnet-5-5", reasoningEffort: "medium" });
   status(research, "dev_scout_cloud", { lastReplySeq: 2 });
   add("read", research, { seq: 2 });
+  // `?mockLongRail`: twenty more scouts (and thirty chats), so the rail's two lists scroll.
+  if (browserMockFlag("mockLongRail")) {
+    const animals = ["fox", "owl", "bunny", "bear", "lion", "dog", "cat"] as const;
+    const colors = ["orange", "indigo", "pink", "teal"] as const;
+    for (let index = 0; index < 20; index += 1) {
+      const id = `bot_${`long${String.fromCharCode(97 + index)}`.padEnd(26, "d")}`;
+      bot(id, "bot", `Team Scout ${index + 1}`, { animal: animals[index % animals.length]!, color: colors[index % colors.length]! } as BotLook, 60 * 24 * (10 + index));
+      add("project", id, null);
+      add("home", id, { kind: "machine", deviceId: "browser-mock-device", name: THIS_MACHINE_NAME, chosenAt: at(60) });
+    }
+  }
   // `?mockPins`: the account pinned a scout and a chat on this computer (`mk_studio`).
   if (browserMockFlag("mockPins")) {
     rows.push({ scope: BOT_SETTING_SCOPE, key: BOT_PINS_SETTING_KEY, value: { v: 1, ids: [research, "chat:mk_studio:personal-mock-trip"] }, updatedAt: at(1) });
@@ -1687,7 +1698,8 @@ function browserMockBotRows(): BotRegistryRowInput[] {
 
 /** `?mockPins`: a few plain chats on this computer, so pinning and "Make this a scout" have rows. */
 function browserMockSeedPersonalChats(): any[] {
-  if (!browserMockFlag("mockPins")) return [];
+  const longRail = browserMockFlag("mockLongRail");
+  if (!browserMockFlag("mockPins") && !longRail) return [];
   const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
   const chat = (sessionId: string, title: string, preview: string, minutesAgo: number, provider = "claude") => ({
     sessionId, title, goal: null, summary: null, lastOutputPreview: preview, provider,
@@ -1700,6 +1712,8 @@ function browserMockSeedPersonalChats(): any[] {
     chat("personal-mock-plan", "Plan the Q1 launch", "Here's a week-by-week outline.", 20),
     chat("personal-mock-trip", "Lisbon trip ideas", "Three neighbourhoods to stay in.", 60 * 26, "codex"),
     chat("personal-mock-notes", "Inbox triage helper", "I sorted the 14 threads into three piles.", 60 * 24 * 4),
+    ...(longRail ? Array.from({ length: 30 }, (_, index) =>
+      chat(`personal-mock-long-${index}`, `Research note ${index + 1}`, "The summary is ready.", 60 * 24 * (6 + index), index % 2 ? "codex" : "claude")) : []),
   ];
 }
 
@@ -1789,6 +1803,14 @@ function browserMockParam(name: string): string | null {
     return null;
   }
 }
+
+/** A scout's chat: its status and its home name the same one. The project's CTO has the CTO page's chat. */
+function browserMockScoutSessionId(botId: string): string {
+  return botId === BROWSER_MOCK_BOT_IDS.cto ? "mock-cto-session" : `${botId}-chat`;
+}
+
+/** Read at load: opening a scout changes the address. */
+const BROWSER_MOCK_SLOW_SCOUT_MS = Number(browserMockParam("mockSlowScout") ?? 0);
 
 /** The machine `?mockRemoteWork` names; this window starts with no connection to it. */
 const BROWSER_MOCK_REMOTE_WORK_MACHINE_KEY = "mk_mbp_97";
@@ -7595,6 +7617,8 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         },
       ];
       return {
+        // `?mockNewIntegration`: every chat's agent started before this integration was added.
+        chatStatus: async () => ({ missing: browserMockFlag("mockNewIntegration") ? ["Notion"] : [], changed: [], removed: [] }),
         context: async () => ({ deviceOffKey: "device.browser-mock.mcp.off", repoScope: "repo:github.com/ade/browser-preview", cached: null }),
         check: async (args: { servers: Array<{ name: string; transport: string; command?: string; envNames: string[]; headerNames: string[] }> }) => ({
           ok: true as const,
@@ -7665,6 +7689,21 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           allowedActions: ["GMAIL_CREATE_EMAIL_DRAFT"],
           createdAt: Date.now() - 86_400_000,
           updatedAt: Date.now() - 3_600_000,
+        },
+        {
+          // Never named by the person: it shows the app's own address.
+          id: "ca_demo_gmail_personal",
+          toolkitSlug: "gmail",
+          label: "",
+          accountHint: "alex.rivera@gmail.com",
+          status: "active" as const,
+          where: { mode: "everywhere" as const, machines: [] as string[] },
+          projects: { mode: "all" as const, projects: [] as string[], personalChats: true },
+          permissions: { read: "auto" as const, write: "ask" as const, delete: "ask" as const },
+          permissionMode: "tiered" as const,
+          allowedActions: [] as string[],
+          createdAt: Date.now() - 43_200_000,
+          updatedAt: Date.now() - 43_200_000,
         },
         {
           id: "ca_demo_slack",
@@ -9879,7 +9918,16 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           }
           const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
           switch (method) {
-            case "ensureSession": return await ade().cto.ensureSession(args ?? {});
+            case "ensureSession": {
+              // `?mockSlowScout=8000`: the scout's home answers the opening call this late.
+              const late = BROWSER_MOCK_SLOW_SCOUT_MS;
+              if (late > 0) await new Promise((resolve) => setTimeout(resolve, late));
+              {
+                const session = await ade().cto.ensureSession(args ?? {});
+                // The chat its status names, as a real home answers.
+                return { ...session, id: browserMockScoutSessionId(botId) };
+              }
+            }
             case "getState": return await ade().cto.getState({});
             case "getMemory": return await ade().cto.getMemory();
             case "getAttention": return await ade().cto.getAttention();
@@ -9928,7 +9976,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
             };
             // The events a scout's chat buffered: replay persisted mock events past cursor.
             case "chat.streamEvents": {
-              const sid = botId === BROWSER_MOCK_BOT_IDS.cto ? "mock-cto-session" : `${botId}-chat`;
+              const sid = browserMockScoutSessionId(botId);
               const sent = browserMockSentEvents.get(sid) ?? [];
               const cursor = Math.max(0, Number((args as any)?.cursor ?? 0) || 0);
               return { events: sent.slice(cursor), nextCursor: sent.length, hasMore: false };
@@ -9964,8 +10012,10 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
       };
     })(),
     personalChats: {
-      call: async ({ action, args = {} }: any) => {
+      call: async ({ action, args = {} }: any, target?: { machineId: string }) => {
         let result: any = null;
+        // `?mockUnreadMachine`: one of the other machines does not answer.
+        if (action === "list" && browserMockFlag("mockUnreadMachine") && target?.machineId === "mock-remote") throw new Error("The machine did not answer.");
         if (action === "list") {
           result = browserMockPersonalChats.filter(
             (chat) => args.includeArchived === true || !chat.archivedAt,

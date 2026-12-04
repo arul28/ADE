@@ -8,14 +8,15 @@ import { StatusChip } from "../ui/notice/StatusChip";
 import { withChatPin } from "./chatMachinePin";
 
 /**
- * "New MCP server added · Refresh chat" (or removed, or changed), in the
+ * "New integration added · Refresh chat" (or removed, or changed), in the
  * composer's status row.
  *
  * A running chat keeps the MCP servers its agent started with. When the
  * registry has one on for this chat that the agent did not start with, or no
- * longer has one it did, this offers a refresh: the existing "Restart agent
- * session", which keeps the conversation. Nothing restarts on its own and nothing polls: the chat's
- * machine answers when this chat opens, when a turn ends or a card closes
+ * longer has one it did, the chat picks the change up with the next message it
+ * gets while idle (`refreshIntegrationsBeforeTurn` on its machine). This offers
+ * it now: the existing "Restart agent session", which keeps the conversation.
+ * Nothing polls: the chat's machine answers when this chat opens, when a turn ends or a card closes
  * (an agent's own `mcp_registry.request` is one), and when the account's
  * settings change.
  */
@@ -83,7 +84,7 @@ export function McpRefreshChip({
     added.length ? `New: ${nameList(added)}.` : "",
     changed.length ? `Changed: ${nameList(changed)}.` : "",
     removed.length ? `Removed or turned off: ${nameList(removed)}.` : "",
-    "This chat still runs the MCP servers it started with. Refreshing restarts its agent session so they match your list. The conversation is kept. Nothing restarts on its own",
+    "This chat picks it up by itself with your next message, once no turn or background job runs. Refresh does it now and keeps the conversation",
   ].filter(Boolean).join(" ");
   return (
     <StatusChip
@@ -118,8 +119,8 @@ const NO_CHANGES: ChatMcpChanges = { added: [], changed: [], removed: [] };
 /** "Added" only when that is all it is; an edit or a server turned off is a change. */
 function chipLabel({ added, changed, removed }: ChatMcpChanges): string {
   const count = added.length + changed.length + removed.length;
-  if (added.length === count) return count === 1 ? "New MCP server added" : "New MCP servers added";
-  return count === 1 ? "MCP server changed" : "MCP servers changed";
+  if (added.length === count) return count === 1 ? "New integration added" : "New integrations added";
+  return count === 1 ? "Integration changed" : "Integrations changed";
 }
 
 function nameList(names: readonly string[]): string {

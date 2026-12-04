@@ -5805,6 +5805,7 @@ declare global {
         }) => Promise<{ policy: import("../shared/composioConnections").ComposioChatPolicyOverride }>;
         listApprovals: (args?: {
           chatSessionId?: string;
+          subjectId?: string;
           status?: import("../shared/composioConnections").ComposioApprovalStatus;
         }) => Promise<{ approvals: import("../shared/composioConnections").ComposioApprovalRecord[] }>;
         resolveApproval: (

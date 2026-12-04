@@ -152,6 +152,22 @@ enum BotsPreviewData {
     ]
   }
 
+  /// A reply with a cited picture, then the scout's OK card for a change on another computer.
+  static var askTranscript: [WorkChatEnvelope] {
+    let sessionId = transcript.first?.sessionId ?? "fixture-scout"
+    let detail = """
+    {"request":{"kind":"question","source":"ade","questions":[{"id":"tool_decision","header":"Needs your OK",\
+    "question":"Release Scout wants to restart the dev server on your Mac, because its page stopped loading.",\
+    "impact":"On Studio Mac: processes, “restart”.","allowsFreeform":false,\
+    "options":[{"label":"Allow","value":"allow"},{"label":"Deny","value":"deny"}]}]}}
+    """
+    return [
+      WorkChatEnvelope(sessionId: sessionId, timestamp: iso(minutesAgo: 4), sequence: 1, event: .userMessage(text: "Is the dashboard back?", attachments: nil, turnId: "t3", steerId: nil, deliveryState: "delivered", processed: true)),
+      WorkChatEnvelope(sessionId: sessionId, timestamp: iso(minutesAgo: 3), sequence: 2, event: .assistantText(text: "It loads again:\n\n![The dashboard after sign-in](ade-proof://proof-1)", turnId: "t3", itemId: "a-1")),
+      WorkChatEnvelope(sessionId: sessionId, timestamp: iso(minutesAgo: 1), sequence: 3, event: .approvalRequest(description: "Needs your OK", detail: detail, itemId: "ask-1", turnId: "t3")),
+    ]
+  }
+
   static var homeChoices: [BotHomeChoice] {
     [
       BotHomeChoice(id: "fleet-studio", name: "Studio Mac", symbol: "desktopcomputer", live: true, isCloud: false, deviceId: "dev-studio", refusal: nil),
@@ -224,11 +240,15 @@ struct BotsListPreviewScreen: View {
   var empty = false
   /// One computer of the person's own, focused, that is off.
   var ownComputerOff = false
+  @StateObject private var live = BotScreenPreviewScreen.liveModel()
 
   var body: some View {
-    NavigationStack {
-      PersonalChatsScreen(scouts: true, fixtureChats: BotsPreviewData.chats, fixtureOwnComputerOff: ownComputerOff)
-    }
+    ScoutsRoot(
+      onClose: {},
+      fixtureChats: BotsPreviewData.chats,
+      fixtureOwnComputerOff: ownComputerOff,
+      fixtureScout: { [live] id in BotScreenPreviewScreen.chatFixture(id, live: live) }
+    )
     .onAppear {
       if empty { BotsStore.shared.loadFixtureRows([]) } else { BotsPreviewData.loadStore() }
     }
@@ -264,35 +284,53 @@ struct NewBotPreviewScreen: View {
 }
 
 struct BotScreenPreviewScreen: View {
-  enum Variant { case chat, offline, firstMessage, profileComputer, profileComputerResting, profileApps, profileActivity }
+  enum Variant { case chat, ask, offline, firstMessage, profileComputer, profileComputerResting, profileApps, profileActivity }
   let variant: Variant
   @StateObject private var live: CtoLiveModel
 
   init(variant: Variant) {
     self.variant = variant
+    _live = StateObject(wrappedValue: Self.liveModel())
+  }
+
+  static func liveModel() -> CtoLiveModel {
     let live = CtoLiveModel()
     live.composerPlaceholder = "Message Release Scout…"
     live.look = BotRegistry.displayAvatar(for: BotLook(animal: .fox, color: .orange))
     live.name = "Release Scout"
     live.fixtureUndoLearned = { _, _ in CtoUndoLearnedResult(undone: true, note: nil) }
-    _live = StateObject(wrappedValue: live)
+    return live
+  }
+
+  static func chatFixture(_ id: String, live: CtoLiveModel, asks: Bool = false) -> BotScreenFixture {
+    let bot = BotsPreviewData.bot(id)
+    var view = workPreviewChatSessionView(
+      transcript: asks ? BotsPreviewData.askTranscript : BotsPreviewData.transcript,
+      isStreaming: false,
+      ctoLive: live,
+      artifacts: WorkProofPreviewData.artifacts,
+      artifactContent: WorkProofPreviewData.content
+    )
+    view.compactComposer = true
+    view.liveRedirectOnlySends = true
+    return BotScreenFixture(
+      bot: bot,
+      phase: .chat(botRegistrySummary(bot, sessionId: "fixture-scout")),
+      home: BotsPreviewData.cloudLive,
+      thread: AnyView(view),
+      model: BotsPreviewData.model(bot.id)
+    )
   }
 
   private var fixture: BotScreenFixture {
     switch variant {
+    case .ask:
+      return Self.chatFixture(BotsPreviewData.releaseId, live: live, asks: true)
     case .chat, .profileComputer, .profileComputerResting, .profileApps, .profileActivity:
-      let bot = BotsPreviewData.bot(BotsPreviewData.releaseId)
-      var view = workPreviewChatSessionView(transcript: BotsPreviewData.transcript, isStreaming: false, ctoLive: live)
-      view.compactComposer = true
-      view.liveRedirectOnlySends = true
-      return BotScreenFixture(
-        bot: bot,
-        phase: .chat(botRestingSummary(bot, sessionId: "fixture-scout")),
-        home: variant == .profileComputerResting ? BotsPreviewData.cloudResting : BotsPreviewData.cloudLive,
-        thread: AnyView(view),
-        model: BotsPreviewData.model(bot.id),
-        profileTab: variant == .profileComputer || variant == .profileComputerResting ? .computer : (variant == .profileApps ? .apps : (variant == .profileActivity ? .activity : nil))
-      )
+      var fixture = Self.chatFixture(BotsPreviewData.releaseId, live: live)
+      if variant == .profileComputerResting { fixture.home = BotsPreviewData.cloudResting }
+      fixture.profileTab = variant == .profileComputer || variant == .profileComputerResting ? .computer : (variant == .profileApps ? .apps : (variant == .profileActivity ? .activity : nil))
+      return fixture
     case .offline:
       return BotScreenFixture(bot: BotsPreviewData.bot(BotsPreviewData.docsId), phase: .loading, home: BotsPreviewData.laptopOffline)
     case .firstMessage:

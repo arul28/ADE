@@ -18,9 +18,10 @@
  *
  * A step's `status` column: 3 done, 6 cancelled (also a command stopped by
  * `session/cancel`, 1.5.19), 12 interrupted (read as cancelled), 7 failed or
- * denied, 9 waiting for the user's approval; anything else (1 pending, 2
- * running, 8 generating, 11 queued, and 5 cleared, never seen in a log) reads
- * as still running, which the importer skips.
+ * denied, 9 waiting for the user's approval; 5 cleared: an ended step agy took
+ * out of its context when it compacted (seen 1.5.19, most of a long log).
+ * Anything else (1 pending, 2 running, 8 generating, 11 queued) reads as
+ * still running, which the importer skips.
  *
  * A reply's or tool's step has its time at 5.6 (1 seconds). A tool's result
  * text opens with a "Created At: …" and a "Completed At: …" line, which are
@@ -79,6 +80,8 @@ export type AntigravityStepStatus = "done" | "cancelled" | "failed" | "waiting" 
 function stepStatus(value: unknown): AntigravityStepStatus {
   switch (value) {
     case 3: return "done";
+    // CLEARED: finished, then dropped from the agent's context.
+    case 5: return "done";
     case 6: return "cancelled";
     // INTERRUPTED: stopped mid-run and never resumed.
     case 12: return "cancelled";

@@ -24288,7 +24288,7 @@ export function AgentChatPane({
       tone="info"
       icon={<ArrowBendUpRight size={10} weight="bold" />}
       label="Reconnects on send"
-      tooltip="Sending a message reconnects the CTO in this chat."
+      tooltip={`Sending a message reconnects ${assistantLabel} in this chat.`}
     />
   ) : continuityRecoverySendBlockReason ? (
     <StatusChip

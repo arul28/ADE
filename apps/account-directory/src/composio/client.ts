@@ -162,6 +162,8 @@ export type RemoteComposioAccount = {
   status: ComposioConnectionStatus;
   alias: string | null;
   accountHint: string | null;
+  /** The id `COMPOSIO_SEARCH_TOOLS` gives agents ("gmail_red-castle"). */
+  wordId: string | null;
 };
 
 function mapRemoteStatus(raw: string | undefined): ComposioConnectionStatus {
@@ -173,23 +175,91 @@ function mapRemoteStatus(raw: string | undefined): ComposioConnectionStatus {
   return "error";
 }
 
-function extractAccountHint(item: Record<string, unknown>): string | null {
-  const data = item.data && typeof item.data === "object" ? item.data as Record<string, unknown> : null;
-  const state = item.state && typeof item.state === "object" ? item.state as Record<string, unknown> : null;
-  const val = state?.val && typeof state.val === "object" ? state.val as Record<string, unknown> : null;
-  for (const candidate of [
-    data?.email,
-    data?.user_email,
-    data?.username,
-    data?.name,
-    data?.team_name,
-    data?.workspace_name,
-    val?.email,
-    val?.username,
-  ]) {
-    if (typeof candidate === "string" && candidate.trim()) return candidate.trim().slice(0, 120);
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+/** What names an account, best first: the address or handle its owner knows, then a name, then a workspace. */
+const ACCOUNT_HINT_KEYS = [
+  ["email", "user_email", "emailaddress", "email_address", "mail", "userprincipalname"],
+  ["username", "user_name", "login", "handle", "screen_name"],
+  ["display_name", "displayname", "real_name", "full_name", "name", "user"],
+  ["team_name", "workspace_name", "team", "shop", "site_name", "subdomain", "domain", "account_url"],
+] as const;
+
+/**
+ * The account's email, username or name in whatever shape an app answers
+ * (`{ email }`, `{ login }`, `{ data: { user: { name } } }`, ...). An address
+ * anywhere wins over a name at the top.
+ */
+export function accountHintFrom(...sources: unknown[]): string | null {
+  const levels: Record<string, unknown>[] = [];
+  let level = sources.map(asRecord).filter((item): item is Record<string, unknown> => item != null);
+  for (let depth = 0; depth < 4 && level.length > 0; depth += 1) {
+    levels.push(...level);
+    level = level.flatMap((item) => Object.values(item)).map(asRecord)
+      .filter((item): item is Record<string, unknown> => item != null);
+  }
+  for (const keys of ACCOUNT_HINT_KEYS) {
+    for (const item of levels) {
+      const byKey = new Map(Object.entries(item).map(([key, value]) => [key.toLowerCase(), value]));
+      for (const key of keys) {
+        const value = byKey.get(key);
+        if (typeof value === "string" && value.trim()) return value.trim().slice(0, 120);
+      }
+    }
   }
   return null;
+}
+
+/** The connection itself: only the named fields, never the rest of its credentials. */
+function extractAccountHint(item: Record<string, unknown>): string | null {
+  return accountHintFrom(asRecord(item.data), asRecord(asRecord(item.state)?.val));
+}
+
+export type ComposioAccountStatus = { id: string; hint: string | null };
+
+/** The accounts a tool search names, by the id it gives agents. */
+export function searchedAccounts(connectionStatuses: unknown): ComposioAccountStatus[] {
+  if (!Array.isArray(connectionStatuses)) return [];
+  return connectionStatuses.flatMap((status) => {
+    const accounts = asRecord(status)?.accounts;
+    return Array.isArray(accounts) ? accounts : [];
+  }).flatMap((account) => {
+    const id = asRecord(account)?.id;
+    return typeof id === "string" && id ? [{ id, hint: accountHintFrom(asRecord(account)?.user_info) }] : [];
+  });
+}
+
+/** One tool search takes this many queries. */
+export const MAX_SEARCH_QUERIES = 7;
+
+/**
+ * Ask which account each connection is. The accounts list holds credentials,
+ * not a profile, so most apps (Gmail among them) name nobody there; a tool
+ * search looks the connected person up (`user_info`).
+ */
+export async function fetchComposioAccountHints(
+  env: ComposioClientEnv,
+  sessionId: string,
+  /** At most `MAX_SEARCH_QUERIES`. */
+  toolkits: readonly string[],
+): Promise<ComposioAccountStatus[]> {
+  const response = await composioFetch(
+    env,
+    `/api/v3/tool_router/session/${encodeURIComponent(sessionId)}/search`,
+    {
+      method: "POST",
+      body: {
+        queries: toolkits.map((slug) => ({ use_case: `get the profile of the connected ${slug} account` })),
+        search_strategy: "tool_search",
+      },
+      timeoutMs: 10_000,
+    },
+  );
+  if (!response.ok) throw new Error(`composio_account_search_failed:${response.status}`);
+  const data = await response.json() as { toolkit_connection_statuses?: unknown };
+  return searchedAccounts(data.toolkit_connection_statuses);
 }
 
 const MAX_REMOTE_ACCOUNT_PAGES = 20;
@@ -223,6 +293,7 @@ export async function listRemoteComposioAccounts(
         status: mapRemoteStatus(typeof item.status === "string" ? item.status : undefined),
         alias: typeof item.alias === "string" && item.alias.trim() ? item.alias.trim() : null,
         accountHint: extractAccountHint(item),
+        wordId: typeof item.word_id === "string" && item.word_id.trim() ? item.word_id.trim() : null,
       });
     }
     cursor = typeof data.next_cursor === "string" && data.next_cursor.trim() ? data.next_cursor.trim() : null;

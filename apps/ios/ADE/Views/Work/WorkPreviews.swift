@@ -525,6 +525,8 @@ func workPreviewChatSessionView(
   modelUpgradeCandidates: [String]? = nil,
   chatGoal: ChatGoal? = nil,
   codexGoal: AgentChatCodexGoal? = nil,
+  artifacts: [ComputerUseArtifactSummary] = [WorkPreviewData.artifact],
+  artifactContent: [String: WorkLoadedArtifactContent] = [:],
   hasOlderHistory: Bool = false,
   isLive: Bool = true
 ) -> WorkChatSessionView {
@@ -557,23 +559,23 @@ func workPreviewChatSessionView(
     thread: workPreviewThreadModel(
       sessionId: WorkPreviewData.terminalSession.id,
       transcript: transcript,
-      artifacts: [WorkPreviewData.artifact],
+      artifacts: artifacts,
       provider: WorkPreviewData.chatSummary.provider,
       isStreaming: isStreaming,
       chatGoal: chatGoal,
       hasOlderHistory: hasOlderHistory
     ),
-    artifacts: [WorkPreviewData.artifact],
+    artifacts: artifacts,
     cardExpansionSnapshot: WorkCardExpansionState(expandedIds: ["cmd-1"]),
     cardExpansionRenderSignature: workCardExpansionRenderSignature(
       WorkCardExpansionState(expandedIds: ["cmd-1"])
     ),
-    artifactContentRenderSignature: workLoadedArtifactContentRenderSignature([:]),
+    artifactContentRenderSignature: workLoadedArtifactContentRenderSignature(artifactContent),
     artifactDrawerPresentedSnapshot: false,
     sendingSnapshot: false,
     errorMessageSnapshot: nil,
     cardExpansion: .constant(WorkCardExpansionState(expandedIds: ["cmd-1"])),
-    artifactContent: .constant([:]),
+    artifactContent: .constant(artifactContent),
     fullscreenImage: Binding<WorkFullscreenImage?>.constant(nil),
     artifactDrawerPresented: .constant(false),
     artifactRefreshInFlight: false,
@@ -1890,6 +1892,7 @@ enum ADEPreviewScreen: String, CaseIterable {
   case botScreen = "bot-screen"
   case botScreenOffline = "bot-screen-offline"
   case botScreenFirst = "bot-screen-first"
+  case botScreenAsk = "bot-screen-ask"
   case botProfileComputer = "bot-profile-computer"
   case botProfileComputerResting = "bot-profile-computer-resting"
   case botProfileApps = "bot-profile-apps"
@@ -2318,6 +2321,8 @@ struct ADEPreviewScreenHost: View {
       BotScreenPreviewScreen(variant: .chat)
     case .botScreenOffline:
       BotScreenPreviewScreen(variant: .offline)
+    case .botScreenAsk:
+      BotScreenPreviewScreen(variant: .ask)
     case .botScreenFirst:
       BotScreenPreviewScreen(variant: .firstMessage)
     case .botProfileComputer:

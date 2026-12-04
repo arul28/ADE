@@ -336,10 +336,6 @@ struct WorkSessionDestinationView: View {
   var onDuoToggleSidebar: (() -> Void)?
   /// Wide column only: empties the column when the chat is deleted.
   var onDuoBack: (() -> Void)?
-  /// The CTO thread on a wide display: its settings page for the pane beside
-  /// it. Set, the rail carries the CTO's buttons (Chat Info, CTO Settings)
-  /// instead of a Work chat's, and the header leads with the way to the Hub.
-  var duoCtoSettings: (() -> AnyView)?
 
   @MainActor
   init(
@@ -366,8 +362,7 @@ struct WorkSessionDestinationView: View {
     duoPaneOpen: Bool = false,
     duoShowsSidebar: Bool = false,
     onDuoToggleSidebar: (() -> Void)? = nil,
-    onDuoBack: (() -> Void)? = nil,
-    duoCtoSettings: (() -> AnyView)? = nil
+    onDuoBack: (() -> Void)? = nil
   ) {
     let initStart = CACurrentMediaTime()
     defer { ScrollDiagnostics.shared.record(.destinationInit, since: initStart) }
@@ -396,7 +391,6 @@ struct WorkSessionDestinationView: View {
     self.duoShowsSidebar = duoShowsSidebar
     self.onDuoToggleSidebar = onDuoToggleSidebar
     self.onDuoBack = onDuoBack
-    self.duoCtoSettings = duoCtoSettings
 
     _session = State(initialValue: initialSession)
     _chatSummary = State(initialValue: initialChatSummary)
@@ -1157,10 +1151,6 @@ struct WorkSessionDestinationView: View {
       duoProofContent
     case .chatInfo:
       chatInfoDetailsContent(sections: .all, embedded: true)
-    case .ctoSettings:
-      if let duoCtoSettings {
-        duoCtoSettings()
-      }
     }
   }
 
@@ -1550,8 +1540,6 @@ struct WorkSessionDestinationView: View {
       showChatInfo(origin: origin)
     case .proof:
       showProof()
-    case .ctoSettings:
-      duoPane?.open(.ctoSettings, origin: origin)
     case .simulator, .android, .macDesktop, .appControl, .browser:
       if let duoPane {
         duoPane.open(tab, origin: origin)
@@ -1606,9 +1594,7 @@ struct WorkSessionDestinationView: View {
     let current = session ?? initialSession
     var parts: [String] = []
     if let machine = sessionDestinationNavigationSubtitle { parts.append(machine) }
-    // The CTO's lane is a stand-in named "CTO": the title already says it.
-    if duoCtoSettings == nil,
-       let current,
+    if let current,
        let lane = nonEmptyTrimmed(workSessionLaneDisplayName(current, lanes: lanes)) {
       parts.append(lane)
     }
@@ -1663,8 +1649,7 @@ struct WorkSessionDestinationView: View {
         onCopySessionId: { copyCurrentSessionId() },
         onCopySessionDeepLink: { copyCurrentSessionDeepLink() },
         onTogglePinned: { Task { await toggleCurrentSessionPinned() } },
-        onDelete: { Task { await deleteCurrentChatSession() } },
-        onOpenCtoSettings: duoCtoSettings == nil ? nil : { openChatTool(.ctoSettings) }
+        onDelete: { Task { await deleteCurrentChatSession() } }
       )
     )
   }
@@ -1945,7 +1930,7 @@ struct WorkSessionDestinationView: View {
           DuoWorkChatPaneSplit(
             isOpen: duoPaneOpen,
             origin: duoPane.origin,
-            showsIdle: duoCtoSettings == nil,
+            showsIdle: true,
             stagePane: duoPane,
             chat: { chatColumnBody },
             tools: { duoToolsPane },
@@ -3009,7 +2994,8 @@ struct WorkSessionDestinationView: View {
       isPersonalChat: personalChat,
       attachmentsAvailable: personalChat
         ? syncService.supportsViewerRemoteAction("personalChats.saveTempAttachment")
-        : syncService.supportsViewerRemoteAction("chat.saveTempAttachment"),
+        : syncService.botChatId(for: sessionId) != nil
+          || syncService.supportsViewerRemoteAction("chat.saveTempAttachment"),
       personalModelCatalogAvailable: !personalChat
         || syncService.canInvokeChatRemoteAction("chat.modelCatalog", sessionId: sessionId),
       personalSessionUpdatesAvailable: !personalChat
@@ -3472,7 +3458,11 @@ struct WorkSessionDestinationView: View {
   /// project on this one from that project.
   @MainActor
   func loadThisChatArtifact(_ artifact: ComputerUseArtifactSummary, _ intent: WorkArtifactLoadIntent) async {
-    if let remote = syncService.remoteMachineChat(sessionId: sessionId) {
+    if readsProofFromScoutHome {
+      await SyncFleetTaskRoute.$botChat.withValue(sessionId) {
+        await loadArtifactContent(artifact, intent)
+      }
+    } else if let remote = syncService.remoteMachineChat(sessionId: sessionId) {
       await SyncFleetTaskRoute.$chat.withValue(remote) {
         await loadArtifactContent(artifact, intent)
       }
@@ -3485,6 +3475,9 @@ struct WorkSessionDestinationView: View {
     }
   }
 
+  /// A scout's chat: its proof is on the scout's home.
+  var readsProofFromScoutHome: Bool { syncService.botChatId(for: sessionId) != nil }
+
   /// A citation names proof this chat's list does not hold. Asked once per id:
   /// a chat of another project or machine asks its host by id (the phone's
   /// replica cannot know), any other chat re-reads its list (throttled).
@@ -3494,7 +3487,7 @@ struct WorkSessionDestinationView: View {
     // or empty ask (a phone offline, a timeout, a row scrolled away, proof not
     // filed yet) is forgotten, so the citation asks again when it next shows.
     guard askedMissingProofIds.insert(artifactId).inserted else { return }
-    guard isRemoteOnlyChat, !personalChat else {
+    guard readsProofFromScoutHome || isRemoteOnlyChat, !personalChat else {
       await refreshArtifacts(force: false)
       return
     }
@@ -3524,7 +3517,7 @@ struct WorkSessionDestinationView: View {
 
     let now = Date()
     // A remote list is a round trip to the chat's host, not a replica read.
-    let minimumRefreshInterval = syncService.prefersReducedSyncLoad ? 15.0 : isRemoteOnlyChat ? 4.0 : 0.8
+    let minimumRefreshInterval = syncService.prefersReducedSyncLoad ? 15.0 : readsProofFromScoutHome || isRemoteOnlyChat ? 4.0 : 0.8
     guard force || now.timeIntervalSince(lastArtifactRefreshAt) >= minimumRefreshInterval else { return }
     guard !artifactRefreshInFlight else { return }
 
@@ -3537,7 +3530,7 @@ struct WorkSessionDestinationView: View {
       // The phone's replica holds the active project only; a chat of another
       // project or machine asks the host that holds its proof.
       let refreshed: [ComputerUseArtifactSummary]
-      if isRemoteOnlyChat {
+      if readsProofFromScoutHome || isRemoteOnlyChat {
         guard let remote = try await syncService.fetchRemoteChatComputerUseArtifacts(sessionId: sessionId) else { return }
         refreshed = remote
       } else {

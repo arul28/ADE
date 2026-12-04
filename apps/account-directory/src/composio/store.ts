@@ -9,11 +9,14 @@ import { reportCloudFailure } from "../cloud/store";
 import { sha256Hex } from "../sinkUtils";
 import {
   composioApiKey,
+  MAX_SEARCH_QUERIES,
   createComposioSession,
   deleteRemoteComposioAccount,
+  fetchComposioAccountHints,
   fetchComposioToolMeta,
   fetchManagedOAuthCatalog,
   listRemoteComposioAccounts,
+  type ComposioAccountStatus,
   type ComposioClientEnv,
 } from "./client";
 import {
@@ -67,6 +70,8 @@ type ConnectionDbRow = {
   toolkit_slug: string;
   label: string;
   account_hint: string | null;
+  word_id?: string | null;
+  hint_checked_at?: number | null;
   status: string;
   where_mode: string;
   where_machines_json: string;
@@ -168,6 +173,7 @@ function mapConnectionRow(row: ConnectionDbRow): ComposioConnectionRecord {
     toolkitSlug: row.toolkit_slug,
     label: row.label || row.account_hint || "",
     accountHint: row.account_hint,
+    wordId: row.word_id ?? null,
     status: asStatus(row.status),
     where: {
       mode: asWhereMode(row.where_mode),
@@ -321,6 +327,60 @@ export async function upsertInitializingConnection(
   return (await getConnection(db, input.userId, input.connectionId))!;
 }
 
+/** An account still unnamed after a lookup is asked for again after this long. */
+const ACCOUNT_HINT_RETRY_MS = 60 * 60_000;
+
+/**
+ * Save the account names a tool search answered, matched by the id it gives
+ * agents. A name the person typed stays; a label that was only the old hint
+ * follows the new one.
+ */
+async function saveAccountHints(
+  db: D1Database,
+  userId: string,
+  accounts: readonly ComposioAccountStatus[],
+): Promise<void> {
+  for (const { id, hint } of accounts) {
+    if (!hint) continue;
+    await db.prepare(`
+      UPDATE composio_connections
+      SET label = CASE WHEN label = account_hint THEN '' ELSE label END, account_hint = ?, updated_at = ?
+      WHERE user_id = ? AND (word_id = ? OR connection_id = ?) AND account_hint IS NOT ?
+    `).bind(hint, Date.now(), userId, id, id, hint).run();
+  }
+}
+
+/** Look up which account each active connection is, once per connection. */
+async function fillAccountHints(env: ComposioEnv, userId: string): Promise<void> {
+  const now = Date.now();
+  const due = (await env.DB.prepare(`
+    SELECT DISTINCT toolkit_slug FROM composio_connections
+    WHERE user_id = ? AND status = 'active'
+      AND (hint_checked_at IS NULL OR (account_hint IS NULL AND hint_checked_at < ?))
+  `).bind(userId, now - ACCOUNT_HINT_RETRY_MS).all<{ toolkit_slug: string }>()).results ?? [];
+  if (due.length === 0) return;
+  const toolkits = due.map((row) => row.toolkit_slug);
+  // Marked first, so a lookup that fails or finds nobody is not repeated on every read.
+  await env.DB.prepare(`
+    UPDATE composio_connections SET hint_checked_at = ?
+    WHERE user_id = ? AND status = 'active' AND toolkit_slug IN (${toolkits.map(() => "?").join(", ")})
+  `).bind(now, userId, ...toolkits).run();
+  try {
+    const session = await createComposioSession(env, { userId, toolkits });
+    for (let at = 0; at < toolkits.length; at += MAX_SEARCH_QUERIES) {
+      const accounts = await fetchComposioAccountHints(env, session.sessionId, toolkits.slice(at, at + MAX_SEARCH_QUERIES));
+      await saveAccountHints(env.DB, userId, accounts);
+    }
+  } catch (error) {
+    // The list still answers; those accounts keep the name they have.
+    reportCloudFailure("composio.account_hint_failed", {
+      userId,
+      toolkits: toolkits.join(","),
+      message: error instanceof Error ? error.message : "unknown",
+    }, "composio");
+  }
+}
+
 /**
  * Reconcile local connection rows against Composio's live `connected_accounts`
  * list for this user (updates `initializing -> active`, pulls account hints,
@@ -342,20 +402,20 @@ export async function syncConnectionsFromComposio(
   for (const item of remote) {
     const prev = byId.get(item.id);
     if (!prev) {
-      const label = item.alias || item.accountHint || "";
       await env.DB.prepare(`
         INSERT OR IGNORE INTO composio_connections (
-          user_id, connection_id, toolkit_slug, label, account_hint, status,
+          user_id, connection_id, toolkit_slug, label, account_hint, word_id, status,
           where_mode, where_machines_json,
           read_policy, write_policy, delete_policy, allowed_actions_json,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'everywhere', '[]', ?, ?, ?, '[]', ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'everywhere', '[]', ?, ?, ?, '[]', ?, ?)
       `).bind(
         userId,
         item.id,
         item.toolkitSlug,
-        label,
+        item.alias ?? "",
         item.accountHint,
+        item.wordId ?? "",
         item.status,
         DEFAULT_COMPOSIO_TIER_POLICY.read,
         DEFAULT_COMPOSIO_TIER_POLICY.write,
@@ -372,14 +432,18 @@ export async function syncConnectionsFromComposio(
 
     const becameActive = prev.status !== "active" && item.status === "active";
     const statusChanged = prev.status !== item.status;
-    const hintChanged = item.accountHint && item.accountHint !== prev.accountHint;
-    const nextLabel = prev.label || item.alias || item.accountHint || "";
-    if (statusChanged || hintChanged || nextLabel !== prev.label) {
+    // An answer without the id keeps the one already read.
+    const wordId = item.wordId ?? prev.wordId ?? "";
+    // The looked-up name (`fillAccountHints`) is the better one, so it stays.
+    const hintFound = Boolean(item.accountHint && !prev.accountHint);
+    const named = Boolean(item.alias && !prev.label);
+    if (statusChanged || hintFound || named || wordId !== prev.wordId) {
       await env.DB.prepare(`
         UPDATE composio_connections
-        SET status = ?, account_hint = COALESCE(?, account_hint), label = ?, updated_at = ?
+        SET status = ?, account_hint = COALESCE(account_hint, ?), word_id = ?,
+          label = CASE WHEN label = '' THEN ? ELSE label END, updated_at = ?
         WHERE user_id = ? AND connection_id = ?
-      `).bind(item.status, item.accountHint, nextLabel, now, userId, item.id).run();
+      `).bind(item.status, item.accountHint, wordId, item.alias ?? "", now, userId, item.id).run();
       if (statusChanged) sessionsDirty = true;
       if (becameActive) await recordNewConnectionUsage(env.DB, userId, item.toolkitSlug, day);
     }
@@ -400,6 +464,7 @@ export async function syncConnectionsFromComposio(
   if (sessionsDirty) {
     await invalidateUserSessions(env.DB, userId);
   }
+  await fillAccountHints(env, userId);
   return listConnections(env.DB, userId);
 }
 
@@ -603,7 +668,7 @@ export async function saveChatPolicyOverride(
     ON CONFLICT(user_id, chat_session_id) DO UPDATE SET
       disabled_connections_json = excluded.disabled_connections_json,
       disabled_toolkits_json = excluded.disabled_toolkits_json,
-      tier_overrides_json = excluded.tier_overrides_json,
+      tier_overrides_json = CASE WHEN ? THEN excluded.tier_overrides_json ELSE tier_overrides_json END,
       updated_at = excluded.updated_at
   `).bind(
     userId,
@@ -612,8 +677,10 @@ export async function saveChatPolicyOverride(
     JSON.stringify(disabledToolkits),
     JSON.stringify(tierOverrides),
     now,
+    // A switch sends only its lists: the account's "ask" and "off" rules stay.
+    input.tierOverrides ? 1 : 0,
   ).run();
-  return { chatSessionId, disabledConnections, disabledToolkits, tierOverrides, updatedAt: now };
+  return getChatPolicyOverride(db, userId, chatSessionId);
 }
 
 /* ---- Tool safety-tier lookup + cache ---- */

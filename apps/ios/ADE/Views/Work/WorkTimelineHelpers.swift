@@ -2545,7 +2545,7 @@ private func workTurnFoldRow(for entry: WorkTimelineEntry) -> WorkTurnFoldFacts 
     return WorkTurnFoldFacts(role: .keepIfLive(liveKeys: [job.id]), turnId: turnId, trivial: false)
   case .backgroundJobRun(let run):
     return WorkTurnFoldFacts(role: .keepIfLive(liveKeys: run.jobs.map(\.id)), turnId: turnId, trivial: false)
-  case .scheduledWork:
+  case .scheduledWork, .ctoNotes:
     return WorkTurnFoldFacts(role: .keepIfLive(liveKeys: [entry.id]), turnId: turnId, trivial: false)
   case .adeCard(let card):
     // A new-lane setup record folds once setup finished; every other card stays.

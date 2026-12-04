@@ -4,56 +4,29 @@ import SwiftUI
 // Memory, Routines and Instructions. Every change saves at once and says a
 // quiet "Saved"; every call goes to the CTO's home machine.
 
-/// The settings sheet (its own stack), or the same pages in the pane beside
-/// the thread on a wide display (`embedded`, which navigates in place).
+/// The settings sheet, with its own stack.
 struct CtoSettingsScreen: View {
   @ObservedObject var store: CtoStore
   @ObservedObject var live: CtoLiveModel
-  var embedded = false
   var initialRoute: CtoSettingsRoute? = nil
 
   @Environment(\.dismiss) private var dismiss
   @State private var path: [CtoSettingsRoute] = []
-  @State private var embeddedRoute: CtoSettingsRoute? = nil
 
   var body: some View {
-    Group {
-      if embedded {
-        if let embeddedRoute {
-          VStack(spacing: 0) {
-            HStack {
-              Button {
-                self.embeddedRoute = nil
-              } label: {
-                Label("Settings", systemImage: "chevron.left").font(.subheadline.weight(.medium))
-              }
-              .buttonStyle(.plain)
-              .foregroundStyle(live.look.ctoAccent)
-              Spacer()
-            }
-            .padding(.horizontal, 16)
-            .frame(height: 44)
-            CtoSettingsDestination(route: embeddedRoute, store: store, live: live)
+    NavigationStack(path: $path) {
+      CtoSettingsHome(store: store, live: live)
+        .toolbar {
+          ToolbarItem(placement: .topBarTrailing) {
+            Button("Done") { dismiss() }
           }
-        } else {
-          CtoSettingsHome(store: store, live: live, navigate: { embeddedRoute = $0 })
         }
-      } else {
-        NavigationStack(path: $path) {
-          CtoSettingsHome(store: store, live: live)
-            .toolbar {
-              ToolbarItem(placement: .topBarTrailing) {
-                Button("Done") { dismiss() }
-              }
-            }
-            .navigationDestination(for: CtoSettingsRoute.self) { route in
-              CtoSettingsDestination(route: route, store: store, live: live)
-            }
+        .navigationDestination(for: CtoSettingsRoute.self) { route in
+          CtoSettingsDestination(route: route, store: store, live: live)
         }
-        .onAppear {
-          if let initialRoute, path.isEmpty, initialRoute != .home { path = [initialRoute] }
-        }
-      }
+    }
+    .onAppear {
+      if let initialRoute, path.isEmpty, initialRoute != .home { path = [initialRoute] }
     }
     .tint(live.look.ctoAccent)
     .adeAnalyticsScreen(.ctoSettings)

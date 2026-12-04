@@ -300,7 +300,7 @@ struct HubScreen: View {
           }
         }
         .navigationDestination(isPresented: $personalChatsPresented) {
-          PersonalChatsScreen(scouts: true)
+          PersonalChatsScreen()
         }
       }
       // `daex://bot/<id>` with no project open: the Scouts list (it opens the scout).
@@ -565,7 +565,7 @@ struct HubScreen: View {
       title: { HubLiveConnectionMenu() },
       projects: { rosterList },
       composer: { composerBar },
-      chatsDestination: { PersonalChatsScreen(scouts: true) }
+      chatsDestination: { PersonalChatsScreen() }
     )
   }
 

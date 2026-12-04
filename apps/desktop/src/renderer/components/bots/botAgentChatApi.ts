@@ -71,6 +71,8 @@ export type BotChatHome = {
    * that runtime's pushed chat stream instead of a read of the home.
    */
   projectPin?: OpenProjectBinding | null;
+  /** The home's answer that opens the chat, while it is out: the page shows the chat meanwhile, and a send waits for it. */
+  opening?: () => Promise<void> | null;
 };
 
 /** No read of a scout's event buffer comes sooner than this after the last. */
@@ -575,6 +577,7 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
       }
       return;
     }
+    await home.opening?.();
     const result = await call<unknown>("send", args);
     if (isBotQueuedSend(result)) noteBotSendQueued(botId);
     else drain.noteActive();

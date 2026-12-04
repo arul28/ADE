@@ -7,6 +7,7 @@ import {
   type ComposioApprovalDecision,
   type ComposioApprovalRecord,
   type ComposioConnectionRecord,
+  composioAccountLine,
 } from "../../../shared/composioConnections";
 import { ipcErrorMessage } from "../../lib/format";
 import { SettingsToggle } from "../settings/primitives";
@@ -62,7 +63,7 @@ export function BotAppsPanel({ bot, home }: { bot: BotSummary; home: BotHomeView
       const [list, policy, pending] = await Promise.all([
         api.list(false),
         api.getChatPolicy(bot.id),
-        api.listApprovals({ chatSessionId: bot.id, status: "pending" }),
+        api.listApprovals({ subjectId: bot.id, status: "pending" }),
       ]);
       setConfigured(list.configured);
       setConnections(list.connections);
@@ -132,12 +133,17 @@ export function BotAppsPanel({ bot, home }: { bot: BotSummary; home: BotHomeView
           <h3 className="ade-cto-section-title">Waiting for your OK <span className="ade-cto-section-count">{approvals.length}</span></h3>
           <ul className="ade-cto-list">
             {approvals.map((approval) => {
-              const action = approval.actions[0];
+              // Allow covers every action of the request, so each is named.
+              const actions = approval.actions.length ? approval.actions : [null];
               return (
                 <li key={approval.requestId} className="ade-bot-approval">
                   <div className="ade-cto-row-body">
-                    <span className="ade-cto-row-title">{action?.actionTitle ?? "An app action"}</span>
-                    <span className="ade-cto-row-detail">{action ? `${action.accountLabel || appName({ toolkitSlug: action.toolkitSlug } as ComposioConnectionRecord)}` : ""}</span>
+                    {actions.map((action, index) => (
+                      <React.Fragment key={index}>
+                        <span className="ade-cto-row-title">{action?.actionTitle ?? "An app action"}</span>
+                        <span className="ade-cto-row-detail">{action ? `${action.accountLabel || appName({ toolkitSlug: action.toolkitSlug } as ComposioConnectionRecord)}` : ""}</span>
+                      </React.Fragment>
+                    ))}
                   </div>
                   <div className="ade-bot-approval-actions">
                     <button type="button" className="kit-btn" data-size="xs" disabled={busy === approval.requestId} onClick={() => void resolve(approval, "allow_once")}>Allow</button>
@@ -166,12 +172,12 @@ export function BotAppsPanel({ bot, home }: { bot: BotSummary; home: BotHomeView
                     <span className="ade-cto-row-icon"><PlugsConnected size={13} /></span>
                     <span className="ade-cto-row-body">
                       <span className="ade-cto-row-title">{appName(connection)}</span>
-                      <span className="ade-cto-row-detail">{connection.label || connection.accountHint || ""}</span>
+                      <span className="ade-cto-row-detail">{composioAccountLine(connection)}</span>
                     </span>
                     <SettingsToggle
                       label={`${bot.name} can use ${appName(connection)}`}
                       checked={on}
-                      disabled={busy === connection.id || disabledToolkits.includes(connection.toolkitSlug)}
+                      disabled={busy !== null || disabledToolkits.includes(connection.toolkitSlug)}
                       onChange={(next) => void toggle(connection, next)}
                     />
                   </div>

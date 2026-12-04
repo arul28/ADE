@@ -898,7 +898,7 @@ final class ComposioAppsStore: ObservableObject {
     }
   }
 
-  private func send(_ method: String, path: String, body: [String: Any]? = nil) async -> (Data, Int)? {
+  func send(_ method: String, path: String, body: [String: Any]? = nil) async -> (Data, Int)? {
     guard let baseURL = AccountConfig.directoryBaseURL else {
       configured = false
       return nil

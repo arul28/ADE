@@ -1742,13 +1742,8 @@ struct WorkChatSessionView: View {
     guard ctoLive != nil else { return entries }
     // The CTO thread shows its replies, not its work: drop the rows here, not
     // in the row view, so they leave no empty row (and its spacing) behind.
-    let activity = turnToolActivity
-    let suppressed = ctoTurnTrackedSpawns.suppressedSessionIdsByTurn
     return ctoVisibleEntriesCache.entries(key: frame.map { "\(session.id)#\($0.revision)" }) {
-      entries.filter { entry in
-        guard case .entry(let timelineEntry) = entry.payload else { return true }
-        return !ctoThreadHidesEntry(timelineEntry, activity: activity, suppressedTrackedSessionIdsByTurn: suppressed)
-      }
+      ctoThreadEntries(entries, activity: turnToolActivity, spawns: ctoTurnTrackedSpawns)
     }
   }
 
@@ -3550,7 +3545,10 @@ struct WorkChatSessionView: View {
     // The tail row and the list's own row spacing already put ~17pt under the
     // last row; letting that band tuck under the chips keeps the working row
     // (or the last message) a small, even gap above them instead of a hole.
-    return max(9, (transcriptSafeInsets.bottom + chromeHeight).rounded() - workChatTranscriptTailTuck)
+    // With no chips the prompt box is next: the band stays, so the last line
+    // keeps its distance from the box and clear of the fade above it.
+    let tuck = showsComposerBadgeChips ? workChatTranscriptTailTuck : 0
+    return max(9, (transcriptSafeInsets.bottom + chromeHeight).rounded() - tuck)
   }
 
   /// The part of the transcript viewport that is not under chrome.

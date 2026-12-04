@@ -553,7 +553,7 @@ export class PersonalChatScope {
       case "send":
         await this.requirePersonalSession(service, readSessionId(args));
         this.claimForAssistant(service, readSessionId(args), args);
-        result = await service.sendMessage(withUntrustedChatMetadata(withoutAssistantClaim(args)) as never);
+        result = await service.sendMessage(withUntrustedChatMetadata(withoutAssistantClaim(args)) as never, { routeActiveToSteer: true });
         break;
       case "steer":
         await this.requirePersonalSession(service, readSessionId(args));

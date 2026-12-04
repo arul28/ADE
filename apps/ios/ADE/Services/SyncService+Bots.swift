@@ -1367,6 +1367,47 @@ final class BotsStore: ObservableObject {
   var attentionCount: Int { registry.bots.filter { $0.badges.needsYou || $0.badges.unread }.count }
   var needsYouCount: Int { registry.bots.filter { $0.badges.needsYou }.count }
 
+  // MARK: Opening a scout's chat
+
+  private struct Opening {
+    let fleetKey: String
+    let task: Task<AgentChatSessionSummary, Error>
+  }
+  private var openings: [String: Opening] = [:]
+
+  /// Opens the scout's chat on its live home. It runs on when its page closes:
+  /// a message sent meanwhile waits for it.
+  func openChat(_ bot: BotSummary, fleetKey: String, sync: SyncService) async throws -> AgentChatSessionSummary {
+    if let running = openings[bot.id], running.fleetKey == fleetKey { return try await running.task.value }
+    let task = Task { @MainActor () throws -> AgentChatSessionSummary in
+      defer { if openings[bot.id]?.fleetKey == fleetKey { openings[bot.id] = nil } }
+      var args: [String: Any] = [:]
+      if let modelId = bot.brain?.modelId { args["modelId"] = modelId }
+      if let effort = bot.brain?.reasoningEffort { args["reasoningEffort"] = effort }
+      var tries = 0
+      while true {
+        do {
+          let raw = try await sync.botsCall(bot, method: "ensureSession", args: args)
+          guard let summary = botSessionSummary(from: raw, bot: bot) else {
+            throw BotRegistryRefusal(message: "The \(Brand.botNoun)'s chat didn't open.")
+          }
+          return summary
+        } catch {
+          tries += 1
+          if tries >= 4 { throw error }
+          try? await Task.sleep(nanoseconds: 800_000_000)
+        }
+      }
+    }
+    openings[bot.id] = Opening(fleetKey: fleetKey, task: task)
+    return try await task.value
+  }
+
+  /// Waits while the scout's chat is being opened; returns at once otherwise.
+  func chatOpening(_ botId: String) async {
+    _ = try? await openings[botId]?.task.value
+  }
+
   /// Reads the registry. One read at a time; a read for an older account lands nowhere.
   func reload() async {
     #if DEBUG

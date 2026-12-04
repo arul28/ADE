@@ -14085,7 +14085,7 @@ export function registerIpc({
   }) => ({
     policy: await composioClient.setChatPolicy(args.chatSessionId, args),
   }));
-  handle(IPC.composioAppsListApprovals, async (_event, args?: { chatSessionId?: string; status?: ComposioApprovalStatus }) => ({
+  handle(IPC.composioAppsListApprovals, async (_event, args?: { chatSessionId?: string; subjectId?: string; status?: ComposioApprovalStatus }) => ({
     approvals: await composioClient.listApprovals(args),
   }));
   handle(IPC.composioAppsResolveApproval, async (_event, args: { requestId: string; decision: ComposioApprovalDecision }) => ({
