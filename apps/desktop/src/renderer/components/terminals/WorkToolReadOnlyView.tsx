@@ -423,10 +423,15 @@ function MacDesktopPanel({
   const [confirmStop, setConfirmStop] = useState(false);
   const confirmStopRef = useRef(confirmStop);
   confirmStopRef.current = confirmStop;
-  const nothingOpen = !macDesktop?.windows.length;
+  const seat = desktopSeatKind({
+    platform: macDesktop?.linuxDesktop ? "linux" : macDesktop?.windowsDesktop ? "win32" : "darwin",
+    display: macDesktop?.display,
+    windowsDesktop: macDesktop?.windowsDesktop,
+  });
+  const stopLoss = macDesktop ? screenStopLoss({ seat, laneId, windows: macDesktop.windows, uncertain }) : null;
   useEffect(() => {
-    if (nothingOpen) setConfirmStop(false);
-  }, [nothingOpen]);
+    if (!stopLoss) setConfirmStop(false);
+  }, [stopLoss]);
   const [actionError, setActionError] = useState<string | null>(null);
   /** The derived holder id this tab last took, or null when not controlling. */
   const [controlHolderId, setControlHolderId] = useState<string | null>(null);
@@ -770,12 +775,6 @@ function MacDesktopPanel({
   }
 
   const stream = macDesktop.stream;
-  const seat = desktopSeatKind({
-    platform: macDesktop.linuxDesktop ? "linux" : macDesktop.windowsDesktop ? "win32" : "darwin",
-    display,
-    windowsDesktop: macDesktop.windowsDesktop,
-  });
-  const stopLoss = screenStopLoss({ seat, laneId, windows: macDesktop.windows, uncertain });
   const pictureVisible = source && pageVisible && connected;
   const stillFallbackReason = !liveSupported && hostSupportsLive
     ? "This browser can't play the live view, so this is the latest frame."

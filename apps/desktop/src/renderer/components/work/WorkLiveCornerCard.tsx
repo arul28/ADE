@@ -31,7 +31,7 @@ import {
 } from "../../state/workLiveCardState";
 import { EMPHASIZED_EASE, exitTransition } from "../../lib/motion";
 import { cn } from "../ui/cn";
-import { hostDesktopTool, workToolDefinition } from "../terminals/workTools";
+import { hostDesktopTool, isDesktopWorkTool, workToolDefinition } from "../terminals/workTools";
 import {
   closeWorkLiveCardForChat,
   markWorkLiveCardSeenForChat,
@@ -622,7 +622,8 @@ export function WorkLiveCornerCard({
       activities,
       floatingTools: floating,
       closed,
-      closedTools,
+      // Both desktop tools share one activity.
+      closedTools: closedTools.map((entry) => (isDesktopWorkTool(entry) ? "mac-desktop" : entry)),
     }),
     [activeTool, activities, chatSessionId, closed, closedTools, floating],
   );
