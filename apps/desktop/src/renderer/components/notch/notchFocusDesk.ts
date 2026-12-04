@@ -71,8 +71,8 @@ function lastEventMs(session: TerminalSessionSummary): number {
  */
 export function createDeskMemory(sinceMs: number) {
   const markBySessionId = new Map<string, string>();
-  /** Machines read without a gap: every change on one is news. */
-  const followed = new Set<string>();
+  /** The chats last read on each machine that is read without a gap: every change on one is news. */
+  const followed = new Map<string, ReadonlySet<string>>();
   return {
     /** A machine that cannot be read now: when it is back, only what happened since `sinceMs` is news. */
     lost(machineKey: string): void {
@@ -88,10 +88,13 @@ export function createDeskMemory(sinceMs: number) {
       area: { desk: ReadonlySet<string>; atRest: ReadonlySet<string> },
       baseline: boolean,
     ): { entered: DeskEntry[]; left: string[] } {
-      const gap = !followed.has(machineKey);
-      followed.add(machineKey);
+      const before = followed.get(machineKey);
+      const gap = !before;
+      const now = new Set(sessions.map((session) => session.id));
+      followed.set(machineKey, now);
       const entered: DeskEntry[] = [];
-      const left: string[] = [];
+      // Archived or deleted. Its mark stays: a chat missing from one read is not news when it is back.
+      const left = [...before ?? []].filter((id) => !now.has(id) && markBySessionId.has(id));
       for (const session of sessions) {
         if (!area.atRest.has(session.id)) {
           if (markBySessionId.delete(session.id)) left.push(session.id);

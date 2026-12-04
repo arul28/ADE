@@ -251,7 +251,8 @@ export function registerQuickPrompt(args: {
         const fromNotch = notchShow != null;
         settle();
         closeNotch();
-        if (!fromNotch || win.isDestroyed() || !win.isVisible()) {
+        // Something opens in DAEX: the pop-up is gone before DAEX comes forward.
+        if (!fromNotch || options.opening || win.isDestroyed() || !win.isVisible()) {
           handle.hide(options);
           return;
         }

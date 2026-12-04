@@ -53,7 +53,8 @@ function alertSubject(alert: AttentionDesktopAlert): NotchSubject | null {
   }
   if (!alert.sessionId) return null;
   if (alert.kind === "needs_you" || alert.kind === "failed") return notchChatSubject(alert.sessionId, alert.kind);
-  return event === "agent_completed" ? notchChatSubject(alert.sessionId, "done") : null;
+  // A goal reached, or given up, ends the turn: the desk shows that chat as done.
+  return alert.kind === "goal" || event === "agent_completed" ? notchChatSubject(alert.sessionId, "done") : null;
 }
 
 /**
@@ -76,6 +77,9 @@ export function registerNotch(args: {
   openInWindow: (open: QuickPromptOpenInMain, projectOf: (key: string) => OpenProjectBinding | null) => void;
   /** The account's notification settings: null signed out, "loading" until a window has read them. */
   notificationPreferences: () => AttentionPreferences | "loading" | null;
+  /** The ids a project's notification settings may be saved under, and this Mac's own. */
+  notificationProjectIds: (project: OpenProjectBinding) => string[];
+  notificationMachineKey: () => string | null;
   deviceId: () => string | null;
   showBanner: (title: string, body: string, onClick: () => void) => void;
 }) {
@@ -155,7 +159,7 @@ export function registerNotch(args: {
     if (event.sessionId && (preferences.mutedSessionIds ?? []).includes(event.sessionId)) return "quiet";
     const { scope, scopedOff, quietHours } = resolveAttentionScope(preferences, {
       projectIds: event.projectIds,
-      machineKey: event.machineKey,
+      machineKey: event.machine ? event.machineKey : args.notificationMachineKey(),
       deviceId: args.deviceId(),
     });
     const now = Date.now();
@@ -169,8 +173,11 @@ export function registerNotch(args: {
     away: () => Date.now() < caughtUpAt || powerMonitor.getSystemIdleState(IDLE_SECONDS) !== "active",
     allow,
     draw: (peek) => {
-      helper?.send({ type: "peek", ...peek });
+      // The lid closed, the helper stopped, or peeks were turned off meanwhile.
+      if (!settings.peeks || !helper?.notch()) return false;
+      helper.send({ type: "peek", ...peek });
       logger.info("notch.peek", { kind: peek.kind });
+      return true;
     },
     avatar: (toolType) => notchAvatar(toolType, logosPath),
     open: (open) => args.openInWindow(open, (key) => projects.get(key) ?? null),
@@ -267,7 +274,15 @@ export function registerNotch(args: {
     // The reporting window names the project a click goes back to.
     const { key, binding } = args.windowProject(win);
     if (key && binding) projects.set(key, binding);
-    peeks.report({ ...report, entered: report.entered.map((entry) => ({ ...entry, open: { ...entry.open, projectKey: key } })) });
+    const projectIds = binding && report.entered.length > 0 ? args.notificationProjectIds(binding) : [];
+    peeks.report({
+      ...report,
+      entered: report.entered.map((entry) => ({
+        ...entry,
+        projectIds: [...projectIds, ...entry.projectIds],
+        open: { ...entry.open, projectKey: key },
+      })),
+    });
   });
 
   app.once("will-quit", () => {

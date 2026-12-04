@@ -2184,6 +2184,14 @@ ipcRenderer.on(IPC.appNavigate, (_event: Electron.IpcRendererEvent, payload: App
   }
   for (const callback of [...appNavigateCallbacks]) callback(payload);
 });
+/** A peek clicked with no window open: the open waits for the window it made. */
+type QuickPromptOpen = import("../shared/quickPrompt").QuickPromptOpenInWindow;
+let earlyQuickPromptOpen: QuickPromptOpen | null = null;
+const quickPromptOpenCallbacks = new Set<(open: QuickPromptOpen) => void>();
+ipcRenderer.on(IPC.quickPromptOpenInWindow, (_event: Electron.IpcRendererEvent, open: QuickPromptOpen) => {
+  if (quickPromptOpenCallbacks.size === 0) earlyQuickPromptOpen = open;
+  for (const callback of [...quickPromptOpenCallbacks]) callback(open);
+});
 /** A link's failure that arrives before the app subscribes (a window opened to say it) waits for it. */
 const earlyNavigationFailures: AppNavigationFailure[] = [];
 const navigationFailureCallbacks = new Set<(copy: AppNavigationFailure) => void>();
@@ -8616,10 +8624,14 @@ const adeBridge = {
     },
     // A project window: a chat or route the pop-up hands it. A chat carries
     // its own pin (`QuickPromptOpenInMain.pin`), and the open keeps it.
-    onOpenInWindow: (cb: (open: import("../shared/quickPrompt").QuickPromptOpenInWindow) => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, open: import("../shared/quickPrompt").QuickPromptOpenInWindow) => cb(open);
-      ipcRenderer.on(IPC.quickPromptOpenInWindow, listener);
-      return () => ipcRenderer.removeListener(IPC.quickPromptOpenInWindow, listener);
+    onOpenInWindow: (cb: (open: QuickPromptOpen) => void) => {
+      quickPromptOpenCallbacks.add(cb);
+      const early = earlyQuickPromptOpen;
+      earlyQuickPromptOpen = null;
+      if (early) cb(early);
+      return () => {
+        quickPromptOpenCallbacks.delete(cb);
+      };
     },
     // The pop-up window's own half. Main answers these only from the pop-up.
     popup: {

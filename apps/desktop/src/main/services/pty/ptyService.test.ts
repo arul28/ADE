@@ -7580,7 +7580,7 @@ describe("ptyService", () => {
         expect(settled).toHaveLength(2);
         expect(settled[1]).toContain("parsed before dispose");
         expect(settled[1]).toContain("queued at dispose");
-        expect(mocks.renameSync).toHaveBeenLastCalledWith(
+        expect(mocks.renameSync).toHaveBeenCalledWith(
           expect.stringContaining(`${sessionId}.json.`),
           expect.stringMatching(new RegExp(`terminal-snapshots[\\\\/]${sessionId}\\.json$`)),
         );

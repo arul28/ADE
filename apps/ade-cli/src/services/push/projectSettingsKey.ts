@@ -5,6 +5,11 @@ import { gitRemoteIdentity } from "../../../../desktop/src/main/services/github/
 // Refresh on demand so a running brain picks up a new or changed origin.
 const PROJECT_SETTINGS_KEY_MAX_AGE_MS = 60_000;
 
+/** The settings key of the repository at this origin (`gitRemoteIdentity`); null without one. */
+export function repositorySettingsKey(origin: string | null): string | null {
+  return origin ? `repo_${createHash("sha256").update(origin).digest("hex").slice(0, 24)}` : null;
+}
+
 export function createProjectSettingsKeyReader() {
   const byRoot = new Map<string, { key: string | null; expiresAt: number }>();
 
@@ -13,8 +18,7 @@ export function createProjectSettingsKeyReader() {
     const cached = byRoot.get(rootPath);
     if (cached && cached.expiresAt > now) return cached.key ?? folderId;
 
-    const origin = gitRemoteIdentity(readGitOriginUrlFromConfigOrGit(rootPath));
-    const key = origin ? `repo_${createHash("sha256").update(origin).digest("hex").slice(0, 24)}` : null;
+    const key = repositorySettingsKey(gitRemoteIdentity(readGitOriginUrlFromConfigOrGit(rootPath)));
     byRoot.set(rootPath, { key, expiresAt: now + PROJECT_SETTINGS_KEY_MAX_AGE_MS });
     return key ?? folderId;
   };

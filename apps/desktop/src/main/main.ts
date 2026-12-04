@@ -412,7 +412,8 @@ import {
   resolveAttentionScope,
   type AttentionScopeTarget,
 } from "../shared/attention/attentionScope";
-import { createProjectSettingsKeyReader } from "../../../ade-cli/src/services/push/projectSettingsKey";
+import { peerGitRemoteIdentity } from "./services/github/githubSshAlias";
+import { createProjectSettingsKeyReader, repositorySettingsKey } from "../../../ade-cli/src/services/push/projectSettingsKey";
 import type { AppContext } from "./services/ipc/registerIpc";
 import fs from "node:fs";
 import net from "node:net";
@@ -11995,6 +11996,7 @@ app.whenReady().then(async () => {
     activateAdeApp();
     void openAdeWindow().catch(() => undefined);
   };
+  const notchProjectSettingsKey = createProjectSettingsKeyReader();
   // The notch: chats that land on the person's desk peek out of it, and the
   // quick prompt drops from it (docs/plans/daex-notch.md).
   const notch = appHeldSettings.notch = registerNotch({
@@ -12006,8 +12008,19 @@ app.whenReady().then(async () => {
     windowProject: quickPromptWindowTarget,
     daexInFront: () => Boolean(focusedWindowExceptPopup()),
     openInWindow: (open, projectOf) => {
-      if (!projectWindowOpener.open(open, projectOf)) openProjectWindow();
+      if (projectWindowOpener.open(open, projectOf)) return;
+      activateAdeApp();
+      void openAdeWindow().then(() => projectWindowOpener.open(open, projectOf)).catch((error: unknown) => {
+        logMachineEvent("warn", "notch.open_window_failed", { error: error instanceof Error ? error.message : String(error) });
+      });
     },
+    notificationProjectIds: (project) => {
+      const ids = project.kind === "local"
+        ? [notchProjectSettingsKey(project.rootPath, null), deriveProjectId(project.rootPath)]
+        : [repositorySettingsKey(peerGitRemoteIdentity(project.gitOriginUrl)), project.projectId];
+      return ids.filter((id): id is string => Boolean(id));
+    },
+    notificationMachineKey: readNotificationMachineKey,
     notificationPreferences: () => {
       const ownerId = readAccountOwnerId();
       if (!ownerId) return null;

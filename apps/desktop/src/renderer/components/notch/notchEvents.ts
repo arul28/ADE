@@ -36,6 +36,16 @@ async function notchMachine(pin: OpenProjectBinding): Promise<NotchMachine | nul
   };
 }
 
+/** The key the pin's machine has in notification settings, from any of its Activity; null for this Mac, which main knows. */
+async function notificationMachineKey(pin: OpenProjectBinding): Promise<string | null> {
+  if (pin.kind !== "remote") return null;
+  const snapshot = await soon(() => window.ade.remoteRuntime.getConnectionSnapshot());
+  const accountKey = snapshot?.connections.find((candidate) => candidate.target.id === pin.targetId)?.target.pairedMachine?.machineKey;
+  if (!accountKey) return null;
+  return Object.values(activityStore.getState().itemsById)
+    .find((item) => item.machine.accountMachineKey === accountKey)?.machine.machineKey ?? null;
+}
+
 const firstLine = (text: string | null | undefined): string =>
   text?.split("\n").map((line) => line.trim()).find(Boolean) ?? "";
 
@@ -79,7 +89,7 @@ export async function notchEventFor(entry: DeskEntry, pin: OpenProjectBinding, l
     projectIds: activity
       ? [activity.project.settingsKey, activity.project.canonicalId, activity.project.projectId].filter((id): id is string => Boolean(id))
       : [],
-    machineKey: activity?.machine.machineKey ?? null,
+    machineKey: activity?.machine.machineKey ?? await notificationMachineKey(pin),
   };
 }
 
@@ -113,7 +123,7 @@ export async function reportMergeToNotch(
       machine: await notchMachine(pin),
       open: { kind: "route", route: `/prs${search}`, projectKey: null },
       projectIds: [],
-      machineKey: null,
+      machineKey: await notificationMachineKey(pin),
     }],
   });
 }

@@ -120,6 +120,7 @@ export function createNotchHelper(args: {
     try {
       event = JSON.parse(line) as Record<string, unknown>;
     } catch {
+      logger.warn("notch.helper_unreadable_line", { length: line.length });
       return;
     }
     if (event.type === "ready" || event.type === "screen") {
