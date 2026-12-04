@@ -82824,17 +82824,20 @@ export function createAgentChatService(args: {
     const managed = ensureManagedSession(existing.sessionId);
     let currentEnvelopes = readFullTranscriptEnvelopesForSessionId(managed.session.id);
 
-    // If a move previously seeded only a temporary `cto_copy_tail` fallback
-    // (ignoring non-content `session_meta_updated` rows; zero live turns have
-    // run here yet) and the full verbatim transcript has now arrived, replace
-    // the placeholder cleanly instead of duplicating it.
+    // If a move previously seeded only temporary `cto_copy_tail` / `scout_move_partial`
+    // placeholders (ignoring non-content `session_meta_updated` rows; zero live turns
+    // have run here yet) and the full verbatim transcript has now arrived, replace
+    // the placeholder cleanly — while preserving any real `scout_move_partial` events
+    // that are newer than (absent from) the incoming saved history.
     const contentEnvelopes = currentEnvelopes.filter((entry) => entry.event.type !== "session_meta_updated");
+    let preservedPartialEnvelopes: AgentChatEventEnvelope[] = [];
     if (
       importArgs.full
       && importArgs.envelopes.length > 0
       && contentEnvelopes.length > 0
       && contentEnvelopes.every((entry) => entry.provenance?.providerOrigin === "cto_copy_tail" || entry.provenance?.providerOrigin === "scout_move_partial")
     ) {
+      preservedPartialEnvelopes = contentEnvelopes.filter((entry) => entry.provenance?.providerOrigin === "scout_move_partial");
       const chatTranscriptFile = path.join(chatTranscriptsDir, `${managed.session.id}.jsonl`);
       await flushQueuedTranscriptWrite(chatTranscriptFile);
       if (fs.existsSync(chatTranscriptFile)) {
@@ -82907,6 +82910,27 @@ export function createAgentChatService(args: {
           sourceSequence: originSequence,
           crossMachineHandoffId: importArgs.handoffId,
         },
+      });
+    }
+
+    // Re-append any earlier `scout_move_partial` events that were not covered
+    // by the incoming full snapshot (e.g., newer live turns not yet uploaded to
+    // the account's saved cloud chat) so replacing partial history never drops them.
+    for (const partial of preservedPartialEnvelopes) {
+      const originSessionId = partial.provenance?.sourceSessionId?.trim() || importArgs.sourceSessionId;
+      const originSequence = typeof partial.provenance?.sourceSequence === "number"
+        ? partial.provenance.sourceSequence
+        : (typeof partial.sequence === "number" ? partial.sequence : null);
+      const originKey = originSequence !== null ? `${originSessionId}\u0000${originSequence}` : null;
+      if (originKey && seenOrigins.has(originKey)) continue;
+      if (partial.event.type === "user_message" && typeof partial.event.clientSendId === "string" && partial.event.clientSendId.trim()) {
+        if (seenClientSendIds.has(partial.event.clientSendId.trim())) continue;
+        seenClientSendIds.add(partial.event.clientSendId.trim());
+      }
+      if (originKey) seenOrigins.add(originKey);
+      toAppend.push({
+        ...partial,
+        sessionId: managed.session.id,
       });
     }
 
