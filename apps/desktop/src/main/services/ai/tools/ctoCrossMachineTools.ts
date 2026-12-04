@@ -16,7 +16,7 @@ import { isSecretBearingAdeAction } from "../../adeActions/actionPolicy";
 import { captureError } from "../../../../shared/sentry/capture";
 import { getErrorMessage } from "../../shared/utils";
 import { accountRepoScopeKey } from "../../../../shared/accountSettingsScope";
-import { sameRepositoryHere } from "../../../../../../ade-cli/src/services/projects/accountProjectAliases";
+import { sameProvedRepositoryHere } from "../../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import {
   clampActionListForModel,
   clampMachineResultForModel,
@@ -239,7 +239,7 @@ export const SCOUT_NO_PROJECT_MESSAGE =
 function sameProjectText(left: string, right: string): boolean {
   const a = accountRepoScopeKey(left);
   const b = accountRepoScopeKey(right);
-  if (a && b) return a === b || sameRepositoryHere(a, b);
+  if (a && b) return a === b || sameProvedRepositoryHere(a, b);
   return left.trim().toLowerCase() === right.trim().toLowerCase();
 }
 

@@ -374,17 +374,26 @@ function Resolve-ChannelAdeHome([string]$Channel) {
   $legacyName = if ($Channel -eq "stable") { ".ade" } else { ".ade-$Channel" }
   $primaryPath = Join-Path $userProfile $primaryName
   $legacyPath = Join-Path $userProfile $legacyName
-  if (Test-Path -LiteralPath $primaryPath -PathType Container) {
+  $holdsState = {
+    param([string]$Dir)
+    (Test-Path -LiteralPath (Join-Path $Dir "projects.json")) -or (Test-Path -LiteralPath (Join-Path $Dir "secrets"))
+  }
+  $primaryExists = Test-Path -LiteralPath $primaryPath -PathType Container
+  $legacyExists = Test-Path -LiteralPath $legacyPath -PathType Container
+  if ($primaryExists) {
     $primaryItem = Get-Item -LiteralPath $primaryPath -Force -ErrorAction SilentlyContinue
-    if ($primaryItem -and -not ($primaryItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+    $legacyItem = if ($legacyExists) { Get-Item -LiteralPath $legacyPath -Force -ErrorAction SilentlyContinue } else { $null }
+    $primaryIsReal = $primaryItem -and -not ($primaryItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+    $legacyIsReal = $legacyItem -and -not ($legacyItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+    if ($primaryIsReal -and $legacyIsReal -and -not (& $holdsState $primaryPath) -and (& $holdsState $legacyPath)) {
+      return $legacyPath
+    }
+    if ($primaryIsReal -or -not $legacyIsReal) {
       return $primaryPath
     }
   }
-  if (Test-Path -LiteralPath $legacyPath -PathType Container) {
-    $legacyItem = Get-Item -LiteralPath $legacyPath -Force -ErrorAction SilentlyContinue
-    if ($legacyItem -and -not ($legacyItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
-      return $legacyPath
-    }
+  if ($legacyExists) {
+    return $legacyPath
   }
   return $primaryPath
 }

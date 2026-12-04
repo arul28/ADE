@@ -110,6 +110,21 @@ export function sameRepositoryHere(left: string | null | undefined, right: strin
   return sameRepository(left, right, factsOnThisComputer()?.projects ?? null);
 }
 
+/**
+ * Like `sameRepositoryHere`, but requires locally proved `repositoryKeys`
+ * (matching `repoId` and fresh proof on old addresses) so a reused old name
+ * cannot alias another repository when routing work.
+ */
+export function sameProvedRepositoryHere(left: string | null | undefined, right: string | null | undefined): boolean {
+  const a = left?.trim().toLowerCase();
+  const b = right?.trim().toLowerCase();
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const leftKey = a.startsWith("repo:") ? a : `repo:${a}`;
+  const rightKey = b.startsWith("repo:") ? b : `repo:${b}`;
+  return repositoryKeysHere(leftKey).keys.read.includes(rightKey);
+}
+
 function liveAccountProjectForKey(key: string): AccountProjectView | undefined {
   const normalized = key.toLowerCase();
   return factsOnThisComputer()?.projects?.find((row) =>
