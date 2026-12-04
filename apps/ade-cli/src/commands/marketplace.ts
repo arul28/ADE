@@ -13,6 +13,7 @@ import {
 } from "../services/marketplace/marketplaceInstall";
 import { isRemoteMcpInvocation, listAgentSkills } from "../services/skills/agentSkillCatalogService";
 import { WORK_PATH_FILE } from "../../../desktop/src/shared/workPaths";
+import { powerShellSingleQuotedLiteral, shellQuote } from "../serviceManager/common";
 
 const USAGE = `Usage:
   daex skill marketplace browse [url] [--ref <ref>] [--folder <path>] [--private-github]
@@ -132,7 +133,11 @@ export async function runMarketplaceCommand(args: string[], cwd: string): Promis
     if (content.includes("\0")) throw new Error("This file is binary and cannot be previewed as text.");
     return output({ source, commit, file, content }, [content]);
   }
-  const quote = (part: string) => /^[\w@%+=:,./-]+$/.test(part) ? part : JSON.stringify(part);
+  // Item paths and source values come from an untrusted catalog. Quote each
+  // one as a literal the person's shell never expands (POSIX single quotes;
+  // PowerShell single quotes on Windows), so copying the command runs nothing.
+  const quote = (part: string) => /^[\w@+=:,./-]+$/.test(part) ? part
+    : process.platform === "win32" ? powerShellSingleQuotedLiteral(part) : shellQuote(part);
   const showFile = (file: string) => ["daex skill marketplace inspect", ...[id ?? "", source.url, "--ref", commit,
     ...(source.folder ? ["--folder", source.folder] : []), ...(source.privateGithub ? ["--private-github"] : []), "--file", file, "--text"].map(quote)].join(" ");
   const lines = [

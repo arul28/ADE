@@ -171,6 +171,8 @@ export type WorkPathCheckView = {
   /** `stale`: which covered things changed. */
   staleBecause?: WorkPathCoverage[];
   blockedReason?: string;
+  /** An observed failure after the last recorded result, e.g. CI rerun on the same head. */
+  failureReason?: string;
   /** Who can move it forward. */
   unblockedBy: "agent" | "person" | "daex";
   latest?: WorkPathCheckResult;

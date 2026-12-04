@@ -225,6 +225,11 @@ export function PathStepDetail({
           : null),
     )
     .filter((line): line is string => Boolean(line));
+  // A stale step with one stale check: its sentence goes in the banner only.
+  // Several: the banner is the short title and each check keeps its own line.
+  const staleCheckCount = step.checks.filter((check) => check.status === "stale").length;
+  // A locked step shows no banner, so its stale check keeps its own line.
+  const bannerCarriesStaleDetail = step.status === "stale" && staleCheckCount <= 1;
 
   return (
     <section className="ade-path-surface" aria-label={`${step.title} details`}>
@@ -262,7 +267,7 @@ export function PathStepDetail({
         {step.status === "stale" ? (
           <div className="ade-path-notice" data-tone="warn">
             <strong>{step.reason ?? "Needs recheck"}</strong>
-            {staleDetails.length > 0 ? (
+            {!bannerCarriesStaleDetail ? null : staleDetails.length > 0 ? (
               staleDetails.map((line, index) => <span key={index}>{line}</span>)
             ) : (
               <span>
@@ -378,7 +383,7 @@ export function PathStepDetail({
                     ) : null}
                   </div>
 
-                  {check.status === "stale" && check.staleDetail ? (
+                  {check.status === "stale" && check.staleDetail && !bannerCarriesStaleDetail ? (
                     <p className="ade-path-check-note" data-tone="warn">
                       {check.staleDetail}
                     </p>

@@ -97,6 +97,25 @@ describe("Path engine", () => {
     expect(view!.steps[1]!.status).toBe(nextStatus);
   });
 
+  it.each([
+    ["failing rerun", "passed", "head", "head", "2026-12-03T12:01:00.000Z", "failed", "locked"],
+    ["older cached failure", "passed", "head", "head", "2026-12-03T11:59:00.000Z", "passed", "ready"],
+    ["failed explicit recheck", "failed", "head", "head", undefined, "failed", "locked"],
+    ["incomplete explicit recheck before head is known", "failed", undefined, undefined, undefined, "failed", "locked"],
+    ["new head needs a recheck", "failed", "old", "head", undefined, "blocked", "locked"],
+  ] as const)("PR checks: %s", (_name, outcome, recordedHead, currentHead, failedAt, checkStatus, nextStatus) => {
+    const def = definition([{ ...step, checks: [{ ...check, type: "pr-checks", covers: ["code"] }] }, next]);
+    const saved = run(def, { results: { [resultKey]: [{ ...attempt(outcome, "same"), prHeadSha: recordedHead, detail: "CI receipt" }] } });
+    const facts: WorkPathFacts = {
+      fingerprints: { code: "same" }, prHeadSha: currentHead,
+      prFailure: failedAt ? { headSha: "head", at: failedAt, reason: "Lint failed" } : undefined,
+    };
+    const [view] = views([saved], [["run-a", facts]]);
+    expect(view!.steps[0]!.checks[0]).toMatchObject({ status: checkStatus, history: [{ outcome }] });
+    if (failedAt && checkStatus === "failed") expect(view!.steps[0]!.reason).toBe("Lint failed");
+    expect(view!.steps[1]!.status).toBe(nextStatus);
+  });
+
   it("4. refuses a locked result and names its prerequisites", () => {
     const [view] = views([run(definition())]);
     expect(() => assertWorkPathAction(view!, {
@@ -147,12 +166,47 @@ describe("Path engine", () => {
     } else if (scenario === "different lane") {
       expect(() => validateWorkPathBindings([a, b])).toThrow(/same chat or lane/);
     } else {
-      expect(views([a, b])[0]!.steps[0]).toMatchObject({ status: "locked", waitingOn: [{ runId: "run-b", stepId: "first" }] });
+      expect(views([a, b])[0]!.steps[0]).toMatchObject({
+        status: "locked", reason: "Waiting on other: First", waitingOn: [{ runId: "run-b", stepId: "first" }],
+      });
       b.results[resultKey] = [attempt()];
       expect(views([a, b])[0]!.steps[0]!.status).toBe("ready");
       b.cancelled = true;
       expect(views([a, b])[0]!.steps[0]!.status).toBe("locked");
     }
+  });
+
+  it.each([
+    ["active", false, "stale", "locked"],
+    ["completed", true, "done", "ready"],
+  ] as const)("completion: a %s run under code changes", (_name, completed, prerequisiteStatus, dependentStatus) => {
+    const base = run(definition([{ ...step, checks: [{ ...check, covers: ["code"] }] }, next], "base"), {
+      completed, results: {
+        [resultKey]: [attempt("passed", "old")],
+        ...(completed ? { [workPathCheckKey("second", "check")]: [attempt()] } : {}),
+      },
+    });
+    const downstream = run(definition([{ ...step, needs: [{ path: "base", step: "first" }] }]), {
+      id: "run-b", bindings: { base: base.id },
+    });
+    const [up, down] = views([base, downstream], [[base.id, { fingerprints: { code: "new" }, blockedReason: undefined }]]);
+    expect(up!.steps[0]!.status).toBe(prerequisiteStatus);
+    expect(down!.steps[0]!.status).toBe(dependentStatus);
+    if (completed) {
+      expect(up).toMatchObject({ status: "completed", doneCount: 2, currentStepId: null });
+      expect(up!.steps[0]!.checks[0]!.personActions).toEqual([]);
+      expect(() => assertWorkPathAction(up!, { type: "cancel" }, { kind: "person" })).toThrow(/completed/i);
+    }
+  });
+
+  it.each([
+    ["passed", "same", ["reject"]],
+    ["passed", "new", ["approve", "reject", "waive"]],
+    ["failed", "same", ["approve", "reject", "waive"]],
+  ] as const)("person actions for a %s approval with %s input", (outcome, code, actions) => {
+    const def = definition([{ ...step, checks: [{ ...check, type: "approval", covers: ["code"] }, { ...check, id: "other" }] }]);
+    const [view] = views([run(def, { results: { [resultKey]: [attempt(outcome, "same")] } })], [["run-a", { fingerprints: { code } }]]);
+    expect(view!.steps[0]!.checks[0]!.personActions).toEqual(actions);
   });
 
   it("7. keeps the definition and digest from start", () => {

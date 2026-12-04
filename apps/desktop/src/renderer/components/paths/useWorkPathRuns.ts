@@ -139,12 +139,18 @@ function groupRuns(runs: readonly WorkPathRunView[]): Map<string, WorkPathRunVie
 /**
  * One run changed on its copy. The list shows active runs, plus one that
  * completes while it is listed; a cancelled run leaves it. Older revisions are
- * dropped (see `seen`).
+ * dropped (see `seen`). `replay` re-applies a change buffered during a read
+ * over that read's answer: the change was already counted when it arrived, so
+ * its own revision is accepted again (the read's older snapshot may lack it).
+ *
+ * Answers whether the copy changed at all, so every reader is told: a run that
+ * is not listed (a completed prerequisite the picker offers) still moves
+ * `version`.
  */
-function applyChange(entry: CopyEntry, event: WorkPathChangedEvent): boolean {
+function applyChange(entry: CopyEntry, event: WorkPathChangedEvent, replay = false): boolean {
   const seen = entry.seen.get(event.runId) ?? -1;
   if (event.run) {
-    if (event.run.revision <= seen) return false;
+    if (event.run.revision < seen || (event.run.revision === seen && !replay)) return false;
     entry.seen.set(event.runId, event.run.revision);
   } else {
     entry.seen.set(event.runId, GONE);
@@ -157,8 +163,8 @@ function applyChange(entry: CopyEntry, event: WorkPathChangedEvent): boolean {
   // reach "7 of 7"; the next read of the copy (active runs only) drops it.
   // A cancelled run leaves at once.
   const keep = event.run && (event.run.status === "active" || (event.run.status === "completed" && index >= 0)) ? event.run : null;
-  if (index < 0 && !keep) return false;
-  if (index >= 0 && keep && before[index] === keep) return false;
+  if (index < 0 && !keep) return true;
+  if (index >= 0 && keep && before[index] === keep) return true;
   const after = index >= 0 ? before.filter((_, at) => at !== index) : [...before];
   if (keep) {
     after.push(keep);
@@ -228,7 +234,9 @@ function readCopy(entry: CopyEntry): void {
     if (result.action !== "runs") return;
     entry.runsByChat = mergeRead(entry, result.runs);
     entry.version += 1;
-    for (const event of entry.pending?.values() ?? []) applyChange(entry, event);
+    // Runs started or changed while the read was in flight: the read's older
+    // snapshot may not have them, so replay them over it.
+    for (const event of entry.pending?.values() ?? []) applyChange(entry, event, true);
     entry.pending = null;
     entry.loaded = true;
     entry.error = null;
@@ -290,6 +298,7 @@ registerAccountOwnedCache("workPathRuns", () => {
   }
   // An open picker for another machine's chat belongs to the previous account.
   if (pickerTarget && isAccountOwnedCopyKey(pickerTarget.pin?.key)) openWorkPathPicker(null);
+  if (stepTarget && isAccountOwnedCopyKey(stepTarget.copyKey)) openWorkPathStep(null);
   if (changed) notify();
 });
 
@@ -544,4 +553,30 @@ export function useBindableWorkPathRuns(copyKey: string, pin: OpenProjectBinding
   // A new account starts empty, never with the last account's runs.
   useEffect(() => { setRuns(EMPTY_RUNS); }, [copyKey, chatSessionId, dropEpoch]);
   return runs;
+}
+
+/**
+ * The open step detail. Held outside the row, like the picker, so it stays
+ * open when its chat's row moves or remounts (the chat starts or ends a turn,
+ * a lane group folds) and when the step it shows completes. It closes when
+ * the person closes it or its run leaves the copy.
+ */
+export type WorkPathStepTarget = { copyKey: string; pin: OpenProjectBinding | null; chatSessionId: string; runId: string; stepId: string };
+let stepTarget: WorkPathStepTarget | null = null;
+const stepListeners = new Set<() => void>();
+
+export function openWorkPathStep(target: WorkPathStepTarget | null): void {
+  stepTarget = target;
+  for (const listener of stepListeners) listener();
+}
+
+export function useWorkPathStepTarget(): WorkPathStepTarget | null {
+  return useSyncExternalStore(
+    (listener) => {
+      stepListeners.add(listener);
+      return () => stepListeners.delete(listener);
+    },
+    () => stepTarget,
+    () => stepTarget,
+  );
 }

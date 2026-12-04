@@ -150,6 +150,7 @@ export type StoredWorkPathRun = Omit<WorkPathRunView, "pathId" | "pathName" | "s
   revision?: number;
   definition: WorkPathDefinition;
   cancelled?: boolean;
+  completed?: boolean;
   results: Record<string, WorkPathCheckResult[]>;
 };
 
@@ -160,6 +161,7 @@ export type WorkPathFacts = {
   unavailable?: Partial<Record<WorkPathCoverage, string>>;
   showUnavailable?: boolean;
   prHeadSha?: string;
+  prFailure?: { headSha: string; at: string; reason: string };
   canRefreshPr?: boolean;
   blockedReason?: (check: WorkPathCheckDefinition) => string | undefined;
 };
@@ -215,8 +217,14 @@ function checkView(
   if (blockedReason && (!skipped || staleBecause.length > 0)) return { ...base, personActions: [], status: "blocked", blockedReason };
   if (check.type === "pr-checks" && !skipped) {
     const head = facts.prHeadSha;
-    const verified = latest?.outcome === "passed" && !!latest.prHeadSha && (!head || latest.prHeadSha === head);
-    if (!verified) return {
+    const currentAttempt = latest && (!head || latest.prHeadSha === head || (latest.outcome === "failed" && !latest.prHeadSha));
+    const failure = facts.prFailure;
+    if (!staleBecause.length && currentAttempt && latest.outcome === "passed"
+      && failure && failure.headSha === latest.prHeadSha && failure.at > latest.at) {
+      return { ...base, personActions: [], status: "failed", failureReason: failure.reason };
+    }
+    if (latest?.outcome === "failed" && staleBecause.length) return { ...base, personActions: [], status: "pending" };
+    if (!currentAttempt || (latest.outcome === "passed" && !latest.prHeadSha)) return {
       ...base, personActions: [], status: "blocked",
       blockedReason: head ? `CI results for ${head.slice(0, 7)} are not in yet.` : "The PR's current head is not available yet.",
     };
@@ -242,8 +250,11 @@ function personActions(check: WorkPathCheckView, facts: WorkPathFacts): WorkPath
   const actions: WorkPathCheckView["personActions"] = [];
   const unavailable = check.covers.some((key) => facts.unavailable?.[key]);
   if (!unavailable) {
-    if (check.type === "approval") actions.push("approve", "reject");
-    actions.push("waive");
+    if (check.type === "approval") {
+      if (check.status !== "passed") actions.push("approve");
+      actions.push("reject");
+    }
+    if (check.status !== "passed") actions.push("waive");
     if (check.optional) actions.push("notApplicable");
   }
   if (check.type === "pr-checks" && facts.canRefreshPr) actions.push("recheck");
@@ -267,8 +278,14 @@ export function deriveWorkPathRuns(
     const facts = factsByRun.get(run.id) ?? { fingerprints: {} };
     const checks = step.checks.map((check) => {
       const history = run.results[workPathCheckKey(step.id, check.id)] ?? [];
-      return checkView(check, history, run.cancelled ? { fingerprints: history.at(-1)?.fingerprints ?? {} } : facts);
+      return checkView(check, history, run.cancelled || run.completed ? { fingerprints: history.at(-1)?.fingerprints ?? {} } : facts);
     });
+    if (run.completed) {
+      const result: WorkPathStepView = { id: step.id, title: step.title, instructions: step.instructions, skills: step.skills,
+        status: "done", reason: null, waitingOn: [], checks };
+      memo.set(node, result);
+      return result;
+    }
     const waitingOn = resolve(node).flatMap((dependency) => {
       const needed = view(dependency);
       return needed.status === "done" && (dependency.run === run || !dependency.run.cancelled) ? [] : [{
@@ -283,13 +300,13 @@ export function deriveWorkPathRuns(
     let reason: string | null = null;
     if (waitingOn.length) {
       status = "locked";
-      reason = waitingOn.length === 1 ? `Waiting on ${waitingOn[0]!.stepTitle}` : `Waiting on ${waitingOn.length} steps`;
+      reason = formatWorkPathWait(run.id, waitingOn);
     } else if (stale.length) {
       status = "stale";
       reason = `${coverageLabels[stale[0]!]} changed`;
     } else if (failed) {
       status = "failed";
-      reason = failed.latest?.note || failed.latest?.detail || `${failed.title} failed`;
+      reason = failed.failureReason || failed.latest?.note || failed.latest?.detail || `${failed.title} failed`;
     } else if (blocked) {
       status = "blocked";
       reason = blocked.blockedReason ?? null;
@@ -311,7 +328,7 @@ export function deriveWorkPathRuns(
     const facts = factsByRun.get(run.id);
     // An explicit reader sees unavailable coverage, while dependency and
     // opening decisions use the last known status until a new value exists.
-    const steps = facts?.showUnavailable && !run.cancelled ? knownSteps.map((step) => {
+    const steps = facts?.showUnavailable && !run.cancelled && !run.completed ? knownSteps.map((step) => {
       const checks = step.checks.map((check): WorkPathCheckView => {
         const unavailable = check.covers.map((key) => facts.unavailable?.[key]).find(Boolean);
         if (!unavailable || check.status === "blocked") return check;
@@ -326,7 +343,7 @@ export function deriveWorkPathRuns(
     const knownComplete = knownSteps.every((step) => step.status === "done");
     if (knownComplete) {
       for (const step of steps) {
-        for (const check of step.checks) check.personActions = check.personActions.filter((action) => action !== "recheck");
+        for (const check of step.checks) check.personActions = [];
       }
     }
     const { definition, cancelled, id, revision, source, digest, chatSessionId, laneId, bindings, documents, createdAt, updatedAt } = run;
@@ -339,15 +356,22 @@ export function deriveWorkPathRuns(
   });
 }
 
+function formatWorkPathWait(runId: string, waitingOn: WorkPathStepView["waitingOn"]): string {
+  if (waitingOn.length !== 1) return `Waiting on ${waitingOn.length} steps`;
+  const need = waitingOn[0]!;
+  return `Waiting on ${need.runId === runId ? "" : `${need.pathName}: `}${need.stepTitle}`;
+}
+
 export function assertWorkPathAction(run: WorkPathRunView, action: WorkPathAction, actor: WorkPathActor): void {
   if (run.status === "cancelled") throw new Error("This Path run was cancelled.");
+  if (run.status === "completed") throw new Error("This Path run is completed.");
   if (action.type === "setDocument" || action.type === "cancel") return;
   if ((action.type === "approve" || action.type === "reject" || action.type === "waive") && actor.kind !== "person") {
     throw new Error("Only a person can approve, reject or waive a Path check.");
   }
   const step = run.steps.find((entry) => entry.id === action.stepId);
   if (!step) throw new Error(`Unknown step "${action.stepId}".`);
-  if (step.status === "locked") throw new Error(`This step is locked. Waiting on ${step.waitingOn.map((need) => need.stepTitle).join(", ")}.`);
+  if (step.status === "locked") throw new Error(`This step is locked. ${formatWorkPathWait(run.id, step.waitingOn)}.`);
   if (action.type === "recheck" && action.checkId === undefined) return;
   const check = step.checks.find((entry) => entry.id === action.checkId);
   if (!check) throw new Error(`Unknown check "${action.checkId}".`);
@@ -359,6 +383,7 @@ export function assertWorkPathAction(run: WorkPathRunView, action: WorkPathActio
   }
   if (action.type === "notApplicable" && !check.optional) throw new Error("Only an optional check can be marked not applicable.");
   if ((action.type === "approve" || action.type === "reject") && check.type !== "approval") throw new Error("This is not an approval check.");
+  if (check.status === "passed" && (action.type === "approve" || action.type === "waive")) throw new Error("This check has already passed.");
   if (action.type === "report") {
     if (check.type !== "agent" && check.type !== "skill") throw new Error("Only agent and skill checks accept reports.");
     if (check.blockedReason) throw new Error(check.blockedReason);

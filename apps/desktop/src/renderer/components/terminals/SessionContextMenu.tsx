@@ -107,6 +107,7 @@ import { fallbackChainUnsupportedReason } from "../../../shared/chatFallbackChai
 import { isImeComposing } from "../../lib/imeComposition";
 import { openWorkPathPicker, workPathBridge } from "../paths/useWorkPathRuns";
 import { WorkPathPickerHost } from "../paths/WorkPathPickerHost";
+import { WorkPathStepHost } from "../paths/WorkPathStepHost";
 
 const SESSION_METADATA_GENERATION_ACTIONS: ReadonlyArray<{
   label: string;
@@ -313,6 +314,8 @@ export function SessionContextMenu(props: SessionContextMenuProps) {
       {/* Same reason again: "Run a Path…" closes the menu, and the runs
           block's "+ Run a Path" can unmount with the chat's last run. */}
       <WorkPathPickerHost />
+      {/* A Path step's detail, which has to outlive its row the same way. */}
+      <WorkPathStepHost />
       {autoHandoff ? (
         <AutoHandoffModal
           session={autoHandoff.session}

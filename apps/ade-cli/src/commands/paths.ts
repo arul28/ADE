@@ -14,7 +14,9 @@ export const PATHS_HELP = `Usage:
   All commands take --session <id> (defaults to $DAEX_CHAT_SESSION_ID),
   --machine <name>, and --text or --json. JSON is the default.
   Script checks run in the lane worktree. DAEX_PATH_DIR points to the
-  Path folder, e.g. sh "$DAEX_PATH_DIR/scripts/smoke.sh". Windows uses Git Bash.
+  Path folder, e.g. sh "$DAEX_PATH_DIR/scripts/smoke.sh". Scripts use the files
+  in that folder at recheck time. Marketplace Paths use a fixed installed
+  version. Project Paths use the working tree. Windows uses Git Bash.
   Use the desktop to approve, send back, or waive a check.`;
 
 type Scalar = string | boolean;
