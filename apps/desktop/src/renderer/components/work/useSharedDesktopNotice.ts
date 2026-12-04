@@ -5,6 +5,15 @@ import { dismissToast, showToast } from "../app/toast/toastStore";
 import { macDesktopStatusKey, stopMacDesktopLane, useMacDesktopStatusEntry } from "../chat/macDesktopStatusStore";
 import { plainErrorText } from "../../lib/plainError";
 
+/** Each notice shown, with its watch on the screen it is about. */
+const watches = new Map<string, () => void>();
+
+function endNotice(id: string): void {
+  watches.get(id)?.();
+  watches.delete(id);
+  dismissToast(id);
+}
+
 /**
  * The agent works on the person's own main Windows desktop, and the person
  * closed the tab that says so. A notice with Stop stays until that ends, also
@@ -23,8 +32,14 @@ export function useSharedDesktopNotice({ laneId, runtimePin, tabClosed, displayG
     if (!key || !laneId) return;
     const id = `shared-desktop:${key}`;
     if (!tabClosed || !inUse) {
-      dismissToast(id);
+      endNotice(id);
       return;
+    }
+    // Not this hook's own watch: that one follows the lane in front.
+    if (!watches.has(id)) {
+      watches.set(id, window.ade?.macDesktop?.onEvent?.((event) => {
+        if (event.type === "display-destroyed" && event.laneId === laneId) endNotice(id);
+      }, runtimePin) ?? (() => {}));
     }
     showToast({
       id,

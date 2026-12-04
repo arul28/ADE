@@ -7,8 +7,8 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type SyntheticEvent,
 } from "react";
 import type { LaneDiffMode } from "../../../shared/types";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -716,8 +716,8 @@ export function WorkSidebar({
   if (openTile?.heldByPerson) barMode = "held";
   else if (openTile?.agentNow) barMode = "agent";
   const { takeOver, touch } = handoff;
-  // A simulator answers the first tap, and from then on the agent waits.
-  const onDeviceTouch = (event: ReactPointerEvent<HTMLElement>) => {
+  // A simulator answers the first tap, scroll or key, and from then on the agent waits.
+  const onDeviceTouch = (event: SyntheticEvent<HTMLElement>) => {
     if (!openTile?.kind || !panelChatSessionId) return;
     if ((event.target as Element).closest?.("[data-device-picture]")) touch(openTile, barMode === "agent");
   };
@@ -744,7 +744,13 @@ export function WorkSidebar({
   const content = ToolPanel && effectiveTool ? (
     <div className="flex h-full min-h-0 flex-col">
       {panelBar}
-      <div className="min-h-0 flex-1" onPointerDownCapture={onDeviceTouch}>
+      <div
+        className="min-h-0 flex-1"
+        onPointerDownCapture={onDeviceTouch}
+        onWheelCapture={onDeviceTouch}
+        // Tab only moves the focus past the picture.
+        onKeyDownCapture={(event) => { if (event.key !== "Tab") onDeviceTouch(event); }}
+      >
         <CloudToolGate
           tool={effectiveTool}
           pin={runtimePin}

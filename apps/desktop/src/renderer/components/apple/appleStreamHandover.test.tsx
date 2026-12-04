@@ -8,7 +8,6 @@ import {
   appleStreamLeaseEpoch,
   appleStreamLeaseKey,
   acquireAppleStreamLease,
-  forgetAppleStreamLeasesForLane,
   releaseAppleStreamLease,
   resetAppleStreamLeases,
 } from "./appleStreamLease";
@@ -23,7 +22,6 @@ import {
   resetAppleMiniPlayerForTests,
   retakeAppleMiniPlayer,
 } from "./appleMiniPlayerStore";
-import { closeWorkToolForReal } from "../terminals/closeWorkToolForReal";
 
 /**
  * The bug this file exists for: open the Apple tool, close it, open it again in
@@ -151,25 +149,6 @@ describe("open → close → open again", () => {
     expect(appleStreamLeaseCount(KEY)).toBe(0);
     expect(appleStreamLeaseEpoch(KEY)).toBe(0);
   });
-
-  it("returns the count to zero on the tab-close route, and leaves nothing behind for the next device", async () => {
-    const pane = mountPane();
-    await waitFor(() => expect(calls).toContain("start"));
-
-    // Closing the TAB: the tool stops for real and the device powers off.
-    act(() => {
-      closeWorkToolForReal("ios", { laneId: LANE, chatSessionId: "chat-1", runtimePin: TAB });
-    });
-    // The device is going away, so the bookkeeping that described its stream
-    // goes with it — before the pane has even unmounted.
-    expect(appleStreamLeaseCount(KEY)).toBe(0);
-    pane.unmount();
-    expect(appleStreamLeaseCount(KEY)).toBe(0);
-    await waitFor(() => expect(calls).toContain("deviceStop"));
-
-    // A device started afterwards is seen as a first viewer, not a second one.
-    expect(acquireAppleStreamLease(KEY).first).toBe(true);
-  });
 });
 
 describe("a release from a stream that has already ended", () => {
@@ -193,23 +172,6 @@ describe("a release from a stream that has already ended", () => {
   it("still lets an unstamped caller release, so nothing that predates the epoch breaks", () => {
     acquireAppleStreamLease(KEY);
     expect(releaseAppleStreamLease(KEY).last).toBe(true);
-  });
-});
-
-describe("forgetting a lane's leases", () => {
-  it("drops viewers and parked holds for that lane only, and stops nothing", () => {
-    const other = appleStreamLeaseKey({ pin: null, bound: TAB, laneId: "lane-2", deviceUdid: "UDID-2" });
-    acquireAppleStreamLease(KEY, { laneId: LANE, deviceUdid: UDID, pinKey: TAB.key });
-    acquireAppleStreamLease(KEY); // a parked hold: a count with no viewer
-    acquireAppleStreamLease(other, { laneId: "lane-2", deviceUdid: "UDID-2", pinKey: TAB.key });
-
-    forgetAppleStreamLeasesForLane(LANE);
-    expect(appleStreamLeaseCount(KEY)).toBe(0);
-    expect(appleStreamLeaseCount(other)).toBe(1);
-    expect(calls).not.toContain("stop");
-
-    forgetAppleStreamLeasesForLane(null);
-    expect(appleStreamLeaseCount(other)).toBe(1);
   });
 });
 

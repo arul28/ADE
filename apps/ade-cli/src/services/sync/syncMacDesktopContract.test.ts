@@ -319,6 +319,7 @@ describe("macDesktop web takeover contract", () => {
       laneId: fixture.laneId,
       controllerId: "web:conn-1:tab-token-1",
       controllerLabel: "Arul's browser",
+      ownPointer: false,
     });
     expect(lease.holderId).toBe("web:conn-1:tab-token-1");
   });

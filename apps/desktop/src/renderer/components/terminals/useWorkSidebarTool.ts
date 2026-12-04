@@ -115,6 +115,16 @@ export function closeWorkToolTab(
  */
 const EMPTY_OPEN_TOOLS: WorkSidebarTab[] = [];
 
+/** The write that forgets a tool's ×, or nothing to write when it has none. */
+function withoutClosedTool(
+  closed: readonly WorkSidebarTab[],
+  tool: WorkSidebarTab | null,
+): Partial<Pick<WorkProjectViewState, "workSidebarClosedTools">> {
+  return tool && closed.includes(tool)
+    ? { workSidebarClosedTools: closed.filter((entry) => entry !== tool) }
+    : {};
+}
+
 export function useWorkSidebarTool(
   laneId: string | null,
   runtimePin: OpenProjectBinding | null = null,
@@ -225,7 +235,7 @@ export function useWorkSidebarTool(
       workSidebarOpenTools: next
         ? openWorkToolTab(current.openTools, next)
         : [...current.openTools],
-      workSidebarClosedTools: current.closedTools.filter((entry) => entry !== next),
+      ...withoutClosedTool(current.closedTools, next),
     });
   }, [write]);
 
@@ -253,7 +263,7 @@ export function useWorkSidebarTool(
       write({
         workSidebarTool: current.tool,
         workSidebarOpenTools: openWorkToolTab(current.openTools, next),
-        workSidebarClosedTools: current.closedTools.filter((entry) => entry !== next),
+        ...withoutClosedTool(current.closedTools, next),
       });
     },
     [write],
@@ -261,7 +271,7 @@ export function useWorkSidebarTool(
 
   const noteToolEnded = useCallback((ended: WorkSidebarTab) => {
     const { closedTools: closed } = latestStrip.current;
-    if (closed.includes(ended)) write({ workSidebarClosedTools: closed.filter((entry) => entry !== ended) });
+    if (closed.includes(ended)) write(withoutClosedTool(closed, ended));
   }, [write]);
 
   const closeTool = useCallback(

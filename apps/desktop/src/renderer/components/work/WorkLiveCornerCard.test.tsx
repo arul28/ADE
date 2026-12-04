@@ -207,6 +207,8 @@ function renderCard(overrides: Partial<Parameters<typeof WorkLiveCornerCard>[0]>
     activeTool: "git" as Parameters<typeof WorkLiveCornerCard>[0]["activeTool"],
     chatSessionId: "chat-1" as string | null,
     runtimePin: null,
+    closedTools: [],
+    onToolEnded: vi.fn(),
     onPick,
     ...overrides,
   };
