@@ -4,7 +4,7 @@ import { THIS_MACHINE_ID, THIS_MACHINE_NAME } from "../../../shared/machineIdent
 import { sameMachineKey } from "../../../shared/machineAddress";
 import type { RemoteRuntimeConnectionStatus } from "../../../shared/types";
 import type { BotHome, BotMachineTarget, BotSummary } from "../../../shared/types/bots";
-import { peekLocalSyncStatus, readLocalSyncStatus } from "../../lib/localSyncStatusReader";
+import { isDegradedSyncSnapshot, peekLocalSyncStatus, readLocalSyncStatus } from "../../lib/localSyncStatusReader";
 import { connectionOnline } from "../../state/laneMachineRouting";
 import { useRemoteConnectionSnapshot } from "../../state/projectMachines";
 
@@ -104,13 +104,35 @@ export function resolveBotHome(
   };
 }
 
+/**
+ * This computer's id as the last window read it: a scout that lives here opens
+ * without waiting for the brain to say it again. The read still runs and corrects it.
+ */
+const LOCAL_DEVICE_ID_KEY = "ade.bots.localDeviceId.v1";
+
+function lastLocalDeviceId(): string | null {
+  try {
+    return window.localStorage.getItem(LOCAL_DEVICE_ID_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function keepLocalDeviceId(id: string | null): void {
+  try {
+    if (id) window.localStorage.setItem(LOCAL_DEVICE_ID_KEY, id);
+  } catch {
+    // Storage full or off: the next window reads it from the brain.
+  }
+}
+
 let localDeviceIdCache: string | null = null;
 const localDeviceIdListeners = new Set<(id: string | null) => void>();
 let localDeviceIdRead: Promise<void> | null = null;
 
 /** This computer's sync device id, read once per window (null until it answers, or on the web client). */
 export function useLocalDeviceId(): string | null {
-  const [id, setId] = useState<string | null>(() => localDeviceIdCache ?? peekLocalSyncStatus()?.localDevice?.deviceId?.trim() ?? null);
+  const [id, setId] = useState<string | null>(() => localDeviceIdCache ?? peekLocalSyncStatus()?.localDevice?.deviceId?.trim() ?? lastLocalDeviceId());
   useEffect(() => {
     if (localDeviceIdCache) {
       setId(localDeviceIdCache);
@@ -120,7 +142,13 @@ export function useLocalDeviceId(): string | null {
     if (!localDeviceIdRead && typeof window !== "undefined" && typeof window.ade?.sync?.getLocalStatus === "function") {
       localDeviceIdRead = readLocalSyncStatus().then(
         (status) => {
+          // A machine too busy to answer names no device: the next page asks again.
+          if (isDegradedSyncSnapshot(status)) {
+            localDeviceIdRead = null;
+            return;
+          }
           localDeviceIdCache = status?.localDevice?.deviceId?.trim() || null;
+        keepLocalDeviceId(localDeviceIdCache);
           for (const listener of localDeviceIdListeners) listener(localDeviceIdCache);
         },
         () => {

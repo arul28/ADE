@@ -1,10 +1,13 @@
-import { memo, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
-import { Archive, ChatCircleDots, Desktop, DotsThree, House, MagnifyingGlass, Plus, SpinnerGap } from "@phosphor-icons/react";
+import { memo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { Archive, ChatCircle, Desktop, DotsThree, House, MagnifyingGlass, Plus, PushPin, SpinnerGap, WarningCircle } from "@phosphor-icons/react";
+import { THIS_MACHINE_NAME } from "../../../shared/machineIdentity";
 import { BRAND } from "../../../shared/brand";
-import { MENU_ITEM_CLASS, MENU_SURFACE_CLASS } from "../ui/paneMenuTokens";
+import { BotAvatar } from "../bots/avatar/BotAvatar";
+import { MENU_CONTENT_CLASS, MENU_ITEM_CLASS } from "../ui/paneMenuTokens";
+import { RailCount, RailSections } from "./RailSections";
 import type { PersonalChatRow } from "./personalChatMachines";
 import { cn } from "../ui/cn";
-import { Z_LAYERS } from "../ui/zLayers";
 import { ToolLogo } from "../terminals/ToolLogos";
 import { providerChatAccent } from "../chat/chatSurfaceTheme";
 import { providerToolType, relativeTime, sessionRowDetail, sessionRowStatus, sessionTitle } from "./sessionHelpers";
@@ -23,13 +26,11 @@ const STATUS_TONE_CLASS: Record<SessionStatusTone, string> = {
 
 const EMPTY_IDS: ReadonlySet<string> = new Set();
 
-/** A machine whose chats the rail lists, and how its last read went. */
-export type ProjectlessSidebarMachine = {
-  id: string;
-  name: string;
-  status: "ok" | "loading" | "error";
-  message: string | null;
-};
+/** A machine whose chats could not be read. */
+export type UnreadMachine = { id: string; name: string; message: string | null };
+
+/** The scouts' section: their list and its header's count. */
+export type RailTop = { list: ReactNode; count: ReactNode };
 
 /** The in-place rename field: Enter or blur saves, Escape cancels. */
 function RenameField({ initial, onCommit, onCancel }: {
@@ -71,6 +72,7 @@ export type ChatRailRowProps = {
   active: boolean;
   /** Picked with shift / cmd / ctrl-click. */
   picked: boolean;
+  pinned?: boolean;
   renaming: boolean;
   menuOpen: boolean;
   onRowClick: (id: string, event: ReactMouseEvent) => void;
@@ -79,11 +81,12 @@ export type ChatRailRowProps = {
   onRenameCancel?: () => void;
 };
 
-/** One chat in the rail. The Scouts list's Pinned section draws pinned chats with it too. */
+/** One chat in the rail. */
 export const ChatRailRow = memo(function ChatRailRow({
   session,
   active,
   picked,
+  pinned = false,
   renaming,
   menuOpen,
   onRowClick,
@@ -117,7 +120,6 @@ export const ChatRailRow = memo(function ChatRailRow({
           }
         : undefined}
     >
-      {active ? <span aria-hidden className="absolute inset-y-1.5 left-0 w-[3px] rounded-full bg-accent" /> : null}
       <button
         type="button"
         // A shift-click extends the selection; without this it
@@ -125,26 +127,29 @@ export const ChatRailRow = memo(function ChatRailRow({
         onMouseDown={(event) => { if (event.shiftKey) event.preventDefault(); }}
         onClick={(event) => onRowClick(session.rowId, event)}
         className={cn(
-          "flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2.5 text-left transition-colors",
+          "flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors",
           picked
             ? "bg-accent/[0.11] ring-1 ring-inset ring-accent/25"
-            : active ? "bg-fg/[0.075]" : "hover:bg-fg/[0.04]",
+            : active ? "bg-fg/[0.09]" : "hover:bg-fg/[0.045]",
         )}
       >
-        <span className="relative mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-fg/[0.06] bg-black/20">
-          <ToolLogo toolType={providerToolType(session.provider)} size={15} />
+        <span className="relative flex h-6 w-6 shrink-0 items-center justify-center">
+          <ToolLogo toolType={providerToolType(session.provider)} size={17} />
           {streaming ? (
             <span aria-hidden className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full border border-bg" style={{ background: dotColor, boxShadow: `0 0 6px ${dotColor}` }} />
           ) : null}
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate font-sans text-[12px] font-medium text-fg/82">{sessionTitle(session)}</span>
-          <span className="mt-0.5 flex min-w-0 items-center gap-1.5 font-sans text-[10px] text-muted-fg/42">
+          <span className="flex items-center gap-1">
+            <span className="min-w-0 truncate font-sans text-[12px] font-medium text-fg/88">{sessionTitle(session)}</span>
+            {pinned ? <PushPin size={10} weight="fill" aria-label="Pinned" className="shrink-0 text-muted-fg/45" /> : null}
+          </span>
+          <span className="flex min-w-0 items-center gap-1.5 font-sans text-[10.5px] leading-[15px] text-muted-fg/60">
             {status ? (
               <span className={cn("shrink-0 font-medium", STATUS_TONE_CLASS[status.tone])}>{status.label}</span>
             ) : null}
             {session.machineName ? (
-              <span className="flex shrink-0 items-center gap-0.5 text-muted-fg/55" title={`On ${session.machineName}`}>
+              <span className="flex shrink-0 items-center gap-0.5 text-muted-fg/70" title={`On ${session.machineName}`}>
                 <Desktop size={9} aria-hidden />
                 <span className="max-w-[88px] truncate">{session.machineName}</span>
               </span>
@@ -152,7 +157,7 @@ export const ChatRailRow = memo(function ChatRailRow({
             <span className="min-w-0 truncate">{sessionRowDetail(session)}</span>
           </span>
         </span>
-        <span className="mt-0.5 shrink-0 font-sans text-[9px] tabular-nums text-muted-fg/35 group-hover:hidden">{relativeTime(session.lastActivityAt)}</span>
+        <span className="shrink-0 self-start pt-0.5 font-sans text-[10px] tabular-nums text-muted-fg/50 group-hover:hidden">{relativeTime(session.lastActivityAt)}</span>
       </button>
       {onRowContextMenu ? (
         <button
@@ -163,7 +168,7 @@ export const ChatRailRow = memo(function ChatRailRow({
             onRowContextMenu(session.rowId, { x: rect.left, y: rect.bottom + 4 });
           }}
           className={cn(
-            "absolute right-2 top-2 h-6 w-6 items-center justify-center rounded-md text-muted-fg/45 hover:bg-fg/[0.08] hover:text-fg group-hover:flex",
+            "absolute right-2 top-1/2 h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-fg/45 hover:bg-fg/[0.08] hover:text-fg group-hover:flex",
             menuOpen ? "flex" : "hidden",
           )}
           aria-label={`More actions for ${sessionTitle(session)}`}
@@ -177,10 +182,61 @@ export const ChatRailRow = memo(function ChatRailRow({
   );
 });
 
+const RAIL_ICON_BUTTON = "kit-icon-btn !h-8 !w-8 shrink-0";
+
+/** The rail's one way to start something: a new scout or a new chat. */
+function NewMenu({ onNewBot, onNewChat }: { onNewBot: () => void; onNewChat: () => void }) {
+  const items = [
+    {
+      label: `New ${BRAND.BOT_NOUN}`,
+      hint: "Remembers, and works on its own",
+      face: <BotAvatar look={{ animal: "fox", color: "orange" }} size={28} />,
+      onSelect: onNewBot,
+    },
+    {
+      label: "New chat",
+      hint: "One question, no project",
+      face: <ChatCircle size={19} className="text-muted-fg/75" />,
+      onSelect: onNewChat,
+    },
+  ];
+  return (
+    <DropdownMenu.Root modal={false}>
+      <DropdownMenu.Trigger asChild>
+        <button
+          type="button"
+          className={cn(RAIL_ICON_BUTTON, "text-fg/80 data-[state=open]:bg-[var(--kit-active)] data-[state=open]:text-fg")}
+          aria-label={`New ${BRAND.BOT_NOUN} or chat`}
+          title={`New ${BRAND.BOT_NOUN} or chat`}
+          data-onboarding-anchor="new-scout"
+          data-testid="rail-new-button"
+        >
+          <Plus size={15} />
+        </button>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content className={cn(MENU_CONTENT_CLASS, "w-[252px]")} side="bottom" align="end" sideOffset={6} data-testid="rail-new-menu">
+          {items.map((item) => (
+            <DropdownMenu.Item key={item.label} className={cn(MENU_ITEM_CLASS, "gap-2.5 py-2")} onSelect={item.onSelect}>
+              <span aria-hidden className="flex h-7 w-7 shrink-0 items-center justify-center">{item.face}</span>
+              <span className="min-w-0">
+                <span className="block text-[12.5px] font-medium leading-4 text-fg">{item.label}</span>
+                <span className="block text-[11px] leading-4 text-muted-fg/70">{item.hint}</span>
+              </span>
+            </DropdownMenu.Item>
+          ))}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
+}
+
 export function ProjectlessSidebar({
   standalone,
-  machines,
-  grouped,
+  unreadMachines,
+  onRetryMachines,
+  rows,
+  pinnedIds,
   loading,
   query,
   onQueryChange,
@@ -203,9 +259,12 @@ export function ProjectlessSidebar({
   mobileListOpen,
 }: {
   standalone: boolean;
-  /** Every machine whose chats are listed. */
-  machines: ProjectlessSidebarMachine[];
-  grouped: Array<[string, PersonalChatRow[]]>;
+  /** Machines whose chats could not be read; the rail says nothing about the others. */
+  unreadMachines: readonly UnreadMachine[];
+  onRetryMachines: () => void;
+  /** The chats, in the order drawn. */
+  rows: readonly PersonalChatRow[];
+  pinnedIds: ReadonlyMap<string, number>;
   loading: boolean;
   query: string;
   onQueryChange: (value: string) => void;
@@ -233,30 +292,43 @@ export function ProjectlessSidebar({
   onListKeyDown?: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
   onNewChat: () => void;
   /**
-   * The Scouts tab: "New" offers a new scout beside a new chat, the title
-   * and the search name both, and `railTop` (the scouts) sits above the chats.
+   * The Scouts tab: "+" offers a new scout beside a new chat, the search
+   * names both, and `railTop` (the scouts) is a section above the chats.
    */
   onNewBot?: () => void;
-  railTop?: ReactNode;
+  railTop?: RailTop;
   onBack: () => void;
   mobileListOpen: boolean;
 }) {
-  const scouts = onNewBot != null;
-  const [newMenuOpen, setNewMenuOpen] = useState(false);
-  const newMenuRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    if (!newMenuOpen) return undefined;
-    const close = (event: PointerEvent | KeyboardEvent) => {
-      if (event instanceof KeyboardEvent ? event.key === "Escape" : !newMenuRef.current?.contains(event.target as Node)) setNewMenuOpen(false);
-    };
-    window.addEventListener("pointerdown", close, true);
-    window.addEventListener("keydown", close, true);
-    return () => {
-      window.removeEventListener("pointerdown", close, true);
-      window.removeEventListener("keydown", close, true);
-    };
-  }, [newMenuOpen]);
-  const title = showArchived ? "Archived" : scouts ? BRAND.BOTS_TAB_LABEL : "Chats";
+  const searchLabel = showArchived ? "Search archived chats" : railTop ? `Search ${BRAND.BOTS_NOUN} and chats` : "Search chats";
+  const chats = (
+    <>
+      {loading ? <div className="flex justify-center py-10 text-muted-fg/35"><SpinnerGap size={17} className="animate-spin" /></div> : null}
+      {!loading && rows.length === 0 ? (
+        <p className="px-2 py-1 font-sans text-[11px] leading-5 text-muted-fg/55">
+          {query.trim() ? "No chats match." : showArchived ? "No archived chats." : "No chats yet. Start with anything on your mind."}
+        </p>
+      ) : null}
+      <div className="space-y-px">
+        {rows.map((session) => (
+          <ChatRailRow
+            key={session.rowId}
+            session={session}
+            active={session.rowId === selectedId}
+            picked={multiSelectedIds.has(session.rowId)}
+            pinned={pinnedIds.has(session.rowId)}
+            renaming={renamingId === session.rowId}
+            menuOpen={menuOpenId === session.rowId}
+            onRowClick={onRowClick}
+            onRowContextMenu={onRowContextMenu}
+            onRenameCommit={onRenameCommit}
+            onRenameCancel={onRenameCancel}
+          />
+        ))}
+      </div>
+    </>
+  );
+  const unreadNames = unreadMachines.map((machine) => (machine.name === THIS_MACHINE_NAME ? "this computer" : machine.name)).join(", ");
   return (
     <aside className={cn(
       "ade-chat-scene-plane relative w-[286px] shrink-0 border-r border-fg/[0.06] bg-black/[0.12]",
@@ -265,14 +337,21 @@ export function ProjectlessSidebar({
     )}>
       <div aria-hidden className="pointer-events-none absolute inset-0 hidden max-md:block" style={{ background: "var(--color-bg)" }} />
       <div className="relative z-10 flex h-full min-h-0 flex-col">
-        <div className="flex items-center gap-2 px-3 pb-2 pt-3">
+        <div className="flex items-center gap-1.5 px-3 py-2.5">
           {standalone ? (
-            <button type="button" onClick={onBack} className="flex h-8 w-8 items-center justify-center rounded-lg text-fg/55 hover:bg-fg/[0.06] hover:text-fg" aria-label="Back to home">
-              <House size={16} />
+            <button type="button" onClick={onBack} className={RAIL_ICON_BUTTON} aria-label="Back to home">
+              <House size={15} />
             </button>
           ) : null}
-          <div className="min-w-0 flex-1">
-            <div className="font-sans text-[15px] font-semibold tracking-tight">{title}</div>
+          <div className="relative min-w-0 flex-1">
+            <MagnifyingGlass size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-fg/55" />
+            <input
+              value={query}
+              onChange={(event) => onQueryChange(event.target.value)}
+              placeholder={showArchived ? searchLabel : "Search"}
+              aria-label={searchLabel}
+              className="h-8 w-full rounded-[var(--radius-md)] border border-transparent bg-fg/[0.05] pl-8 pr-2 font-sans text-[12px] text-fg outline-none transition-colors placeholder:text-muted-fg/55 focus:border-fg/20"
+            />
           </div>
           {onToggleArchived ? (
             <button
@@ -281,124 +360,42 @@ export function ProjectlessSidebar({
               aria-pressed={showArchived}
               aria-label={showArchived ? "Back to chats" : "Show archived chats"}
               title={showArchived ? "Back to chats" : "Archived chats"}
-              className={cn(
-                "flex h-8 w-8 items-center justify-center rounded-lg transition-colors",
-                showArchived ? "bg-fg/[0.08] text-fg" : "text-muted-fg/50 hover:bg-fg/[0.06] hover:text-fg",
-              )}
+              className={cn(RAIL_ICON_BUTTON, showArchived && "!bg-[var(--kit-active)] !text-fg")}
             >
-              <Archive size={14} />
+              <Archive size={15} />
             </button>
           ) : null}
-          <div className="relative" ref={newMenuRef}>
-            <button
-              type="button"
-              className="flex h-8 items-center gap-1.5 rounded-lg border border-accent/25 bg-accent/10 px-2.5 font-sans text-[11px] font-medium text-accent hover:bg-accent/15"
-              onClick={scouts ? () => setNewMenuOpen((open) => !open) : onNewChat}
-              aria-haspopup={scouts ? "menu" : undefined}
-              aria-expanded={scouts ? newMenuOpen : undefined}
-              data-onboarding-anchor={scouts ? "new-scout" : undefined}
-              data-testid="rail-new-button"
-            >
-              <Plus size={13} weight="bold" /> New
+          {onNewBot ? <NewMenu onNewBot={onNewBot} onNewChat={onNewChat} /> : (
+            <button type="button" className={cn(RAIL_ICON_BUTTON, "text-fg/80")} onClick={onNewChat} aria-label="New chat" title="New chat" data-testid="rail-new-button">
+              <Plus size={15} />
             </button>
-            {scouts && newMenuOpen ? (
-              <div
-                role="menu"
-                className={cn(MENU_SURFACE_CLASS, "absolute right-0 top-9 w-[168px]")}
-                style={{ zIndex: Z_LAYERS.popover }}
-                data-testid="rail-new-menu"
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={cn(MENU_ITEM_CLASS, "w-full text-left hover:bg-fg/[0.07]")}
-                  onClick={() => { setNewMenuOpen(false); onNewBot?.(); }}
-                >
-                  <Plus size={13} className="text-muted-fg/60" /> New {BRAND.BOT_NOUN}
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={cn(MENU_ITEM_CLASS, "w-full text-left hover:bg-fg/[0.07]")}
-                  onClick={() => { setNewMenuOpen(false); onNewChat(); }}
-                >
-                  <ChatCircleDots size={13} className="text-muted-fg/60" /> New chat
-                </button>
-              </div>
-            ) : null}
-          </div>
-        </div>
-        <div className="sticky top-0 z-10 mx-3 mb-2">
-          <MagnifyingGlass size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-fg/40" />
-          <input value={query} onChange={(event) => onQueryChange(event.target.value)} placeholder={showArchived ? "Search archived chats" : scouts ? `Search ${BRAND.BOTS_NOUN} and chats` : "Search chats"} aria-label={scouts ? `Search ${BRAND.BOTS_NOUN} and chats` : "Search chats"} className="h-8 w-full rounded-lg border border-fg/[0.06] bg-fg/[0.025] pl-8 pr-2 font-sans text-[11px] text-fg outline-none placeholder:text-muted-fg/35 focus:border-accent/30" />
+          )}
         </div>
         {selectionToolbar}
-        <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3" onKeyDown={onListKeyDown}>
-          {showArchived ? null : railTop}
-          {railTop && !showArchived && (grouped.length > 0 || loading) ? (
-            <div className="px-2 pb-1 pt-1 font-sans text-[10px] font-medium uppercase tracking-[0.08em] text-muted-fg/40">Chats</div>
-          ) : null}
-          {loading ? <div className="flex justify-center py-10 text-muted-fg/35"><SpinnerGap size={17} className="animate-spin" /></div> : null}
-          {!loading && grouped.length === 0 ? (
-            <div className={cn("text-center font-sans text-[11px] leading-5 text-muted-fg/40", railTop && !showArchived ? "px-2 py-3 text-left" : "px-4 py-10")}>
-              {query.trim()
-                ? "No chats match."
-                : showArchived
-                  ? "No archived chats."
-                  : railTop
-                    ? "No chats yet."
-                    : <>No chats yet.<br />Start with anything on your mind.</>}
-            </div>
-          ) : null}
-          {grouped.map(([label, rows]) => (
-            <div key={label} className="mb-3">
-              <div className="px-2 pb-1 pt-2 font-sans text-[10px] font-medium uppercase tracking-[0.08em] text-muted-fg/40">{label}</div>
-              <div className="space-y-0.5">
-                {rows.map((session) => (
-                  <ChatRailRow
-                    key={session.rowId}
-                    session={session}
-                    active={session.rowId === selectedId}
-                    picked={multiSelectedIds.has(session.rowId)}
-                    renaming={renamingId === session.rowId}
-                    menuOpen={menuOpenId === session.rowId}
-                    onRowClick={onRowClick}
-                    onRowContextMenu={onRowContextMenu}
-                    onRenameCommit={onRenameCommit}
-                    onRenameCancel={onRenameCancel}
-                  />
-                ))}
-              </div>
-            </div>
-          ))}
-        </div>
-        {/* Chats from every machine listed here are in the rail. A machine that
-            did not answer is named, so a short list is never a silent one. */}
-        <div className="border-t border-fg/[0.05] px-3 py-2" aria-label="Machines listed">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            {machines.map((machine) => (
-              <span
-                key={machine.id}
-                className="flex min-w-0 max-w-full items-center gap-1.5"
-                title={machine.status === "error"
-                  ? `${machine.name}: ${machine.message ?? "its chats could not be read"}`
-                  : machine.status === "loading" ? `Reading chats on ${machine.name}` : `Chats on ${machine.name}`}
-              >
-                <span
-                  aria-hidden
-                  className={cn(
-                    "h-1.5 w-1.5 shrink-0 rounded-full",
-                    machine.status === "error" ? "bg-amber-400/80" : machine.status === "loading" ? "bg-fg/25" : "bg-emerald-400/70",
-                  )}
-                />
-                <Desktop size={12} aria-hidden className="shrink-0 text-muted-fg/45" />
-                <span className={cn("min-w-0 truncate font-sans text-[10px]", machine.status === "error" ? "text-amber-200/70" : "text-muted-fg/60")}>
-                  {machine.name}
-                </span>
-              </span>
-            ))}
+        <RailSections
+          showAll={Boolean(query.trim())}
+          sections={[
+            ...(railTop && !showArchived ? [{ id: "scouts", label: BRAND.BOTS_TAB_LABEL, aside: railTop.count, children: railTop.list }] : []),
+            {
+              id: showArchived ? "archived" : "chats",
+              label: showArchived ? "Archived chats" : "Chats",
+              aside: rows.length ? <RailCount value={rows.length} /> : null,
+              onKeyDown: onListKeyDown,
+              children: chats,
+            },
+          ]}
+        />
+        {unreadMachines.length ? (
+          <div
+            role="status"
+            className="flex items-center gap-2 border-t border-fg/[0.06] px-3 py-2 font-sans text-[11px] text-muted-fg/80"
+            title={unreadMachines.map((machine) => `${machine.name}: ${machine.message ?? "its chats could not be read"}`).join("\n")}
+          >
+            <WarningCircle size={13} aria-hidden className="shrink-0 text-warning" />
+            <span className="min-w-0 flex-1 truncate">{`Can't load chats from ${unreadNames}`}</span>
+            <button type="button" className="shrink-0 rounded px-1 text-fg/80 hover:bg-fg/[0.06] hover:text-fg" onClick={onRetryMachines}>Retry</button>
           </div>
-        </div>
+        ) : null}
       </div>
     </aside>
   );

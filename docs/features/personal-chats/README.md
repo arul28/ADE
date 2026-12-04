@@ -38,7 +38,7 @@ connected computer; a person with no computer online sees none.
 | `apps/desktop/src/renderer/components/personalChats/PersonalChatsPage.tsx` | The Chats page: rail, model catalog, link routing, Browser/Terminal panels, and the real `AgentChatPane` scoped to the chat's machine. |
 | `…/personalChats/personalChatMachines.ts` | Lists chats across connected machines, routes each machine's calls and stream, the new-chat machine picker. |
 | `…/personalChats/personalAgentChatApi.ts` | Re-points the pane's `agentChat` API at `personalChats.*`; unsupported actions refuse instead of reaching a project runtime. |
-| `…/personalChats/ProjectlessSidebar.tsx`, `sessionHelpers.ts` | The conversation rail (pinned, then by recency; search; machine badges; rename, pin, archive, delete) and its helpers. |
+| `…/personalChats/ProjectlessSidebar.tsx`, `sessionHelpers.ts` | The conversation rail ([its two sections](../bots/README.md)): chats pinned first, then by recency; search; rename, pin, archive, delete. And its helpers. |
 | `apps/desktop/src/renderer/components/chat/agentChatApi.tsx` | `ChatPaneScope` / `useAgentChatApi`; no scope means project chat. |
 | `apps/desktop/src/renderer/components/chat/chatSurfaceTheme.ts` | Provider accent (`effectiveChatAccent`, `chatAccentContrast`). |
 | `apps/desktop/src/renderer/components/app/` | `/chats` route and the machine-level Chats tab (`personalChatsTabOpen` in `state/appStore.ts`, rendered by `ShellNavTab.tsx`). |

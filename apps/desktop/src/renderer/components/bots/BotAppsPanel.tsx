@@ -7,6 +7,7 @@ import {
   type ComposioApprovalDecision,
   type ComposioApprovalRecord,
   type ComposioConnectionRecord,
+  composioAccountLine,
 } from "../../../shared/composioConnections";
 import { ipcErrorMessage } from "../../lib/format";
 import { SettingsToggle } from "../settings/primitives";
@@ -166,7 +167,7 @@ export function BotAppsPanel({ bot, home }: { bot: BotSummary; home: BotHomeView
                     <span className="ade-cto-row-icon"><PlugsConnected size={13} /></span>
                     <span className="ade-cto-row-body">
                       <span className="ade-cto-row-title">{appName(connection)}</span>
-                      <span className="ade-cto-row-detail">{connection.label || connection.accountHint || ""}</span>
+                      <span className="ade-cto-row-detail">{composioAccountLine(connection)}</span>
                     </span>
                     <SettingsToggle
                       label={`${bot.name} can use ${appName(connection)}`}

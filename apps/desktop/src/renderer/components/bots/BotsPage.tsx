@@ -4,7 +4,7 @@ import { isBotId, type BotId } from "../../../shared/types/bots";
 import { botsSnapshot, refreshBots, useBotsById, useBotsLoad } from "../../state/botsStore";
 import { PersonalChatsPage, type AdoptedChat, type MakeScoutRequest } from "../personalChats/PersonalChatsPage";
 import { machineScopedId } from "../../state/foreignMachineReads";
-import { BotRailList, type BotRailPinnedChats } from "./BotRailList";
+import { BotRailCount, BotRailList } from "./BotRailList";
 import { forgetBotsTabPath, readBotsTabPath, rememberBotsTabPath } from "./botsTabMemory";
 import "./bots.css";
 
@@ -127,9 +127,10 @@ export function BotsPage({ standalone = false }: { standalone?: boolean }) {
   const openBot = useCallback((id: BotId) => navigate(botPath(id)), [navigate]);
   const selectedBotId = route.kind === "bot" || route.kind === "botChat" ? route.botId : null;
   const railTop = useCallback(
-    (query: string, pinnedChats: BotRailPinnedChats) => (
-      <BotRailList query={query} selectedBotId={selectedBotId} onOpen={openBot} pinnedChats={pinnedChats} />
-    ),
+    (query: string) => ({
+      count: <BotRailCount query={query} />,
+      list: <BotRailList query={query} selectedBotId={selectedBotId} onOpen={openBot} />,
+    }),
     [openBot, selectedBotId],
   );
   const onChatOpened = useCallback(() => {

@@ -234,6 +234,15 @@ export function composioCuratedApp(slug: string | null | undefined): ComposioCur
   return CURATED_BY_SLUG.get(slug.trim().toLowerCase()) ?? null;
 }
 
+/** Which account a connection is, in one line: the name the person gave it, then the app's own email or username. */
+export function composioAccountLine(connection: { toolkitSlug: string; label: string; accountHint: string | null }): string {
+  const appName = composioCuratedApp(connection.toolkitSlug)?.name ?? connection.toolkitSlug;
+  const label = connection.label.trim();
+  const hint = connection.accountHint?.trim() ?? "";
+  const named = label.toLowerCase() !== appName.toLowerCase() && label.toLowerCase() !== hint.toLowerCase();
+  return [named ? label : "", hint].filter(Boolean).join(" · ");
+}
+
 /** Whether a Composio app should default to the current project when connected inside a project. */
 export function defaultProjectScopeForComposioApp(slug: string | null | undefined): DefaultAppProjectScope {
   const app = composioCuratedApp(slug);

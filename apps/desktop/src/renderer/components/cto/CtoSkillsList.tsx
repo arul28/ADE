@@ -152,7 +152,7 @@ export function CtoSkillsList({
   return (
     <div className="flex min-w-0 flex-col gap-1">
       {skills.length === 0 && draftName == null ? (
-        <CtoEmptyLine icon={<BookOpen size={14} />}>No skills yet. The CTO saves one after a kind of task it will do again.</CtoEmptyLine>
+        <CtoEmptyLine icon={<BookOpen size={14} />}>No skills yet. One is saved after a kind of task that comes back.</CtoEmptyLine>
       ) : null}
       {skills.length > 0 ? (
         <ul className="m-0 flex list-none flex-col p-0">

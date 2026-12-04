@@ -210,6 +210,17 @@ the computer). A bare `#123` in the transcript is asked of GitHub first, so an
 issue opens as an issue. The iPhone lists
 these chats in Now without opening them.
 
+The rail has two sections, Scouts and Chats (`RailSections`, laid out by
+`layoutRailSections`). Open sections share the height and scroll on their own,
+so the top of each list always shows; a collapsed one drops to the bottom as its
+header. The choice is kept per computer, and a search opens both. Scouts are in
+one order (`botRailOrder`): waiting on the person, pinned, then the latest. The
+rail names a computer only when its chats can't be read.
+
+A scout's page draws the chat its registry status names at once
+(`registrySummary`) and asks its home behind it (`ensureSession`); a send waits
+for that answer. Only a scout with no chat yet shows "Opening…".
+
 In a narrow window (under 768 px) the rail overlays the pane. Opening a scout
 or one of its chats puts the rail away, and a button in the page's top-left
 corner brings it back (`PersonalChatsPage`, `.ade-bots-content-list-btn`).

@@ -113,7 +113,7 @@ export function CtoMemoryPanel({
           group={CTO_SETTINGS_GROUP}
           anchor="cto.memory.rules"
           title="Rules"
-          hint="Yours and the CTO's, followed every turn"
+          hint="Followed every turn"
         >
           <AutosaveTextArea
             ariaLabel="Rules"

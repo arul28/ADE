@@ -7,6 +7,7 @@
  */
 
 import {
+  composioAccountLine,
   composioCuratedApp,
   type ComposioConnectionRecord,
 } from "../../../../shared/composioConnections";
@@ -73,13 +74,10 @@ export function connectedAppsForMachine(args: {
       continue;
     }
     const appName = composioCuratedApp(conn.toolkitSlug)?.name ?? conn.toolkitSlug;
-    const accountSub = conn.label && conn.label.toLowerCase() !== appName.toLowerCase()
-      ? [conn.label, conn.accountHint].filter(Boolean).join(" · ")
-      : (conn.accountHint ?? null);
     items.push({
       key: `composio:${conn.id}`,
       title: appName,
-      value: accountSub,
+      value: composioAccountLine(conn) || null,
       side: projectsScopeSideLabel(conn.projects),
       icon: { kind: "composio", slug: conn.toolkitSlug, name: appName },
       openAnchor: `app-${conn.toolkitSlug}`,
