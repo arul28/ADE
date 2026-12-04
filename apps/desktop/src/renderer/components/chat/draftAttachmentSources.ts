@@ -153,7 +153,10 @@ export function pruneDraftAttachmentOriginals(keep: ReadonlySet<string>): void {
   }
 }
 
-registerAccountOwnedCache("draftAttachmentOriginals", () => {
+registerAccountOwnedCache("draftAttachments", () => {
+  sources.clear();
+  bytesChars = 0;
+  savedOn.clear();
   originals.clear();
   originalChars = 0;
 });

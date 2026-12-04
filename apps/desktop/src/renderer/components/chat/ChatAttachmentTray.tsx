@@ -4,6 +4,7 @@ import type { AgentChatContextAttachment, AgentChatFileRef, ChatSurfaceMode } fr
 import type { OpenProjectBinding } from "../../../shared/types/core";
 import { chatContextAttachmentKey } from "../../../shared/chatContextAttachments";
 import { readAttachmentImageDataUrl } from "../../lib/attachmentImage";
+import { attachmentMachine } from "./draftAttachmentSources";
 import { useChatImageReader } from "./agentChatApi";
 import { copyPictureToClipboard } from "../ui/MediaLightbox";
 import { formatAttachmentSize } from "../../../shared/chatAttachmentLimits";
@@ -994,6 +995,8 @@ export const ChatAttachmentTray = forwardRef<HTMLDivElement, ChatAttachmentTrayP
             />
           );
         }
+        // A draft can include a file staged on another computer until it is copied.
+        const ownerPin = (onRemove ? attachmentMachine(attachment.path) : null) ?? machinePin;
         if (attachment.type === "image") {
           const annotation = annotationCallbacksFor(annotationHandlers, { id: draftId, path: attachment.path });
           return (
@@ -1002,7 +1005,7 @@ export const ChatAttachmentTray = forwardRef<HTMLDivElement, ChatAttachmentTrayP
               attachment={attachment}
               toneClassName={chipTone}
               initialPreviewUrl={imagePreviewUrls[attachment.path]}
-              machinePin={machinePin}
+              machinePin={ownerPin}
               accepted={accepted}
               annotation={annotation}
               onRemove={onRemove}
@@ -1018,7 +1021,7 @@ export const ChatAttachmentTray = forwardRef<HTMLDivElement, ChatAttachmentTrayP
             attachment={attachment}
             toneClassName={chipTone}
             sizeBytes={attachmentSizes[attachment.path]}
-            machinePin={machinePin}
+            machinePin={ownerPin}
             onRemove={onRemove}
             onFocusPrompt={onFocusPrompt}
             highlighted={highlighted}

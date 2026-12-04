@@ -24,7 +24,7 @@ import type {
   TerminalSnapshotCell,
   TerminalSnapshotRow,
 } from "../../../shared/types";
-import { useAppStore, type WorkDraftKind, type WorkGridSet } from "../../state/appStore";
+import { selectActiveProjectStateKey, useAppStore, type WorkDraftKind, type WorkGridSet } from "../../state/appStore";
 import { findGridSetForSession } from "../../lib/workGrid";
 import type { DropEdge } from "../ui/paneTreeOps";
 import { WorkGridView, SingleSessionGridDropZone } from "./WorkGridView";
@@ -1365,6 +1365,7 @@ export function WorkViewArea({
   );
 
   const showingDraft = activeItemId == null;
+  const projectKey = useAppStore(selectActiveProjectStateKey);
   const navigate = useNavigate();
   const draftRootRef = useRef<HTMLDivElement | null>(null);
   const draftBoxRef = useRef<AgentChatPaneComposerHandle | null>(null);
@@ -1511,7 +1512,7 @@ export function WorkViewArea({
               onPickScout={(route) => {
                 // Another main scout lives on the Scouts tab, which has no prompt box to glide to.
                 if (route !== "/cto") navigate(route);
-                else switchStartModePage("scout", draftRootRef.current, draftBoxRef.current, () => navigate(route));
+                else switchStartModePage(projectKey, "scout", draftRootRef.current, draftBoxRef.current, () => navigate(route));
               }}
             />
           </div>
@@ -1545,7 +1546,7 @@ export function WorkViewArea({
   // still on screen. That one switch skips the blur dissolve: the chat's own
   // composer glides down from the draft's position (`chatLaunchDock`), so the
   // surface underneath just swaps quickly instead of blurring the glide away.
-  useStartModeArrival("draft", pageActive && workAreaMode === "empty", draftRootRef, draftBoxRef);
+  useStartModeArrival(projectKey, "draft", pageActive && workAreaMode === "empty", draftRootRef, draftBoxRef);
   const composerDockTransition = workAreaMode === "single" && hasPendingComposerDock(activeSession?.id);
   // From a chat to a new draft, the same quick swap: the person asked for a
   // fresh prompt box and types at once, so it shows at once (no blur over the

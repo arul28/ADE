@@ -207,6 +207,7 @@ import {
   draftAttachmentImageMimeType,
   draftAttachmentPastedLines,
   draftAttachmentSource,
+  attachmentMachine,
   rememberAttachmentMachine,
   rememberDraftAttachmentSource,
 } from "./draftAttachmentSources";
@@ -3352,7 +3353,7 @@ function AgentChatComposerImpl({
     : null;
   const peekThumbnail = useAttachmentThumbnail(
     peekAttachment,
-    composerMachineBinding ?? null,
+    (peekAttachment && attachmentMachine(peekAttachment.path)) ?? composerMachineBinding ?? null,
     peekAttachment ? imagePreviewUrls[peekAttachment.path] ?? null : null,
   );
 
@@ -9730,7 +9731,7 @@ function AgentChatComposerImpl({
   const attachmentPreviewDialog = useMemo(() => (
     <ChatAttachmentPreviewDialog
       target={attachmentPreviewTarget}
-      pin={composerMachineBinding}
+      pin={(attachmentPreviewTarget && attachmentMachine(attachmentPreviewTarget.path)) ?? composerMachineBinding}
       annotation={attachmentPreviewAnnotation}
       onClose={() => setAttachmentChipPreview(null)}
     />

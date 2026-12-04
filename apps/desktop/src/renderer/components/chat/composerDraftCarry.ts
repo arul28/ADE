@@ -34,7 +34,8 @@ export type ComposerDraftContent = {
 export type ComposerFileRoom = "all" | "copies" | "none";
 
 export function isSameMachine(a: OpenProjectBinding | null, b: OpenProjectBinding | null): boolean {
-  if (!a || !b || a.key === b.key) return true;
+  if (!a || !b) return a === b;
+  if (a.key === b.key) return true;
   return a.kind === "remote" ? b.kind === "remote" && a.targetId === b.targetId : b.kind !== "remote";
 }
 

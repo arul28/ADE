@@ -10,6 +10,7 @@ import type {
   CtoIdentity,
   CtoSnapshot,
 } from "../../../shared/types";
+import { captureError } from "../../../shared/sentry/capture";
 import type { AgentChatFallbackChainView } from "../../../shared/chatFallbackChain";
 import { AgentChatPane, type AgentChatPaneComposerHandle } from "../chat/AgentChatPane";
 import { StartModeSwitch } from "../work/StartModeSwitch";
@@ -118,8 +119,9 @@ function CtoThreadPage({ active, warm }: { active: boolean; warm: boolean }) {
   const setWorkViewState = useAppStore((state) => state.setWorkViewState);
   const pageRootRef = useRef<HTMLDivElement | null>(null);
   const boxRef = useRef<AgentChatPaneComposerHandle | null>(null);
-  useStartModeArrival("scout", active, pageRootRef, boxRef);
-  const ctoHome = useCtoHome(active || warm);
+  const scopeKey = useAppStore(selectActiveProjectStateKey);
+  useStartModeArrival(scopeKey, "scout", active, pageRootRef, boxRef);
+  const ctoHome = useCtoHome(active || warm, !active);
   const cloudIndex = useAdeCloudLaneComputers();
   /** Every CTO call carries this. Null until the home is reachable: call nothing then. */
   // Held by its key, so a rebuilt pin for the same machine restarts nothing.
@@ -130,7 +132,6 @@ function CtoThreadPage({ active, warm }: { active: boolean; warm: boolean }) {
   // sidebar now, not on the union's slow lane cadence. The tab's own copy is
   // followed for every page in `ProjectRouteContent`.
   useMachineLaneListFollowsLifecycle({ active: active && !pinTargetsTab, pin: ctoPin });
-  const scopeKey = useAppStore(selectActiveProjectStateKey);
   const sessionCacheKey = `${scopeKey ?? ""}|${pinKey(ctoPin)}`;
   // The home machine's lanes, not the tab's: the CTO's primary lane is there.
   const lanes = useChatMachineLanes(ctoPin);
@@ -231,8 +232,8 @@ function CtoThreadPage({ active, warm }: { active: boolean; warm: boolean }) {
 
   // The start switch's CTO entry wears the same look, from the first frame next launch.
   useEffect(() => {
-    if (ctoIdentity) rememberCtoLook(scopeKey, look, botLook);
-  }, [ctoIdentity, look, botLook, scopeKey]);
+    if (active && ctoIdentity) rememberCtoLook(scopeKey, look, botLook);
+  }, [active, ctoIdentity, look, botLook, scopeKey]);
 
   useEffect(() => {
     if (!active) setPanelOpen(false);
@@ -619,7 +620,9 @@ function CtoThreadPage({ active, warm }: { active: boolean; warm: boolean }) {
       .then((summary) => {
         if (!cancelled && summary?.identityKey === "cto") setSaved({ key: sessionCacheKey, summary });
       })
-      .catch(() => {});
+      .catch((error: unknown) => {
+        if (!cancelled) captureError(error, { level: "warning", handled: true, fingerprint: ["cto", "warm-summary"] });
+      });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the pin's key
   }, [active, ctoPin?.key, savedSessionId, session, sessionCacheKey, warm]);
@@ -992,7 +995,7 @@ function CtoThreadPage({ active, warm }: { active: boolean; warm: boolean }) {
             onPickScout={() => {}}
             onPickDraft={(kind) => {
               if (!scopeKey) return;
-              switchStartModePage("draft", pageRootRef.current, boxRef.current, () => {
+              switchStartModePage(scopeKey, "draft", pageRootRef.current, boxRef.current, () => {
                 noteNewDraftRequested(scopeKey);
                 setWorkViewState(scopeKey, (prev) => ({ ...prev, draftKind: kind, activeItemId: null, selectedItemId: null, workSidebarOpen: false }));
                 navigate("/work");

@@ -2,7 +2,6 @@ import type { OpenProjectBinding } from "../../shared/types/core";
 import { useAppStore } from "../state/appStore";
 import { effectiveRuntimeBinding } from "./chatMachineRouting";
 import { heldAttachmentImageDataUrl, isHeldAttachmentPath } from "../components/chat/heldChatAttachments";
-import { attachmentMachine } from "../components/chat/draftAttachmentSources";
 import { registerAccountOwnedCache } from "../state/accountOwnedCaches";
 
 /**
@@ -49,15 +48,13 @@ export async function readAttachmentImageDataUrl(
   // The pin names the machine a personal chat lives on: the same path on two
   // machines is two files.
   if (reader) return cachedRead(`chat-reader\u0000${pin?.key ?? "this-computer"}\u0000${path}${version}`, () => reader(path));
-  // A file moved into this chat's prompt box stays on its own machine until the send.
-  const machine = attachmentMachine(path) ?? pin;
-  const owner = effectiveRuntimeBinding(machine, useAppStore.getState().projectBinding);
+  const owner = effectiveRuntimeBinding(pin, useAppStore.getState().projectBinding);
   // One read per owner and path serves every chip that shows the attachment.
   // A virtualized transcript remounts a thumbnail each time its row scrolls
   // back into view, and each uncached read is a multi-megabyte base64 reply on
   // the runtime socket that holds up the transcript pages queued behind it.
   const key = `${owner?.key ?? "this-computer"}\u0000${path}${version}`;
-  return cachedRead(key, () => readUncached(path, machine, owner?.kind !== "remote"));
+  return cachedRead(key, () => readUncached(path, pin, owner?.kind !== "remote"));
 }
 
 function cachedRead(key: string, read: () => Promise<{ dataUrl: string }>): Promise<{ dataUrl: string }> {

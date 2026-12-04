@@ -592,13 +592,18 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
     return key != null && s.workViewByProject[key]?.activeItemId == null;
   }) && active && isWorkRoute;
   React.useEffect(() => {
-    if (!active) setCtoWarm(false);
-  }, [active]);
+    if (!onNewChatPage) setCtoWarm(false);
+  }, [onNewChatPage]);
   React.useEffect(() => {
     if (!onNewChatPage) return undefined;
     const timer = window.setTimeout(() => {
       if (!ctoWarm) React.startTransition(() => setCtoWarm(true));
-      else void import("../work/startModeCarry").then((m) => m.rehearseStartModeSwitch());
+      else {
+        const root = workSurfaceRef.current?.querySelector("[data-work-draft-surface]") ?? null;
+        void import("../work/startModeCarry").then((m) => {
+          if (root?.isConnected && !root.closest("[inert]")) m.rehearseStartModeSwitch(root);
+        });
+      }
     }, ctoWarm ? 1_000 : 1_500);
     return () => window.clearTimeout(timer);
   }, [ctoWarm, onNewChatPage]);
@@ -804,7 +809,7 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
                 {...parkedSurfaceProps(!isCtoRoute)}
               >
                 <PageErrorBoundary>
-                  <React.Suspense fallback={LazyFallback}><CtoPage active={isCtoRoute} warm={ctoWarm} /></React.Suspense>
+                  <React.Suspense fallback={LazyFallback}><CtoPage active={isCtoRoute} warm={ctoWarm && onNewChatPage} /></React.Suspense>
                 </PageErrorBoundary>
               </div>
             ) : null}

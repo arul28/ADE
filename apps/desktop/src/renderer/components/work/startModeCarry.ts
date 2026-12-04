@@ -19,9 +19,10 @@ import "./startMode.css";
 export type StartModePage = "draft" | "scout";
 
 type Carry = {
+  projectKey: string | null;
   to: StartModePage;
   from: AgentChatPaneComposerHandle | null;
-  leftAtMs: number;
+  expires: number;
   /** The new page is drawn; `box` is its prompt box, when it has one. */
   arrived: (root: Element | null, box: Element | null) => void;
 };
@@ -35,6 +36,12 @@ const BOX_NAME = "ade-start-box";
 const CARD_NAME = "ade-start-card";
 
 let pending: Carry | null = null;
+
+function clearPendingCarry(carry: Carry): void {
+  if (pending !== carry) return;
+  window.clearTimeout(carry.expires);
+  pending = null;
+}
 /** The motion on screen: its end must not clear the marks of one that took over. */
 let playing: { parts: Part[] } | null = null;
 
@@ -110,8 +117,7 @@ let rehearsed = false;
  * GPU builds its programs (it keeps them on disk afterwards). This plays one
  * over an unchanged page, which nobody sees, so the first real switch is smooth.
  */
-export function rehearseStartModeSwitch(): void {
-  const root = document.querySelector("[data-work-draft-surface]");
+export function rehearseStartModeSwitch(root: Element | null): void {
   const box = visibleBox(findDraftComposerHandoffElement(root));
   if (rehearsed || playing || !box || typeof document.startViewTransition !== "function" || !shouldPlaySendHandoff()) return;
   rehearsed = true;
@@ -132,6 +138,7 @@ export function rehearseStartModeSwitch(): void {
 
 /** Leaves this page for `to`. `go` starts the navigation. */
 export function switchStartModePage(
+  projectKey: string | null,
   to: StartModePage,
   root: Element | null,
   box: AgentChatPaneComposerHandle | null,
@@ -140,15 +147,18 @@ export function switchStartModePage(
   let newPage: { root: Element | null; box: Element | null } | null = null;
   let release = () => {};
   const held = new Promise<void>((resolve) => { release = resolve; });
-  pending = {
+  if (pending) clearPendingCarry(pending);
+  const carry: Carry = {
+    projectKey,
     to,
     from: box,
-    leftAtMs: performance.now(),
+    expires: window.setTimeout(() => clearPendingCarry(carry), GIVE_UP_MS),
     arrived: (nextRoot, nextBox) => {
       newPage = { root: nextRoot, box: nextBox };
       release();
     },
   };
+  pending = carry;
   if (typeof document.startViewTransition !== "function" || !shouldPlaySendHandoff()) {
     go();
     return;
@@ -166,6 +176,7 @@ export function switchStartModePage(
   let newBox: HTMLElement | null = null;
   nameParts(run.parts, true);
   const transition = document.startViewTransition(async () => {
+    if (pending !== carry || !root?.isConnected) return;
     go();
     const timer = window.setTimeout(release, HOLD_MS);
     await held;
@@ -192,6 +203,7 @@ export function switchStartModePage(
 
 /** Takes what the switch carries to this page, once the page's prompt box is there. */
 export function useStartModeArrival(
+  projectKey: string | null,
   page: StartModePage,
   shown: boolean,
   rootRef: RefObject<Element | null>,
@@ -199,7 +211,7 @@ export function useStartModeArrival(
 ): void {
   useLayoutEffect(() => {
     if (shown) boxRef.current?.keepLateFiles();
-    if (!shown || pending?.to !== page) return undefined;
+    if (!shown || pending?.to !== page || pending.projectKey !== projectKey) return undefined;
     const carry = pending;
     let timer = 0;
     const arrive = () => {
@@ -209,17 +221,16 @@ export function useStartModeArrival(
       if (!element || !box || carry.from?.moveDraftTo(box) === false) {
         // A scout that is not up yet: show its page now, the draft follows.
         carry.arrived(rootRef.current, element);
-        if (performance.now() - carry.leftAtMs < GIVE_UP_MS) timer = window.setTimeout(arrive, 50);
-        else pending = null;
+        timer = window.setTimeout(arrive, 50);
         return;
       }
-      pending = null;
+      clearPendingCarry(carry);
       carry.arrived(rootRef.current, element);
     };
     arrive();
     return () => {
       window.clearTimeout(timer);
-      if (pending === carry) pending = null;
+      clearPendingCarry(carry);
     };
-  }, [boxRef, page, rootRef, shown]);
+  }, [boxRef, page, projectKey, rootRef, shown]);
 }

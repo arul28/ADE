@@ -514,6 +514,7 @@ import {
   buildChatMachineRoutingState,
   collectOpenProjectBindings,
   createChatMachineRouter,
+  effectiveRuntimeBinding,
   isLivePinnedBinding,
   workRuntimeScopeKey,
   type LaneBindingSource,
@@ -8806,8 +8807,8 @@ export function AgentChatPane({
     sessionsRef.current = sessions;
   }, [sessions]);
 
-  useEffect(() => {
-    // Set again on mount: an effect re-run (a hot reload, a remount) ran the cleanup below first.
+  useLayoutEffect(() => {
+    // Reject old composer handles as soon as this pane leaves the tree.
     paneMountedRef.current = true;
     return () => {
       paneMountedRef.current = false;
@@ -13820,43 +13821,48 @@ export function AgentChatPane({
   const handleAddBuiltInBrowserContext = useLatestCallback((item: unknown) => {
     void addBuiltInBrowserContext(item);
   });
-  const composerMachine = () => (selectedSessionIdRef.current ? chatRuntimePinRef.current : draftExecutionBindingRef.current);
-  const lateFilesToRef = useRef<AgentChatPaneComposerHandle | null>(null);
+  const composerMachine = () => effectiveRuntimeBinding(
+    selectedSessionIdRef.current ? chatRuntimePinRef.current : draftExecutionBindingRef.current,
+    projectBinding,
+  );
+  const lateFilesToRef = useRef<{ to: AgentChatPaneComposerHandle; sourceKey: string } | null>(null);
   // The composer is then the question's answer field, and its text is the answer.
   const answersQuestion = pendingInput != null && isAskQuestionRequest(pendingInput.request) && pendingInput.request.questions.length > 0;
   const handleRoomForFiles = useLatestCallback((machine: OpenProjectBinding | null): ComposerFileRoom => {
-    if (isSameMachine(machine, composerMachine())) return "all";
+    const destination = composerMachine();
+    const hasChat = Boolean(selectedSessionIdRef.current);
     const holdsFiles = carriedMachineFiles(attachmentsRef.current).length
       + iosElementContextItems.length + appControlContextItems.length + builtInBrowserContextItems.length > 0;
-    return selectedSessionIdRef.current || !holdsFiles ? "copies" : "none";
+    const owner = hasChat || !holdsFiles ? destination : draftAttachmentOwnerBindingRef.current ?? destination;
+    if (isSameMachine(machine, owner) && isSameMachine(owner, destination)) return "all";
+    return hasChat || !holdsFiles ? "copies" : "none";
   });
   const handleMoveDraftTo = useLatestCallback((to: AgentChatPaneComposerHandle): boolean => {
     const chatId = selectedSessionIdRef.current;
-    const words = stripPendingAttachmentTokens(draftStore.get());
+    const draftText = draftStore.get();
+    const words = stripPendingAttachmentTokens(draftText);
     // Words a launch is starting a chat with are that chat's message, not a draft.
     const launching = !chatId && (rootAppStoreApi.getState().draftLaunchJobsByScope[draftLaunchJobsScopeKey] ?? EMPTY_DRAFT_LAUNCH_JOBS)
       .some((job) => job.draftKind === "chat" && job.mode === "foreground" && !isDraftLaunchJobTerminal(job.status));
-    if (launching || answersQuestion) {
+    if (launching || (chatId != null && sendingChatIds.has(chatId)) || answersQuestion) {
       to.focus();
       return true;
     }
-    // A send clears the selections it carries only once it arrived.
-    const sending = chatId != null && sendingChatIds.has(chatId);
     const machine = (chatId ? null : draftAttachmentOwnerBindingRef.current) ?? composerMachine();
     const content = draftContentFor(to.roomForFiles(machine), {
-      text: words.trim(),
+      text: words,
       mentionLabels,
       attachments: attachmentsRef.current,
       attachmentDraftIds: attachmentDraftIdsRef.current,
       contextAttachments,
-      iosContextItems: sending ? [] : iosElementContextItems,
-      appControlContextItems: sending ? [] : appControlContextItems,
-      builtInBrowserContextItems: sending ? [] : builtInBrowserContextItems,
+      iosContextItems: iosElementContextItems,
+      appControlContextItems: appControlContextItems,
+      builtInBrowserContextItems: builtInBrowserContextItems,
       machine,
     }, getLinkedDraftVisualAttachmentPaths());
     const taken = to.takeDraft(content);
     if (taken !== true) return taken === "refused";
-    lateFilesToRef.current = to;
+    lateFilesToRef.current = { to, sourceKey: composerDraftStorageKeyValue };
     const moved = <T,>(items: readonly T[]) => (current: T[]) => (items.length ? current.filter((item) => !items.includes(item)) : current);
     const left = attachmentsRef.current.filter((attachment) => !content.attachments.includes(attachment));
     const leftIds = attachmentDraftIdsRef.current.filter((_, index) => !content.attachments.includes(attachmentsRef.current[index]!));
@@ -13870,12 +13876,12 @@ export function AgentChatPane({
     setIosElementContextItems(moved(content.iosContextItems));
     setAppControlContextItems(moved(content.appControlContextItems));
     setBuiltInBrowserContextItems(moved(content.builtInBrowserContextItems));
-    if (draftStore.get()) updateComposerDraft(draftTextLeftAfterSend(draftStore.get(), words));
+    if (draftText) updateComposerDraft(draftTextLeftAfterSend(draftText, words));
     return true;
   });
   const handleTakeDraft = useLatestCallback((content: ComposerDraftContent): boolean | "refused" => {
     // Before the saved draft is read, its read would replace what arrives.
-    if (hydratedComposerDraftStorageKey !== composerDraftStorageKeyValue) return false;
+    if (hydratedComposerDraftStorageKey !== composerDraftStorageKeyValue || selectedChatCold) return false;
     if (answersQuestion) {
       if (content.text || content.attachments.length || content.contextAttachments.length) {
         setError({ message: "Your prompt stays in the new chat while this question is open.", kind: "status" });
@@ -13888,7 +13894,8 @@ export function AgentChatPane({
       for (const path of files) if (!attachmentMachine(path)) rememberAttachmentMachine(path, content.machine);
     } else if (files.length) {
       // The draft copies them to its own machine (`useDraftAttachmentTransfer`).
-      draftAttachmentOwnerBindingRef.current = content.machine;
+      const target = composerMachine();
+      draftAttachmentOwnerBindingRef.current = isSameMachine(content.machine, target) ? target : content.machine;
     }
     setMentionLabels((current) => (Object.keys(content.mentionLabels).length ? { ...current, ...content.mentionLabels } : current));
     let text = content.text;
@@ -13899,7 +13906,7 @@ export function AgentChatPane({
         return current;
       },
     });
-    if (text) insertComposerDraft(text);
+    if (text.trim()) insertComposerDraft(text);
     else setComposerFocusRequest((current) => current + 1);
     if (content.contextAttachments.length) setContextAttachments((current) => mergeChatContextAttachments(current, content.contextAttachments));
     const put = <T,>(items: T[]) => (current: T[]) => (items.length ? [...items, ...current] : current);
@@ -13915,27 +13922,44 @@ export function AgentChatPane({
     return true;
   });
   /** A file that was still uploading when the draft moved on goes after it. */
-  const addComposerAttachment = useCallback((attachment: AgentChatFileRef) => {
-    const to = lateFilesToRef.current;
+  const addComposerAttachment = useLatestCallback((attachment: AgentChatFileRef) => {
+    const carry = lateFilesToRef.current;
+    if (carry?.sourceKey === composerDraftStorageKeyRef.current) {
+      const machine = attachmentMachine(attachment.path) ?? composerMachine();
+      const content = draftContentFor(carry.to.roomForFiles(machine), {
+        text: "",
+        mentionLabels: {},
+        attachments: [attachment],
+        attachmentDraftIds: [],
+        contextAttachments: [],
+        iosContextItems: [],
+        appControlContextItems: [],
+        builtInBrowserContextItems: [],
+        machine,
+      }, new Set());
+      if (content.attachments.length && !answersQuestion && carry.to.takeDraft(content) === true) return;
+    }
     addAttachment(attachment);
-    if (to) handleMoveDraftTo(to);
-  }, [addAttachment, handleMoveDraftTo]);
-  useImperativeHandle(composerHandleRef, () => ({
-    moveDraftTo: handleMoveDraftTo,
-    keepLateFiles: () => { lateFilesToRef.current = null; },
-    roomForFiles: handleRoomForFiles,
-    takeDraft: handleTakeDraft,
-    focus: () => setComposerFocusRequest((current) => current + 1),
-    setDraft: handleSetDraft,
-    insertDraft: handleInsertDraft,
-    addAttachment: handleAddAttachment,
-    attachFiles: (files) => {
-      const transfer = new DataTransfer();
-      for (const file of files) transfer.items.add(file);
-      chatPaneDropTargetRef.current?.handle(transfer);
-    },
-    addBuiltInBrowserContext: handleAddBuiltInBrowserContext,
-  }), [handleAddAttachment, handleAddBuiltInBrowserContext, handleInsertDraft, handleMoveDraftTo, handleRoomForFiles, handleSetDraft, handleTakeDraft]);
+  });
+  useImperativeHandle(composerHandleRef, () => {
+    const ownsDraft = () => paneMountedRef.current && composerDraftStorageKeyRef.current === composerDraftStorageKeyValue;
+    return {
+      moveDraftTo: (to) => !ownsDraft() || handleMoveDraftTo(to),
+      keepLateFiles: () => { lateFilesToRef.current = null; },
+      roomForFiles: handleRoomForFiles,
+      takeDraft: (content) => ownsDraft() ? handleTakeDraft(content) : "refused",
+      focus: () => setComposerFocusRequest((current) => current + 1),
+      setDraft: handleSetDraft,
+      insertDraft: handleInsertDraft,
+      addAttachment: handleAddAttachment,
+      attachFiles: (files) => {
+        const transfer = new DataTransfer();
+        for (const file of files) transfer.items.add(file);
+        chatPaneDropTargetRef.current?.handle(transfer);
+      },
+      addBuiltInBrowserContext: handleAddBuiltInBrowserContext,
+    };
+  }, [composerDraftStorageKeyValue, handleAddAttachment, handleAddBuiltInBrowserContext, handleInsertDraft, handleMoveDraftTo, handleRoomForFiles, handleSetDraft, handleTakeDraft]);
 
   useEffect(() => {
     const matchesThisChat = (sessionId: unknown): boolean => (
