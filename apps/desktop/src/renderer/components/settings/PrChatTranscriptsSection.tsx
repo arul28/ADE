@@ -37,6 +37,8 @@ export function PrChatTranscriptsSection() {
   const [deeplinkFooterEnabled, setDeeplinkFooterEnabled] = useState<boolean | null>(null);
   const [accountUserId, setAccountUserId] = useState<string | null>(null);
   const [deeplinkFooterDefault, setDeeplinkFooterDefault] = useState<boolean>(true);
+  /** True when the account holds an account-wide footer value, not just the built-in default. */
+  const [deeplinkFooterDefaultSaved, setDeeplinkFooterDefaultSaved] = useState(false);
   const [deeplinkFooterByComputer, setDeeplinkFooterByComputer] = useState<Record<string, boolean>>({});
   const [checkSeconds, setCheckSeconds] = useState(DEFAULT_CHECK_SECONDS);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -79,11 +81,13 @@ export function PrChatTranscriptsSection() {
       if (!userId || !window.ade.accountSettings?.get) {
         setAccountUserId(null);
         setDeeplinkFooterDefault(true);
+        setDeeplinkFooterDefaultSaved(false);
         setDeeplinkFooterByComputer({});
         return;
       }
       const defaultRow = await window.ade.accountSettings.get({ scope: ACCOUNT_SCOPE_ALL, key: PR_DEEPLINK_FOOTER_KEY });
-      const baseDefault = defaultRow?.ok && typeof defaultRow.value === "boolean" ? defaultRow.value : true;
+      const savedDefault = defaultRow?.ok && typeof defaultRow.value === "boolean" ? defaultRow.value : null;
+      const baseDefault = savedDefault ?? true;
       const overrides: Record<string, boolean> = {};
       await Promise.all(computers.map(async (computer) => {
         const key = accountDeviceSettingKey(computer.id, PR_DEEPLINK_FOOTER_KEY);
@@ -93,6 +97,7 @@ export function PrChatTranscriptsSection() {
       }));
       setAccountUserId(userId);
       setDeeplinkFooterDefault(baseDefault);
+      setDeeplinkFooterDefaultSaved(savedDefault !== null);
       setDeeplinkFooterByComputer(overrides);
     } catch (error) {
       captureError(error, {
@@ -115,6 +120,9 @@ export function PrChatTranscriptsSection() {
     setActionError(null);
     try {
       const hasPerComputerDiff = computers.some((c) => (deeplinkFooterByComputer[c.id] ?? deeplinkFooterDefault) !== (deeplinkFooterEnabled ?? true));
+      // A refused removal leaves that computer on its old value, so report the
+      // partial save instead of showing the cleanup as complete.
+      let clearFailure: string | null = null;
       if (accountUserId && !hasPerComputerDiff && window.ade.accountSettings?.set) {
         const res = await window.ade.accountSettings.set({
           scope: ACCOUNT_SCOPE_ALL,
@@ -125,20 +133,26 @@ export function PrChatTranscriptsSection() {
         if (!res?.ok) throw new Error(res?.message || `${BRAND.NAME} couldn't save the setting.`);
         // Clear any stale explicit per-computer rows so every computer follows the new account default.
         if (window.ade.accountSettings.remove) {
-          await Promise.all(
+          const removed = await Promise.all(
             Object.keys(deeplinkFooterByComputer).map(async (computerId) => {
               const key = accountDeviceSettingKey(computerId, PR_DEEPLINK_FOOTER_KEY);
-              if (!key) return;
-              await window.ade.accountSettings?.remove?.({
+              if (!key) return null;
+              return window.ade.accountSettings?.remove?.({
                 scope: ACCOUNT_SCOPE_ALL,
                 key,
                 expectedAccountUserId: accountUserId,
               });
             }),
           );
+          const failed = removed.find((row) => row != null && !row.ok);
+          if (failed && !failed.ok) {
+            clearFailure = failed.message
+              || `${BRAND.NAME} saved the new default but couldn't clear a computer's own setting.`;
+          }
         }
         setDeeplinkFooterDefault(enabled);
-        setDeeplinkFooterByComputer({});
+        setDeeplinkFooterDefaultSaved(true);
+        if (!clearFailure) setDeeplinkFooterByComputer({});
       }
       const next = await saveProjectLocalConfig((snapshot) => ({
         ...snapshot.local,
@@ -149,6 +163,7 @@ export function PrChatTranscriptsSection() {
       }), pin);
       setDeeplinkFooterEnabled(next.effective.github?.prDeeplinkFooter !== false);
       await loadComputerOverrides();
+      if (clearFailure) setActionError(clearFailure);
     } catch (error) {
       setActionError(plainErrorText(error, `${BRAND.NAME} couldn't save the setting.`));
     } finally {
@@ -163,8 +178,15 @@ export function PrChatTranscriptsSection() {
     setConfigBusy(true);
     setActionError(null);
     try {
-      const result = enabled === deeplinkFooterDefault && window.ade.accountSettings.remove
-        ? await window.ade.accountSettings.remove({
+      // Removing the override means "follow the account default", which is only
+      // the value the person picked when the account actually holds that default.
+      // With no saved row the project's own file can still say otherwise, so a
+      // computer turned on against the built-in default keeps an explicit value.
+      const followsDefault = enabled === deeplinkFooterDefault;
+      const removeOverride = window.ade.accountSettings.remove;
+      const clearOverride = followsDefault && deeplinkFooterDefaultSaved && removeOverride != null;
+      const result = clearOverride
+        ? await removeOverride({
             scope: ACCOUNT_SCOPE_ALL,
             key,
             expectedAccountUserId: accountUserId,
@@ -177,7 +199,7 @@ export function PrChatTranscriptsSection() {
           });
       if (!result?.ok) throw new Error(result?.message || `${BRAND.NAME} couldn't save the setting.`);
       setDeeplinkFooterByComputer((prev) => {
-        if (enabled === deeplinkFooterDefault) {
+        if (clearOverride) {
           const { [computerId]: _removed, ...rest } = prev;
           return rest;
         }
