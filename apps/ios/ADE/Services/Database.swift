@@ -2794,14 +2794,24 @@ final class DatabaseService {
       return nil
     }
 
+    let checks = decodeJson(row.checksJson, as: [PrCheck].self)
+    let reviews = decodeJson(row.reviewsJson, as: [PrReview].self)
+    let comments = decodeJson(row.commentsJson, as: [PrComment].self)
+    let files = decodeJson(row.filesJson, as: [PrFile].self)
+    var populated: Set<String> = []
+    if checks != nil { populated.insert("checks") }
+    if reviews != nil { populated.insert("reviews") }
+    if comments != nil { populated.insert("comments") }
+    if files != nil { populated.insert("files") }
     return PullRequestSnapshot(
       detail: decodeJson(row.detailJson, as: PrDetail.self),
       status: decodeJson(row.statusJson, as: PrStatus.self),
-      checks: decodeJson(row.checksJson, as: [PrCheck].self) ?? [],
-      reviews: decodeJson(row.reviewsJson, as: [PrReview].self) ?? [],
-      comments: decodeJson(row.commentsJson, as: [PrComment].self) ?? [],
-      files: decodeJson(row.filesJson, as: [PrFile].self) ?? [],
-      commits: decodeJson(row.commitsJson, as: [PrCommit].self)
+      checks: checks ?? [],
+      reviews: reviews ?? [],
+      comments: comments ?? [],
+      files: files ?? [],
+      commits: decodeJson(row.commitsJson, as: [PrCommit].self),
+      populatedArrayParts: populated
     )
   }
 
@@ -2825,27 +2835,32 @@ final class DatabaseService {
       shouldCaptureLocalChanges = false
       defer { shouldCaptureLocalChanges = previousCaptureState }
 
+      let checksToStore: [PrCheck]? = snapshot.populatedArrayParts == nil || snapshot.hasPopulatedArrayPart("checks") ? snapshot.checks : nil
+      let reviewsToStore: [PrReview]? = snapshot.populatedArrayParts == nil || snapshot.hasPopulatedArrayPart("reviews") ? snapshot.reviews : nil
+      let commentsToStore: [PrComment]? = snapshot.populatedArrayParts == nil || snapshot.hasPopulatedArrayPart("comments") ? snapshot.comments : nil
+      let filesToStore: [PrFile]? = snapshot.populatedArrayParts == nil || snapshot.hasPopulatedArrayPart("files") ? snapshot.files : nil
+
       _ = try execute("""
         insert into pull_request_snapshots(
           pr_id, detail_json, status_json, checks_json, reviews_json, comments_json, files_json, commits_json, updated_at
         ) values (?, ?, ?, ?, ?, ?, ?, ?, ?)
         on conflict(pr_id) do update set
-          detail_json = excluded.detail_json,
-          status_json = excluded.status_json,
-          checks_json = excluded.checks_json,
-          reviews_json = excluded.reviews_json,
-          comments_json = excluded.comments_json,
-          files_json = excluded.files_json,
-          commits_json = excluded.commits_json,
+          detail_json = coalesce(excluded.detail_json, pull_request_snapshots.detail_json),
+          status_json = coalesce(excluded.status_json, pull_request_snapshots.status_json),
+          checks_json = coalesce(excluded.checks_json, pull_request_snapshots.checks_json),
+          reviews_json = coalesce(excluded.reviews_json, pull_request_snapshots.reviews_json),
+          comments_json = coalesce(excluded.comments_json, pull_request_snapshots.comments_json),
+          files_json = coalesce(excluded.files_json, pull_request_snapshots.files_json),
+          commits_json = coalesce(excluded.commits_json, pull_request_snapshots.commits_json),
           updated_at = excluded.updated_at
       """) { statement in
         try bindText(prId, to: statement, index: 1)
         try bindOptionalJson(snapshot.detail, to: statement, index: 2)
         try bindOptionalJson(snapshot.status, to: statement, index: 3)
-        try bindOptionalJson(snapshot.checks, to: statement, index: 4)
-        try bindOptionalJson(snapshot.reviews, to: statement, index: 5)
-        try bindOptionalJson(snapshot.comments, to: statement, index: 6)
-        try bindOptionalJson(snapshot.files, to: statement, index: 7)
+        try bindOptionalJson(checksToStore, to: statement, index: 4)
+        try bindOptionalJson(reviewsToStore, to: statement, index: 5)
+        try bindOptionalJson(commentsToStore, to: statement, index: 6)
+        try bindOptionalJson(filesToStore, to: statement, index: 7)
         try bindOptionalJson(snapshot.commits, to: statement, index: 8)
         try bindText(ISO8601DateFormatter().string(from: Date()), to: statement, index: 9)
       }

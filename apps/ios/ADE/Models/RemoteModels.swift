@@ -8699,6 +8699,27 @@ struct PullRequestSnapshot: Codable, Equatable {
   var files: [PrFile]
   /// Optional to remain defensive against older hosts that don't surface commits.
   var commits: [PrCommit]? = nil
+  /// Array fields (`checks`, `reviews`, `comments`, `files`) explicitly stored
+  /// in SQLite or returned by a live fetch (including authoritative empty
+  /// arrays `[]`), as opposed to NULL/omitted columns on a partial row.
+  var populatedArrayParts: Set<String>? = nil
+
+  private enum CodingKeys: String, CodingKey {
+    case detail, status, checks, reviews, comments, files, commits
+  }
+
+  func hasPopulatedArrayPart(_ part: String) -> Bool {
+    if let populatedArrayParts {
+      return populatedArrayParts.contains(part)
+    }
+    switch part {
+    case "checks": return !checks.isEmpty
+    case "reviews": return !reviews.isEmpty
+    case "comments": return !comments.isEmpty
+    case "files": return !files.isEmpty
+    default: return false
+    }
+  }
 }
 
 struct GitHubRepoRef: Codable, Equatable {

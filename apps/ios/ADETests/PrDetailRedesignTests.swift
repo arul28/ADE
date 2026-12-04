@@ -492,10 +492,40 @@ final class PrDetailRedesignTests: XCTestCase {
       nodeId: nil,
       reactions: []
     )
-    let full = PullRequestSnapshot(detail: detail, status: nil, checks: [], reviews: [], comments: [], files: [
-      PrFile(filename: "a.swift", status: "modified", additions: 1, deletions: 0, patch: nil, previousFilename: nil),
-    ], commits: nil)
-    let partial = PullRequestSnapshot(detail: nil, status: nil, checks: [], reviews: [], comments: [], files: [], commits: nil)
+    let full = PullRequestSnapshot(
+      detail: detail,
+      status: nil,
+      checks: [],
+      reviews: [],
+      comments: [
+        PrComment(
+          id: "c-901",
+          author: "ada",
+          body: "Old comment",
+          source: "issue",
+          url: nil,
+          path: nil,
+          line: nil,
+          createdAt: "2026-12-04T18:00:00Z",
+          updatedAt: nil
+        ),
+      ],
+      files: [
+        PrFile(filename: "a.swift", status: "modified", additions: 1, deletions: 0, patch: nil, previousFilename: nil),
+      ],
+      commits: nil,
+      populatedArrayParts: ["checks", "reviews", "comments", "files"]
+    )
+    let partial = PullRequestSnapshot(
+      detail: nil,
+      status: nil,
+      checks: [],
+      reviews: [],
+      comments: [],
+      files: [],
+      commits: nil,
+      populatedArrayParts: ["checks"]
+    )
 
     let mergedMobile = prMergeMobileGithubSnapshot(incoming: partial, previous: full, unavailableParts: ["detail", "files"])
     XCTAssertEqual(mergedMobile.detail?.body, "Full description")
@@ -504,10 +534,36 @@ final class PrDetailRedesignTests: XCTestCase {
     let mergedLocal = prMergeLocalPullRequestSnapshot(local: partial, current: full)
     XCTAssertEqual(mergedLocal?.detail?.body, "Full description")
     XCTAssertEqual(mergedLocal?.files.map(\.filename), ["a.swift"])
+    XCTAssertEqual(mergedLocal?.comments.map(\.id), ["c-901"])
 
-    let detailOnlyLocal = PullRequestSnapshot(detail: detail, status: nil, checks: [], reviews: [], comments: [], files: [], commits: nil)
+    let detailOnlyLocal = PullRequestSnapshot(
+      detail: detail,
+      status: nil,
+      checks: [],
+      reviews: [],
+      comments: [],
+      files: [],
+      commits: nil,
+      populatedArrayParts: []
+    )
     let mergedDetailOnly = prMergeLocalPullRequestSnapshot(local: detailOnlyLocal, current: full)
     XCTAssertEqual(mergedDetailOnly?.files.map(\.filename), ["a.swift"])
+    XCTAssertEqual(mergedDetailOnly?.comments.map(\.id), ["c-901"])
+
+    // Authoritative empty array from a complete local snapshot clears deleted comments.
+    let commentsClearedLocal = PullRequestSnapshot(
+      detail: detail,
+      status: nil,
+      checks: [],
+      reviews: [],
+      comments: [],
+      files: full.files,
+      commits: nil,
+      populatedArrayParts: ["checks", "reviews", "comments", "files"]
+    )
+    let mergedCleared = prMergeLocalPullRequestSnapshot(local: commentsClearedLocal, current: full)
+    XCTAssertTrue(mergedCleared?.comments.isEmpty == true)
+    XCTAssertEqual(mergedCleared?.files.map(\.filename), ["a.swift"])
   }
 
   private static func descriptor(_ action: String) -> [String: Any] {

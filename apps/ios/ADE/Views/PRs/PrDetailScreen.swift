@@ -1073,6 +1073,10 @@ struct PrDetailView: View {
     let capabilitiesTask = fetch("prs.getMobileSnapshot") { try await syncService.fetchPrMobileSnapshot().capabilities[sidecarPrId] }
 
     var unavailable: [String] = []
+    var populatedParts: Set<String> = []
+    for part in ["checks", "reviews", "comments", "files"] where previous?.hasPopulatedArrayPart(part) == true {
+      populatedParts.insert(part)
+    }
     var nextDetail = previous?.detail
     var nextFiles = previous?.files ?? []
     var nextStatus = previous?.status
@@ -1094,7 +1098,9 @@ struct PrDetailView: View {
     }
     if let filesTask {
       switch await filesTask.value {
-      case .success(let value): nextFiles = value
+      case .success(let value):
+        nextFiles = value
+        populatedParts.insert("files")
       case .failure(let error): noteFailure("files", error)
       }
     }
@@ -1106,19 +1112,25 @@ struct PrDetailView: View {
     }
     if let checksTask {
       switch await checksTask.value {
-      case .success(let value): nextChecks = value
+      case .success(let value):
+        nextChecks = value
+        populatedParts.insert("checks")
       case .failure(let error): noteFailure("checks", error)
       }
     }
     if let reviewsTask {
       switch await reviewsTask.value {
-      case .success(let value): nextReviews = value
+      case .success(let value):
+        nextReviews = value
+        populatedParts.insert("reviews")
       case .failure(let error): noteFailure("reviews", error)
       }
     }
     if let commentsTask {
       switch await commentsTask.value {
-      case .success(let value): nextComments = value
+      case .success(let value):
+        nextComments = value
+        populatedParts.insert("comments")
       case .failure(let error): noteFailure("comments", error)
       }
     }
@@ -1170,9 +1182,10 @@ struct PrDetailView: View {
       reviews: nextReviews,
       comments: nextComments,
       files: nextFiles,
-      commits: nextCommits
+      commits: nextCommits,
+      populatedArrayParts: populatedParts
     )
-    if merged.detail != nil || merged.status != nil || !merged.checks.isEmpty || !merged.files.isEmpty || !merged.reviews.isEmpty || !merged.comments.isEmpty {
+    if merged.detail != nil || merged.status != nil || !merged.checks.isEmpty || !merged.files.isEmpty || !merged.reviews.isEmpty || !merged.comments.isEmpty || !populatedParts.isEmpty {
       snapshot = merged
       if let snapshotPrId {
         await syncService.savePullRequestSnapshotCache(prId: snapshotPrId, snapshot: merged)
