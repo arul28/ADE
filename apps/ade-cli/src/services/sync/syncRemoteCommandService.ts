@@ -8758,19 +8758,22 @@ export async function refreshPullRequestsForSync(
   if (
     prId
     && snapshotScope !== "none"
-    && prs.some((pr) => pr.id === prId)
     && typeof args.prService.refreshSnapshots === "function"
   ) {
-    const existing = candidates.find((snapshot) => snapshot.prId === prId);
-    if (!existing || existing.detail == null || existing.status == null) {
-      try {
-        await args.prService.refreshSnapshots({ prId });
-        candidates = readCandidates();
-      } catch (error) {
-        args.logger.warn("sync.prs_refresh.snapshot_hydrate_failed", {
-          prId,
-          error: error instanceof Error ? error.message : String(error),
-        });
+    const targetPr = prs.find((pr) => pr.id === prId);
+    if (targetPr) {
+      const existing = candidates.find((snapshot) => snapshot.prId === prId);
+      const missingFiles = (targetPr.additions > 0 || targetPr.deletions > 0) && (!existing || existing.files.length === 0);
+      if (!existing || existing.detail == null || existing.status == null || existing.commits == null || missingFiles) {
+        try {
+          await args.prService.refreshSnapshots({ prId });
+          candidates = readCandidates();
+        } catch (error) {
+          args.logger.warn("sync.prs_refresh.snapshot_hydrate_failed", {
+            prId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
     }
   }

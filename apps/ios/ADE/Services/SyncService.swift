@@ -14879,10 +14879,6 @@ final class SyncService: ObservableObject {
     try await sendDecodableCommand(action: "prs.getComments", args: ["prId": prId], as: [PrComment].self)
   }
 
-  func fetchPullRequestDetailBundle(prId: String) async throws -> PrDetailBundlePayload {
-    try await sendDecodableCommand(action: "prs.getDetailBundle", args: ["prId": prId], as: PrDetailBundlePayload.self)
-  }
-
   /// Fetches the aggregated mobile PR snapshot from the paired host. This
   /// payload drives the iOS PRs surface: stack visibility, create-PR
   /// eligibility and per-PR capability gates. Live-only;

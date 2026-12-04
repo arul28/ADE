@@ -85,20 +85,22 @@ func prMergeMobileGithubSnapshot(
   )
 }
 
+/// Merges a local SQLite snapshot read into the in-memory snapshot before a
+/// live refresh lands. Local cache reads only fill missing fields and never
+/// erase non-empty arrays already loaded in memory (live fetches replace them).
 func prMergeLocalPullRequestSnapshot(
   local: PullRequestSnapshot?,
   current: PullRequestSnapshot?
 ) -> PullRequestSnapshot? {
   guard let local else { return current }
   guard let current else { return local }
-  let localIsPartial = local.detail == nil
   return PullRequestSnapshot(
     detail: local.detail ?? current.detail,
     status: local.status ?? current.status,
-    checks: local.checks.isEmpty && localIsPartial ? current.checks : local.checks,
-    reviews: local.reviews.isEmpty && localIsPartial ? current.reviews : local.reviews,
-    comments: local.comments.isEmpty && localIsPartial ? current.comments : local.comments,
-    files: local.files.isEmpty && localIsPartial ? current.files : local.files,
+    checks: local.checks.isEmpty ? current.checks : local.checks,
+    reviews: local.reviews.isEmpty ? current.reviews : local.reviews,
+    comments: local.comments.isEmpty ? current.comments : local.comments,
+    files: local.files.isEmpty ? current.files : local.files,
     commits: local.commits ?? current.commits
   )
 }

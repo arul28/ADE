@@ -451,9 +451,9 @@ final class GitHubDirectClient {
     }
   }
 
-  func listPullFiles(_ repo: GitHubDirectRepoRef, number: Int) async -> Result<[PrFile], GitHubDirectError> {
+  func listPullFiles(_ repo: GitHubDirectRepoRef, number: Int) async -> Result<(files: [PrFile], truncated: Bool), GitHubDirectError> {
     #if DEBUG
-    if let preview { return .success(preview.files) }
+    if let preview { return .success((preview.files, false)) }
     #endif
     return await read(repo: repo, background: false) { token, scope in
       let items = try await self.list(
@@ -464,7 +464,7 @@ final class GitHubDirectClient {
         scope: scope,
         repo: repo
       )
-      return .success(items.items.compactMap(Self.pullFile))
+      return .success((items.items.compactMap(Self.pullFile), items.truncated))
     }
   }
 

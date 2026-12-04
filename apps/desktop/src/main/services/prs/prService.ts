@@ -8146,12 +8146,14 @@ export function createPrService({
   };
 
   const refreshSnapshotData = async (prId: string): Promise<void> => {
+    const row = requireRow(prId);
+    const coords = coordsFromRow(row);
     const [detail, status, checks, reviews, comments, files, commits] = await Promise.allSettled([
       getDetailSnapshot(prId),
-      computeStatus(rowToSummary(requireRow(prId))),
+      computeStatus(rowToSummary(row)),
       getChecks(prId),
       getReviews(prId),
-      getComments(prId),
+      getCommentsByCoords(coords, true),
       getFilesSnapshot(prId),
       getCommitsSnapshot(prId),
     ]);

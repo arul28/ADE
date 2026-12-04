@@ -260,14 +260,16 @@ struct PrDetailView: View {
 
   private var filesUnavailableMessage: String? {
     guard (snapshot?.files.isEmpty ?? true), !filesLoading else { return nil }
+    if !isLive {
+      return (snapshot?.detail == nil || currentPr.additions > 0 || currentPr.deletions > 0)
+        ? "Connect to your computer to load changed files."
+        : nil
+    }
     if unavailableDetailParts.contains("files") {
       return "Couldn't load changed files from GitHub."
     }
-    if snapshot?.detail == nil {
-      return isLive ? "Couldn't load changed files." : "Connect to your computer to load changed files."
-    }
-    if currentPr.additions > 0 || currentPr.deletions > 0 {
-      return isLive ? "Couldn't load changed files." : "Connect to your computer to load changed files."
+    if snapshot?.detail == nil || currentPr.additions > 0 || currentPr.deletions > 0 {
+      return "Couldn't load changed files."
     }
     return nil
   }
@@ -278,6 +280,11 @@ struct PrDetailView: View {
 
   private var checksUnavailableMessage: String? {
     guard (snapshot?.checks.isEmpty ?? true), !checksLoading else { return nil }
+    if !isLive {
+      return (snapshot == nil || (snapshot?.status == nil && snapshot?.detail == nil))
+        ? "Connect to your computer to load checks."
+        : nil
+    }
     if unavailableDetailParts.contains("checks") {
       return "Couldn't load checks from GitHub."
     }
@@ -285,7 +292,7 @@ struct PrDetailView: View {
       || (snapshot?.status == nil && snapshot?.detail == nil)
       || (errorMessage != nil && !hasLoadedLiveSidecars)
     {
-      return isLive ? "Couldn't load checks." : "Connect to your computer to load checks."
+      return "Couldn't load checks."
     }
     return nil
   }
@@ -1041,7 +1048,7 @@ struct PrDetailView: View {
     defer { cancellations.forEach { $0() } }
     func fetch<T>(_ action: String, enabled: Bool = true, _ work: @escaping () async throws -> T) -> Task<Result<T, Error>, Never>? {
       guard enabled, syncService.supportsRemoteAction(action) else { return nil }
-      let task = Task {
+      let task = Task<Result<T, Error>, Never> {
         do { return .success(try await work()) }
         catch { return .failure(error) }
       }
@@ -1049,14 +1056,15 @@ struct PrDetailView: View {
       return task
     }
 
-    let supportsBundle = syncService.supportsRemoteAction("prs.getDetailBundle")
+    // Always query individual status/checks/reviews/comments endpoints rather
+    // than `prs.getDetailBundle`: the bundle settles sub-failures into empty
+    // arrays without reporting which parts failed, which would wipe cached rows.
     let detailTask = fetch("prs.getDetail") { try await syncService.fetchPullRequestDetail(prId: sidecarPrId) }
     let filesTask = fetch("prs.getFiles") { try await syncService.fetchPullRequestFiles(prId: sidecarPrId) }
-    let bundleTask = fetch("prs.getDetailBundle") { try await syncService.fetchPullRequestDetailBundle(prId: sidecarPrId) }
-    let statusTask = fetch("prs.getStatus", enabled: !supportsBundle) { try await syncService.fetchPullRequestStatus(prId: sidecarPrId) }
-    let checksTask = fetch("prs.getChecks", enabled: !supportsBundle) { try await syncService.fetchPullRequestChecks(prId: sidecarPrId) }
-    let reviewsTask = fetch("prs.getReviews", enabled: !supportsBundle) { try await syncService.fetchPullRequestReviews(prId: sidecarPrId) }
-    let commentsTask = fetch("prs.getComments", enabled: !supportsBundle) { try await syncService.fetchPullRequestComments(prId: sidecarPrId) }
+    let statusTask = fetch("prs.getStatus") { try await syncService.fetchPullRequestStatus(prId: sidecarPrId) }
+    let checksTask = fetch("prs.getChecks") { try await syncService.fetchPullRequestChecks(prId: sidecarPrId) }
+    let reviewsTask = fetch("prs.getReviews") { try await syncService.fetchPullRequestReviews(prId: sidecarPrId) }
+    let commentsTask = fetch("prs.getComments") { try await syncService.fetchPullRequestComments(prId: sidecarPrId) }
     let commitsTask = fetch("prs.getCommits") { try await syncService.fetchPullRequestCommits(prId: sidecarPrId) }
     let reviewThreadsTask = fetch("prs.getReviewThreads") { try await syncService.fetchPullRequestReviewThreads(prId: sidecarPrId) }
     let actionRunsTask = fetch("prs.getActionRuns") { try await syncService.fetchPullRequestActionRuns(prId: sidecarPrId) }
@@ -1090,41 +1098,28 @@ struct PrDetailView: View {
       case .failure(let error): noteFailure("files", error)
       }
     }
-    if let bundleTask {
-      switch await bundleTask.value {
-      case .success(let bundle):
-        if let status = bundle.status { nextStatus = status }
-        nextChecks = bundle.checks
-        nextReviews = bundle.reviews
-        nextComments = bundle.comments
-      case .failure(let error):
-        unavailable.append(contentsOf: ["status", "checks", "reviews", "comments"])
-        prDetailLog.warning("legacy PR detail bundle failed: \(error.localizedDescription, privacy: .public)")
+    if let statusTask {
+      switch await statusTask.value {
+      case .success(let value): nextStatus = value
+      case .failure(let error): noteFailure("status", error)
       }
-    } else {
-      if let statusTask {
-        switch await statusTask.value {
-        case .success(let value): nextStatus = value
-        case .failure(let error): noteFailure("status", error)
-        }
+    }
+    if let checksTask {
+      switch await checksTask.value {
+      case .success(let value): nextChecks = value
+      case .failure(let error): noteFailure("checks", error)
       }
-      if let checksTask {
-        switch await checksTask.value {
-        case .success(let value): nextChecks = value
-        case .failure(let error): noteFailure("checks", error)
-        }
+    }
+    if let reviewsTask {
+      switch await reviewsTask.value {
+      case .success(let value): nextReviews = value
+      case .failure(let error): noteFailure("reviews", error)
       }
-      if let reviewsTask {
-        switch await reviewsTask.value {
-        case .success(let value): nextReviews = value
-        case .failure(let error): noteFailure("reviews", error)
-        }
-      }
-      if let commentsTask {
-        switch await commentsTask.value {
-        case .success(let value): nextComments = value
-        case .failure(let error): noteFailure("comments", error)
-        }
+    }
+    if let commentsTask {
+      switch await commentsTask.value {
+      case .success(let value): nextComments = value
+      case .failure(let error): noteFailure("comments", error)
       }
     }
     if let commitsTask {
@@ -1258,13 +1253,13 @@ struct PrDetailView: View {
           // review threads, action runs, and activity even when the host's
           // `pull_request_snapshots` row is missing or only holds partial checks.
           let deploymentsTask: Task<Result<[PrDeployment], Error>, Never>? = (pr != nil && syncService.supportsRemoteAction("prs.getDeployments"))
-            ? Task {
+            ? Task<Result<[PrDeployment], Error>, Never> {
               do { return .success(try await syncService.fetchPullRequestDeployments(prId: sidecarPrId)) }
               catch { return .failure(error) }
             }
             : nil
           let capabilitiesTask: Task<Result<PrActionCapabilities?, Error>, Never>? = pr != nil
-            ? Task {
+            ? Task<Result<PrActionCapabilities?, Error>, Never> {
               do { return .success(try await syncService.fetchPrMobileSnapshot().capabilities[sidecarPrId]) }
               catch { return .failure(error) }
             }
@@ -1338,6 +1333,8 @@ struct PrDetailView: View {
           await loadLegacyRowBasedDetail(sidecarPrId: sidecarPrId, snapshotPrId: snapshotPrId)
           liveLoadSucceeded = true
         }
+      } else if !isLive {
+        unavailableDetailParts = []
       }
       errorMessage = refreshError?.localizedDescription
     } catch {

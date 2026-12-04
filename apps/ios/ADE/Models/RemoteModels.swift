@@ -8701,13 +8701,6 @@ struct PullRequestSnapshot: Codable, Equatable {
   var commits: [PrCommit]? = nil
 }
 
-struct PrDetailBundlePayload: Codable, Equatable {
-  var status: PrStatus?
-  var checks: [PrCheck]
-  var reviews: [PrReview]
-  var comments: [PrComment]
-}
-
 struct GitHubRepoRef: Codable, Equatable {
   var owner: String
   var name: String

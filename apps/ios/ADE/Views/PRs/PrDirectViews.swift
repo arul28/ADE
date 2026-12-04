@@ -487,6 +487,7 @@ struct PrDirectDetailScreen: View {
   @State private var reviews: [GitHubDirectReview] = []
   @State private var comments: [GitHubDirectComment] = []
   @State private var files: [PrFile] = []
+  @State private var filesTruncated = false
   @State private var error: GitHubDirectError?
   @State private var loading = false
   /// A checks, reviews, comments or files read failed: that section is empty, not current.
@@ -510,7 +511,10 @@ struct PrDirectDetailScreen: View {
           }
         }
         if let detail {
-          let cleaned = prCleanBody(detail.body).body
+          // Strip only HTML comments here: unlike the synced overview, this
+          // direct screen has no separate bot-digest section, so bot summary
+          // blocks in the description stay visible.
+          let cleaned = prStripHtmlComments(detail.body).trimmingCharacters(in: .whitespacesAndNewlines)
           section("Description") {
             if cleaned.isEmpty {
               Text("No description.")
@@ -526,7 +530,10 @@ struct PrDirectDetailScreen: View {
           }
         }
         if !files.isEmpty {
-          section("Files (\(files.count))") {
+          let fileHeading = filesTruncated
+            ? "Files (\(files.count)+)"
+            : "Files (\(files.count))"
+          section(fileHeading) {
             ForEach(Array(files.enumerated()), id: \.element.filename) { index, file in
               NavigationLink {
                 PrFileDiffPage(
@@ -550,6 +557,12 @@ struct PrDirectDetailScreen: View {
                 .contentShape(Rectangle())
               }
               .buttonStyle(.plain)
+            }
+            if filesTruncated {
+              Text("Showing the first \(files.count) files. Open on GitHub to view all changed files.")
+                .font(.system(size: 12))
+                .foregroundStyle(ADEColor.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
             }
           }
         }
@@ -735,8 +748,9 @@ struct PrDirectDetailScreen: View {
         Spacer(minLength: 0)
         Text(prCompactRelativeTime(when)).font(.system(size: 12)).foregroundStyle(ADEColor.textMuted)
       }
-      if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        PrMarkdownRenderer(markdown: prCleanBody(text).body)
+      let cleaned = prStripHtmlComments(text).trimmingCharacters(in: .whitespacesAndNewlines)
+      if !cleaned.isEmpty {
+        PrMarkdownRenderer(markdown: cleaned)
       }
     }
   }
@@ -773,8 +787,13 @@ struct PrDirectDetailScreen: View {
     case .failure: comments = []; failed = true
     }
     switch await fileAnswer {
-    case .success(let value): files = value
-    case .failure: files = []; failed = true
+    case .success(let value):
+      files = value.files
+      filesTruncated = value.truncated
+    case .failure:
+      files = []
+      filesTruncated = false
+      failed = true
     }
     partial = failed
   }
