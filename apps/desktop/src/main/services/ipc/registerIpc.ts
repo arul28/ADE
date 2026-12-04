@@ -12994,6 +12994,17 @@ export function registerIpc({
     return status;
   });
 
+  handle(IPC.githubSetAccountCredentialOnComputer, async (_event, arg: { kind?: unknown; enabled?: unknown }): Promise<GitHubStatus> => {
+    const ctx = getCtx();
+    const kind = arg?.kind === "gh" || arg?.kind === "pat" ? arg.kind : null;
+    if (!kind) throw new Error("Expected 'kind' to be 'gh' or 'pat'.");
+    const enabled = arg?.enabled === true;
+    await ctx.githubService.setAccountCredentialOnComputer({ kind, enabled });
+    const status = await ctx.githubService.getStatus({ forceRefresh: true });
+    broadcastGithubStatus(status);
+    return status;
+  });
+
   handle(IPC.githubGetAppUserAuthStatus, async (): Promise<GitHubAppUserAuthStatus> => {
     const ctx = getCtx();
     return ctx.githubService.getAppUserAuthStatus();

@@ -1532,6 +1532,7 @@ export const ADE_ACTION_SCHEMAS: readonly AdeActionSchema[] = [
   { domain: "github", action: "getStatus", label: "Get GitHub status", description: "Return the GitHub auth status (source, scopes, repo).", params: [] },
   { domain: "github", action: "setToken", label: "Set GitHub PAT", description: "Advanced action — pass arguments as JSON.", params: [] },
   { domain: "github", action: "setGhAccountSharing", label: "Share GitHub CLI sign-in with the account", description: `Share this computer's GitHub CLI sign-in with your ${BRAND.NAME} account (enabled: true), or take it off the account (enabled: false). Advanced action — pass arguments as JSON.`, params: [] },
+  { domain: "github", action: "setAccountCredentialOnComputer", label: "Use account GitHub sign-in on this computer", description: `Turn using your ${BRAND.NAME} account's shared GitHub CLI login or token on or off for this computer. Advanced action — pass arguments as JSON.`, params: [] },
 
   // ---------------------------------------------------------------------------
   // usage

@@ -15151,6 +15151,22 @@ const adeBridge = {
             ipcRenderer.invoke(IPC.githubSetGhAccountSharing, args),
           ),
       ),
+    // Opts this computer out of adopting the account's shared `gh` login or PAT,
+    // or opts it back in. Runs on the pinned machine.
+    setAccountCredentialOnComputer: async (
+      args: { kind: "gh" | "pat"; enabled: boolean },
+      pin?: OpenProjectBinding | null,
+    ): Promise<GitHubStatus> =>
+      clearAround(
+        () => {
+          githubStatusCache.clear();
+          githubRemoteStatusCache.clear();
+        },
+        () =>
+          callPinnedOrBoundRuntimeActionOr(pin, "github", "setAccountCredentialOnComputer", { args }, () =>
+            ipcRenderer.invoke(IPC.githubSetAccountCredentialOnComputer, args),
+          ),
+      ),
     getAppUserAuthStatus: async (pin?: OpenProjectBinding | null): Promise<GitHubAppUserAuthStatus> =>
       callPinnedOrBoundRuntimeActionOr(pin, "github", "getAppUserAuthStatus", {}, () =>
         ipcRenderer.invoke(IPC.githubGetAppUserAuthStatus),

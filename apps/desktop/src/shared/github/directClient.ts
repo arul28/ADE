@@ -1,5 +1,6 @@
 import type {
   GitHubRateLimitState,
+  GithubAppRepoPermissionIssue,
   GithubDirectChecks,
   GithubDirectClientState,
   GithubDirectData,
@@ -9,6 +10,7 @@ import type {
   GithubDirectMeta,
   GithubDirectOp,
   GithubDirectRepoRef,
+  GithubDirectRepositoriesDiagnosis,
   GithubDirectRepositoryDiagnosis,
   GithubDirectRequest,
   GithubDirectRequestOptions,
@@ -18,6 +20,7 @@ import { GITHUB_DIRECT_ACCOUNT_CHANGED } from "../types/githubDirect";
 import type { AccountAppTokenClient } from "./accountAppTokenClient";
 import { isRecord, str, bool, mapRepository, mapBranch, mapContentEntry, mapFileContent, mapCommit, mapPull, mapPullDetail, mapCheckRun, mapReview, mapComment, mapIssue, mapIssueDetail, listOf } from "./directMappers";
 import { appGrantMissingPermissions, appGrantNeedsApproval, appInstallationGrantForOwner } from "./githubAppGrant";
+import { GITHUB_APP_INSTALL_URL } from "./githubAppIdentity";
 import { BRAND } from "../brand";
 
 /**
@@ -81,8 +84,11 @@ export type GithubDirectHttpStep = {
   maxPages: number;
 };
 
+const DIAGNOSE_REPOS_MAX = 100;
+const GITHUB_INSTALLATIONS_SETTINGS_URL = "https://github.com/settings/installations";
+
 export type GithubDirectBuiltRequest =
-  | { ok: true; op: GithubDirectOp; repo: GithubDirectRepoRef | null; steps: GithubDirectHttpStep[] }
+  | { ok: true; op: GithubDirectOp; repo: GithubDirectRepoRef | null; repos?: GithubDirectRepoRef[]; steps: GithubDirectHttpStep[] }
   | { ok: false; error: GithubDirectError };
 
 const invalid = (message: string): { ok: false; error: GithubDirectError } => ({
@@ -283,6 +289,28 @@ export function buildGithubDirectRequest(request: unknown): GithubDirectBuiltReq
         ],
       };
     }
+    case "diagnoseRepositories": {
+      const record = isRecord(params) ? params : {};
+      if (!Array.isArray(record.repos)) return invalid("repos must be an array");
+      const seen = new Set<string>();
+      const repos: GithubDirectRepoRef[] = [];
+      for (const entry of record.repos) {
+        if (repos.length >= DIAGNOSE_REPOS_MAX) break;
+        const checked = checkRepo(entry);
+        if (typeof checked === "string") return invalid(checked);
+        const key = `${checked.owner.toLowerCase()}/${checked.name.toLowerCase()}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        repos.push(checked);
+      }
+      return {
+        ok: true,
+        op: "diagnoseRepositories",
+        repo: null,
+        repos,
+        steps: [{ path: "/user/installations", query: { per_page: "100" }, maxPages: 3 }],
+      };
+    }
     default:
       return invalid("unknown op");
   }
@@ -378,6 +406,12 @@ export function diagnoseRepositoryAccess(input: {
     accountType: grant.accountType,
     manageUrl: grant.manageUrl,
   };
+  if (grant.suspended) {
+    return {
+      state: "repo_not_reachable",
+      error: { kind: "repo_not_reachable", message: "App installation on the owner is suspended", reason: "installation_suspended", ...where, ...installation },
+    };
+  }
   if (!answered) {
     return {
       state: "repo_not_reachable",
@@ -397,6 +431,97 @@ export function diagnoseRepositoryAccess(input: {
     };
   }
   return { state: "ok", error: null };
+}
+
+/**
+ * Checks a batch of repositories against the App's installations and, for
+ * installations using `repository_selection === "selected"`, the installation's
+ * selected-repositories list (which catches both private and public excluded
+ * repositories). Pure.
+ */
+export function diagnoseRepositoriesAccess(input: {
+  repos: readonly GithubDirectRepoRef[];
+  installations: unknown;
+  selectedReposByInstallation: ReadonlyMap<number, { fullNames: ReadonlySet<string>; truncated: boolean }>;
+  installUrl?: string;
+  manageFallbackUrl?: string;
+}): GithubDirectRepositoriesDiagnosis {
+  const installUrl = input.installUrl ?? GITHUB_APP_INSTALL_URL;
+  const manageFallbackUrl = input.manageFallbackUrl ?? GITHUB_INSTALLATIONS_SETTINGS_URL;
+  const issues: GithubAppRepoPermissionIssue[] = [];
+  let incomplete = false;
+
+  for (const repo of input.repos) {
+    const fullName = `${repo.owner}/${repo.name}`;
+    const grant = appInstallationGrantForOwner(input.installations, repo.owner);
+    if (!grant.installed) {
+      issues.push({
+        owner: repo.owner,
+        name: repo.name,
+        fullName,
+        cause: "app_not_installed",
+        accountType: null,
+        installationId: null,
+        missingPermissions: [],
+        fixUrl: installUrl,
+      });
+      continue;
+    }
+    const manageUrl = grant.manageUrl ?? manageFallbackUrl;
+    if (grant.suspended) {
+      issues.push({
+        owner: repo.owner,
+        name: repo.name,
+        fullName,
+        cause: "installation_suspended",
+        accountType: grant.accountType,
+        installationId: grant.installationId,
+        missingPermissions: [],
+        fixUrl: manageUrl,
+      });
+      continue;
+    }
+    if (grant.repositorySelection === "selected" && grant.installationId != null) {
+      const selected = input.selectedReposByInstallation.get(grant.installationId);
+      const inSelected = selected?.fullNames.has(fullName.toLowerCase()) ?? false;
+      if (!inSelected) {
+        if (selected?.truncated) {
+          incomplete = true;
+        } else {
+          issues.push({
+            owner: repo.owner,
+            name: repo.name,
+            fullName,
+            cause: "repo_not_selected",
+            accountType: grant.accountType,
+            installationId: grant.installationId,
+            missingPermissions: [],
+            fixUrl: manageUrl,
+          });
+          continue;
+        }
+      }
+    }
+    const missingPermissions = appGrantMissingPermissions(grant);
+    if (missingPermissions.length > 0) {
+      issues.push({
+        owner: repo.owner,
+        name: repo.name,
+        fullName,
+        cause: grant.accountType === "Organization" ? "org_approval_pending" : "missing_permissions",
+        accountType: grant.accountType,
+        installationId: grant.installationId,
+        missingPermissions,
+        fixUrl: manageUrl,
+      });
+    }
+  }
+
+  return {
+    checkedCount: input.repos.length,
+    issues,
+    incomplete,
+  };
 }
 
 /** The next page's URL from a `Link` header, only on `apiOrigin`. */
@@ -496,6 +621,7 @@ export function createGithubDirectClient(options: GithubDirectClientOptions) {
   const pages = new Map<string, CachedPage>();
   const inFlight = new Map<string, Promise<PageAnswer>>();
   const diagnoses = new Map<string, { at: number; diagnosis: GithubDirectRepositoryDiagnosis }>();
+  const batchDiagnoses = new Map<string, { at: number; diagnosis: GithubDirectRepositoriesDiagnosis; pagesRead: number; notModified: number; truncated: boolean }>();
   let rateLimit: GitHubRateLimitState | null = null;
   let blockedUntil: number | null = null;
   const counts: GithubDirectClientState["counts"] = { requests: 0, notModified: 0, counted: 0, blocked: 0, retriesAfter401: 0 };
@@ -645,6 +771,8 @@ export function createGithubDirectClient(options: GithubDirectClientOptions) {
       if (page.notModified) notModified += 1;
       if (Array.isArray(page.body)) items.push(...page.body);
       else if (isRecord(page.body) && Array.isArray(page.body.check_runs)) items.push(...page.body.check_runs);
+      else if (isRecord(page.body) && Array.isArray(page.body.installations)) items.push(...page.body.installations);
+      else if (isRecord(page.body) && Array.isArray(page.body.repositories)) items.push(...page.body.repositories);
       else single = page.body;
       url = page.next;
     }
@@ -681,13 +809,78 @@ export function createGithubDirectClient(options: GithubDirectClientOptions) {
     }
     const diagnosis = diagnoseRepositoryAccess({
       repo,
-      installations: installations.single,
+      installations: installations.items.length > 0 ? { installations: installations.items } : installations.single,
       repoAnswer: repository.ok
         ? { status: 200, private: isRecord(repository.single) ? bool(repository.single.private) : null, sso: false }
         : { status: repository.status, private: null, sso: repository.error.sso === true },
     });
     diagnoses.set(key, { at: now(), diagnosis });
     return diagnosis;
+  };
+
+  const diagnoseMany = async (
+    repos: readonly GithubDirectRepoRef[],
+    token: string,
+    scope: string,
+    force = false,
+  ): Promise<{ diagnosis: GithubDirectRepositoriesDiagnosis; pagesRead: number; notModified: number; truncated: boolean } | GithubDirectError> => {
+    if (repos.length === 0) {
+      return { diagnosis: { checkedCount: 0, issues: [], incomplete: false }, pagesRead: 0, notModified: 0, truncated: false };
+    }
+    const cacheKey = `${scope}\n${repos.map((r) => `${r.owner.toLowerCase()}/${r.name.toLowerCase()}`).sort().join("\n")}`;
+    const cached = batchDiagnoses.get(cacheKey);
+    if (!force && cached && now() - cached.at < DIAGNOSIS_TTL_MS) {
+      return { diagnosis: cached.diagnosis, pagesRead: 0, notModified: 0, truncated: cached.truncated };
+    }
+    const installationsStep: GithubDirectHttpStep = { path: "/user/installations", query: { per_page: "100" }, maxPages: 3 };
+    const installations = await runStep(installationsStep, token, scope, null);
+    if (!installations.ok) return installations.error;
+    const installationsPayload = { installations: installations.items };
+    let pagesRead = installations.pagesRead;
+    let notModified = installations.notModified;
+    let truncated = installations.truncated;
+
+    // Only fetch selected-repo lists once per unique installation that actually
+    // uses `repository_selection === "selected"` and matches one of the repos.
+    const selectedInstallIds = new Set<number>();
+    for (const repo of repos) {
+      const grant = appInstallationGrantForOwner(installationsPayload, repo.owner);
+      if (grant.installed && !grant.suspended && grant.repositorySelection === "selected" && grant.installationId != null) {
+        selectedInstallIds.add(grant.installationId);
+      }
+    }
+
+    const selectedReposByInstallation = new Map<number, { fullNames: Set<string>; truncated: boolean }>();
+    for (const installationId of selectedInstallIds) {
+      const reposStep: GithubDirectHttpStep = {
+        path: `/user/installations/${installationId}/repositories`,
+        query: { per_page: "100" },
+        maxPages: DEFAULT_LIST_MAX_PAGES,
+      };
+      const answer = await runStep(reposStep, token, scope, null);
+      if (!answer.ok) return answer.error;
+      pagesRead += answer.pagesRead;
+      notModified += answer.notModified;
+      if (answer.truncated) truncated = true;
+      const fullNames = new Set<string>();
+      for (const entry of answer.items) {
+        if (!isRecord(entry)) continue;
+        const fullName = str(entry.full_name);
+        if (fullName) fullNames.add(fullName.toLowerCase());
+      }
+      selectedReposByInstallation.set(installationId, { fullNames, truncated: answer.truncated });
+    }
+
+    const diagnosis = diagnoseRepositoriesAccess({
+      repos,
+      installations: installationsPayload,
+      selectedReposByInstallation,
+    });
+    if (installations.truncated && diagnosis.issues.some((issue) => issue.cause === "app_not_installed")) {
+      diagnosis.incomplete = true;
+    }
+    batchDiagnoses.set(cacheKey, { at: now(), diagnosis, pagesRead, notModified, truncated });
+    return { diagnosis, pagesRead, notModified, truncated };
   };
 
   const shape = (op: GithubDirectOp, answers: Array<Extract<StepAnswer, { ok: true }>>): unknown => {
@@ -781,6 +974,15 @@ export function createGithubDirectClient(options: GithubDirectClientOptions) {
         if ("kind" in diagnosis) return fail(diagnosis);
         return { ok: true, data: diagnosis as GithubDirectData[O], meta: { pagesRead: 2, notModified: 0, truncated: false, fetchedAt: now(), scope } };
       }
+      if (built.op === "diagnoseRepositories") {
+        const result = await diagnoseMany(built.repos ?? [], token, scope, requestOptions.force === true);
+        if ("kind" in result) return fail(result);
+        return {
+          ok: true,
+          data: result.diagnosis as GithubDirectData[O],
+          meta: { pagesRead: result.pagesRead, notModified: result.notModified, truncated: result.truncated, fetchedAt: now(), scope },
+        };
+      }
       const answers: Array<Extract<StepAnswer, { ok: true }>> = [];
       for (const step of built.steps) {
         const answer = await runStep(step, token, scope, built.repo);
@@ -844,6 +1046,7 @@ export function createGithubDirectClient(options: GithubDirectClientOptions) {
   const clear = (): void => {
     pages.clear();
     diagnoses.clear();
+    batchDiagnoses.clear();
     blockedUntil = null;
   };
 

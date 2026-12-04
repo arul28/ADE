@@ -53,8 +53,32 @@ export const GITHUB_GH_ACCOUNT_TOKEN_KEY = "github.ghAccountToken.v1";
 const GITHUB_GH_ACCOUNT_OWNER_KEY = "github.ghAccountToken.owner.v1";
 /** `<accountUserId>:<sha256>` of the `gh` token this machine last published. */
 const GITHUB_GH_ACCOUNT_PUBLISHED_KEY = "github.ghAccountToken.published.v1";
+/** JSON list of account user ids whose shared `gh` login this computer opted out of using. */
+const GITHUB_GH_ACCOUNT_OFF_HERE_KEY = "github.ghAccountToken.offHere.v1";
+const OFF_HERE_MAX_ACCOUNTS = 32;
 export const GITHUB_GH_VAULT_KIND = ACCOUNT_GITHUB_VAULT_KIND;
 export const GITHUB_GH_VAULT_KEY = GITHUB_CLI_VAULT_KEY;
+
+function defaultIsCloudComputer(): boolean {
+  return Boolean((process.env.DAEX_CLOUD_INSTANCE_ID || process.env.ADE_CLOUD_INSTANCE_ID)?.trim());
+}
+
+function decodeOffHereUserIds(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const out: string[] = [];
+    for (const entry of parsed) {
+      if (typeof entry === "string" && entry.trim() && !out.includes(entry.trim())) {
+        out.push(entry.trim());
+      }
+    }
+    return out.slice(-OFF_HERE_MAX_ACCOUNTS);
+  } catch {
+    return [];
+  }
+}
 
 const VAULT_UNAVAILABLE_MESSAGE =
   `${BRAND.NAME}'s background service isn't running on this computer, so the account can't be changed right now.`;
@@ -159,6 +183,8 @@ export type GithubGhAccountSyncArgs = {
    * or the sharing state in `state()` changed, so a cached status is stale.
    */
   onChanged?: () => void;
+  /** True on a DAEX Cloud computer (which always adopts account GitHub credentials and cannot opt out). */
+  isCloudComputer?: () => boolean;
 };
 
 export type GithubGhAccountState = {
@@ -168,11 +194,18 @@ export type GithubGhAccountState = {
   ghSharedFromHere: boolean;
   /** The person took the `gh` login off the account. */
   ghRemovedFromAccount: boolean;
+  /** This computer opted out of adopting the account's shared `gh` login (always false on DAEX Cloud). */
+  ghOffHere: boolean;
+  /** The account holds a shared `gh` login from another computer that this computer could adopt. */
+  ghAvailableInAccount: boolean;
+  /** True on a DAEX Cloud computer. */
+  isCloudComputer: boolean;
 };
 
 export function createGithubGhAccountSync(args: GithubGhAccountSyncArgs) {
   const store = args.credentialStore ?? null;
   const accountUserId = (): string | null => args.getAccountUserId?.()?.trim() || null;
+  const cloudComputer = (): boolean => (args.isCloudComputer ?? defaultIsCloudComputer)();
   const logFailure = (operation: string, detail: unknown): void => {
     args.logger?.warn?.("github.gh_account_vault_sync_failed", { operation, error: describeVaultFailure(detail) });
   };
@@ -260,6 +293,18 @@ export function createGithubGhAccountSync(args: GithubGhAccountSyncArgs) {
     if (!store) return;
     if (digest) store.setSync(GITHUB_GH_ACCOUNT_PUBLISHED_KEY, `${userId}:${digest}`);
     else store.deleteSync(GITHUB_GH_ACCOUNT_PUBLISHED_KEY);
+  };
+  const isOffHere = (userId: string | null): boolean => {
+    if (!userId || cloudComputer()) return false;
+    return decodeOffHereUserIds(safeGet(GITHUB_GH_ACCOUNT_OFF_HERE_KEY)).includes(userId);
+  };
+  const writeOffHere = (userId: string, off: boolean): void => {
+    if (!store) return;
+    const current = decodeOffHereUserIds(safeGet(GITHUB_GH_ACCOUNT_OFF_HERE_KEY)).filter((entry) => entry !== userId);
+    if (off) current.push(userId);
+    const next = current.slice(-OFF_HERE_MAX_ACCOUNTS);
+    if (next.length > 0) store.setSync(GITHUB_GH_ACCOUNT_OFF_HERE_KEY, JSON.stringify(next));
+    else store.deleteSync(GITHUB_GH_ACCOUNT_OFF_HERE_KEY);
   };
 
   /**
@@ -413,10 +458,12 @@ export function createGithubGhAccountSync(args: GithubGhAccountSyncArgs) {
     lastAccountState = remote?.kind === "removed" ? "removed" : accountToken ? "active" : "absent";
     lastAccountDigest = accountToken ? tokenDigest(accountToken) : null;
     // Keep the account's copy only when it is not this machine's own login,
-    // also while that login cannot be read here (it is still the published one).
+    // also while that login cannot be read here (it is still the published one),
+    // and only while this computer has not opted out of adopting it.
     const ownLogin = accountToken !== null
       && (accountToken === local.token || tokenDigest(accountToken) === readPublishedDigest(userId));
-    const copy = accountToken && !ownLogin ? accountToken : null;
+    const optedOut = isOffHere(userId);
+    const copy = accountToken && !ownLogin && !optedOut ? accountToken : null;
     if (copy !== readCopy()) {
       if (copy) {
         storeCopy(copy, userId);
@@ -430,10 +477,21 @@ export function createGithubGhAccountSync(args: GithubGhAccountSyncArgs) {
   const readState = (): GithubGhAccountState => {
     const userId = accountUserId();
     const published = userId ? readPublishedDigest(userId) : null;
+    const isCloud = cloudComputer();
+    const ghSharedFromHere = Boolean(published && lastAccountState === "active" && lastAccountDigest === published);
+    const ghFromAccount = Boolean(userId && readCopy());
+    const ghOffHere = isOffHere(userId);
+    const ghAvailableInAccount = Boolean(
+      userId
+      && (ghFromAccount || (lastAccountState === "active" && !ghSharedFromHere)),
+    );
     return {
-      ghFromAccount: Boolean(userId && readCopy()),
-      ghSharedFromHere: Boolean(published && lastAccountState === "active" && lastAccountDigest === published),
+      ghFromAccount,
+      ghSharedFromHere,
       ghRemovedFromAccount: Boolean(userId && lastAccountState === "removed"),
+      ghOffHere,
+      ghAvailableInAccount,
+      isCloudComputer: isCloud,
     };
   };
 
@@ -441,7 +499,14 @@ export function createGithubGhAccountSync(args: GithubGhAccountSyncArgs) {
   const changeKey = (): string => {
     const state = readState();
     const copy = readCopy();
-    return [state.ghFromAccount, state.ghSharedFromHere, state.ghRemovedFromAccount, copy ? tokenDigest(copy) : ""].join("|");
+    return [
+      state.ghFromAccount,
+      state.ghSharedFromHere,
+      state.ghRemovedFromAccount,
+      state.ghOffHere,
+      state.ghAvailableInAccount,
+      copy ? tokenDigest(copy) : "",
+    ].join("|");
   };
   const notifyIfChanged = (before: string): void => {
     if (changeKey() === before) return;
@@ -525,6 +590,7 @@ export function createGithubGhAccountSync(args: GithubGhAccountSyncArgs) {
 
     /** The adopted account copy, or null. Read on every credential inventory. */
     readAccountToken(): string | null {
+      if (isOffHere(accountUserId())) return null;
       return readCopy();
     },
 
@@ -579,6 +645,32 @@ export function createGithubGhAccountSync(args: GithubGhAccountSyncArgs) {
       });
     },
 
+    /**
+     * Opt this computer out of adopting the account's shared `gh` login
+     * (`off: true`), or opt back in (`off: false`) and reconcile right away.
+     * Persists across restarts, updates, and new `gh` sign-ins on other
+     * computers. Never allowed on DAEX Cloud computers.
+     */
+    async setOffHere(off: boolean): Promise<void> {
+      const userId = accountUserId();
+      if (!userId) throw new Error(`Sign in to your ${BRAND.NAME} account to change this.`);
+      if (!store) throw new Error(VAULT_UNAVAILABLE_MESSAGE);
+      if (off && cloudComputer()) {
+        throw new Error(`${BRAND.CLOUD_NAME} computers always use your account's GitHub sign-in.`);
+      }
+      await exclusive(async () => {
+        if (accountUserId() !== userId) throw new Error(ACCOUNT_CHANGED_MESSAGE);
+        writeOffHere(userId, off);
+        if (off) {
+          dropCopy();
+          args.logger?.info?.("github.gh_account_opted_out_here", {});
+        } else {
+          args.logger?.info?.("github.gh_account_opted_in_here", {});
+          await reconcile();
+        }
+      });
+    },
+
     /** At sign-out: drop the adopted copy. The account keeps its copy; this machine's own gh login is untouched. */
     purgeAccountCredentials(): void {
       const before = changeKey();
@@ -600,8 +692,14 @@ export type GithubGhAccountSync = ReturnType<typeof createGithubGhAccountSync>;
  * same thing. Neither read throws: each swallows a store failure as "no".
  */
 export function readGithubAccountCredentialState(
-  pat: { isFromAccount(): boolean },
+  pat: { isFromAccount(): boolean; state?: () => { patFromAccount: boolean; patOffHere: boolean; patAvailableInAccount: boolean; isCloudComputer: boolean } },
   gh: Pick<GithubGhAccountSync, "state">,
 ): GitHubAccountCredentialState {
-  return { patFromAccount: pat.isFromAccount(), ...gh.state() };
+  const ghState = gh.state();
+  const patState = pat.state?.();
+  return {
+    patFromAccount: patState?.patFromAccount ?? pat.isFromAccount(),
+    ...(patState ? { patOffHere: patState.patOffHere, patAvailableInAccount: patState.patAvailableInAccount } : {}),
+    ...ghState,
+  };
 }

@@ -35,6 +35,7 @@ export function registerGithubDirectIpc(args: {
     if (!isTrustedAdeRendererSender(event)) throw new Error(`GitHub reads are only available to the ${BRAND.NAME} window.`);
     const requestOptions: GithubDirectRequestOptions = {
       background: Boolean(options && typeof options === "object" && (options as { background?: unknown }).background === true),
+      force: Boolean(options && typeof options === "object" && (options as { force?: unknown }).force === true),
     };
     const result = await client.request(request as GithubDirectRequest, requestOptions);
     if (!result.ok && result.error.kind === "github_unavailable") {

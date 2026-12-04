@@ -3102,6 +3102,21 @@ export function createGithubService({
       // A change reaches onChanged above, which drops the cached status.
     },
 
+    /**
+     * Turn using the account's shared `gh` login or PAT off (`enabled: false`)
+     * or back on (`enabled: true`) on this computer only. Never touches a local
+     * `gh` login or locally pasted PAT, and is never allowed on DAEX Cloud.
+     */
+    async setAccountCredentialOnComputer(args: { kind: "gh" | "pat"; enabled: boolean }): Promise<void> {
+      if (args?.kind === "gh") {
+        await ghAccountSync.setOffHere(!args.enabled);
+      } else if (args?.kind === "pat") {
+        await patAccountSync.setOffHere(!args.enabled);
+      } else {
+        throw new Error("Expected 'kind' to be 'gh' or 'pat'.");
+      }
+    },
+
     clearToken(): void {
       const previousToken = readStoredPatToken();
       persistToken(null);

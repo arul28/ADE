@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildGithubDirectRequest, classifyGithubDirectResponse, createGithubDirectClient, diagnoseRepositoryAccess } from "./directClient";
+import { buildGithubDirectRequest, classifyGithubDirectResponse, createGithubDirectClient, diagnoseRepositoriesAccess, diagnoseRepositoryAccess } from "./directClient";
 
 // The request builder is the fence that keeps the account's GitHub token on
 // the allowed reads, and the classifier is the L12 contract the web, the
@@ -122,5 +122,119 @@ describe("createGithubDirectClient across an ADE account switch", () => {
     const result = await client.request({ op: "listPulls", params: { owner: "dorg", name: "widgets" } });
     expect(result.ok).toBe(false);
     expect(tokensUsed.every((value) => !value.includes("tok-user-b"))).toBe(true);
+  });
+});
+
+describe("diagnoseRepositoriesAccess and diagnoseRepositories", () => {
+  const full = { metadata: "read", contents: "write", pull_requests: "write", issues: "write" };
+
+  it("classifies all 5 GitHub-detectable causes, leaves clean repos out, and marks truncated selected lists incomplete", () => {
+    const installations = {
+      installations: [
+        { id: 10, account: { login: "clean-org", type: "Organization" }, repository_selection: "all", permissions: full, suspended_at: null },
+        { id: 11, account: { login: "sel-org", type: "Organization" }, repository_selection: "selected", permissions: full, suspended_at: null },
+        { id: 12, account: { login: "ro-user", type: "User" }, repository_selection: "all", permissions: { metadata: "read", contents: "read", pull_requests: "read" }, suspended_at: null },
+        { id: 13, account: { login: "pending-org", type: "Organization" }, repository_selection: "all", permissions: { metadata: "read", contents: "read" }, suspended_at: null },
+        { id: 14, account: { login: "paused-org", type: "Organization" }, repository_selection: "all", permissions: full, suspended_at: "2026-12-01T00:00:00Z" },
+      ],
+    };
+    const selected = new Map<number, { fullNames: Set<string>; truncated: boolean }>([
+      [11, { fullNames: new Set(["sel-org/included-repo"]), truncated: false }],
+    ]);
+
+    const result = diagnoseRepositoriesAccess({
+      repos: [
+        { owner: "clean-org", name: "good" },
+        { owner: "sel-org", name: "included-repo" },
+        { owner: "missing-org", name: "no-app" },
+        { owner: "sel-org", name: "excluded-public-or-private" },
+        { owner: "ro-user", name: "read-only-repo" },
+        { owner: "pending-org", name: "needs-approval" },
+        { owner: "paused-org", name: "suspended-repo" },
+      ],
+      installations,
+      selectedReposByInstallation: selected,
+    });
+
+    expect(result.checkedCount).toBe(7);
+    expect(result.incomplete).toBe(false);
+    expect(result.issues.map((issue) => [issue.fullName, issue.cause])).toEqual([
+      ["missing-org/no-app", "app_not_installed"],
+      ["sel-org/excluded-public-or-private", "repo_not_selected"],
+      ["ro-user/read-only-repo", "missing_permissions"],
+      ["pending-org/needs-approval", "org_approval_pending"],
+      ["paused-org/suspended-repo", "installation_suspended"],
+    ]);
+    expect(result.issues[0]?.fixUrl).toContain("github.com/apps/");
+    expect(result.issues[1]?.fixUrl).toBe("https://github.com/organizations/sel-org/settings/installations/11");
+    expect(result.issues[2]?.fixUrl).toBe("https://github.com/settings/installations/12");
+
+    // Truncated selected-repo list never falsely reports excluded when the repo might be on a later page.
+    const truncated = diagnoseRepositoriesAccess({
+      repos: [{ owner: "sel-org", name: "maybe-on-page-6" }],
+      installations,
+      selectedReposByInstallation: new Map([[11, { fullNames: new Set(), truncated: true }]]),
+    });
+    expect(truncated.issues).toEqual([]);
+    expect(truncated.incomplete).toBe(true);
+  });
+
+  it("diagnoseRepositories fetches /user/installations once, checks selected installations once, caches within TTL, and surfaces rate-limit failures", async () => {
+    const requestedUrls: string[] = [];
+    let rateLimited = false;
+    const client = createGithubDirectClient({
+      credential: {
+        getToken: async () => ({ ok: true, token: "ghu_test" }),
+        onRejected: async () => null,
+        scopeKey: () => "user-1",
+      },
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (rateLimited) {
+          return new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+            status: 403,
+            headers: { "content-type": "application/json", "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(NOW / 1000) + 600) },
+          });
+        }
+        if (url.includes("/user/installations/21/repositories")) {
+          return new Response(JSON.stringify({ repositories: [{ full_name: "sel-org/in-list" }] }), {
+            status: 200,
+            headers: { "content-type": "application/json", etag: "\"etag-repos\"" },
+          });
+        }
+        return new Response(JSON.stringify({
+          installations: [
+            { id: 21, account: { login: "sel-org", type: "Organization" }, repository_selection: "selected", permissions: full },
+          ],
+        }), {
+          status: 200,
+          headers: { "content-type": "application/json", etag: "\"etag-inst\"" },
+        });
+      }) as typeof fetch,
+      now: () => NOW,
+    });
+
+    const repos = [
+      { owner: "sel-org", name: "in-list" },
+      { owner: "sel-org", name: "excluded" },
+    ];
+    const first = await client.request({ op: "diagnoseRepositories", params: { repos } });
+    expect(first.ok).toBe(true);
+    if (first.ok) {
+      expect(first.data.issues.map((i) => [i.fullName, i.cause])).toEqual([["sel-org/excluded", "repo_not_selected"]]);
+    }
+    expect(requestedUrls).toHaveLength(2);
+
+    // Second call within TTL hits memory cache with zero network requests.
+    const second = await client.request({ op: "diagnoseRepositories", params: { repos } });
+    expect(second.ok).toBe(true);
+    expect(requestedUrls).toHaveLength(2);
+
+    // Forced call during a rate limit returns ok:false (never an empty "all fine" list).
+    rateLimited = true;
+    const failed = await client.request({ op: "diagnoseRepositories", params: { repos } }, { force: true });
+    expect(failed.ok).toBe(false);
+    if (!failed.ok) expect(failed.error.kind).toBe("rate_limited");
   });
 });

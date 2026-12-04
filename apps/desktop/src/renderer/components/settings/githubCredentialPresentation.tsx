@@ -17,6 +17,20 @@ export type StatusTone = "ok" | "warn" | "neutral";
 
 export type AccountLineAction = "remove-gh" | "share-gh" | "remove-pat";
 
+export type AccountLinePresentation = {
+  note: string;
+  command?: string;
+  action: AccountLineAction | null;
+  /** Per-computer opt-out or opt-in button for an account-shared credential. */
+  computerAction?: {
+    kind: "gh" | "pat";
+    enabled: boolean;
+    label: string;
+  } | null;
+  /** Shown when a remote computer runs an older runtime that cannot change opt-out. */
+  updateNotice?: string | null;
+};
+
 export function credentialSourceLabel(source: GitHubStatus["authSource"] | undefined): string {
   switch (source) {
     case "app":
@@ -94,28 +108,68 @@ export function accountLine(
   patTokenStored: boolean,
   /** The active credential's scopes lack what ADE needs. */
   missingScopes: boolean,
-): { note: string; command?: string; action: AccountLineAction } | null {
+  /** The computer this Settings page is showing. */
+  scope: { isThisMachine?: boolean; machineName?: string | null } = {},
+): AccountLinePresentation | null {
   if (!account) return null;
+  const isThisMachine = scope.isThisMachine !== false;
+  const where = isThisMachine ? "this computer" : (scope.machineName?.trim() || "this computer");
+  const isCloud = account.isCloudComputer === true;
+  const offLabel = `Don't use on ${where}`;
+  const onLabel = `Use on ${where}`;
+  const updateNotice = `Update ${BRAND.NAME} there to change this.`;
+
   switch (credential.source) {
     case "gh":
       if (account.ghSharedFromHere) {
-        return { note: `Shared with your ${BRAND.NAME} account, so your other computers can use it.`, action: "remove-gh" };
+        return {
+          note: `Shared with your ${BRAND.NAME} account, so your other computers and ${BRAND.CLOUD_NAME} can use it.`,
+          action: "remove-gh",
+        };
       }
       if (account.ghRemovedFromAccount && credential.available) {
         return { note: `Not shared with your ${BRAND.NAME} account.`, action: "share-gh" };
       }
       return null;
     case "pat":
-      return patTokenStored && account.patFromAccount
-        ? { note: "Pasted on another computer.", action: "remove-pat" }
-        : null;
-    case "account_gh":
+      if (patTokenStored && account.patFromAccount) {
+        const supportsOptOut = account.patOffHere !== undefined;
+        return {
+          note: isCloud
+            ? `Pasted on another computer. ${BRAND.CLOUD_NAME} computers always use it.`
+            : "Pasted on another computer.",
+          action: "remove-pat",
+          computerAction: !isCloud && supportsOptOut ? { kind: "pat", enabled: false, label: offLabel } : null,
+          updateNotice: !isCloud && !supportsOptOut && !isThisMachine ? updateNotice : null,
+        };
+      }
+      if (!patTokenStored && account.patOffHere && account.patAvailableInAccount && !isCloud) {
+        return {
+          note: `${BRAND.NAME} doesn't use your account's token on ${where}.`,
+          action: null,
+          computerAction: { kind: "pat", enabled: true, label: onLabel },
+        };
+      }
+      return null;
+    case "account_gh": {
+      if (!account.ghFromAccount && account.ghOffHere && account.ghAvailableInAccount && !isCloud) {
+        return {
+          note: `${BRAND.NAME} doesn't use your account's GitHub CLI sign-in on ${where}.`,
+          action: "remove-gh",
+          computerAction: { kind: "gh", enabled: true, label: onLabel },
+        };
+      }
+      const supportsOptOut = account.ghOffHere !== undefined;
+      const computerAction = !isCloud && supportsOptOut ? { kind: "gh" as const, enabled: false, label: offLabel } : null;
+      const notice = !isCloud && !supportsOptOut && !isThisMachine ? updateNotice : null;
       // The fix for this copy is on the computer it came from, not here.
       if (credential.failure?.kind === "invalid_token") {
         return {
           note: "GitHub refused it. Sign in with gh again on the computer it came from:",
           command: GH_AUTH_LOGIN_COMMAND,
           action: "remove-gh",
+          computerAction,
+          updateNotice: notice,
         };
       }
       if (credential.failure?.kind === "permission_denied" || (missingScopes && credential.activeFor.length > 0)) {
@@ -123,9 +177,19 @@ export function accountLine(
           note: `It is missing scopes ${BRAND.NAME} needs. Add them on the computer it came from:`,
           command: GH_AUTH_REFRESH_COMMAND,
           action: "remove-gh",
+          computerAction,
+          updateNotice: notice,
         };
       }
-      return { note: `Shared with this computer through your ${BRAND.NAME} account.`, action: "remove-gh" };
+      return {
+        note: isCloud
+          ? `Shared through your ${BRAND.NAME} account. ${BRAND.CLOUD_NAME} computers always use it.`
+          : `Shared with ${where} through your ${BRAND.NAME} account.`,
+        action: "remove-gh",
+        computerAction,
+        updateNotice: notice,
+      };
+    }
     default:
       return null;
   }
@@ -158,10 +222,18 @@ export function credentialStateBadge(
   appAccount: { state: GithubAccountAuthState; blockedUntil: string | null } | null,
   /** The DAEX account's GitHub App sign-in state for the `account_app` row. */
   accountApp?: GithubAccountAppRowSummary | null,
+  /** Per-computer opt-out state for `account_gh` / `pat` rows. */
+  account?: GitHubStatus["accountCredentials"] | null,
 ): { label: string; tone: StatusTone } {
   if (state.activeFor.length === 2) return { label: "Reads & writes", tone: "ok" };
   if (state.activeFor[0] === "read") return { label: "Reads", tone: "ok" };
   if (state.activeFor[0] === "write") return { label: "Writes", tone: "ok" };
+  if (state.source === "account_gh" && !state.available && account?.ghOffHere && account?.ghAvailableInAccount && !account.isCloudComputer) {
+    return { label: "Off here", tone: "neutral" };
+  }
+  if (state.source === "pat" && !state.available && account?.patOffHere && account?.patAvailableInAccount && !account.isCloudComputer) {
+    return { label: "Off here", tone: "neutral" };
+  }
   // The App's own credential state outranks the generic ladder states: it is
   // the only place that can tell a paused renewal from a dead authorization,
   // and only the dead one may ask the user to re-authorize. It says nothing
@@ -203,11 +275,13 @@ export function credentialStateBadge(
 export function selectGithubSignInRows(
   rows: readonly GitHubCredentialState[],
   accountFlowActive: boolean,
+  account?: GitHubStatus["accountCredentials"] | null,
 ): GitHubCredentialState[] {
   const hasAccountAppRow = rows.some((credential) => credential.source === "account_app");
   const useAccountSlot = accountFlowActive && hasAccountAppRow;
+  const showOptedOutGh = Boolean(account?.ghOffHere && account?.ghAvailableInAccount && !account?.isCloudComputer);
   return rows.filter((credential) => {
-    if (credential.source === "account_gh") return credential.available;
+    if (credential.source === "account_gh") return credential.available || showOptedOutGh;
     if (credential.source === "app") {
       return !(useAccountSlot && !credential.available && credential.activeFor.length === 0);
     }

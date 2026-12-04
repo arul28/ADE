@@ -623,11 +623,95 @@ enum DuoWindowsPreviews {
     case "duo-activity": return AnyView(DuoPresentationFixture(surface: .activity))
     case "duo-settings": return AnyView(DuoPresentationFixture(surface: .settings))
     case "duo-settings-usage": return AnyView(DuoPresentationFixture(surface: .settingsUsage))
+    case "duo-settings-github-diagnostics": return AnyView(DuoGitHubDiagnosticsFixture(failed: false))
+    case "duo-settings-github-diagnostics-error": return AnyView(DuoGitHubDiagnosticsFixture(failed: true))
     case "duo-linear": return AnyView(DuoLinearFixture())
     // The phone's one-column Linear list: groups, nested sub-issues, rings,
     // PR chips and a delegated agent (`-linearDisplay <grouping>` regroups).
     case "duo-linear-list": return AnyView(PhoneLinearListFixture())
     default: return nil
+    }
+  }
+}
+
+/// Fixture for Settings › Integrations › GitHub showing App repo-permission diagnostics
+/// (all 5 GitHub-detectable causes, or an honest rate-limit failure with Retry).
+private struct DuoGitHubDiagnosticsFixture: View {
+  let failed: Bool
+  @StateObject private var syncService = SyncService()
+
+  init(failed: Bool) {
+    self.failed = failed
+    GitHubAccountConnection.shared.seedPreview(state: .connected(login: "octocat"))
+    if failed {
+      GitHubDirectClient.shared.repoDiagnosticsPreview = .failure(
+        GitHubDirectError(kind: .rateLimited, retryAt: Date().addingTimeInterval(15 * 60))
+      )
+    } else {
+      GitHubDirectClient.shared.repoDiagnosticsPreview = .success(
+        GitHubDirectRepositoriesDiagnosis(
+          checkedCount: 6,
+          issues: [
+            GitHubAppRepoPermissionIssue(
+              owner: "acme-corp",
+              name: "billing-api",
+              fullName: "acme-corp/billing-api",
+              cause: .appNotInstalled,
+              accountType: "Organization",
+              installationId: nil,
+              missingPermissions: [],
+              fixUrl: githubAppInstallURLString
+            ),
+            GitHubAppRepoPermissionIssue(
+              owner: "design-org",
+              name: "public-tokens",
+              fullName: "design-org/public-tokens",
+              cause: .repoNotSelected,
+              accountType: "Organization",
+              installationId: 42,
+              missingPermissions: [],
+              fixUrl: "https://github.com/organizations/design-org/settings/installations/42"
+            ),
+            GitHubAppRepoPermissionIssue(
+              owner: "octocat",
+              name: "sandbox",
+              fullName: "octocat/sandbox",
+              cause: .missingPermissions,
+              accountType: "User",
+              installationId: 43,
+              missingPermissions: ["contents", "pull_requests"],
+              fixUrl: "https://github.com/settings/installations/43"
+            ),
+            GitHubAppRepoPermissionIssue(
+              owner: "enterprise-org",
+              name: "core",
+              fullName: "enterprise-org/core",
+              cause: .orgApprovalPending,
+              accountType: "Organization",
+              installationId: 44,
+              missingPermissions: ["contents", "pull_requests"],
+              fixUrl: "https://github.com/organizations/enterprise-org/settings/installations/44"
+            ),
+            GitHubAppRepoPermissionIssue(
+              owner: "legacy-org",
+              name: "infra",
+              fullName: "legacy-org/infra",
+              cause: .installationSuspended,
+              accountType: "Organization",
+              installationId: 45,
+              missingPermissions: [],
+              fixUrl: "https://github.com/organizations/legacy-org/settings/installations/45"
+            ),
+          ],
+          incomplete: false
+        )
+      )
+    }
+  }
+
+  var body: some View {
+    NavigationStack {
+      SettingsIntegrationsPage(syncService: syncService, initialAnchor: "github")
     }
   }
 }

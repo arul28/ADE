@@ -49,6 +49,8 @@ export type AppInstallationGrant = {
   accountType: "User" | "Organization" | null;
   permissions: Record<string, AppPermissionLevel>;
   repositorySelection: "all" | "selected" | null;
+  /** True when GitHub reports `suspended_at` on the installation. */
+  suspended: boolean;
   /** Where an owner reviews and approves the App's permission request. */
   manageUrl: string | null;
 };
@@ -63,6 +65,7 @@ const NOT_INSTALLED: AppInstallationGrant = {
   accountType: null,
   permissions: {},
   repositorySelection: null,
+  suspended: false,
   manageUrl: null,
 };
 
@@ -89,6 +92,7 @@ export function appInstallationGrantForOwner(data: unknown, owner: string): AppI
     }
     const accountType = account?.type === "Organization" ? "Organization" : account?.type === "User" ? "User" : null;
     const selection = installation?.repository_selection;
+    const suspended = typeof installation?.suspended_at === "string" && installation.suspended_at.trim().length > 0;
     const manageUrl = id == null
       ? null
       : accountType === "Organization"
@@ -101,6 +105,7 @@ export function appInstallationGrantForOwner(data: unknown, owner: string): AppI
       accountType,
       permissions,
       repositorySelection: selection === "all" || selection === "selected" ? selection : null,
+      suspended,
       manageUrl,
     };
   }
@@ -113,14 +118,14 @@ export function appGrantAllows(
   permission: string,
   level: AppPermissionLevel,
 ): boolean {
-  if (!grant?.installed) return false;
+  if (!grant?.installed || grant.suspended) return false;
   const granted = grant.permissions?.[permission];
   return level === "read" ? granted === "read" || granted === "write" : granted === "write";
 }
 
 /** The required rights the installation does not grant yet, by GitHub's names. */
 export function appGrantMissingPermissions(grant: AppInstallationGrant | null | undefined): string[] {
-  if (!grant?.installed) return [];
+  if (!grant?.installed || grant.suspended) return [];
   return Object.entries(APP_REQUIRED_PERMISSIONS)
     .filter(([permission, level]) => !appGrantAllows(grant, permission, level))
     .map(([permission]) => permission);

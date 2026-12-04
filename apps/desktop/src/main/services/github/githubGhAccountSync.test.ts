@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { SyncCredentialStore } from "../../../../../ade-cli/src/services/credentials/credentialStore";
 import type { AccountVaultBridge } from "../account/accountVaultBridge";
 import { createGithubGhAccountSync } from "./githubGhAccountSync";
+import { createGithubPatAccountSync } from "./githubPatAccountSync";
 
 // Obviously fake tokens. They are never real credentials.
 const TOKEN_A = "gho_fake_machine_a_0001";
@@ -246,5 +247,115 @@ describe("githubGhAccountSync", () => {
     await m.sync.hydrate();
     expect(m.vault.writes.set).toHaveLength(setsAfterRemoval + 1);
     expect(m.vault.decoded()).toEqual({ v: 1, token: TOKEN_C });
+  });
+
+  it("per-computer opt-out drops adopted gh login, persists across restarts and new sign-ins on other computers, and isolates accounts", async () => {
+    const { values, store } = createStore();
+    const vault = createFakeVault();
+    vault.putAsOtherMachine({ v: 1, token: TOKEN_OTHER_MACHINE });
+    let userId: string | null = "acct-A";
+
+    const makeSync = (isCloud = false) => createGithubGhAccountSync({
+      credentialStore: store,
+      getAccountVault: () => vault.bridge,
+      getAccountUserId: () => userId,
+      readLocalGhToken: async () => null,
+      readGhHostsSignature: async () => "missing",
+      readGhLoginHost: async () => "other",
+      readEnvironmentTokens: () => [],
+      isCloudComputer: () => isCloud,
+    });
+
+    const sync1 = makeSync(false);
+    await sync1.hydrate();
+    expect(sync1.readAccountToken()).toBe(TOKEN_OTHER_MACHINE);
+    expect(sync1.state()).toMatchObject({ ghFromAccount: true, ghOffHere: false, ghAvailableInAccount: true, isCloudComputer: false });
+
+    // Opt out on this computer: adopted copy is dropped immediately.
+    await sync1.setOffHere(true);
+    expect(sync1.readAccountToken()).toBeNull();
+    expect(sync1.state()).toMatchObject({ ghFromAccount: false, ghOffHere: true, ghAvailableInAccount: true });
+
+    // Simulate restart + new gh login published from another computer: stays opted out here.
+    vault.putAsOtherMachine({ v: 1, token: TOKEN_C });
+    const syncAfterRestart = makeSync(false);
+    await syncAfterRestart.hydrate();
+    expect(syncAfterRestart.readAccountToken()).toBeNull();
+    expect(syncAfterRestart.state()).toMatchObject({ ghFromAccount: false, ghOffHere: true, ghAvailableInAccount: true });
+
+    // Switching to another DAEX account does not carry over acct-A's opt-out.
+    userId = "acct-B";
+    await syncAfterRestart.hydrate();
+    expect(syncAfterRestart.readAccountToken()).toBe(TOKEN_C);
+    expect(syncAfterRestart.state()).toMatchObject({ ghFromAccount: true, ghOffHere: false });
+
+    // Switching back to acct-A remembers the opt-out; turning back on re-adopts immediately.
+    userId = "acct-A";
+    await syncAfterRestart.hydrate();
+    expect(syncAfterRestart.readAccountToken()).toBeNull();
+    await syncAfterRestart.setOffHere(false);
+    expect(syncAfterRestart.readAccountToken()).toBe(TOKEN_C);
+    expect(syncAfterRestart.state()).toMatchObject({ ghFromAccount: true, ghOffHere: false });
+
+    // DAEX Cloud computers always adopt and cannot opt out.
+    const cloudSync = makeSync(true);
+    await expect(cloudSync.setOffHere(true)).rejects.toThrow(/always use your account/i);
+    await cloudSync.hydrate();
+    expect(cloudSync.readAccountToken()).toBe(TOKEN_C);
+    expect(cloudSync.state()).toMatchObject({ ghFromAccount: true, ghOffHere: false, isCloudComputer: true });
+    expect(values.size).toBeGreaterThan(0);
+  });
+
+  it("PAT per-computer opt-out drops adopted PAT, preserves locally pasted PAT, and never blocks DAEX Cloud", async () => {
+    const { values, store } = createStore();
+    let patVaultValue: string | null = JSON.stringify({ v: 1, token: "ghp_account_shared_1" });
+    const patVault = {
+      list: vi.fn(async () => ({
+        ok: true as const,
+        value: patVaultValue
+          ? [{ scope: "all", kind: "integration", key: "github", value: patVaultValue, deleted: false, updatedAt: "2026-12-04T00:00:00.000Z" }]
+          : [],
+      })),
+      get: vi.fn(async () => ({ ok: true as const, value: patVaultValue })),
+      set: vi.fn(async () => ({ ok: true as const, value: undefined })),
+      remove: vi.fn(async () => ({ ok: true as const, value: undefined })),
+    } as unknown as AccountVaultBridge;
+    const userId = "acct-A";
+
+    const makePat = (isCloud = false) => createGithubPatAccountSync({
+      credentialStore: store,
+      getAccountVault: () => patVault,
+      getAccountUserId: () => userId,
+      isCloudComputer: () => isCloud,
+    });
+
+    const pat = makePat(false);
+    await pat.hydrate();
+    expect(values.get("github.token.v1")).toBe("ghp_account_shared_1");
+    expect(pat.state()).toMatchObject({ patFromAccount: true, patOffHere: false, patAvailableInAccount: true });
+
+    // Opt out: drops adopted PAT and resists a newer PAT from another machine across restart.
+    await pat.setOffHere(true);
+    expect(values.get("github.token.v1")).toBeUndefined();
+    expect(pat.state()).toMatchObject({ patFromAccount: false, patOffHere: true, patAvailableInAccount: true });
+    patVaultValue = JSON.stringify({ v: 1, token: "ghp_account_shared_2" });
+    const patRestarted = makePat(false);
+    await patRestarted.hydrate();
+    expect(values.get("github.token.v1")).toBeUndefined();
+
+    // Turning back on adopts the newest account PAT immediately.
+    await patRestarted.setOffHere(false);
+    expect(values.get("github.token.v1")).toBe("ghp_account_shared_2");
+    expect(patRestarted.state()).toMatchObject({ patFromAccount: true, patOffHere: false });
+
+    // A locally pasted PAT is never dropped when opting out.
+    values.set("github.token.v1", "ghp_local_only");
+    patRestarted.markLocal();
+    await patRestarted.setOffHere(true);
+    expect(values.get("github.token.v1")).toBe("ghp_local_only");
+
+    // DAEX Cloud computers cannot opt out.
+    const cloudPat = makePat(true);
+    await expect(cloudPat.setOffHere(true)).rejects.toThrow(/always use your account/i);
   });
 });

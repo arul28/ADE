@@ -3501,6 +3501,7 @@ export type SyncRemoteCommandAction =
   | "rebase.getNeed"
   | "history.listOperations"
   | "github.getStatus"
+  | "github.setAccountCredentialOnComputer"
   | "github.getRemoteStatus"
   | "github.getRequestBudget"
   | "github.detectRepo"
