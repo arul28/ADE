@@ -2666,21 +2666,26 @@ export function createHeadlessGitHubService(
     sessionGithubEnv: (env: NodeJS.ProcessEnv) => sessionGithubEnv.forSession(env),
     /** The same from cached values only (a synchronous environment build). */
     peekSessionGithubEnv: (env: NodeJS.ProcessEnv) => sessionGithubEnv.peekForSession(env),
-    /** Non-App token suitable for `gh --attach` (account `gh` login copy or stored PAT), or null. */
+    /** Non-App token suitable for `gh --attach` (account `gh` login copy or stored PAT, respecting CLI-only mode), or null. */
     readUploadToken: (): string | null => {
       const ghCopy = ghAccountSync.readAccountToken()?.trim() || null;
       if (ghCopy && !/^gh[us]_/.test(ghCopy)) return ghCopy;
+      if (cliOnly()) return null;
       const pat = readCredentialWithState(credentialStore, tokenKey).value?.trim() || null;
       return pat && !/^gh[us]_/.test(pat) ? pat : null;
     },
-    /** Non-App token suitable for `gh --attach` (env, local `gh` login, account `gh` copy, or stored PAT), or null. */
+    /** Non-App token suitable for `gh --attach` (respecting CLI-only mode), or null. */
     readUploadTokenAsync: async (): Promise<string | null> => {
-      const envToken = readOwnEnvironmentGithubToken()?.trim() || null;
-      if (envToken && !/^gh[us]_/.test(envToken)) return envToken;
+      const onlyCli = cliOnly();
+      if (!onlyCli) {
+        const envToken = readOwnEnvironmentGithubToken()?.trim() || null;
+        if (envToken && !/^gh[us]_/.test(envToken)) return envToken;
+      }
       const localGh = (await (options.ghAuthTokenProvider?.() ?? ghAuthTokenAsync())).token?.trim() || null;
       if (localGh && !/^gh[us]_/.test(localGh)) return localGh;
       const ghCopy = ghAccountSync.readAccountToken()?.trim() || null;
       if (ghCopy && !/^gh[us]_/.test(ghCopy)) return ghCopy;
+      if (onlyCli) return null;
       const pat = (await readStoredPatTokenAsync())?.trim() || null;
       return pat && !/^gh[us]_/.test(pat) ? pat : null;
     },

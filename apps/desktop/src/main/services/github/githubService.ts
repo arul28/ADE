@@ -2942,6 +2942,7 @@ export function createGithubService({
   const readUploadToken = (): string | null => {
     const ghCopy = ghAccountSync.readAccountToken()?.trim() || null;
     if (ghCopy && !/^gh[us]_/.test(ghCopy)) return ghCopy;
+    if (cliOnly()) return null;
     const pat = readStoredPatToken()?.trim() || null;
     return pat && !/^gh[us]_/.test(pat) ? pat : null;
   };
@@ -2961,10 +2962,13 @@ export function createGithubService({
     peekSessionGithubEnv: (env: NodeJS.ProcessEnv) => sessionGithubEnv.peekForSession(env),
     /** Non-App token suitable for `gh --attach` (account `gh` login copy or stored PAT), or null. */
     readUploadToken,
-    /** Non-App token suitable for `gh --attach` (env, local `gh` login, account `gh` copy, or stored PAT), or null. */
+    /** Non-App token suitable for `gh --attach` (respecting CLI-only mode), or null. */
     readUploadTokenAsync: async (): Promise<string | null> => {
-      const envToken = readEnvToken()?.trim() || null;
-      if (envToken && !/^gh[us]_/.test(envToken)) return envToken;
+      const onlyCli = cliOnly();
+      if (!onlyCli) {
+        const envToken = readEnvToken()?.trim() || null;
+        if (envToken && !/^gh[us]_/.test(envToken)) return envToken;
+      }
       const localGh = (await readGhAuthToken()).token?.trim() || null;
       if (localGh && !/^gh[us]_/.test(localGh)) return localGh;
       return readUploadToken();
