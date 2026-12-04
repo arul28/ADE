@@ -257,7 +257,9 @@ export function stepCtoQuietTurn(state: CtoQuietTurnState, event: AgentChatEvent
     state.reactTarget = null;
     state.reviewPending = false;
     state.silentWake = false;
-    state.silentWakePending = false;
+    // A staged wake can outlive a `done` from the turn before it: the steer is
+    // already queued and its own turn still starts, so only a started turn (or
+    // a person writing, or a failed steer) clears the staged flag.
     state.replyTarget = null;
     state.explicitReplyTo = null;
     state.midTaskTargets = [];

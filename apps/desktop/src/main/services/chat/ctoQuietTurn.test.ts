@@ -279,5 +279,15 @@ describe("stepCtoQuietTurn", () => {
     startCtoQuietTurn(promotedByText);
     expect(stepCtoQuietTurn(promotedByText, said("On it.", "t-3"), "claude")).toBe(false);
     expect(promotedByText.silentWake).toBe(false);
+
+    // A staged wake outlives a `done` from the turn before it: the steer is
+    // already queued, and its own turn still starts silent.
+    const stagedNotStarted = newCtoQuietTurnState();
+    stagedNotStarted.silentWakePending = true;
+    expect(stepCtoQuietTurn(stagedNotStarted, done("t-before"), "claude")).toBe(false);
+    expect(stagedNotStarted.silentWakePending).toBe(true);
+    expect(stagedNotStarted.silentWake).toBe(false);
+    startCtoQuietTurn(stagedNotStarted);
+    expect(stagedNotStarted.silentWake).toBe(true);
   });
 });

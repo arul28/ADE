@@ -2599,7 +2599,9 @@ describe.skipIf(!isCrsqliteAvailable())("syncHostService", () => {
     chatService.service.getSessionSummary.mockImplementation(async (sessionId: string) =>
       sessionId === "session-awaiting"
         ? { sessionId, status: "active", awaitingInput: true }
-        : { sessionId, status: "active" });
+        : sessionId === "session-silent"
+          ? { sessionId, status: "active", silentTurn: true }
+          : { sessionId, status: "active" });
 
     const host = createSyncHostService({
       db: brainDb,
@@ -2678,6 +2680,19 @@ describe.skipIf(!isCrsqliteAvailable())("syncHostService", () => {
     expect(awaitingAck.payload).toMatchObject({
       sessionId: "session-awaiting",
       turnActive: true,
+    });
+
+    // A silent background wake (a settled reaction) runs a real turn the
+    // person must not see: the phone keeps its working indicator down until
+    // the host promotes the turn with a non-silent status.
+    client.ws.send(encodeSyncEnvelope({
+      type: "chat_subscribe",
+      payload: { sessionId: "session-silent" },
+    }));
+    const silentAck = await client.queue.next("chat_subscribe");
+    expect(silentAck.payload).toMatchObject({
+      sessionId: "session-silent",
+      turnActive: false,
     });
 
     // When the chat service has no summary for the session, the ack must

@@ -394,8 +394,10 @@ cancel). While silent, desktop, web, and iOS hide the wake row, reasoning,
 turn promotes to visible only if the scout replies, runs real tool work, or
 needs the person (otherwise it ends quietly with nothing shown). If the scout is
 already working, settled reactions steer into the running turn without ever
-interrupting; if a pending input/approval card is open, they wait until it
-clears. Mid-task and out-of-order scout replies attach a clickable `↩ <preview>`
+interrupting — where the provider has no non-interrupting steer (Cursor Cloud,
+queue-only providers), they wait for that turn to end; if a pending
+input/approval card is open, they wait until it clears, including a card that
+outlives its turn. Mid-task and out-of-order scout replies attach a clickable `↩ <preview>`
 reply-to link back to the person message they answer, hidden when that message
 sits directly above the reply.
 

@@ -29042,7 +29042,13 @@ export function createAgentChatService(args: {
     if (managed.session.identityKey === "cto") {
       managed.ctoTurn ??= newCtoQuietTurnState();
       const wasSilentWake = Boolean(managed.ctoTurn.silentWake);
-      if (decoratedEvent.type === "status" && wasSilentWake && decoratedEvent.silentTurn === undefined) {
+      // A wake's own turn can report `started` before `startCtoQuietTurn` runs
+      // (the steer is accepted first), so the staged flag counts too.
+      if (
+        decoratedEvent.type === "status"
+        && (wasSilentWake || managed.ctoTurn.silentWakePending)
+        && decoratedEvent.silentTurn === undefined
+      ) {
         decoratedEvent = { ...decoratedEvent, silentTurn: true };
       }
       if (stepCtoQuietTurn(managed.ctoTurn, decoratedEvent, managed.session.provider)) return;
@@ -29072,6 +29078,17 @@ export function createAgentChatService(args: {
           }
         }
       }
+    }
+    // A card that outlived its turn still ends the hold on a reaction wake:
+    // answering it is the last thing that changes, and there is no turn left
+    // to settle. Re-arm the wake here.
+    if (
+      managed.session.identityKey === "cto"
+      && decoratedEvent.type === "pending_input_resolved"
+      && managed.ctoReactionFeedback?.pending.length
+      && !managed.ctoReactionActionPending
+    ) {
+      scheduleCtoReactionWake(managed);
     }
     if (decoratedEvent.type === "user_message" && isPersonAuthoredUserMessage(decoratedEvent.metadata)) {
       if (managed.ctoReactionActionPending) {
@@ -76227,8 +76244,9 @@ export function createAgentChatService(args: {
   /**
    * Schedules a single debounced silent wake for a scout after the person's
    * last reaction change settles (4 s). Coalesces bursts of reactions into one
-   * wake, steers without interrupting if the scout is already working, and
-   * holds off while a pending input/approval card is open.
+   * wake, folds them into a running turn only where the provider takes a
+   * non-interrupting steer, and holds off while a pending input/approval card
+   * is open.
    */
   const scheduleCtoReactionWake = (managed: ManagedChatSession): void => {
     cancelPendingCtoReactionAction(managed);
@@ -76242,25 +76260,35 @@ export function createAgentChatService(args: {
       if (managed.deleted || managed.session.archivedAt) return;
       const liveFeedback = managed.ctoReactionFeedback;
       if (!liveFeedback?.pending.length) return;
-      const liveHasPendingInput = hasLivePendingInput(managed) || managed.awaitingInputAtLoad === true;
-      if (liveHasPendingInput) {
-        // Never wake or auto-approve while a tool/input card waits on the person.
-        // Keep the batch in `pending`; `onCtoTurnSettled` will reschedule once the card clears.
+      if (hasLivePendingInput(managed) || managed.awaitingInputAtLoad === true) {
+        // Never wake while a tool/input card waits on the person. The batch
+        // stays pending; the card's `pending_input_resolved` or a later turn's
+        // end reschedules it.
         return;
       }
+      const liveTurnActive = managed.session.status === "active" || runtimeMidTurn(managed);
+      // A reaction never interrupts work. Fold it into the running turn only
+      // where the provider takes a non-interrupting steer; otherwise leave the
+      // batch pending and let the turn's end reschedule it.
+      const canFoldIntoRunningTurn = liveTurnActive
+        && supportsActiveTurnDispatchMode(managed.session.provider, "inline")
+        && !cursorSessionRunsInCloud(managed.session);
+      if (liveTurnActive && !canFoldIntoRunningTurn) return;
       const batch = liveFeedback.pending.slice();
       liveFeedback.pending = [];
       persistChatState(managed);
-      const liveTurnActive = managed.session.status === "active" || runtimeMidTurn(managed);
       if (!liveTurnActive) {
         managed.ctoTurn ??= newCtoQuietTurnState();
+        // Only `pending`: `startCtoQuietTurn` promotes it when the wake's own
+        // turn starts, so an event from the turn before it (a late `done`, a
+        // child report) cannot be read as part of the wake.
         managed.ctoTurn.silentWakePending = true;
-        managed.ctoTurn.silentWake = true;
       }
       const prompt = buildCtoReactionWakePrompt(batch);
       void steer({
         sessionId,
         text: prompt,
+        ...(liveTurnActive ? { dispatchMode: "inline" as const } : {}),
         metadata: {
           hostContinuation: {
             reason: CTO_REACTION_WAKE_REASON,

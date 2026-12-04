@@ -13315,8 +13315,9 @@ export function AgentChatPane({
         setSelectedSessionId(lockSessionId);
       }
 
-      // Clear prompt suggestion when a new turn starts
-      if (envelope.event.type === "status" && envelope.event.turnStatus === "started") {
+      // Clear prompt suggestion when a new turn starts. A silent background
+      // wake draws nothing, so it leaves the suggestion alone.
+      if (envelope.event.type === "status" && envelope.event.turnStatus === "started" && envelope.event.silentTurn !== true) {
         clearPromptSuggestionForSession(envelope.sessionId);
       }
 
