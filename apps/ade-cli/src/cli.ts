@@ -11038,6 +11038,11 @@ async function resolveCliProofGithubToken(owner: string | null): Promise<string 
         }
       },
     });
+    // Prefer a non-App upload token (env, local `gh`, account `gh` copy, or
+    // saved PAT) so stripped shells still use `gh --attach` when available,
+    // falling back to the transport token (which may be an App token) otherwise.
+    const uploadToken = await github.readUploadTokenAsync().catch(() => null);
+    if (uploadToken) return uploadToken;
     return await github.getGitTransportTokenOrThrowAsync(owner ? { owner } : undefined).catch(() => null);
   } catch {
     return null;
@@ -47771,7 +47776,10 @@ async function main(): Promise<void> {
       process.exitCode = await runGitCredentialHelper(process.argv[4], {
         readToken: async ({ owner }) =>
           await githubService.getGitTransportTokenOrThrowAsync({ owner: resolveOwner(owner) }),
-        describeFailure: ({ owner }) => {
+        describeFailure: ({ owner, error }) => {
+          // Only attach cached App state when lookup genuinely found no credential;
+          // vault, store, or network errors keep their own failure code.
+          if ((error as { code?: unknown } | null)?.code !== "GITHUB_AUTH_MISSING") return null;
           const reason = githubService.diagnoseGitTransportFailure(resolveOwner(owner));
           return reason ? formatGitCredentialMissingMessage(reason) : null;
         },

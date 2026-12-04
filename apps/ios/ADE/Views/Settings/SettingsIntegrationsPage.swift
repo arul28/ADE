@@ -33,12 +33,23 @@ struct SettingsIntegrationsPage: View {
   private var machine: String { syncService.machineDisplayName }
   private var hasProject: Bool { syncService.activeProjectId != nil }
 
+  private static let supportedAnchors: Set<String> = ["github", "linear", "jira"]
+
+  private var activeScrollAnchor: String? {
+    if let requested = syncService.settingsRequestedAnchor, Self.supportedAnchors.contains(requested) {
+      return requested
+    }
+    return localRequestedAnchor
+  }
+
   var body: some View {
     ADESettingsPage(
       route: .integrations,
-      scrollToId: syncService.settingsRequestedAnchor ?? localRequestedAnchor,
+      scrollToId: activeScrollAnchor,
       onScrolled: {
-        syncService.settingsRequestedAnchor = nil
+        if let requested = syncService.settingsRequestedAnchor, Self.supportedAnchors.contains(requested) {
+          syncService.settingsRequestedAnchor = nil
+        }
         localRequestedAnchor = nil
       }
     ) {

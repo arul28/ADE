@@ -2491,7 +2491,20 @@ export function createPrService({
       ...opts,
       preferUploadToken: ghArgs.some((arg) => arg === "--attach" || arg.startsWith("--attach=")),
     }),
-    hasUploadToken: () => Boolean((githubService as { readUploadToken?: () => string | null }).readUploadToken?.()),
+    hasUploadToken: async () => {
+      const svc = githubService as {
+        readUploadTokenAsync?: () => Promise<string | null>;
+        readUploadToken?: () => string | null;
+      };
+      if (svc.readUploadTokenAsync) return Boolean(await svc.readUploadTokenAsync());
+      if (svc.readUploadToken?.()) return true;
+      try {
+        const token = (await githubService.getTokenOrThrowAsync())?.trim() || "";
+        return Boolean(token) && !/^gh[us]_/.test(token);
+      } catch {
+        return false;
+      }
+    },
     uploadHostedFile: uploadHostedProofFile ?? null,
   });
 
@@ -9051,11 +9064,22 @@ export function createPrService({
     const timeoutMs = opts.timeoutMs ?? 90_000;
     let ghToken: string | null = null;
     if (opts.preferUploadToken) {
-      ghToken = (githubService as { readUploadToken?: () => string | null }).readUploadToken?.() ?? null;
+      const svc = githubService as {
+        readUploadTokenAsync?: () => Promise<string | null>;
+        readUploadToken?: () => string | null;
+      };
+      ghToken = svc.readUploadTokenAsync
+        ? await svc.readUploadTokenAsync()
+        : (svc.readUploadToken?.() ?? null);
     }
     if (!ghToken) {
       try {
-        ghToken = await githubService.getTokenOrThrowAsync();
+        const candidate = await githubService.getTokenOrThrowAsync();
+        // Never inject a GitHub App token (`ghu_`/`ghs_`) into `gh --attach`:
+        // GitHub refuses App tokens on upload and setting GH_TOKEN would override a local `gh` login.
+        if (!opts.preferUploadToken || !/^gh[us]_/.test(candidate.trim())) {
+          ghToken = candidate;
+        }
       } catch {
         ghToken = null;
       }

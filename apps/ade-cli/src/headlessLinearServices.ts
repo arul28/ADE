@@ -2673,6 +2673,17 @@ export function createHeadlessGitHubService(
       const pat = readCredentialWithState(credentialStore, tokenKey).value?.trim() || null;
       return pat && !/^gh[us]_/.test(pat) ? pat : null;
     },
+    /** Non-App token suitable for `gh --attach` (env, local `gh` login, account `gh` copy, or stored PAT), or null. */
+    readUploadTokenAsync: async (): Promise<string | null> => {
+      const envToken = readOwnEnvironmentGithubToken()?.trim() || null;
+      if (envToken && !/^gh[us]_/.test(envToken)) return envToken;
+      const localGh = (await (options.ghAuthTokenProvider?.() ?? ghAuthTokenAsync())).token?.trim() || null;
+      if (localGh && !/^gh[us]_/.test(localGh)) return localGh;
+      const ghCopy = ghAccountSync.readAccountToken()?.trim() || null;
+      if (ghCopy && !/^gh[us]_/.test(ghCopy)) return ghCopy;
+      const pat = (await readStoredPatTokenAsync())?.trim() || null;
+      return pat && !/^gh[us]_/.test(pat) ? pat : null;
+    },
     async getAppInstallationStatus(args = {}) {
       const owner = args.owner?.trim();
       const name = args.name?.trim();
@@ -2755,9 +2766,11 @@ export function createHeadlessGitHubService(
     async getGitTransportTokenOrThrowAsync(opts: { owner?: string | null } = {}) {
       const token = (await readGitTransportTokenAsync(opts.owner ?? null)).token ?? "";
       if (!token) {
-        throw new Error(
+        const error = new Error(
           cliOnly() ? GITHUB_CLI_SIGN_IN_REQUIRED : "GitHub auth missing. Set ADE_GITHUB_TOKEN/GITHUB_TOKEN, run `gh auth login -h github.com -s repo -s workflow`, or add a PAT in Settings.",
-        );
+        ) as Error & { code?: string };
+        error.code = "GITHUB_AUTH_MISSING";
+        throw error;
       }
       return token;
     },

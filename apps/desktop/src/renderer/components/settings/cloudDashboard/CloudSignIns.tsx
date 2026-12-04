@@ -35,6 +35,8 @@ export function describeCloudGithubSignIn(args: {
   appNeedsReauth: boolean;
   appLogin: string | null;
   vaultLoaded: boolean;
+  /** False on surfaces with no vault read (standalone web / direct phone): only the GitHub App state is known. */
+  vaultAvailable?: boolean;
   ghCli: boolean;
   pat: boolean;
 }): CloudGithubSignInSummary {
@@ -77,6 +79,14 @@ export function describeCloudGithubSignIn(args: {
       tone: "neutral",
       detail: "Checking GitHub…",
       dotLabel: "Checking",
+    };
+  }
+  if (args.vaultAvailable === false) {
+    return {
+      ready: false,
+      tone: "neutral",
+      detail: "GitHub App not connected. Connect in Settings › Integrations › GitHub.",
+      dotLabel: "GitHub App not connected",
     };
   }
   return {

@@ -68,7 +68,7 @@ export type ShellPrBodyRepairDeps = {
   patchBody: (repo: GitHubRepoRef, prNumber: number, body: string) => Promise<void>;
   runGh: (args: string[], opts: { cwd: string; timeoutMs?: number }) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
   /** False when only a GitHub App token is present (`gh --attach` always fails with 404). */
-  hasUploadToken?: () => boolean;
+  hasUploadToken?: () => boolean | Promise<boolean>;
   /** Optional hosted R2 fallback (`POST /cloud/pr-proof`) when `gh --attach` cannot upload. */
   uploadHostedFile?: HostedPrProofUploader | null;
 };
@@ -153,7 +153,7 @@ export function createShellPrBodyRepair(deps: ShellPrBodyRepairDeps) {
     const owners: Array<{ kind: "chat_session" | "lane"; id: string }> = [{ kind: "chat_session", id: sessionId }, { kind: "lane", id: lane.id }];
     if (args.sessionId !== sessionId) owners.push({ kind: "chat_session", id: args.sessionId });
     const artifacts = citedIds.length ? args.listOwnedProof({ ids: citedIds, owners }) : [];
-    const preferGhAttach = deps.hasUploadToken ? deps.hasUploadToken() : true;
+    const preferGhAttach = deps.hasUploadToken ? await deps.hasUploadToken() : true;
     const canUseGhAttach = artifacts.length > 0 && preferGhAttach ? await canAttach() : false;
     if (artifacts.length && preferGhAttach && !canUseGhAttach) logger.info("prs.shell_body_repair_no_gh_attach", { prNumber });
 

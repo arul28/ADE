@@ -2939,6 +2939,13 @@ export function createGithubService({
     };
   };
 
+  const readUploadToken = (): string | null => {
+    const ghCopy = ghAccountSync.readAccountToken()?.trim() || null;
+    if (ghCopy && !/^gh[us]_/.test(ghCopy)) return ghCopy;
+    const pat = readStoredPatToken()?.trim() || null;
+    return pat && !/^gh[us]_/.test(pat) ? pat : null;
+  };
+
   return {
     // Names the project it describes, so a renderer that asked for another
     // project (mid switch) can drop it. See GitHubRemoteStatus.
@@ -2953,11 +2960,14 @@ export function createGithubService({
     /** The same from cached values only (a synchronous environment build). */
     peekSessionGithubEnv: (env: NodeJS.ProcessEnv) => sessionGithubEnv.peekForSession(env),
     /** Non-App token suitable for `gh --attach` (account `gh` login copy or stored PAT), or null. */
-    readUploadToken: (): string | null => {
-      const ghCopy = ghAccountSync.readAccountToken()?.trim() || null;
-      if (ghCopy && !/^gh[us]_/.test(ghCopy)) return ghCopy;
-      const pat = readStoredPatToken()?.trim() || null;
-      return pat && !/^gh[us]_/.test(pat) ? pat : null;
+    readUploadToken,
+    /** Non-App token suitable for `gh --attach` (env, local `gh` login, account `gh` copy, or stored PAT), or null. */
+    readUploadTokenAsync: async (): Promise<string | null> => {
+      const envToken = readEnvToken()?.trim() || null;
+      if (envToken && !/^gh[us]_/.test(envToken)) return envToken;
+      const localGh = (await readGhAuthToken()).token?.trim() || null;
+      if (localGh && !/^gh[us]_/.test(localGh)) return localGh;
+      return readUploadToken();
     },
     verifyStoredPat,
 
@@ -3125,7 +3135,15 @@ export function createGithubService({
     /** `owner`: the remote's GitHub owner, when the caller knows it (the App installation check). */
     async getGitTransportTokenOrThrowAsync(opts: { owner?: string | null } = {}): Promise<string> {
       const token = (await readGitTransportAuthToken(opts.owner ?? null)).token;
-      if (!token) throw new Error(cliOnly() ? GITHUB_CLI_SIGN_IN_REQUIRED : "GitHub auth missing. Run `gh auth login -h github.com -s repo -s workflow` or add a personal access token in Settings.");
+      if (!token) {
+        const error = new Error(
+          cliOnly()
+            ? GITHUB_CLI_SIGN_IN_REQUIRED
+            : "GitHub auth missing. Run `gh auth login -h github.com -s repo -s workflow` or add a personal access token in Settings.",
+        ) as Error & { code?: string };
+        error.code = "GITHUB_AUTH_MISSING";
+        throw error;
+      }
       return token;
     },
     diagnoseGitTransportFailure(owner: string | null = null) {

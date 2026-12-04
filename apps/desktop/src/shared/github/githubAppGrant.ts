@@ -114,7 +114,7 @@ export function appGrantAllows(
   level: AppPermissionLevel,
 ): boolean {
   if (!grant?.installed) return false;
-  const granted = grant.permissions[permission];
+  const granted = grant.permissions?.[permission];
   return level === "read" ? granted === "read" || granted === "write" : granted === "write";
 }
 

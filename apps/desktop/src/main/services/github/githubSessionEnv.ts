@@ -153,32 +153,40 @@ export function createGithubSessionEnv(deps: {
       return null;
     }
   };
-  /** The account App token when the owner's installation allows `capability`, else null. */
-  const appTokenFor = async (owner: string, capability: "read" | "git" = "read"): Promise<string | null> => {
+  /** The account App token when the owner's installation exists, with whether it can write git. */
+  const appTokenGrantFor = async (owner: string): Promise<{ token: string; canWriteGit: boolean } | null> => {
     const token = await deps.readAccountAppToken();
     if (!token) return null;
     const grant = await deps.readGrant(owner, token, { identity: "account_app" });
     if (!grant?.installed) return null;
-    return capability === "git" ? (appGrantAllowsCapability(grant, "git") ? token : null) : token;
+    return { token, canWriteGit: appGrantAllowsCapability(grant, "git") };
   };
 
   /**
    * The App token for `owner`, else the account's `gh` login copy (and for
-   * git transport, the stored PAT), else null. With a fallback to answer
-   * instead, a slow App renewal does not hold the caller past
-   * `APP_LOOKUP_WITH_FALLBACK_MS` (under the shim's own 48 s wait).
+   * git transport, the stored PAT), else null. For git transport, prefer a
+   * write-capable App token, then a write-capable `gh`/PAT fallback, and keep
+   * a read-only App token available when no fallback exists so private
+   * `git fetch`/`pull`/`clone` still work. With a fallback to answer instead,
+   * a slow App renewal does not hold the caller past `APP_LOOKUP_WITH_FALLBACK_MS`
+   * (under the shim's own 48 s wait).
    */
   const appTokenOrCopy = async (owner: string | null, capability: "read" | "git" = "read"): Promise<string | null> => {
     const readFallback = () => (capability === "git" ? (accountGhToken() ?? accountPatToken()) : accountGhToken());
     const fallback = readFallback();
-    const lookup = owner ? appTokenFor(owner, capability).catch(() => null) : Promise.resolve(null);
+    const lookup = owner ? appTokenGrantFor(owner).catch(() => null) : Promise.resolve(null);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const appToken = fallback
+    const appGrant = fallback
       ? await Promise.race([lookup, new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), APP_LOOKUP_WITH_FALLBACK_MS); })])
         .finally(() => clearTimeout(timer))
       : await lookup;
     // Read again: a copy removed during the wait is not handed out.
-    return appToken ?? (fallback ? readFallback() : null);
+    const currentFallback = fallback ? readFallback() : null;
+    if (capability === "git") {
+      if (appGrant?.canWriteGit) return appGrant.token;
+      return currentFallback ?? appGrant?.token ?? null;
+    }
+    return appGrant?.token ?? currentFallback;
   };
 
   /**

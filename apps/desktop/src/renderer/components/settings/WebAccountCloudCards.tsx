@@ -82,8 +82,9 @@ export function WebSignInSharingCard() {
       appConnected: accountApp.connected,
       appNeedsReauth: accountApp.needsReauth,
       appLogin: accountApp.status?.githubLogin ?? null,
-      // Standalone web has no computer vault read; the GitHub App is the web-managed sign-in.
+      // Standalone web has no computer vault read; only the GitHub App state is known here.
       vaultLoaded: true,
+      vaultAvailable: false,
       ghCli: false,
       pat: false,
     }),

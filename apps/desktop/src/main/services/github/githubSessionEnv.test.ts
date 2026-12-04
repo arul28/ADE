@@ -55,6 +55,9 @@ describe("createGithubSessionEnv", () => {
 
     const writableApp = service({ appToken: APP, installed: true, canPush: true, ghCopy: GH_COPY, pat: PAT });
     expect(await writableApp.tokenForOwner("yoink-labs", { use: "git" })).toBe(APP);
+
+    const readOnlyAppNoFallback = service({ appToken: APP, installed: true, canPush: false, ghCopy: null, pat: null });
+    expect(await readOnlyAppNoFallback.tokenForOwner("yoink-labs", { use: "git" })).toBe(APP);
   });
 
   it.each([

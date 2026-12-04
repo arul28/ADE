@@ -35,6 +35,11 @@ describe("describeCloudGithubSignIn", () => {
 
     expect(describeCloudGithubSignIn({
       appLoaded: true, appConnected: false, appNeedsReauth: false, appLogin: null,
+      vaultLoaded: true, vaultAvailable: false, ghCli: false, pat: false,
+    })).toMatchObject({ ready: false, tone: "neutral", detail: expect.stringContaining("GitHub App not connected") });
+
+    expect(describeCloudGithubSignIn({
+      appLoaded: true, appConnected: false, appNeedsReauth: false, appLogin: null,
       vaultLoaded: true, ghCli: false, pat: false,
     })).toMatchObject({ ready: false, tone: "warn", detail: expect.stringContaining("Not connected") });
   });

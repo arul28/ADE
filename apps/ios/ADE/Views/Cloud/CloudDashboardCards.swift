@@ -152,13 +152,15 @@ struct CloudDashboardScreen: View {
   }
 
   private func scrollIfRequested(_ proxy: ScrollViewProxy) {
-    guard let target = store.syncService.settingsRequestedAnchor, !target.isEmpty else { return }
+    guard let target = store.syncService.settingsRequestedAnchor, target == "cloud-sign-ins" else { return }
     if case .loading = store.phase, store.machines.isEmpty, store.account == nil { return }
     DispatchQueue.main.async {
       withAnimation(.easeInOut(duration: 0.25)) {
         proxy.scrollTo(target, anchor: .top)
       }
-      store.syncService.settingsRequestedAnchor = nil
+      if store.syncService.settingsRequestedAnchor == target {
+        store.syncService.settingsRequestedAnchor = nil
+      }
     }
   }
 
