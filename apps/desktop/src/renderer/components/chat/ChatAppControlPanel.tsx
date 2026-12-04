@@ -337,8 +337,8 @@ function remoteMachineLabel(pin: OpenProjectBinding | null | undefined): string 
 }
 
 /**
- * Whether Stop quits the app (it launched the app) or only lets go of one that
- * was already running.
+ * Whether Stop quits the app (this session started it) or only lets go of one
+ * that was already running.
  */
 function appControlStopQuitsApp(session: Pick<AppControlSession, "command" | "terminalSessionId"> | null): boolean {
   return Boolean(session?.command || session?.terminalSessionId);

@@ -87,7 +87,10 @@ func macDesktopLeaseLine(_ lease: WorkToolsMacDesktopLease?) -> String {
   guard let lease else { return "Nobody has taken control." }
   let label = lease.holderLabel.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
   switch lease.holder {
-  case "user": return "\(lease.holderLabel.flatMap { $0.isEmpty ? nil : $0 } ?? "Someone") has control"
+  case "user":
+    // A computer's own label for its person is "You".
+    let holder = lease.holderLabel.flatMap { $0.isEmpty ? nil : $0 } ?? "Someone"
+    return holder == "You" ? "You have control" : "\(holder) has control"
   case "agent": return "Agent driving\(label)"
   default: return "Nobody has taken control."
   }

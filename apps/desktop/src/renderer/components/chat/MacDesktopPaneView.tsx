@@ -1,4 +1,4 @@
-import { memo, type ReactNode } from "react";
+import { memo, useEffect, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowSquareIn,
@@ -190,6 +190,9 @@ export function MacDesktopPaneView({ controller }: { controller: MacDesktopPanel
   const stopLabel = SCREEN_STOP_LABELS[seatKind];
   const stopLoss = screenStopLoss({ seat: seatKind, laneId, windows, uncertain: unconfirmed || Boolean(readError) });
   const askToStop = () => (stopLoss ? setConfirmStop(true) : stopNow());
+  useEffect(() => {
+    if (!stopLoss) setConfirmStop(false);
+  }, [setConfirmStop, stopLoss]);
   // A DAEX Cloud Mac sets its own permissions up at its next start, so it never shows the Allow card.
   const cloudMac = isCloudMacBinding(runtimePin);
   // Hidden entirely when the host cannot host a display. The tab is hidden too

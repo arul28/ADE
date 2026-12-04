@@ -9,9 +9,9 @@ export function ScreenStopQuestion({ label, loss, onKeep, onStop }: {
   onKeep: () => void;
   onStop: () => void;
 }) {
-  const stopRef = useRef<HTMLButtonElement | null>(null);
+  const keepRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
-    stopRef.current?.focus();
+    keepRef.current?.focus();
   }, []);
   return (
     <div
@@ -29,11 +29,10 @@ export function ScreenStopQuestion({ label, loss, onKeep, onStop }: {
         <span className="font-medium">{label}?</span>
         <span className="text-muted-fg"> {loss}</span>
       </span>
-      <button type="button" className={cn(MAC_DESKTOP_SECONDARY_BUTTON, "h-7")} onClick={onKeep}>
+      <button ref={keepRef} type="button" className={cn(MAC_DESKTOP_SECONDARY_BUTTON, "h-7")} onClick={onKeep}>
         Keep running
       </button>
       <button
-        ref={stopRef}
         type="button"
         data-testid="mac-desktop-stop-confirm-yes"
         className={cn(

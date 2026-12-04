@@ -416,6 +416,10 @@ function MacDesktopPanel({
   const [streamError, setStreamError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
+  const nothingOpen = !macDesktop?.windows.length;
+  useEffect(() => {
+    if (nothingOpen) setConfirmStop(false);
+  }, [nothingOpen]);
   const [actionError, setActionError] = useState<string | null>(null);
   /** The derived holder id this tab last took, or null when not controlling. */
   const [controlHolderId, setControlHolderId] = useState<string | null>(null);
