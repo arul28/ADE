@@ -35,8 +35,6 @@ export type StoredTurn = {
   answer: CloudSponsoredAdAnswer;
   state: "answer" | "pending" | "retrying" | "send_no_fill";
   claimedAt: number;
-  /** The card was asked for another placement, and no surface showed it yet (`markTurnShown`). */
-  elsewhere?: true;
 };
 
 /**
@@ -78,7 +76,7 @@ export async function readTurn(env: GravityEnv, userId: string, chatId: string, 
   }
   if (!elsewhere) return { answer: { ad }, state: "answer", claimedAt };
   const { gravity: _design, ...plain } = ad;
-  return { answer: { ad: plain }, state: "answer", claimedAt, elsewhere: true };
+  return { answer: { ad: plain }, state: "answer", claimedAt };
 }
 
 /**

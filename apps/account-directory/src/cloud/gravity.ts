@@ -1167,22 +1167,22 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   /**
    * The card this reply's-end ask draws (made only while its place is on screen): marked shown on this
    * placement first, so a reply shows its one card once, on whichever surface reaches it first
-   * (`markTurnShown`). One shown on another surface meanwhile is no card here. The ask at the send draws
-   * nothing and marks nothing.
+   * (`markTurnShown`). One shown on another surface meanwhile is no card here. A mark that failed shows
+   * nothing yet (`unavailable`, never kept: the app asks again at its next look), so no surface draws a
+   * card it doesn't hold. The ask at the send draws nothing and marks nothing.
    */
-  const drawn = async (answer: CloudSponsoredAdAnswer, elsewhere = false): Promise<Response> => {
+  const drawn = async (answer: CloudSponsoredAdAnswer): Promise<Response> => {
     if (atSend || !answer.ad) return json(answer);
     try {
       if (!(await markTurnShown(env, userId, chatId, turnId, placementId))) return none("no_fill");
     } catch (error) {
       reportCloudFailure("cloud.sponsored.shown_failed", { message: error instanceof Error ? error.message : "unknown" });
-      // Unmarked, a card of another placement may have shown there: only this placement's own shows.
-      if (elsewhere) return none("no_fill");
+      return none("unavailable");
     }
     return json(answer);
   };
   // A real ad saved before ads went back to test ads still keeps to the countries, tester or not.
-  const kept = (found: StoredTurn) => (found.answer.ad && !found.answer.ad.test && outsideCountryList(env, who.country) ? none("country") : drawn(found.answer, found.elsewhere));
+  const kept = (found: StoredTurn) => (found.answer.ad && !found.answer.ad.test && outsideCountryList(env, who.country) ? none("country") : drawn(found.answer));
   /**
    * The turn's row as another request left it: its answer, or no card yet (`unavailable`) while one is
    * still out or none is kept. A second request that never answered (its Worker stopped) was the

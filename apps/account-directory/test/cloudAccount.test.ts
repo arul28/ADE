@@ -11560,6 +11560,7 @@ describe("Pricing v3's ad price", () => {
       ["the iPhone asks inline: never a card asked for another format", "inline", ["desktop"]],
       ["the card was kept before the shown mark: only the desktop shows it", "old", ["desktop"]],
       ["both reach the reply at once, the desktop's mark first: only the desktop shows it", "race", ["desktop"]],
+      ["the desktop's mark fails: it shows nothing yet, and the iPhone reaching the reply next shows the card", "fails", ["iphone"]],
     ])("the send's card was for the desktop, %s; one request, one proof", async (_name, first, shownOn) => {
       fills = [true, true];
       const iphone = { device: { type: "mobile", os: "ios", osVersion: "27.0" }, surface: "ios", renderer: "psp1", ...(first === "inline" ? { format: "inline" } : {}) };
@@ -11571,6 +11572,12 @@ describe("Pricing v3's ad price", () => {
       // The desktop's look lands while the iPhone's read the card as nobody's yet, before the iPhone marks it.
       let during: { ad: Row | null } | null = null;
       if (first === "race") landBefore(/update cloud_sponsored_turns set shown_by/, async () => { during = await looks.desktop(); });
+      if (first === "fails") {
+        let once = true;
+        harness.injectFault((sql) => /update cloud_sponsored_turns set shown_by/.test(sql) && once && !(once = false));
+        expect(await looks.desktop()).toEqual({ ad: null, reason: "unavailable" });
+        harness.injectFault(null);
+      }
       for (const surface of order) {
         // Every look is read again later on the same surface, with the same answer.
         for (let look = 0; look < 2; look += 1) {
