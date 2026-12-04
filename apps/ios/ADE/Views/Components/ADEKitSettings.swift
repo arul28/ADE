@@ -702,7 +702,7 @@ struct ADEBrand: Equatable {
     case "kimi": return make([0x1D4F94, 0x111214, 0x050506], "ProviderKimi", ink: 0xFFFFFF)
     case "grok": return make([0x3A3A3E, 0x0A0A0A, 0x000000], "ProviderXAI", ink: 0xFFFFFF)
     case "devin": return make([0x2A2A2C, 0x050505], "ProviderDevin", ink: 0xF2F2F2, scale: 0.66)
-    case "antigravity": return make([0x4285F4, 0x9B72CB], nil, ink: 0xFFFFFF, monogram: "A")
+    case "antigravity": return make([0x4285F4, 0x9B72CB], "ProviderAntigravity", ink: 0xFFFFFF)
     case "anthropic": return make([0xC9653F, 0xD97757, 0xE0896A], "ProviderAnthropic", ink: 0xFFF4EA)
     case "openai": return make([0x2A2A2F, 0x0B0B0D], "ProviderOpenAI", ink: 0xFFFFFF)
     default:

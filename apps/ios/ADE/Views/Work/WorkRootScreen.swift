@@ -274,8 +274,6 @@ struct WorkRootSyncInputs: Equatable {
   /// False while the focused machine is off past its reconnect window: its
   /// rows are not listed (`SyncService.focusedMachineListsWork`).
   var primaryListsWork = true
-  /// An ADE Cloud computer an open from this list waits on while it wakes.
-  var wakingCloudMachineName: String?
   /// The last failed wake of an ADE Cloud computer, when none is waking.
   var cloudWakeFailureKey: String?
   var cloudWakeFailureMessage: String?
@@ -332,7 +330,6 @@ struct WorkRootSyncInputs: Equatable {
       && sync.canInvokeRemoteAction("chat.startCrossMachineHandoff")
     autoHandoffAvailable = sync.autoHandoffRulesAvailable && sync.canInvokeRemoteAction("automations.saveDraft")
     primaryListsWork = sync.focusedMachineListsWork
-    wakingCloudMachineName = sync.anyWakingCloudMachineName
     cloudWakeFailureKey = sync.anyCloudWakeFailure?.fleetKey
     cloudWakeFailureMessage = sync.anyCloudWakeFailure?.message
     // Every paired machine with a copy whose work lists: live, reconnecting,
@@ -2349,14 +2346,13 @@ struct WorkRootListScreen: View, Equatable {
     // The filter panel drops from under the header (search and its filter
     // chip), not over it: on the rows, whose safe area the header insets.
     let rowsWithFilters = rows
-      // A CLI row on an ADE Cloud computer that is asleep opens once the
-      // computer is awake; the list says so meanwhile.
+      // A failed wake of an ADE Cloud computer (a CLI row opened from here)
+      // says so at the top. A wake in progress shows only inside its chat.
       .safeAreaInset(edge: .top, spacing: 0) {
         // A chat beside the list (the wide split) shows its own computer's
         // wake; the list does not say it twice.
         if !splitChatShowsWakeStatus {
           CloudComputerWakeStatusLine(
-            wakingName: inputs.wakingCloudMachineName,
             failure: inputs.cloudWakeFailureKey.flatMap { key in inputs.cloudWakeFailureMessage.map { (key, $0) } },
             onDismissFailure: { SyncService.shared?.clearCloudWakeFailure(fleetKey: $0) }
           )

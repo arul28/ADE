@@ -557,7 +557,7 @@ extension WorkChatSessionView {
       // respond" banner here would be redundant noise.
       WorkStructuredQuestionCard(
         question: question,
-        busy: actionInFlight || !isLive,
+        busy: actionInFlight || !pendingInputAnswerable,
         onSelectOption: { option, freeform in
           await runSessionAction { () async -> Bool in
             await onRespondToQuestion(
@@ -604,7 +604,7 @@ extension WorkChatSessionView {
     case .pendingPermission(let permission):
       WorkPermissionCard(
         permission: permission,
-        busy: actionInFlight || !isLive,
+        busy: actionInFlight || !pendingInputAnswerable,
         onDecision: { decision in
           await runSessionAction {
             await onRespondToPermission(permission.id, decision)
@@ -616,7 +616,7 @@ extension WorkChatSessionView {
     case .pendingModelSelection(let request):
       WorkModelSelectionPendingCard(
         request: request,
-        busy: actionInFlight || !isLive,
+        busy: actionInFlight || !pendingInputAnswerable,
         onConfirm: { selectionJSON in
           await runSessionAction {
             await onSubmitQuestionAnswers(
@@ -718,7 +718,7 @@ extension WorkChatSessionView {
     } else if card.kind == "autoApproval", let review = card.autoReview {
       WorkAutoReviewRow(
         review: review,
-        approveEnabled: isLive,
+        approveEnabled: pendingInputAnswerable,
         onApproveAnyway: { itemId in
           await runSessionAction {
             await onApproveRequest(itemId, .accept, nil)
@@ -1108,7 +1108,7 @@ extension WorkChatSessionView {
             .foregroundStyle(ADEColor.accent)
         }
         .buttonStyle(.plain)
-        .disabled(actionInFlight || !isLive)
+        .disabled(actionInFlight || !pendingInputAnswerable)
         .accessibilityLabel("Accept all \(acceptAllSweepableInputs.count) pending approvals")
       }
       Button {
@@ -1254,7 +1254,7 @@ extension WorkChatSessionView {
     case .planApproval(let model):
       WorkPlanComposerStrip(
         plan: model,
-        busy: actionInFlight || !isLive,
+        busy: actionInFlight || !pendingInputAnswerable,
         fallbackProvider: chatSummaryContext.provider,
         onDecision: { decision, feedback in
           await dispatchPendingInputAnswer(itemId: model.id) {
@@ -1268,7 +1268,7 @@ extension WorkChatSessionView {
     case .approval(let model):
       WorkApprovalComposerStrip(
         approval: model,
-        busy: actionInFlight || !isLive,
+        busy: actionInFlight || !pendingInputAnswerable,
         fallbackProvider: chatSummaryContext.provider,
         onDecision: { decision in
           await dispatchPendingInputAnswer(itemId: model.id) {
@@ -1279,7 +1279,7 @@ extension WorkChatSessionView {
     case .permission(let model):
       WorkPermissionCard(
         permission: model,
-        busy: actionInFlight || !isLive,
+        busy: actionInFlight || !pendingInputAnswerable,
         onDecision: { decision in
           await dispatchPendingInputAnswer(itemId: model.id) {
             await onRespondToPermission(model.id, decision)
@@ -1289,7 +1289,7 @@ extension WorkChatSessionView {
     case .question(let model):
       WorkStructuredQuestionCard(
         question: model,
-        busy: actionInFlight || !isLive,
+        busy: actionInFlight || !pendingInputAnswerable,
         onSelectOption: { option, freeform in
           await dispatchPendingInputAnswer(itemId: model.id) {
             await onRespondToQuestion(
@@ -1317,7 +1317,7 @@ extension WorkChatSessionView {
     case .modelSelection(let model):
       WorkModelSelectionPendingCard(
         request: model,
-        busy: actionInFlight || !isLive,
+        busy: actionInFlight || !pendingInputAnswerable,
         onConfirm: { selectionJSON in
           await dispatchPendingInputAnswer(itemId: model.id) {
             await onSubmitQuestionAnswers(

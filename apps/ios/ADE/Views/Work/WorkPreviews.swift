@@ -524,7 +524,8 @@ func workPreviewChatSessionView(
   ctoLive: CtoLiveModel? = nil,
   modelUpgradeCandidates: [String]? = nil,
   chatGoal: ChatGoal? = nil,
-  codexGoal: AgentChatCodexGoal? = nil
+  codexGoal: AgentChatCodexGoal? = nil,
+  hasOlderHistory: Bool = false
 ) -> WorkChatSessionView {
   var summary = WorkPreviewData.chatSummary
   if let provider {
@@ -558,7 +559,8 @@ func workPreviewChatSessionView(
       artifacts: [WorkPreviewData.artifact],
       provider: WorkPreviewData.chatSummary.provider,
       isStreaming: isStreaming,
-      chatGoal: chatGoal
+      chatGoal: chatGoal,
+      hasOlderHistory: hasOlderHistory
     ),
     artifacts: [WorkPreviewData.artifact],
     cardExpansionSnapshot: WorkCardExpansionState(expandedIds: ["cmd-1"]),
@@ -749,7 +751,8 @@ func workPreviewThreadModel(
   artifacts: [ComputerUseArtifactSummary],
   provider: String,
   isStreaming: Bool = false,
-  chatGoal: ChatGoal? = nil
+  chatGoal: ChatGoal? = nil,
+  hasOlderHistory: Bool = false
 ) -> ChatThreadModel {
   let key = ChatThreadKey(machineKey: "preview", sessionId: sessionId, scope: .project("preview"))
   let model = ChatThreadModel(key: key, engine: ChatThreadEngine(key: key, store: nil), registry: nil)
@@ -791,8 +794,8 @@ func workPreviewThreadModel(
     isReasoningLive: false,
     transcriptIndicatesActiveTurn: snapshot.transcriptIndicatesActiveTurn,
     hostTurnActiveHint: nil,
-    hasOlderHistory: false,
-    olderHistoryState: .exhausted,
+    hasOlderHistory: hasOlderHistory,
+    olderHistoryState: hasOlderHistory ? .idle : .exhausted,
     loadState: .idle,
     cacheOrigin: .host,
     sessionDeleted: false,

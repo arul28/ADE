@@ -5096,6 +5096,17 @@ function codexNotificationDedupKey(payload: JsonRpcEnvelope): string | null {
   }
 }
 
+/**
+ * Claude Code's own "a prompt opened" notices ("Claude needs your permission
+ * to use AskUserQuestion", "Claude is waiting for your input"). The chat
+ * already shows that prompt as its own card, so the notice only repeats it.
+ */
+const CLAUDE_PROMPT_OPENED_NOTICE = /^Claude (?:needs your permission(?: to use \S+)?|is waiting for your input)\.?$/;
+
+function isClaudePromptOpenedNotice(text: string): boolean {
+  return CLAUDE_PROMPT_OPENED_NOTICE.test(text.trim());
+}
+
 function shouldSkipDuplicateCodexNotification(runtime: CodexRuntime, payload: JsonRpcEnvelope): boolean {
   const key = codexNotificationDedupKey(payload);
   if (!key) return false;
@@ -37933,7 +37944,7 @@ export function createAgentChatService(args: {
 
     if (msg.type === "system" && record.subtype === "notification") {
       const text = compactString(record.text);
-      if (!text) return;
+      if (!text || isClaudePromptOpenedNotice(text)) return;
       const priority = compactString(record.priority) ?? "medium";
       emitChatEvent(managed, {
         type: "system_notice",
@@ -39821,7 +39832,7 @@ export function createAgentChatService(args: {
         if (msg.type === "system" && (msg as any).subtype === "notification") {
           const noticeMsg = msg as any;
           const text = typeof noticeMsg.text === "string" ? noticeMsg.text.trim() : "";
-          if (text.length > 0) {
+          if (text.length > 0 && !isClaudePromptOpenedNotice(text)) {
             const priority = typeof noticeMsg.priority === "string" ? noticeMsg.priority : "medium";
             emitChatEvent(managed, {
               type: "system_notice",
