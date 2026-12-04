@@ -202,11 +202,14 @@ function lifecycleNotificationKind(
   return null;
 }
 
-/** When GitHub made the change a lifecycle toast is about. */
-function lifecycleChangedAt(kind: PrNotificationKind, pr: PrSummary): string | null {
-  if (kind === "opened") return pr.createdAt;
-  if (kind === "merged") return pr.mergedAt ?? pr.updatedAt;
-  return pr.updatedAt;
+/**
+ * A close or reopen has no time of its own here, and any later comment moves
+ * `updatedAt`, so a baseline read does not announce one.
+ */
+function isLifecycleNews(kind: PrNotificationKind, pr: PrSummary, isBaseline: boolean): boolean {
+  if (kind === "opened") return isPrNews(pr.createdAt);
+  if (kind === "merged") return isPrNews(pr.mergedAt ?? pr.updatedAt);
+  return !isBaseline && isPrNews(pr.updatedAt);
 }
 
 /**
@@ -556,9 +559,10 @@ export function createPrPollingService({
             prChanged,
           });
         }
+        const isBaseline = prev != null && !newsPrIds.has(pr.id) && isFirstReadAfterGap(prev.syncedAtMs);
         const shouldNotifyStatusKind = (kind: PrNotificationKind): boolean => {
           if (pr.state !== "open" && pr.state !== "draft") return false;
-          if (!prev || (!newsPrIds.has(pr.id) && isFirstReadAfterGap(prev.syncedAtMs))) return false;
+          if (!prev || isBaseline) return false;
           if (kind === "checks_failing") return failure.announce;
           if (kind === "review_requested") return review.announceRequested;
           if (kind === "changes_requested") return review.announceChangesRequested;
@@ -567,7 +571,7 @@ export function createPrPollingService({
         };
 
         const changedTo = lifecycleNotificationKind(prev?.state ?? null, pr.state);
-        const lifecycleKind = changedTo && isPrNews(lifecycleChangedAt(changedTo, pr)) ? changedTo : null;
+        const lifecycleKind = changedTo && isLifecycleNews(changedTo, pr, isBaseline) ? changedTo : null;
         const kinds: PrNotificationKind[] = [
           ...(lifecycleKind ? [lifecycleKind] : []),
           "checks_failing",
