@@ -1662,8 +1662,10 @@ extension SyncService {
   /// those publishes ran. False when either read got no answer.
   func readCloudForPull() async -> Bool {
     async let machines: Void = AccountService.shared.loadMachines()
+    async let projects: Void = AccountProjectStore.shared.refresh()
     await refreshCloudServerInstances()
     await machines
+    await projects
     for _ in 0..<2 {
       await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in DispatchQueue.main.async { done.resume() } }
     }

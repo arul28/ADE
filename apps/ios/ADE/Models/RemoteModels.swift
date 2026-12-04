@@ -7650,6 +7650,9 @@ struct SyncRemoteCommandPolicy: Codable, Equatable {
   var requiresApproval: Bool?
   var localOnly: Bool?
   var queueable: Bool?
+  /// True when the action only reads (safe to retry after a timeout); false
+  /// when it mutates state. Nil on older hosts, which fall back to the prefix rule.
+  var readOnly: Bool? = nil
 
   /// Whether a paired phone may call it: open to viewers, or to the owner's
   /// own controller devices.

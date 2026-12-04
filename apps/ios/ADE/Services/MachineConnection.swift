@@ -89,6 +89,8 @@ final class MachineConnection {
   /// Bumped on every start/stop and every new socket; stale work compares it.
   private var generation: UInt64 = 0
   private var pending: [String: PendingRequest] = [:]
+  private var lateWriteWaiters: [String: LateWriteWaiter] = [:]
+  private var lateWriteWaiterOrder: [String] = []
   private var chunkAssembler = SyncEnvelopeChunkAssembler()
   private var compressionCodec: SyncWireCompressionCodec?
   private var compressionThresholdBytes = syncApplicationCompressionThresholdBytes
@@ -142,12 +144,21 @@ final class MachineConnection {
     }
   ), resendsSizeOnSubscribe: true)
 
+  private struct LateWriteWaiter {
+    let action: String
+    let machineName: String?
+  }
+
   private struct PendingRequest {
     let continuation: CheckedContinuation<Any, Error>
     let timeoutTask: Task<Void, Never>
     /// Runs when the answer arrives, before the next frame is read, so frames
     /// that follow the answer see its effect.
     let accept: ((Any) throws -> Void)?
+    /// Non-nil for non-queueable write commands: on timeout while the link is
+    /// still open, keep waiting on the request id for the real result instead
+    /// of dropping it and offering "Try again".
+    let lateWrite: LateWriteWaiter?
   }
 
   /// App Group key of this machine's offline roster (shared with the focused
@@ -462,6 +473,8 @@ final class MachineConnection {
     let error = NSError(domain: "ADE", code: 14, userInfo: [NSLocalizedDescriptionKey: machineConnectionUnreachableMessage])
     let requests = pending
     pending.removeAll()
+    lateWriteWaiters.removeAll()
+    lateWriteWaiterOrder.removeAll()
     for (_, request) in requests {
       request.timeoutTask.cancel()
       request.continuation.resume(throwing: error)
@@ -678,20 +691,26 @@ final class MachineConnection {
     projectId: String? = nil,
     timeoutNanoseconds: UInt64,
     timeoutMessage: String,
-    accept: ((Any) throws -> Void)? = nil
+    accept: ((Any) throws -> Void)? = nil,
+    lateWriteAction: String? = nil,
+    lateWriteMachineName: String? = nil
   ) async throws -> Any {
     guard socket != nil, phase == .live else {
       throw NSError(domain: "ADE", code: 14, userInfo: [NSLocalizedDescriptionKey: machineConnectionUnreachableMessage])
     }
+    let lateWrite = lateWriteAction.map { LateWriteWaiter(action: $0, machineName: lateWriteMachineName) }
     return try await withCheckedThrowingContinuation { continuation in
       let timeoutTask = Task { @MainActor [weak self] in
         try? await Task.sleep(nanoseconds: timeoutNanoseconds)
         guard !Task.isCancelled else { return }
-        self?.resolve(requestId: requestId, result: .failure(SyncRequestTimeout.error(message: timeoutMessage)))
-        // No answer may mean a dead link that reads live (`probeLink`).
-        self?.probeLink(trigger: "request_timeout")
+        self?.handleRequestTimeout(requestId: requestId, timeoutMessage: timeoutMessage)
       }
-      pending[requestId] = PendingRequest(continuation: continuation, timeoutTask: timeoutTask, accept: accept)
+      pending[requestId] = PendingRequest(
+        continuation: continuation,
+        timeoutTask: timeoutTask,
+        accept: accept,
+        lateWrite: lateWrite
+      )
       if !send(type: type, requestId: requestId, payload: payload, projectId: projectId) {
         resolve(requestId: requestId, result: .failure(NSError(
           domain: "ADE",
@@ -702,8 +721,43 @@ final class MachineConnection {
     }
   }
 
+  private func handleRequestTimeout(requestId: String, timeoutMessage: String) {
+    if let pendingRequest = pending[requestId], let lateWrite = pendingRequest.lateWrite {
+      recordLateWriteWaiter(requestId: requestId, waiter: lateWrite)
+      resolve(
+        requestId: requestId,
+        result: .failure(SyncRequestTimeout.stillRunningError(machineName: lateWrite.machineName))
+      )
+    } else {
+      resolve(requestId: requestId, result: .failure(SyncRequestTimeout.error(message: timeoutMessage)))
+    }
+    // No answer may mean a dead link that reads live (`probeLink`).
+    probeLink(trigger: "request_timeout")
+  }
+
+  private func recordLateWriteWaiter(requestId: String, waiter: LateWriteWaiter) {
+    lateWriteWaiters[requestId] = waiter
+    lateWriteWaiterOrder.removeAll { $0 == requestId }
+    lateWriteWaiterOrder.append(requestId)
+    while lateWriteWaiterOrder.count > 32 {
+      let oldest = lateWriteWaiterOrder.removeFirst()
+      lateWriteWaiters.removeValue(forKey: oldest)
+    }
+  }
+
   private func resolve(requestId: String?, result: Result<Any, Error>) {
-    guard let requestId, let request = pending.removeValue(forKey: requestId) else { return }
+    guard let requestId else { return }
+    guard let request = pending.removeValue(forKey: requestId) else {
+      if let waiter = lateWriteWaiters.removeValue(forKey: requestId) {
+        lateWriteWaiterOrder.removeAll { $0 == requestId }
+        syncService?.handleLateWriteCommandResult(
+          action: waiter.action,
+          machineName: waiter.machineName,
+          result: result
+        )
+      }
+      return
+    }
     request.timeoutTask.cancel()
     if case .success(let value) = result, let accept = request.accept {
       do {
@@ -789,6 +843,15 @@ final class MachineConnection {
     commandId: String? = nil
   ) async throws -> Any {
     let commandId = commandId ?? UUID().uuidString
+    let holdLateWrite = syncShouldHoldLateWriteResult(
+      action: action,
+      policy: commandDescriptor(for: action)?.policy,
+      queueWhenOffline: false,
+      attemptedLiveFailurePolicy: .preserveForManualRetry
+    )
+    let machineName = syncService?.machineFleet?.machine(for: machineKey)?.name
+      ?? hostName
+      ?? nonEmptyTrimmed(profile.hostName)
     let raw = try await request(
       type: "command",
       payload: syncCommandEnvelopePayload(
@@ -800,7 +863,9 @@ final class MachineConnection {
       ),
       requestId: commandId,
       timeoutNanoseconds: timeoutNanoseconds ?? SyncRequestTimeout.commandTimeoutNanoseconds(for: action),
-      timeoutMessage: SyncRequestTimeout.message
+      timeoutMessage: SyncRequestTimeout.message,
+      lateWriteAction: holdLateWrite ? action : nil,
+      lateWriteMachineName: holdLateWrite ? machineName : nil
     )
     return try unwrapSyncCommandResponse(raw)
   }
