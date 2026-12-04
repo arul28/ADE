@@ -845,6 +845,7 @@ final class MachineConnection {
     let commandId = commandId ?? UUID().uuidString
     let holdLateWrite = syncShouldHoldLateWriteResult(
       action: action,
+      args: args,
       policy: commandDescriptor(for: action)?.policy,
       queueWhenOffline: false,
       attemptedLiveFailurePolicy: .preserveForManualRetry

@@ -440,10 +440,16 @@ func syncCommandActionIsReadOnly(action: String, policy: SyncRemoteCommandPolicy
 /// instead of "Try again".
 func syncShouldHoldLateWriteResult(
   action: String,
+  args: [String: Any]? = nil,
   policy: SyncRemoteCommandPolicy?,
   queueWhenOffline: Bool,
   attemptedLiveFailurePolicy: SyncAttemptedLiveFailurePolicy
 ) -> Bool {
+  if action == "bots.call", let method = nonEmptyTrimmed(args?["method"] as? String) {
+    if syncCommandActionIsReadOnly(action: method, policy: nil) { return false }
+    if method == "chat.send" { return false }
+    return true
+  }
   if syncCommandActionIsReadOnly(action: action, policy: policy) { return false }
   if action == "chat.send" { return false }
   if policy?.queueable == true, queueWhenOffline, attemptedLiveFailurePolicy == .enqueueSafely {
@@ -27725,6 +27731,7 @@ final class SyncService: ObservableObject {
     }
     let shouldHoldLateWrite = holdLateWriteResult ?? syncShouldHoldLateWriteResult(
       action: action,
+      args: args,
       policy: commandPolicy(for: action),
       queueWhenOffline: false,
       attemptedLiveFailurePolicy: .preserveForManualRetry
@@ -27818,6 +27825,7 @@ final class SyncService: ObservableObject {
     if canSendLiveRequests() {
       let holdLateWrite = syncShouldHoldLateWriteResult(
         action: action,
+        args: args,
         policy: commandPolicy(for: action),
         queueWhenOffline: queueWhenOffline,
         attemptedLiveFailurePolicy: attemptedLiveFailurePolicy
