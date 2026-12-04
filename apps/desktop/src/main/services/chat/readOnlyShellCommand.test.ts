@@ -150,6 +150,9 @@ describe("shellCommandIsReadOnly (powershell)", () => {
     ["echo a#b", true],
     // A provider path reads secrets with no `$`: every env var, a token, the registry.
     ["gci env:", false],
+    ["Get-Content paths.txt | Get-Item", false],
+    ["Get-Content paths.txt |\n gci", false],
+    ["Get-Content a.md | Select-String token", true],
     ["Get-Content env:GITHUB_TOKEN", false],
     ["gc README.md,env:GITHUB_TOKEN", false],
     ["Get-Content -Path:env:GITHUB_TOKEN", false],

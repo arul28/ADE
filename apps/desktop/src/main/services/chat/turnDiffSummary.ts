@@ -212,7 +212,8 @@ export function turnDiffSummaryForPaths(summary: TurnDiffSummary, paths: Readonl
   const wanted = new Set<string>();
   for (const raw of paths) {
     const relative = path.isAbsolute(raw) ? path.relative(cwd, raw) : raw;
-    if (relative && !relative.startsWith("..")) wanted.add(relative.split(path.sep).join("/"));
+    // Outside the checkout; `..config` is a file name inside it.
+    if (relative && !/^\.\.([\\/]|$)/.test(relative)) wanted.add(relative.split(path.sep).join("/"));
   }
   const files = summary.files.filter((file) => wanted.has(file.path));
   return {

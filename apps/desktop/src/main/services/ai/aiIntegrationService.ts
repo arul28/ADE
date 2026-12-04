@@ -1007,6 +1007,8 @@ let copilotModelsFailedAt = 0;
 const COPILOT_MODELS_FAILURE_BACKOFF_MS = 15 * 60_000;
 /** The Copilot login generation the model list was read under; a sign-in since then makes it old. */
 let copilotModelsLoginGeneration = 0;
+/** Copilot's own login at the last model read (`copilotLoginKey`); undefined before the first. */
+let copilotModelsLogin: string | null | undefined;
 
 type AiStatusPhaseTiming = {
   name: string;
@@ -1243,18 +1245,25 @@ export function createAiIntegrationService(args: {
     // Local model discovery is handled by OpenCode via probeOpenCodeProviderInventory
     // which populates dynamic OpenCode descriptors (including local providers).
 
-    let available = getAvailableModels(auth);
     const copilotExecutable = resolveCopilotSdkRuntime({ auth, env: process.env });
     // A Copilot sign-in since the last list may be another account (or the
     // first one): read the list again now, past any failure backoff. A
-    // `copilot login` in a terminal moves no generation, so the list also
-    // names the login it was read under.
-    const copilotLogin = copilotModelsCache ? await copilotLoginKey(process.env) : null;
-    if (copilotModelsLoginGeneration !== providerLoginGeneration("copilot") || (copilotModelsCache && copilotModelsCache.savedAt > 0 && copilotModelsCache.login !== copilotLogin)) {
+    // `copilot login` in a terminal moves no generation, so the login itself
+    // is compared too.
+    const copilotLogin = await copilotLoginKey(process.env);
+    if (copilotModelsLoginGeneration !== providerLoginGeneration("copilot") || (copilotModelsLogin !== undefined && copilotModelsLogin !== copilotLogin)) {
       copilotModelsLoginGeneration = providerLoginGeneration("copilot");
       copilotModelsFailedAt = 0;
       if (copilotModelsCache) copilotModelsCache = { ...copilotModelsCache, savedAt: 0 };
     }
+    copilotModelsLogin = copilotLogin;
+    // A list read under another login is that account's: never serve it, not
+    // even while the new read runs or after it fails.
+    if (copilotModelsCache && copilotModelsCache.login !== copilotLogin) {
+      copilotModelsCache = null;
+      replaceDynamicCopilotModelDescriptors([]);
+    }
+    let available = getAvailableModels(auth);
     if (copilotExecutable.source !== "fallback-command") {
       const cached = copilotModelsCache;
       if (!cached || Date.now() - cached.savedAt >= COPILOT_MODELS_TTL_MS) {

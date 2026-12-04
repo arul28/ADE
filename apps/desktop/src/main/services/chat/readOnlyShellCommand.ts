@@ -187,6 +187,16 @@ function namesAdeData(word: string): boolean {
 function mayNamePowerShellProviderPath(word: string): boolean {
   return word.replace(/^-[A-Za-z]+:/, "").replace(/^[A-Za-z]:/, "").includes(":");
 }
+/**
+ * Programs PowerShell may pipe into: they read the piped text or objects, never
+ * a path from them. `Get-Content paths.txt | Get-Item` resolves every line as a
+ * path, `env:GITHUB_TOKEN` among them, so any other reader is refused there.
+ */
+const POWERSHELL_PIPE_TARGETS: ReadonlySet<string> = new Set([
+  "select-string", "sls", "select-object", "select", "sort-object", "sort", "measure-object", "measure",
+  "format-table", "ft", "format-list", "fl", "out-string", "write-output", "echo", "write-host",
+  "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "uniq", "cut", "jq", "nl",
+]);
 /** Programs with their own argument check, which PowerShell runs as native programs. */
 const POWERSHELL_NATIVE_PROGRAMS: ReadonlySet<string> = new Set(["ade", "git", "gh"]);
 /** Options that make a reader run another program: GNU `sort --compress-program=./x`. */
@@ -203,7 +213,8 @@ const TRUSTED_SHELL_DIRS = /^(\/(usr\/)?(local\/)?bin\/|\/opt\/homebrew\/bin\/|[
  * in quoted paths too, so there every glob character counts.
  */
 type Word = { text: string; unsafe: boolean };
-type Segment = Word[];
+/** One command; `piped` when a `|` feeds it. */
+type Segment = Word[] & { piped?: boolean };
 
 /**
  * Splits a command into its commands' words, honoring quotes. Returns null
@@ -218,7 +229,8 @@ function splitCommand(command: string, dialect: ReadOnlyShellDialect): Segment[]
   if (dialect === "powershell" && /@\(|@\{/.test(command)) return null;
 
   const segments: Segment[] = [];
-  let words: Word[] = [];
+  let words: Segment = [];
+  let piped = false;
   let word = "";
   let wordStarted = false;
   let wordUnsafe = false;
@@ -242,6 +254,8 @@ function splitCommand(command: string, dialect: ReadOnlyShellDialect): Segment[]
   const endSegment = (): boolean => {
     if (!endWord() || pendingRedirect) return false;
     if (words.length === 0) return false;
+    if (piped) words.piped = true;
+    piped = false;
     segments.push(words);
     words = [];
     return true;
@@ -284,8 +298,10 @@ function splitCommand(command: string, dialect: ReadOnlyShellDialect): Segment[]
       continue;
     }
     if (char === "|") {
-      if (command[i + 1] === "|") i += 1;
+      const or = command[i + 1] === "|";
+      if (or) i += 1;
       if (!endSegment()) return null;
+      piped = !or;
       continue;
     }
     if (char === "&") {
@@ -432,6 +448,7 @@ function segmentIsReadOnly(words: Segment, dialect: ReadOnlyShellDialect, option
   // path through it (`grep -r . ./.ade`), is refused rather than judged.
   if (args.some(namesAdeData)) return false;
   if (dialect === "powershell" && !POWERSHELL_NATIVE_PROGRAMS.has(program) && args.some(mayNamePowerShellProviderPath)) return false;
+  if (dialect === "powershell" && words.piped && !POWERSHELL_NATIVE_PROGRAMS.has(program) && !POWERSHELL_PIPE_TARGETS.has(program)) return false;
   if (program === "ade") return !args.some((word) => WRITING_OPTIONS.test(word)) && adeCommandIsReadOnly(args);
   if (args.some((word) => WRITING_OPTIONS.test(word))) return false;
   if (program === "git") return gitCommandIsReadOnly(args);

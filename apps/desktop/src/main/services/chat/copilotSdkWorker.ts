@@ -777,10 +777,13 @@ async function dispatch(req: CopilotSdkWorkerRequest): Promise<unknown> {
       utility: true,
     }));
     let session: Session;
+    // Utility requests overlap: another one can set the flag while this opens,
+    // so retry by whether this open sent the option.
+    const sentHostHooks = !hostHooksOptionUnsupported;
     try {
       session = await open();
     } catch (error) {
-      if (hostHooksOptionUnsupported || !/Unknown session option 'hooks\.enableHostHooks'/i.test(error instanceof Error ? error.message : String(error))) throw error;
+      if (!sentHostHooks || !/Unknown session option 'hooks\.enableHostHooks'/i.test(error instanceof Error ? error.message : String(error))) throw error;
       hostHooksOptionUnsupported = true;
       postLog("info", "Copilot runtime does not take hooks.enableHostHooks; utility sessions open without it");
       session = await open();

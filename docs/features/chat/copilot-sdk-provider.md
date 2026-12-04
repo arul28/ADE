@@ -234,7 +234,10 @@ renderer or iOS.
   current account (`account.getCurrentAuth`), which signs in as chats do (an
   env or carried token, Copilot's own `copilot login`, else the GitHub CLI's),
   and reads its `copilotUser` record: plan, AI-credit quota, reset date, and
-  the GitHub login, which names the account on the usage card. A
+  the GitHub login, which names the account on the usage card. A runtime keeps
+  that record from its start, and on disk (`copilot-user-cache.json`, safe to
+  delete), so the meter drops the saved one and starts its own short-lived
+  runtime: every 15 minutes at most, 5 after a Copilot turn, or on Refresh. A
   token is read only when the runtime cannot answer (a failed read is kept 15
   minutes too, so polls do not start a runtime each time) or when no
   `copilot login` is saved (the runtime would sign in with the same env token
@@ -280,13 +283,16 @@ have run unasked, marked `readOnly: true` (with `canOfferSessionApproval:
 false`); 1.0.117 ran those itself. DAEX approves such a shell request once,
 unless policy denies by fallback or it writes through a redirection, so
 nothing changes for the person. Only `kind: "shell"` counts: an MCP request's
-`readOnly` is the tool's own claim. Copilot's PowerShell parser marks no
+`readOnly` is the tool's own claim. Plan mode does not take the runtime's mark
+(a command whose writing part was allowed for the session can carry it); there
+only DAEX's own reader decides. Copilot's PowerShell parser marks no
 command read-only (runtime 1.0.120 on Windows, checked live: `git status`,
 `ls` and `Get-Content` arrive `readOnly: false`), so a request with
 `shellType: "powershell"` is judged by DAEX's own PowerShell reader
 (`copilotShellRequestReadsOnly`); `New-Item`, a `>` redirection and a
 provider path (`gci env:`, `Get-Content env:GITHUB_TOKEN`, `HKCU:\…`, which
-read secrets with no `$` to catch) still ask.
+read secrets with no `$` to catch) still ask, as does a pipe into a reader that
+takes paths (`Get-Content paths.txt | Get-Item`).
 
 - **Allow for this session** appears only when Copilot can remember it
   (`canOfferSessionApproval` plus a `promptRequest` to scope the rule). The

@@ -210,6 +210,12 @@ function reasoningToneKeyForIndex(index: number, total: number): ReasoningToneKe
 const SLIDER_TRACK_CLASS = "ade-reasoning-slider-track relative flex h-9 select-none items-stretch rounded-full bg-black/25 p-[3px] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.06)]";
 const SLIDER_THUMB_CLASS = "ade-reasoning-slider-thumb pointer-events-none absolute inset-y-[3px] rounded-full";
 
+/** As in ModelPicker: focus that moved elsewhere stays; focus that fell to the page goes back to the trigger. */
+function keepFocusMovedElsewhere(event: Event): void {
+  const active = document.activeElement;
+  if (active && active !== document.body) event.preventDefault();
+}
+
 /** Where the sliding indicator starts, as a fraction of the track, for a tier. */
 function segmentFraction(index: number, total: number): number {
   if (total <= 0) return 0;
@@ -617,7 +623,7 @@ export const ReasoningEffortPicker = memo(function ReasoningEffortPicker({
             avoidCollisions
             className="outline-none"
             style={{ zIndex: Z_LAYERS.popover }}
-            onCloseAutoFocus={(event) => event.preventDefault()}
+            onCloseAutoFocus={keepFocusMovedElsewhere}
           >
             <div
               data-copilot-fusion-picker-content="true"
@@ -759,9 +765,7 @@ export const ReasoningEffortPicker = memo(function ReasoningEffortPicker({
           avoidCollisions
           className="outline-none"
           style={{ zIndex: Z_LAYERS.popover }}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-          }}
+          onCloseAutoFocus={keepFocusMovedElsewhere}
         >
           <div
             data-reasoning-effort-picker-content="true"

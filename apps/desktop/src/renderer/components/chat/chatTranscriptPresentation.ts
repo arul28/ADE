@@ -197,10 +197,13 @@ export function deriveAgentSetupWait(events: readonly AgentChatEventEnvelope[]):
 }
 
 function deriveLatestActivity(events: AgentChatEventEnvelope[]): { activity: string; detail?: string; showDetail?: true } | null {
+  // "Muse is reviewing Bash" is over once the approval is handed to the person.
+  let askedSince = false;
   for (let i = events.length - 1; i >= 0; i--) {
     const evt = events[i]!.event;
+    if (evt.type === "approval_request") askedSince = true;
     if (evt.type === "activity") {
-      return { activity: evt.activity, detail: evt.detail, ...(evt.showDetail ? { showDetail: true as const } : {}) };
+      return { activity: evt.activity, detail: evt.detail, ...(evt.showDetail && !askedSince ? { showDetail: true as const } : {}) };
     }
     if (evt.type === "done") return null;
     if (evt.type === "status" && evt.turnStatus !== "started") return null;

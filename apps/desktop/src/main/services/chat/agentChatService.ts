@@ -2012,6 +2012,7 @@ import type { ModelRouterService } from "../router/modelRouterService";
 import { scheduleTurnUsageFollowUps } from "../usage/turnUsageReconcilers";
 import { noteSpendCapAmendment, noteSpendCapTurn } from "../usage/spendCapAccount";
 import { createChatSpendCapGate, type ChatSpendCapCheck } from "./chatSpendCapGate";
+import { noteCopilotCreditsSpent } from "../usage/extraProviderQuota";
 import { usageAccountId } from "../usage/usageAccountId";
 import {
   codexFiveHourUsedPercent,
@@ -29344,6 +29345,7 @@ export function createAgentChatService(args: {
     managed: ManagedChatSession,
     event: Extract<AgentChatEvent, { type: "done" }>,
   ): void => {
+    if (managed.session.provider === "copilot") noteCopilotCreditsSpent();
     if (!turnUsageLedger) return;
     const record = turnUsageLedger.settle({ session: managed.session, event, projectRoot });
     if (!record) return;
@@ -72889,7 +72891,7 @@ export function createAgentChatService(args: {
         // A shell request that only reads runs without a card (`copilotShellRequestReadsOnly`).
         if (
           !managedApprovalRequired
-          && copilotShellRequestReadsOnly(request)
+          && copilotShellRequestReadsOnly(request, mode === "plan")
           && !permissionPolicyDeniesByFallback(target.session)
         ) {
           return { kind: "approve-once", approvedInteractively: false };
@@ -87773,10 +87775,18 @@ export function createAgentChatService(args: {
               const runtime = resolveCopilotSdkRuntime({ env: baseEnv });
               // A list read never starts the runtime's download.
               if (runtime.source === "fallback-command") return (await readCopilotModelCatalogCacheForLogin(baseEnv))?.descriptors ?? copilotSdkModelDescriptors([]);
-              return (await refreshCopilotModelCatalog({
-                cliPath: runtime.path,
-                baseDirectory: copilotConfigHome({ env: baseEnv }), baseEnv, logger,
-              })).descriptors;
+              try {
+                return (await refreshCopilotModelCatalog({
+                  cliPath: runtime.path,
+                  baseDirectory: copilotConfigHome({ env: baseEnv }), baseEnv, logger,
+                })).descriptors;
+              } catch (error) {
+                // A failed read keeps this login's last list.
+                const saved = await readCopilotModelCatalogCacheForLogin(baseEnv);
+                if (!saved) throw error;
+                logger.warn("agent_chat.copilot_model_catalog_failed", { error: error instanceof Error ? error.message : String(error) });
+                return saved.descriptors;
+              }
             })()
           // Without a probe, serve the account's last real list: a paid plan's
           // models (and their context tiers) must not collapse to Auto.
@@ -88159,6 +88169,7 @@ export function createAgentChatService(args: {
                 (provider === "cursor" && shouldRefreshProvider("cursor"))
                 || (provider === "droid" && shouldRefreshProvider("droid"))
                 || (provider === "muse" && shouldRefreshProvider("muse"))
+                || (provider === "copilot" && shouldRefreshProvider("copilot"))
                 || (provider === "pi" && shouldRefreshPi)
                 || (isAcpChatProvider(provider) && shouldRefreshProvider(provider)),
               // Only a person's Refresh for this provider checks a cached

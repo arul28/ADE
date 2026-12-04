@@ -2284,7 +2284,7 @@ export function resolveWorkingIndicatorLabel(
   // A "working" activity whose detail is written for people (`showDetail`:
   // a Copilot Fusion pass, Muse's reviewer) says more than the bare verb.
   const said = activity === "working" ? detail?.trim() : "";
-  if (said) return said.length > 90 ? `${said.slice(0, 89)}…` : said;
+  if (said) return said.length > 90 ? `${said.slice(0, 89).replace(/[\uD800-\uDBFF]$/, "")}…` : said;
   const label = activityLabel(activity) ?? activity;
   if (activity === "tool_calling" || activity === "running_command") {
     return runningToolLabel(activeToolEntries) ?? label;

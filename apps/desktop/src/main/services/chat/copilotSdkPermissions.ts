@@ -120,9 +120,13 @@ export function copilotSessionApprovalLabel(approval: SessionApproval): string {
  * false`), so a PowerShell request is judged by DAEX's own PowerShell reader,
  * which refuses provider paths such as `env:`. A write redirection never
  * counts. Only shell requests: an MCP request's `readOnly` is the tool's own claim.
+ *
+ * The runtime's mark covers only what still needs approval, so a command whose
+ * writing part was allowed for the session can carry it. Plan mode must not
+ * write at all, so there only DAEX's reader decides.
  */
-export function copilotShellRequestReadsOnly(request: Record<string, unknown>): boolean {
+export function copilotShellRequestReadsOnly(request: Record<string, unknown>, planMode: boolean): boolean {
   if (request.kind !== "shell" || request.hasWriteFileRedirection === true) return false;
-  if (request.readOnly === true || record(request.promptRequest)?.readOnly === true) return true;
+  if (!planMode && (request.readOnly === true || record(request.promptRequest)?.readOnly === true)) return true;
   return request.shellType === "powershell" && shellCommandIsReadOnly(request.fullCommandText, "powershell");
 }

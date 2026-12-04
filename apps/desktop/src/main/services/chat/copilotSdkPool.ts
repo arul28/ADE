@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Logger } from "../logging/logger";
@@ -293,10 +294,43 @@ type CopilotAccountCall = { env: NodeJS.ProcessEnv; baseDirectory: string; logge
 /**
  * The account Copilot signs in with here, the one its chats use, without
  * opening a chat session: `account.getCurrentAuth`, whose `copilotUser` is
- * GitHub's Copilot user record (plan, quota snapshots, reset date).
+ * GitHub's Copilot user record (plan, quota snapshots, reset date). A runtime
+ * reads that record once, when it signs in, and keeps it on disk for the next
+ * one. So this drops the saved record and starts its own runtime: an open
+ * chat's would answer with the quota from when the chat started.
  */
 export async function readCopilotCurrentAuth(args: CopilotAccountCall): Promise<unknown> {
-  return await withCopilotAccount(args, (pooled) => pooled.currentAuth());
+  const cliPath = installedCopilotRuntime(args.env);
+  await fs.promises.rm(path.join(copilotCacheHome(args.env), "copilot-user-cache.json"), { force: true }).catch(() => undefined);
+  const pooled = await create(copilotRuntimeInit({ cliPath, baseDirectory: args.baseDirectory, baseEnv: args.env }), args.logger);
+  try {
+    return await pooled.currentAuth();
+  } finally {
+    pooled.dispose();
+  }
+}
+
+/** Copilot's own cache folder (its `copilotCacheHome`). The record in it says it is safe to delete. */
+function copilotCacheHome(env: NodeJS.ProcessEnv): string {
+  if (env.COPILOT_CACHE_HOME) return env.COPILOT_CACHE_HOME;
+  if (process.platform === "darwin") return path.join(os.homedir(), "Library", "Caches", "copilot");
+  const base = (process.platform === "win32" ? env.LOCALAPPDATA : env.XDG_CACHE_HOME) || path.join(os.homedir(), ".cache");
+  return path.join(base, "copilot");
+}
+
+function installedCopilotRuntime(env: NodeJS.ProcessEnv): string {
+  const executable = resolveCopilotSdkRuntime({ env });
+  if (executable.source === "fallback-command") throw pinnedToolNotReadyError("copilot", "the Copilot runtime");
+  return executable.path;
+}
+
+/**
+ * The runtime gets this env; ADE's pinned copy must not update itself. On a
+ * cloud computer the account's Copilot token joins it here, and only here
+ * (before the pool key, so a new token gets a new worker).
+ */
+function copilotRuntimeInit(args: { cliPath: string; baseDirectory: string; baseEnv: NodeJS.ProcessEnv }) {
+  return { cliPath: args.cliPath, baseDirectory: args.baseDirectory, baseEnv: { ...withCopilotCarriedEnv(args.baseEnv), ...pinnedToolSelfUpdateEnv("copilot") } };
 }
 
 /**
@@ -305,20 +339,14 @@ export async function readCopilotCurrentAuth(args: CopilotAccountCall): Promise<
  * CLI's login is not touched.
  */
 export async function signOutCopilotLogin({ host, login, ...args }: CopilotAccountCall & { host: string; login: string }): Promise<void> {
-  await withCopilotAccount(args, (pooled) => pooled.request("account_logout", { host, login }));
-}
-
-async function withCopilotAccount<T>(args: CopilotAccountCall, run: (pooled: CopilotSdkPooled) => Promise<T>): Promise<T> {
-  const executable = resolveCopilotSdkRuntime({ env: args.env });
-  if (executable.source === "fallback-command") throw pinnedToolNotReadyError("copilot", "the Copilot runtime");
   const acquired = await acquireCopilotSdkConnection({
-    cliPath: executable.path,
+    cliPath: installedCopilotRuntime(args.env),
     baseDirectory: args.baseDirectory,
     baseEnv: args.env,
     logger: args.logger,
   });
   try {
-    return await run(acquired.pooled);
+    await acquired.pooled.request("account_logout", { host, login });
   } finally {
     releaseCopilotSdkConnection(acquired.poolKey, acquired.generation);
   }
@@ -341,10 +369,7 @@ export async function acquireCopilotSdkConnection(args: {
   /** Dispose a new worker whose runtime has not answered `init` by then. */
   initLimitMs?: number;
 }): Promise<{ pooled: CopilotSdkPooled; generation: number; poolKey: string }> {
-  // The runtime gets this env; ADE's pinned copy must not update itself. On a
-  // cloud computer the account's Copilot token joins it here, and only here
-  // (before the pool key, so a new token gets a new worker).
-  const init = { cliPath: args.cliPath, baseDirectory: args.baseDirectory, baseEnv: { ...withCopilotCarriedEnv(args.baseEnv), ...pinnedToolSelfUpdateEnv("copilot") } };
+  const init = copilotRuntimeInit(args);
   const key = poolKey(init);
   for (let staleInitRetries = 0; ; staleInitRetries += 1) {
     const active = pools.get(key);

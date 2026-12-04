@@ -2472,7 +2472,7 @@ struct ModelPickerCurrentModelBar: View {
     .accessibilityLabel(
       [
         "Current model \(model?.displayName ?? "none")",
-        model.flatMap(workPiModelContextLabel(for:)),
+        model.flatMap { workPiModelContextLabel(for: $0) ?? $0.copilotFacts },
         "reasoning \(reasoningLabel)",
         fastModeAccessibilityLabel,
       ]

@@ -30,6 +30,7 @@ const mockState = vi.hoisted(() => ({
 }));
 
 vi.mock("./authDetector", () => ({
+  readCopilotSavedLogins: vi.fn(async () => []),
   detectAllAuth: (...args: unknown[]) => mockState.detectAllAuth(...args),
   getCachedCliAuthStatuses: (...args: unknown[]) => mockState.getCachedCliAuthStatuses(...args),
   resetLocalProviderDetectionCache: (...args: unknown[]) => mockState.resetLocalProviderDetectionCache(...args),

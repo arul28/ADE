@@ -45,6 +45,14 @@ const GH_TOKEN_TTL_MS = 15 * 60_000;
 const RUNTIME_AUTH_TTL_MS = 15 * 60_000;
 /** The Copilot runtime's last account answer; `auth: null` after a failed read, so automatic polls do not start a runtime each time. */
 let copilotRuntimeAuthCache: { at: number; auth: unknown; signIn: string } | null = null;
+/** How old that answer may be once a Copilot chat turn has spent credits since. */
+const RUNTIME_AUTH_SPENT_TTL_MS = 5 * 60_000;
+let copilotCreditsSpentAt = 0;
+
+/** A Copilot chat turn ended here: the meter reads the account again sooner. */
+export function noteCopilotCreditsSpent(): void {
+  copilotCreditsSpentAt = Date.now();
+}
 
 const CURSOR_USAGE_URL = "https://cursor.com/api/usage-summary";
 const COPILOT_USAGE_URL = "https://api.github.com/copilot_internal/user";
@@ -164,6 +172,7 @@ async function quotaIdentity(
 export function resetQuotaIdentityCacheForTests(): void {
   lastQuotaIdentity.clear();
   copilotRuntimeAuthCache = null;
+  copilotCreditsSpentAt = 0;
 }
 
 function expiryMs(value: unknown): number | null {
@@ -611,26 +620,24 @@ export async function pollKimiQuota(
  * CLI's. Reading a token here instead names the wrong account whenever the
  * GitHub CLI and `copilot login` are different people. The runtime's
  * `copilotUser` is GitHub's Copilot user record (plan, quota, reset date).
- * Asked at most once per RUNTIME_AUTH_TTL_MS unless the person refreshes,
- * a failed read included. Only when the runtime cannot answer (not downloaded
- * yet, failed) is a token read.
+ * Asked at most once per RUNTIME_AUTH_TTL_MS (RUNTIME_AUTH_SPENT_TTL_MS after a
+ * Copilot turn here) unless the person refreshes, a failed read included. Only
+ * when the runtime cannot answer (not downloaded yet, failed) is a token read.
  */
 async function pollCopilotQuotaFromRuntime(
   context: UsageProviderPollContext,
   resolved: ResolvedIo,
+  copilotHome: string,
+  config: string,
 ): Promise<UsageProviderPollResult | null> {
-  const copilotHome = copilotConfigHome({ env: resolved.env, homeDir: resolved.homeDir });
-  // A `copilot login` or logout rewrites config.json, and a token can change: the saved answer is then another account's.
-  const config = await resolved.readText(path.join(copilotHome, "config.json"));
-  // With no `copilot login` saved, the runtime signs in with the same env
-  // token or GitHub CLI login the token read below uses: no runtime start.
-  if (!config || parseCopilotLoggedInUsers(config).length === 0) return null;
   // An env or carried token (a cloud computer's, changed in memory) wins over the saved login.
   const token = envToken(withCopilotCarriedEnv(resolved.env), ...COPILOT_TOKEN_ENV_KEYS);
+  // A `copilot login` or logout rewrites config.json, and a token can change: the saved answer is then another account's.
   const signIn = `${token ? sha256Hex(token).slice(0, 16) : "-"}\n${config}`;
   const cached = copilotRuntimeAuthCache;
+  const ttlMs = cached?.auth != null && copilotCreditsSpentAt > cached.at ? RUNTIME_AUTH_SPENT_TTL_MS : RUNTIME_AUTH_TTL_MS;
   let auth: unknown;
-  if (cached && cached.signIn === signIn && context.reason !== "user" && resolved.nowMs - cached.at < RUNTIME_AUTH_TTL_MS) {
+  if (cached && cached.signIn === signIn && context.reason !== "user" && resolved.nowMs - cached.at < ttlMs) {
     auth = cached.auth;
   } else {
     try {
@@ -664,7 +671,12 @@ export async function pollCopilotQuota(
   io: ExtraQuotaIo = {},
 ): Promise<UsageProviderPollResult> {
   const resolved = resolveIo(io);
-  const fromRuntime = await pollCopilotQuotaFromRuntime(context, resolved);
+  const copilotHome = copilotConfigHome({ env: resolved.env, homeDir: resolved.homeDir });
+  const copilotConfig = await resolved.readText(path.join(copilotHome, "config.json"));
+  // With no `copilot login` saved, the runtime signs in with the same env
+  // token or GitHub CLI login the token read below uses: no runtime start.
+  const savedLogin = copilotConfig != null && parseCopilotLoggedInUsers(copilotConfig).length > 0;
+  const fromRuntime = savedLogin ? await pollCopilotQuotaFromRuntime(context, resolved, copilotHome, copilotConfig) : null;
   if (fromRuntime) return fromRuntime;
   // On a cloud computer the account's Copilot token is in the launch helper, not in process.env.
   let token = envToken(withCopilotCarriedEnv(resolved.env), ...COPILOT_TOKEN_ENV_KEYS);
@@ -673,12 +685,7 @@ export async function pollCopilotQuota(
     token = hosts ? readCopilotTokenFromHosts(hosts) : null;
   }
   if (!token) {
-    const copilotHome = copilotConfigHome({ env: resolved.env, homeDir: resolved.homeDir });
-    const ghHosts = path.join(xdgConfigDir(resolved), "gh", "hosts.yml");
-    const [copilotConfig, ghConfig] = await Promise.all([
-      resolved.readText(path.join(copilotHome, "config.json")),
-      resolved.readText(ghHosts),
-    ]);
+    const ghConfig = await resolved.readText(path.join(xdgConfigDir(resolved), "gh", "hosts.yml"));
     if (copilotConfig == null && ghConfig == null) return signedOut("copilot");
     token = await resolved.readGhToken(context.reason === "user");
   }
@@ -700,7 +707,12 @@ export async function pollCopilotQuota(
       Accept: "application/json",
       "X-Github-Api-Version": "2025-04-01",
     }),
-    parseCopilotIdentity,
+    // Where the runtime also answers, it names the account by its GitHub login;
+    // the same name here keeps one account's history under one key.
+    (body) => {
+      const { login, email } = parseCopilotIdentity(body);
+      return { email: savedLogin ? login ?? email : email };
+    },
   );
   const parsed = parseCopilotQuota(response.body, resolved.nowMs, identity.email);
   return freshResult("copilot", parsed.windows, { email: identity.email, plan: parsed.plan }, "usage response had no premium quota");
