@@ -28,12 +28,22 @@ case "$(uname -s 2>/dev/null || echo unknown)" in
     ;;
 esac
 
-# Same rule as resolveDefaultAdeHome (`adeDirNames.ts`): prefer `.daex*` unless
-# `.ade*` exists (real folder or working symlink to another disk) and `.daex*`
-# does not exist yet. `-d` follows working links and skips dangling links.
+# Same rule as resolveDefaultAdeHome / chooseAdeDirName (`adeDirNames.ts`):
+# prefer `.daex*` unless only `.ade*` exists (real dir or working symlink) or
+# both are real dirs and only `.ade*` holds machine state (`projects.json` or
+# `secrets`). `-d` follows working links and skips dangling links.
+home_holds_state() {
+  [ -e "$1/projects.json" ] || [ -e "$1/secrets" ]
+}
+
 default_daex_home() {
   if [ -d "$USER_HOME/$1" ]; then
-    printf '%s' "$USER_HOME/$1"
+    if [ -d "$USER_HOME/$2" ] && [ ! -L "$USER_HOME/$1" ] && [ ! -L "$USER_HOME/$2" ] \
+      && ! home_holds_state "$USER_HOME/$1" && home_holds_state "$USER_HOME/$2"; then
+      printf '%s' "$USER_HOME/$2"
+    else
+      printf '%s' "$USER_HOME/$1"
+    fi
   elif [ -d "$USER_HOME/$2" ]; then
     printf '%s' "$USER_HOME/$2"
   else

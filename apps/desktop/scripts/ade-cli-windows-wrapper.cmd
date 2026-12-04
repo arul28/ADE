@@ -33,15 +33,18 @@ if /I "%ADE_BUNDLED_CHANNEL%"=="alpha" (
   set "APP_EXE_NAME=ADE Alpha.exe"
   if not defined ADE_PACKAGE_CHANNEL set "ADE_PACKAGE_CHANNEL=alpha"
   if not defined ADE_DESKTOP_APP_NAME set "ADE_DESKTOP_APP_NAME=ADE Alpha"
-  rem The channel's own home, as the packaged app sets it. Prefer `.daex-alpha`
-  rem unless `.ade-alpha` exists and `.daex-alpha` has not been created yet.
+  rem The channel's own home, as the packaged app sets it. Mirror chooseAdeDirName:
+  rem prefer `.daex-alpha` unless only `.ade-alpha` exists, or both exist and only
+  rem `.ade-alpha` holds machine state (`projects.json` or `secrets`).
   if not defined DAEX_HOME if not defined ADE_HOME (
-    if exist "%USERPROFILE%\.daex-alpha\" (
-      set "ADE_HOME=%USERPROFILE%\.daex-alpha"
-    ) else if exist "%USERPROFILE%\.ade-alpha\" (
-      set "ADE_HOME=%USERPROFILE%\.ade-alpha"
-    ) else (
-      set "ADE_HOME=%USERPROFILE%\.daex-alpha"
+    set "ADE_HOME=%USERPROFILE%\.daex-alpha"
+    if exist "%USERPROFILE%\.ade-alpha\" (
+      if not exist "%USERPROFILE%\.daex-alpha\" (
+        set "ADE_HOME=%USERPROFILE%\.ade-alpha"
+      ) else if not exist "%USERPROFILE%\.daex-alpha\projects.json" if not exist "%USERPROFILE%\.daex-alpha\secrets\" (
+        if exist "%USERPROFILE%\.ade-alpha\projects.json" set "ADE_HOME=%USERPROFILE%\.ade-alpha"
+        if exist "%USERPROFILE%\.ade-alpha\secrets\" set "ADE_HOME=%USERPROFILE%\.ade-alpha"
+      )
     )
   )
 )
