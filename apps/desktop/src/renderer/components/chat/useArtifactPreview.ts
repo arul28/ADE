@@ -302,6 +302,12 @@ export function useArtifactPreview<E extends HTMLElement = HTMLDivElement>(
     if (!remoteOffline && failure === "offline") setState(EMPTY_PREVIEW);
   }, [failure, remoteOffline]);
 
+  // A scout's home woke: load again what could not come while it rested.
+  const scoutHomeAnswers = Boolean(ownProof);
+  useEffect(() => {
+    if (scoutHomeAnswers) setState((s) => (s.failure === "unsent" ? EMPTY_PREVIEW : s));
+  }, [scoutHomeAnswers]);
+
   useEffect(() => {
     if (
       !visible

@@ -432,7 +432,8 @@ export async function syncConnectionsFromComposio(
 
     const becameActive = prev.status !== "active" && item.status === "active";
     const statusChanged = prev.status !== item.status;
-    const wordId = item.wordId ?? "";
+    // An answer without the id keeps the one already read.
+    const wordId = item.wordId ?? prev.wordId ?? "";
     // The looked-up name (`fillAccountHints`) is the better one, so it stays.
     const hintFound = Boolean(item.accountHint && !prev.accountHint);
     const named = Boolean(item.alias && !prev.label);
@@ -667,7 +668,7 @@ export async function saveChatPolicyOverride(
     ON CONFLICT(user_id, chat_session_id) DO UPDATE SET
       disabled_connections_json = excluded.disabled_connections_json,
       disabled_toolkits_json = excluded.disabled_toolkits_json,
-      tier_overrides_json = excluded.tier_overrides_json,
+      tier_overrides_json = CASE WHEN ? THEN excluded.tier_overrides_json ELSE tier_overrides_json END,
       updated_at = excluded.updated_at
   `).bind(
     userId,
@@ -676,8 +677,10 @@ export async function saveChatPolicyOverride(
     JSON.stringify(disabledToolkits),
     JSON.stringify(tierOverrides),
     now,
+    // A switch sends only its lists: the account's "ask" and "off" rules stay.
+    input.tierOverrides ? 1 : 0,
   ).run();
-  return { chatSessionId, disabledConnections, disabledToolkits, tierOverrides, updatedAt: now };
+  return getChatPolicyOverride(db, userId, chatSessionId);
 }
 
 /* ---- Tool safety-tier lookup + cache ---- */

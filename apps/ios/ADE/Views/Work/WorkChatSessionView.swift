@@ -1740,13 +1740,8 @@ struct WorkChatSessionView: View {
     guard ctoLive != nil else { return entries }
     // The CTO thread shows its replies, not its work: drop the rows here, not
     // in the row view, so they leave no empty row (and its spacing) behind.
-    let activity = turnToolActivity
-    let suppressed = ctoTurnTrackedSpawns.suppressedSessionIdsByTurn
     return ctoVisibleEntriesCache.entries(key: frame.map { "\(session.id)#\($0.revision)" }) {
-      entries.filter { entry in
-        guard case .entry(let timelineEntry) = entry.payload else { return true }
-        return !ctoThreadHidesEntry(timelineEntry, activity: activity, suppressedTrackedSessionIdsByTurn: suppressed)
-      }
+      ctoThreadEntries(entries, activity: turnToolActivity, spawns: ctoTurnTrackedSpawns)
     }
   }
 

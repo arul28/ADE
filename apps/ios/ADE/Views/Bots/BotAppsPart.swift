@@ -82,7 +82,7 @@ final class BotAppsModel: ObservableObject {
     disabledToolkits = Set(policy.disabledToolkits ?? [])
     connections = account.connections
     error = nil
-    if let (data, status) = await account.send("GET", path: "composio/approvals?chatSessionId=\(botId)&status=pending"), (200..<300).contains(status),
+    if let (data, status) = await account.send("GET", path: "composio/approvals?subjectId=\(botId)&status=pending"), (200..<300).contains(status),
        let answer = try? JSONDecoder().decode(ApprovalsAnswer.self, from: data) {
       approvals = answer.approvals
     } else {
@@ -212,25 +212,32 @@ struct BotAppsPart: View {
       ))
       .labelsHidden()
       .tint(ADEColor.accent)
-      .disabled(toolkitOff || model.busy.contains(connection.id))
+      // One save at a time: each sends the whole list.
+      .disabled(toolkitOff || !model.busy.isEmpty)
     }
     .padding(.horizontal, ADEKit.inset)
     .frame(minHeight: 52)
   }
 
   private func approvalRow(_ approval: BotAppApproval) -> some View {
-    let action = approval.actions.first
-    return HStack(spacing: 10) {
+    HStack(spacing: 10) {
+      // Allow covers every action of the request, so each is named.
       VStack(alignment: .leading, spacing: 1) {
-        Text(action?.actionTitle ?? "An app action")
-          .font(.subheadline)
-          .foregroundStyle(ADEColor.textPrimary)
-        if let action {
+        if approval.actions.isEmpty {
+          Text("An app action")
+            .font(.subheadline)
+            .foregroundStyle(ADEColor.textPrimary)
+        }
+        ForEach(Array(approval.actions.enumerated()), id: \.offset) { _, action in
+          Text(action.actionTitle)
+            .font(.subheadline)
+            .foregroundStyle(ADEColor.textPrimary)
           Text(action.accountLabel.isEmpty ? model.name(action.toolkitSlug) : action.accountLabel)
             .font(.footnote)
             .foregroundStyle(ADEColor.textMuted)
         }
       }
+      .padding(.vertical, 8)
       .lineLimit(1)
       Spacer(minLength: 8)
       Group {

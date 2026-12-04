@@ -148,7 +148,7 @@ export function useLocalDeviceId(): string | null {
             return;
           }
           localDeviceIdCache = status?.localDevice?.deviceId?.trim() || null;
-        keepLocalDeviceId(localDeviceIdCache);
+          keepLocalDeviceId(localDeviceIdCache);
           for (const listener of localDeviceIdListeners) listener(localDeviceIdCache);
         },
         () => {

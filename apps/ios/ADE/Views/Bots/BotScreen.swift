@@ -382,6 +382,8 @@ struct BotScreen: View {
           action: close
         )
         .navigationTitle("")
+        // A column has no other way to the app's tabs.
+        .toolbar { if onCloseColumn != nil { ScoutsRailToolbar() } }
       }
     }
     .adeScreenBackground()
@@ -806,6 +808,7 @@ struct BotPageChrome: ViewModifier {
   let onSettings: () -> Void
 
   @Environment(\.duoLayout) private var duo
+  @Environment(\.duoRailRetired) private var retired
   @State private var displayHasEdgeRail = false
   @State private var displayHasSideRail = false
   @State private var columnWidth: CGFloat = 0
@@ -816,13 +819,18 @@ struct BotPageChrome: ViewModifier {
     if isColumn {
       content
         .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { columnWidth = $0 }
+        .safeAreaInset(edge: .top, spacing: 0) {
+          if pillHasRow { pill.padding(.horizontal, 12).padding(.bottom, 6) }
+        }
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
           ScoutsRailToolbar()
-          pillItem
-          ToolbarSpacer(.fixed, placement: .topBarTrailing)
-          ToolbarItem(placement: .topBarTrailing) { settingsItem }
+          if !retired {
+            if !pillHasRow { pillItem }
+            ToolbarSpacer(.fixed, placement: .topBarTrailing)
+            ToolbarItem(placement: .topBarTrailing) { settingsItem }
+          }
         }
     } else {
       content
@@ -878,6 +886,10 @@ struct BotPageChrome: ViewModifier {
     ToolbarItem(placement: .topBarLeading) { pill.frame(width: columnPillWidth) }
       .sharedBackgroundVisibility(.hidden)
   }
+
+  /// Held upright, the top row has room for the tabs menu and the gear only:
+  /// a pill beside them pushed all three into an overflow menu.
+  private var pillHasRow: Bool { !duo.hasEdgeBar && columnWidth < 560 }
 
   /// Without the edge bar the top row also holds the tabs menu and the gear.
   private var columnPillWidth: CGFloat {

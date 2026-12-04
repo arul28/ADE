@@ -15689,7 +15689,7 @@ const adeBridge = {
       disabledToolkits?: string[];
       tierOverrides?: Record<string, Partial<ComposioTierPolicy>>;
     }) => ipcRenderer.invoke(IPC.composioAppsSetChatPolicy, args),
-    listApprovals: (args?: { chatSessionId?: string; status?: ComposioApprovalStatus }) =>
+    listApprovals: (args?: { chatSessionId?: string; subjectId?: string; status?: ComposioApprovalStatus }) =>
       ipcRenderer.invoke(IPC.composioAppsListApprovals, args ?? {}),
     resolveApproval: (requestId: string, decision: ComposioApprovalDecision) =>
       ipcRenderer.invoke(IPC.composioAppsResolveApproval, { requestId, decision }),

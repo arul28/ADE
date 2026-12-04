@@ -128,22 +128,22 @@ struct PersonalChatsScreen: View {
     .toolbar(isColumn ? .automatic : .hidden, for: .navigationBar)
     .toolbar {
       if isColumn {
-      ToolbarItem(placement: .topBarLeading) {
-        HStack(spacing: 6) {
-          WorkHeaderProjectButton(iconDataUrl: nil) {
-            if let onClose { onClose() } else { dismiss() }
+        ToolbarItem(placement: .topBarLeading) {
+          HStack(spacing: 6) {
+            WorkHeaderProjectButton(iconDataUrl: nil) {
+              if let onClose { onClose() } else { dismiss() }
+            }
+            .accessibilityLabel("Back to all projects")
+            Text(Brand.botsTabLabel)
+              .font(.system(size: 22, weight: .heavy, design: .rounded))
+              .foregroundStyle(ADEColor.textPrimary)
+              .lineLimit(1)
+              .fixedSize()
+              .accessibilityAddTraits(.isHeader)
           }
-          .accessibilityLabel("Back to all projects")
-          Text(Brand.botsTabLabel)
-            .font(.system(size: 22, weight: .heavy, design: .rounded))
-            .foregroundStyle(ADEColor.textPrimary)
-            .lineLimit(1)
-            .fixedSize()
-            .accessibilityAddTraits(.isHeader)
+          .padding(.horizontal, 4)
         }
-        .padding(.horizontal, 4)
-      }
-      .sharedBackgroundVisibility(.hidden)
+        .sharedBackgroundVisibility(.hidden)
       }
     }
     .safeAreaInset(edge: .top, spacing: 0) {

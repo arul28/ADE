@@ -85548,7 +85548,9 @@ export function createAgentChatService(args: {
       managed.selectedExecutionLaneId = selectedExecutionLaneId ?? managed.selectedExecutionLaneId;
       refreshReconstructionContext(managed);
       // Behind the answer: a person opening the scout must not wait on Git.
-      void refreshHeadShaStartForManagedExecutionLane(managed);
+      void refreshHeadShaStartForManagedExecutionLane(managed).catch((error) => {
+        logger.warn("agent_chat.identity_head_sha_failed", { sessionId: managed.session.id, error: getErrorMessage(error) });
+      });
       persistChatState(managed);
 
       if (managed.session.status === "ended") {

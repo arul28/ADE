@@ -500,7 +500,7 @@ extension WorkChatSessionView {
     case .toolGroup(let group) where ctoLive != nil:
       // The CTO thread draws its state changes as chips; every other tool
       // call stays behind the working line and the activity sheet. A group
-      // with no chip is not a row at all (`ctoThreadHidesEntry`).
+      // with no chip is not a row at all (`ctoThreadEntries`).
       let suppressed = group.turnId.flatMap { ctoTurnTrackedSpawns.suppressedSessionIdsByTurn[$0] }
       let tracked = group.turnId.flatMap { ctoTurnTrackedSpawns.trackedByTurnAndSession[$0] } ?? [:]
       let chips = ctoChips(for: group.members, suppressedTrackedSessionIds: suppressed)
@@ -550,6 +550,8 @@ extension WorkChatSessionView {
       )
     case .scheduledWork(let snapshot):
       WorkScheduledWorkLineView(snapshot: snapshot)
+    case .ctoNotes(let notes):
+      CtoNotesLine(model: notes, accent: ctoLive?.look.ctoAccent ?? ADEColor.ctoAccent, live: ctoLive)
     case .pendingQuestion(let question):
       // When offline, still render the card in a disabled (busy) state so the
       // transcript keeps its full context; the top-right gear icon already
@@ -742,7 +744,7 @@ extension WorkChatSessionView {
     } else if card.kind == "ctoFresh" {
       CtoFreshContextDivider()
     } else if card.kind == "ctoLearned", let learned = card.ctoLearned {
-      CtoLearnedCard(model: learned, accent: ctoLive?.look.ctoAccent ?? ADEColor.accent, live: ctoLive)
+      CtoNotesLine(model: CtoNotesModel(learned: [learned]), accent: ctoLive?.look.ctoAccent ?? ADEColor.accent, live: ctoLive)
     } else if card.kind == "resetCredit" {
       WorkResetCreditNoticeView(card: card)
     } else if card.kind == "rootFullAccess" {

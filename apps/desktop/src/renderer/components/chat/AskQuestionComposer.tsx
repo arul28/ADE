@@ -675,242 +675,244 @@ export function AskQuestionComposer({
             </button>
           ))}
         </div>
-      ) : (<>
-      <div className={cn("border-t", HAIRLINE)}>
-        <div
-          data-testid={`ask-question-options-viewport-${question.id}`}
-          className="flex flex-col overflow-hidden"
-          /* Natural height avoids a blank reserved preview well. Explicitly
-             opened previews may grow this region once, up to the invariant
-             surface-derived cap; genuinely long content scrolls inside it. */
-          style={{ maxHeight: optionsMaxHeight }}
-        >
-          {/* Only this region scrolls. Note row and footer stay pinned below it. */}
-          <div
-            ref={attachOptions}
-            role={question.multiSelect ? "group" : "radiogroup"}
-            aria-label={question.question}
-            data-testid={`ask-question-options-${question.id}`}
-            className="min-h-0 flex-auto overflow-y-auto overscroll-contain"
-          >
-            {options.map((option, index) => (
-              <OptionRow
-                key={option.value}
-                index={index}
-                option={option}
-                questionId={question.id}
-                multi={question.multiSelect === true}
-                checked={picks.includes(option.value)}
-                expanded={openPreview === option.value && !comparing}
-                disabled={responding}
-                onToggle={() => toggle(option.value)}
-                onTogglePreview={() => setOpenPreview((prev) => (prev === option.value ? null : option.value))}
-              />
-            ))}
-            {comparing && comparePair.length === 2 ? (
+      ) : (
+        <>
+          <div className={cn("border-t", HAIRLINE)}>
+            <div
+              data-testid={`ask-question-options-viewport-${question.id}`}
+              className="flex flex-col overflow-hidden"
+              /* Natural height avoids a blank reserved preview well. Explicitly
+                 opened previews may grow this region once, up to the invariant
+                 surface-derived cap; genuinely long content scrolls inside it. */
+              style={{ maxHeight: optionsMaxHeight }}
+            >
+              {/* Only this region scrolls. Note row and footer stay pinned below it. */}
               <div
-                data-testid="ask-question-compare"
-                className={cn("m-3 ml-[50px] grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-[color:color-mix(in_srgb,white_6.5%,transparent)]", HAIRLINE)}
+                ref={attachOptions}
+                role={question.multiSelect ? "group" : "radiogroup"}
+                aria-label={question.question}
+                data-testid={`ask-question-options-${question.id}`}
+                className="min-h-0 flex-auto overflow-y-auto overscroll-contain"
               >
-                {comparePair.map((option) => (
-                  <div key={option.value} className="min-w-0 bg-black/[0.28]">
-                    <div className={cn("truncate border-b px-2.5 py-1.5 font-mono text-[length:calc(var(--chat-font-size)*9/14)] font-bold uppercase tracking-[0.13em] text-fg/26", HAIRLINE)}>
-                      {option.label}
-                    </div>
-                    <div className="max-h-[140px] overflow-auto px-2.5 py-2">
-                      <QuestionOptionPreview preview={option.preview ?? ""} previewFormat={option.previewFormat} />
-                    </div>
-                  </div>
+                {options.map((option, index) => (
+                  <OptionRow
+                    key={option.value}
+                    index={index}
+                    option={option}
+                    questionId={question.id}
+                    multi={question.multiSelect === true}
+                    checked={picks.includes(option.value)}
+                    expanded={openPreview === option.value && !comparing}
+                    disabled={responding}
+                    onToggle={() => toggle(option.value)}
+                    onTogglePreview={() => setOpenPreview((prev) => (prev === option.value ? null : option.value))}
+                  />
                 ))}
+                {comparing && comparePair.length === 2 ? (
+                  <div
+                    data-testid="ask-question-compare"
+                    className={cn("m-3 ml-[50px] grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-[color:color-mix(in_srgb,white_6.5%,transparent)]", HAIRLINE)}
+                  >
+                    {comparePair.map((option) => (
+                      <div key={option.value} className="min-w-0 bg-black/[0.28]">
+                        <div className={cn("truncate border-b px-2.5 py-1.5 font-mono text-[length:calc(var(--chat-font-size)*9/14)] font-bold uppercase tracking-[0.13em] text-fg/26", HAIRLINE)}>
+                          {option.label}
+                        </div>
+                        <div className="max-h-[140px] overflow-auto px-2.5 py-2">
+                          <QuestionOptionPreview preview={option.preview ?? ""} previewFormat={option.previewFormat} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+
+              {hiddenBelow > 0 ? (
+                <button
+                  type="button"
+                  data-testid="ask-question-more-options"
+                  onClick={() => optionsRef.current?.scrollBy({
+                    top: optionsRef.current.clientHeight - 40,
+                    behavior: "smooth",
+                  })}
+                  className={cn("block w-full flex-none border-t py-1.5 pl-[50px] pr-3.5 text-left font-mono text-[length:calc(var(--chat-font-size)*9.5/14)] font-bold uppercase tracking-[0.14em] text-fg/26 transition-colors hover:bg-fg/[0.03] hover:text-fg/62", HAIRLINE)}
+                >
+                  ⌄ {hiddenBelow} more {hiddenBelow === 1 ? "option" : "options"}
+                </button>
+              ) : null}
+            </div>
+
+            {question.allowsFreeform !== false ? (
+              <div className={cn("grid grid-cols-[26px_minmax(0,1fr)_auto] items-start gap-2.5 border-t px-3.5 py-1", HAIRLINE)}>
+                <PencilSimple size={12} weight="regular" className="mt-[11px] justify-self-end text-fg/26" />
+                {richAnswerActive ? (
+                /* The composer's editor, not a copy of it. Everything the main
+                   prompt box can do — @-mentions, PR chips, smart links, pasted
+                   images, dropped files — works here because it is literally the
+                   same editor, re-homed for as long as the question blocks. */
+                <div data-testid={`ask-question-rich-answer-${question.id}`} className="min-w-0 py-1">
+                  {renderAnswerEditor!({
+                    placeholder: notePlaceholder({
+                      hasOptions: options.length > 0,
+                      picks,
+                      multi: question.multiSelect === true,
+                    }),
+                    onSubmitAnswer: () => {
+                      if (responding) return;
+                      if (isLast ? canSend : canProceed) advance();
+                    },
+                  })}
+                </div>
+                ) : question.isSecret ? (
+                <input
+                  type="password"
+                  value={note}
+                  disabled={responding}
+                  data-testid={`ask-question-note-${question.id}`}
+                  /* The field has two jobs and the placeholder says which one is
+                     live: an ANSWER when nothing is picked, a QUALIFIER once
+                     something is. No disabled state, no mode switch. */
+                  placeholder={notePlaceholder({
+                    hasOptions: options.length > 0,
+                    picks,
+                    multi: question.multiSelect === true,
+                  })}
+                  onChange={(event) => setNotes((prev) => ({ ...prev, [question.id]: event.target.value }))}
+                  onKeyDown={(event) => {
+                    if (isImeComposing(event)) return;
+                    if (event.key !== "Enter") return;
+                    event.preventDefault();
+                    if (isLast ? canSend : canProceed) advance();
+                  }}
+                  className="w-full bg-transparent py-2.5 text-[length:calc(var(--chat-font-size)*12.5/14)] text-fg/85 outline-none placeholder:text-fg/26"
+                />
+                ) : (
+                /* A textarea, not an input: an answer is regularly a paragraph, a
+                   pasted stack trace, or a short list, and a single-line field
+                   silently swallowed every newline. Enter still sends, so the
+                   common one-line answer is unchanged; Shift+Enter adds a line. */
+                <textarea
+                  // Keyed per question: without it the inline height set while
+                  // answering question N carries into question N+1, and a note
+                  // restored by navigating back renders at one row until edited.
+                  key={`note-${question.id}`}
+                  ref={(node) => {
+                    if (!node) return;
+                    node.style.height = "auto";
+                    node.style.height = `${Math.min(node.scrollHeight, 160)}px`;
+                  }}
+                  rows={1}
+                  value={note}
+                  disabled={responding}
+                  data-testid={`ask-question-note-${question.id}`}
+                  placeholder={notePlaceholder({
+                    hasOptions: options.length > 0,
+                    picks,
+                    multi: question.multiSelect === true,
+                  })}
+                  onChange={(event) => {
+                    setNotes((prev) => ({ ...prev, [question.id]: event.target.value }));
+                    const node = event.currentTarget;
+                    node.style.height = "auto";
+                    node.style.height = `${Math.min(node.scrollHeight, 160)}px`;
+                  }}
+                  onKeyDown={(event) => {
+                    if (isImeComposing(event)) return;
+                    if (event.key !== "Enter" || event.shiftKey) return;
+                    event.preventDefault();
+                    if (isLast ? canSend : canProceed) advance();
+                  }}
+                  className="w-full resize-none bg-transparent py-2.5 text-[length:calc(var(--chat-font-size)*12.5/14)] leading-[1.5] text-fg/85 outline-none placeholder:text-fg/26"
+                />
+                )}
+                {/* A pending question locks TEXT, not files. Attaching while you
+                    answer is the one moment you most want it — the agent just
+                    asked which of two screenshots to use — and the files ride the
+                    next turn, because no provider adapter carries one inside an
+                    answer. The secret field keeps its own bare row: a password
+                    prompt has nothing to attach. */}
+                {onAttachFiles && !question.isSecret ? (
+                  <button
+                    type="button"
+                    data-testid="ask-question-attach"
+                    disabled={responding || attachDisabled}
+                    title={attachBlockedReason ?? "Attach a file — it rides your next message"}
+                    aria-label="Attach a file"
+                    onClick={onAttachFiles}
+                    className="mt-[7px] inline-flex h-6 w-6 items-center justify-center rounded-lg text-fg/26 transition-colors hover:bg-fg/[0.05] hover:text-fg/62 disabled:pointer-events-none disabled:opacity-40"
+                  >
+                    <Paperclip size={13} weight="bold" />
+                  </button>
+                ) : <span />}
               </div>
             ) : null}
           </div>
 
-          {hiddenBelow > 0 ? (
+          <div className={cn("flex items-center gap-2.5 border-t px-3 py-2.5", HAIRLINE)}>
             <button
               type="button"
-              data-testid="ask-question-more-options"
-              onClick={() => optionsRef.current?.scrollBy({
-                top: optionsRef.current.clientHeight - 40,
-                behavior: "smooth",
-              })}
-              className={cn("block w-full flex-none border-t py-1.5 pl-[50px] pr-3.5 text-left font-mono text-[length:calc(var(--chat-font-size)*9.5/14)] font-bold uppercase tracking-[0.14em] text-fg/26 transition-colors hover:bg-fg/[0.03] hover:text-fg/62", HAIRLINE)}
+              disabled={responding}
+              data-testid="ask-question-decline"
+              onClick={onDecline}
+              className="rounded-lg px-3 py-1.5 font-mono text-[length:calc(var(--chat-font-size)*10/14)] font-bold uppercase tracking-[0.11em] text-fg/40 transition-colors hover:bg-fg/[0.05] hover:text-fg/62 disabled:pointer-events-none disabled:opacity-40"
             >
-              ⌄ {hiddenBelow} more {hiddenBelow === 1 ? "option" : "options"}
+              Decline
             </button>
-          ) : null}
-        </div>
-
-        {question.allowsFreeform !== false ? (
-          <div className={cn("grid grid-cols-[26px_minmax(0,1fr)_auto] items-start gap-2.5 border-t px-3.5 py-1", HAIRLINE)}>
-            <PencilSimple size={12} weight="regular" className="mt-[11px] justify-self-end text-fg/26" />
-            {richAnswerActive ? (
-            /* The composer's editor, not a copy of it. Everything the main
-               prompt box can do — @-mentions, PR chips, smart links, pasted
-               images, dropped files — works here because it is literally the
-               same editor, re-homed for as long as the question blocks. */
-            <div data-testid={`ask-question-rich-answer-${question.id}`} className="min-w-0 py-1">
-              {renderAnswerEditor!({
-                placeholder: notePlaceholder({
-                  hasOptions: options.length > 0,
-                  picks,
-                  multi: question.multiSelect === true,
-                }),
-                onSubmitAnswer: () => {
-                  if (responding) return;
-                  if (isLast ? canSend : canProceed) advance();
-                },
-              })}
-            </div>
-            ) : question.isSecret ? (
-            <input
-              type="password"
-              value={note}
-              disabled={responding}
-              data-testid={`ask-question-note-${question.id}`}
-              /* The field has two jobs and the placeholder says which one is
-                 live: an ANSWER when nothing is picked, a QUALIFIER once
-                 something is. No disabled state, no mode switch. */
-              placeholder={notePlaceholder({
-                hasOptions: options.length > 0,
-                picks,
-                multi: question.multiSelect === true,
-              })}
-              onChange={(event) => setNotes((prev) => ({ ...prev, [question.id]: event.target.value }))}
-              onKeyDown={(event) => {
-                if (isImeComposing(event)) return;
-                if (event.key !== "Enter") return;
-                event.preventDefault();
-                if (isLast ? canSend : canProceed) advance();
-              }}
-              className="w-full bg-transparent py-2.5 text-[length:calc(var(--chat-font-size)*12.5/14)] text-fg/85 outline-none placeholder:text-fg/26"
-            />
-            ) : (
-            /* A textarea, not an input: an answer is regularly a paragraph, a
-               pasted stack trace, or a short list, and a single-line field
-               silently swallowed every newline. Enter still sends, so the
-               common one-line answer is unchanged; Shift+Enter adds a line. */
-            <textarea
-              // Keyed per question: without it the inline height set while
-              // answering question N carries into question N+1, and a note
-              // restored by navigating back renders at one row until edited.
-              key={`note-${question.id}`}
-              ref={(node) => {
-                if (!node) return;
-                node.style.height = "auto";
-                node.style.height = `${Math.min(node.scrollHeight, 160)}px`;
-              }}
-              rows={1}
-              value={note}
-              disabled={responding}
-              data-testid={`ask-question-note-${question.id}`}
-              placeholder={notePlaceholder({
-                hasOptions: options.length > 0,
-                picks,
-                multi: question.multiSelect === true,
-              })}
-              onChange={(event) => {
-                setNotes((prev) => ({ ...prev, [question.id]: event.target.value }));
-                const node = event.currentTarget;
-                node.style.height = "auto";
-                node.style.height = `${Math.min(node.scrollHeight, 160)}px`;
-              }}
-              onKeyDown={(event) => {
-                if (isImeComposing(event)) return;
-                if (event.key !== "Enter" || event.shiftKey) return;
-                event.preventDefault();
-                if (isLast ? canSend : canProceed) advance();
-              }}
-              className="w-full resize-none bg-transparent py-2.5 text-[length:calc(var(--chat-font-size)*12.5/14)] leading-[1.5] text-fg/85 outline-none placeholder:text-fg/26"
-            />
-            )}
-            {/* A pending question locks TEXT, not files. Attaching while you
-                answer is the one moment you most want it — the agent just
-                asked which of two screenshots to use — and the files ride the
-                next turn, because no provider adapter carries one inside an
-                answer. The secret field keeps its own bare row: a password
-                prompt has nothing to attach. */}
-            {onAttachFiles && !question.isSecret ? (
+            {canCompare ? (
               <button
                 type="button"
-                data-testid="ask-question-attach"
-                disabled={responding || attachDisabled}
-                title={attachBlockedReason ?? "Attach a file — it rides your next message"}
-                aria-label="Attach a file"
-                onClick={onAttachFiles}
-                className="mt-[7px] inline-flex h-6 w-6 items-center justify-center rounded-lg text-fg/26 transition-colors hover:bg-fg/[0.05] hover:text-fg/62 disabled:pointer-events-none disabled:opacity-40"
+                disabled={responding}
+                data-testid="ask-question-compare-toggle"
+                onClick={() => setComparing((prev) => !prev)}
+                className="rounded-lg px-3 py-1.5 font-mono text-[length:calc(var(--chat-font-size)*10/14)] font-bold uppercase tracking-[0.11em] text-fg/40 transition-colors hover:bg-fg/[0.05] hover:text-fg/62 disabled:pointer-events-none disabled:opacity-40"
               >
-                <Paperclip size={13} weight="bold" />
+                {comparing ? "⇄ Single" : "⇄ Compare"}
               </button>
-            ) : <span />}
+            ) : null}
+            <span className="flex-1" />
+            <span className="hidden font-mono text-[length:calc(var(--chat-font-size)*10/14)] tracking-[0.04em] text-fg/26 sm:inline">
+              <kbd className="text-fg/40">1-9</kbd> pick · <kbd className="text-fg/40">↵</kbd> {isLast ? "send" : "next"} · <kbd className="text-fg/40">esc</kbd> decline
+            </span>
+            {questions.length > 1 ? (
+              <span className="font-mono text-[length:calc(var(--chat-font-size)*10/14)] tracking-[0.1em] text-fg/26">
+                {safePage + 1} / {questions.length}
+              </span>
+            ) : null}
+            {loneTypedReply ? (
+              <button
+                type="button"
+                disabled={responding}
+                data-testid="ask-question-send-reply"
+                title="Send just this reply; the other questions stay unanswered"
+                onClick={submitLoneReply}
+                className="rounded-lg px-3 py-1.5 font-mono text-[length:calc(var(--chat-font-size)*10/14)] font-bold uppercase tracking-[0.11em] text-fg/62 transition-colors hover:bg-fg/[0.05] hover:text-fg/85 disabled:pointer-events-none disabled:opacity-40"
+              >
+                Send note
+              </button>
+            ) : null}
+            <button
+              type="button"
+              disabled={responding || (isLast ? !canSend : !canProceed)}
+              data-testid="ask-question-send"
+              onClick={advance}
+              className={cn(
+                "rounded-lg px-3 py-1.5 font-mono text-[length:calc(var(--chat-font-size)*10/14)] font-medium transition-colors",
+                "bg-[color:color-mix(in_srgb,var(--chat-accent)_92%,black_8%)] text-black",
+                "hover:bg-[color:var(--chat-accent)]",
+                "disabled:pointer-events-none disabled:bg-fg/[0.055] disabled:text-fg/26",
+              )}
+            >
+              {responding ? "Sending…" : sendLabel({
+                picks,
+                note,
+                isLast,
+                totalAnswered: answered,
+                totalQuestions: questions.length,
+              })}
+            </button>
           </div>
-        ) : null}
-      </div>
-
-      <div className={cn("flex items-center gap-2.5 border-t px-3 py-2.5", HAIRLINE)}>
-        <button
-          type="button"
-          disabled={responding}
-          data-testid="ask-question-decline"
-          onClick={onDecline}
-          className="rounded-lg px-3 py-1.5 font-mono text-[length:calc(var(--chat-font-size)*10/14)] font-bold uppercase tracking-[0.11em] text-fg/40 transition-colors hover:bg-fg/[0.05] hover:text-fg/62 disabled:pointer-events-none disabled:opacity-40"
-        >
-          Decline
-        </button>
-        {canCompare ? (
-          <button
-            type="button"
-            disabled={responding}
-            data-testid="ask-question-compare-toggle"
-            onClick={() => setComparing((prev) => !prev)}
-            className="rounded-lg px-3 py-1.5 font-mono text-[length:calc(var(--chat-font-size)*10/14)] font-bold uppercase tracking-[0.11em] text-fg/40 transition-colors hover:bg-fg/[0.05] hover:text-fg/62 disabled:pointer-events-none disabled:opacity-40"
-          >
-            {comparing ? "⇄ Single" : "⇄ Compare"}
-          </button>
-        ) : null}
-        <span className="flex-1" />
-        <span className="hidden font-mono text-[length:calc(var(--chat-font-size)*10/14)] tracking-[0.04em] text-fg/26 sm:inline">
-          <kbd className="text-fg/40">1-9</kbd> pick · <kbd className="text-fg/40">↵</kbd> {isLast ? "send" : "next"} · <kbd className="text-fg/40">esc</kbd> decline
-        </span>
-        {questions.length > 1 ? (
-          <span className="font-mono text-[length:calc(var(--chat-font-size)*10/14)] tracking-[0.1em] text-fg/26">
-            {safePage + 1} / {questions.length}
-          </span>
-        ) : null}
-        {loneTypedReply ? (
-          <button
-            type="button"
-            disabled={responding}
-            data-testid="ask-question-send-reply"
-            title="Send just this reply; the other questions stay unanswered"
-            onClick={submitLoneReply}
-            className="rounded-lg px-3 py-1.5 font-mono text-[length:calc(var(--chat-font-size)*10/14)] font-bold uppercase tracking-[0.11em] text-fg/62 transition-colors hover:bg-fg/[0.05] hover:text-fg/85 disabled:pointer-events-none disabled:opacity-40"
-          >
-            Send note
-          </button>
-        ) : null}
-        <button
-          type="button"
-          disabled={responding || (isLast ? !canSend : !canProceed)}
-          data-testid="ask-question-send"
-          onClick={advance}
-          className={cn(
-            "rounded-lg px-3 py-1.5 font-mono text-[length:calc(var(--chat-font-size)*10/14)] font-medium transition-colors",
-            "bg-[color:color-mix(in_srgb,var(--chat-accent)_92%,black_8%)] text-black",
-            "hover:bg-[color:var(--chat-accent)]",
-            "disabled:pointer-events-none disabled:bg-fg/[0.055] disabled:text-fg/26",
-          )}
-        >
-          {responding ? "Sending…" : sendLabel({
-            picks,
-            note,
-            isLast,
-            totalAnswered: answered,
-            totalQuestions: questions.length,
-          })}
-        </button>
-      </div>
-      </>)}
+        </>
+      )}
     </div>
   );
 }

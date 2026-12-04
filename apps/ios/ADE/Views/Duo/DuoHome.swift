@@ -546,6 +546,9 @@ struct ScoutsRoot: View {
   @Environment(\.duoLayout) private var duo
   @State private var selection: ScoutsSelection?
   @State private var listShown = true
+  /// Folded: the two columns stay one moment longer, unseen and with no bar
+  /// items, so the rail's items leave with them (`WorkRootScreen`).
+  @State private var retiring = false
   /// The chat column's tools pane and rail, the same model Work's chat column
   /// owns: handed to the chat, it builds the column's one stack itself, so its
   /// title sits on the top row and Chat Info, Tools and ⋯ go to the rail.
@@ -553,21 +556,29 @@ struct ScoutsRoot: View {
 
   var body: some View {
     Group {
-      if !duo.isWide {
+      if !duo.isWide, !retiring {
         NavigationStack {
-          list
-        }
-      } else if listShown {
-        DuoTwoPages(flatShare: 0.38, sideBySideWhenUpright: true) {
-          NavigationStack {
-            list
-              .duoLeadingColumnContent()
-          }
-        } second: {
-          detail
+          list(isColumn: false)
         }
       } else {
-        detail
+        columns
+          .environment(\.duoRailRetired, retiring)
+          .opacity(retiring ? 0 : 1)
+      }
+    }
+    .onChange(of: duo.isWide) { _, wide in
+      // A stack that comes or goes empties what it shows: put it back after.
+      let open = selection
+      retiring = !wide
+      Task { @MainActor in
+        try? await Task.sleep(for: .milliseconds(120))
+        retiring = false
+        if !wide {
+          // The phone's stack pushes a change, not what was set before it was there.
+          selection = nil
+          try? await Task.sleep(for: .milliseconds(60))
+        }
+        if selection == nil { selection = open }
       }
     }
     .onChange(of: selection) { _, _ in pane.close() }
@@ -575,8 +586,24 @@ struct ScoutsRoot: View {
     .onChange(of: bots.pendingScoutId) { _, id in if id != nil { listShown = true } }
   }
 
-  private var list: PersonalChatsScreen {
-    var screen = PersonalChatsScreen(isColumn: duo.isWide, shown: $selection, onClose: onClose)
+  @ViewBuilder
+  private var columns: some View {
+    if listShown {
+      DuoTwoPages(flatShare: 0.38, sideBySideWhenUpright: true) {
+        NavigationStack {
+          list(isColumn: true)
+            .duoLeadingColumnContent()
+        }
+      } second: {
+        detail
+      }
+    } else {
+      detail
+    }
+  }
+
+  private func list(isColumn: Bool) -> PersonalChatsScreen {
+    var screen = PersonalChatsScreen(isColumn: isColumn, shown: $selection, onClose: onClose)
     #if DEBUG
     screen.fixtureChats = fixtureChats
     screen.fixtureOwnComputerOff = fixtureOwnComputerOff
@@ -650,11 +677,12 @@ struct ScoutsRoot: View {
 /// the rail's bottom never carries.
 struct ScoutsRailToolbar: ToolbarContent {
   @Environment(\.duoLayout) private var duo
+  @Environment(\.duoRailRetired) private var retired
 
   var body: some ToolbarContent {
     DuoAppTabsToolbar(includesUtilities: !duo.hasEdgeBar)
-    ToolbarItem(placement: .topBarTrailing) {
-      if duo.hasEdgeBar {
+    if duo.hasEdgeBar, !retired {
+      ToolbarItem(placement: .topBarTrailing) {
         ADEMenu {
           DuoAppUtilityMenuItems()
         } label: {

@@ -104,8 +104,9 @@ function summaryOf(value: unknown, bot: BotSummary): AgentChatSessionSummary | n
 
 /**
  * The scout's chat as the account's registry names it (or not made yet): what a
- * resting home shows, and a live one until it answers. Its model is the scout's brain, else the app's default: the composer
- * needs one to send, and the home applies its own brain when the send lands.
+ * resting home shows, and a live one until it answers. Its model is the
+ * scout's brain, else the app's default: the composer needs one to send, and
+ * the home applies its own brain when the send lands.
  */
 function registrySummary(bot: BotSummary): AgentChatSessionSummary {
   const modelId = bot.brain?.modelId || getAppDefaultModelDescriptor()?.id || "";
