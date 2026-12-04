@@ -14,6 +14,7 @@ import {
   resetKindEffect,
   resetKindSpoken,
 } from "../../../shared/usageResetCredit";
+import { sanitizeClaudeSessionQuotaCardForScout } from "../../../shared/claudeSessionQuota";
 import { captureError } from "../../../shared/sentry/capture";
 import {
   CaretDown,
@@ -5288,10 +5289,13 @@ function renderEvent(
     // schema's action row could never be used. `retry`/`refresh` re-enter the
     // card's own surface (which refetches on mount); anything else is broadcast
     // for a host to pick up, mirroring `ade:chat:open-info`.
+    const card = options?.surfaceProfile === "persistent_identity"
+      ? sanitizeClaudeSessionQuotaCardForScout(event)
+      : event;
     return (
       <AdeCard
-        card={event}
-        onAction={(actionId) => dispatchAdeCardAction(event, actionId, options?.sessionId ?? null)}
+        card={card}
+        onAction={(actionId) => dispatchAdeCardAction(card, actionId, options?.sessionId ?? null)}
       />
     );
   }

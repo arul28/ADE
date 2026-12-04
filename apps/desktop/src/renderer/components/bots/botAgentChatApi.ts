@@ -406,6 +406,12 @@ function hydrateWebPendingStarts(): void {
     // Ignore unreadable sessionStorage state.
   }
 }
+function makeLaunchId(): string {
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `${Date.now().toString(16)}-0000-4000-8000-${Math.random().toString(16).slice(2, 14).padEnd(12, "0")}`;
+}
+
 /** Active cloud launch id per scout (both desktop & web) so the UI shows live stage progress. */
 const activeBotLaunches = new Map<BotId, string>();
 const launchListeners = new Set<(botId: BotId) => void>();
@@ -731,11 +737,6 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
           throw new Error(`This window can't start ${BRAND.CLOUD_NAME} computers yet.`);
         }
         const bot = botsSnapshot().byId.get(botId);
-        const makeLaunchId = () => (
-          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-            ? crypto.randomUUID()
-            : `${Date.now().toString(16)}-0000-4000-8000-${Math.random().toString(16).slice(2, 14).padEnd(12, "0")}`
-        );
         const startOneLaunch = async (id: string) => await accountCall({
           call: "botLaunchStart",
           launchId: id,
@@ -745,22 +746,37 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
         });
         const cachedLaunchId = getBotActiveLaunchId(botId);
         let launchId = cachedLaunchId ?? makeLaunchId();
-        let answer = await startOneLaunch(launchId);
-        // If a cached launch ID already failed or was cancelled, clear it and
-        // start a fresh launch instead of treating the terminal record as active.
-        if (answer.ok && (answer.result.state === "failed" || answer.result.state === "cancelled")) {
-          noteBotActiveLaunchId(botId, null);
-          if (cachedLaunchId) {
-            launchId = makeLaunchId();
-            answer = await startOneLaunch(launchId);
+        // Publish launchId BEFORE awaiting `botLaunchStart` (which blocks during
+        // VM provisioning) so BotCloudLaunchStrip immediately shows Cancel & polls stages.
+        noteBotActiveLaunchId(botId, launchId);
+        let answer;
+        try {
+          answer = await startOneLaunch(launchId);
+          // If cancelled while `botLaunchStart` was in flight, drop silently.
+          if (getBotActiveLaunchId(botId) !== launchId) return;
+          // If a cached launch ID already failed or was cancelled, clear it and
+          // start a fresh launch instead of treating the terminal record as active.
+          if (answer.ok && (answer.result.state === "failed" || answer.result.state === "cancelled")) {
+            noteBotActiveLaunchId(botId, null);
+            if (cachedLaunchId) {
+              launchId = makeLaunchId();
+              noteBotActiveLaunchId(botId, launchId);
+              answer = await startOneLaunch(launchId);
+              if (getBotActiveLaunchId(botId) !== launchId) return;
+            }
           }
+        } catch (error) {
+          if (getBotActiveLaunchId(botId) === launchId) noteBotActiveLaunchId(botId, null);
+          if (!wasQueued) forgetBotSendQueued(botId);
+          throw error;
         }
         if (!answer.ok) {
+          if (getBotActiveLaunchId(botId) === launchId) noteBotActiveLaunchId(botId, null);
           if (!wasQueued) forgetBotSendQueued(botId);
           throw new Error(answer.message || `Couldn't start ${bot?.name || `this ${BRAND.BOT_NOUN}`}'s ${BRAND.CLOUD_NAME} computer.`);
         }
         if (answer.result.state === "failed" || answer.result.state === "cancelled") {
-          noteBotActiveLaunchId(botId, null);
+          if (getBotActiveLaunchId(botId) === launchId) noteBotActiveLaunchId(botId, null);
           if (!wasQueued) forgetBotSendQueued(botId);
           throw new Error(answer.result.error || `Couldn't start ${bot?.name || `this ${BRAND.BOT_NOUN}`}'s ${BRAND.CLOUD_NAME} computer.`);
         }
@@ -775,20 +791,32 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
         for (const listener of restingListeners) listener(envelope);
         return;
       }
+      // Publish launchId BEFORE awaiting `chat.startScout` (whose server
+      // `POST /cloud/launches` blocks ~45s while provisioning the VM) so
+      // BotCloudLaunchStrip immediately shows Cancel and polls live stages.
+      const existingLaunchId = getBotActiveLaunchId(botId);
+      const proposedLaunchId = existingLaunchId ?? makeLaunchId();
+      noteBotActiveLaunchId(botId, proposedLaunchId);
       // Noted before the call: a history read while it is out matches it too.
       // Shaped as the brain keeps it (`chat.startScout`: trimmed, capped), so a read matches it.
       const shown = { text: trimmedText, at: Date.now(), envelope };
       shownHeldStarts.set(botId, [...(shownHeldStarts.get(botId) ?? []), shown]);
       try {
         const started = await window.ade.bots.call<{ launchId?: string | null }>(
-          { botId, method: "chat.startScout", args: { text, clientSendId } },
+          { botId, method: "chat.startScout", args: { text, clientSendId, launchId: proposedLaunchId } },
           { machineId: THIS_MACHINE_ID },
         );
+        // If the user cancelled while `chat.startScout` was in flight, do not
+        // re-publish the cancelled launch id or emit the cancelled bubble.
+        if (!(shownHeldStarts.get(botId) ?? []).includes(shown)) return;
         if (started?.launchId) noteBotActiveLaunchId(botId, started.launchId);
       } catch (error) {
         const left = (shownHeldStarts.get(botId) ?? []).filter((each) => each !== shown);
         if (left.length) shownHeldStarts.set(botId, left);
         else shownHeldStarts.delete(botId);
+        if (!existingLaunchId && getBotActiveLaunchId(botId) === proposedLaunchId) {
+          noteBotActiveLaunchId(botId, null);
+        }
         if (!wasQueued) forgetBotSendQueued(botId);
         throw error;
       }

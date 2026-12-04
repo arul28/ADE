@@ -286,6 +286,39 @@ export function buildClaudeSessionQuotaCard(args: {
   };
 }
 
+/**
+ * Strips lane-fork affordances from a `claude_session_quota` card when rendered
+ * inside a scout/CTO chat (`persistent_identity`), covering older remote or
+ * cloud brains that emitted the card before scout-aware quota cards shipped.
+ */
+export function sanitizeClaudeSessionQuotaCardForScout<T extends AdeCardPayload>(card: T): T {
+  if (card.variant !== CLAUDE_SESSION_QUOTA_CARD_VARIANT) return card;
+  const actions = card.actions;
+  const hasForkAction = Array.isArray(actions)
+    && actions.some((action) => action.id === CLAUDE_SESSION_QUOTA_CARD_ACTION);
+  if (!hasForkAction) return card;
+  const filteredActions = actions.filter((action) => action.id !== CLAUDE_SESSION_QUOTA_CARD_ACTION);
+  const nextSubtitle = typeof card.subtitle === "string"
+    ? card.subtitle
+        .replace(/or fork this thread\.?$/i, "or switch this scout's brain in Settings.")
+        .replace(/or move this chat to another account\.?$/i, "or switch this scout's brain in Settings.")
+    : card.subtitle;
+  const nextRows = Array.isArray(card.rows)
+    ? card.rows.map((row) => ({
+        ...row,
+        text: row.text
+          .replace("Same Claude login after reset. Fork keeps this thread's history.", "Same Claude login after reset, or pick another brain in this scout's settings.")
+          .replace(/\s*Fork keeps this thread's history\.?$/, ""),
+      }))
+    : card.rows;
+  return {
+    ...card,
+    ...(nextSubtitle !== undefined ? { subtitle: nextSubtitle } : {}),
+    ...(nextRows !== undefined ? { rows: nextRows } : {}),
+    actions: filteredActions.length > 0 ? filteredActions : undefined,
+  };
+}
+
 function nextWallClockMs(args: {
   hour24: number;
   minute: number;
