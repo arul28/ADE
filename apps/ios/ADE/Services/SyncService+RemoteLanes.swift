@@ -189,6 +189,15 @@ extension SyncService {
     )
   }
 
+  /// The computer a lane lives on, by the name every list shows: whose screen,
+  /// simulator or app a live view is.
+  func laneMachineName(laneId: String) -> String {
+    if let remote = workParseRemoteLaneId(laneId), remote.machineKey != focusedMachineKey {
+      return machineFleet?.machine(for: remote.machineKey)?.name ?? "that computer"
+    }
+    return isCloudFleetKey(focusedMachineKey) ? ADECloudMachine.name : focusedMachineAccountName ?? "your computer"
+  }
+
   /// The paired machines (fleet keys) with a copy of the open project: the
   /// account's copies first (the main copy first), then every machine whose
   /// roster lists the repository. The focused machine is left out; it has its

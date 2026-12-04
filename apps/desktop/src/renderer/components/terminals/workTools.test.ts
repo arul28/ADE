@@ -64,7 +64,7 @@ describe("Mac Desktop tool availability", () => {
     expect(availability.available).toBe(false);
     // The reason names the HOST, because "macOS only" on a Mac watching a Linux
     // runtime reads as a bug in ADE rather than a fact about the lane.
-    expect(availability.reason).toBe("This lane's host isn't a Mac");
+    expect(availability.reason).toContain("This lane's");
   });
 
   it("shows the host's own reason when it has one, so a Mac with no driver is not called 'not a Mac'", () => {

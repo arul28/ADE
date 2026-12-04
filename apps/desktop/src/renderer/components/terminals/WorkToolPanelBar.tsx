@@ -1,13 +1,13 @@
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { CaretDown, CloudArrowUp, HandGrabbing, HandPalm } from "@phosphor-icons/react";
-import { useId, type CSSProperties } from "react";
+import { CaretDown, Check, HandGrabbing, HandPalm } from "@phosphor-icons/react";
+import type { CSSProperties } from "react";
 import type { DeviceKind } from "../../../shared/types/deviceSources";
 import { sameMachineKey } from "../../../shared/machineAddress";
 import { cn } from "../ui/cn";
-import { MENU_CONTENT_CLASS, MENU_ITEM_CLASS } from "../ui/paneMenuTokens";
+import { MENU_CONTENT_CLASS, MENU_ITEM_CLASS, MENU_SEPARATOR_CLASS } from "../ui/paneMenuTokens";
 import { Spinner } from "../ui/Spinner";
 import { WORK_TOOL_CHROME_CHIP, WORK_TOOL_CHROME_ROW } from "./workToolChrome";
-import { chatCloudKind, DEVICE_KINDS, machinesForKind, railMachineName } from "./workToolCatalog";
+import { chatCloudKind, DEVICE_KINDS, machinesForKind, toolMachineInText, toolMachineLabel } from "./workToolCatalog";
 import type { CatalogCardView } from "./useWorkToolCatalog";
 import type { ToolMachine, ToolMachines } from "./useToolMachines";
 import { MachineOsMark } from "./workToolTileMarks";
@@ -27,7 +27,7 @@ export type PanelBarMode = "agent" | "held" | "free";
  * The rows above an open tool.
  *
  * - The agent is using it (`agent`): what it is doing, and Take over. The
- *   machine row ASKS the agent: a pick sends it a note ("Please switch the
+ *   machine menu ASKS the agent: a pick sends it a note ("Please switch the
  *   Apple simulator to …") on the chat's own send path, and changes nothing
  *   itself. The agent keeps its turn.
  * - The person took it over (`held`): Return to agent, and the person's own
@@ -59,7 +59,7 @@ export function WorkToolPanelBar({
   tile: CatalogCardView;
   mode: PanelBarMode;
   machines: readonly ToolMachine[];
-  /** The account's ADE Cloud iPhone (`useToolMachines`): shown only when it is on; "update" says to update the chat's machine. */
+  /** The account's ADE Cloud iPhone (`useToolMachines`): listed only when it is on; "update" says to update the chat's machine. */
   cloudIphone: ToolMachines["cloudIphone"];
   /** A machine can be picked here: kept for this chat, or for this view only (`viewOnly`). */
   canChoose: boolean;
@@ -67,7 +67,7 @@ export function WorkToolPanelBar({
   viewOnly: boolean;
   /** Why no machine can be picked, or what a view-only pick means, in a sentence. */
   chooseUnavailableReason: string | null;
-  /** The machine a switch of this tool is going to now: that chip is busy and the others wait. */
+  /** The machine a switch of this tool is going to now: the menu shows it busy and takes no other pick. */
   pendingMachineKey: string | null;
   /** The chat's provider takes a note while it works (`inline`); a queue-only one does not. */
   canTellAgent: boolean;
@@ -150,27 +150,9 @@ function heldLine(canTellAgent: boolean, told: boolean): string {
   return "The agent isn't working now.";
 }
 
-/** A machine chip's tooltip. */
-function machineChipTitle(args: {
-  noun: string;
-  machine: ToolMachine;
-  chosen: boolean;
-  asking: boolean;
-  enabled: boolean;
-  viewOnly: boolean;
-  chooseUnavailableReason: string | null;
-}): string | undefined {
-  const { noun, machine } = args;
-  if (args.chosen) return args.viewOnly ? `Showing ${machine.name}'s ${noun}` : `This chat's ${noun} runs on ${machine.name}`;
-  if (args.asking) return `Ask the agent to switch the ${noun} to ${machine.name}`;
-  if (args.enabled && args.viewOnly) return `Show ${machine.name}'s ${noun} here. The agent's commands still pick with --machine.`;
-  if (args.enabled) return `Use ${machine.name} for this chat's ${noun}s. The agent starts them there (same as ade devices use).`;
-  return args.chooseUnavailableReason ?? undefined;
-}
-
 function chatMachineName(machines: readonly ToolMachine[]): string {
   const chat = machines.find((machine) => machine.isChat);
-  return chat ? railMachineName(chat) : "this chat's machine";
+  return chat ? toolMachineInText(chat) : "this chat's computer";
 }
 
 /** Why the ADE Cloud iPhone isn't offered: the chat's machine runs an older ADE. */
@@ -178,20 +160,15 @@ export function cloudIphoneUpdateLine(machines: readonly ToolMachine[]): string 
   return `The ${BRAND.CLOUD_NAME} iPhone needs a newer ${BRAND.NAME} on ${chatMachineName(machines)}. Update ${BRAND.NAME} there, then open this again.`;
 }
 
-function rowLabel(asking: boolean, viewOnly: boolean): string {
+/** The menu's heading: what a pick in it does. */
+function menuHeading(noun: string, asking: boolean, viewOnly: boolean): string {
   if (asking) return "Ask the agent to use";
-  return viewOnly ? "Show from" : "Runs on";
-}
-
-/** The row's one quiet note on the right: why nothing can be picked, or what a view-only pick means. */
-function rowNote(args: { enabled: boolean; asking: boolean; viewOnly: boolean; chooseUnavailableReason: string | null }): string | null {
-  if (!args.enabled || (args.viewOnly && !args.asking)) return args.chooseUnavailableReason;
-  return null;
+  return viewOnly ? `Show the ${noun} of` : `Run the ${noun} on`;
 }
 
 /**
  * The DAEX Cloud iPhone's price, from the server's numbers: short for its
- * chip, whole for its tooltip. A running phone's own price now
+ * menu line, whole for its tooltip. A running phone's own price now
  * (`pricing.phone`), else the catalog's. Null until the account is read.
  */
 function useCloudIphonePrice(listed: boolean): { short: string; full: string } | null {
@@ -213,9 +190,11 @@ function useCloudIphonePrice(listed: boolean): { short: string; full: string } |
   return { short: cloudRateCompactCounted(pair, view, words, "minute"), full: cloudRateText(pair, view, words, "minute") };
 }
 
-const CHIP_CLASS = cn(WORK_TOOL_CHROME_CHIP, "h-6 shrink-0 rounded-full px-2.5");
-const CHIP_CHOSEN_CLASS = "bg-[color-mix(in_srgb,var(--tool-color)_16%,transparent)] text-fg shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--tool-color)_55%,transparent)]";
-
+/**
+ * Whose screen the open tool shows: one menu, named for that computer. A pick
+ * moves the device there, or asks the agent to (`asking`). Reasons and prices
+ * are lines in the menu, so none of them is cut off in a narrow pane.
+ */
 function MachineRow({
   tile,
   kind,
@@ -231,7 +210,7 @@ function MachineRow({
   tile: CatalogCardView;
   kind: DeviceKind;
   machines: readonly ToolMachine[];
-  /** The chat's machine runs an ADE from before the cloud iPhone: the row says to update it. */
+  /** The chat's machine runs an ADE from before the cloud iPhone: the menu says to update it. */
   cloudIphoneNeedsUpdate: boolean;
   /** The agent is using it: a pick asks the agent instead of switching. */
   asking: boolean;
@@ -241,112 +220,77 @@ function MachineRow({
   pendingMachineKey: string | null;
   onPick: (machine: ToolMachine) => void;
 }) {
-  const noteId = useId();
   // Only the machines that can run it: a machine that can't is not a choice.
   const able = machinesForKind(kind, machines, tile.machine);
   const cloudIphonePrice = useCloudIphonePrice(able.some((machine) => machine.isCloudIphone));
   if (!able.length) return null;
   const enabled = asking || canChoose;
   const noun = toolNoun(tile);
-  // A chat on a DAEX Cloud Mac runs its simulators on that Mac: it is the one
-  // choice, and the person's own Macs wait in a small "Other" menu.
   const onCloudMac = kind === "ios" && chatCloudKind(machines) === "mac";
-  const main = onCloudMac ? able.filter((machine) => machine.isChat || machine.isCloudIphone) : able;
-  const others = onCloudMac ? able.filter((machine) => !main.includes(machine)) : [];
-  const isChosen = (machine: ToolMachine) => Boolean(tile.machine && sameMachineKey(tile.machine.key, machine.key));
-  const isBusy = (machine: ToolMachine) => Boolean(pendingMachineKey && sameMachineKey(pendingMachineKey, machine.key));
-  const note = rowNote({ enabled, asking, viewOnly, chooseUnavailableReason })
-    ?? (onCloudMac && tile.machine?.isChat ? "This chat's Mac runs the simulator. No extra cost." : null);
-  const chipTitle = (machine: ToolMachine) => {
-    if (isBusy(machine)) return `Switching the ${noun} to ${machine.name}…`;
-    const title = machineChipTitle({ noun, machine, chosen: isChosen(machine), asking, enabled, viewOnly, chooseUnavailableReason });
-    return machine.isCloudIphone && cloudIphonePrice ? `${title ? `${title} ` : ""}It uses ${cloudIphonePrice.full}.` : title;
-  };
-  const chosenOther = others.find(isChosen) ?? null;
-  const busyOther = others.find(isBusy) ?? null;
+  const find = (key: string | null | undefined) => (key ? able.find((machine) => sameMachineKey(machine.key, key)) ?? null : null);
+  const chosen = find(tile.machine?.key);
+  const going = find(pendingMachineKey);
+  const shown = going ?? chosen;
+  const notes = [
+    !enabled || (viewOnly && !asking) ? chooseUnavailableReason : null,
+    onCloudMac && tile.machine?.isChat ? "This chat's Mac runs the simulator. No extra cost." : null,
+    kind === "ios" && cloudIphoneNeedsUpdate && !onCloudMac ? cloudIphoneUpdateLine(machines) : null,
+  ].filter((note): note is string => Boolean(note));
+  const label = shown ? toolMachineLabel(shown) : "Pick a computer";
   return (
-    <div className={cn(WORK_TOOL_CHROME_ROW, "@container gap-1 px-3")} data-testid="work-tool-machine-bar">
-      <span className="mr-1 shrink-0 font-sans text-[12px] text-muted-fg">
-        {rowLabel(asking, viewOnly)}
-      </span>
-      {/* The chips keep their width (scrolling only past the row's); the note gets what is left (never less than
-          a few words) and truncates. Its whole text describes the choices, so a screen reader hears it on them. */}
-      <div role="radiogroup" aria-label={`${tile.label} runs on`} aria-describedby={note ? noteId : undefined} className="flex min-w-0 flex-[0_1_auto] items-center gap-1 overflow-x-auto [scrollbar-width:none]">
-        {main.map((machine) => {
-          const chosen = isChosen(machine);
-          const busy = isBusy(machine);
-          return (
-            <button
-              key={machine.key}
-              type="button"
-              role="radio"
-              aria-checked={chosen}
-              aria-busy={busy || undefined}
-              // A switch still out holds the row: one answer, not one per click.
-              disabled={(!enabled && !chosen) || (Boolean(pendingMachineKey) && !busy && !chosen)}
-              onClick={() => { if (!chosen && !pendingMachineKey) onPick(machine); }}
-              title={chipTitle(machine)}
-              className={cn(CHIP_CLASS, chosen ? CHIP_CHOSEN_CLASS : "text-fg/70", !machine.online && "opacity-55")}
-              data-machine-key={machine.key}
+    <div className={cn(WORK_TOOL_CHROME_ROW, "px-2")} data-testid="work-tool-machine-bar">
+      <DropdownMenu.Root>
+        <DropdownMenu.Trigger asChild>
+          <button
+            type="button"
+            aria-label={going ? `Switching the ${noun} to ${toolMachineInText(going)}` : shown ? `${tile.label} on ${toolMachineInText(shown)}. Change computer` : label}
+            aria-busy={going ? true : undefined}
+            className={cn(WORK_TOOL_CHROME_CHIP, "data-[state=open]:bg-fg/[0.09] data-[state=open]:text-fg")}
+            data-testid="work-tool-machine-menu"
+          >
+            {going ? <Spinner /> : shown ? <MachineOsMark machine={shown} size={12} /> : null}
+            <span className="min-w-0 truncate">{label}</span>
+            {shown && !shown.online ? <span className="shrink-0 text-[11px] font-normal text-muted-fg">offline</span> : null}
+            <CaretDown size={10} weight="bold" aria-hidden="true" className="shrink-0 text-muted-fg" />
+          </button>
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Portal>
+          <DropdownMenu.Content align="start" sideOffset={4} className={MENU_CONTENT_CLASS}>
+            <DropdownMenu.Label className="px-2 pb-1 pt-1.5 text-[11.5px] text-muted-fg">{menuHeading(noun, asking, viewOnly)}</DropdownMenu.Label>
+            <DropdownMenu.RadioGroup
+              value={chosen?.key ?? ""}
+              onValueChange={(key) => {
+                const machine = find(key);
+                if (machine && machine !== chosen) onPick(machine);
+              }}
             >
-              {busy ? <Spinner /> : <MachineOsMark machine={machine} size={12} />}
-              <span className="min-w-0 max-w-[140px] truncate">{railMachineName(machine)}</span>
-              {machine.isCloudIphone && cloudIphonePrice ? <span className="text-[10.5px] text-muted-fg">{cloudIphonePrice.short}</span> : null}
-              {!machine.online ? <span className="text-[10.5px] text-muted-fg">offline</span> : null}
-            </button>
-          );
-        })}
-        {others.length ? (
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger asChild>
-              <button
-                type="button"
-                aria-label={chosenOther ? `${tile.label} runs on ${chosenOther.name}. Other machines` : "Other machines"}
-                disabled={(!enabled && !chosenOther) || (Boolean(pendingMachineKey) && !busyOther && !chosenOther)}
-                title={chosenOther ? chipTitle(chosenOther) : `Run the ${noun} on one of your own Macs instead`}
-                className={cn(CHIP_CLASS, chosenOther ? CHIP_CHOSEN_CLASS : "text-fg/70")}
-                data-testid="work-tool-machine-other"
-              >
-                {busyOther ? <Spinner /> : chosenOther ? <MachineOsMark machine={chosenOther} size={12} /> : null}
-                <span className="min-w-0 max-w-[140px] truncate">{chosenOther ? railMachineName(chosenOther) : "Other"}</span>
-                <CaretDown size={10} weight="bold" aria-hidden="true" />
-              </button>
-            </DropdownMenu.Trigger>
-            <DropdownMenu.Portal>
-              <DropdownMenu.Content align="start" sideOffset={6} className={MENU_CONTENT_CLASS}>
-                {others.map((machine) => {
-                  const chosen = isChosen(machine);
-                  return (
-                    <DropdownMenu.Item
-                      key={machine.key}
-                      className={MENU_ITEM_CLASS}
-                      disabled={chosen || !enabled || Boolean(pendingMachineKey)}
-                      onSelect={() => onPick(machine)}
-                      title={chipTitle(machine)}
-                      data-machine-key={machine.key}
-                    >
-                      <MachineOsMark machine={machine} size={12} />
-                      <span className="min-w-0 flex-1 truncate">{railMachineName(machine)}</span>
-                      {!machine.online ? <span className="text-[10.5px] text-muted-fg">offline</span> : null}
-                    </DropdownMenu.Item>
-                  );
-                })}
-              </DropdownMenu.Content>
-            </DropdownMenu.Portal>
-          </DropdownMenu.Root>
-        ) : null}
-        {kind === "ios" && cloudIphoneNeedsUpdate && !onCloudMac ? (
-          <span className="inline-flex h-6 shrink-0 items-center gap-1 px-1.5 font-sans text-[11.5px] text-muted-fg/70" title={cloudIphoneUpdateLine(machines)}>
-            <CloudArrowUp size={12} weight="bold" aria-label={cloudIphoneUpdateLine(machines)} />
-            <span className="hidden @[480px]:inline">{BRAND.CLOUD_NAME}: update {chatMachineName(machines)}</span>
-          </span>
-        ) : null}
-      </div>
-      {note ? (
-        <span id={noteId} className="ml-auto min-w-[5rem] flex-[1_1_0%] truncate pl-2 text-right font-sans text-[11.5px] text-muted-fg/70" title={note}>
-          {note}
-        </span>
-      ) : null}
+              {able.map((machine) => (
+                <DropdownMenu.RadioItem
+                  key={machine.key}
+                  value={machine.key}
+                  className={MENU_ITEM_CLASS}
+                  // A switch still out holds the menu: one answer, not one per click.
+                  disabled={machine !== chosen && (!enabled || Boolean(pendingMachineKey))}
+                  title={machine.isCloudIphone && cloudIphonePrice ? `It uses ${cloudIphonePrice.full}.` : undefined}
+                  data-machine-key={machine.key}
+                >
+                  <MachineOsMark machine={machine} size={12} />
+                  <span className="min-w-0 flex-1 truncate">{toolMachineLabel(machine)}</span>
+                  {machine.isCloudIphone && cloudIphonePrice ? <span className="shrink-0 text-muted-fg">{cloudIphonePrice.short}</span> : null}
+                  {!machine.online ? <span className="shrink-0 text-muted-fg">offline</span> : null}
+                  <span className="inline-flex w-3 shrink-0 justify-center">
+                    <DropdownMenu.ItemIndicator><Check size={11} weight="bold" /></DropdownMenu.ItemIndicator>
+                  </span>
+                </DropdownMenu.RadioItem>
+              ))}
+            </DropdownMenu.RadioGroup>
+            {notes.length ? <DropdownMenu.Separator className={MENU_SEPARATOR_CLASS} /> : null}
+            {notes.map((note) => (
+              <p key={note} className="px-2 py-1 leading-[16px] text-muted-fg">{note}</p>
+            ))}
+          </DropdownMenu.Content>
+        </DropdownMenu.Portal>
+      </DropdownMenu.Root>
     </div>
   );
 }

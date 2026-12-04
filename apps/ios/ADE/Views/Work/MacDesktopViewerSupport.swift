@@ -14,13 +14,6 @@ func macDesktopIsMainDisplay(_ display: WorkToolsMacDesktopDisplay?) -> Bool {
   return origin.x == 0 && origin.y == 0
 }
 
-/// What a waiting line calls the computer whose screen this is.
-func macDesktopHostName(_ desktop: WorkToolsMacDesktopState?) -> String {
-  guard let desktop else { return "this lane's machine" }
-  if desktop.linuxDesktop != nil { return "the Linux computer" }
-  return desktop.windowsDesktop == nil ? "the Mac" : "the PC"
-}
-
 /// Turns host errors into phone copy. Mac Desktop driver errors cross the
 /// runtime boundary as `CODE: message`, while sync commands can also carry the
 /// code separately in `ADEErrorCode`. Strip either form before displaying it.
@@ -211,7 +204,7 @@ func macDesktopViewerOverlay(
 func macDesktopViewerRibbon(
   controlling: Bool,
   lease: WorkToolsMacDesktopLease?,
-  displayName: String?
+  machineName: String?
 ) -> String {
   var parts = [controlling ? "Controlling" : "Watching"]
   if !controlling, let lease {
@@ -221,8 +214,8 @@ func macDesktopViewerRibbon(
     default: break
     }
   }
-  if let name = displayName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
-    parts.append(name)
+  if let name = machineName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+    parts.append("on \(name)")
   }
   return parts.joined(separator: " · ")
 }

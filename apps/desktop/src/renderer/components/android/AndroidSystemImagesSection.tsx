@@ -147,7 +147,7 @@ export function AndroidSystemImagesSection({
               {running ? (
                 <InstallProgress
                   install={images.install}
-                  label={images.installingId ? null : "Another Android SDK install runs on this machine."}
+                  label={images.installingId ? null : "Another Android SDK install is running."}
                   onCancel={images.cancelInstall}
                 />
               ) : null}
@@ -191,7 +191,7 @@ export function AndroidSystemImagesSection({
                     id: "android-images-repository",
                     tone: "warning",
                     title: "Google's SDK repository is not reachable",
-                    detail: "The installed images are listed. Check this machine's internet connection to see the ones to add.",
+                    detail: "The installed images are listed. Check the internet connection to see the ones to add.",
                     error: inventory.repositoryError,
                     actions: [{ label: "Retry", onClick: images.refresh }],
                   }}

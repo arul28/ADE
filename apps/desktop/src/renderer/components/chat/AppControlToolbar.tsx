@@ -81,7 +81,6 @@ export function AppControlToolbar({
   statusWord,
   statusTone,
   statusDetail,
-  remoteLabel,
   windows,
   activeWindowId,
   onSwitchWindow,
@@ -109,7 +108,6 @@ export function AppControlToolbar({
   statusWord: string;
   statusTone: AppControlStatusTone;
   statusDetail: string;
-  remoteLabel: string | null;
   windows: AppControlTarget[];
   activeWindowId: string | null;
   onSwitchWindow: (targetId: string) => void;
@@ -309,18 +307,6 @@ export function AppControlToolbar({
             )}
           />
           <span className="truncate @max-[420px]:sr-only">{statusWord}</span>
-        </span>
-      ) : null}
-
-      {remoteLabel ? (
-        <span
-          className={cn(
-            "inline-flex h-5 shrink-0 items-center rounded-full bg-fg/[0.06] px-2",
-            "text-[10px] font-medium text-fg/70",
-          )}
-          title={`App Control runs on ${remoteLabel}`}
-        >
-          remote: {remoteLabel}
         </span>
       ) : null}
 

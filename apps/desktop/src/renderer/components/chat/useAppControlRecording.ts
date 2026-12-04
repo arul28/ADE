@@ -233,7 +233,7 @@ export function useAppControlRecording({
 
   const openSettings = useCallback((kind: MacDesktopPermissionKind) => {
     const open = window.ade?.app?.openSystemSettingsPane;
-    const failed = () => setError("Could not open System Settings on this Mac. Open Privacy & Security yourself.");
+    const failed = () => setError("Could not open System Settings. Open Privacy & Security yourself.");
     if (!isAdeAvailable(open)) {
       failed();
       return;

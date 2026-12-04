@@ -54,7 +54,7 @@ import { extractError } from "../../lib/format";
  *
  * The same player as the floating Apple device (`FloatingPlayerShell`): drag
  * it, resize it from any edge, hover it for Open in pane, picture in picture
- * and Close. At rest it is the picture and an 8px dot, red while the desktop
+ * and Close. At rest it is the picture, with a red dot while the desktop
  * records. Its place and width are kept across restarts.
  *
  * It is not one of the corner card's sources: as one it could not be moved or

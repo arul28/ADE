@@ -6,10 +6,13 @@ import { mockParam } from "./browserMockAndroidUtil";
  * A running Mac Desktop for the browser preview: `?mockMacScreen` (add
  * `&mockHostPlatform=darwin`). The picture is drawn here. Take over, Return to
  * agent, Record and Stop work. `=empty` has no app open, so Stop asks nothing.
+ * `=windows-private` and `=windows-shared` are a Windows PC's two screens, with
+ * `&mockHostPlatform=win32`.
  */
 export function createMockMacScreen(base: Record<string, unknown>): Record<string, unknown> | null {
   const mode = mockParam("mockMacScreen");
   if (mode === null) return null;
+  const seatMode = mode === "windows-private" ? "private" : mode === "windows-shared" ? "shared" : null;
   const listeners = new Set<(event: MacDesktopEventPayload) => void>();
   const now = () => new Date().toISOString();
   let on = true;
@@ -26,7 +29,8 @@ export function createMockMacScreen(base: Record<string, unknown>): Record<strin
   const recording = () => ({ running: recordingSince != null, startedAt: recordingSince, filePath: null, caption: null });
   const status = (laneId: string | null | undefined): MacDesktopStatus => ({
     ...base,
-    platform: "darwin",
+    platform: seatMode ? "win32" : "darwin",
+    ...(seatMode ? { windowsDesktop: { seatMode, stage: "ready" } } : {}),
     supported: true,
     unsupportedReason: null,
     driver: { state: "running", title: "Running", message: "", recovery: null, version: "mock" },
@@ -34,7 +38,7 @@ export function createMockMacScreen(base: Record<string, unknown>): Record<strin
     displayMode: "virtual",
     display: on && laneId ? {
       laneId, displayId: 7, name: "DAEX · preview", mode: "virtual", width: 1440, height: 900, scale: 1,
-      origin: { x: 0, y: 0 }, createdAt: now(), windowCount: 2, lastActivityAt: now(),
+      origin: { x: 0, y: 0 }, createdAt: now(), windowCount: 2, lastActivityAt: now(), ...(seatMode ? { seatMode } : {}),
     } : null,
     windows: on && laneId && mode !== "empty" ? [window_(laneId, 1, "TextEdit"), window_(laneId, 2, "Notes")] : [],
     lease: on && laneId ? lease ?? agentLease(laneId) : null,

@@ -108,8 +108,7 @@ final class AndroidDeviceViewerModel: ObservableObject {
     self.laneId = laneId
     self.chatSessionId = chatSessionId
     if self.status == nil { self.status = status }
-    // The helper is named for Apple, but it names the lane's machine.
-    machineName = syncService.appleLaneMachineName(laneId: laneId)
+    machineName = syncService.laneMachineName(laneId: laneId)
     if let size = Self.initialPixelSize(status: self.status, ticket: nil) {
       stream.contentPixelSize = size
     }

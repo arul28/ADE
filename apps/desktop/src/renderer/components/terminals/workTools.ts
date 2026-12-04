@@ -423,11 +423,11 @@ export function workToolAvailability(
   if (id === "app-control" && context.hasRemoteAppControl) return AVAILABLE;
   if (id === "windows-desktop" && context.supportsWindowsDesktop === false) {
     const reason = context.windowsDesktopUnsupportedReason?.trim();
-    return { available: false, reason: reason || "This lane's host isn't Windows" };
+    return { available: false, reason: reason || "This lane's computer isn't a Windows PC" };
   }
   if (id === "mac-desktop" && context.supportsMacDesktop === false) {
     const reason = context.macDesktopUnsupportedReason?.trim();
-    return { available: false, reason: reason || "This lane's host isn't a Mac" };
+    return { available: false, reason: reason || "This lane's computer isn't a Mac" };
   }
   // The web client drives Android too: `android.*` commands and the relay's
   // live view, like Apple's. Availability follows the host alone.

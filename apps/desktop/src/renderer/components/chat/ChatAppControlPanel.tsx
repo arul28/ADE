@@ -57,6 +57,7 @@ import {
 import { WorkToolPreviewControls } from "../terminals/workToolPreviewControls";
 import { appControlAppName } from "../terminals/useWorkToolStatuses";
 import { useWorkToolsMaximize } from "../terminals/workToolsMaximize";
+import { useMachineLabelForBinding } from "../../state/adeCloudLaneIndex";
 import { selectActiveProjectStateKey, useAppStore } from "../../state/appStore";
 import { floatWorkLiveCardForChat } from "./chatCompanionUiState";
 import {
@@ -331,11 +332,6 @@ function statusInfo(session: AppControlSession | null, name: string): StatusInfo
   }
 }
 
-function remoteMachineLabel(pin: OpenProjectBinding | null | undefined): string | null {
-  if (!pin || pin.kind !== "remote") return null;
-  return pin.runtimeName || pin.hostname || pin.displayName || "remote machine";
-}
-
 /**
  * Whether Stop quits the app (this session started it) or only lets go of one
  * that was already running.
@@ -492,7 +488,8 @@ export function ChatAppControlPanel({
   const canType = mode === "control" && typeText.trim().length > 0 && sessionConnected && !controlsDisabled;
   // The tab's own remote machine is not labelled, as when its pin was null.
   const runsOnTab = usePinTargetsTab(runtimePin);
-  const remoteLabel = runsOnTab ? null : remoteMachineLabel(runtimePin);
+  const pinLabel = useMachineLabelForBinding(runtimePin);
+  const remoteLabel = runsOnTab ? null : pinLabel;
   const activeDriver: AppControlDriver = activeSession?.driver ?? drivers?.activeDriver ?? "cdp";
 
   useEffect(() => {
@@ -1982,7 +1979,6 @@ export function ChatAppControlPanel({
           statusWord={sessionStatus.word}
           statusTone={sessionStatus.tone}
           statusDetail={sessionStatus.detail}
-          remoteLabel={remoteLabel}
           windows={targets}
           activeWindowId={pendingTargetId ?? targets.find((target) => target.active)?.id ?? null}
           onSwitchWindow={(targetId) => void attachToTargetId(targetId)}
@@ -1998,14 +1994,6 @@ export function ChatAppControlPanel({
         /* No app: the slim row every idle tool keeps, with the per-chat
            floating-preview toggle, as the Mac Desktop pane's Off state does. */
         <div className={cn(WORK_TOOL_CHROME_ROW, "flex-nowrap justify-end gap-1")} data-testid="app-control-idle-row">
-          {remoteLabel ? (
-            <span
-              className="mr-auto inline-flex h-5 shrink-0 items-center rounded-full bg-fg/[0.06] px-2 text-[10px] font-medium text-fg/70"
-              title={`App Control runs on ${remoteLabel}`}
-            >
-              remote: {remoteLabel}
-            </span>
-          ) : null}
           {previewControls}
         </div>
       )}

@@ -41,8 +41,8 @@ import { useTicker } from "../../lib/ticker";
  *
  * The floating Apple device and the floating Mac Desktop both use it, so the
  * two look and behave the same way. The picture inside is each tool's own
- * business; the shell owns the box, the gestures, the 8px status dot at rest,
- * and the hover bar that takes the dot's place (Open in pane, picture in
+ * business; the shell owns the box, the gestures, the red dot while a recording
+ * runs, and the hover bar that takes the dot's place (Open in pane, picture in
  * picture, Close).
  */
 
@@ -587,16 +587,13 @@ export function FloatingPlayerShell({
               Close
             </button>
           </div>
-        ) : (
+        ) : recording || capture?.startedAt ? (
           <span
             aria-hidden="true"
-            {...{ [data("dot")]: recording || capture?.startedAt ? "recording" : "idle" }}
-            className={cn(
-              "block h-2 w-2 rounded-full",
-              recording || capture?.startedAt ? "bg-[var(--color-error)] motion-safe:animate-pulse" : "bg-fg/45",
-            )}
+            {...{ [data("dot")]: "recording" }}
+            className="block h-2 w-2 rounded-full bg-[var(--color-error)] motion-safe:animate-pulse"
           />
-        )}
+        ) : null}
       </div>
     </div>
   );

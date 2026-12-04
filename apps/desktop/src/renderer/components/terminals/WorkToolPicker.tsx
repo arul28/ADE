@@ -3,7 +3,7 @@ import { Broom } from "@phosphor-icons/react";
 import { useAppStore, type WorkSidebarTab } from "../../state/appStore";
 import { cn } from "../ui/cn";
 import { WorkToolPickerBackdrop } from "./WorkToolPickerBackdrop";
-import { joinNames, railMachineName, type LeftoverMachine } from "./workToolCatalog";
+import { joinNames, toolMachineInText, toolMachineLabel, type LeftoverMachine } from "./workToolCatalog";
 import type { CatalogCardView } from "./useWorkToolCatalog";
 import { MachineOsMark, WorkToolTileMark } from "./workToolTileMarks";
 
@@ -187,9 +187,9 @@ function ToolTile({
             {tile.label}
           </button>
           {machine ? (
-            <span className="ade-tool-tile-machine" title={`Runs on ${machine.name}`}>
+            <span className="ade-tool-tile-machine" title={`On ${toolMachineInText(machine)}`}>
               <MachineOsMark machine={machine} />
-              <span className="truncate">{railMachineName(machine)}</span>
+              <span className="truncate">{toolMachineLabel(machine)}</span>
             </span>
           ) : null}
           <TileStateMark tile={tile} />

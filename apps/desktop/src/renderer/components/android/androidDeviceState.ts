@@ -267,11 +267,11 @@ export type AndroidErrorDescription = {
 };
 
 const ANDROID_ERROR_SENTENCE: Record<AndroidEmulatorErrorCode, string> = {
-  ANDROID_SDK_NOT_FOUND: "No Android SDK was found on this machine.",
+  ANDROID_SDK_NOT_FOUND: "No Android SDK was found.",
   ANDROID_TOOL_MISSING: "A part of the Android SDK is missing.",
-  ANDROID_NO_ACCELERATION: "This machine has no emulator acceleration.",
+  ANDROID_NO_ACCELERATION: "There is no emulator acceleration.",
   ANDROID_NO_SYSTEM_IMAGE: "No phone image is installed.",
-  ANDROID_AVD_NOT_FOUND: "That Android device is not on this machine any more.",
+  ANDROID_AVD_NOT_FOUND: "That Android device is gone.",
   ANDROID_AVD_HELD_BY_OTHER_LANE: "Another lane holds that device.",
   ANDROID_LANE_HAS_DEVICE: "This lane already holds a device.",
   ANDROID_EXTRA_DEVICE_LIMIT: "This lane already holds as many extra devices as it may.",
@@ -279,7 +279,7 @@ const ANDROID_ERROR_SENTENCE: Record<AndroidEmulatorErrorCode, string> = {
   ANDROID_DEVICE_NOT_LANE_OWNED: "This lane does not hold that device.",
   ANDROID_LANE_DEVICE_BUSY: "The lane's device is in use, so it cannot change now.",
   ANDROID_AVD_RUNNING: "That device is already running somewhere else.",
-  ANDROID_NO_FREE_PORT: "No free emulator port is left on this machine.",
+  ANDROID_NO_FREE_PORT: "No free emulator port is left.",
   ANDROID_BOOT_TIMEOUT: "The device did not finish booting in time.",
   ANDROID_ADB_UNAUTHORIZED: "adb refused the device: its server uses an older key.",
   ANDROID_EMULATOR_EXITED: "The emulator stopped.",
@@ -288,11 +288,11 @@ const ANDROID_ERROR_SENTENCE: Record<AndroidEmulatorErrorCode, string> = {
   ANDROID_PATH_OUTSIDE_LANE: "That file path is outside this lane's folder.",
   ANDROID_SDK_LICENSE_NOT_ACCEPTED: "Accept the licences before the install.",
   ANDROID_SDK_NO_SPACE: "That drive does not have enough free space.",
-  ANDROID_SDK_INSTALL_BUSY: "An Android SDK install already runs on this machine.",
+  ANDROID_SDK_INSTALL_BUSY: "An Android SDK install is already running.",
   ANDROID_SDK_INSTALL_FAILED: "The Android SDK install failed.",
   ANDROID_SDK_PATH_INVALID: "That folder cannot be used for the Android SDK.",
-  ANDROID_LOW_MEMORY: "This machine has too little free memory to start the device.",
-  ANDROID_LOW_DISK: "This machine's disk has too little free space to start the device.",
+  ANDROID_LOW_MEMORY: "There is too little free memory to start the device.",
+  ANDROID_LOW_DISK: "There is too little free disk space to start the device.",
 };
 
 /** After the RAM guard's own sentence, wherever "Start anyway" is offered. */
