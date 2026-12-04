@@ -23,6 +23,8 @@ import { JsonRpcError } from "./jsonrpc";
 import { commandAsPlanned } from "./cliFlagValueVerbs";
 import { THIS_MACHINE_NAME } from "../../desktop/src/shared/machineIdentity";
 import { ADE_CLOUD_NAME } from "../../desktop/src/shared/adeCloudMachine";
+import type { CloudAccountState } from "../../desktop/src/shared/adeCloud";
+import { cloudMacOfferOf } from "../../desktop/src/shared/cloudMac";
 import { BRAND } from "../../desktop/src/shared/brand";
 import { displayLegacyDefaultName } from "../../desktop/src/shared/legacyDefaultNames";
 import { pickLiveCheckout } from "../../desktop/src/shared/crossMachineHandoff";
@@ -1439,6 +1441,30 @@ export function cloudComputerKeysOf(answer: unknown): ReadonlySet<string> {
   return new Set(machines.map((machine) => asString(machine.machineKey)).filter((key): key is string => key != null));
 }
 
+/**
+ * The systems this account can start on DAEX Cloud, from the same `cloud.call`
+ * list answer: Windows and Android run on a full computer, a Mac and an iPhone
+ * only where the account has them. Empty for no answer, or no DAEX Cloud.
+ */
+export function cloudCanRunOf(answer: unknown): string[] {
+  const body = isRecord(answer) && isRecord(answer.result) ? answer.result : answer;
+  if (!isRecord(body) || !isRecord(body.account)) return [];
+  const account = body.account as unknown as CloudAccountState;
+  return [
+    "Windows",
+    "Linux",
+    "Android",
+    ...(cloudMacOfferOf(account) ? ["Mac"] : []),
+    ...(account.phone?.access === "on" ? ["iPhone"] : []),
+  ];
+}
+
+/** The line under a machine or device list that names what DAEX Cloud adds to it. */
+export function cloudCanRunNote(canRun: unknown): string[] {
+  if (!Array.isArray(canRun) || !canRun.length) return [];
+  return [`None of these fits? ${ADE_CLOUD_NAME} can run: ${canRun.join(", ")}. Read the daex-cloud skill, then ask the person before you start one.`];
+}
+
 /** `cloudComputerKeysOf` read from this machine's brain, inside a budget. Empty on any failure. */
 async function readCloudComputerKeys(client: SocketJsonRpcClient): Promise<ReadonlySet<string>> {
   const answer = await Promise.race([
@@ -2021,7 +2047,10 @@ export function formatMachinesRoster(value: unknown): string {
   }
   if (state !== "ok") return asString(record.message) ?? `The ${BRAND.NAME} account machine directory is unavailable.`;
   const machines = firstArray(record, ["machines"]);
-  const note = cloudComputersListNote(machines.some((machine) => machine.cloud === true));
+  const note = [
+    ...cloudComputersListNote(machines.some((machine) => machine.cloud === true)),
+    ...cloudCanRunNote(record.cloudCanRun),
+  ];
   return [renderTable(
     ["machine", "key", "status", "platform", "last seen", "projects"],
     machines.map((machine) => {

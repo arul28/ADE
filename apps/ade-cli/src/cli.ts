@@ -58,6 +58,7 @@ import {
   CLOUD_COMPUTER_LIST_REQUEST,
   MACHINE_ROW_KEY,
   cloudComputerKeysOf,
+  cloudCanRunOf,
   commandStartsComputer,
   cloudComputersListNote,
   createMachineRemoteConnection,
@@ -28420,7 +28421,12 @@ function buildMachinesPlan(args: string[]): CliPlan {
         machineOnly: true,
         machineAutoStart: true,
         steps: [{ key: "result", method: "machines.list", params: { includeProjects } }, cloudStep],
-        shapeResult: withCloudMarks,
+        // `cloudCanRun`: what DAEX Cloud can start when none of these machines fits.
+        shapeResult: (values) => {
+          const list = withCloudMarks(values);
+          const canRun = cloudCanRunOf(values.cloud);
+          return isRecord(list) && canRun.length ? { ...list, cloudCanRun: canRun } : list;
+        },
       };
     }
     return {

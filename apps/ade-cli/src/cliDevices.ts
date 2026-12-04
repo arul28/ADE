@@ -23,7 +23,7 @@ import {
 } from "../../desktop/src/shared/types/deviceSources";
 import { isAdeCloudComputer, isAdeCloudMac } from "../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { CLOUD_MAC_NAME } from "../../desktop/src/shared/cloudMac";
-import { CLOUD_COMPUTER_LIST_BUDGET_MS, CLOUD_COMPUTER_LIST_REQUEST, cloudComputerKeysOf, flagNamesOutsideFreeText } from "./cliMachineTargeting";
+import { CLOUD_COMPUTER_LIST_BUDGET_MS, CLOUD_COMPUTER_LIST_REQUEST, cloudCanRunNote, cloudCanRunOf, cloudComputerKeysOf, flagNamesOutsideFreeText } from "./cliMachineTargeting";
 import { cloudPhoneAbilityLines } from "./cliCloudIphone";
 import {
   CLI_COMMAND_ALIASES,
@@ -288,16 +288,20 @@ type RosterMachine = {
 /**
  * `cloudKeys`: the account's DAEX Cloud computers, read only when asked and
  * on a cloud computer (null there when the read failed; an empty set otherwise).
+ * `cloudCanRun`: what the account can start on DAEX Cloud, for the list only.
  */
-type Roster = { machines: RosterMachine[]; note: string | null; cloudKeys: ReadonlySet<string> | null };
+type Roster = { machines: RosterMachine[]; note: string | null; cloudKeys: ReadonlySet<string> | null; cloudCanRun: string[] };
 
-/** The account's DAEX Cloud computers' keys, inside a budget; null when the list did not answer. A read: it wakes nothing. */
-async function readCloudKeys(request: (method: string, params: JsonObject) => Promise<unknown>): Promise<ReadonlySet<string> | null> {
+/** The account's DAEX Cloud list answer, inside a budget; null when it did not answer. A read: it wakes nothing. */
+async function readCloudList(request: (method: string, params: JsonObject) => Promise<unknown>): Promise<unknown> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const answer = await Promise.race([
+  return await Promise.race([
     request("cloud.call", { ...CLOUD_COMPUTER_LIST_REQUEST }).catch(() => null),
     new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), CLOUD_COMPUTER_LIST_BUDGET_MS); timer.unref?.(); }),
   ]).finally(() => clearTimeout(timer));
+}
+
+function cloudKeysOrNull(answer: unknown): ReadonlySet<string> | null {
   const body = isRecord(answer) && isRecord(answer.result) ? answer.result : answer;
   return isRecord(body) && Array.isArray(body.machines) ? cloudComputerKeysOf(answer) : null;
 }
@@ -311,15 +315,20 @@ async function readRoster(options: GlobalOptions, includeProjects: boolean, with
   }
   const live = client;
   try {
-    const [roster, cloudKeys] = await Promise.all([
+    // `use` needs the keys on a cloud computer only; the list names what DAEX Cloud can run anywhere.
+    const keysWanted = withCloudKeys && isAdeCloudComputer();
+    const [roster, cloudList] = await Promise.all([
       client.request("machines.list", includeProjects ? { includeProjects, projectsBudgetMs: MACHINE_PROJECTS_BUDGET_MS } : { includeProjects }).catch((error: unknown) => ({ state: "unavailable", message: errorText(error) })),
-      withCloudKeys && isAdeCloudComputer() ? readCloudKeys((method, params) => live.request(method, params)) : Promise.resolve(new Set<string>()),
+      keysWanted || !withCloudKeys ? readCloudList((method, params) => live.request(method, params)) : Promise.resolve(null),
     ]);
+    const cloudKeys = keysWanted ? cloudKeysOrNull(cloudList) : new Set<string>();
+    const cloudCanRun = cloudCanRunOf(cloudList);
     if (!isRecord(roster) || roster.state !== "ok") {
       const state = isRecord(roster) ? asString(roster.state) : null;
       return {
         machines: [],
         cloudKeys,
+        cloudCanRun,
         note: state === "signed_out"
           ? `Not signed in to a ${BRAND.NAME} account here, so only this machine is listed (daex login).`
           : `Other machines are unavailable: ${asString(isRecord(roster) ? roster.message : null) ?? "no answer"}.`,
@@ -339,7 +348,7 @@ async function readRoster(options: GlobalOptions, includeProjects: boolean, with
         note: asString(machine.note),
       }];
     });
-    return { machines, note: null, cloudKeys };
+    return { machines, note: null, cloudKeys, cloudCanRun };
   } finally {
     client.close();
   }
@@ -519,14 +528,14 @@ async function readStatuses(kinds: readonly DeviceKind[], options: GlobalOptions
   return new Map(reads);
 }
 
-type DevicesList = { devices: DeviceRow[]; notes: string[]; chosen: ChatDeviceSources | null };
+type DevicesList = { devices: DeviceRow[]; notes: string[]; chosen: ChatDeviceSources | null; cloudCanRun?: string[] };
 
 async function listDevices(options: GlobalOptions, only: DeviceKind | null): Promise<DevicesList> {
   const chat = chatIdentity();
   const notes: string[] = [];
   const kindsFor = (platform: string | null) => DEVICE_KINDS.filter((kind) => (!only || kind === only) && deviceKindRunsOnPlatform(kind, platform));
   // Under ADE MCP the app picks the machine itself; the list is this machine's.
-  const roster: Roster = underRemoteMcp() ? { machines: [], note: null, cloudKeys: new Set<string>() } : await readRoster(options, true);
+  const roster: Roster = underRemoteMcp() ? { machines: [], note: null, cloudKeys: new Set<string>(), cloudCanRun: [] } : await readRoster(options, true);
   if (roster.note) notes.push(roster.note);
   const self = roster.machines.find((machine) => machine.isThisMachine) ?? null;
   const hereName = self?.name ?? os.hostname();
@@ -632,7 +641,7 @@ async function listDevices(options: GlobalOptions, only: DeviceKind | null): Pro
     // Marked only when the choice was read: an older brain keeps none.
     return chat && chosen && picked ? { ...row, chosen: true } : row;
   });
-  return { devices, notes, chosen };
+  return { devices, notes, chosen, ...(roster.cloudCanRun.length ? { cloudCanRun: roster.cloudCanRun } : {}) };
 }
 
 function formatDevicesList(value: DevicesList): string {
@@ -655,6 +664,7 @@ function formatDevicesList(value: DevicesList): string {
       ? "ios: a chat drives its lane's own simulator, never one a Mac has booted already: daex apple start makes it there (--udid <udid> attaches an installed one)."
       : null,
     underRemoteMcp() ? MCP_DEVICE_HINT : "Pick one for this chat: daex devices use <id>. One command: --machine <name>.",
+    ...cloudCanRunNote(value.cloudCanRun),
   ].filter(Boolean).join("\n");
   return `${table}\n${footer}\n`;
 }
