@@ -65074,6 +65074,7 @@ export function createAgentChatService(args: {
         sessionId: managed.session.id,
         turnId,
         snapshot: managed.claudeSessionQuotaSnapshot,
+        isScout: managed.session.identityKey === "cto" || Boolean(managed.session.botId),
       }),
     }).catch((error) => {
       logger.warn("agent_chat.claude_session_quota_card_failed", {

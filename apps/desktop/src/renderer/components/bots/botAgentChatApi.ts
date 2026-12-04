@@ -608,6 +608,7 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
     // `waiting`: the account's queue still holds one; a brain-held bubble counts while the saved chat lacks it.
     const stillWaiting = waiting || fresh.some((envelope) => envelope.event.type === "user_message" && envelope.event.deliveryState === "queued");
     if (stillWaiting) noteBotSendQueued(botId);
+    else forgetBotSendQueued(botId);
     return fresh.length ? { ...read, events: [...read.events, ...fresh] } : read;
   };
 

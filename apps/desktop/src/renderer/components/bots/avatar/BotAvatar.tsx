@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { BotAvatarState, BotLook } from "../../../../shared/types/bots";
 import { cn } from "../../ui/cn";
 import {
@@ -98,22 +98,32 @@ function a11y(title: string | undefined) {
  * The still's address in the scout's skin: the shipped file for `natural`;
  * otherwise the recoloured copy, or null until it is made (the image stays
  * hidden meanwhile), or the shipped file if recolouring failed.
+ *
+ * Stored in state keyed by `(hue, url)` rather than a counter-only reducer so
+ * React Compiler never memoizes a stale `null` from `peekSkinnedUrl` across
+ * the async recolouring step.
  */
 function useSkinnedStillUrl(url: string, hue: number): string | null {
-  const [failedKey, setFailedKey] = useState<string | null>(null);
-  const [, madeOne] = useReducer((count: number) => count + 1, 0);
   const key = `${hue}|${url}`;
-  const ready = peekSkinnedUrl(url, hue, "still");
+  const [resolved, setResolved] = useState<{ key: string; src: string } | null>(() => {
+    const hit = peekSkinnedUrl(url, hue, "still");
+    return hit ? { key, src: hit } : null;
+  });
   useEffect(() => {
-    if (ready) return undefined;
+    const hit = peekSkinnedUrl(url, hue, "still");
+    if (hit) {
+      setResolved((prev) => (prev?.key === key && prev.src === hit ? prev : { key, src: hit }));
+      return undefined;
+    }
     let cancelled = false;
     loadSkinnedUrl(url, hue, "still").then(
-      () => { if (!cancelled) madeOne(); },
-      () => { if (!cancelled) setFailedKey(key); },
+      (src) => { if (!cancelled) setResolved({ key, src }); },
+      () => { if (!cancelled) setResolved({ key, src: url }); },
     );
     return () => { cancelled = true; };
-  }, [ready, url, hue, key]);
-  return ready ?? (failedKey === key ? url : null);
+  }, [url, hue, key]);
+  if (resolved?.key === key) return resolved.src;
+  return peekSkinnedUrl(url, hue, "still");
 }
 
 function SkinnedStill({ url, hue, size }: { url: string; hue: number; size: number }) {

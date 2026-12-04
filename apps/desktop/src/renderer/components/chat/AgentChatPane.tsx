@@ -7947,6 +7947,8 @@ export function AgentChatPane({
       // chat, or no chat yet (a draft tile), leaves it to the right pane.
       if (detail.sessionId && detail.sessionId !== selectedSessionId) return;
       if (isLocalForkDetail(detail)) {
+        // Scouts/CTOs have one continuous conversation and cannot fork in a lane.
+        if (Boolean(lockSessionId && hideWorkspaceChrome)) return;
         applyLocalForkPrefill(
           typeof detail.note === "string" && detail.note.trim()
             ? detail.note.trim()

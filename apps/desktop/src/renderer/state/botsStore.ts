@@ -63,8 +63,29 @@ let inFlight: Promise<void> | null = null;
 let rereadQueued = false;
 let subscribed = false;
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-/** Sends kept by the account's queue for a resting DAEX Cloud scout: "on its way" until its reply lands. */
-const queuedSends = new Map<BotId, number>();
+type QueuedSendEntry = {
+  seq: number;
+  sessionId: string | null;
+  at: number;
+};
+
+const QUEUED_SEND_MAX_AGE_MS = 10 * 60_000;
+
+/** Sends kept by the account's queue for a resting DAEX Cloud scout: "on its way" until its reply lands or it moves. */
+const queuedSends = new Map<BotId, QueuedSendEntry>();
+
+function shouldClearQueuedSend(entry: QueuedSendEntry, bot: BotSummary | undefined, now = Date.now()): boolean {
+  if (!bot) return true;
+  if (bot.home?.kind !== "cloud") return true;
+  if (bot.status?.working === true) return true;
+  const replySeq = bot.status?.lastReplySeq ?? 0;
+  if (replySeq > entry.seq) return true;
+  // A fresh cloud home starts its session counter at 1 even if the scout's
+  // previous home had a higher lastReplySeq.
+  if (entry.sessionId && bot.status?.sessionId && bot.status.sessionId !== entry.sessionId && replySeq > 0) return true;
+  if (now - entry.at > QUEUED_SEND_MAX_AGE_MS) return true;
+  return false;
+}
 
 function botsApi(): Window["ade"]["bots"] | null {
   return typeof window === "undefined" ? null : window.ade?.bots ?? null;
@@ -157,10 +178,9 @@ async function read(): Promise<void> {
       return;
     }
     const { ids, byId } = adopt(result.value.bots);
-    for (const [id, at] of queuedSends) {
-      const bot = byId.get(id);
-      // The reply that answers a queued send moved the counter on, or the scout is gone.
-      if (!bot || (bot.status?.lastReplySeq ?? 0) > at) queuedSends.delete(id);
+    const now = Date.now();
+    for (const [id, entry] of queuedSends) {
+      if (shouldClearQueuedSend(entry, byId.get(id), now)) queuedSends.delete(id);
     }
     const read = result.value.pins ?? EMPTY_PINS;
     const pins = samePins(read, snapshot.pins) ? snapshot.pins : read;
@@ -198,10 +218,11 @@ function scheduleRead(): void {
 function patchStatus(botId: BotId, status: BotStatus): void {
   const held = snapshot.byId.get(botId);
   if (!held || sameStatus(held.status, status)) return;
+  const nextBot = { ...held, status };
   const byId = new Map(snapshot.byId);
-  byId.set(botId, { ...held, status });
-  const at = queuedSends.get(botId);
-  if (at != null && status.lastReplySeq > at) queuedSends.delete(botId);
+  byId.set(botId, nextBot);
+  const entry = queuedSends.get(botId);
+  if (entry && shouldClearQueuedSend(entry, nextBot)) queuedSends.delete(botId);
   emit({ ...snapshot, byId, badges: countBadges(byId) });
 }
 
@@ -346,7 +367,11 @@ export function useBotSendQueued(botId: BotId | null | undefined): boolean {
 /** Notes a send the account's queue kept for a resting cloud scout: "on its way" until its next reply. */
 export function noteBotSendQueued(botId: BotId): void {
   const bot = snapshot.byId.get(botId);
-  queuedSends.set(botId, bot?.status?.lastReplySeq ?? 0);
+  queuedSends.set(botId, {
+    seq: bot?.status?.lastReplySeq ?? 0,
+    sessionId: bot?.status?.sessionId ?? null,
+    at: Date.now(),
+  });
   if (!bot) return;
   // A new object for that scout only, so its page and row redraw "on its way".
   const byId = new Map(snapshot.byId);
@@ -371,6 +396,9 @@ export function forgetBotSendQueued(botId: BotId): void {
 export async function writeBotPart(write: BotRegistryWrite): Promise<void> {
   const api = botsApi();
   if (!api) throw new Error("This build can't change scouts yet.");
+  if (write.part === "home" || write.part === "deleted") {
+    queuedSends.delete(write.botId);
+  }
   const held = snapshot.byId.get(write.botId) ?? null;
   if (held) {
     const next = applyWrite(held, write);
