@@ -24,7 +24,7 @@ import {
 import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
 import { COLORS, SANS_FONT, recessedStyle } from "../lanes/laneDesignTokens";
 import { ModernRow, ModernRows, ModernSection, SettingsNumber, SettingsSelect } from "./primitives";
-import { useSettingsProjectPin, withProjectSettingsBound } from "./ProjectCopyScope";
+import { ProjectCopyBlock, useSettingsProjectPin, withProjectSettingsBound } from "./ProjectCopyScope";
 import { useSettingsMachineScope } from "./SettingsMachineScope";
 import { InlineErrorNotice } from "../ui/notice";
 import { BRAND } from "../../../shared/brand";
@@ -34,7 +34,7 @@ import { isWebClientMode } from "../../lib/webClientMode";
 import { useAdeCloudAccountRead } from "../../lib/adeCloudAccountRead";
 
 /**
- * The spend cap (ADE-233), Settings › Project › Agents.
+ * The spend cap (ADE-233), Settings › Usage.
  *
  * A signed-in GitHub project keeps its cap on the account (the repository
  * row and the all-projects row of the account settings store), so it works
@@ -282,7 +282,7 @@ export function BudgetCapEditor({
               <div style={noteStyle}>
                 {allowAllProjects
                   ? `Counts every computer, ${BRAND.CLOUD_NAME} included. Two computers spending at once may go a little over: each checks before a turn, and a turn already running always finishes.`
-                  : "Counts this computer's turns of this project. A turn already running always finishes."}
+                  : "Counts one computer's turns of this project. A turn already running always finishes."}
                 {" "}CLI sessions are warned, not stopped, and {BRAND.NAME} can't see what a CLI turn costs. Local models are free and never capped. {zoneLine}
               </div>
 
@@ -386,6 +386,7 @@ export function BudgetCapSettings() {
   if (repoKeys?.length && signedIn) return <AccountSpendCap key={repoKeys.join("\n")} repoKeys={repoKeys} />;
   // The web keeps no cap of its own: it edits the account's, for a GitHub project.
   if (web) return <BudgetSection hint={tab ? "This project has no GitHub repository, so its spend cap lives on the computer that has it. Set it there." : "Open a project to set its spend cap."} />;
+  if (!tab) return <BudgetSection hint="Open a project to set its spend cap." />;
   if (loading && repoKeys?.length) return <BudgetSection hint="Loading the spend cap…" />;
   return <ComputerSpendCap reason={repoKeys?.length ? "signed_out" : "no_repository"} />;
 }
@@ -569,8 +570,15 @@ function AccountSpendCap({ repoKeys }: { repoKeys: readonly string[] }) {
   );
 }
 
-/** This computer's cap (`.ade/local.yaml`), read and written through the project's copy. */
-function ComputerSpendCap({ reason }: { reason: "signed_out" | "no_repository" | "account_unavailable" }) {
+type ComputerCapReason = "signed_out" | "no_repository" | "account_unavailable";
+
+/** One computer's cap. Usage is not a project page, so it picks the project's copy here: the tab's, by default. */
+function ComputerSpendCap({ reason }: { reason: ComputerCapReason }) {
+  return <ProjectCopyBlock page="stats"><CopySpendCap reason={reason} /></ProjectCopyBlock>;
+}
+
+/** The copy's cap (`.ade/local.yaml`), read and written on the copy's computer. */
+function CopySpendCap({ reason }: { reason: ComputerCapReason }) {
   const scope = useSettingsMachineScope();
   const projectPin = useSettingsProjectPin();
   const projectPinKey = projectPin?.key ?? null;
@@ -628,11 +636,12 @@ function ComputerSpendCap({ reason }: { reason: "signed_out" | "no_repository" |
     }
   }, [config, projectPin, scope.machineName, scope.isThisMachine, status]);
 
+  const computer = scope.isThisMachine ? "this computer" : scope.machineName;
   const why = reason === "signed_out"
-    ? `Sign in to ${BRAND.NAME} and this cap follows the project to every computer. Until then it is this computer's, and counts this computer's turns.`
+    ? `Sign in to ${BRAND.NAME} and this cap follows the project to every computer. Until then it is ${computer}'s, and counts ${computer}'s turns.`
     : reason === "account_unavailable"
-      ? `${BRAND.NAME}'s background service here runs without your account's settings, so this computer uses its own cap and counts its own turns.`
-      : "This folder has no GitHub repository, so its spend cap stays on this computer and counts this computer's turns.";
+      ? `${BRAND.NAME}'s background service here runs without your account's settings, so this cap is ${computer}'s and counts ${computer}'s turns.`
+      : `This folder has no GitHub repository, so its spend cap stays on ${computer} and counts ${computer}'s turns.`;
 
   if (!projectPin) {
     return <BudgetSection hint={`${why} ${scope.online ? "Open this project on a computer to set it." : `${scope.machineName} is offline.`}`} />;

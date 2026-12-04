@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react";
+import { registerAccountOwnedCache } from "../../state/accountOwnedCaches";
 
 /**
  * The last frame each lane's desktop painted, and nothing else.
@@ -65,12 +66,15 @@ export function clearMacDesktopFrame(laneId: string): void {
   notify(laneId);
 }
 
-/** Test-only reset. Module state outlives a test file otherwise. */
+/** Every lane's picture goes: a change of account, and between tests. */
 export function resetMacDesktopFrames(): void {
   const laneIds = [...frames.keys()];
   frames.clear();
   for (const laneId of laneIds) notify(laneId);
 }
+
+// A lane's picture may come from another machine or a cloud Mac of the account.
+registerAccountOwnedCache("macDesktopFrames", resetMacDesktopFrames);
 
 export function subscribeMacDesktopFrame(laneId: string, listener: () => void): () => void {
   let listeners = subscribers.get(laneId);

@@ -45,6 +45,7 @@ import {
 import { invalidateProjectConfigCache } from "../../lib/projectConfigCache";
 import { useAppStore } from "../../state/appStore";
 import { noteCloudLaneMachines } from "../../state/adeCloudLaneIndex";
+import { ADE_NAVIGATE_TARGET_EVENT } from "../../lib/openExternal";
 import { noteCloudAccountRead } from "../../state/cloudAccountStore";
 import {
   MAX_SELECTED_CHAT_SESSION_RESIDENT_BYTES,
@@ -3385,6 +3386,54 @@ describe("AgentChatPane submit recovery", () => {
       expect.objectContaining({ sessionId: "session-new", text: "Start here." }),
       cloud,
     ));
+  });
+
+  it("changing between chats on two sleeping cloud computers does not open the first chat again", async () => {
+    const chats = ["a", "b"].map((id) => {
+      const session = buildSession(`session-${id}`, { laneId: `lane-${id}` });
+      const machineId = `cloud-saved:key-${id}`;
+      const binding: OpenProjectBinding = {
+        kind: "remote", key: `${machineId}:project`, targetId: machineId, runtimeName: "DAEX Cloud",
+        projectId: "project", rootPath: "", displayName: "project",
+      };
+      return { id, session, machineId, binding };
+    });
+    installAdeMocks({ sessions: chats.map((chat) => chat.session) });
+    noteCloudLaneMachines(chats.map(({ id }) => ({
+      instanceId: `inst-${id}`, machineKey: `key-${id}`, state: "stopped",
+      lane: { laneId: `lane-${id}`, laneName: `lane ${id}`, projectOrigin: "github.com/o/r" },
+    })) as never);
+    useAppStore.setState({
+      crossMachineLanesByMachineId: Object.fromEntries(chats.map(({ session, machineId, binding }) => [machineId, {
+        machineId, machineName: "DAEX Cloud", targetId: machineId, projectId: "project", binding, online: false,
+        lanes: [], sessions: [{ id: session.sessionId, laneId: session.laneId }] as any, prs: [],
+        lastSyncedAtMs: null, lanesSyncedAtMs: null, error: null,
+      }])),
+    });
+    const opened = vi.fn();
+    window.addEventListener(ADE_NAVIGATE_TARGET_EVENT, opened);
+    try {
+      const paneFor = ({ session, binding }: (typeof chats)[number]) => (
+        <MemoryRouter>
+          <AgentChatPane
+            laneId={session.laneId}
+            lockSessionId={session.sessionId}
+            hideSessionTabs
+            initialSessionSummary={session}
+            onSessionCreated={vi.fn()}
+            runtimePin={binding}
+          />
+        </MemoryRouter>
+      );
+      const view = render(paneFor(chats[0]!));
+      await screen.findByRole("textbox");
+      view.rerender(paneFor(chats[1]!));
+      await act(async () => {});
+      expect(opened).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener(ADE_NAVIGATE_TARGET_EVENT, opened);
+      noteCloudLaneMachines([]);
+    }
   });
 
   it("creates a sibling handoff chat and opens the returned work tab", async () => {

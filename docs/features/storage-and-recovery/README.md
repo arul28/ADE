@@ -551,9 +551,9 @@ optional force close). OS, remote-access, WSL, Docker, and DAEX processes are
 server-side protected and never closable. Choosing **Hide** dismisses that
 machine from the badge until memory stays healthy for 10 minutes; the full
 Memory panel remains available in **Settings → Advanced → Service status**
-(this computer) and **Settings → Machines → \<Machine\>** (any online
+(this computer) and **Settings → Your computers → \<Machine\>** (any online
 machine). On iPhone, the matching `memorychip` badge appears in the chat
-header and on **Settings → Machines → \<Machine\>**. Process names are
+header and on **Settings → Your computers → \<Machine\>**. Process names are
 returned only over authenticated user-owned `machine_stats.*` RPCs and never
 forwarded to Sentry, PostHog, or logs.
 

@@ -5,8 +5,7 @@ import {
   laneBranchVarsProblem,
   normalizeLaneBranchVarConfigs,
 } from "../../../shared/laneBranchName";
-import type { LaneBranchVarConfig, OpenProjectBinding } from "../../../shared/types";
-import { saveNewLaneDefaults } from "../../lib/newLaneDefaultsCache";
+import type { LaneBranchVarConfig } from "../../../shared/types";
 import { plainErrorText } from "../../lib/plainError";
 import { BRAND } from "../../../shared/brand";
 
@@ -39,19 +38,23 @@ function branchVarsKey(value: Record<string, LaneBranchVarConfig> | null | undef
  */
 export function useBranchVarsAutosave({
   savedVars,
-  projectRoot,
-  pin,
+  save,
   flash,
   fail,
 }: {
   savedVars: Record<string, LaneBranchVarConfig> | null | undefined;
-  projectRoot: string | null;
-  pin: OpenProjectBinding | null;
+  save: (vars: Record<string, LaneBranchVarConfig> | null) => Promise<void>;
   flash: () => void;
   fail: (message: string) => void;
 }) {
   const savedVarsKey = branchVarsKey(savedVars);
-  const [varsDraft, setVarsDraft] = useState<Record<string, LaneBranchVarConfig>>(() => savedVars ?? {});
+  const [varsDraft, setVarsDraftState] = useState<Record<string, LaneBranchVarConfig>>(() => savedVars ?? {});
+  // What was typed last, also for a save that was queued before it was drawn.
+  const varsDraftRef = useRef(varsDraft);
+  const setVarsDraft = useCallback((next: Record<string, LaneBranchVarConfig>) => {
+    varsDraftRef.current = next;
+    setVarsDraftState(next);
+  }, []);
   const [varsProblem, setVarsProblem] = useState<string | null>(null);
   const lastSentVarsKeyRef = useRef(savedVarsKey);
   useEffect(() => {
@@ -63,6 +66,8 @@ export function useBranchVarsAutosave({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savedVarsKey]);
 
+  const saveRef = useRef(save);
+  saveRef.current = save;
   const saveVarsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingVarsRef = useRef<Record<string, LaneBranchVarConfig> | null>(null);
   const saveVars = useCallback(async (next: Record<string, LaneBranchVarConfig> | null) => {
@@ -73,13 +78,13 @@ export function useBranchVarsAutosave({
     if (invalid) return;
     lastSentVarsKeyRef.current = key;
     try {
-      await saveNewLaneDefaults({ projectRoot, pin, defaults: { branchVars: next } });
+      await saveRef.current(next);
       flash();
     } catch (err) {
       lastSentVarsKeyRef.current = "";
       fail(plainErrorText(err, `${BRAND.NAME} couldn't save the branch variables.`));
     }
-  }, [fail, flash, pin, projectRoot]);
+  }, [fail, flash]);
   const flushVars = useCallback(() => {
     if (saveVarsTimerRef.current) clearTimeout(saveVarsTimerRef.current);
     saveVarsTimerRef.current = null;
@@ -95,13 +100,13 @@ export function useBranchVarsAutosave({
 
   /** One variable's config changed under `pattern`: saved after a short pause. */
   const changeVar = useCallback((pattern: string, name: string, config: LaneBranchVarConfig) => {
-    const nextDraft = { ...varsDraft, [name]: config };
+    const nextDraft = { ...varsDraftRef.current, [name]: config };
     setVarsDraft(nextDraft);
     setVarsProblem(null);
     pendingVarsRef.current = branchVarsToSave(pattern, nextDraft) ?? {};
     if (saveVarsTimerRef.current) clearTimeout(saveVarsTimerRef.current);
     saveVarsTimerRef.current = setTimeout(flushVars, BRANCH_VARS_SAVE_DELAY_MS);
-  }, [flushVars, varsDraft]);
+  }, [flushVars, setVarsDraft]);
 
   /**
    * Prepare the pruned `branchVars` patch to send atomically alongside a
@@ -117,18 +122,18 @@ export function useBranchVarsAutosave({
     pendingVarsRef.current = null;
     if (vars) setVarsDraft(vars);
     if (laneBranchPatternProblem(pattern)) return null;
-    const next = branchVarsToSave(pattern, vars ?? varsDraft);
+    const next = branchVarsToSave(pattern, vars ?? varsDraftRef.current);
     const key = branchVarsKey(next);
     if (key === lastSentVarsKeyRef.current) return null;
     const invalid = laneBranchVarsProblem(next);
     setVarsProblem(invalid);
     if (invalid) return null;
     return { branchVars: next, key };
-  }, [varsDraft]);
+  }, [setVarsDraft]);
 
   const markVarsSaved = useCallback((key: string) => {
     lastSentVarsKeyRef.current = key;
   }, []);
 
-  return { varsDraft, varsProblem, changeVar, preparePatternVarsPatch, markVarsSaved };
+  return { varsDraft, varsProblem, changeVar, flushVars, preparePatternVarsPatch, markVarsSaved };
 }

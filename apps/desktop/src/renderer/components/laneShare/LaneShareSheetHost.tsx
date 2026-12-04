@@ -1,7 +1,10 @@
-import { useEffect } from "react";
-import { LaneShareSheet } from "./LaneShareSheet";
+import { lazy, Suspense, useEffect } from "react";
 import { installAgentShareNotices } from "./laneShareAgentNotice";
 import { closeLaneShareSheet, useLaneShareStore } from "./laneShareStore";
+
+const LaneShareSheet = lazy(() =>
+  import("./LaneShareSheet").then((m) => ({ default: m.LaneShareSheet })),
+);
 
 /**
  * The one share sheet of the window, opened by `openLaneShareSheet` from any
@@ -12,11 +15,13 @@ export function LaneShareSheetHost() {
   useEffect(() => installAgentShareNotices(), []);
   if (!request) return null;
   return (
-    <LaneShareSheet
-      // A new lane or machine is a new sheet, with fresh drafts.
-      key={`${request.listKey ?? ""}:${request.laneId}`}
-      request={request}
-      onClose={closeLaneShareSheet}
-    />
+    <Suspense fallback={null}>
+      <LaneShareSheet
+        // A new lane or machine is a new sheet, with fresh drafts.
+        key={`${request.listKey ?? ""}:${request.laneId}`}
+        request={request}
+        onClose={closeLaneShareSheet}
+      />
+    </Suspense>
   );
 }

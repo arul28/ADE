@@ -101,7 +101,7 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
       "portRecoverOrphans", "portRelease", "proxyAddRoute", "proxyRemoveRoute", "proxyStart",
       "proxyStop", "refreshSnapshots", "rebaseAbort", "rebasePush", "rebaseRollback",
       "rebaseStart", "rename", "renameBranch", "resolveBranchDrift", "applyTemplate", "saveTemplate",
-      "setDefaultTemplate", "setNewLaneDefaults", "switchBranch", "unarchive", "unlinkLinearIssues",
+      "setDefaultTemplate", "setNewLaneDefaults", "setComputerBranchNames", "switchBranch", "unarchive", "unlinkLinearIssues",
       "updateAppearance",
     ],
   },
@@ -348,11 +348,13 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
     ],
   },
   project_secret: {
+    // The open card lives in the running brain's chat.
+    live: ["answerWithSaved"],
     read: [
       "list", "get",
     ],
     write: [
-      "set", "copy", "delete", "request", "exec",
+      "set", "copy", "delete", "request", "exec", "answerWithSaved",
     ],
   },
   // Passwords: agents read summaries (sites, usernames, never a value). The
@@ -360,9 +362,9 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
   // `resolveForFill` only for this computer's own desktop app.
   passwords: {
     // Sign-in needs the running brain's browser bridge and chats.
-    live: ["signin", "signup", "requestLogin"],
+    live: ["signin", "signup", "requestLogin", "answerLoginWithSaved"],
     read: ["status", "activity", "code", "list", "loginsForPage", "previewLaneEnv"],
-    write: ["saveLogin", "saveSecret", "remove", "importCsv", "importSecrets", "importLaneEnv", "exportSecrets", "sync", "resolveForFill", "setEnabled", "setCloudEnabled", "reset", "requestLogin", "signin", "signup", "recordUse", "revealValue", "passkeysForRp", "savePasskey"],
+    write: ["saveLogin", "saveSecret", "remove", "importCsv", "importSecrets", "importLaneEnv", "exportSecrets", "sync", "resolveForFill", "setEnabled", "setCloudEnabled", "reset", "requestLogin", "answerLoginWithSaved", "signin", "signup", "recordUse", "revealValue", "passkeysForRp", "savePasskey"],
   },
   // Messages on the Mac the person sits at: reading follows its Read Texts
   // switch; each text an agent sends is approved on a card first.
@@ -409,6 +411,10 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
   mcp_registry: {
     read: ["list", "chatStatus"],
     write: ["request", "remove"],
+  },
+  settings: {
+    read: ["list", "get"],
+    write: ["set", "reset"],
   },
   account_settings: {
     read: [
@@ -933,6 +939,15 @@ const BACKGROUND_WRITES = new Set<string>([
   // Reads the repository's origin from git; a composer asks it on mount.
   "github.detectRepo",
   "pr.reconcileOnFocus",
+  // A live view asks for its picture again by itself after a drop, and lets go
+  // of it when it closes. The tool's own gate (`CloudToolGate`) wakes the
+  // computer, and its "still watching" note keeps it awake.
+  "android_emulator.startStream",
+  "android_emulator.stopStream",
+  "ios_simulator.startStream",
+  "ios_simulator.stopStream",
+  "mac_desktop.startStream",
+  "mac_desktop.stopStream",
   "session.backfillDeltas",
   "session.clearWokeMarker",
   "work_tools.acknowledgeShow",

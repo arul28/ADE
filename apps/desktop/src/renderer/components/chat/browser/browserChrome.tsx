@@ -110,6 +110,11 @@ export const CHROME_STATE_DOT = "pointer-events-none absolute bottom-[3px] right
  */
 export const CHROME_FIELD_NO_HALO = "focus:shadow-none! focus-visible:shadow-none!";
 
+/** A labelled button at the end of the tab strip (the lane toggle, another machine's tabs). */
+export const CHROME_STRIP_CHIP = "mr-0.5 inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors duration-[120ms] ease-out hover:bg-fg/[0.06]";
+/** The small count on a strip chip (`+3`, `2`). */
+export const CHROME_COUNT_PILL = "shrink-0 rounded-full bg-fg/[0.08] px-1 text-[10px] leading-[14px] text-muted-fg/80";
+
 /** Every strip under the chrome row — find, handoff, approval — is this tall. */
 export const CHROME_BAR_CLASS = "h-8";
 /** The hairline that separates one strip from the next. */

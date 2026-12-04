@@ -23,7 +23,7 @@ import {
 } from "../chat/ProjectSecretCard";
 import { IntegrationConnectComposer } from "../chat/IntegrationConnectCard";
 import { ComposioConnectComposer, ConnectionApprovalComposer } from "../chat/ConnectionApprovalCard";
-import { McpServerRequestComposer } from "../chat/McpServerCard";
+import { McpServerRequestComposer } from "../chat/LazyMcpServerCard";
 import { MachineRemovalComposer } from "../chat/MachineRemovalCard";
 import { useChatMachineSessions, useCliParentChildRows } from "../chat/chatSubagentRoster";
 import type { ChatSubagentSnapshot } from "../chat/chatExecutionSummary";

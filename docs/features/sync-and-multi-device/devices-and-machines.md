@@ -79,7 +79,7 @@ still names one of the lane's simulators or emulators.
 holds the chat's copy) with its simulator session, emulator, screen and app, and
 says "Deleted" only when it deleted something. The tools pane's **Clean up** and
 archiving or deleting the chat do the same but keep a copy holding unpushed work
-(Settings › Machines deletes it on purpose).
+(Settings › Your computers deletes it on purpose).
 
 ### Run a command there
 

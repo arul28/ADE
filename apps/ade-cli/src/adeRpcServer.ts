@@ -21,6 +21,7 @@ import { QUESTION_DECLINED_MODEL_MESSAGE, answersForModel } from "../../desktop/
 import { THREAD_COMMENT_ACTION_NAMES } from "../../desktop/src/shared/threadComments";
 import { personOnlyAccountSettingRefusal } from "../../desktop/src/main/services/adeActions/actionPolicy";
 import { ownerOnlyProjectConfigChange } from "../../desktop/src/shared/settingsAgentAccess";
+import { settingValueSpec } from "../../desktop/src/shared/settingValues";
 import { CLAUDE_PLUGIN_UI_ACTION_NAMES } from "../../desktop/src/shared/claudePluginUi";
 import { COPILOT_SHELL_AUTH_ACTION_NAMES } from "../../desktop/src/shared/copilotShellAuth";
 import { COPILOT_AUTO_TIER_INPUT_VALUES } from "../../desktop/src/shared/copilotAutoTier";
@@ -7470,6 +7471,23 @@ async function runTool(args: {
             },
       };
     }
+    if ((domain === "settings" && (action === "set" || action === "reset")) || (domain === "lane" && action === "deleteTemplate")) {
+      // Who asks is stamped here, never taken from the arguments. Only the
+      // desktop is the person; an agent's shell can look like a terminal.
+      // Removing a template from a shell with no chat works as it always has,
+      // but an outside app on DAEX MCP is an agent with nobody to ask.
+      if (argsList || hasScalarArg) {
+        throw new JsonRpcError(JsonRpcErrorCode.invalidParams, `${domain}.${action} requires object arguments.`);
+      }
+      const { approval: _ignoredApproval, ...settingArgs } = rawObjectArgs;
+      const chatSessionId = stampedChatSessionIdOf(session, callerCtx);
+      const callerIsPerson = mayUseUserOnlyActions(session)
+        || (domain === "lane" && !chatSessionId && !isVerifiedAdeMcpWriteRun(session, callerCtx));
+      if (!callerIsPerson && chatSessionId && (domain === "lane" || settingValueSpec(String(settingArgs.id ?? ""))?.ask)) {
+        ensureAskUserAllowed(session);
+      }
+      scopedObjectArgs = { ...settingArgs, approval: callerIsPerson ? { by: "person" } : { by: "agent", chatSessionId } };
+    }
     if (domain === "cloud_phone" && CLOUD_PHONE_CHAT_ACTIONS.has(action)) {
       // Object arguments only: a positional one would carry a stamp of the caller's own making past this.
       if (argsList || hasScalarArg) {
@@ -7553,6 +7571,14 @@ async function runTool(args: {
         ...(safeAnalyticsArgs.event === "ade_project_opened"
           ? { dedupeKey: `${surface}_project_opened:${runtime.projectId}` }
           : { dedupeKey }),
+      };
+    }
+    if (domain === "lane" && (action === "listTemplates" || action === "getTemplate") && mayUseUserOnlyActions(session)) {
+      // The template editor shows and saves the keys and passwords everyone else reads as hidden.
+      transformScopedResult = (value) => {
+        const templates = runtime.laneTemplateService?.listTemplates() ?? [];
+        if (Array.isArray(value)) return templates;
+        return isRecord(value) ? templates.find((template) => template.id === value.id) ?? value : value;
       };
     }
     if (!callerIsCto && domain === "chat" && action === "listCliChildSessions") {

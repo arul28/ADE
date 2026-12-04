@@ -1,10 +1,10 @@
 /* @vitest-environment jsdom */
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenProjectBinding } from "../../../../shared/types";
 import type { BuiltInBrowserRemoteTabFrame } from "../../../../shared/types/builtInBrowser";
-import { RemoteBrowserTabViewer } from "./RemoteBrowserTabs";
+import { RemoteBrowserTabViewer, useRemoteBrowserTabs } from "./RemoteBrowserTabs";
 
 type RemotePin = Extract<OpenProjectBinding, { kind: "remote" }>;
 const PIN = { kind: "remote", key: "studio" } as unknown as RemotePin;
@@ -178,5 +178,61 @@ describe("RemoteBrowserTabViewer — page size", () => {
     } finally {
       rect.mockRestore();
     }
+  });
+});
+
+describe("useRemoteBrowserTabs — the watched tab", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps a watch through a missed read, drops it when the tab is gone, and when the machine stops answering", async () => {
+    vi.useFakeTimers();
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+    const tab = { id: "tab-1", title: "Dev", url: "http://localhost:5173/" };
+    const lane = (tabs: unknown[]) => ({ browser: { tabs }, agentBrowserPresence: [] });
+    // Each poll takes the next answer: an Error is thrown, anything else returned.
+    const answers: unknown[] = [
+      lane([tab]),
+      { browser: null, agentBrowserPresence: [] }, // its desktop did not answer
+      lane([tab]),
+      lane([]), // the tab closed over there
+      lane([tab]),
+      new Error("offline"),
+      new Error("offline"),
+      new Error("offline"),
+    ];
+    const getLaneState = vi.fn(async () => {
+      const next = answers.shift();
+      if (next instanceof Error) throw next;
+      return next;
+    });
+    (window as unknown as { ade: { workTools: Record<string, unknown> } }).ade.workTools.getLaneState = getLaneState;
+    const poll = () => act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+
+    const { result } = renderHook(() => useRemoteBrowserTabs(PIN, "lane-1", null));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.tabs.map((entry) => entry.id)).toEqual(["tab-1"]);
+    act(() => result.current.watch("tab-1"));
+
+    await poll(); // the missed read
+    expect(result.current.watchedTabId).toBe("tab-1");
+    await poll();
+    expect(result.current.watchedTabId).toBe("tab-1");
+    await poll(); // a real, empty list
+    expect(result.current.watchedTabId).toBeNull();
+
+    await poll();
+    act(() => result.current.watch("tab-1"));
+    await poll();
+    await poll();
+    expect(result.current.watchedTabId).toBe("tab-1");
+    await poll(); // the third failure in a row
+    expect(result.current.watchedTabId).toBeNull();
+    expect(result.current.tabs).toEqual([]);
   });
 });

@@ -309,7 +309,7 @@ export function ProjectsSettingsPage() {
     <ModernSection
       group="Projects"
       anchor="projects-list"
-      title="Your projects"
+      title="On your account"
       hint={projects
         ? `${projects.length} ${projects.length === 1 ? "project" : "projects"} on your account. Open one to see its copies on each computer.`
         : "The projects on your account, and their copies on each computer."}

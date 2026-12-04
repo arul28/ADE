@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { openExternalUrl, tryOpenExternalUrl } from "./openExternal";
 import { publishAccountStatus, SIGNED_OUT_ACCOUNT } from "./account";
 import { isWebClientMode } from "./webClientMode";
 import type {
@@ -99,6 +98,7 @@ export function useAccountLogin(options?: {
       const expiresAtMs = Date.parse(start.expiresAt);
       deadlineMs = (Number.isFinite(expiresAtMs) ? expiresAtMs : Date.now() + FALLBACK_LOGIN_WAIT_MS)
         + LOGIN_DEADLINE_MARGIN_MS;
+      const { openExternalUrl } = await import("./openExternal");
       openExternalUrl(start.authorizeUrl);
     } catch (err) {
       if (attemptRef.current !== attemptId) return;
@@ -226,7 +226,7 @@ export async function runAccountDeviceLogin(options: {
     return { status: "cancelled" };
   }
 
-  const openUrl = options.openUrl ?? tryOpenExternalUrl;
+  const openUrl = options.openUrl ?? (await import("./openExternal")).tryOpenExternalUrl;
   const signInUrl = start.verificationUriComplete ?? start.verificationUri;
   const browserOpened = (await openUrl(signInUrl)) !== false;
   options.onPrompt?.({

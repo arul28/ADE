@@ -15,7 +15,7 @@ import { getGitHubSnapshotCoalesced, listPrsCoalesced } from "../../lib/prReadCa
 import { useAccountStatus } from "../../lib/account";
 import { useAppStore } from "../../state/appStore";
 import { useActiveRepositoryReader } from "../../state/repositoryScope";
-import { usageProviderLogo } from "../terminals/ToolLogos";
+import { LazyUsageProviderLogo } from "../usage/LazyUsageProviderLogo";
 import { providerColor } from "../usage/providerColors";
 import { usageLeftLevel, usageLeftLevelColor } from "../usage/usageDesign";
 import { fillMissingDays } from "../usage/ActivityHeatmap";
@@ -392,7 +392,6 @@ export function LimitsMachinesCard({ machineRows, webMode, usage }: { machineRow
               <span className="ade-home-muted">{usage.loaded ? "No provider limits reported yet." : "Reading limits…"}</span>
             ) : (
               rings.map(({ provider, line, accounts }) => {
-                const Logo = usageProviderLogo(provider);
                 const left = Math.round(Math.max(0, Math.min(100, line.percentLeft)));
                 const level = usageLeftLevel(left);
                 const color = usageLeftLevelColor(level, providerColor(provider, theme));
@@ -400,7 +399,7 @@ export function LimitsMachinesCard({ machineRows, webMode, usage }: { machineRow
                   <button key={provider} type="button" className="ade-home-ring-item" onClick={openUsageDetails} title={line.title}>
                     <span className="ade-home-ring-wrap">
                       <Ring percentLeft={left} color={color} />
-                      <span className="ade-home-ring-logo"><Logo size={14} /></span>
+                      <span className="ade-home-ring-logo"><LazyUsageProviderLogo provider={provider} size={14} /></span>
                     </span>
                     <span className="ade-home-ring-value kit-num" data-level={level}>{left}%</span>
                     <span className="ade-home-ring-name">

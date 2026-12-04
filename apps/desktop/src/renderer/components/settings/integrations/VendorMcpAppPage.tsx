@@ -11,6 +11,7 @@ import { ArrowSquareOut, ArrowsClockwise, Plus } from "@phosphor-icons/react";
 import {
   defaultProjectScopeForMcpCatalogue,
   matchMcpCatalogue,
+  mcpCatalogueEntry,
   mcpCatalogueSecretValue,
   mcpCatalogueServer,
   type McpCatalogueEntry,
@@ -581,5 +582,29 @@ export function VendorMcpAppPage({
         </div>
       </Dialog>
     </div>
+  );
+}
+
+/** Looks up the full catalogue entry inside this lazy chunk so `settingsTabContent` stays off `mcpCatalogueEntries`. */
+export function VendorMcpAppPageById({
+  entryId,
+  registry,
+  scopes,
+  onOpenAdvanced,
+}: {
+  entryId: string;
+  registry: McpRegistryApi;
+  scopes: IntegrationScopesState;
+  onOpenAdvanced: () => void;
+}) {
+  const entry = mcpCatalogueEntry(entryId);
+  if (!entry) return null;
+  return (
+    <VendorMcpAppPage
+      entry={entry}
+      registry={registry}
+      scopes={scopes}
+      onOpenAdvanced={onOpenAdvanced}
+    />
   );
 }

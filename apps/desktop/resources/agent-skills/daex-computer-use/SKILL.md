@@ -27,6 +27,10 @@ yourself with `--machine "<name>"` (or `daex devices use`). Some steps still
 need a person there (a system-wide shortcut on a Mac, a permission prompt);
 plan for them in the same ask. Detail and limits: `references/other-machines.md`.
 
+If none fits, the lists end with what this account can run on DAEX Cloud
+(Windows, for example, with a free 90-day trial). Read **daex-cloud**, then ask
+the person, with the cost, before you start one.
+
 ## Detail files
 
 Rarely needed detail lives next to this file. Read one when its topic comes

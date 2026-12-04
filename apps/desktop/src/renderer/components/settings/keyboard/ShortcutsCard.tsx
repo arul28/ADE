@@ -22,6 +22,7 @@ import { beginKeyCapture } from "../../../lib/keyboardClaims";
 import { showToast } from "../../app/toast/toastStore";
 import { confirmDialog } from "../../ui/dialog";
 import { IntegrationCard } from "../integrations/IntegrationChrome";
+import { SharedSettingsButton } from "../where/SharedSettingsButton";
 import { BindingCaps, KeyCaps } from "./keyboardParts";
 import { plainErrorText } from "../../../lib/plainError";
 import { BRAND } from "../../../../shared/brand";
@@ -381,10 +382,11 @@ export function ShortcutsCard({
         <span className="kit-tag" data-tone="warn">{notes.size === 1 ? "1 needs a look" : `${notes.size} need a look`}</span>
       ) : null}
       actions={(
+        <>
+        <SharedSettingsButton group="shortcuts" setting="Shortcuts" only="same" />
         <button
           type="button"
           className="ade-modern-btn"
-          data-size="sm"
           disabled={!overrides.length}
           onClick={async () => {
             const ok = await confirmDialog({
@@ -398,6 +400,7 @@ export function ShortcutsCard({
           <ArrowCounterClockwise size={12} />
           Reset all
         </button>
+        </>
       )}
     >
       <div className="ade-kbp-toolbar">

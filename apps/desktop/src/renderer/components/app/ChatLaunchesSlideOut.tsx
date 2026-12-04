@@ -10,9 +10,9 @@ import {
   dismissChatLaunches,
   getChatLaunchOriginClientId,
   useChatLaunchSelector,
-  type ChatLaunchDismissal,
-  type ChatLaunchEntry,
 } from "../../state/chatLaunchStore";
+import { selectSlideOutLaunches, useChatLaunchSlideOutVisible } from "./chatLaunchSlideOutVisibility";
+export { selectSlideOutLaunches, useChatLaunchSlideOutVisible };
 import { STANDARD_EASE } from "../../lib/motion";
 import { cn } from "../ui/cn";
 import { cancelChatLaunch } from "../chat/launch/chatLaunchActions";
@@ -50,34 +50,10 @@ function launchTone(failed: boolean, succeeded: boolean): NoticeTone {
 
 export const CHAT_LAUNCH_SLIDE_OUT_AUTO_DISMISS_MS = 3_000;
 
-/** The launches the slide-out shows, oldest first: this window's, not cancelled, dismissed or watched. */
-export function selectSlideOutLaunches(
-  entries: Record<string, ChatLaunchEntry>,
-  dismissed: Record<string, ChatLaunchDismissal>,
-  watched: Record<string, number>,
-  originClientId: string,
-): ChatLaunchSnapshot[] {
-  return Object.values(entries)
-    .map((entry) => entry.snapshot)
-    .filter((launch) => launch.originClientId === originClientId
-      && launch.phase !== "cancelled"
-      && !dismissed[launch.launchId]
-      && !watched[launch.launchId])
-    .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
-}
-
 function useSlideOutLaunches(): ChatLaunchSnapshot[] {
   return useChatLaunchSelector(
     (state) => selectSlideOutLaunches(state.entries, state.dismissed, state.watched, getChatLaunchOriginClientId()),
     (a, b) => a.length === b.length && a.every((launch, index) => launch === b[index]),
-  );
-}
-
-/** Cheap boolean for the app shell: is there anything for the slide-out to show? */
-export function useChatLaunchSlideOutVisible(): boolean {
-  return useChatLaunchSelector(
-    (state) => selectSlideOutLaunches(state.entries, state.dismissed, state.watched, getChatLaunchOriginClientId()).length > 0,
-    (a, b) => a === b,
   );
 }
 

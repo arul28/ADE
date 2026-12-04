@@ -1238,6 +1238,36 @@ focus or a settings change, one `serverLaunchStatus` per card event, one
 account key-names read per provider page open, and one `projectOverview` plus
 one `diff.getChanges` per resting lane open.
 
+### Web client speed pass (PR #2958), 2026-12-03
+
+Same Mac Studio (M4 Max, 36 GB, Chrome 158 headless), `npm run bench:webclient -- --skip-build --skip-chat --runs 3` (medians, load average 68–75 from other agents), compared against `main` right after PR #2952 (`0982988253`). Ceilings are unchanged.
+
+| Signed-out metric | `main` (`0982988253`) | `daex/web-client-speed` | Ceiling |
+| --- | ---: | ---: | ---: |
+| Startup entry graph (KB, raw) | 585.6 (44 JS) | 256.5 (7 JS) | 900 CI / 1,000 deploy |
+| Cold signed-out requests | 95 | 24 | 60 |
+| Cold signed-out JS (KB) | 1,292.7 | 533.2 | 950 |
+| Cold signed-out transfer (KB) | 1,643.2 | 869.4 | 2,000 |
+| Cold signed-out CSS (KB) | 94.7 | 91.5 | — |
+| Cold signed-out heap after GC (MB) | 4.2 | 2.9 | 3.5 |
+| Sign-in card visible (ms) | 120 | 89.0 | 190 |
+| Long-task total (ms) | 0 | 0 | 10 |
+
+Signed-in cold boot on Home (production build served locally in headless Chrome with seeded `IndexedDB` `oauthSession` and intercepted account routes):
+
+| Signed-in Home metric | `main` (`0982988253`) | `daex/web-client-speed` |
+| --- | ---: | ---: |
+| Static HTTP requests | ~585 | 106 |
+| JS HTTP requests | 544 | 86 |
+| JS transferred (KB) | 7,079 | 4,203.3 |
+| Heap after GC, cold (MB) | ~27 | 12.99 |
+| Long-task total (ms) | >200 | 0 |
+| `GET /attention/account/settings?scope=all` | 100+ | 1 |
+| `PUT /attention/account/settings` (cold / warm) | 31 | 3 / 1 |
+| Opening Settings (lazy delta) | ~1,600 KB | 55 JS reqs, 763.5 KB |
+
+Key drivers (shared desktop + web wins noted): named `@sentry/react` imports (Sentry chunk 442 KB → 93 KB, same timing and reporting); `vite.phosphorPrune.ts` stripping unused `light`/`thin` SVG path variants across both Electron and web (-358 KB icons); `vite.webclientBootChunks.ts` consolidating ~220 micro-chunks in `App`/`WebClientRoot` into `webclient-app-boot` while asserting signed-out isolation; `webclient-boot`/`webclient-gate`/`webclient-sync` chunk grouping; Tailwind v4 `source(none)` in `index.css`; session-fenced 15 s cache + in-flight dedupe + microtask-batched `PUT` in `adapter/accountSettings.ts`; O(1) `Set` FIFO event dedupe in `adapter/agentChat.ts`; and lazy loading of secondary dialogs, Settings tabs, `ProviderLogos`, `adeTips`, `xterm`, `AdeDiffViewer` (Shiki), `mcpCatalogue`, `CreateLaneDialogHost`, `LinearIssueBrowser`, `ChatComputerUsePanel`, and `ChatSubagentsPanel`.
+
 ## Mac Studio (M4 Max), ADE-175 pass
 
 A second machine, so a second set of columns and not new values for the tables
@@ -1599,6 +1629,42 @@ Measured on 2026-12-03 on the Mac Studio, load average 9-12, with
 Requests, JS and heap are still above their ceilings, as they were before this
 change. The Sentry chunk is 442 KB of the JS and needs the owner decision noted
 above.
+
+### Web client speed pass (signed-out, signed-in boot, Settings)
+
+Measured on 2026-12-03 on the Mac Studio (Chrome/158, load average 12–14).
+Before is `0982988253` (main after PR #2952); after is this branch
+(`daex/web-client-speed`). Ceilings are unchanged; every signed-out metric is
+now under its ceiling without changing error reporting or delaying Sentry
+(named `@sentry/react` imports let Rolldown tree-shake Replay/Tracing/Feedback
+from 442 KB down to 93 KB).
+
+**Signed-out cold load** (`npm run bench:webclient -- --skip-build --skip-chat --runs 3`, median):
+
+| Metric | Before (`0982988253`) | After | Ceiling |
+|---|---:|---:|---:|
+| Startup size, raw (KB, `check-webclient-entry.mjs`) | 585.5 (44 JS files) | 269.2 (5 JS files) | 900 in CI, 1,000 at deploy |
+| Cold signed-out requests | 95 | 49 | 60 |
+| Cold signed-out transfer (KB) | 1,643.2 | 957.0 | 2,000 |
+| Cold signed-out JS (KB) | 1,292.7 | 620.2 | 950 |
+| Cold signed-out heap after GC (MB) | 4.2 | 3.3 | 3.5 |
+| Sign-in card visible (ms) | 128.9 | 122.3 | 190 |
+| Long-task total (ms) | 0 | 0 | 10 |
+
+**Signed-in production boot & Settings** (same production `dist/web-client` in
+headless Chrome with an IndexedDB-seeded test session and local CDP mock for
+account-directory + push-relay, plus static chunk graphs):
+
+| Metric | Before (`0982988253`) | After |
+|---|---:|---:|
+| Signed-in cold boot: static requests / JS requests | 580 / 544 | 444 / 415 |
+| Signed-in cold boot: JS / total static (KB) | 7,079.2 / 8,460.9 | 4,954.5 / 6,231.6 |
+| Signed-in cold boot: heap after GC (MB) | 24.57 | 18.52 |
+| Signed-in cold boot: mounted (ms) / long tasks | 343.6 / 0 ms | 298.8 / 0 ms |
+| Signed-in cold boot: API calls (`GET` / `PUT` `/attention/account/settings`) | 149 (108 GET, 31 PUT) | 14 (1 GET, 3 PUT) |
+| Signed-in warm boot: API calls (`GET /attention/account/settings`) | 22 (10 GET) | 13 (1 GET) |
+| `App` static chunk graph (raw / gzip) | 5,976.3 KB / 1,968.7 KB | 3,182.8 KB / 1,102.5 KB |
+| `SettingsPage` static chunk graph (raw / gzip) | 7,845.8 KB / 2,463.1 KB | 3,018.6 KB / 986.9 KB |
 
 ### Under load: four projects open
 

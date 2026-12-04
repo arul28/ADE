@@ -5,8 +5,6 @@ import type { OpenProjectBinding } from "../../../shared/types";
 import type { ContextMenuEntry } from "../ui/ContextMenu";
 import type { CloneLocallyTarget } from "./CloneLocallyDialog";
 import type { ProjectIconDialogTarget } from "./ProjectIconDialog";
-import { openProjectNameDialog } from "./ProjectNameDialog";
-import { openMoveProjectDialog } from "../projectMove/ProjectMoveHost";
 import { isMacPlatform } from "../../lib/platform";
 import { isAdeAvailable } from "../../lib/adeAvailability";
 import { BRAND } from "../../../shared/brand";
@@ -120,13 +118,16 @@ export function projectMenuSections(
       icon: PencilSimple,
       disabled: Boolean(unnamedRemote),
       ...(unnamedRemote ? { title: `This project has no repository, so its name is kept on ${remote.runtimeName || "the computer that has it"}.` } : {}),
-      onSelect: () =>
-        openProjectNameDialog({
-          currentName: shownName,
-          folderName: folderNameOf(project.rootPath),
-          rootPath: remote ? null : project.rootPath,
-          gitOriginUrl,
-        }),
+      onSelect: () => {
+        void import("./ProjectNameDialog").then((m) =>
+          m.openProjectNameDialog({
+            currentName: shownName,
+            folderName: folderNameOf(project.rootPath),
+            rootPath: remote ? null : project.rootPath,
+            gitOriginUrl,
+          }),
+        );
+      },
     });
     const folderBlock = projectFolderActionBlock(project);
     const folderHint = folderBlock ? (remote ? `On ${remote.runtimeName || "another computer"}` : !isMacPlatform() ? "macOS only" : undefined) : undefined;
@@ -139,7 +140,11 @@ export function projectMenuSections(
         icon: Textbox,
         disabled: folderBlock !== null,
         ...(folderBlock ? { title: folderBlock, hint: folderHint } : {}),
-        onSelect: () => openMoveProjectDialog({ ...folderTarget, mode: "rename" }),
+        onSelect: () => {
+          void import("../projectMove/ProjectMoveHost").then((m) =>
+            m.openMoveProjectDialog({ ...folderTarget, mode: "rename" }),
+          );
+        },
       },
       {
         kind: "item",
@@ -148,7 +153,11 @@ export function projectMenuSections(
         icon: FolderSimpleDashed,
         disabled: folderBlock !== null,
         ...(folderBlock ? { title: folderBlock, hint: folderHint } : {}),
-        onSelect: () => openMoveProjectDialog({ ...folderTarget, mode: "move" }),
+        onSelect: () => {
+          void import("../projectMove/ProjectMoveHost").then((m) =>
+            m.openMoveProjectDialog({ ...folderTarget, mode: "move" }),
+          );
+        },
       },
     );
   }

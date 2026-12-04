@@ -138,7 +138,7 @@ export function createChatSpendCapGate<M extends { session: GateSession }>(deps:
       const presentation: ChatErrorPresentation = {
         title: "Spend cap reached",
         body: decision.message,
-        nextAction: "Change the spend cap in Settings › Project › Agents, then send again.",
+        nextAction: "Change the spend cap in Settings › Usage, then send again.",
       };
       deps.emitEvent(managed, {
         type: "error",

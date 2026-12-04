@@ -723,7 +723,12 @@ let cloudSponsoredPickVariant = "sponsored_pick"
 /// refused because no ad showed for a long time (`free_models_no_cards`)
 /// still gets its ad, under the person's request alone. That ad request is
 /// what lets the models run again (the desktop's `lastFinishedTurn` does the same).
-func cloudSponsoredLastFinishedTurn(_ events: [WorkChatEnvelope], pausedRecovery: Bool = false) -> CloudSponsoredTurn? {
+/// `historyBefore`: `events` is the newest window of a longer chat (a sleeping
+/// computer's saved copy reads its newest part first; a long turn's tool output
+/// fills the phone's window). A turn whose request lies before that window
+/// still gets its card, under the agent's reply alone: the phone never reads
+/// older history only to ask for an ad.
+func cloudSponsoredLastFinishedTurn(_ events: [WorkChatEnvelope], pausedRecovery: Bool = false, historyBefore: Bool = false) -> CloudSponsoredTurn? {
   var doneIndex: Int?
   var doneTurnId = ""
   var refusedForAds = false
@@ -746,11 +751,13 @@ func cloudSponsoredLastFinishedTurn(_ events: [WorkChatEnvelope], pausedRecovery
   guard let doneIndex, !doneTurnId.isEmpty else { return nil }
   var reply: [String] = []
   var request = ""
+  var reachedRequest = false
   var index = doneIndex - 1
   back: while index >= 0 {
     switch events[index].event {
     case .userMessage(let text, _, _, _, _, _):
       request = text
+      reachedRequest = true
       break back
     case .assistantText(let text, let turnId, _):
       let own = turnId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -764,10 +771,15 @@ func cloudSponsoredLastFinishedTurn(_ events: [WorkChatEnvelope], pausedRecovery
   }
   let answer = cloudSponsoredTail(reply.reversed().joined())
   let asked = cloudSponsoredTail(request)
+  let finishedAt = workActivityTimestamp(events[doneIndex].timestamp)
+  // The request is older than the window this phone holds: the reply alone.
+  if !reachedRequest, historyBefore, !answer.isEmpty {
+    return CloudSponsoredTurn(turnId: doneTurnId, finishedAt: finishedAt, messages: [CloudSponsoredMessage(role: "assistant", content: answer)])
+  }
   guard !asked.isEmpty, !answer.isEmpty || refusedForAds else { return nil }
   return CloudSponsoredTurn(
     turnId: doneTurnId,
-    finishedAt: workActivityTimestamp(events[doneIndex].timestamp),
+    finishedAt: finishedAt,
     messages: answer.isEmpty
       ? [CloudSponsoredMessage(role: "user", content: asked)]
       : [CloudSponsoredMessage(role: "user", content: asked), CloudSponsoredMessage(role: "assistant", content: answer)]

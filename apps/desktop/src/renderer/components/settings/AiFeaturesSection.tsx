@@ -17,8 +17,8 @@ import { BRAND } from "../../../shared/brand";
  * from two distances.
  */
 export function AiFeaturesSection() {
-  // Scheduled work is saved in each copy of the project: the page reads the
-  // copy picked here, the tab's copy by default.
+  // The pause covers every project on every computer. The jobs listed under it
+  // are the picked copy's, the tab's copy by default.
   const copy = useProjectCopyPage(settingsCopyScope("notifications"));
   // No call while the copy's computer is offline.
   const pin = onlineCopyPin(copy);
@@ -129,7 +129,7 @@ export function AiFeaturesSection() {
         <ModernRow
           anchor="scheduled-work"
           title="Pause all scheduled work"
-          hint={unavailable ?? "Wakeups, cron tasks, and loops stay armed. Overdue work runs once on resume."}
+          hint={unavailable ?? "Pauses every project on every computer. Overdue work runs once when you resume."}
           control={
             <SettingsToggle
               label="Pause all scheduled work"

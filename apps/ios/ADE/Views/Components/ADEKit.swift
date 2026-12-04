@@ -300,9 +300,10 @@ struct ADEProviderMark: View {
   let assetName: String
   var size: CGFloat = 14
 
-  /// Assets whose SVG is one white fill (see `Assets.xcassets/Provider*`).
+  /// Assets whose SVG is one flat fill (see `Assets.xcassets/Provider*`),
+  /// drawn in the text colour. Devin's glyph is black, so it needs it too.
   static let monochrome: Set<String> = [
-    "ProviderAnthropic", "ProviderCursor", "ProviderGitHub", "ProviderKimi",
+    "ProviderAnthropic", "ProviderCursor", "ProviderDevin", "ProviderGitHub", "ProviderKimi",
     "ProviderOpenAI", "ProviderOpenCode", "ProviderQwen", "ProviderXAI",
   ]
 

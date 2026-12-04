@@ -1,11 +1,10 @@
 import { useEffect } from "react";
-import { ADE_TIPS, adeTipGroup, foundProgress } from "../../../onboarding/adeTips";
 import { foundFeaturesNow, onFeaturesFound } from "../../../onboarding/foundFeatures";
 import { onboardingSettledBeforeThisLaunch } from "../../../onboarding/onboardingProgress";
 import { suggestionsTestMode, tipCardsOff } from "../../../onboarding/situationalSuggestions";
 import { markUnaskedShown, unaskedAllowed } from "../../../onboarding/unaskedBudget";
 import { showToast } from "../../app/toast/toastStore";
-import { openAdeTips } from "./AdeTipsDialog";
+import { openAdeTips } from "./adeTipsEvents";
 import type { FoundFeatureId, FoundFeatures } from "../../../../shared/foundFeatures";
 
 /**
@@ -39,26 +38,39 @@ function mayAnnounce(found: FoundFeatures, now: number): boolean {
  * still checked in ADE Tips. Mounted once in the app shell.
  */
 export function FoundFeatureToastHost() {
-  useEffect(() => onFeaturesFound((ids: FoundFeatureId[]) => {
-    const now = Date.now();
-    const found = foundFeaturesNow();
-    if (!mayAnnounce(found, now)) return;
-    const tips = ids.map((id) => ADE_TIPS.find((tip) => tip.id === id)).filter((tip) => tip != null);
-    const first = tips[0];
-    if (!first) return;
-    const { found: count, total } = foundProgress(found);
-    const TipIcon = first.icon;
-    markUnaskedShown(now);
-    showToast({
-      id: "feature-found",
-      tone: "accent",
-      badge: "Found",
-      eyebrow: `${count} of ${total}`,
-      title: tips.length === 1 ? first.title : `${first.title} and ${tips.length - 1} more`,
-      message: tips.length === 1 ? first.sentence : undefined,
-      icon: <TipIcon size={18} weight="duotone" color={adeTipGroup(first.group).hue} />,
-      actions: [{ label: "See all", onClick: () => openAdeTips(first.id) }],
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = onFeaturesFound((ids: FoundFeatureId[]) => {
+      const now = Date.now();
+      const found = foundFeaturesNow();
+      if (!mayAnnounce(found, now)) return;
+      void import("../../../onboarding/adeTips").then(({ ADE_TIPS, adeTipGroup, foundProgress }) => {
+        if (!active) return;
+        const currentNow = Date.now();
+        const currentFound = foundFeaturesNow();
+        if (!mayAnnounce(currentFound, currentNow)) return;
+        const tips = ids.map((id) => ADE_TIPS.find((tip) => tip.id === id)).filter((tip) => tip != null);
+        const first = tips[0];
+        if (!first) return;
+        const { found: count, total } = foundProgress(currentFound);
+        const TipIcon = first.icon;
+        markUnaskedShown(currentNow);
+        showToast({
+          id: "feature-found",
+          tone: "accent",
+          badge: "Found",
+          eyebrow: `${count} of ${total}`,
+          title: tips.length === 1 ? first.title : `${first.title} and ${tips.length - 1} more`,
+          message: tips.length === 1 ? first.sentence : undefined,
+          icon: <TipIcon size={18} weight="duotone" color={adeTipGroup(first.group).hue} />,
+          actions: [{ label: "See all", onClick: () => openAdeTips(first.id) }],
+        });
+      }).catch(() => undefined);
     });
-  }), []);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
   return null;
 }

@@ -4,7 +4,6 @@
  * sheet's machine, in step 2 of the shared sign-in frame.
  */
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { TerminalView } from "../../terminals/TerminalView";
 import { openExternalUrl } from "../../../lib/openExternal";
 import { requirePin } from "../../../state/repositoryScope";
 import { useThisComputerCopyPin } from "../ProjectCopyScope";
@@ -13,6 +12,9 @@ import type { SignInStage } from "./signInSheetParts";
 import { SignInSheetFrame, useSuccessHold, type SignInMachine, type SignInSheetView } from "./signInSheetFrame";
 import { plainErrorText } from "../../../lib/plainError";
 import { BRAND } from "../../../../shared/brand";
+
+// xterm (~330 KB) loads only when a terminal sign-in sheet actually starts a PTY.
+const TerminalView = React.lazy(() => import("../../terminals/TerminalView").then((m) => ({ default: m.TerminalView })));
 
 /** The terminal sign-in re-reads the saved login this often (its old cadence). */
 const TERMINAL_AUTH_POLL_MS = 4_000;
@@ -208,14 +210,16 @@ export function TerminalSignInSheet({
           min-height, and a 0-height host never subscribes to its PTY.
         */}
         <div className="ade-sis-terminal">
-          <TerminalView
-            key={`${providerId}:${terminal.sessionId}`}
-            ptyId={terminal.ptyId}
-            sessionId={terminal.sessionId}
-            runtimePin={shellPin}
-            isActive
-            className="h-full w-full"
-          />
+          <React.Suspense fallback={null}>
+            <TerminalView
+              key={`${providerId}:${terminal.sessionId}`}
+              ptyId={terminal.ptyId}
+              sessionId={terminal.sessionId}
+              runtimePin={shellPin}
+              isActive
+              className="h-full w-full"
+            />
+          </React.Suspense>
         </div>
       </>
     ) : null,

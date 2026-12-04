@@ -48,6 +48,7 @@ import type { WhereScope } from "../shared/whereScope";
 import type {
   PasswordImportResult,
   PasswordItemSummary,
+  PasswordLoginAnswerWithSavedArgs,
   PasswordLoginSaveInput,
   PasswordSecretSaveInput,
   PasswordEnvFile,
@@ -182,7 +183,7 @@ import type {
   AppOpenSystemSettingsPaneResult,
   SystemSettingsPaneId,
 } from "../shared/types/systemSettings";
-import type { LocalizedRemoteUrl } from "../shared/remoteLoopbackUrl";
+import type { LocalizedRemoteUrl, RemoteLoopbackTunnel } from "../shared/remoteLoopbackUrl";
 import type {
   MacDesktopActionResult,
   MacDesktopClaimArgs,
@@ -253,6 +254,7 @@ import type {
   ProjectIcon,
   ProjectSecretsListResult,
   ProjectSecretSetArgs,
+  ProjectSecretAnswerWithSavedArgs,
   ProjectSecretSummary,
   ProviderInstance,
   ProviderInstanceCreateArgs,
@@ -992,6 +994,7 @@ import type {
   SetDefaultLaneTemplateArgs,
   NewLaneDefaultsSnapshot,
   NewLaneDefaultsPatch,
+  SetComputerBranchNamesArgs,
   ResolveLaneBranchVarsArgs,
   ResolveLaneBranchVarsResult,
   ApplyLaneTemplateArgs,
@@ -1995,6 +1998,8 @@ declare global {
       projectSecrets: {
         list: (pin: OpenProjectBinding) => Promise<ProjectSecretsListResult>;
         set: (args: ProjectSecretSetArgs, pin: OpenProjectBinding) => Promise<ProjectSecretSummary>;
+        /** Answer the chat's secret card with a saved item, on the chat's machine. No value crosses. */
+        answerWithSaved: (args: ProjectSecretAnswerWithSavedArgs, pin: OpenProjectBinding) => Promise<{ name: string }>;
       };
       ai: {
         /**
@@ -2831,6 +2836,10 @@ declare global {
         getNewLaneDefaults: (pin: OpenProjectBinding) => Promise<NewLaneDefaultsSnapshot>;
         setNewLaneDefaults: (
           args: { defaults: NewLaneDefaultsPatch },
+          pin: OpenProjectBinding,
+        ) => Promise<NewLaneDefaultsSnapshot>;
+        setComputerBranchNames: (
+          args: SetComputerBranchNamesArgs,
           pin: OpenProjectBinding,
         ) => Promise<NewLaneDefaultsSnapshot>;
         getDefaultTemplate: (pin: OpenProjectBinding) => Promise<string | null>;
@@ -4440,11 +4449,20 @@ declare global {
           args: BuiltInBrowserBoundsArgs,
           pin?: OpenProjectBinding | null,
         ) => Promise<BuiltInBrowserStatus>;
-        /** Resolve a loopback URL onto a forward to the pinned machine. */
+        /**
+         * Resolve a loopback URL onto a forward to the pinned machine. An
+         * address on one of this window's own forwards is read as the remote
+         * port behind it.
+         */
         localizeRemoteUrl: (
           args: { url: string },
           pin?: OpenProjectBinding | null,
         ) => Promise<LocalizedRemoteUrl>;
+        /** The tunnel a tab already on one of this window's forwards shows, or null. Makes no forward. */
+        describeOwnForward: (
+          args: { url: string },
+          pin?: OpenProjectBinding | null,
+        ) => Promise<RemoteLoopbackTunnel | null>;
         /** Tell the pinned machine this desktop took its browser-open request. */
         acknowledgeRemoteRequest: (
           args: BuiltInBrowserRemoteRequestAck,
@@ -4789,6 +4807,10 @@ declare global {
         /** Wipes every saved item on every computer. The person types `reset` first. */
         reset: (args: { confirm: "reset" }) => Promise<PasswordsStatus>;
         list: (args?: Record<string, never>, pin?: OpenProjectBinding | null) => Promise<PasswordItemSummary[]>;
+        /** Answer the chat's sign-in card with a saved login, on the chat's machine; the login gains the card's site. */
+        answerLoginWithSaved: (args: PasswordLoginAnswerWithSavedArgs, pin: OpenProjectBinding) => Promise<{ site: string; itemId: string }>;
+        /** Mac (Sonoma or later) only: the native menu under a focused password field, with AutoFill → Passwords. */
+        appleAutofillMenu?: (position: { x: number; y: number }) => Promise<void>;
         activity: (args?: Record<string, never>) => Promise<import("../shared/types/passwords").PasswordUseRecord[]>;
         code: (args: { itemId: string }) => Promise<{ code: string; secondsLeft: number } | null>;
         reveal: (args: { itemId: string; field: "password" | "username" | "value" | "notes"; copy?: boolean; label?: string }) => Promise<{ value?: string; copied?: true }>;
@@ -5576,6 +5598,8 @@ declare global {
          * (`mac_not_running`, `not_a_mac`) throws with the server's sentence.
          */
         macView?: (instanceId: string, input?: { control?: boolean }) => Promise<CloudMacViewLink | null>;
+        /** Opens or closes a framed NoMac page's picture-in-picture window; false when it couldn't. Desktop app only, as the page's own reports are. */
+        macViewPictureInPicture?: (url: string, on: boolean) => Promise<boolean>;
         /**
          * Enters a friend's invite: the pasted link (https or ade://) or the bare
          * code (no pin: account level). Once per account, never changed, within

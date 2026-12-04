@@ -207,7 +207,12 @@ Cost is an estimate, but the same estimate everywhere (`usagePricing.ts`).
 - **Set price / Map to** (`usage.setModelPriceOverride`, CTO role) write
   `<adeHome>/usage-price-overrides.json`. A price wins over every list; a Map to
   buckets and prices one model id as another. A save triggers a background
-  history refresh to re-price.
+  history refresh to re-price. Signed in, the list is the account's (row
+  `usage.modelPrices`, scope `all`): a save writes it, and every computer's
+  brain copies it to its file and re-prices. The list a computer had before
+  stays in the file as `own`. Signed out, the file is the list. A change made
+  signed out, or before the account answers, waits in the file as `unsent` and
+  joins the account's list later.
 - `AdeUsageCostSplit` splits dollars by token type and tier premium on the
   host. The replicated rollup table does not store it, so a machine fed only by
   its saved rollup shows no split.
@@ -371,7 +376,7 @@ does.
 
 ## Spend cap
 
-Settings › Project › Agents › Spend cap (`settings/BudgetCapEditor.tsx`) sets
+Settings › Usage › Spend cap (`settings/BudgetCapEditor.tsx`) sets
 caps that follow the account (ADE-233). Contract: `shared/spendCap.ts`; check:
 `budgetCapService.checkSpendCap`; counted dollars: `spendCapAccount.ts` and the
 account server's `/account/spend`

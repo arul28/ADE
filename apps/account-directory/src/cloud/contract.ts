@@ -3,6 +3,7 @@ import { PRODUCT_NAME_PATTERN } from "../../../desktop/src/shared/brandNames";
 import type { RoutineEventFacts, RoutineEventFilter } from "../../../desktop/src/shared/routineEventFilter";
 import type { SessionToolUse } from "../../../desktop/src/shared/sessionToolUse";
 import type { BotCopyModels } from "../../../desktop/src/shared/botRestingCopy";
+import type { CloudPlanId } from "./billingPaths";
 
 /**
  * The ADE Cloud routes this Worker serves. Paths and response shapes only:
@@ -199,18 +200,29 @@ export function formatCloudCents(cents: number): string {
   return `$${(cents / 100).toFixed(cents % 100 === 0 ? 0 : 2)}`;
 }
 
+import { CLOUD_BILLING_PATHS } from "./billingPaths";
+export {
+  CLOUD_BILLING_RETURN_OUTCOMES,
+  CLOUD_WEB_BILLING_RETURN_PARAM,
+  isCloudBillingReturnOutcome,
+  type CloudBillingReturnOutcome,
+  type CloudPlanId,
+} from "./billingPaths";
+export {
+  CLOUD_INVITE_ALPHABET,
+  CLOUD_INVITE_CODE_LENGTH,
+  CLOUD_INVITE_DEEPLINK_BASE,
+  CLOUD_INVITE_URL_BASE,
+  cloudInviteLink,
+  parseCloudInviteCode,
+} from "./inviteCode";
+
 export const CLOUD_PATHS = {
   access: "/cloud/access",
   account: "/cloud/account",
   templates: "/cloud/templates",
   instances: "/cloud/instances",
-  billingCheckout: "/cloud/billing/checkout",
-  billingPortal: "/cloud/billing/portal",
-  billingExtraHours: "/cloud/billing/extra-hours",
-  /** `POST` `{ planId, push, instanceIds }`: free the picked computers to fit a cheaper plan (`CloudPlanCleanupPick`). */
-  billingPlanCleanup: "/cloud/billing/plan-cleanup",
-  /** `POST {}`: save a card with no charge to start the free hours of a GitHub account younger than 30 days (`CloudFreeUnlockResult`). */
-  billingFreeUnlock: "/cloud/billing/free-unlock",
+  ...CLOUD_BILLING_PATHS,
   chats: "/cloud/chats",
   lanesWithoutComputer: "/cloud/lanes/without-computer",
   /** `GET`: this account's `CloudReferralSummary`. */
@@ -962,17 +974,6 @@ export type CloudCheckoutResult = { url: string } | { url: null; change: CloudPl
  */
 export type CloudBillingReturnTarget = "web";
 
-/** The query parameter the web client reads when Stripe sends the person back to it. */
-export const CLOUD_WEB_BILLING_RETURN_PARAM = "cloudReturn";
-
-/** How a Stripe page ended: a plan bought or left, the billing portal closed, a card saved or left. */
-export const CLOUD_BILLING_RETURN_OUTCOMES = ["done", "cancelled", "portal", "card", "card_cancelled"] as const;
-export type CloudBillingReturnOutcome = (typeof CLOUD_BILLING_RETURN_OUTCOMES)[number];
-
-export function isCloudBillingReturnOutcome(value: unknown): value is CloudBillingReturnOutcome {
-  return (CLOUD_BILLING_RETURN_OUTCOMES as readonly unknown[]).includes(value);
-}
-
 export type CloudExecResult = { exitCode: number; stdout: string; stderr: string };
 
 /**
@@ -980,9 +981,6 @@ export type CloudExecResult = { exitCode: number; stdout: string; stderr: string
  * with extra hours off). Banners read this.
  */
 export type CloudHoursState = "none" | "warn80" | "warn95" | "zero";
-
-/** Older builds know only some of these: each reads an id it doesn't know as a paid plan (`plan: "paid"`). */
-export type CloudPlanId = "free" | "plus" | "pro" | "max";
 
 /** The four sizes of the main list. */
 export type CloudTierId = "small" | "medium" | "large" | "xlarge";
@@ -1254,31 +1252,6 @@ export const CLOUD_REFERRAL_FRIEND_REASON = "referral_friend";
  * (`accountDeletion.ts`), so nothing kept names the person.
  */
 export const CLOUD_DELETED_ACCOUNT_PREFIX = "deleted:";
-/** Invite codes: this many characters of `CLOUD_INVITE_ALPHABET` (no 0/O/1/I/L). */
-export const CLOUD_INVITE_CODE_LENGTH = 8;
-export const CLOUD_INVITE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
-/** The invite page on the website; the link is this plus the code. */
-export const CLOUD_INVITE_URL_BASE = "https://ade-app.dev/invite/";
-/** What the website's "Open in ADE" button opens: the app fills the code in Settings › Account. */
-export const CLOUD_INVITE_DEEPLINK_BASE = "daex://invite/";
-
-export const cloudInviteLink = (code: string): string => `${CLOUD_INVITE_URL_BASE}${code}`;
-
-/**
- * The code in what a person pasted: the invite link, the `ade://` link, or the
- * bare code, any case, with spaces or dashes. Null when it can't be one.
- */
-export function parseCloudInviteCode(input: unknown): string | null {
-  if (typeof input !== "string") return null;
-  let text = input.trim();
-  if (!text || text.length > 300) return null;
-  const linked = text.match(/invite\/([^/?#\s]+)/i);
-  if (linked) text = linked[1]!;
-  const code = text.replace(/[\s-]+/g, "").toUpperCase();
-  if (code.length !== CLOUD_INVITE_CODE_LENGTH) return null;
-  for (const char of code) if (!CLOUD_INVITE_ALPHABET.includes(char)) return null;
-  return code;
-}
 
 export type CloudEarnedHours = {
   /** Earned hours left now, after what this period already drew. Thousandths of a Medium-hour. */
@@ -2244,7 +2217,7 @@ export type CloudWakeOutcome = { state: "awake" | "waking" | "launching" | "movi
  * computer. A sender that can't (an older ADE, files with the message) shows
  * the sentence.
  */
-export const CLOUD_COMPUTER_MOVING_CODE = "computer_moving";
+export { CLOUD_COMPUTER_MOVING_CODE, CLOUD_COMPUTER_SLEEPING_CODE } from "./errorCodes";
 export const CLOUD_COMPUTER_MOVING_SENTENCE = "This DAEX Cloud computer is moving to a new one, and a turn started now would be cut. Send again once the move is done.";
 
 /**
@@ -2256,7 +2229,6 @@ export const CLOUD_COMPUTER_MOVING_SENTENCE = "This DAEX Cloud computer is movin
  * wakes the computer through the account and starts again with the same
  * launch id. An older sender shows the computer's sentence.
  */
-export const CLOUD_COMPUTER_SLEEPING_CODE = "computer_sleeping";
 
 /* ---- The message queue for an existing cloud chat ---- */
 
@@ -5412,8 +5384,7 @@ export const CLOUD_CREDIT_SCALE_V3 = 10;
  * so an older app shows today's product with no ads. The catalog's numbers
  * and `credits.phoneMilliPerMinute` are the real ones for every app.
  */
-export const CLOUD_PRICING_HEADER = "X-ADE-Pricing";
-export const CLOUD_PRICING_VERSION = "3";
+export { CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION } from "./pricingHeader";
 
 /** What a minute of a computer or the iPhone costs now: the full price, or the ad price. */
 export type CloudPriceNow = "ad" | "full";

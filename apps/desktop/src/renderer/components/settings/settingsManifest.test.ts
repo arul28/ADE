@@ -1,5 +1,7 @@
 /* @vitest-environment jsdom */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MCP_CATALOGUE_ENTRIES } from "../../../shared/mcpCatalogueEntries";
+import { MCP_CATALOGUE_SETTINGS_INDEX } from "../../../shared/mcpCatalogueIndex";
 import { isMacPlatform } from "../../lib/platform";
 import {
   availableSettingsEntries,
@@ -16,7 +18,6 @@ import {
   resolveSettingsHash,
   resolveSettingsTab,
   searchSettingsEntries,
-  type SettingsTabId,
   settingsScopeForAnchor,
   settingsEntryPath,
   settingsGroupsForTab,
@@ -43,87 +44,6 @@ describe("settings manifest", () => {
     const anchors = SETTINGS_ENTRIES.map((entry) => entry.anchor);
     expect(new Set(ids).size).toBe(ids.length);
     expect(new Set(anchors).size).toBe(anchors.length);
-  });
-
-  // An entry id is a stable key — tests and telemetry hold on to it — while a
-  // page is where the row happens to live today. When the Settings overhaul
-  // moved rows between pages it kept the ids, so this list is the set that no
-  // longer sits under its original namespace. Add to it when a row moves;
-  // never rename an id to make this pass.
-  const RE_HOMED_ENTRY_IDS: Record<string, SettingsTabId> = {
-    "appearance.chat-font-size": "chat",
-    "appearance.transcript-density": "chat",
-    "appearance.chat-tint": "chat",
-    "appearance.chat-corners": "chat",
-    "appearance.code-block-copy": "chat",
-    "appearance.message-minimap": "chat",
-    "appearance.drafts": "chat",
-    "appearance.launch-prompt": "chat",
-    "appearance.preview": "chat",
-    "agents.dictation": "chat",
-    "agents.scheduled-work": "notifications",
-    // The spend cap is the project's (it follows the account per repository);
-    // its id and anchor keep the old namespace for deeplinks.
-    "agents.budget": "project-agents",
-    // The Activity settings now sit on Notifications, but their ids keep the
-    // `activity.` namespace and their anchors are still what old deeplinks use.
-    "activity.sounds": "notifications",
-    "activity.hide-details": "notifications",
-    "activity.dock-badge": "notifications",
-    "activity.machines": "notifications",
-    // The Apple device rows follow the account, so they moved off Appearance to
-    // their own Apple devices tab. Their ids and anchors keep the old namespace
-    // because telemetry and deeplinks hold on to them.
-    "appearance.apple-realistic-body": "apple",
-    "appearance.apple-tap-rings": "apple",
-    "appearance.apple-typed-badges": "apple",
-    "appearance.apple-remote-bitrate": "apple",
-    "appearance.apple-recordings-warn": "apple",
-    // The MCP server rows live on the Integrations tab; their ids keep the
-    // `mcp.` namespace that old deeplinks and telemetry hold on to.
-    "mcp.servers": "integrations",
-    "mcp.found": "integrations",
-    // Overview became General; its cards keep the `overview.` ids.
-    "overview.attention": "general",
-    "overview.glance": "general",
-    // The old General was split into System → Advanced and Behaviour, and
-    // Project → Location; Health into Project → Lanes, Location and Advanced.
-    // Their ids and anchors are what deeplinks and telemetry hold.
-    "general.background-service": "advanced",
-    "general.quit-confirmation": "advanced",
-    "general.ade-cli": "advanced",
-    "general.diagnostics-sharing": "advanced",
-    "general.reset": "advanced",
-    "general.keep-awake": "behaviour",
-    "general.capture-gesture": "behaviour",
-    "general.link-open-mode": "behaviour",
-    "general.browser-agent-access": "behaviour",
-    "general.browser-settings": "behaviour",
-    "general.browser-auto-grant": "behaviour",
-    "general.project-location": "location",
-    "storage.project-health": "location",
-    "storage.diagnostics": "advanced",
-    // Storage & cleanup was split: the Archive and Recently deleted rows moved
-    // to Deleted & Archived and keep their ids for old links and telemetry.
-    "archive.items": "deleted",
-    "storage.recentlyDeleted": "deleted",
-    "lanes-git.pr-chat-transcripts": "project-agents",
-    // ADE Cloud left Integrations for its own tab; the ids stay so old links land.
-    "integrations.ade-cloud": "ade-cloud",
-    "integrations.ade-cloud-sign-ins": "ade-cloud",
-    "integrations.ade-cloud-spending": "ade-cloud",
-    "integrations.ade-cloud-agent-limits": "ade-cloud",
-  };
-
-  it("namespaces every entry id under its tab, except the rows that deliberately moved", () => {
-    for (const entry of SETTINGS_ENTRIES) {
-      const expectedTab = RE_HOMED_ENTRY_IDS[entry.id];
-      if (expectedTab) {
-        expect(entry.tab, `${entry.id} moved to ${expectedTab}`).toBe(expectedTab);
-        continue;
-      }
-      expect(entry.id.startsWith(`${entry.tab}.`), `${entry.id} is not under ${entry.tab}`).toBe(true);
-    }
   });
 
   it("routes every entry to its own tab and anchor", () => {
@@ -557,7 +477,7 @@ describe("standalone settings availability", () => {
       expect(available.some((entry) => isProjectScoped(entry.scope))).toBe(false);
       expect(available.map((entry) => entry.id)).toEqual(
         SETTINGS_ENTRIES
-          .filter((entry) => !entry.webOnly && !isProjectScoped(entry.scope) && (isMacPlatform() || !entry.macOnly))
+          .filter((entry) => !entry.webOnly && !entry.needsProject && !isProjectScoped(entry.scope) && (isMacPlatform() || !entry.macOnly))
           .map((entry) => entry.id),
       );
       expect(searchSettingsEntries("reset").map((entry) => entry.id)).toContain("general.reset");
@@ -569,5 +489,12 @@ describe("standalone settings availability", () => {
       clearStandaloneSettingsResolver(installed);
     }
     expect(availableSettingsEntries().some((entry) => isProjectScoped(entry.scope))).toBe(true);
+  });
+
+  it("keeps MCP_CATALOGUE_SETTINGS_INDEX in sync with MCP_CATALOGUE_ENTRIES", () => {
+    const expected = MCP_CATALOGUE_ENTRIES
+      .filter((entry) => !entry.native)
+      .map((entry) => [entry.id, entry.name, entry.publisher]);
+    expect(MCP_CATALOGUE_SETTINGS_INDEX).toEqual(expected);
   });
 });

@@ -36,6 +36,8 @@ import {
 } from "../../../shared/laneNameFallback";
 import type {
   LaneBranchNameCheck,
+  LaneBranchNames,
+  LaneBranchNaming,
   LaneLifecycleEvent,
   LaneLinearIssue,
   LaneType,
@@ -43,6 +45,7 @@ import type {
   NewLaneDefaultsSnapshot,
   RenameLaneBranchArgs,
   RenameLaneBranchResult,
+  SetComputerBranchNamesArgs,
 } from "../../../shared/types";
 import type { NewLaneSettingsStore } from "./newLaneSettingsStore";
 import { assertLaneIdArg } from "./laneIdArg";
@@ -58,6 +61,48 @@ type LaneBranchRow = {
   worktree_path: string;
   color: string | null;
 };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function readNaming(value: unknown): LaneBranchNaming {
+  const naming = (isRecord(value) ? value : {}) as Partial<LaneBranchNaming>;
+  const branchPattern = typeof naming.branchPattern === "string" ? naming.branchPattern.trim() : "";
+  const problem = laneBranchPatternProblem(branchPattern)
+    ?? (naming.branchVars ? laneBranchVarsProblem(naming.branchVars) : null)
+    ?? (naming.branchFallback ? laneBranchFallbackProblem(naming.branchFallback) : null);
+  if (problem) throw new AdeExpectedError(problem, "user");
+  return { ...naming, branchPattern };
+}
+
+function readComputerNaming(value: unknown): SetComputerBranchNamesArgs["computers"][number] {
+  const computer = isRecord(value) && typeof value.computer === "string" ? value.computer.trim() : "";
+  if (!isRecord(value) || !computer) throw new AdeExpectedError("Name the computer these branch names are for.", "user");
+  return { computer, naming: readNaming(value.naming) };
+}
+
+/**
+ * Caller input over RPC. Older builds send one computer's names for this
+ * project (`{ computer, naming }`; a null naming shares the project's again).
+ */
+function readBranchNames(value: unknown, current: LaneBranchNames | null): SetComputerBranchNamesArgs {
+  const raw = isRecord(value) ? value : {};
+  if (raw.everywhere === undefined && raw.computers === undefined && current) {
+    const computer = typeof raw.computer === "string" ? raw.computer.trim() : "";
+    if (!computer) throw new AdeExpectedError("Name the computer these branch names are for.", "user");
+    const others = current.computers.filter((entry) => entry.computer !== computer);
+    return {
+      everywhere: current.everywhere,
+      computers: raw.naming === null ? others : [...others, readComputerNaming(raw)],
+      projects: "this",
+    };
+  }
+  if (!Array.isArray(raw.computers) || (raw.projects !== "all" && raw.projects !== "this")) {
+    throw new AdeExpectedError("Say which computers and projects these branch names are for.", "user");
+  }
+  return { everywhere: readNaming(raw.everywhere), computers: raw.computers.map(readComputerNaming), projects: raw.projects };
+}
 
 type BranchMoveOutcome =
   | "renamed"
@@ -614,6 +659,37 @@ export function createLaneBranchNaming(deps: {
     };
   };
 
+  const accountChoices = (): Pick<NewLaneDefaultsSnapshot, "branchNames" | "startProjects"> => {
+    const settings = deps.getNewLaneSettings();
+    const branchNames = settings?.getBranchNames();
+    if (!settings || !branchNames) return {};
+    return settings.canShareWithProjects()
+      ? { branchNames, startProjects: settings.startProjects() }
+      : { branchNames: { ...branchNames, projects: "this" } };
+  };
+
+  /** Throws when the pattern is invalid, or a branch on this machine is in its way. */
+  const assertBranchPattern = async (pattern: string): Promise<void> => {
+    const problem = laneBranchPatternProblem(pattern);
+    if (problem) throw new AdeExpectedError(problem, "user");
+    // `arul/` while a branch `arul` exists: git can't make `arul/<slug>`
+    // ("cannot lock ref"), so every new lane would fail. Checked on this
+    // machine with its own `{user}`. Branches already under the folder are
+    // what the prefix makes, so they are not in the way.
+    const prefix = renderLaneBranchPrefix(pattern, await readGitUserName());
+    const folder = prefix.includes("/") ? prefix.slice(0, prefix.lastIndexOf("/")) : "";
+    if (!folder) return;
+    const folderKey = `${folder.toLowerCase()}/`;
+    const outside = (await listBranchNames()).filter((name) => !name.toLowerCase().startsWith(folderKey));
+    const clash = branchNameClash(folder, outside);
+    if (clash) {
+      throw new AdeExpectedError(
+        `A branch named "${clash}" already exists, so git can't make branches under "${prefix}". Rename that branch or choose another prefix.`,
+        "user",
+      );
+    }
+  };
+
   const getNewLaneDefaults = (): NewLaneDefaultsSnapshot => {
     const primary = deps.getAllLaneRows().find((row) => row.lane_type === "primary") ?? null;
     const defaults = getNewLaneDefaultsForCreate();
@@ -626,6 +702,7 @@ export function createLaneBranchNaming(deps: {
       branchPrefix: renderLaneBranchPrefix(defaults.branchPattern, user),
       branchUser: laneBranchSlug(user) || null,
       ...(deps.getNewLaneSettings()?.branchPatternMovedFromOldDefault() ? { branchPatternMovedFromOldDefault: true } : {}),
+      ...accountChoices(),
     };
   };
 
@@ -714,13 +791,21 @@ export function createLaneBranchNaming(deps: {
       // Caller input over RPC: a call with no arguments at all changes nothing
       // instead of throwing a TypeError (ADE-BRAIN-6X).
       const patch = args?.defaults ?? {};
-      const next: NewLaneDefaults = { ...getNewLaneDefaultsForCreate() };
+      // What every computer shares, never this computer's own branch names:
+      // saving the start would give them to everyone.
+      const next: NewLaneDefaults = { ...newLaneSettings.getDefaults() };
       if (patch.start !== undefined) {
         const start = normalizeLaneStart(patch.start);
         if (!start) throw new Error("Invalid lane start.");
         // Any branch can be the default now. Copying uncommitted changes is a
         // per-lane pick, so a saved `uncommitted` (an older client) is `local`.
         next.start = savedDefaultLaneStart(start);
+      }
+      if (patch.startProjects !== undefined && patch.startProjects !== "all" && patch.startProjects !== "this") {
+        throw new AdeExpectedError('startProjects must be "all" or "this".', "user");
+      }
+      if (patch.startProjects === "all" && next.start.from === "branch") {
+        throw new AdeExpectedError("A branch belongs to one project, so other projects can't start from it.", "user");
       }
       if (patch.templateId !== undefined) {
         const templateId = typeof patch.templateId === "string" ? patch.templateId.trim() : "";
@@ -729,25 +814,7 @@ export function createLaneBranchNaming(deps: {
       }
       if (patch.branchPattern !== undefined) {
         const pattern = typeof patch.branchPattern === "string" ? patch.branchPattern.trim() : "";
-        const problem = laneBranchPatternProblem(pattern);
-        if (problem) throw new AdeExpectedError(problem, "user");
-        // `arul/` while a branch `arul` exists: git can't make `arul/<slug>`
-        // ("cannot lock ref"), so every new lane would fail. Checked on this
-        // machine with its own `{user}`. Branches already under the folder are
-        // what the prefix makes, so they are not in the way.
-        const prefix = renderLaneBranchPrefix(pattern, await readGitUserName());
-        const folder = prefix.includes("/") ? prefix.slice(0, prefix.lastIndexOf("/")) : "";
-        if (folder) {
-          const folderKey = `${folder.toLowerCase()}/`;
-          const outside = (await listBranchNames()).filter((name) => !name.toLowerCase().startsWith(folderKey));
-          const clash = branchNameClash(folder, outside);
-          if (clash) {
-            throw new AdeExpectedError(
-              `A branch named "${clash}" already exists, so git can't make branches under "${prefix}". Rename that branch or choose another prefix.`,
-              "user",
-            );
-          }
-        }
+        await assertBranchPattern(pattern);
         next.branchPattern = pattern;
       }
       if (patch.branchVars !== undefined) {
@@ -762,7 +829,24 @@ export function createLaneBranchNaming(deps: {
         patternPicked: patch.branchPattern !== undefined,
         ...(patch.branchVars !== undefined ? { branchVars: patch.branchVars } : {}),
         ...(patch.branchFallback !== undefined ? { branchFallback: patch.branchFallback } : {}),
+        ...(patch.startProjects ? { startProjects: patch.startProjects } : {}),
       });
+      return getNewLaneDefaults();
+    },
+
+    /**
+     * The branch names of every computer at once. Another computer may be off:
+     * it reads them when it next syncs, and a branch already in the way there
+     * is checked when that computer makes a lane.
+     */
+    async setComputerBranchNames(args: SetComputerBranchNamesArgs): Promise<NewLaneDefaultsSnapshot> {
+      const newLaneSettings = deps.getNewLaneSettings();
+      if (!newLaneSettings) throw new Error("New-lane settings aren't available on this computer.");
+      const next = readBranchNames(args, newLaneSettings.getBranchNames());
+      if (next.everywhere.branchPattern !== newLaneSettings.getDefaults().branchPattern) {
+        await assertBranchPattern(next.everywhere.branchPattern);
+      }
+      newLaneSettings.setBranchNames(next);
       return getNewLaneDefaults();
     },
 

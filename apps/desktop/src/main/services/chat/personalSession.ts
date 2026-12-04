@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import { adeBundledAgentSkills } from "../../../shared/adeCliGuidance";
+import { adeBundledAgentSkills, adeOtherSystemGuidance } from "../../../shared/adeCliGuidance";
 import { adeWithheldAgentSkills, isAgentSkillNamed } from "../../../shared/agentSkillRoots";
 import { formatAdeAgentSkillRootsForPrompt } from "../../../shared/agentSkillRoots";
 import type { AgentChatPersonalProfile, AgentChatSession } from "../../../shared/types/chat";
@@ -184,6 +184,7 @@ export function buildPersonalAssistantSystemPrompt(args: {
     "No native skills? `daex skill list --text`, then `daex skill show <name> --text`.",
     "Web pages go in DAEX's browser (`daex browser`, the `daex-browser` skill), which shares the user's sign-ins; do not use a headless or external browser.",
     "For computer use, read `daex-computer-use` first. The user's own screen, apps and windows are not yours to change: act on their real screen only when they ask, and never close or quit an app you did not open.",
+    adeOtherSystemGuidance(),
     "Visuals: when there is an obvious thing to show and a picture beats prose (status across many items, a comparison, a trend), or when asked, add one ```scene block; its buttons can offer choices. Run `daex scene guide` first; check with `daex scene preview`.",
     "CLI ground truth: `daex help <command>` and `daex actions list --text`; prefer typed commands with `--text`. Read only requested `daex secrets`, never print them, and clean up processes you start.",
     ...(args.activityGuidance?.trim()

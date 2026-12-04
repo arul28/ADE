@@ -19,12 +19,12 @@ DAEX's own account data.
 | `apps/ade-cli/src/cliPasswords.ts` | `daex passwords`, `daex code`, `daex messages`. |
 | `apps/ade-cli/src/adeRpcServer.ts` | Stamps the caller's chat and `calledBy` on `passwords.signin` / `signup`, `project_secret.exec`, `messages.send`. |
 | `apps/push-relay/src/passwords.ts`, `apps/password-key-service/src/index.ts` | Sealed items, key epochs, `stale_key`; the key service that wraps each account's vault key. |
-| `apps/desktop/src/main/services/passwords/` | `passwordsDomain.ts` (the action domain), `passwordSignin.ts`, `passwordLoginRequest.ts` (sign-in card), `localPasswordsBridge.ts`, `personCheck.ts` (Touch ID / Windows Hello / confirm). |
+| `apps/desktop/src/main/services/passwords/` | `passwordsDomain.ts` (the action domain), `passwordSignin.ts`, `passwordLoginRequest.ts` (sign-in card), `localPasswordsBridge.ts`, `personCheck.ts` (Touch ID / Windows Hello / confirm), `savedCardPersonCheck.ts` (Touch ID before a saved value goes to a file), `macPasswordAutofill.ts` (the Apple Passwords menu). |
 | `apps/desktop/src/main/services/builtInBrowser/builtInBrowserLoginOffers.ts`, `builtInBrowserPasskeys.ts`, `passkeys/` | "Save to Passwords?", and the ES256 authenticator. |
 | `apps/desktop/src/preload/browserMedia.ts`, `apps/desktop/src/shared/passwordFillTarget.ts` | Tab preload (login capture, passkey hook); the one rule for which pages Passwords acts on. |
 | `apps/desktop/src/main/services/secrets/projectSecretService.ts`, `secretExec.ts`, `projectSecretEnv.ts` | A project's view of secrets and the old-store move; `daex secrets exec`; `.env` parsing and export. |
 | `apps/desktop/src/main/services/messages/`, `messagesIntegration/` | Messages reader, sender, code finder, `messages` domain. |
-| `apps/desktop/src/renderer/components/settings/passwords/`, `chat/PasswordLoginCard.tsx`, `chat/browser/BrowserPasswordsButton.tsx` | Settings, the sign-in card, the browser key button. |
+| `apps/desktop/src/renderer/components/settings/passwords/`, `chat/PasswordLoginCard.tsx`, `chat/SavedValuePicker.tsx`, `chat/browser/BrowserPasswordsButton.tsx` | Settings, the sign-in card, the cards' key button, the browser key button. |
 | `apps/ios/ADE/Services/PasswordsVault.swift`, `Views/Account/PasswordsViews.swift` | The iPhone's read-only view. |
 
 ## Gotchas
@@ -42,8 +42,9 @@ DAEX's own account data.
 - **The relay refuses browsers** on passwords and vault routes
   (`BROWSER_ACCOUNT_ROUTES`).
 - **Off, sign-out and Reset win over a sync in flight**; keep that ordering.
-- Not supported: Apple Passwords "Export to app", Mac-wide AutoFill, Activity
-  across computers.
+- Not supported: Apple Passwords "Export to app", DAEX filling other Mac apps
+  (Mac-wide AutoFill), Activity across computers. Apple Passwords can fill
+  DAEX's own card fields (see "The key button on a card").
 
 ## On by default
 
@@ -65,7 +66,8 @@ secrets), **New** and the ⋯ menu; results as toasts.
   code, **Change password**, **Delete**. Authenticator keys accept `otpauth://`.
 - **Secrets**: grouped by project ("Every project" first) with Show, Copy,
   change, delete and **Export .env**; a **This computer** tag on device-only ones;
-  **Keep on this computer only** is under More options.
+  **Keep on this computer only** is under More options. A secret can be for
+  several picked projects: one row, changed and deleted as one.
 - **Activity**: this computer's recorded uses (sign-ins, `daex secrets exec`),
   sealed locally, at most 500 rows.
 
@@ -107,6 +109,38 @@ Passwords on or off. Agent page observations never carry a filled value or a
 password, code or card field (`agentObservation.ts`), and a filled password stays
 drawn as dots even if the page reveals it.
 
+### The key button on a card
+
+The secret card and the sign-in card have a key button in their password field
+(`chat/SavedValuePicker.tsx`), on desktop only (the web reads no vault):
+
+- **Passwords & Secrets.** The list is read from the computer that runs the chat
+  (`passwords.list` through the chat's pin), so it shows what that computer can
+  use: synced items plus its own **This computer only** ones, never another
+  computer's. A pick goes back there by id and answers the card there, through
+  the card's own save (`respondToDaexCard`, never a CLI's own prompt), so no
+  value reaches the window. Both actions are person-only and need the running
+  brain.
+  - Secret card (`project_secret.answerWithSaved`): **secrets only**. A project
+    secret is the agent's to use, so a login's password never goes in one this
+    way. A **This computer only** secret stays on this computer. A pick into a
+    temporary file asks Touch ID / Windows Hello first, and the brain refuses a
+    pick that does not say where it goes.
+  - Sign-in card (`passwords.answerLoginWithSaved`): logins for the card's site
+    first; the picked login gains the card's exact address (`addLoginOrigin`).
+    A login for **another site** sits under "Other sites", asks Touch ID /
+    Windows Hello naming both sites, and the brain refuses it without
+    `otherSite`.
+  - The Touch ID checks run in desktop main before the call leaves
+    (`savedCardPersonCheck.ts`), on the argument the brain will read.
+- **Apple Passwords** (a Mac on Sonoma or later). macOS adds AutoFill →
+  Passwords to a native menu over a focused password field; DAEX's right-click
+  menu already gets it. The button's "From Apple Passwords…" masks the field,
+  focuses it and opens a Paste-only menu under it (`macPasswordAutofill.ts`,
+  `ade.passwords.appleAutofillMenu`; the window's own UI, so no pin). macOS
+  fills the field; nothing is sent until the person saves. DAEX never reads
+  Apple Passwords.
+
 ## Secrets: use, never read
 
 A secret is for **every project** (`projectScope: null`) or **one project**
@@ -114,6 +148,12 @@ A secret is for **every project** (`projectScope: null`) or **one project**
 remote). A project's commands get every-project secrets, then the project's own
 over them; within each, device-only over synced. A **this computer only** secret
 (`deviceOnly`, ids `dev_…`) never syncs.
+
+A secret for **several projects** is one copy per project, written in one step
+(`saveSecret` with `copies`, `saveSecretCopies`), so every reader finds it as
+before. The copies share a random `copyGroup`, new at each such save; any other
+save of one copy drops it, and that copy is its own row again. Adding a project
+that has its own secret of that name is refused, for a new secret too.
 
 `daex secrets` (`project_secret`, `projectSecretService`): `list`, `set`
 (`--storage device`), `delete`, `request` (the private secret card), `exec`.

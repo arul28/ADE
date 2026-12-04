@@ -5096,6 +5096,17 @@ function codexNotificationDedupKey(payload: JsonRpcEnvelope): string | null {
   }
 }
 
+/**
+ * Claude Code's own "a prompt opened" notices ("Claude needs your permission
+ * to use AskUserQuestion", "Claude is waiting for your input"). The chat
+ * already shows that prompt as its own card, so the notice only repeats it.
+ */
+const CLAUDE_PROMPT_OPENED_NOTICE = /^Claude (?:needs your permission(?: to use \S+)?|is waiting for your input)\.?$/;
+
+function isClaudePromptOpenedNotice(text: string): boolean {
+  return CLAUDE_PROMPT_OPENED_NOTICE.test(text.trim());
+}
+
 function shouldSkipDuplicateCodexNotification(runtime: CodexRuntime, payload: JsonRpcEnvelope): boolean {
   const key = codexNotificationDedupKey(payload);
   if (!key) return false;
@@ -37933,7 +37944,7 @@ export function createAgentChatService(args: {
 
     if (msg.type === "system" && record.subtype === "notification") {
       const text = compactString(record.text);
-      if (!text) return;
+      if (!text || isClaudePromptOpenedNotice(text)) return;
       const priority = compactString(record.priority) ?? "medium";
       emitChatEvent(managed, {
         type: "system_notice",
@@ -39821,7 +39832,7 @@ export function createAgentChatService(args: {
         if (msg.type === "system" && (msg as any).subtype === "notification") {
           const noticeMsg = msg as any;
           const text = typeof noticeMsg.text === "string" ? noticeMsg.text.trim() : "";
-          if (text.length > 0) {
+          if (text.length > 0 && !isClaudePromptOpenedNotice(text)) {
             const priority = typeof noticeMsg.priority === "string" ? noticeMsg.priority : "medium";
             emitChatEvent(managed, {
               type: "system_notice",
@@ -97968,6 +97979,22 @@ ${schedule.prompt}`
       const cli = agentCliActions.target(respondArgs?.sessionId, "answer");
       if (cli && await cliCardInputs.respond(respondArgs)) return;
       return cli ? await agentCliActions.respondToInput(cli, respondArgs) : await respondToInput(respondArgs);
+    },
+    /**
+     * The person's answer to a card DAEX drew itself (a saved pick on the
+     * secret or sign-in card). Never falls through to a CLI's own prompt: a
+     * card that closed meanwhile is an error, not an "allow" keypress.
+     */
+    respondToDaexCard: async (respondArgs: AgentChatRespondToInputArgs) => {
+      const cli = agentCliActions.target(respondArgs?.sessionId, "answer");
+      if (!cli) {
+        // DAEX's own cards wait in `localPendingInputs`; anything else is gone.
+        const open = managedSessions.get(respondArgs.sessionId.trim())?.localPendingInputs.has(respondArgs.itemId.trim());
+        if (!open) throw new AdeExpectedError("This card was already answered or closed.", "user");
+        return await respondToInput(respondArgs);
+      }
+      if (await cliCardInputs.respond(respondArgs)) return;
+      throw new AdeExpectedError("This card was already answered or closed.", "user");
     },
     clearAsk,
     getDeviceSources,

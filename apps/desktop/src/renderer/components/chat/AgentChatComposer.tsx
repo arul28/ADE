@@ -242,8 +242,12 @@ import { ADE_CLOUD_NAME, CloudMark } from "../remoteTargets/cloudBrand";
 import { AdeCloudMachineChip, useComposerAdeCloudLane, type ComposerAdeCloudLane } from "./AdeCloudComposerParts";
 import { LaneMoveControl } from "../laneMove/LaneMoveControl";
 import type { LaneMoveSource } from "../laneMove/laneMoveModel";
-import { GitHubIssueSelectModal } from "../app/GitHubIssueSelectModal";
-import { LinearIssueSelectModal } from "../app/LinearIssueSelectModal";
+const GitHubIssueSelectModal = React.lazy(() =>
+  import("../app/GitHubIssueSelectModal").then((m) => ({ default: m.GitHubIssueSelectModal })),
+);
+const LinearIssueSelectModal = React.lazy(() =>
+  import("../app/LinearIssueSelectModal").then((m) => ({ default: m.LinearIssueSelectModal })),
+);
 import { GITHUB_BRAND } from "../lanes/githubBrand";
 import { JiraMark, JiraStatusIcon, JIRA_BRAND } from "../lanes/jiraBrand";
 import { LinearMark, LINEAR_BRAND } from "../lanes/linearBrand";
@@ -263,7 +267,7 @@ import {
 } from "../../../shared/projectSecretRequest";
 import { IntegrationConnectComposer } from "./IntegrationConnectCard";
 import { ComposioConnectComposer, ConnectionApprovalComposer } from "./ConnectionApprovalCard";
-import { McpServerRequestComposer } from "./McpServerCard";
+import { McpServerRequestComposer } from "./LazyMcpServerCard";
 import { MachineRemovalComposer } from "./MachineRemovalCard";
 import { readNativeInputCard } from "../../../shared/nativeInputCards";
 import { PasswordLoginRequestComposer, passwordLoginSelfAnswers } from "./PasswordLoginCard";
@@ -8969,51 +8973,59 @@ function AgentChatComposerImpl({
   })), [effectiveSlashCommands]);
   const issuePickerModals = useMemo(() => (
     <>
-      <LinearIssueSelectModal
-        open={linearIssuePickerOpen}
-        ariaLabel="Attach Linear issue"
-        selectedIssue={selectedLinearContextIssue}
-        pinnedIssue={pinnedLinearIssue}
-        pinnedIssueLabel={pinnedLinearIssue ? "Linked to this lane" : "Attached to chat"}
-        actionLabel="Attach issue"
-        actionBusyLabel="Attaching issue"
-        actionDisabled={busy || parallelLaunchBusy}
-        showBranchPreview={false}
-        mode="attach"
-        onOpenChange={setLinearIssuePickerOpen}
-        onSelectIssue={(laneIssue) => {
-          onAddContextAttachment?.(makeLinearIssueContextAttachment(
-            laneIssue,
-            pinnedLinearIssue?.id === laneIssue.id ? "lane_link" : "manual",
-          ));
-        }}
-        onRemoveIssue={(issue) => {
-          const attachment = contextAttachments.find(
-            (entry) => entry.type === "linear_issue" && entry.issue.id === issue.id,
-          );
-          if (attachment) onRemoveContextAttachment?.(chatContextAttachmentKey(attachment));
-        }}
-        onOpenLinearSettings={onOpenLinearSettings}
-      />
-      <GitHubIssueSelectModal
-        open={githubIssuePickerOpen}
-        ariaLabel="Attach GitHub issue"
-        selectedIssue={selectedGitHubContextIssue}
-        mode="attach"
-        actionLabel="Attach issue"
-        actionBusyLabel="Attaching issue"
-        actionDisabled={busy || parallelLaunchBusy}
-        onOpenChange={setGitHubIssuePickerOpen}
-        onSelectIssue={(issue) => {
-          onAddContextAttachment?.(makeGitHubIssueContextAttachment(issue));
-        }}
-        onRemoveIssue={(issue) => {
-          const attachment = contextAttachments.find(
-            (entry) => entry.type === "github_issue" && entry.issue.id === issue.id,
-          );
-          if (attachment) onRemoveContextAttachment?.(chatContextAttachmentKey(attachment));
-        }}
-      />
+      {linearIssuePickerOpen ? (
+        <React.Suspense fallback={null}>
+          <LinearIssueSelectModal
+            open
+            ariaLabel="Attach Linear issue"
+            selectedIssue={selectedLinearContextIssue}
+            pinnedIssue={pinnedLinearIssue}
+            pinnedIssueLabel={pinnedLinearIssue ? "Linked to this lane" : "Attached to chat"}
+            actionLabel="Attach issue"
+            actionBusyLabel="Attaching issue"
+            actionDisabled={busy || parallelLaunchBusy}
+            showBranchPreview={false}
+            mode="attach"
+            onOpenChange={setLinearIssuePickerOpen}
+            onSelectIssue={(laneIssue) => {
+              onAddContextAttachment?.(makeLinearIssueContextAttachment(
+                laneIssue,
+                pinnedLinearIssue?.id === laneIssue.id ? "lane_link" : "manual",
+              ));
+            }}
+            onRemoveIssue={(issue) => {
+              const attachment = contextAttachments.find(
+                (entry) => entry.type === "linear_issue" && entry.issue.id === issue.id,
+              );
+              if (attachment) onRemoveContextAttachment?.(chatContextAttachmentKey(attachment));
+            }}
+            onOpenLinearSettings={onOpenLinearSettings}
+          />
+        </React.Suspense>
+      ) : null}
+      {githubIssuePickerOpen ? (
+        <React.Suspense fallback={null}>
+          <GitHubIssueSelectModal
+            open
+            ariaLabel="Attach GitHub issue"
+            selectedIssue={selectedGitHubContextIssue}
+            mode="attach"
+            actionLabel="Attach issue"
+            actionBusyLabel="Attaching issue"
+            actionDisabled={busy || parallelLaunchBusy}
+            onOpenChange={setGitHubIssuePickerOpen}
+            onSelectIssue={(issue) => {
+              onAddContextAttachment?.(makeGitHubIssueContextAttachment(issue));
+            }}
+            onRemoveIssue={(issue) => {
+              const attachment = contextAttachments.find(
+                (entry) => entry.type === "github_issue" && entry.issue.id === issue.id,
+              );
+              if (attachment) onRemoveContextAttachment?.(chatContextAttachmentKey(attachment));
+            }}
+          />
+        </React.Suspense>
+      ) : null}
       {jiraIssuePickerOpen ? (
         <JiraIssueSelectModal
           open

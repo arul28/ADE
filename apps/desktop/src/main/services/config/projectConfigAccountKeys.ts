@@ -30,6 +30,18 @@ export type MovedKeySpec = {
    * from the account would make every computer's config invalid.
    */
   validate?: true;
+  /**
+   * Where a person's change is saved. Absent: one row for the repository.
+   * - `account`: one value for every project on every computer.
+   * - `computer`: this computer's own value, for every project on it.
+   * Neither is ever copied up from a file or a repository's row: only a
+   * change a person makes writes a row.
+   */
+  home?: "account" | "computer";
+  /** The row's value when it can be used, else undefined (the row is ignored). Default: `coerce`. */
+  parseRow?: (value: unknown, coerce: (value: unknown) => unknown) => unknown;
+  /** The value a row gets for what the file would hold; undefined clears it. Default: `coerce`. */
+  toRow?: (value: unknown, coerce: (value: unknown) => unknown) => unknown;
 };
 
 /** Why a value stays in this computer's file instead of the account. */
@@ -38,7 +50,9 @@ export type MovedKeyHold =
   | { reason: "too_large" }
   | { reason: "machine_path" };
 
-export type MovedKey = MovedKeySpec & {
+export type MovedKey = Omit<MovedKeySpec, "parseRow" | "toRow"> & {
+  parseRow(value: unknown): unknown;
+  toRow(value: unknown): unknown;
   /** The file's value, or undefined when the file does not set it. */
   read(local: ProjectConfigFile): unknown;
   /** The file with `value` in this key's place (undefined removes it). */
@@ -100,11 +114,27 @@ const PR_AND_TRACKER_KEYS: readonly MovedKeySpec[] = [
   { row: "linear.batchLaunchPrompt", label: "Default prompt for Linear batch launches", path: ["ui", "linearBatchLaunchDefaultPrompt"] },
 ];
 
+/** Chat settings with one value for every project on every computer. */
+const ACCOUNT_CHAT_FIELDS = new Set([
+  "promptSuggestionsEnabled",
+  "codexPromptSuggestionsEnabled",
+  "smartDecisionsEnabled",
+  "smartChatStatusEnabled",
+  "smartSettleNudgeEnabled",
+  "smartPaletteEnabled",
+  "smartLaneEmojiEnabled",
+  "smartPlainTerminalsEnabled",
+  "modelHintMode",
+  "claudePluginUiEnabled",
+  "sendOnEnter",
+  "scheduledWorkPaused",
+]);
+
 /**
  * AI preferences (slice Y3). Not here, by design: `apiKeys` (the key store),
  * `localProviders` (servers on this computer), `customProviders` (one row
- * per provider, its own slice), and the chat's `scheduledWorkPaused` and
- * `continueAfterRestart`, which act on this computer's chats.
+ * per provider, its own slice), and the chat's `continueAfterRestart`, which
+ * acts on this computer's chats.
  */
 const AI_KEYS: readonly MovedKeySpec[] = [
   { row: "ai.mode", label: "AI mode", path: ["ai", "mode"] },
@@ -122,7 +152,15 @@ const AI_KEYS: readonly MovedKeySpec[] = [
   { row: "ai.conflictResolution", label: "Conflict resolution", path: ["ai", "conflictResolution"] },
   { row: "ai.compaction", label: "Context compaction", path: ["ai", "compaction"] },
   { row: "ai.customModelSlugs", label: "Extra models", path: ["ai", "customModelSlugs"], union: true },
-  { row: "ai.disabledProviders", label: "Turned-off providers", path: ["ai", "disabledProviders"] },
+  {
+    row: "ai.disabledProviders",
+    label: "Turned-off providers",
+    path: ["ai", "disabledProviders"],
+    home: "computer",
+    // An empty list is a value: nothing is off here, whatever an older row says.
+    parseRow: (value, coerce) => Array.isArray(value) && value.length === 0 ? [] : coerce(value),
+    toRow: (value, coerce) => coerce(value) ?? [],
+  },
   { row: "ai.workerSafety", label: "Worker safety", path: ["ai", "workerSafety"] },
   { row: "ai.featureModelOverrides", label: "Model per AI feature", path: ["ai", "featureModelOverrides"] },
   { row: "ai.featureReasoningOverrides", label: "Reasoning per AI feature", path: ["ai", "featureReasoningOverrides"] },
@@ -148,9 +186,16 @@ const AI_KEYS: readonly MovedKeySpec[] = [
     ["smartLaneEmojiEnabled", "Lane emoji"],
     ["smartPlainTerminalsEnabled", "Plain terminals"],
     ["modelHintMode", "Model hint"],
+    // One project's old pause stays in its file: only a person's change writes the row.
+    ["scheduledWorkPaused", "Pause all scheduled work"],
     // Not `jevZenCreditEnabled`: it lets ADE spend this computer's own Zen
     // sign-in, a choice made on each computer (useZenCredit).
-  ] as const).map(([field, label]): MovedKeySpec => ({ row: `ai.chat.${field}`, label, path: ["ai", "chat", field] })),
+  ] as const).map(([field, label]): MovedKeySpec => ({
+    row: `ai.chat.${field}`,
+    label,
+    path: ["ai", "chat", field],
+    ...(ACCOUNT_CHAT_FIELDS.has(field) ? { home: "account" as const } : {}),
+  })),
 ];
 
 /**
@@ -240,14 +285,17 @@ function keyFromSpec(spec: MovedKeySpec, rules: ProjectConfigRules, access?: {
     if (JSON.stringify(coerced).length > MAX_ACCOUNT_VALUE_CHARS) return { reason: "too_large" };
     return null;
   };
+  const coerce = (value: unknown): unknown => {
+    const coerced = coerceFull(value);
+    return holdOf(coerced) ? undefined : coerced;
+  };
   return {
     ...spec,
     read,
     write,
-    coerce: (value) => {
-      const coerced = coerceFull(value);
-      return holdOf(coerced) ? undefined : coerced;
-    },
+    coerce,
+    parseRow: (value) => spec.parseRow ? spec.parseRow(value, coerce) : coerce(value),
+    toRow: (value) => spec.toRow ? spec.toRow(value, coerce) : coerce(value),
     hold: (value) => holdOf(coerceFull(value)),
     combine: (accountValue, here) => {
       let next = accountValue;

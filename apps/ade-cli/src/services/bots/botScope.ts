@@ -572,6 +572,7 @@ export class BotsScope implements BotsScopeHandle {
       runtimeProfile: "chat",
       publishPushEvents: false,
       syncRuntime: { enabled: false },
+      computerSettings: () => this.options.accountStores()?.settings ?? null,
       scouts: {
         link: this.options.link,
         botsScope: {

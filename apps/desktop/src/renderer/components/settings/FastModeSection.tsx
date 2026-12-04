@@ -1,5 +1,4 @@
 import React from "react";
-import { Lightning } from "@phosphor-icons/react";
 import { setFastModeEnabled, useFastModeEnabled } from "../../lib/fastModePolicy";
 import { showToast } from "../app/toast/toastStore";
 import { ModernRow, ModernRows, ModernSection, SettingsToggle } from "./primitives";
@@ -31,8 +30,6 @@ export function FastModeSection() {
       group="Speed & spend"
       title="Speed & spend"
       hint="The paid faster tier, and who may turn it on."
-      icon={<Lightning size={16} weight="fill" />}
-      tone="amber"
     >
       <ModernRows>
         <ModernRow

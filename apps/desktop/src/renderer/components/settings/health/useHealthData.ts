@@ -20,6 +20,11 @@ export type StorageData = {
   archivedAtByKey: Map<string, string | null>;
   policy: LaneCleanupConfig;
   effectivePolicy: LaneCleanupConfig;
+  /**
+   * The cleanup rules were read. Until then `policy` is a placeholder: an edit
+   * saves the whole object, so editing the placeholder would reset every rule.
+   */
+  policyReady: boolean;
   loading: boolean;
   refreshing: boolean;
   error: string | null;
@@ -54,6 +59,7 @@ function emptyStorage(loading: boolean): StorageData {
     archivedAtByKey: new Map(),
     policy: EMPTY_POLICY,
     effectivePolicy: EMPTY_POLICY,
+    policyReady: false,
     loading,
     refreshing: false,
     error: null,
@@ -110,7 +116,7 @@ export function useHealthData(
     const request = ++storageRequest.current;
     setStorage((current) => ({
       ...current,
-      loading: !(opts.silent || opts.force) && current.snapshot == null,
+      loading: !(opts.silent || opts.force) && (current.snapshot == null || !current.policyReady),
       refreshing: Boolean(opts.silent || opts.force),
       error: null,
     }));
@@ -129,18 +135,20 @@ export function useHealthData(
         ids.set(key, lane.id);
         archivedAt.set(key, lane.archivedAt ?? null);
       }
-      setStorage({
+      setStorage((current) => ({
         snapshot: snap,
         pressureState: pressure?.state,
         laneIdByKey: ids,
         archivedAtByKey: archivedAt,
         // The brain reads older hour keys into these day keys (`coerceLaneCleanupConfig`).
-        policy: config?.local.laneCleanup ?? EMPTY_POLICY,
-        effectivePolicy: config?.effective.laneCleanup ?? EMPTY_POLICY,
+        // A failed read keeps the rules already on screen.
+        policy: config ? config.local.laneCleanup ?? EMPTY_POLICY : current.policy,
+        effectivePolicy: config ? config.effective.laneCleanup ?? EMPTY_POLICY : current.effectivePolicy,
+        policyReady: current.policyReady || config != null,
         loading: false,
         refreshing: false,
         error: null,
-      });
+      }));
     } catch (err) {
       if (request !== storageRequest.current) return;
       setStorage((current) => ({
@@ -244,6 +252,10 @@ export function useHealthData(
   React.useEffect(() => {
     if (shownMachine.current !== machineKey) {
       shownMachine.current = machineKey;
+      // With no pin the loads below return at once, so drop the old machine's reads here.
+      storageRequest.current += 1;
+      diagnosticsRequest.current += 1;
+      reportRequest.current += 1;
       setStorage(emptyStorage(wantStorage));
       setDiagnostics(EMPTY_DIAGNOSTICS);
       setReportState(emptyReport(reportAvailable, wantReport));

@@ -528,19 +528,30 @@ export function createPasswordService(args: {
     return syncing;
   }
 
-  async function writeItem(id: string, secret: PasswordItemSecret | null): Promise<void> {
+  const writeItem = (id: string, secret: PasswordItemSecret | null): Promise<void> => writeItems([[id, secret]]);
+
+  /** Save (or, for null, delete) these items in one write of this computer's cache: all of them or none. */
+  async function writeItems(writes: ReadonlyArray<readonly [id: string, secret: PasswordItemSecret | null]>): Promise<void> {
     const accountId = await ensureOpened();
     const { key, epoch } = await vaultKey(accountId);
-    const envelope = secret ? JSON.stringify(sealPasswordItem(key, { accountId, itemId: id, epoch }, secret)) : null;
+    const sealed = writes.map(([id, secret]) => ({
+      id,
+      envelope: secret ? JSON.stringify(sealPasswordItem(key, { accountId, itemId: id, epoch }, secret)) : null,
+      deleted: secret === null,
+    }));
     await withCache(async () => {
       const cache = await readCache(accountId);
-      const known = cache.items.find((item) => item.id === id);
-      cache.pending = cache.pending.filter((write) => write.id !== id);
-      cache.pending.push({ id, envelope, deleted: secret === null, ifRevision: known?.revision ?? null });
+      for (const write of sealed) {
+        const known = cache.items.find((item) => item.id === write.id);
+        cache.pending = cache.pending.filter((other) => other.id !== write.id);
+        cache.pending.push({ ...write, ifRevision: known?.revision ?? null });
+      }
       await writeCache(cache);
     });
-    if (secret) opened.set(id, secret);
-    else opened.delete(id);
+    for (const [id, secret] of writes) {
+      if (secret) opened.set(id, secret);
+      else opened.delete(id);
+    }
     void sync().catch((error: unknown) => {
       logger.warn("passwords.sync_failed", { error: error instanceof Error ? error.name : "unknown" });
     });
@@ -619,6 +630,7 @@ export function createPasswordService(args: {
       return { accountId, opened };
     },
     writeItem,
+    writeItems,
     vaultKey,
     cacheView: (accountId) => withCache(() => readCache(accountId)),
   });
@@ -643,6 +655,7 @@ export function createPasswordService(args: {
       machineKind: args.machineKind,
       cloudEnabled: args.getCloudEnabled?.() ?? null,
       itemCount,
+      secretsForSeveralProjects: true,
     };
   }
 
@@ -650,7 +663,31 @@ export function createPasswordService(args: {
    * Add a login, or change one by id. A change keeps whatever it does not
    * name: its exact sites, username, title, notes and code.
    */
-  async function saveLogin(input: { id?: string; title?: string; origins?: string[]; username?: string; password: string; notes?: string; totpUri?: string | null }): Promise<PasswordItemSummary> {
+  /**
+   * Login edits one at a time: each reads the item it changes only once the
+   * edit before it is written, so adding a site and changing the password at
+   * the same moment cannot undo each other. An edit that waited through a
+   * sign-out, a switch of account or a purge is refused, never written into
+   * the vault that is open by the time its turn comes.
+   */
+  let loginEdits: Promise<unknown> = Promise.resolve();
+  function oneLoginEditAtATime<T>(run: () => Promise<T>): Promise<T> {
+    const accountAtSubmit = args.getAccountUserId();
+    const purgesAtSubmit = purgeCount;
+    const guarded = () => {
+      if (purgeCount !== purgesAtSubmit || args.getAccountUserId() !== accountAtSubmit) throw purgedError();
+      return run();
+    };
+    const next = loginEdits.then(guarded, guarded);
+    loginEdits = next.catch(() => undefined);
+    return next;
+  }
+
+  function saveLogin(input: { id?: string; title?: string; origins?: string[]; username?: string; password: string; notes?: string; totpUri?: string | null }): Promise<PasswordItemSummary> {
+    return oneLoginEditAtATime(() => saveLoginNow(input));
+  }
+
+  async function saveLoginNow(input: { id?: string; title?: string; origins?: string[]; username?: string; password: string; notes?: string; totpUri?: string | null }): Promise<PasswordItemSummary> {
     await ensureOpened();
     const existingItem = input.id ? opened.get(input.id) : undefined;
     if (input.id && existingItem?.kind !== "login") throw new Error("That saved login no longer exists.");
@@ -931,6 +968,26 @@ export function createPasswordService(args: {
     },
 
     saveLogin,
+
+    /**
+     * Add one exact address to a saved login, keeping everything else: the
+     * person picked this login on a sign-in card for a page it was not saved
+     * for. Idempotent. Never returns a value.
+     */
+    addLoginOrigin(input: { itemId: string; origin: string }): Promise<PasswordItemSummary> {
+      return oneLoginEditAtATime(async () => {
+        await ensureOpened();
+        const secret = opened.get(input.itemId);
+        if (secret?.kind !== "login") throw new Error("That saved login no longer exists.");
+        const origin = normalizeLoginOrigin(input.origin)?.origin;
+        if (!origin) throw new Error("A saved login needs an https site.");
+        if (secret.origins.includes(origin)) return summarize(input.itemId, secret);
+        const next: PasswordLoginSecret = { ...secret, origins: [...secret.origins, origin], updatedAt: now().toISOString() };
+        await writeItem(input.itemId, next);
+        logger.info("passwords.item_saved", { itemId: input.itemId, kind: "login" });
+        return summarize(input.itemId, next);
+      });
+    },
 
     async remove(id: string): Promise<boolean> {
       if (isDeviceId(id)) {

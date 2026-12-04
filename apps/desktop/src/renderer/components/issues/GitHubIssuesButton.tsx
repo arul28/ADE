@@ -5,14 +5,16 @@ import {
   subscribeGitHubIssuesPaneRequests,
   takePendingGitHubIssuesPaneRequest,
 } from "../../lib/githubIssuesPaneRequests";
-import { LinearPaneModal, type IssuePaneBrand } from "../app/LinearPaneModal";
+import type { IssuePaneBrand } from "../app/LinearPaneModal";
 import { requestIssueCreate } from "../../lib/issueCreateRequests";
 import { GITHUB_BRAND } from "../lanes/githubBrand";
 import { cn } from "../ui/cn";
 import { MenuSettingsFooter } from "../ui/MenuSettingsFooter";
-import { GitHubIssuesPane } from "./GitHubIssuesPane";
 import { refreshGitHubIssueSummary, useGitHubIssuePin, useGitHubIssueSummary, useProjectGitHubRepo } from "./githubIssueStore";
 import { useIssueTopBarPreferences } from "./issueTopBarPreferences";
+
+const LinearPaneModal = React.lazy(() => import("../app/LinearPaneModal").then((m) => ({ default: m.LinearPaneModal })));
+const GitHubIssuesPane = React.lazy(() => import("./GitHubIssuesPane").then((m) => ({ default: m.GitHubIssuesPane })));
 
 const GITHUB_PANE_BRAND: IssuePaneBrand = {
   surface: GITHUB_BRAND.surface,
@@ -109,34 +111,36 @@ export function GitHubIssuesButton({
   return (
     <>
       {showTrigger && visible ? trigger : null}
-      {repo ? (
-        <LinearPaneModal
-          open={open}
-          ariaLabel="GitHub issues"
-          brand={GITHUB_PANE_BRAND}
-          mark={<GithubLogo size={14} weight="fill" />}
-          headerTitle={`${repo.owner}/${repo.name}`}
-          headerSubtitle={summary ? `Issues · ${countLabel}` : "Issues"}
-          refreshTitle="Refresh GitHub issues"
-          closeTitle="Close GitHub issues"
-          onRefresh={() => {
-            setRefreshKey((key) => key + 1);
-            refreshGitHubIssueSummary(repo, { force: true, pin });
-          }}
-          onNew={() => requestIssueCreate({ provider: "github", origin: "pane" })}
-          newTitle="New GitHub issue"
-          onClose={() => setOpen(false)}
-          footer={(
-            <MenuSettingsFooter
-              entryId="integrations.github-issues-top-bar"
-              label="GitHub settings…"
-              onBeforeNavigate={() => setOpen(false)}
-              className="w-auto"
-            />
-          )}
-        >
-          <GitHubIssuesPane repo={repo} refreshKey={refreshKey} />
-        </LinearPaneModal>
+      {repo && open ? (
+        <React.Suspense fallback={null}>
+          <LinearPaneModal
+            open={open}
+            ariaLabel="GitHub issues"
+            brand={GITHUB_PANE_BRAND}
+            mark={<GithubLogo size={14} weight="fill" />}
+            headerTitle={`${repo.owner}/${repo.name}`}
+            headerSubtitle={summary ? `Issues · ${countLabel}` : "Issues"}
+            refreshTitle="Refresh GitHub issues"
+            closeTitle="Close GitHub issues"
+            onRefresh={() => {
+              setRefreshKey((key) => key + 1);
+              refreshGitHubIssueSummary(repo, { force: true, pin });
+            }}
+            onNew={() => requestIssueCreate({ provider: "github", origin: "pane" })}
+            newTitle="New GitHub issue"
+            onClose={() => setOpen(false)}
+            footer={(
+              <MenuSettingsFooter
+                entryId="integrations.github-issues-top-bar"
+                label="GitHub settings…"
+                onBeforeNavigate={() => setOpen(false)}
+                className="w-auto"
+              />
+            )}
+          >
+            <GitHubIssuesPane repo={repo} refreshKey={refreshKey} />
+          </LinearPaneModal>
+        </React.Suspense>
       ) : null}
     </>
   );

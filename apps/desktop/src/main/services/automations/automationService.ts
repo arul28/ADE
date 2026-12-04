@@ -946,6 +946,11 @@ export function scopeAutomationAdeActionArgs(
     for (const candidate of candidates) {
       if (isRecord(candidate)) candidate.approval = AUTOMATION_CLOUD_APPROVAL;
     }
+  } else if (domain === "settings" || (domain === "lane" && action === "deleteTemplate")) {
+    // A rule is never the person, so a setting that asks first is refused.
+    for (const candidate of candidates) {
+      if (isRecord(candidate)) candidate.approval = { by: "agent", chatSessionId: null };
+    }
   } else if (domain === "mac_desktop") {
     // No fallback id: two rules sharing one synthetic holder share one lease,
     // so a blank rule id is a bug to surface, not a value to invent.

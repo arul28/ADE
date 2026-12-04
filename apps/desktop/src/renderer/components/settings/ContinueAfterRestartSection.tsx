@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { ArrowClockwise } from "@phosphor-icons/react";
 import { isAdeAvailable } from "../../lib/adeAvailability";
 import { showToast } from "../app/toast/toastStore";
 import { ModernRow, ModernRows, ModernSection, SettingsToggle } from "./primitives";
@@ -99,8 +98,6 @@ export function ContinueAfterRestartSection() {
           />
         </span>
       ) : isThisMachine ? "On this computer." : `On ${machineName}.`}
-      icon={<ArrowClockwise size={16} weight="bold" />}
-      tone="green"
     >
       <ModernRows>
         <ModernRow

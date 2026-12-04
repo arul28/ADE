@@ -324,6 +324,23 @@ export function subscribeAppearanceSchedule(listener: () => void): () => void {
   };
 }
 
+let applyingScheduledLook = false;
+
+/** Runs a store write that the schedule makes, not the person. */
+export function asScheduledLook(write: () => void): void {
+  applyingScheduledLook = true;
+  try {
+    write();
+  } finally {
+    applyingScheduledLook = false;
+  }
+}
+
+/** Whether the change being written now is the schedule's. */
+export function isApplyingScheduledLook(): boolean {
+  return applyingScheduledLook;
+}
+
 /** Record that `active` was applied, so a change by hand holds until the next slot. */
 export function markSlotApplied(active: Pick<ActiveSlot, "slot" | "startedAt">): void {
   updateAppearanceSchedule((prev) => ({ ...prev, lastApplied: { slotId: active.slot.id, at: active.startedAt } }));

@@ -1,6 +1,23 @@
 import Combine
+import CryptoKit
 import SwiftUI
 import UIKit
+
+/// The computer refuses a stream subscription id over 128 characters
+/// (`appControl.streamSubscribe`, `macDesktop.streamSubscribe`).
+let workLiveStreamSubscriptionIdMaxLength = 128
+
+/// This phone's id for one live stream (App Control, Mac Desktop) of one lane.
+/// The readable `ios-<device>-<kind>-<lane>` when it fits; a lane id that
+/// makes it too long (a lane on another machine) gets a fixed-length hash of
+/// it instead. Either way it is the same for a subscribe and its unsubscribe,
+/// and differs per device, kind and lane.
+func workLiveStreamSubscriptionId(deviceId: String, kind: String, laneId: String) -> String {
+  let readable = "ios-\(deviceId)-\(kind)-\(laneId)"
+  guard readable.count > workLiveStreamSubscriptionIdMaxLength else { return readable }
+  let digest = SHA256.hash(data: Data(readable.utf8)).map { String(format: "%02x", $0) }.joined()
+  return "ios-\(kind)-\(digest)"
+}
 
 // MARK: - Frames
 
@@ -496,7 +513,7 @@ struct AppControlCard: View {
     guard liveSession == nil else { return }
     let session = mountAppControlLiveSession(
       laneId: laneId,
-      subscriptionId: "ios-\(syncService.deviceId)-app-control-\(laneId)",
+      subscriptionId: workLiveStreamSubscriptionId(deviceId: syncService.deviceId, kind: "app-control", laneId: laneId),
       using: syncService
     )
     liveSession = session
@@ -835,7 +852,7 @@ struct AppControlViewer: View {
       // Distinct from the card's id so the two cannot unsubscribe each other.
       let next = mountAppControlLiveSession(
         laneId: laneId,
-        subscriptionId: "ios-\(syncService.deviceId)-app-control-viewer-\(laneId)",
+        subscriptionId: workLiveStreamSubscriptionId(deviceId: syncService.deviceId, kind: "app-control-viewer", laneId: laneId),
         using: syncService
       )
       session = next

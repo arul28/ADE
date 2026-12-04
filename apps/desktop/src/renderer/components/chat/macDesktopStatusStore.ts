@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react";
 import type { OpenProjectBinding } from "../../../shared/types";
 import type { MacDesktopStatus, MacDesktopStopResult } from "../../../shared/types/macDesktop";
 import { subscribeRemoteRuntimeIdentityChanges, subscribeRuntimeIdentityChanges } from "../../lib/runtimeIdentity";
+import { deleteAccountOwnedKeys, registerAccountOwnedCache } from "../../state/accountOwnedCaches";
 
 /**
  * The one place the pane and the tool card read a lane's desktop from.
@@ -38,9 +39,27 @@ const entries = new Map<string, MacDesktopStatusEntry>();
 const listeners = new Map<string, Set<() => void>>();
 const pendingStops = new Map<string, Promise<unknown>>();
 
+registerAccountOwnedCache("macDesktopStatus", () => {
+  const before = [...entries.keys()];
+  deleteAccountOwnedKeys(entries, macDesktopStatusPinKey);
+  for (const key of before) if (!entries.has(key)) emit(key);
+});
+
 /** One key per lane per machine: the same lane id on two machines is two screens. */
 export function macDesktopStatusKey(laneId: string, pin: OpenProjectBinding | null | undefined): string {
-  return `${pin?.key ?? "local"}::${laneId}`;
+  return `${macDesktopCopyKey(pin)}::${laneId}`;
+}
+
+/**
+ * The copy a read goes to, for the account rules. No pin is the tab's own copy,
+ * which may be another machine's, so it counts as account data.
+ */
+export function macDesktopCopyKey(pin: OpenProjectBinding | null | undefined): string {
+  return pin?.key ?? "local";
+}
+
+function macDesktopStatusPinKey(key: string): string {
+  return key.slice(0, key.lastIndexOf("::"));
 }
 
 function emit(key: string): void {

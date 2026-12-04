@@ -115,6 +115,7 @@ import { createOAuthRedirectService } from "../../desktop/src/main/services/lane
 import { createRuntimeDiagnosticsService } from "../../desktop/src/main/services/lanes/runtimeDiagnosticsService";
 import { createDiskPressureMonitor } from "../../desktop/src/main/services/storage/diskPressure";
 import { isAdeCloudComputer } from "../../desktop/src/main/services/adeCloud/cloudComputerRules";
+import { DAEX_CLOUD_WHERE_KEY } from "../../desktop/src/shared/whereScope";
 import { fallbackCommitIdentity } from "./services/github/cloudGitIdentity";
 import { registerRemoteWorkShellCheck } from "../../desktop/src/main/services/remoteWork/remoteWorkCopyService";
 import { isRemoteWorkScratchTerminal } from "../../desktop/src/main/services/remoteWork/remoteWorkScratch";
@@ -218,6 +219,7 @@ import {
   createUsageTrackingService,
   type UsageTrackingHost,
 } from "../../desktop/src/main/services/usage/usageTrackingService";
+import { linkAccountPriceOverrides, syncAccountPriceOverrides } from "../../desktop/src/main/services/usage/usagePriceOverrides";
 import { createBudgetCapService } from "../../desktop/src/main/services/usage/budgetCapService";
 import { installedSpendCapAccount } from "../../desktop/src/main/services/usage/spendCapAccount";
 import { getSharedTurnUsageLedger } from "../../desktop/src/main/services/usage/turnUsageLedger";
@@ -314,6 +316,8 @@ import {
 } from "./services/builtInBrowser/desktopBridgeClient";
 import { createAppControlRecorderBridgeClient } from "./services/builtInBrowser/appControlRecorderBridgeClient";
 import { createDemoEngineBridgeClient } from "./services/builtInBrowser/demoEngineBridgeClient";
+import { createDesktopSettingsBridgeClient } from "./services/builtInBrowser/desktopSettingsBridgeClient";
+import type { DesktopAppSettingsPort } from "../../desktop/src/shared/desktopAppSettings";
 import { createScenePreviewBridgeClient, type ScenePreviewer } from "./services/builtInBrowser/scenePreviewBridgeClient";
 import { createCloudDesktopBridgeClient } from "./services/builtInBrowser/cloudDesktopBridgeClient";
 import type { CloudDesktopBridge } from "../../desktop/src/main/services/adeCloud/cloudAgentActions";
@@ -690,6 +694,8 @@ export type AdeRuntime = {
    * desktop bridge. Null while no desktop has attached to this brain.
    */
   getScenePreviewer?: () => ScenePreviewer | null;
+  /** Settings only this computer's desktop app holds. A call with no app open says so. */
+  desktopAppSettings?: DesktopAppSettingsPort | null;
   /** The attached desktop's cloud machine making (create, copy, move), or null with no desktop. */
   getCloudDesktop?: () => CloudDesktopBridge | null;
   macDesktopService?: MacDesktopService | null;
@@ -1209,6 +1215,8 @@ export async function createAdeRuntime(args: {
   /** Disable project-oriented push/deep-link events for machine-scoped runtimes. */
   publishPushEvents?: boolean;
   syncRuntime?: AdeRuntimeSyncOptions;
+  /** The account settings of a runtime that does not sync (personal chats, scouts): it follows this computer's turned-off providers and the account-wide switches. */
+  computerSettings?: () => AccountSettingsStore | null;
   /** The brain's way to another machine, for moving a chat there. */
   crossMachineHandoffTransport?: () => CrossMachineHandoffTransport | null;
   /** The brain's way to let go of what a chat holds on other machines when its turn ends. */
@@ -1928,6 +1936,17 @@ export async function createAdeRuntime(args: {
       accountVaultStore,
       passwordService,
     } = accountRuntimeLifecycle;
+    const computerSettings = accountSettingsStore || embeddedRuntime ? null : resolvedArgs.computerSettings?.() ?? null;
+    if (computerSettings) {
+      projectConfigService.setAccountSettingsStore({
+        backend: () => computerSettings,
+        accountUserId: () => accountAuthService.getStatus().userId ?? null,
+        readOriginUrl: () => null,
+        computer: () => isAdeCloudComputer() ? DAEX_CLOUD_WHERE_KEY : readSyncDeviceId(),
+        noProject: true,
+        statePath: path.join(paths.adeDir, "account-settings-move.state.json"),
+      });
+    }
     if (accountSettingsStore) {
       // Features this machine's actions find go on the account under its own key.
       teardown.push(addFeatureFoundSink(createFeatureFoundRecorder({
@@ -2012,6 +2031,8 @@ export async function createAdeRuntime(args: {
       accountStore: accountSettingsStore,
       projectConfigService,
       logger,
+      // Every DAEX Cloud lane has its own computer: together they are one.
+      computer: () => isAdeCloudComputer() ? DAEX_CLOUD_WHERE_KEY : readSyncDeviceId(),
     });
     const laneTemplateService = createLaneTemplateService({
       projectConfigService,
@@ -2096,6 +2117,7 @@ export async function createAdeRuntime(args: {
         backend: () => accountStoreForRules,
         accountUserId: () => accountAuthService.getStatus().userId ?? null,
         readOriginUrl: readProjectOrigin,
+        computer: () => isAdeCloudComputer() ? DAEX_CLOUD_WHERE_KEY : readSyncDeviceId(),
         statePath: path.join(paths.adeDir, "account-settings-move.state.json"),
       });
       const ruleStore = createAutomationRuleAccountStore({
@@ -3245,8 +3267,10 @@ export async function createAdeRuntime(args: {
       void refreshDesktopBridgeProbe();
       // Released by the teardown step registered before appControlService's.
     }
+    const desktopAppSettings = createDesktopSettingsBridgeClient({ socketPath: builtInBrowserBridgeSocketPath });
     teardown.push(() => {
       builtInBrowserBridge?.dispose();
+      desktopAppSettings.dispose();
     });
 
     // Dev servers this project's lanes run: what terminals and agent shells
@@ -4255,6 +4279,32 @@ export async function createAdeRuntime(args: {
       ptyService.setMovedAwayCliLock((sessionId) => chatServiceForCliAccounts.getCliMoveLock(sessionId));
     }
     applyFastModePolicyRef = () => agentChatService?.applyFastModePolicy();
+    // "Pause all scheduled work" is one switch for the account: another
+    // computer, or another project here, can turn it on or off.
+    const pauseSettings = accountSettingsStore ?? computerSettings;
+    if (pauseSettings) {
+      let pausedSeen: boolean | null = null;
+      const followScheduledWorkPause = (): void => {
+        try {
+          const paused = projectConfigService.get().effective.ai?.chat?.scheduledWorkPaused === true;
+          if (paused === pausedSeen) return;
+          pausedSeen = paused;
+          void agentChatService?.refreshScheduledWork().catch(() => {});
+        } catch (error) {
+          logger.warn("agent_chat.scheduled_work_pause_read_failed", { error: error instanceof Error ? error.name : "unknown" });
+        }
+      };
+      teardown.push(pauseSettings.startPeriodicSync(undefined, followScheduledWorkPause));
+      teardown.push(pauseSettings.onLocalChange((_scope, key) => {
+        // After the save that wrote it has finished.
+        if (key === "ai.chat.scheduledWorkPaused") setImmediate(followScheduledWorkPause);
+      }));
+      // A switch made in this project's file while signed out was not seen here.
+      teardown.push(accountAuthService.onSignedIn(() => {
+        pausedSeen = null;
+        followScheduledWorkPause();
+      }));
+    }
     teardown.push(() => {
       agentChatService?.forceDisposeAll?.();
       // The Pi workers just stopped may still be saving a refreshed sign-in,
@@ -5232,6 +5282,19 @@ export async function createAdeRuntime(args: {
       },
     );
     usageTrackingServiceRef = usageTrackingService;
+    // Model prices a person typed follow the account.
+    if (accountSettingsStore) {
+      const store = accountSettingsStore;
+      teardown.push(linkAccountPriceOverrides({
+        userId: accountRuntimeLifecycle.getAccountUserId,
+        ready: () => !store.hasRelay() || store.health().lastSyncedAt !== null,
+        read: store.get,
+        write: store.set,
+        sync: store.sync,
+      }));
+      teardown.push(store.startPeriodicSync(undefined, () => syncAccountPriceOverrides()));
+      teardown.push(accountAuthService.onSignedIn(() => syncAccountPriceOverrides()));
+    }
     // Detaches this project. The shared poller keeps running for the scopes
     // that are still open and shuts down only with the last one.
     teardown.push(() => usageTrackingService.dispose());
@@ -5675,6 +5738,7 @@ export async function createAdeRuntime(args: {
       computerUseArtifactBrokerService,
       iosSimulatorService,
       appControlService,
+      desktopAppSettings,
       getScenePreviewer: () => (desktopBridgeAttached() ? desktopBridgeHolder.scenePreview : null),
       getCloudDesktop: () => (desktopBridgeAttached() ? desktopBridgeHolder.cloud : null),
       macDesktopService,

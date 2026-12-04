@@ -87,6 +87,15 @@ export function foundAt(found: FoundFeatures, id: string): number | undefined {
   return isFoundFeatureId(id) ? found[id] : undefined;
 }
 
+/** Overall progress across every findable tip, without loading the full tips catalog. */
+export function totalFoundProgress(found: FoundFeatures): { found: number; total: number } {
+  let count = 0;
+  for (const id of FOUND_FEATURE_IDS) {
+    if (found[id] !== undefined) count += 1;
+  }
+  return { found: count, total: FOUND_FEATURE_IDS.length };
+}
+
 /** Feature id → when it was first found (epoch ms). */
 export type FoundFeatures = Partial<Record<FoundFeatureId, number>>;
 

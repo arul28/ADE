@@ -36,6 +36,7 @@ import {
   browserAccountIsSignedIn,
   type BrowserAccountClient,
 } from "../account/client";
+import { webAccountCloudApi } from "../account/cloudApi";
 import type { AdapterInfra } from "./types";
 import type { AccountLaneIndexRow } from "../../../../../account-directory/src/cloud/contract";
 import { PRIMARY_LANE_DISPLAY_NAME } from "../../../shared/laneDisplayName";
@@ -534,7 +535,7 @@ export function createAttentionNamespace(
     if (!snapshot.items.some((item) => item.laneId && !item.laneName?.trim())) return snapshot;
     const now = Date.now();
     if (!laneIndex || now - laneIndex.at > LANE_INDEX_REUSE_MS) {
-      const api = accountClient.cloudApi();
+      const api = webAccountCloudApi(accountClient);
       laneIndex = {
         at: now,
         lanes: api ? api.accountLanes().then((answer) => answer?.lanes ?? []).catch((error: unknown) => {

@@ -69,9 +69,9 @@ ade://open/<page>             # a DAEX page (prs, lanes, history, connections…
   machine.
 - `ade://open/...` works only when the user clicks it in a chat; DAEX ignores
   it from anywhere else.
-- `find` marks settings only the user can change (publishing, sign-ins,
-  money, the computer itself, preferences). DAEX refuses an agent's change to
-  them. Say that the user changes it, and give the link.
+- `find` also says which settings you can change yourself. When the user asks
+  for the change, make it (`daex settings set`, see daex-cli-control-plane); give
+  the link only for one that just the user can change.
 
 ## When to use which form
 
@@ -127,9 +127,8 @@ the code, and the DAEX web client (Work, Lanes, Files, PRs) pairs to that
 machine — the browser analogue of scanning the phone pairing QR.
 
 Use `--open` to launch the pairing link in the default browser. Human output
-copies the link by default; add `--no-clipboard` for scripts. The same link
-from desktop Settings > Sync > Web client or the iOS "Pair a browser" screen
-does the same thing.
+copies the link by default; add `--no-clipboard` for scripts. The iOS "Pair a
+browser" screen does the same thing.
 
 ## Opening a deeplink — `daex open`
 

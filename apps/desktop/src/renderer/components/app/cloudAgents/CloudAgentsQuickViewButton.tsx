@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { AiSettingsStatus, CloudAgentProvider } from "../../../../shared/types";
@@ -11,9 +11,10 @@ import {
 import { subscribeOpenCloudAgentsPanel } from "../../../lib/cloudAgentsEvents";
 import { AI_STATUS_CACHE_INVALIDATED_EVENT, type AiStatusCacheInvalidatedEventDetail } from "../../../lib/aiDiscoveryCache";
 import { cn } from "../../ui/cn";
-import { CloudAgentsPanel } from "./CloudAgentsPanel";
 import { CLOUD_PROVIDER_BRANDS, type CloudProviderBrand } from "./cloudAgentsModel";
 import { createBackoffPoller } from "../../../lib/backoffPoller";
+
+const CloudAgentsPanel = React.lazy(() => import("./CloudAgentsPanel").then((m) => ({ default: m.CloudAgentsPanel })));
 
 // Keep the entry point on the same visibility cadence as Linear. The cloud
 // integrations are connection-gated and should appear/disappear together
@@ -329,11 +330,13 @@ export function CloudAgentsQuickViewButton({
         ) : null}
       </button>
       {open ? createPortal(
-        <CloudAgentsPanel
-          provider={provider}
-          projectName={projectName}
-          onClose={() => setOpen(false)}
-        />,
+        <React.Suspense fallback={null}>
+          <CloudAgentsPanel
+            provider={provider}
+            projectName={projectName}
+            onClose={() => setOpen(false)}
+          />
+        </React.Suspense>,
         document.body,
       ) : null}
     </>

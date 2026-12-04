@@ -123,7 +123,7 @@ struct MacDesktopViewer: View {
     #if DEBUG
     if preview != nil { return previewControlling }
     #endif
-    return lease.controlling || cloudMac.link?.control == true
+    return lease.controlling || cloudMac.controls
   }
 
   /// The DAEX Cloud Mac this lane runs on, while its screen is on: NoMac's
@@ -203,7 +203,13 @@ struct MacDesktopViewer: View {
         restoreOrientationOnClose()
         if !isPreview { UIApplication.shared.isIdleTimerDisabled = false }
       }
+      // A Cloud Mac's page renews the lease here; the video's picture renews its own.
+      .task(id: cloudMac.inUse ? lease.holderId : nil) {
+        if cloudMac.inUse { await lease.heartbeat(laneId: laneId, using: syncService) }
+      }
       .onChange(of: lease.controlling) { _, next in
+        // Without the lease the agent drives: the Cloud Mac's page goes back to watching.
+        if !next { cloudMac.setControl(false) }
         controlOrientationChanged(next)
         updateIdleTimer()
       }
@@ -225,7 +231,7 @@ struct MacDesktopViewer: View {
       .onChange(of: cloudMac.notice) { _, notice in
         if let notice { flashHint(notice, warning: true) }
       }
-      .onChange(of: cloudMac.link?.control == true) { _, control in
+      .onChange(of: cloudMac.controls) { _, control in
         if control { flashHint("You have control. The menu's Watch only hands it back.", warning: false) }
         updateIdleTimer()
       }
@@ -234,7 +240,13 @@ struct MacDesktopViewer: View {
       .onChange(of: cloudMac.wantsControl) { _, wants in
         if !wants { lease.release(laneId: laneId, using: syncService) }
       }
-      .onChange(of: scenePhase) { _, _ in updateLifecycle() }
+      .onChange(of: scenePhase) { _, phase in
+        if phase == .background { lease.release(laneId: laneId, using: syncService) }
+        updateLifecycle()
+      }
+      .onChange(of: syncService.isLaneMachineConnected(laneId: laneId)) { _, connected in
+        if connected, case .error = cloudMac.phase { cloudMac.retry() }
+      }
       // Every transition, from the service itself: through the menu-safe
       // publisher a drop and reconnect under an open menu could coalesce
       // into no change, and the stream would not restart.
@@ -271,14 +283,17 @@ struct MacDesktopViewer: View {
 
   @ViewBuilder
   private var liveStage: some View {
-    if !syncService.supportsMacDesktopStream(laneId: laneId) {
-      stageMessage("Live video isn't available from this machine.")
+    if cloudMac.inUse, let display = desktop?.display {
+      // NoMac's picture needs no connection to the lane's machine; only control does.
+      cloudMacStage(display)
+    } else if !syncService.supportsMacDesktopStream(laneId: laneId) {
+      stageMessage(syncService.isLaneMachineConnected(laneId: laneId)
+        ? "Live video isn't available from this machine."
+        : "Waiting for the connection to \(macDesktopHostName(desktop))…")
     } else if desktop?.supported == false {
       stageMessage("This machine can't host a lane screen.")
     } else if let display = desktop?.display {
-      if cloudMac.inUse {
-        cloudMacStage(display)
-      } else if let session {
+      if let session {
         ZStack {
           MacDesktopControlPicture(
             laneId: laneId,
@@ -299,7 +314,7 @@ struct MacDesktopViewer: View {
           )
         }
       } else if !syncService.isLaneMachineConnected(laneId: laneId) {
-        stageMessage("Waiting for the connection to your Mac…")
+        stageMessage("Waiting for the connection to \(macDesktopHostName(desktop))…")
       } else {
         ProgressView().tint(.white)
       }
@@ -321,10 +336,12 @@ struct MacDesktopViewer: View {
       if let link = cloudMac.link, let url = URL(string: link.url), cloudMacViewURLAllowed(url) {
         NoMacViewerWebView(
           url: url,
-          interactive: link.control,
+          interactive: cloudMac.controls,
           // The link itself was checked; the page may move within NoMac's own site, never off it.
           allowsNavigation: cloudIsNoMacPage,
-          onLoadError: { cloudMac.pageFailed($0) }
+          onLoadError: { cloudMac.pageFailed($0) },
+          onProcessEnded: { cloudMac.pageDied() },
+          onStatus: { cloudMac.pageSaid($0) }
         )
           .background(Color.black)
           .frame(maxWidth: .infinity)
@@ -332,7 +349,7 @@ struct MacDesktopViewer: View {
           .liveStageReportsAspect(ratio)
           .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
           .overlay {
-            if !link.control {
+            if !cloudMac.controls {
               Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture { toggleMenu() }
@@ -340,8 +357,6 @@ struct MacDesktopViewer: View {
             }
           }
           .overlay { controlRing }
-          // The lease Take over holds, renewed while it is held (the video's picture does this otherwise).
-          .task(id: lease.holderId) { await lease.heartbeat(laneId: laneId, using: syncService) }
           .accessibilityIdentifier("MacDesktopViewer.CloudMacScreen")
       } else {
         ProgressView().tint(.white)
@@ -488,6 +503,11 @@ struct MacDesktopViewer: View {
           menuOpen = false
           reconnect()
         }
+      } else if cloudMac.phase == .ready {
+        LiveStageMenuRow(title: "Reconnect", systemImage: "arrow.clockwise") {
+          menuOpen = false
+          cloudMac.retry()
+        }
       }
       Divider()
         .overlay(Color.white.opacity(0.1))
@@ -587,7 +607,7 @@ struct MacDesktopViewer: View {
     Task {
       await lease.take(laneId: laneId, using: syncService)
       guard lease.controlling else { return }
-      guard cloudMac.phase == .ready else {
+      guard cloudMac.canTakeOver else {
         lease.release(laneId: laneId, using: syncService)
         return
       }
@@ -768,15 +788,16 @@ struct MacDesktopViewer: View {
   /// lane has a display.
   private func updateLifecycle() {
     guard !isPreview else { return }
-    // A Cloud Mac's screen comes from NoMac while the viewer is in front; its own video stays off meanwhile.
-    let showsCloudMac = inspect == nil && scenePhase == .active
-    cloudMac.show(instanceId: showsCloudMac ? cloudMacInstanceId : nil, client: { [syncService] in
+    // A Cloud Mac's screen comes from NoMac; its own video stays off meanwhile.
+    cloudMac.setAway(scenePhase == .background)
+    cloudMac.show(instanceId: inspect == nil ? cloudMacInstanceId : nil, client: { [syncService] in
       await syncService.cloudServerClient()
     })
     let shouldRun = isLiveCapable
       && !cloudMac.inUse
       && inspect == nil
-      && scenePhase == .active
+      // Control Center and the app switcher (inactive) keep the picture.
+      && scenePhase != .background
       && syncService.isLaneMachineConnected(laneId: laneId)
     if shouldRun {
       startSessionIfNeeded()
@@ -790,7 +811,8 @@ struct MacDesktopViewer: View {
     // Distinct from the sheet's id so the two can never unsubscribe each other.
     let next = mountMacDesktopLiveSession(
       laneId: laneId,
-      subscriptionId: "ios-\(syncService.deviceId)-mac-desktop-viewer-\(laneId)",
+      subscriptionId: workLiveStreamSubscriptionId(deviceId: syncService.deviceId, kind: "mac-desktop-viewer", laneId: laneId),
+      hostName: macDesktopHostName(desktop),
       using: syncService
     )
     session = next
@@ -834,7 +856,7 @@ struct MacDesktopViewer: View {
       startSessionIfNeeded()
       return
     }
-    Task { await current.start(using: syncService) }
+    Task { await current.reconnect(using: syncService) }
   }
 
   /// A `stopped` stream is the encoder pausing, not the subscription dying.
@@ -871,7 +893,7 @@ private struct MacDesktopViewerStatusOverlay: View {
   let onReconnect: () -> Void
 
   var body: some View {
-    if let overlay = macDesktopViewerOverlay(phase: session.phase, hasFrame: session.hasFrame, hostError: hostError) {
+    if let overlay = macDesktopViewerOverlay(phase: session.phase, hasFrame: session.hasFrame, hostError: hostError, hostName: session.hostName) {
       VStack(spacing: 12) {
         if overlay.busy {
           ProgressView().tint(.white)

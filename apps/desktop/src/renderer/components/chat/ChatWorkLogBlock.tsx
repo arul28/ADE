@@ -1213,7 +1213,7 @@ export function ChatTurnWorkSummary({
     <div className="w-full min-w-0">
       <div className="flex min-w-0 flex-nowrap items-center gap-2 py-1 font-sans text-[length:calc(var(--chat-font-size)*11/14)] text-fg/55">
         {leading || tokenUsage || align === "end" ? (
-          <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 overflow-hidden">
             {leading}
             {leading && tokens ? <span className="shrink-0 text-fg/25" aria-hidden>·</span> : null}
             {tokens}

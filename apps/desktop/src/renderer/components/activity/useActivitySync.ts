@@ -46,6 +46,7 @@ type ActivityAccountScope = {
 let activityAccountGeneration = 0;
 let activityAccountOwnerId: string | null = null;
 let refreshPromise: { generation: number; promise: Promise<void> } | null = null;
+let lastSnapshotCompleted: { generation: number; at: number } | null = null;
 let identityPromise: Promise<{ deviceId: string; deviceName: string }> | null = null;
 let preferencesRefreshPromise: {
   scope: ActivityAccountScope;
@@ -142,6 +143,7 @@ export async function refreshActivitySnapshot(): Promise<void> {
         || ownerId !== activityAccountOwnerId
       ) return;
       activityStore.getState().applySnapshot(snapshot);
+      lastSnapshotCompleted = { generation, at: Date.now() };
       if (ownerId) {
         void refreshActivityPreferences({ generation, ownerId });
       }
@@ -175,15 +177,21 @@ function hasWorkingActivityRow(): boolean {
  * say what is running right now (New Tab's "Working now" and its headline).
  */
 export function useLiveActivityRefresh(): void {
+  const { loading: accountLoading } = useAccountStatus();
   useEffect(() => {
-    if (typeof document === "undefined") return;
-    void refreshActivitySnapshot();
+    if (typeof document === "undefined" || accountLoading) return;
+    // AppShell's `useActivitySync` already fetches on boot; skip a duplicate
+    // immediate read when a snapshot for this account just landed.
+    const recentlyRead = lastSnapshotCompleted !== null
+      && lastSnapshotCompleted.generation === activityAccountGeneration
+      && Date.now() - lastSnapshotCompleted.at < LIVE_ACTIVITY_REFRESH_MS;
+    if (!recentlyRead) void refreshActivitySnapshot();
     const timer = window.setInterval(() => {
       if (document.visibilityState !== "visible") return;
       void refreshActivitySnapshot();
     }, LIVE_ACTIVITY_REFRESH_MS);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [accountLoading]);
 }
 
 /**
@@ -388,6 +396,7 @@ export function useActivitySync(routeSurfaceVisible: boolean): void {
       activityAccountGeneration += 1;
       activityAccountOwnerId = accountUserId;
       identityPromise = null;
+      lastSnapshotCompleted = null;
       preferencesRefreshPromise = null;
       preferencesRefreshed = null;
       activityStore.getState().resetStream();

@@ -1,6 +1,6 @@
 # Moving a project to another folder or drive
 
-Settings → Project → **Location** shows where the open project lives and offers
+Settings → **Location** shows where the open project lives and offers
 **Move…**. The move copies the project with every lane, rewrites every place
 that names its old path, checks the copy, then switches over. The original is
 kept, renamed, until the person deletes it. macOS only: on Windows and Linux the
@@ -116,7 +116,7 @@ does that on every platform:
   registration (`relocate`) and writes a finished move record, so a caller with
   the old folder or id follows it. From the old folder it looks only at the
   folders beside it; a project moved elsewhere on its drive is matched when the
-  person opens its new folder. Another drive needs Settings → Project → Location.
+  person opens its new folder. Another drive needs Settings → Location.
 - `repairRenamedProject` runs as the brain opens the project: saved paths, lane
   links (`git worktree repair`), git settings, agent history. It also joins the
   second project row that an older DAEX made for the renamed folder, so the
@@ -125,7 +125,7 @@ does that on every platform:
 
 The desktop follows a rename at start, when a project opens and while it is open
 (`followRenamedFolder` in `main.ts`). Running chats of an open project stop, so
-Settings → Project → Location stays the better way on a Mac.
+Settings → Location stays the better way on a Mac.
 
 ## A repository renamed on GitHub
 
@@ -138,7 +138,7 @@ repository by two addresses.
   `sameRepositoryHere`. Both use the account's project list, which joins
   addresses only by GitHub's repository id.
 - **Two folders of one repository:** pick with `pickLiveCheckout`. The main
-  folder (Settings › Project › Location) wins.
+  folder (Settings › Location) wins.
 - **One CTO:** it lives in one folder (`pickCtoCheckout`, saved as `holdsCto` in
   `projects.json`). The other folder opens that CTO, starts none, and saves
   nothing over its account copy.

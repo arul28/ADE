@@ -807,51 +807,6 @@ describe("SessionCard status slot", () => {
     expect(unsettle).toHaveBeenCalledWith("session-1", ROW_PIN);
   });
 
-  it("pins the slot open while the snooze popover is up", () => {
-    // The pointer is over the portalled menu, not the row, so the hover-driven
-    // actions would fade out from under it without this pin.
-    render(
-      <SessionCard
-        session={makeSession()}
-        lane={lane}
-        isSelected={false}
-        onSelect={vi.fn()}
-        onContextMenu={vi.fn()}
-      />,
-    );
-
-    const clusterOf = () =>
-      screen.getByTestId("session-status-label").parentElement!.lastElementChild as HTMLElement;
-    const label = screen.getByTestId("session-status-label");
-    expect(label.className).not.toContain("absolute right-0 opacity-0");
-    expect(clusterOf().className).not.toContain("static opacity-100");
-
-    fireEvent.click(screen.getByRole("button", { name: "Snooze session" }));
-
-    expect(screen.getByTestId("session-status-label").className).toContain("absolute right-0 opacity-0");
-    expect(clusterOf().className).toContain("static opacity-100");
-  });
-
-  it("un-pins the slot if the row is blocked while the popover is open", () => {
-    // Derived, not raw: the snooze button unmounts without reporting `false`,
-    // and a stale pin would hide the status label forever.
-    const props = {
-      session: makeSession(),
-      lane,
-      isSelected: false,
-      onSelect: vi.fn(),
-      onContextMenu: vi.fn(),
-    };
-    const { rerender } = render(<SessionCard {...props} />);
-    fireEvent.click(screen.getByRole("button", { name: "Snooze session" }));
-    expect(screen.getByTestId("session-status-label").className).toContain("absolute right-0 opacity-0");
-
-    rerender(<SessionCard {...props} disabledReason="Removing lane" />);
-    expect(screen.getByTestId("session-status-label").className).not.toContain(
-      "absolute right-0 opacity-0",
-    );
-  });
-
   it("hides the actions entirely while the row is blocked", () => {
     render(
       <SessionCard

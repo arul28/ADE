@@ -18,7 +18,7 @@ import type {
   CtoStaticContextSection,
   CtoSystemPromptPreview,
 } from "../../../shared/types";
-import { ADE_CLI_INLINE_GUIDANCE } from "../../../shared/adeCliGuidance";
+import { buildAdeCliInlineGuidance } from "../../../shared/adeCliGuidance";
 import {
   FALLBACK_CHAIN_TRIGGERS,
   parseFallbackChainInput,
@@ -258,10 +258,7 @@ const IMMUTABLE_CTO_DOCTRINE_LINES = [
   "- You know this application, not only this repository. When the user is lost in DAEX — where a setting lives, what a tab does, why a control is disabled — treat it as a question about the product and answer it.",
   "- Consult DAEX's own documentation before guessing about DAEX's behavior, the same way you would read the repo before guessing about the code.",
   "- When an answer points at a place in DAEX, give the user a deeplink to that place rather than describing how to navigate there.",
-  "DAEX CLI operating guidance:",
-  ADE_CLI_INLINE_GUIDANCE,
 ];
-const IMMUTABLE_CTO_DOCTRINE = IMMUTABLE_CTO_DOCTRINE_LINES.join("\n");
 
 const CTO_CONTINUITY_OPERATING_MODEL = [
   "How your continuity works:",
@@ -315,11 +312,15 @@ const CTO_PERSONALITY_VOICE: Record<CtoPersonality, string | null> = {
  * default voice adds nothing: the doctrine already speaks that way.
  */
 function doctrineWithVoice(personality: CtoPersonality, scout?: CtoScoutIdentity | null): string {
-  let doctrine = IMMUTABLE_CTO_DOCTRINE;
-  if (scout) {
-    const blank = IMMUTABLE_CTO_DOCTRINE_LINES.indexOf("");
-    doctrine = [...scoutDoctrineOpening(scout), ...IMMUTABLE_CTO_DOCTRINE_LINES.slice(blank)].join("\n");
-  }
+  const doctrine = [
+    ...(scout
+      ? [...scoutDoctrineOpening(scout), ...IMMUTABLE_CTO_DOCTRINE_LINES.slice(IMMUTABLE_CTO_DOCTRINE_LINES.indexOf(""))]
+      : IMMUTABLE_CTO_DOCTRINE_LINES),
+    "DAEX CLI operating guidance:",
+    // Built with each prompt, never once at load: at load the account's DAEX
+    // Cloud answer isn't known yet, so every scout lost the `daex-cloud` skill.
+    buildAdeCliInlineGuidance(),
+  ].join("\n");
   const voice = CTO_PERSONALITY_VOICE[personality];
   if (!voice) return doctrine;
   const marker = "Helping with DAEX itself:";

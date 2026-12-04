@@ -960,6 +960,29 @@ struct NewLaneDefaultsSnapshot: Codable, Equatable {
   var branchPrefix: String?
   /// The host's git user name, for the `{user}` branch pattern preset.
   var branchUser: String?
+  /// Branch names when computers can have their own; `defaults` then holds the
+  /// host's. Absent from older hosts.
+  var branchNames: LaneBranchNames? = nil
+
+  /// The names every computer shares: what a save changes.
+  var withSharedBranchNames: NewLaneDefaultsSnapshot {
+    guard let shared = branchNames?.everywhere else { return self }
+    var snapshot = self
+    snapshot.defaults.branchPattern = shared.branchPattern
+    snapshot.defaults.branchVars = shared.branchVars
+    snapshot.defaults.branchFallback = shared.branchFallback
+    return snapshot
+  }
+}
+
+struct LaneBranchNames: Codable, Equatable {
+  var everywhere: LaneBranchNaming
+}
+
+struct LaneBranchNaming: Codable, Equatable {
+  var branchPattern: String
+  var branchVars: [String: LaneBranchVarConfig]?
+  var branchFallback: LaneBranchFallbackConfig?
 }
 
 struct DeviceMarker: Codable, Identifiable, Equatable, Hashable {
@@ -10291,6 +10314,15 @@ struct WorkToolsBrowserTabFrame: Codable, Equatable {
   /// An HTTP sign-in the page waits on. The phone shows a sign-in sheet and
   /// answers with `WorkToolsBrowserTabInputEvent.httpAuth`. Nil from an older host.
   var pendingHttpAuth: WorkToolsHttpAuthChallenge?
+  /// Why the page did not load. The desktop paints a failed load as a plain
+  /// white page, so the card says why instead. Nil from an older host.
+  var loadError: WorkToolsBrowserTabLoadError?
+}
+
+/// A tab's failed page load, from `WorkToolsBrowserTabFrame.loadError`.
+struct WorkToolsBrowserTabLoadError: Codable, Equatable {
+  var code: Int?
+  var description: String?
 }
 
 /// The phone's picture of a tab, in points, and the screen scale. Sent with

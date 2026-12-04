@@ -513,7 +513,7 @@ struct MacDesktopCard: View {
   private func updateLiveLifecycle() {
     let shouldRun = isLiveCapable
       && !macDesktopViewerPresented
-      && scenePhase == .active
+      && scenePhase != .background
       && syncService.isLaneMachineConnected(laneId: laneId)
     if shouldRun {
       startLiveSessionIfNeeded()
@@ -529,7 +529,8 @@ struct MacDesktopCard: View {
     // and two phones watching one lane cannot steal each other's subscription.
     let session = mountMacDesktopLiveSession(
       laneId: laneId,
-      subscriptionId: "ios-\(syncService.deviceId)-mac-desktop-\(laneId)",
+      subscriptionId: workLiveStreamSubscriptionId(deviceId: syncService.deviceId, kind: "mac-desktop", laneId: laneId),
+      hostName: macDesktopHostName(macDesktop),
       using: syncService
     )
     liveSession = session

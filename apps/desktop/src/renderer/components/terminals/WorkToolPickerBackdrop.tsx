@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { selectEffectiveThemeId, useAppearanceStore, type ThemeId } from "../../state/appearanceStore";
 import { resolveTheme, resolveThemeById, STYLESHEET_THEME_IDS } from "../../../shared/theme";
-import { cn } from "../ui/cn";
 import { createBackdropRenderer, type BackdropRenderer } from "./workToolPickerBackdropRenderer";
 import { acquireBackdropCanvas, returnBackdropCanvas } from "./backdropCanvasPool";
 import { useActiveScene } from "../../scene/useScene";
@@ -172,7 +171,7 @@ export function WorkToolPickerBackdrop({
       aria-hidden="true"
       data-backdrop={showPicture ? "scene" : settling ? "settling" : webglRefused || still ? "static" : "shader"}
       data-field={field}
-      className={cn("ade-tool-picker-backdrop", className)}
+      className={className ? `ade-tool-picker-backdrop ${className}` : "ade-tool-picker-backdrop"}
     >
       <div className="ade-tool-picker-static absolute inset-0" />
       {showPicture && scene.kind === "image" ? (

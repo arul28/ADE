@@ -68,6 +68,7 @@ export function summarizePasswordItem(id: string, secret: PasswordItemSecret, de
     hasPassword: Boolean(secret.value),
     hasTotp: false,
     projectScope: secret.projectScope,
+    ...(secret.copyGroup ? { copyGroup: secret.copyGroup } : {}),
     deviceOnly,
     updatedAt: secret.updatedAt,
   };

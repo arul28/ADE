@@ -437,6 +437,7 @@ export function useMacDesktopPanelController({
   const cloudMacInstanceId = cloudLane?.os === "mac" ? cloudLane.instanceId : null;
   const cloudMacScreen = useCloudMacEmbed({
     instanceId: cloudMacInstanceId,
+    laneId,
     enabled: isMacMainDisplay(display) && desktopTool === "mac-desktop" && !stopping,
   });
 
@@ -736,6 +737,16 @@ export function useMacDesktopPanelController({
     embedHoldsLease.current = false;
     void returnControl();
   }, [embedWantsControl, returnControl]);
+  // And the other way round: a lease that lapsed, or that someone else took,
+  // ends the control too, so the person and the agent never both drive.
+  useEffect(() => {
+    if (!iHaveControl) return undefined;
+    return () => {
+      if (!embedHoldsLease.current) return;
+      embedHoldsLease.current = false;
+      cloudMacScreenRef.current.watchOnly();
+    };
+  }, [iHaveControl]);
   // Another Mac, or a viewer that goes away: a Take over still on its way is dropped and its grant given back.
   const embedActive = cloudMacScreen.active;
   const endEmbedControlRef = useRef(endEmbedControl);

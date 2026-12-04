@@ -403,6 +403,63 @@ export function quickSlotChordConflict(
 }
 
 /**
+ * A shortcut given as text ("ctrl+shift+k", or several split by commas), as
+ * the recorder in Settings would save it, or why it can't be one. The rules
+ * are the recorder's; a chord another action answers to is refused too.
+ */
+export function readTypedBinding(text: string, args: {
+  id: string;
+  definitions: readonly KeybindingDefinition[];
+  overrides: KeybindingsSnapshot["overrides"];
+  leader: QuickSlotsPreferences["leader"];
+  platform: KeyboardPlatform;
+}): { binding: string } | { reason: string } {
+  const { definitions, overrides, platform } = args;
+  const self = definitions.find((definition) => definition.id === args.id);
+  if (!self) return { reason: "There is no such shortcut." };
+  const shipped = new Set(resolveBindingChords(self.defaultBinding, platform).map(chordId));
+  const bindings: string[] = [];
+  for (const typed of text.split(",")) {
+    const keys = typed.split("+").map((part) => part.trim()).filter((part) => !MODIFIER_TOKENS.has(part.toLowerCase()));
+    const held = resolveBindingChords(typed, platform)[0];
+    if (!held || keys.length !== 1) return { reason: `"${typed.trim()}" isn't a shortcut. Name one key, like Ctrl+Shift+K. Comma and plus can't be used.` };
+    const name = keys[0]!;
+    const key = [...NAMED_KEYS].find((candidate) => candidate.toLowerCase() === name.toLowerCase())
+      ?? (name.length === 1 || FUNCTION_KEY.test(name.toUpperCase()) ? name.toUpperCase() : name);
+    const result = captureBinding({
+      key,
+      code: /^[A-Z]$/.test(key) ? `Key${key}` : /^[0-9]$/.test(key) ? `Digit${key}` : "",
+      ctrlKey: held.ctrl,
+      metaKey: held.meta,
+      altKey: held.alt,
+      shiftKey: held.shift,
+    }, platform);
+    if (result.kind !== "binding") return { reason: result.kind === "refuse" ? result.reason : `"${name}" can't be a shortcut key.` };
+    const { binding, chord } = result;
+    if (!shipped.has(chordId(chord))) {
+      // The matcher compares what the key types, and Shift changes that: Shift+1 types "!".
+      if (chord.shift && /^[0-9\-=[\]\\;'`./]$/.test(key) && !(platform === "mac" && chord.alt)) {
+        return { reason: `Shift changes what "${key}" types. Use the character it types, like Shift+?.` };
+      }
+      const refusal = bareKeyRefusal(chord, self, platform) ?? reservedChord(chord, platform)?.reason;
+      if (refusal) return { reason: refusal };
+    }
+    const slot = quickSlotChordConflict(chord, args.leader, platform);
+    if (slot) return { reason: `Quick slot ${slot} uses ${typed.trim()} first. Pick another.` };
+    bindings.push(binding);
+  }
+  const binding = [...new Set(bindings)].join(",");
+  const [taken] = findBindingConflicts({
+    selfId: self.id,
+    binding,
+    definitions,
+    effectiveBinding: (definition) => overrides.find((override) => override.id === definition.id)?.binding ?? definition.defaultBinding,
+    platform,
+  });
+  return taken ? { reason: `${text.trim()} is already "${taken.description}" (keyboard.shortcuts.${taken.id}). Change that one first.` } : { binding };
+}
+
+/**
  * The new overrides list after setting one action. A binding equal to the
  * default drops the override, so "reset" and "set it back by hand" store the
  * same thing and a later change of default still reaches this user.

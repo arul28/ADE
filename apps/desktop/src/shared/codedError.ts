@@ -1,4 +1,4 @@
-import { CLOUD_COMPUTER_MOVING_CODE, CLOUD_COMPUTER_SLEEPING_CODE } from "../../../account-directory/src/cloud/contract";
+import { CLOUD_COMPUTER_MOVING_CODE, CLOUD_COMPUTER_SLEEPING_CODE } from "../../../account-directory/src/cloud/errorCodes";
 import { PRODUCT_NAME_PATTERN } from "./brandNames";
 import { REMOTE_SERVICE_PATTERN } from "./runtimeErrors";
 

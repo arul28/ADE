@@ -1,4 +1,5 @@
 import { normalizeSlowLinkPreference } from "../../../shared/slowLinkMode";
+import { checkPersonBeforeRuntimeAction } from "../passwords/savedCardPersonCheck";
 import { app, BrowserWindow, powerMonitor, webContents, type WebContents } from "electron";
 import { createTrustedIpcHandle } from "./trustedRendererSender";
 import type { ProductAnalyticsService } from "../analytics/productAnalyticsService";
@@ -2074,6 +2075,7 @@ export function registerRuntimeBridge({
       if (!projectId) throw new Error("Remote project is required.");
       if (!domain || !action)
         throw new Error("Remote action domain and action are required.");
+      await checkPersonBeforeRuntimeAction(domain, action, request);
       const target = await targetForAction(id, domain, action);
       const actionRequest = withRuntimeActionClientMetadata(
         { ...request!, domain, action },
@@ -2439,6 +2441,7 @@ export function registerRuntimeBridge({
       if (!rootPath) {
         throw new Error(LOCAL_RUNTIME_ROOT_REFUSED_MESSAGE);
       }
+      await checkPersonBeforeRuntimeAction(domain, action, request);
       const actionRequest = withRuntimeActionClientMetadata(
         { ...request!, domain, action },
         event.sender.id,
