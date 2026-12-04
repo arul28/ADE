@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
 import type { OpenProjectBinding } from "../../../../shared/types";
 import {
   displayUrlForTunnel,
@@ -45,6 +45,30 @@ function readSavedTunnels(): Record<string, SavedTunnel> {
   }
 }
 
+/*
+  A change signal for readers outside the panel (the Work pane's status line
+  is memoized and would keep the forward address after a panel describes a
+  tab again). Bumped on every write and on the account drop.
+*/
+let savedTunnelsVersion = 0;
+const savedTunnelsListeners = new Set<() => void>();
+function notifySavedTunnels(): void {
+  savedTunnelsVersion += 1;
+  for (const listener of Array.from(savedTunnelsListeners)) listener();
+}
+function subscribeSavedTunnels(listener: () => void): () => void {
+  savedTunnelsListeners.add(listener);
+  return () => {
+    savedTunnelsListeners.delete(listener);
+  };
+}
+const getSavedTunnelsVersion = (): number => savedTunnelsVersion;
+
+/** Changes whenever a tab's saved tunnel does; a memo that names tab addresses keys on it. */
+export function useSavedBrowserTabTunnelsVersion(): number {
+  return useSyncExternalStore(subscribeSavedTunnels, getSavedTunnelsVersion, getSavedTunnelsVersion);
+}
+
 function writeSavedTunnels(saved: Record<string, SavedTunnel>): void {
   if (isWebClientMode()) return;
   const newest = Object.entries(saved)
@@ -56,6 +80,7 @@ function writeSavedTunnels(saved: Record<string, SavedTunnel>): void {
   } catch {
     // A renderer without storage keeps tunnels for this run only.
   }
+  notifySavedTunnels();
 }
 
 /**
@@ -96,6 +121,7 @@ registerAccountOwnedCache("browserTabTunnels", () => {
   } catch {
     // Nothing saved where there is no storage.
   }
+  notifySavedTunnels();
 });
 
 type TabUrl = { id: string; url?: string | null };

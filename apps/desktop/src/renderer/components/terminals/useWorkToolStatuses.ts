@@ -12,7 +12,7 @@ import { selectChatPrs } from "../lanes/lanePageModel";
 import { useAppStore, type WorkSidebarTab } from "../../state/appStore";
 import { invalidatePrListCache, listPrsCached } from "../../lib/prReadCache";
 import { browserHostLabel } from "../../lib/browserUrl";
-import { browserTabDisplayUrl } from "../chat/browser/useBrowserTabTunnels";
+import { browserTabDisplayUrl, useSavedBrowserTabTunnelsVersion } from "../chat/browser/useBrowserTabTunnels";
 import { useMachineLabelForBinding } from "../../state/adeCloudLaneIndex";
 import { useLaneDevServers } from "../../lib/laneDevServers";
 import { relativeWhen } from "../../lib/format";
@@ -834,7 +834,11 @@ export function useWorkToolStatuses(args: {
   const remoteChatMachineName = runtimePin?.kind === "remote" && runtimePinKey !== tabBindingKey
     ? runtimeMachineLabel
     : null;
+  // The browser line names a tunneled tab by its remote address, which a
+  // panel can save after this memo last ran.
+  const savedTunnelsVersion = useSavedBrowserTabTunnelsVersion();
   const statuses = useMemo<WorkToolStatusMap>(() => {
+    void savedTunnelsVersion;
     const browserLine = offline
       ? IDLE
       : browserStatusLine(
@@ -868,6 +872,7 @@ export function useWorkToolStatuses(args: {
       issues: withDetail(issuesToolStatusLine(openIssueTabCount), issuesDetail),
     };
   }, [
+    savedTunnelsVersion,
     appControlSession,
     macDesktopStatus,
     windowsDesktopStatus,
