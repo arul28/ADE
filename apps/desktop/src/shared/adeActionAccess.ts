@@ -937,6 +937,15 @@ const BACKGROUND_WRITES = new Set<string>([
   // Reads the repository's origin from git; a composer asks it on mount.
   "github.detectRepo",
   "pr.reconcileOnFocus",
+  // A live view asks for its picture again by itself after a drop, and lets go
+  // of it when it closes. The tool's own gate (`CloudToolGate`) wakes the
+  // computer, and its "still watching" note keeps it awake.
+  "android_emulator.startStream",
+  "android_emulator.stopStream",
+  "ios_simulator.startStream",
+  "ios_simulator.stopStream",
+  "mac_desktop.startStream",
+  "mac_desktop.stopStream",
   "session.backfillDeltas",
   "session.clearWokeMarker",
   "work_tools.acknowledgeShow",

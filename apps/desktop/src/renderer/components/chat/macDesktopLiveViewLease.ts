@@ -1,5 +1,6 @@
 import type { OpenProjectBinding } from "../../../shared/types";
 import type { MacDesktopStreamStatus } from "../../../shared/types/macDesktop";
+import { withMacDesktopTimeout } from "./macDesktopStatusStore";
 
 /**
  * The renderer's ref-counted live-view lease for one lane.
@@ -138,6 +139,9 @@ function scheduleViewerStop(
   pendingStops.set(key, timer);
 }
 
+/** Past the host's own wait for a first capture frame (10 s, with its retries). */
+const MAC_DESKTOP_STREAM_START_TIMEOUT_MS = 20_000;
+
 /**
  * Asks the host for the lane's stream on behalf of a decoder owner.
  *
@@ -155,9 +159,14 @@ export function startMacDesktopLiveStream(args: {
   const key = `${args.laneId}\u0000${normalizeChat(args.chatSessionId) ?? ""}\u0000${args.fresh ? "fresh" : ""}`;
   const pending = pendingStarts.get(key);
   if (pending) return pending;
-  const started = window.ade.macDesktop.startStream(
-    { laneId: args.laneId, chatSessionId: args.chatSessionId, ...(args.fresh ? { fresh: true } : {}) },
-    args.runtimePin,
+  // A call that never answers is a failed start, or the next ask would join it for ever.
+  const started = withMacDesktopTimeout(
+    window.ade.macDesktop.startStream(
+      { laneId: args.laneId, chatSessionId: args.chatSessionId, ...(args.fresh ? { fresh: true } : {}) },
+      args.runtimePin,
+    ),
+    MAC_DESKTOP_STREAM_START_TIMEOUT_MS,
+    "The live view did not start in time.",
   ).then((status) => {
     // A client without the live view (the web client) answers null.
     if (!status) throw new Error("The lane's live view is not available here.");

@@ -197,6 +197,13 @@ export function createMacDesktopStreaming(deps: MacDesktopStreamingDeps) {
   });
 
   /**
+   * True while an asker is known or a reader is attached. A run kept for a
+   * reader alone ends by `onZeroClients` when that reader leaves.
+   */
+  const isWatched = (laneId: string): boolean =>
+    hasStreamOwners(laneId) || streamServer.clientCount(laneId) > 0;
+
+  /**
    * The chat ids recorded as viewers of a lane's stream, anonymous askers
    * dropped. Ids only — see `MacDesktopStreamStatus.viewerChatSessionIds`.
    */
@@ -459,7 +466,12 @@ export function createMacDesktopStreaming(deps: MacDesktopStreamingDeps) {
     const owners = streamOwners.get(laneId);
     const dropped = owners?.delete(chatSessionId?.trim() || null) ?? false;
     if (owners && owners.size === 0) streamOwners.delete(laneId);
-    if (!hasStreamOwners(laneId)) return await endRun(laneId, "viewer-left");
+    if (!hasStreamOwners(laneId)) {
+      if (streamServer.clientCount(laneId) === 0) return await endRun(laneId, "viewer-left");
+      // Viewers are known by chat, and another window of this chat still reads.
+      addStreamOwner(laneId, chatSessionId);
+      return buildStreamStatus(laneId, { redacted: true });
+    }
     const status = buildStreamStatus(laneId, { redacted: true });
     if (dropped) deps.emit({ type: "stream-status", status });
     deps.logger.info("mac_desktop.stream_kept_for_other_viewers", {
@@ -497,7 +509,9 @@ export function createMacDesktopStreaming(deps: MacDesktopStreamingDeps) {
     streamSubscriptions.delete(laneId);
     await stopDriverStream(laneId, reason);
     const status = buildStreamStatus(laneId, { redacted: true });
-    if (wasStreaming) deps.emit({ type: "stream-stopped", status });
+    // A run that started meanwhile is not this stop's to end. The readers of
+    // the run that ended went with its server.
+    if (wasStreaming && !streamServer.isStreaming(laneId)) deps.emit({ type: "stream-stopped", status });
     return status;
   }
 
@@ -526,10 +540,15 @@ export function createMacDesktopStreaming(deps: MacDesktopStreamingDeps) {
     stopStream,
     releaseViewer,
 
-    /** Records an encoder failure the backend reported, and republishes. */
-    recordError(laneId: string, message: string): void {
+    /**
+     * Records an encoder failure the backend reported, and republishes.
+     * `captureEnded`: the backend's capture is over, so the run ends too and
+     * the next ask starts a new one instead of getting the last frame again.
+     */
+    recordError(laneId: string, message: string, captureEnded: boolean): void {
       streamServer.recordError(laneId, message);
       deps.emit({ type: "stream-error", status: buildStreamStatus(laneId, { redacted: true }) });
+      if (captureEnded && streamServer.isStreaming(laneId)) void endRun(laneId, "capture-ended");
     },
 
     /**
@@ -554,7 +573,7 @@ export function createMacDesktopStreaming(deps: MacDesktopStreamingDeps) {
       await settleStarts();
       for (const [laneId, owners] of [...streamOwners]) {
         if (!owners.delete(chatSessionId)) continue;
-        if (hasStreamOwners(laneId)) continue;
+        if (isWatched(laneId)) continue;
         await endRun(laneId, "owner-chat-ended").catch(() => {
           // A stream we cannot stop is one the server's own teardown will.
         });
@@ -570,7 +589,7 @@ export function createMacDesktopStreaming(deps: MacDesktopStreamingDeps) {
       await settleStarts();
       for (const [laneId, subscriptions] of [...streamSubscriptions]) {
         if (!subscriptions.delete(subscriptionId)) continue;
-        if (hasStreamOwners(laneId)) continue;
+        if (isWatched(laneId)) continue;
         await endRun(laneId, "subscription-ended").catch(() => {
           // A stream we cannot stop is one the server's own teardown will.
         });

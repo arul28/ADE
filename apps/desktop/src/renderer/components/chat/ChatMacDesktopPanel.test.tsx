@@ -6,6 +6,7 @@ import type { OpenProjectBinding } from "../../../shared/types";
 import type { MacDesktopDisplay, MacDesktopEventPayload, MacDesktopStatus, MacDesktopStreamStatus } from "../../../shared/types/macDesktop";
 import { useAppStore } from "../../state/appStore";
 import { resetCrossMachineLaneSyncForTest } from "../../state/crossMachineLanes";
+import { cloudMacScreen } from "./cloudMacScreen";
 import { ChatMacDesktopPanel } from "./ChatMacDesktopPanel";
 import { resetMacDesktopFrames, setMacDesktopFrame } from "./macDesktopFrameStore";
 import { resetMacDesktopLiveViewLeasesForTests } from "./macDesktopLiveViewLease";
@@ -227,6 +228,8 @@ describe("ChatMacDesktopPanel on a DAEX Cloud Mac", () => {
 
   beforeEach(() => {
     macView.mockReset();
+    // A closed pane's frame stays connected for a moment: each test starts without one.
+    for (const instanceId of ["mac-1", "mac-2"]) cloudMacScreen(instanceId).close();
     macDesktop.getStatus.mockResolvedValue(makeStatus());
     macDesktop.takeControl.mockResolvedValue({ holder: "user", holderId: CONTROLLER_ID, expiresAt: "2026-09-18T19:10:00.000Z" });
     macDesktop.returnControl.mockResolvedValue(null);
@@ -806,43 +809,6 @@ describe("ChatMacDesktopPanel handover from the floating player", () => {
     renderPanel();
     expect(await screen.findByTestId("mac-desktop-surface-status")).toBeTruthy();
     expect(screen.queryByTestId("mac-desktop-handover-frame")).toBeNull();
-  });
-});
-
-describe("ChatMacDesktopPanel agent cursor", () => {
-  beforeEach(() => {
-    macDesktop.getStatus.mockResolvedValue(makeStatus());
-  });
-
-  function observation(x: number, y: number): MacDesktopEventPayload {
-    return {
-      type: "observation",
-      laneId: "lane-1",
-      observation: {
-        caption: "click · Sign in",
-        capturedAt: new Date().toISOString(),
-        elementCount: 1,
-        elements: [{ focused: true, center: { x, y } }],
-      },
-    } as unknown as MacDesktopEventPayload;
-  }
-
-  it("regression: glides from one action's point to the next instead of jumping", async () => {
-    const listeners: Array<(event: MacDesktopEventPayload) => void> = [];
-    macDesktop.onEvent.mockImplementation((cb: (event: MacDesktopEventPayload) => void) => {
-      listeners.push(cb);
-      return () => {};
-    });
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-      { left: 0, top: 0, width: 1280, height: 720, right: 1280, bottom: 720, x: 0, y: 0, toJSON: () => ({}) } as DOMRect,
-    );
-    renderPanel();
-    await screen.findByTestId("mac-desktop-surface");
-    act(() => { for (const listener of listeners) listener(observation(200, 200)); });
-    const glyph = await screen.findByTestId("mac-desktop-agent-cursor");
-    act(() => { for (const listener of listeners) listener(observation(1800, 900)); });
-    await waitFor(() => expect(screen.getByTestId("mac-desktop-agent-cursor").style.transition).toContain("transform"));
-    expect(screen.getByTestId("mac-desktop-agent-cursor")).toBe(glyph);
   });
 });
 

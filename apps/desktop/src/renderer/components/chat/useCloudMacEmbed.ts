@@ -1,35 +1,32 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { CloudMacViewLink } from "../../../shared/adeCloud";
-import { ipcErrorMessage } from "../../lib/format";
-import { BRAND } from "../../../shared/brand";
-import { isNoMacViewUrl } from "../../../shared/cloudMac";
+import { isAdeAvailable } from "../../lib/adeAvailability";
+import { cloudMacPageReports, cloudMacScreen, type CloudMacScreen, type CloudMacScreenState } from "./cloudMacScreen";
 import type { MacDesktopLiveStatus } from "./macDesktopStrip";
-import {
-  CLOUD_MAC_EMBED_BAD_LINK,
-  CLOUD_MAC_EMBED_REFRESH_LEAD_MS,
-  CLOUD_MAC_EMBED_REFRESH_MIN_MS,
-  cloudMacEmbedRefreshDelay,
-} from "./cloudMacEmbed";
 
 /**
- * What the pane shows for a DAEX Cloud Mac's screen:
- * - `off`: not a Cloud Mac, or no screen to show: the pane's own video, as before.
- * - `loading`: the first link is on its way. The pane's own video stays off.
+ * What a place shows for a DAEX Cloud Mac's screen:
+ * - `off`: not a Cloud Mac, or no screen to show: DAEX's own video, as before.
+ * - `loading`: the first link is on its way. DAEX's own video stays off.
  * - `ready`: NoMac's viewer in a frame (`link`), watch only unless `link.control`.
  * - `error`: no link, with the reason and a Retry. Never an empty picture.
- * - `fallback`: the account server can't sign a link (an older server): the pane's own video.
+ * - `fallback`: the account server can't sign a link (an older server): DAEX's own video.
  */
 export type CloudMacEmbedPhase = "off" | "loading" | "ready" | "error" | "fallback";
 
 export type CloudMacEmbed = {
   phase: CloudMacEmbedPhase;
-  /** NoMac's viewer is the pane's picture (or its link is on its way): the pane's own video stays off. */
+  /** NoMac's viewer is the picture (or its link is on its way): DAEX's own video stays off. */
   active: boolean;
-  /** The viewer's state in the words of the pane's own video. */
+  /** The viewer's state in the words of DAEX's own video: `playing` only while a picture is up. */
   pictureStatus: MacDesktopLiveStatus;
+  /** Nothing covers the page: it draws the Mac, or it can't say and may well draw it. */
+  pageShown: boolean;
   link: CloudMacViewLink | null;
   /** Why there is no link (`error`). */
   error: string | null;
+  /** The page shows no picture and the automatic tries are spent: offer Reconnect. */
+  gaveUp: boolean;
   /** A switch between watching and controlling is on its way (the old view stays meanwhile). */
   switching: boolean;
   /** The person has control, or asked for it. False again once it ends for any reason. */
@@ -48,144 +45,100 @@ export type CloudMacEmbed = {
   /** Back to a watch-only link. */
   watchOnly: () => void;
   retry: () => void;
+  /** The Mac's one live frame, for `CloudMacScreenPlace`. Null while `off`. */
+  screen: CloudMacScreen | null;
 };
 
+const NO_STATE: CloudMacScreenState | null = null;
+const noSubscription = () => () => undefined;
+const noState = () => NO_STATE;
+
 /**
- * The signed NoMac link for a running DAEX Cloud Mac's screen
- * (`window.ade.cloud.macView`, an account call: no pin, wakes nothing). Watch
+ * The screen of a running DAEX Cloud Mac (`cloudMacScreen`): one signed NoMac
+ * frame per Mac, shared by the pane, full screen and the floating player. Watch
  * only by default; `takeOver` asks for a controlling link, `watchOnly` goes
- * back. A link is asked for again a minute before it ends, and a refresh that
- * fails while the shown link still works keeps it and tries again shortly.
- * Control that can't be had goes back to watching, with the reason.
+ * back, and so does a view that took over and goes away. An account call: no
+ * pin, and it wakes nothing.
  */
-export function useCloudMacEmbed(args: { instanceId: string | null; enabled: boolean }): CloudMacEmbed {
-  const { instanceId, enabled } = args;
-  const macView = window.ade?.cloud?.macView;
-  const active = enabled && Boolean(instanceId);
-  // Control belongs to one Mac: the id it was asked for. A new Mac, or a pane
-  // that stops showing one, reads as watching in the very render that changes
-  // it, so the first link asked for there is never a controlling one.
-  const controlKey = active ? instanceId : null;
-  const [controlFor, setControlFor] = useState<string | null>(null);
-  if (controlFor !== null && controlFor !== controlKey) setControlFor(null);
-  const wantControl = controlFor !== null && controlFor === controlKey;
-  const controlKeyRef = useRef(controlKey);
-  controlKeyRef.current = controlKey;
-  const [nonce, setNonce] = useState(0);
-  const [link, setLink] = useState<CloudMacViewLink | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [takeOverError, setTakeOverError] = useState<string | null>(null);
-  const [fallback, setFallback] = useState(false);
-  const [pending, setPending] = useState(false);
-  const linkRef = useRef(link);
-  linkRef.current = link;
-
-  // A new Mac, or a pane that stops showing one, starts again from watching.
-  useEffect(() => {
-    setLink(null);
-    // The next effect runs before the cleared link renders.
-    linkRef.current = null;
-    setError(null);
-    setTakeOverError(null);
-    setFallback(false);
-  }, [instanceId, active]);
+export function useCloudMacEmbed(args: {
+  instanceId: string | null;
+  /** The Mac's lane: its last frame is filed under it (`macDesktopFrameStore`). */
+  laneId: string | null;
+  enabled: boolean;
+}): CloudMacEmbed {
+  const { laneId } = args;
+  const instanceId = args.enabled ? args.instanceId : null;
+  const screen = useMemo(() => (instanceId ? cloudMacScreen(instanceId) : null), [instanceId]);
+  const state = useSyncExternalStore(screen?.subscribe ?? noSubscription, screen?.getState ?? noState);
+  /** This view is the one that took over. */
+  const tookOver = useRef(false);
 
   useEffect(() => {
-    if (!active || !instanceId) return undefined;
-    if (!macView) {
-      setFallback(true);
-      return undefined;
-    }
-    let cancelled = false;
-    let timer: number | undefined;
-    const askAgainIn = (ms: number) => {
-      timer = window.setTimeout(() => setNonce((value) => value + 1), ms);
+    if (!screen) return undefined;
+    const release = screen.hold(laneId);
+    return () => {
+      if (tookOver.current) screen.setControl(false);
+      tookOver.current = false;
+      release();
     };
-    const stop = () => {
-      cancelled = true;
-      if (timer !== undefined) window.clearTimeout(timer);
-    };
-    // Back from a Take over that failed: the view still on screen is the one wanted.
-    const current = linkRef.current;
-    if (current && current.control === wantControl && current.expiresAt - Date.now() > CLOUD_MAC_EMBED_REFRESH_LEAD_MS) {
-      setPending(false);
-      askAgainIn(cloudMacEmbedRefreshDelay(current.expiresAt, Date.now()));
-      return stop;
-    }
-    /** No link to show: control goes back to watching (whose own ask then decides), watching says why. */
-    const failed = (message: string) => {
-      if (wantControl) {
-        setTakeOverError(message);
-        setControlFor(null);
-        return;
-      }
-      setLink(null);
-      setError(message);
-    };
-    setPending(true);
-    void macView(instanceId, { control: wantControl }).then((next) => {
-      if (cancelled) return;
-      setPending(false);
-      if (next == null) {
-        setFallback(true);
-        setLink(null);
-        return;
-      }
-      if (!isNoMacViewUrl(next.url)) {
-        failed(CLOUD_MAC_EMBED_BAD_LINK);
-        return;
-      }
-      setFallback(false);
-      setError(null);
-      setLink(next);
-      askAgainIn(cloudMacEmbedRefreshDelay(next.expiresAt, Date.now()));
-    }, (caught: unknown) => {
-      if (cancelled) return;
-      setPending(false);
-      const shown = linkRef.current;
-      // A refresh that failed while the shown link still works (and is the kind asked for): keep it, try again soon.
-      if (shown && shown.control === wantControl && shown.expiresAt - Date.now() > CLOUD_MAC_EMBED_REFRESH_MIN_MS) {
-        askAgainIn(CLOUD_MAC_EMBED_REFRESH_MIN_MS);
-        return;
-      }
-      failed(ipcErrorMessage(caught) || `${BRAND.NAME} couldn't show the Mac's screen. Try again.`);
-    });
-    return stop;
-  }, [active, instanceId, macView, wantControl, nonce]);
+  }, [laneId, screen]);
 
   const takeOver = useCallback(() => {
-    setTakeOverError(null);
-    setControlFor(controlKeyRef.current);
-  }, []);
+    tookOver.current = true;
+    screen?.setControl(true, null);
+  }, [screen]);
   const failTakeOver = useCallback((message: string) => {
-    setControlFor(null);
-    setTakeOverError(message);
-  }, []);
-  const dismissTakeOverError = useCallback(() => setTakeOverError(null), []);
-  const watchOnly = useCallback(() => setControlFor(null), []);
-  const retry = useCallback(() => {
-    setError(null);
-    setNonce((value) => value + 1);
-  }, []);
+    tookOver.current = false;
+    screen?.setControl(false, message);
+  }, [screen]);
+  const watchOnly = useCallback(() => {
+    tookOver.current = false;
+    screen?.setControl(false);
+  }, [screen]);
+  const dismissTakeOverError = useCallback(() => screen?.setTakeOverError(null), [screen]);
+  const retry = useCallback(() => screen?.reconnect(), [screen]);
 
-  const phase: CloudMacEmbedPhase = !active ? "off"
+  // A window with no account calls at all shows DAEX's own video from the start.
+  const fallback = state?.fallback || !isAdeAvailable(window.ade?.cloud?.macView);
+  const phase: CloudMacEmbedPhase = !state ? "off"
     : fallback ? "fallback"
-    : link ? "ready"
-    : error ? "error"
+    : state.link ? "ready"
+    : state.error ? "error"
     : "loading";
+  const ready = phase === "ready" && state != null;
   return {
     phase,
     active: phase !== "off" && phase !== "fallback",
-    pictureStatus: phase === "ready" ? "playing" : phase === "error" ? "error" : "starting",
-    link: phase === "ready" ? link : null,
-    error: phase === "error" ? error : null,
-    switching: phase === "ready" && pending && link != null && link.control !== wantControl,
-    wantsControl: phase === "ready" && wantControl,
-    takeOverError,
+    pictureStatus: phase === "error" || (ready && state.gaveUp) ? "error"
+      : ready && (state.live ?? !cloudMacPageReports()) ? "playing"
+      : "starting",
+    pageShown: ready && state.live !== false && !state.gaveUp,
+    link: ready ? state.link : null,
+    error: phase === "error" ? state?.error ?? null : null,
+    gaveUp: ready && state.gaveUp,
+    switching: ready && state.pending && state.link?.control !== state.wantControl,
+    wantsControl: ready && state.wantControl,
+    takeOverError: state?.takeOverError ?? null,
     dismissTakeOverError,
     takeOver,
     failTakeOver,
     watchOnly,
     retry,
+    screen,
   };
+}
+
+/** The Mac's own picture-in-picture window, in the shape the floating players use. */
+export function useCloudMacPictureInPicture(screen: CloudMacScreen | null): {
+  active: boolean;
+  enter: () => Promise<void>;
+  stop: () => void;
+} {
+  const active = useSyncExternalStore(screen?.subscribe ?? noSubscription, screen?.getState ?? noState)?.pip === true;
+  const enter = useCallback(async () => { await screen?.pictureInPicture(true); }, [screen]);
+  const stop = useCallback(() => {
+    if (screen?.getState().pip) void screen.pictureInPicture(false);
+  }, [screen]);
+  useEffect(() => stop, [stop]);
+  return { active, enter, stop };
 }
