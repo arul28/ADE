@@ -12,10 +12,12 @@ struct SettingsIntegrationsPage: View {
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   @ObservedObject private var accountGitHub = GitHubAccountConnection.shared
   @StateObject private var composioStore: ComposioAppsStore
+  @State private var localRequestedAnchor: String?
 
-  init(syncService: SyncService, composioStore: ComposioAppsStore? = nil) {
+  init(syncService: SyncService, composioStore: ComposioAppsStore? = nil, initialAnchor: String? = nil) {
     self.syncService = syncService
     _composioStore = StateObject(wrappedValue: composioStore ?? ComposioAppsStore())
+    _localRequestedAnchor = State(initialValue: initialAnchor)
   }
 
   @State private var github: IntegrationSummary = .checking
@@ -34,8 +36,11 @@ struct SettingsIntegrationsPage: View {
   var body: some View {
     ADESettingsPage(
       route: .integrations,
-      scrollToId: syncService.settingsRequestedAnchor,
-      onScrolled: { syncService.settingsRequestedAnchor = nil }
+      scrollToId: syncService.settingsRequestedAnchor ?? localRequestedAnchor,
+      onScrolled: {
+        syncService.settingsRequestedAnchor = nil
+        localRequestedAnchor = nil
+      }
     ) {
       composioAppsSection
       githubSection.id("github")

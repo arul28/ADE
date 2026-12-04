@@ -48,7 +48,7 @@ struct CloudGitHubSignInRow: View {
 
   var body: some View {
     NavigationLink {
-      SettingsIntegrationsPage(syncService: syncService)
+      SettingsIntegrationsPage(syncService: syncService, initialAnchor: "github")
     } label: {
       HStack(spacing: 12) {
         ADEBrandTile(brand: .github, size: 28)
