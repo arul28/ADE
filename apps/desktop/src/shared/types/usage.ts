@@ -1123,9 +1123,9 @@ export type UsageResetCreditGroup = {
   /** When the soonest of them lapses. */
   expiresAt?: string;
   /**
-   * How much one reset gives back right now: the used percent of the limit it
-   * refills (for `fable`, Fable's share of the weekly limit). Absent when the
-   * provider does not say.
+   * Deprecated: older hosts sent the cleared scope's `percent_used` here, which
+   * for `fable` is Fable's own cap rather than a share of the weekly limit.
+   * Newer hosts omit it and clients ignore it.
    */
   givesBackPercent?: number;
   /** Absent when a reset of this kind can be spent now. */
@@ -1136,8 +1136,9 @@ export type UsageResetCreditGroup = {
    */
   waiting?: number;
   /**
-   * The provider spends resets in its own order; this is the kind a spend
-   * uses next. At most one group has it.
+   * The provider's preferred next kind (at most one spendable group has it).
+   * Kept so older clients that only spend `next` still work; newer clients let
+   * the person spend any unblocked kind.
    */
   next?: boolean;
 };

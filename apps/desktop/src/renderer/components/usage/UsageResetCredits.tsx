@@ -5,7 +5,7 @@
  *
  * Spending one is final and resets are scarce, so the button never spends on
  * the first click: it opens a confirm step that shows the limit before and
- * after ("Weekly 0% left → about 31% left"), the way the provider's own page asks.
+ * after ("Weekly 0% left → 100% left"), the way the provider's own page asks.
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ArrowClockwise, CaretDown } from "@phosphor-icons/react";
@@ -87,8 +87,8 @@ export function useResetSpend(accountId: string | null, pin: OpenProjectBinding 
     setOutcome(null);
     try {
       const consume = window.ade?.usage?.consumeResetCredit;
-      // The kind lets the host refuse a spend whose next reset changed since
-      // the person confirmed this one.
+      // The kind tells the host which reset the person confirmed so it claims
+      // that kind's own grant and never spends another kind.
       const result = isAdeAvailable(consume) ? await consume({ accountId, ...(kind ? { kind } : {}) }, pin) : null;
       if (mountedRef.current) setOutcome(resetCreditOutcomeText(result, kind ?? undefined));
     } catch (error) {
@@ -188,13 +188,14 @@ export function ResetOutcomeLine({ outcome }: { outcome: string | null }) {
   return outcome ? <p role="status" className="usage-reset-outcome">{outcome}</p> : null;
 }
 
-/** The panel under the bars: one block per kind, with the way to spend one. */
+/** The panel under the bars: one row per kind, with the way to spend one. */
 export function ResetCreditsPanel({
   id,
   groups,
   cells,
   resetSpend,
   nowMs,
+  ready = false,
   creditsOnName,
 }: {
   id: string;
@@ -203,6 +204,8 @@ export function ResetCreditsPanel({
   /** The account row's spend: it outlives this panel. */
   resetSpend: ResetSpend;
   nowMs: number;
+  /** The account is at a limit and at least one reset can rescue it now. */
+  ready?: boolean;
   /** The other machine the resets are banked on, when they are not this one's. */
   creditsOnName: string | null;
 }) {
@@ -212,22 +215,18 @@ export function ResetCreditsPanel({
   // Read the bridge at render: the web client and older preloads do not have it.
   const canSpendHere = isAdeAvailable(window.ade?.usage?.consumeResetCredit);
   const used = usedNow(cells);
-  const nextGroup = groups.find((group) => group.next);
-  // Why each kind cannot be spent now, or null when it can. The provider
-  // spends resets in its own order, so a usable kind that is not next waits.
+  // Why each kind cannot be spent now, or null when it can. Every unblocked
+  // kind is spendable and claims its own grant.
   const reasons = new Map(groups.map((group) => [
     group.kind ?? "unknown",
     group.blocked
       ? RESET_BLOCK_TEXT[group.blocked]
-      : !group.next && nextGroup
-        ? `${resetKindName(nextGroup.kind)} is used first.`
-        : !canSpendHere
-          ? `Use it in ${BRAND.NAME} on a computer.`
-          : null,
+      : !canSpendHere
+        ? `Use it in ${BRAND.NAME} on a computer.`
+        : null,
   ] as const));
-  // The spend claims whatever the provider uses next. An open confirm step
-  // whose kind is gone, blocked or no longer next would name the wrong reset,
-  // so it closes when a new reading changes that.
+  // An open confirm step whose kind is gone or blocked would name a reset that
+  // can no longer be spent, so it closes when a new reading changes that.
   const confirmable = confirming !== null && reasons.get(confirming) === null;
   useEffect(() => {
     if (confirming !== null && !confirmable && !spending) setConfirming(null);
@@ -245,35 +244,58 @@ export function ResetCreditsPanel({
         const expiry = formatExpiry(group.expiresAt, nowMs);
         const reason = reasons.get(key) ?? null;
         const waiting = group.blocked ? 0 : group.waiting ?? 0;
+        const isConfirming = confirming === key && !reason;
+        const metaParts: Array<{ id: string; text: string; title?: string; isReason?: boolean }> = [];
+        if (reason) {
+          metaParts.push({ id: "reason", text: reason, isReason: true });
+        } else {
+          if (waiting > 0) metaParts.push({ id: "waiting", text: `${waiting} waiting` });
+          if (creditsOnName) {
+            metaParts.push({
+              id: "machine",
+              text: `On ${creditsOnName}`,
+              title: `Banked on ${creditsOnName}. ${BRAND.NAME} uses it there.`,
+            });
+          }
+        }
+        if (expiry) metaParts.push({ id: "expiry", text: expiry });
+
         return (
           <div key={key} className="usage-reset" data-blocked={reason ? "true" : undefined}>
-            <div className="usage-reset-title">
-              <span className="usage-reset-name">{resetKindName(group.kind)}</span>
-              <span className="usage-reset-count" aria-label={`${group.count} left`}>× {group.count}</span>
-            </div>
-            {expiry ? <span className="usage-reset-expiry">{expiry}</span> : null}
-            <p className="usage-reset-effect">
-              {resetKindEffect(group.kind, group.givesBackPercent)}
-              {waiting > 0 ? ` ${waiting} of these can't be used yet.` : ""}
-            </p>
-
-            {confirming === key && !reason ? (
-              <ResetConfirm
-                kind={group.kind}
-                preview={resetCreditPreview(group, used)}
-                spending={spending}
-                onCancel={() => setConfirming(null)}
-                onConfirm={() => void confirmSpend(group.kind)}
-              />
-            ) : (
-              <div className="usage-reset-actions">
-                <span className="usage-reset-reason">
-                  {reason ?? (creditsOnName ? `Banked on ${creditsOnName}. ${BRAND.NAME} uses it there.` : "")}
-                </span>
+            <div className="usage-reset-main">
+              <div className="usage-reset-info">
+                <div className="usage-reset-title">
+                  <span className="usage-reset-name">{resetKindName(group.kind)}</span>
+                  <span
+                    className="usage-reset-count"
+                    data-tone={ready && !reason ? "ok" : undefined}
+                    aria-label={`${group.count} left`}
+                  >
+                    ×{group.count}
+                  </span>
+                </div>
+                <p className="usage-reset-effect">{resetKindEffect(group.kind)}</p>
+                {metaParts.length > 0 ? (
+                  <div className="usage-reset-meta">
+                    {metaParts.map((part, index) => (
+                      <span key={part.id} className="usage-reset-meta-item">
+                        {index > 0 ? <span className="usage-reset-meta-sep" aria-hidden>·</span> : null}
+                        <span
+                          className={part.isReason ? "usage-reset-reason" : undefined}
+                          title={part.title}
+                        >
+                          {part.text}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+              {!isConfirming ? (
                 <button
                   type="button"
-                  className="kit-btn"
-                  data-size="xs"
+                  className="kit-btn usage-reset-use"
+                  data-size="sm"
                   disabled={Boolean(reason) || spending}
                   onClick={() => {
                     clearOutcome();
@@ -282,8 +304,18 @@ export function ResetCreditsPanel({
                 >
                   Use one
                 </button>
-              </div>
-            )}
+              ) : null}
+            </div>
+
+            {isConfirming ? (
+              <ResetConfirm
+                kind={group.kind}
+                preview={resetCreditPreview(group, used)}
+                spending={spending}
+                onCancel={() => setConfirming(null)}
+                onConfirm={() => void confirmSpend(group.kind)}
+              />
+            ) : null}
           </div>
         );
       })}
@@ -331,10 +363,10 @@ function ResetConfirm({
       </p>
       {preview ? <ResetPreview preview={preview} /> : null}
       <div className="usage-reset-confirm-actions">
-        <button ref={cancelRef} type="button" className="kit-btn kit-btn-ghost" data-size="xs" onClick={onCancel} disabled={spending}>
+        <button ref={cancelRef} type="button" className="kit-btn kit-btn-ghost" data-size="sm" onClick={onCancel} disabled={spending}>
           Save for later
         </button>
-        <button type="button" className="kit-btn kit-btn-primary" data-size="xs" onClick={onConfirm} disabled={spending}>
+        <button type="button" className="kit-btn kit-btn-primary" data-size="sm" onClick={onConfirm} disabled={spending}>
           {spending ? "Using…" : "Use now"}
         </button>
       </div>
@@ -357,7 +389,7 @@ function ResetPreview({ preview }: { preview: NonNullable<ReturnType<typeof rese
         <span className="usage-reset-preview-nums">
           {leftBefore}% left <span aria-hidden>→</span>
           <span className="sr-only"> becomes </span>{" "}
-          <b>{preview.approximate ? "about " : ""}{leftAfter}% left</b>
+          <b>{leftAfter}% left</b>
         </span>
       </div>
       <div className="usage-reset-preview-bar" aria-hidden>

@@ -626,9 +626,11 @@ describe("usage components", () => {
           email: "dev@example.com",
           machines: [{ label: "studio", checkedAt: "2026-05-08T07:00:00.000Z" }],
           resetCredits: {
-            availableCount: 3,
+            availableCount: 5,
             groups: [
-              { kind: "fable", count: 3, givesBackPercent: 31, next: true },
+              { kind: "full", count: 2, next: true },
+              // Even when an older host sends `givesBackPercent`, Fable never claims a weekly %.
+              { kind: "fable", count: 3, givesBackPercent: 36 },
               { kind: "session", count: 1, blocked: "needs_limit" },
             ],
           },
@@ -650,24 +652,32 @@ describe("usage components", () => {
       // used now apart from what waits.
       const rows = await screen.findAllByRole("button", { name: /Resets/, expanded: false });
       expect(rows).toHaveLength(1);
-      expect(rows[0]!.textContent).toMatch(/3 available.*1 waiting/);
+      expect(rows[0]!.textContent).toMatch(/5 available.*1 waiting/);
       fireEvent.click(rows[0]!);
 
-      const [useFable, useSession] = screen.getAllByRole("button", { name: "Use one" });
+      const [useFull, useFable, useSession] = screen.getAllByRole("button", { name: "Use one" });
+      // Both Full and Fable are usable; neither is blocked by "is used first",
+      // and Fable never displays a false weekly percentage.
+      expect((useFull as HTMLButtonElement).disabled).toBe(false);
+      expect((useFable as HTMLButtonElement).disabled).toBe(false);
+      expect(screen.queryByText(/is used first/i)).toBeNull();
+      expect(screen.queryByText(/of your weekly limit/i)).toBeNull();
       // The reset that waits for a limit cannot be spent, and says why.
       expect((useSession as HTMLButtonElement).disabled).toBe(true);
       expect(screen.getByText("Usable once you reach a limit it refills.")).toBeTruthy();
 
       // The first click asks; "Save for later" keeps the reset.
       fireEvent.click(useFable!);
+      expect(screen.getByText("Use a Fable reset now?")).toBeTruthy();
+      expect(screen.queryByText(/about \d+% left/i)).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Save for later" }));
       expect(consumeResetCredit).not.toHaveBeenCalled();
 
-      fireEvent.click(screen.getAllByRole("button", { name: "Use one" })[0]!);
+      fireEvent.click(screen.getAllByRole("button", { name: "Use one" })[1]!);
       fireEvent.click(screen.getByRole("button", { name: "Use now" }));
       await waitFor(() => {
         // The popover reads the tab's own machine, so the spend goes there (no
-        // pin), naming the confirmed kind so the host can refuse a changed one.
+        // pin), naming the exact confirmed kind (`fable`, even though `full` is `next`).
         expect(consumeResetCredit).toHaveBeenCalledWith({ accountId: "claude:dev@example.com", kind: "fable" }, null);
       });
       expect(consumeResetCredit).toHaveBeenCalledTimes(1);

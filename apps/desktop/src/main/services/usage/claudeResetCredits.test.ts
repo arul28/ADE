@@ -55,6 +55,7 @@ describe("parseClaudeResetCredits", () => {
     }, NOW)).toEqual({
       availableCount: 2,
       nextCreditId: "grant_a",
+      creditIdsByKind: { full: "grant_a" },
       nextExpiresAt: "2026-10-01T00:00:00.000Z",
       // A grant that names nothing it clears is a full reset; the paused and
       // the unusable ones still count toward the kind the person holds, as
@@ -63,9 +64,10 @@ describe("parseClaudeResetCredits", () => {
     });
   });
 
-  it("names each kind by Claude's rule and drops spent grants", () => {
-    // The shape Claude sent on 2026-12-01: a Fable grant typed "full", and two
-    // spent weekly grants still listed with resets_left 0.
+  it("makes every usable kind spendable with its own grant id and omits Fable percent_used", () => {
+    // The shape Claude sends when both Full and Fable grants are usable:
+    // `next_grant_id` names Full, while Fable is also `usable_now: true` and
+    // carries `percent_used` of Fable's own cap (not a share of the weekly limit).
     const spent = (id: string) => grant({
       id,
       resets_left: 0,
@@ -78,28 +80,36 @@ describe("parseClaudeResetCredits", () => {
       eligible: true,
       at_limit: false,
       exhausted: [],
-      next_grant_id: "launch-2610-fable",
+      next_grant_id: "full-2611",
       grants: [
-        spent("full-reset-2611"),
-        spent("free_reset_oct_2026"),
+        spent("spent-weekly"),
+        grant({
+          id: "full-2611",
+          resets_left: 2,
+          ends_at: "2027-02-15T07:59:00+00:00",
+          type: "full",
+          usable_now: true,
+        }),
         grant({
           id: "launch-2610-fable",
           resets_left: 3,
           ends_at: "2027-03-09T07:59:00+00:00",
           clears: ["seven_day_overage_included"],
           use_requires_limit: false,
-          percent_used: { seven_day_overage_included: 31, seven_day: 100 },
+          percent_used: { seven_day_overage_included: 36, seven_day: 60 },
           type: "full",
           gives_back_weekly: true,
         }),
         grant({ id: "five_hour_gift", type: "session", usable_now: false, use_requires_limit: true }),
       ],
     }, NOW)).toEqual({
-      availableCount: 3,
-      nextCreditId: "launch-2610-fable",
-      nextExpiresAt: "2027-03-09T07:59:00.000Z",
+      availableCount: 5,
+      nextCreditId: "full-2611",
+      creditIdsByKind: { full: "full-2611", fable: "launch-2610-fable" },
+      nextExpiresAt: "2027-02-15T07:59:00.000Z",
       groups: [
-        { kind: "fable", count: 3, expiresAt: "2027-03-09T07:59:00.000Z", givesBackPercent: 31, next: true },
+        { kind: "full", count: 2, expiresAt: "2027-02-15T07:59:00.000Z", next: true },
+        { kind: "fable", count: 3, expiresAt: "2027-03-09T07:59:00.000Z" },
         { kind: "session", count: 1, blocked: "needs_limit" },
       ],
     });
@@ -124,14 +134,19 @@ describe("parseClaudeResetCredits", () => {
     expect(parsed?.groups).toEqual([{ kind: "weekly", count: 1, blocked }]);
   });
 
-  it("offers nothing to redeem without a usable next grant or an eligible account", () => {
+  it("allows usable grants without next_grant_id and rejects unusable or ineligible accounts", () => {
     expect(parseClaudeResetCredits(
       { eligible: true, next_grant_id: "grant_a", grants: [grant({ usable_now: false })] },
       NOW,
     )).toEqual({ availableCount: 0, groups: [{ kind: "full", count: 1, blocked: "needs_limit" }] });
-    // Usable, but the server named no grant to claim: shown, never spendable.
+    // Claude Code picks each kind's first `usable_now` grant without requiring `next_grant_id`.
     expect(parseClaudeResetCredits({ eligible: true, grants: [grant()] }, NOW))
-      .toEqual({ availableCount: 0, groups: [{ kind: "full", count: 1, blocked: "unavailable" }] });
+      .toEqual({
+        availableCount: 1,
+        nextCreditId: "grant_a",
+        creditIdsByKind: { full: "grant_a" },
+        groups: [{ kind: "full", count: 1, next: true }],
+      });
     expect(parseClaudeResetCredits({ eligible: false, grants: [grant()] }, NOW)).toBeNull();
     expect(parseClaudeResetCredits(undefined, NOW)).toBeNull();
   });
@@ -161,7 +176,12 @@ describe("readClaudeResetCredits", () => {
       fetchImpl: fetchImpl as unknown as typeof fetch,
     })).resolves.toEqual({
       status: "ok",
-      credits: { availableCount: 1, nextCreditId: "grant_a", groups: [{ kind: "full", count: 1, next: true }] },
+      credits: {
+        availableCount: 1,
+        nextCreditId: "grant_a",
+        creditIdsByKind: { full: "grant_a" },
+        groups: [{ kind: "full", count: 1, next: true }],
+      },
     });
   });
 

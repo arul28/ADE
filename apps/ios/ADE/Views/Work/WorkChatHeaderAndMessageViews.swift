@@ -1718,7 +1718,7 @@ struct WorkResetCreditNoticeView: View {
     defer { spending = false }
     do {
       outcome = workResetCreditOutcomeText(
-        try await syncService.consumeUsageResetCredit(accountId: accountId),
+        try await syncService.consumeUsageResetCredit(accountId: accountId, kind: .full),
         kind: .full
       )
     } catch {

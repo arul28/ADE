@@ -124,7 +124,7 @@ function summarizeRows(
     if (row.account?.login === "signed_out") continue;
     const tightest = accountTightestCell(row.cells);
     const atLimit = tightest != null && tightest.segment.percentLeft <= 0;
-    if (atLimit && groups.some((group) => group.next && !group.blocked)) {
+    if (atLimit && groups.some((group) => !group.blocked)) {
       readyResets += 1;
     }
     if (atLimit) {

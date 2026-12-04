@@ -4672,9 +4672,12 @@ export function createMultiProjectRpcRequestHandler(
         return { ok: false, status: "failure", message: "Usage tracking has not started on this computer yet." };
       }
       const email = typeof params.email === "string" ? params.email.trim() : "";
-      // The kind the person confirmed; the service checks it and drops junk.
-      const kind = typeof params.kind === "string" ? params.kind as UsageResetCreditKind : undefined;
-      return await service.consumeOwnResetCredit({ accountId, ...(email ? { email } : {}), ...(kind ? { kind } : {}) });
+      // The kind the person confirmed; the service checks it and refuses unknown values.
+      return await service.consumeOwnResetCredit({
+        accountId,
+        ...(email ? { email } : {}),
+        ...(params.kind !== undefined && params.kind !== null ? { kind: params.kind as UsageResetCreditKind } : {}),
+      });
     }
 
     if (method === "providerAccounts.call" || method === "credentials.call" || method === "presets.call") {

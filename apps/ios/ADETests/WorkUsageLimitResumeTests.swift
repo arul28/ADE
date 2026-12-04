@@ -1449,4 +1449,49 @@ final class WorkResetCreditNoticeTests: XCTestCase {
     )
     XCTAssertTrue(resetCreditAccounts(in: snapshot, provider: "codex").isEmpty)
   }
+
+  func testFableResetCopyOmitsWeeklyPercentAndBothKindsStayUnblocked() {
+    let fable = ADEResetCreditGroupView(kind: .fable, count: 3, blocked: nil, next: false)
+    XCTAssertEqual(
+      ResetCreditKindText.effect(.fable),
+      "Gives back what Fable used this week."
+    )
+    XCTAssertEqual(
+      ResetCreditKindText.confirmBody(fable, used: ADEResetCreditUsedNow(fiveHour: 20, weekly: 100)),
+      "Gives back what Fable used this week."
+    )
+    let groups = resetCreditGroups(MobileUsageResetCredits(
+      availableCount: 5,
+      groups: [
+        MobileUsageResetCreditGroup(kind: .full, count: 2, next: true),
+        MobileUsageResetCreditGroup(kind: .fable, count: 3, givesBackPercent: 36),
+      ]
+    ))
+    XCTAssertEqual(groups.map(\.kind), [.full, .fable])
+    XCTAssertTrue(groups.allSatisfy { $0.blocked == nil })
+  }
+
+  /// An account signed in only on another machine stays hidden unless the host
+  /// names `resetCreditsOn` so it can forward the spend to that peer.
+  func testResetCreditAccountsIncludesElsewhereAccountOnlyWithResetCreditsOn() throws {
+    let snapshot = try JSONDecoder().decode(
+      MobileUsageQuotaSnapshot.self,
+      from: Data("""
+      {"windows":[],"lastPolledAt":"2026-07-08T00:00:00.000Z","errors":[],
+       "accounts":[
+         {"id":"claude:elsewhere:lent@example.com","provider":"claude","email":"lent@example.com",
+          "machines":[],"notSignedInHere":true,
+          "resetCredits":{"availableCount":2,"groups":[{"kind":"fable","count":2}]},
+          "resetCreditsOn":{"machineKey":"studio-mac","label":"Studio Mac","accountId":"claude:default"}},
+         {"id":"claude:elsewhere:unroutable@example.com","provider":"claude","email":"unroutable@example.com",
+          "machines":[],"notSignedInHere":true,
+          "resetCredits":{"availableCount":1,"groups":[{"kind":"full","count":1}]}}
+       ]}
+      """.utf8)
+    )
+
+    let accounts = resetCreditAccounts(in: snapshot, provider: "claude")
+    XCTAssertEqual(accounts.map(\.id), ["claude:elsewhere:lent@example.com"])
+    XCTAssertEqual(accounts.first?.resetCreditsOn?.label, "Studio Mac")
+  }
 }

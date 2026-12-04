@@ -10033,15 +10033,25 @@ struct MobileUsageAccount: Codable, Equatable, Identifiable {
   /// them. Additive: a host that omits it has none to spend, which is what the
   /// absence already means on every other client.
   var resetCredits: MobileUsageResetCredits? = nil
+  /// Another machine on the account that holds and spends `resetCredits`, when
+  /// this host cannot spend them itself. Mirrors `UsageAccount.resetCreditsOn`.
+  var resetCreditsOn: MobileUsageResetCreditsOn? = nil
   /// The other machine whose reading these windows are, when this host's own
   /// was missing, expired or older. Quota belongs to the login, so the freshest
   /// reading on the ADE account wins. Absent when the reading is the host's own,
   /// and on older hosts.
   var readingFrom: MobileUsageAccountMachine? = nil
   /// Signed in on another machine on the ADE account, not on this host. Shown
-  /// so every login's room is in one place; it cannot take a chat here, has no
-  /// `instanceId` and no reset credits, and is never offered as a choice.
+  /// so every login's room is in one place; it cannot take a chat here, and
+  /// its resets are only offered when the host names `resetCreditsOn`.
   var notSignedInHere: Bool? = nil
+}
+
+/// Another machine holding banked resets that the host forwards spends to.
+struct MobileUsageResetCreditsOn: Codable, Equatable {
+  var machineKey: String
+  var label: String
+  var accountId: String
 }
 
 extension MobileUsageAccount {
@@ -10060,6 +10070,7 @@ extension MobileUsageAccount {
     machines = try c.decode([MobileUsageAccountMachine].self, forKey: .machines)
     url = try c.decodeIfPresent(String.self, forKey: .url)
     resetCredits = try c.decodeIfPresent(MobileUsageResetCredits.self, forKey: .resetCredits)
+    resetCreditsOn = (try? c.decodeIfPresent(MobileUsageResetCreditsOn.self, forKey: .resetCreditsOn)) ?? nil
     readingFrom = (try? c.decodeIfPresent(MobileUsageAccountMachine.self, forKey: .readingFrom)) ?? nil
     notSignedInHere = (try? c.decodeIfPresent(Bool.self, forKey: .notSignedInHere)) ?? nil
   }
@@ -10141,12 +10152,15 @@ struct MobileUsageResetCreditGroup: Codable, Equatable, Identifiable {
   var count: Int
   /// When the soonest of them lapses.
   var expiresAt: String? = nil
-  /// For a Fable reset: about how much of the weekly limit it gives back.
+  /// Deprecated: older hosts sent the cleared scope's `percent_used` here;
+  /// ignored by clients because for Fable it is Fable's own cap, not a share
+  /// of the weekly limit.
   var givesBackPercent: Double? = nil
   var blocked: Block? = nil
   /// For a spendable kind: how many of `count` cannot be spent now.
   var waiting: Int? = nil
-  /// The kind a spend uses next. The server picks the order.
+  /// The provider's preferred next kind (kept for older clients; newer clients
+  /// let the person spend any unblocked kind).
   var next: Bool? = nil
 }
 

@@ -73,7 +73,8 @@ function codexResetAt(value: unknown): string {
   if (typeof value === "string" && value.trim()) return value;
   const seconds = finiteNumberOrNull(value);
   if (seconds == null) return "";
-  return new Date(seconds > 1_000_000_000_000 ? seconds : seconds * 1_000).toISOString();
+  const date = new Date(seconds > 1_000_000_000_000 ? seconds : seconds * 1_000);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : "";
 }
 
 /** The first of `keys` holding a non-blank string, trimmed. */
@@ -695,9 +696,9 @@ export function parseCodexResetCredits(payload: unknown): CodexResetCredits | nu
     if (!isRecord(entry)) continue;
     if (entry.status !== "available") continue;
     availableCount += 1;
-    const expiresAt = typeof entry.expiresAt === "string"
-      ? entry.expiresAt
-      : typeof entry.expires_at === "string" ? entry.expires_at : null;
+    const rawExpiresAt = entry.expiresAt ?? entry.expires_at;
+    if (typeof rawExpiresAt === "number" && rawExpiresAt <= 0) continue;
+    const expiresAt = codexResetAt(rawExpiresAt) || null;
     if (!expiresAt) continue;
     const parsed = Date.parse(expiresAt);
     if (!Number.isFinite(parsed)) continue;

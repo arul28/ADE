@@ -304,10 +304,15 @@ Codex and Claude report banked reset credits (`parseCodexResetCredits`,
 gates the spend (`ade.usage.consumeResetCredit`); `groups` says what each kind
 does.
 
-- **Kinds**: `fable` (gives back Fable's share of the week, not the whole
+- **Kinds**: `fable` (gives back what Fable used this week, not the whole
   week), `session` (5-hour), `weekly`, `full`. Claude's rule decides the kind:
   `gives_back_weekly` first, then `type`, then `clears`. A Codex credit is
-  `full`. `givesBackPercent` is the used percent of the limit it refills.
+  `full` (and its expiry accepts Unix seconds or ISO timestamps). Every kind
+  with a live `usable_now` grant is spendable and carries its own grant id in
+  the main process; `next` stays on one spendable group for older clients that
+  still gate on `next`. Fable's `percent_used` is Fable's own scoped cap rather
+  than a share of the weekly limit, so no weekly percentage or before/after
+  weekly bar is shown for Fable.
 - **Blocked**: a reset that cannot be spent now stays listed with `blocked`
   (`needs_limit`, `cooldown`, `blocked_five_hour` and so on). The client shows
   it greyed with the reason. Spent (`resets_left: 0`) and expired grants drop.
@@ -332,9 +337,10 @@ does.
   notice asks first too.
 - **The spend names the kind** the person confirmed (`kind` on
   `consumeResetCredit`, through IPC, the runtime action, the peer call and the
-  phone). Claude spends the grant it named as next; when a newer reading moved
-  that to another kind, the host spends nothing and says so. An older host
-  ignores `kind`.
+  phone). Claude claims that kind's own grant id and refuses if that kind is no
+  longer available or unrecognized — it never spends another kind. An older host
+  that only spent `next` refuses a mismatched `kind`, and an older client that
+  only enables `next` still spends that exact kind safely.
 
 - The spend goes to the machine that produced the row. When this machine cannot
   read a login's credits, the freshest peer's count is shown

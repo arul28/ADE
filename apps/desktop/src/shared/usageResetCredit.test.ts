@@ -5,7 +5,9 @@ import {
   boundResetCreditGroups,
   resetCreditOutcomeKey,
   resetCreditOutcomeText,
+  resetCreditPreview,
   resetGroupCounts,
+  resetKindEffect,
 } from "./usageResetCredit";
 import type { UsageResetCreditResult } from "./types";
 
@@ -138,5 +140,22 @@ describe("boundResetCreditGroups", () => {
     expect(bounded).toEqual(expected);
     expect(bounded.filter((group) => group.next).length).toBeLessThanOrEqual(1);
     expect(resetGroupCounts(bounded)).toEqual(counts);
+  });
+});
+
+describe("Fable reset wording and preview", () => {
+  it("never claims a weekly percentage or fabricates a weekly preview bar for Fable", () => {
+    expect(resetKindEffect("fable")).toBe("Gives back what Fable used this week.");
+    expect(resetCreditPreview({ kind: "fable" }, { fiveHour: 40, weekly: 80 })).toBeNull();
+    expect(resetCreditPreview({ kind: "session" }, { fiveHour: 100, weekly: 80 })).toEqual({
+      limit: "5-hour",
+      leftBefore: 0,
+      leftAfter: 100,
+    });
+    expect(resetCreditPreview({ kind: "full" }, { fiveHour: 100, weekly: 80 })).toEqual({
+      limit: "Weekly",
+      leftBefore: 20,
+      leftAfter: 100,
+    });
   });
 });
