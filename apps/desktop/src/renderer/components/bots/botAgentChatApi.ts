@@ -466,10 +466,16 @@ async function flushWebPendingStartsFor(botId: BotId): Promise<void> {
   if (webFlushingBots.has(botId)) return;
   const queued = webPendingStarts.get(botId);
   if (!queued?.length) return;
-  const bot = botsSnapshot().byId.get(botId);
+  const snap = botsSnapshot();
+  const bot = snap.byId.get(botId);
   if (!bot) {
-    webPendingStarts.delete(botId);
-    persistWebPendingStarts();
+    // Only drop pending starts when the bots registry is loaded and confirms
+    // the scout no longer exists — never while initial load is still in flight
+    // (e.g. right after a hosted web page refresh).
+    if (snap.load === "ready") {
+      webPendingStarts.delete(botId);
+      persistWebPendingStarts();
+    }
     return;
   }
   const home = bot.home;
