@@ -102,16 +102,22 @@ export async function handleUploadPrProof(
   });
 
   // Single-statement atomic daily bound check + insert (count and total bytes in last 24h).
-  const inserted = await env.DB.prepare(`
-    insert into cloud_pr_proof (id, user_id, r2_key, content_type, bytes, created_at)
-    select ?, ?, ?, ?, ?, ?
-    where (select count(*) from cloud_pr_proof where user_id = ? and created_at >= ?) < ?
-      and (select coalesce(sum(bytes), 0) from cloud_pr_proof where user_id = ? and created_at >= ?) + ? <= ?
-  `).bind(
-    id, userId, r2Key, contentType, bytes.byteLength, now,
-    userId, since, PR_PROOF_DAILY_MAX_FILES,
-    userId, since, bytes.byteLength, PR_PROOF_DAILY_MAX_BYTES,
-  ).run();
+  let inserted: D1Result;
+  try {
+    inserted = await env.DB.prepare(`
+      insert into cloud_pr_proof (id, user_id, r2_key, content_type, bytes, created_at)
+      select ?, ?, ?, ?, ?, ?
+      where (select count(*) from cloud_pr_proof where user_id = ? and created_at >= ?) < ?
+        and (select coalesce(sum(bytes), 0) from cloud_pr_proof where user_id = ? and created_at >= ?) + ? <= ?
+    `).bind(
+      id, userId, r2Key, contentType, bytes.byteLength, now,
+      userId, since, PR_PROOF_DAILY_MAX_FILES,
+      userId, since, bytes.byteLength, PR_PROOF_DAILY_MAX_BYTES,
+    ).run();
+  } catch (error) {
+    await bucket.delete(r2Key).catch(() => {});
+    throw error;
+  }
 
   if ((inserted.meta?.changes ?? 0) !== 1) {
     await bucket.delete(r2Key).catch(() => {});

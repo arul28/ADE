@@ -10975,6 +10975,26 @@ function buildDiffPlan(args: string[]): CliPlan {
  * each item. Without `ids` the citations are read from the text GitHub holds.
  * The result lands in `values.publish`, as `ade proof publish` leaves it.
  */
+async function createHostedPrProofUploader(): Promise<HostedPrProofUploader | null> {
+  try {
+    const [{ resolveMachineAdeLayout }, { getSharedAccountAuthService }, { getSignedInAccountAccessToken }, { DEFAULT_ADE_ACCOUNT_DIRECTORY_URL, resolveTrustedAccountDirectoryBaseUrl }] = await Promise.all([
+      import("./services/projects/machineLayout"),
+      import("./services/account/sharedAccountAuthService"),
+      import("./services/account/accountAuthService"),
+      import("../../desktop/src/shared/accountDirectory"),
+    ]);
+    const auth = getSharedAccountAuthService({ secretsDir: resolveMachineAdeLayout().secretsDir });
+    if (!auth.getStatus().signedIn) return null;
+    const baseUrl = resolveTrustedAccountDirectoryBaseUrl(process.env.DAEX_ACCOUNT_DIRECTORY_URL ?? process.env.ADE_ACCOUNT_DIRECTORY_URL) ?? DEFAULT_ADE_ACCOUNT_DIRECTORY_URL;
+    return (filePath, contentType) => uploadProofFileToDaexCloud(filePath, contentType, {
+      baseUrl,
+      getAccessToken: () => getSignedInAccountAccessToken(auth),
+    });
+  } catch {
+    return null;
+  }
+}
+
 function proofIntoPrBodySteps(options: {
   pr: (values: JsonObject) => string;
   ids?: string[];
@@ -10996,25 +11016,6 @@ function proofIntoPrBodySteps(options: {
   // The login the upload will use reads the text too: the App token may not see the repository.
   let uploadPlan: ProofUploadPlan = { mode: "gh-attach", env: process.env };
   let hostedUrls: Map<string, string> | undefined;
-  const createHostedUploader = async (): Promise<HostedPrProofUploader | null> => {
-    try {
-      const [{ resolveMachineAdeLayout }, { getSharedAccountAuthService }, { getSignedInAccountAccessToken }, { DEFAULT_ADE_ACCOUNT_DIRECTORY_URL, resolveTrustedAccountDirectoryBaseUrl }] = await Promise.all([
-        import("./services/projects/machineLayout"),
-        import("./services/account/sharedAccountAuthService"),
-        import("./services/account/accountAuthService"),
-        import("../../desktop/src/shared/accountDirectory"),
-      ]);
-      const auth = getSharedAccountAuthService({ secretsDir: resolveMachineAdeLayout().secretsDir });
-      if (!auth.getStatus().signedIn) return null;
-      const baseUrl = resolveTrustedAccountDirectoryBaseUrl(process.env.DAEX_ACCOUNT_DIRECTORY_URL ?? process.env.ADE_ACCOUNT_DIRECTORY_URL) ?? DEFAULT_ADE_ACCOUNT_DIRECTORY_URL;
-      return (filePath, contentType) => uploadProofFileToDaexCloud(filePath, contentType, {
-        baseUrl,
-        getAccessToken: () => getSignedInAccountAccessToken(auth),
-      });
-    } catch {
-      return null;
-    }
-  };
   return [
     {
       key: "proofList",
@@ -11022,7 +11023,7 @@ function proofIntoPrBodySteps(options: {
       unwrapToolResult: true,
       optional: options.optional,
       prepare: async () => {
-        const uploadHostedFile = await createHostedUploader();
+        const uploadHostedFile = await createHostedPrProofUploader();
         uploadPlan = await resolveProofUploadPlan(process.env, { uploadHostedFile }).catch(fail);
       },
       params: (values) => {
@@ -16988,25 +16989,7 @@ function buildProofPlan(args: string[], explicitProjectRoot: string | null = nul
           optional: true,
           prepare: async (values) => {
             try {
-              let uploadHostedFile: HostedPrProofUploader | null = null;
-              try {
-                const [{ resolveMachineAdeLayout }, { getSharedAccountAuthService }, { getSignedInAccountAccessToken }, { DEFAULT_ADE_ACCOUNT_DIRECTORY_URL, resolveTrustedAccountDirectoryBaseUrl }] = await Promise.all([
-                  import("./services/projects/machineLayout"),
-                  import("./services/account/sharedAccountAuthService"),
-                  import("./services/account/accountAuthService"),
-                  import("../../desktop/src/shared/accountDirectory"),
-                ]);
-                const auth = getSharedAccountAuthService({ secretsDir: resolveMachineAdeLayout().secretsDir });
-                if (auth.getStatus().signedIn) {
-                  const baseUrl = resolveTrustedAccountDirectoryBaseUrl(process.env.DAEX_ACCOUNT_DIRECTORY_URL ?? process.env.ADE_ACCOUNT_DIRECTORY_URL) ?? DEFAULT_ADE_ACCOUNT_DIRECTORY_URL;
-                  uploadHostedFile = (filePath, contentType) => uploadProofFileToDaexCloud(filePath, contentType, {
-                    baseUrl,
-                    getAccessToken: () => getSignedInAccountAccessToken(auth),
-                  });
-                }
-              } catch {
-                uploadHostedFile = null;
-              }
+              const uploadHostedFile = await createHostedPrProofUploader();
               uploadPlan = await resolveProofUploadPlan(process.env, { uploadHostedFile });
               if (uploadPlan.mode === "hosted") {
                 const listed = firstArray(unwrapActionEnvelope(values.list) as JsonObject, ["artifacts"]);
