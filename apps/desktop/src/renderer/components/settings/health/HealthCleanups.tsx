@@ -650,9 +650,11 @@ export function HealthCleanupRules({
   }, [savePolicy]);
 
   const snapshot = data.storage.snapshot;
-  // The rules come with the snapshot: until it is read, any value shown would be a guess.
-  if (!snapshot) {
-    if (data.storage.error && !data.storage.loading) {
+  // Until the snapshot and the rules are read, any value shown would be a guess,
+  // and an edit would save that guess over the real rules.
+  if (!snapshot || !data.storage.policyReady) {
+    const rulesUnread = snapshot != null && !data.storage.policyReady;
+    if ((data.storage.error || rulesUnread) && !data.storage.loading) {
       return (
         <ModernSection group="Cleanups" title="Automatic cleanup">
           <Banner
@@ -661,7 +663,7 @@ export function HealthCleanupRules({
               id: "lane-cleanup-rules-error",
               tone: "error",
               title: `${BRAND.NAME} couldn't read the cleanup rules`,
-              detail: data.storage.error,
+              detail: data.storage.error ?? "Your rules are unchanged.",
               actions: [{ label: "Try again", onClick: () => void loadStorage() }],
             }}
           />

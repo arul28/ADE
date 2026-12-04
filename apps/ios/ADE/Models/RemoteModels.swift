@@ -960,6 +960,29 @@ struct NewLaneDefaultsSnapshot: Codable, Equatable {
   var branchPrefix: String?
   /// The host's git user name, for the `{user}` branch pattern preset.
   var branchUser: String?
+  /// Branch names when computers can have their own; `defaults` then holds the
+  /// host's. Absent from older hosts.
+  var branchNames: LaneBranchNames? = nil
+
+  /// The names every computer shares: what a save changes.
+  var withSharedBranchNames: NewLaneDefaultsSnapshot {
+    guard let shared = branchNames?.everywhere else { return self }
+    var snapshot = self
+    snapshot.defaults.branchPattern = shared.branchPattern
+    snapshot.defaults.branchVars = shared.branchVars
+    snapshot.defaults.branchFallback = shared.branchFallback
+    return snapshot
+  }
+}
+
+struct LaneBranchNames: Codable, Equatable {
+  var everywhere: LaneBranchNaming
+}
+
+struct LaneBranchNaming: Codable, Equatable {
+  var branchPattern: String
+  var branchVars: [String: LaneBranchVarConfig]?
+  var branchFallback: LaneBranchFallbackConfig?
 }
 
 struct DeviceMarker: Codable, Identifiable, Equatable, Hashable {

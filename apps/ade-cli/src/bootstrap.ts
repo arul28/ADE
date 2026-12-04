@@ -114,6 +114,7 @@ import { createOAuthRedirectService } from "../../desktop/src/main/services/lane
 import { createRuntimeDiagnosticsService } from "../../desktop/src/main/services/lanes/runtimeDiagnosticsService";
 import { createDiskPressureMonitor } from "../../desktop/src/main/services/storage/diskPressure";
 import { isAdeCloudComputer } from "../../desktop/src/main/services/adeCloud/cloudComputerRules";
+import { DAEX_CLOUD_WHERE_KEY } from "../../desktop/src/shared/whereScope";
 import { fallbackCommitIdentity } from "./services/github/cloudGitIdentity";
 import { registerRemoteWorkShellCheck } from "../../desktop/src/main/services/remoteWork/remoteWorkCopyService";
 import { isRemoteWorkScratchTerminal } from "../../desktop/src/main/services/remoteWork/remoteWorkScratch";
@@ -313,6 +314,8 @@ import {
 } from "./services/builtInBrowser/desktopBridgeClient";
 import { createAppControlRecorderBridgeClient } from "./services/builtInBrowser/appControlRecorderBridgeClient";
 import { createDemoEngineBridgeClient } from "./services/builtInBrowser/demoEngineBridgeClient";
+import { createDesktopSettingsBridgeClient } from "./services/builtInBrowser/desktopSettingsBridgeClient";
+import type { DesktopAppSettingsPort } from "../../desktop/src/shared/desktopAppSettings";
 import { createScenePreviewBridgeClient, type ScenePreviewer } from "./services/builtInBrowser/scenePreviewBridgeClient";
 import { createCloudDesktopBridgeClient } from "./services/builtInBrowser/cloudDesktopBridgeClient";
 import type { CloudDesktopBridge } from "../../desktop/src/main/services/adeCloud/cloudAgentActions";
@@ -689,6 +692,8 @@ export type AdeRuntime = {
    * desktop bridge. Null while no desktop has attached to this brain.
    */
   getScenePreviewer?: () => ScenePreviewer | null;
+  /** Settings only this computer's desktop app holds. A call with no app open says so. */
+  desktopAppSettings?: DesktopAppSettingsPort | null;
   /** The attached desktop's cloud machine making (create, copy, move), or null with no desktop. */
   getCloudDesktop?: () => CloudDesktopBridge | null;
   macDesktopService?: MacDesktopService | null;
@@ -2011,6 +2016,8 @@ export async function createAdeRuntime(args: {
       accountStore: accountSettingsStore,
       projectConfigService,
       logger,
+      // Every DAEX Cloud lane has its own computer: together they are one.
+      computer: () => isAdeCloudComputer() ? DAEX_CLOUD_WHERE_KEY : readSyncDeviceId(),
     });
     const laneTemplateService = createLaneTemplateService({
       projectConfigService,
@@ -3244,8 +3251,10 @@ export async function createAdeRuntime(args: {
       void refreshDesktopBridgeProbe();
       // Released by the teardown step registered before appControlService's.
     }
+    const desktopAppSettings = createDesktopSettingsBridgeClient({ socketPath: builtInBrowserBridgeSocketPath });
     teardown.push(() => {
       builtInBrowserBridge?.dispose();
+      desktopAppSettings.dispose();
     });
 
     // Dev servers this project's lanes run: what terminals and agent shells
@@ -5667,6 +5676,7 @@ export async function createAdeRuntime(args: {
       computerUseArtifactBrokerService,
       iosSimulatorService,
       appControlService,
+      desktopAppSettings,
       getScenePreviewer: () => (desktopBridgeAttached() ? desktopBridgeHolder.scenePreview : null),
       getCloudDesktop: () => (desktopBridgeAttached() ? desktopBridgeHolder.cloud : null),
       macDesktopService,

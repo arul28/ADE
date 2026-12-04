@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { CaretUpDown, Desktop, GitBranch, Plus, UserCircle } from "@phosphor-icons/react";
 import { useSettingsMachineScope } from "./SettingsMachineScope";
 import { ModernRow, ModernRows, ModernSection, SavedFlash, SettingsTextField, useSavedFlash } from "./primitives";
 import { selectActiveProjectRoot, useAppStore } from "../../state/appStore";
-import { saveNewLaneDefaults, useNewLaneDefaultsState } from "../../lib/newLaneDefaultsCache";
+import { saveComputerBranchNames, saveNewLaneDefaults, useNewLaneDefaultsState } from "../../lib/newLaneDefaultsCache";
 import { Banner } from "../ui/notice";
 import { laneStartSentence, sameLaneStart, type LaneStart } from "../../../shared/laneStart";
 import {
@@ -16,13 +16,17 @@ import {
 } from "../../../shared/laneBranchName";
 import type {
   LaneBranchFallbackConfig,
+  LaneBranchNaming,
   LaneBranchVarConfig,
+  NewLaneDefaultsPatch,
   NewLaneDefaultsSnapshot,
   NewLaneSettingsScope,
 } from "../../../shared/types";
 import { SAMPLE_LANE_NAME, sampleBranchForPattern, sampleBranchPieces } from "../lanes/branchVarDisplay";
 import { useBranchVarsAutosave } from "./useBranchVarsAutosave";
 import { BranchPreviewBar, BranchVarsEditor } from "./BranchVarsEditor";
+import { AddComputerException, ExceptionPlace, RemoveException, exceptionComputerId } from "./settingExceptions";
+import { useIntegrationScopes } from "./integrations/useIntegrationScopes";
 import { startSourceBranch } from "../lanes/laneStartOptions";
 import { LaneStartBranchField, LaneStartOnSwitch } from "../lanes/LaneStartPicker";
 import { ComposerPopover, PopItem } from "../lanes/createLaneComposerChips";
@@ -194,18 +198,29 @@ export function NewLaneSettingsSection() {
               />
             )}
           </ModernRow>
-          <BranchPatternRow snapshot={snapshot} flash={flash} fail={fail} />
+          <BranchNameRows snapshot={snapshot} flash={flash} fail={fail} />
         </ModernRows>
       </ModernSection>
     </>
   );
 }
 
+/** The fields of a branch-names change; null clears one. */
+type BranchNamesPatch = Pick<NewLaneDefaultsPatch, "branchPattern" | "branchVars" | "branchFallback">;
+
+function applyBranchNamesPatch(naming: LaneBranchNaming, patch: BranchNamesPatch): LaneBranchNaming {
+  const next = { ...naming };
+  if (patch.branchPattern !== undefined) next.branchPattern = patch.branchPattern;
+  if (patch.branchVars !== undefined) next.branchVars = patch.branchVars ?? undefined;
+  if (patch.branchFallback !== undefined) next.branchFallback = patch.branchFallback ?? undefined;
+  return next;
+}
+
 /**
- * Settings → Lanes → New lanes → Branch names: the pattern every new branch
- * follows, picked from a few common ones or typed as a custom pattern.
+ * Settings → Lanes → New lanes → Branch names: the project's pattern, then a
+ * line for each computer that names its branches differently.
  */
-function BranchPatternRow({
+function BranchNameRows({
   snapshot,
   flash,
   fail,
@@ -216,13 +231,100 @@ function BranchPatternRow({
 }) {
   const { pin } = useSettingsMachineScope();
   const projectRoot = useAppStore(selectActiveProjectRoot);
-  const user = snapshot.branchUser ?? null;
+  const { machines } = useIntegrationScopes();
+  const computers = snapshot.branchNames?.computers ?? [];
+  // `defaults` is what the machine we asked uses, which may be its own names.
+  const everywhere = snapshot.branchNames?.everywhere ?? snapshot.defaults;
+  const saveFor = (computer: string, naming: LaneBranchNaming | null) =>
+    saveComputerBranchNames({ projectRoot, pin, change: { computer, naming } });
+  const change = (computer: string, naming: LaneBranchNaming | null) => {
+    void saveFor(computer, naming).then(flash, (error) => fail(plainErrorText(error, `${BRAND.NAME} couldn't save the branch names.`)));
+  };
+
+  return (
+    <>
+      <BranchPatternRow
+        anchor="new-lane-branch-pattern"
+        title="Branch names"
+        label="Branch names"
+        place={computers.length ? "Everywhere else" : null}
+        naming={everywhere}
+        user={snapshot.branchUser ?? null}
+        // An older brain answers without `branchPrefix` and ignores a saved
+        // pattern while reporting success, so the row can't be edited there.
+        supported={snapshot.branchPrefix !== undefined}
+        movedFromOldDefault={snapshot.branchPatternMovedFromOldDefault === true}
+        save={async (patch) => {
+          await saveNewLaneDefaults({ projectRoot, pin, defaults: patch });
+        }}
+        flash={flash}
+        fail={fail}
+        action={snapshot.branchNames ? (
+          <AddComputerException
+            setting="Branch names"
+            machines={machines}
+            taken={computers.map((entry) => entry.computer)}
+            onAdd={(computer) => change(computer, everywhere)}
+          />
+        ) : null}
+      />
+      {computers.map(({ computer, naming }) => {
+        const name = machines.find((machine) => exceptionComputerId(machine) === computer)?.name ?? "that computer";
+        return (
+          <BranchPatternRow
+            key={computer}
+            title={<ExceptionPlace computer={computer} machines={machines} />}
+            label={`Branch names on ${name}`}
+            naming={naming}
+            user={snapshot.branchUser ?? null}
+            supported
+            movedFromOldDefault={false}
+            save={async (patch) => {
+              await saveFor(computer, applyBranchNamesPatch(naming, patch));
+            }}
+            flash={flash}
+            fail={fail}
+            action={<RemoveException place={name} onRemove={() => change(computer, null)} />}
+          />
+        );
+      })}
+    </>
+  );
+}
+
+/** One place's pattern, picked from a few common ones or typed as a custom pattern. */
+function BranchPatternRow({
+  anchor,
+  title,
+  label,
+  place,
+  naming,
+  user,
+  supported,
+  movedFromOldDefault,
+  save,
+  flash,
+  fail,
+  action,
+}: {
+  anchor?: string;
+  title: ReactNode;
+  /** What the control is called; `title` may be a computer. */
+  label: string;
+  /** Where this value applies, when other places differ. */
+  place?: string | null;
+  naming: LaneBranchNaming;
+  user: string | null;
+  supported: boolean;
+  movedFromOldDefault: boolean;
+  save: (patch: BranchNamesPatch) => Promise<void>;
+  flash: () => void;
+  fail: (message: string) => void;
+  action?: ReactNode;
+}) {
   // A brain from before patterns sends none; it names branches `ade/`.
-  const saved = snapshot.defaults.branchPattern ?? LEGACY_LANE_BRANCH_PATTERN;
+  const saved = naming.branchPattern ?? LEGACY_LANE_BRANCH_PATTERN;
   const presets = patternPresets(user);
-  // An older brain answers without `branchPrefix` and ignores a saved
-  // pattern while reporting success, so the row can't be edited there.
-  const supported = snapshot.branchPrefix !== undefined;
   const savedIsPreset = presets.some((preset) => preset.value === saved);
   const [custom, setCustom] = useState(!savedIsPreset);
   const [draft, setDraft] = useState(saved);
@@ -242,7 +344,7 @@ function BranchPatternRow({
   }, [saved]);
 
   // The variables' configs as edited here (see `useBranchVarsAutosave`).
-  const savedVars = snapshot.defaults.branchVars;
+  const savedVars = naming.branchVars;
   const {
     varsDraft,
     varsProblem,
@@ -251,12 +353,11 @@ function BranchPatternRow({
     markVarsSaved,
   } = useBranchVarsAutosave({
     savedVars,
-    projectRoot,
-    pin,
+    save: (branchVars) => save({ branchVars }),
     flash,
     fail,
   });
-  const fallback = normalizeLaneBranchFallback(snapshot.defaults.branchFallback);
+  const fallback = normalizeLaneBranchFallback(naming.branchFallback);
 
   const shown = custom ? draft.trim() : saved;
   const problem = laneBranchPatternProblem(shown);
@@ -275,7 +376,7 @@ function BranchPatternRow({
       return;
     }
     const varsPatch = preparePatternVarsPatch(pattern, vars);
-    const patternUnchanged = pattern === saved && !snapshot.branchPatternMovedFromOldDefault;
+    const patternUnchanged = pattern === saved && !movedFromOldDefault;
     if (patternUnchanged && !varsPatch) return;
     const invalid = laneBranchPatternProblem(pattern);
     if (invalid) {
@@ -287,13 +388,9 @@ function BranchPatternRow({
     try {
       // One atomic patch: if the machine refuses the pattern (e.g. prefix clash),
       // neither `branchPattern` nor `branchVars` changes.
-      await saveNewLaneDefaults({
-        projectRoot,
-        pin,
-        defaults: {
-          branchPattern: pattern,
-          ...(varsPatch ? { branchVars: varsPatch.branchVars } : {}),
-        },
+      await save({
+        branchPattern: pattern,
+        ...(varsPatch ? { branchVars: varsPatch.branchVars } : {}),
       });
       if (varsPatch) markVarsSaved(varsPatch.key);
       if (!patternUnchanged) {
@@ -320,7 +417,7 @@ function BranchPatternRow({
   const changeVar = (name: string, config: LaneBranchVarConfig) => changeVarFor(shown, name, config);
   const changeFallback = async (next: LaneBranchFallbackConfig) => {
     try {
-      await saveNewLaneDefaults({ projectRoot, pin, defaults: { branchFallback: next.mode === "omit" ? null : next } });
+      await save({ branchFallback: next.mode === "omit" ? null : next });
       flash();
     } catch (err) {
       fail(plainErrorText(err, `${BRAND.NAME} couldn't save the fallback.`));
@@ -342,8 +439,14 @@ function BranchPatternRow({
 
   return (
     <ModernRow
-      anchor="new-lane-branch-pattern"
-      title="Branch names"
+      anchor={anchor}
+      title={(
+        <span className="ade-nl-title">
+          {title}
+          {place ? <span className="ade-nl-place">{place}</span> : null}
+          {action}
+        </span>
+      )}
       hint={!supported
         ? `The machine that owns this project needs a newer ${BRAND.NAME} to change branch names.`
         : error || (custom && problem)
@@ -356,7 +459,7 @@ function BranchPatternRow({
           ) : (
             <>“{SAMPLE_LANE_NAME}” becomes <code className="ade-nl-code">{example}</code></>
           )}
-          {snapshot.branchPatternMovedFromOldDefault ? (
+          {movedFromOldDefault ? (
             <span className="block">
               New lanes start with {renderLaneBranchPrefix(DEFAULT_LANE_BRANCH_PATTERN, null)}. Choose the {renderLaneBranchPrefix(LEGACY_LANE_BRANCH_PATTERN, null)} preset to keep the old names.
             </span>
@@ -376,7 +479,7 @@ function BranchPatternRow({
                 data-mode="new"
                 disabled={!supported}
                 aria-disabled={saving || !supported}
-                aria-label="Branch names"
+                aria-label={label}
               >
                 <span className="cl-tile" data-tone="mode"><GitBranch size={13} weight="bold" /></span>
                 <span className="cl-field-text">{selectedPreset?.label ?? "Custom"}</span>
@@ -385,7 +488,7 @@ function BranchPatternRow({
               </button>
             )}
           >
-            <div role="radiogroup" aria-label="Branch names" onKeyDown={(event) => {
+            <div role="radiogroup" aria-label={label} onKeyDown={(event) => {
               let direction = 0;
               if (["ArrowDown", "ArrowRight"].includes(event.key)) direction = 1;
               if (["ArrowUp", "ArrowLeft"].includes(event.key)) direction = -1;
@@ -456,7 +559,7 @@ function BranchPatternRow({
                   setError(null);
                 }
               }}
-              ariaLabel="Branch name pattern"
+              ariaLabel={`${label}: pattern`}
               placeholder="feature/{version}_{slug}"
               mono
               spellCheck={false}

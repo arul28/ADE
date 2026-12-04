@@ -15,6 +15,7 @@ import {
   PROVIDER_LOGIN_ACTIONS,
   PROVIDER_LOGIN_PERSON_ACTIONS,
 } from "../../../shared/types/providerLogins";
+import { splitAccountDeviceSettingKey } from "../../../shared/accountSettingsScope";
 import { LANE_SHARE_DEFAULT_RIGHTS_KEY, LANE_SHARE_PERSON_ONLY_MESSAGE } from "../../../shared/laneShareRights";
 import { PASSWORDS_CLOUD_SETTING_KEY } from "../../../shared/types/passwords";
 import type { AdeActionDomain } from "./domains";
@@ -531,7 +532,9 @@ export function personOnlyAccountSettingRefusal(
   if (typeof key !== "string") {
     return { kind: "args", message: `Action 'account_settings.${action}' takes a list of arguments: the scope, then the setting's key as text.` };
   }
-  return PERSON_ONLY_ACCOUNT_SETTINGS.has(key.trim()) ? { kind: "policy", message: LANE_SHARE_PERSON_ONLY_MESSAGE } : null;
+  // One computer's own copy of a setting is guarded like the setting.
+  const plainKey = splitAccountDeviceSettingKey(key.trim())?.key ?? key.trim();
+  return PERSON_ONLY_ACCOUNT_SETTINGS.has(plainKey) ? { kind: "policy", message: LANE_SHARE_PERSON_ONLY_MESSAGE } : null;
 }
 
 /**
@@ -905,6 +908,7 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
     "saveTemplate",
     "setDefaultTemplate",
     "setNewLaneDefaults",
+    "setComputerBranchNames",
     "switchBranch",
     "unarchive",
     "unlinkLinearIssues",
@@ -1511,6 +1515,9 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
   // approval rules, precisely so "change my theme" and "read my API key"
   // cannot share a permission.
   account_settings: ["list", "deletedKeys", "get", "set", "remove", "sync"],
+  // Settings by name, for agents too. What needs the person's yes asks in the
+  // caller's own chat (the RPC server stamps who asks).
+  settings: ["list", "get", "set", "reset"],
   // `list` reports names and readability, never values, which is why it sits
   // beside the harmless actions. `get` returns a credential and is gated below
   // for the same reason `project_secret.get` is.

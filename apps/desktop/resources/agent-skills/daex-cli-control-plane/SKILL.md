@@ -519,6 +519,23 @@ not these servers.) GitHub, Linear and Jira are DAEX integrations: to
 disconnect one, link ade://settings/integrations.github (or `.linear`,
 `.jira`); the user presses Disconnect there.
 
+## DAEX settings
+
+When the user asks you to change a DAEX setting, change it:
+
+```bash
+daex settings list notifications                 # names, and what each accepts
+daex settings set appearance.theme dark --on "Mac Studio"
+daex settings set lanes-git.new-lane-branch-pattern "arul/{slug}"
+daex settings set lanes-git.new-lane-branch-pattern "win/{slug}" --on "Windows PC"
+daex settings reset lanes-git.new-lane-branch-pattern --on "Windows PC"
+```
+
+The branch pattern with no `--on` changes everywhere except on a computer that
+has its own. How DAEX looks is per computer: no `--on` means this one, and
+`--everywhere` means each computer the user has now. Some changes raise a card for the user first; if they keep it as it is,
+leave it. Change only what the user asked for.
+
 Name a settings page by its `ade://settings/<id>` link (`daex settings find`
 prints it); the chat shows it as a button. Never write the path out as text.
 

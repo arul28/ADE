@@ -1173,6 +1173,23 @@ export type NewLaneDefaultsPatch = {
   branchFallback?: LaneBranchFallbackConfig | null;
 };
 
+/** How branches are named: the pattern and what its variables mean. */
+export type LaneBranchNaming = {
+  branchPattern: string;
+  branchVars?: Record<string, LaneBranchVarConfig>;
+  branchFallback?: LaneBranchFallbackConfig;
+};
+
+/**
+ * `setComputerBranchNames`: one computer names this project's branches its
+ * own way. `naming: null` gives it the project's names again.
+ */
+export type SetComputerBranchNamesArgs = {
+  /** The computer's sync device id, or `DAEX_CLOUD_WHERE_KEY` for every DAEX Cloud lane. */
+  computer: string;
+  naming: LaneBranchNaming | null;
+};
+
 /**
  * `agentChat.resolveBranchVars`: fill a pattern's custom variables with AI.
  * `pattern` and `vars` default to the project's saved ones.
@@ -1241,6 +1258,15 @@ export type NewLaneDefaultsSnapshot = {
    * older brains.
    */
   branchPatternMovedFromOldDefault?: boolean;
+  /**
+   * The project's names and the computers that differ. `defaults` above is
+   * what THIS machine uses, so Settings edits these instead. Absent from older
+   * brains and for a project saved on this computer only (no remote).
+   */
+  branchNames?: {
+    everywhere: LaneBranchNaming;
+    computers: Array<{ computer: string; naming: LaneBranchNaming }>;
+  };
 };
 
 /** `checkBranchName`: whether a new lane's branch can have this name on the lane's machine. */

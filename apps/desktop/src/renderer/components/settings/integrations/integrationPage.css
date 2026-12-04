@@ -559,8 +559,6 @@
   font-size: 12px;
 }
 
-[data-settings-searching] .ade-ix-machine-warning { display: none; }
-
 /* Add one catalogue server. */
 .ade-ix-dialog { display: flex; flex-direction: column; gap: 12px; }
 .ade-ix-dialog-hero {

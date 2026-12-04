@@ -371,7 +371,7 @@ does.
 
 ## Spend cap
 
-Settings › Project › Agents › Spend cap (`settings/BudgetCapEditor.tsx`) sets
+Settings › Usage › Spend cap (`settings/BudgetCapEditor.tsx`) sets
 caps that follow the account (ADE-233). Contract: `shared/spendCap.ts`; check:
 `budgetCapService.checkSpendCap`; counted dollars: `spendCapAccount.ts` and the
 account server's `/account/spend`

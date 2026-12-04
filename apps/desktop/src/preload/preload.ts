@@ -1091,6 +1091,7 @@ import type {
   GetLaneTemplateArgs,
   SetDefaultLaneTemplateArgs,
   NewLaneDefaultsPatch,
+  SetComputerBranchNamesArgs,
   NewLaneDefaultsSnapshot,
   ResolveLaneBranchVarsArgs,
   ResolveLaneBranchVarsResult,
@@ -9200,6 +9201,14 @@ const adeBridge = {
       callPinnedOrBoundRuntimeActionOr<NewLaneDefaultsSnapshot>(pin, "lane", "setNewLaneDefaults", { args }, () =>
         ipcRenderer.invoke(IPC.lanesSetNewLaneDefaults, args),
       ),
+    /** One computer's own branch names for the project on the machine `pin` names. */
+    setComputerBranchNames: async (
+      args: SetComputerBranchNamesArgs,
+      pin?: OpenProjectBinding | null,
+    ): Promise<NewLaneDefaultsSnapshot> =>
+      callPinnedOrBoundRuntimeActionOr<NewLaneDefaultsSnapshot>(pin, "lane", "setComputerBranchNames", { args }, async () => {
+        throw new Error("Branch names per computer need your account. Sign in, then try again.");
+      }),
     getDefaultTemplate: async (pin?: OpenProjectBinding | null): Promise<string | null> =>
       callPinnedOrBoundRuntimeActionOr(pin, "lane", "getDefaultTemplate", {}, () =>
         ipcRenderer.invoke(IPC.lanesGetDefaultTemplate),

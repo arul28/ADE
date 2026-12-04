@@ -991,6 +991,7 @@ import type {
   SetDefaultLaneTemplateArgs,
   NewLaneDefaultsSnapshot,
   NewLaneDefaultsPatch,
+  SetComputerBranchNamesArgs,
   ResolveLaneBranchVarsArgs,
   ResolveLaneBranchVarsResult,
   ApplyLaneTemplateArgs,
@@ -2830,6 +2831,10 @@ declare global {
         getNewLaneDefaults: (pin: OpenProjectBinding) => Promise<NewLaneDefaultsSnapshot>;
         setNewLaneDefaults: (
           args: { defaults: NewLaneDefaultsPatch },
+          pin: OpenProjectBinding,
+        ) => Promise<NewLaneDefaultsSnapshot>;
+        setComputerBranchNames: (
+          args: SetComputerBranchNamesArgs,
           pin: OpenProjectBinding,
         ) => Promise<NewLaneDefaultsSnapshot>;
         getDefaultTemplate: (pin: OpenProjectBinding) => Promise<string | null>;

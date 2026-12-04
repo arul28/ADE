@@ -31,6 +31,8 @@ import {
   resolveThemeById,
   type ResolvedAdeThemePalette,
 } from "../../../shared/theme";
+import { modifierChordLabel } from "../../lib/platform";
+import { setAppZoom, useAppZoom } from "../../lib/appZoom";
 import { ModernRow, ModernSection, SettingsColumn, SettingsSectionAction, SettingsSelect, SettingsToggle } from "./primitives";
 import { Banner } from "../ui/notice";
 import { TerminalSettings } from "./AppearanceTerminal";
@@ -109,6 +111,27 @@ function isShortcutBlocked(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return true;
   return target.closest("[role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox']") != null;
+}
+
+const ZOOM_CHOICES = [80, 90, 100, 110, 120, 130, 150];
+
+function ZoomRow() {
+  const zoom = useAppZoom();
+  const choices = ZOOM_CHOICES.includes(zoom) ? ZOOM_CHOICES : [...ZOOM_CHOICES, zoom].sort((left, right) => left - right);
+  return (
+    <ModernRow
+      title="Size of everything"
+      hint={`${modifierChordLabel("+")} and ${modifierChordLabel("-")} change it from any page.`}
+      control={(
+        <SettingsSelect
+          ariaLabel="Zoom"
+          value={String(zoom)}
+          onChange={(next) => setAppZoom(Number(next))}
+          options={choices.map((value) => ({ value: String(value), label: `${value}%` }))}
+        />
+      )}
+    />
+  );
 }
 
 export function AppearanceSection() {
@@ -226,6 +249,10 @@ export function AppearanceSection() {
               sample="fn main() {}"
               ariaLabel="Code font"
             />
+          </ModernSection>
+
+          <ModernSection group="Interface" anchor="zoom" title="Zoom">
+            <ZoomRow />
           </ModernSection>
 
           <ModernSection group="Interface" anchor="reduce-motion" title="Motion">

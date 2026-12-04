@@ -408,7 +408,7 @@ export async function loadChipCardData(
     return {
       kind: "setting",
       path: settingsEntryLabel(entry),
-      ownerOnly: access.agent === "owner-only" ? access.explanation : null,
+      accessNote: access.agent === "can" ? null : `${access.agent === "asks" ? "Agents ask you before they change this." : "Only you can change this."} ${access.explanation}`,
       locked: settingIsProtected(entry.id),
       unavailable: settingUnavailableReason(entry),
     };

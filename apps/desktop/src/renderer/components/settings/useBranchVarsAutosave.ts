@@ -5,8 +5,7 @@ import {
   laneBranchVarsProblem,
   normalizeLaneBranchVarConfigs,
 } from "../../../shared/laneBranchName";
-import type { LaneBranchVarConfig, OpenProjectBinding } from "../../../shared/types";
-import { saveNewLaneDefaults } from "../../lib/newLaneDefaultsCache";
+import type { LaneBranchVarConfig } from "../../../shared/types";
 import { plainErrorText } from "../../lib/plainError";
 import { BRAND } from "../../../shared/brand";
 
@@ -39,14 +38,12 @@ function branchVarsKey(value: Record<string, LaneBranchVarConfig> | null | undef
  */
 export function useBranchVarsAutosave({
   savedVars,
-  projectRoot,
-  pin,
+  save,
   flash,
   fail,
 }: {
   savedVars: Record<string, LaneBranchVarConfig> | null | undefined;
-  projectRoot: string | null;
-  pin: OpenProjectBinding | null;
+  save: (vars: Record<string, LaneBranchVarConfig> | null) => Promise<void>;
   flash: () => void;
   fail: (message: string) => void;
 }) {
@@ -63,6 +60,8 @@ export function useBranchVarsAutosave({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savedVarsKey]);
 
+  const saveRef = useRef(save);
+  saveRef.current = save;
   const saveVarsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingVarsRef = useRef<Record<string, LaneBranchVarConfig> | null>(null);
   const saveVars = useCallback(async (next: Record<string, LaneBranchVarConfig> | null) => {
@@ -73,13 +72,13 @@ export function useBranchVarsAutosave({
     if (invalid) return;
     lastSentVarsKeyRef.current = key;
     try {
-      await saveNewLaneDefaults({ projectRoot, pin, defaults: { branchVars: next } });
+      await saveRef.current(next);
       flash();
     } catch (err) {
       lastSentVarsKeyRef.current = "";
       fail(plainErrorText(err, `${BRAND.NAME} couldn't save the branch variables.`));
     }
-  }, [fail, flash, pin, projectRoot]);
+  }, [fail, flash]);
   const flushVars = useCallback(() => {
     if (saveVarsTimerRef.current) clearTimeout(saveVarsTimerRef.current);
     saveVarsTimerRef.current = null;

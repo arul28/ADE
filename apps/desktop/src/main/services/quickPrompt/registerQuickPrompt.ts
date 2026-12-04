@@ -12,6 +12,7 @@ import {
   sanitizeQuickPromptSettings,
   type QuickPromptOpenInWindow,
   type QuickPromptSettings,
+  type QuickPromptSettingsPatch,
   type QuickPromptStatus,
 } from "../../../shared/quickPrompt";
 import type { OpenProjectBinding, ProjectInfo } from "../../../shared/types";
@@ -78,6 +79,8 @@ export function registerQuickPrompt(args: {
   popupMayPick: (popupWindowId: number) => boolean;
   /** The pop-up's own "open project" call bound its window session to another project. */
   popupProjectPicked: (popupWindowId: number) => void;
+  settings: () => QuickPromptSettings;
+  setSettings: (patch: QuickPromptSettingsPatch) => QuickPromptStatus;
 } {
   const { logger } = args;
   const platform = keyboardPlatformOf(process.platform);
@@ -257,7 +260,7 @@ export function registerQuickPrompt(args: {
   // ── IPC: Settings and the banner (DAEX's own windows).
   const trustedHandle = createTrustedIpcHandle(logger);
   trustedHandle(IPC.quickPromptGetStatus, () => status());
-  trustedHandle(IPC.quickPromptSetSettings, (_event, input: unknown) => {
+  const setSettings = (input: unknown): QuickPromptStatus => {
     const patch = input && typeof input === "object" ? input as { enabled?: unknown; accelerator?: unknown } : {};
     let accelerator = settings.accelerator;
     if (typeof patch.accelerator === "string") {
@@ -290,7 +293,8 @@ export function registerQuickPrompt(args: {
     const result = status();
     broadcastStatus(result);
     return result;
-  });
+  };
+  trustedHandle(IPC.quickPromptSetSettings, (_event, input: unknown) => setSettings(input));
   trustedHandle(IPC.quickPromptSetCheckMode, (event, input: unknown) => {
     const on = Boolean(input && typeof input === "object" && (input as { on?: unknown }).on === true);
     checkMode = on ? { webContentsId: event.sender.id, until: Date.now() + QUICK_PROMPT_CHECK_MS } : null;
@@ -367,6 +371,8 @@ export function registerQuickPrompt(args: {
   app.once("will-quit", dispose);
   return {
     dispose,
+    settings: () => settings,
+    setSettings,
     popupMayPick: (popupWindowId) => pickPending && popupWindow?.window.id === popupWindowId,
     popupProjectPicked: (popupWindowId) => {
       const handle = popupWindow;

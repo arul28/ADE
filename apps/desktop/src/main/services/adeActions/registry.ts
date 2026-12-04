@@ -1,5 +1,11 @@
 import { normalizeCompactionSettings } from "../../../shared/compactionSettings";
-import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
+import { ACCOUNT_SCOPE_ALL, splitAccountDeviceSettingKey } from "../../../shared/accountSettingsScope";
+import {
+  askBeforeSettingChange,
+  createSettingValuesService,
+  type SettingChangeApproval,
+  type SettingValuesDeps,
+} from "../settings/settingValuesService";
 import { CLOUD_DEFAULT_TIER_SETTING_KEY } from "../../../shared/cloudTiers";
 import { getProviderMachineSettingsSnapshot, updateProviderMachineSettings } from "../ai/providerMachineSettings";
 import type { ProviderMachineSettingsUpdate } from "../../../shared/providerMachineSettings";
@@ -314,6 +320,9 @@ import {
 import type { AdeActionDomain } from "./domains";
 import { ADE_ACTION_ALLOWLIST, isAutomationAllowedAdeAction } from "./actionPolicy";
 import type { AutomationAdeActionRegistry } from "../automations/automationService";
+import { accountRepoScopeKey } from "../../../shared/accountSettingsScope";
+import { repositoryKeysOnThisComputer } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
+import { createDesktopProjectNames, projectNamesOnThisComputer } from "../projects/desktopProjectNames";
 import { readGitOriginUrl } from "../projects/recentProjectSummary";
 import { BOT_SETTING_SCOPE, parseBotRows } from "../../../shared/botRegistry";
 import type { BotRegistryChange, BotRegistryParse } from "../../../shared/types/bots";
@@ -775,7 +784,7 @@ function buildAccountSettingsDomainService(runtime: Partial<Pick<AdeRuntime, "ac
   const store = runtime.accountSettingsStore;
   if (!store) return null;
   const guard = (key: unknown): void => {
-    if (typeof key === "string" && key.startsWith(REMOTE_MCP_SETTINGS_PREFIX)) {
+    if (typeof key === "string" && (splitAccountDeviceSettingKey(key)?.key ?? key).startsWith(REMOTE_MCP_SETTINGS_PREFIX)) {
       throw new AdeExpectedError(ADE_MCP_ACCOUNT_ROWS_REFUSED, "user");
     }
   };
@@ -2761,6 +2770,98 @@ async function ensureLanePreviewInfo(runtime: AdeRuntime, laneId: string): Promi
   return laneProxyService.getPreviewInfo(laneId);
 }
 
+/** Asks in the chat that asked, whichever project on this brain holds it. */
+function settingCardChatInput(runtime: AdeRuntime): SettingValuesDeps["requestChatInput"] {
+  const here = runtime.agentChatService;
+  return here ? async (input) => (await chatHolding(input.chatSessionId, here)).requestChatInput(input) : null;
+}
+
+/** Settings by name (`shared/settingValues.ts`), through the services Settings uses. */
+/** The open project's display name, through the same rules as the app's rename. */
+function projectNameSetting(runtime: AdeRuntime, accountUserId: () => string | null): SettingValuesDeps["projectName"] {
+  const root = runtime.projectRoot;
+  const store = runtime.accountSettingsStore;
+  if (!root || !store) return null;
+  const written = (saved: boolean) => saved
+    ? { ok: true as const, value: null }
+    : { ok: false as const, unavailable: true as const, message: "Your account couldn't take the name." };
+  const names = createDesktopProjectNames({
+    accountSettings: {
+      get: async (scope, key) => ({ ok: true, value: store.get(scope, key) }),
+      set: async (scope, key, value) => written(store.set(scope, key, value)),
+      remove: async (scope, key) => written(store.remove(scope, key)),
+    },
+    readOriginUrl: readGitOriginUrl,
+    accountUserId,
+    repositoryKeys: repositoryKeysOnThisComputer,
+    localNames: projectNamesOnThisComputer(),
+    logger: runtime.logger,
+  });
+  return {
+    get: async () => {
+      const scope = accountRepoScopeKey(readGitOriginUrl(root));
+      const { byScope, byRoot } = await names.read({ scopes: scope ? [scope] : [], roots: [root] });
+      return (scope ? byScope[scope] : null) ?? byRoot[root] ?? null;
+    },
+    set: (name) => names.set({ rootPath: root, name: name ?? "" }),
+  };
+}
+
+function buildSettingsDomainService(runtime: AdeRuntime) {
+  const accountUserId = () => {
+    const status = runtime.accountAuthService?.getStatus();
+    return status?.signedIn ? status.userId?.trim() || null : null;
+  };
+  return createSettingValuesService({
+    account: runtime.accountSettingsStore ?? null,
+    accountUserId,
+    thisComputer: () => {
+      try {
+        return runtime.syncService?.getLocalDeviceId() ?? null;
+      } catch {
+        return null;
+      }
+    },
+    listComputers: async () => {
+      if (!runtime.accountAuthService || !accountUserId()) {
+        throw new AdeExpectedError(`Sign in to ${BRAND.NAME} on this computer to change a setting for another one.`, "user");
+      }
+      const result = await new AccountMachineDirectoryService(runtime.accountAuthService, {
+        appVersion: process.env.ADE_CLI_VERSION?.trim() || "0.0.0",
+        directoryBaseUrl: () => getSharedAccountDirectoryBaseUrl({ projectRoots: () => (runtime.projectRoot ? [runtime.projectRoot] : []) }),
+      }).listMachines();
+      if (result.state !== "ok") throw new AdeExpectedError(result.message ?? "Your computers can't be listed right now. Try again soon.", "environment");
+      return result.machines;
+    },
+    projectConfig: runtime.projectConfigService ?? null,
+    lanes: runtime.laneService && runtime.laneTemplateService
+      ? {
+          getNewLaneDefaults: () => runtime.laneService.getNewLaneDefaults(),
+          setNewLaneDefaults: (patch) => runtime.laneService.setNewLaneDefaults({ defaults: patch }),
+          setComputerBranchNames: (args) => runtime.laneService.setComputerBranchNames(args),
+          listTemplates: () => runtime.laneTemplateService!.listTemplates(),
+        }
+      : null,
+    notifications: buildAttentionDomainService(runtime) as unknown as SettingValuesDeps["notifications"],
+    shortcuts: runtime.keybindingsService ?? null,
+    keepAwake: buildKeepAwakeDomainService(runtime) as unknown as SettingValuesDeps["keepAwake"],
+    terminalShell: runtime.ptyService ?? null,
+    android: buildAndroidDomainService(runtime) as unknown as SettingValuesDeps["android"],
+    sessions: buildSessionDomainService(runtime) as unknown as SettingValuesDeps["sessions"],
+    app: runtime.desktopAppSettings ?? null,
+    projectName: projectNameSetting(runtime, accountUserId),
+    repository: () => {
+      const own = runtime.projectRoot ? accountRepoScopeKey(readGitOriginUrl(runtime.projectRoot)) : null;
+      return own ? repositoryKeysOnThisComputer(own, accountUserId()) : null;
+    },
+    continueChats: { get: () => resolveContinueAfterRestart(), set: (enabled) => writeSavedContinueAfterRestart(enabled) },
+    requestChatInput: settingCardChatInput(runtime),
+    accountChanged: () => {
+      runtime.eventBuffer?.push({ timestamp: new Date().toISOString(), category: "runtime", payload: { type: "account_settings_changed" } });
+    },
+  });
+}
+
 function buildLaneDomainService(runtime: AdeRuntime): OpaqueService {
   const laneService = runtime.laneService as unknown as OpaqueService;
   /**
@@ -2939,8 +3040,21 @@ function buildLaneDomainService(runtime: AdeRuntime): OpaqueService {
       }
       requireService(runtime.laneTemplateService, "Lane template service not available.").saveTemplate(template as Parameters<NonNullable<AdeRuntime["laneTemplateService"]>["saveTemplate"]>[0]);
     },
-    deleteTemplate: (args?: { templateId?: string }) => {
-      requireService(runtime.laneTemplateService, "Lane template service not available.").deleteTemplate(requireNonEmptyString(args?.templateId, "templateId"));
+    // An agent in a chat asks the person first (`approval` is the RPC server's stamp).
+    deleteTemplate: async (args?: { templateId?: string; approval?: SettingChangeApproval }) => {
+      const templates = requireService(runtime.laneTemplateService, "Lane template service not available.");
+      const templateId = requireNonEmptyString(args?.templateId, "templateId");
+      const name = templates.getTemplate(templateId)?.name ?? templateId;
+      const answer = await askBeforeSettingChange(settingCardChatInput(runtime), args?.approval ?? { by: "person" }, {
+        key: `delete-template\n${templateId}`,
+        title: `Remove the lane template "${name}"?`,
+        reason: "It goes away on every computer that has this project.",
+        link: `${BRAND.LINK_SCHEME_FOR_NEW_LINKS}://settings/lanes-git.lane-templates`,
+        yes: "Remove it",
+      }, async () => templates.deleteTemplate(templateId));
+      if (answer !== true) {
+        throw new AdeExpectedError(answer === "timed_out" ? "Nobody answered, so the template was kept." : "The person kept the template.", "user");
+      }
     },
     getDependencyStatus: (args?: GetLaneDependencyStatusArgs): Promise<LaneDependencyStatus> =>
       readLaneDependencyStatus(laneDependencyStatusDeps(runtime), { refresh: args?.refresh === true }),
@@ -5774,6 +5888,7 @@ export function getAdeActionDomainServices(
       : null,
     attention: toService(buildAttentionDomainService(runtime)),
     keep_awake: toService(buildKeepAwakeDomainService(runtime)),
+    settings: toService(buildSettingsDomainService(runtime)),
     remote_mcp: toService(buildRemoteMcpDomainService(runtime)),
     lane_share: toService(buildLaneShareDomainService(runtime)),
     lane: toService(buildLaneDomainService(runtime)),

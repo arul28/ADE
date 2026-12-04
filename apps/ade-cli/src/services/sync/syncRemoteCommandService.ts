@@ -143,6 +143,7 @@ import type {
   AgentChatModelCatalogArgs,
   AgentChatSuggestLaneNameArgs,
   NewLaneDefaultsPatch,
+  SetComputerBranchNamesArgs,
   AgentChatModelCatalogMode,
   AgentChatModelCatalogRefreshProvider,
   AgentChatParallelLaunchState,
@@ -4743,6 +4744,13 @@ function registerLaneRemoteCommands({ args, register }: RemoteCommandRegistratio
       defaults.branchFallback = raw.branchFallback as NewLaneDefaultsPatch["branchFallback"];
     }
     return await args.laneService.setNewLaneDefaults({ defaults });
+  });
+  register("lanes.setComputerBranchNames", { viewerAllowed: true }, async (payload) => {
+    if (payload.naming !== null && !isRecord(payload.naming)) throw new Error("lanes.setComputerBranchNames requires naming, or null to follow the project.");
+    return await args.laneService.setComputerBranchNames({
+      computer: typeof payload.computer === "string" ? payload.computer : "",
+      naming: payload.naming as SetComputerBranchNamesArgs["naming"],
+    });
   });
   // The template reads above shipped without their writes, so a remote client
   // could list templates and "save" one into nothing.

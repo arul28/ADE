@@ -44,6 +44,10 @@ if (typeof window !== "undefined") {
   });
 }
 
+export function getIssueTopBarPreferences(): IssueTopBarPreferences {
+  return current;
+}
+
 export function setIssueTopBarVisible(provider: keyof IssueTopBarPreferences, visible: boolean): void {
   current = { ...current, [provider]: visible };
   try {

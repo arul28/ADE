@@ -236,6 +236,28 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       example: "daex --role cto actions run attention.putMachinePreferences --input-json '{\"accountOwnerId\":\"user_123\",\"machineKey\":\"machine:abc\",\"preferences\":{\"notificationsEnabled\":false}}' --json",
     },
   },
+  settings: {
+    list: {
+      description: "List the DAEX settings that can be changed by name, with what each one accepts and where it applies.",
+      input: "object { query?: string }",
+      example: "daex settings list notifications",
+    },
+    get: {
+      description: "Read one setting: its value, where it applies, and the computers that have their own.",
+      input: "object { id: string, on?: string }",
+      example: "daex settings get lanes-git.new-lane-branch-pattern",
+    },
+    set: {
+      description: "Change one setting. `on` names the computers it is for, where a setting can differ per computer. A setting that shares chats, spends money, deletes work or changes the computer asks the person in this chat first; status is saved, kept or timed_out.",
+      input: "object { id: string, value: string | number | boolean, on?: string | string[], everywhere?: boolean }",
+      example: "daex settings set lanes-git.new-lane-branch-pattern \"arul/{slug}\" --on \"Mac Studio\"",
+    },
+    reset: {
+      description: "Put one setting back to its default, or remove one computer's own value with `on`.",
+      input: "object { id: string, on?: string | string[], everywhere?: boolean }",
+      example: "daex settings reset lanes-git.new-lane-branch-pattern --on \"Mac Studio\"",
+    },
+  },
   integration_connect: {
     request: {
       description: "Ask the person in this chat to connect an integration (github, linear, or jira) through the connect card, and save what they give straight into it on the machine that runs this chat. Returns at once with method \"already\" when it is connected. Otherwise blocks until they connect or decline. Returns {provider, connected: true, method, account} | {provider, connected: false, declined: true}; a key or token is never returned, logged, or written to the transcript. If the person named the integration, ask at once; if it was your own idea, ask in words first and raise the card only after a yes.",

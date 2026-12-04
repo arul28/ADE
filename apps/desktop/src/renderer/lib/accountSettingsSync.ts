@@ -54,6 +54,11 @@ import { applyAccountHarnessPresets, type AppState } from "../state/appStore";
 import { withUnreadableHarnessPresets } from "./harnessPresetCarry";
 import { mergeStarPillPrefs } from "./starPill";
 import { isPageHidden, observePageVisibility } from "./pageVisibility";
+import { getIssueTopBarPreferences, setIssueTopBarVisible } from "../components/issues/issueTopBarPreferences";
+import { formatScheduleText, parseScheduleText } from "../../shared/appearanceScheduleText";
+import { captureGestureBridgeAvailable, readCaptureGestureEnabled, writeCaptureGestureEnabled } from "../components/capture/captureGestureLocalSettings";
+import { lookFromState, newSlotId, readAppearanceSchedule, updateAppearanceSchedule } from "../theme/appearanceSchedule";
+import { getAppZoom, setAppZoom } from "./appZoom";
 import { BRAND } from "../../shared/brand";
 
 /** How often a signed-in machine reconciles with the account. */
@@ -127,12 +132,70 @@ function pref<Value>(
  * - `userOverrodeChatFontSize` records that the user has taken the chat font
  *   size off auto-sizing on THIS display, so it describes a screen. The font
  *   size itself does travel.
- * - **Appearance is per computer.** The theme and the custom theme list, the
- *   follow-the-system flag, the interface and code faces, reduce motion and the
- *   terminal text describe one screen. A phone, a laptop and a desktop do not
- *   want the same theme, so none of it syncs. It lives in this machine's
- *   localStorage and appears under Settings → This computer → Appearance.
+ * - **Appearance is per computer.** A laptop and a desktop do not want the same
+ *   theme, so each look setting has one row per computer (`SCREEN_SETTINGS`):
+ *   an agent can change it, here or for another computer, and no other computer
+ *   follows it. The custom theme list and picked pictures stay in this
+ *   machine's localStorage.
  */
+/** One computer's own value of a setting. `apply` gets only a value of the type it reads. */
+function ownPref<Value extends string | number | boolean>(
+  key: string,
+  read: (state: AppState) => Value,
+  apply: (state: AppState, value: Value) => void,
+): AccountSyncedSetting {
+  return pref(key, read, (state, value: unknown) => {
+    if (typeof value === typeof read(state)) apply(state, value as Value);
+  }, "account", { perDevice: true });
+}
+
+/** How this computer's screen looks. Never synced by a page in a browser: it borrows the host's id. */
+export const SCREEN_SETTINGS: readonly AccountSyncedSetting[] = [
+  ownPref<string>("appearance.theme", (state) => state.themeFollowsSystem ? "system" : state.themeId, (state, value) => {
+    state.setThemeFollowsSystem(value === "system");
+    if (value !== "system") state.setTheme(value);
+  }),
+  ownPref<string>("appearance.schedule", () => {
+    const schedule = readAppearanceSchedule();
+    return formatScheduleText(schedule.enabled ? schedule.slots.map(({ start, look }) => ({ start, theme: look.followsSystem ? "system" : look.themeId })) : []);
+  }, (state, value) => {
+    const wanted = parseScheduleText(value);
+    if (!wanted) return;
+    updateAppearanceSchedule((schedule) => wanted.length === 0 ? { ...schedule, enabled: false } : {
+      ...schedule,
+      enabled: true,
+      slots: wanted.map(({ start, theme }) => {
+        const own = schedule.slots.find((slot) => slot.start === start);
+        const look = own?.look ?? lookFromState(state);
+        const followsSystem = theme === "system";
+        return { id: newSlotId(), name: "", ...own, start, look: { ...look, followsSystem, themeId: followsSystem ? look.themeId : theme } };
+      }),
+    });
+  }),
+  ownPref("captureGesture.enabled", () => readCaptureGestureEnabled(), (_state, enabled) => {
+    writeCaptureGestureEnabled(enabled);
+    if (captureGestureBridgeAvailable()) void window.ade.captureGesture?.updateSettings({ enabled }).catch(() => undefined);
+  }),
+  ownPref<string>("appearance.background", (state) => state.interfacePreferences.scene.mode, (state, value) => {
+    const { scene } = state.interfacePreferences;
+    state.setInterfacePreferences({ scene: { ...scene, mode: value as typeof scene.mode, choiceMade: true } });
+  }),
+  ownPref<string>("appearance.interfaceFont", (state) => state.interfacePreferences.sansFont, (state, value) => {
+    state.setInterfacePreferences({ sansFont: value as AppState["interfacePreferences"]["sansFont"] });
+  }),
+  ownPref<string>("appearance.codeFont", (state) => state.interfacePreferences.monoFont, (state, value) => {
+    state.setInterfacePreferences({ monoFont: value as AppState["interfacePreferences"]["monoFont"] });
+  }),
+  ownPref("appearance.reduceMotion", (state) => state.interfacePreferences.reduceMotion, (state, reduceMotion) => state.setInterfacePreferences({ reduceMotion })),
+  ownPref("appearance.focusGridMaxChats", (state) => state.interfacePreferences.focusGridMaxChats ?? 0, (state, value) => state.setInterfacePreferences({ focusGridMaxChats: value || null })),
+  ...(["linear", "github", "jira"] as const).map((provider) =>
+    ownPref(`topBar.${provider}`, () => getIssueTopBarPreferences()[provider], (_state, visible) => setIssueTopBarVisible(provider, visible))),
+  ownPref("appearance.zoom", () => getAppZoom(), (_state, value) => setAppZoom(value)),
+  ownPref("appearance.terminalFontSize", (state) => state.terminalPreferences.fontSize, (state, fontSize) => state.setTerminalPreferences({ fontSize })),
+  ownPref("appearance.terminalLineHeight", (state) => state.terminalPreferences.lineHeight, (state, lineHeight) => state.setTerminalPreferences({ lineHeight })),
+  ownPref("appearance.terminalScrollback", (state) => state.terminalPreferences.scrollback, (state, scrollback) => state.setTerminalPreferences({ scrollback })),
+];
+
 export const ACCOUNT_SYNCED_SETTINGS: readonly AccountSyncedSetting[] = [
   pref("smartTooltipsEnabled", (state) => state.smartTooltipsEnabled, (state, value) => state.setSmartTooltipsEnabled(value)),
   // A new account key, not `launchPromptClipboardEnabled`: that one holds the

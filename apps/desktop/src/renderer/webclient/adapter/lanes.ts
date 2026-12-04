@@ -5,6 +5,7 @@ import {
   type LaneLifecycleEvent,
   type LaneListSnapshot,
   type NewLaneDefaultsSnapshot,
+  type SetComputerBranchNamesArgs,
   type RenameLaneBranchResult,
   type ResolveLaneBranchDriftResult,
   type RestoreLaneResult,
@@ -286,6 +287,10 @@ export function createLanesNamespace(infra: AdapterInfra): AdeNamespace<"lanes">
     setNewLaneDefaults: async (args: { defaults: Partial<NewLaneDefaults> }, pin?: RuntimePinArg) => {
       guardPin("setNewLaneDefaults", pin);
       return await commands.call<NewLaneDefaultsSnapshot>("lanes.setNewLaneDefaults", asRecord(args), mutation);
+    },
+    setComputerBranchNames: async (args: SetComputerBranchNamesArgs, pin?: RuntimePinArg) => {
+      guardPin("setComputerBranchNames", pin);
+      return await commands.call<NewLaneDefaultsSnapshot>("lanes.setComputerBranchNames", asRecord(args), mutation);
     },
     setDefaultTemplate: async (args: unknown) => {
       await call("lanes.setDefaultTemplate", args, undefined, false);

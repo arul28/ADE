@@ -100,7 +100,7 @@ one Mac — manages the seven **Mac apps** per Mac.
     PagerDuty, Bitbucket, Sentry, Supabase, Stripe, PostHog, Cloudflare, Neon,
     Vercel, Datadog, ClickUp, monday.com, Trello) default to `Only <open project>`
     when a project is open; general tools default to `All projects`.
-- **Per-computer audit under Machines.** Settings › Machines › `<Computer>`
+- **Per-computer audit under Machines.** Settings › Your computers › `<Computer>`
   includes a read-only **Connected apps** tile showing every active Composio
   account and vendor/custom connector whose `Where` scope includes that computer
   (computed purely from account data without waking a cloud computer), plus its

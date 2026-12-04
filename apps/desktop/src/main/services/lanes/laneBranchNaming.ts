@@ -43,6 +43,7 @@ import type {
   NewLaneDefaultsSnapshot,
   RenameLaneBranchArgs,
   RenameLaneBranchResult,
+  SetComputerBranchNamesArgs,
 } from "../../../shared/types";
 import type { NewLaneSettingsStore } from "./newLaneSettingsStore";
 import { assertLaneIdArg } from "./laneIdArg";
@@ -614,6 +615,19 @@ export function createLaneBranchNaming(deps: {
     };
   };
 
+  const branchNamesByComputer = (): Pick<NewLaneDefaultsSnapshot, "branchNames"> => {
+    const settings = deps.getNewLaneSettings();
+    const computers = settings?.getComputerBranchNames();
+    if (!settings || !computers) return {};
+    const { branchPattern, branchVars, branchFallback } = settings.getDefaults();
+    return {
+      branchNames: {
+        everywhere: { branchPattern, ...(branchVars ? { branchVars } : {}), ...(branchFallback ? { branchFallback } : {}) },
+        computers,
+      },
+    };
+  };
+
   const getNewLaneDefaults = (): NewLaneDefaultsSnapshot => {
     const primary = deps.getAllLaneRows().find((row) => row.lane_type === "primary") ?? null;
     const defaults = getNewLaneDefaultsForCreate();
@@ -626,6 +640,7 @@ export function createLaneBranchNaming(deps: {
       branchPrefix: renderLaneBranchPrefix(defaults.branchPattern, user),
       branchUser: laneBranchSlug(user) || null,
       ...(deps.getNewLaneSettings()?.branchPatternMovedFromOldDefault() ? { branchPatternMovedFromOldDefault: true } : {}),
+      ...branchNamesByComputer(),
     };
   };
 
@@ -714,7 +729,9 @@ export function createLaneBranchNaming(deps: {
       // Caller input over RPC: a call with no arguments at all changes nothing
       // instead of throwing a TypeError (ADE-BRAIN-6X).
       const patch = args?.defaults ?? {};
-      const next: NewLaneDefaults = { ...getNewLaneDefaultsForCreate() };
+      // What every computer shares, never this computer's own branch names:
+      // saving the start would give them to everyone.
+      const next: NewLaneDefaults = { ...newLaneSettings.getDefaults() };
       if (patch.start !== undefined) {
         const start = normalizeLaneStart(patch.start);
         if (!start) throw new Error("Invalid lane start.");
@@ -763,6 +780,27 @@ export function createLaneBranchNaming(deps: {
         ...(patch.branchVars !== undefined ? { branchVars: patch.branchVars } : {}),
         ...(patch.branchFallback !== undefined ? { branchFallback: patch.branchFallback } : {}),
       });
+      return getNewLaneDefaults();
+    },
+
+    /**
+     * One computer's own branch names for this project. The computer may be
+     * off: it reads them when it next syncs. A branch already in the way there
+     * is checked when that computer makes a lane.
+     */
+    async setComputerBranchNames(args: SetComputerBranchNamesArgs): Promise<NewLaneDefaultsSnapshot> {
+      const newLaneSettings = deps.getNewLaneSettings();
+      if (!newLaneSettings) throw new Error("New-lane settings aren't available on this computer.");
+      const computer = typeof args?.computer === "string" ? args.computer.trim() : "";
+      if (!computer) throw new AdeExpectedError("Name the computer these branch names are for.", "user");
+      const naming = args.naming;
+      if (naming) {
+        const problem = laneBranchPatternProblem(naming.branchPattern?.trim?.() ?? "")
+          ?? (naming.branchVars ? laneBranchVarsProblem(naming.branchVars) : null)
+          ?? (naming.branchFallback ? laneBranchFallbackProblem(naming.branchFallback) : null);
+        if (problem) throw new AdeExpectedError(problem, "user");
+      }
+      newLaneSettings.setComputerBranchNames(computer, naming ?? null);
       return getNewLaneDefaults();
     },
 

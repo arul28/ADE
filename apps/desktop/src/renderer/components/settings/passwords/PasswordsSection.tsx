@@ -41,7 +41,6 @@ import { relativeWhen } from "../../../lib/format";
 import { ModernPage } from "../primitives";
 import { isWebClientMode } from "../../../lib/webClientMode";
 import { WEB_PASSWORDS_SENTENCE } from "../../../../shared/adeCloud/accountCalls";
-import { useSettingsSearchAnchors } from "../settingsSearchContext";
 import {
   ChangeValueDialog,
   ImportEnvDialog,
@@ -171,7 +170,6 @@ export function PasswordsSection() {
 
 function PasswordsSectionBody() {
   const location = useLocation();
-  const searchAnchors = useSettingsSearchAnchors();
   const openProjectRoot = useAppStore((state) => state.project?.rootPath ?? null);
 
   const [status, setStatus] = useState<PasswordsStatus | null>(null);
@@ -235,15 +233,11 @@ function PasswordsSectionBody() {
   }, []);
 
   // A deeplink (`#passwords-secrets`, an old `?tab=secrets`) opens the view it
-  // names; the settings search opens the view that holds its match.
+  // names.
   useEffect(() => {
     const fromHash = tabFromHash(location.hash);
     if (fromHash) setTab(fromHash);
   }, [location.hash]);
-  useEffect(() => {
-    const match = searchAnchors?.find((anchor) => TAB_ANCHORS[anchor] != null);
-    if (match) setTab(TAB_ANCHORS[match]!);
-  }, [searchAnchors]);
 
   const refreshStatus = useCallback(() => {
     void window.ade.passwords.status({}).then(setStatus).catch(() => undefined);

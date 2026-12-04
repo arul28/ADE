@@ -1062,7 +1062,7 @@ import {
 } from "../bots/botRegistryWrites";
 import { startBotEventStream, type BotEventStream } from "../bots/botEventStream";
 import { createDesktopProjectRecords } from "../projects/desktopProjectRecords";
-import { createDesktopProjectNames } from "../projects/desktopProjectNames";
+import { createDesktopProjectNames, projectNamesOnThisComputer } from "../projects/desktopProjectNames";
 import { repositoryKeysOnThisComputer, withMainFolders } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import type { ProjectDisplayNames, ProjectDisplayNameSetArgs, ProjectDisplayNameSetResult } from "../../../shared/types/projectDisplayName";
 import { pruneOrphanedPresetConfigHomesFromMachine } from "../chat/harnessPresetConfigHomes";
@@ -4774,19 +4774,7 @@ export function registerIpc({
     readOriginUrl: readGitOriginUrl,
     accountUserId: resolveCurrentAttentionAccountOwnerId,
     repositoryKeys: repositoryKeysOnThisComputer,
-    localNames: {
-      // One read of the project list for every folder a window asks about.
-      getMany: (rootPaths) => new Map(
-        [...new ProjectRegistry().findAtRootPaths(rootPaths)].map(([root, record]) => [root, record?.displayName ?? null]),
-      ),
-      set: (rootPath, name) => {
-        const registry = new ProjectRegistry();
-        const record = registry.findAtRootPath(rootPath);
-        if (!record) return false;
-        registry.setDisplayName(record.projectId, name ?? path.basename(record.rootPath));
-        return true;
-      },
-    },
+    localNames: projectNamesOnThisComputer(),
     logger: { warn: (event, data) => getCtx().logger.warn(event, data) },
   });
   /** The icon from this machine's files, as the project tab shows it. */

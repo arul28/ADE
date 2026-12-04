@@ -1,5 +1,4 @@
-import { useEffect, useState, type ElementType, type ReactNode } from "react";
-import { Brain, CheckCircle, Command, Gauge, HandWaving, Smiley, Wallet } from "@phosphor-icons/react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { AiChatConfig } from "../../../shared/types";
 import { JEV_GROUP_CONFIG_KEY } from "../../../shared/jevSettings";
 import type { OpenCodeProviderAuthMethod } from "../../../shared/types/config";
@@ -116,8 +115,6 @@ export function SmartDecisionsSection() {
       group="Agent behavior"
       title="Smart decisions"
       hint={`Quick calls ${BRAND.NAME} makes about your chats and prompts.`}
-      icon={<Brain size={16} weight="bold" />}
-      tone="teal"
     >
       <ModernRows>
         <ModernRow
@@ -140,7 +137,6 @@ export function SmartDecisionsSection() {
             <GroupRow
               anchor="smart-chat-status"
               configKey={JEV_GROUP_CONFIG_KEY.chatStatus}
-              icon={HandWaving}
               title="Waiting on you"
               hint="Whether a chat's last reply asked you something or is waiting on its own background work, whether an agent CLI is waiting for your input, and whether a status line still matches the final reply."
               option={<PlainTerminalsOption />}
@@ -148,7 +144,6 @@ export function SmartDecisionsSection() {
             <GroupRow
               anchor="smart-settle-nudge"
               configKey={JEV_GROUP_CONFIG_KEY.settleNudge}
-              icon={CheckCircle}
               title="Settle finished chats"
               hint="Suggests settling a chat that has sat idle for 3 hours when its last turn reads as done."
             />
@@ -156,14 +151,12 @@ export function SmartDecisionsSection() {
             <GroupRow
               anchor="smart-palette"
               configKey={JEV_GROUP_CONFIG_KEY.palette}
-              icon={Command}
               title={`${modifierChordLabel("K")} suggestions`}
               hint={`Puts the command that fits what you type at the top of ${modifierChordLabel("K")}, under Suggested.`}
             />
             <GroupRow
               anchor="smart-lane-emoji"
               configKey={JEV_GROUP_CONFIG_KEY.laneEmoji}
-              icon={Smiley}
               title="Lane emoji"
               hint="Picks an emoji for a new lane from its name."
             />
@@ -176,14 +169,13 @@ export function SmartDecisionsSection() {
                   configKey="jevZenCreditEnabled"
                   defaultOn={false}
                   localOnly
-                  icon={Wallet}
                   title="Use my OpenCode Zen credit"
                   hint={`Once the free allowance is out, spend your own OpenCode Zen balance on Jev before ${BRAND.NAME}'s bonus. Jev costs about $0.04 per million input tokens: well under a cent a day.`}
                 />
               ) : (
                 <ModernRow
                   anchor="jev-zen-credit"
-                  title={<GroupTitle icon={Wallet}>Use my OpenCode Zen credit</GroupTitle>}
+                  title="Use my OpenCode Zen credit"
                   hint={zen === "token_expired"
                     ? `Your OpenCode Zen sign-in expired. Sign in again to spend your own Zen balance on Jev once the free allowance is out. Optional: the ${BRAND.NAME} bonus covers it otherwise.`
                     : `Optional: sign in to OpenCode Zen to spend your own balance on Jev once the free allowance is out, before ${BRAND.NAME}'s bonus.`}
@@ -211,24 +203,12 @@ export function SmartDecisionsSection() {
   );
 }
 
-function GroupTitle({ icon: Icon, children }: { icon: ElementType; children: ReactNode }) {
-  return (
-    <span className="ade-smart-group-title">
-      <span className="ade-smart-group-icon" aria-hidden>
-        <Icon size={15} weight="duotone" />
-      </span>
-      {children}
-    </span>
-  );
-}
-
 /** One switch under Smart decisions: a group of Jev decisions (off, its features use ADE's built-in rules), or the Zen credit opt-in. */
-function GroupRow({ anchor, configKey, defaultOn = true, localOnly = false, icon, title, hint, option }: {
+function GroupRow({ anchor, configKey, defaultOn = true, localOnly = false, title, hint, option }: {
   anchor: string;
   configKey: (typeof JEV_GROUP_CONFIG_KEY)[keyof typeof JEV_GROUP_CONFIG_KEY] | "jevZenCreditEnabled";
   defaultOn?: boolean;
   localOnly?: boolean;
-  icon: ElementType;
   title: string;
   hint: string;
   /** Shown under the row while its switch is on. */
@@ -238,7 +218,7 @@ function GroupRow({ anchor, configKey, defaultOn = true, localOnly = false, icon
   return (
     <ModernRow
       anchor={anchor}
-      title={<GroupTitle icon={icon}>{title}</GroupTitle>}
+      title={title}
       hint={status === "failed" ? "Couldn't load the configuration." : hint}
       control={(
         <SettingsToggle label={title} checked={enabled} disabled={status !== "loaded" || saving} onChange={(value) => void save(value)} />
@@ -318,7 +298,7 @@ function ModelHintRow() {
   return (
     <ModernRow
       anchor="model-hint"
-      title={<GroupTitle icon={Gauge}>Model and effort hint</GroupTitle>}
+      title="Model and effort hint"
       hint={mode == null
         ? "Loading…"
         : "Suggests a model and effort beside the composer's pickers for a new chat, from how you picked for your last few similar ones, and the context window on a model that offers a choice (Copilot's long context). Sends the prompt and the first line of those chats. It never moves a model you picked to a weaker one."}

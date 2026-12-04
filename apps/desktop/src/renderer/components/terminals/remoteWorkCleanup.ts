@@ -13,12 +13,12 @@ import { BRAND } from "../../../shared/brand";
  *
  * A person's action, so it goes as theirs: `remote_work.list` then
  * `remote_work.delete` on THAT machine, through the pin this window holds for
- * it (the same calls Settings › Machines makes). A machine this window has no
+ * it (the same calls Settings › Your computers makes). A machine this window has no
  * connection to is said, not connected behind the person's back.
  *
  * Never loses work: every delete asks the machine to keep a copy that holds
  * work nobody pushed (`keepUnsynced`), and such a copy is named with its
- * reason and where to delete it on purpose (Settings › Machines, which asks
+ * reason and where to delete it on purpose (Settings › Your computers, which asks
  * first). A machine can hold the chat's code in more than one checkout of the
  * repository; each copy is deleted through its own project there. Returns the
  * machine keys where nothing of this chat's is left.
@@ -60,7 +60,7 @@ export async function cleanUpRemoteWork(args: {
       // An older ADE there ignores `keepUnsynced` and would delete unpushed work.
       if (copy.keepsUnsynced !== true) {
         remaining += 1;
-        failed.push(`${where}: update ${BRAND.NAME} there to clean up from here, or delete it in Settings › Machines.`);
+        failed.push(`${where}: update ${BRAND.NAME} there to clean up from here, or delete it in Settings › Your computers.`);
         continue;
       }
       // A delete goes through the copy's own project on that machine.
@@ -69,7 +69,7 @@ export async function cleanUpRemoteWork(args: {
         : args.resolvePin({ ...use, projectId: copy.projectId, projectRootPath: copy.projectRoot });
       if (copyPin === "unreachable") {
         remaining += 1;
-        failed.push(`${where}: this window can't reach that project. Delete it in Settings › Machines.`);
+        failed.push(`${where}: this window can't reach that project. Delete it in Settings › Your computers.`);
         continue;
       }
       try {
@@ -98,7 +98,7 @@ export async function cleanUpRemoteWork(args: {
     showToast({
       tone: "warning",
       title: "Kept code with work nobody pushed",
-      message: `${kept.join("\n")}\nPush that work first, or delete the copy in Settings › Machines.`,
+      message: `${kept.join("\n")}\nPush that work first, or delete the copy in Settings › Your computers.`,
       durationMs: READABLE_TOAST_DURATION_MS,
     });
   }

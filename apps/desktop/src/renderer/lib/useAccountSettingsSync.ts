@@ -13,7 +13,10 @@ import { rootAppStoreApi } from "../state/appStore";
 import { fetchAccountStatus, subscribeAccountStatus } from "./account";
 import { registerAccountSettingsSync } from "./accountSettingsFlush";
 import { compactStoredHarnessPresetLogos } from "./harnessLogoCompaction";
+import { isWebClientMode } from "./webClientMode";
 import {
+  ACCOUNT_SYNCED_SETTINGS,
+  SCREEN_SETTINGS,
   startAccountSettingsSync,
 } from "./accountSettingsSync";
 
@@ -78,6 +81,7 @@ export function useAccountSettingsSync(active = true, options: { readsBrainCopy?
     const stop = startAccountSettingsSync({
       store: rootAppStoreApi,
       readsBrainCopy,
+      settings: isWebClientMode() ? ACCOUNT_SYNCED_SETTINGS : [...ACCOUNT_SYNCED_SETTINGS, ...SCREEN_SETTINGS],
       getApi: () => window.ade?.accountSettings ?? null,
       isSignedIn: () => signedIn,
       getAccountUserId: () => accountUserId,

@@ -666,10 +666,7 @@ h6 {
   color: var(--color-fg);
 }
 
-.ade-project-sidebar-footer-item:focus-visible,
-.ade-settings-sidebar-tool:focus-visible,
-.ade-settings-sidebar-zoom-value:focus-visible,
-.ade-settings-sidebar-identity:focus-visible {
+.ade-project-sidebar-footer-item:focus-visible {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shell-sidebar-item-active-rail) 55%, transparent);
 }
 
@@ -694,115 +691,6 @@ h6 {
 }
 
 /* Settings sidebar header: app tools, then who you are. */
-.ade-settings-sidebar-header {
-  display: flex;
-  flex-shrink: 0;
-  flex-direction: column;
-  gap: 8px;
-  margin: 0 8px;
-  padding: 8px 0 10px;
-  border-bottom: 1px solid var(--shell-sidebar-separator);
-}
-
-.ade-settings-sidebar-tools {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.ade-settings-sidebar-tool,
-.ade-settings-sidebar-zoom-value {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 24px;
-  border-radius: var(--radius-sm);
-  color: var(--shell-sidebar-item-fg);
-  background: transparent;
-  outline: none;
-  transition: color 120ms ease, background 120ms ease;
-}
-
-.ade-settings-sidebar-tool {
-  width: 24px;
-}
-
-/* "Back" is the one tool with a word: it is the way out of Settings. */
-.ade-settings-sidebar-back {
-  width: auto;
-  gap: 5px;
-  padding: 0 8px 0 6px;
-  margin-right: 4px;
-  font-family: var(--font-sans);
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--shell-sidebar-item-hover-fg);
-}
-
-.ade-settings-sidebar-tool:hover,
-.ade-settings-sidebar-tool[data-state="open"],
-.ade-settings-sidebar-zoom-value:hover {
-  color: var(--shell-sidebar-item-hover-fg);
-  background: var(--shell-sidebar-item-hover-bg);
-}
-
-.ade-settings-sidebar-zoom {
-  display: inline-flex;
-  align-items: center;
-  margin-left: auto;
-}
-
-.ade-settings-sidebar-zoom .ade-settings-sidebar-tool {
-  width: 22px;
-}
-
-.ade-settings-sidebar-zoom-value {
-  min-width: 36px;
-  padding: 0 2px;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-}
-
-.ade-settings-sidebar-identity {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  min-width: 0;
-  padding: 7px 8px;
-  border-radius: 9px;
-  text-align: left;
-  color: var(--shell-sidebar-item-fg);
-  background: transparent;
-  outline: none;
-  transition: background 120ms ease;
-}
-
-.ade-settings-sidebar-identity:hover {
-  background: var(--shell-sidebar-item-hover-bg);
-}
-
-.ade-settings-sidebar-identity-name {
-  overflow: hidden;
-  font-family: var(--font-sans);
-  font-size: 12.5px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--color-fg);
-}
-
-.ade-settings-sidebar-identity-email {
-  overflow: hidden;
-  font-family: var(--font-sans);
-  font-size: 11px;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--shell-sidebar-item-fg);
-}
-
 .ade-project-sidebar-resize {
   position: absolute;
   top: 0;
@@ -6574,10 +6462,7 @@ button, [role="button"] {
 }
 
 @container settings-column (max-width: 999px) {
-  /* The rail layout keeps the full width it was given — capping it would put
-     the rail and the content in a column narrower than the page. Every other
-     child keeps the narrow measure. */
-  .ade-settings-column--wide > :not(.ade-settings-layout) {
+  .ade-settings-column--wide > * {
     width: 100%;
     max-width: 860px;
     margin-inline: auto;
@@ -6880,79 +6765,6 @@ button, [role="button"] {
   }
 }
 
-/* Settings search: the field draws its own focus ring, so the global input
-   ring does not draw a second square outline inside the rounded field. */
-.ade-settings-search {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  height: 32px;
-  padding: 0 10px;
-  width: 280px;
-  flex-shrink: 0;
-  background: color-mix(in srgb, var(--color-fg) 2%, transparent);
-  border: 1px solid color-mix(in srgb, var(--color-border) 88%, var(--color-fg) 12%);
-  border-radius: 8px;
-  transition: border-color 150ms, box-shadow 150ms;
-}
-.ade-settings-search:focus-within {
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 2px var(--color-accent-muted);
-}
-.ade-settings-search > input,
-.ade-settings-search > input:focus,
-.ade-settings-search > input:focus-visible {
-  flex: 1;
-  min-width: 0;
-  border: none;
-  outline: none;
-  box-shadow: none;
-  background: transparent;
-  font-family: var(--font-sans);
-  font-size: 12px;
-  color: var(--color-fg);
-}
-
-/* Search matches on other settings pages: one row each, page name and arrow. */
-.ade-settings-xresults {
-  margin-bottom: 16px;
-  padding: 4px;
-  border: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--color-fg) 2%, transparent);
-}
-.ade-settings-xresults__head {
-  padding: 8px 10px 6px;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--color-muted-fg);
-}
-.ade-settings-xresults__row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  height: 34px;
-  padding: 0 10px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  font-family: var(--font-sans);
-  font-size: 12.5px;
-  text-align: left;
-  cursor: pointer;
-}
-.ade-settings-xresults__row:hover,
-.ade-settings-xresults__row:focus-visible {
-  background: color-mix(in srgb, var(--color-fg) 5%, transparent);
-  outline: none;
-}
-.ade-settings-xresults__label { color: var(--color-fg); white-space: nowrap; }
-.ade-settings-xresults__tab { color: var(--color-muted-fg); white-space: nowrap; }
-.ade-settings-xresults__arrow { margin-left: auto; color: var(--color-muted-fg); flex-shrink: 0; }
-
 /* The tinted tile a settings row can lead with. */
 .ade-settings-row-icon {
   display: inline-grid;
@@ -7050,7 +6862,7 @@ button, [role="button"] {
   display: none;
 }
 
-@container settings-column (min-width: 900px) {
+@container settings-column (min-width: 1000px) {
   .ade-settings-layout {
     display: grid;
     grid-template-columns: 176px minmax(0, 1fr);

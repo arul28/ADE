@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { NewLaneDefaultsPatch, NewLaneDefaultsSnapshot, OpenProjectBinding } from "../../shared/types";
+import type { NewLaneDefaultsPatch, NewLaneDefaultsSnapshot, OpenProjectBinding, SetComputerBranchNamesArgs } from "../../shared/types";
 import { cacheScopePin } from "./tabBindingKey";
 import { requirePin } from "./requirePin";
 import { registerAccountOwnedCache } from "../state/accountOwnedCaches";
@@ -135,6 +135,18 @@ export async function saveNewLaneDefaults(args: {
   defaults: NewLaneDefaultsPatch;
 }): Promise<NewLaneDefaultsSnapshot> {
   const value = await window.ade.lanes.setNewLaneDefaults({ defaults: args.defaults }, requirePin(args.pin));
+  cache.set(cacheKey(args.projectRoot, args.pin), { value, args: { projectRoot: args.projectRoot, pin: args.pin } });
+  notify();
+  return value;
+}
+
+/** One computer's own branch names; null gives it the project's again. */
+export async function saveComputerBranchNames(args: {
+  projectRoot?: string | null;
+  pin: OpenProjectBinding | null;
+  change: SetComputerBranchNamesArgs;
+}): Promise<NewLaneDefaultsSnapshot> {
+  const value = await window.ade.lanes.setComputerBranchNames(args.change, requirePin(args.pin));
   cache.set(cacheKey(args.projectRoot, args.pin), { value, args: { projectRoot: args.projectRoot, pin: args.pin } });
   notify();
   return value;

@@ -5729,6 +5729,10 @@ let MOCK_NEW_LANE_DEFAULTS = {
   primaryBranch: "main",
   branchPrefix: "ade/",
   branchUser: "arul-sharma",
+  branchNames: {
+    everywhere: { branchPattern: "ade/{slug}" } as any,
+    computers: [] as Array<{ computer: string; naming: any }>,
+  },
 };
 
 // ── Rebase Needs (all urgency categories) ─────────────────────
@@ -9615,6 +9619,16 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           defaults,
           branchPrefix: renderLaneBranchPrefix(defaults.branchPattern, MOCK_NEW_LANE_DEFAULTS.branchUser),
         };
+        MOCK_NEW_LANE_DEFAULTS = { ...MOCK_NEW_LANE_DEFAULTS, branchNames: { ...MOCK_NEW_LANE_DEFAULTS.branchNames, everywhere: defaults } };
+        return MOCK_NEW_LANE_DEFAULTS;
+      },
+      setComputerBranchNames: async ({ computer, naming }: { computer: string; naming: any }) => {
+        const { everywhere, computers } = MOCK_NEW_LANE_DEFAULTS.branchNames;
+        const at = computers.findIndex((entry) => entry.computer === computer);
+        const next = naming === null
+          ? computers.filter((entry) => entry.computer !== computer)
+          : at < 0 ? [...computers, { computer, naming }] : computers.map((entry, index) => index === at ? { computer, naming } : entry);
+        MOCK_NEW_LANE_DEFAULTS = { ...MOCK_NEW_LANE_DEFAULTS, branchNames: { everywhere, computers: next } };
         return MOCK_NEW_LANE_DEFAULTS;
       },
       getDefaultTemplate: resolvedArg(null),

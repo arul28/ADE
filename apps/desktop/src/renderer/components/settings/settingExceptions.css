@@ -1,0 +1,18 @@
+.ade-sx-place { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.ade-sx-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ade-sx-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--kit-text-3);
+}
+.ade-sx-btn:hover:not(:disabled), .ade-sx-btn[data-state="open"] { background: var(--kit-hover); color: var(--color-fg); }
+.ade-sx-btn:focus-visible { outline: 1px solid color-mix(in srgb, var(--color-fg) 40%, transparent); outline-offset: 1px; }
+.ade-sx-btn:disabled { opacity: 0.5; }
+.ade-sx-menu-title { padding: 6px 8px 4px; font-size: 11px; color: var(--kit-text-3); }

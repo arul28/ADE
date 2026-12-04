@@ -3,7 +3,6 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { Archive, ArrowClockwise, ClockCounterClockwise, GitBranch, GitFork, HardDrives, SlidersHorizontal } from "@phosphor-icons/react";
 import { ModernSection } from "../primitives";
 import { useSettingsMachineScope } from "../SettingsMachineScope";
-import { useSettingsSearchAnchors } from "../settingsSearchContext";
 import { decodeSettingsHash } from "../settingsHash";
 import { settingsRouteFor } from "../settingsManifest";
 import { ArchiveSection } from "../ArchiveSection";
@@ -12,6 +11,7 @@ import { SessionLifecycleSection } from "../SessionLifecycleSection";
 import { ProjectSection } from "../ProjectSection";
 import { NewLaneSettingsSection } from "../NewLaneSettingsSection";
 import { LaneTemplatesSection } from "../LaneTemplatesSection";
+import { PrChatTranscriptsSection } from "../PrChatTranscriptsSection";
 import { HEALTH_DETAIL_ANCHORS, HealthSpace } from "../health/HealthSpace";
 import { HealthCleanupHistory, HealthCleanupRules } from "../health/HealthCleanups";
 import { ProjectIssueList, useProjectFix } from "../health/ProjectIssues";
@@ -46,7 +46,7 @@ const LANES_VIEWS: readonly View[] = [
     id: "new-lanes",
     label: "New lanes",
     icon: <GitFork size={13} weight="duotone" />,
-    anchors: ["new-lane-start", "new-lane-branch-pattern", "lane-templates"],
+    anchors: ["new-lane-start", "new-lane-branch-pattern", "lane-templates", "pr-chat-transcripts"],
   },
   { id: "lanes", label: "Your lanes", icon: <GitBranch size={13} weight="duotone" />, anchors: ["lane-list"] },
 ];
@@ -233,6 +233,7 @@ function ProjectViewsPage({ allViews, label }: { allViews: readonly View[]; labe
           <div className="ade-nl-flow">
             <NewLaneSettingsSection />
             <LaneTemplatesSection />
+            <PrChatTranscriptsSection />
           </div>
         );
       case "cleanup-rules":
@@ -286,7 +287,6 @@ function SettingsViewsTabs({
   settled?: boolean;
 }) {
   const location = useLocation();
-  const searchAnchors = useSettingsSearchAnchors();
   const hashAnchor = location.hash ? decodeSettingsHash(location.hash) : null;
   const [view, setView] = React.useState<ViewId>(() => viewForAnchor(views, hashAnchor) ?? views[0]!.id);
 
@@ -315,15 +315,6 @@ function SettingsViewsTabs({
     };
   }, [hashAnchor, view, settled, views]);
 
-  // A search shows the view that holds its best match (the anchors come best
-  // first), so "settle" opens the chat rule rather than a card that only
-  // mentions settled chats.
-  React.useEffect(() => {
-    if (!searchAnchors || searchAnchors.length === 0) return;
-    const best = searchAnchors.map((anchor) => viewForAnchor(views, anchor)).find((id): id is ViewId => id != null);
-    if (best) setView(best);
-  }, [searchAnchors, views]);
-
   return (
     <div className="ade-lanes-page">
       {views.length > 1 ? (
@@ -344,8 +335,6 @@ function SettingsViewsTabs({
                 {entry.icon}
                 {entry.label}
                 {count ? <span className="ade-lanes-tab-badge kit-num" data-tone={count.tone}>{count.text}</span> : null}
-                {/* Views not drawn still answer the settings search. */}
-                {view === entry.id ? null : entry.anchors.map((anchor) => <span key={anchor} hidden data-settings-anchor={anchor} />)}
               </button>
             );
           })}
