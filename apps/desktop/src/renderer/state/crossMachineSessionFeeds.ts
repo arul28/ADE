@@ -3,6 +3,7 @@ import type { TerminalSessionChangedEvent } from "../../shared/types/sessions";
 import { isSameLiveConnection } from "../../shared/remoteConnectionPhase";
 import { isAdeAvailable } from "../lib/adeAvailability";
 import { shouldRefreshSessionListForChatEvent } from "../lib/chatSessionEvents";
+import { isChatToolType } from "../../shared/sessionSpawnNesting";
 import type { CrossMachineMachineLanes } from "./appStore";
 
 /**
@@ -92,23 +93,38 @@ const MAX_SESSION_READS_PER_WINDOW = 6;
  * A slice's session list with the sessions read by id written into it: a
  * gone or archived one leaves (the slice lists no archived rows, as its page
  * does), a known one is replaced in place, a new one goes first. Also says
- * whether a session is on a lane the slice does not know.
+ * when the machine's own list must be read instead: a session on a lane the
+ * slice does not know, or a chat the slice does not list yet.
+ *
+ * A chat is never added from a single read. `session.get` answers for any
+ * chat by id, including the ones `session.list` hides from Work (a scout's
+ * own chat, a side chat), and its row carries nothing that tells them apart
+ * on any brain version. The machine's list decides whether a new chat is a
+ * Work row.
  */
 function patchSessions(
   current: readonly TerminalSessionSummary[],
   lanes: readonly { id: string }[],
   read: ReadonlyMap<string, TerminalSessionSummary | null>,
-): { sessions: TerminalSessionSummary[]; laneUnknown: boolean } {
+): { sessions: TerminalSessionSummary[]; needsListRead: boolean; unlistedChatIds: string[] } {
   const knownLaneIds = new Set(lanes.map((lane) => lane.id));
   const added: TerminalSessionSummary[] = [];
   const replaced = new Map<string, TerminalSessionSummary | null>();
   const currentIds = new Set(current.map((session) => session.id));
-  let laneUnknown = false;
+  let needsListRead = false;
+  const unlistedChatIds: string[] = [];
   for (const [sessionId, session] of read) {
     const keep = session && !session.archivedAt ? session : null;
-    if (keep?.laneId && !knownLaneIds.has(keep.laneId)) laneUnknown = true;
-    if (currentIds.has(sessionId)) replaced.set(sessionId, keep);
-    else if (keep) added.push(keep);
+    if (currentIds.has(sessionId)) {
+      if (keep?.laneId && !knownLaneIds.has(keep.laneId)) needsListRead = true;
+      replaced.set(sessionId, keep);
+    } else if (keep && isChatToolType(keep.toolType)) {
+      needsListRead = true;
+      unlistedChatIds.push(sessionId);
+    } else if (keep) {
+      if (keep.laneId && !knownLaneIds.has(keep.laneId)) needsListRead = true;
+      added.push(keep);
+    }
   }
   const sessions = [...added];
   for (const session of current) {
@@ -119,7 +135,7 @@ function patchSessions(
     const next = replaced.get(session.id);
     if (next) sessions.push(next);
   }
-  return { sessions, laneUnknown };
+  return { sessions, needsListRead, unlistedChatIds };
 }
 
 /** The feed API the union holds (`createSessionFeeds`). */
@@ -150,6 +166,22 @@ export function createSessionFeeds(deps: SessionFeedDeps): SessionFeeds {
 
   const healthByMachineId = new Map<string, SessionFeedHealth>();
   const runningRowReadAtMs = new Map<string, number>();
+  /**
+   * Per machine: chats a change event named that its slice did not list
+   * (`patchSessions` sent them to the machine's list), and the ones that list
+   * then left out too (a scout's chat, a side chat). A busy scout's chat
+   * changes on every turn; its events read nothing once its machine's list
+   * has left it out. A list that returns it takes it off.
+   */
+  const unlistedChatIdsByMachineId = new Map<string, { asked: Set<string>; hidden: Set<string> }>();
+  const unlistedChats = (machineId: string) => {
+    let entry = unlistedChatIdsByMachineId.get(machineId);
+    if (!entry) {
+      entry = { asked: new Set(), hidden: new Set() };
+      unlistedChatIdsByMachineId.set(machineId, entry);
+    }
+    return entry;
+  };
 
   function noteFeedEvent(machineId: string): void {
     const health = healthByMachineId.get(machineId);
@@ -176,6 +208,14 @@ export function createSessionFeeds(deps: SessionFeedDeps): SessionFeeds {
     previous: readonly TerminalSessionSummary[] | undefined,
     next: readonly TerminalSessionSummary[],
   ): void {
+    const unlisted = unlistedChatIdsByMachineId.get(machineId);
+    if (unlisted) {
+      const listed = new Set(next.map((session) => session.id));
+      for (const sessionId of unlisted.hidden) if (listed.has(sessionId)) unlisted.hidden.delete(sessionId);
+      for (const sessionId of unlisted.asked) if (!listed.has(sessionId)) unlisted.hidden.add(sessionId);
+      unlisted.asked.clear();
+      if (unlisted.hidden.size > 1_000) unlisted.hidden.clear();
+    }
     const health = healthByMachineId.get(machineId);
     if (!health) return;
     const nowMs = Date.now();
@@ -201,7 +241,8 @@ export function createSessionFeeds(deps: SessionFeedDeps): SessionFeeds {
   /* ---- Narrow reads ---- */
 
   /**
-   * `session.get` for each id (the same chat projection as `session.list`), on
+   * `session.get` for each id (the same chat projection as `session.list`,
+   * without its hiding of scout and side chats: `patchSessions`), on
    * the machine's own timeout: a session, or null for one that is gone. Rejects
    * when any read fails.
    */
@@ -278,7 +319,11 @@ export function createSessionFeeds(deps: SessionFeedDeps): SessionFeeds {
       return;
     }
     const feedDeps = deps;
-    const toRead = [...changes].filter(([, reason]) => reason !== "deleted").map(([sessionId]) => sessionId);
+    const hidden = unlistedChatIdsByMachineId.get(machineId)?.hidden;
+    const toRead = [...changes]
+      .filter(([sessionId, reason]) => reason !== "deleted" && !hidden?.has(sessionId))
+      .map(([sessionId]) => sessionId);
+    if (toRead.length === 0 && ![...changes.values()].includes("deleted")) return;
     let read: Map<string, TerminalSessionSummary | null>;
     try {
       read = await readSessionsById(machineId, binding, toRead, slice.machineName, (promise) => feedDeps.trackCall(machineId, promise));
@@ -290,10 +335,12 @@ export function createSessionFeeds(deps: SessionFeedDeps): SessionFeeds {
     for (const [sessionId, reason] of changes) if (reason === "deleted") read.set(sessionId, null);
     const current = feedDeps.slice(machineId);
     if (!current) return;
-    const { sessions, laneUnknown } = patchSessions(current.sessions, current.lanes, read);
+    const { sessions, needsListRead, unlistedChatIds } = patchSessions(current.sessions, current.lanes, read);
+    for (const sessionId of unlistedChatIds) unlistedChats(machineId).asked.add(sessionId);
     feedDeps.mergeSessions(machineId, current.machineName, binding, sessions);
-    // A session on a lane this slice has never listed: its lane read names it.
-    if (laneUnknown) requestSlotRead(machineId);
+    // A new chat, or a session on a lane this slice has never listed: the
+    // machine's own read names it (and leaves out the chats Work hides).
+    if (needsListRead) requestSlotRead(machineId);
   }
 
   /* ---- Feeds and event reads ---- */
@@ -316,6 +363,7 @@ export function createSessionFeeds(deps: SessionFeedDeps): SessionFeeds {
       feeds.delete(key);
       // No listener, no trust: the next tick reads that machine's whole page.
       healthByMachineId.delete(feed.slotId);
+      unlistedChatIdsByMachineId.delete(feed.slotId);
     }
     for (const [key, { slotId, binding }] of wanted) {
       if (feeds.has(key)) continue;
@@ -346,6 +394,7 @@ export function createSessionFeeds(deps: SessionFeedDeps): SessionFeeds {
 
   function disposeSessionFeeds(): void {
     healthByMachineId.clear();
+    unlistedChatIdsByMachineId.clear();
     for (const feed of feeds.values()) {
       try {
         feed.dispose();
