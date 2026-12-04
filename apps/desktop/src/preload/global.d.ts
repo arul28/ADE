@@ -2578,6 +2578,16 @@ declare global {
           ) => void,
         ) => () => void;
       };
+      /** The notch on this Mac. Optional, like `quickPrompt`: the hosted web client has no desktop process. */
+      notch?: {
+        /** May start the notch helper for a moment to measure the screen: Settings only. */
+        getStatus: () => Promise<import("../shared/notch").NotchStatus>;
+        setSettings: (patch: import("../shared/notch").NotchSettingsPatch) => Promise<import("../shared/notch").NotchStatus>;
+        /** Main pushes it when it changes; a new listener gets the last push at once, if there was one. */
+        onStatus: (cb: (status: import("../shared/notch").NotchStatus) => void) => () => void;
+        /** Chats that just entered or left Focus's top area; only while `watching`. */
+        report: (report: import("../shared/notch").NotchDeskReport) => void;
+      };
       /**
        * The quick prompt: this computer's key and the box it opens. Optional,
        * like `captureGesture`: the hosted web client has no desktop process.

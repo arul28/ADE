@@ -1,8 +1,6 @@
 # DAEX Notch
 
-Status: the helper is built; the quick prompt drops from the notch for real;
-peeks are drawn but not yet fed by real chats. Branch
-`feat/daex-notch-system-design`.
+Status: built. The quick prompt drops from the notch, and chats peek out of it.
 
 On a Mac whose screen has a notch, DAEX uses the notch for two things only:
 
@@ -64,8 +62,14 @@ peek.
 - **No notched screen.** Peeks appear only on a built-in display with a notch
   (`NSScreen.safeAreaInsets.top > 0`). With the lid closed, or on a Mac with
   no notch, DAEX's normal macOS banner does the job.
-- Screen sharing or recording, macOS Focus / Do Not Disturb, and the push
-  quiet hours the person already set.
+- **Screen sharing or recording, and macOS Focus / Do Not Disturb.** The
+  helper checks at the moment of the peek (`Quiet.swift`) and drops it with the
+  reason `quiet`; the normal banner then takes over, which macOS itself holds
+  back during a Focus. macOS tells an app about a Focus only with Full Disk
+  Access, so a Mac that does not give DAEX that access shows the peek.
+- **The person's own notification choices**: a muted chat, a project or machine
+  with notifications off, and quiet hours. "Hide previews" hides the peek's
+  details too.
 
 ### Behaviour
 
@@ -154,12 +158,27 @@ idle minutes) is unchanged; `registerQuickPrompt.ts` wraps its handle
   background and reports its content height, so the shape follows the box.
   The shape starts growing on the key press, which also hides the pop-up's
   cold start.
-- **To settle in the spike:** where main hears "a chat entered the top area"
-  for every machine. Candidates: the Work tab's account-wide rows with the
-  pure `workLaneFocus` rules, or the brain's push publisher
-  (`apps/ade-cli/src/services/push/pushPublisherService.ts`), which already
-  turns needs-you and done into deduped iPhone alerts. Whatever we pick must
-  give the same answer as Focus.
+
+### Where main hears about chats
+
+Each project window works out Focus's top area for its project, on every
+machine, from the rows Work already reads and the same `workLaneFocus` rules
+(`renderer/components/notch/notchFocusDesk.ts`), and tells main which chats
+just entered it. It does so only while main asks for it (`watching`): peeks
+on, a notch present, and no DAEX window in front. What was on the desk when
+the person left is the baseline, so old news never peeks.
+
+The other candidate was the brain's push publisher, which turns needs-you and
+done into iPhone alerts. It does not know which lanes are folded or pinned,
+which rows are nested, which launcher is still busy, or what the person has
+seen, so its answer would differ from Focus. One set of rules, read in one
+place, cannot drift.
+
+Main then decides (`services/notch/notchPeeks.ts`): the settings, the
+notification choices, the same chat reported by two windows, the away summary,
+and the banner. A macOS banner waits up to 3 s for a window to report the same
+event; it shows only when the notch did not take it. A peek the helper dropped
+gives its claim back.
 
 ### Providers
 
@@ -177,15 +196,20 @@ are.
 
 ## Settings
 
-One short section: on/off · which events (needs you, done, failed, settled)
-· how long a peek stays · sound · "Quick prompt drops from the notch".
+One short section in Settings › Notifications › Notch: on/off · which events
+(needs you, done, failed, merged) · how long a peek stays · sound (off) ·
+"Quick prompt drops from the notch". They are this Mac's own
+(`desktopAppSettings`), not the account's. A Mac without a notch, Windows and
+Linux show the reason and no switch. On by default in the installed app; off
+in Alpha and source builds, which run beside it and would show every peek
+twice.
 
 ## Performance
 
 - Nothing on screen and no timers while there is nothing to say: the panel
   is ordered out. Target: no measurable CPU while idle, helper under 40 MB.
 - A peek reaches the screen under 50 ms after main hears the event.
-- Add a row to `docs/perf/macos-baseline.md` when it ships.
+- Measured in `docs/perf/macos-baseline.md` ("DAEX Notch").
 
 ## The helper
 
@@ -221,25 +245,13 @@ swift build
   `machine`), `dismiss`, `compose-open`, `compose-resize`, `compose-close`,
   `settings`, `quit`. Events: `ready` and `screen` (the notch, or null),
   `open`, `dismissed` (`timeout`, `swipe`, `open`, `dismiss`, `compose`),
-  `dropped` (`no-notch`). The helper exits when stdin closes.
+  `dropped` (`no-notch`, `quiet`). The helper exits when stdin closes.
+- A peek is one button to VoiceOver.
 
-In main, `services/notch/notchHelper.ts` runs it (macOS only, while the quick
-prompt is on, restarted up to three times). `DAEX_NOTCH=0` keeps it off;
-`DAEX_NOTCH_SIMULATE=1` draws a notch on a screen that has none, for
-development (`DAEX_NOTCH_SIMULATE=1 npm run dev:desktop`).
-
-Measured on a DAEX Cloud Mac (release build, simulated notch): 0.0% CPU and
-about 10 MB footprint idle, before and after a peek, with no repeating
-wakeups. About 6% CPU on one core while a peek animates.
-
-Still to check on a real notched MacBook: the shape against the hardware
-notch, the menu bar's real height, full-screen apps, and how it feels at
-120 Hz.
-
-## Order of work
-
-1. **Helper** with a simulated notch and every peek on made-up chats (built);
-   check the feel on a real notched MacBook.
-2. Peeks from real chat changes, opening the right chat on the right machine.
-3. The quick prompt from the notch (built).
-4. Settings, measurement, docs.
+In main, `services/notch/notchService.ts` runs it through `notchHelper.ts`: on
+macOS, with a built-in notched screen, while peeks or the quick prompt use it
+(restarted up to three times). A Mac with no notch starts it once, to measure.
+`DAEX_NOTCH=0` keeps it off. `DAEX_NOTCH_SIMULATE=1` draws a notch on a screen
+that has none, for development; `DAEX_NOTCH_SIMULATE=<display id>` picks the
+screen (`daex screen status` prints the lane's). A simulated notch skips the
+screen-sharing check, because a lane's screen is always recorded.

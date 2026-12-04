@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import type { TerminalSessionSummary } from "../../shared/types";
 import { activityBadgeCount } from "../components/activity/activityPriority";
 import { shouldRefreshSessionListForChatEvent } from "../lib/chatSessionEvents";
+import { DESK_SESSION_LIMIT, noteTabSessionsRead, notchWatching } from "../components/notch/notchWatch";
 import { isWebClientMode } from "../lib/webClientMode";
 import {
   invalidateSessionListCache,
@@ -132,9 +133,10 @@ export function useAppWideSessionAttention(): void {
       refreshInFlight = true;
       try {
         const sessions: TerminalSessionSummary[] = (
-          await listSessionsCached({ limit: 150 }, undefined, hostPin)
+          await listSessionsCached({ limit: notchWatching() ? DESK_SESSION_LIMIT : 150 }, undefined, hostPin)
         );
         if (cancelled) return;
+        noteTabSessionsRead();
         const attention = summarizeTerminalAttention(sessions);
         setTerminalAttention(attention);
         // Dock badge mirrors the loud tier only.

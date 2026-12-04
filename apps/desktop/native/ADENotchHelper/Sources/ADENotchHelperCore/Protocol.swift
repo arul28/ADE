@@ -107,7 +107,7 @@ public enum NotchCommand: Equatable {
     case composeResize(width: Double?, height: Double)
     /// The quick prompt went away: back into the notch.
     case composeClose
-    case settings(peekSeconds: Double?)
+    case settings(peekSeconds: Double?, sound: Bool?)
     case quit
 
     /// Nil for junk and for commands this build does not know, so a newer
@@ -143,7 +143,7 @@ public enum NotchCommand: Equatable {
             guard let h = number(d["height"]) else { return nil }
             return .composeResize(width: number(d["width"]), height: h)
         case "compose-close": return .composeClose
-        case "settings": return .settings(peekSeconds: number(d["peekSeconds"]))
+        case "settings": return .settings(peekSeconds: number(d["peekSeconds"]), sound: d["sound"] as? Bool)
         case "quit": return .quit
         default: return nil
         }
@@ -196,7 +196,8 @@ public enum NotchEvent: Equatable {
     case open(id: String)
     /// A peek went away unopened: `timeout`, `swipe`, `dismiss` or `compose`.
     case dismissed(ids: [String], reason: String)
-    /// A peek that could not be shown (`no-notch`); DAEX posts its banner instead.
+    /// A peek that could not be shown (`no-notch`, or `quiet`: a Focus is on or
+    /// the screen is shared); DAEX posts its banner instead.
     case dropped(id: String, reason: String)
 
     public var payload: [String: Any] {

@@ -13,6 +13,7 @@ import {
 
 import type { LaneSummary, OpenProjectBinding, PrEventPayload } from "../../../../shared/types";
 import { useAppStore } from "../../../state/appStore";
+import { notchWatching } from "../../notch/notchWatch";
 import { useEachMachineSubscription, useOnlineCopyPins } from "../../../state/repositoryScope";
 import { LaneAccentDot } from "../../lanes/LaneAccentDot";
 import { buildPrsRouteSearch, type PrDetailRouteTab } from "../../prs/prsRouteState";
@@ -29,7 +30,7 @@ import { BRAND } from "../../../../shared/brand";
 type PrNotificationEvent = Extract<PrEventPayload, { type: "pr-notification" }>;
 type PrAutoLinkedEvent = Extract<PrEventPayload, { type: "pr-auto-linked" }>;
 
-type LaneRef = Pick<LaneSummary, "id" | "name" | "color">;
+type LaneRef = Pick<LaneSummary, "id" | "name" | "color" | "laneType">;
 
 function prNotificationIcon(kind: PrNotificationEvent["kind"]) {
   if (kind === "checks_failing") return <XCircle size={15} weight="fill" />;
@@ -222,6 +223,9 @@ export function usePrEventToasts(navigate: NavigateFunction): void {
           } settled`,
           tone: "success",
         });
+        if (notchWatching()) {
+          void import("../../notch/notchEvents").then((notch) => notch.reportMergeToNotch(event, findLane(event.laneId), pin));
+        }
         return;
       }
       if (event.type === "pr-auto-linked") {

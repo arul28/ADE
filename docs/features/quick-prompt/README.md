@@ -55,8 +55,9 @@ no notch) the centred pop-up is unchanged. The black shape is the notch
 helper's (`native/ADENotchHelper`, `services/notch/notchHelper.ts`); the box
 is still this pop-up window, placed under the notch and raised over the
 helper's panel (`notchAware` in `registerQuickPrompt.ts`). Design and wire
-protocol: [docs/plans/daex-notch.md](../../plans/daex-notch.md).
-`DAEX_NOTCH=0` turns it off; `DAEX_NOTCH_SIMULATE=1` draws a notch on a
+protocol: [docs/plans/daex-notch.md](../../plans/daex-notch.md). The setting
+"Quick prompt drops from the notch" (Notifications › Notch) turns it off.
+`DAEX_NOTCH=0` keeps the helper off; `DAEX_NOTCH_SIMULATE=1` draws a notch on a
 screen with none, for development.
 
 ## How it works

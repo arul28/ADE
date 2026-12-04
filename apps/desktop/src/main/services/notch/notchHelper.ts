@@ -1,7 +1,9 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import type { NotchEventKind, NotchMachine } from "../../../shared/notch";
 import type { Logger } from "../logging/logger";
+import type { NotchAvatar } from "./notchAvatars";
 
 /**
  * The notch on this Mac's built-in screen, as the helper measured it, in
@@ -10,12 +12,35 @@ import type { Logger } from "../logging/logger";
  */
 export type NotchInfo = { width: number; height: number; centerX: number; top: number; simulated: boolean };
 
+/** One row of a peek, as the helper draws it. */
+export type NotchPeek = {
+  id: string;
+  kind: NotchEventKind | "summary";
+  title: string;
+  detail?: string;
+  lane?: string | null;
+  laneColor?: string | null;
+  insertions?: number | null;
+  deletions?: number | null;
+  machine?: NotchMachine | null;
+  avatar?: NotchAvatar | null;
+};
+
 /** What DAEX tells the helper (`ADENotchHelperCore/Protocol.swift`). */
 export type NotchCommand =
+  | ({ type: "peek" } & NotchPeek)
+  | { type: "dismiss" }
+  | { type: "settings"; peekSeconds: number; sound: boolean }
   | { type: "compose-open"; width?: number; height?: number }
   | { type: "compose-resize"; width?: number; height: number }
   | { type: "compose-close" }
   | { type: "quit" };
+
+/** What the person, or the Mac, did with a peek. */
+export type NotchPeekEvent =
+  | { type: "open"; id: string }
+  /** It could not show: no notched screen now, or a Focus or screen sharing is on. */
+  | { type: "dropped"; id: string; reason: string };
 
 export type NotchHelper = {
   /** The notch now; null with no notched screen, or before the helper answered. */
@@ -45,6 +70,11 @@ function readNotch(value: unknown): NotchInfo | null {
   };
 }
 
+function simulateArgs(simulate: boolean | number): string[] {
+  if (!simulate) return [];
+  return typeof simulate === "number" ? ["--simulate-notch", `--display=${simulate}`] : ["--simulate-notch"];
+}
+
 const MAX_RESTARTS = 3;
 const LINE_CAP = 64 * 1024;
 
@@ -52,11 +82,13 @@ const LINE_CAP = 64 * 1024;
  * The notch helper as a child of main: macOS only, started once and restarted
  * up to three times if it dies. It exits by itself when main goes (stdin
  * closes), so it cannot outlive DAEX. Commands sent while it is down are
- * dropped: the quick prompt then simply opens without the notch.
+ * dropped: the quick prompt then simply opens without the notch, and a chat's
+ * banner shows in place of its peek.
  */
 export function createNotchHelper(args: {
   executablePath: string;
-  simulate: boolean;
+  /** Development: draw a notch on a screen that has none; a number names the display. */
+  simulate: boolean | number;
   logger: Logger;
   /**
    * The notch went away under whatever hung from it: the helper stopped (it
@@ -64,6 +96,9 @@ export function createNotchHelper(args: {
    * shape behind the box then.
    */
   onLost?: () => void;
+  /** The helper measured the screens: at its start, and whenever the notched one comes or goes. */
+  onScreen?: (notch: NotchInfo | null) => void;
+  onPeek?: (event: NotchPeekEvent) => void;
 }): NotchHelper | null {
   const { logger } = args;
   if (process.platform !== "darwin") return null;
@@ -90,12 +125,17 @@ export function createNotchHelper(args: {
       notch = readNotch(event.notch);
       if (had && !notch) args.onLost?.();
       logger.info("notch.helper_screen", { hasNotch: notch != null, simulated: notch?.simulated ?? false });
+      args.onScreen?.(notch);
+    } else if (event.type === "open" && typeof event.id === "string") {
+      args.onPeek?.({ type: "open", id: event.id });
+    } else if (event.type === "dropped" && typeof event.id === "string") {
+      args.onPeek?.({ type: "dropped", id: event.id, reason: String(event.reason) });
     }
   };
 
   const start = (): void => {
     if (disposed) return;
-    const spawned = spawn(args.executablePath, args.simulate ? ["--simulate-notch"] : [], { stdio: ["pipe", "pipe", "pipe"] });
+    const spawned = spawn(args.executablePath, simulateArgs(args.simulate), { stdio: ["pipe", "pipe", "pipe"] });
     child = spawned;
     buffer = "";
     spawned.stdout.setEncoding("utf8");

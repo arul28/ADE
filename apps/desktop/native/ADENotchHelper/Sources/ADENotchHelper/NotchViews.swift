@@ -202,6 +202,9 @@ struct PeekRow: View {
         .contentShape(Rectangle())
         .onHover { hover = $0 }
         .onTapGesture(perform: open)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default, open)
         .animation(.easeOut(duration: 0.12), value: hover)
     }
 }

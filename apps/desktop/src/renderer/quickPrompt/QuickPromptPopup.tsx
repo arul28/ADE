@@ -617,6 +617,7 @@ function QuickPromptPopup() {
         // finishing keeps running; a new key gives the next prompt a fresh box.
         <div
           className="relative min-h-0 flex-1"
+          data-draft-stays=""
           style={isCardView(view) ? { display: "none" } : undefined}
         >
           <WorkStartSurface

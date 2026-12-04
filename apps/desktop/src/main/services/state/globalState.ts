@@ -16,6 +16,7 @@ import type {
   BuiltInBrowserAgentLaneGrant,
   BuiltInBrowserSettingsPersisted,
 } from "../../../shared/types/builtInBrowser";
+import type { NotchSettings } from "../../../shared/notch";
 import { adeCloudAccountProjectId, adeCloudBindingRoot, isAdeCloudTargetId } from "../../../shared/adeCloud/binding";
 import { projectRefStateKey } from "../../../shared/projectIdentity";
 import type { SavedWindowRepositoryTabs } from "../../../shared/windowRepositoryTabs";
@@ -210,6 +211,8 @@ export type GlobalState = {
    * any window could tell it. Read through `sanitizeQuickPromptSettings`.
    */
   quickPrompt?: { enabled?: boolean; accelerator?: string | null };
+  /** What the notch shows. Per computer: it is this Mac's screen. Read through `mergeNotchSettings`. */
+  notch?: NotchSettings;
 };
 
 export function readGlobalState(filePath: string): GlobalState {

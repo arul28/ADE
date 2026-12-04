@@ -34,9 +34,12 @@ final class NotchModel {
     /// The quick prompt's box, in points, as DAEX last reported it.
     private(set) var composeContent: CGSize = NotchLayout.composeDefault
     var peekSeconds: Double = 5
+    var sound = false
     /// No notched screen: peeks go back to DAEX, which posts its banner.
     var hasScreen = true
 
+    /// Whether macOS holds banners back now (`Quiet`).
+    @ObservationIgnored var quiet: () -> Bool = { false }
     @ObservationIgnored var emit: (NotchEvent) -> Void = { _ in }
     /// Sizes the window to hold the shape; nil takes it off screen.
     @ObservationIgnored var setCanvas: (CGSize?) -> Void = { _ in }
@@ -86,8 +89,9 @@ final class NotchModel {
         case .composeOpen(let width, let height): composeOpen(width: width, height: height)
         case .composeResize(let width, let height): composeResize(width: width, height: height)
         case .composeClose: composeClose()
-        case .settings(let seconds):
+        case .settings(let seconds, let sound):
             if let seconds, seconds.isFinite { peekSeconds = min(max(seconds, 2), 30) }
+            if let sound { self.sound = sound }
         case .quit: NSApp.terminate(nil)
         }
     }
@@ -95,6 +99,10 @@ final class NotchModel {
     func peek(_ item: PeekItem) {
         guard hasScreen else {
             emit(.dropped(id: item.id, reason: "no-notch"))
+            return
+        }
+        guard !quiet() else {
+            emit(.dropped(id: item.id, reason: "quiet"))
             return
         }
         switch phase {
@@ -113,6 +121,7 @@ final class NotchModel {
             // From nothing, or over a peek on its way out (whose rows were
             // already reported gone).
             items = [item]
+            if sound { NSSound(named: "Pop")?.play() }
             expand(to: .peek)
             restartClock()
         }

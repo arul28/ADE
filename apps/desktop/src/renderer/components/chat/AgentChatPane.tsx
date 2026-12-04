@@ -13,9 +13,6 @@ import { useServeRemoteBrowserCalls } from "../../lib/remoteBrowserCallHost";
 import { MUSE_LOGIN_COMMAND, PROVIDER_DISPLAY_NAME } from "../../../shared/providers";
 import { captureError } from "../../../shared/sentry/capture";
 import { unwrapCtoMidTaskText } from "../../../shared/chatOutputContext";
-const CloneToMachineDialog = lazy(() =>
-  import("../projects/CloneToMachineDialog").then((m) => ({ default: m.CloneToMachineDialog })),
-);
 import { Suspense, lazy, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { compactFirstOffer } from "../../../shared/compactFirst";
 import { isSteerNoLongerQueuedError } from "../../../shared/steerOrder";
@@ -227,6 +224,9 @@ import {
   useThreadComments,
   waitForThreadCommentSaves,
 } from "./threadCommentsStore";
+const CloneToMachineDialog = lazy(() =>
+  import("../projects/CloneToMachineDialog").then((m) => ({ default: m.CloneToMachineDialog })),
+);
 const ClaudeModUi = lazy(() => import("./ClaudeModUi").then((m) => ({ default: m.ClaudeModUi })));
 const CopilotShellAuthCard = lazy(() =>
   import("./CopilotShellAuthCard").then((m) => ({ default: m.CopilotShellAuthCard })),
@@ -1873,8 +1873,10 @@ function prepareDraftLaunch(snapshot: DraftLaunchSnapshot): PreparedDraftLaunch 
 /**
  * Where a sent draft's departing chrome lives: the whole Work draft surface
  * (its mode switcher sits outside this pane), or just this pane elsewhere.
+ * Nothing departs from the quick prompt: the chat opens in another window.
  */
 function draftDepartingScope(shell: HTMLElement | null): Element | null {
+  if (shell?.closest("[data-draft-stays]")) return null;
   return shell?.closest("[data-work-draft-surface]") ?? shell;
 }
 

@@ -49,7 +49,7 @@ enum Demo {
 
         Task { @MainActor in
             func wait(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
-            controller.handle(.settings(peekSeconds: 4))
+            controller.handle(.settings(peekSeconds: 4, sound: nil))
             repeat {
                 await wait(1.5)
                 for item in peeks {

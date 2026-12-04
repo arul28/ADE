@@ -35,6 +35,8 @@ extension NSWindow {
 final class NotchController {
     let model: NotchModel
     private let simulate: Bool
+    /// `--display`: which screen gets the simulated notch.
+    private let simulatedDisplay: CGDirectDisplayID?
     private let panel: NotchPanel
     /// `--simulate-notch` only: a still black notch, so a screen with none looks like one that has it.
     private var fakeNotch: NotchPanel?
@@ -45,9 +47,10 @@ final class NotchController {
         didSet { model.emit = emit }
     }
 
-    init(simulate: Bool) {
+    init(simulate: Bool, display: CGDirectDisplayID? = nil) {
         self.simulate = simulate
-        let screen = NSScreen.main ?? NSScreen.screens.first
+        simulatedDisplay = display
+        let screen = Self.simulatedScreen(display)
         model = NotchModel(notch: .simulated(screenFrame: screen?.frame ?? .zero))
         panel = Self.makePanel(level: NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1))
         let hosting = FirstClickHostingView(rootView: NotchRoot(model: model))
@@ -55,6 +58,8 @@ final class NotchController {
         hosting.sizingOptions = []
         panel.contentView = hosting
 
+        // A simulated notch is for development, where the screen is being recorded.
+        if !simulate { model.quiet = Quiet.now }
         model.setCanvas = { [weak self] size in self?.setCanvas(size) }
 
         observers.append(NotificationCenter.default.addObserver(
@@ -103,6 +108,13 @@ final class NotchController {
         return p
     }
 
+    private static func simulatedScreen(_ display: CGDirectDisplayID?) -> NSScreen? {
+        guard let display else { return NSScreen.main ?? NSScreen.screens.first }
+        return NSScreen.screens.first {
+            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == display
+        }
+    }
+
     /// The built-in screen with a notch; with `--simulate-notch`, the main screen when none has one.
     private func notchedScreen() -> NotchMetrics? {
         var found: NotchMetrics?
@@ -117,7 +129,7 @@ final class NotchController {
                 break
             }
         }
-        if found == nil, simulate, let screen = NSScreen.main ?? NSScreen.screens.first {
+        if found == nil, simulate, let screen = Self.simulatedScreen(simulatedDisplay) {
             found = .simulated(screenFrame: screen.frame)
         }
         guard var metrics = found else { return nil }

@@ -315,6 +315,7 @@ async function assertBundledNotchHelper(resourcesPath, description) {
   await assertPathExists(helperPath, `native notch helper for ${description}`);
   await assertExecutable(helperPath, `native notch helper for ${description}`);
   await assertUniversalBinary(helperPath, "Native notch helper", description);
+  await assertPathExists(path.join(resourcesPath, "native", "notch-logos", "claude.svg"), `notch provider logos for ${description}`);
 }
 
 async function assertBundledCaptureHelper(resourcesPath, description) {

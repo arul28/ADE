@@ -82,6 +82,7 @@ import { useLaneEventToasts } from "./toast/useLaneEventToasts";
 import { useLaneWorkSavedToast } from "./toast/useLaneWorkSavedToast";
 import { useAutoDiagnosticsToast } from "./toast/useAutoDiagnosticsToast";
 import { useProductAnalyticsLifecycle } from "../analytics/ProductAnalyticsLifecycle";
+import { NotchDesk } from "../notch/NotchDesk";
 import { useAppWideSessionAttention } from "../../hooks/useAppWideSessionAttention";
 import { useCtoAttention } from "../../hooks/useCtoAttention";
 import { useBotAttention } from "../../hooks/useBotAttention";
@@ -1513,6 +1514,7 @@ ${githubReaderPin.key}`;
               listens at shell level too. */}
           <QuickPromptOpenListener />
           <QuickPromptKeyBanner />
+          <NotchDesk />
         </React.Suspense>
       ) : null}
       <WorktreeOpenDialogHost />

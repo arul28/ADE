@@ -6143,6 +6143,15 @@ ipcRenderer.on(IPC.quickPromptStatusChanged, (_event, status: import("../shared/
   for (const listener of quickPromptStatusListeners) listener(status);
 });
 
+// The notch's settings and whether it wants to hear about chats now. Pushed
+// only when that changes, so a window asks nothing for it at mount.
+let lastNotchStatus: import("../shared/notch").NotchStatus | null = null;
+const notchStatusListeners = new Set<(status: import("../shared/notch").NotchStatus) => void>();
+ipcRenderer.on(IPC.notchStatusChanged, (_event, status: import("../shared/notch").NotchStatus) => {
+  lastNotchStatus = status;
+  for (const listener of notchStatusListeners) listener(status);
+});
+
 // The bridge object is checked against the declared `Window["ade"]` contract so
 // a preload signature that drifts from global.d.ts — a missing `pin` parameter,
 // most of all — is a compile error instead of a renderer that silently talks to
@@ -8565,6 +8574,21 @@ const adeBridge = {
       ipcRenderer.on(IPC.captureGestureFailed, listener);
       return () => ipcRenderer.removeListener(IPC.captureGestureFailed, listener);
     },
+  },
+  // The notch (`shared/notch.ts`): this Mac's own screen, so no pin. Each chat
+  // in a report carries its own machine's pin, and a click keeps it.
+  notch: {
+    getStatus: async (): Promise<import("../shared/notch").NotchStatus> => ipcRenderer.invoke(IPC.notchGetStatus),
+    setSettings: async (patch: import("../shared/notch").NotchSettingsPatch): Promise<import("../shared/notch").NotchStatus> =>
+      ipcRenderer.invoke(IPC.notchSetSettings, patch),
+    onStatus: (cb: (status: import("../shared/notch").NotchStatus) => void) => {
+      notchStatusListeners.add(cb);
+      if (lastNotchStatus) cb(lastNotchStatus);
+      return () => {
+        notchStatusListeners.delete(cb);
+      };
+    },
+    report: (report: import("../shared/notch").NotchDeskReport): void => ipcRenderer.send(IPC.notchReport, report),
   },
   // The quick prompt (`shared/quickPrompt.ts`): this computer's key and its
   // pop-up window, so no pin. The pop-up's own machine calls are the Work

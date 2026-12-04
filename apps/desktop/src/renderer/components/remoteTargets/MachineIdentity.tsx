@@ -123,6 +123,11 @@ export function setMachineColor(key: string, color: string | null): void {
   for (const listener of listeners) listener();
 }
 
+/** A machine's colour read once, where nothing re-renders (the notch). */
+export function machineColor(key: string): string {
+  return overrides[key] ?? defaultMachineColor(key);
+}
+
 export function useMachineColor(key: string): string {
   const current = useSyncExternalStore(subscribe, () => overrides, () => overrides);
   return current[key] ?? defaultMachineColor(key);
