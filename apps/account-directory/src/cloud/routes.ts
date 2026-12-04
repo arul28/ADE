@@ -1933,8 +1933,10 @@ export async function deleteComputerAsAsked(
   }
   const reason = shortText(body.reason, 200) ?? (keepLane ? "freed" : "user");
   // Deleting a computer deletes its saved chats, CLI/shell copies and Git summaries
-  // too, unless the caller explicitly asked to keep chats or is finishing a move.
-  const keepChats = body.keepChats === true || reason === "moved";
+  // too, unless the caller explicitly asked to keep chats or is finishing a move
+  // (including a scout moved off DAEX Cloud, which also keeps its lane backups).
+  const keepChats = body.keepChats === true || reason === "moved" || reason === "bot_moved";
+  const keepBackups = reason === "bot_moved";
   // Whether the provider's delete ran: until it did, every way out gives the mark and the claim back.
   let providerDeleted = false;
   /** A Mac marked for the sweep's delete: what runs after the delete runs there. */
@@ -1971,6 +1973,7 @@ export async function deleteComputerAsAsked(
             laneId: computer.lane_id ?? null,
             machineKey: computer.machine_key ?? null,
             ...(keepChats ? { keepChats: true } : {}),
+            ...(keepBackups ? { keepBackups: true } : {}),
           },
         }),
       }, now);
@@ -1999,13 +2002,14 @@ export async function deleteComputerAsAsked(
     }
   }
   if (!keepLane && !waitsForMac) {
-    const afterOk = await afterComputerDeleted(env, computer, reason === "user", { keepChats });
+    const afterOk = await afterComputerDeleted(env, computer, reason === "user", { keepChats, keepBackups });
     if (!afterOk) {
       await scheduleAfterDeleteRetry(env, computer, {
         personDeletedLane: reason === "user",
         laneId: computer.lane_id ?? null,
         machineKey: computer.machine_key ?? null,
         ...(keepChats ? { keepChats: true } : {}),
+        ...(keepBackups ? { keepBackups: true } : {}),
       }, now).catch((error: unknown) =>
         reportCloudFailure("cloud.after_delete_retry_schedule_failed", { instanceId: computer.instance_id, message: error instanceof Error ? error.message : "unknown" }));
     }

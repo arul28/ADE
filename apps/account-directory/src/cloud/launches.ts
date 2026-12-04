@@ -2112,7 +2112,7 @@ const MAC_DELETE_REFUSED_RETRY_MS = 60 * 60_000;
 const AFTER_STEPS_REPORT_EVERY = 60;
 
 /** A person's delete's after-steps, as its mark keeps them (`MacDeleteAfterSave.after`), read loosely. */
-type AfterSteps = { personDeletedLane?: unknown; laneId?: unknown; machineKey?: unknown; keepChats?: unknown };
+type AfterSteps = { personDeletedLane?: unknown; laneId?: unknown; machineKey?: unknown; keepChats?: unknown; keepBackups?: unknown };
 
 /**
  * Records a retry mark on an already-closed computer row (`deleted_at is not null`)
@@ -2123,7 +2123,7 @@ type AfterSteps = { personDeletedLane?: unknown; laneId?: unknown; machineKey?: 
 export async function scheduleAfterDeleteRetry(
   env: CloudEnv,
   computer: Pick<ComputerRow, "instance_id" | "user_id">,
-  after: { personDeletedLane: boolean; laneId: string | null; machineKey: string | null; keepChats?: boolean },
+  after: { personDeletedLane: boolean; laneId: string | null; machineKey: string | null; keepChats?: boolean; keepBackups?: boolean },
   now: number,
 ): Promise<void> {
   await env.DB.prepare(`
@@ -2155,8 +2155,12 @@ async function runAfterSteps(env: CloudEnv, computer: ComputerRow, after: AfterS
       env,
       { ...computer, lane_id: text(after.laneId, computer.lane_id), machine_key: text(after.machineKey, computer.machine_key) },
       after.personDeletedLane === true,
-      // Legacy Mac move marks stored `reason: "moved"` before `after.keepChats` existed.
-      { keepChats: after.keepChats === true || reason === "moved" },
+      // Legacy Mac move marks stored `reason: "moved"` before `after.keepChats` existed;
+      // a `bot_moved` delete also keeps saved chats and lane backups on deferred sweeps.
+      {
+        keepChats: after.keepChats === true || reason === "moved" || reason === "bot_moved",
+        keepBackups: after.keepBackups === true || reason === "bot_moved",
+      },
     );
     // Done only when every step went: a step that failed is tried again at the next tick.
     if (!finished) throw new Error("A step after the delete didn't finish.");

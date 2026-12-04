@@ -14684,6 +14684,69 @@ describe("deleted DAEX Cloud computer saved data cleanup and overview filtering"
     expect(harness.rows("select chat_id from cloud_chat_copies where machine_key = 'mk-moved'")).toHaveLength(1);
     expect(harness.rows("select machine_key from cloud_mention_snapshots where machine_key = 'mk-moved'")).toEqual([]);
 
+    // Deleting with reason: "bot_moved" (including from released 1.2.138 without keepChats) preserves saved chats and lane backups, while clearing @ menus.
+    const BOT_MOVED_BOX = "botmoved0123456789abcdef0123456789";
+    const BOT_MOVED_LANE = "7a5b4c3d-2e1f-4321-8765-4321fedcba95";
+    seedComputer(harness, { instance_id: BOT_MOVED_BOX, machine_key: "mk-bot-moved", lane_id: BOT_MOVED_LANE, lane_name: "Scout Moved Lane", lane_project_origin: ORIGIN, lane_branch: "ade/bot-moved" });
+    expect((await harness.send(OWNER, "PUT", "/cloud/chats/mk-bot-moved/chat-bot-moved/parts/1", {
+      instanceId: BOT_MOVED_BOX, text: "{}\n",
+      row: { lastSeq: 1, title: "Scout chat", laneId: BOT_MOVED_LANE, laneName: "Scout Moved Lane", projectKey: "github.com/acme/widgets", provider: "claude" },
+    })).status).toBe(200);
+    harness.exec(
+      "insert into cloud_lane_backups (user_id, machine_key, lane_id, upload_id, r2_prefix, fingerprint, facts_sealed, bundle_bytes, bundle_parts, saved_at, updated_at) values (?, 'mk-bot-moved', ?, 'u-bm', 'backups/bm/', 'fp-bm', 'sealed', 10, 1, ?, ?)",
+      OWNER, BOT_MOVED_LANE, NOW, NOW,
+    );
+    harness.insert("cloud_mention_snapshots", {
+      user_id: OWNER, machine_key: "mk-bot-moved", project_key: "github.com/acme/widgets",
+      instance_id: BOT_MOVED_BOX, sealed: "sealed", saved_at: NOW, updated_at: NOW,
+    });
+    expect((await harness.send(OWNER, "DELETE", `/cloud/instances/${BOT_MOVED_BOX}`, { reason: "bot_moved" })).status).toBe(200);
+    expect(harness.rows("select chat_id from cloud_chat_copies where machine_key = 'mk-bot-moved'")).toHaveLength(1);
+    expect(harness.rows("select lane_id from cloud_lane_backups where machine_key = 'mk-bot-moved'")).toHaveLength(1);
+    expect(harness.rows("select machine_key from cloud_mention_snapshots where machine_key = 'mk-bot-moved'")).toEqual([]);
+
+    // Deferred/sweep after-steps with reason: "bot_moved" (e.g., Mac delete waiting on drive save) also keep saved chats and lane backups.
+    const BOT_DEFERRED_BOX = "botdefer0123456789abcdef0123456789";
+    const BOT_DEFERRED_LANE = "8a5b4c3d-2e1f-4321-8765-4321fedcba95";
+    seedComputer(harness, { instance_id: BOT_DEFERRED_BOX, machine_key: "mk-bot-defer", lane_id: BOT_DEFERRED_LANE, lane_name: "Scout Deferred Lane", lane_project_origin: ORIGIN, lane_branch: "ade/bot-defer" });
+    expect((await harness.send(OWNER, "PUT", "/cloud/chats/mk-bot-defer/chat-bot-defer/parts/1", {
+      instanceId: BOT_DEFERRED_BOX, text: "{}\n",
+      row: { lastSeq: 1, title: "Scout deferred chat", laneId: BOT_DEFERRED_LANE, laneName: "Scout Deferred Lane", projectKey: "github.com/acme/widgets", provider: "claude" },
+    })).status).toBe(200);
+    harness.exec(
+      "insert into cloud_lane_backups (user_id, machine_key, lane_id, upload_id, r2_prefix, fingerprint, facts_sealed, bundle_bytes, bundle_parts, saved_at, updated_at) values (?, 'mk-bot-defer', ?, 'u-bd', 'backups/bd/', 'fp-bd', 'sealed', 10, 1, ?, ?)",
+      OWNER, BOT_DEFERRED_LANE, NOW, NOW,
+    );
+    harness.insert("cloud_mention_snapshots", {
+      user_id: OWNER, machine_key: "mk-bot-defer", project_key: "github.com/acme/widgets",
+      instance_id: BOT_DEFERRED_BOX, sealed: "sealed", saved_at: NOW, updated_at: NOW,
+    });
+    harness.exec(
+      "update cloud_computers set deleted_at = ?, status = 'deleted', mac_delete_after_save_at = ?, mac_delete_after_save_json = ? where instance_id = ?",
+      NOW, NOW, JSON.stringify({ reason: "bot_moved", after: { personDeletedLane: false, laneId: BOT_DEFERRED_LANE, machineKey: "mk-bot-defer" } }), BOT_DEFERRED_BOX,
+    );
+    await failUnjoinedLaunches(harness.env, { provider: createComputerProvider(harness.env), now: NOW + MINUTE });
+    expect(JSON.parse(computer(harness, BOT_DEFERRED_BOX).mac_delete_after_save_json as string)).toMatchObject({ afterDone: true });
+    expect(harness.rows("select chat_id from cloud_chat_copies where machine_key = 'mk-bot-defer'")).toHaveLength(1);
+    expect(harness.rows("select lane_id from cloud_lane_backups where machine_key = 'mk-bot-defer'")).toHaveLength(1);
+    expect(harness.rows("select machine_key from cloud_mention_snapshots where machine_key = 'mk-bot-defer'")).toEqual([]);
+
+    // Deleting with reason: "bot_deleted" still removes saved chats and lane backups.
+    const BOT_DELETED_BOX = "botdelet0123456789abcdef0123456789";
+    const BOT_DELETED_LANE = "9a5b4c3d-2e1f-4321-8765-4321fedcba95";
+    seedComputer(harness, { instance_id: BOT_DELETED_BOX, machine_key: "mk-bot-del", lane_id: BOT_DELETED_LANE, lane_name: "Scout Deleted Lane", lane_project_origin: ORIGIN, lane_branch: "ade/bot-del" });
+    expect((await harness.send(OWNER, "PUT", "/cloud/chats/mk-bot-del/chat-bot-del/parts/1", {
+      instanceId: BOT_DELETED_BOX, text: "{}\n",
+      row: { lastSeq: 1, title: "Deleted scout chat", laneId: BOT_DELETED_LANE, laneName: "Scout Deleted Lane", projectKey: "github.com/acme/widgets", provider: "claude" },
+    })).status).toBe(200);
+    harness.exec(
+      "insert into cloud_lane_backups (user_id, machine_key, lane_id, upload_id, r2_prefix, fingerprint, facts_sealed, bundle_bytes, bundle_parts, saved_at, updated_at) values (?, 'mk-bot-del', ?, 'u-bdel', 'backups/bdel/', 'fp-bdel', 'sealed', 10, 1, ?, ?)",
+      OWNER, BOT_DELETED_LANE, NOW, NOW,
+    );
+    expect((await harness.send(OWNER, "DELETE", `/cloud/instances/${BOT_DELETED_BOX}`, { reason: "bot_deleted" })).status).toBe(200);
+    expect(harness.rows("select chat_id from cloud_chat_copies where machine_key = 'mk-bot-del'")).toEqual([]);
+    expect(harness.rows("select lane_id from cloud_lane_backups where machine_key = 'mk-bot-del'")).toEqual([]);
+
     // Non-Mac delete whose R2 cleanup fails schedules retry via scheduleAfterDeleteRetry and finishes remaining copies on sweep.
     const RETRY_BOX = "retrybox0123456789abcdef0123456789";
     const RETRY_LANE = "5a4b3c2d-1e0f-4321-8765-4321fedcba94";
@@ -14740,7 +14803,7 @@ describe("deleted DAEX Cloud computer saved data cleanup and overview filtering"
       git: Array<{ machineKey: string }>;
     };
     expect(overview.lanes).toEqual([]);
-    expect(overview.chats.map((row) => row.machineKey).sort()).toEqual(["mk-keep", "mk-moved"]);
+    expect(overview.chats.map((row) => row.machineKey).sort()).toEqual(["mk-bot-defer", "mk-bot-moved", "mk-keep", "mk-moved"]);
     expect(overview.sessions.map((row) => row.machineKey)).toEqual(["mk-keep"]);
     expect(overview.git.map((row) => row.machineKey)).toEqual(["mk-keep"]);
   });

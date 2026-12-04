@@ -18,24 +18,27 @@ function liveOtherComputerStatement(
 /**
  * What a delete that keeps no lane takes once the computer is gone: the
  * backups made on it (and the lane's own when the person deleted the lane:
- * `personDeletedLane`), its saved chats, CLI/shell copies, fork capsules, Git
- * summaries and `@` menus (unless `keepChats` asked to keep its saved chats
- * readable), and—when the person deleted the lane—any earlier computer's saved
- * copies of that lane too. Runs once, after the provider's delete: right after
- * it (`handleDelete`), or, for a DAEX Cloud Mac whose delete waited on NoMac,
- * after the sweep's delete (`deleteOwedComputers`). True when every step went;
- * a failed backup delete throws, a failed saved-data/menu delete is reported
- * and answers false, so the sweep tries again.
+ * `personDeletedLane`, unless `keepBackups` asked to keep them), its saved
+ * chats, CLI/shell copies, fork capsules, Git summaries and `@` menus (unless
+ * `keepChats` asked to keep its saved chats readable), and—when the person
+ * deleted the lane—any earlier computer's saved copies of that lane too. Runs
+ * once, after the provider's delete: right after it (`handleDelete`), or, for
+ * a DAEX Cloud Mac whose delete waited on NoMac, after the sweep's delete
+ * (`deleteOwedComputers`). True when every step went; a failed backup delete
+ * throws, a failed saved-data/menu delete is reported and answers false, so
+ * the sweep tries again.
  */
 export async function afterComputerDeleted(
   env: CloudEnv,
   computer: Pick<ComputerRow, "user_id" | "instance_id" | "machine_key" | "lane_id">,
   personDeletedLane: boolean,
-  options: { keepChats?: boolean } = {},
+  options: { keepChats?: boolean; keepBackups?: boolean } = {},
 ): Promise<boolean> {
   // Only the person's delete takes the lane's backups. A failed create, a cancelled
   // launch, a move or a cleanup also keeps no lane, but the backup may be the lane's only copy.
-  await deleteBackupsWithComputer(env, computer, personDeletedLane);
+  if (!options.keepBackups) {
+    await deleteBackupsWithComputer(env, computer, personDeletedLane);
+  }
   const dataOk = options.keepChats
     ? true
     : await deleteSavedDataWithComputer(env, computer, personDeletedLane);

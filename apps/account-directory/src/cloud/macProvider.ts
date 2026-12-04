@@ -672,7 +672,7 @@ export type MacDeleteAfterSave = {
   who: string | null;
   reason: string;
   /** `laneId`, `machineKey`: the row's, as at the delete (its close clears the lane). */
-  after?: { personDeletedLane: boolean; laneId: string | null; machineKey: string | null; keepChats?: boolean };
+  after?: { personDeletedLane: boolean; laneId: string | null; machineKey: string | null; keepChats?: boolean; keepBackups?: boolean };
 };
 
 /**
