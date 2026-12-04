@@ -935,7 +935,7 @@ function CtoThreadPage({ active, warm }: { active: boolean; warm: boolean }) {
             machineChipAction={machineChipAction}
             composerHandleRef={boxRef}
             isTileActive={active}
-            preloadHistory={warm}
+            preloadHistory={warm && !session}
             emptyTranscript={greeting}
             aboveComposer={waitingOnYou}
           />

@@ -12292,8 +12292,11 @@ export function AgentChatPane({
     // while this pane was hidden, so the reconcile below is gap insurance
     // against the remote pump's epoch resets / `replay:false` rebinds rather
     // than the primary catch-up — fire it immediately and only once.
-    const adopted = adoptRetainedSession(readableSessionId);
+    const adopted = isTileVisible && adoptRetainedSession(readableSessionId);
     const restoredFromCache = applyCachedSessionView(readableSessionId);
+    // A hidden scout needs at most the first transcript read. Leave a retained
+    // stream in place until the pane is visible and can take over its events.
+    if (!isTileVisible && restoredFromCache) return;
     // When `adopted` is true alongside a cached view, run one forced reconcile
     // immediately instead of two back-to-back history reads on the same tick.
     const singleForceReconcile = restoredFromCache && adopted;
