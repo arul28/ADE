@@ -11523,7 +11523,7 @@ describe("Pricing v3's ad price", () => {
         harness.insert("cloud_sponsored_turns", {
           user_id: OWNER, chat_id: "chat-1", turn_id: "turn-1", ad_json: null, reason: "pending", created_at: clock - STALE_CLAIM_MS + 500, format: "below_reply", placement_id: "ade-desktop-below",
         });
-        landBefore(/select ad_json, reason, created_at, placement_id from cloud_sponsored_turns/, async () => {
+        landBefore(/select ad_json, reason, created_at, placement_id, format, shown_by from cloud_sponsored_turns/, async () => {
           clock += 1_000;
         });
       }, [replyText]],
@@ -11554,12 +11554,33 @@ describe("Pricing v3's ad price", () => {
       expect([gravity.length, proofs()]).toEqual([2, ["turn-1"]]);
     });
 
-    it("the send's card was for the desktop and the iPhone asks at the reply's end: no card there, nothing asked, and the desktop keeps its card", async () => {
+    it.each([
+      ["the iPhone reaches the reply first: it shows the desktop's card, which the desktop then never shows", "iphone", ["iphone"]],
+      ["the desktop reaches the reply first: the iPhone never shows its card", "desktop", ["desktop"]],
+      ["the iPhone asks inline: never a card asked for another format", "inline", ["desktop"]],
+      ["the card was kept before the shown mark: only the desktop shows it", "old", ["desktop"]],
+      ["both reach the reply at once, the desktop's mark first: only the desktop shows it", "race", ["desktop"]],
+    ])("the send's card was for the desktop, %s; one request, one proof", async (_name, first, shownOn) => {
       fills = [true, true];
-      const iphone = { device: { type: "mobile", os: "ios", osVersion: "27.0" }, surface: "ios" };
-      expect((await ask({ phase: "send", messages: atSendText })).ad).toMatchObject({ brand: "Neon" });
-      expect(await ask({ ...iphone, messages: replyText })).toEqual({ ad: null, reason: "no_fill" });
-      expect((await ask({ messages: replyText })).ad).toMatchObject({ brand: "Neon" });
+      const iphone = { device: { type: "mobile", os: "ios", osVersion: "27.0" }, surface: "ios", renderer: "psp1", ...(first === "inline" ? { format: "inline" } : {}) };
+      const sent = (await ask({ phase: "send", messages: atSendText })).ad;
+      expect(sent).toMatchObject({ brand: "Neon", gravity: expect.anything() });
+      if (first === "old") harness.exec("update cloud_sponsored_turns set shown_by = null where turn_id = 'turn-1'");
+      const looks = { iphone: () => ask({ ...iphone, messages: replyText }), desktop: () => ask({ messages: replyText }) };
+      const order = first === "desktop" ? (["desktop", "iphone"] as const) : (["iphone", "desktop"] as const);
+      // The desktop's look lands while the iPhone's read the card as nobody's yet, before the iPhone marks it.
+      let during: { ad: Row | null } | null = null;
+      if (first === "race") landBefore(/update cloud_sponsored_turns set shown_by/, async () => { during = await looks.desktop(); });
+      for (const surface of order) {
+        // Every look is read again later on the same surface, with the same answer.
+        for (let look = 0; look < 2; look += 1) {
+          const answer = await looks[surface]();
+          if (!shownOn.includes(surface)) expect(answer).toEqual({ ad: null, reason: "no_fill" });
+          // The iPhone's copy is DAEX's own card: Gravity's design was drawn for the desktop's renderer.
+          else expect(answer.ad).toEqual(surface === "iphone" ? (({ gravity: _design, ...plain }) => plain)(sent as Row) : sent);
+        }
+      }
+      if (first === "race") expect(during!.ad).toEqual(sent);
       expect([gravity.length, proofs()]).toEqual([1, ["turn-1"]]);
     });
 
@@ -14205,7 +14226,7 @@ describe("Pricing v3's ad price", () => {
       ["the reply's ask on a slow database: reads that take seconds before its claim still ask, and count its proof", async ({ ad }) => {
         computerAt("clouda");
         // Two seconds pass between the request's start and its read of the turn.
-        landBefore(/select ad_json, reason, created_at, placement_id from cloud_sponsored_turns/, async () => {
+        landBefore(/select ad_json, reason, created_at, placement_id, format, shown_by from cloud_sponsored_turns/, async () => {
           clock += 2_000;
         });
         expect((await at(0, () => atEnd("clouda", "t-slow"))).reason).toBe("no_fill");
