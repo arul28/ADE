@@ -200,7 +200,7 @@ export async function refreshCopilotModelCatalog(args: {
         return writeCopilotModelCatalogCache(descriptors, login);
       } catch (error) {
         args.logger?.warn("agent_chat.copilot_model_cache_write_failed", { error: error instanceof Error ? error.message : String(error) });
-        return rememberCopilotModelCatalogCache({ savedAt: Date.now(), descriptors, login });
+        return rememberCopilotModelCatalogCache({ savedAt: Date.now(), descriptors, login }, { supersedeDisk: true });
       }
     } finally {
       releaseCopilotSdkConnection(connection.poolKey, connection.generation);
@@ -228,20 +228,50 @@ const COPILOT_MODELS_CACHE_FILE = "copilot-model-catalog-cache.json";
 /** `login` is Copilot's own current login when the list was read (`host:login`), or null when it had none (the GitHub CLI's). */
 export type CopilotModelCatalogCache = { savedAt: number; descriptors: ModelDescriptor[]; login: string | null };
 
+type DiskCacheStampResult =
+  | { status: "ok"; stamp: string }
+  | { status: "missing" }
+  | { status: "error" };
+
+type InvalidatedDiskState =
+  | { kind: "stamp"; stamp: string }
+  | { kind: "until-write" };
+
 // Shared across aiIntegrationService and agentChatService in the same process,
 // keyed by canonical cache path so tests with separate ADE_HOME dirs stay
 // isolated and case-insensitive Windows/macOS paths compare equal.
 let memoryCopilotModelsCache: { filePathKey: string; cache: CopilotModelCatalogCache } | null = null;
 let diskCopilotModelsMemo: { filePathKey: string; stamp: string; cache: CopilotModelCatalogCache | null } | null = null;
-const invalidatedDiskStamps = new Map<string, string>();
+const invalidatedDiskStates = new Map<string, InvalidatedDiskState>();
 const copilotCacheInvalidationGen = new WeakMap<CopilotModelCatalogCache, number>();
+const copilotCacheRevisions = new WeakMap<CopilotModelCatalogCache, number>();
 const inFlightCopilotModelRefreshes = new Map<string, Promise<CopilotModelCatalogCache>>();
 let copilotCatalogGenerationCounter = 0;
 let copilotInvalidationGeneration = 0;
+let copilotCacheRevisionCounter = 0;
 
 /** Moves whenever this process saves or invalidates Copilot's model list, so `agentChatService`'s cached catalog knows to rebuild. */
 export function copilotModelCatalogGeneration(): number {
   return copilotCatalogGenerationCounter;
+}
+
+/**
+ * Whether `candidate` supersedes `current`. Uses a monotonic in-process
+ * revision so a backward wall-clock jump never prevents adopting a newer list,
+ * while keeping `savedAt` as the real probe time for TTL expiry.
+ */
+export function isNewerCopilotModelCatalogCache(
+  candidate: CopilotModelCatalogCache,
+  current: CopilotModelCatalogCache | null | undefined,
+): boolean {
+  if (!current) return true;
+  if (candidate === current) return false;
+  const candidateRev = copilotCacheRevisions.get(candidate);
+  const currentRev = copilotCacheRevisions.get(current);
+  if (candidateRev !== undefined && currentRev !== undefined) {
+    return candidateRev > currentRev;
+  }
+  return candidate.savedAt > current.savedAt;
 }
 
 /**
@@ -260,27 +290,48 @@ export function isCopilotModelCatalogCacheFresh(
   return age < ttlMs;
 }
 
+function markCurrentDiskCacheStale(filePath: string, filePathKey: string): void {
+  const stampResult = diskCacheStamp(filePath);
+  if (stampResult.status === "ok") {
+    invalidatedDiskStates.set(filePathKey, { kind: "stamp", stamp: stampResult.stamp });
+  } else if (stampResult.status === "missing") {
+    invalidatedDiskStates.delete(filePathKey);
+  } else {
+    invalidatedDiskStates.set(filePathKey, { kind: "until-write" });
+  }
+  if (diskCopilotModelsMemo?.filePathKey === filePathKey) {
+    diskCopilotModelsMemo = null;
+  }
+}
+
 /**
  * Drop the cached Copilot model list after a sign-in change so neither
  * `aiIntegrationService` nor `agentChatService` serves the previous login's list.
- * Records the exact on-disk file stamp so a persisted cache cannot survive
- * invalidation even if the system clock jumped backward.
+ * Records the exact on-disk file stamp (or blocks disk reuse until the next
+ * write if `statSync` fails transiently) so a persisted cache cannot survive
+ * invalidation even if the system clock jumped backward or disk access failed.
  */
 export function invalidateCopilotModelCatalogCache(): void {
   const filePath = resolveAdeCacheFile(COPILOT_MODELS_CACHE_FILE);
   const filePathKey = pathKey(filePath);
-  const currentDiskStamp = diskCacheStamp(filePath);
-  if (currentDiskStamp !== null) invalidatedDiskStamps.set(filePathKey, currentDiskStamp);
-  else invalidatedDiskStamps.delete(filePathKey);
+  markCurrentDiskCacheStale(filePath, filePathKey);
   memoryCopilotModelsCache = null;
   diskCopilotModelsMemo = null;
   copilotInvalidationGeneration += 1;
   copilotCatalogGenerationCounter += 1;
 }
 
-function rememberCopilotModelCatalogCache(cache: CopilotModelCatalogCache): CopilotModelCatalogCache {
-  const filePathKey = pathKey(resolveAdeCacheFile(COPILOT_MODELS_CACHE_FILE));
+function rememberCopilotModelCatalogCache(
+  cache: CopilotModelCatalogCache,
+  options?: { supersedeDisk?: boolean },
+): CopilotModelCatalogCache {
+  const filePath = resolveAdeCacheFile(COPILOT_MODELS_CACHE_FILE);
+  const filePathKey = pathKey(filePath);
+  if (options?.supersedeDisk) {
+    markCurrentDiskCacheStale(filePath, filePathKey);
+  }
   copilotCacheInvalidationGen.set(cache, copilotInvalidationGeneration);
+  copilotCacheRevisions.set(cache, ++copilotCacheRevisionCounter);
   memoryCopilotModelsCache = { filePathKey, cache };
   copilotCatalogGenerationCounter += 1;
   return cache;
@@ -297,22 +348,31 @@ export async function copilotLoginKey(env: NodeJS.ProcessEnv = process.env): Pro
   return current ? `${current.host}:${current.login}` : null;
 }
 
-function diskCacheStamp(filePath: string): string | null {
+function diskCacheStamp(filePath: string): DiskCacheStampResult {
   try {
     const stat = fs.statSync(filePath);
-    return `${stat.ino}:${stat.mtimeMs}:${stat.size}`;
-  } catch {
-    return null;
+    return { status: "ok", stamp: `${stat.ino}:${stat.mtimeMs}:${stat.size}` };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") return { status: "missing" };
+    return { status: "error" };
   }
 }
 
 function readCopilotModelCatalogDiskCache(filePath: string, filePathKey: string): CopilotModelCatalogCache | null {
-  const stamp = diskCacheStamp(filePath);
-  if (stamp === null) {
-    if (diskCopilotModelsMemo?.filePathKey === filePathKey) diskCopilotModelsMemo = null;
+  const invalidated = invalidatedDiskStates.get(filePathKey);
+  if (invalidated?.kind === "until-write") {
     return null;
   }
-  if (invalidatedDiskStamps.get(filePathKey) === stamp) {
+  const stampResult = diskCacheStamp(filePath);
+  if (stampResult.status !== "ok") {
+    if (stampResult.status === "missing" && diskCopilotModelsMemo?.filePathKey === filePathKey) {
+      diskCopilotModelsMemo = null;
+    }
+    return null;
+  }
+  const { stamp } = stampResult;
+  if (invalidated?.kind === "stamp" && invalidated.stamp === stamp) {
     return null;
   }
   if (diskCopilotModelsMemo && diskCopilotModelsMemo.filePathKey === filePathKey && diskCopilotModelsMemo.stamp === stamp) {
@@ -338,7 +398,10 @@ function readCopilotModelCatalogDiskCache(filePath: string, filePathKey: string)
       && typeof (entry as ModelDescriptor).id === "string" && typeof (entry as ModelDescriptor).providerModelId === "string",
     ));
     const cache = descriptors.length ? { savedAt: parsed.savedAt, descriptors, login } : null;
-    if (cache) copilotCacheInvalidationGen.set(cache, copilotInvalidationGeneration);
+    if (cache) {
+      copilotCacheInvalidationGen.set(cache, copilotInvalidationGeneration);
+      copilotCacheRevisions.set(cache, ++copilotCacheRevisionCounter);
+    }
     diskCopilotModelsMemo = { filePathKey, stamp, cache };
     return cache;
   } catch {
@@ -353,7 +416,7 @@ export function readCopilotModelCatalogCache(): CopilotModelCatalogCache | null 
   const filePathKey = pathKey(filePath);
   const disk = readCopilotModelCatalogDiskCache(filePath, filePathKey);
   const memory = memoryCopilotModelsCache?.filePathKey === filePathKey ? memoryCopilotModelsCache.cache : null;
-  if (disk && memory) return disk.savedAt > memory.savedAt ? disk : memory;
+  if (disk && memory) return isNewerCopilotModelCatalogCache(disk, memory) ? disk : memory;
   return disk ?? memory;
 }
 
@@ -369,8 +432,12 @@ export function writeCopilotModelCatalogCache(descriptors: ModelDescriptor[], lo
   const filePath = resolveAdeCacheFile(COPILOT_MODELS_CACHE_FILE);
   const filePathKey = pathKey(filePath);
   writeTextAtomic(filePath, JSON.stringify({ version: COPILOT_MODELS_CACHE_VERSION, ...next }));
-  invalidatedDiskStamps.delete(filePathKey);
-  const stamp = diskCacheStamp(filePath);
-  if (stamp !== null) diskCopilotModelsMemo = { filePathKey, stamp, cache: next };
+  invalidatedDiskStates.delete(filePathKey);
+  const stampResult = diskCacheStamp(filePath);
+  if (stampResult.status === "ok") {
+    diskCopilotModelsMemo = { filePathKey, stamp: stampResult.stamp, cache: next };
+  } else if (diskCopilotModelsMemo?.filePathKey === filePathKey) {
+    diskCopilotModelsMemo = null;
+  }
   return rememberCopilotModelCatalogCache(next);
 }

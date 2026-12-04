@@ -1898,6 +1898,7 @@ import { copilotBreadcrumb, reportCopilotProblem } from "./copilotSentry";
 import { classifyCopilotError, createCopilotSdkEventMapperState, mapCopilotSdkEvent, mapCopilotSubagentEventsToTranscript, copilotGoalBlockedDetail, copilotSdkDoneUsage, copilotTurnOwnPaths, isCopilotFusionPassEvent, takeCopilotFusionTurnNotice, type CopilotSdkEventMapperState } from "./copilotSdkEventMapper";
 import { copilotParentDomainApproval, copilotSessionApproval, copilotSessionApprovalLabel, copilotShellRequestReadsOnly } from "./copilotSdkPermissions";
 import {
+  copilotLoginKey,
   copilotModelCatalogGeneration,
   copilotSdkModelDescriptors,
   isCopilotModelCatalogCacheFresh,
@@ -87762,8 +87763,21 @@ export function createAgentChatService(args: {
               baseEnv,
               logger,
             });
-            descriptors = refreshed.descriptors;
-            copilotLive = isCopilotModelCatalogCacheFresh(refreshed, MODEL_CATALOG_REFRESH_TTL_MS);
+            const currentLogin = await copilotLoginKey(baseEnv);
+            if (
+              refreshed.login === currentLogin
+              && isCopilotModelCatalogCacheFresh(refreshed, MODEL_CATALOG_REFRESH_TTL_MS)
+            ) {
+              descriptors = refreshed.descriptors;
+              copilotLive = true;
+            } else {
+              // A login change or invalidation landed mid-flight: never install
+              // the previous account's models or mark Copilot fresh.
+              const currentSaved = readCopilotModelCatalogCache();
+              descriptors = currentSaved && currentSaved.login === currentLogin
+                ? currentSaved.descriptors
+                : copilotSdkModelDescriptors([]);
+            }
           } catch (error) {
             // A failed read keeps the current login's last list without marking
             // Copilot fresh. Re-read after the await so a login change that

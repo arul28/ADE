@@ -154,7 +154,7 @@ import { resolveCopilotSdkRuntime } from "./acpExecutables";
 import { ACP_PROVIDER_IDS } from "../../../shared/acpProviderMetadata";
 import { copilotConfigHome } from "../shared/providerConfigHomes";
 import { acquireCopilotSdkConnection, releaseCopilotSdkConnection } from "../chat/copilotSdkPool";
-import { COPILOT_MODELS_TTL_MS, copilotLoginKey, invalidateCopilotModelCatalogCache, isCopilotModelCatalogCacheFresh, readCopilotModelCatalogCache, refreshCopilotModelCatalog, type CopilotModelCatalogCache } from "../chat/copilotModelsDiscovery";
+import { COPILOT_MODELS_TTL_MS, copilotLoginKey, invalidateCopilotModelCatalogCache, isCopilotModelCatalogCacheFresh, isNewerCopilotModelCatalogCache, readCopilotModelCatalogCache, refreshCopilotModelCatalog, type CopilotModelCatalogCache } from "../chat/copilotModelsDiscovery";
 import { resolveAdeCacheFile } from "../shared/adeCacheFile";
 import { buildFreeModelsStatus } from "./freeModelsStatus";
 import { writeTextAtomic } from "../shared/utils";
@@ -1278,7 +1278,7 @@ export function createAiIntegrationService(args: {
     if (
       latestCopilotCache
       && latestCopilotCache.login === copilotLogin
-      && (!copilotModelsCache || latestCopilotCache.savedAt > copilotModelsCache.savedAt)
+      && isNewerCopilotModelCatalogCache(latestCopilotCache, copilotModelsCache)
     ) {
       copilotModelsCache = latestCopilotCache;
     }
