@@ -94,12 +94,36 @@ function Get-ShortSha256([string]$Value) {
   }
 }
 
+function Test-CommandMentionsLauncher([string]$Command, [string[]]$LauncherPaths) {
+  if ([string]::IsNullOrWhiteSpace($Command)) { return $false }
+  foreach ($candidate in $LauncherPaths) {
+    if ($Command.IndexOf($candidate, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+      return $true
+    }
+  }
+  return $false
+}
+
 function Stop-BrainProcessPreservingStartup([string]$HomePath, [string]$Channel) {
   $serviceName = if ($Channel -eq "stable") { "com.ade.runtime" } else { "com.ade.runtime.$Channel" }
-  $launcherPath = Join-Path $HomePath "runtime\brain-service-$(Get-ShortSha256 $serviceName).ps1"
+  $launcherName = "runtime\brain-service-$(Get-ShortSha256 $serviceName).ps1"
+  $launcherPaths = [System.Collections.Generic.List[string]]::new()
+  $launcherPaths.Add((Join-Path $HomePath $launcherName))
+  if ($Channel -eq "stable" -or $Channel -eq "alpha") {
+    $userProfile = [Environment]::GetFolderPath("UserProfile")
+    $currentHome = [IO.Path]::GetFullPath((Join-Path $userProfile $(if ($Channel -eq "stable") { ".daex" } else { ".daex-$Channel" }))).TrimEnd("\")
+    $legacyHome = [IO.Path]::GetFullPath((Join-Path $userProfile $(if ($Channel -eq "stable") { ".ade" } else { ".ade-$Channel" }))).TrimEnd("\")
+    $normalizedHome = [IO.Path]::GetFullPath($HomePath).TrimEnd("\")
+    if ([string]::Equals($normalizedHome, $currentHome, [StringComparison]::OrdinalIgnoreCase)) {
+      $launcherPaths.Add((Join-Path $legacyHome $launcherName))
+    } elseif ([string]::Equals($normalizedHome, $legacyHome, [StringComparison]::OrdinalIgnoreCase)) {
+      $launcherPaths.Add((Join-Path $currentHome $launcherName))
+    }
+  }
+  $launcherPathArray = @($launcherPaths)
   foreach ($process in @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
     $_.Name -match '^powershell(?:\.exe)?$' -and
-      ([string]$_.CommandLine).IndexOf($launcherPath, [StringComparison]::OrdinalIgnoreCase) -ge 0
+      (Test-CommandMentionsLauncher ([string]$_.CommandLine) $launcherPathArray)
   })) {
     & taskkill.exe /PID ([string]$process.ProcessId) /T /F | Out-Null
     if ($LASTEXITCODE -ne 0) {

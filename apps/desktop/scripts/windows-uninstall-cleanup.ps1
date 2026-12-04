@@ -232,6 +232,38 @@ function Get-ChannelLauncherPath([string]$AdeHome, [string]$Channel) {
   Join-Path $AdeHome "runtime\brain-service-$(Get-ShortSha256 (Get-ChannelServiceName $Channel)).ps1"
 }
 
+function Get-ChannelLauncherPaths([string]$AdeHome, [string]$Channel) {
+  $primary = Get-ChannelLauncherPath $AdeHome $Channel
+  $paths = [System.Collections.Generic.List[string]]::new()
+  $paths.Add($primary)
+  # DAEX-WINDOW: after `~/.ade` moves to `~/.daex` (leaving `.ade` as a junction),
+  # a startup entry or supervisor left by 1.2.137 still names the `.ade` spelling
+  # of this channel's default home. Accept that exact twin spelling so updates
+  # and uninstalls stop and remove it instead of refusing ownership.
+  if ($Channel -eq "stable" -or $Channel -eq "alpha") {
+    $userProfile = [System.Environment]::GetFolderPath("UserProfile")
+    $currentHome = Resolve-NormalizedPath (Join-Path $userProfile $(if ($Channel -eq "stable") { ".daex" } else { ".daex-$Channel" }))
+    $legacyHome = Resolve-NormalizedPath (Join-Path $userProfile $(if ($Channel -eq "stable") { ".ade" } else { ".ade-$Channel" }))
+    $normalizedHome = Resolve-NormalizedPath $AdeHome
+    if ([System.String]::Equals($normalizedHome, $currentHome, [System.StringComparison]::OrdinalIgnoreCase)) {
+      $paths.Add((Get-ChannelLauncherPath $legacyHome $Channel))
+    } elseif ([System.String]::Equals($normalizedHome, $legacyHome, [System.StringComparison]::OrdinalIgnoreCase)) {
+      $paths.Add((Get-ChannelLauncherPath $currentHome $Channel))
+    }
+  }
+  return @($paths)
+}
+
+function Test-CommandMentionsLauncher([string]$Command, [string[]]$LauncherPaths) {
+  if ([string]::IsNullOrWhiteSpace($Command)) { return $false }
+  foreach ($candidate in $LauncherPaths) {
+    if ($Command.IndexOf($candidate, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+      return $true
+    }
+  }
+  return $false
+}
+
 # An update must not proceed while a supervisor for this channel still runs: it
 # lives in System32's powershell.exe, so the installer's install-folder sweep
 # never stops it, and it would start the brain again from the folder being
@@ -239,10 +271,10 @@ function Get-ChannelLauncherPath([string]$AdeHome, [string]$Channel) {
 # finds every supervisor by its launcher (a missing PID record hides none),
 # stops each tree, and fails the update if one survives.
 function Stop-ChannelSupervisorsForUpdate([string]$AdeHome, [string]$Channel) {
-  $launcherPath = Get-ChannelLauncherPath $AdeHome $Channel
+  $launcherPaths = Get-ChannelLauncherPaths $AdeHome $Channel
   $findSupervisors = {
     @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction Stop | Where-Object {
-      ([string]$_.CommandLine).IndexOf($launcherPath, [StringComparison]::OrdinalIgnoreCase) -ge 0
+      Test-CommandMentionsLauncher ([string]$_.CommandLine) $launcherPaths
     })
   }
   foreach ($supervisor in (& $findSupervisors)) {
@@ -276,16 +308,17 @@ function Remove-ChannelStartupWithoutPackagedCli(
   }
   $identity = "$($serviceName.ToLowerInvariant())`0$($userName.ToLowerInvariant())"
   $taskName = "ADE Runtime ($Channel-$(Get-ShortSha256 $identity))"
-  $launcherPath = Get-ChannelLauncherPath $AdeHome $Channel
-  $pidPath = "$launcherPath.pid.json"
+  $launcherPaths = Get-ChannelLauncherPaths $AdeHome $Channel
 
-  if (Test-Path -LiteralPath $pidPath -PathType Leaf) {
+  foreach ($candidateLauncher in $launcherPaths) {
+    $pidPath = "$candidateLauncher.pid.json"
+    if (-not (Test-Path -LiteralPath $pidPath -PathType Leaf)) { continue }
     try {
       $record = Get-Content -LiteralPath $pidPath -Raw | ConvertFrom-Json
       $supervisorPid = [int]$record.supervisorPid
       if ($supervisorPid -gt 0) {
         $process = Get-CimInstance Win32_Process -Filter "ProcessId = $supervisorPid" -ErrorAction SilentlyContinue
-        if ($process -and ([string]$process.CommandLine).IndexOf($launcherPath, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        if ($process -and (Test-CommandMentionsLauncher ([string]$process.CommandLine) $launcherPaths)) {
           # Best effort: the supervisor may already be gone, and taskkill exits
           # nonzero when it is. This is the only native command in the script and
           # nothing after it resets `$LASTEXITCODE`, so leaving it set would make
@@ -301,7 +334,7 @@ function Remove-ChannelStartupWithoutPackagedCli(
           # user is about to be told the product was removed.
           if ($killExitCode -ne 0) {
             $survivor = Get-CimInstance Win32_Process -Filter "ProcessId = $supervisorPid" -ErrorAction SilentlyContinue
-            if ($survivor -and ([string]$survivor.CommandLine).IndexOf($launcherPath, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            if ($survivor -and (Test-CommandMentionsLauncher ([string]$survivor.CommandLine) $launcherPaths)) {
               Write-Warning "DAEX could not stop its background service (PID $supervisorPid). Sign out or restart to finish removing it."
             }
           }
@@ -317,7 +350,7 @@ function Remove-ChannelStartupWithoutPackagedCli(
     $key = Get-Item -LiteralPath $runKey -ErrorAction Stop
     $command = [string]$key.GetValue($taskName, "")
     if (-not [string]::IsNullOrWhiteSpace($command)) {
-      if ($command.IndexOf($launcherPath, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+      if (-not (Test-CommandMentionsLauncher $command $launcherPaths)) {
         throw "DAEX refused to remove a startup entry that is not owned by this channel."
       }
       Remove-ItemProperty -LiteralPath $runKey -Name $taskName -ErrorAction Stop
@@ -329,14 +362,16 @@ function Remove-ChannelStartupWithoutPackagedCli(
     $task = Get-ScheduledTask -TaskName $scheduledTaskName -ErrorAction SilentlyContinue
     if ($task) {
       $actionText = [string](($task.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join " ")
-      if ($actionText.IndexOf($launcherPath, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+      if (Test-CommandMentionsLauncher $actionText $launcherPaths) {
         Stop-ScheduledTask -InputObject $task -ErrorAction SilentlyContinue
         Unregister-ScheduledTask -InputObject $task -Confirm:$false -ErrorAction Stop
       }
     }
   }
-  Remove-Item -LiteralPath $pidPath -Force -ErrorAction SilentlyContinue
-  Remove-Item -LiteralPath $launcherPath -Force -ErrorAction SilentlyContinue
+  foreach ($candidateLauncher in $launcherPaths) {
+    Remove-Item -LiteralPath "$candidateLauncher.pid.json" -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $candidateLauncher -Force -ErrorAction SilentlyContinue
+  }
 }
 
 # Same line format as windows-install-setup.ps1 writes to the same file, so an
