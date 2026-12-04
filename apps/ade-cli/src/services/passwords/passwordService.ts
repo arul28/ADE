@@ -653,11 +653,19 @@ export function createPasswordService(args: {
   /**
    * Login edits one at a time: each reads the item it changes only once the
    * edit before it is written, so adding a site and changing the password at
-   * the same moment cannot undo each other.
+   * the same moment cannot undo each other. An edit that waited through a
+   * sign-out, a switch of account or a purge is refused, never written into
+   * the vault that is open by the time its turn comes.
    */
   let loginEdits: Promise<unknown> = Promise.resolve();
   function oneLoginEditAtATime<T>(run: () => Promise<T>): Promise<T> {
-    const next = loginEdits.then(run, run);
+    const accountAtSubmit = args.getAccountUserId();
+    const purgesAtSubmit = purgeCount;
+    const guarded = () => {
+      if (purgeCount !== purgesAtSubmit || args.getAccountUserId() !== accountAtSubmit) throw purgedError();
+      return run();
+    };
+    const next = loginEdits.then(guarded, guarded);
     loginEdits = next.catch(() => undefined);
     return next;
   }

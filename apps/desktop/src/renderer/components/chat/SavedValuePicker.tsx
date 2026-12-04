@@ -25,17 +25,18 @@ const SEARCH_MIN_ITEMS = 7;
 const PASSWORDS_DOMAIN_UNAVAILABLE = /Domain '[^']+' is unavailable in this runtime/i;
 
 /**
- * The sentence the menu shows for a failed list or pick. Two answers are not
- * errors to read out: the chat's computer has no Passwords, or it runs an
- * older version without the saved-pick actions.
+ * The sentence the menu shows for a failed list or pick. A refusal of the
+ * call itself is not an error to read out: on the list, the chat's computer
+ * has no Passwords; on a pick (the list worked), it runs an older version
+ * without the saved-pick actions.
  */
-function savedPickErrorText(cause: unknown): string {
+function savedPickErrorText(cause: unknown, step: "list" | "pick"): string {
   const message = ipcErrorMessage(cause);
-  if (isUnknownAdeActionMessage(message)) return `The computer running this chat needs a ${BRAND.NAME} update to use saved items.`;
-  if (isUnsupportedAdeActionError(cause) || PASSWORDS_DOMAIN_UNAVAILABLE.test(message)) {
-    return "Passwords & Secrets isn't available on the computer running this chat.";
-  }
-  return message;
+  const refused = isUnknownAdeActionMessage(message) || isUnsupportedAdeActionError(cause) || PASSWORDS_DOMAIN_UNAVAILABLE.test(message);
+  if (!refused) return message;
+  return step === "pick" || isUnknownAdeActionMessage(message)
+    ? `The computer running this chat needs a ${BRAND.NAME} update to use saved items.`
+    : "Passwords & Secrets isn't available on the computer running this chat.";
 }
 
 /** A pick, and whether the person chose a login saved for another site than the card's. */
@@ -109,7 +110,7 @@ export function SavedValueKeyButton({
     setError(null);
     void withChatPin(pin, (chatPin) => window.ade.passwords.list({}, chatPin))
       .then((list) => { if (!cancelled) setItems(list); })
-      .catch((cause: unknown) => { if (!cancelled) setError(savedPickErrorText(cause)); });
+      .catch((cause: unknown) => { if (!cancelled) setError(savedPickErrorText(cause, "list")); });
     return () => { cancelled = true; };
   }, [open, hidden, pin?.key]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -154,7 +155,7 @@ export function SavedValueKeyButton({
       close();
     } catch (cause) {
       // The person's own "no" at Touch ID is not an error to show.
-      if (ipcErrorMessage(cause) !== PASSWORDS_PERSON_CHECK_DECLINED) setError(savedPickErrorText(cause));
+      if (ipcErrorMessage(cause) !== PASSWORDS_PERSON_CHECK_DECLINED) setError(savedPickErrorText(cause, "pick"));
     } finally {
       setBusyId(null);
     }
