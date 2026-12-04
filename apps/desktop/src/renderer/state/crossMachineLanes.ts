@@ -2156,6 +2156,7 @@ async function readThisMachine(
     ]);
     if (generation !== runtime.generation) return;
     noteForeignSessionPage(slotId, sessions);
+    sessionFeeds.noteListedSessions(slotId, sessions);
     const lanes = await resolveLaneCadence(
       slotId,
       laneResult,

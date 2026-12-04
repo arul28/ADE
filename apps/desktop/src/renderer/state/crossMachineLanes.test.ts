@@ -1911,13 +1911,19 @@ describe("cross-machine refresh scheduling", () => {
     // The machine's own list decides an unknown chat.
     expect(sessionPages).toBeGreaterThan(pagesBefore);
 
-    // Once that list has left it out, its next changes read nothing.
+    // Once that list has left it out, its next changes read only the chat.
     const pagesAfterList = sessionPages;
-    const scoutReads = getSession.mock.calls.filter(([id]) => id === scout.id).length;
     emit.session?.({ sessionId: scout.id, reason: "meta-updated" });
     await vi.advanceTimersByTimeAsync(2_000);
     expect(sessionPages).toBe(pagesAfterList);
-    expect(getSession.mock.calls.filter(([id]) => id === scout.id)).toHaveLength(scoutReads);
+    // A change of its settled state (a chat unsettled back into the page) asks the list again.
+    getSession.mockImplementation(async (sessionId: string) => (
+      sessionId === scout.id ? { ...scout, settledAt: "2026-07-20T11:00:00.000Z" } : visible
+    ));
+    emit.session?.({ sessionId: scout.id, reason: "meta-updated" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(sessionPages).toBeGreaterThan(pagesAfterList);
+    expect(unionSessionIds()).toEqual(["chat-visible"]);
 
     // A known row still updates from its single read.
     emit.session?.({ sessionId: visible.id, reason: "meta-updated" });
