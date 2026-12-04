@@ -31,5 +31,5 @@ daex archive summary --text                    # counts per kind, what is 14+ da
 
 Restoring is the person's (the CTO role), not an agent's: `daex archive restore <kind>:<id>`. Deleting is the
 user's alone: agents and automations are refused. When old archived items pile
-up, tell the user and point them to Settings → Archive; do not try to delete
+up, tell the user and point them to Settings → Deleted & Archived; do not try to delete
 them yourself.

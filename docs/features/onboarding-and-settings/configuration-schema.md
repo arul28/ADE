@@ -71,10 +71,19 @@ table is `projectConfigAccountKeys.ts`: PR polling, transcript gists and
 branch mapping, Jira project keys (joined), the Linear batch prompt, most of
 `ai.*` (`customModelSlugs` joined), `laneEnvInit` and each test suite
 (`tests.suite.<id>`). These stay on the computer: `ai.apiKeys` (the key store),
-`ai.localProviders`, `ai.customProviders`, `ai.chat.scheduledWorkPaused`,
-`ai.chat.continueAfterRestart`, `ai.chat.jevZenCreditEnabled` (spends this
-computer's Zen sign-in), the `writablePaths` lists, `browser`, and `linearSync`
-(no runtime code reads it).
+`ai.localProviders`, `ai.customProviders`, `ai.chat.continueAfterRestart`, `ai.chat.jevZenCreditEnabled` (spends this
+computer's Zen sign-in), the `writablePaths` lists, `browser`, and
+`linearSync` (no runtime code reads it).
+
+A key with a `home` in that table is saved elsewhere. Only a person's change
+writes its row; a file's value is never moved up.
+
+- `account`: one value for every project on every computer (scope `all`). The
+  chat's smart switches, prompt suggestions, `sendOnEnter` and
+  `scheduledWorkPaused`. Then the old repository row, then the file.
+- `computer`: `ai.disabledProviders`, under `device.<id>.`, for everything on
+  that computer (personal chats and scouts too). Then the old repository row,
+  then the file.
 
 - **Read**: the account value wins over the file. With no sign-in, no account
   store or no Git remote, the file alone decides.

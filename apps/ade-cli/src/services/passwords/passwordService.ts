@@ -528,19 +528,30 @@ export function createPasswordService(args: {
     return syncing;
   }
 
-  async function writeItem(id: string, secret: PasswordItemSecret | null): Promise<void> {
+  const writeItem = (id: string, secret: PasswordItemSecret | null): Promise<void> => writeItems([[id, secret]]);
+
+  /** Save (or, for null, delete) these items in one write of this computer's cache: all of them or none. */
+  async function writeItems(writes: ReadonlyArray<readonly [id: string, secret: PasswordItemSecret | null]>): Promise<void> {
     const accountId = await ensureOpened();
     const { key, epoch } = await vaultKey(accountId);
-    const envelope = secret ? JSON.stringify(sealPasswordItem(key, { accountId, itemId: id, epoch }, secret)) : null;
+    const sealed = writes.map(([id, secret]) => ({
+      id,
+      envelope: secret ? JSON.stringify(sealPasswordItem(key, { accountId, itemId: id, epoch }, secret)) : null,
+      deleted: secret === null,
+    }));
     await withCache(async () => {
       const cache = await readCache(accountId);
-      const known = cache.items.find((item) => item.id === id);
-      cache.pending = cache.pending.filter((write) => write.id !== id);
-      cache.pending.push({ id, envelope, deleted: secret === null, ifRevision: known?.revision ?? null });
+      for (const write of sealed) {
+        const known = cache.items.find((item) => item.id === write.id);
+        cache.pending = cache.pending.filter((other) => other.id !== write.id);
+        cache.pending.push({ ...write, ifRevision: known?.revision ?? null });
+      }
       await writeCache(cache);
     });
-    if (secret) opened.set(id, secret);
-    else opened.delete(id);
+    for (const [id, secret] of writes) {
+      if (secret) opened.set(id, secret);
+      else opened.delete(id);
+    }
     void sync().catch((error: unknown) => {
       logger.warn("passwords.sync_failed", { error: error instanceof Error ? error.name : "unknown" });
     });
@@ -619,6 +630,7 @@ export function createPasswordService(args: {
       return { accountId, opened };
     },
     writeItem,
+    writeItems,
     vaultKey,
     cacheView: (accountId) => withCache(() => readCache(accountId)),
   });
@@ -643,6 +655,7 @@ export function createPasswordService(args: {
       machineKind: args.machineKind,
       cloudEnabled: args.getCloudEnabled?.() ?? null,
       itemCount,
+      secretsForSeveralProjects: true,
     };
   }
 

@@ -1056,7 +1056,7 @@ function AdvancedFields({
         hint={
           <>
             More <code style={codeStyle}>{"{{VALUES}}"}</code> for the env files above, and environment variables for the setup
-            script. They aren't set in lane terminals.
+            script. They aren't set in lane terminals. Keys and passwords stay on this computer.
           </>
         }
       >

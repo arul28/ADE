@@ -91,7 +91,7 @@ function BrowserBehaviourSection() {
       group={`${BRAND.NAME} browser`}
       anchor="browser-settings"
       title="Browser behaviour"
-      hint="Machine-wide, like the browser profile itself."
+      hint={`For the ${BRAND.NAME} browser on this computer.`}
     >
       {loadStatus === "failed" ? (
         <Banner
@@ -137,7 +137,6 @@ function BrowserBehaviourSection() {
               <button
                 type="button"
                 className="ade-modern-btn"
-                data-size="sm"
                 disabled={busy != null || !snapshot}
                 onClick={() => void act(chooseFolder)}
               >
@@ -147,7 +146,6 @@ function BrowserBehaviourSection() {
                 <button
                   type="button"
                   className="ade-modern-btn"
-                  data-size="sm"
                   data-variant="ghost"
                   disabled={busy != null || !snapshot}
                   onClick={() => void act(() => browserSettingsActions.set({ downloadDir: null }))}
@@ -307,7 +305,6 @@ function BrowserTrustedCertificatesSection() {
                 <button
                   type="button"
                   className="ade-modern-btn"
-                  data-size="sm"
                   disabled={busy != null}
                   onClick={() => void revoke(certificate.id)}
                 >
@@ -327,7 +324,6 @@ function BrowserTrustedCertificatesSection() {
           <button
             type="button"
             className="ade-modern-btn"
-            data-size="sm"
             data-variant="ghost"
             disabled={busy != null}
             onClick={() => void revoke()}

@@ -14,6 +14,13 @@ func macDesktopIsMainDisplay(_ display: WorkToolsMacDesktopDisplay?) -> Bool {
   return origin.x == 0 && origin.y == 0
 }
 
+/// What a waiting line calls the computer whose screen this is.
+func macDesktopHostName(_ desktop: WorkToolsMacDesktopState?) -> String {
+  guard let desktop else { return "this lane's machine" }
+  if desktop.linuxDesktop != nil { return "the Linux computer" }
+  return desktop.windowsDesktop == nil ? "the Mac" : "the PC"
+}
+
 /// Turns host errors into phone copy. Mac Desktop driver errors cross the
 /// runtime boundary as `CODE: message`, while sync commands can also carry the
 /// code separately in `ADEErrorCode`. Strip either form before displaying it.
@@ -127,7 +134,8 @@ struct MacDesktopViewerOverlay: Equatable {
 func macDesktopViewerOverlay(
   phase: MacDesktopLiveSession.Phase,
   hasFrame: Bool,
-  hostError: String?
+  hostError: String?,
+  hostName: String = "the Mac"
 ) -> MacDesktopViewerOverlay? {
   let hostMessage = macDesktopVisibleMessage(hostError)
   switch phase {
@@ -139,7 +147,7 @@ func macDesktopViewerOverlay(
     return hasFrame ? nil : MacDesktopViewerOverlay(message: "Not connected.", busy: false, offersReconnect: true)
   case .connecting:
     return MacDesktopViewerOverlay(
-      message: hasFrame ? "Reconnecting…" : "Connecting to the Mac…",
+      message: hasFrame ? "Reconnecting…" : "Connecting to \(hostName)…",
       busy: true,
       offersReconnect: false
     )

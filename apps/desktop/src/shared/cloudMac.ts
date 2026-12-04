@@ -290,6 +290,27 @@ export function isNoMacViewUrl(raw: unknown): boolean {
     && url.pathname.length > NOMAC_VIEW_PATH.length;
 }
 
+/**
+ * What NoMac's viewer page says about itself, posted to the window that frames
+ * it by the reporter the desktop app puts in the page (`cloudMacViewPage.ts`).
+ */
+export type CloudMacViewReport =
+  | { kind: "state"; live: boolean; controlTaken: boolean }
+  | { kind: "snapshot"; dataUrl: string; width: number; height: number }
+  | { kind: "pip"; on: boolean };
+
+/** A message's report, checked: the page is another site's. */
+export function cloudMacViewReportOf(data: unknown): CloudMacViewReport | null {
+  const report = (data as { daexMacView?: unknown } | null)?.daexMacView as Record<string, unknown> | null | undefined;
+  if (!report || typeof report !== "object") return null;
+  if (report.kind === "state") return { kind: "state", live: report.live === true, controlTaken: report.controlTaken === true };
+  if (report.kind === "pip") return { kind: "pip", on: report.on === true };
+  const { dataUrl, width, height } = report;
+  if (report.kind !== "snapshot" || typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/jpeg;base64,")) return null;
+  if (typeof width !== "number" || typeof height !== "number" || !(width > 0) || !(height > 0)) return null;
+  return { kind: "snapshot", dataUrl, width, height };
+}
+
 /** A server's `POST /cloud/instances/:id/mac-view` answer, checked; null for anything else (another origin included). */
 export function cloudMacViewLinkOf(value: unknown): CloudMacViewLink | null {
   if (!value || typeof value !== "object") return null;

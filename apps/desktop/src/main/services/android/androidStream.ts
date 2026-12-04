@@ -17,7 +17,7 @@
  */
 
 import type { Logger } from "../logging/logger";
-import { carryExpected } from "../../../shared/expectedError";
+import { carryExpected, markExpected } from "../../../shared/expectedError";
 import { getErrorMessage } from "../shared/utils";
 import type {
   AndroidEmulatorErrorCode,
@@ -354,7 +354,10 @@ export function createAndroidStreamHub() {
           });
           const result = await Promise.race([device.firstConfig.promise.then(() => "config" as const), timedOut]);
           if (timer) clearTimeout(timer);
-          if (device.stopped) throw new AndroidStreamError("ANDROID_NOT_RUNNING", "The stream was stopped while it was starting.");
+          if (device.stopped) {
+            // Not `ANDROID_NOT_RUNNING`: the device runs, so a viewer that still wants it asks again.
+            throw markExpected(new AndroidStreamError("ANDROID_STREAM_FAILED", "The stream was stopped while it was starting."), "user");
+          }
           if (result === "timeout") {
             throw new AndroidStreamError("ANDROID_STREAM_FAILED", `The emulator sent no video within ${FIRST_CONFIG_TIMEOUT_MS / 1000} s.`);
           }

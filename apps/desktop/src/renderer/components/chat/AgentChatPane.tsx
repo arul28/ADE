@@ -662,7 +662,7 @@ import {
   type AiStatusCacheInvalidatedEventDetail,
   type AiStatusCacheUpdatedEventDetail,
 } from "../../lib/aiDiscoveryCache";
-import { getProjectConfigCached } from "../../lib/projectConfigCache";
+import { getProjectConfigCached, onProjectConfigChanged } from "../../lib/projectConfigCache";
 import {
   buildOptimisticChatLaunchSnapshot,
   chatLaunchStore,
@@ -11608,6 +11608,25 @@ export function AgentChatPane({
       cancelled = true;
     };
   }, [initialSessionSummary, lockSessionId, projectRoot, refreshAvailableModels, refreshSessions]);
+
+  // "Send with Enter" applies to a chat that is already open.
+  useEffect(() => {
+    if (!projectRoot) return undefined;
+    let cancelled = false;
+    const off = onProjectConfigChanged(() => {
+      void getProjectConfigCached({ projectRoot, pin: chatRuntimePinRef.current })
+        .then((snapshot) => {
+          if (!cancelled) setSendOnEnter(snapshot.effective.ai?.chat?.sendOnEnter ?? true);
+        })
+        .catch(() => {
+          // Keep the last answer.
+        });
+    });
+    return () => {
+      cancelled = true;
+      off();
+    };
+  }, [projectRoot]);
 
   useEffect(() => {
     const isFreshDraft = !selectedSessionId && selectedEvents.length === 0;

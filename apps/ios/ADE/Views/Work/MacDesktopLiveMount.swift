@@ -8,12 +8,14 @@ import SwiftUI
 func mountMacDesktopLiveSession(
   laneId: String,
   subscriptionId: String,
+  hostName: String,
   using syncService: SyncService
 ) -> MacDesktopLiveSession {
   let session = MacDesktopLiveSession(
     laneId: laneId,
     subscriptionId: subscriptionId,
-    viewerLabel: MacDesktopLiveSession.defaultViewerLabel()
+    viewerLabel: MacDesktopLiveSession.defaultViewerLabel(),
+    hostName: hostName
   )
   syncService.registerMacDesktopStream(
     laneId: laneId,
@@ -30,12 +32,14 @@ func mountBotScreenLiveSession(
   screen: MacDesktopLiveSession.BotScreen,
   ownerId: String,
   subscriptionId: String,
+  hostName: String,
   using syncService: SyncService
 ) -> MacDesktopLiveSession {
   let session = MacDesktopLiveSession(
     laneId: ownerId,
     subscriptionId: subscriptionId,
     viewerLabel: MacDesktopLiveSession.defaultViewerLabel(),
+    hostName: hostName,
     botScreen: screen
   )
   syncService.registerMacDesktopStream(

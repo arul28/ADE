@@ -1,10 +1,10 @@
 import { COLORS, SANS_FONT } from "../../lanes/laneDesignTokens";
 
 /**
- * In place of a control for something a project copy saves (turning a
- * provider off, local model servers, custom providers and slugs, compaction),
- * on a computer this page reaches without a copy of the repository.
- * `sentence` says what it is, e.g. "Turning a provider off is saved per project."
+ * In place of a control that goes through a project copy (turning a provider
+ * off, local model servers, custom providers and slugs, compaction), on a
+ * computer this page reaches without a copy of the repository.
+ * `sentence` says what it is, e.g. "Codex is turned on or off for each computer."
  */
 export function ProjectConfigNote({ machineName, sentence }: { machineName: string; sentence: string }) {
   return (

@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { QUICK_SLOTS_STORAGE_KEY, type QuickSlotsPreferences } from "../../shared/quickSlots";
+import { QUICK_SLOTS_ACCOUNT_KEY, type QuickSlotsPreferences } from "../../shared/quickSlots";
 import { fetchAccountStatus, subscribeAccountStatus } from "../lib/account";
 import { startAccountSettingsSync, type AccountSyncedSetting } from "../lib/accountSettingsSync";
 import { useQuickSlotsStore } from "./quickSlotsStore";
@@ -47,8 +47,7 @@ const ownStorage: Pick<Storage, "getItem" | "setItem"> = {
 };
 
 const QUICK_SLOTS_SETTING: AccountSyncedSetting<QuickSlotsStoreState> = {
-  // The account key is the local storage key's own name: one name, not two.
-  key: QUICK_SLOTS_STORAGE_KEY.replace(/^ade\./, ""),
+  key: QUICK_SLOTS_ACCOUNT_KEY,
   scope: "account",
   read: accountValueOf,
   apply: (state, value) => state.applyAccount(value),

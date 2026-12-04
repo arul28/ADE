@@ -42,6 +42,7 @@ export const ADE_ACTION_DOMAIN_NAMES = [
   "cloud_phone",
   "mcp_registry",
   "account_settings",
+  "settings",
   "account_vault",
   "linear_credentials",
   "linear_oauth",

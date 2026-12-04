@@ -1344,6 +1344,8 @@ export const IPC = {
   cloudSetPhoneProvider: "ade.cloud.setPhoneProvider",
   /** A signed NoMac view link for a running DAEX Cloud Mac's screen (`CloudMacViewLink`, or null from an older server). Account level: no pin. */
   cloudMacView: "ade.cloud.macView",
+  /** Opens or closes the picture-in-picture window of a NoMac view page this window frames. This window only: no pin. */
+  cloudMacViewPictureInPicture: "ade.cloud.macViewPictureInPicture",
   cloudPickPlanCleanup: "ade.cloud.pickPlanCleanup",
   /** Enters a friend's invite (a link or a code) for this account (`CloudInviteRedeemOutcome`). Account level: no pin. */
   cloudRedeemInvite: "ade.cloud.redeemInvite",

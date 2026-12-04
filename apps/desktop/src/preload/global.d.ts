@@ -992,6 +992,7 @@ import type {
   SetDefaultLaneTemplateArgs,
   NewLaneDefaultsSnapshot,
   NewLaneDefaultsPatch,
+  SetComputerBranchNamesArgs,
   ResolveLaneBranchVarsArgs,
   ResolveLaneBranchVarsResult,
   ApplyLaneTemplateArgs,
@@ -2831,6 +2832,10 @@ declare global {
         getNewLaneDefaults: (pin: OpenProjectBinding) => Promise<NewLaneDefaultsSnapshot>;
         setNewLaneDefaults: (
           args: { defaults: NewLaneDefaultsPatch },
+          pin: OpenProjectBinding,
+        ) => Promise<NewLaneDefaultsSnapshot>;
+        setComputerBranchNames: (
+          args: SetComputerBranchNamesArgs,
           pin: OpenProjectBinding,
         ) => Promise<NewLaneDefaultsSnapshot>;
         getDefaultTemplate: (pin: OpenProjectBinding) => Promise<string | null>;
@@ -5585,6 +5590,8 @@ declare global {
          * (`mac_not_running`, `not_a_mac`) throws with the server's sentence.
          */
         macView?: (instanceId: string, input?: { control?: boolean }) => Promise<CloudMacViewLink | null>;
+        /** Opens or closes a framed NoMac page's picture-in-picture window; false when it couldn't. Desktop app only, as the page's own reports are. */
+        macViewPictureInPicture?: (url: string, on: boolean) => Promise<boolean>;
         /**
          * Enters a friend's invite: the pasted link (https or ade://) or the bare
          * code (no pin: account level). Once per account, never changed, within

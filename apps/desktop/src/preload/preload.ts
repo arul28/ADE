@@ -1094,6 +1094,7 @@ import type {
   GetLaneTemplateArgs,
   SetDefaultLaneTemplateArgs,
   NewLaneDefaultsPatch,
+  SetComputerBranchNamesArgs,
   NewLaneDefaultsSnapshot,
   ResolveLaneBranchVarsArgs,
   ResolveLaneBranchVarsResult,
@@ -9288,6 +9289,14 @@ const adeBridge = {
       callPinnedOrBoundRuntimeActionOr<NewLaneDefaultsSnapshot>(pin, "lane", "setNewLaneDefaults", { args }, () =>
         ipcRenderer.invoke(IPC.lanesSetNewLaneDefaults, args),
       ),
+    /** One computer's own branch names for the project on the machine `pin` names. */
+    setComputerBranchNames: async (
+      args: SetComputerBranchNamesArgs,
+      pin?: OpenProjectBinding | null,
+    ): Promise<NewLaneDefaultsSnapshot> =>
+      callPinnedOrBoundRuntimeActionOr<NewLaneDefaultsSnapshot>(pin, "lane", "setComputerBranchNames", { args }, async () => {
+        throw new Error("Branch names per computer need your account. Sign in, then try again.");
+      }),
     getDefaultTemplate: async (pin?: OpenProjectBinding | null): Promise<string | null> =>
       callPinnedOrBoundRuntimeActionOr(pin, "lane", "getDefaultTemplate", {}, () =>
         ipcRenderer.invoke(IPC.lanesGetDefaultTemplate),
@@ -15621,6 +15630,9 @@ const adeBridge = {
     // Account-level, so no pin: a signed NoMac link to a running DAEX Cloud Mac's screen (watch only unless `control`). Null from an older server.
     macView: (instanceId: string, input?: { control?: boolean }): Promise<CloudMacViewLink | null> =>
       ipcRenderer.invoke(IPC.cloudMacView, { instanceId, control: input?.control === true }),
+    // A page this window frames, so no pin.
+    macViewPictureInPicture: (url: string, on: boolean): Promise<boolean> =>
+      ipcRenderer.invoke(IPC.cloudMacViewPictureInPicture, { url, on }),
     redeemInvite: (code: string): Promise<CloudInviteRedeemOutcome> => ipcRenderer.invoke(IPC.cloudRedeemInvite, { code }),
     openBillingPortal: (): Promise<{ opened: boolean }> => ipcRenderer.invoke(IPC.cloudOpenBillingPortal),
     openFreeUnlock: (): Promise<{ opened: boolean; unlocked: boolean }> => ipcRenderer.invoke(IPC.cloudOpenFreeUnlock),

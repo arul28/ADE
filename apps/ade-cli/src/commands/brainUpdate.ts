@@ -150,7 +150,7 @@ async function resolveRequestedBrainVersion(
   const runningTrack = deps.currentVersion ? updateTrackOfVersion(deps.currentVersion) : track;
   if (runningTrack !== track) {
     throw new Error(
-      `This machine's switch to ${updateTrackLabel(track)} didn't finish. Finish it in ${BRAND.NAME} › Settings › About, or pass --version.`,
+      `This machine's switch to ${updateTrackLabel(track)} didn't finish. Finish it in ${BRAND.NAME} › Settings › General, or pass --version.`,
     );
   }
   if (track !== "beta") return { version: options.version, track };

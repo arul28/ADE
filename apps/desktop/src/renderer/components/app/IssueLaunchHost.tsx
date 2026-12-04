@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   clearPendingIssueLaunchRequest,
+  notifyIssueLaunchRequestClosed,
   subscribeIssueLaunchRequests,
   takePendingIssueLaunchRequest,
   type IssueLaunchRequest,
@@ -40,20 +41,32 @@ export function IssueLaunchHost() {
   const [initialRequest, setInitialRequest] = useState<PendingIssueLaunchRequest | null>(null);
   const [Content, setContent] = useState<IssueLaunchHostContentComponent | null>(() => cachedContent);
 
+  const Resolved = Content ?? cachedContent;
+  const contentReady = activated && Resolved !== null;
+
   useEffect(() => {
-    if (activated) return undefined;
+    // Keep listening until the lazy content chunk actually mounts and installs
+    // its own subscription, so a second request arriving mid-load is never
+    // dropped and the superseded request is closed cleanly.
+    if (contentReady) return undefined;
+    const accept = (next: PendingIssueLaunchRequest) => {
+      setInitialRequest((prev) => {
+        if (prev && prev.nonce !== next.nonce) {
+          notifyIssueLaunchRequestClosed(prev.nonce);
+        }
+        return next;
+      });
+      setActivated(true);
+    };
     const pending = takePendingIssueLaunchRequest();
     if (pending) {
-      setInitialRequest(pending);
-      setActivated(true);
-      return undefined;
+      accept(pending);
     }
     return subscribeIssueLaunchRequests((next) => {
       clearPendingIssueLaunchRequest();
-      setInitialRequest(next);
-      setActivated(true);
+      accept(next);
     });
-  }, [activated]);
+  }, [contentReady]);
 
   useEffect(() => {
     if (!activated || Content) return undefined;
@@ -66,8 +79,6 @@ export function IssueLaunchHost() {
     };
   }, [activated, Content]);
 
-  if (!activated) return null;
-  const Resolved = Content ?? cachedContent;
-  if (!Resolved) return null;
+  if (!activated || !Resolved) return null;
   return <Resolved initialRequest={initialRequest} />;
 }

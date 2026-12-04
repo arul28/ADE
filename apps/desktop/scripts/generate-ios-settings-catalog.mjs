@@ -33,6 +33,7 @@ async function loadLists() {
         contents: [
           'export { SETTINGS_ENTRIES, settingsEntryLabel } from "./settingsManifest";',
           'export { listedSettingAgentAccessIds, settingIsProtected } from "./settingsAgentAccess";',
+          'export { SETTING_VALUES } from "./settingValues";',
           'export { OPEN_PLACES } from "./openPlaces";',
         ].join("\n"),
         resolveDir: path.join(desktopRoot, "src/shared"),
@@ -56,7 +57,7 @@ function swiftString(value) {
 
 // The agent/owner lists name settings by id. A renamed or mistyped id would
 // quietly make an agent setting the person's (or the reverse), so it fails here.
-function checkAccessLists({ SETTINGS_ENTRIES, listedSettingAgentAccessIds }) {
+function checkAccessLists({ SETTINGS_ENTRIES, SETTING_VALUES, listedSettingAgentAccessIds }) {
   const known = new Set(SETTINGS_ENTRIES.map((entry) => entry.id));
   const seen = new Set();
   const problems = [];
@@ -64,6 +65,9 @@ function checkAccessLists({ SETTINGS_ENTRIES, listedSettingAgentAccessIds }) {
     if (!known.has(id)) problems.push(`${id} is not a settings entry`);
     if (seen.has(id)) problems.push(`${id} is listed twice`);
     seen.add(id);
+  }
+  for (const value of SETTING_VALUES) {
+    if (!known.has(value.entryId)) problems.push(`${value.entryId} (settingValues.ts: ${value.id}) is not a settings entry`);
   }
   if (problems.length > 0) {
     const file = path.relative(process.cwd(), path.join(desktopRoot, "src/shared/settingsAgentAccess.ts"));

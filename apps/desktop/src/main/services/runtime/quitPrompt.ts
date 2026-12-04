@@ -47,6 +47,8 @@ export type QuitPrompt = {
   ) => Promise<boolean>;
   /** "Repair service" from this prompt is running, including the resumes after it. */
   isRepairing: () => boolean;
+  asksBeforeQuit: () => boolean;
+  setAskBeforeQuit: (ask: boolean) => boolean;
 };
 
 const QUIT_CHOICES: ReadonlySet<string> = new Set<QuitPromptChoice>(["quit", "keep", "repair", "system_settings"]);
@@ -270,5 +272,5 @@ export function createQuitPrompt(deps: QuitPromptDeps): QuitPrompt {
     return true;
   };
 
-  return { confirm, isRepairing: () => repairing };
+  return { confirm, isRepairing: () => repairing, asksBeforeQuit: readAskBeforeQuit, setAskBeforeQuit: writeAskBeforeQuit };
 }

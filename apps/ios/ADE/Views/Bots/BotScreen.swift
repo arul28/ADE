@@ -1356,7 +1356,7 @@ private struct BotScreenWatchSection: View {
     .onChange(of: scenePhase) { _, phase in
       if phase == .active {
         if watching { startSession() }
-      } else {
+      } else if phase == .background {
         stopSession()
       }
     }
@@ -1384,6 +1384,7 @@ private struct BotScreenWatchSection: View {
       screen: .init(botId: bot.id, machineKey: machineKey, width: screen.width, height: screen.height),
       ownerId: screen.ownerId,
       subscriptionId: subscriptionId,
+      hostName: homeLabel,
       using: syncService
     )
     session = mounted

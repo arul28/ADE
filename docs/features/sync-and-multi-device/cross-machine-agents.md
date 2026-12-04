@@ -120,7 +120,7 @@ survive between runs. A new copy waits up to 20 s, else answers
 - **Where it shows.** The chat's brain records each forwarded shell and
   simulator call in memory (`noteRemoteWork`); the chat's row and header show
   that machine's mark ([tool-use marks](../terminals-and-sessions/ui-surfaces.md#tool-use-marks)),
-  whose menu lists the commands and Stop. Settings › Machines lists copies
+  whose menu lists the commands and Stop. Settings › Your computers lists copies
   (`remote_work.list`, `remote_work.delete`).
 
 ## Choosing a machine for new work

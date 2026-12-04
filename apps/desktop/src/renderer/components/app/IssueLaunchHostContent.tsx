@@ -86,10 +86,22 @@ export function IssueLaunchHostContent({ initialRequest }: { initialRequest?: Pe
 
   useEffect(() => {
     const pending = takePendingIssueLaunchRequest();
-    if (pending) setRequest(pending);
+    if (pending) {
+      setRequest((prev) => {
+        if (prev && prev.nonce !== pending.nonce) {
+          notifyIssueLaunchRequestClosed(prev.nonce);
+        }
+        return pending;
+      });
+    }
     return subscribeIssueLaunchRequests((next) => {
       clearPendingIssueLaunchRequest();
-      setRequest(next);
+      setRequest((prev) => {
+        if (prev && prev.nonce !== next.nonce) {
+          notifyIssueLaunchRequestClosed(prev.nonce);
+        }
+        return next;
+      });
       updateStates(() => new Map());
       batchConfigByIssueRef.current.clear();
       batchMachineByIssueRef.current.clear();

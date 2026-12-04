@@ -92,5 +92,38 @@ export function invalidateProjectConfigCache(projectRoot?: string | null): void 
   }
 }
 
+const changeListeners = new Set<() => void>();
+let stopWatchingChanges: (() => void) | null = null;
+
+/** A setting was saved: no cached config is current, and open chats read it again. */
+export function noteProjectConfigSaved(): void {
+  configCache.clear();
+  for (const listener of [...changeListeners]) listener();
+}
+
+/**
+ * Called when a project's settings may have changed: saved in Settings, pulled
+ * from the account, or changed elsewhere while the window was in the back.
+ */
+export function onProjectConfigChanged(listener: () => void): () => void {
+  changeListeners.add(listener);
+  if (!stopWatchingChanges) {
+    // The 10 second cache answers a burst of focus events.
+    const onFocus = () => { for (const each of [...changeListeners]) each(); };
+    window.addEventListener("focus", onFocus);
+    const offAccount = window.ade?.accountSettings?.onChanged?.(noteProjectConfigSaved) ?? null;
+    stopWatchingChanges = () => {
+      window.removeEventListener("focus", onFocus);
+      offAccount?.();
+    };
+  }
+  return () => {
+    changeListeners.delete(listener);
+    if (changeListeners.size) return;
+    stopWatchingChanges?.();
+    stopWatchingChanges = null;
+  };
+}
+
 /** A sign-out or another account: every project config goes; this computer's own entries go too (the keys mix folders and pins), which costs one extra read. A read on its way writes only into its own entry, so it cannot refill one. */
 registerAccountOwnedCache("projectConfigCache", () => configCache.clear());

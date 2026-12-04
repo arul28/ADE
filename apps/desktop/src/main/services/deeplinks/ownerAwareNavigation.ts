@@ -383,6 +383,6 @@ export function ownerNavigationFailureCopy(
   return {
     title: "Couldn’t open this",
     message: `${BRAND.NAME} couldn’t open this on the computer and project that own it.`,
-    detail: `${detail}\n\nCheck the computer in Settings → Computers, then open it again.`,
+    detail: `${detail}\n\nCheck the computer in Settings → Your computers, then open it again.`,
   };
 }

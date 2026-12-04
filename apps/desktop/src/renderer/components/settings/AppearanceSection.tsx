@@ -31,6 +31,8 @@ import {
   resolveThemeById,
   type ResolvedAdeThemePalette,
 } from "../../../shared/theme";
+import { modifierChordLabel } from "../../lib/platform";
+import { setAppZoom, useAppZoom } from "../../lib/appZoom";
 import { ModernRow, ModernSection, SettingsColumn, SettingsSectionAction, SettingsSelect, SettingsToggle } from "./primitives";
 import { Banner } from "../ui/notice";
 import { TerminalSettings } from "./AppearanceTerminal";
@@ -54,6 +56,7 @@ import { addUserScene, removeUserScene, userSceneUrl } from "../../scene/userSce
 import { backdropThemeFromScene } from "../../scene/scenePalette";
 import { MiniChrome, SANS_FONT_LABELS, UserSceneThumb, gradientSceneBackground } from "./appearanceArt";
 import { AppearanceScheduleSettings } from "./AppearanceScheduleSettings";
+import { SharedSettingsButton } from "./where/SharedSettingsButton";
 import "./AppearanceSection.css";
 import { AdeWordmark } from "../ui/AdeWordmark";
 import { BRAND } from "../../../shared/brand";
@@ -111,6 +114,27 @@ function isShortcutBlocked(target: EventTarget | null): boolean {
   return target.closest("[role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox']") != null;
 }
 
+const ZOOM_CHOICES = [80, 90, 100, 110, 120, 130, 150];
+
+function ZoomRow() {
+  const zoom = useAppZoom();
+  const choices = ZOOM_CHOICES.includes(zoom) ? ZOOM_CHOICES : [...ZOOM_CHOICES, zoom].sort((left, right) => left - right);
+  return (
+    <ModernRow
+      title="Size of everything"
+      hint={`${modifierChordLabel("+")} and ${modifierChordLabel("-")} change it from any page.`}
+      control={(
+        <SettingsSelect
+          ariaLabel="Zoom"
+          value={String(zoom)}
+          onChange={(next) => setAppZoom(Number(next))}
+          options={choices.map((value) => ({ value: String(value), label: `${value}%` }))}
+        />
+      )}
+    />
+  );
+}
+
 export function AppearanceSection() {
   const resetThemeAndChatFontDefaults = useAppStore((s) => s.resetThemeAndChatFontDefaults);
   const [customizerOpen, setCustomizerOpen] = useState(false);
@@ -166,6 +190,18 @@ export function AppearanceSection() {
       <div className="ade-appearance">
        <div className="ade-ap-layout">
         <div className="ade-ap-main">
+          <SharedSettingsButton group="look" setting="This look">
+            {(button) => (
+              <div className="ade-ap-rowcard">
+                <div>
+                  <div className="ade-ap-rowtitle">Use this look on</div>
+                  <div className="ade-ap-rowhint">Theme, background, schedule, fonts and motion. Zoom and terminal text stay on each computer.</div>
+                </div>
+                {button}
+              </div>
+            )}
+          </SharedSettingsButton>
+
           <ModernSection group="Theme" anchor="theme" title="Mode" hint="Light, dark, or follow your system.">
             <ModeCards />
           </ModernSection>
@@ -203,7 +239,7 @@ export function AppearanceSection() {
             group="Background"
             anchor="schedule"
             title="Schedule"
-            hint="Change the whole look by time of day: theme, mode, background and fonts. Only on this computer."
+            hint="Change the whole look by time of day: theme, mode, background and fonts."
           >
             <AppearanceScheduleSettings />
           </ModernSection>
@@ -226,6 +262,10 @@ export function AppearanceSection() {
               sample="fn main() {}"
               ariaLabel="Code font"
             />
+          </ModernSection>
+
+          <ModernSection group="Interface" anchor="zoom" title="Zoom">
+            <ZoomRow />
           </ModernSection>
 
           <ModernSection group="Interface" anchor="reduce-motion" title="Motion">

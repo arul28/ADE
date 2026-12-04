@@ -71,10 +71,10 @@ const READ_ONLY_COMMANDS: ReadonlyMap<string, ReadonlySet<string> | true> = new 
   ["help", true],
   ["doctor", true],
   ["search", true],
-  // `find` reads the built-in settings list; nothing reaches the brain.
-  ["settings", new Set(["find", "search", "where"])],
-  ["setting", new Set(["find", "search", "where"])],
-  ["config", new Set(["find", "search", "where"])],
+  // `find` and `list` read the built-in settings lists; `get` reads one value.
+  ["settings", new Set(["find", "search", "where", "list", "ls", "get"])],
+  ["setting", new Set(["find", "search", "where", "list", "ls", "get"])],
+  ["config", new Set(["find", "search", "where", "list", "ls", "get"])],
   ["auth", new Set(["status"])],
   // Connected or not, and as whom; never a credential.
   // Saved logins: sites and usernames, never a value (codes and texts need full access).

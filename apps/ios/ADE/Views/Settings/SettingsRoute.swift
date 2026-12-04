@@ -11,16 +11,16 @@ import SwiftUI
 enum SettingsRoute: String, CaseIterable, Identifiable, Hashable {
   case machines
   case general
-  case account
-  case usage
-  case chat
-  case providers
-  case integrations
   /// The account's ADE Cloud (the desktop's own sidebar tab). Listed only
   /// with access (`cloudAvailable && cloudSupported`).
   case adeCloud
+  case account
+  case usage
   case notifications
   case appearance
+  case chat
+  case providers
+  case integrations
   case lanes
   /// The lanes of the open project this account shares with other people,
   /// from every live computer with the project (the desktop's Sharing page,
@@ -49,7 +49,7 @@ enum SettingsRoute: String, CaseIterable, Identifiable, Hashable {
     case .appearance: return "Appearance"
     case .lanes: return "Lanes"
     case .sharing: return "Sharing"
-    case .agents: return "Agents"
+    case .agents: return "Spend cap"
     case .deletedArchived: return "Deleted & Archived"
     case .machines: return "Machines"
     case .advanced: return "Advanced"
@@ -118,27 +118,26 @@ enum SettingsRoute: String, CaseIterable, Identifiable, Hashable {
 
   var group: SettingsRouteGroup {
     switch self {
-    case .machines, .general: return .overview
-    case .account, .usage: return .you
-    case .chat, .providers, .integrations, .adeCloud, .notifications, .appearance: return .app
-    case .lanes, .sharing, .agents, .deletedArchived: return .project
-    case .advanced: return .system
+    case .machines, .general, .adeCloud: return .overview
+    case .account, .usage, .notifications, .appearance: return .you
+    case .chat, .providers, .integrations: return .agents
+    case .lanes, .sharing, .agents, .deletedArchived: return .projects
+    case .advanced: return .computers
     }
   }
 }
 
-/// The desktop sidebar's groups (`SETTINGS_GROUPS`). Machines and General are
-/// rows above them with no heading of their own.
+/// The desktop sidebar's groups (`SETTINGS_GROUPS`). The first has no heading.
 enum SettingsRouteGroup: CaseIterable {
-  case overview, you, app, project, system
+  case overview, you, agents, projects, computers
 
   var title: String? {
     switch self {
     case .overview: return nil
     case .you: return "You"
-    case .app: return "App"
-    case .project: return "Project"
-    case .system: return "System"
+    case .agents: return "Agents"
+    case .projects: return "Projects"
+    case .computers: return "Computers"
     }
   }
 }

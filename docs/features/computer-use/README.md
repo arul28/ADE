@@ -174,7 +174,7 @@ command (held while recording). See
 [An agent is using the browser](../chat/README.md#an-agent-is-using-the-browser).
 
 **Who can use the DAEX browser.** One machine-wide setting, in the browser's ⋯
-menu and Settings → Behaviour: **All agents, all lanes** (default), **Agents in
+menu and Settings → Browser: **All agents, all lanes** (default), **Agents in
 lanes I approve** (asked once per lane) or **Chats I approve** (once per chat).
 One answer covers every site. Keys in the dialog's first 0.6 s are ignored.
 Grants live in the desktop's global state. Electron main decides for every

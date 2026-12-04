@@ -1742,7 +1742,7 @@ export function createLaneService({
   let validateNewLaneTemplateId: ((templateId: string) => void) | null = null;
   const getNewLaneDefaultsForCreate = (): NewLaneDefaults => {
     try {
-      return newLaneSettings?.getDefaults() ?? DEFAULT_NEW_LANE_DEFAULTS;
+      return newLaneSettings?.getDefaultsHere() ?? DEFAULT_NEW_LANE_DEFAULTS;
     } catch (error) {
       logger.warn("lanes.new_lane_defaults_read_failed", {
         error: error instanceof Error ? error.message : String(error),
@@ -10376,6 +10376,7 @@ export function createLaneService({
     },
 
     setNewLaneDefaults: branchNamingApi.setNewLaneDefaults,
+    setComputerBranchNames: branchNamingApi.setComputerBranchNames,
 
     checkBranchName: branchNamingApi.checkBranchName,
 

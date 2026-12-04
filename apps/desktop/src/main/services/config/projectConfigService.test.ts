@@ -1572,12 +1572,14 @@ describe("projectConfigService - settings that follow the account", () => {
     const localPath = path.join(adeDir, "local.yaml");
     fs.writeFileSync(localPath, YAML.stringify({ version: 1, ...(typeof local === "function" ? local(root) : local) }), "utf8");
     const service = createProjectConfigService({ projectRoot: root, adeDir, projectId: name, db: makeDb(), logger });
-    const origin = { url: ORIGIN };
+    const origin: { url: string | null } = { url: ORIGIN };
+    const device: { id: string | null } = { id: name };
     const account: { id: string | null; store: ReturnType<typeof makeAccountStore> } = { id: "user_1", store };
     service.setAccountSettingsStore({
       backend: () => account.store.backend,
       accountUserId: () => account.id,
       readOriginUrl: () => origin.url,
+      computer: () => device.id,
       statePath: path.join(adeDir, "account-settings-move.state.json"),
     });
     const file = () => YAML.parse(fs.readFileSync(localPath, "utf8")) as Record<string, any>;
@@ -1587,7 +1589,7 @@ describe("projectConfigService - settings that follow the account", () => {
       change(local);
       return service.save({ shared: snapshot.shared, local, baseLocalHash: snapshot.trust.localHash });
     };
-    return { service, file, edit, logger, root, origin, account };
+    return { service, file, edit, logger, root, origin, device, account };
   }
 
   // acme/widgets became acme/renamed after its settings moved to the account:
@@ -1834,5 +1836,72 @@ describe("projectConfigService - settings that follow the account", () => {
 
     b.edit((local) => { local.github.prPollingIntervalSeconds = 300; });
     expect(a.service.get().effective.github?.prPollingIntervalSeconds).toBe(300);
+  });
+
+  it("a switch for the whole account reaches every project only when a person changes it, and one project's old pause never spreads", () => {
+    const store = makeAccountStore();
+    const paused = (computer: ReturnType<typeof makeComputer>) => computer.service.get().effective.ai?.chat?.scheduledWorkPaused === true;
+    const a = makeComputer("pause-a", store, { ai: { chat: { scheduledWorkPaused: true } } });
+    const b = makeComputer("pause-b", store, {});
+    b.origin.url = "https://github.com/acme/other.git";
+    const noRemote = makeComputer("pause-c", store, {});
+    noRemote.origin.url = null;
+    const all = [a, b, noRemote];
+
+    all.forEach((computer) => computer.service.moveSettingsToAccount());
+    a.edit((local) => { local.github = { autoMapByBranch: true }; });
+    expect(all.map(paused)).toEqual([true, false, false]);
+    expect([...store.rows.keys()].filter((key) => key.includes("scheduledWorkPaused"))).toEqual([]);
+
+    // "Pause all" said out loud, where this project's own pause is already on.
+    const { shared, local } = a.service.get();
+    a.service.saveChosen({ shared, local }, ["ai", "chat", "scheduledWorkPaused"]);
+    expect(all.map(paused)).toEqual([true, true, true]);
+
+    a.service.updateAiConfig({ chat: { scheduledWorkPaused: false } });
+    expect(a.file().ai.chat.scheduledWorkPaused).not.toBe(true);
+    // Twice: the second change meets files that hold the first one's value.
+    for (const [by, on] of [[b, true], [noRemote, false], [b, true], [a, false], [noRemote, true]] as const) {
+      by.service.updateAiConfig({ chat: { scheduledWorkPaused: on } });
+      expect(all.map(paused)).toEqual([on, on, on]);
+    }
+
+    // Reset elsewhere: a project with no remote doesn't bring back the copy in its file.
+    noRemote.edit((local) => { delete local.ai.chat.scheduledWorkPaused; });
+    b.service.updateAiConfig({ chat: { scheduledWorkPaused: true } });
+    noRemote.service.updateAiConfig({ chat: { promptSuggestionsEnabled: false } });
+    expect(noRemote.file().ai.chat.scheduledWorkPaused).toBe(true);
+    b.edit((local) => { delete local.ai.chat.scheduledWorkPaused; });
+    expect(paused(noRemote)).toBe(false);
+    b.service.updateAiConfig({ chat: { scheduledWorkPaused: true } });
+
+    // Signed out, the file is the setting again, for that computer only.
+    b.account.id = null;
+    b.edit((local) => { local.ai = { chat: { scheduledWorkPaused: false } }; });
+    expect(all.map(paused)).toEqual([true, false, true]);
+  });
+
+  it("turning a provider off affects only that computer, in all its projects, starting from the list in effect", () => {
+    const store = makeAccountStore();
+    store.rows.set(`${SCOPE}|ai.disabledProviders`, ["droid"]);
+    const off = (computer: ReturnType<typeof makeComputer>) => computer.service.get().effective.ai?.disabledProviders ?? [];
+    const laptop = makeComputer("laptop", store, {});
+    const laptopOther = makeComputer("laptop", store, {});
+    laptopOther.origin.url = "https://github.com/acme/other.git";
+    // Personal chats and projects with no remote follow it too.
+    const laptopNoRemote = makeComputer("laptop", store, {});
+    laptopNoRemote.origin.url = null;
+    const desktop = makeComputer("desktop", store, {});
+    for (const computer of [laptop, laptopOther, desktop]) computer.service.moveSettingsToAccount();
+
+    laptop.service.updateAiConfig({ disabledProviders: [...off(laptop), "qwen"] });
+    expect([off(laptop), off(laptopOther), off(desktop)]).toEqual([["droid", "qwen"], ["droid", "qwen"], ["droid"]]);
+    expect(off(laptopNoRemote)).toEqual(["droid", "qwen"]);
+    laptopNoRemote.service.updateAiConfig({ disabledProviders: ["qwen"] });
+    expect([off(laptop), off(desktop)]).toEqual([["qwen"], ["droid"]]);
+    // Everything on again: the older row for the repository must not turn one off.
+    laptop.service.updateAiConfig({ disabledProviders: [] });
+    laptop.service.moveSettingsToAccount();
+    expect([off(laptop), off(laptopOther), off(desktop)]).toEqual([[], [], ["droid"]]);
   });
 });

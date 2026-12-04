@@ -129,7 +129,7 @@ export function MachineSettings({
           scope={keepAwakeScope ?? scope}
           reach={keepAwakeScope != null && scope.online}
           needsUpdate={keepAwakeNeedsUpdate}
-          onOpen={isThis ? () => openTab("behaviour", "keep-awake") : undefined}
+          onOpen={isThis ? () => openTab("advanced", "keep-awake") : undefined}
         />
         {mac ? (
           <MachineRow

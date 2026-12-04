@@ -253,7 +253,7 @@ function TroubleshootingCard({ descriptor, ctx, status, version, facts }: {
           ) : null}
         </div>
         {ctx.projectConfigEditable ? null : (
-          <ProjectConfigNote machineName={ctx.machineName} sentence={`Turning ${descriptor.label} off is saved per project.`} />
+          <ProjectConfigNote machineName={ctx.machineName} sentence={`${descriptor.label} is turned on or off for each computer.`} />
         )}
         {signInCheck && !checkingSignIn ? (
           <div role="status" style={{ display: "flex", alignItems: "flex-start", gap: 6, fontSize: 11, fontFamily: SANS_FONT, color: COLORS.textSecondary, lineHeight: 1.45 }}>
@@ -398,7 +398,7 @@ export function ProviderDetailPage({
     const named = ownElsewhere.length ? ownElsewhere : elsewhere;
     if (named.length) return { ...status, state: "connected", label: `Signed in on ${named.length === 1 ? named[0]!.name : `${named.length} computers`}`, account: undefined };
     if (askingElsewhere) return { ...status, state: "checking", label: "Checking…", account: undefined };
-    return { ...status, account: undefined };
+    return { ...status, account: undefined, ...(status.state === "disabled" ? { label: "Off on this computer" } : {}) };
   })();
 
   // The provider's own sign-in leads the page, so a short window still shows

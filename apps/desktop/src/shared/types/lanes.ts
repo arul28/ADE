@@ -1171,7 +1171,29 @@ export type NewLaneDefaultsPatch = {
   branchPattern?: string;
   branchVars?: Record<string, LaneBranchVarConfig> | null;
   branchFallback?: LaneBranchFallbackConfig | null;
+  /** Who `start` is for. Left out, a changed start is this project's own. */
+  startProjects?: NewLaneProjects;
 };
+
+/** Every project on the account, or the open one. */
+export type NewLaneProjects = "all" | "this";
+
+/** How branches are named: the pattern and what its variables mean. */
+export type LaneBranchNaming = {
+  branchPattern: string;
+  branchVars?: Record<string, LaneBranchVarConfig>;
+  branchFallback?: LaneBranchFallbackConfig;
+};
+
+/** The branch names every computer shares, and the computers that differ. */
+export type LaneBranchNames = {
+  everywhere: LaneBranchNaming;
+  /** `computer`: the sync device id, or `DAEX_CLOUD_WHERE_KEY` for every DAEX Cloud lane. */
+  computers: Array<{ computer: string; naming: LaneBranchNaming }>;
+};
+
+/** `setComputerBranchNames`: replaces all of it, for every project or for this one. */
+export type SetComputerBranchNamesArgs = LaneBranchNames & { projects: NewLaneProjects };
 
 /**
  * `agentChat.resolveBranchVars`: fill a pattern's custom variables with AI.
@@ -1241,6 +1263,14 @@ export type NewLaneDefaultsSnapshot = {
    * older brains.
    */
   branchPatternMovedFromOldDefault?: boolean;
+  /**
+   * The shared names and the computers that differ. `defaults` above is
+   * what THIS machine uses, so Settings edits these instead. Absent from older
+   * brains and for a project saved on this computer only (no remote).
+   */
+  branchNames?: SetComputerBranchNamesArgs;
+  /** Who the start is for. Absent when it can't be shared (older brains, signed out, no remote). */
+  startProjects?: NewLaneProjects;
 };
 
 /** `checkBranchName`: whether a new lane's branch can have this name on the lane's machine. */

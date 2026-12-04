@@ -3,6 +3,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   CaretLeft,
   Database,
+  Desktop,
   Gauge,
   GithubLogo,
   Plugs,
@@ -120,7 +121,7 @@ import { BRAND } from "../../../shared/brand";
  */
 const SECTION_LIST_TABS: ReadonlySet<SettingsTabId> = new Set<SettingsTabId>([
   "advanced",
-  "behaviour",
+  "browser",
 ]);
 
 /**
@@ -482,6 +483,12 @@ type TabGroup = {
 };
 
 const TAB_GROUPS = {
+  computer: {
+    title: "This computer",
+    description: "Sleep, and the shell new terminals open with.",
+    icon: <Desktop size={15} />,
+    tone: "slate",
+  },
   service: {
     title: "Background service",
     description: "The service that runs your lanes, chats and terminals.",
@@ -585,6 +592,13 @@ const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
   // reset. Everything here is plain IPC to the main process ADE runs in, so it
   // is only ever about This computer.
   advanced: [
+    // Always this computer. `local`, not `routed`: This computer can have no
+    // pin (a tab bound to another machine, no checkout here). Another
+    // machine's keep awake is a row on its own page.
+    { entryIds: ["general.keep-awake"], render: () => <KeepAwakeSection />, machine: "local", title: "Keep awake", group: "computer" },
+    // Detected and stored on the machine the terminals run on; every call
+    // carries that machine's pin.
+    { entryIds: ["behaviour.terminal-shell"], render: () => <TerminalShellSection />, machine: "machine", title: "Terminal shell", group: "computer" },
     {
       entryIds: ["storage.diagnostics"],
       render: () => <ServiceStatusSection />,
@@ -625,19 +639,7 @@ const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
       group: "danger",
     },
   ],
-  // App → Behaviour: what this computer does on its own. A machine's own page
-  // (Machines) shows the sections that reach that machine.
-  behaviour: [
-    // Behaviour is always This computer. `local`, not `routed`: This computer
-    // can have no pin (a tab bound to another machine, no checkout here), and
-    // with none the section's unpinned calls are plain IPC to this computer.
-    // Another machine's keep awake is a row on its Machines page.
-    { entryIds: ["general.keep-awake"], render: () => <KeepAwakeSection />, machine: "local", title: "Keep awake" },
-    { entryIds: ["general.capture-gesture"], render: () => <CaptureGestureSection />, machine: "local", title: "Capture gesture" },
-    // Detected and stored on the machine the terminals run on; every call
-    // carries that machine's pin, the machine route when this window's
-    // project has no copy there.
-    { entryIds: ["behaviour.terminal-shell"], render: () => <TerminalShellSection />, machine: "machine", title: "Terminal shell" },
+  browser: [
     // `.ade/local.yaml`, read by the link router of the window bound to that
     // checkout, so it has an effect only on the tab's own machine.
     { entryIds: ["general.link-open-mode"], render: () => <BrowserLinksSection />, machine: "bound", title: "Open links" },
@@ -692,13 +694,6 @@ const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
   storage: [
     { entryIds: "tab", render: () => <SettingsColumn wide><StorageSettingsPage /></SettingsColumn>, machine: "routed", title: "Disk space" },
   ],
-  "project-agents": [
-    { entryIds: ["lanes-git.pr-chat-transcripts"], render: () => <PrChatTranscriptsSection />, machine: "routed", title: "PR chat transcripts" },
-    // The spend cap follows the account per repository (every computer, the
-    // web and the phone); a folder with no GitHub repository keeps this
-    // computer's cap through the picked copy.
-    { entryIds: ["agents.budget"], render: () => <BudgetCapSettings />, title: "Spend cap" },
-  ],
   // Project → Location: where the picked copy lives (the move runs in this
   // computer's main process, and says so for a copy on another one) and
   // the project's checks, read through the copy's pin.
@@ -732,7 +727,13 @@ const TAB_SECTIONS: Partial<Record<SettingsTabId, readonly TabSection[]>> = {
   // answers through `passwords.call`, with or without a project open, and
   // whichever machine the project tab is bound to.
   passwords: [{ entryIds: "tab", render: () => <SettingsColumn wide><PasswordsSection /></SettingsColumn>, machine: "local", title: "Passwords & Secrets" }],
-  stats: [{ entryIds: ["stats.usage"], render: () => <AdeUsageSection /> }],
+  stats: [
+    { entryIds: ["stats.usage"], render: () => <AdeUsageSection />, title: "Usage" },
+    // The spend cap follows the account per repository (every computer, the
+    // web and the phone); a folder with no GitHub repository keeps its
+    // computer's cap.
+    { entryIds: ["agents.budget"], render: () => <BudgetCapSettings />, title: "Spend cap" },
+  ],
 };
 
 /**
@@ -903,7 +904,8 @@ function MachineTabContent({
     : sections
   // Standalone Settings has no project, so a section whose settings are all
   // project-scoped would render an empty card that never loads. Drop it.
-  ).filter((section) => !standalone || sectionHasAvailableEntries(
+  // The web client hides sections the same way: a heading with no card is noise.
+  ).filter((section) => !(standalone || isWebClientMode()) || sectionHasAvailableEntries(
     section.entryIds === "tab" ? settingsEntryIdsForTab(tab) : section.entryIds,
   ));
   // Sections that cannot reach this machine are simply not there: another

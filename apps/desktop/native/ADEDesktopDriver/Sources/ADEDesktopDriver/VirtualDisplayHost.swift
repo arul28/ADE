@@ -698,6 +698,7 @@ final class VirtualDisplayHost {
             height: bounds.height > 0 ? bounds.height : CGFloat(height),
             scale: Self.measuredBackingScale(displayId: displayId, fallback: CGFloat(scale))
         )
+        ScreenPulse.start()
         log("lane \(laneId) is using the primary display \(displayId) (\(Int(placement.width))x\(Int(placement.height)))")
         return VirtualDisplayHandle(
             laneId: laneId,

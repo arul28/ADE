@@ -513,7 +513,7 @@ struct MacDesktopCard: View {
   private func updateLiveLifecycle() {
     let shouldRun = isLiveCapable
       && !macDesktopViewerPresented
-      && scenePhase == .active
+      && scenePhase != .background
       && syncService.isLaneMachineConnected(laneId: laneId)
     if shouldRun {
       startLiveSessionIfNeeded()
@@ -530,6 +530,7 @@ struct MacDesktopCard: View {
     let session = mountMacDesktopLiveSession(
       laneId: laneId,
       subscriptionId: "ios-\(syncService.deviceId)-mac-desktop-\(laneId)",
+      hostName: macDesktopHostName(macDesktop),
       using: syncService
     )
     liveSession = session
