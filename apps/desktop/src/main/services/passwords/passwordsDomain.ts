@@ -59,7 +59,7 @@ export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "p
   // One coarse product fact per decision or agent use (never the site,
   // account, item or error), after the call settles.
   const counted = async <T>(
-    action: "passwords_switched" | "logins_imported" | "agent_signed_in" | "agent_signed_up",
+    action: "passwords_switched" | "logins_imported" | "agent_signed_in" | "agent_signed_up" | "card_filled_from_saved",
     run: () => Promise<T>,
     outcomeOf: (result: T) => "enabled" | "disabled" | "completed" | null = () => "completed",
   ): Promise<T> => {
@@ -231,13 +231,13 @@ export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "p
     // The person picked a saved login on the sign-in card (person-only).
     ...(chats
       ? {
-          answerLoginWithSaved: (args?: unknown) => answerPasswordLoginRequestWithSaved({
+          answerLoginWithSaved: (args?: unknown) => counted("card_filled_from_saved", () => answerPasswordLoginRequestWithSaved({
             listPendingInputs: (input) => chats.listPendingInputs(input),
             respondToDaexCard: (input) => chats.respondToDaexCard(input),
             passwords,
             // Every brain has a logger; only a partial runtime built for a test lacks one.
             logger: runtime.logger ?? { warn: () => {} },
-          }, args),
+          }, args)),
         }
       : {}),
     // `ade browser signin`: fill a saved login; with none, ask the person in

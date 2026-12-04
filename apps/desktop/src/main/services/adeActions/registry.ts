@@ -4727,12 +4727,24 @@ function buildProjectSecretDomainService(runtime: AdeRuntime): OpaqueService | n
     // secret card: read and saved here, on the chat's machine. Person-only.
     ...(agentChatService && runtime.passwordService
       ? {
-          answerWithSaved: (args?: unknown) => answerProjectSecretRequestWithSaved({
-            listPendingInputs: (input) => agentChatService.listPendingInputs(input),
-            respondToDaexCard: (input) => agentChatService.respondToDaexCard(input),
-            passwords: runtime.passwordService!,
-            logger: runtime.logger,
-          }, args),
+          answerWithSaved: async (args?: unknown) => {
+            const capture = (outcome: "completed" | "cancelled" | "failed") =>
+              capturePasswordsAnalytics({ analytics: runtime.productAnalyticsService, surface: "api", action: "card_filled_from_saved", outcome });
+            try {
+              const result = await answerProjectSecretRequestWithSaved({
+                listPendingInputs: (input) => agentChatService.listPendingInputs(input),
+                respondToDaexCard: (input) => agentChatService.respondToDaexCard(input),
+                passwords: runtime.passwordService!,
+                logger: runtime.logger,
+              }, args);
+              capture("completed");
+              return result;
+            } catch (error) {
+              // A person's no or a card that already closed is not a failure.
+              capture(error instanceof AdeExpectedError && error.adeExpected === "user" ? "cancelled" : "failed");
+              throw error;
+            }
+          },
         }
       : {}),
   };

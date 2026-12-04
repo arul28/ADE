@@ -12,7 +12,7 @@ import {
   writePersistedChatState,
 } from "./agentChatService.testHarness";
 import { describe, expect, it, test, vi } from "vitest";
-import { requestProjectSecretFromUser } from "../secrets/projectSecretRequest";
+import { answerProjectSecretRequestWithSaved, requestProjectSecretFromUser } from "../secrets/projectSecretRequest";
 import { PROJECT_SECRET_VALUE_QUESTION_ID } from "../../../shared/projectSecretRequest";
 import {
   LIVE_QUESTION_DECLINED_MODEL_MESSAGE,
@@ -293,6 +293,61 @@ describe("createAgentChatService", () => {
       await expect(resultPromise).resolves.toEqual({ name: "STRIPE_KEY", saved: true, replaced: false });
       expect(stored.get("STRIPE_KEY")).toBe("  whsec_kept_exactly  ");
       expect(JSON.stringify(events)).not.toContain("whsec_kept_exactly");
+    });
+
+    it.each(["chat", "terminal CLI"] as const)("answers the secret card in a %s with a saved secret through the card's own save, keeping a this-computer-only secret on this computer", async (kind) => {
+      const { service, sessionService } = createService();
+      Object.assign(sessionService, { requestAttention: vi.fn(), clearAttentionRequest: vi.fn() });
+      const sessionId = kind === "chat"
+        ? (await service.createSession({ laneId: "lane-1", provider: "codex", model: "gpt-5.4" })).id
+        : "cli-saved-pick";
+      if (kind === "terminal CLI") sessionService.create({ sessionId, laneId: "lane-1", ptyId: "pty-cli", toolType: "claude" });
+      const saves: Array<{ name: string; value: string; storage?: string }> = [];
+      const projectSecrets = {
+        listFresh: async () => ({ secrets: [] }) as never,
+        set: async (args: { name: string; value: string; storage?: string }) => {
+          saves.push(args);
+          return { name: args.name } as never;
+        },
+      };
+      // The chat's computer's vault: one secret kept on this computer only, and a website login.
+      const vault = { dev_local: "sk_local_only", login_1: "website-password" };
+      const summary = (id: string, kind: "secret" | "login", deviceOnly: boolean) => ({
+        id, kind, title: id, sites: [], username: null, hasPassword: kind === "login", hasTotp: false, projectScope: null, deviceOnly, updatedAt: "",
+      });
+      const passwords = {
+        listSummaries: async () => [summary("dev_local", "secret", true), summary("login_1", "login", false)],
+        revealValue: async ({ itemId }: { itemId: string }) => vault[itemId as keyof typeof vault] ?? null,
+        recordUse: vi.fn(async () => undefined),
+      };
+      const pickDeps = {
+        listPendingInputs: service.listPendingInputs,
+        respondToDaexCard: service.respondToDaexCard,
+        passwords,
+        logger: { warn: vi.fn() },
+      };
+      const outcome = requestProjectSecretFromUser(
+        { requestChatInput: service.requestChatInput, projectSecrets },
+        { chatSessionId: sessionId, name: "STRIPE_KEY", reason: "Verifies Stripe deliveries" },
+      );
+      await vi.waitFor(() => expect(service.listPendingInputs({ sessionId }).requests).toHaveLength(1));
+      const card = service.listPendingInputs({ sessionId }).requests[0]!;
+      const pick = (savedItemId: string) => answerProjectSecretRequestWithSaved(pickDeps, { sessionId, itemId: card.itemId ?? card.requestId, savedItemId });
+
+      // A website password never becomes a project secret the agent can use.
+      await expect(pick("login_1")).rejects.toThrow(/isn't in Passwords & Secrets/);
+      expect(service.listPendingInputs({ sessionId }).requests).toHaveLength(1);
+
+      await expect(pick("dev_local")).resolves.toEqual({ name: "STRIPE_KEY" });
+      await expect(outcome).resolves.toEqual({ name: "STRIPE_KEY", saved: true, replaced: false });
+      expect(saves).toEqual([{ name: "STRIPE_KEY", value: "sk_local_only", storage: "device" }]);
+      expect(service.listPendingInputs({ sessionId }).requests).toHaveLength(0);
+
+      // The card is gone: a late pick is refused, never sent on as some other answer.
+      await expect(pick("dev_local")).rejects.toThrow(/already answered or closed/);
+      await expect(service.respondToDaexCard({ sessionId, itemId: card.itemId ?? card.requestId, decision: "accept", answers: {} }))
+        .rejects.toThrow(/already answered or closed/);
+      expect(saves).toHaveLength(1);
     });
 
     it.each(["chat", "terminal CLI"] as const)("closes a card only the person can answer when the %s is archived, so the agent stops waiting", async (kind) => {

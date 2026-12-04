@@ -2993,7 +2993,9 @@ function withLocalPinRoot<T extends object>(
 }
 
 /** Whether this Mac offers AutoFill → Passwords on a native menu (the cards' key button). */
-const supportsAppleAutofillMenu = supportsMacPasswordAutofill(process.platform, process.getSystemVersion());
+// `getSystemVersion` is Electron's; a preload loaded by plain Node (tests) has none.
+const supportsAppleAutofillMenu = typeof process.getSystemVersion === "function"
+  && supportsMacPasswordAutofill(process.platform, process.getSystemVersion());
 
 /**
  * The fetch of a cached read made through a pin that names the bound copy:
