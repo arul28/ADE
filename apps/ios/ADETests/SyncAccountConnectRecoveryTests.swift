@@ -2073,13 +2073,21 @@ final class SyncAccountConnectRecoveryTests: XCTestCase {
   /// URL machine key) while leaving active or re-added computers untouched.
   @MainActor
   func testForgetRemovedAccountMachinePairingsDropsRemovedAndKeepsActive() throws {
+    let profileKey = "ade.sync.hostProfile"
     let profilesKey = "ade.sync.hostProfiles"
+    let previousProfileData = UserDefaults.standard.data(forKey: profileKey)
     let previousProfilesData = UserDefaults.standard.data(forKey: profilesKey)
+    UserDefaults.standard.removeObject(forKey: profileKey)
     let (service, database, baseURL) = try makeService()
     defer {
       service.disconnect(clearCredentials: false, suspendAutoReconnect: false)
       database.close()
       try? FileManager.default.removeItem(at: baseURL)
+      if let previousProfileData {
+        UserDefaults.standard.set(previousProfileData, forKey: profileKey)
+      } else {
+        UserDefaults.standard.removeObject(forKey: profileKey)
+      }
       if let previousProfilesData {
         UserDefaults.standard.set(previousProfilesData, forKey: profilesKey)
       } else {

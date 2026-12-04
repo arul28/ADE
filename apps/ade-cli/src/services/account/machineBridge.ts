@@ -362,6 +362,18 @@ export function createMachineConnectionPool(options: MachineConnectionPoolOption
       appVersion: options.appVersion,
       directoryBaseUrl: () => getSharedAccountDirectoryBaseUrl({ projectRoots: options.projectRoots }),
       pairedStore: pairedStore(),
+      onMachinesDropped: (dropped) => {
+        const lowerKeys = new Set(dropped.map((entry) => entry.machineKey.trim().toLowerCase()).filter(Boolean));
+        const deviceIds = new Set(dropped.map((entry) => entry.deviceId?.trim() ?? "").filter(Boolean));
+        for (const deviceId of deviceIds) {
+          dropConnection(deviceId);
+        }
+        for (const [openKey, entry] of [...state.open.entries()]) {
+          if (lowerKeys.has(openKey.trim().toLowerCase()) || deviceIds.has(entry.hostDeviceId)) {
+            dropConnection(entry.hostDeviceId, entry);
+          }
+        }
+      },
       // This pairing is the brain's own. It must never appear in the user's
       // Connections list, so the target it would save is kept in memory.
       targetRegistry: {

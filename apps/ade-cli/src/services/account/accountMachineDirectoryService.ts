@@ -360,6 +360,12 @@ export class AccountMachineDirectoryService {
        * `accountBridge.onMachinesDropped` → `runtimeBridge.removeTargetsForMachine`).
        */
       skipLocalTargetPrune?: boolean;
+      /**
+       * Called whenever `listMachines()` sees removed or forgotten machines
+       * that are no longer active, so connection pools (e.g. agent/CTO bridges)
+       * can immediately close live sockets for them.
+       */
+      onMachinesDropped?: (dropped: ReadonlyArray<{ machineKey: string; deviceId?: string | null }>) => void;
     } = {},
   ) {}
 
@@ -421,17 +427,33 @@ export class AccountMachineDirectoryService {
         const deviceId = entry.deviceId?.trim() || null;
         return !activeKeys.has(key) && !(deviceId && activeDeviceIds.has(deviceId));
       });
-      if (!this.options.skipLocalTargetPrune && dropped.length > 0 && this.options.pairedStore?.remove && this.options.targetRegistry) {
+      if (!this.options.skipLocalTargetPrune && dropped.length > 0 && this.options.pairedStore?.remove) {
         try {
-          const registry = this.options.targetRegistry as Partial<Pick<RemoteTargetRegistry, "list" | "remove">>;
-          if (typeof registry.list === "function" && typeof registry.remove === "function") {
+          const registry = this.options.targetRegistry as Partial<Pick<RemoteTargetRegistry, "list" | "remove">> | undefined;
+          if (registry && typeof registry.list === "function" && typeof registry.remove === "function") {
             pruneLocalTargetsForDroppedMachines(dropped, {
               pairedStore: { remove: this.options.pairedStore.remove.bind(this.options.pairedStore) },
               targetRegistry: { list: registry.list.bind(registry), remove: registry.remove.bind(registry) },
             });
+          } else {
+            // Bridge directory instances (agent / CTO pools) supply a pairing
+            // store without a saved-target registry; prune their pairings directly.
+            for (const entry of dropped) {
+              const key = entry.machineKey.trim();
+              if (key) this.options.pairedStore.remove(key);
+              const deviceId = entry.deviceId?.trim();
+              if (deviceId) this.options.pairedStore.remove(deviceId);
+            }
           }
         } catch {
           // Best-effort local cache cleanup; never fail a directory list.
+        }
+      }
+      if (dropped.length > 0 && this.options.onMachinesDropped) {
+        try {
+          this.options.onMachinesDropped(dropped);
+        } catch {
+          // Best-effort connection teardown; never fail a directory list.
         }
       }
     }

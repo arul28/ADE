@@ -4011,40 +4011,52 @@ export function createMultiProjectRpcRequestHandler(
           const selector = typeof actionArgs.machine === "string" ? actionArgs.machine : "";
           const localCandidates = findHandAddedLocalTargets(selector);
           if (localCandidates.length > 0) {
-            let matchesAccountMachine = false;
+            let matchedAccountMachines: Array<{ machineKey: string; name: string }> = [];
             if (accountAuthService.getStatus().signedIn) {
               const listed = await machineDirectory.listMachines().catch(() => null);
               if (listed?.state === "ok") {
-                const lower = selector.trim().toLowerCase();
-                matchesAccountMachine = listed.machines.some((entry) =>
-                  entry.machineKey.trim().toLowerCase() === lower
-                  || entry.deviceId?.trim() === selector.trim()
-                  || entry.name?.trim().toLowerCase() === lower
-                  || entry.customName?.trim().toLowerCase() === lower,
-                );
+                const trimmed = selector.trim();
+                const lower = trimmed.toLowerCase();
+                matchedAccountMachines = listed.machines
+                  .filter((entry) =>
+                    entry.machineKey.trim().toLowerCase() === lower
+                    || entry.deviceId?.trim() === trimmed
+                    || entry.name?.trim().toLowerCase() === lower
+                    || entry.customName?.trim().toLowerCase() === lower,
+                  )
+                  .map((entry) => ({
+                    machineKey: entry.machineKey,
+                    name: entry.customName?.trim() || entry.name?.trim() || entry.machineKey,
+                  }));
               }
             }
-            if (!matchesAccountMachine) {
-              if (localCandidates.length > 1) {
-                throw new JsonRpcError(
-                  JsonRpcErrorCode.invalidParams,
-                  `Multiple saved servers match "${selector.trim()}": ${localCandidates.map((entry) => `${entry.name} (${entry.id})`).join(", ")}. Pass the server id to remove one.`,
-                );
-              }
-              const removedLocal = removeHandAddedLocalTarget(localCandidates[0]!.id);
-              if (removedLocal) {
-                return {
-                  domain: "account",
-                  action,
-                  result: {
-                    ok: true,
-                    machineKey: removedLocal.id,
-                    name: removedLocal.name,
-                    localTargetRemoved: true,
-                  },
-                  statusHints: {},
-                };
-              }
+            if (matchedAccountMachines.length > 0) {
+              const accountChoices = matchedAccountMachines.map((entry) => `${entry.name} (${entry.machineKey})`);
+              const localChoices = localCandidates.map((entry) => `${entry.name} (${entry.id})`);
+              throw new JsonRpcError(
+                JsonRpcErrorCode.invalidParams,
+                `"${selector.trim()}" matches both an account computer (${accountChoices.join(", ")}) and a saved server (${localChoices.join(", ")}). Pass the machine key or server id to remove the right one.`,
+              );
+            }
+            if (localCandidates.length > 1) {
+              throw new JsonRpcError(
+                JsonRpcErrorCode.invalidParams,
+                `Multiple saved servers match "${selector.trim()}": ${localCandidates.map((entry) => `${entry.name} (${entry.id})`).join(", ")}. Pass the server id to remove one.`,
+              );
+            }
+            const removedLocal = removeHandAddedLocalTarget(localCandidates[0]!.id);
+            if (removedLocal) {
+              return {
+                domain: "account",
+                action,
+                result: {
+                  ok: true,
+                  machineKey: removedLocal.id,
+                  name: removedLocal.name,
+                  localTargetRemoved: true,
+                },
+                statusHints: {},
+              };
             }
           }
           const result = await machineDirectory.deleteMachine(selector);
