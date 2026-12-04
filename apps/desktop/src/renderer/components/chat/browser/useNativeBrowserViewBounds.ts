@@ -15,6 +15,7 @@ import {
 } from "../../../lib/workSidebarBrowserResize";
 import { FLOATS_OVER_BROWSER_ATTR } from "../../ui/overlayState";
 import { publishBrowserPageRect } from "../../app/toast/cornerNoticeDock";
+import { logRendererDebugEvent } from "../../../lib/debugLog";
 import type { BrowserFrame } from "./browserPanelTypes";
 
 /**
@@ -46,6 +47,8 @@ const BOUNDS_SETTLE_MIN_FRAME_MS = 32;
 const BOUNDS_DRAG_SETTLE_MS = 400;
 /** A snapshot older than this is repainted before the next menu opens. */
 const UNDERLAY_MAX_AGE_MS = 20_000;
+/** At most one re-send of a placement main lost, per this many ms (`reassertIfHidden`). */
+const REASSERT_MIN_INTERVAL_MS = 1_500;
 const OVERLAY_MOTION_EVENTS = ["animationend", "animationstart", "transitioncancel", "transitionend", "transitionrun", "transitionstart"] as const;
 const OVERLAY_CANDIDATE_SELECTOR = [
   '[role="alertdialog"]',
@@ -243,6 +246,11 @@ export type NativeBrowserViewBounds = {
   hideNativeBrowserView: () => Promise<void>;
   /** Warm the frozen frame so the next menu opens instantly. */
   refreshUnderlaySnapshot: () => Promise<void>;
+  /**
+   * Main reported whether the page is on screen. When it says hidden but this
+   * pane last asked for it shown, something else hid it, so ask again.
+   */
+  reassertIfHidden: (serviceVisible: boolean) => void;
   /** The frozen frame the panel paints while the live view is hidden. */
   underlay: { dataUrl: string; visible: boolean } | null;
 };
@@ -283,6 +291,9 @@ export function useNativeBrowserViewBounds({
   const underlaySnapshotRef = useRef<{ dataUrl: string; capturedAt: number } | null>(null);
   const underlayCaptureRef = useRef<Promise<void> | null>(null);
   const underlayFadeTimerRef = useRef<number | null>(null);
+  const lastReassertAtRef = useRef(0);
+  const lastReportedVisibleRef = useRef<boolean | null>(null);
+  const reassertTimerRef = useRef<number | null>(null);
 
   const reportBounds = useCallback((visibleOverride?: boolean, options?: { force?: boolean }) => {
     const surface = surfaceRef.current;
@@ -344,6 +355,55 @@ export function useNativeBrowserViewBounds({
     if (!pageId) return undefined;
     return () => publishBrowserPageRect(pageId, null);
   }, [pageId]);
+
+  /**
+   * Put the page back after something outside this pane hid it.
+   *
+   * `reportBounds` skips a placement equal to the last one it sent, on the
+   * belief that main still has it. Main does not always: the Work pane hides
+   * the view on its own when it leaves the browser, and other panes on the same
+   * tab collection send their own placements. When one of those landed while
+   * this pane stayed on screen, the page would stay hidden for good: Reload
+   * and a new tab change nothing this pane measures. Main reports `visible` with
+   * every status, so a mismatch is seen here and the placement is sent again,
+   * re-measured, so a pane that really is covered still stays hidden.
+   *
+   * A pane on its way out is left alone: the Work pane hides the view when
+   * you leave the browser, while the outgoing panel is still mounted for its
+   * exit animation, and putting the page back then would composite it over
+   * the incoming tool. That exit sets `pointer-events: none` on the subtree.
+   *
+   * Throttled, so two panes that both want the page cannot start a loop. A
+   * throttled ask is delayed, not dropped: main sends a status only when it
+   * changes, so a dropped one might never be asked again.
+   */
+  const reassertIfHidden = useCallback((serviceVisible: boolean) => {
+    lastReportedVisibleRef.current = serviceVisible;
+    if (serviceVisible || !enabled) return;
+    if (!latestBoundsRef.current?.visible) return;
+    const surface = surfaceRef.current;
+    if (!surface?.isConnected || window.getComputedStyle(surface).pointerEvents === "none") return;
+    const wait = REASSERT_MIN_INTERVAL_MS - (window.performance.now() - lastReassertAtRef.current);
+    if (wait > 0) {
+      if (reassertTimerRef.current == null) {
+        reassertTimerRef.current = window.setTimeout(() => {
+          reassertTimerRef.current = null;
+          // Main's latest word, which may have flipped back to visible meanwhile.
+          reassertIfHiddenRef.current(lastReportedVisibleRef.current ?? true);
+        }, wait);
+      }
+      return;
+    }
+    lastReassertAtRef.current = window.performance.now();
+    // Each one is a hide this pane did not ask for; the log says how often.
+    logRendererDebugEvent("built_in_browser.view_reasserted");
+    reportBounds(undefined, { force: true });
+  }, [enabled, reportBounds, surfaceRef]);
+  const reassertIfHiddenRef = useRef(reassertIfHidden);
+  reassertIfHiddenRef.current = reassertIfHidden;
+  useEffect(() => () => {
+    if (reassertTimerRef.current != null) window.clearTimeout(reassertTimerRef.current);
+  }, []);
 
   const hideNativeBrowserView = useCallback(async () => {
     if (!enabled) return;
@@ -653,5 +713,5 @@ export function useNativeBrowserViewBounds({
       }
     };
   }, [enabled, reportBounds, setBounds, stopInspect, surfaceRef, panelRef, stageRef, viewportRef]);
-  return { reportBounds, hideNativeBrowserView, refreshUnderlaySnapshot, underlay };
+  return { reportBounds, hideNativeBrowserView, refreshUnderlaySnapshot, reassertIfHidden, underlay };
 }

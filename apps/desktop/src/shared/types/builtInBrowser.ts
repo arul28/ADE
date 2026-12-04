@@ -2129,6 +2129,12 @@ export type BuiltInBrowserRemoteTabFrame = {
    */
   pendingHttpAuth?: BuiltInBrowserHttpAuthChallenge | null;
   /**
+   * Why the page did not load. Chromium paints a failed main-frame load as a
+   * plain white page, so without this a viewer shows a white picture with no
+   * reason (a dev server that stopped over there). Absent on an older host.
+   */
+  loadError?: { code: number; description: string } | null;
+  /**
    * This machine honors `viewport.mobile: false` (a desktop page at the
    * viewer's size). Absent on an older machine, which reads any viewport as a
    * phone or tablet, so a desktop or web viewer sends one only once a frame
