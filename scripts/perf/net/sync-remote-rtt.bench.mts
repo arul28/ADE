@@ -374,9 +374,24 @@ async function main(): Promise<void> {
       JSON.stringify({ pin: PIN, updatedAt: new Date().toISOString() }),
     );
 
-    // Pair desktop credentials and locate registry projectId.
+    // Pair desktop credentials and locate registry projectId. Wait briefly if
+    // the host is still promoting from the projectless fallback to project host.
     const desktopCreds = await pairDesktop(syncPort, "desktop");
-    const probe = await bootstrapClient(desktopCreds, `ws://127.0.0.1:${syncPort}`);
+    let probe: Awaited<ReturnType<typeof bootstrapClient>> | null = null;
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      try {
+        probe = await bootstrapClient(desktopCreds, `ws://127.0.0.1:${syncPort}`);
+        break;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (attempt < 19 && (/runtime RPC support/i.test(msg) || /ECONNREFUSED|closed|socket/i.test(msg))) {
+          await new Promise((r) => setTimeout(r, 250));
+          continue;
+        }
+        throw err;
+      }
+    }
+    if (!probe) throw new Error("Failed to bootstrap paired runtime client.");
     const registryProject = probe.projects.find((p: any) =>
       path.resolve(String(p.rootPath ?? "")).toLowerCase() === path.resolve(projectDir).toLowerCase()
     ) ?? probe.projects[0];
