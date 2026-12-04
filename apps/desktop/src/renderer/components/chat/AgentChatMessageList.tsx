@@ -496,7 +496,7 @@ function ResetCreditNoticeRow({
     if (!isAdeAvailable(call)) return;
     setSpending(true);
     try {
-      setOutcome(resetCreditOutcomeText(await call({ accountId }, pin), "full"));
+      setOutcome(resetCreditOutcomeText(await call({ accountId, kind: "full" }, pin), "full"));
     } catch (error) {
       // The host logs its own failures; this catches a bridge or IPC throw.
       captureError(error, {

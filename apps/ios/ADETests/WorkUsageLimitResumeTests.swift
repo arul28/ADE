@@ -1449,4 +1449,25 @@ final class WorkResetCreditNoticeTests: XCTestCase {
     )
     XCTAssertTrue(resetCreditAccounts(in: snapshot, provider: "codex").isEmpty)
   }
+
+  func testFableResetCopyOmitsWeeklyPercentAndBothKindsStayUnblocked() {
+    let fable = ADEResetCreditGroupView(kind: .fable, count: 3, blocked: nil, next: false)
+    XCTAssertEqual(
+      ResetCreditKindText.effect(.fable),
+      "Gives back what Fable used this week. It does not reset the whole week."
+    )
+    XCTAssertEqual(
+      ResetCreditKindText.confirmBody(fable, used: ADEResetCreditUsedNow(fiveHour: 20, weekly: 100)),
+      "Gives back what Fable used this week. It does not reset the whole week."
+    )
+    let groups = resetCreditGroups(MobileUsageResetCredits(
+      availableCount: 5,
+      groups: [
+        MobileUsageResetCreditGroup(kind: .full, count: 2, next: true),
+        MobileUsageResetCreditGroup(kind: .fable, count: 3, givesBackPercent: 36),
+      ]
+    ))
+    XCTAssertEqual(groups.map(\.kind), [.full, .fable])
+    XCTAssertTrue(groups.allSatisfy { $0.blocked == nil })
+  }
 }

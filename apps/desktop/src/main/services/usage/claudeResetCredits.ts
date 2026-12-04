@@ -48,13 +48,16 @@ const COMPLETE_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[
 
 /**
  * Banked Claude resets, shaped to the generic `UsageAccount.resetCredits`
- * contract plus the grant id the claim needs.
+ * contract plus the per-kind grant ids each claim needs.
  *
- * `nextCreditId` never leaves the main process — it is the single grant the
- * server named as next and it is the only one that may be claimed, so it is
- * carried here rather than re-derived from a re-read at claim time.
+ * `creditIdsByKind` and `nextCreditId` never leave the main process — they are
+ * redemption handles carried here rather than re-derived from a re-read at
+ * claim time. Each spendable kind carries its own grant id so a person can
+ * choose any usable kind and claim that kind's grant (matching Claude Code's
+ * own selection rule).
  */
 export type ClaudeResetCredits = UsageResetCredits & {
+  creditIdsByKind?: Partial<Record<UsageResetCreditKind, string>>;
   nextCreditId?: string;
 };
 
@@ -211,23 +214,20 @@ function grantBlock(
   return grant.useRequiresLimit ? "needs_limit" : "unavailable";
 }
 
-/** The used percent of the limit a grant refills: what spending it gives back. */
-function grantGivesBack(grant: ClaudeResetGrant): number | undefined {
-  let most: number | undefined;
-  for (const window of grant.clears) {
-    const used = grant.percentUsed[window];
-    if (used !== undefined && (most === undefined || used > most)) most = used;
-  }
-  return most === undefined ? undefined : Math.round(most);
-}
-
 /**
  * Map the usage response's `cedar_ember` block to the reset-credit contract.
  *
- * Spent, expired and malformed grants are dropped. `availableCount` counts the
- * resets that can be spent now, and only when the server named a next grant
- * among them — that is what gates a spend. `groups` lists every kind still
- * banked, the ones that cannot be spent now included, with the reason.
+ * Spent, expired and malformed grants are dropped. Every kind with a live,
+ * unpaused `usable_now` grant is spendable and carries its own grant id in
+ * `creditIdsByKind` (preferring `next_grant_id` within that kind, else the
+ * first usable grant of that kind — matching Claude Code's own rule). `next`
+ * stays set on one spendable group (the server's `next_grant_id` kind when
+ * usable, else the first spendable kind) so older clients that still gate on
+ * `next` keep working without spending the wrong kind.
+ *
+ * `givesBackPercent` is intentionally omitted: a Fable grant's `percent_used`
+ * is its own scoped cap, not a share of the account's weekly limit, and
+ * reporting it as a weekly share would lie to the person.
  */
 export function parseClaudeResetCredits(block: unknown, nowMs: number): ClaudeResetCredits | null {
   if (!isRecord(block) || block.eligible !== true) return null;
@@ -239,7 +239,7 @@ export function parseClaudeResetCredits(block: unknown, nowMs: number): ClaudeRe
       && (grant.endsAt == null || isFutureTimestamp(grant.endsAt, nowMs)));
   const usable = banked.filter((grant) => !grant.paused && grant.usableNow);
   const nextGrantId = typeof block.next_grant_id === "string" ? block.next_grant_id : null;
-  const next = nextGrantId ? usable.find((grant) => grant.id === nextGrantId) ?? null : null;
+  const serverNext = nextGrantId ? usable.find((grant) => grant.id === nextGrantId) ?? null : null;
   const cooldownUntil = typeof block.cooldown_until === "string" && isFutureTimestamp(block.cooldown_until, nowMs)
     ? block.cooldown_until
     : null;
@@ -253,49 +253,62 @@ export function parseClaudeResetCredits(block: unknown, nowMs: number): ClaudeRe
   // Resets of each kind that cannot be spent now: a kind with one spendable
   // grant is spendable, but its other grants still wait.
   const waitingByKind = new Map<UsageResetCreditKind, number>();
+  const creditIdsByKind: Partial<Record<UsageResetCreditKind, string>> = {};
   for (const grant of banked) {
     const kind = grantKind(grant);
     const expiresAt = grant.endsAt ? new Date(grant.endsAt).toISOString() : undefined;
-    // Spendable only when the server also named a grant to claim: without a
-    // next grant there is nothing a spend may send.
-    const usableNow = !grant.paused && grant.usableNow;
-    const spendable = usableNow && next !== null;
-    const blocked = usableNow ? "unavailable" : grantBlock(grant, blockState);
-    const givesBack = grantGivesBack(grant);
-    if (!spendable) waitingByKind.set(kind, (waitingByKind.get(kind) ?? 0) + grant.resetsLeft);
+    const spendable = !grant.paused && grant.usableNow;
+    const blocked = spendable ? undefined : grantBlock(grant, blockState);
+    if (!spendable) {
+      waitingByKind.set(kind, (waitingByKind.get(kind) ?? 0) + grant.resetsLeft);
+    } else if (!creditIdsByKind[kind] || grant === serverNext) {
+      creditIdsByKind[kind] = grant.id;
+    }
     const group = byKind.get(kind);
     if (!group) {
       byKind.set(kind, {
         kind,
         count: grant.resetsLeft,
         ...(expiresAt ? { expiresAt } : {}),
-        ...(givesBack !== undefined ? { givesBackPercent: givesBack } : {}),
-        ...(spendable ? {} : { blocked }),
-        ...(grant === next ? { next: true } : {}),
+        ...(blocked ? { blocked } : {}),
       });
       continue;
     }
     group.count += grant.resetsLeft;
     if (expiresAt && (!group.expiresAt || expiresAt < group.expiresAt)) group.expiresAt = expiresAt;
-    if (givesBack !== undefined && group.givesBackPercent === undefined) group.givesBackPercent = givesBack;
     // One spendable grant makes the kind spendable.
     if (spendable) delete group.blocked;
-    if (grant === next) group.next = true;
   }
   for (const group of byKind.values()) {
     const waiting = waitingByKind.get(group.kind) ?? 0;
     if (!group.blocked && waiting > 0) group.waiting = waiting;
   }
+  const spendableGroups = [...byKind.values()]
+    .filter((group) => !group.blocked)
+    .sort((a, b) => RESET_KIND_ORDER.indexOf(a.kind) - RESET_KIND_ORDER.indexOf(b.kind));
+  const nextKind = (serverNext ? grantKind(serverNext) : null) ?? spendableGroups[0]?.kind ?? null;
+  if (nextKind) {
+    const nextGroup = byKind.get(nextKind);
+    if (nextGroup) nextGroup.next = true;
+  }
   const groups = [...byKind.values()].sort((a, b) =>
     Number(b.next === true) - Number(a.next === true)
+    || Number(!b.blocked) - Number(!a.blocked)
     || RESET_KIND_ORDER.indexOf(a.kind) - RESET_KIND_ORDER.indexOf(b.kind));
 
   const shared = groups.length > 0 ? { groups } : {};
-  if (!next) return { availableCount: 0, ...shared };
+  const availableCount = usable.reduce((sum, grant) => sum + grant.resetsLeft, 0);
+  if (availableCount === 0 || !nextKind) return { availableCount: 0, ...shared };
+  const nextCreditId = creditIdsByKind[nextKind];
+  const nextExpiresAt = usable
+    .map((grant) => (grant.endsAt ? new Date(grant.endsAt).toISOString() : null))
+    .filter((iso): iso is string => iso !== null)
+    .sort()[0];
   return {
-    availableCount: usable.reduce((sum, grant) => sum + grant.resetsLeft, 0),
-    ...(next.endsAt ? { nextExpiresAt: new Date(next.endsAt).toISOString() } : {}),
-    nextCreditId: next.id,
+    availableCount,
+    ...(nextExpiresAt ? { nextExpiresAt } : {}),
+    ...(nextCreditId ? { nextCreditId } : {}),
+    creditIdsByKind,
     ...shared,
   };
 }

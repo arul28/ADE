@@ -33,13 +33,9 @@ enum ResetCreditKindText {
     }
   }
 
-  static func effect(_ kind: MobileUsageResetCreditGroup.Kind?, givesBackPercent: Double? = nil) -> String {
+  static func effect(_ kind: MobileUsageResetCreditGroup.Kind?) -> String {
     switch kind {
-    case .fable:
-      if let percent = givesBackPercent, percent > 0 {
-        return "Gives back what Fable used this week, about \(Int(percent))% of your weekly limit. It does not reset the whole week."
-      }
-      return "Gives back what Fable used this week. It does not reset the whole week."
+    case .fable: return "Gives back what Fable used this week. It does not reset the whole week."
     case .session: return "Clears your 5-hour limit."
     case .weekly: return "Clears your weekly limit."
     case .full: return "Clears your 5-hour and weekly limits."
@@ -89,7 +85,8 @@ enum ResetCreditKindText {
   }
 
   /// The limit this reset refills, before and after, in "left" like the meters
-  /// above it; the effect sentence when there is no reading of that limit.
+  /// above it; the effect sentence when there is no reading of that limit (or
+  /// for Fable, whose weekly share is not reported by the API).
   /// Mirrors `resetCreditPreview` and the desktop's preview line.
   static func confirmBody(_ group: ADEResetCreditGroupView, used: ADEResetCreditUsedNow) -> String {
     func left(_ usedPercent: Double) -> Int { 100 - Int(max(0, min(100, usedPercent.rounded()))) }
@@ -98,14 +95,10 @@ enum ResetCreditKindText {
       if let fiveHour = used.fiveHour { return "5-hour: \(left(fiveHour))% left → 100% left." }
     case .weekly, .full:
       if let weekly = used.weekly { return "Weekly: \(left(weekly))% left → 100% left." }
-    case .fable:
-      if let weekly = used.weekly, let back = group.givesBackPercent {
-        return "Weekly: \(left(weekly))% left → about \(left(weekly - back))% left."
-      }
-    case nil:
+    case .fable, nil:
       break
     }
-    return effect(group.kind, givesBackPercent: group.givesBackPercent)
+    return effect(group.kind)
   }
 
   /// "Expires Mar 9", with the year when it is not this year.
@@ -130,7 +123,6 @@ struct ADEResetCreditGroupView: Identifiable, Equatable {
   var kind: MobileUsageResetCreditGroup.Kind?
   var count: Int
   var expiresAt: String?
-  var givesBackPercent: Double?
   var blocked: MobileUsageResetCreditGroup.Block?
   /// For a spendable kind: how many of `count` cannot be spent now.
   var waiting: Int = 0
@@ -162,7 +154,6 @@ func resetCreditGroups(_ credits: MobileUsageResetCredits?) -> [ADEResetCreditGr
         kind: $0.kind,
         count: $0.count,
         expiresAt: $0.expiresAt,
-        givesBackPercent: $0.givesBackPercent,
         blocked: $0.blocked,
         waiting: $0.waiting ?? 0,
         next: $0.next == true
@@ -174,7 +165,6 @@ func resetCreditGroups(_ credits: MobileUsageResetCredits?) -> [ADEResetCreditGr
     kind: nil,
     count: credits.availableCount,
     expiresAt: credits.nextExpiresAt,
-    givesBackPercent: nil,
     blocked: nil,
     next: true
   )]
@@ -313,7 +303,6 @@ struct ADEResetCreditRows: View {
   @ViewBuilder
   private func accountRows(_ account: MobileUsageAccount) -> some View {
     let groups = resetCreditGroups(account.resetCredits)
-    let nextGroup = groups.first { $0.next }
     let outcome = workUsageResetOutcome(accountId: account.id, outcomes: resetOutcomes)
     let expanded = !collapsible || expandedIds.contains(account.id)
     VStack(alignment: .leading, spacing: 8) {
@@ -322,7 +311,7 @@ struct ADEResetCreditRows: View {
       }
       if expanded {
         ForEach(groups) { group in
-          groupRow(account: account, group: group, nextGroup: nextGroup, showsAction: outcome == nil)
+          groupRow(account: account, group: group, showsAction: outcome == nil)
         }
       }
       if let outcome {
@@ -347,7 +336,7 @@ struct ADEResetCreditRows: View {
     // any of its limits, a model limit included (desktop `UsageAccountRow`).
     let now = Date()
     let atLimit = windows.contains { $0.accountId == account.id && adeUsageDisplayPercentUsed($0, now: now) >= 100 }
-    let ready = atLimit && groups.contains { $0.next && $0.blocked == nil }
+    let ready = atLimit && groups.contains { $0.blocked == nil }
     return Button {
       if reduceMotion {
         toggle(account.id)
@@ -404,11 +393,10 @@ struct ADEResetCreditRows: View {
     }
   }
 
-  /// Why this kind cannot be spent now, when it cannot. The provider spends
-  /// resets in its own order, so a usable kind that is not next waits.
-  private func blockReason(for group: ADEResetCreditGroupView, nextGroup: ADEResetCreditGroupView?) -> String? {
+  /// Why this kind cannot be spent now, when it cannot. Every unblocked kind
+  /// can be spent directly.
+  private func blockReason(for group: ADEResetCreditGroupView) -> String? {
     if let block = group.blocked { return ResetCreditKindText.blocked(block) }
-    if !group.next, let nextGroup { return "\(ResetCreditKindText.name(nextGroup.kind)) is used first." }
     if !canSpend { return "Use it on the computer." }
     return nil
   }
@@ -416,10 +404,9 @@ struct ADEResetCreditRows: View {
   private func groupRow(
     account: MobileUsageAccount,
     group: ADEResetCreditGroupView,
-    nextGroup: ADEResetCreditGroupView?,
     showsAction: Bool
   ) -> some View {
-    let reason = blockReason(for: group, nextGroup: nextGroup)
+    let reason = blockReason(for: group)
     let name = ResetCreditKindText.name(group.kind)
     return HStack(alignment: .top, spacing: 8) {
       Image(systemName: "arrow.counterclockwise.circle")
@@ -443,7 +430,7 @@ struct ADEResetCreditRows: View {
             .lineLimit(1)
             .truncationMode(.middle)
         }
-        Text(ResetCreditKindText.effect(group.kind, givesBackPercent: group.givesBackPercent)
+        Text(ResetCreditKindText.effect(group.kind)
           + (group.blocked == nil && group.waiting > 0 ? " \(group.waiting) of these can't be used yet." : ""))
           .font(ADEUsageType.microFont())
           .foregroundStyle(ADEColor.textSecondary)
@@ -478,7 +465,7 @@ struct ADEResetCreditRows: View {
         .disabled(reason != nil || spendingAccountIds.contains(account.id))
         .opacity(reason != nil ? 0.45 : 1)
         .accessibilityLabel("Use one \(name)")
-        .accessibilityHint(reason ?? ResetCreditKindText.effect(group.kind, givesBackPercent: group.givesBackPercent))
+        .accessibilityHint(reason ?? ResetCreditKindText.effect(group.kind))
       }
     }
     .frame(minHeight: 44, alignment: .top)
@@ -490,12 +477,11 @@ struct ADEResetCreditRows: View {
   /// did not happen is never reported as one.
   @MainActor
   private func spendResetCredit(accountId: String, kind: MobileUsageResetCreditGroup.Kind?) async {
-    // The spend claims whatever the provider uses next. If a new reading
-    // changed that while the alert was open, the alert named the wrong reset:
+    // If a new reading removed or blocked this kind while the alert was open,
     // spend nothing, and the rows show the new state.
     let groups = resetCreditGroups(accounts.first { $0.id == accountId }?.resetCredits)
-    guard let group = groups.first(where: { $0.kind == kind }), group.next,
-          blockReason(for: group, nextGroup: group) == nil else { return }
+    guard let group = groups.first(where: { $0.kind == kind }),
+          blockReason(for: group) == nil else { return }
     spendingAccountIds.insert(accountId)
     resetOutcomes[accountId] = nil
     defer { spendingAccountIds.remove(accountId) }
@@ -533,15 +519,21 @@ private enum ADEResetCreditRowsPreviewData {
       email: "maya@studio.dev",
       machines: [],
       resetCredits: MobileUsageResetCredits(
-        availableCount: 3,
-        groups: [MobileUsageResetCreditGroup(
-          kind: .fable,
-          count: 4,
-          expiresAt: "2027-03-09T00:00:00.000Z",
-          givesBackPercent: 31,
-          waiting: 1,
-          next: true
-        )]
+        availableCount: 5,
+        groups: [
+          MobileUsageResetCreditGroup(
+            kind: .full,
+            count: 2,
+            expiresAt: "2027-02-15T00:00:00.000Z",
+            next: true
+          ),
+          MobileUsageResetCreditGroup(
+            kind: .fable,
+            count: 4,
+            expiresAt: "2027-03-09T00:00:00.000Z",
+            waiting: 1
+          ),
+        ]
       )
     ),
     MobileUsageAccount(

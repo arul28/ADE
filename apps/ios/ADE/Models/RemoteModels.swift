@@ -10141,12 +10141,15 @@ struct MobileUsageResetCreditGroup: Codable, Equatable, Identifiable {
   var count: Int
   /// When the soonest of them lapses.
   var expiresAt: String? = nil
-  /// For a Fable reset: about how much of the weekly limit it gives back.
+  /// Deprecated: older hosts sent the cleared scope's `percent_used` here;
+  /// ignored by clients because for Fable it is Fable's own cap, not a share
+  /// of the weekly limit.
   var givesBackPercent: Double? = nil
   var blocked: Block? = nil
   /// For a spendable kind: how many of `count` cannot be spent now.
   var waiting: Int? = nil
-  /// The kind a spend uses next. The server picks the order.
+  /// The provider's preferred next kind (kept for older clients; newer clients
+  /// let the person spend any unblocked kind).
   var next: Bool? = nil
 }
 

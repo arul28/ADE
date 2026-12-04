@@ -201,7 +201,7 @@ export function UsageAccountRow({
   const pace: PaceVisual | null = atLimit
     ? { label: "Limit hit", tone: "hot", detail: `${tightest.card.label} limit used up` }
     : paceVisual(tightest?.segment.window.pacing);
-  const resetReady = atLimit && resetGroups.some((group) => group.next && !group.blocked);
+  const resetReady = atLimit && resetGroups.some((group) => !group.blocked);
   const signIn = accountSignInState(row);
   const readingFromName = account?.readingFrom
     ? machineName(account.readingFrom.machineKey, account.readingFrom.label)

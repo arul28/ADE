@@ -123,12 +123,9 @@ export function resetKindSpoken(kind: UsageResetCreditKind | null): string {
   return kind ? RESET_KIND_SPOKEN[kind] : "a limit reset";
 }
 
-/** The effect, with the size of a Fable reset when the host knows it. */
-export function resetKindEffect(kind: UsageResetCreditKind | null, givesBackPercent?: number): string {
+/** What one reset of this kind does. */
+export function resetKindEffect(kind: UsageResetCreditKind | null): string {
   if (!kind) return "Clears this account's limits now.";
-  if (kind === "fable" && givesBackPercent !== undefined && givesBackPercent > 0) {
-    return `Gives back what Fable used this week, about ${givesBackPercent}% of your weekly limit. It does not reset the whole week.`;
-  }
   return RESET_KIND_EFFECT[kind];
 }
 
@@ -155,30 +152,21 @@ export const RESET_BLOCK_TEXT: Record<UsageResetCreditBlock, string> = {
 
 /**
  * The limit a reset of this kind refills, before and after, in percent LEFT
- * like every meter. `used` is each limit's used percent now. A Fable reset
- * gives back its share of the weekly limit; every other kind clears its limit.
- * Null when there is nothing to show (no kind, or no reading of that limit).
+ * like every meter. `used` is each limit's used percent now. Every non-Fable
+ * kind clears its limit to 100% left; Fable's share of the weekly limit is not
+ * reported by the API, so it returns null rather than showing a false bar.
  */
 export function resetCreditPreview(
-  group: { kind: UsageResetCreditKind | null; givesBackPercent?: number },
+  group: { kind: UsageResetCreditKind | null },
   used: { fiveHour?: number; weekly?: number },
-): { limit: "5-hour" | "Weekly"; leftBefore: number; leftAfter: number; approximate: boolean } | null {
+): { limit: "5-hour" | "Weekly"; leftBefore: number; leftAfter: number } | null {
   const left = (usedPercent: number) => 100 - Math.max(0, Math.min(100, Math.round(usedPercent)));
-  if (!group.kind) return null;
+  if (!group.kind || group.kind === "fable") return null;
   if (group.kind === "session") {
-    return used.fiveHour === undefined ? null : { limit: "5-hour", leftBefore: left(used.fiveHour), leftAfter: 100, approximate: false };
+    return used.fiveHour === undefined ? null : { limit: "5-hour", leftBefore: left(used.fiveHour), leftAfter: 100 };
   }
   if (used.weekly === undefined) return null;
-  if (group.kind === "fable") {
-    if (group.givesBackPercent === undefined) return null;
-    return {
-      limit: "Weekly",
-      leftBefore: left(used.weekly),
-      leftAfter: left(used.weekly - group.givesBackPercent),
-      approximate: true,
-    };
-  }
-  return { limit: "Weekly", leftBefore: left(used.weekly), leftAfter: 100, approximate: false };
+  return { limit: "Weekly", leftBefore: left(used.weekly), leftAfter: 100 };
 }
 
 const RESET_KINDS = new Set<UsageResetCreditKind>(RESET_KIND_ORDER);

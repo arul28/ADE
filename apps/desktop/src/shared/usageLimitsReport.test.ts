@@ -70,4 +70,29 @@ describe("buildUsageLimitsReport", () => {
     expect(monthly).toMatchObject({ percentLeft: 70 });
     expect(monthly?.hasReset).toBeUndefined();
   });
+
+  it("reports every unblocked reset kind as usable now without enforcing an order", () => {
+    const report = buildUsageLimitsReport(snapshot({
+      accounts: [{
+        id: "claude:claude-2",
+        provider: "claude",
+        instanceId: "claude-2",
+        machines: [],
+        resetCredits: {
+          availableCount: 5,
+          groups: [
+            { kind: "full", count: 2, next: true },
+            { kind: "fable", count: 3 },
+            { kind: "session", count: 1, blocked: "needs_limit" },
+          ],
+        },
+      }],
+    }), { nowMs: NOW_MS });
+
+    expect(report.accounts[0]?.resets).toEqual([
+      "Full reset ×2: Usable now",
+      "Fable reset ×3: Usable now",
+      "5-hour reset ×1: Usable once you reach a limit it refills",
+    ]);
+  });
 });

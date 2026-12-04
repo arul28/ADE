@@ -5,7 +5,7 @@
  *
  * Spending one is final and resets are scarce, so the button never spends on
  * the first click: it opens a confirm step that shows the limit before and
- * after ("Weekly 0% left → about 31% left"), the way the provider's own page asks.
+ * after ("Weekly 0% left → 100% left"), the way the provider's own page asks.
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ArrowClockwise, CaretDown } from "@phosphor-icons/react";
@@ -87,8 +87,8 @@ export function useResetSpend(accountId: string | null, pin: OpenProjectBinding 
     setOutcome(null);
     try {
       const consume = window.ade?.usage?.consumeResetCredit;
-      // The kind lets the host refuse a spend whose next reset changed since
-      // the person confirmed this one.
+      // The kind tells the host which reset the person confirmed so it claims
+      // that kind's own grant and never spends another kind.
       const result = isAdeAvailable(consume) ? await consume({ accountId, ...(kind ? { kind } : {}) }, pin) : null;
       if (mountedRef.current) setOutcome(resetCreditOutcomeText(result, kind ?? undefined));
     } catch (error) {
@@ -212,22 +212,18 @@ export function ResetCreditsPanel({
   // Read the bridge at render: the web client and older preloads do not have it.
   const canSpendHere = isAdeAvailable(window.ade?.usage?.consumeResetCredit);
   const used = usedNow(cells);
-  const nextGroup = groups.find((group) => group.next);
-  // Why each kind cannot be spent now, or null when it can. The provider
-  // spends resets in its own order, so a usable kind that is not next waits.
+  // Why each kind cannot be spent now, or null when it can. Every unblocked
+  // kind is spendable and claims its own grant.
   const reasons = new Map(groups.map((group) => [
     group.kind ?? "unknown",
     group.blocked
       ? RESET_BLOCK_TEXT[group.blocked]
-      : !group.next && nextGroup
-        ? `${resetKindName(nextGroup.kind)} is used first.`
-        : !canSpendHere
-          ? `Use it in ${BRAND.NAME} on a computer.`
-          : null,
+      : !canSpendHere
+        ? `Use it in ${BRAND.NAME} on a computer.`
+        : null,
   ] as const));
-  // The spend claims whatever the provider uses next. An open confirm step
-  // whose kind is gone, blocked or no longer next would name the wrong reset,
-  // so it closes when a new reading changes that.
+  // An open confirm step whose kind is gone or blocked would name a reset that
+  // can no longer be spent, so it closes when a new reading changes that.
   const confirmable = confirming !== null && reasons.get(confirming) === null;
   useEffect(() => {
     if (confirming !== null && !confirmable && !spending) setConfirming(null);
@@ -253,7 +249,7 @@ export function ResetCreditsPanel({
             </div>
             {expiry ? <span className="usage-reset-expiry">{expiry}</span> : null}
             <p className="usage-reset-effect">
-              {resetKindEffect(group.kind, group.givesBackPercent)}
+              {resetKindEffect(group.kind)}
               {waiting > 0 ? ` ${waiting} of these can't be used yet.` : ""}
             </p>
 
@@ -357,7 +353,7 @@ function ResetPreview({ preview }: { preview: NonNullable<ReturnType<typeof rese
         <span className="usage-reset-preview-nums">
           {leftBefore}% left <span aria-hidden>→</span>
           <span className="sr-only"> becomes </span>{" "}
-          <b>{preview.approximate ? "about " : ""}{leftAfter}% left</b>
+          <b>{leftAfter}% left</b>
         </span>
       </div>
       <div className="usage-reset-preview-bar" aria-hidden>

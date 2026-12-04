@@ -7629,10 +7629,14 @@ describe("per-account quota attribution", () => {
       writeJson(path.join(workHome, ".claude.json"), {
         oauthAccount: { emailAddress: "work@example.com", organizationUuid: "org-1" },
       });
-      const calls: Array<{ url: string; method: string }> = [];
+      const calls: Array<{ url: string; method: string; body?: { grant_id?: string; request_id?: string } }> = [];
       const analyticsEvents: ProductAnalyticsCapture[] = [];
-      vi.stubGlobal("fetch", vi.fn(async (url: string, init?: { method?: string }) => {
-        calls.push({ url: String(url), method: init?.method ?? "GET" });
+      vi.stubGlobal("fetch", vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
+        calls.push({
+          url: String(url),
+          method: init?.method ?? "GET",
+          ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}),
+        });
         if (String(url).includes("/api/oauth/usage")) {
           return {
             ok: true,
@@ -7640,13 +7644,26 @@ describe("per-account quota attribution", () => {
             text: async () => JSON.stringify({
               cedar_ember: {
                 eligible: true,
-                next_grant_id: "grant_a",
-                grants: [{
-                  id: "grant_a",
-                  resets_left: 2,
-                  usable_now: true,
-                  ends_at: "2099-03-14T02:00:00Z",
-                }],
+                next_grant_id: "grant_full",
+                grants: [
+                  {
+                    id: "grant_full",
+                    type: "full",
+                    resets_left: 2,
+                    usable_now: true,
+                    ends_at: "2099-03-14T02:00:00Z",
+                  },
+                  {
+                    id: "grant_fable",
+                    type: "full",
+                    gives_back_weekly: true,
+                    clears: ["seven_day_overage_included"],
+                    percent_used: { seven_day_overage_included: 36 },
+                    resets_left: 3,
+                    usable_now: true,
+                    ends_at: "2099-04-01T02:00:00Z",
+                  },
+                ],
               },
             }),
           };
@@ -7669,26 +7686,33 @@ describe("per-account quota attribution", () => {
 
       const snapshot = await service.poll({ reason: "user" });
       const account = (snapshot.accounts ?? []).find((entry) => entry.id === "claude:work");
-      // The claim handle stays in the main process; the kinds reach the client.
+      // The claim handles stay in the main process; both usable kinds reach the
+      // client without a false weekly percentage on Fable.
       expect(account?.resetCredits).toEqual({
-        availableCount: 2,
+        availableCount: 5,
         nextExpiresAt: "2099-03-14T02:00:00.000Z",
-        groups: [{ kind: "full", count: 2, expiresAt: "2099-03-14T02:00:00.000Z", next: true }],
+        groups: [
+          { kind: "full", count: 2, expiresAt: "2099-03-14T02:00:00.000Z", next: true },
+          { kind: "fable", count: 3, expiresAt: "2099-04-01T02:00:00.000Z" },
+        ],
       });
 
       // A peer that showed another login for this id: nothing is spent.
       await expect(service.consumeOwnResetCredit({ accountId: "claude:work", email: "someone-else@example.com" }))
         .resolves.toMatchObject({ ok: false, status: "failure" });
-      // The person confirmed a Fable reset, but the next one is a full reset:
-      // nothing is spent, and the answer names both.
-      await expect(service.consumeOwnResetCredit({ accountId: "claude:work", kind: "fable" }))
-        .resolves.toMatchObject({ ok: false, status: "failure", message: expect.stringMatching(/full reset.*Fable reset/) });
+      // A kind not held on this account or unrecognized by this host: nothing is spent.
+      await expect(service.consumeOwnResetCredit({ accountId: "claude:work", kind: "session" }))
+        .resolves.toMatchObject({ ok: false, status: "failure", message: expect.stringMatching(/5-hour reset/) });
+      await expect(service.consumeOwnResetCredit({ accountId: "claude:work", kind: "future_kind" as never }))
+        .resolves.toMatchObject({ ok: false, status: "failure" });
       expect(calls.some((call) => call.method === "POST")).toBe(false);
 
-      await expect(service.consumeOwnResetCredit({ accountId: "claude:work", email: "WORK@example.com", kind: "full" }))
+      // Confirming Fable claims Fable's own grant id — never Full's `next_grant_id`.
+      await expect(service.consumeOwnResetCredit({ accountId: "claude:work", email: "WORK@example.com", kind: "fable" }))
         .resolves.toEqual({ ok: true, status: "reset" });
-      expect(calls.find((call) => call.method === "POST")?.url)
-        .toBe("https://api.anthropic.com/api/organizations/org-1/reset_rate_limits");
+      const postCall = calls.find((call) => call.method === "POST");
+      expect(postCall?.url).toBe("https://api.anthropic.com/api/organizations/org-1/reset_rate_limits");
+      expect(postCall?.body?.grant_id).toBe("grant_fable");
       // The event must name the provider whose credit was spent, not Codex.
       const outcome = analyticsEvents
         .filter((event) => event.properties?.action === "reset_credit_consumed")
@@ -7733,7 +7757,7 @@ describe("per-account quota attribution", () => {
     }
   });
 
-  it("repeats an unconfirmed Claude claim instead of switching grants", async () => {
+  it("repeats an unconfirmed Claude claim for the same kind without leaking to another kind", async () => {
     const originalPlatform = process.platform;
     setPlatform("linux");
     try {
@@ -7742,7 +7766,7 @@ describe("per-account quota attribution", () => {
         oauthAccount: { emailAddress: "work@example.com", organizationUuid: "org-1" },
       });
       const bodies: Array<{ grant_id: string; request_id: string }> = [];
-      let nextGrant = "grant_a";
+      let fableGrant = "grant_fable_a";
       let claimStatus = 500;
       vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: { method?: string; body?: string }) => {
         if (init?.method === "POST") {
@@ -7759,28 +7783,36 @@ describe("per-account quota attribution", () => {
           text: async () => JSON.stringify({
             cedar_ember: {
               eligible: true,
-              next_grant_id: nextGrant,
-              grants: [{ id: nextGrant, resets_left: 1, usable_now: true }],
+              next_grant_id: "grant_full",
+              grants: [
+                { id: "grant_full", type: "full", resets_left: 1, usable_now: true },
+                { id: fableGrant, type: "full", gives_back_weekly: true, resets_left: 1, usable_now: true },
+              ],
             },
           }),
         };
       }));
 
       await _testing.probeClaudeResetCredits({ logger: logger as never, configHome: workHome, force: true });
-      await expect(_testing.spendClaudeResetCredit({ logger: logger as never, configHome: workHome }))
+      await expect(_testing.spendClaudeResetCredit({ logger: logger as never, configHome: workHome, expectedKind: "fable" }))
         .resolves.toMatchObject({ status: "failure" });
 
-      // A later probe selects a different grant; the retry must still repeat the
-      // original claim, not spend the new grant under a fresh request id.
-      nextGrant = "grant_b";
+      // A later probe selects a different Fable grant; spending Full must claim
+      // Full's own grant (never Fable's held claim), and retrying Fable must
+      // repeat Fable's original grant and request id.
+      fableGrant = "grant_fable_b";
       await _testing.probeClaudeResetCredits({ logger: logger as never, configHome: workHome, force: true });
       claimStatus = 200;
-      await expect(_testing.spendClaudeResetCredit({ logger: logger as never, configHome: workHome }))
+      await expect(_testing.spendClaudeResetCredit({ logger: logger as never, configHome: workHome, expectedKind: "full" }))
+        .resolves.toEqual({ ok: true, status: "reset" });
+      await expect(_testing.spendClaudeResetCredit({ logger: logger as never, configHome: workHome, expectedKind: "fable" }))
         .resolves.toEqual({ ok: true, status: "reset" });
 
-      expect(bodies).toHaveLength(2);
-      expect(bodies[1]).toEqual(bodies[0]);
-      expect(bodies[1]?.grant_id).toBe("grant_a");
+      expect(bodies).toHaveLength(3);
+      expect(bodies[1]?.grant_id).toBe("grant_full");
+      expect(bodies[1]?.request_id).not.toBe(bodies[0]?.request_id);
+      expect(bodies[2]).toEqual(bodies[0]);
+      expect(bodies[2]?.grant_id).toBe("grant_fable_a");
     } finally {
       setPlatform(originalPlatform);
       vi.unstubAllGlobals();
