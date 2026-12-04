@@ -98,11 +98,24 @@ export function BotSettings({
   const onIdentityChange = useCallback(async (patch: CtoIdentityPatch) => {
     const { name, avatar: _avatar, personality, ...rest } = patch;
     // The registry holds the name, the look and the personality: every client draws them from there.
-    if (name) await renameBot(bot, name);
-    if (personality && personality !== bot.personality) {
-      await writeBotPart({ part: "bot", botId: bot.id, value: { ...botRecordOf(bot), personality } });
+    // Combine name and personality into a single registry write so neither overwrites the other.
+    const nextName = name ? name.trim() : "";
+    const nextPersonality = personality && personality !== bot.personality ? personality : null;
+    const hasNameChange = Boolean(nextName && nextName !== bot.name);
+    if (hasNameChange && !nextPersonality) {
+      await renameBot(bot, nextName);
+    } else if (hasNameChange || nextPersonality) {
+      await writeBotPart({
+        part: "bot",
+        botId: bot.id,
+        value: {
+          ...botRecordOf(bot),
+          ...(hasNameChange ? { name: nextName } : {}),
+          ...(nextPersonality ? { personality: nextPersonality } : {}),
+        },
+      });
     }
-    const homePatch = { ...rest, ...(personality ? { personality } : {}), ...(name ? { name } : {}) };
+    const homePatch = { ...rest, ...(personality ? { personality } : {}), ...(hasNameChange ? { name: nextName } : {}) };
     if (Object.keys(homePatch).length === 0) return;
     if (!target) {
       // Only what the home keeps needs it: the registry parts above are saved.
@@ -231,7 +244,10 @@ function RestingPane({
   wakeError: string | null;
   onWake: () => void;
 }) {
-  const copyRead = useAdeCloudAccountRead(pane === "brain" ? null : { call: "botCopy" as const, botId: bot.id });
+  const botCopyOrigin = bot.kind === "cto" ? bot.project?.origin ?? null : null;
+  const copyRead = useAdeCloudAccountRead(
+    pane === "brain" ? null : { call: "botCopy" as const, botId: bot.id, ...(botCopyOrigin ? { origin: botCopyOrigin } : {}) },
+  );
   const copy = copyRead.state.data?.available ? copyRead.state.data.copy : null;
   const [brainError, setBrainError] = useState<string | null>(null);
   const action = !canWake

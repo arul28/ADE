@@ -299,9 +299,10 @@ export type BotHostRouter = ReturnType<typeof createBotHostRouter>;
  */
 export const botStartRequestId = (botId: BotId): string => `start-${botId}`;
 
-/** The account queue's message id for a person's first message to a new cloud scout (the same for every resend). */
-function personStartMessageId(botId: BotId): string {
-  return `personstart_${createHash("sha256").update(botId).digest("hex").slice(0, 40)}`;
+/** The account queue's message id for a person's queued start message to a new cloud scout (deterministic per message). */
+function personStartMessageId(botId: BotId, requestId?: string | null): string {
+  const key = requestId && requestId !== `personstart-${botId}` ? `${botId}:${requestId}` : botId;
+  return `personstart_${createHash("sha256").update(key).digest("hex").slice(0, 40)}`;
 }
 
 /** Who a `bots.call` came from, as far as the router needs: the person's own client or not. */
@@ -533,7 +534,7 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
         // there): a rename here is a registry write, which every screen sees.
         const bot = registry.get(botId);
         const name = typeof patch.name === "string" ? patch.name.trim() : "";
-        if (bot?.kind === "bot" && name && name !== bot.name) {
+        if ((bot?.kind === "bot" || bot?.kind === "cto") && name && name !== bot.name) {
           await registry.write([{
             part: "bot",
             botId,
@@ -1045,11 +1046,14 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     const resolution = resolve(req.botId);
     if (resolution.kind === "cloud" && req.method === "chat.startScout") {
       // A new DAEX Cloud scout has no computer to send to yet: this brain
-      // queues its first message (and starts the computer) on the person's behalf.
+      // queues the message (and starts the computer) on the person's behalf.
       const text = isRecord(req.args) && typeof req.args.text === "string" ? req.args.text.trim() : "";
+      const clientSendId = isRecord(req.args) && typeof req.args.clientSendId === "string" && req.args.clientSendId.trim()
+        ? req.args.clientSendId.trim().slice(0, 64)
+        : null;
       if (!text) throw new BotCallError(`A new ${BRAND.BOT_NOUN}'s first message can't be empty.`, "invalid_params", "params");
-      const delivery = await queuePersonStart(req.botId, text);
-      return { started: true, sessionId: null, delivery };
+      const started = await queuePersonStart(req.botId, text, clientSendId);
+      return { started: true, sessionId: null, delivery: started.delivery, ...(started.launchId ? { launchId: started.launchId } : {}) };
     }
     // A scout that moved to another home keeps its old transcript readable on
     // its former home so the new home can pull the full conversation cleanly.
@@ -1305,32 +1309,53 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     return { result: { accepted: true, requestId: entry.ask.requestId, delivery: "queued_cloud" }, kept: true };
   };
 
-  const launchesAsked = new Map<BotId, number>();
-  const relaunchAndDefer = async (kept: BotAskArgs | DeferredAsk, bot: BotSummary, inQueue: boolean): Promise<Delivery> => {
+  const launchesAsked = new Map<BotId, { at: number; launchId: string }>();
+  const relaunchAndDefer = async (
+    kept: BotAskArgs | DeferredAsk,
+    bot: BotSummary,
+    inQueue: boolean,
+    options?: { surfaceLaunchError?: boolean },
+  ): Promise<Delivery & { launchId?: string | null }> => {
     const entry: DeferredAsk = "ask" in kept && "at" in kept ? kept as DeferredAsk : { ask: kept as BotAskArgs, at: now() };
     const stored = keptForLater(entry, inQueue);
     if (!stored.result.accepted) return stored;
-    const last = launchesAsked.get(bot.id) ?? 0;
+    const last = launchesAsked.get(bot.id) ?? null;
+    let activeLaunchId: string | null = last && now() - last.at <= 5 * 60_000 ? last.launchId : null;
     // One launch request per scout per few minutes: the server answers a
     // second start with the live launch anyway.
-    if (now() - last > 5 * 60_000) {
-      launchesAsked.set(bot.id, now());
+    if (!activeLaunchId) {
       const api = await deps.cloudApi();
-      if (api) {
-        try {
-          await api.startLaunch({
-            launchId: randomUUID(),
-            kind: "bot",
-            bot: { botId: bot.id, name: bot.name, projectOrigin: bot.project?.origin ?? null },
-          });
-          logger.info("bots.cloud_home_relaunched", { botId: bot.id });
-        } catch (error) {
-          launchesAsked.delete(bot.id);
-          logger.warn("bots.cloud_home_relaunch_failed", { botId: bot.id, error: errorText(error) });
+      if (!api) {
+        if (options?.surfaceLaunchError && !inQueue) {
+          deferred.remove(entry.ask.botId, entry.ask.requestId);
+          throw new BotCallError(`Sign in to ${BRAND.NAME} to start ${bot.name} on ${BRAND.CLOUD_NAME}.`, "home_offline");
+        }
+        return stored;
+      }
+      const launchId = randomUUID();
+      launchesAsked.set(bot.id, { at: now(), launchId });
+      try {
+        const started = await api.startLaunch({
+          launchId,
+          kind: "bot",
+          bot: { botId: bot.id, name: bot.name, projectOrigin: bot.project?.origin ?? null },
+        });
+        activeLaunchId = (started && typeof started.launchId === "string" && started.launchId) || launchId;
+        launchesAsked.set(bot.id, { at: now(), launchId: activeLaunchId });
+        logger.info("bots.cloud_home_relaunched", { botId: bot.id, launchId: activeLaunchId });
+      } catch (error) {
+        launchesAsked.delete(bot.id);
+        logger.warn("bots.cloud_home_relaunch_failed", { botId: bot.id, error: errorText(error) });
+        if (options?.surfaceLaunchError && !inQueue) {
+          // Drop the deferred entry so the person gets their draft back and
+          // sees the real reason (limit reached, out of credits, offline, etc.)
+          // instead of an infinite "On its way".
+          deferred.remove(entry.ask.botId, entry.ask.requestId);
+          throw new BotCallError(errorText(error) || `Couldn't start ${bot.name}'s ${BRAND.CLOUD_NAME} computer.`, "launch_failed");
         }
       }
     }
-    return stored;
+    return { ...stored, launchId: activeLaunchId };
   };
 
   /** One try at a kept entry, on a registry change (`deferred.flush`). */
@@ -1340,10 +1365,18 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
     const ready = resolution.kind === "cloud" && resolution.home.machineKey && resolution.bot.status?.sessionId;
     if (!ready && resolution.kind !== "local") return "kept";
     if (entry.personStart) {
-      // Readied for the person's queued message: a local home takes it as their own first message.
+      // Readied for the person's queued message(s): a local home takes each
+      // message cleanly (never dropping a 2nd message typed while booting).
       const sent = resolution.kind === "local"
-        ? await localHost(entry.ask.botId, resolution).then((host) => startScoutHere(entry.ask.botId, host, entry.ask.text)).then(() => true, () => false)
-        : resolution.kind === "cloud" && await sendPersonStart(resolution.bot, resolution.home, entry.ask.text);
+        ? await localHost(entry.ask.botId, resolution).then(async (host) => {
+            const sessionId = await scoutSessionId(entry.ask.botId, host, { create: true }) as string;
+            await host.chat.sendMessage(
+              { sessionId, text: entry.ask.text.slice(0, BOT_ASK_MAX_TEXT_CHARS), clientSendId: entry.ask.requestId } as never,
+              { routeActiveToSteer: true, awaitDispatch: false } as never,
+            );
+            return true;
+          }).catch(() => false)
+        : resolution.kind === "cloud" && await sendPersonStart(resolution.bot, resolution.home, entry.ask.text, entry.ask.requestId);
       return sent ? "taken" : "kept";
     }
     const { result, kept } = await deliver(entry.ask, entry);
@@ -1386,34 +1419,49 @@ export function createBotHostRouter(deps: BotHostRouterDeps) {
    * ask. A home with no chat yet (a new computer) gets it once its home and
    * chat are written; the computer is started meanwhile.
    */
-  const queuePersonStart = async (botId: BotId, text: string): Promise<"queued_cloud"> => {
+  const queuePersonStart = async (
+    botId: BotId,
+    text: string,
+    clientSendId?: string | null,
+  ): Promise<{ delivery: "queued_cloud"; launchId: string | null }> => {
     const resolution = resolve(botId);
     if (resolution.kind !== "cloud") throw new BotCallError(`That ${BRAND.BOT_NOUN} doesn't live on ${BRAND.CLOUD_NAME}.`, "bot_not_hosted_here");
     const bot = resolution.bot;
     const sessionId = bot.status?.sessionId ?? null;
     const machineKey = resolution.home.machineKey;
-    const entry: DeferredAsk = { ask: { ...agentStartAsk(botId, text), requestId: `personstart-${botId}` }, at: now(), personStart: true };
+    const requestId = clientSendId
+      ? `personstart-${botId}-${clientSendId}`
+      : `personstart-${botId}-${randomUUID().slice(0, 12)}`;
+    const entry: DeferredAsk = { ask: { ...agentStartAsk(botId, text), requestId }, at: now(), personStart: true };
     if (!machineKey || !sessionId) {
-      const stored = await relaunchAndDefer(entry, bot, false);
+      const stored = await relaunchAndDefer(entry, bot, false, { surfaceLaunchError: true });
       if (!stored.result.accepted) throw new BotCallError(stored.result.message, "home_offline");
-      return "queued_cloud";
+      return { delivery: "queued_cloud", launchId: stored.launchId ?? null };
     }
     if (!(await deps.cloudApi())) throw new BotCallError(`Sign in to ${BRAND.NAME} to reach ${bot.name} on ${BRAND.CLOUD_NAME}.`, "home_offline");
     // Not taken now: kept here and sent when the scout's home or status changes.
-    if (!(await sendPersonStart(bot, resolution.home, text))) {
+    if (!(await sendPersonStart(bot, resolution.home, text, requestId))) {
       const stored = keptForLater(entry, false);
       if (!stored.result.accepted) throw new BotCallError(stored.result.message, "home_offline");
     }
-    return "queued_cloud";
+    return { delivery: "queued_cloud", launchId: null };
   };
 
   /** The person's queued message (no `origin`, no `botAsk`: theirs) into the scout's cloud chat. True when the queue took it. */
-  const sendPersonStart = async (bot: BotSummary, home: Extract<BotHome, { kind: "cloud" }>, text: string): Promise<boolean> => {
+  const sendPersonStart = async (
+    bot: BotSummary,
+    home: Extract<BotHome, { kind: "cloud" }>,
+    text: string,
+    requestId?: string | null,
+  ): Promise<boolean> => {
     const sessionId = bot.status?.sessionId ?? null;
     const api = await deps.cloudApi();
     if (!api || !home.machineKey || !sessionId) return false;
     try {
-      await api.sendChatMessage(home.machineKey, sessionId, { messageId: personStartMessageId(bot.id), text: text.slice(0, BOT_ASK_MAX_TEXT_CHARS) });
+      await api.sendChatMessage(home.machineKey, sessionId, {
+        messageId: personStartMessageId(bot.id, requestId),
+        text: text.slice(0, BOT_ASK_MAX_TEXT_CHARS),
+      });
       return true;
     } catch (error) {
       logger.warn("bots.person_start_queue_failed", { botId: bot.id, error: errorText(error) });

@@ -75,10 +75,28 @@ export function startCloudBotHome(deps: {
     const machineKey = deps.localMachineKey();
     // Not synced yet, or this computer has no ids yet: the next change tries again.
     if (!bot || !deviceId || !machineKey) return;
+    // Never steal a scout back if the person already moved it elsewhere (to one
+    // of their own computers or another cloud computer) while this computer booted.
+    const canClaimHome = !bot.home
+      || (bot.home.kind === "cloud" && (bot.home.instanceId == null || bot.home.instanceId === deps.cloudInstanceId));
+    if (!canClaimHome) {
+      fs.mkdirSync(deps.stateDir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(
+        marker,
+        JSON.stringify({ botId, instanceId: deps.cloudInstanceId, skipped: "moved_away", at: new Date().toISOString() }),
+        { mode: 0o600 },
+      );
+      done = true;
+      stop?.();
+      stop = null;
+      logger.info("bots.cloud_home_skipped_moved", { botId, currentHomeKind: bot.home?.kind ?? null });
+      return;
+    }
     running = true;
     try {
+      let claimedHome: BotHome = bot.home!;
       if (!homeIsThis(bot.home)) {
-        const home: BotHome = {
+        claimedHome = {
           kind: "cloud",
           instanceId: deps.cloudInstanceId,
           deviceId,
@@ -86,19 +104,23 @@ export function startCloudBotHome(deps: {
           name: BRAND.CLOUD_NAME,
           chosenAt: (deps.now?.() ?? new Date()).toISOString(),
         };
-        await registry.write([{ part: "home", botId, value: home }]);
+        await registry.write([{ part: "home", botId, value: claimedHome }]);
       }
       const { set } = await deps.botsScope.hostScout(botId);
-      const adopted = await set.accountCopy?.adopt({}).catch((error: unknown) => {
+      let adoptFailed = false;
+      const adopted = await set.accountCopy?.adopt({ home: claimedHome }).catch((error: unknown) => {
+        adoptFailed = true;
         logger.warn("bots.cloud_home_adopt_failed", { botId, error: errorText(error) });
         return null;
       });
-      fs.mkdirSync(deps.stateDir, { recursive: true, mode: 0o700 });
-      fs.writeFileSync(marker, JSON.stringify({ botId, instanceId: deps.cloudInstanceId, at: new Date().toISOString() }), { mode: 0o600 });
-      done = true;
-      stop?.();
-      stop = null;
-      logger.info("bots.cloud_home_adopted", { botId, restored: adopted?.restored ?? false });
+      if (!adoptFailed) {
+        fs.mkdirSync(deps.stateDir, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(marker, JSON.stringify({ botId, instanceId: deps.cloudInstanceId, at: new Date().toISOString() }), { mode: 0o600 });
+        done = true;
+        stop?.();
+        stop = null;
+      }
+      logger.info("bots.cloud_home_adopted", { botId, restored: adopted?.restored ?? false, adoptFailed });
     } catch (error) {
       logger.warn("bots.cloud_home_failed", { botId, error: errorText(error) });
     } finally {

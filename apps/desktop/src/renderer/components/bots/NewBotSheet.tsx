@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { Desktop } from "@phosphor-icons/react";
 import { useNavigate } from "react-router-dom";
 import { BRAND } from "../../../shared/brand";
@@ -74,6 +74,9 @@ export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => 
   const [brainPick, setBrainPick] = useState<{ whereId: string; modelId: string; reasoningEffort: string | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Reuse the same scout id across retries inside this open dialog so a partial
+  // failure followed by Retry never creates duplicate or orphaned scouts.
+  const pendingIdRef = useRef<BotId | null>(null);
 
   // The look follows the name until the person picks one (its colour is still written, shown nowhere).
   const takenLooks = useMemo(() => [...botsSnapshot().byId.values()].map((bot) => bot.look), []);
@@ -147,7 +150,8 @@ export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => 
     if (!where) return;
     setBusy(true);
     setError(null);
-    const id = newBotId();
+    const id = pendingIdRef.current ?? newBotId();
+    pendingIdRef.current = id;
     const createdAt = new Date().toISOString();
     const record: BotRecord = { v: 1, id, kind: "bot", name: cleanName, look, createdAt, createdBy: { kind: "person" }, deletedAt: null };
     const home = where.home();
@@ -155,10 +159,9 @@ export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => 
     try {
       const api = window.ade?.bots;
       if (!api) throw new Error(`This build can't make ${BRAND.BOTS_NOUN} yet.`);
-      const wrote = await api.registryWrite({ part: "bot", botId: id, value: record });
-      if (!wrote.ok) throw new Error(wrote.message ?? `Couldn't make the ${BRAND.BOT_NOUN}.`);
-      const summary: BotSummary = { ...record, project: note, home, brain: brain ? { modelId: brain.modelId, reasoningEffort: brain.reasoningEffort } : null, muted: false, status: null, readSeq: 0 };
-      noteBotMade(summary);
+      // Write sub-rows (home, project, brain) BEFORE the `bot` row so a dropped
+      // connection mid-setup never leaves a half-created "No home yet" scout in
+      // the list (`parseBotRows` ignores sub-rows until `bot` exists).
       const homeWrite = await api.registryWrite({ part: "home", botId: id, value: home });
       if (!homeWrite.ok) throw new Error(homeWrite.message ?? `Couldn't save where the ${BRAND.BOT_NOUN} lives.`);
       if (note) {
@@ -171,6 +174,11 @@ export function NewBotSheet({ onClose, onMade, adopt = null }: { onClose: () => 
         const brainWrite = await api.registryWrite({ part: "brain", botId: id, value: { modelId: brain.modelId, reasoningEffort: brain.reasoningEffort } });
         if (!brainWrite.ok) throw new Error(brainWrite.message ?? "Couldn't save its model.");
       }
+      const wrote = await api.registryWrite({ part: "bot", botId: id, value: record });
+      if (!wrote.ok) throw new Error(wrote.message ?? `Couldn't make the ${BRAND.BOT_NOUN}.`);
+      const summary: BotSummary = { ...record, project: note, home, brain: brain ? { modelId: brain.modelId, reasoningEffort: brain.reasoningEffort } : null, muted: false, status: null, readSeq: 0 };
+      noteBotMade(summary);
+      pendingIdRef.current = null;
       void refreshBots();
       onMade(id);
     } catch (err) {

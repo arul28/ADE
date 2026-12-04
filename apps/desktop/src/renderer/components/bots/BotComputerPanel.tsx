@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { AppWindow, ArrowsLeftRight, Monitor } from "@phosphor-icons/react";
+import { useNavigate } from "react-router-dom";
 import { BRAND } from "../../../shared/brand";
+import { cloudAccountComputers } from "../../../shared/cloudComputerLimit";
 import type { BotHome, BotMachineTarget, BotSummary } from "../../../shared/types/bots";
 import type { BotComputerScreen } from "../../../shared/botScreen";
 import type { AgentChatRemoteWorkUse, AgentChatSessionSummary, OpenProjectBinding, TerminalSessionSummary } from "../../../shared/types";
@@ -8,6 +10,10 @@ import type { DeviceKind } from "../../../shared/types/deviceSources";
 import { compareSessionToolUse, sessionToolUseKey, type SessionToolUse } from "../../../shared/sessionToolUse";
 import { relativeWhen } from "../../lib/format";
 import { refreshBots, writeBotPart } from "../../state/botsStore";
+import { retryCloudAccountRead, useCloudAccount, useCloudAccountReadFailed } from "../../state/cloudAccountStore";
+import { useAdeCloudEnabled } from "../../state/cloudAccess";
+import { ADE_CLOUD_PLAN_ANCHOR, adeCloudSettingsRoute } from "../settings/settingsHash";
+import { botCloudComputersLine } from "./NewBotSheet";
 import type { WorkSidebarTab } from "../../state/appStore";
 import { sessionToolUseLabel, ToolGlyph } from "../terminals/SessionToolUseMarks";
 import { WORK_TOOL_COMPONENTS, type WorkToolPanelProps } from "../terminals/workToolPanels";
@@ -54,7 +60,11 @@ export function BotComputerPanel({ bot, home, turnsFinished }: { bot: BotSummary
   const [attempt, setAttempt] = useState(0);
   const target = home.live ? home.target : null;
   // A resting cloud home: what its computer had open at its last save, from the account copy (wakes nothing).
-  const copyRead = useAdeCloudAccountRead(home.resting ? { call: "botCopy" as const, botId: bot.id } : null);
+  // Project CTOs (`cto_*`) store their copy under their repository origin.
+  const botCopyOrigin = bot.kind === "cto" ? bot.project?.origin ?? null : null;
+  const copyRead = useAdeCloudAccountRead(
+    home.resting ? { call: "botCopy" as const, botId: bot.id, ...(botCopyOrigin ? { origin: botCopyOrigin } : {}) } : null,
+  );
   const savedUses = useMemo(() => {
     const copy = home.resting && copyRead.state.data?.available ? copyRead.state.data.copy : null;
     return [...(copy?.toolUse ?? [])].sort(compareSessionToolUse);
@@ -523,6 +533,7 @@ async function moveBotHome(
 }
 
 function BotMoveSheet({ bot, onClose }: { bot: BotSummary; onClose: () => void }) {
+  const navigate = useNavigate();
   const { options, localDeviceId } = useBotWhereOptions();
   const resolve = useBotHomeResolver();
   const currentId = botWhereIdOf(bot.home, localDeviceId);
@@ -531,9 +542,23 @@ function BotMoveSheet({ bot, onClose }: { bot: BotSummary; onClose: () => void }
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const picked = options.find((option) => option.id === pickedId && option.id !== currentId) ?? null;
+  const cloudPicked = picked?.id === "cloud";
+  const cloudAccount = useCloudAccount(cloudPicked);
+  const cloudOn = useAdeCloudEnabled(cloudPicked);
+  const cloudReadFailed = useCloudAccountReadFailed(cloudPicked);
+  const cloudLine = cloudPicked ? botCloudComputersLine(cloudAccountComputers(cloudAccount)) : null;
+  const cloudState: "off" | "reading" | "failed" | "known" = !cloudPicked
+    ? "known"
+    : !cloudOn
+      ? "off"
+      : cloudLine
+        ? "known"
+        : cloudReadFailed ? "failed" : "reading";
+  const cloudFull = cloudLine?.full ?? false;
+  const moveDisabled = !picked || busy || cloudFull || cloudState !== "known";
 
   const move = async () => {
-    if (!picked || busy) return;
+    if (moveDisabled || !picked) return;
     setBusy(true);
     setError(null);
     const next = picked.home();
@@ -543,7 +568,7 @@ function BotMoveSheet({ bot, onClose }: { bot: BotSummary; onClose: () => void }
       const previousLiveTarget = previous.live && !previous.resting ? previous.target : null;
       const { adopted } = await moveBotHome(bot, next, target, previousLiveTarget);
       if (next.kind !== "cloud" && !adopted) {
-        setNote(`${bot.name} lives on ${picked.label} now. Its notes and chat come along once that computer catches up.`);
+        setNote(`${bot.name} lives on ${picked.label} now. Its notes and conversation come along once that computer catches up.`);
         setBusy(false);
         return;
       }
@@ -559,44 +584,79 @@ function BotMoveSheet({ bot, onClose }: { bot: BotSummary; onClose: () => void }
       open
       onOpenChange={(open) => { if (!open && !busy) onClose(); }}
       title={`Move ${bot.name}`}
-      description="Notes, routines and recent chat come along. Work already running on the old computer stays there."
+      description="Notes, routines and conversation come along. Child chats already running on the old computer stay there."
       width={440}
       dismissible={!busy}
       testId="bot-move-sheet"
       actions={note
         ? [{ label: "Done", onClick: onClose, variant: "solid" }]
         : [
-            { label: busy ? "Moving…" : picked ? `Move to ${picked.label}` : "Pick a place", onClick: () => void move(), disabled: !picked || busy, variant: "solid" },
+            { label: busy ? "Moving…" : picked ? `Move to ${picked.label}` : "Pick a place", onClick: () => void move(), disabled: moveDisabled, variant: "solid" },
             { label: "Cancel", onClick: onClose, disabled: busy, variant: "secondary" },
           ]}
     >
       {note ? <p className="text-[12.5px] text-[var(--kit-text-2)]" role="status">{note}</p> : (
-        <div className="flex flex-col gap-1" role="radiogroup" aria-label="Where it lives">
-          {options.map((option) => {
-            const current = option.id === currentId;
-            const selected = option.id === (pickedId ?? currentId);
-            return (
-              <button
-                key={option.id}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                disabled={current}
-                onClick={() => setPickedId(option.id)}
-                className={cn("ade-bot-where", selected && "is-selected")}
-              >
-                <span className="ade-bot-where-icon">{option.icon}</span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[12.5px] font-medium text-fg">
-                    {option.label}
-                    {current ? <span className="ml-1.5 text-[11px] font-normal text-[var(--kit-text-3)]">Now</span> : null}
+        <div className="flex flex-col gap-2">
+          {bot.status?.working ? (
+            <p className="rounded-md border border-[var(--kit-warn)]/30 bg-[var(--kit-warn)]/8 px-2.5 py-2 text-[11.5px] text-[var(--kit-warn)]" role="status" data-testid="bot-move-working-warning">
+              {bot.name} is working right now. Moving stops its current turn on the old computer and carries its saved history over.
+            </p>
+          ) : null}
+          <div className="flex flex-col gap-1" role="radiogroup" aria-label="Where it lives">
+            {options.map((option) => {
+              const current = option.id === currentId;
+              const selected = option.id === (pickedId ?? currentId);
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  disabled={current}
+                  onClick={() => setPickedId(option.id)}
+                  className={cn("ade-bot-where", selected && "is-selected")}
+                >
+                  <span className="ade-bot-where-icon">{option.icon}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[12.5px] font-medium text-fg">
+                      {option.label}
+                      {current ? <span className="ml-1.5 text-[11px] font-normal text-[var(--kit-text-3)]">Now</span> : null}
+                    </span>
+                    {option.detail ? <span className="block truncate text-[11px] text-[var(--kit-text-3)]">{option.detail}</span> : null}
                   </span>
-                  {option.detail ? <span className="block truncate text-[11px] text-[var(--kit-text-3)]">{option.detail}</span> : null}
-                </span>
-                <span className="ade-bot-where-dot" aria-hidden />
-              </button>
-            );
-          })}
+                  <span className="ade-bot-where-dot" aria-hidden />
+                </button>
+              );
+            })}
+          </div>
+          {cloudState === "reading" ? (
+            <div className="px-0.5 text-[11.5px] text-[var(--kit-text-3)]" role="status">
+              {`Reading your ${BRAND.CLOUD_NAME} plan…`}
+            </div>
+          ) : cloudState === "failed" || cloudState === "off" ? (
+            <div className="flex items-center gap-2 px-0.5 text-[11.5px] text-[var(--kit-crit)]" role="status">
+              <span className="min-w-0 flex-1">
+                {cloudState === "off" ? `${BRAND.CLOUD_NAME} isn't available in this window.` : `Couldn't read your ${BRAND.CLOUD_NAME} plan.`}
+              </span>
+              {cloudState === "failed" ? (
+                <button type="button" className="shrink-0 rounded-md border border-accent/25 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/15" onClick={retryCloudAccountRead}>Retry</button>
+              ) : null}
+            </div>
+          ) : null}
+          {cloudLine ? (
+            <div className={cn("flex items-center gap-2 px-0.5 text-[11.5px]", cloudFull ? "text-[var(--kit-warn)]" : "text-[var(--kit-text-3)]")}>
+              <span className="min-w-0 flex-1">{cloudLine.text}</span>
+              {cloudFull ? (
+                <button
+                  type="button"
+                  className="shrink-0 rounded-md border border-accent/25 bg-accent/10 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent/15"
+                  onClick={() => { onClose(); navigate(adeCloudSettingsRoute(ADE_CLOUD_PLAN_ANCHOR)); }}
+                >
+                  Upgrade
+                </button>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       )}
       {error ? <p className="mt-2 text-[11.5px] text-[var(--kit-crit)]" role="alert">{error}</p> : null}

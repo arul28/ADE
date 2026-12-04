@@ -23,8 +23,9 @@ import { personalEnvelopeFromPayload } from "../personalChats/personalAgentChatA
 import { savedChatHistoryPage, savedChatSnapshot } from "../../state/cloudSavedChats";
 import { botsSnapshot, forgetBotSendQueued, isBotSendQueued, noteBotSendQueued, subscribeBots } from "../../state/botsStore";
 import { noteAdeCloudQueuedSend, refreshAdeCloudChatQueue, rememberAdeCloudChatAddress } from "../../state/adeCloudChatQueue";
-import { queuedMessageOpen } from "../../../shared/adeCloud/chatQueue";
+import { newClientSendId, queuedMessageOpen } from "../../../shared/adeCloud/chatQueue";
 import { registerAccountOwnedCache } from "../../state/accountOwnedCaches";
+import { isWebClientMode } from "../../lib/webClientMode";
 import { parseCtoCopyTailEnvelopes } from "../../../shared/ctoTailParser";
 import type { PersonalChatStreamEventsResult } from "../../../shared/types";
 import type { CtoHomeBridge } from "../cto/ctoHomeBridge";
@@ -347,8 +348,87 @@ const HELD_DELIVERED_SHOW_MS = 10 * 60_000;
  * merges them into one message instead of showing it twice.
  */
 const shownHeldStarts = new Map<BotId, Array<{ text: string; at: number; envelope: AgentChatEventEnvelope }>>();
+/** Hosted web client (no local computer): start messages held in memory while the scout's cloud computer boots. */
+const webPendingStarts = new Map<BotId, Array<{ text: string; at: string; clientSendId: string; envelope: AgentChatEventEnvelope }>>();
+/** Active cloud launch id per scout (both desktop & web) so the UI shows live stage progress. */
+const activeBotLaunches = new Map<BotId, string>();
+const launchListeners = new Set<(botId: BotId) => void>();
+
+export function getBotActiveLaunchId(botId: BotId): string | null {
+  return activeBotLaunches.get(botId) ?? null;
+}
+
+export function noteBotActiveLaunchId(botId: BotId, launchId: string | null): void {
+  const prev = activeBotLaunches.get(botId) ?? null;
+  if (prev === launchId) return;
+  if (launchId) activeBotLaunches.set(botId, launchId);
+  else activeBotLaunches.delete(botId);
+  for (const listener of [...launchListeners]) {
+    try { listener(botId); } catch { /* ignore */ }
+  }
+}
+
+export function subscribeBotActiveLaunch(listener: (botId: BotId) => void): () => void {
+  launchListeners.add(listener);
+  return () => { launchListeners.delete(listener); };
+}
+
+let webFlushAttached = false;
+const webFlushingBots = new Set<BotId>();
+
+async function flushWebPendingStartsFor(botId: BotId): Promise<void> {
+  if (webFlushingBots.has(botId)) return;
+  const queued = webPendingStarts.get(botId);
+  if (!queued?.length) return;
+  const bot = botsSnapshot().byId.get(botId);
+  if (!bot) {
+    webPendingStarts.delete(botId);
+    return;
+  }
+  const home = bot.home;
+  const machineKey = home?.kind === "cloud" ? home.machineKey : null;
+  const sessionId = bot.status?.sessionId ?? null;
+  if (!machineKey || !sessionId) return;
+  webFlushingBots.add(botId);
+  try {
+    while (true) {
+      const current = webPendingStarts.get(botId);
+      const next = current?.[0];
+      if (!next) break;
+      try {
+        await window.ade.bots.call(
+          { botId, method: "chat.send", args: { sessionId, text: next.text, clientSendId: next.clientSendId } },
+          { machineId: machineKey },
+        );
+        const remaining = (webPendingStarts.get(botId) ?? []).filter((entry) => entry.clientSendId !== next.clientSendId);
+        if (remaining.length) webPendingStarts.set(botId, remaining);
+        else webPendingStarts.delete(botId);
+      } catch {
+        // Keep in queue and try again on the next bots registry update.
+        break;
+      }
+    }
+  } finally {
+    webFlushingBots.delete(botId);
+  }
+}
+
+function ensureWebPendingFlushListener(): void {
+  if (webFlushAttached) return;
+  webFlushAttached = true;
+  subscribeBots(() => {
+    for (const botId of [...webPendingStarts.keys()]) {
+      void flushWebPendingStartsFor(botId);
+    }
+  });
+}
+
 // The person's words: a sign-out or another account drops them.
-registerAccountOwnedCache("botShownHeldStarts", () => shownHeldStarts.clear());
+registerAccountOwnedCache("botShownHeldStarts", () => {
+  shownHeldStarts.clear();
+  webPendingStarts.clear();
+  activeBotLaunches.clear();
+});
 /** A shown bubble whose message the brain no longer keeps is dropped after this (a read during its send sees nothing kept yet). */
 const SHOWN_HELD_START_KEEP_MS = 60_000;
 
@@ -453,6 +533,13 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
   /** `waiting`: the account's queue still holds a message for the chat (its rows are the pane's own). */
   const readHeld = async (sessionId: string): Promise<{ envelopes: AgentChatEventEnvelope[]; waiting: boolean }> => {
     if (!home.resting) return { envelopes: [], waiting: false };
+    if (isWebClientMode()) {
+      const webQueued = webPendingStarts.get(botId) ?? [];
+      if (webQueued.length) {
+        return { envelopes: webQueued.map((entry) => ({ ...entry.envelope, sessionId })), waiting: true };
+      }
+      return await readAccountQueue(sessionId);
+    }
     let held: AgentChatEventEnvelope[] = [];
     try {
       const answer = await window.ade.bots.call<{ held?: Array<{ text?: unknown; at?: unknown }> }>(
@@ -539,18 +626,60 @@ export function createBotAgentChatApi(botId: BotId, home: BotChatHome): MachineB
       // account's launch start, and nothing runs here meanwhile.
       const wasQueued = isBotSendQueued(botId);
       noteBotSendQueued(botId);
+      const clientSendId = typeof args.clientSendId === "string" && args.clientSendId.trim()
+        ? args.clientSendId.trim()
+        : newClientSendId();
       const envelope = heldEnvelope(
         paneSessionId,
         typeof args.displayText === "string" && args.displayText ? args.displayText : text,
         new Date().toISOString(),
-        typeof args.clientSendId === "string" ? args.clientSendId : null,
+        clientSendId,
       );
+      const trimmedText = text.trim().slice(0, BOT_ASK_MAX_TEXT_CHARS);
+      if (isWebClientMode()) {
+        // Hosted web client (no local computer): launch the scout's DAEX Cloud
+        // computer directly via the account server and hold the message(s) in
+        // memory until the computer joins and writes its home & chat id.
+        const accountCall = window.ade?.adeCloud?.accountCall;
+        if (!accountCall) {
+          if (!wasQueued) forgetBotSendQueued(botId);
+          throw new Error(`This window can't start ${BRAND.CLOUD_NAME} computers yet.`);
+        }
+        const bot = botsSnapshot().byId.get(botId);
+        const launchId = getBotActiveLaunchId(botId)
+          ?? (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : `${Date.now().toString(16)}-0000-4000-8000-${Math.random().toString(16).slice(2, 14).padEnd(12, "0")}`);
+        const answer = await accountCall({
+          call: "botLaunchStart",
+          launchId,
+          botId,
+          name: bot?.name || BRAND.BOT_NOUN,
+          projectOrigin: bot?.project?.origin ?? null,
+        });
+        if (!answer.ok) {
+          if (!wasQueued) forgetBotSendQueued(botId);
+          throw new Error(answer.message || `Couldn't start ${bot?.name || `this ${BRAND.BOT_NOUN}`}'s ${BRAND.CLOUD_NAME} computer.`);
+        }
+        noteBotActiveLaunchId(botId, answer.result.launchId || launchId);
+        ensureWebPendingFlushListener();
+        const existing = webPendingStarts.get(botId) ?? [];
+        webPendingStarts.set(botId, [...existing, { text: trimmedText, at: new Date().toISOString(), clientSendId, envelope }]);
+        void flushWebPendingStartsFor(botId);
+        queuedByAccount.add(paneSessionId);
+        for (const listener of restingListeners) listener(envelope);
+        return;
+      }
       // Noted before the call: a history read while it is out matches it too.
       // Shaped as the brain keeps it (`chat.startScout`: trimmed, capped), so a read matches it.
-      const shown = { text: text.trim().slice(0, BOT_ASK_MAX_TEXT_CHARS), at: Date.now(), envelope };
+      const shown = { text: trimmedText, at: Date.now(), envelope };
       shownHeldStarts.set(botId, [...(shownHeldStarts.get(botId) ?? []), shown]);
       try {
-        await window.ade.bots.call({ botId, method: "chat.startScout", args: { text } }, { machineId: THIS_MACHINE_ID });
+        const started = await window.ade.bots.call<{ launchId?: string | null }>(
+          { botId, method: "chat.startScout", args: { text, clientSendId } },
+          { machineId: THIS_MACHINE_ID },
+        );
+        if (started?.launchId) noteBotActiveLaunchId(botId, started.launchId);
       } catch (error) {
         const left = (shownHeldStarts.get(botId) ?? []).filter((each) => each !== shown);
         if (left.length) shownHeldStarts.set(botId, left);

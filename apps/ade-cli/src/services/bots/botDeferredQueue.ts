@@ -36,6 +36,8 @@ export type BotDeferredQueue = {
   read(): DeferredAsk[];
   /** Keeps one entry, in place of any for the same scout and request. False when it could not be written. */
   keep(entry: DeferredAsk): boolean;
+  /** Removes one entry (e.g. a first-start launch that failed immediately and reported back to the user). */
+  remove(botId: string, requestId: string): boolean;
   /** Tries every kept entry once; an entry leaves only when taken or dropped. One flush at a time. */
   flush(): Promise<void>;
 };
@@ -94,6 +96,13 @@ export function createBotDeferredQueue(args: {
     return write(entries);
   };
 
+  const remove = (botId: string, requestId: string): boolean => {
+    const entries = read();
+    const next = entries.filter((existing) => !(existing.ask.botId === botId && existing.ask.requestId === requestId));
+    if (next.length === entries.length) return true;
+    return write(next);
+  };
+
   let flushing = false;
   const flush = async (): Promise<void> => {
     if (flushing || args.isDisposed()) return;
@@ -116,5 +125,5 @@ export function createBotDeferredQueue(args: {
     }
   };
 
-  return { read, keep, flush };
+  return { read, keep, remove, flush };
 }

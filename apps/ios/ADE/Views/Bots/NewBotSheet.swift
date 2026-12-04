@@ -28,6 +28,8 @@ struct NewBotSheet: View {
   @State private var pickedMain: Bool?
   @State private var busy = false
   @State private var errorText: String?
+  /// Reused across retries inside this open sheet so a partial write never orphans or duplicates a scout.
+  @State private var pendingId: String?
   /// Its brain, picked for one home (another home lists other models); nil leaves it to the home.
   @State private var brainPick: (whereId: String, modelId: String, provider: String, reasoningEffort: String?)?
   @State private var pickingBrain = false
@@ -335,7 +337,8 @@ struct NewBotSheet: View {
     busy = true
     errorText = nil
     defer { busy = false }
-    let id = BotRegistry.newBotId()
+    let id = pendingId ?? BotRegistry.newBotId()
+    pendingId = id
     let record = BotRecord(
       id: id,
       kind: .bot,
@@ -347,7 +350,8 @@ struct NewBotSheet: View {
       deletedAt: nil
     )
     do {
-      try await store.write(BotRegistryWrite(part: .bot, botId: id, value: record.json))
+      // Write home/project/brain before the `bot` row so a dropped connection
+      // mid-setup never leaves a half-created "No home yet" scout in the list.
       try await store.write(BotRegistryWrite(part: .home, botId: id, value: home.json))
       if let project = projects.first(where: { $0.id == projectId }) {
         var note = BotProjectNote(origin: project.origin, name: project.name, localDeviceId: nil)
@@ -359,6 +363,8 @@ struct NewBotSheet: View {
       if let brain {
         try await store.write(BotRegistryWrite(part: .brain, botId: id, value: BotBrain(modelId: brain.modelId, reasoningEffort: brain.reasoningEffort).json))
       }
+      try await store.write(BotRegistryWrite(part: .bot, botId: id, value: record.json))
+      pendingId = nil
       ADEHaptics.success()
       onMade(id)
       dismiss()
