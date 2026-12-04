@@ -2238,7 +2238,7 @@ import {
   policyRefusesMcpServer,
   policyToClaudeToolLists,
 } from "../../../shared/permissionPolicy";
-import { shellCommandIsReadOnlyOnPlatform, shellInvocationIsReadOnly } from "./readOnlyShellCommand";
+import { shellCommandIsReadOnly, shellCommandIsReadOnlyOnPlatform, shellInvocationIsReadOnly } from "./readOnlyShellCommand";
 import {
   claudeBuiltInIsReadOnly,
   claudeToolCallAllowedInPlanMode,
@@ -72771,6 +72771,12 @@ export function createAgentChatService(args: {
           current.interrupted = current.interrupted || aborted;
           current.turnSettled?.(aborted);
         }
+        // A Copilot Fusion pass streams its draft and the review into Copilot,
+        // not into the chat (only the committed answer is shown), so its
+        // progress events are the turn's sign of life for the quiet watchdog.
+        if (typeof eventRecord.type === "string" && eventRecord.type.startsWith("assistant.fusion_phase_") && current.activeTurnId) {
+          quietTurns.activity(target.session.id, current.activeTurnId);
+        }
         for (const mapped of mapCopilotSdkEvent(event, { turnId: current.activeTurnId, state: current.eventMapperState })) emitChatEvent(target, mapped);
       };
       acquired.pooled.bridge.onWorkerExit = (chatId, error) => {
@@ -72862,10 +72868,16 @@ export function createAgentChatService(args: {
         // remaining work only reads) to the host marked `readOnly`, which
         // 1.0.117 never did: keep running those without a card. Only shell
         // requests: an MCP request's `readOnly` is the tool's own claim.
+        // Copilot's PowerShell parser marks no command read-only (runtime
+        // 1.0.120 on Windows: `git status`, `ls`, `Get-Content` all
+        // `readOnly: false`), so a PowerShell request is judged by DAEX's own
+        // PowerShell reader, as Plan already is: Windows reads run unasked too.
+        const copilotShellReadOnly = request.readOnly === true || prompt?.readOnly === true
+          || (request.shellType === "powershell" && shellCommandIsReadOnly(request.fullCommandText, "powershell"));
         if (
           !managedApprovalRequired
           && kind === "shell"
-          && (request.readOnly === true || prompt?.readOnly === true)
+          && copilotShellReadOnly
           && request.hasWriteFileRedirection !== true
           && !permissionPolicyDeniesByFallback(target.session)
         ) {

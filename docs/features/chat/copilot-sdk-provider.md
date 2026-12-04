@@ -241,9 +241,12 @@ have run unasked, marked `readOnly: true` (with `canOfferSessionApproval:
 false`); 1.0.117 ran those itself. DAEX approves such a shell request once,
 unless policy denies by fallback or it writes through a redirection, so
 nothing changes for the person. Only `kind: "shell"` counts: an MCP request's
-`readOnly` is the tool's own claim. On Windows (PowerShell) runtimes 1.0.112
-and 1.0.117 marked `git status`, `ls` and `Get-Content` `readOnly: false`, so
-those still asked there.
+`readOnly` is the tool's own claim. Copilot's PowerShell parser marks no
+command read-only (runtime 1.0.120 on Windows, checked live: `git status`,
+`ls` and `Get-Content` arrive `readOnly: false`), so a request with
+`shellType: "powershell"` is judged by DAEX's own PowerShell reader
+(`shellCommandIsReadOnly(…, "powershell")`), as Plan is; `New-Item` and a
+`>` redirection still ask.
 
 - **Allow for this session** appears only when Copilot can remember it
   (`canOfferSessionApproval` plus a `promptRequest` to scope the rule). The

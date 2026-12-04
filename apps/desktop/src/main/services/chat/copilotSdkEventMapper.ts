@@ -260,6 +260,7 @@ function fusionPassActivity(data: Record<string, unknown>): string {
     case "draft":
       return `Copilot Fusion: writing a first answer${by}`;
     case "judge":
+    case "critic":
     case "critique":
     case "review":
       return `Copilot Fusion: reviewing the first answer${by}`;
@@ -272,13 +273,20 @@ function fusionPassActivity(data: Record<string, unknown>): string {
   }
 }
 
-/** A review pass that sent the first answer back, with the reviewer's reason. */
+/**
+ * A review pass that sent the first answer back, with the reviewer's reason:
+ * a Cascade judge's `reject` (a stronger model then solves it) or a Critique
+ * critic's `revise` (the first model revises). Runtime 1.0.120, seen live.
+ */
 function fusionReviewNotice(data: Record<string, unknown>, turnId: string): AgentChatEvent[] {
-  if (text(data.verdict) !== "reject") return [];
+  const verdict = text(data.verdict);
+  if (verdict !== "reject" && verdict !== "revise") return [];
   const content = text(data.content) ?? "";
   let reason: string | null = null;
   try {
-    reason = text(record(JSON.parse(content))?.rationale);
+    // Cascade's judge says `rationale`; Critique's critic says `feedback`.
+    const parsed = record(JSON.parse(content));
+    reason = text(parsed?.rationale) ?? text(parsed?.feedback);
   } catch {
     reason = content.trim() || null;
   }
@@ -287,7 +295,9 @@ function fusionReviewNotice(data: Record<string, unknown>, turnId: string): Agen
   return [{
     type: "system_notice",
     noticeKind: "info",
-    message: `Copilot Fusion's review${model ? ` (${model})` : ""} sent the first answer back${short}`,
+    message: verdict === "revise"
+      ? `Copilot Fusion's review${model ? ` (${model})` : ""} asked for changes${short}`
+      : `Copilot Fusion's review${model ? ` (${model})` : ""} sent the first answer back${short}`,
     turnId,
   }];
 }
