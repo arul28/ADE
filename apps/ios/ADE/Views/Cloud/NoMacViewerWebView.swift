@@ -43,11 +43,15 @@ struct NoMacViewerWebView: UIViewRepresentable {
     // A hardware keyboard must stop reaching the page too.
     if webView.isUserInteractionEnabled, !interactive { webView.endEditing(true) }
     webView.isUserInteractionEnabled = interactive
-    if loaded != url { webView.load(URLRequest(url: url)) }
+    if loaded != url {
+      if onStatus != nil { context.coordinator.keepPicture(of: webView) }
+      webView.load(URLRequest(url: url))
+    }
   }
 
   static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
     coordinator.statusTask?.cancel()
+    coordinator.dropPicture()
     webView.stopLoading()
     webView.navigationDelegate = nil
     webView.uiDelegate = nil
@@ -59,6 +63,9 @@ struct NoMacViewerWebView: UIViewRepresentable {
   final class Coordinator: NSObject, WKNavigationDelegate {
     var view: NoMacViewerWebView
     var statusTask: Task<Void, Never>?
+    /// The last picture of the page before, over the new page until that one draws.
+    private var picture: UIView?
+    private var pictureTask: Task<Void, Never>?
 
     init(_ view: NoMacViewerWebView) {
       self.view = view
@@ -79,6 +86,49 @@ struct NoMacViewerWebView: UIViewRepresentable {
         return
       }
       decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+      guard picture != nil else { return }
+      pictureTask?.cancel()
+      pictureTask = Task { [weak self, weak webView] in
+        // Past this the page's own line says why there is no picture.
+        for _ in 0..<20 {
+          try? await Task.sleep(for: .milliseconds(400))
+          guard !Task.isCancelled, let webView else { return }
+          let drawn = try? await webView.evaluateJavaScript(
+            """
+            (() => {
+              const canvas = document.querySelector("canvas");
+              const line = document.querySelector("[role=status]")?.textContent ?? "";
+              return Boolean(canvas) && (!line || /watching now/i.test(line) || Number(canvas.dataset.fps) > 0);
+            })()
+            """,
+            in: nil,
+            contentWorld: .defaultClient
+          ) as? Bool
+          guard !Task.isCancelled else { return }
+          if drawn == true { break }
+        }
+        self?.dropPicture()
+      }
+    }
+
+    func keepPicture(of webView: WKWebView) {
+      dropPicture()
+      guard let still = webView.snapshotView(afterScreenUpdates: false) else { return }
+      still.frame = webView.bounds
+      still.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+      still.isUserInteractionEnabled = false
+      webView.addSubview(still)
+      picture = still
+    }
+
+    func dropPicture() {
+      pictureTask?.cancel()
+      pictureTask = nil
+      picture?.removeFromSuperview()
+      picture = nil
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -112,6 +162,7 @@ struct NoMacViewerWebView: UIViewRepresentable {
     private func failed(_ error: Error) {
       let ns = error as NSError
       if ns.domain == NSURLErrorDomain, ns.code == NSURLErrorCancelled { return }
+      dropPicture()
       view.onLoadError(error)
     }
   }

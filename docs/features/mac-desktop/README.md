@@ -461,7 +461,8 @@ and only `https://nomac.app/mac/view/...` is framed (`isNoMacViewUrl`).
 
 The phone's viewer uses the same links (`CloudMacScreenModel`,
 `NoMacViewerWebView`): watching, a tap opens the menu; the menu's Take over /
-Watch only switch the link.
+Watch only switch the link. That is a new page, so the last picture stays over
+it until the new one draws.
 
 Pointer, wheel and key listeners are native DOM listeners on the surface, not
 React props: the decoder canvas is a React portal, and portal synthetic events

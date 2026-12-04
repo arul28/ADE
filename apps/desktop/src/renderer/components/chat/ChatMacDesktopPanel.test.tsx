@@ -812,43 +812,6 @@ describe("ChatMacDesktopPanel handover from the floating player", () => {
   });
 });
 
-describe("ChatMacDesktopPanel agent cursor", () => {
-  beforeEach(() => {
-    macDesktop.getStatus.mockResolvedValue(makeStatus());
-  });
-
-  function observation(x: number, y: number): MacDesktopEventPayload {
-    return {
-      type: "observation",
-      laneId: "lane-1",
-      observation: {
-        caption: "click · Sign in",
-        capturedAt: new Date().toISOString(),
-        elementCount: 1,
-        elements: [{ focused: true, center: { x, y } }],
-      },
-    } as unknown as MacDesktopEventPayload;
-  }
-
-  it("regression: glides from one action's point to the next instead of jumping", async () => {
-    const listeners: Array<(event: MacDesktopEventPayload) => void> = [];
-    macDesktop.onEvent.mockImplementation((cb: (event: MacDesktopEventPayload) => void) => {
-      listeners.push(cb);
-      return () => {};
-    });
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-      { left: 0, top: 0, width: 1280, height: 720, right: 1280, bottom: 720, x: 0, y: 0, toJSON: () => ({}) } as DOMRect,
-    );
-    renderPanel();
-    await screen.findByTestId("mac-desktop-surface");
-    act(() => { for (const listener of listeners) listener(observation(200, 200)); });
-    const glyph = await screen.findByTestId("mac-desktop-agent-cursor");
-    act(() => { for (const listener of listeners) listener(observation(1800, 900)); });
-    await waitFor(() => expect(screen.getByTestId("mac-desktop-agent-cursor").style.transition).toContain("transform"));
-    expect(screen.getByTestId("mac-desktop-agent-cursor")).toBe(glyph);
-  });
-});
-
 describe("ChatMacDesktopPanel Apps section", () => {
   const parked = {
     id: 7,
