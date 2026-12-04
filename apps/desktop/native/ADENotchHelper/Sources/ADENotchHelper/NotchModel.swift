@@ -176,9 +176,15 @@ final class NotchModel {
             width: width.map { CGFloat($0) } ?? composeContent.width,
             height: height.map { CGFloat($0) } ?? composeContent.height
         )
-        if phase == .peek {
-            // The quick prompt takes the notch; what the peek showed is still in Focus.
-            emit(.dismissed(ids: items.map(\.id), reason: "compose"))
+        if target == .peek, !closing {
+            if contentVisible {
+                // The quick prompt takes the notch; what the peek showed is still in Focus.
+                emit(.dismissed(ids: items.map(\.id), reason: "compose"))
+            } else {
+                // Nobody saw it yet: it shows once the quick prompt closes.
+                pending.append(contentsOf: items.reversed())
+                items = []
+            }
         }
         clock?.cancel()
         hovering = false
