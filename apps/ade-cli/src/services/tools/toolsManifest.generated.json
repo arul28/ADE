@@ -426,52 +426,52 @@
         "darwin-arm64": {
           "format": "archive",
           "package": "kimi-code-darwin-arm64",
-          "version": "2.8.1",
-          "url": "https://github.com/MoonshotAI/kimi-code/releases/download/%40moonshot-ai/kimi-code%402.8.1/kimi-code-darwin-arm64.tar.gz",
+          "version": "2.9.0",
+          "url": "https://github.com/MoonshotAI/kimi-code/releases/download/%40moonshot-ai/kimi-code%402.9.0/kimi-code-darwin-arm64.tar.gz",
           "archive": "tar.gz",
           "stripComponents": 0,
-          "sha256": "39582deb22cb9c5a2127b3cfea28816b0f928b3b8e5506cc3c7db8bbcebfae63",
-          "size": 61367668
+          "sha256": "55a5650b7bedc3b958cf0f92608c36d5647e038c017c11a851aa39c57db0a638",
+          "size": 61968749
         },
         "darwin-x64": {
           "format": "archive",
           "package": "kimi-code-darwin-x64",
-          "version": "2.8.1",
-          "url": "https://github.com/MoonshotAI/kimi-code/releases/download/%40moonshot-ai/kimi-code%402.8.1/kimi-code-darwin-x64.tar.gz",
+          "version": "2.9.0",
+          "url": "https://github.com/MoonshotAI/kimi-code/releases/download/%40moonshot-ai/kimi-code%402.9.0/kimi-code-darwin-x64.tar.gz",
           "archive": "tar.gz",
           "stripComponents": 0,
-          "sha256": "96a171e93d224481f5b7f86d8fb6c78b51f035530518cd0046e64cca322f987a",
-          "size": 62620835
+          "sha256": "3cb6d81fa19a0417d591f6952d89ea4cd7830b2639ca639157f986bd499a71c2",
+          "size": 63204271
         },
         "linux-arm64": {
           "format": "archive",
           "package": "kimi-code-linux-arm64",
-          "version": "2.8.1",
-          "url": "https://github.com/MoonshotAI/kimi-code/releases/download/%40moonshot-ai/kimi-code%402.8.1/kimi-code-linux-arm64.tar.gz",
+          "version": "2.9.0",
+          "url": "https://github.com/MoonshotAI/kimi-code/releases/download/%40moonshot-ai/kimi-code%402.9.0/kimi-code-linux-arm64.tar.gz",
           "archive": "tar.gz",
           "stripComponents": 0,
-          "sha256": "1951e624991a9497405f4a49de84b039ce13c83cfbc28d64ebf7df8d92fff7cc",
-          "size": 64397695
+          "sha256": "768a9ebd4cbc11cdb91a2beb396a06ebe8b68dc74b780e497a3ed06dc6d43f31",
+          "size": 65016120
         },
         "linux-x64": {
           "format": "archive",
           "package": "kimi-code-linux-x64",
-          "version": "2.8.1",
-          "url": "https://github.com/MoonshotAI/kimi-code/releases/download/%40moonshot-ai/kimi-code%402.8.1/kimi-code-linux-x64.tar.gz",
+          "version": "2.9.0",
+          "url": "https://github.com/MoonshotAI/kimi-code/releases/download/%40moonshot-ai/kimi-code%402.9.0/kimi-code-linux-x64.tar.gz",
           "archive": "tar.gz",
           "stripComponents": 0,
-          "sha256": "5d6fc22fc49b4c4a1cfc8d61e3fe7ae64a247636dea73796029840e1cbb7efdb",
-          "size": 64704882
+          "sha256": "ceded3b294c2a7a7d2ae5d18e09020925286e96b3debb4ab3e70618261e10d92",
+          "size": 65285530
         },
         "win32-x64": {
           "format": "archive",
           "package": "kimi-code-win32-x64",
-          "version": "2.8.1",
-          "url": "https://github.com/MoonshotAI/kimi-code/releases/download/%40moonshot-ai/kimi-code%402.8.1/kimi-code-win32-x64.zip",
+          "version": "2.9.0",
+          "url": "https://github.com/MoonshotAI/kimi-code/releases/download/%40moonshot-ai/kimi-code%402.9.0/kimi-code-win32-x64.zip",
           "archive": "zip",
           "stripComponents": 0,
-          "sha256": "0e5833201b9d3885e95bfbf44b1d1391b87f65ddec4016ebff056aa0b8efd95e",
-          "size": 57235926
+          "sha256": "dd573eebb75fb0c1bb0f800db0b82d836f1a3d9b79257a2fb9b82f08d9d798c8",
+          "size": 57813989
         }
       }
     },
