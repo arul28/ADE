@@ -6,7 +6,7 @@ import { resolveGithubRepoRef } from "../../desktop/src/main/services/github/git
 import { gitPushError } from "../../desktop/src/main/services/git/gitPushFailure";
 import { githubRepoRefFromRemoteUrl } from "../../desktop/src/shared/githubRemote";
 import { STEER_NO_LONGER_QUEUED_MESSAGE } from "../../desktop/src/shared/steerOrder";
-import { appGrantAllowsCapability, gateAppCandidates } from "../../desktop/src/shared/github/githubAppGrant";
+import { appGrantAllowsCapability, diagnoseGitTransportMissingReason, gateAppCandidates } from "../../desktop/src/shared/github/githubAppGrant";
 import { createGithubAccountAppCredential } from "../../desktop/src/main/services/github/githubAccountAppCredential";
 import { ACCOUNT_SCOPE_ALL } from "../../desktop/src/shared/accountSettingsScope";
 import { GITHUB_CONNECT_MODE_SETTING_KEY } from "../../desktop/src/shared/githubConnectMode";
@@ -2759,6 +2759,16 @@ export function createHeadlessGitHubService(
         );
       }
       return token;
+    },
+    diagnoseGitTransportFailure(owner: string | null = null) {
+      const view = accountApp.client?.peek() ?? null;
+      return diagnoseGitTransportMissingReason({
+        cliOnly: cliOnly(),
+        owner,
+        accountAppState: view?.state ?? null,
+        accountAppToken: view?.usableToken ?? null,
+        readGrant: readAppIssueGrant,
+      });
     },
     isGithubCliOnly: cliOnly,
 

@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ghConfigDir } from "../../../../../ade-cli/src/services/credentials/ghConfigDir";
-import type { AppGrantReader } from "../../../shared/github/githubAppGrant";
-import { GH_TOKEN_USE_UPLOAD, githubShellShimEnv, setGithubShellTokenAnswer } from "./githubShellShim";
+import { appGrantAllowsCapability, type AppGrantReader } from "../../../shared/github/githubAppGrant";
+import { GH_TOKEN_USE_GIT, GH_TOKEN_USE_UPLOAD, githubShellShimEnv, setGithubShellTokenAnswer, type GithubShellTokenUse } from "./githubShellShim";
 
 /**
  * `GH_TOKEN` for the `gh` CLI in agent shells, CLI sessions and chats, from
@@ -123,8 +123,8 @@ export function createGithubSessionEnv(deps: {
   let lastOwner: string | null = null;
   let warming: Promise<unknown> | null = null;
 
-  /** The per-call shim for `owner`, or null when the shim is off. */
-  const shimFor = (env: NodeJS.ProcessEnv, owner: string): GithubSessionEnv | null => {
+  /** The per-call shim for `owner` (or ownerless session when null), or null when the shim is off. */
+  const shimFor = (env: NodeJS.ProcessEnv, owner: string | null): GithubSessionEnv | null => {
     const shim = githubShellShimEnv(env, owner);
     if (!shim) return null;
     // A frozen token an older ADE parent left would outlive its renewal: empty it.
@@ -153,40 +153,47 @@ export function createGithubSessionEnv(deps: {
       return null;
     }
   };
-  /** The account App token when the owner's installation is reachable, else null. */
-  const appTokenFor = async (owner: string): Promise<string | null> => {
+  /** The account App token when the owner's installation allows `capability`, else null. */
+  const appTokenFor = async (owner: string, capability: "read" | "git" = "read"): Promise<string | null> => {
     const token = await deps.readAccountAppToken();
     if (!token) return null;
     const grant = await deps.readGrant(owner, token, { identity: "account_app" });
-    return grant?.installed ? token : null;
+    if (!grant?.installed) return null;
+    return capability === "git" ? (appGrantAllowsCapability(grant, "git") ? token : null) : token;
   };
 
   /**
-   * The App token for `owner`, else the account's `gh` login copy, else null.
-   * With a copy to fall back on, a slow App renewal does not hold the caller
-   * past `APP_LOOKUP_WITH_FALLBACK_MS` (under the shim's own 48 s wait).
+   * The App token for `owner`, else the account's `gh` login copy (and for
+   * git transport, the stored PAT), else null. With a fallback to answer
+   * instead, a slow App renewal does not hold the caller past
+   * `APP_LOOKUP_WITH_FALLBACK_MS` (under the shim's own 48 s wait).
    */
-  const appTokenOrCopy = async (owner: string | null): Promise<string | null> => {
-    const ghCopy = accountGhToken();
-    const lookup = owner ? appTokenFor(owner).catch(() => null) : Promise.resolve(null);
+  const appTokenOrCopy = async (owner: string | null, capability: "read" | "git" = "read"): Promise<string | null> => {
+    const readFallback = () => (capability === "git" ? (accountGhToken() ?? accountPatToken()) : accountGhToken());
+    const fallback = readFallback();
+    const lookup = owner ? appTokenFor(owner, capability).catch(() => null) : Promise.resolve(null);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const appToken = ghCopy
+    const appToken = fallback
       ? await Promise.race([lookup, new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), APP_LOOKUP_WITH_FALLBACK_MS); })])
         .finally(() => clearTimeout(timer))
       : await lookup;
     // Read again: a copy removed during the wait is not handed out.
-    return appToken ?? (ghCopy ? accountGhToken() : null);
+    return appToken ?? (fallback ? readFallback() : null);
   };
 
   /**
    * The shim's question, on every `gh` or `git` run: the current account App
-   * token when the owner's installation is reachable, else the account's `gh`
-   * login copy, else null (the shim steps aside). Cached answers mostly: the
-   * token client and the grant reader keep theirs, so a run costs no request.
-   * An upload gets only the `gh` login copy, with no request at all.
+   * token when the owner's installation allows the operation, else the
+   * account's `gh` login copy (and for `git`, the saved PAT), else null (the
+   * shim steps aside). Cached answers mostly: the token client and the grant
+   * reader keep theirs, so a run costs no request. An upload gets only a
+   * non-App token (`gh` login copy or PAT), with no request at all.
    */
-  const tokenForOwner = async (requestedOwner: string | null, options?: { use?: typeof GH_TOKEN_USE_UPLOAD }): Promise<string | null> =>
-    options?.use === GH_TOKEN_USE_UPLOAD ? (accountGhToken() ?? accountPatToken()) : await appTokenOrCopy(requestedOwner ?? lastOwner);
+  const tokenForOwner = async (requestedOwner: string | null, options?: { use?: GithubShellTokenUse }): Promise<string | null> => {
+    if (options?.use === GH_TOKEN_USE_UPLOAD) return accountGhToken() ?? accountPatToken();
+    if (options?.use === GH_TOKEN_USE_GIT) return await appTokenOrCopy(requestedOwner ?? lastOwner, "git");
+    return await appTokenOrCopy(requestedOwner ?? lastOwner, "read");
+  };
   if (deps.answersShells !== false) setGithubShellTokenAnswer(tokenForOwner);
 
   const needsToken = (env: NodeJS.ProcessEnv): boolean => !envHasOwnGithubToken(env) && !hasOwnGhLogin(env);
@@ -197,14 +204,20 @@ export function createGithubSessionEnv(deps: {
       if (!needsToken(env)) return null;
       const owner = await deps.readRepoOwner();
       lastOwner = owner;
-      // No GitHub owner (no remote yet): only the account's `gh` login copy can
-      // answer, for example to clone a private repository.
+      // No GitHub owner (no remote yet, or a scout workspace): still attach
+      // the live shim when the account holds any git/gh credential, else
+      // fall back to the frozen `gh` login copy.
       if (!owner) {
         const ghCopy = accountGhToken();
+        if (ghCopy || accountPatToken() || deps.peekAccountAppToken()) {
+          const shim = shimFor(env, null);
+          if (shim) return shim;
+        }
         return ghCopy ? frozenEnv(ghCopy) : null;
       }
       const token = await appTokenOrCopy(owner);
-      return token ? envFor(token, env, owner) : null;
+      if (token) return envFor(token, env, owner);
+      return accountPatToken() ? shimFor(env, owner) : null;
     } catch {
       return null;
     }
@@ -232,6 +245,10 @@ export function createGithubSessionEnv(deps: {
       if (!owner) {
         warm(env);
         const ghCopy = accountGhToken();
+        if (ghCopy || accountPatToken() || deps.peekAccountAppToken()) {
+          const shim = shimFor(env, null);
+          if (shim) return shim;
+        }
         return ghCopy ? frozenEnv(ghCopy) : null;
       }
       const token = deps.peekAccountAppToken();
@@ -243,7 +260,8 @@ export function createGithubSessionEnv(deps: {
       }
       if (cached.stale) warm(env);
       const answer = cached.grant?.installed ? token : accountGhToken();
-      return answer ? envFor(answer, env, owner) : null;
+      if (answer) return envFor(answer, env, owner);
+      return accountPatToken() ? shimFor(env, owner) : null;
     } catch {
       return null;
     }

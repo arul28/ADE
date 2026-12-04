@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { createGithubIssueOps } from "./githubIssueOps";
 import { createRepeatedFailureGate } from "../logging/repeatedFailure";
-import { appGrantAllowsCapability, gateAppCandidates } from "../../../shared/github/githubAppGrant";
+import { appGrantAllowsCapability, diagnoseGitTransportMissingReason, gateAppCandidates } from "../../../shared/github/githubAppGrant";
 import { createGithubAccountAppCredential } from "./githubAccountAppCredential";
 import { resolveMachineAdeDir } from "../../../../../ade-cli/src/services/projects/machineLayout";
 import { GITHUB_CLI_SIGN_IN_REQUIRED, githubCliCredentialInventory, githubCliLoginEnv, githubCliOnlyFromCache } from "./githubConnectMode";
@@ -3127,6 +3127,16 @@ export function createGithubService({
       const token = (await readGitTransportAuthToken(opts.owner ?? null)).token;
       if (!token) throw new Error(cliOnly() ? GITHUB_CLI_SIGN_IN_REQUIRED : "GitHub auth missing. Run `gh auth login -h github.com -s repo -s workflow` or add a personal access token in Settings.");
       return token;
+    },
+    diagnoseGitTransportFailure(owner: string | null = null) {
+      const view = accountApp.client?.peek() ?? null;
+      return diagnoseGitTransportMissingReason({
+        cliOnly: cliOnly(),
+        owner,
+        accountAppState: view?.state ?? null,
+        accountAppToken: view?.usableToken ?? null,
+        readGrant: readAppIssueGrant,
+      });
     },
 
     requestRawWithCredentialFallback,

@@ -32609,25 +32609,39 @@ async function runServe(
     }, 60_000);
     cleanup.unref?.();
   }
-  // ADE Cloud: the computer's git identity (cloudGitIdentity.ts). Set once the
-  // account is known: off the start path, again at each account sign-in, and
-  // before the cleanup's commits (push-work).
+  const brainAccountDirectoryBaseUrl = (): string | null => {
+    try {
+      return getSharedAccountDirectoryBaseUrl() || null;
+    } catch {
+      return null;
+    }
+  };
+  const brainAccountAccessToken = async (options?: { forceRefresh?: boolean }): Promise<string | null> =>
+    brainAccountAuthService.getStatus().signedIn
+      ? await brainAccountAuthService.getAccessToken(options).catch(() => null)
+      : null;
+  const brainGithubAccountOptions = () => ({
+    getAccountAccessToken: brainAccountAccessToken,
+    getAccountUserId: () => {
+      const status = brainAccountAuthService.getStatus();
+      return status.signedIn ? status.userId?.trim() || null : null;
+    },
+    getAccountDirectoryBaseUrl: brainAccountDirectoryBaseUrl,
+  });
+  // ADE Cloud: the computer's git identity (cloudGitIdentity.ts) and global
+  // credential helper (gitCredentialHelper.ts). Set once the account is known:
+  // off the start path, again at each account sign-in, after cloud vault
+  // hydration, and before the cleanup's commits (push-work).
   const cloudGitIdentity = isAdeCloudComputer()
     ? (await import("./services/github/cloudGitIdentity")).createBrainCloudGitIdentity({
         adeHome: layout.adeDir,
-        directoryBaseUrl: () => {
-          try {
-            return getSharedAccountDirectoryBaseUrl() || null;
-          } catch {
-            return null;
-          }
-        },
-        accountAccessToken: async (options) => (brainAccountAuthService.getStatus().signedIn ? await brainAccountAuthService.getAccessToken(options) : null),
+        directoryBaseUrl: brainAccountDirectoryBaseUrl,
+        accountAccessToken: brainAccountAccessToken,
         readGithubToken: async () => {
           const quiet: Logger = { debug() {}, info() {}, warn() {}, error() {} };
-          return await createHeadlessGitHubService(process.cwd(), quiet, {
-            getAccountUserId: () => brainAccountAuthService.getStatus().userId,
-          }).getGitTransportTokenOrThrowAsync().catch(() => null);
+          return await createHeadlessGitHubService(process.cwd(), quiet, brainGithubAccountOptions())
+            .getGitTransportTokenOrThrowAsync()
+            .catch(() => null);
         },
         logger: headlessProjectLogger,
       })
@@ -32640,6 +32654,63 @@ async function runServe(
     const identityTimer = setTimeout(ensureIdentity, 20_000);
     identityTimer.unref?.();
     brainAccountAuthService.onSignedIn(ensureIdentity);
+    // Global git credential helper + stale local helper repair (covers scouts,
+    // manual clones, moved computers, and pre-update clones). Never overwrites
+    // a helper a person configured.
+    const cloudHelperTimer = setTimeout(() => {
+      void import("./services/github/gitCredentialHelper")
+        .then(async ({ cloudAdeLauncherPath, ensureCloudGitCredentialHelper, repairCloudLocalCredentialHelper }) => {
+          const launcher = cloudAdeLauncherPath(layout.adeDir);
+          await ensureCloudGitCredentialHelper({ adeHome: layout.adeDir, launcher, logger: headlessProjectLogger });
+          if (!launcher) return;
+          for (const project of projectRegistry.list()) {
+            await repairCloudLocalCredentialHelper(project.rootPath, { launcher, logger: headlessProjectLogger });
+          }
+        })
+        .catch((error: unknown) => {
+          headlessProjectLogger.warn("cloud.git_credential_helper_boot_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+    }, 5_000);
+    cloudHelperTimer.unref?.();
+    // A cloud computer with no project open yet (a scout's own computer, or a
+    // bare machine) still needs the account's GitHub PAT and `gh` login copy
+    // from the vault, so `git push` and `gh` work there too.
+    if (syncEnabled) {
+      let cloudGithubHydrating: Promise<void> | null = null;
+      const hydrateCloudGithubCredentials = (): void => {
+        if (!brainAccountAuthService.getStatus().signedIn || cloudGithubHydrating) return;
+        cloudGithubHydrating = (async () => {
+          const { createHeadlessAccountVaultBridge } = await import("./services/account/accountRuntimeLifecycle");
+          const stores = machineAccountStoresForRecords();
+          const status = await stores.vault.sync({ maxAgeMs: 30_000 }).catch(() => "failed" as const);
+          if (status === "failed" || !brainAccountAuthService.getStatus().signedIn) return;
+          const githubService = createHeadlessGitHubService(process.cwd(), headlessProjectLogger, {
+            ...brainGithubAccountOptions(),
+            getAccountVault: () => createHeadlessAccountVaultBridge(() => stores.vault),
+          });
+          await githubService.hydratePatFromVault();
+          // If the initial identity run fell back to neutral before the vault
+          // hydrated, upgrade to the user's GitHub noreply identity now.
+          void cloudGitIdentity.ensure();
+        })()
+          .catch((error: unknown) => {
+            headlessProjectLogger.warn("cloud.github_vault_hydrate_failed", {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          })
+          .finally(() => {
+            cloudGithubHydrating = null;
+          });
+      };
+      const hydrateTimer = setTimeout(hydrateCloudGithubCredentials, 5_000);
+      hydrateTimer.unref?.();
+      brainAccountAuthService.onSignedIn(hydrateCloudGithubCredentials);
+      machineAccountStoresForRecords().vault.startPeriodicSync(undefined, (status) => {
+        if (status === "ready") hydrateCloudGithubCredentials();
+      });
+    }
   }
   // Hours near full CPU with no chat turn or agent working: reported for the owner's daily report.
   const cloudCpuWatch = cloudComputerReports
@@ -33150,22 +33221,38 @@ async function runServe(
         }
       }
     : null;
-  const createHeadlessProjectScaffoldService = () => {
+  const createHeadlessProjectScaffoldService = async () => {
+    const stores = syncEnabled ? machineAccountStoresForRecords() : null;
+    const { createHeadlessAccountVaultBridge } = stores
+      ? await import("./services/account/accountRuntimeLifecycle")
+      : { createHeadlessAccountVaultBridge: null };
     const githubService = createHeadlessGitHubService(
       process.cwd(),
       headlessProjectLogger,
-      { getAccountUserId: () => brainAccountAuthService.getStatus().userId },
+      {
+        ...brainGithubAccountOptions(),
+        ...(stores && createHeadlessAccountVaultBridge
+          ? { getAccountVault: () => createHeadlessAccountVaultBridge(() => stores.vault) }
+          : {}),
+      },
     );
     const service = createProjectScaffoldService({
       logger: headlessProjectLogger,
       githubService,
     });
-    if (!holdCloudWork) return service;
+    const cloneWithHydration = async (input: Parameters<typeof service.cloneRepository>[0]) => {
+      if (stores && brainAccountAuthService.getStatus().signedIn) {
+        await stores.vault.sync({ maxAgeMs: 30_000 }).catch(() => undefined);
+        await githubService.hydratePatFromVault().catch(() => undefined);
+      }
+      return await service.cloneRepository(input);
+    };
+    if (!holdCloudWork) return { ...service, cloneRepository: cloneWithHydration };
     // A first clone can take many minutes; the machine stays awake for it.
     return {
       ...service,
       cloneRepository: (input: Parameters<typeof service.cloneRepository>[0]) =>
-        holdCloudWork("first_clone", 30 * 60_000, () => service.cloneRepository(input)),
+        holdCloudWork("first_clone", 30 * 60_000, () => cloneWithHydration(input)),
     };
   };
   const getHeadlessDefaultParentDir = (): string => {
@@ -33225,14 +33312,14 @@ async function runServe(
     input: CreateProjectInput,
   ): Promise<SyncMobileProjectSummary> => {
     const result =
-      await createHeadlessProjectScaffoldService().createLocalProject(input);
+      await (await createHeadlessProjectScaffoldService()).createLocalProject(input);
     return await registerHeadlessMobileProject(result.rootPath);
   };
   const cloneHeadlessMobileProject = async (
     input: CloneProjectInput,
   ): Promise<SyncMobileProjectSummary> => {
     const result =
-      await createHeadlessProjectScaffoldService().cloneRepository(input);
+      await (await createHeadlessProjectScaffoldService()).cloneRepository(input);
     return await registerHeadlessMobileProject(result.rootPath);
   };
   const resolveHeadlessMobileProjectRequest = (
@@ -33517,7 +33604,7 @@ async function runServe(
     forgetProject: forgetHeadlessMobileProject,
     setProjectIcon: setHeadlessMobileProjectIcon,
     listMyGitHubRepos: async (input: ListMyGitHubReposInput) =>
-      createHeadlessProjectScaffoldService().listMyGitHubRepos(input),
+      await (await createHeadlessProjectScaffoldService()).listMyGitHubRepos(input),
   };
   // ONE websocket listener for the whole brain: every project scope's sync
   // host attaches to it instead of binding its own server, so the hosted
@@ -36426,9 +36513,7 @@ async function runServe(
         lookupRepo: createGithubRepoLookup({
           getApiRequest: async () => {
             accountProjectGithubRequest ??= (() => {
-              const service = createHeadlessGitHubService(process.cwd(), headlessProjectLogger, {
-                getAccountUserId: () => brainAccountAuthService.getStatus().userId,
-              });
+              const service = createHeadlessGitHubService(process.cwd(), headlessProjectLogger, brainGithubAccountOptions());
               return (args) => service.apiRequest(args);
             })();
             return accountProjectGithubRequest;
@@ -47577,13 +47662,42 @@ async function main(): Promise<void> {
     // and no argument parsing, because git calls it on every push. A missing
     // or unreadable sign-in is one line on stderr, which git shows.
     if (process.argv[2] === "git" && process.argv[3] === "credential") {
-      const { runGitCredentialHelper } = await import("./services/github/gitCredentialHelper");
+      const [
+        { formatGitCredentialMissingMessage, runGitCredentialHelper },
+        { getSignedInAccountAccessToken },
+        { peekGithubRepoOwnerFromGitConfig },
+      ] = await Promise.all([
+        import("./services/github/gitCredentialHelper"),
+        import("./services/account/accountAuthService"),
+        import("../../desktop/src/main/services/github/gitConfigOrigin"),
+      ]);
+      const quiet: Logger = { debug() {}, info() {}, warn() {}, error() {} };
+      if (configureOutboundProxyFromEnv(process.env, quiet)) {
+        await trustSystemCertificates(quiet);
+      }
+      const accountAuth = getSharedAccountAuthService({ logger: quiet });
+      const githubService = createHeadlessGitHubService(process.cwd(), quiet, {
+        getAccountAccessToken: (options) => getSignedInAccountAccessToken(accountAuth, options),
+        getAccountUserId: () => {
+          const status = accountAuth.getStatus();
+          return status.signedIn ? status.userId?.trim() || null : null;
+        },
+        getAccountDirectoryBaseUrl: () => {
+          try {
+            return getSharedAccountDirectoryBaseUrl() || null;
+          } catch {
+            return null;
+          }
+        },
+      });
+      const resolveOwner = (pathOwner: string | null): string | null =>
+        pathOwner ?? peekGithubRepoOwnerFromGitConfig(process.cwd());
       process.exitCode = await runGitCredentialHelper(process.argv[4], {
-        readToken: async () => {
-          const quiet: Logger = { debug() {}, info() {}, warn() {}, error() {} };
-          return await createHeadlessGitHubService(process.cwd(), quiet, {
-            getAccountUserId: () => getSharedAccountAuthService({ logger: quiet }).getStatus().userId,
-          }).getGitTransportTokenOrThrowAsync();
+        readToken: async ({ owner }) =>
+          await githubService.getGitTransportTokenOrThrowAsync({ owner: resolveOwner(owner) }),
+        describeFailure: ({ owner }) => {
+          const reason = githubService.diagnoseGitTransportFailure(resolveOwner(owner));
+          return reason ? formatGitCredentialMissingMessage(reason) : null;
         },
       });
       return;
