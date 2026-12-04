@@ -221,6 +221,13 @@ A scout's page draws the chat its registry status names at once
 (`registrySummary`) and asks its home behind it (`ensureSession`); a send waits
 for that answer. Only a scout with no chat yet shows "Opening…".
 
+On the iPhone, a scout's bookkeeping between two messages (notes, to-dos,
+schedules) is one grey line; a tap lists each item (`CtoNotesModel` in
+`CtoChatChrome.swift`). A failure keeps its own line. On the iPhone Duo's open
+screen the list and the scout sit side by side, and the app's tabs, Scout info
+and settings share the side rail (`ScoutsRoot` in `DuoHome.swift`); a fold keeps
+the open scout.
+
 In a narrow window (under 768 px) the rail overlays the pane. Opening a scout
 or one of its chats puts the rail away, and a button in the page's top-left
 corner brings it back (`PersonalChatsPage`, `.ade-bots-content-list-btn`).
