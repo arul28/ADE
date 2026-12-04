@@ -235,6 +235,32 @@ export type GithubDirectRepositoryDiagnosis = {
   error: GithubDirectError | null;
 };
 
+export type GithubAppRepoPermissionCause =
+  | "app_not_installed"
+  | "repo_not_selected"
+  | "missing_permissions"
+  | "org_approval_pending"
+  | "installation_suspended";
+
+export type GithubAppRepoPermissionIssue = {
+  owner: string;
+  name: string;
+  fullName: string;
+  cause: GithubAppRepoPermissionCause;
+  accountType: "User" | "Organization" | null;
+  installationId: number | null;
+  missingPermissions: string[];
+  /** Direct GitHub page where the person or org admin can fix this problem. */
+  fixUrl: string;
+};
+
+export type GithubDirectRepositoriesDiagnosis = {
+  checkedCount: number;
+  issues: GithubAppRepoPermissionIssue[];
+  /** True when a selected-repos installation had more pages than the page cap, so some repos could not be verified. */
+  incomplete: boolean;
+};
+
 export type GithubDirectListState = "open" | "closed" | "all";
 
 /** One direct read. The client builds the GitHub request from it and nothing else. */
@@ -252,7 +278,8 @@ export type GithubDirectRequest =
   | { op: "listContents"; params: GithubDirectRepoRef & { path?: string; ref?: string } }
   | { op: "getFileContent"; params: GithubDirectRepoRef & { path: string; ref?: string } }
   | { op: "listCommits"; params: GithubDirectRepoRef & { ref?: string; maxPages?: number } }
-  | { op: "diagnoseRepository"; params: GithubDirectRepoRef };
+  | { op: "diagnoseRepository"; params: GithubDirectRepoRef }
+  | { op: "diagnoseRepositories"; params: { repos: GithubDirectRepoRef[] } };
 
 export type GithubDirectOp = GithubDirectRequest["op"];
 
@@ -272,11 +299,14 @@ export type GithubDirectData = {
   getFileContent: GithubDirectFileContent;
   listCommits: GithubDirectCommit[];
   diagnoseRepository: GithubDirectRepositoryDiagnosis;
+  diagnoseRepositories: GithubDirectRepositoriesDiagnosis;
 };
 
 export type GithubDirectRequestOptions = {
   /** A background refresh: skipped while the rate limit is low. */
   background?: boolean;
+  /** Skip in-memory diagnosis TTL cache (still uses ETag `304 Not Modified`). */
+  force?: boolean;
 };
 
 export type GithubDirectClientState = {

@@ -158,14 +158,29 @@ struct SettingsAiStatus: Decodable, Equatable {
 // MARK: - Integrations
 
 /// `github.getStatus`, the fields the Integrations card shows.
+struct SettingsGitHubAccountCredentials: Decodable, Equatable {
+  var patFromAccount: Bool?
+  var ghFromAccount: Bool?
+  var ghSharedFromHere: Bool?
+  var ghRemovedFromAccount: Bool?
+  var ghOffHere: Bool?
+  var ghAvailableInAccount: Bool?
+  var patOffHere: Bool?
+  var patAvailableInAccount: Bool?
+  var isCloudComputer: Bool?
+}
+
 struct SettingsGitHubStatus: Decodable, Equatable {
   var connected: Bool?
   var userLogin: String?
+  var authSource: String?
+  var writeAuthSource: String?
   var credentialStoreUnreadable: Bool?
   /// Present when ADE found a token but could not finish checking it (a JSON
   /// null decodes as nil).
   var authFailure: RemoteJSONValue?
   var repo: GitHubRepoRef?
+  var accountCredentials: SettingsGitHubAccountCredentials?
 
   var needsAttention: Bool {
     credentialStoreUnreadable == true || authFailure != nil
@@ -264,6 +279,16 @@ extension SyncService {
     try await sendDecodableCommand(
       action: "github.getStatus",
       args: [:],
+      disconnectOnTimeout: false,
+      timeoutNanoseconds: settingsStatusTimeout,
+      as: SettingsGitHubStatus.self
+    )
+  }
+
+  func setGitHubAccountCredentialOnComputer(kind: String, enabled: Bool) async throws -> SettingsGitHubStatus {
+    try await sendDecodableCommand(
+      action: "github.setAccountCredentialOnComputer",
+      args: ["kind": kind, "enabled": enabled],
       disconnectOnTimeout: false,
       timeoutNanoseconds: settingsStatusTimeout,
       as: SettingsGitHubStatus.self

@@ -524,6 +524,16 @@ export type GitHubAccountCredentialState = {
   ghSharedFromHere: boolean;
   /** The person took the `gh` login off the account; machines share none until asked. */
   ghRemovedFromAccount: boolean;
+  /** True when this computer opted out of adopting the account's shared `gh` login (always false on DAEX Cloud). */
+  ghOffHere?: boolean;
+  /** True when the account has a shared `gh` login that this computer could adopt (even while opted out). */
+  ghAvailableInAccount?: boolean;
+  /** True when this computer opted out of adopting the account's shared PAT (always false on DAEX Cloud). */
+  patOffHere?: boolean;
+  /** True when the account has a shared PAT that this computer could adopt (even while opted out). */
+  patAvailableInAccount?: boolean;
+  /** True on a DAEX Cloud computer (which always uses account GitHub sign-ins and cannot opt out). */
+  isCloudComputer?: boolean;
 };
 
 /**

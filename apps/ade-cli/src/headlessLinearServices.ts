@@ -2877,6 +2877,16 @@ export function createHeadlessGitHubService(
       else await ghAccountSync.removeFromAccount();
       // A change reaches onChanged above, which resets and pushes the status.
     },
+    /** See the desktop service. */
+    async setAccountCredentialOnComputer(args: { kind: "gh" | "pat"; enabled: boolean }): Promise<void> {
+      if (args?.kind === "gh") {
+        await ghAccountSync.setOffHere(!args.enabled);
+      } else if (args?.kind === "pat") {
+        await patAccountSync.setOffHere(!args.enabled);
+      } else {
+        throw new Error("Expected 'kind' to be 'gh' or 'pat'.");
+      }
+    },
     /** See the desktop service: a signed-URL cache keys on the effective token. */
     async getCredentialRevision(): Promise<string> {
       const revision = credentialRevision;

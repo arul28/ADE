@@ -129,6 +129,7 @@ export const PRELOAD_PASS_PINNED_MEMBERS: Record<string, Record<string, number>>
     listRepoLabels: 1,
     listRepoMilestones: 1,
     publishCurrentProject: 1,
+    setAccountCredentialOnComputer: 1,
     updateIssue: 1,
   },
   keybindings: {

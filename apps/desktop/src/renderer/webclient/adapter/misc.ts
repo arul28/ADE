@@ -1112,7 +1112,7 @@ export function createMiscNamespaces(infra: AdapterInfra): MiscNamespaces {
     github: guardPinnedMembers(createGithubNamespace({
       call,
       onStatusChanged: (listener) => events.on("githubStatusChanged", listener as never),
-    }), "github", { detectRepo: 0, listRepoAutolinks: 1, createRepoAutolink: 1 }, infra) as AdeNamespace<"github">,
+    }), "github", { detectRepo: 0, listRepoAutolinks: 1, createRepoAutolink: 1, setAccountCredentialOnComputer: 1 }, infra) as AdeNamespace<"github">,
     projectConfig: projectConfig as AdeNamespace<"projectConfig">,
     zoom: zoom as AdeNamespace<"zoom">,
     layout: localNamespaces.layout as AdeNamespace<"layout">,

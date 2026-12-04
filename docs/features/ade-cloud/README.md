@@ -1712,6 +1712,30 @@ A blocked account (`POST /cloud/owner/block`) is read-only: GET routes in
   and links to **Settings › Integrations › GitHub**
   (`ade://settings/integrations.github`), which opens directly on desktop, web,
   and iPhone. The AI-provider sharing switch does not turn off GitHub.
+- **Per-computer GitHub sharing opt-out** (`githubGhAccountSync.ts`,
+  `githubPatAccountSync.ts`, `github.setAccountCredentialOnComputer`): shared
+  account `gh` CLI sign-ins and saved PATs are on by default for every computer
+  without replacing a computer's own local `gh` login or locally pasted token
+  (the account-wide DAEX GitHub App never counts as a local connection). Any
+  non-cloud computer can opt out of adopting the account's `gh` login or PAT in
+  **Settings › Integrations › GitHub** (desktop, web, and iPhone); that choice
+  persists across restarts, updates, and new sign-ins on other computers, while
+  DAEX Cloud computers always use the account's GitHub sign-in. Removing a `gh`
+  login or PAT from the account still stops every computer that adopted it,
+  DAEX Cloud computers included.
+- **GitHub App repository-permission diagnostics** (`directClient.ts`,
+  `GitHubDirectClient.swift`, `GitHubAppRepoDiagnostics.tsx`,
+  `SettingsIntegrationsPage.swift`): when the DAEX GitHub App is connected,
+  opening **Settings › Integrations › GitHub** checks the person's DAEX project
+  repositories across all computers and DAEX Cloud (reusing ETag and 5-minute
+  caches, with no background poll) for all five GitHub-detectable blockers
+  (App not installed on owner/org, repo excluded from a selected-repositories
+  installation including public repos, read-only/missing write permissions,
+  pending organization approval, and suspended installations). Each problem
+  repository shows the plain-word cause, a direct GitHub fix link, and whether
+  another sign-in (`gh` or PAT) may still cover it. Nothing renders when every
+  repository is fine; a failed or rate-limited check always shows an honest
+  retryable error.
 - Hosted PR proof fallback (`POST /cloud/pr-proof`) covers both CLI proof
   commands (`daex prs create`, `daex prs body`, `daex proof publish`, including
   ownerless shells, stripped shells like Pi, and `gh < 2.99.0`) and brain-side

@@ -1217,6 +1217,7 @@ export const IPC = {
   githubSetToken: "ade.github.setToken",
   githubClearToken: "ade.github.clearToken",
   githubSetGhAccountSharing: "ade.github.setGhAccountSharing",
+  githubSetAccountCredentialOnComputer: "ade.github.setAccountCredentialOnComputer",
   githubStatusChanged: "ade.github.statusChanged",
   githubGetRequestBudget: "ade.github.getRequestBudget",
   githubIsRepoStarred: "ade.github.isRepoStarred",

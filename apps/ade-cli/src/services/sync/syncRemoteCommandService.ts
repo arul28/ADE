@@ -8112,6 +8112,16 @@ function registerMiscRemoteCommands({ args, register }: RemoteCommandRegistratio
     requireService(args.githubService, "GitHub service not available.").getStatus({
       forceRefresh: payload.forceRefresh === true,
     }));
+  // Per-computer opt-out of account-shared GitHub credentials (`gh` / PAT):
+  // owner-only write (same security boundary as `providerLogins.setOnComputer`).
+  register("github.setAccountCredentialOnComputer", { viewerAllowed: false, controllerAllowed: true, queueable: false }, async (payload): Promise<GitHubStatus> => {
+    const kind = payload.kind === "gh" || payload.kind === "pat" ? payload.kind : null;
+    if (!kind) throw new Error("Expected 'kind' to be 'gh' or 'pat'.");
+    const enabled = payload.enabled === true;
+    const github = requireService(args.githubService, "GitHub service not available.");
+    await github.setAccountCredentialOnComputer({ kind, enabled });
+    return await github.getStatus();
+  });
   register("github.getRemoteStatus", { viewerAllowed: true, observesAbort: true }, async (): Promise<GitHubRemoteStatus> =>
     requireService(args.githubService, "GitHub service not available.").getRemoteStatus());
   // The web client's PR timers run in the browser but spend THIS machine's

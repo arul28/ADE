@@ -28,3 +28,40 @@ export function decodeAccountGithubToken(raw: string | null | undefined): string
     return null;
   }
 }
+
+const OFF_HERE_MAX_ACCOUNTS = 32;
+
+/** True when running on a DAEX Cloud computer (which always adopts account GitHub sign-ins). */
+export function isCloudComputerRuntime(): boolean {
+  return Boolean((process.env.DAEX_CLOUD_INSTANCE_ID || process.env.ADE_CLOUD_INSTANCE_ID)?.trim());
+}
+
+/** Parses the per-computer opted-out account user-ID list stored in the machine credential store. */
+export function decodeOffHereUserIds(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const out: string[] = [];
+    for (const entry of parsed) {
+      if (typeof entry === "string" && entry.trim() && !out.includes(entry.trim())) {
+        out.push(entry.trim());
+      }
+    }
+    return out.slice(-OFF_HERE_MAX_ACCOUNTS);
+  } catch {
+    return [];
+  }
+}
+
+/** Returns the updated serialized list (or `null` when empty and the key should be deleted). */
+export function encodeUpdatedOffHereUserIds(
+  raw: string | null | undefined,
+  userId: string,
+  off: boolean,
+): string | null {
+  const next = decodeOffHereUserIds(raw).filter((entry) => entry !== userId);
+  if (off) next.push(userId);
+  const trimmed = next.slice(-OFF_HERE_MAX_ACCOUNTS);
+  return trimmed.length > 0 ? JSON.stringify(trimmed) : null;
+}
