@@ -94,7 +94,7 @@ export function CloudMacEmbedView({
   if (phase !== "ready" || !link || !screen) return opening;
 
   const watching = !embed.wantsControl;
-  const drawing = embed.pictureStatus === "playing";
+  const drawing = embed.pageShown;
   return (
     <div className="group absolute inset-0" data-testid={`cloud-mac-embed${suffix}`} data-control={link.control ? "user" : "watch"}>
       <CloudMacScreenPlace screen={screen} priority={suffix ? CLOUD_MAC_PLACE_PRIORITY.fullscreen : CLOUD_MAC_PLACE_PRIORITY.pane} />

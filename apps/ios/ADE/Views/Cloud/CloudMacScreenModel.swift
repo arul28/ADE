@@ -117,7 +117,10 @@ final class CloudMacScreenModel: ObservableObject {
 
   /// iOS ended the page's process: it is black now.
   func pageDied() {
-    if !reopen() { showError("The Mac's screen stopped.") }
+    if reopen() { return }
+    // Its next link would replace the error with a page that died.
+    task?.cancel()
+    showError("The Mac's screen stopped.")
   }
 
   /// The page's own status line, read every few seconds; empty while the picture is up. It

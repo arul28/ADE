@@ -115,7 +115,9 @@ struct NoMacViewerWebView: UIViewRepresentable {
     }
 
     func keepPicture(of webView: WKWebView) {
-      dropPicture()
+      pictureTask?.cancel()
+      // A page that never drew has no picture of its own: the one before stays.
+      guard picture == nil else { return }
       let bounds = webView.bounds
       guard !bounds.isEmpty else { return }
       // A bitmap: `snapshotView` copies a web page's live layers, which a turn of the phone cuts off.

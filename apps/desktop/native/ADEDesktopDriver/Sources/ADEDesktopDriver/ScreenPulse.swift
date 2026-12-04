@@ -7,10 +7,13 @@ import AppKit
 /// bar clock's next minute, so a viewer that opened waited up to a minute and
 /// often gave up first. One nearly clear pixel changes every second instead.
 ///
-/// Screen captures made inside the Mac leave it out (`sharingType`), so a
-/// recording still cuts its still moments.
+/// Screen captures made inside the Mac leave it out (`CaptureEngine.filter`;
+/// newer macOS ignores `sharingType`), so a recording still cuts its still
+/// moments.
 enum ScreenPulse {
     private static var window: NSWindow?
+    /// The pixel's window; nil where there is none.
+    private(set) static var windowId: CGWindowID?
 
     /// Main thread. Once per process: the pixel goes when the driver does.
     static func start() {
@@ -30,6 +33,7 @@ enum ScreenPulse {
         pixel.backgroundColor = .clear
         pixel.orderFrontRegardless()
         window = pixel
+        windowId = CGWindowID(pixel.windowNumber)
 
         var light = false
         let timer = Timer(timeInterval: 1, repeats: true) { _ in

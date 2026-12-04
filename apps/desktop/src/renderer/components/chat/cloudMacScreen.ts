@@ -51,7 +51,7 @@ export type CloudMacScreenState = {
   pending: boolean;
   wantControl: boolean;
   takeOverError: string | null;
-  /** The page is drawing the Mac; null where the page can't be asked (the web client). */
+  /** The page is drawing the Mac; null where it can't be asked (the web client) or never answered. */
   live: boolean | null;
   /** The quick reopens are spent: Reconnect shows, over the slow tries too. */
   gaveUp: boolean;
@@ -88,7 +88,7 @@ function parkingLot(): HTMLElement {
 }
 
 /** The desktop app reads the page's own state (`cloudMacViewPage.ts`); the web client can't. */
-const pageReports = () => isAdeAvailable(window.ade?.cloud?.macViewPictureInPicture);
+export const cloudMacPageReports = () => isAdeAvailable(window.ade?.cloud?.macViewPictureInPicture);
 
 export class CloudMacScreen {
   private state = IDLE;
@@ -103,6 +103,9 @@ export class CloudMacScreen {
   private readonly places: { element: HTMLElement; priority: number }[] = [];
   private frame: HTMLIFrameElement | null = null;
   private frameMadeAt = 0;
+  /** The frame's page can control the Mac. */
+  private frameControls = false;
+  private pipAsk = 0;
   /** The frame on its way out, under the new one until that one draws. */
   private leaving: HTMLIFrameElement | null = null;
   private leavingTimer: number | undefined;
@@ -256,7 +259,7 @@ export class CloudMacScreen {
 
   private reopen(): void {
     this.dropFrames();
-    this.set({ error: null, live: pageReports() ? false : null });
+    this.set({ error: null, live: cloudMacPageReports() ? false : null });
     this.ask();
   }
 
@@ -277,7 +280,7 @@ export class CloudMacScreen {
       if (frame !== this.frame) return;
       // Controlling: the keyboard goes to the Mac as soon as its page is in.
       if (link.control && this.state.wantControl) frame.focus();
-      if (!pageReports()) window.setTimeout(() => this.settle(frame), ASSUME_DRAWN_MS);
+      if (!cloudMacPageReports()) window.setTimeout(() => this.settle(frame), ASSUME_DRAWN_MS);
     });
 
     this.dropLeaving();
@@ -290,17 +293,18 @@ export class CloudMacScreen {
       frame.style.opacity = "0";
       this.leavingTimer = window.setTimeout(() => {
         this.settle(frame);
-        if (pageReports() && !this.drawn) this.set({ live: false });
+        if (cloudMacPageReports() && !this.drawn) this.set({ live: false });
       }, REPLACE_MS);
     }
     this.frame = frame;
+    this.frameControls = link.control;
     this.frameMadeAt = Date.now();
     this.reported = false;
     this.drawn = false;
     this.guardInput();
     this.host.appendChild(frame);
     this.putInPlace();
-    if (pageReports()) {
+    if (cloudMacPageReports()) {
       if (!this.leaving) this.set({ live: false });
       this.watchForPicture();
     }
@@ -330,12 +334,13 @@ export class CloudMacScreen {
     this.dropLeaving();
     this.frame?.remove();
     this.frame = null;
+    this.pipAsk += 1;
     if (this.state.pip) this.set({ pip: false });
   }
 
   /** Only a controlling page the person still wants takes the mouse and keyboard. */
   private guardInput(): void {
-    if (this.frame) this.frame.inert = !this.state.wantControl;
+    if (this.frame) this.frame.inert = !(this.frameControls && this.state.wantControl);
   }
 
   private readonly onMessage = (event: MessageEvent) => {
@@ -344,7 +349,8 @@ export class CloudMacScreen {
     if (!report) return;
     if (report.kind === "snapshot") {
       const { dataUrl, width, height } = report;
-      if (this.laneId) setMacDesktopFrame({ laneId: this.laneId, dataUrl, width, height, at: Date.now(), caption: null });
+      // Asked for before the last viewer left: its display may be gone.
+      if (this.laneId && this.holders > 0) setMacDesktopFrame({ laneId: this.laneId, dataUrl, width, height, at: Date.now(), caption: null });
       return;
     }
     if (report.kind === "pip") {
@@ -417,8 +423,11 @@ export class CloudMacScreen {
     const url = this.state.link?.url;
     const toggle = window.ade?.cloud?.macViewPictureInPicture;
     if (!url || !isAdeAvailable(toggle)) return;
+    const ask = ++this.pipAsk;
     const done = await toggle(url, on).catch(() => false);
-    this.set({ pip: on && done });
+    // A later press, or a page that is gone.
+    if (ask !== this.pipAsk) return;
+    this.set({ pip: on ? done : !done && this.state.pip });
   }
 
   /* ── Where it is drawn ────────────────────────────────────────────────── */

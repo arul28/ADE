@@ -116,6 +116,8 @@ final class MacDesktopLiveSession: ObservableObject {
         try? await service.macDesktopStreamUnsubscribe(laneId: laneId, subscriptionId: subscriptionId)
       }
       guard token == generation else { return }
+      // A late frame of the old subscription may have said live.
+      phase = .connecting
     }
     if let botScreen {
       // The home refuses a scout with no screen open: watching never starts one.

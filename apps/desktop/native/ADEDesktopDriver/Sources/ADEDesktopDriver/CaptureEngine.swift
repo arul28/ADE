@@ -300,7 +300,7 @@ final class CaptureEngine {
             throw CaptureError.noSurface("Window \(windowId) is not available to ScreenCaptureKit. It may have closed.")
         }
         if displayId != 0, let display = content.displays.first(where: { $0.displayID == displayId }) {
-            let filter = SCContentFilter(display: display, excludingWindows: [])
+            let filter = SCContentFilter(display: display, excludingWindows: content.windows.filter { $0.windowID == ScreenPulse.windowId })
             return (filter, display.width, display.height)
         }
         throw CaptureError.noSurface(

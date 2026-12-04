@@ -509,7 +509,9 @@ export function createMacDesktopStreaming(deps: MacDesktopStreamingDeps) {
     streamSubscriptions.delete(laneId);
     await stopDriverStream(laneId, reason);
     const status = buildStreamStatus(laneId, { redacted: true });
-    if (wasStreaming) deps.emit({ type: "stream-stopped", status });
+    // A run that started meanwhile is not this stop's to end. The readers of
+    // the run that ended went with its server.
+    if (wasStreaming && !streamServer.isStreaming(laneId)) deps.emit({ type: "stream-stopped", status });
     return status;
   }
 

@@ -141,6 +141,9 @@ export function useAndroidDeviceStream({
   const dialingRef = useRef(false);
   /** Why the stream failed last, for when the automatic reconnects run out. */
   const failureRef = useRef<string | null>(null);
+  useEffect(() => {
+    failureRef.current = null;
+  }, [avdName]);
 
   const { gaveUp, isRecovering, scheduleRecover, forget } = useStreamRecovery({
     wanted,

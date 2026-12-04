@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { CloudMacViewLink } from "../../../shared/adeCloud";
 import { isAdeAvailable } from "../../lib/adeAvailability";
-import { cloudMacScreen, type CloudMacScreen, type CloudMacScreenState } from "./cloudMacScreen";
+import { cloudMacPageReports, cloudMacScreen, type CloudMacScreen, type CloudMacScreenState } from "./cloudMacScreen";
 import type { MacDesktopLiveStatus } from "./macDesktopStrip";
 
 /**
@@ -20,6 +20,8 @@ export type CloudMacEmbed = {
   active: boolean;
   /** The viewer's state in the words of DAEX's own video: `playing` only while a picture is up. */
   pictureStatus: MacDesktopLiveStatus;
+  /** Nothing covers the page: it draws the Mac, or it can't say and may well draw it. */
+  pageShown: boolean;
   link: CloudMacViewLink | null;
   /** Why there is no link (`error`). */
   error: string | null;
@@ -108,8 +110,9 @@ export function useCloudMacEmbed(args: {
     phase,
     active: phase !== "off" && phase !== "fallback",
     pictureStatus: phase === "error" || (ready && state.gaveUp) ? "error"
-      : ready && state.live !== false ? "playing"
+      : ready && (state.live ?? !cloudMacPageReports()) ? "playing"
       : "starting",
+    pageShown: ready && state.live !== false && !state.gaveUp,
     link: ready ? state.link : null,
     error: phase === "error" ? state?.error ?? null : null,
     gaveUp: ready && state.gaveUp,

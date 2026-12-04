@@ -253,6 +253,9 @@ export function useAppleDeviceStream({
   const dialingRef = useRef(false);
   /** Why the stream failed last, for when the automatic reconnects run out. */
   const failureRef = useRef<string | null>(null);
+  useEffect(() => {
+    failureRef.current = null;
+  }, [deviceUdid]);
 
   // Before, a viewer whose capture ended kept a dead address — a frozen
   // picture, or "Connecting video" for ever — and only switching tabs asked

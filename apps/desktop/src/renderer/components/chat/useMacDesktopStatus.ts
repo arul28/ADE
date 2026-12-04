@@ -295,6 +295,9 @@ export function useMacDesktopStatus(args: {
   });
   /** `status` is still the last visit's: no read of this pane has answered. */
   const seededRef = useRef(status !== null);
+  /** The account `status` was read for. */
+  const [firstAccount] = useState(accountReadStamp);
+  const statusAccountRef = useRef(firstAccount);
   const [error, setError] = useState<string | null>(null);
   const [cursor, setCursor] = useState<MacDesktopAgentCursor | null>(null);
   const [tracked, setTracked] = useState<readonly MacDesktopNotParked[]>([]);
@@ -344,6 +347,7 @@ export function useMacDesktopStatus(args: {
     const newest = () => {
       if (seq <= settledSeqRef.current || !isReadStillOwned(copyKey, account)) return false;
       settledSeqRef.current = seq;
+      statusAccountRef.current = account;
       return true;
     };
     try {
@@ -385,9 +389,10 @@ export function useMacDesktopStatus(args: {
 
   // The tool card draws from the same entry, so the two cannot disagree.
   useEffect(() => {
+    if (!isReadStillOwned(copyKey, statusAccountRef.current)) return;
     if (status && !seededRef.current) publishMacDesktopStatus(storeKey, { status, confirmed: !unconfirmed });
     else if (unconfirmed) publishMacDesktopUnconfirmed(storeKey);
-  }, [status, storeKey, unconfirmed]);
+  }, [copyKey, status, storeKey, unconfirmed]);
 
   /**
    * The explicit start: the Off card's Start, "Check again" and a retry.
@@ -412,6 +417,7 @@ export function useMacDesktopStatus(args: {
     const token = startTokenRef.current + 1;
     startTokenRef.current = token;
     const current = () => startTokenRef.current === token;
+    const account = accountReadStamp();
     setStartedAt(Date.now());
     setGaveUp(false);
     setError(null);
@@ -421,10 +427,13 @@ export function useMacDesktopStatus(args: {
         { laneId, laneName, chatSessionId: sessionId },
         runtimePin,
       );
+      // Another account's answer by now. The drop has already ended the wait.
+      if (!isReadStillOwned(copyKey, account)) return null;
       // A replaced start's answer may be older than what the pane shows now,
       // so it is not applied. A re-read gives the truth instead.
       if (current()) {
         seededRef.current = false;
+        statusAccountRef.current = account;
         setStatus(started);
       } else void refresh().catch(() => undefined);
       return started;
@@ -434,7 +443,7 @@ export function useMacDesktopStatus(args: {
     } finally {
       if (current()) setStartedAt(null);
     }
-  }, [errorText, laneId, laneName, refresh, runtimePin, sessionId]);
+  }, [copyKey, errorText, laneId, laneName, refresh, runtimePin, sessionId]);
 
   /**
    * Stop: the header's Stop, and Reset when the pane cannot tell what state
@@ -494,7 +503,10 @@ export function useMacDesktopStatus(args: {
   // does not wait, and a pane reopened a moment later used to read the display
   // that was about to go, show it, then flip to Off.
   const accountEpoch = useAccountOwnedReadEpoch(copyKey);
-  useOnAccountOwnedDrop(copyKey, () => setStatus(null));
+  useOnAccountOwnedDrop(copyKey, () => {
+    settleStart();
+    setStatus(null);
+  });
   useEffect(() => {
     let cancelled = false;
     setError(null);

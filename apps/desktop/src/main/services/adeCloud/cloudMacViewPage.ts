@@ -85,11 +85,11 @@ export function reportCloudMacViewPages(contents: WebContents): void {
 export async function setCloudMacViewPictureInPicture(contents: WebContents, url: unknown, on: boolean): Promise<boolean> {
   if (!isNoMacViewUrl(url)) return false;
   const path = new URL(url as string).pathname;
-  // Newest last: while one page replaces another, both are framed.
-  const frame = contents.mainFrame.framesInSubtree
-    .filter((candidate) => isNoMacViewUrl(candidate.url) && new URL(candidate.url).pathname === path)
-    .pop();
-  if (!frame) return false;
+  // Newest last: while one page replaces another, both are framed. Either may hold the window to close.
+  const frames = contents.mainFrame.framesInSubtree
+    .filter((candidate) => isNoMacViewUrl(candidate.url) && new URL(candidate.url).pathname === path);
   // The press happened in DAEX's own page, so the framed one is told it counts as a gesture.
-  return await frame.executeJavaScript(on ? ENTER_PICTURE_IN_PICTURE : LEAVE_PICTURE_IN_PICTURE, true).then(Boolean, () => false);
+  const answers = await Promise.all((on ? frames.slice(-1) : frames).map((frame) =>
+    frame.executeJavaScript(on ? ENTER_PICTURE_IN_PICTURE : LEAVE_PICTURE_IN_PICTURE, true).then(Boolean, () => false)));
+  return answers.length > 0 && answers.every(Boolean);
 }
