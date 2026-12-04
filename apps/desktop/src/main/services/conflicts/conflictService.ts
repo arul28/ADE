@@ -1591,7 +1591,6 @@ export function createConflictService({
       }
 
       const after = await buildBatchAssessment({
-        lanes,
         progress: { completedPairs, totalPairs },
         truncated,
         comparedLaneIds: comparisonLanes.map((lane) => lane.id),

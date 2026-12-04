@@ -1589,34 +1589,35 @@ export function extractLocalhostUrlsFromText(text: string): ChatLocalhostUrl[] {
 }
 
 const EMPTY_LOCALHOST_URLS: ChatLocalhostUrl[] = [];
-const MAX_URL_SCAN_VALUES = 2_000;
+const MAX_URL_SCAN_STRINGS = 80;
 
 function collectUrlCandidateTextValues(
   value: unknown,
   depth: number,
   out: string[],
-  budget: { remaining: number },
+  state: { stringsSeen: number },
 ): void {
-  if (out.length >= 80 || budget.remaining <= 0) return;
-  budget.remaining -= 1;
-  if (depth > 5 || value == null) return;
+  if (depth > 5 || state.stringsSeen >= MAX_URL_SCAN_STRINGS || value == null) return;
   if (typeof value === "string") {
-    if (value.includes("://")) out.push(value);
+    if (value.trim().length > 0) {
+      state.stringsSeen += 1;
+      if (value.includes("://")) out.push(value);
+    }
     return;
   }
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i += 1) {
-      if (out.length >= 80 || budget.remaining <= 0) return;
-      collectUrlCandidateTextValues(value[i], depth + 1, out, budget);
+      if (state.stringsSeen >= MAX_URL_SCAN_STRINGS) return;
+      collectUrlCandidateTextValues(value[i], depth + 1, out, state);
     }
     return;
   }
   if (typeof value === "object") {
     const record = value as Record<string, unknown>;
     for (const key in record) {
-      if (out.length >= 80 || budget.remaining <= 0) return;
+      if (state.stringsSeen >= MAX_URL_SCAN_STRINGS) return;
       if (Object.prototype.hasOwnProperty.call(record, key)) {
-        collectUrlCandidateTextValues(record[key], depth + 1, out, budget);
+        collectUrlCandidateTextValues(record[key], depth + 1, out, state);
       }
     }
   }
@@ -1687,7 +1688,7 @@ function payloadLocalhostUrls(payload: unknown): readonly ChatLocalhostUrl[] {
   const cached = localhostUrlsByPayload.get(payload);
   if (cached) return cached;
   const candidates: string[] = [];
-  collectUrlCandidateTextValues(payload, 0, candidates, { remaining: MAX_URL_SCAN_VALUES });
+  collectUrlCandidateTextValues(payload, 0, candidates, { stringsSeen: 0 });
   if (candidates.length === 0) {
     localhostUrlsByPayload.set(payload, EMPTY_LOCALHOST_URLS);
     return EMPTY_LOCALHOST_URLS;

@@ -411,6 +411,7 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
   ): Promise<{
     label: string;
     mergeBase: string;
+    headRef: string;
     renameByPath: Map<string, string> | null;
     cacheKey: string;
     refPair: { headSha: string; baseIdentity: string } | null;
@@ -424,12 +425,14 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
     const refPair = trimmedBranch === trimmedBase
       ? null
       : await readBranchRefPair(worktreePath, trimmedBase);
+    const headRef = refPair?.headSha ?? "HEAD";
     if (refPair) {
       const cached = branchCompareCache.get(cacheKey);
       if (cached && cached.headSha === refPair.headSha && cached.baseIdentity === refPair.baseIdentity) {
         return {
           label: cached.label,
           mergeBase: cached.mergeBase,
+          headRef,
           renameByPath: cached.renameByPath,
           cacheKey,
           refPair,
@@ -440,7 +443,7 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
       worktreePath,
       baseRef,
       branchRef,
-      refPair?.headSha ?? "HEAD",
+      headRef,
     );
     let stableRefPair: { headSha: string; baseIdentity: string } | null = null;
     if (refPair) {
@@ -462,7 +465,7 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
         });
       }
     }
-    return { ...resolved, renameByPath: null, cacheKey, refPair: stableRefPair };
+    return { ...resolved, headRef, renameByPath: null, cacheKey, refPair: stableRefPair };
   };
   const storeBranchRenames = (
     cacheKey: string,
@@ -543,14 +546,15 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
 
   const readBranchChanges = async (laneId: string, entry: BranchRead): Promise<BranchDiffChanges> => {
     const { baseRef, branchRef, worktreePath } = laneService.getLaneBaseAndBranch(laneId);
-    const { label, mergeBase, cacheKey, refPair } = await resolveBranchCompareCached(worktreePath, baseRef, branchRef);
+    // Mark started before sampling HEAD so a refresh triggered by a commit that
+    // lands mid-lookup starts a fresh read instead of joining this older SHA.
+    entry.readingGit = true;
+    const { label, mergeBase, headRef, cacheKey, refPair } = await resolveBranchCompareCached(worktreePath, baseRef, branchRef);
     // Committed work only: the lane's starting point against HEAD. Uncommitted
     // edits are `getChanges`' to list, so the two never overlap.
-    entry.readingGit = true;
-    const headTarget = refPair?.headSha ?? "HEAD";
     const [names, numstat] = await Promise.all([
-      runGit(["diff", "--name-status", "--find-renames", "-z", mergeBase, headTarget], { cwd: worktreePath, timeoutMs: 20_000, maxOutputBytes: 2 * 1024 * 1024 }),
-      runGit(["diff", "--numstat", "--find-renames", "-z", mergeBase, headTarget], { cwd: worktreePath, timeoutMs: 20_000, maxOutputBytes: 2 * 1024 * 1024 }),
+      runGit(["diff", "--name-status", "--find-renames", "-z", mergeBase, headRef], { cwd: worktreePath, timeoutMs: 20_000, maxOutputBytes: 2 * 1024 * 1024 }),
+      runGit(["diff", "--numstat", "--find-renames", "-z", mergeBase, headRef], { cwd: worktreePath, timeoutMs: 20_000, maxOutputBytes: 2 * 1024 * 1024 }),
     ]);
     if (names.exitCode !== 0) throw new Error(names.stderr.trim() || "git diff failed");
     const files = nameStatusFileChanges(names.stdout);
@@ -670,11 +674,10 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
 
       if (mode === "branch") {
         // The file at the lane's starting point against its last commit.
-        const { mergeBase, refPair } = await resolveBranchCompareCached(worktreePath, baseRef, branchRef);
-        const headTarget = refPair?.headSha ?? "HEAD";
+        const { mergeBase, headRef } = await resolveBranchCompareCached(worktreePath, baseRef, branchRef);
         const [original, head] = await Promise.all([
           gitShowText(worktreePath, `${mergeBase}:${gitPath}`, MAX_DIFF_SIDE_TEXT_BYTES),
-          gitShowText(worktreePath, `${headTarget}:${gitPath}`, MAX_DIFF_SIDE_TEXT_BYTES),
+          gitShowText(worktreePath, `${headRef}:${gitPath}`, MAX_DIFF_SIDE_TEXT_BYTES),
         ]);
         const isBinary = Boolean(original.isBinary || head.isBinary);
         return {
@@ -776,12 +779,11 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
         // as a new file, so the rename map is cached per (HEAD, base) and
         // reused across file clicks instead of re-running full-branch rename
         // detection on every click.
-        const { label, mergeBase, renameByPath, cacheKey, refPair } = await resolveBranchCompareCached(worktreePath, baseRef, branchRef);
-        const headTarget = refPair?.headSha ?? "HEAD";
+        const { label, mergeBase, headRef, renameByPath, cacheKey, refPair } = await resolveBranchCompareCached(worktreePath, baseRef, branchRef);
         let resolvedRenames = renameByPath;
         if (!resolvedRenames) {
           const names = await runGit(
-            ["diff", "--name-status", "-z", "--find-renames", mergeBase, headTarget],
+            ["diff", "--name-status", "-z", "--find-renames", mergeBase, headRef],
             { cwd: worktreePath, timeoutMs: 20_000 },
           );
           if (names.exitCode === 0) {
@@ -794,7 +796,7 @@ export function createDiffService({ laneService }: { laneService: ReturnType<typ
         }
         const oldPath = resolvedRenames?.get(gitPath) ?? null;
         const res = await runGit(
-          ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--patch", mergeBase, headTarget, "--", ...(oldPath ? [oldPath] : []), gitPath],
+          ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--patch", mergeBase, headRef, "--", ...(oldPath ? [oldPath] : []), gitPath],
           { cwd: worktreePath, timeoutMs: 20_000, maxOutputBytes: MAX_DIFF_PATCH_BYTES },
         );
         if (res.exitCode !== 0) throw new Error(res.stderr.trim() || "git diff failed");
