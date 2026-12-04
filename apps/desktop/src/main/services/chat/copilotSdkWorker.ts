@@ -97,6 +97,12 @@ let disposed = false;
  * autoModeRecovery"), so this worker's later sessions open without it.
  */
 let autoModeRecoveryUnsupported = false;
+/**
+ * The runtime refused `hooks.enableHostHooks` (it came in runtime 1.0.118; an
+ * older runtime still runs while the pinned one downloads), so utility
+ * sessions open without it from then on.
+ */
+let hostHooksOptionUnsupported = false;
 /** A title or summary call; the SDK default (60 s) is too tight for a cold runtime. */
 const UTILITY_TIMEOUT_MS = 120_000;
 
@@ -436,7 +442,11 @@ function sessionConfig(config: CopilotSdkSessionConfig, resume = false, autoMode
           excludedTools: ["change_session_directory"],
         },
       }
-      : { tools: { availableTools: [] }, instructions: { skipCustomInstructions: true }, hooks: { enableHostHooks: false } }),
+      : {
+        tools: { availableTools: [] },
+        instructions: { skipCustomInstructions: true },
+        ...(hostHooksOptionUnsupported ? {} : { hooks: { enableHostHooks: false } }),
+      }),
     permissions: {
       onRequest: interactive
         // The safety judge's recommendation (`assistedApproval`), managed policy
@@ -752,7 +762,8 @@ async function dispatch(req: CopilotSdkWorkerRequest): Promise<unknown> {
       throw new Error("Could not safely enumerate Copilot user MCP servers for a utility session.");
     }
     const configuredNames = Object.keys(configuredServers);
-    const session = await client.createSession(sessionConfig({
+    const owner = client;
+    const open = () => owner.createSession(sessionConfig({
       chatId: id,
       sessionId: id,
       cwd: req.payload.cwd,
@@ -762,6 +773,15 @@ async function dispatch(req: CopilotSdkWorkerRequest): Promise<unknown> {
       disabledMcpServers: configuredNames,
       utility: true,
     }));
+    let session: Session;
+    try {
+      session = await open();
+    } catch (error) {
+      if (hostHooksOptionUnsupported || !/Unknown session option 'hooks\.enableHostHooks'/i.test(error instanceof Error ? error.message : String(error))) throw error;
+      hostHooksOptionUnsupported = true;
+      postLog("info", "Copilot runtime does not take hooks.enableHostHooks; utility sessions open without it");
+      session = await open();
+    }
     try {
       const materialized = await session.rpc.mcp.list();
       postLog("debug", "Copilot utility MCP isolation", {
