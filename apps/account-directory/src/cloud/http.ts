@@ -9,6 +9,30 @@ export const knowsPricingV3 = (request: Request): boolean => request.headers.get
 export const json = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
+const etagEncoder = new TextEncoder();
+
+export async function jsonWithEtag(
+  request: Request | undefined,
+  body: unknown,
+  status = 200,
+  etagSource: unknown = body,
+): Promise<Response> {
+  const serialized = JSON.stringify(body);
+  const hashInput = etagSource === body ? serialized : JSON.stringify(etagSource);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", etagEncoder.encode(hashInput)));
+  let hex = "";
+  for (let i = 0; i < 12; i += 1) hex += digest[i]!.toString(16).padStart(2, "0");
+  const etag = `"${hex}"`;
+  const ifNoneMatch = request?.headers.get("if-none-match")?.trim();
+  if (status === 200 && ifNoneMatch && (ifNoneMatch === etag || ifNoneMatch === `W/${etag}`)) {
+    return new Response(null, { status: 304, headers: { etag, "cache-control": "no-store" } });
+  }
+  return new Response(serialized, {
+    status,
+    headers: { "content-type": "application/json", "cache-control": "no-store", etag },
+  });
+}
+
 /** `extra` adds fields next to `code` and `message` (a disk refusal's `reason`); clients that don't read them still show `message`. */
 export const fail = (code: string, message: string, status: number, extra?: Record<string, unknown>): Response =>
   json({ error: { ...extra, code, message } }, status);

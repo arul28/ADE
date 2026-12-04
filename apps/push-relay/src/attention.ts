@@ -1331,23 +1331,34 @@ async function deliverAttentionNotifications(
 ): Promise<void> {
   const config = apnsConfig(env);
   if (!config || items.length === 0) return;
+  const nowMs = Date.now();
+  // Filter alert-eligible items before querying D1: idle heartbeats carry
+  // only idle/stale/aged items and should not incur 3 D1 reads per 30s beat.
+  const eligibleItems: Array<{ item: ParsedAttentionItem; alertAt: number }> = [];
+  for (const item of items) {
+    if (item.activityTier === "idle" || item.phase === "stale") continue;
+    const alertAt = Date.parse(item.activityTier === "signal" ? item.updatedAt : item.statusSince ?? item.updatedAt);
+    if (nowMs - alertAt > MAX_ALERT_AGE_MS) continue;
+    eligibleItems.push({ item, alertAt });
+  }
+  if (eligibleItems.length === 0) return;
   const [devicesResult, preferencesRow] = await Promise.all([
     env.DB.prepare(`
       select device_id, apns_token, bundle_id, aps_environment, preferences_json
       from attention_devices
       where user_id = ? and apns_token is not null and lease_expires_at > ?
-    `).bind(userId, new Date().toISOString()).all<AttentionDeviceRow>(),
+    `).bind(userId, new Date(nowMs).toISOString()).all<AttentionDeviceRow>(),
     env.DB
       .prepare("select payload_json from attention_preferences where user_id = ? limit 1")
       .bind(userId)
       .first<{ payload_json: string }>(),
   ]);
-  if (devicesResult.results.length === 0) return;
+  const devices = devicesResult.results;
+  if (devices.length === 0) return;
 
   const preferences = readPreferences(preferencesRow?.payload_json);
   const accountPreferences = isRecord(preferences.account) ? preferences.account : {};
   const devicePreferences = isRecord(preferences.devices) ? preferences.devices : {};
-  const nowMs = Date.now();
   const desktop = await recentDesktopAttention(env, userId, nowMs);
   const desktopFirstEnabled = preferenceBoolean(
     {},
@@ -1358,11 +1369,8 @@ async function deliverAttentionNotifications(
   const desktopFirstDelayMs = desktopEscalationDelayMs(accountPreferences);
   let notificationAttempts = 0;
 
-  for (const item of items) {
-    if (item.activityTier === "idle" || item.phase === "stale") continue;
+  for (const { item, alertAt } of eligibleItems) {
     // Preview updates must not turn an old ambient event into a new alert.
-    const alertAt = Date.parse(item.activityTier === "signal" ? item.updatedAt : item.statusSince ?? item.updatedAt);
-    if (nowMs - alertAt > MAX_ALERT_AGE_MS) continue;
     // Give the computer the first chance: while someone is using one of the
     // user's computers, the phone waits until they stop (idle, locked,
     // asleep). Otherwise, while ADE is in front of the user (a foreground
@@ -1382,7 +1390,7 @@ async function deliverAttentionNotifications(
       continue;
     }
 
-    const eligibleDevices = devicesResult.results.flatMap((device) => {
+    const eligibleDevices = devices.flatMap((device) => {
       if (!device.apns_token) return [];
       const override = resolveActivityDeliveryPreferences(
         device,
@@ -3274,6 +3282,7 @@ async function handleSnapshot(
   env: AttentionRelayEnv,
   userId: string,
   url: URL,
+  request?: Request,
 ): Promise<Response> {
   const pageSize = 512;
   const requestedSince = Math.max(0, Number(url.searchParams.get("since") ?? 0) || 0);
@@ -3293,65 +3302,119 @@ async function handleSnapshot(
     userId,
   );
   const now = Date.now();
-  const itemRows = await env.DB.prepare(`
-    select payload_json, seen_at, dismissed_at, account_revision
+  const nowIso = new Date(now).toISOString();
+  const countStmt = env.DB.prepare(`
+    select count(*) as count
     from attention_items
     where user_id = ?
-      and account_revision > ?
-      and (expires_at is null or expires_at > ?)
-    order by account_revision asc
-    limit ?
-  `).bind(userId, since, new Date(now).toISOString(), pageSize).all<AttentionItemRow>();
-  const tombstoneRows = await env.DB.prepare(`
-    select item_id, source_revision, account_revision, deleted_at
-    from attention_tombstones
-    where user_id = ? and account_revision > ?
-    order by account_revision asc
-    limit ?
-  `).bind(userId, since, pageSize).all<AttentionTombstoneRow>();
-  const itemBoundary = itemRows.results.length === pageSize
-    ? Math.max(since, Number(itemRows.results.at(-1)?.account_revision ?? since) - 1)
+  `).bind(userId);
+  const linksStmt = env.DB.prepare(`
+    select machine_key, machine_name, last_seen_at
+    from attention_machine_links
+    where user_id = ?
+  `).bind(userId);
+
+  let itemRowResults: AttentionItemRow[] = [];
+  let tombstoneRowResults: AttentionTombstoneRow[] = [];
+  let accountItemCountRow: { count: number } | undefined;
+  let linkResults: Array<{
+    machine_key: string;
+    machine_name: string | null;
+    last_seen_at: string;
+  }> = [];
+
+  if (since >= headRevision) {
+    // At head revision, no item or tombstone can have account_revision > since.
+    // Run the two metadata reads in parallel (1 D1 RTT instead of 4 sequential).
+    const [countRes, linksRes] = await Promise.all([
+      countStmt.first<{ count: number }>(),
+      linksStmt.all<{
+        machine_key: string;
+        machine_name: string | null;
+        last_seen_at: string;
+      }>(),
+    ]);
+    accountItemCountRow = countRes ?? undefined;
+    linkResults = linksRes.results ?? [];
+  } else {
+    const [itemsRes, tombstonesRes, countRes, linksRes] = await Promise.all([
+      env.DB.prepare(`
+        select payload_json, seen_at, dismissed_at, account_revision
+        from attention_items
+        where user_id = ?
+          and account_revision > ?
+          and (expires_at is null or expires_at > ?)
+        order by account_revision asc
+        limit ?
+      `).bind(userId, since, nowIso, pageSize).all<AttentionItemRow>(),
+      env.DB.prepare(`
+        select item_id, source_revision, account_revision, deleted_at
+        from attention_tombstones
+        where user_id = ? and account_revision > ?
+        order by account_revision asc
+        limit ?
+      `).bind(userId, since, pageSize).all<AttentionTombstoneRow>(),
+      countStmt.first<{ count: number }>(),
+      linksStmt.all<{
+        machine_key: string;
+        machine_name: string | null;
+        last_seen_at: string;
+      }>(),
+    ]);
+    itemRowResults = itemsRes.results ?? [];
+    tombstoneRowResults = tombstonesRes.results ?? [];
+    accountItemCountRow = countRes ?? undefined;
+    linkResults = linksRes.results ?? [];
+  }
+
+  const itemBoundary = itemRowResults.length === pageSize
+    ? Math.max(since, Number(itemRowResults.at(-1)?.account_revision ?? since) - 1)
     : Number.POSITIVE_INFINITY;
-  const tombstoneBoundary = tombstoneRows.results.length === pageSize
-    ? Math.max(since, Number(tombstoneRows.results.at(-1)?.account_revision ?? since) - 1)
+  const tombstoneBoundary = tombstoneRowResults.length === pageSize
+    ? Math.max(since, Number(tombstoneRowResults.at(-1)?.account_revision ?? since) - 1)
     : Number.POSITIVE_INFINITY;
   const boundary = Math.min(itemBoundary, tombstoneBoundary);
   const responseRevision = Number.isFinite(boundary)
     ? Math.min(headRevision, boundary)
     : headRevision;
-  const responseItemRows = itemRows.results.filter(
+  const responseItemRows = itemRowResults.filter(
     (row) => row.account_revision <= responseRevision,
   );
-  const responseTombstoneRows = tombstoneRows.results.filter(
+  const responseTombstoneRows = tombstoneRowResults.filter(
     (row) => row.account_revision <= responseRevision,
   );
-  const accountItemCountRow = await env.DB.prepare(`
-    select count(*) as count
-    from attention_items
-    where user_id = ?
-  `).bind(userId).first<{ count: number }>();
   const itemsTruncated = Number(accountItemCountRow?.count ?? 0)
     > MAX_ACCOUNT_ATTENTION_ITEMS;
-  const links = await env.DB.prepare(`
-    select machine_key, machine_name, last_seen_at
-    from attention_machine_links
-    where user_id = ?
-  `).bind(userId).all<{
-    machine_key: string;
-    machine_name: string | null;
-    last_seen_at: string;
-  }>();
+  const machines = linkResults.map((row) => ({
+    machineKey: row.machine_key,
+    name: row.machine_name?.trim() || "DAEX machine",
+    online: now - Date.parse(row.last_seen_at) <= ACCOUNT_MACHINE_ONLINE_WINDOW_MS,
+    lastSeenAt: row.last_seen_at,
+  }));
+  const includeMessages = snapshotIncludesMessages(url);
+  // Deterministic ASCII ETag for conditional polling (`If-None-Match` -> 304).
+  // Hash with SHA-256 so non-ASCII machine names (e.g. curly apostrophe in
+  // macOS default computer names), quotes, or large fleets never violate
+  // HTTP ByteString header rules.
+  const machineTag = machines
+    .map((m) => `${m.machineKey}:${m.online ? 1 : 0}:${m.lastSeenAt}:${m.name}`)
+    .sort()
+    .join("|");
+  const tagDigest = (await sha256Hex(
+    `${since}|${responseRevision}|${itemsTruncated ? 1 : 0}|${includeMessages ? 1 : 0}|${machineTag}`,
+  )).slice(0, 24);
+  const etag = `"att-${since}-${responseRevision}-${tagDigest}"`;
+  const ifNoneMatch = request?.headers.get("if-none-match")?.trim();
+  if (since >= headRevision && ifNoneMatch && (ifNoneMatch === etag || ifNoneMatch === `W/${etag}`)) {
+    return new Response(null, { status: 304, headers: { etag, "cache-control": "no-store" } });
+  }
   const presenceByMachine = new Map(
-    links.results.map((row) => [
-      row.machine_key,
-      {
-        online: now - Date.parse(row.last_seen_at) <= ACCOUNT_MACHINE_ONLINE_WINDOW_MS,
-        lastSeenAt: row.last_seen_at,
-      },
+    machines.map((machine) => [
+      machine.machineKey,
+      { online: machine.online, lastSeenAt: machine.lastSeenAt },
     ]),
   );
 
-  const includeMessages = snapshotIncludesMessages(url);
   const items = responseItemRows.flatMap((row) => {
     try {
       const payload = JSON.parse(row.payload_json) as ParsedAttentionItem;
@@ -3375,13 +3438,8 @@ async function handleSnapshot(
     contractVersion: 1,
     streamId: userId,
     revision: responseRevision,
-    generatedAt: new Date(now).toISOString(),
-    machines: links.results.map((row) => ({
-      machineKey: row.machine_key,
-      name: row.machine_name?.trim() || "DAEX machine",
-      online: now - Date.parse(row.last_seen_at) <= ACCOUNT_MACHINE_ONLINE_WINDOW_MS,
-      lastSeenAt: row.last_seen_at,
-    })),
+    generatedAt: nowIso,
+    machines,
     items,
     itemsTruncated,
     tombstones: responseTombstoneRows.map((row) => ({
@@ -3389,7 +3447,7 @@ async function handleSnapshot(
       revision: row.source_revision,
       deletedAt: row.deleted_at,
     })),
-  });
+  }, { headers: { etag } });
 }
 
 async function handleAcknowledgment(
@@ -5180,7 +5238,7 @@ async function handleAuthorizedAttentionAccountRequest(
   const passwords = await handlePasswordsRoute(request, env, url, userId, route);
   if (passwords) return passwords;
   if (route.length === 1 && route[0] === "snapshot" && request.method === "GET") {
-    return await handleSnapshot(env, userId, url);
+    return await handleSnapshot(env, userId, url, request);
   }
   if (route.length === 1 && route[0] === "ack" && request.method === "POST") {
     return await handleAcknowledgment(request, env, userId);

@@ -76,6 +76,7 @@ export async function readTranscriptTailSnapshot(
   transcriptPath: string,
   maxBytes: number,
   signal?: AbortSignal,
+  knownSize?: number,
 ): Promise<{
   events: AgentChatEventEnvelope[];
   transcriptSize: number;
@@ -83,7 +84,9 @@ export async function readTranscriptTailSnapshot(
   tailStartOffset: number;
 }> {
   try {
-    const size = await readHistoryFileSize(transcriptPath);
+    const size = typeof knownSize === "number" && Number.isFinite(knownSize) && knownSize > 0
+      ? knownSize
+      : await readHistoryFileSize(transcriptPath);
     const start = Math.max(0, size - Math.max(1_024, maxBytes));
     if (size <= start) {
       return { events: [], transcriptSize: size, truncated: false, tailStartOffset: 0 };
@@ -159,12 +162,13 @@ export async function readFileBackedChatSnapshot(args: {
   sessionId: string;
   maxBytes: number;
   chatLogV2: boolean;
+  knownSize?: number;
   signal?: AbortSignal;
   logger: Pick<Logger, "warn">;
   /** `sync_host` or `sync_brain`: which ingress logged a failed aligned read. */
   logPrefix: string;
 }): Promise<FileBackedChatSnapshot> {
-  const { transcriptPath, sessionId, maxBytes, signal } = args;
+  const { transcriptPath, sessionId, maxBytes, signal, knownSize } = args;
   if (args.chatLogV2) {
     try {
       const aligned = await runWithAbortSignal(
@@ -188,7 +192,7 @@ export async function readFileBackedChatSnapshot(args: {
     }
   }
   const tail = await runWithAbortSignal(
-    () => readTranscriptTailSnapshot(transcriptPath, maxBytes, signal),
+    () => readTranscriptTailSnapshot(transcriptPath, maxBytes, signal, knownSize),
     signal,
     "Sync operation aborted.",
   );

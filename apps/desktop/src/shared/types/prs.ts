@@ -956,6 +956,8 @@ export type PrGithubCoords = {
   repoOwner: string;
   repoName: string;
   githubPrNumber: number;
+  /** Optional known head commit SHA; lets action-run reads skip a redundant `GET /pulls/:n`. */
+  headSha?: string;
 };
 
 /**

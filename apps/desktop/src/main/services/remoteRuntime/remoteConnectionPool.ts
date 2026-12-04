@@ -890,22 +890,7 @@ export class RemoteConnectionPool {
     });
     let entryPromise: Promise<PoolEntry>;
     entryPromise = pending.then(async (entry) => {
-      if (entry.result.route && entry.result.route.latencyMs == null) {
-        const startedAt = Date.now();
-        try {
-          await entry.client.call("ping", {}, { timeoutMs: 5_000 });
-          entry.result = {
-            ...entry.result,
-            route: {
-              ...entry.result.route,
-              latencyMs: Math.max(0, Date.now() - startedAt),
-            },
-          };
-        } catch {
-          // Latency is optional. Connection lifecycle listeners below still
-          // evict the entry if the probe exposed a dead transport.
-        }
-      }
+      const needsLatencyProbe = Boolean(entry.result.route && entry.result.route.latencyMs == null);
       this.clearUnsupportedOptionalActionsForTarget(target.id);
       this.connectFailureBackoffByTargetId.delete(target.id);
       if (entry.transport === "paired" && entry.relayAccountOwnerUserId) {
@@ -926,6 +911,23 @@ export class RemoteConnectionPool {
       }
       this.resolvedEntryPromises.add(entryPromise);
       this.attachEntryLifecycle(target.id, entryPromise, entry);
+      if (needsLatencyProbe && entry.result.route) {
+        // Measure optional route latency asynchronously so cold connects never
+        // stall queued actions by an extra round trip.
+        const startedAt = Date.now();
+        void Promise.resolve().then(() => entry.client.call("ping", {}, { timeoutMs: 5_000 })).then(() => {
+          if (this.entries.get(target.id) !== entryPromise || !entry.result.route) return;
+          entry.result = {
+            ...entry.result,
+            route: {
+              ...entry.result.route,
+              latencyMs: Math.max(0, Date.now() - startedAt),
+            },
+          };
+        }).catch(() => {
+          // Latency is optional; connection lifecycle listeners evict dead transports.
+        });
+      }
       for (const listener of [...this.connectedListeners]) {
         try {
           listener(target.id, entry.result);

@@ -896,6 +896,18 @@ export function createGitOperationsService({
           ],
           { cwd: lane.worktreePath, timeoutMs: 15_000 }
         );
+        // Overlap the upstream ref check with `git log` so single-lane reads
+        // save a sequential git spawn RTT on every lane open.
+        const upstreamPromise = refs
+          ? null
+          : Promise.resolve()
+              .then(() =>
+                runGit(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], {
+                  cwd: lane.worktreePath,
+                  timeoutMs: 10_000,
+                }),
+              )
+              .catch(() => ({ exitCode: 1, stdout: "", stderr: "" }));
         // The refs actually read: without HEAD when its branch has no commits.
         let walkedRefs = refs;
         let out: string;
@@ -930,10 +942,7 @@ export function createGitOperationsService({
         if (walkedRefs) {
           unpushedShas = await notOnAnyRemote(walkedRefs);
         } else {
-          const upstreamRes = await runGit(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], {
-            cwd: lane.worktreePath,
-            timeoutMs: 10_000
-          });
+          const upstreamRes = await upstreamPromise!;
           if (upstreamRes.exitCode === 0) {
             const upstream = upstreamRes.stdout.trim();
             if (upstream.length) {

@@ -3537,6 +3537,10 @@ declare global {
           },
           pin: OpenProjectBinding,
         ) => Promise<AgentChatEventHistorySnapshot>;
+        openBundle?: (
+          args: import("../shared/types/chat").AgentChatOpenBundleArgs,
+          pin: OpenProjectBinding,
+        ) => Promise<import("../shared/types/chat").AgentChatOpenBundleResult | null>;
         getEventHistoryPage: (
           args: AgentChatEventHistoryPageArgs,
           pin: OpenProjectBinding,

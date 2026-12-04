@@ -399,9 +399,32 @@ type ProjectRowSource = {
   all<T>(sql: string): T[];
 };
 
+/** Cached table presence + projection SQL per live `RosterLiveDb` handle. */
+type CachedLiveDbSchema = {
+  hasLanes: boolean;
+  hasTerminalSessions: boolean;
+  hasPullRequests: boolean;
+  terminalSessionSelectSql: string | null;
+};
+const liveDbSchemaCache = new WeakMap<RosterLiveDb, CachedLiveDbSchema>();
+
+function buildTerminalSessionSelectSql(sessionColumns: ReadonlySet<string | undefined>): string {
+  const col = (name: string) => (sessionColumns.has(name) ? name : `null as ${name}`);
+  return `
+    select id, lane_id, ${col("chat_session_id")}, tool_type, title, status, ended_at, last_output_preview,
+           last_output_at, pinned, exit_code, started_at,
+           ${col("settled_at")}, ${col("status_note")}, ${col("activity_status_json")}, ${col("activity_status_changed_at")}, ${col("attention_requested_at")},
+           ${col("attention_message")}, ${col("last_turn_failed_at")},
+           ${col("snoozed_until")}, ${col("snoozed_at")}, ${col("resume_metadata_json")}
+    from terminal_sessions
+    where archived_at is null
+  `;
+}
+
 /** The roster's rows of one project database; throws what the source throws. */
-function readProjectRows(source: ProjectRowSource): DiskProjectData {
-  if (!source.hasTable("lanes")) return emptyDiskProject();
+function readProjectRows(source: ProjectRowSource, cachedSchema?: CachedLiveDbSchema): DiskProjectData {
+  const hasLanes = cachedSchema ? cachedSchema.hasLanes : source.hasTable("lanes");
+  if (!hasLanes) return emptyDiskProject();
 
   const lanes = source
     .all<LaneRow>(
@@ -414,63 +437,21 @@ function readProjectRows(source: ProjectRowSource): DiskProjectData {
       `,
     );
 
-  const chats = source.hasTable("terminal_sessions")
+  const hasTerminalSessions = cachedSchema ? cachedSchema.hasTerminalSessions : source.hasTable("terminal_sessions");
+  const chats = hasTerminalSessions
     ? (() => {
-        // One PRAGMA for every column probe below: probing each column on its own
-        // re-ran table_info once per column for every project database.
-        const sessionColumns = new Set(
-          source.all<{ name?: string }>("pragma table_info(terminal_sessions)").map((row) => row.name),
+        const selectSql = cachedSchema?.terminalSessionSelectSql ?? buildTerminalSessionSelectSql(
+          // One PRAGMA for every column probe below: probing each column on its own
+          // re-ran table_info once per column for every project database.
+          new Set(source.all<{ name?: string }>("pragma table_info(terminal_sessions)").map((row) => row.name)),
         );
-        const chatSessionIdColumn = sessionColumns.has("chat_session_id")
-          ? "chat_session_id"
-          : "null as chat_session_id";
-        const settledAtColumn = sessionColumns.has("settled_at")
-          ? "settled_at"
-          : "null as settled_at";
-        const statusNoteColumn = sessionColumns.has("status_note")
-          ? "status_note"
-          : "null as status_note";
-        const activityStatusColumn = sessionColumns.has("activity_status_json")
-          ? "activity_status_json"
-          : "null as activity_status_json";
-        const activityStatusChangedAtColumn = sessionColumns.has("activity_status_changed_at")
-          ? "activity_status_changed_at"
-          : "null as activity_status_changed_at";
-        const attentionRequestedAtColumn = sessionColumns.has("attention_requested_at")
-          ? "attention_requested_at"
-          : "null as attention_requested_at";
-        const attentionMessageColumn = sessionColumns.has("attention_message")
-          ? "attention_message"
-          : "null as attention_message";
-        const lastTurnFailedAtColumn = sessionColumns.has("last_turn_failed_at")
-          ? "last_turn_failed_at"
-          : "null as last_turn_failed_at";
-        const snoozedUntilColumn = sessionColumns.has("snoozed_until")
-          ? "snoozed_until"
-          : "null as snoozed_until";
-        const snoozedAtColumn = sessionColumns.has("snoozed_at")
-          ? "snoozed_at"
-          : "null as snoozed_at";
-        const resumeMetadataColumn = sessionColumns.has("resume_metadata_json")
-          ? "resume_metadata_json"
-          : "null as resume_metadata_json";
-        return source
-          .all<TerminalSessionRow>(
-            `
-              select id, lane_id, ${chatSessionIdColumn}, tool_type, title, status, ended_at, last_output_preview,
-                     last_output_at, pinned, exit_code, started_at,
-                     ${settledAtColumn}, ${statusNoteColumn}, ${activityStatusColumn}, ${activityStatusChangedAtColumn}, ${attentionRequestedAtColumn},
-                     ${attentionMessageColumn}, ${lastTurnFailedAtColumn},
-                     ${snoozedUntilColumn}, ${snoozedAtColumn}, ${resumeMetadataColumn}
-              from terminal_sessions
-              where archived_at is null
-            `,
-          );
+        return source.all<TerminalSessionRow>(selectSql);
       })()
     : [];
 
   const prWaitingReasonByLaneId = new Map<string, "ci" | "review">();
-  if (source.hasTable("pull_requests")) {
+  const hasPullRequests = cachedSchema ? cachedSchema.hasPullRequests : source.hasTable("pull_requests");
+  if (hasPullRequests) {
     const prsByLaneId = new Map<string, Array<{
       state: string;
       checksStatus: string | null;
@@ -512,11 +493,32 @@ function readProjectRows(source: ProjectRowSource): DiskProjectData {
  */
 function readProjectFromLiveDb(db: RosterLiveDb, logger?: Pick<Logger, "warn"> | null): DiskProjectData | null {
   try {
-    return readProjectRows({
+    const source: ProjectRowSource = {
       hasTable: (table) => db.all("select 1 as present from sqlite_master where type = 'table' and name = ? limit 1", [table]).length > 0,
       all: <T>(sql: string) => db.all(sql) as T[],
-    });
+    };
+    let schema = liveDbSchemaCache.get(db);
+    if (!schema) {
+      const present = new Set(
+        db.all("select name from sqlite_master where type = 'table' and name in ('lanes', 'terminal_sessions', 'pull_requests')")
+          .map((row) => (row as { name?: string }).name),
+      );
+      const hasLanes = present.has("lanes");
+      const hasTerminalSessions = present.has("terminal_sessions");
+      const hasPullRequests = present.has("pull_requests");
+      const terminalSessionSelectSql = hasTerminalSessions
+        ? buildTerminalSessionSelectSql(
+            new Set(source.all<{ name?: string }>("pragma table_info(terminal_sessions)").map((row) => row.name)),
+          )
+        : null;
+      schema = { hasLanes, hasTerminalSessions, hasPullRequests, terminalSessionSelectSql };
+      if (hasLanes && hasTerminalSessions && hasPullRequests) {
+        liveDbSchemaCache.set(db, schema);
+      }
+    }
+    return readProjectRows(source, schema);
   } catch (error) {
+    liveDbSchemaCache.delete(db);
     logger?.warn?.("sync_host.roster_live_project_read_failed", {
       error: error instanceof Error ? error.message : String(error),
     });

@@ -20,7 +20,7 @@ import { selectActiveProjectRoot, useAppStore } from "../../../state/appStore";
 import { useActiveRepositoryReader } from "../../../state/repositoryScope";
 import { cacheScopePin } from "../../../lib/tabBindingKey";
 import { buildLanePrsByLaneId } from "../../terminals/useLanePrs";
-import { readLaneSyncStatusShared } from "../laneGitListCache";
+import { readLaneRecentCommitsShared, readLaneSyncStatusShared } from "../laneGitListCache";
 import { setBounded } from "../../../../shared/boundedMap";
 import { useGatedReadEffect } from "../../app/pageReadGate";
 import {
@@ -334,17 +334,19 @@ export function useLaneCommits(
     let cancelled = false;
     const account = accountReadStamp();
     // The rows carry each commit's Co-authored-by trailers from the same
-    // `git log`, so the trailer pass below reads no message for a commit whose
-    // trailers name an agent.
-    void window.ade.git.listRecentCommits({ laneId, limit, includeCoAuthors: true }, pin)
+    // `git log`, so the trailer pass below reads no message for a commit when
+    // the host returned `coAuthors` (empty or populated). Older hosts omit
+    // `coAuthors` (`undefined`) and still use the per-commit fallback below.
+    void readLaneRecentCommitsShared(laneId, limit, pin)
       .then((rows) => {
         if (cancelled || !isReadStillOwned(pin.key, account)) return;
         for (const row of rows) {
-          // Only a hit is final. git reads trailers from the message's last
-          // block only, so a commit without one still gets the full-message
-          // read below, as before.
-          const provider = row.coAuthors ? providerFromCoAuthors(row.coAuthors) : null;
-          if (provider && !trailerProviderCache.has(row.sha)) trailerProviderCache.set(row.sha, provider);
+          if (Array.isArray(row.coAuthors)) {
+            const provider = providerFromCoAuthors(row.coAuthors);
+            if (!trailerProviderCache.has(row.sha) || provider) {
+              trailerProviderCache.set(row.sha, provider);
+            }
+          }
         }
         const key = laneDetailKey(pin, laneId);
         if (key) commitsCache.write(key, branchKey, rows, account);

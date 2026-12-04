@@ -954,7 +954,13 @@ export function withSavedChatReads(
       if (accessUnsaved || picksChangeAccessLevel(location?.row ?? { provider: null }, picks)) throw error;
     }
   };
-  const savedReads: Pick<AgentChatApi, "getEventHistory" | "getEventHistoryPage" | "getSummary" | "send" | "steer" | "respondToInput" | "updateSession" | "delete"> = {
+  const savedReads: Pick<AgentChatApi, "getEventHistory" | "getEventHistoryPage" | "openBundle" | "getSummary" | "send" | "steer" | "respondToInput" | "updateSession" | "delete"> = {
+    openBundle: async (args, pin) => {
+      // Never dial or wake a resting/sleeping DAEX Cloud computer for a read.
+      if (locate(args.sessionId, pin)) return null;
+      if (typeof api.openBundle !== "function") return null;
+      return api.openBundle(args, pin);
+    },
     getEventHistory: async (args, pin) => {
       const saved = async (location: SavedChatLocation) => {
         const page = await bridge.read({ machineKey: location.readMachineKey, chatId: location.chatId }).catch(logSavedChatReadFailure);

@@ -26,6 +26,7 @@ import { ACCOUNT_PROJECTS_CURSOR_FIELD } from "./accountProjects/contract";
 import { deleteMachineCopies, readAccountProjectsCursor } from "./accountProjects/store";
 import { dropAccountLanes } from "./accountLanes/routes";
 import { logCloud, reportCloudFailure } from "./cloud/store";
+import { jsonWithEtag } from "./cloud/http";
 import { computerStateOf } from "./cloud/projectOverview";
 import type { CloudComputerState, CloudUpdateChannel } from "./cloud/contract";
 import {
@@ -615,7 +616,9 @@ function machineRecord(row: MachineRow, now: number): MachineRecord {
   };
 }
 
-function onlineWindowMs(env: Env): number {
+type MachineListEnv = Pick<Env, "DB" | "ONLINE_WINDOW_MS">;
+
+function onlineWindowMs(env: Pick<Env, "ONLINE_WINDOW_MS">): number {
   const configured = Number(env.ONLINE_WINDOW_MS);
   return Number.isFinite(configured) && configured >= 0
     ? Math.trunc(configured)
@@ -1412,6 +1415,47 @@ async function readHeartbeatWipedDeviceIds(userId: string, ownDeviceId: string, 
   }
 }
 
+export async function buildAccountMachineListPayload(
+  env: MachineListEnv,
+  userId: string,
+  now: number,
+): Promise<{
+  machines: Array<Record<string, unknown>>;
+  forgotten: Array<{ machineKey: string; deviceId: string | null; name: string | null; forgottenAt: number }>;
+  wipes?: Awaited<ReturnType<typeof listMachineWipes>>;
+}> {
+  const windowMs = onlineWindowMs(env);
+  // Issue all four independent reads concurrently (1 D1 RTT instead of 3 sequential).
+  const [machineResult, cloud, forgotten, wipes] = await Promise.all([
+    env.DB.prepare(`
+      select ${MACHINE_ROW_COLUMNS}
+        from machines
+       where user_id = ?
+       -- 500 is the machine-directory cap, matching the client's effective cap.
+       order by last_seen_at desc
+       limit 500
+    `).bind(userId).all<MachineRow>(),
+    cloudComputerTruth(env, userId),
+    forgottenMachines(env, userId),
+    listMachineWipes(env.DB, userId, now).catch((error: unknown) => {
+      reportCloudFailure("directory.machine_wipes_list_failed", {
+        userId,
+        message: scrubString(error instanceof Error ? error.message : String(error)),
+      });
+      return [];
+    }),
+  ]);
+  const rows = machineResult.results ?? [];
+  const machines = rows.map((row) => withCloudTruth({
+    ...machineRecord(row, now),
+    online: typeof row.last_seen_at === "number" && now - row.last_seen_at <= windowMs,
+  }, cloud)).sort((left, right) => {
+    if (left.online !== right.online) return left.online ? -1 : 1;
+    return Number(right.lastSeenAt ?? 0) - Number(left.lastSeenAt ?? 0);
+  });
+  return { machines, forgotten, ...(wipes.length > 0 ? { wipes } : {}) };
+}
+
 async function handleList(
   request: Request,
   env: Env,
@@ -1420,34 +1464,10 @@ async function handleList(
 ): Promise<Response> {
   if (request.method !== "GET") return text("method not allowed", 405);
   const dbStartedAt = performance.now();
-  const rows = (await env.DB.prepare(`
-    select ${MACHINE_ROW_COLUMNS}
-      from machines
-     where user_id = ?
-     -- 500 is the machine-directory cap, matching the client's effective cap.
-     order by last_seen_at desc
-     limit 500
-  `).bind(userId).all<MachineRow>()).results ?? [];
-  const dbDurationMs = performance.now() - dbStartedAt;
   const now = Date.now();
-  const windowMs = onlineWindowMs(env);
-  const [cloud, forgotten] = await Promise.all([cloudComputerTruth(env, userId), forgottenMachines(env, userId)]);
-  const machines = rows.map((row) => withCloudTruth({
-    ...machineRecord(row, now),
-    online: typeof row.last_seen_at === "number" && now - row.last_seen_at <= windowMs,
-  }, cloud)).sort((left, right) => {
-    if (left.online !== right.online) return left.online ? -1 : 1;
-    return Number(right.lastSeenAt ?? 0) - Number(left.lastSeenAt ?? 0);
-  });
-  // Additive: the status of computers this account signed out and wiped.
-  const wipes = await listMachineWipes(env.DB, userId, now).catch((error: unknown) => {
-    reportCloudFailure("directory.machine_wipes_list_failed", {
-      userId,
-      message: scrubString(error instanceof Error ? error.message : String(error)),
-    });
-    return [];
-  });
-  return withServerTiming(json({ machines, forgotten, ...(wipes.length > 0 ? { wipes } : {}) }), authDurationMs, dbDurationMs);
+  const payload = await buildAccountMachineListPayload(env, userId, now);
+  const dbDurationMs = performance.now() - dbStartedAt;
+  return withServerTiming(await jsonWithEtag(request, payload), authDurationMs, dbDurationMs);
 }
 
 /** Most forgotten machines one list answer names, newest first. */
@@ -1458,7 +1478,7 @@ const MAX_FORGOTTEN_LISTED = 100;
  * computers". One indexed read; a failure leaves the list as it was.
  */
 async function forgottenMachines(
-  env: Env,
+  env: Pick<Env, "DB">,
   userId: string,
 ): Promise<Array<{ machineKey: string; deviceId: string | null; name: string | null; forgottenAt: number }>> {
   try {
@@ -1906,7 +1926,7 @@ type CloudTruthRow = { machine_key: string; status: string; status_changed_at: n
  * the provider put to sleep sends no last heartbeat, so `last_seen_at` alone
  * reads it online for minutes after it went to rest.
  */
-async function cloudComputerTruth(env: Env, userId: string): Promise<Map<string, CloudTruthRow>> {
+async function cloudComputerTruth(env: Pick<Env, "DB">, userId: string): Promise<Map<string, CloudTruthRow>> {
   try {
     const rows = (await env.DB.prepare(`
       select machine_key, status, status_changed_at, idle_deleting_at from cloud_computers
@@ -1962,7 +1982,7 @@ function withCors(response: Response, origin: string): Response {
   headers.set("access-control-allow-origin", origin);
   headers.set(
     "access-control-expose-headers",
-    "Server-Timing, X-ADE-Correlation-ID",
+    "Server-Timing, X-ADE-Correlation-ID, ETag",
   );
   headers.set("vary", "Origin");
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
@@ -2139,6 +2159,7 @@ export async function handleRequest(
       header !== "authorization"
         && !(allowsJsonBody && header === "content-type")
         && header !== "x-ade-correlation-id"
+        && header !== "if-none-match"
     )) {
       return finish(text("headers not allowed", 403));
     }
@@ -2147,9 +2168,9 @@ export async function handleRequest(
       headers: {
         "access-control-allow-origin": corsOrigin,
         "access-control-allow-headers": allowsJsonBody
-          ? "authorization, content-type, x-ade-correlation-id"
-          : "authorization, x-ade-correlation-id",
-        "access-control-expose-headers": "X-ADE-Correlation-ID",
+          ? "authorization, content-type, x-ade-correlation-id, if-none-match"
+          : "authorization, x-ade-correlation-id, if-none-match",
+        "access-control-expose-headers": "X-ADE-Correlation-ID, ETag",
         "access-control-allow-methods": `${allowedMethod}, OPTIONS`,
         "access-control-max-age": "600",
         vary: "Origin",

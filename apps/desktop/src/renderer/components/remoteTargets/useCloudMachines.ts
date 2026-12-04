@@ -126,13 +126,19 @@ onAccountScopeChange(() => {
   if (listeners.size > 0) load();
 });
 
+function onWindowFocus(): void {
+  if (snapshot.loading) return;
+  if (Date.now() - lastReadAt <= JOIN_LAST_READ_MS) return;
+  load();
+}
+
 function startWatching(): void {
   const off = window.ade?.cloud?.onStatusChanged?.(load);
-  window.addEventListener("focus", load);
+  window.addEventListener("focus", onWindowFocus);
   setCloudAccountFed(true);
   stopWatching = () => {
     off?.();
-    window.removeEventListener("focus", load);
+    window.removeEventListener("focus", onWindowFocus);
     setCloudAccountFed(false);
     stopWatching = null;
   };

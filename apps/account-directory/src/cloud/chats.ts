@@ -746,7 +746,7 @@ export async function listSavedChats(
   env: CloudEnv,
   keys: UserKeys,
   userId: string,
-  filter: { machine?: string | null; notMachine?: string | null; project?: string | null; lane?: string | null; cursor?: string | null; limit: number },
+  filter: { machine?: string | null; notMachine?: string | null; project?: string | null; projectKeys?: readonly string[]; lane?: string | null; cursor?: string | null; limit: number },
 ): Promise<{ chats: CloudChatRow[]; nextCursor: string | null }> {
   const cursor = pageCursorSql(filter.cursor, "chat_id");
   const where = ["user_id = ?"];
@@ -763,7 +763,11 @@ export async function listSavedChats(
     where.push("lane_id = ?");
     binds.push(filter.lane);
   }
-  if (filter.project) {
+  if (filter.projectKeys?.length) {
+    const project = inList("project_key", [...filter.projectKeys]);
+    where.push(project.sql);
+    binds.push(project.bind);
+  } else if (filter.project) {
     // Every address of the repository: chats saved before a rename, or on a machine that reads the other name.
     const project = inList("project_key", await projectKeysOf(env.DB, userId, filter.project));
     where.push(project.sql);
@@ -828,27 +832,47 @@ async function handleGetChat(url: URL, env: CloudEnv, userId: string, machineKey
   const parts: CloudChatTranscriptPage["parts"] = [];
   let bytes = 0;
   let seq = before - 1;
+  let reads = 0;
   // Skipped empty parts still cost a read, so a page reads at most this many; `nextBefore` carries on from there.
   const maxReads = limit * PAGE_READS_PER_PART;
-  for (let reads = 0; seq >= 1 && parts.length < limit && bytes < PAGE_TARGET_BYTES && reads < maxReads; seq -= 1, reads += 1) {
-    const object = await bucket.get(partKey(row.r2_key, seq));
-    if (!object) {
-      // A part R2 no longer has: the copy is damaged. Say so instead of hiding the gap.
-      logCloud("cloud.chat_part_missing", { userId, machineKey, chatId, seq });
-      return fail("chat_unreadable", "This saved chat can't be read right now.", 503);
+  const sealKey = sealKeyOf(row);
+  const summaryPromise = openSummary(keys, row);
+  // Fetch & decrypt up to 6 parts concurrently (bounded by `limit - parts.length`
+  // so single-part phone reads still issue exactly 1 R2 GET).
+  while (seq >= 1 && parts.length < limit && bytes < PAGE_TARGET_BYTES && reads < maxReads) {
+    const batchCount = Math.min(6, limit - parts.length, maxReads - reads, seq);
+    const batchSeqs: number[] = [];
+    for (let i = 0; i < batchCount; i += 1) batchSeqs.push(seq - i);
+    const batchResults = await Promise.all(
+      batchSeqs.map(async (partSeq) => {
+        const object = await bucket.get(partKey(row.r2_key, partSeq));
+        if (!object) return { partSeq, status: "missing" as const };
+        const opened = await openBytes(keys.aes, partAad(userId, sealKey, row.chat_id, partSeq), new Uint8Array(await object.arrayBuffer()));
+        if (!opened) return { partSeq, status: "unreadable" as const };
+        return { partSeq, status: "ok" as const, opened };
+      }),
+    );
+    for (const item of batchResults) {
+      if (parts.length >= limit || bytes >= PAGE_TARGET_BYTES || reads >= maxReads) break;
+      seq = item.partSeq - 1;
+      reads += 1;
+      if (item.status === "missing") {
+        // A part R2 no longer has: the copy is damaged. Say so instead of hiding the gap.
+        logCloud("cloud.chat_part_missing", { userId, machineKey, chatId, seq: item.partSeq });
+        return fail("chat_unreadable", "This saved chat can't be read right now.", 503);
+      }
+      if (item.status === "unreadable") {
+        logCloud("cloud.chat_part_unreadable", { userId, machineKey, chatId, seq: item.partSeq });
+        return fail("chat_unreadable", "This saved chat can't be read right now.", 503);
+      }
+      // An empty part only carried a row (a title, settings or lane color changed with no new text):
+      // left out, so it never takes a page's place and hides the history before it (the phone reads one part).
+      if (item.opened.byteLength === 0) continue;
+      bytes += item.opened.byteLength;
+      parts.push({ seq: item.partSeq, text: decoder.decode(item.opened) });
     }
-    const opened = await openBytes(keys.aes, partAad(userId, sealKeyOf(row), row.chat_id, seq), new Uint8Array(await object.arrayBuffer()));
-    if (!opened) {
-      logCloud("cloud.chat_part_unreadable", { userId, machineKey, chatId, seq });
-      return fail("chat_unreadable", "This saved chat can't be read right now.", 503);
-    }
-    // An empty part only carried a row (a title, settings or lane color changed with no new text):
-    // left out, so it never takes a page's place and hides the history before it (the phone reads one part).
-    if (opened.byteLength === 0) continue;
-    bytes += opened.byteLength;
-    parts.push({ seq, text: decoder.decode(opened) });
   }
-  const summary = await openSummary(keys, row);
+  const summary = await summaryPromise;
   return json({
     chat: rowToJson(row, summary),
     parts,

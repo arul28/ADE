@@ -47,6 +47,11 @@ export const NETWORK_PROFILES = Object.freeze({
   wan30: { name: "wan30", kbps: 50_000, rttMs: 30 },
   // Two machines on one home LAN over a tailnet: about 7 ms RTT.
   lan7: { name: "lan7", kbps: 0, rttMs: 7 },
+  // Sync-on remote/cloud RTT sweep profiles (0 ms local, 40 ms LAN, 120 ms relay, 220 ms cross-region cloud).
+  local0: { name: "local0", kbps: 0, rttMs: 0 },
+  lan40: { name: "lan40", kbps: 100_000, rttMs: 40 },
+  relay120: { name: "relay120", kbps: 25_000, rttMs: 120 },
+  cloud220: { name: "cloud220", kbps: 25_000, rttMs: 220 },
 });
 
 /** Largest piece scheduled as one unit, so a big write is paced instead of landing at once. */

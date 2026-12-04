@@ -11550,6 +11550,11 @@ const adeBridge = {
       }
       return ipcRenderer.invoke(IPC.agentChatGetEventHistory, args);
     },
+    openBundle: async (
+      args: import("../shared/types/chat").AgentChatOpenBundleArgs,
+      pin?: OpenProjectBinding | null,
+    ): Promise<import("../shared/types/chat").AgentChatOpenBundleResult | null> =>
+      callPinnedOrBoundRuntimeActionOr(pin, "chat", "openBundle", { args }, async () => null),
     getEventHistoryPage: async (
       args: AgentChatEventHistoryPageArgs,
       pin?: OpenProjectBinding | null,

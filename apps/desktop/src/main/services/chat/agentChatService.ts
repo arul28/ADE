@@ -535,6 +535,7 @@ import {
   cleanupAbandonedTempFiles,
   createStampedFileFactCache,
   createStampedJsonCache,
+  readJsonWithRecovery,
   writeFileAtomic,
   writeJsonWithPrevious,
 } from "../state/durableFile";
@@ -15444,7 +15445,7 @@ export function createAgentChatService(args: {
       delete next.copilotRewindEventIds;
       if (options?.dropAcpConfigSnapshot) delete next.acpConfigSnapshot;
       fs.mkdirSync(path.dirname(managed.metadataPath), { recursive: true });
-      writeJsonWithPrevious(managed.metadataPath, next, {
+      writePersistedStateFile(managed.metadataPath, next, {
         validate: isPersistedChatStateShape,
         fsync: true,
       });
@@ -15945,6 +15946,27 @@ export function createAgentChatService(args: {
   // limit missed on every chat, read and parsed every file, and pushed out the
   // files the chat list reads again. This costs one stat per chat instead.
   const chatLogStateFacts = createStampedFileFactCache<AgentChatLogState>({ maxEntries: 10_000 });
+  // Normalized read-only view of a settled persisted chat state file so list
+  // and visibility walks skip JSON.parse and the ~40 field normalizers on every
+  // hit. Dynamic SQLite fields (`claudeResumePointer`) are resolved fresh on
+  // read when the file itself has no explicit `sdkSessionId`.
+  const persistedReadOnlyStateFacts = createStampedFileFactCache<{
+    state: PersistedChatState;
+    hasExplicitSdkSessionId: boolean;
+  } | null>({ maxEntries: 2_000 });
+  const forgetPersistedStateCaches = (filePath: string): void => {
+    persistedStateFiles.forget(filePath);
+    chatLogStateFacts.forget(filePath);
+    persistedReadOnlyStateFacts.forget(filePath);
+  };
+  const writePersistedStateFile = (
+    filePath: string,
+    value: unknown,
+    options?: Parameters<typeof writeJsonWithPrevious>[2],
+  ): boolean => {
+    persistedReadOnlyStateFacts.forget(filePath);
+    return writeJsonWithPrevious(filePath, value, options);
+  };
   fs.mkdirSync(transcriptsDir, { recursive: true });
   fs.mkdirSync(chatTranscriptsDir, { recursive: true });
 
@@ -21123,7 +21145,7 @@ export function createAgentChatService(args: {
     if (!current) return;
     try {
       fs.mkdirSync(path.dirname(metadataPathFor(sessionId)), { recursive: true });
-      writeJsonWithPrevious(metadataPathFor(sessionId), { ...current, ...pointer, updatedAt: nowIso() }, {
+      writePersistedStateFile(metadataPathFor(sessionId), { ...current, ...pointer, updatedAt: nowIso() }, {
         validate: isPersistedChatStateShape,
         fsync: true,
       });
@@ -25090,7 +25112,7 @@ export function createAgentChatService(args: {
     let persisted = false;
     try {
       fs.mkdirSync(path.dirname(managed.metadataPath), { recursive: true });
-      lkgUpdated = writeJsonWithPrevious(managed.metadataPath, payload, {
+      lkgUpdated = writePersistedStateFile(managed.metadataPath, payload, {
         validate: isPersistedChatStateShape,
         fsync: pointerChanged || options.fsync === true,
       });
@@ -25152,19 +25174,13 @@ export function createAgentChatService(args: {
   const copilotRewindEventIdsOf = (managed: ManagedChatSession): Record<string, string> | undefined =>
     managed.copilotRewindEventIds ?? readPersistedState(managed.session.id)?.copilotRewindEventIds;
 
-  const readPersistedState = (
+  const hydratePersistedChatStateRecord = (
     sessionId: string,
+    rawRecord: unknown,
     scope?: SummaryCallScope,
-    options?: { cacheText?: boolean },
   ): PersistedChatState | null => {
-    const filePath = metadataPathFor(sessionId);
-    const recovered = persistedStateFiles.read(filePath, { remember: options?.cacheText !== false });
-    if (recovered.value === null) return null;
-    if (recovered.source === "previous") {
-      logger.warn("agent_chat.persisted_state_recovered_lkg", { sessionId });
-    }
     try {
-      const record = recovered.value as Partial<PersistedChatState>;
+      const record = rawRecord as Partial<PersistedChatState>;
       let provider = record.provider;
       if (provider === "unified") provider = "opencode";
       if (
@@ -25727,6 +25743,77 @@ export function createAgentChatService(args: {
     }
   };
 
+  const readPersistedState = (
+    sessionId: string,
+    scope?: SummaryCallScope,
+    options?: { cacheText?: boolean },
+  ): PersistedChatState | null => {
+    const filePath = metadataPathFor(sessionId);
+    const recovered = persistedStateFiles.read(filePath, { remember: options?.cacheText !== false });
+    if (recovered.value === null) return null;
+    if (recovered.source === "previous") {
+      logger.warn("agent_chat.persisted_state_recovered_lkg", { sessionId });
+    }
+    return hydratePersistedChatStateRecord(sessionId, recovered.value, scope);
+  };
+
+  const readPersistedStateReadOnly = (
+    sessionId: string,
+    scope?: SummaryCallScope,
+  ): PersistedChatState | null => {
+    const filePath = metadataPathFor(sessionId);
+    const fact = persistedReadOnlyStateFacts.read(filePath, () => {
+      // Read the primary file directly so a cache miss costs ONE stat (inside
+      // `persistedReadOnlyStateFacts.read`) + ONE readFileSync, not two stats.
+      let rawValue: unknown = null;
+      let source: "primary" | "previous" | "missing" | "unrecoverable" = "missing";
+      try {
+        const text = fs.readFileSync(filePath, "utf8");
+        const parsed: unknown = JSON.parse(text);
+        if (isPersistedChatStateShape(parsed)) {
+          rawValue = parsed;
+          source = "primary";
+        }
+      } catch {
+        // Missing, unreadable, or corrupt primary: fall through to recovery.
+      }
+      if (source !== "primary") {
+        const recovered = readJsonWithRecovery(filePath, isPersistedChatStateShape);
+        rawValue = recovered.value;
+        source = recovered.source;
+        if (source === "previous") {
+          logger.warn("agent_chat.persisted_state_recovered_lkg", { sessionId });
+        }
+      }
+      if (rawValue === null) return { fact: null, cacheable: false };
+      const record = rawValue as Partial<PersistedChatState>;
+      const hasExplicitUpdatedAt = typeof record.updatedAt === "string" && record.updatedAt.trim().length > 0;
+      const hasExplicitSdkSessionId = typeof record.sdkSessionId === "string" && record.sdkSessionId.trim().length > 0;
+      const hydrated = hydratePersistedChatStateRecord(sessionId, rawValue, scope);
+      if (!hydrated) return { fact: null, cacheable: false };
+      return {
+        fact: { state: hydrated, hasExplicitSdkSessionId },
+        cacheable: source === "primary" && hasExplicitUpdatedAt,
+      };
+    });
+    if (!fact) return null;
+    if (fact.state.provider === "claude" && !fact.hasExplicitSdkSessionId) {
+      const pointerSessionId = claudeResumePointer(
+        sessionId,
+        fact.state.laneId,
+        fact.state.claudeFreshThreadPending === true,
+        scope,
+      )?.sessionId;
+      if (pointerSessionId !== fact.state.sdkSessionId) {
+        if (pointerSessionId) return { ...fact.state, sdkSessionId: pointerSessionId };
+        const copy = { ...fact.state };
+        delete copy.sdkSessionId;
+        return copy;
+      }
+    }
+    return fact.state;
+  };
+
   /**
    * This brain instance's runtime-ownership identity.
    *
@@ -26067,12 +26154,11 @@ export function createAgentChatService(args: {
         // Clears only this brain's own stamp, like persistedRuntimeOwner does
         // for a managed chat; a live sibling's newer stamp stays.
         const runtimeOwner = siblingBrainOwnerOnDisk(sessionId, persisted);
-        writeJsonWithPrevious(metadataPathFor(sessionId), { ...persisted, runtimeOwner, updatedAt: nowIso() }, {
+        writePersistedStateFile(metadataPathFor(sessionId), { ...persisted, runtimeOwner, updatedAt: nowIso() }, {
           validate: isPersistedChatStateShape,
           fsync: true,
         });
-        persistedStateFiles.forget(metadataPathFor(sessionId));
-        chatLogStateFacts.forget(metadataPathFor(sessionId));
+        forgetPersistedStateCaches(metadataPathFor(sessionId));
       }
     }
     logger.info("agent_chat.runtime_released_to_machine_brain", { sessionId });
@@ -26116,8 +26202,7 @@ export function createAgentChatService(args: {
           ...(result.released ? {} : { reason: result.reason }),
         });
         if (!result.released) throw new ChatRuntimeBusyElsewhereError({ owner });
-        persistedStateFiles.forget(metadataPathFor(sessionId));
-        chatLogStateFacts.forget(metadataPathFor(sessionId));
+        forgetPersistedStateCaches(metadataPathFor(sessionId));
       }
       assertChatRuntimeOwnedHere(sessionId, action);
     })();
@@ -26265,7 +26350,7 @@ export function createAgentChatService(args: {
       updatedAt,
     };
     try {
-      writeJsonWithPrevious(metadataPathFor(sessionId), recovered, {
+      writePersistedStateFile(metadataPathFor(sessionId), recovered, {
         validate: isPersistedChatStateShape,
         fsync: Boolean(winner),
       });
@@ -26319,7 +26404,7 @@ export function createAgentChatService(args: {
     const next: PersistedChatState = { ...current, ...patch, updatedAt: nowIso() };
     try {
       fs.mkdirSync(path.dirname(metadataPathFor(sessionId)), { recursive: true });
-      writeJsonWithPrevious(metadataPathFor(sessionId), next, {
+      writePersistedStateFile(metadataPathFor(sessionId), next, {
         validate: isPersistedChatStateShape,
         fsync: true,
       });
@@ -61292,7 +61377,7 @@ export function createAgentChatService(args: {
     onSideChatOutcome,
     readPersistedState: (sessionId) => readPersistedState(sessionId),
     writePersistedState: (sessionId, next) => {
-      writeJsonWithPrevious(metadataPathFor(sessionId), next, {
+      writePersistedStateFile(metadataPathFor(sessionId), next, {
         validate: isPersistedChatStateShape,
         fsync: true,
       });
@@ -81571,7 +81656,7 @@ export function createAgentChatService(args: {
     row: ReturnType<ReturnType<typeof createSessionService>["list"]>[number],
     scope: SummaryCallScope = createSummaryCallScope(),
   ): Promise<AgentChatSessionSummary> => {
-    const persisted = readPersistedState(row.id, scope);
+    const persisted = readPersistedStateReadOnly(row.id, scope);
     const liveManagedInitial = managedSessions.get(row.id) ?? null;
     if (liveManagedInitial) {
       reconcileOrphanedSubagent(liveManagedInitial);
@@ -82090,7 +82175,7 @@ export function createAgentChatService(args: {
     }
     const memo = persistedSpawnLineageMemo.get(sessionId);
     if (stamp && memo?.stamp === stamp) return memo;
-    const persisted = readPersistedState(sessionId);
+    const persisted = readPersistedStateReadOnly(sessionId);
     const lineage = {
       stamp,
       parentId: persisted?.orchestrationParentSessionId?.trim() || "",
@@ -82106,13 +82191,17 @@ export function createAgentChatService(args: {
    * every list. Only a subagent whose parent chat is gone is handed to
    * `reconcileOrphanedSubagent`, which re-checks the parent itself.
    */
-  const repairOrphanedChildren = (rows: readonly { id: string }[]): void => {
+  const repairOrphanedChildren = (
+    rows: readonly { id: string }[],
+    skipIds?: ReadonlySet<string> | null,
+  ): void => {
     // The memo only ever holds the window's rows: an id that left it is dropped.
     const windowIds = new Set(rows.map((row) => row.id));
     for (const id of persistedSpawnLineageMemo.keys()) {
       if (!windowIds.has(id)) persistedSpawnLineageMemo.delete(id);
     }
     for (const row of rows) {
+      if (skipIds?.has(row.id)) continue;
       const live = managedSessions.get(row.id);
       if (live) {
         reconcileOrphanedSubagent(live);
@@ -82274,9 +82363,9 @@ export function createAgentChatService(args: {
     // that shows a few chats names them and only those are summarized. The
     // 500-row window is unchanged: a named chat outside it is still not listed.
     const namedIds = options?.sessionIds ? new Set(options.sessionIds) : null;
-    // Summarizing a row also repairs its orphan, so the rows left unsummarized
-    // are repaired here. An unnamed list summarizes every row and needs nothing.
-    if (namedIds) repairOrphanedChildren(chatRows);
+    // Summarizing a row also repairs its orphan, so only the rows left
+    // unsummarized are repaired here. An unnamed list summarizes every row.
+    if (namedIds) repairOrphanedChildren(chatRows, namedIds);
     const summarizedRows = namedIds ? chatRows.filter((row) => namedIds.has(row.id)) : chatRows;
     const includeIdentity = options?.includeIdentity === true;
     const includeAutomation = options?.includeAutomation === true;
@@ -82776,7 +82865,7 @@ export function createAgentChatService(args: {
     const row = sessionService.get(trimmed);
     if (!row || !isChatToolType(row.toolType)) return null;
     const liveSession = managedSessions.get(trimmed)?.session ?? null;
-    return liveSession?.identityKey || readPersistedState(trimmed)?.identityKey || null;
+    return liveSession?.identityKey || readPersistedStateReadOnly(trimmed)?.identityKey || null;
   };
 
   /**
@@ -82791,7 +82880,23 @@ export function createAgentChatService(args: {
     const row = sessionService.get(trimmed);
     if (!row || !isChatToolType(row.toolType)) return null;
     const liveSession = managedSessions.get(trimmed)?.session ?? null;
-    return liveSession?.sideChatParentSessionId || readPersistedState(trimmed)?.sideChatParentSessionId || null;
+    return liveSession?.sideChatParentSessionId || readPersistedStateReadOnly(trimmed)?.sideChatParentSessionId || null;
+  };
+
+  /**
+   * Single-read visibility check for session projection (`chatSessionProjection.ts`):
+   * true when the chat is either an identity chat (e.g. CTO) or a side chat.
+   */
+  const isSessionHiddenFromList = async (sessionId: string): Promise<boolean> => {
+    await scheduledWorkReady;
+    const trimmed = sessionId.trim();
+    if (!trimmed.length) return false;
+    const row = sessionService.get(trimmed);
+    if (!row || !isChatToolType(row.toolType)) return false;
+    const liveSession = managedSessions.get(trimmed)?.session ?? null;
+    if (liveSession?.identityKey || liveSession?.sideChatParentSessionId) return true;
+    const persisted = readPersistedStateReadOnly(trimmed);
+    return Boolean(persisted?.identityKey || persisted?.sideChatParentSessionId);
   };
 
   /**
@@ -82802,7 +82907,7 @@ export function createAgentChatService(args: {
   const getSessionOrchestrationParentId = (sessionId: string): string | null => {
     const trimmed = sessionId.trim();
     if (!trimmed.length) return null;
-    const lineage = managedSessions.get(trimmed)?.session ?? readPersistedState(trimmed);
+    const lineage = managedSessions.get(trimmed)?.session ?? readPersistedStateReadOnly(trimmed);
     return lineage?.orchestrationParentSessionId?.trim() || null;
   };
 
@@ -89173,8 +89278,7 @@ export function createAgentChatService(args: {
       dedicatedTranscriptPath,
       current.transcriptPath,
     ]);
-    persistedStateFiles.forget(persistedMetadataPath);
-    chatLogStateFacts.forget(persistedMetadataPath);
+    forgetPersistedStateCaches(persistedMetadataPath);
     if (!keepFailed) {
       for (const filePath of transcriptPaths) {
         deletePersistedChatFile(filePath);
@@ -89600,6 +89704,7 @@ export function createAgentChatService(args: {
   const releaseIdleStateCaches = (): void => {
     persistedStateFiles.clear();
     chatLogStateFacts.clear();
+    persistedReadOnlyStateFacts.clear();
   };
 
   /**
@@ -97495,7 +97600,7 @@ ${schedule.prompt}`
       const record = { ...(recovered.value as Record<string, unknown>) };
       if (list.length) record.remoteWork = list;
       else delete record.remoteWork;
-      writeJsonWithPrevious(filePath, record, { validate: isPersistedChatStateShape });
+      writePersistedStateFile(filePath, record, { validate: isPersistedChatStateShape });
       pendingRemoteWork.delete(sessionId);
     } catch (error) {
       logger.warn("agent_chat.remote_work_write_failed", { sessionId, error: error instanceof Error ? error.message : String(error) });
@@ -98122,6 +98227,7 @@ ${schedule.prompt}`
     },
     getSessionIdentityKey,
     getSessionSideChatParentId,
+    isSessionHiddenFromList,
     getSessionOrchestrationParentId,
     /** The current turn's start, or the latest one's. Null when none ran in this process. */
     getTurnStartedAt: (sessionId: string): string | null => {
