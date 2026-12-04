@@ -286,9 +286,9 @@ type RosterMachine = {
 };
 
 /**
- * `cloudKeys`: the account's DAEX Cloud computers, read only when asked and
- * on a cloud computer (null there when the read failed; an empty set otherwise).
- * `cloudCanRun`: what the account can start on DAEX Cloud, for the list only.
+ * `cloudKeys`: the account's DAEX Cloud computers, read only for `use` on a
+ * cloud computer (null there when the read failed; an empty set otherwise).
+ * `cloudCanRun`: what the account can start on DAEX Cloud, read for the list.
  */
 type Roster = { machines: RosterMachine[]; note: string | null; cloudKeys: ReadonlySet<string> | null; cloudCanRun: string[] };
 
@@ -306,7 +306,7 @@ function cloudKeysOrNull(answer: unknown): ReadonlySet<string> | null {
   return isRecord(body) && Array.isArray(body.machines) ? cloudComputerKeysOf(answer) : null;
 }
 
-async function readRoster(options: GlobalOptions, includeProjects: boolean, withCloudKeys = false): Promise<Roster> {
+async function readRoster(options: GlobalOptions, purpose: "list" | "use"): Promise<Roster> {
   let client;
   try {
     client = await connectMachineRuntimeDaemon(options, options.socketPath?.trim() || null, { allowSpawn: false });
@@ -315,11 +315,11 @@ async function readRoster(options: GlobalOptions, includeProjects: boolean, with
   }
   const live = client;
   try {
-    // `use` needs the keys on a cloud computer only; the list names what DAEX Cloud can run anywhere.
-    const keysWanted = withCloudKeys && isAdeCloudComputer();
+    const includeProjects = purpose === "list";
+    const keysWanted = purpose === "use" && isAdeCloudComputer();
     const [roster, cloudList] = await Promise.all([
       client.request("machines.list", includeProjects ? { includeProjects, projectsBudgetMs: MACHINE_PROJECTS_BUDGET_MS } : { includeProjects }).catch((error: unknown) => ({ state: "unavailable", message: errorText(error) })),
-      keysWanted || !withCloudKeys ? readCloudList((method, params) => live.request(method, params)) : Promise.resolve(null),
+      purpose === "list" || keysWanted ? readCloudList((method, params) => live.request(method, params)) : Promise.resolve(null),
     ]);
     const cloudKeys = keysWanted ? cloudKeysOrNull(cloudList) : new Set<string>();
     const cloudCanRun = cloudCanRunOf(cloudList);
@@ -535,7 +535,7 @@ async function listDevices(options: GlobalOptions, only: DeviceKind | null): Pro
   const notes: string[] = [];
   const kindsFor = (platform: string | null) => DEVICE_KINDS.filter((kind) => (!only || kind === only) && deviceKindRunsOnPlatform(kind, platform));
   // Under ADE MCP the app picks the machine itself; the list is this machine's.
-  const roster: Roster = underRemoteMcp() ? { machines: [], note: null, cloudKeys: new Set<string>(), cloudCanRun: [] } : await readRoster(options, true);
+  const roster: Roster = underRemoteMcp() ? { machines: [], note: null, cloudKeys: new Set<string>(), cloudCanRun: [] } : await readRoster(options, "list");
   if (roster.note) notes.push(roster.note);
   const self = roster.machines.find((machine) => machine.isThisMachine) ?? null;
   const hereName = self?.name ?? os.hostname();
@@ -711,7 +711,7 @@ async function useDevice(options: GlobalOptions, typed: string): Promise<{ value
   }
   let target: RosterMachine | null = null;
   if (source.kind === "machine") {
-    const roster = await readRoster(single, false, true);
+    const roster = await readRoster(single, "use");
     if (!roster.machines.length) throw new CliUsageError(roster.note ?? `No machines on your ${BRAND.NAME} account answered.`);
     const machine = matchMachine(roster.machines, source.machine);
     if (!machine.isThisMachine) {
