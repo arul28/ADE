@@ -13851,7 +13851,16 @@ export function AgentChatPane({
       to.focus();
       return true;
     }
-    const machine = (chatId ? null : draftAttachmentOwnerBindingRef.current) ?? composerMachine();
+    const paneMachine = (chatId ? null : draftAttachmentOwnerBindingRef.current) ?? composerMachine();
+    const paths = carriedMachineFiles(attachmentsRef.current);
+    const [firstPath] = paths;
+    const firstOwner = (firstPath ? attachmentMachine(firstPath) : null) ?? paneMachine;
+    const hasSelections = iosElementContextItems.length || appControlContextItems.length || builtInBrowserContextItems.length;
+    // A file can still be on the computer that staged it after moving into a chat.
+    // Use that owner when the draft holds one group of files and no device selections.
+    const machine = !hasSelections && paths.every((path) => isSameMachine(attachmentMachine(path) ?? paneMachine, firstOwner))
+      ? firstOwner
+      : paneMachine;
     const content = draftContentFor(to.roomForFiles(machine), {
       text: words,
       mentionLabels,
@@ -13896,6 +13905,11 @@ export function AgentChatPane({
       // The send copies them when this chat is on another machine.
       for (const path of files) if (!attachmentMachine(path)) rememberAttachmentMachine(path, content.machine);
     } else if (files.length) {
+      // Until the copy completes, a new draft can persist only one file owner.
+      if (files.some((path) => !isSameMachine(attachmentMachine(path) ?? content.machine, content.machine))) {
+        setError({ message: "The prompt stayed in the other box because its files are on different computers.", kind: "status" });
+        return "refused";
+      }
       // The draft copies them to its own machine (`useDraftAttachmentTransfer`).
       const target = composerMachine();
       draftAttachmentOwnerBindingRef.current = isSameMachine(content.machine, target) ? target : content.machine;

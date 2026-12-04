@@ -16,7 +16,7 @@ import {
   shouldTransferDraftAttachments,
   useDraftAttachmentTransfer,
 } from "./draftAttachmentTransfer";
-import { rememberDraftAttachmentSource } from "./draftAttachmentSources";
+import { rememberAttachmentMachine, rememberDraftAttachmentSource } from "./draftAttachmentSources";
 
 describe("draft attachment transfer", () => {
   const localBinding: OpenProjectBinding = {
@@ -70,6 +70,30 @@ describe("draft attachment transfer", () => {
       path: `${remoteBinding.rootPath}/.ade/attachments/clipboard.png`,
       type: "image",
     }]);
+  });
+
+  it("copies a restored image from the machine that owns its path after a scout handoff", async () => {
+    const attachment = { path: "/Volumes/original/.ade/attachments/restored.png", type: "image" as const };
+    const originalBinding = {
+      ...remoteBinding,
+      key: "remote:original:project-a",
+      targetId: "original",
+      rootPath: "/Volumes/original",
+    };
+    rememberAttachmentMachine(attachment.path, originalBinding);
+
+    await copyDraftAttachmentsToMachine({
+      attachments: [attachment],
+      sourceBinding: remoteBinding,
+      targetBinding: localBinding,
+    });
+
+    expect(window.ade.agentChat.getImageDataUrl).toHaveBeenCalledTimes(1);
+    expect(window.ade.agentChat.getImageDataUrl).toHaveBeenCalledWith(attachment.path, originalBinding);
+    expect(window.ade.agentChat.saveTempAttachment).toHaveBeenCalledWith({
+      data: "aW1hZ2U=",
+      filename: "restored.png",
+    }, localBinding);
   });
 
   it("keeps portable URLs, pasted images and pasted text while excluding linked visual context", () => {
