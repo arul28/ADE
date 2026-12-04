@@ -186,6 +186,10 @@ export async function migrateMachineHomeAtStart(args: {
       return false;
     },
   });
+  if (outcome.action === "current") {
+    // Another process may have moved the home after early startup cached `~/.ade`.
+    forgetResolvedAdeDirs();
+  }
   if (outcome.action === "moved" || (outcome.action === "current" && outcome.linked)) {
     // macOS keeps each DAEX Claude account's login under a name hashed from
     // its folder path, which the move changed (`claudeKeychainCarry.ts`).

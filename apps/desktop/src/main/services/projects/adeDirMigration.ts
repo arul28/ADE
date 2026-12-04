@@ -386,10 +386,11 @@ export async function migrateAdeDir(args: AdeDirMigrationArgs, attempt = 0): Pro
 
   if (currentStat && isRealDirectory(currentPath)) {
     if (!legacyStat || legacyStat.isSymbolicLink()) {
-      // Another process may have moved the folder after this process cached the
-      // legacy path at module load (for example desktop early logging).
-      forgetResolvedAdeDirs();
-      forgetResolvedAdeLayouts();
+      if (attempt > 0) {
+        // Another process moved the folder while this call was racing it.
+        forgetResolvedAdeDirs();
+        forgetResolvedAdeLayouts();
+      }
       repairLeftoverWorktreeRecords({ parentDir: args.parentDir, legacyPath, currentPath, logger });
     }
     if (!legacyStat) return { action: "current", linked: ensureLegacyLink(currentPath, legacyPath, logger) };
@@ -455,14 +456,11 @@ export async function migrateAdeDir(args: AdeDirMigrationArgs, attempt = 0): Pro
     return { action: "kept-legacy", reason: "busy" };
   }
 
-  let renameError: unknown = null;
   for (let retry = 0; ; retry += 1) {
     try {
       fs.renameSync(legacyPath, currentPath);
-      renameError = null;
       break;
     } catch (error) {
-      renameError = error;
       const code = errorCode(error);
       // Another process moved it between the checks and the rename (either
       // before creating the link -> ENOENT, or after creating the link ->
@@ -476,7 +474,10 @@ export async function migrateAdeDir(args: AdeDirMigrationArgs, attempt = 0): Pro
       const retryDelay = process.platform === "win32" && code && WINDOWS_TRANSIENT_RENAME_CODES.has(code)
         ? WINDOWS_RENAME_RETRY_DELAYS_MS[retry]
         : undefined;
-      if (retryDelay === undefined) break;
+      if (retryDelay === undefined) {
+        logger?.warn?.("daex_dir.move_failed", { parentDir: args.parentDir, kind: args.kind, error: errorText(error) });
+        return { action: "kept-legacy", reason: "rename-failed", error: errorText(error) };
+      }
       await delayMs(retryDelay);
       if (attempt < 2 && isRealDirectory(currentPath)) {
         return migrateAdeDir(args, attempt + 1);
@@ -486,10 +487,6 @@ export async function migrateAdeDir(args: AdeDirMigrationArgs, attempt = 0): Pro
         return { action: "kept-legacy", reason: "busy" };
       }
     }
-  }
-  if (renameError) {
-    logger?.warn?.("daex_dir.move_failed", { parentDir: args.parentDir, kind: args.kind, error: errorText(renameError) });
-    return { action: "kept-legacy", reason: "rename-failed", error: errorText(renameError) };
   }
 
   if (!ensureLegacyLink(currentPath, legacyPath, logger)) {

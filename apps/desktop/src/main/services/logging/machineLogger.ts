@@ -71,6 +71,7 @@ type BufferedMachineLogEvent = {
 
 let innerMachineMainLogger: FileLogger | null = null;
 let suspendDepth = 0;
+let activeClosePromise: Promise<void> | null = null;
 let pendingRawLines: string[] = [];
 let bufferedEvents: BufferedMachineLogEvent[] = [];
 
@@ -125,8 +126,20 @@ export async function withMachineMainLoggerSuspended<T>(fn: () => Promise<T>): P
     const previous = innerMachineMainLogger;
     innerMachineMainLogger = null;
     if (previous) {
-      const unFlushed = await previous.close();
-      if (unFlushed.length > 0) pendingRawLines.push(...unFlushed);
+      const priorClose = activeClosePromise;
+      const closing = (async () => {
+        if (priorClose) await priorClose;
+        const unFlushed = await previous.close();
+        if (unFlushed.length > 0) pendingRawLines.push(...unFlushed);
+      })();
+      activeClosePromise = closing;
+      try {
+        await closing;
+      } finally {
+        if (activeClosePromise === closing) activeClosePromise = null;
+      }
+    } else if (activeClosePromise) {
+      await activeClosePromise;
     }
     return await fn();
   } finally {
@@ -145,6 +158,7 @@ export function resetMachineMainLoggerForTests(): void {
   const previous = innerMachineMainLogger;
   innerMachineMainLogger = null;
   suspendDepth = 0;
+  activeClosePromise = null;
   pendingRawLines = [];
   bufferedEvents = [];
   void previous?.close();
