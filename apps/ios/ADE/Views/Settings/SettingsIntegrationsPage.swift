@@ -220,10 +220,10 @@ struct SettingsIntegrationsPage: View {
       switch accountGitHub.state {
       case .connected(let login):
         ADESettingsRow(
-          title: "\(Brand.name) for GitHub",
+          "\(Brand.name) for GitHub",
           hint: "Connected as @\(login) on your \(Brand.name) account. \(Brand.cloudName) computers use it automatically.",
           symbol: "checkmark.circle",
-          tint: .emerald
+          tint: .green
         )
       case .notConnected, .needsReauth:
         // The account's GitHub sign-in serves every cloud computer and phone directly.
