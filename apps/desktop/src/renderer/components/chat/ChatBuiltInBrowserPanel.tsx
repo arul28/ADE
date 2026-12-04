@@ -1591,13 +1591,20 @@ export function ChatBuiltInBrowserPanel({
   }, [browserScope, refreshStatus, runBusy]);
 
   const handleReload = useCallback(() => {
+    // A tunneled page reloads through the tunnel: the forward it sits on may
+    // be gone (a restart, a reconnect), and loading the remote address again
+    // makes a live one. A forward that is still up is reused.
+    if (activeTabTunnel && currentUrl) {
+      navigateToUrl(currentUrl);
+      return;
+    }
     void runBusy("reload", async () => {
       const api = requireBrowserApi();
       await api.reload(browserScope, runtimePinRef.current);
       showLocalPage();
       await refreshStatus();
     });
-  }, [browserScope, refreshStatus, runBusy, showLocalPage]);
+  }, [activeTabTunnel, browserScope, currentUrl, navigateToUrl, refreshStatus, runBusy, showLocalPage]);
 
   const handleStop = useCallback(() => {
     void runBusy("stop", async () => {

@@ -347,6 +347,14 @@ a remounted panel describes a tab already on a forward again
 an address on one of our own forwards, typed or pasted, means the remote port
 behind it, not that port on the other machine.
 
+Forwards die with the app, and main restores each tab at the forward address
+it last loaded. `useBrowserTabTunnels` saves each tab's tunnel by tab id
+(tab ids survive a restart; at most 64, account-owned, never on the hosted
+web client), so a restored tab is described as the other machine's again, and
+Reload on a tunneled tab loads the remote address through a new forward
+instead of reloading a dead port. The Work pane's status line reads the same
+record (`browserTabDisplayUrl`).
+
 ### The page going blank
 
 The page is a native view over the renderer, so it is hidden whenever

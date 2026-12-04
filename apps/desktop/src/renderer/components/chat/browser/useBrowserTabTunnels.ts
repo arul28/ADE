@@ -1,11 +1,104 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import type { OpenProjectBinding } from "../../../../shared/types";
 import {
+  displayUrlForTunnel,
   EPHEMERAL_LOOPBACK_PORT_MIN,
   parseLoopbackUrl,
   type RemoteLoopbackTunnel,
 } from "../../../../shared/remoteLoopbackUrl";
 import { reconcileTabTunnels, setTabTunnel, type TabTunnelMap } from "../browserRemoteTunnels";
+import { registerAccountOwnedCache } from "../../../state/accountOwnedCaches";
+import { isWebClientMode } from "../../../lib/webClientMode";
+
+/*
+  Each tab's tunnel, kept across restarts.
+
+  Tabs keep their id across a restart, and main restores each one at the
+  address it last loaded, which for a tunneled tab is the forward
+  (\`127.0.0.1:<ephemeral>\`). Forwards die with the app, so after a restart
+  that address showed as is, Reload failed on it, and Enter asked the other
+  machine for the forward's port. Saved here, the tab is described as the
+  other machine's again, and Reload goes through a new forward
+  (\`ChatBuiltInBrowserPanel\`'s \`handleReload\`).
+
+  Another machine's data, so it belongs to the account: a sign-out or a change
+  of account drops it (\`registerAccountOwnedCache\`). Never saved on the
+  hosted web client. Bounded, newest kept.
+*/
+const SAVED_TUNNELS_KEY = "ade.browser.tabTunnels.v1";
+const SAVED_TUNNELS_MAX = 64;
+
+type SavedTunnel = RemoteLoopbackTunnel & { savedAt: number };
+
+/** Read once per renderer, then kept in step with every write. */
+let savedTunnelsCache: Record<string, SavedTunnel> | null = null;
+
+function readSavedTunnels(): Record<string, SavedTunnel> {
+  if (isWebClientMode()) return {};
+  if (savedTunnelsCache) return { ...savedTunnelsCache };
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(SAVED_TUNNELS_KEY) ?? "{}") as unknown;
+    savedTunnelsCache = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, SavedTunnel> : {};
+  } catch {
+    savedTunnelsCache = {};
+  }
+  return { ...savedTunnelsCache };
+}
+
+function writeSavedTunnels(saved: Record<string, SavedTunnel>): void {
+  if (isWebClientMode()) return;
+  const newest = Object.entries(saved)
+    .sort(([, a], [, b]) => (b.savedAt ?? 0) - (a.savedAt ?? 0))
+    .slice(0, SAVED_TUNNELS_MAX);
+  savedTunnelsCache = Object.fromEntries(newest);
+  try {
+    if (newest.length === 0) window.localStorage.removeItem(SAVED_TUNNELS_KEY);
+    else window.localStorage.setItem(SAVED_TUNNELS_KEY, JSON.stringify(Object.fromEntries(newest)));
+  } catch {
+    // A renderer without storage keeps tunnels for this run only.
+  }
+}
+
+/**
+ * The address to show for a tab anywhere outside its panel (the Work pane's
+ * status line): the other machine's address when the tab is on one of its
+ * forwards, else the tab's own. A saved tunnel only applies while the tab is
+ * still on that forward's address (`displayUrlForTunnel` checks the origin).
+ */
+export function browserTabDisplayUrl(tabId: string | null | undefined, url: string | null | undefined): string | null {
+  const text = (url ?? "").trim();
+  if (!text) return null;
+  if (!tabId || isWebClientMode()) return text;
+  const tunnel = (savedTunnelsCache ?? readSavedTunnels())[tabId];
+  return (tunnel && displayUrlForTunnel(text, tunnel)) || text;
+}
+
+/** Mirror one commit of the in-memory map: tabs that gained, changed or lost a tunnel. */
+function saveTunnelChanges(previous: TabTunnelMap, next: TabTunnelMap): void {
+  const saved = readSavedTunnels();
+  let changed = false;
+  for (const tabId of Object.keys(previous)) {
+    if (!(tabId in next) && tabId in saved) {
+      delete saved[tabId];
+      changed = true;
+    }
+  }
+  for (const [tabId, entry] of Object.entries(next)) {
+    if (previous[tabId] === entry) continue;
+    saved[tabId] = { ...entry.tunnel, savedAt: Date.now() };
+    changed = true;
+  }
+  if (changed) writeSavedTunnels(saved);
+}
+
+registerAccountOwnedCache("browserTabTunnels", () => {
+  savedTunnelsCache = {};
+  try {
+    window.localStorage.removeItem(SAVED_TUNNELS_KEY);
+  } catch {
+    // Nothing saved where there is no storage.
+  }
+});
 
 type TabUrl = { id: string; url?: string | null };
 
@@ -42,9 +135,11 @@ export function useBrowserTabTunnels(
   const [tabTunnels, setTabTunnels] = useState<TabTunnelMap>({});
   const tabTunnelsRef = useRef<TabTunnelMap>(tabTunnels);
   const commit = useCallback((next: TabTunnelMap) => {
-    if (next === tabTunnelsRef.current) return;
+    const previous = tabTunnelsRef.current;
+    if (next === previous) return;
     tabTunnelsRef.current = next;
     setTabTunnels(next);
+    saveTunnelChanges(previous, next);
   }, []);
   const rememberTabTunnel = useCallback((tabId: string | null, tunnel: RemoteLoopbackTunnel | null) => {
     commit(setTabTunnel(tabTunnelsRef.current, tabId, tunnel));
@@ -75,11 +170,24 @@ export function useBrowserTabTunnels(
     for (const key of checkedRef.current) {
       if (!current.has(key)) checkedRef.current.delete(key);
     }
+    const saved = readSavedTunnels();
     for (const tab of tabs) {
       const url = tab.url ?? "";
       if (tabTunnelsRef.current[tab.id]) continue;
       const parsed = parseLoopbackUrl(url);
       if (!parsed || parsed.port < EPHEMERAL_LOOPBACK_PORT_MIN) continue;
+      // Saved before a restart: the tab still sits on that forward's address.
+      const savedTunnel = saved[tab.id];
+      if (
+        savedTunnel
+        && savedTunnel.machineKey === pin.targetId
+        && `${parsed.url.protocol}//${parsed.url.host}` === savedTunnel.localOrigin
+      ) {
+        const { savedAt: _savedAt, ...tunnel } = savedTunnel;
+        rememberTabTunnel(tab.id, tunnel);
+        onRecoveredRef.current(tab.id);
+        continue;
+      }
       const checkKey = `${remotePinKey}|${tab.id}|${parsed.url.host}`;
       if (checkedRef.current.has(checkKey)) continue;
       checkedRef.current.add(checkKey);

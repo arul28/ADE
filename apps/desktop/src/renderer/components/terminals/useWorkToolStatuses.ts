@@ -12,6 +12,7 @@ import { selectChatPrs } from "../lanes/lanePageModel";
 import { useAppStore, type WorkSidebarTab } from "../../state/appStore";
 import { invalidatePrListCache, listPrsCached } from "../../lib/prReadCache";
 import { browserHostLabel } from "../../lib/browserUrl";
+import { browserTabDisplayUrl } from "../chat/browser/useBrowserTabTunnels";
 import { useMachineLabelForBinding } from "../../state/adeCloudLaneIndex";
 import { useLaneDevServers } from "../../lib/laneDevServers";
 import { relativeWhen } from "../../lib/format";
@@ -328,7 +329,8 @@ export function browserStatusLine(
     // The pane's one host-shortening rule, shared with the tab pill and the
     // picker card so a tab cannot read `example.com` in one and
     // `www.example.com/x` in the other.
-    : browserHostLabel(activeTab?.url ?? status.url, HOST_LABEL_OPTIONS)
+    // A tunneled tab names the other machine's address, never its forward.
+    : browserHostLabel(browserTabDisplayUrl(activeTab?.id, activeTab?.url ?? status.url), HOST_LABEL_OPTIONS)
       ?? activeTab?.title
       ?? pluralize(status.tabs.length, "tab", "tabs");
   // A login handoff outranks every ownership suffix: while it is open the agent
