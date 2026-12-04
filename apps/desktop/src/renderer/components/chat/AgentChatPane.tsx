@@ -6775,7 +6775,9 @@ export function AgentChatPane({
   const isBoundScopePaneRef = useRef(isBoundScopePane);
   isBoundScopePaneRef.current = isBoundScopePane;
   // A cloud lane's chat follows its lane to a new computer (contract C3).
-  useFollowLaneMoves({ sessionId: selectedSessionId, laneId: selectedSession?.laneId ?? null, pin: chatRuntimePin });
+  // Null while the pane changes chats: the pin is already the next chat's, and
+  // the last chat would read as moved to it and open itself again.
+  useFollowLaneMoves({ sessionId: composerSessionId, laneId: selectedSession?.laneId ?? null, pin: chatRuntimePin });
   const chatRuntimePinKey = chatRuntimePin?.key ?? null;
   // While this chat is on screen its computer keeps its ADE Web connection
   // slot: connecting another computer never parks it.
