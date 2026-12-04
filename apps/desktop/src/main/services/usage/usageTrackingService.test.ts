@@ -7819,6 +7819,69 @@ describe("per-account quota attribution", () => {
     }
   });
 
+  it("shares an unconfirmed omitted-kind Claude claim with explicit-kind and omitted-kind retries", async () => {
+    const originalPlatform = process.platform;
+    setPlatform("linux");
+    try {
+      writeClaudeCredentials(workHome, "work-token");
+      writeJson(path.join(workHome, ".claude.json"), {
+        oauthAccount: { emailAddress: "work@example.com", organizationUuid: "org-1" },
+      });
+      const bodies: Array<{ grant_id: string; request_id: string }> = [];
+      let nextGrantId = "grant_full";
+      let claimStatus = 500;
+      vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: { method?: string; body?: string }) => {
+        if (init?.method === "POST") {
+          bodies.push(JSON.parse(String(init.body)));
+          return {
+            ok: claimStatus === 200,
+            status: claimStatus,
+            text: async () => JSON.stringify(claimStatus === 200 ? { result: "reset" } : {}),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            cedar_ember: {
+              eligible: true,
+              next_grant_id: nextGrantId,
+              grants: [
+                { id: "grant_full", type: "full", resets_left: 1, usable_now: true },
+                { id: "grant_fable", type: "full", gives_back_weekly: true, resets_left: 1, usable_now: true },
+              ],
+            },
+          }),
+        };
+      }));
+
+      await _testing.probeClaudeResetCredits({ logger: logger as never, configHome: workHome, force: true });
+      // Older client sends no kind -> selects `full` (`grant_full`) and gets 500.
+      await expect(_testing.spendClaudeResetCredit({ logger: logger as never, configHome: workHome }))
+        .resolves.toMatchObject({ status: "failure" });
+
+      // Even if a later probe changes `next_grant_id` to `grant_fable`, an
+      // omitted-kind retry still repeats the original `grant_full` claim, and
+      // a newer client retrying `full` shares that exact same request id.
+      nextGrantId = "grant_fable";
+      await _testing.probeClaudeResetCredits({ logger: logger as never, configHome: workHome, force: true });
+      await expect(_testing.spendClaudeResetCredit({ logger: logger as never, configHome: workHome }))
+        .resolves.toMatchObject({ status: "failure" });
+
+      claimStatus = 200;
+      await expect(_testing.spendClaudeResetCredit({ logger: logger as never, configHome: workHome, expectedKind: "full" }))
+        .resolves.toEqual({ ok: true, status: "reset" });
+
+      expect(bodies).toHaveLength(3);
+      expect(bodies[0]?.grant_id).toBe("grant_full");
+      expect(bodies[1]).toEqual(bodies[0]);
+      expect(bodies[2]).toEqual(bodies[0]);
+    } finally {
+      setPlatform(originalPlatform);
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("records one analytics outcome per reset-credit verdict", async () => {
     const { service, analyticsEvents } = resetCreditService();
 

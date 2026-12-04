@@ -88,6 +88,21 @@ describe("parseCodexResetCredits", () => {
     });
   });
 
+  it("ignores out-of-range numeric expiries instead of failing the credit update", () => {
+    expect(parseCodexResetCredits({
+      rateLimitResetCredits: {
+        credits: [
+          { id: "bad", status: "available", expiresAt: 1e16 },
+          { id: "ok", status: "available", expiresAt: Date.parse("2026-04-01T00:00:00.000Z") / 1000 },
+        ],
+      },
+    })).toEqual({
+      availableCount: 2,
+      nextExpiresAt: "2026-04-01T00:00:00.000Z",
+      groups: [{ kind: "full", count: 2, expiresAt: "2026-04-01T00:00:00.000Z", next: true }],
+    });
+  });
+
   it("falls back to the server tally when the array is absent", () => {
     expect(parseCodexResetCredits({ rateLimitResetCredits: { availableCount: 2, credits: null } }))
       .toEqual({ availableCount: 2, groups: [{ kind: "full", count: 2, next: true }] });

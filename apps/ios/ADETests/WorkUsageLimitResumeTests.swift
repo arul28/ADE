@@ -1470,4 +1470,28 @@ final class WorkResetCreditNoticeTests: XCTestCase {
     XCTAssertEqual(groups.map(\.kind), [.full, .fable])
     XCTAssertTrue(groups.allSatisfy { $0.blocked == nil })
   }
+
+  /// An account signed in only on another machine stays hidden unless the host
+  /// names `resetCreditsOn` so it can forward the spend to that peer.
+  func testResetCreditAccountsIncludesElsewhereAccountOnlyWithResetCreditsOn() throws {
+    let snapshot = try JSONDecoder().decode(
+      MobileUsageQuotaSnapshot.self,
+      from: Data("""
+      {"windows":[],"lastPolledAt":"2026-07-08T00:00:00.000Z","errors":[],
+       "accounts":[
+         {"id":"claude:elsewhere:lent@example.com","provider":"claude","email":"lent@example.com",
+          "machines":[],"notSignedInHere":true,
+          "resetCredits":{"availableCount":2,"groups":[{"kind":"fable","count":2}]},
+          "resetCreditsOn":{"machineKey":"studio-mac","label":"Studio Mac","accountId":"claude:default"}},
+         {"id":"claude:elsewhere:unroutable@example.com","provider":"claude","email":"unroutable@example.com",
+          "machines":[],"notSignedInHere":true,
+          "resetCredits":{"availableCount":1,"groups":[{"kind":"full","count":1}]}}
+       ]}
+      """.utf8)
+    )
+
+    let accounts = resetCreditAccounts(in: snapshot, provider: "claude")
+    XCTAssertEqual(accounts.map(\.id), ["claude:elsewhere:lent@example.com"])
+    XCTAssertEqual(accounts.first?.resetCreditsOn?.label, "Studio Mac")
+  }
 }
